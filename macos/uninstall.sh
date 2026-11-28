@@ -13,4 +13,9 @@ for cmd in "${COMMANDS[@]}"; do
   fi
 done
 
+if [[ -d "$HOME/Applications/GWatch.app" ]]; then
+  rm -rf "$HOME/Applications/GWatch.app"
+  echo "Removed $HOME/Applications/GWatch.app"
+fi
+
 echo "Done! (Your rclone config and repo files were not touched.)"

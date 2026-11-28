@@ -53,6 +53,30 @@ if ($py -and $py.Source -notlike '*\WindowsApps\python*.exe') {
     Write-Host "  [OPTIONAL] python3 (only needed for gwatch Web UI) -> winget install Python.Python.3.13" -ForegroundColor DarkGray
 }
 
+# Install Start Menu app shortcut (GWatch)
+$startMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
+$shortcutPath = Join-Path $startMenuDir "GWatch.lnk"
+$vbsLauncher = Join-Path $PSScriptRoot "GWatch.vbs"
+$iconPath = Join-Path $repoRoot "ui\icon.ico"
+
+if (Test-Path $vbsLauncher) {
+    try {
+        $wsh = New-Object -ComObject WScript.Shell
+        $sc = $wsh.CreateShortcut($shortcutPath)
+        $sc.TargetPath = "$env:WINDIR\System32\wscript.exe"
+        $sc.Arguments = "`"$vbsLauncher`""
+        $sc.WorkingDirectory = $repoRoot
+        $sc.Description = "GWatch - Encrypted Google Drive Movie Library"
+        if (Test-Path $iconPath) {
+            $sc.IconLocation = "$iconPath,0"
+        }
+        $sc.Save()
+        Write-Host "`nInstalled Start Menu app: GWatch (searchable in Start, pinnable to Taskbar)" -ForegroundColor Green
+    } catch {
+        Write-Host "`n[WARN] Could not create Start Menu shortcut: $_" -ForegroundColor Yellow
+    }
+}
+
 Write-Host "`nAll done! Available commands:" -ForegroundColor Green
 Write-Host "  gmovie, gserve, gtv, gplay, gwatch, gupload, gdownload, gls, grm, gencrypt"
 Write-Host "Run any command with --help for usage." -ForegroundColor DarkGray

@@ -19,4 +19,10 @@ if ($filtered.Count -eq $entries.Count) {
     Write-Host "Removed from User PATH: $binDir" -ForegroundColor Green
 }
 
+$shortcutPath = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\GWatch.lnk"
+if (Test-Path $shortcutPath) {
+    Remove-Item -Force $shortcutPath
+    Write-Host "Removed Start Menu shortcut: $shortcutPath" -ForegroundColor Green
+}
+
 Write-Host "Done! (Your rclone config and repo files were not touched.)" -ForegroundColor DarkGray
