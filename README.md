@@ -21,42 +21,89 @@ Local Files ──▶ gupload <file> [--move] (encrypts on the fly)
 
 ---
 
-## Quick Setup
+## Setup
+
+### Requirements
+
+| Tool | Needed for | Notes |
+| --- | --- | --- |
+| **rclone** | Everything | Handles Google Drive + `movies-crypt:` encryption |
+| **mpv** | `gplay`, `gwatch` | On macOS, IINA also works (`GMOVIE_PLAYER=iina`). On Windows, you can alternatively drop portable `mpv.exe` in the repo root. |
+| **Python 3.10+** | `gwatch` Web UI | Standard library only — no `pip install` needed |
+| **ffmpeg** *(optional)* | `gwatch` metadata | Provides `ffprobe` for automatic 4K/HDR/DV/codec/audio probing |
+| **fzf** *(optional, macOS)* | `gplay`, `gdownload`, `grm` | Fuzzy CLI picker (falls back to a numbered list without it) |
+
+---
 
 ### macOS
 
-1. **Install dependencies** (via [Homebrew](https://brew.sh/)):
+1. **Clone the repo:**
    ```bash
-   brew install rclone mpv
-   # Optional: ffmpeg for automatic real HDR/DV/codec detection in gwatch, fzf for fuzzy CLI picker
+   git clone https://github.com/LukasDahlgren/streaming.git ~/streaming
+   cd ~/streaming
+   ```
+
+2. **Install dependencies** (via [Homebrew](https://brew.sh/)):
+   ```bash
+   brew install rclone mpv python
+   # Optional (auto HDR/codec probing + fuzzy CLI picker):
    brew install ffmpeg fzf
    ```
-2. **Configure `rclone`** (`gdrive:` + `movies-crypt:`) — see [`docs/rclone-setup.md`](./docs/rclone-setup.md) (or copy your existing `rclone.conf` to `~/.config/rclone/rclone.conf`).
-3. **Install the commands:**
+   *(macOS ships with Python 3.9, while `gwatch` requires Python 3.10+, so install Homebrew `python`.)*
+
+3. **Add `rclone.conf`:**
+   - **Copying from Windows:** copy `%APPDATA%\rclone\rclone.conf` to `~/.config/rclone/rclone.conf`:
+     ```bash
+     mkdir -p ~/.config/rclone
+     # place rclone.conf at ~/.config/rclone/rclone.conf
+     ```
+   - **Setting up from scratch:** follow [`docs/rclone-setup.md`](./docs/rclone-setup.md).
+
+4. **Install the `g*` commands:**
    ```bash
-   chmod +x macos/install.sh
    ./macos/install.sh
    source ~/.zshrc
    ```
 
+5. **Verify:**
+   ```bash
+   gls       # Lists your encrypted library
+   gwatch    # Opens the Web UI
+   ```
+
+---
+
 ### Windows
 
-1. **Install dependencies:**
+1. **Clone the repo:**
    ```powershell
-   winget install Rclone.Rclone
-   # Either install mpv globally OR drop portable mpv.exe in this repo folder:
-   winget install mpv.net
-   # Optional (for `gwatch` Web UI + automatic real HDR/DV/codec detection):
-   winget install Python.Python.3.13
+   git clone https://github.com/LukasDahlgren/streaming.git "$HOME\streaming"
+   cd "$HOME\streaming"
+   ```
+
+2. **Install dependencies:**
+   ```powershell
+   winget install Rclone.Rclone mpv.net Python.Python.3.13
+   # Optional (auto HDR/codec probing in gwatch):
    winget install Gyan.FFmpeg
    ```
-2. **Configure `rclone`** (`gdrive:` + `movies-crypt:`) — see [`docs/rclone-setup.md`](./docs/rclone-setup.md) (or copy your existing `rclone.conf` to `%APPDATA%\rclone\rclone.conf`).
-3. **Install the commands:**
-   - Double-click **`windows\install.bat`**, or run in PowerShell:
-     ```powershell
-     .\windows\install.ps1
-     ```
-   - Open a **new terminal** (PowerShell, Windows Terminal, or CMD) — all `g*` commands are now available everywhere!
+   *(If you prefer portable `mpv`, drop `mpv.exe` into the repo root instead of installing `mpv.net`.)*
+
+3. **Add `rclone.conf`:**
+   - **Copying from macOS:** copy `~/.config/rclone/rclone.conf` to `%APPDATA%\rclone\rclone.conf`.
+   - **Setting up from scratch:** follow [`docs/rclone-setup.md`](./docs/rclone-setup.md).
+
+4. **Install the `g*` commands:**
+   ```powershell
+   .\windows\install.ps1
+   ```
+   *(Or double-click `windows\install.bat`.)* Open a **new terminal** so the updated `PATH` takes effect.
+
+5. **Verify:**
+   ```powershell
+   gls       # Lists your encrypted library
+   gwatch    # Opens the Web UI
+   ```
 
 ---
 
