@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# gencrypt - Stream-encrypt existing unencrypted Google Drive files into movies-crypt: (0 GB disk)
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")" && pwd)"
+# shellcheck source=_gcommon.sh
+source "$SCRIPT_DIR/_gcommon.sh"
+
+usage() {
+  cat <<EOF
+Usage: gencrypt [GDRIVE_PATH] [OPTIONS]
+
+Encrypt files or folders already sitting unencrypted on ${DRIVE_REMOTE} into ${REMOTE}.
+Streams through RAM (0 GB local disk space).
+Run with no path to list top-level items on ${DRIVE_REMOTE}.
+
+Options:
+  --copy                Keep original unencrypted copy (default: move/remove original)
+  -d, --dest <dir>      Subfolder inside ${REMOTE}
+  --exclude <pattern>   Exclude matching files (repeatable, e.g. "*Trailer*")
+  -h, --help            Show this help
+
+Examples:
+  gencrypt                                    # List top-level folders on ${DRIVE_REMOTE}
+  gencrypt "Movies/Dune.mkv"
+  gencrypt "UnencryptedFolder" --exclude "*Trailer*"
+EOF
+}
+
+require_rclone
+
+ACTION="move"
+DEST_DIR=""
+EXCLUDES=()
+POSITIONAL=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --copy) ACTION="copy"; shift ;;
+    -d|--dest) DEST_DIR="${2:?Missing --dest value}"; shift 2 ;;
+    --exclude) EXCLUDES+=("--exclude" "${2:?Missing --exclude value}"); shift 2 ;;
+    -*) err "Unknown option: $1"; usage; exit 1 ;;
+    *) POSITIONAL+=("$1"); shift ;;
+  esac
+done
+
+if [[ ${#POSITIONAL[@]} -eq 0 ]]; then
+  info "Top-level items on ${DRIVE_REMOTE}:"
+  rclone lsf "$DRIVE_REMOTE"
+  echo ""
+  dim "Run: gencrypt \"<path>\" to stream-encrypt into ${REMOTE}"
+  exit 0
+fi
+
+SRC_PATH="${POSITIONAL[0]#/}"
+TARGET="$REMOTE"
+if [[ -n "$DEST_DIR" ]]; then
+  clean_dir="${DEST_DIR#/}"
+  clean_dir="${clean_dir%/}"
+  TARGET="${REMOTE}${clean_dir}/"
+fi
+
+info "Stream-encrypting (${ACTION}): ${DRIVE_REMOTE}${SRC_PATH} -> ${TARGET}"
+args=("$ACTION" "${DRIVE_REMOTE}${SRC_PATH}" "$TARGET" "-P" "--drive-chunk-size" "128M" "--buffer-size" "128M" "--transfers" "2")
+rc_port="$(get_rclone_rc_port)"
+if [[ -n "$rc_port" ]]; then
+  args+=("--rc" "--rc-no-auth" "--rc-addr" "127.0.0.1:${rc_port}")
+fi
+if [[ ${#EXCLUDES[@]} -gt 0 ]]; then
+  args+=("${EXCLUDES[@]}")
+fi
+
+rclone "${args[@]}"
+ok "Encryption transfer complete!"
+if [[ "$ACTION" == "move" ]]; then
+  dim "Tip: Run 'grm --cleanup' to empty Google Drive Trash and reclaim space."
+fi

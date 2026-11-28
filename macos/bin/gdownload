@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# gdownload - Download & decrypt movies from movies-crypt: to your Mac
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")" && pwd)"
+# shellcheck source=_gcommon.sh
+source "$SCRIPT_DIR/_gcommon.sh"
+
+usage() {
+  cat <<EOF
+Usage: gdownload [MOVIE | SEARCH] [DEST_DIR] [OPTIONS]
+
+Download and decrypt movie(s) from ${REMOTE} to your computer.
+Run with no movie name to pick interactively.
+
+Options:
+  -a, --all       Download the entire ${REMOTE} library
+  -h, --help      Show this help
+
+Examples:
+  gdownload                       # Interactive picker -> current folder
+  gdownload dune                  # Search & download to current folder
+  gdownload dune ~/Downloads      # Download to ~/Downloads
+  gdownload --all ~/Movies        # Download everything
+EOF
+}
+
+require_rclone
+
+ALL=0
+POSITIONAL=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    -a|--all) ALL=1; shift ;;
+    -*) err "Unknown option: $1"; usage; exit 1 ;;
+    *) POSITIONAL+=("$1"); shift ;;
+  esac
+done
+
+RC_ARGS=()
+rc_port="$(get_rclone_rc_port)"
+if [[ -n "$rc_port" ]]; then
+  RC_ARGS=("--rc" "--rc-no-auth" "--rc-addr" "127.0.0.1:${rc_port}")
+fi
+
+if [[ "$ALL" -eq 1 ]]; then
+  DEST="${POSITIONAL[0]:-.}"
+  mkdir -p "$DEST"
+  info "Downloading all files from ${REMOTE} -> ${DEST}"
+  rclone copy "$REMOTE" "$DEST" -P --multi-thread-streams 8 "${RC_ARGS[@]}"
+  ok "Download complete!"
+  exit 0
+fi
+
+QUERY="${POSITIONAL[0]:-}"
+DEST="${POSITIONAL[1]:-.}"
+mkdir -p "$DEST"
+
+MOVIE="$(pick_movie "$QUERY")" || exit 1
+info "Downloading & decrypting: ${MOVIE} -> ${DEST}"
+rclone copy "${REMOTE}${MOVIE}" "$DEST" -P --multi-thread-streams 8 "${RC_ARGS[@]}"
+ok "Done! Saved to ${DEST}"

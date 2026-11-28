@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# gplay - Stream and play a movie directly in mpv (0 GB local disk space)
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")" && pwd)"
+# shellcheck source=_gcommon.sh
+source "$SCRIPT_DIR/_gcommon.sh"
+
+usage() {
+  cat <<EOF
+Usage: gplay [URL | SEARCH_TERM]
+
+Play a movie from ${REMOTE} in mpv with 0 GB local disk space.
+  - Pass an http(s):// URL to play it directly in mpv.
+  - Pass a movie name or partial search term to find and stream it automatically.
+  - Pass nothing to pick from your library interactively.
+
+Examples:
+  gplay
+  gplay dune
+  gplay "http://127.0.0.1:8080/Movie.mkv"
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  usage
+  exit 0
+fi
+
+require_mpv
+
+# If user passed a direct HTTP URL, play it straight away
+if [[ "${1:-}" =~ ^https?:// ]]; then
+  exec mpv "$1" "${@:2}"
+fi
+
+require_rclone
+
+MOVIE="$(pick_movie "$*")" || exit 1
+ENCODED="$(url_encode_path "$MOVIE")"
+
+# Pick a random high port so we don't collide with an existing gserve
+PORT=$((18080 + RANDOM % 10000))
+SERVE_PID=""
+
+cleanup() {
+  if [[ -n "$SERVE_PID" ]]; then
+    kill "$SERVE_PID" 2>/dev/null || true
+    wait "$SERVE_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+info "Starting local decrypt stream for: ${MOVIE}"
+rclone serve http "$REMOTE" \
+  --addr "127.0.0.1:${PORT}" \
+  --buffer-size 128M \
+  --read-only >/dev/null 2>&1 &
+SERVE_PID=$!
+
+# Wait up to 10s for the local HTTP server to listen
+for _ in $(seq 1 50); do
+  if ! kill -0 "$SERVE_PID" 2>/dev/null; then
+    err "rclone serve failed to start."
+    exit 1
+  fi
+  if curl -s -o /dev/null "http://127.0.0.1:${PORT}/" 2>/dev/null; then
+    break
+  fi
+  sleep 0.2
+done
+
+ok "Launching mpv..."
+mpv "http://127.0.0.1:${PORT}/${ENCODED}"

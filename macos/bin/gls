@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# gls - List decrypted movies in movies-crypt: and optionally show Drive storage
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")" && pwd)"
+# shellcheck source=_gcommon.sh
+source "$SCRIPT_DIR/_gcommon.sh"
+
+usage() {
+  cat <<EOF
+Usage: gls [SUBPATH] [OPTIONS]
+
+List decrypted filenames and human-readable sizes in ${REMOTE}.
+
+Options:
+  -s, --space     Also show Google Drive storage quota (${DRIVE_REMOTE})
+  -h, --help      Show this help
+
+Examples:
+  gls
+  gls --space
+  gls Shows
+EOF
+}
+
+require_rclone
+
+SHOW_SPACE=0
+SUBPATH=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    -s|--space) SHOW_SPACE=1; shift ;;
+    -*) err "Unknown option: $1"; usage; exit 1 ;;
+    *) SUBPATH="$1"; shift ;;
+  esac
+done
+
+TARGET="${REMOTE}${SUBPATH#/}"
+info "=== ${TARGET} ==="
+
+TOTAL_BYTES=0
+COUNT=0
+
+while IFS= read -r line; do
+  [[ -z "$line" ]] && continue
+  size="$(awk '{print $1}' <<< "$line")"
+  name="$(sed -E 's/^[[:space:]]*[0-9]+[[:space:]]+//' <<< "$line")"
+  printf "  %10s  %s\n" "$(human_size "$size")" "$name"
+  TOTAL_BYTES=$((TOTAL_BYTES + size))
+  COUNT=$((COUNT + 1))
+done < <(rclone ls "$TARGET" 2>/dev/null | sort -k2)
+
+echo ""
+if [[ "$COUNT" -eq 0 ]]; then
+  dim "(empty)"
+else
+  ok "${COUNT} file(s), $(human_size "$TOTAL_BYTES") total"
+fi
+
+if [[ "$SHOW_SPACE" -eq 1 ]]; then
+  echo ""
+  info "=== Google Drive Storage (${DRIVE_REMOTE}) ==="
+  rclone about "$DRIVE_REMOTE"
+fi

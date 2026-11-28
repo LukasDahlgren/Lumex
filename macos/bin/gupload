@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# gupload - Upload local files or folders to encrypted Google Drive (movies-crypt:)
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")" && pwd)"
+# shellcheck source=_gcommon.sh
+source "$SCRIPT_DIR/_gcommon.sh"
+
+usage() {
+  cat <<EOF
+Usage: gupload <PATH>... [OPTIONS]
+
+Encrypt and upload local file(s) or folder(s) to ${REMOTE}.
+
+Options:
+  -m, --move            Delete local file(s) after verified upload (rclone move)
+  -d, --dest <dir>      Subfolder inside ${REMOTE} (e.g. "Shows/Severance")
+  --include <pattern>   Only upload files matching glob (e.g. "*.mkv")
+  -h, --help            Show this help
+
+Examples:
+  gupload ./Movie.2026.2160p.mkv
+  gupload ./Movie.2026.2160p.mkv --move
+  gupload ~/Movies --include "*.mkv"
+  gupload ./Episode01.mkv --dest "Shows/Severance"
+EOF
+}
+
+require_rclone
+
+ACTION="copy"
+DEST_DIR=""
+INCLUDES=()
+PATHS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    -m|--move) ACTION="move"; shift ;;
+    -d|--dest) DEST_DIR="${2:?Missing --dest value}"; shift 2 ;;
+    --include) INCLUDES+=("--include" "${2:?Missing --include value}"); shift 2 ;;
+    --) shift; PATHS+=("$@"); break ;;
+    -*) err "Unknown option: $1"; usage; exit 1 ;;
+    *) PATHS+=("$1"); shift ;;
+  esac
+done
+
+if [[ ${#PATHS[@]} -eq 0 ]]; then
+  usage
+  exit 1
+fi
+
+TARGET="$REMOTE"
+if [[ -n "$DEST_DIR" ]]; then
+  clean_dir="${DEST_DIR#/}"
+  clean_dir="${clean_dir%/}"
+  TARGET="${REMOTE}${clean_dir}/"
+fi
+
+for p in "${PATHS[@]}"; do
+  if [[ ! -e "$p" ]]; then
+    err "Path not found: $p"
+    exit 1
+  fi
+
+  info "Uploading (${ACTION}): ${p} -> ${TARGET}"
+  args=("$ACTION" "$p" "$TARGET" "-P" "--drive-chunk-size" "256M" "--transfers" "2")
+  rc_port="$(get_rclone_rc_port)"
+  if [[ -n "$rc_port" ]]; then
+    args+=("--rc" "--rc-no-auth" "--rc-addr" "127.0.0.1:${rc_port}")
+  fi
+  if [[ ${#INCLUDES[@]} -gt 0 ]]; then
+    args+=("${INCLUDES[@]}")
+  fi
+
+  rclone "${args[@]}"
+done
+
+ok "Upload complete!"
