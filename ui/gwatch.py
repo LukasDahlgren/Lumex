@@ -25,6 +25,9 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# Hide console windows for background tools launched by the desktop app.
+NO_WINDOW_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REMOTE_NAME = os.environ.get("GMOVIE_REMOTE", "movies-crypt").rstrip(":")
 DRIVE_NAME = os.environ.get("GMOVIE_DRIVE_REMOTE", "gdrive").rstrip(":")
@@ -46,8 +49,12 @@ EXT_SCAN_RESULT = {"ts": 0.0, "jobs": {}}
 META_CACHE = {}
 META_INFLIGHT = set()
 META_LOCK = threading.Lock()
+POSTER_CACHE = {}
+POSTER_INFLIGHT = set()
+POSTER_LOCK = threading.Lock()
 OVERRIDES = {}
 OVERRIDES_LOCK = threading.Lock()
+TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "").strip()
 STREAM_PORT = 0
 MPV_BIN = None
 FFPROBE_BIN = None
@@ -55,6 +62,10 @@ FFPROBE_BIN = None
 
 def get_cache_path() -> Path:
     return REPO_ROOT / "media-cache.json"
+
+
+def get_poster_cache_path() -> Path:
+    return REPO_ROOT / "poster-cache.json"
 
 
 def get_overrides_path() -> Path:
@@ -132,6 +143,384 @@ def save_meta_cache():
         tmp.replace(path)
     except Exception:
         pass
+
+
+def load_poster_cache():
+    global POSTER_CACHE
+    path = get_poster_cache_path()
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            POSTER_CACHE = data if isinstance(data, dict) else {}
+        except Exception:
+            POSTER_CACHE = {}
+
+
+def save_poster_cache():
+    path = get_poster_cache_path()
+    tmp = path.with_suffix(".tmp")
+    try:
+        with POSTER_LOCK:
+            data = json.dumps(POSTER_CACHE, indent=2, ensure_ascii=False)
+        tmp.write_text(data, encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
+_TAG_CUT_RE = re.compile(
+    r"(?:^|\s)(?:2160p|1080p|720p|480p|4K|UHD|HDR10\+?P?|HDR|DV|Dolby|BluRay|Blu-Ray|BDRip|BRRip|"
+    r"WEB-DL|WEBRip|HDTV|REMUX|IMAX|REPACK\d*|REMASTERED|HYBRID|PROPER|EXTENDED|UNRATED|10bit|8bit|"
+    r"HEVC|x265|x264|H\.?265|H\.?264|AVC|AV1|DTS(?:-HD)?|TrueHD|Atmos|DDP\d?|DD\+|FLAC|AAC|EAC3|AC3|"
+    r"7\.1|5\.1|2\.0|7 1|5 1|2 0|Multi|FRENCH|GERMAN|SPANISH|HINDI|ESub|MSubs|\[)",
+    re.IGNORECASE,
+)
+
+
+def parse_title_py(filename: str) -> tuple[str, str]:
+    s = re.sub(r"\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv)$", "", filename or "", flags=re.IGNORECASE)
+    s = re.sub(r"\s+", " ", re.sub(r"[._]", " ", s)).strip()
+
+    year = ""
+    cut_idx = len(s)
+
+    paren_m = re.search(r"\(\s*((?:19|20)\d{2})\s*\)", s)
+    if paren_m and paren_m.start() > 0:
+        year = paren_m.group(1)
+        cut_idx = min(cut_idx, paren_m.start())
+    else:
+        for m in re.finditer(r"\b((?:19\d{2}|20[0-3]\d))\b", s):
+            if m.start() > 0:
+                year = m.group(1)
+                cut_idx = min(cut_idx, m.start())
+                break
+
+    tag_m = _TAG_CUT_RE.search(s)
+    if tag_m and tag_m.start() > 0:
+        cut_idx = min(cut_idx, tag_m.start())
+
+    title = re.sub(r"[\s\-–—._(\[{~]+$", "", s[:cut_idx]).strip()
+    if not title:
+        title = s
+    return title, year
+
+
+def _norm_title(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+    return s
+
+
+def make_poster_key(title: str, year: str = "") -> str:
+    return f"{_norm_title(title)}|{(year or '').strip()}"
+
+
+def resolve_display_py(rel_path: str, name: str) -> tuple[str, str, str]:
+    auto_title, auto_year = parse_title_py(name)
+    with OVERRIDES_LOCK:
+        ov = OVERRIDES.get(rel_path)
+    if not isinstance(ov, dict):
+        return auto_title, auto_year, ""
+    title = ov.get("title", "").strip() if isinstance(ov.get("title"), str) else ""
+    year = ov.get("year", "").strip() if isinstance(ov.get("year"), str) else auto_year
+    poster = ov.get("poster", "").strip() if isinstance(ov.get("poster"), str) else ""
+    return (title or auto_title), year, poster
+
+
+def _resize_imdb_poster(url: str, width: int = 360) -> str:
+    if not url:
+        return ""
+    if "media-amazon.com/images/" in url:
+        return re.sub(r"\._V1_.*?\.(jpg|jpeg|png)$", f"._V1_UX{width}_.\\1", url, flags=re.IGNORECASE)
+    return url
+
+
+def _score_poster_candidate(query_title: str, query_year: str, cand_title: str, cand_year: str, qid: str = "movie") -> float:
+    score = 0.0
+    ql = (qid or "").lower()
+    if ql in ("movie", "tvmovie"):
+        score += 55.0
+    elif ql == "video":
+        score += 20.0
+    elif ql in ("tvseries", "tvminiseries", "short", "videogame", "podcastseries", "podcastepisode", "tvepisode"):
+        score -= 35.0
+
+    nq = _norm_title(query_title)
+    nc = _norm_title(cand_title)
+    nq_no_the = re.sub(r"^the\s+", "", nq)
+    nc_no_the = re.sub(r"^the\s+", "", nc)
+
+    if nq and nc:
+        if nq == nc or (nq_no_the and nq_no_the == nc_no_the):
+            score += 50.0
+        elif nc.startswith(nq) or nq.startswith(nc):
+            score += 26.0
+        else:
+            q_toks = set(nq.split())
+            c_toks = set(nc.split())
+            overlap = len(q_toks & c_toks)
+            if q_toks:
+                score += 28.0 * (overlap / len(q_toks))
+                extra = len(c_toks - q_toks)
+                score -= min(18.0, extra * 4.5)
+
+    qy = (query_year or "").strip()
+    cy = (cand_year or "").strip()
+    if qy.isdigit() and cy.isdigit():
+        diff = abs(int(qy) - int(cy))
+        if diff == 0:
+            score += 40.0
+        elif diff == 1:
+            score += 18.0
+        elif diff <= 3:
+            score -= 8.0
+        else:
+            score -= 28.0
+    elif not qy and cy.isdigit():
+        # Slight tiebreaker toward recognizable feature releases
+        score += 2.0
+
+    return score
+
+
+def _http_get_json(url: str, headers: dict | None = None, timeout: float = 8.0):
+    hdrs = {"User-Agent": "Mozilla/5.0 (compatible; gwatch/1.0)", "Accept": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def _search_tmdb_posters(title: str, year: str = "", limit: int = 8) -> list[dict]:
+    if not TMDB_API_KEY or not title:
+        return []
+    headers = {}
+    base_params = {"query": title, "include_adult": "false"}
+    if year and year.isdigit():
+        base_params["year"] = year
+    if len(TMDB_API_KEY) > 40 and "." in TMDB_API_KEY:
+        headers["Authorization"] = f"Bearer {TMDB_API_KEY}"
+    else:
+        base_params["api_key"] = TMDB_API_KEY
+
+    def _run(params: dict) -> list[dict]:
+        url = "https://api.themoviedb.org/3/search/movie?" + urllib.parse.urlencode(params)
+        data = _http_get_json(url, headers=headers, timeout=8.0)
+        out = []
+        for item in (data.get("results") or []):
+            pp = item.get("poster_path")
+            if not pp:
+                continue
+            cand_title = str(item.get("title") or item.get("original_title") or "").strip()
+            rel = str(item.get("release_date") or "")
+            cand_year = rel[:4] if len(rel) >= 4 and rel[:4].isdigit() else ""
+            out.append({
+                "posterUrl": f"https://image.tmdb.org/t/p/w342{pp}",
+                "title": cand_title,
+                "year": cand_year,
+                "source": "TMDB",
+                "score": _score_poster_candidate(title, year, cand_title, cand_year, "movie") + 10.0,
+            })
+        return out
+
+    try:
+        hits = _run(base_params)
+        if not hits and "year" in base_params:
+            base_params.pop("year", None)
+            hits = _run(base_params)
+        hits.sort(key=lambda x: x["score"], reverse=True)
+        return hits[:limit]
+    except Exception:
+        return []
+
+
+def _search_imdb_posters(title: str, year: str = "", limit: int = 8) -> list[dict]:
+    if not title:
+        return []
+    queries = []
+    q_with_year = f"{title} {year}".strip() if year else title
+    queries.append(q_with_year)
+    if year:
+        queries.append(title)
+
+    seen_ids = set()
+    results = []
+    for q in queries:
+        try:
+            url = "https://v3.sg.media-imdb.com/suggestion/x/" + urllib.parse.quote(q) + ".json"
+            data = _http_get_json(url, timeout=8.0)
+        except Exception:
+            continue
+
+        for item in (data.get("d") or []):
+            item_id = str(item.get("id") or "")
+            if not item_id.startswith("tt") or item_id in seen_ids:
+                continue
+            img = (item.get("i") or {}).get("imageUrl")
+            if not img:
+                continue
+            seen_ids.add(item_id)
+            cand_title = str(item.get("l") or "").strip()
+            cand_year = str(item.get("y") or "").strip()
+            qid = str(item.get("qid") or "movie")
+            results.append({
+                "posterUrl": _resize_imdb_poster(img, 360),
+                "title": cand_title,
+                "year": cand_year,
+                "source": "IMDb",
+                "imdbId": item_id,
+                "score": _score_poster_candidate(title, year, cand_title, cand_year, qid),
+            })
+
+        # If we already have a strong movie match on the first query, skip the broader second query
+        if results and max(r["score"] for r in results) >= 95.0:
+            break
+
+    results.sort(key=lambda x: x["score"], reverse=True)
+    return results[:limit]
+
+
+def _search_itunes_posters(title: str, year: str = "", limit: int = 8) -> list[dict]:
+    if not title:
+        return []
+    try:
+        params = {"term": title, "media": "movie", "entity": "movie", "limit": str(max(limit, 8))}
+        url = "https://itunes.apple.com/search?" + urllib.parse.urlencode(params)
+        data = _http_get_json(url, timeout=8.0)
+    except Exception:
+        return []
+
+    results = []
+    for item in (data.get("results") or []):
+        art = str(item.get("artworkUrl100") or "").strip()
+        if not art:
+            continue
+        poster_url = art.replace("100x100bb", "400x600bb")
+        cand_title = str(item.get("trackName") or "").strip()
+        rel = str(item.get("releaseDate") or "")
+        cand_year = rel[:4] if len(rel) >= 4 and rel[:4].isdigit() else ""
+        results.append({
+            "posterUrl": poster_url,
+            "title": cand_title,
+            "year": cand_year,
+            "source": "iTunes",
+            "score": _score_poster_candidate(title, year, cand_title, cand_year, "movie"),
+        })
+    results.sort(key=lambda x: x["score"], reverse=True)
+    return results[:limit]
+
+
+def search_posters(title: str, year: str = "", limit: int = 12) -> list[dict]:
+    clean_title = (title or "").strip()
+    clean_year = (year or "").strip()
+    if not clean_title:
+        return []
+
+    combined = []
+    if TMDB_API_KEY:
+        combined.extend(_search_tmdb_posters(clean_title, clean_year, limit=8))
+    combined.extend(_search_imdb_posters(clean_title, clean_year, limit=8))
+    combined.extend(_search_itunes_posters(clean_title, clean_year, limit=6))
+
+    combined.sort(key=lambda x: x["score"], reverse=True)
+    deduped = []
+    seen_urls = set()
+    for item in combined:
+        u = item.get("posterUrl")
+        if not u or u in seen_urls:
+            continue
+        seen_urls.add(u)
+        deduped.append({
+            "posterUrl": u,
+            "title": item.get("title", ""),
+            "year": item.get("year", ""),
+            "source": item.get("source", ""),
+        })
+        if len(deduped) >= limit:
+            break
+    return deduped
+
+
+def lookup_best_poster(title: str, year: str = "") -> dict:
+    clean_title = (title or "").strip()
+    clean_year = (year or "").strip()
+    if not clean_title:
+        return {"posterUrl": None, "ts": int(time.time())}
+
+    candidates = []
+    if TMDB_API_KEY:
+        candidates = _search_tmdb_posters(clean_title, clean_year, limit=5)
+
+    if not candidates:
+        candidates = _search_imdb_posters(clean_title, clean_year, limit=5)
+
+    # Fall back to iTunes if IMDb didn't find a confident movie match
+    if not candidates or candidates[0]["score"] < 45.0:
+        itunes_hits = _search_itunes_posters(clean_title, clean_year, limit=5)
+        if itunes_hits and (not candidates or itunes_hits[0]["score"] > candidates[0]["score"]):
+            candidates = itunes_hits
+
+    if candidates and candidates[0]["score"] >= 20.0:
+        best = candidates[0]
+        return {
+            "posterUrl": best["posterUrl"],
+            "title": best.get("title", ""),
+            "year": best.get("year", ""),
+            "source": best.get("source", ""),
+            "ts": int(time.time()),
+        }
+
+    return {"posterUrl": None, "ts": int(time.time())}
+
+
+POSTER_SEM = threading.Semaphore(4)
+POSTER_RETRY_TTL = 12 * 3600
+
+
+def poster_worker(poster_key: str, title: str, year: str):
+    try:
+        with POSTER_SEM:
+            result = lookup_best_poster(title, year)
+        with POSTER_LOCK:
+            POSTER_CACHE[poster_key] = result
+        save_poster_cache()
+    except Exception:
+        with POSTER_LOCK:
+            POSTER_CACHE[poster_key] = {"posterUrl": None, "ts": int(time.time())}
+    finally:
+        with POSTER_LOCK:
+            POSTER_INFLIGHT.discard(poster_key)
+
+
+def schedule_poster(poster_key: str, title: str, year: str) -> bool:
+    if not title or not poster_key.split("|", 1)[0]:
+        return False
+    now = time.time()
+    with POSTER_LOCK:
+        cached = POSTER_CACHE.get(poster_key)
+        if cached is not None:
+            if cached.get("posterUrl") or (now - float(cached.get("ts") or 0)) < POSTER_RETRY_TTL:
+                return False
+        if poster_key in POSTER_INFLIGHT:
+            return True
+        POSTER_INFLIGHT.add(poster_key)
+    threading.Thread(target=poster_worker, args=(poster_key, title, year), daemon=True).start()
+    return True
+
+
+def resolve_movie_poster(rel_path: str, name: str, is_video: bool) -> tuple[str, str | None, bool]:
+    title, year, ov_poster = resolve_display_py(rel_path, name)
+    pkey = make_poster_key(title, year)
+    if ov_poster:
+        return pkey, ov_poster, False
+    if not is_video:
+        return pkey, None, False
+    with POSTER_LOCK:
+        cached = POSTER_CACHE.get(pkey)
+    if cached and cached.get("posterUrl"):
+        return pkey, cached["posterUrl"], False
+    pending = schedule_poster(pkey, title, year)
+    return pkey, None, pending
 
 
 def find_ffprobe() -> str | None:
@@ -276,6 +665,7 @@ def probe_movie_worker(cache_key: str, rel_path: str):
                 encoding="utf-8",
                 errors="replace",
                 timeout=30,
+                creationflags=NO_WINDOW_FLAGS,
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 meta = parse_ffprobe_data(json.loads(proc.stdout))
@@ -592,6 +982,7 @@ def _scan_windows_rclone(own_pids: set[int]) -> dict:
         encoding="utf-8",
         errors="replace",
         timeout=5,
+        creationflags=NO_WINDOW_FLAGS,
     )
     live_pids = set()
     for row in csv.reader(tl.stdout.splitlines()):
@@ -618,6 +1009,7 @@ def _scan_windows_rclone(own_pids: set[int]) -> dict:
             encoding="utf-8",
             errors="replace",
             timeout=8,
+            creationflags=NO_WINDOW_FLAGS,
         )
         raw = ps.stdout.strip()
         if raw:
@@ -657,6 +1049,7 @@ def _scan_posix_rclone(own_pids: set[int]) -> dict:
         encoding="utf-8",
         errors="replace",
         timeout=5,
+        creationflags=NO_WINDOW_FLAGS,
     )
     results = {}
     now = time.time()
@@ -721,6 +1114,7 @@ def stop_external_transfer(pid: int) -> tuple[bool, str]:
                 ["taskkill", "/PID", str(pid), "/T", "/F"],
                 capture_output=True,
                 timeout=5,
+                creationflags=NO_WINDOW_FLAGS,
             )
         else:
             os.kill(pid, signal.SIGTERM)
@@ -796,6 +1190,7 @@ def run_copyurl_job(job_id: str, url: str, filename: str, dest: str, cookie: str
             text=True,
             encoding="utf-8",
             errors="replace",
+            creationflags=NO_WINDOW_FLAGS,
         )
         with JOBS_LOCK:
             job = JOBS.get(job_id)
@@ -903,6 +1298,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
     max-width: 960px;
     margin: 0 auto;
     padding: 32px 20px 64px;
+    transition: max-width 0.18s ease;
+  }
+
+  .container.view-grid {
+    max-width: 1120px;
   }
 
   /* Header */
@@ -1027,6 +1427,42 @@ HTML_PAGE = r"""<!DOCTYPE html>
     background: var(--accent-hover);
     border-color: rgba(165, 180, 252, 0.55);
     color: #fff;
+  }
+
+  .btn-danger {
+    background: #dc2626;
+    border-color: rgba(248, 113, 113, 0.45);
+    color: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  }
+
+  .btn-danger:hover {
+    background: #b91c1c;
+    border-color: rgba(252, 165, 165, 0.55);
+    color: #fff;
+  }
+
+  .confirm-target {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+  }
+
+  .confirm-target strong {
+    display: block;
+    color: var(--text);
+    font-weight: 550;
+    word-break: break-all;
+  }
+
+  .confirm-target span {
+    display: block;
+    margin-top: 3px;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
   }
 
   .btn-icon {
@@ -1529,21 +1965,43 @@ HTML_PAGE = r"""<!DOCTYPE html>
     flex-shrink: 0;
   }
 
-  /* Compact Live Transfer Strip (shown when drawer is closed) */
-  .live-bar {
+  /* Standalone Transfers Box (compact bar + expandable details) */
+  .transfers-box {
     display: none;
+    margin-bottom: 16px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  .transfers-box.visible { display: block; }
+
+  .live-bar-head {
+    display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
     padding: 9px 12px 9px 14px;
-    margin-bottom: 16px;
-    background: var(--surface);
-    border: 1px solid var(--border-strong);
-    border-radius: 11px;
     font-size: 12.5px;
   }
 
-  .live-bar.visible { display: flex; }
+  .transfers-box.expanded .live-bar-head {
+    border-bottom: 1px solid var(--divider);
+  }
+
+  .transfers-body {
+    display: none;
+    padding: 10px 12px 12px;
+  }
+
+  .transfers-box.expanded .transfers-body {
+    display: block;
+  }
+
+  .transfers-body .jobs-list {
+    margin-top: 0;
+  }
 
   .live-bar-info {
     display: flex;
@@ -1563,6 +2021,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
     flex-shrink: 0;
   }
 
+  .live-dot.idle {
+    background: var(--green);
+    box-shadow: none;
+    animation: none;
+  }
+
   .live-bar-title {
     color: var(--text);
     font-weight: 550;
@@ -1576,6 +2040,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     font-size: 11.5px;
     white-space: nowrap;
     flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
   }
 
   .live-bar-actions {
@@ -1850,12 +2315,66 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .sort-select:focus-visible { border-color: var(--accent-border); }
   .sort-select option { background: #141720; color: var(--text); }
 
-  /* Unified Movie List */
+  /* View Mode Segmented Toggle */
+  .view-toggle {
+    display: inline-flex;
+    align-items: center;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .view-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    width: 26px;
+    height: 22px;
+    border-radius: 5px;
+    padding: 0;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+
+  .view-btn:hover {
+    color: var(--text-2);
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .view-btn.active {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text);
+  }
+
+  /* Unified Movie List & Poster Thumbnails */
   .movie-sheet {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     overflow: hidden;
+  }
+
+  .movie-sheet.is-grid {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    overflow: visible;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+    gap: 18px 16px;
+  }
+
+  .movie-sheet.is-grid > .empty {
+    grid-column: 1 / -1;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
   }
 
   .movie-row {
@@ -1870,8 +2389,419 @@ HTML_PAGE = r"""<!DOCTYPE html>
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
-    padding: 13px 16px;
+    gap: 14px;
+    padding: 11px 16px;
+  }
+
+  .movie-thumb {
+    width: 40px;
+    height: 60px;
+    border-radius: 6px;
+    flex-shrink: 0;
+    overflow: hidden;
+    position: relative;
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    display: grid;
+    place-items: center;
+    color: #4b546b;
+  }
+
+  .movie-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: opacity 0.2s ease;
+  }
+
+  .movie-thumb.is-loading::after,
+  .card-poster.is-loading::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(255,255,255,0.02) 25%, rgba(255,255,255,0.07) 50%, rgba(255,255,255,0.02) 75%);
+    background-size: 200% 100%;
+    animation: shimmer 1.4s ease-in-out infinite;
+  }
+
+  .poster-fallback {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    height: 100%;
+    padding: 8px;
+    text-align: center;
+    color: #555f78;
+    background:
+      radial-gradient(circle at 50% 25%, rgba(99, 102, 241, 0.12), transparent 68%),
+      linear-gradient(160deg, #151925, #0e1018);
+  }
+
+  .poster-fallback-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-2);
+    line-height: 1.3;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* Grid Poster Wall Cards */
+  .movie-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    cursor: pointer;
+    position: relative;
+  }
+
+  .card-poster {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 2 / 3;
+    border-radius: 11px;
+    overflow: hidden;
+    background: #12151f;
+    border: 1px solid var(--border);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
+    transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+  }
+
+  .movie-card:hover .card-poster {
+    border-color: var(--border-strong);
+    transform: translateY(-2px);
+    box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
+  }
+
+  .movie-card.selected .card-poster {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.45), 0 12px 28px rgba(0, 0, 0, 0.5);
+  }
+
+  .card-poster img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform 0.25s ease, filter 0.2s ease;
+  }
+
+  .movie-card:hover .card-poster img {
+    transform: scale(1.03);
+  }
+
+  .card-badges {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    right: 40px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .card-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 6px;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.02em;
+    background: rgba(9, 10, 15, 0.76);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #e5e7eb;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+
+  .card-pill.uhd {
+    background: rgba(49, 46, 129, 0.78);
+    border-color: rgba(129, 140, 248, 0.45);
+    color: #e0e7ff;
+  }
+
+  .card-pill.dv {
+    background: rgba(88, 28, 135, 0.78);
+    border-color: rgba(192, 132, 252, 0.45);
+    color: #f3e8ff;
+  }
+
+  .card-pill.hdr {
+    background: rgba(120, 53, 15, 0.78);
+    border-color: rgba(251, 191, 36, 0.45);
+    color: #fef3c7;
+  }
+
+  .card-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(9, 10, 15, 0.45) 0%, rgba(9, 10, 15, 0.15) 45%, rgba(9, 10, 15, 0.78) 100%);
+    opacity: 0;
+    transition: opacity 0.16s ease;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 3;
+  }
+
+  .movie-card:hover .card-scrim,
+  .movie-card.selected .card-scrim,
+  .movie-card:focus-within .card-scrim {
+    opacity: 1;
+  }
+
+  .card-play-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 999px;
+    border: 1px solid rgba(199, 210, 254, 0.5);
+    background: rgba(99, 102, 241, 0.92);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    transition: transform 0.14s ease, background 0.14s ease;
+    padding-left: 2px;
+  }
+
+  .card-play-btn:hover {
+    background: var(--accent-hover);
+    transform: scale(1.07);
+  }
+
+  .card-play-btn.launching {
+    opacity: 0.75;
+    pointer-events: none;
+  }
+
+  .card-top-actions {
+    position: absolute;
+    top: 7px;
+    right: 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    z-index: 4;
+  }
+
+  .card-action-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(9, 10, 15, 0.76);
+    color: var(--text-2);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+
+  .card-action-btn:hover {
+    background: rgba(23, 27, 38, 0.96);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #fff;
+  }
+
+  .card-action-btn.copied {
+    color: var(--green);
+    border-color: rgba(52, 211, 153, 0.4);
+  }
+
+  .card-details-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(11, 13, 20, 0.95);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    z-index: 5;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    overflow-y: auto;
+    font-size: 11px;
+  }
+
+  .card-details-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--text);
+    font-weight: 600;
+    font-size: 12px;
+    padding-bottom: 5px;
+    border-bottom: 1px solid var(--divider);
+  }
+
+  .card-details-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .card-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 0 2px;
+    min-width: 0;
+  }
+
+  .card-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .card-sub {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Edit Modal Poster Picker */
+  .poster-edit-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .poster-edit-preview {
+    width: 56px;
+    height: 84px;
+    border-radius: 7px;
+    flex-shrink: 0;
+    overflow: hidden;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+  }
+
+  .poster-edit-preview img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .poster-edit-controls {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .poster-url-row {
+    display: flex;
+    gap: 6px;
+  }
+
+  .poster-url-row input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .poster-picker {
+    display: none;
+    margin-top: 4px;
+    padding: 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+  }
+
+  .poster-picker.open { display: block; }
+
+  .poster-picker-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
+    gap: 8px;
+    max-height: 210px;
+    overflow-y: auto;
+    padding: 2px;
+  }
+
+  .poster-choice {
+    appearance: none;
+    border: 1.5px solid transparent;
+    background: var(--surface);
+    border-radius: 7px;
+    padding: 0;
+    overflow: hidden;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+    transition: border-color 0.14s ease, transform 0.12s ease;
+  }
+
+  .poster-choice:hover {
+    border-color: var(--border-strong);
+    transform: translateY(-1px);
+  }
+
+  .poster-choice.active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.28);
+  }
+
+  .poster-choice img {
+    width: 100%;
+    aspect-ratio: 2 / 3;
+    object-fit: cover;
+    display: block;
+    background: #141720;
+  }
+
+  .poster-choice-meta {
+    padding: 4px 5px;
+    font-size: 10px;
+    line-height: 1.25;
+    color: var(--text-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .poster-picker-status {
+    font-size: 12px;
+    color: var(--muted);
+    text-align: center;
+    padding: 12px 6px;
   }
 
   .movie-row:hover { background: var(--surface-hover); }
@@ -2129,7 +3059,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   @media (max-width: 640px) {
     .container { padding: 20px 14px 48px; }
-    .movie-row-main { padding: 12px 13px; gap: 10px; }
+    .movie-row-main { padding: 10px 12px; gap: 10px; }
+    .movie-thumb { width: 34px; height: 51px; }
+    .movie-sheet.is-grid { grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 14px 11px; }
     .movie-numbers { display: none; }
     .movie-inline-stats { display: block; width: 100%; margin-top: 2px; }
     .movie-actions { gap: 2px; }
@@ -2289,7 +3221,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <button class="btn" id="toggleAddBtn" type="button" title="Add movie from direct URL (N)">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
         <span>Add URL</span>
-        <span class="job-pill-count" id="activeJobsBadge" style="display:none">0</span>
       </button>
       <button class="btn" id="refreshBtn" type="button" title="Refresh library">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
@@ -2298,21 +3229,26 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </div>
   </header>
 
-  <div class="live-bar" id="liveTransferBar" role="status" aria-live="polite">
-    <div class="live-bar-info">
-      <span class="live-dot"></span>
-      <span class="job-ext-pill" id="liveBarExtPill" style="display:none;">CLI</span>
-      <span class="live-bar-title" id="liveBarTitle"></span>
-      <span class="live-bar-sub" id="liveBarSub"></span>
+  <section class="transfers-box" id="transfersBox" role="status" aria-live="polite">
+    <div class="live-bar-head">
+      <div class="live-bar-info">
+        <span class="live-dot" id="liveBarDot"></span>
+        <span class="job-ext-pill" id="liveBarExtPill" style="display:none;">CLI</span>
+        <span class="live-bar-title" id="liveBarTitle"></span>
+        <span class="live-bar-sub" id="liveBarSub"></span>
+      </div>
+      <div class="live-bar-actions">
+        <button class="btn" id="liveBarToggleBtn" type="button" style="height:24px; padding:0 9px; font-size:11px;">Details</button>
+        <button class="btn-stop" id="liveBarStopBtn" type="button" title="Stop active transfer">
+          <svg width="9" height="9" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
+          <span>Stop</span>
+        </button>
+      </div>
     </div>
-    <div class="live-bar-actions">
-      <button class="btn" id="liveBarOpenBtn" type="button" style="height:24px; padding:0 9px; font-size:11px;">Details</button>
-      <button class="btn-stop" id="liveBarStopBtn" type="button" title="Stop active transfer">
-        <svg width="9" height="9" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
-        <span>Stop</span>
-      </button>
+    <div class="transfers-body">
+      <div class="jobs-list" id="jobsList"></div>
     </div>
-  </div>
+  </section>
 
   <section class="add-drawer" id="addDrawer" aria-hidden="true">
     <div class="add-drawer-inner">
@@ -2367,7 +3303,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
             <input id="cookieInput" type="text" placeholder="session=..." />
           </div>
         </div>
-        <div class="jobs-list" id="jobsList"></div>
       </div>
     </div>
   </section>
@@ -2399,6 +3334,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <option value="duration">Runtime</option>
         </select>
       </label>
+      <div class="view-toggle" role="group" aria-label="View mode">
+        <button class="view-btn active" id="viewListBtn" type="button" data-view="list" title="List view (V)" aria-label="List view">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+        </button>
+        <button class="view-btn" id="viewGridBtn" type="button" data-view="grid" title="Poster wall view (V)" aria-label="Poster wall view">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+        </button>
+      </div>
     </div>
   </div>
 
@@ -2410,6 +3353,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <span><kbd>↑↓</kbd> Navigate</span>
       <span><kbd>Enter</kbd> Play</span>
       <span><kbd>E</kbd> Edit</span>
+      <span><kbd>V</kbd> View</span>
       <span><kbd>N</kbd> Add URL</span>
     </div>
     <div class="endpoint-info" id="endpointInfo">0 GB local disk</div>
@@ -2419,7 +3363,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <div class="modal-backdrop" id="editModalBackdrop" aria-hidden="true">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="editModalHeading">
     <div class="modal-head">
-      <h3 id="editModalHeading">Edit movie names</h3>
+      <h3 id="editModalHeading">Edit movie</h3>
       <button class="btn btn-icon" id="closeEditModalBtn" type="button" title="Close (Esc)" aria-label="Close" style="opacity:1;">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
@@ -2439,6 +3383,26 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <div class="field">
         <div class="field-label-row">
+          <label for="editPosterInput">Movie poster</label>
+          <button class="link-btn" id="resetPosterBtn" type="button" style="display:none;">Reset to auto</button>
+        </div>
+        <div class="poster-edit-row">
+          <div class="poster-edit-preview" id="editPosterPreview"></div>
+          <div class="poster-edit-controls">
+            <div class="poster-url-row">
+              <input id="editPosterInput" type="url" placeholder="Auto-fetched (or paste custom image URL)" autocomplete="off" spellcheck="false" />
+              <button class="btn" id="findPostersBtn" type="button" style="flex-shrink:0;">Find posters</button>
+            </div>
+            <span class="field-hint" id="editPosterHint">Automatically matched from title &amp; year. Search or paste any URL to override.</span>
+          </div>
+        </div>
+        <div class="poster-picker" id="posterPicker">
+          <div class="poster-picker-grid" id="posterPickerGrid"></div>
+        </div>
+      </div>
+
+      <div class="field">
+        <div class="field-label-row">
           <label for="editRawInput">Raw filename on Google Drive</label>
           <span class="rename-badge" id="editRenameNotice">Renames on Drive</span>
         </div>
@@ -2452,6 +3416,28 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="modal-foot">
       <button class="btn" id="cancelEditBtn" type="button">Cancel</button>
       <button class="btn btn-primary" id="saveEditBtn" type="button">Save changes</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="stopModalBackdrop" aria-hidden="true">
+  <div class="modal" style="max-width:440px;" role="dialog" aria-modal="true" aria-labelledby="stopModalHeading">
+    <div class="modal-head">
+      <h3 id="stopModalHeading">Stop transfer?</h3>
+      <button class="btn btn-icon" id="closeStopModalBtn" type="button" title="Close (Esc)" aria-label="Close" style="opacity:1;">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body" style="gap:12px;">
+      <div class="confirm-target">
+        <strong id="stopTargetName"></strong>
+        <span id="stopTargetMeta"></span>
+      </div>
+      <span class="field-hint" id="stopModalHint">Stopping an active upload terminates the rclone process and discards progress so far.</span>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="cancelStopBtn" type="button">Keep running</button>
+      <button class="btn btn-danger" id="confirmStopBtn" type="button">Stop transfer</button>
     </div>
   </div>
 </div>
@@ -2484,6 +3470,8 @@ let lastRunningJobs = 0;
 let pendingUrl = "";
 let editingMovie = null;
 let editDisplayTouched = false;
+let editPosterTouched = false;
+let viewMode = localStorage.getItem("gwatch.view") === "grid" ? "grid" : "list";
 
 const $ = (id) => document.getElementById(id);
 
@@ -2491,6 +3479,18 @@ const savedSort = localStorage.getItem("gwatch.sort");
 if (savedSort && ["title", "recent", "size", "duration"].includes(savedSort)) {
   $("sortSelect").value = savedSort;
 }
+
+function setViewMode(mode, rerender = true) {
+  viewMode = mode === "grid" ? "grid" : "list";
+  localStorage.setItem("gwatch.view", viewMode);
+  document.querySelector(".container").classList.toggle("view-grid", viewMode === "grid");
+  $("movieList").classList.toggle("is-grid", viewMode === "grid");
+  $("viewListBtn").classList.toggle("active", viewMode === "list");
+  $("viewGridBtn").classList.toggle("active", viewMode === "grid");
+  if (rerender && allMovies.length) renderMovies();
+}
+
+setViewMode(viewMode, false);
 
 function showToast(msg, tone = "info") {
   const t = $("toast");
@@ -2670,15 +3670,28 @@ function getFilteredMovies() {
 }
 
 function renderSkeleton() {
+  if (viewMode === "grid") {
+    $("movieList").innerHTML = Array.from({ length: 10 }, () => `
+      <div class="movie-card" style="pointer-events:none;">
+        <div class="card-poster is-loading"></div>
+        <div class="skel" style="height:14px; width:78%; margin-top:2px;"></div>
+        <div class="skel" style="height:11px; width:48%;"></div>
+      </div>
+    `).join("");
+    return;
+  }
   const widths = [34, 48, 28, 42, 36, 44];
   $("movieList").innerHTML = widths.map((w) => `
     <div class="skeleton-row">
-      <div style="flex:1; display:flex; flex-direction:column; gap:8px;">
-        <div class="skel" style="height:15px; width:${w}%;"></div>
-        <div style="display:flex; gap:6px;">
-          <div class="skel" style="height:18px; width:34px;"></div>
-          <div class="skel" style="height:18px; width:64px;"></div>
-          <div class="skel" style="height:18px; width:90px;"></div>
+      <div style="display:flex; align-items:center; gap:14px; flex:1;">
+        <div class="skel" style="width:40px; height:60px; border-radius:6px; flex-shrink:0;"></div>
+        <div style="flex:1; display:flex; flex-direction:column; gap:8px;">
+          <div class="skel" style="height:15px; width:${w}%;"></div>
+          <div style="display:flex; gap:6px;">
+            <div class="skel" style="height:18px; width:34px;"></div>
+            <div class="skel" style="height:18px; width:64px;"></div>
+            <div class="skel" style="height:18px; width:90px;"></div>
+          </div>
         </div>
       </div>
       <div style="display:flex; align-items:center; gap:12px;">
@@ -2693,9 +3706,32 @@ function resolveDisplay(m) {
   const auto = parseTitle(m.name);
   const ov = m.override || null;
   if (!ov) return { title: auto.title, year: auto.year, isCustom: false, auto };
-  const title = (typeof ov.title === "string" && ov.title.trim()) ? ov.title.trim() : auto.title;
-  const year = (typeof ov.year === "string") ? (ov.year.trim() || null) : auto.year;
-  return { title, year, isCustom: true, auto };
+  const hasTitle = typeof ov.title === "string" && ov.title.trim().length > 0;
+  const hasYear = typeof ov.year === "string";
+  const title = hasTitle ? ov.title.trim() : auto.title;
+  const year = hasYear ? (ov.year.trim() || null) : auto.year;
+  return { title, year, isCustom: hasTitle || hasYear, auto };
+}
+
+function handlePosterError(imgEl) {
+  const fallback = imgEl.nextElementSibling;
+  imgEl.style.display = "none";
+  if (fallback) fallback.style.display = "flex";
+}
+
+function renderCardPills(m) {
+  const meta = m.meta;
+  if (!meta || meta.error) return "";
+  const pills = [];
+  if (meta.resolution) {
+    pills.push(`<span class="card-pill ${meta.resolution === "4K" ? "uhd" : ""}">${escapeHtml(meta.resolution)}</span>`);
+  }
+  if (meta.hdr && meta.hdr !== "SDR") {
+    const cls = isDv(m) ? "dv" : "hdr";
+    const shortHdr = meta.hdr.includes("DV") ? "DV" : meta.hdr;
+    pills.push(`<span class="card-pill ${cls}" title="${escapeHtml(meta.hdr)}">${escapeHtml(shortHdr)}</span>`);
+  }
+  return pills.join("");
 }
 
 function summarizeUrl(rawUrl) {
@@ -2777,6 +3813,63 @@ function renderMovies() {
     return;
   }
 
+  if (viewMode === "grid") {
+    list.innerHTML = filtered.map((m, idx) => {
+      const { title, year } = m._parsed;
+      const dur = m.meta && m.meta.duration ? formatDuration(m.meta.duration) : "";
+      const sizeText = humanSize(m.size);
+      const isExpanded = expandedPath === m.path;
+      const isSelected = selectedIdx === idx;
+      const streamUrl = `${streamBase}/${m.path.split("/").map(encodeURIComponent).join("/")}`;
+      const playTitle = hasMpv ? "Play in mpv" : "Play";
+      const subParts = [year, dur, sizeText].filter(Boolean);
+      const posterHtml = m.poster
+        ? `<img src="${escapeHtml(m.poster)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="handlePosterError(this)" />
+           <div class="poster-fallback" style="display:none;">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(title)}</span></div>`
+        : (m.posterPending
+          ? ""
+          : `<div class="poster-fallback">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(title)}</span></div>`);
+
+      const detailsOverlay = isExpanded ? `
+        <div class="card-details-overlay" data-no-select="1">
+          <div class="card-details-head">
+            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(title)}</span>
+            <button class="url-chip-btn" type="button" data-action="details" data-idx="${idx}" title="Close details" aria-label="Close details">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+          ${m.meta && !m.meta.error ? `<div class="movie-specs" style="margin-top:0;">${renderBadges(m)}</div>` : ""}
+          <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(m.path)}</span></div>
+          <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(m.modTime))}</span></div>
+          <div class="card-details-field"><span class="details-k">Stream</span><span class="details-v">${escapeHtml(streamUrl)}</span></div>
+        </div>` : "";
+
+      return `
+        <div class="movie-card ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}">
+          <div class="card-poster ${!m.poster && m.posterPending ? "is-loading" : ""}">
+            ${posterHtml}
+            <div class="card-badges">${renderCardPills(m)}</div>
+            <div class="card-scrim">
+              <div class="card-top-actions">
+                <button class="card-action-btn" type="button" data-action="edit" data-idx="${idx}" title="Edit title, poster & filename (E)" aria-label="Edit movie">${ICONS.edit}</button>
+                <button class="card-action-btn" type="button" data-action="copy" data-idx="${idx}" title="Copy stream URL" aria-label="Copy stream URL">${ICONS.copy}</button>
+                <button class="card-action-btn" type="button" data-action="details" data-idx="${idx}" title="File details" aria-label="File details">${ICONS.info}</button>
+              </div>
+              <button class="card-play-btn" type="button" data-action="play" data-idx="${idx}" title="${playTitle}" aria-label="${playTitle}">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>
+              </button>
+            </div>
+            ${detailsOverlay}
+          </div>
+          <div class="card-meta">
+            <div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+            <div class="card-sub">${escapeHtml(subParts.join(" · "))}</div>
+          </div>
+        </div>`;
+    }).join("");
+    return;
+  }
+
   list.innerHTML = filtered.map((m, idx) => {
     const { title, year } = m._parsed;
     const yearHtml = year ? `<span class="movie-year">${escapeHtml(year)}</span>` : "";
@@ -2789,10 +3882,15 @@ function renderMovies() {
     const isSelected = selectedIdx === idx;
     const streamUrl = `${streamBase}/${m.path.split("/").map(encodeURIComponent).join("/")}`;
     const playTitle = hasMpv ? "Play in mpv" : "Play";
+    const thumbHtml = m.poster
+      ? `<img src="${escapeHtml(m.poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="handlePosterError(this)" />
+         <div class="poster-fallback" style="display:none; padding:0;">${ICONS.film}</div>`
+      : (m.posterPending ? "" : `${ICONS.film}`);
 
     return `
       <div class="movie-row ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}">
         <div class="movie-row-main">
+          <div class="movie-thumb ${!m.poster && m.posterPending ? "is-loading" : ""}">${thumbHtml}</div>
           <div class="movie-info">
             <div class="movie-title-line">
               <div class="movie-title" title="${escapeHtml(m.path)}">${escapeHtml(title)}</div>
@@ -2813,7 +3911,7 @@ function renderMovies() {
               <button class="btn btn-icon ${isExpanded ? "is-active" : ""}" type="button" data-action="details" data-idx="${idx}" title="File details" aria-label="File details" aria-expanded="${isExpanded}">
                 ${ICONS.info}
               </button>
-              <button class="btn btn-icon" type="button" data-action="edit" data-idx="${idx}" title="Edit display & raw name (E)" aria-label="Edit names">
+              <button class="btn btn-icon" type="button" data-action="edit" data-idx="${idx}" title="Edit title, poster & filename (E)" aria-label="Edit movie">
                 ${ICONS.edit}
               </button>
               <button class="btn btn-icon" type="button" data-action="copy" data-idx="${idx}" title="Copy stream URL" aria-label="Copy stream URL">
@@ -2845,7 +3943,6 @@ function setAddDrawer(open) {
   drawer.classList.toggle("open", open);
   drawer.setAttribute("aria-hidden", String(!open));
   $("toggleAddBtn").classList.toggle("is-active", open);
-  updateLiveBar(window._activeJobs || []);
   if (open && !$("urlFieldBox").classList.contains("has-chip")) {
     setTimeout(() => $("urlInput").focus(), 60);
   }
@@ -2872,17 +3969,89 @@ function updateEditModalHints() {
     : "Auto-parsed from filename. Edit to customize how it appears in gwatch.";
 }
 
+function renderEditPosterPreview(url) {
+  const box = $("editPosterPreview");
+  const clean = (url || "").trim();
+  if (clean && /^https?:\/\//i.test(clean)) {
+    box.innerHTML = `<img src="${escapeHtml(clean)}" alt="Poster preview" referrerpolicy="no-referrer" onerror="this.parentElement.innerHTML = ICONS.film" />`;
+  } else {
+    box.innerHTML = ICONS.film;
+  }
+}
+
+function updateEditPosterHints() {
+  if (!editingMovie) return;
+  const customVal = $("editPosterInput").value.trim();
+  const hasCustom = editPosterTouched && Boolean(customVal);
+  $("resetPosterBtn").style.display = hasCustom ? "" : "none";
+  $("editPosterHint").textContent = hasCustom
+    ? "Custom poster override active."
+    : "Automatically matched from title & year. Search or paste any URL to override.";
+  renderEditPosterPreview(hasCustom ? customVal : (editingMovie.poster || ""));
+
+  // Sync active highlight in poster picker if open
+  $("posterPickerGrid").querySelectorAll(".poster-choice").forEach((el) => {
+    el.classList.toggle("active", Boolean(customVal) && el.dataset.url === customVal);
+  });
+}
+
+async function searchPostersForModal() {
+  const title = $("editTitleInput").value.trim() || (editingMovie ? editingMovie._parsed.title : "");
+  const year = $("editYearInput").value.trim();
+  if (!title) {
+    showToast("Enter a movie title first", "err");
+    return;
+  }
+  const picker = $("posterPicker");
+  const grid = $("posterPickerGrid");
+  const btn = $("findPostersBtn");
+  picker.classList.add("open");
+  grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">Searching IMDb &amp; iTunes…</div>`;
+  btn.disabled = true;
+  try {
+    const qs = new URLSearchParams({ q: title, year });
+    const res = await fetch(`/api/posters/search?${qs.toString()}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Poster search failed");
+    const items = data.results || [];
+    if (!items.length) {
+      grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">No posters found for "${escapeHtml(title)}". Try tweaking the title or pasting an image URL.</div>`;
+      return;
+    }
+    const currentUrl = $("editPosterInput").value.trim();
+    grid.innerHTML = items.map((item) => {
+      const label = [item.title, item.year].filter(Boolean).join(" · ");
+      const isAct = currentUrl && currentUrl === item.posterUrl;
+      return `
+        <button class="poster-choice ${isAct ? "active" : ""}" type="button" data-url="${escapeHtml(item.posterUrl)}" title="${escapeHtml(label)} (${escapeHtml(item.source || "")})">
+          <img src="${escapeHtml(item.posterUrl)}" alt="${escapeHtml(item.title || "")}" loading="lazy" referrerpolicy="no-referrer" />
+          <div class="poster-choice-meta">${escapeHtml(item.year || item.source || "")} ${escapeHtml(item.title || "")}</div>
+        </button>`;
+    }).join("");
+  } catch (err) {
+    grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">${escapeHtml(err.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 function openEditModal(movie) {
   editingMovie = movie;
   const display = resolveDisplay(movie);
   editDisplayTouched = display.isCustom;
+  const ovPoster = (movie.override && typeof movie.override.poster === "string") ? movie.override.poster.trim() : "";
+  editPosterTouched = Boolean(ovPoster);
 
   const folder = movie.path.includes("/") ? movie.path.slice(0, movie.path.lastIndexOf("/") + 1) : "";
   $("editFolderPrefix").textContent = folder;
   $("editRawInput").value = movie.name;
   $("editTitleInput").value = display.title;
   $("editYearInput").value = display.year || "";
+  $("editPosterInput").value = ovPoster;
+  $("posterPicker").classList.remove("open");
+  $("posterPickerGrid").innerHTML = "";
   updateEditModalHints();
+  updateEditPosterHints();
 
   const backdrop = $("editModalBackdrop");
   backdrop.classList.add("open");
@@ -2914,11 +4083,19 @@ async function saveEditModal() {
     return;
   }
 
+  const posterVal = $("editPosterInput").value.trim();
+  if (editPosterTouched && posterVal && !/^https?:\/\//i.test(posterVal)) {
+    showToast("Poster URL must start with http:// or https://", "err");
+    $("editPosterInput").focus();
+    return;
+  }
+
   const auto = parseTitle(newName);
   const titleVal = $("editTitleInput").value.trim();
   const yearVal = $("editYearInput").value.trim();
   const rawChanged = newName !== editingMovie.name;
   const shouldClearDisplay = !editDisplayTouched || (titleVal === auto.title && yearVal === (auto.year || ""));
+  const shouldClearPoster = !editPosterTouched || !posterVal;
 
   const payload = {
     path: editingMovie.path,
@@ -2926,6 +4103,8 @@ async function saveEditModal() {
     clearDisplay: shouldClearDisplay,
     displayTitle: shouldClearDisplay ? "" : (titleVal || auto.title),
     displayYear: shouldClearDisplay ? "" : yearVal,
+    clearPoster: shouldClearPoster,
+    posterUrl: shouldClearPoster ? "" : posterVal,
   };
 
   const saveBtn = $("saveEditBtn");
@@ -2947,18 +4126,53 @@ async function saveEditModal() {
     editingMovie.path = data.path;
     editingMovie.name = data.name;
     editingMovie.override = data.override || null;
+    editingMovie.posterKey = data.posterKey || editingMovie.posterKey;
+    editingMovie.poster = data.poster || null;
+    editingMovie.posterPending = Boolean(data.posterPending);
     editingMovie._parsed = resolveDisplay(editingMovie);
     if (expandedPath === oldPath) expandedPath = data.path;
 
     closeEditModal();
     renderMovies();
-    showToast(rawChanged ? "Renamed on Google Drive" : "Display name updated", "ok");
+    if (data.posterPending) {
+      setTimeout(pollPosters, 1000);
+    }
+    showToast(rawChanged ? "Renamed on Google Drive" : "Movie updated", "ok");
   } catch (err) {
     showToast(err.message, "err");
   } finally {
     saveBtn.disabled = false;
     saveBtn.textContent = prevText;
   }
+}
+
+async function pollPosters() {
+  clearTimeout(window._posterPollTimer);
+  try {
+    const res = await fetch("/api/posters");
+    const data = await res.json();
+    const cache = data.posters || {};
+    let changed = false;
+    for (const m of allMovies) {
+      const hasCustom = m.override && typeof m.override.poster === "string" && m.override.poster.trim();
+      if (hasCustom) continue;
+      const entry = cache[m.posterKey];
+      if (entry) {
+        const nextUrl = entry.posterUrl || null;
+        if (m.poster !== nextUrl || m.posterPending) {
+          m.poster = nextUrl;
+          m.posterPending = false;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      renderMovies();
+    }
+    if (data.pending > 0) {
+      window._posterPollTimer = setTimeout(pollPosters, 1200);
+    }
+  } catch {}
 }
 
 async function pollMeta() {
@@ -3008,6 +4222,9 @@ async function loadLibrary() {
 
     if (data.pendingProbes > 0) {
       setTimeout(pollMeta, 1200);
+    }
+    if (data.pendingPosters > 0) {
+      setTimeout(pollPosters, 900);
     }
 
     fetch("/api/space").then((r) => r.json()).then((sp) => {
@@ -3147,23 +4364,37 @@ function renderJobBody(j) {
   return `<pre class="job-log">${escapeHtml(j.log || (j.status === "queued" ? "Waiting in queue..." : "Starting transfer..."))}</pre>`;
 }
 
-function updateLiveBar(activeEntries) {
-  const bar = $("liveTransferBar");
-  const drawerOpen = $("addDrawer").classList.contains("open");
-  if (!activeEntries.length || drawerOpen) {
-    bar.classList.remove("visible");
+let transfersExpanded = false;
+
+function setTransfersExpanded(expanded) {
+  transfersExpanded = Boolean(expanded);
+  const box = $("transfersBox");
+  box.classList.toggle("expanded", transfersExpanded);
+  $("liveBarToggleBtn").textContent = transfersExpanded ? "Hide" : "Details";
+  $("liveBarToggleBtn").classList.toggle("is-active", transfersExpanded);
+  const showQuickStop = !transfersExpanded && Boolean(liveBarPrimaryJob);
+  $("liveBarStopBtn").style.display = showQuickStop ? "" : "none";
+}
+
+function updateLiveBar(allEntries, activeEntries) {
+  const box = $("transfersBox");
+  if (!allEntries.length) {
+    box.classList.remove("visible", "expanded");
+    transfersExpanded = false;
     liveBarPrimaryJob = null;
     return;
   }
 
-  const running = activeEntries.find((j) => j.status === "running") || activeEntries[0];
-  liveBarPrimaryJob = running;
-  const info = !running.filename && running.url ? summarizeUrl(running.url) : null;
-  const label = running.filename || (info ? info.label : running.url);
+  const primary = activeEntries.find((j) => j.status === "running") || activeEntries[0] || allEntries[0];
+  const isActive = primary.status === "running" || primary.status === "queued";
+  liveBarPrimaryJob = isActive ? primary : null;
+
+  const info = !primary.filename && primary.url ? summarizeUrl(primary.url) : null;
+  const label = primary.filename || (info ? info.label : primary.url);
 
   const subParts = [];
-  const st = running.stats;
-  if (st) {
+  const st = primary.stats;
+  if (isActive && st) {
     const tilde = st.exact ? "" : "~";
     if (st.percentage != null) subParts.push(`${st.percentage.toFixed(0)}%`);
     else if (st.bytes > 0) subParts.push(`${tilde}${humanSize(st.bytes)}`);
@@ -3171,15 +4402,61 @@ function updateLiveBar(activeEntries) {
     if (st.eta != null) subParts.push(`ETA ${formatTimeShort(st.eta)}`);
     else if (st.elapsed != null) subParts.push(formatTimeShort(st.elapsed));
   } else {
-    subParts.push(running.external ? `PID ${running.pid}` : running.status);
+    subParts.push(primary.external ? `PID ${primary.pid}` : primary.status);
   }
-  if (activeEntries.length > 1) subParts.push(`+${activeEntries.length - 1} more`);
+  if (allEntries.length > 1) subParts.push(`+${allEntries.length - 1} more`);
 
-  $("liveBarExtPill").style.display = running.external ? "" : "none";
+  $("liveBarDot").classList.toggle("idle", !isActive);
+  $("liveBarExtPill").style.display = primary.external ? "" : "none";
   $("liveBarTitle").textContent = label;
-  $("liveBarTitle").title = running.log || label;
+  $("liveBarTitle").title = primary.log || label;
   $("liveBarSub").textContent = subParts.join(" · ");
-  bar.classList.add("visible");
+  box.classList.add("visible");
+  setTransfersExpanded(transfersExpanded);
+}
+
+let pendingStopJob = null;
+
+function openStopConfirm(job) {
+  if (!job) return;
+  pendingStopJob = job;
+  const info = !job.filename && job.url ? summarizeUrl(job.url) : null;
+  const label = job.filename || (info ? info.label : job.url) || job.id;
+  const isQueued = job.status === "queued";
+
+  const metaParts = [];
+  if (job.external) metaParts.push(`External CLI · PID ${job.pid}`);
+  const st = job.stats;
+  if (st) {
+    if (st.percentage != null) metaParts.push(`${st.percentage.toFixed(1)}%`);
+    if (st.bytes != null && st.totalBytes) metaParts.push(`${humanSize(st.bytes)} / ${humanSize(st.totalBytes)}`);
+    if (st.speed > 0) metaParts.push(formatSpeed(st.speed));
+    if (st.eta != null) metaParts.push(`ETA ${formatTimeShort(st.eta)}`);
+  } else if (job.log) {
+    metaParts.push(job.log);
+  }
+
+  $("stopModalHeading").textContent = isQueued ? "Cancel queued transfer?" : "Stop active transfer?";
+  $("stopTargetName").textContent = label;
+  $("stopTargetMeta").textContent = metaParts.join(" · ");
+  $("stopTargetMeta").style.display = metaParts.length ? "" : "none";
+  $("stopModalHint").textContent = isQueued
+    ? "This will remove the transfer from the queue before it starts."
+    : "This will terminate the rclone process immediately and discard upload progress so far.";
+  $("confirmStopBtn").textContent = isQueued ? "Remove from queue" : "Stop transfer";
+  $("cancelStopBtn").textContent = isQueued ? "Keep queued" : "Keep running";
+
+  const backdrop = $("stopModalBackdrop");
+  backdrop.classList.add("open");
+  backdrop.setAttribute("aria-hidden", "false");
+  setTimeout(() => $("cancelStopBtn").focus(), 40);
+}
+
+function closeStopConfirm() {
+  pendingStopJob = null;
+  const backdrop = $("stopModalBackdrop");
+  backdrop.classList.remove("open");
+  backdrop.setAttribute("aria-hidden", "true");
 }
 
 async function cancelTransferJob(jobId, btnEl) {
@@ -3196,6 +4473,7 @@ async function cancelTransferJob(jobId, btnEl) {
     pollJobs();
   } catch (err) {
     showToast(err.message, "err");
+  } finally {
     if (btnEl) btnEl.disabled = false;
   }
 }
@@ -3220,16 +4498,9 @@ async function pollJobs() {
     }
     lastExtPids = currentExtPids;
 
-    const badge = $("activeJobsBadge");
-    if (activeCount > 0) {
-      badge.textContent = String(activeCount);
-      badge.style.display = "inline-flex";
-    } else {
-      badge.style.display = "none";
-    }
-
+    window._allJobsById = jobs;
     window._activeJobs = activeEntries;
-    updateLiveBar(activeEntries);
+    updateLiveBar(entries, activeEntries);
 
     if (doneCount > lastDoneJobs || extFinished) {
       loadLibrary();
@@ -3284,9 +4555,28 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") pollJobs();
 });
 
-$("liveBarOpenBtn").addEventListener("click", () => setAddDrawer(true));
+$("liveBarToggleBtn").addEventListener("click", () => setTransfersExpanded(!transfersExpanded));
 $("liveBarStopBtn").addEventListener("click", () => {
-  if (liveBarPrimaryJob) cancelTransferJob(liveBarPrimaryJob.id, $("liveBarStopBtn"));
+  if (liveBarPrimaryJob) openStopConfirm(liveBarPrimaryJob);
+});
+
+$("closeStopModalBtn").addEventListener("click", closeStopConfirm);
+$("cancelStopBtn").addEventListener("click", closeStopConfirm);
+$("stopModalBackdrop").addEventListener("click", (e) => {
+  if (e.target === $("stopModalBackdrop")) closeStopConfirm();
+});
+$("confirmStopBtn").addEventListener("click", async () => {
+  if (!pendingStopJob) return;
+  const targetId = pendingStopJob.id;
+  const btn = $("confirmStopBtn");
+  btn.disabled = true;
+  btn.textContent = "Stopping…";
+  try {
+    await cancelTransferJob(targetId, btn);
+    closeStopConfirm();
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 $("jobsList").addEventListener("click", async (e) => {
@@ -3295,7 +4585,8 @@ $("jobsList").addEventListener("click", async (e) => {
   const action = btn.dataset.jobAction;
   const jobId = btn.dataset.jobId;
   if (action === "cancel") {
-    cancelTransferJob(jobId, btn);
+    const job = (window._allJobsById || {})[jobId] || { id: jobId, status: "running" };
+    openStopConfirm(job);
     return;
   }
   btn.disabled = true;
@@ -3345,19 +4636,19 @@ $("movieList").addEventListener("click", (e) => {
     return;
   }
 
-  const row = e.target.closest(".movie-row[data-idx]");
-  if (row && !e.target.closest(".movie-details")) {
-    selectedIdx = Number(row.dataset.idx);
+  const item = e.target.closest(".movie-row[data-idx], .movie-card[data-idx]");
+  if (item && !e.target.closest(".movie-details") && !e.target.closest(".card-details-overlay")) {
+    selectedIdx = Number(item.dataset.idx);
     renderMovies();
   }
 });
 
 $("movieList").addEventListener("dblclick", (e) => {
-  if (e.target.closest("button") || e.target.closest(".movie-details")) return;
-  const row = e.target.closest(".movie-row[data-idx]");
-  if (!row) return;
-  const movie = (window._renderedMovies || [])[Number(row.dataset.idx)];
-  if (movie) playMovie(movie, row.querySelector(".btn-play"));
+  if (e.target.closest("button") || e.target.closest(".movie-details") || e.target.closest(".card-details-overlay")) return;
+  const item = e.target.closest(".movie-row[data-idx], .movie-card[data-idx]");
+  if (!item) return;
+  const movie = (window._renderedMovies || [])[Number(item.dataset.idx)];
+  if (movie) playMovie(movie, item.querySelector(".btn-play, .card-play-btn"));
 });
 
 $("searchInput").addEventListener("input", () => {
@@ -3379,6 +4670,9 @@ $("sortSelect").addEventListener("change", () => {
   selectedIdx = -1;
   renderMovies();
 });
+
+$("viewListBtn").addEventListener("click", () => setViewMode("list"));
+$("viewGridBtn").addEventListener("click", () => setViewMode("grid"));
 
 $("refreshBtn").addEventListener("click", loadLibrary);
 $("toggleAddBtn").addEventListener("click", () => setAddDrawer(!$("addDrawer").classList.contains("open")));
@@ -3405,9 +4699,23 @@ $("clearUrlChipBtn").addEventListener("click", () => clearUrlChip(true));
 $("editTitleInput").addEventListener("input", () => { editDisplayTouched = true; updateEditModalHints(); });
 $("editYearInput").addEventListener("input", () => { editDisplayTouched = true; updateEditModalHints(); });
 $("editRawInput").addEventListener("input", updateEditModalHints);
+$("editPosterInput").addEventListener("input", () => { editPosterTouched = true; updateEditPosterHints(); });
 $("resetDisplayBtn").addEventListener("click", () => {
   editDisplayTouched = false;
   updateEditModalHints();
+});
+$("resetPosterBtn").addEventListener("click", () => {
+  editPosterTouched = false;
+  $("editPosterInput").value = "";
+  updateEditPosterHints();
+});
+$("findPostersBtn").addEventListener("click", searchPostersForModal);
+$("posterPickerGrid").addEventListener("click", (e) => {
+  const choice = e.target.closest(".poster-choice[data-url]");
+  if (!choice) return;
+  $("editPosterInput").value = choice.dataset.url;
+  editPosterTouched = true;
+  updateEditPosterHints();
 });
 $("closeEditModalBtn").addEventListener("click", closeEditModal);
 $("cancelEditBtn").addEventListener("click", closeEditModal);
@@ -3415,7 +4723,7 @@ $("saveEditBtn").addEventListener("click", saveEditModal);
 $("editModalBackdrop").addEventListener("click", (e) => {
   if (e.target === $("editModalBackdrop")) closeEditModal();
 });
-["editTitleInput", "editYearInput", "editRawInput"].forEach((id) => {
+["editTitleInput", "editYearInput", "editPosterInput", "editRawInput"].forEach((id) => {
   $(id).addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -3450,6 +4758,7 @@ $("startCopyBtn").addEventListener("click", async () => {
     }
     clearUrlChip(false);
     $("nameInput").value = "";
+    setTransfersExpanded(true);
     showToast("Transfer started in background", "ok");
     pollJobs();
   } catch (err) {
@@ -3466,10 +4775,14 @@ $("startCopyBtn").addEventListener("click", async () => {
 document.addEventListener("keydown", (e) => {
   const tag = document.activeElement ? document.activeElement.tagName : "";
   const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-  const modalOpen = $("editModalBackdrop").classList.contains("open");
+  const editModalOpen = $("editModalBackdrop").classList.contains("open");
+  const stopModalOpen = $("stopModalBackdrop").classList.contains("open");
+  const modalOpen = editModalOpen || stopModalOpen;
 
   if (e.key === "Escape") {
-    if (modalOpen) {
+    if (stopModalOpen) {
+      closeStopConfirm();
+    } else if (editModalOpen) {
       closeEditModal();
     } else if ($("addDrawer").classList.contains("open")) {
       setAddDrawer(false);
@@ -3501,6 +4814,12 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
+  if ((e.key === "v" || e.key === "V") && !inInput && !e.metaKey && !e.ctrlKey) {
+    e.preventDefault();
+    setViewMode(viewMode === "grid" ? "list" : "grid");
+    return;
+  }
+
   const list = window._renderedMovies || [];
   if (!list.length) return;
 
@@ -3511,23 +4830,25 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
-  if (e.key === "ArrowDown" && (!inInput || document.activeElement === $("searchInput"))) {
+  const navNext = (e.key === "ArrowDown" || (viewMode === "grid" && e.key === "ArrowRight" && !inInput));
+  const navPrev = (e.key === "ArrowUp" || (viewMode === "grid" && e.key === "ArrowLeft" && !inInput));
+  if (navNext && (!inInput || document.activeElement === $("searchInput"))) {
     e.preventDefault();
     selectedIdx = Math.min(list.length - 1, selectedIdx + 1);
     renderMovies();
-    const el = $("movieList").querySelector(`.movie-row[data-idx="${selectedIdx}"]`);
+    const el = $("movieList").querySelector(`[data-idx="${selectedIdx}"]`);
     if (el) el.scrollIntoView({ block: "nearest" });
-  } else if (e.key === "ArrowUp" && (!inInput || document.activeElement === $("searchInput"))) {
+  } else if (navPrev && (!inInput || document.activeElement === $("searchInput"))) {
     e.preventDefault();
     selectedIdx = Math.max(0, selectedIdx - 1);
     renderMovies();
-    const el = $("movieList").querySelector(`.movie-row[data-idx="${selectedIdx}"]`);
+    const el = $("movieList").querySelector(`[data-idx="${selectedIdx}"]`);
     if (el) el.scrollIntoView({ block: "nearest" });
   } else if (e.key === "Enter" && selectedIdx >= 0 && (!inInput || document.activeElement === $("searchInput"))) {
     e.preventDefault();
     const movie = list[selectedIdx];
-    const row = $("movieList").querySelector(`.movie-row[data-idx="${selectedIdx}"]`);
-    if (movie) playMovie(movie, row ? row.querySelector(".btn-play") : null);
+    const el = $("movieList").querySelector(`[data-idx="${selectedIdx}"]`);
+    if (movie) playMovie(movie, el ? el.querySelector(".btn-play, .card-play-btn") : null);
   }
 });
 
@@ -3579,13 +4900,16 @@ class GWatchHandler(BaseHTTPRequestHandler):
                     encoding="utf-8",
                     errors="replace",
                     check=True,
+                    creationflags=NO_WINDOW_FLAGS,
                 )
                 raw_items = json.loads(proc.stdout or "[]")
                 files = []
                 total_bytes = 0
                 pending_probes = 0
+                pending_posters = 0
                 for item in raw_items:
                     path = item.get("Path", "")
+                    name = item.get("Name", path)
                     size = int(item.get("Size", 0) or 0)
                     mod_time = item.get("ModTime", "")
                     mime = (item.get("MimeType") or "").lower()
@@ -3605,9 +4929,12 @@ class GWatchHandler(BaseHTTPRequestHandler):
                         schedule_probe(cache_key, path)
                         probing = True
                         pending_probes += 1
+                    poster_key, poster_url, poster_pending = resolve_movie_poster(path, name, is_video)
+                    if poster_pending:
+                        pending_posters += 1
                     files.append({
                         "path": path,
-                        "name": item.get("Name", path),
+                        "name": name,
                         "size": size,
                         "modTime": mod_time,
                         "isVideo": is_video,
@@ -3615,6 +4942,9 @@ class GWatchHandler(BaseHTTPRequestHandler):
                         "meta": meta,
                         "override": override,
                         "probing": probing,
+                        "posterKey": poster_key,
+                        "poster": poster_url,
+                        "posterPending": poster_pending,
                     })
                 files.sort(key=lambda x: (not x["isVideo"], x["path"].lower()))
                 self._send_json(200, {
@@ -3623,6 +4953,7 @@ class GWatchHandler(BaseHTTPRequestHandler):
                     "hasMpv": MPV_BIN is not None,
                     "hasFfprobe": FFPROBE_BIN is not None,
                     "pendingProbes": pending_probes,
+                    "pendingPosters": pending_posters,
                     "totalBytes": total_bytes,
                     "files": files,
                 })
@@ -3638,6 +4969,28 @@ class GWatchHandler(BaseHTTPRequestHandler):
                 })
             return
 
+        if parsed.path == "/api/posters":
+            with POSTER_LOCK:
+                self._send_json(200, {
+                    "posters": dict(POSTER_CACHE),
+                    "pending": len(POSTER_INFLIGHT),
+                })
+            return
+
+        if parsed.path == "/api/posters/search":
+            try:
+                qs = urllib.parse.parse_qs(parsed.query)
+                query = (qs.get("q") or [""])[0].strip()
+                year = (qs.get("year") or [""])[0].strip()
+                if not query:
+                    self._send_json(200, {"results": []})
+                    return
+                results = search_posters(query, year, limit=12)
+                self._send_json(200, {"results": results})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+            return
+
         if parsed.path == "/api/space":
             try:
                 proc = subprocess.run(
@@ -3647,6 +5000,7 @@ class GWatchHandler(BaseHTTPRequestHandler):
                     encoding="utf-8",
                     errors="replace",
                     check=True,
+                    creationflags=NO_WINDOW_FLAGS,
                 )
                 self._send_json(200, json.loads(proc.stdout or "{}"))
             except Exception as exc:
@@ -3692,7 +5046,7 @@ class GWatchHandler(BaseHTTPRequestHandler):
                     "stderr": subprocess.DEVNULL,
                 }
                 if os.name == "nt":
-                    popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+                    popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW_FLAGS
                 subprocess.Popen([MPV_BIN, url], **popen_kwargs)
                 self._send_json(200, {"ok": True, "url": url})
             except Exception as exc:
@@ -3770,6 +5124,12 @@ class GWatchHandler(BaseHTTPRequestHandler):
                 clear_display = bool(data.get("clearDisplay", False))
                 display_title = str(data.get("displayTitle", "")).strip()
                 display_year = str(data.get("displayYear", "")).strip()
+                has_poster_field = "posterUrl" in data or "clearPoster" in data
+                clear_poster = bool(data.get("clearPoster", False))
+                poster_url = str(data.get("posterUrl", "")).strip()
+                if poster_url and not (poster_url.startswith("http://") or poster_url.startswith("https://")):
+                    self._send_json(400, {"error": "Poster URL must start with http:// or https://"})
+                    return
 
                 old_dir, old_name = (old_path.rsplit("/", 1) if "/" in old_path else ("", old_path))
                 target_path = old_path
@@ -3790,6 +5150,7 @@ class GWatchHandler(BaseHTTPRequestHandler):
                         text=True,
                         encoding="utf-8",
                         errors="replace",
+                        creationflags=NO_WINDOW_FLAGS,
                     )
                     if chk.returncode == 0:
                         try:
@@ -3806,6 +5167,7 @@ class GWatchHandler(BaseHTTPRequestHandler):
                         text=True,
                         encoding="utf-8",
                         errors="replace",
+                        creationflags=NO_WINDOW_FLAGS,
                     )
                     if mv.returncode != 0:
                         err_msg = (mv.stderr or mv.stdout or "rclone moveto failed").strip()
@@ -3818,21 +5180,37 @@ class GWatchHandler(BaseHTTPRequestHandler):
                             OVERRIDES[target_path] = OVERRIDES.pop(old_path)
 
                 with OVERRIDES_LOCK:
+                    existing_ov = dict(OVERRIDES.get(target_path) or {})
                     if clear_display:
-                        OVERRIDES.pop(target_path, None)
+                        existing_ov.pop("title", None)
+                        existing_ov.pop("year", None)
                     elif display_title or display_year:
-                        OVERRIDES[target_path] = {
-                            "title": display_title,
-                            "year": display_year,
-                        }
+                        existing_ov["title"] = display_title
+                        existing_ov["year"] = display_year
+
+                    if has_poster_field:
+                        if clear_poster or not poster_url:
+                            existing_ov.pop("poster", None)
+                        else:
+                            existing_ov["poster"] = poster_url
+
+                    if existing_ov:
+                        OVERRIDES[target_path] = existing_ov
+                    else:
+                        OVERRIDES.pop(target_path, None)
                     final_override = OVERRIDES.get(target_path)
                 save_overrides()
+
+                poster_key, resolved_poster, poster_pending = resolve_movie_poster(target_path, target_name, True)
 
                 self._send_json(200, {
                     "ok": True,
                     "path": target_path,
                     "name": target_name,
                     "override": final_override,
+                    "posterKey": poster_key,
+                    "poster": resolved_poster,
+                    "posterPending": poster_pending,
                 })
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
@@ -3860,6 +5238,7 @@ def main():
     MPV_BIN = find_mpv()
     FFPROBE_BIN = find_ffprobe()
     load_meta_cache()
+    load_poster_cache()
     load_overrides()
     ui_port = find_free_port(args.port)
     STREAM_PORT = find_free_port(args.stream_port)
@@ -3870,6 +5249,7 @@ def main():
     print(f"Stream     : http://127.0.0.1:{STREAM_PORT}")
     print(f"Player     : {MPV_BIN or 'NOT FOUND (install mpv)'}")
     print(f"Metadata   : {FFPROBE_BIN or 'NOT FOUND (install ffmpeg for auto HDR/codec detection)'}")
+    print(f"Posters    : {'TMDB + IMDb/iTunes' if TMDB_API_KEY else 'IMDb + iTunes (zero-key; set TMDB_API_KEY for TMDB)'}")
     print("Press Ctrl + C to stop.\n")
 
     rclone_proc = subprocess.Popen(
@@ -3882,6 +5262,7 @@ def main():
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        creationflags=NO_WINDOW_FLAGS,
     )
     RCLONE_SERVE_PID = rclone_proc.pid
 

@@ -205,6 +205,7 @@ All scripts default to `movies-crypt:` and `gdrive:` out of the box. Override an
 | `GMOVIE_PORT` | `8080` | Default port for `gserve` |
 | `GMOVIE_DLNA_NAME` | `My Movies` | Default DLNA server name for `gtv` |
 | `GMOVIE_PLAYER` | `mpv` | Set to `iina` on macOS to use IINA CLI in `gwatch` |
+| `TMDB_API_KEY` | *(unset)* | Optional TMDB API key or v4 Bearer token for posters in `gwatch` (defaults to zero-key IMDb + iTunes) |
 
 ---
 
