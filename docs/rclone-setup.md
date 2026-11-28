@@ -53,7 +53,34 @@ rclone config reconnect gdrive:
 
 ## 3. Fresh Setup from Scratch
 
-### Step A: Create the Google Drive remote (`gdrive:`)
+### What IDs & Secrets You Need
+
+| Credential | Used in | Purpose |
+| --- | --- | --- |
+| **Google OAuth `client_id`** | `[gdrive]` | Identifies your personal Google Cloud OAuth Desktop app (avoids rclone's shared rate-limited quota) |
+| **Google OAuth `client_secret`** | `[gdrive]` | Secret paired with `client_id` from Google Cloud Console |
+| **Google OAuth `token`** | `[gdrive]` | Access + refresh token JSON created automatically during browser sign-in |
+| **Crypt `password`** | `[movies-crypt]` | Primary encryption key for files, filenames, and folders (**save in your password manager!**) |
+| **Crypt `password2` (salt)** | `[movies-crypt]` | Secondary encryption salt (**save in your password manager!**) |
+
+---
+
+### Step A: Create Google Cloud `client_id` & `client_secret`
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create a new project (e.g. `rclone-streaming`).
+2. Go to **APIs & Services → Library**, search for **Google Drive API**, and click **Enable**.
+3. Go to **APIs & Services → OAuth consent screen** (or **Google Auth Platform → Branding / Audience**):
+   - Choose **External** user type.
+   - Fill in an app name and your email, then save.
+   - Under **Test users**, add your own Google account email (otherwise Google blocks sign-in while in Testing mode).
+4. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
+   - Application type: **Desktop app**
+   - Name: e.g. `rclone`
+   - Click **Create** and copy both the **Client ID** and **Client Secret**.
+
+*(Optional: you can leave `client_id` and `client_secret` blank during `rclone config` for quick testing, but speeds and API quota will be heavily throttled.)*
+
+### Step B: Create the Google Drive remote (`gdrive:`)
 
 Run:
 ```bash
@@ -63,17 +90,16 @@ Choose:
 1. `n` (New remote)
 2. Name: `gdrive`
 3. Storage: `drive` (Google Drive)
-4. `client_id` & `client_secret`:
-   - **Recommended:** Create your own free Google Cloud OAuth Desktop app (avoids shared public quota throttling and gives much faster speeds).
-   - Or press Enter to leave blank for quick testing.
-5. Scope: `1` (`drive` — Full access)
-6. Root folder ID / Service Account: press Enter (leave blank)
-7. Edit advanced config: `n`
-8. Use web browser to automatically authenticate: `y` → sign in to your Google account.
-9. Shared Drive (Team Drive): `n`
-10. Confirm with `y`.
+4. `client_id`: paste the **Client ID** from Step A
+5. `client_secret`: paste the **Client Secret** from Step A
+6. Scope: `1` (`drive` — Full access)
+7. Root folder ID / Service Account: press Enter (leave blank)
+8. Edit advanced config: `n`
+9. Use web browser to automatically authenticate: `y` → sign in with your Google account.
+10. Shared Drive (Team Drive): `n`
+11. Confirm with `y`.
 
-### Step B: Create the Encrypted Remote (`movies-crypt:`)
+### Step C: Create the Encrypted Remote (`movies-crypt:`)
 
 Still inside `rclone config`:
 1. `n` (New remote)
@@ -87,7 +113,29 @@ Still inside `rclone config`:
 9. Edit advanced config: `n`
 10. Confirm with `y`, then `q` to quit `rclone config`.
 
-### Step C: Verify Both Remotes
+### Result: `rclone.conf` Structure
+
+Your final `rclone.conf` will look like this (all values are written automatically by `rclone config`):
+
+```ini
+[gdrive]
+type = drive
+scope = drive
+client_id = <your-google-oauth-client-id>.apps.googleusercontent.com
+client_secret = <your-google-oauth-client-secret>
+token = {"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}
+team_drive =
+
+[movies-crypt]
+type = crypt
+remote = gdrive:EncryptedMovies
+filename_encryption = standard
+directory_name_encryption = true
+password = <rclone-obscured-password>
+password2 = <rclone-obscured-salt>
+```
+
+### Step D: Verify Both Remotes
 
 ```bash
 rclone about gdrive:

@@ -33,6 +33,23 @@ Local Files ──▶ gupload <file> [--move] (encrypts on the fly)
 | **ffmpeg** *(optional)* | `gwatch` metadata | Provides `ffprobe` for automatic 4K/HDR/DV/codec/audio probing |
 | **fzf** *(optional, macOS)* | `gplay`, `gdownload`, `grm` | Fuzzy CLI picker (falls back to a numbered list without it) |
 
+### Credentials & Secrets (`rclone.conf`)
+
+All Google Drive auth and encryption keys live in a **single file** (`rclone.conf`, excluded from Git):
+
+| Remote | Field | What it is | How you get it |
+| --- | --- | --- | --- |
+| `[gdrive]` | `client_id` | Google Cloud OAuth 2.0 Client ID | Google Cloud Console → OAuth Desktop app *(strongly recommended for full speed)* |
+| `[gdrive]` | `client_secret` | Google Cloud OAuth 2.0 Client Secret | Paired with `client_id` in Google Cloud Console |
+| `[gdrive]` | `token` | OAuth access + refresh token JSON | Generated automatically via browser sign-in (`rclone config` / `rclone config reconnect gdrive:`) |
+| `[movies-crypt]` | `password` | Client-side encryption key *(obscured by rclone)* | Generated in `rclone config` — **must be identical on all machines** |
+| `[movies-crypt]` | `password2` | Client-side encryption salt *(obscured by rclone)* | Generated in `rclone config` — **must be identical on all machines** |
+
+- **Moving to a second machine (e.g. Windows ↔ Mac):** Copy `rclone.conf` directly via a password manager or AirDrop — it already contains all 5 values above, so you don't need to re-enter any IDs or secrets.
+  - **Windows:** `%APPDATA%\rclone\rclone.conf`
+  - **macOS:** `~/.config/rclone/rclone.conf` (`chmod 600 ~/.config/rclone/rclone.conf`)
+- **Starting from scratch:** See [`docs/rclone-setup.md`](./docs/rclone-setup.md) for the step-by-step Google Cloud OAuth + `rclone config` guide.
+
 ---
 
 ### macOS
@@ -52,10 +69,11 @@ Local Files ──▶ gupload <file> [--move] (encrypts on the fly)
    *(macOS ships with Python 3.9, while `gwatch` requires Python 3.10+, so install Homebrew `python`.)*
 
 3. **Add `rclone.conf`:**
-   - **Copying from Windows:** copy `%APPDATA%\rclone\rclone.conf` to `~/.config/rclone/rclone.conf`:
+   - **Copying from Windows:** place `%APPDATA%\rclone\rclone.conf` at `~/.config/rclone/rclone.conf` and lock permissions:
      ```bash
      mkdir -p ~/.config/rclone
-     # place rclone.conf at ~/.config/rclone/rclone.conf
+     # copy rclone.conf into ~/.config/rclone/rclone.conf, then:
+     chmod 600 ~/.config/rclone/rclone.conf
      ```
    - **Setting up from scratch:** follow [`docs/rclone-setup.md`](./docs/rclone-setup.md).
 
@@ -67,7 +85,7 @@ Local Files ──▶ gupload <file> [--move] (encrypts on the fly)
 
 5. **Verify:**
    ```bash
-   gls       # Lists your encrypted library
+   gls       # Lists your encrypted library (run `rclone config reconnect gdrive:` if Google asks to re-auth)
    gwatch    # Opens the Web UI
    ```
 
