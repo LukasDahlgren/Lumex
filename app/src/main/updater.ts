@@ -1,12 +1,100 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
 import { app, Notification, shell, type BrowserWindow } from "electron";
 import { autoUpdater, type ProgressInfo, type UpdateInfo } from "electron-updater";
 import type { UpdateState } from "../shared/types";
+import { getDataDir } from "./config";
+
+const execFileAsync = promisify(execFile);
 
 const GITHUB_OWNER = "LukasDahlgren";
 const GITHUB_REPO = "streaming";
 const RELEASES_LATEST_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 const CHECK_DELAY_MS = 8_000;
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+let cachedGhToken: string | null | undefined = undefined;
+
+function cleanErrorMessage(raw: unknown): string {
+  const text = raw instanceof Error ? raw.message : String(raw || "Update check failed.");
+  if (text.includes("404") && text.includes("releases.atom")) {
+    return "Private repo requires GitHub auth (run 'gh auth login' or save a token in github-token).";
+  }
+  const firstLine = text.split(/\r?\n/)[0] || text;
+  const trimmed = firstLine.replace(/\s+/g, " ").trim();
+  return trimmed.length > 140 ? `${trimmed.slice(0, 137)}...` : trimmed;
+}
+
+async function resolveGithubToken(forceRefresh = false): Promise<string | null> {
+  if (!forceRefresh && cachedGhToken !== undefined) {
+    return cachedGhToken;
+  }
+
+  const envToken = (process.env.GWATCH_GH_TOKEN || process.env.GH_TOKEN || "").trim();
+  if (envToken) {
+    cachedGhToken = envToken;
+    return envToken;
+  }
+
+  try {
+    const tokenFile = path.join(getDataDir(), "github-token");
+    if (fs.existsSync(tokenFile)) {
+      const fileToken = fs.readFileSync(tokenFile, "utf-8").trim();
+      if (fileToken) {
+        cachedGhToken = fileToken;
+        return fileToken;
+      }
+    }
+  } catch {
+    // Ignore unreadable token file
+  }
+
+  const ghCandidates =
+    process.platform === "win32"
+      ? [
+          "gh",
+          "C:\\Program Files\\GitHub CLI\\gh.exe",
+          path.join(process.env.LOCALAPPDATA || "", "Microsoft", "WinGet", "Links", "gh.exe"),
+        ]
+      : ["gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"];
+
+  for (const bin of ghCandidates) {
+    if (!bin) continue;
+    try {
+      const { stdout } = await execFileAsync(bin, ["auth", "token"], {
+        timeout: 3_000,
+        windowsHide: true,
+      });
+      const tok = String(stdout || "").trim();
+      if (tok) {
+        cachedGhToken = tok;
+        return tok;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  cachedGhToken = null;
+  return null;
+}
+
+async function configurePrivateFeedIfNeeded(forceRefresh = false): Promise<void> {
+  if (!canSelfInstall()) return;
+  const token = await resolveGithubToken(forceRefresh);
+  if (token) {
+    autoUpdater.setFeedURL({
+      provider: "github",
+      owner: GITHUB_OWNER,
+      repo: GITHUB_REPO,
+      private: true,
+      token,
+      releaseType: "release",
+    });
+  }
+}
 
 export interface UpdaterOptions {
   getMainWindow: () => BrowserWindow | null;
@@ -84,13 +172,18 @@ function isNewerVersion(candidate: string, current: string): boolean {
 
 async function checkGithubReleaseFallback(manual: boolean): Promise<UpdateState> {
   try {
+    const token = await resolveGithubToken(manual);
+    const headers: Record<string, string> = {
+      Accept: "application/vnd.github+json",
+      "User-Agent": `GWatch/${app.getVersion()}`,
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
     const res = await fetch(
       `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`,
       {
-        headers: {
-          Accept: "application/vnd.github+json",
-          "User-Agent": `GWatch/${app.getVersion()}`,
-        },
+        headers,
         signal: AbortSignal.timeout(10_000),
       },
     );
@@ -100,7 +193,9 @@ async function checkGithubReleaseFallback(manual: boolean): Promise<UpdateState>
         latestVersion: app.getVersion(),
         percent: null,
         releaseUrl: RELEASES_LATEST_URL,
-        message: "No published GitHub releases found yet.",
+        message: token
+          ? "No published GitHub releases found yet."
+          : "Private repo requires 'gh auth login' or a github-token file.",
         manual,
       });
     }
@@ -136,7 +231,7 @@ async function checkGithubReleaseFallback(manual: boolean): Promise<UpdateState>
     return setState({
       status: "error",
       percent: null,
-      message: err instanceof Error ? err.message : String(err),
+      message: cleanErrorMessage(err),
       manual,
     });
   }
@@ -229,7 +324,7 @@ export function initAutoUpdater(options: UpdaterOptions): void {
       setState({
         status: "error",
         percent: null,
-        message: err?.message || "Update check failed.",
+        message: cleanErrorMessage(err),
       });
     });
   }
@@ -274,6 +369,7 @@ export async function checkForUpdates(manual = false): Promise<UpdateState> {
       return await checkGithubReleaseFallback(manual);
     }
 
+    await configurePrivateFeedIfNeeded(manual);
     await autoUpdater.checkForUpdates();
     return getUpdateState();
   } catch (err) {
@@ -281,7 +377,7 @@ export async function checkForUpdates(manual = false): Promise<UpdateState> {
       status: "error",
       percent: null,
       manual,
-      message: err instanceof Error ? err.message : String(err),
+      message: cleanErrorMessage(err),
     });
   } finally {
     checkInFlight = false;
