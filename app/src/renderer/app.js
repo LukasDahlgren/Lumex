@@ -1645,6 +1645,11 @@ async function initAppInfo() {
     appInfo = info;
     document.body.classList.toggle("platform-darwin", info.platform === "darwin");
     document.body.classList.toggle("platform-win32", info.platform === "win32");
+    const verBtn = $("versionBtn");
+    if (verBtn && info.version) {
+      verBtn.textContent = `v${info.version}`;
+      verBtn.hidden = false;
+    }
     if (info.remote) {
       remoteName = info.remote;
       $("dropRemoteName").textContent = remoteName;
@@ -2230,6 +2235,15 @@ if (dismissUpdateBannerBtn) {
       ? `v${latestUpdateState.latestVersion}`
       : "New version";
     $("updateBanner").hidden = true;
+  });
+}
+
+const versionBtn = $("versionBtn");
+if (versionBtn) {
+  versionBtn.addEventListener("click", () => {
+    if (!gwatch || typeof gwatch.checkForUpdates !== "function") return;
+    showToast("Checking for updates...");
+    gwatch.checkForUpdates().then(renderUpdateState).catch(() => {});
   });
 }
 

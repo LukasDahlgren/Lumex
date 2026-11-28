@@ -7,6 +7,8 @@ files:
   - assets/**/*
   - package.json
 asar: true
+asarUnpack:
+  - assets/**/*
 publish:
   - provider: github
     owner: LukasDahlgren

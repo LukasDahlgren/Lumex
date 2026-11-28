@@ -17,10 +17,15 @@ let lastActiveJobCount = 0;
 export function resolveIconPath(preferIco: boolean): string | null {
   const names = preferIco ? ["icon.ico", "icon.png"] : ["icon.png", "icon.ico"];
   const dirs = [
+    ...(process.resourcesPath
+      ? [
+          path.join(process.resourcesPath, "app.asar.unpacked", "assets"),
+          path.join(process.resourcesPath, "assets"),
+        ]
+      : []),
     path.join(app.getAppPath(), "assets"),
     path.resolve(__dirname, "..", "..", "assets"),
     path.join(REPO_ROOT, "ui"),
-    ...(process.resourcesPath ? [path.join(process.resourcesPath, "assets")] : []),
   ];
 
   for (const name of names) {
@@ -35,22 +40,40 @@ export function resolveIconPath(preferIco: boolean): string | null {
 }
 
 function createTrayImage(): NativeImage {
-  const iconPath = resolveIconPath(process.platform === "win32");
-  if (!iconPath) {
-    return nativeImage.createEmpty();
+  // Prefer unpacked on-disk icon.ico on Windows; if inside .asar, load icon.png via buffer
+  // because Win32 LoadImage cannot read .ico directly from an asar archive.
+  const icoPath = process.platform === "win32" ? resolveIconPath(true) : null;
+  if (icoPath && icoPath.toLowerCase().endsWith(".ico") && !icoPath.includes("app.asar" + path.sep)) {
+    const img = nativeImage.createFromPath(icoPath);
+    if (!img.isEmpty()) {
+      return img;
+    }
   }
-  let img = nativeImage.createFromPath(iconPath);
-  if (img.isEmpty()) {
-    return img;
+
+  const pngPath = resolveIconPath(false);
+  if (pngPath) {
+    try {
+      let img = nativeImage.createFromBuffer(fs.readFileSync(pngPath));
+      if (!img.isEmpty()) {
+        if (process.platform === "darwin") {
+          img = img.resize({ width: 18, height: 18, quality: "best" });
+        } else if (process.platform === "win32") {
+          img = img.resize({ width: 32, height: 32, quality: "best" });
+        } else if (process.platform === "linux") {
+          img = img.resize({ width: 22, height: 22, quality: "best" });
+        }
+        return img;
+      }
+    } catch {
+      // Fall through to createFromPath
+    }
+    const fallback = nativeImage.createFromPath(pngPath);
+    if (!fallback.isEmpty()) {
+      return fallback;
+    }
   }
-  if (process.platform === "darwin") {
-    img = img.resize({ width: 18, height: 18, quality: "best" });
-  } else if (process.platform === "win32" && !iconPath.toLowerCase().endsWith(".ico")) {
-    img = img.resize({ width: 16, height: 16, quality: "best" });
-  } else if (process.platform === "linux") {
-    img = img.resize({ width: 22, height: 22, quality: "best" });
-  }
-  return img;
+
+  return nativeImage.createEmpty();
 }
 
 function buildContextMenu(): Menu {
