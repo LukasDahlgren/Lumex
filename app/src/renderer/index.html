@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#000000" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self';" />
+  <title>GWatch — Encrypted Movie Library</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e0e0e'/%3E%3Crect x='1' y='1' width='30' height='30' rx='7' fill='none' stroke='%23808080' stroke-opacity='0.45' stroke-width='1.5'/%3E%3Cpath d='M12.5 10.2l10 5.8-10 5.8V10.2z' fill='%23ededed'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./app.js" defer></script>
+</head>
+<body>
+<div class="window-titlebar" aria-hidden="true"></div>
+
+<div class="container view-grid">
+  <header>
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>
+      </div>
+      <div class="brand-text">
+        <h1>gwatch</h1>
+        <span class="status-pill" id="remoteBadge" title="Encrypted Google Drive • 0 GB Local Disk">
+          <span class="status-dot"></span>
+          <span id="remoteLabel">movies-crypt:</span>
+        </span>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button class="btn" id="toggleAddBtn" type="button" title="Add movie from URL or local files (N)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+        <span>Add Movie</span>
+      </button>
+      <button class="btn" id="refreshBtn" type="button" title="Sync file list &amp; Drive space from Google Drive">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+        <span>Sync Drive</span>
+      </button>
+      <button class="btn btn-quit" id="quitBtn" type="button" title="Quit GWatch and stop local stream">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+        <span>Quit</span>
+      </button>
+    </div>
+  </header>
+
+  <section class="setup-banner" id="setupBanner" role="alert" hidden>
+    <div class="setup-banner-icon" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+    </div>
+    <div class="setup-banner-body">
+      <strong id="setupBannerTitle">Missing required tool</strong>
+      <p id="setupBannerText"></p>
+    </div>
+    <div class="setup-banner-actions">
+      <button class="btn" id="setupOpenDataBtn" type="button" title="Open GWatch local cache &amp; data folder">Open Data Folder</button>
+      <button class="btn btn-icon" id="dismissSetupBannerBtn" type="button" title="Dismiss" aria-label="Dismiss banner" style="opacity:1;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <section class="update-banner" id="updateBanner" role="status" aria-live="polite" hidden>
+    <div class="update-banner-icon" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+    </div>
+    <div class="update-banner-body">
+      <strong id="updateBannerTitle">Update available</strong>
+      <p id="updateBannerText"></p>
+    </div>
+    <div class="update-banner-actions">
+      <button class="btn btn-primary" id="updateActionBtn" type="button">Restart &amp; Update</button>
+      <button class="btn btn-icon" id="dismissUpdateBannerBtn" type="button" title="Dismiss" aria-label="Dismiss update banner" style="opacity:1;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <section class="transfers-box" id="transfersBox" role="status" aria-live="polite">
+    <div class="live-bar-head">
+      <div class="live-bar-info">
+        <span class="live-dot" id="liveBarDot"></span>
+        <span class="job-ext-pill" id="liveBarExtPill" style="display:none;">CLI</span>
+        <span class="live-bar-title" id="liveBarTitle"></span>
+        <span class="live-bar-sub" id="liveBarSub"></span>
+      </div>
+      <div class="live-bar-actions">
+        <button class="btn" id="liveBarToggleBtn" type="button" style="height:24px; padding:0 9px; font-size:11px;">Details</button>
+        <button class="btn-stop" id="liveBarStopBtn" type="button" title="Stop active transfer">
+          <svg width="9" height="9" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
+          <span>Stop</span>
+        </button>
+      </div>
+    </div>
+    <div class="transfers-body">
+      <div class="jobs-list" id="jobsList"></div>
+    </div>
+  </section>
+
+  <section class="add-drawer" id="addDrawer" aria-hidden="true">
+    <div class="add-drawer-inner">
+      <div class="add-panel">
+        <div class="add-panel-head">
+          <div>
+            <h3 id="addPanelHeading">Stream URL to Encrypted Drive</h3>
+            <p id="addPanelSub">Transfers directly through RAM via rclone copyurl — 0 GB local disk</p>
+          </div>
+          <div class="add-head-right">
+            <div class="add-tabs" role="tablist" aria-label="Add movie method">
+              <button class="add-tab active" id="addTabUrl" type="button" role="tab" aria-selected="true" data-add-mode="url">Direct URL</button>
+              <button class="add-tab" id="addTabUpload" type="button" role="tab" aria-selected="false" data-add-mode="upload">Upload Local Files</button>
+            </div>
+            <button class="btn btn-icon" id="closeAddBtn" type="button" title="Close (Esc)" aria-label="Close" style="opacity:1;">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="add-pane" id="addPaneUrl" role="tabpanel" aria-labelledby="addTabUrl">
+          <div class="url-row">
+            <div class="field url-field-box" id="urlFieldBox">
+              <input id="urlInput" type="url" placeholder="Paste direct URL (long tokens are hidden automatically)..." autocomplete="off" />
+              <div class="url-chip" id="urlChip">
+                <span class="url-chip-icon" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                </span>
+                <span class="url-chip-text" id="urlChipTitle">
+                  <span class="url-chip-host" id="urlChipHost"></span>
+                  <span class="url-chip-path" id="urlChipPath"></span>
+                </span>
+                <span class="url-chip-meta" id="urlChipMeta"></span>
+                <span class="url-chip-actions">
+                  <button class="url-chip-btn" id="editUrlChipBtn" type="button" title="Edit raw URL" aria-label="Edit raw URL">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                  </button>
+                  <button class="url-chip-btn" id="clearUrlChipBtn" type="button" title="Clear URL" aria-label="Clear URL">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                  </button>
+                </span>
+              </div>
+            </div>
+            <button class="btn btn-primary" id="startCopyBtn" type="button">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
+              <span>Stream to Drive</span>
+            </button>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="nameInput">Filename (optional)</label>
+              <input id="nameInput" type="text" placeholder="Auto-detect from URL" />
+            </div>
+            <div class="field">
+              <label for="destInput">Subfolder (optional)</label>
+              <input id="destInput" type="text" placeholder="e.g. Sci-Fi" />
+            </div>
+            <div class="field">
+              <label for="cookieInput">Cookie header (optional)</label>
+              <input id="cookieInput" type="text" placeholder="session=..." />
+            </div>
+          </div>
+        </div>
+
+        <div class="add-pane" id="addPaneUpload" role="tabpanel" aria-labelledby="addTabUpload" hidden>
+          <div class="upload-picker-row">
+            <button class="upload-dropzone" id="pickUploadFilesBtn" type="button">
+              <span class="upload-dropzone-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              </span>
+              <span class="upload-dropzone-text">
+                <strong>Choose local movie files</strong>
+                <span>or drag &amp; drop video files anywhere onto the window</span>
+              </span>
+            </button>
+            <button class="btn btn-primary" id="startUploadBtn" type="button" disabled>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
+              <span id="startUploadBtnLabel">Encrypt &amp; Upload</span>
+            </button>
+          </div>
+
+          <div class="upload-queue" id="uploadFileQueue" hidden></div>
+
+          <div class="upload-options-grid">
+            <div class="field">
+              <label for="uploadDestInput">Subfolder (optional)</label>
+              <input id="uploadDestInput" type="text" placeholder="e.g. Sci-Fi" />
+            </div>
+            <label class="confirm-check upload-move-check">
+              <input id="uploadMoveCheck" type="checkbox" />
+              <span>Delete local file after verified upload (<code>rclone move</code>)</span>
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="search-wrap">
+    <span class="search-icon" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+    </span>
+    <input id="searchInput" type="text" placeholder="Search titles, 4K, Dolby Vision, Atmos, folders..." autocomplete="off" spellcheck="false" />
+    <div class="search-right">
+      <button class="clear-btn" id="clearSearchBtn" type="button" aria-label="Clear search" title="Clear (Esc)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+      <span class="kbd-hint" id="searchKbd">/</span>
+    </div>
+  </div>
+
+  <div class="controls-strip">
+    <div class="filter-pills" id="filterPills"></div>
+    <div class="meta-controls">
+      <div class="library-stats" id="statsBar">Loading library...</div>
+      <span class="sep">·</span>
+      <label class="sort-wrap">
+        <span>Sort</span>
+        <select class="sort-select" id="sortSelect" aria-label="Sort movies">
+          <option value="title">Title</option>
+          <option value="recent">Newest</option>
+          <option value="size">Size</option>
+          <option value="duration">Runtime</option>
+        </select>
+      </label>
+      <div class="view-toggle" role="group" aria-label="View mode">
+        <button class="view-btn" id="viewListBtn" type="button" data-view="list" title="List view (V)" aria-label="List view" aria-pressed="false">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+        </button>
+        <button class="view-btn active" id="viewGridBtn" type="button" data-view="grid" title="Poster wall view (V)" aria-label="Poster wall view" aria-pressed="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <main class="movie-sheet is-grid" id="movieList" aria-live="polite"></main>
+
+  <footer>
+    <div class="shortcuts">
+      <span><kbd>/</kbd> Search</span>
+      <span><kbd>↑↓</kbd> Navigate</span>
+      <span><kbd>Enter</kbd> Play</span>
+      <span><kbd>E</kbd> Edit</span>
+      <span><kbd>A</kbd> Archive</span>
+      <span><kbd>V</kbd> View</span>
+      <span><kbd>N</kbd> Add</span>
+    </div>
+    <div class="footer-right">
+      <div class="endpoint-info" id="endpointInfo">0 GB local disk</div>
+      <span class="sep">·</span>
+      <button class="footer-link-btn" id="openDataDirBtn" type="button" title="Open GWatch local cache &amp; overrides folder">Data folder</button>
+    </div>
+  </footer>
+</div>
+
+<div class="drop-overlay" id="dropOverlay" aria-hidden="true">
+  <div class="drop-overlay-card">
+    <div class="drop-overlay-icon" aria-hidden="true">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+    </div>
+    <strong>Drop movies to encrypt &amp; upload to <span id="dropRemoteName">movies-crypt:</span></strong>
+    <span>Encrypted on the fly via rclone directly to Google Drive</span>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="editModalBackdrop" aria-hidden="true">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="editModalHeading">
+    <div class="modal-head">
+      <h3 id="editModalHeading">Edit movie</h3>
+      <button class="btn btn-icon" id="closeEditModalBtn" type="button" title="Close (Esc)" aria-label="Close" style="opacity:1;">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <div class="field-label-row">
+          <label for="editTitleInput">Display name (stripped)</label>
+          <button class="link-btn" id="resetDisplayBtn" type="button" style="display:none;">Reset to auto</button>
+        </div>
+        <div class="modal-row">
+          <input id="editTitleInput" type="text" placeholder="Clean movie title" autocomplete="off" />
+          <input id="editYearInput" type="text" placeholder="Year" maxlength="4" autocomplete="off" inputmode="numeric" />
+        </div>
+        <span class="field-hint" id="editDisplayHint">Auto-parsed from filename. Edit to customize how it appears in gwatch.</span>
+      </div>
+
+      <div class="field">
+        <div class="field-label-row">
+          <label for="editPosterInput">Movie poster</label>
+          <button class="link-btn" id="resetPosterBtn" type="button" style="display:none;">Reset to auto</button>
+        </div>
+        <div class="poster-edit-row">
+          <div class="poster-edit-preview" id="editPosterPreview"></div>
+          <div class="poster-edit-controls">
+            <div class="poster-url-row">
+              <input id="editPosterInput" type="url" placeholder="Auto-fetched (or paste custom image URL)" autocomplete="off" spellcheck="false" />
+              <button class="btn" id="findPostersBtn" type="button" style="flex-shrink:0;">Find posters</button>
+            </div>
+            <span class="field-hint" id="editPosterHint">Automatically matched from title &amp; year. Search or paste any URL to override.</span>
+          </div>
+        </div>
+        <div class="poster-picker" id="posterPicker">
+          <div class="poster-picker-grid" id="posterPickerGrid"></div>
+        </div>
+      </div>
+
+      <div class="field">
+        <div class="field-label-row">
+          <label for="editRawInput">Raw filename on Google Drive</label>
+          <span class="rename-badge" id="editRenameNotice">Renames on Drive</span>
+        </div>
+        <div class="raw-input-wrap">
+          <span class="raw-folder-prefix" id="editFolderPrefix"></span>
+          <input id="editRawInput" type="text" placeholder="Movie.2026.2160p.mkv" autocomplete="off" spellcheck="false" />
+        </div>
+        <span class="field-hint">Instant server-side rename via rclone moveto (0 bytes transferred).</span>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="cancelEditBtn" type="button">Cancel</button>
+      <button class="btn btn-primary" id="saveEditBtn" type="button">Save changes</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="stopModalBackdrop" aria-hidden="true">
+  <div class="modal" style="max-width:440px;" role="dialog" aria-modal="true" aria-labelledby="stopModalHeading">
+    <div class="modal-head">
+      <h3 id="stopModalHeading">Stop transfer?</h3>
+      <button class="btn btn-icon" id="closeStopModalBtn" type="button" title="Close (Esc)" aria-label="Close" style="opacity:1;">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body" style="gap:12px;">
+      <div class="confirm-target">
+        <strong id="stopTargetName"></strong>
+        <span id="stopTargetMeta"></span>
+      </div>
+      <span class="field-hint" id="stopModalHint">Stopping an active upload terminates the rclone process and discards progress so far.</span>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="cancelStopBtn" type="button">Keep running</button>
+      <button class="btn btn-danger" id="confirmStopBtn" type="button">Stop transfer</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="deleteModalBackdrop" aria-hidden="true">
+  <div class="modal" style="max-width:460px;" role="dialog" aria-modal="true" aria-labelledby="deleteModalHeading">
+    <div class="modal-head">
+      <h3 id="deleteModalHeading">Delete movie from Drive?</h3>
+      <button class="btn btn-icon" id="closeDeleteModalBtn" type="button" title="Close (Esc)" aria-label="Close" style="opacity:1;">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body" style="gap:12px;">
+      <div class="confirm-target">
+        <strong id="deleteTargetName"></strong>
+        <span id="deleteTargetPath"></span>
+        <span id="deleteTargetMeta"></span>
+      </div>
+      <label class="confirm-check">
+        <input id="deletePermanentCheck" type="checkbox" />
+        <span>Permanently delete (skip Google Drive Trash &amp; free space immediately)</span>
+      </label>
+      <span class="field-hint" id="deleteModalHint">By default, this moves the encrypted file to Google Drive Trash (recoverable for 30 days) and removes it from gwatch.</span>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="cancelDeleteBtn" type="button">Cancel</button>
+      <button class="btn btn-danger" id="confirmDeleteBtn" type="button">Delete movie</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite">
+  <span class="toast-dot"></span>
+  <span id="toastText"></span>
+</div>
+</body>
+</html>

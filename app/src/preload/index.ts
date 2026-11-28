@@ -1,0 +1,75 @@
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
+import type {
+  CopyUrlRequest,
+  GWatchBridge,
+  RenameRequest,
+  UpdateState,
+  UploadFilesRequest,
+} from "../shared/types";
+
+const api: GWatchBridge = {
+  getAppInfo: () => ipcRenderer.invoke("gwatch:getAppInfo"),
+  getLibrary: (refresh?: boolean) => ipcRenderer.invoke("gwatch:getLibrary", Boolean(refresh)),
+  getMeta: () => ipcRenderer.invoke("gwatch:getMeta"),
+  getPosters: () => ipcRenderer.invoke("gwatch:getPosters"),
+  searchPosters: (query: string, year?: string) =>
+    ipcRenderer.invoke("gwatch:searchPosters", query, year),
+  getSpace: (refresh?: boolean) => ipcRenderer.invoke("gwatch:getSpace", Boolean(refresh)),
+  getJobs: () => ipcRenderer.invoke("gwatch:getJobs"),
+  playMovie: (relPath: string) => ipcRenderer.invoke("gwatch:playMovie", relPath),
+  ensureStream: (relPath?: string) => ipcRenderer.invoke("gwatch:ensureStream", relPath),
+  removeFromCache: (relPath: string) => ipcRenderer.invoke("gwatch:removeFromCache", relPath),
+  archiveMovie: (relPath: string, archived: boolean) =>
+    ipcRenderer.invoke("gwatch:archiveMovie", relPath, archived),
+  deleteMovie: (relPath: string, permanent?: boolean) =>
+    ipcRenderer.invoke("gwatch:deleteMovie", relPath, Boolean(permanent)),
+  copyUrl: (req: CopyUrlRequest) => ipcRenderer.invoke("gwatch:copyUrl", req),
+  uploadFiles: (req: UploadFilesRequest) => ipcRenderer.invoke("gwatch:uploadFiles", req),
+  pickFilesToUpload: () => ipcRenderer.invoke("gwatch:pickFilesToUpload"),
+  cancelJob: (jobId: string) => ipcRenderer.invoke("gwatch:cancelJob", jobId),
+  dismissJob: (jobId: string) => ipcRenderer.invoke("gwatch:dismissJob", jobId),
+  renameMovie: (req: RenameRequest) => ipcRenderer.invoke("gwatch:renameMovie", req),
+  copyText: (text: string) => ipcRenderer.invoke("gwatch:copyText", text),
+  openDataDir: () => ipcRenderer.invoke("gwatch:openDataDir"),
+  quitApp: () => ipcRenderer.invoke("gwatch:quitApp"),
+  getUpdateState: () => ipcRenderer.invoke("gwatch:getUpdateState"),
+  checkForUpdates: () => ipcRenderer.invoke("gwatch:checkForUpdates"),
+  downloadUpdate: () => ipcRenderer.invoke("gwatch:downloadUpdate"),
+  installUpdate: () => ipcRenderer.invoke("gwatch:installUpdate"),
+  openReleasePage: () => ipcRenderer.invoke("gwatch:openReleasePage"),
+  onMenuAction: (cb: (action: string) => void) => {
+    const handler = (_event: IpcRendererEvent, action: string) => {
+      try {
+        cb(String(action || ""));
+      } catch {
+        // Ignore renderer callback errors
+      }
+    };
+    ipcRenderer.on("gwatch:menu-action", handler);
+    return () => {
+      ipcRenderer.removeListener("gwatch:menu-action", handler);
+    };
+  },
+  onUpdateState: (cb: (state: UpdateState) => void) => {
+    const handler = (_event: IpcRendererEvent, state: UpdateState) => {
+      try {
+        cb(state);
+      } catch {
+        // Ignore renderer callback errors
+      }
+    };
+    ipcRenderer.on("gwatch:update-state", handler);
+    return () => {
+      ipcRenderer.removeListener("gwatch:update-state", handler);
+    };
+  },
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return "";
+    }
+  },
+};
+
+contextBridge.exposeInMainWorld("gwatch", api);

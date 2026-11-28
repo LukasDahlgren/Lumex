@@ -1,0 +1,852 @@
+import { spawn } from "child_process";
+import {
+  LibraryFilePayload,
+  LibraryRawItem,
+  MediaMeta,
+  PosterCacheEntry,
+  PosterSearchResult,
+} from "../shared/types";
+import { TMDB_API_KEY, encodeRemotePath, getResolvedBins } from "./config";
+import {
+  ensureStreamServer,
+  getStreamPort,
+  setActiveProbesChecker,
+} from "./rclone";
+import {
+  getMetaCache,
+  getOverride,
+  getPosterEntry,
+  isVideoItem,
+  lookupMetaCached,
+  setMetaEntry,
+  setPosterEntry,
+} from "./store";
+
+const TAG_CUT_RE =
+  /(?:^|\s)(?:2160p|1080p|720p|480p|4K|UHD|HDR10\+?P?|HDR|DV|Dolby|BluRay|Blu-Ray|BDRip|BRRip|WEB-DL|WEBRip|HDTV|REMUX|IMAX|REPACK\d*|REMASTERED|HYBRID|PROPER|EXTENDED|UNRATED|10bit|8bit|HEVC|x265|x264|H\.?265|H\.?264|AVC|AV1|DTS(?:-HD)?|TrueHD|Atmos|DDP\d?|DD\+|FLAC|AAC|EAC3|AC3|7\.1|5\.1|2\.0|7 1|5 1|2 0|Multi|FRENCH|GERMAN|SPANISH|HINDI|ESub|MSubs|\[)/i;
+
+const VIDEO_EXT_STRIP_RE = /\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv)$/i;
+
+class AsyncSemaphore {
+  private active = 0;
+  private queue: Array<() => void> = [];
+
+  constructor(private readonly maxConcurrency: number) {}
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active >= this.maxConcurrency) {
+      await new Promise<void>((resolve) => {
+        this.queue.push(resolve);
+      });
+    }
+    this.active += 1;
+    try {
+      return await fn();
+    } finally {
+      this.active -= 1;
+      const next = this.queue.shift();
+      if (next) next();
+    }
+  }
+}
+
+const posterSem = new AsyncSemaphore(4);
+const probeSem = new AsyncSemaphore(5);
+const POSTER_RETRY_TTL_SEC = 12 * 3600;
+
+const posterInflight = new Set<string>();
+const probeInflight = new Set<string>();
+
+// Let the stream server idle watchdog know when ffprobe is actively probing
+setActiveProbesChecker(() => probeInflight.size > 0);
+
+export interface ParsedTitle {
+  title: string;
+  year: string;
+}
+
+export function parseTitle(filename: string): ParsedTitle {
+  let s = (filename || "").replace(VIDEO_EXT_STRIP_RE, "");
+  s = s.replace(/[._]/g, " ").replace(/\s+/g, " ").trim();
+
+  let year = "";
+  let cutIdx = s.length;
+
+  const parenMatch = /\(\s*((?:19|20)\d{2})\s*\)/.exec(s);
+  if (parenMatch && parenMatch.index > 0) {
+    year = parenMatch[1];
+    cutIdx = Math.min(cutIdx, parenMatch.index);
+  } else {
+    const yearRe = /\b((?:19\d{2}|20[0-3]\d))\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = yearRe.exec(s)) !== null) {
+      if (m.index > 0) {
+        year = m[1];
+        cutIdx = Math.min(cutIdx, m.index);
+        break;
+      }
+    }
+  }
+
+  const tagMatch = TAG_CUT_RE.exec(s);
+  if (tagMatch && tagMatch.index > 0) {
+    cutIdx = Math.min(cutIdx, tagMatch.index);
+  }
+
+  let title = s.slice(0, cutIdx).replace(/[\s\-–—._(\[{~]+$/, "").trim();
+  if (!title) {
+    title = s;
+  }
+  return { title, year };
+}
+
+function normTitle(text: string): string {
+  return (text || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+export function makePosterKey(title: string, year = ""): string {
+  return `${normTitle(title)}|${(year || "").trim()}`;
+}
+
+export interface ResolvedDisplay {
+  title: string;
+  year: string;
+  poster: string;
+}
+
+export function resolveDisplay(relPath: string, name: string): ResolvedDisplay {
+  const auto = parseTitle(name);
+  const ov = getOverride(relPath);
+  if (!ov) {
+    return { title: auto.title, year: auto.year, poster: "" };
+  }
+  const title = typeof ov.title === "string" ? ov.title.trim() : "";
+  const year = typeof ov.year === "string" ? ov.year.trim() : auto.year;
+  const poster = typeof ov.poster === "string" ? ov.poster.trim() : "";
+  return {
+    title: title || auto.title,
+    year,
+    poster,
+  };
+}
+
+function resizeImdbPoster(url: string, width = 360): string {
+  if (!url) return "";
+  if (url.includes("media-amazon.com/images/")) {
+    return url.replace(/\._V1_.*?\.(jpg|jpeg|png)$/i, `._V1_UX${width}_.$1`);
+  }
+  return url;
+}
+
+function scorePosterCandidate(
+  queryTitle: string,
+  queryYear: string,
+  candTitle: string,
+  candYear: string,
+  qid = "movie"
+): number {
+  let score = 0;
+  const ql = (qid || "").toLowerCase();
+  if (ql === "movie" || ql === "tvmovie") {
+    score += 55;
+  } else if (ql === "video") {
+    score += 20;
+  } else if (
+    ql === "tvseries" ||
+    ql === "tvminiseries" ||
+    ql === "short" ||
+    ql === "videogame" ||
+    ql === "podcastseries" ||
+    ql === "podcastepisode" ||
+    ql === "tvepisode"
+  ) {
+    score -= 35;
+  }
+
+  const nq = normTitle(queryTitle);
+  const nc = normTitle(candTitle);
+  const nqNoThe = nq.replace(/^the\s+/, "");
+  const ncNoThe = nc.replace(/^the\s+/, "");
+
+  if (nq && nc) {
+    if (nq === nc || (nqNoThe && nqNoThe === ncNoThe)) {
+      score += 50;
+    } else if (nc.startsWith(nq) || nq.startsWith(nc)) {
+      score += 26;
+    } else {
+      const qToks = new Set(nq.split(" ").filter(Boolean));
+      const cToks = new Set(nc.split(" ").filter(Boolean));
+      if (qToks.size > 0) {
+        let overlap = 0;
+        for (const t of qToks) {
+          if (cToks.has(t)) overlap += 1;
+        }
+        let extra = 0;
+        for (const t of cToks) {
+          if (!qToks.has(t)) extra += 1;
+        }
+        score += 28 * (overlap / qToks.size);
+        score -= Math.min(18, extra * 4.5);
+      }
+    }
+  }
+
+  const qy = (queryYear || "").trim();
+  const cy = (candYear || "").trim();
+  if (/^\d+$/.test(qy) && /^\d+$/.test(cy)) {
+    const diff = Math.abs(Number.parseInt(qy, 10) - Number.parseInt(cy, 10));
+    if (diff === 0) {
+      score += 40;
+    } else if (diff === 1) {
+      score += 18;
+    } else if (diff <= 3) {
+      score -= 8;
+    } else {
+      score -= 28;
+    }
+  } else if (!qy && /^\d+$/.test(cy)) {
+    score += 2;
+  }
+
+  return score;
+}
+
+async function httpGetJson(
+  url: string,
+  headers?: Record<string, string>,
+  timeoutMs = 8000
+): Promise<Record<string, unknown>> {
+  const resp = await fetch(url, {
+    headers: {
+      "User-Agent": "Mozilla/5.0 (compatible; gwatch/1.0)",
+      Accept: "application/json",
+      ...headers,
+    },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status}`);
+  }
+  return (await resp.json()) as Record<string, unknown>;
+}
+
+interface ScoredPosterCandidate {
+  posterUrl: string;
+  title: string;
+  year: string;
+  source: string;
+  score: number;
+}
+
+async function searchTmdbPosters(
+  title: string,
+  year = "",
+  limit = 8
+): Promise<ScoredPosterCandidate[]> {
+  if (!TMDB_API_KEY || !title) return [];
+
+  const headers: Record<string, string> = {};
+  const baseParams: Record<string, string> = {
+    query: title,
+    include_adult: "false",
+  };
+  if (year && /^\d+$/.test(year)) {
+    baseParams.year = year;
+  }
+  if (TMDB_API_KEY.length > 40 && TMDB_API_KEY.includes(".")) {
+    headers.Authorization = `Bearer ${TMDB_API_KEY}`;
+  } else {
+    baseParams.api_key = TMDB_API_KEY;
+  }
+
+  const runQuery = async (params: Record<string, string>): Promise<ScoredPosterCandidate[]> => {
+    const qs = new URLSearchParams(params).toString();
+    const data = await httpGetJson(`https://api.themoviedb.org/3/search/movie?${qs}`, headers, 8000);
+    const items = Array.isArray(data.results) ? data.results : [];
+    const out: ScoredPosterCandidate[] = [];
+    for (const raw of items) {
+      if (!raw || typeof raw !== "object") continue;
+      const item = raw as Record<string, unknown>;
+      const pp = typeof item.poster_path === "string" ? item.poster_path : "";
+      if (!pp) continue;
+      const candTitle = String(item.title ?? item.original_title ?? "").trim();
+      const rel = String(item.release_date ?? "");
+      const candYear = rel.length >= 4 && /^\d{4}$/.test(rel.slice(0, 4)) ? rel.slice(0, 4) : "";
+      out.push({
+        posterUrl: `https://image.tmdb.org/t/p/w342${pp}`,
+        title: candTitle,
+        year: candYear,
+        source: "TMDB",
+        score: scorePosterCandidate(title, year, candTitle, candYear, "movie") + 10,
+      });
+    }
+    return out;
+  };
+
+  try {
+    let hits = await runQuery(baseParams);
+    if (hits.length === 0 && "year" in baseParams) {
+      const noYear = { ...baseParams };
+      delete noYear.year;
+      hits = await runQuery(noYear);
+    }
+    hits.sort((a, b) => b.score - a.score);
+    return hits.slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+async function searchImdbPosters(
+  title: string,
+  year = "",
+  limit = 8
+): Promise<ScoredPosterCandidate[]> {
+  if (!title) return [];
+
+  const queries: string[] = [];
+  const qWithYear = year ? `${title} ${year}`.trim() : title;
+  queries.push(qWithYear);
+  if (year) {
+    queries.push(title);
+  }
+
+  const seenIds = new Set<string>();
+  const results: ScoredPosterCandidate[] = [];
+
+  for (const q of queries) {
+    let data: Record<string, unknown>;
+    try {
+      const encoded = encodeURIComponent(q);
+      data = await httpGetJson(
+        `https://v3.sg.media-imdb.com/suggestion/x/${encoded}.json`,
+        undefined,
+        8000
+      );
+    } catch {
+      continue;
+    }
+
+    const items = Array.isArray(data.d) ? data.d : [];
+    for (const raw of items) {
+      if (!raw || typeof raw !== "object") continue;
+      const item = raw as Record<string, unknown>;
+      const itemId = String(item.id ?? "");
+      if (!itemId.startsWith("tt") || seenIds.has(itemId)) continue;
+      const imgObj = item.i && typeof item.i === "object" ? (item.i as Record<string, unknown>) : null;
+      const img = imgObj && typeof imgObj.imageUrl === "string" ? imgObj.imageUrl : "";
+      if (!img) continue;
+
+      seenIds.add(itemId);
+      const candTitle = String(item.l ?? "").trim();
+      const candYear = String(item.y ?? "").trim();
+      const qid = String(item.qid ?? "movie");
+      results.push({
+        posterUrl: resizeImdbPoster(img, 360),
+        title: candTitle,
+        year: candYear,
+        source: "IMDb",
+        score: scorePosterCandidate(title, year, candTitle, candYear, qid),
+      });
+    }
+
+    if (results.length > 0 && Math.max(...results.map((r) => r.score)) >= 95) {
+      break;
+    }
+  }
+
+  results.sort((a, b) => b.score - a.score);
+  return results.slice(0, limit);
+}
+
+async function searchItunesPosters(
+  title: string,
+  year = "",
+  limit = 8
+): Promise<ScoredPosterCandidate[]> {
+  if (!title) return [];
+
+  let data: Record<string, unknown>;
+  try {
+    const qs = new URLSearchParams({
+      term: title,
+      media: "movie",
+      entity: "movie",
+      limit: String(Math.max(limit, 8)),
+    }).toString();
+    data = await httpGetJson(`https://itunes.apple.com/search?${qs}`, undefined, 8000);
+  } catch {
+    return [];
+  }
+
+  const items = Array.isArray(data.results) ? data.results : [];
+  const results: ScoredPosterCandidate[] = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Record<string, unknown>;
+    const art = String(item.artworkUrl100 ?? "").trim();
+    if (!art) continue;
+    const posterUrl = art.replace("100x100bb", "400x600bb");
+    const candTitle = String(item.trackName ?? "").trim();
+    const rel = String(item.releaseDate ?? "");
+    const candYear = rel.length >= 4 && /^\d{4}$/.test(rel.slice(0, 4)) ? rel.slice(0, 4) : "";
+    results.push({
+      posterUrl,
+      title: candTitle,
+      year: candYear,
+      source: "iTunes",
+      score: scorePosterCandidate(title, year, candTitle, candYear, "movie"),
+    });
+  }
+
+  results.sort((a, b) => b.score - a.score);
+  return results.slice(0, limit);
+}
+
+export async function searchPosters(
+  title: string,
+  year = "",
+  limit = 12
+): Promise<PosterSearchResult[]> {
+  const cleanTitle = (title || "").trim();
+  const cleanYear = (year || "").trim();
+  if (!cleanTitle) return [];
+
+  const [tmdbHits, imdbHits, itunesHits] = await Promise.all([
+    TMDB_API_KEY ? searchTmdbPosters(cleanTitle, cleanYear, 8) : Promise.resolve([]),
+    searchImdbPosters(cleanTitle, cleanYear, 8),
+    searchItunesPosters(cleanTitle, cleanYear, 6),
+  ]);
+
+  const combined = [...tmdbHits, ...imdbHits, ...itunesHits];
+  combined.sort((a, b) => b.score - a.score);
+
+  const deduped: PosterSearchResult[] = [];
+  const seenUrls = new Set<string>();
+  for (const item of combined) {
+    const u = item.posterUrl;
+    if (!u || seenUrls.has(u)) continue;
+    seenUrls.add(u);
+    deduped.push({
+      posterUrl: u,
+      url: u,
+      title: item.title,
+      year: item.year,
+      source: item.source,
+    });
+    if (deduped.length >= limit) break;
+  }
+  return deduped;
+}
+
+export async function lookupBestPoster(title: string, year = ""): Promise<PosterCacheEntry> {
+  const cleanTitle = (title || "").trim();
+  const cleanYear = (year || "").trim();
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!cleanTitle) {
+    return { posterUrl: null, ts: nowSec };
+  }
+
+  let candidates: ScoredPosterCandidate[] = [];
+  if (TMDB_API_KEY) {
+    candidates = await searchTmdbPosters(cleanTitle, cleanYear, 5);
+  }
+  if (candidates.length === 0) {
+    candidates = await searchImdbPosters(cleanTitle, cleanYear, 5);
+  }
+  if (candidates.length === 0 || candidates[0].score < 45) {
+    const itunesHits = await searchItunesPosters(cleanTitle, cleanYear, 5);
+    if (
+      itunesHits.length > 0 &&
+      (candidates.length === 0 || itunesHits[0].score > candidates[0].score)
+    ) {
+      candidates = itunesHits;
+    }
+  }
+
+  if (candidates.length > 0 && candidates[0].score >= 20) {
+    const best = candidates[0];
+    return {
+      posterUrl: best.posterUrl,
+      title: best.title,
+      year: best.year,
+      source: best.source,
+      ts: Math.floor(Date.now() / 1000),
+    };
+  }
+
+  return { posterUrl: null, ts: Math.floor(Date.now() / 1000) };
+}
+
+export function schedulePoster(posterKey: string, title: string, year: string): boolean {
+  const keyTitle = posterKey.split("|", 1)[0];
+  if (!title || !keyTitle) return false;
+
+  const nowSec = Date.now() / 1000;
+  const cached = getPosterEntry(posterKey);
+  if (cached !== undefined) {
+    const cachedUrl = cached.posterUrl || cached.url;
+    const cachedTs = Number(cached.ts ?? 0);
+    if (cachedUrl || nowSec - cachedTs < POSTER_RETRY_TTL_SEC) {
+      return false;
+    }
+  }
+
+  if (posterInflight.has(posterKey)) {
+    return true;
+  }
+
+  posterInflight.add(posterKey);
+  void (async () => {
+    try {
+      const result = await posterSem.run(() => lookupBestPoster(title, year));
+      setPosterEntry(posterKey, result, true);
+    } catch {
+      setPosterEntry(
+        posterKey,
+        { posterUrl: null, ts: Math.floor(Date.now() / 1000) },
+        false
+      );
+    } finally {
+      posterInflight.delete(posterKey);
+    }
+  })();
+
+  return true;
+}
+
+export interface ResolveMoviePosterResult {
+  posterKey: string;
+  poster: string | null;
+  posterPending: boolean;
+}
+
+export function resolveMoviePoster(
+  relPath: string,
+  name: string,
+  isVideo: boolean
+): ResolveMoviePosterResult {
+  const { title, year, poster: ovPoster } = resolveDisplay(relPath, name);
+  const posterKey = makePosterKey(title, year);
+  if (ovPoster) {
+    return { posterKey, poster: ovPoster, posterPending: false };
+  }
+  if (!isVideo) {
+    return { posterKey, poster: null, posterPending: false };
+  }
+  const cached = getPosterEntry(posterKey);
+  const cachedUrl = cached?.posterUrl || cached?.url || null;
+  if (cachedUrl) {
+    return { posterKey, poster: cachedUrl, posterPending: false };
+  }
+  const posterPending = schedulePoster(posterKey, title, year);
+  return { posterKey, poster: null, posterPending };
+}
+
+export function getPendingPosterCount(): number {
+  return posterInflight.size;
+}
+
+export function getPendingProbeCount(): number {
+  return probeInflight.size;
+}
+
+export function isProbeInflight(cacheKey: string): boolean {
+  return probeInflight.has(cacheKey);
+}
+
+interface FfprobeStream {
+  codec_type?: string;
+  codec_name?: string;
+  profile?: string;
+  width?: number;
+  height?: number;
+  channels?: number;
+  color_transfer?: string;
+  disposition?: {
+    attached_pic?: number;
+    default?: number;
+  };
+  side_data_list?: Array<{ side_data_type?: string }>;
+}
+
+interface FfprobeOutput {
+  streams?: FfprobeStream[];
+  format?: {
+    duration?: string | number;
+  };
+}
+
+export function parseFfprobeData(probe: FfprobeOutput): MediaMeta {
+  const streams = Array.isArray(probe?.streams) ? probe.streams : [];
+  const fmt = probe?.format || {};
+
+  let video: FfprobeStream | null = null;
+  for (const s of streams) {
+    if (s.codec_type === "video" && (s.disposition?.attached_pic ?? 0) === 0) {
+      video = s;
+      break;
+    }
+  }
+
+  const audioStreams = streams.filter((s) => s.codec_type === "audio");
+  let audio: FfprobeStream | null = null;
+  if (audioStreams.length > 0) {
+    const defaults = audioStreams.filter((s) => (s.disposition?.default ?? 0) === 1);
+    const pool = defaults.length > 0 ? defaults : audioStreams;
+    audio = pool.reduce((best, cur) =>
+      Number(cur.channels || 0) > Number(best.channels || 0) ? cur : best
+    );
+  }
+
+  let res: string | null = null;
+  let hdr: string | null = null;
+  let vcodec: string | null = null;
+
+  if (video) {
+    const w = Math.trunc(Number(video.width || 0));
+    const h = Math.trunc(Number(video.height || 0));
+    if (w >= 3800 || h >= 2000) {
+      res = "4K";
+    } else if (w >= 1900 || h >= 1000) {
+      res = "1080p";
+    } else if (w >= 1200 || h >= 700) {
+      res = "720p";
+    } else if (h > 0) {
+      res = `${h}p`;
+    }
+
+    const rawVc = (video.codec_name || "").toLowerCase();
+    const vcMap: Record<string, string> = {
+      hevc: "HEVC",
+      h264: "H.264",
+      av1: "AV1",
+      vp9: "VP9",
+      mpeg2video: "MPEG-2",
+      vc1: "VC-1",
+    };
+    vcodec = vcMap[rawVc] ?? (rawVc ? rawVc.toUpperCase() : null);
+
+    const transfer = (video.color_transfer || "").toLowerCase();
+    const sideTypes = (video.side_data_list || [])
+      .map((sd) => String(sd.side_data_type ?? ""))
+      .join(" ")
+      .toLowerCase();
+
+    const hasDv = sideTypes.includes("dovi") || sideTypes.includes("dolby vision");
+    const hasHdr10Plus =
+      sideTypes.includes("hdr10+") || sideTypes.includes("dynamic hdr") || sideTypes.includes("2094");
+    const hasPq = transfer === "smpte2084";
+    const hasHlg = transfer === "arib-std-b67";
+
+    if (hasDv && hasHdr10Plus) {
+      hdr = "DV + HDR10+";
+    } else if (hasDv && hasPq) {
+      hdr = "DV + HDR10";
+    } else if (hasDv) {
+      hdr = "Dolby Vision";
+    } else if (hasHdr10Plus) {
+      hdr = "HDR10+";
+    } else if (hasPq) {
+      hdr = "HDR10";
+    } else if (hasHlg) {
+      hdr = "HLG";
+    } else {
+      hdr = "SDR";
+    }
+  }
+
+  let audioLabel: string | null = null;
+  if (audio) {
+    const ac = (audio.codec_name || "").toLowerCase();
+    const prof = (audio.profile || "").toLowerCase();
+    const ch = Math.trunc(Number(audio.channels || 0));
+    const chMap: Record<number, string> = {
+      8: "7.1",
+      6: "5.1",
+      2: "2.0",
+      1: "1.0",
+    };
+    const chStr = chMap[ch] ?? (ch > 0 ? `${ch}ch` : "");
+
+    let acStr: string;
+    if (ac === "truehd") {
+      acStr = prof.includes("atmos") ? "TrueHD Atmos" : "TrueHD";
+    } else if (ac === "dts") {
+      if (prof.includes("ma")) {
+        acStr = "DTS-HD MA";
+      } else if (prof.includes("hra")) {
+        acStr = "DTS-HD";
+      } else if (prof.includes("x")) {
+        acStr = "DTS:X";
+      } else {
+        acStr = "DTS";
+      }
+    } else if (ac === "eac3") {
+      acStr = prof.includes("atmos") ? "DD+ Atmos" : "DD+";
+    } else if (ac === "ac3") {
+      acStr = "DD";
+    } else if (ac === "flac") {
+      acStr = "FLAC";
+    } else if (ac === "aac") {
+      acStr = "AAC";
+    } else {
+      acStr = ac.toUpperCase();
+    }
+
+    const joined = `${acStr} ${chStr}`.trim();
+    audioLabel = joined || null;
+  }
+
+  let durationSec: number | null = null;
+  const rawDur = Number(fmt.duration ?? 0);
+  if (Number.isFinite(rawDur) && rawDur > 0) {
+    durationSec = Math.trunc(rawDur);
+  }
+
+  return {
+    resolution: res,
+    hdr,
+    vcodec,
+    audio: audioLabel,
+    duration: durationSec,
+  };
+}
+
+function runFfprobe(ffprobeBin: string, url: string, timeoutMs = 30_000): Promise<string | null> {
+  return new Promise((resolve) => {
+    let proc;
+    try {
+      proc = spawn(
+        ffprobeBin,
+        [
+          "-v",
+          "quiet",
+          "-analyzeduration",
+          "500000",
+          "-probesize",
+          "1000000",
+          "-print_format",
+          "json",
+          "-show_streams",
+          "-show_format",
+          url,
+        ],
+        {
+          stdio: ["ignore", "pipe", "ignore"],
+          windowsHide: true,
+        }
+      );
+    } catch {
+      resolve(null);
+      return;
+    }
+
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (out: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(out);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        // Ignore
+      }
+      finish(null);
+    }, timeoutMs);
+    timer.unref();
+
+    proc.stdout?.on("data", (c: Buffer) => chunks.push(c));
+    proc.once("error", () => finish(null));
+    proc.once("close", (code) => {
+      if (code === 0) {
+        const text = Buffer.concat(chunks).toString("utf-8").trim();
+        finish(text || null);
+      } else {
+        finish(null);
+      }
+    });
+  });
+}
+
+export function scheduleProbe(cacheKey: string, relPath: string): void {
+  const ffprobeBin = getResolvedBins().ffprobe;
+  if (!ffprobeBin) return;
+
+  const currentMeta = getMetaCache();
+  if (cacheKey in currentMeta || probeInflight.has(cacheKey)) {
+    return;
+  }
+
+  probeInflight.add(cacheKey);
+  void (async () => {
+    try {
+      await probeSem.run(async () => {
+        const ensured = await ensureStreamServer(relPath, 60);
+        if (!ensured.ok) {
+          setMetaEntry(cacheKey, { error: true }, false);
+          return;
+        }
+        const port = ensured.port || getStreamPort();
+        const url = `http://127.0.0.1:${port}/${encodeRemotePath(relPath)}`;
+        const stdout = await runFfprobe(ffprobeBin, url, 30_000);
+        if (stdout) {
+          const parsed = JSON.parse(stdout) as FfprobeOutput;
+          const meta = parseFfprobeData(parsed);
+          setMetaEntry(cacheKey, meta, true);
+        } else {
+          setMetaEntry(cacheKey, { error: true }, true);
+        }
+      });
+    } catch {
+      setMetaEntry(cacheKey, { error: true }, false);
+    } finally {
+      probeInflight.delete(cacheKey);
+    }
+  })();
+}
+
+export interface BuiltLibraryFilePayload {
+  file: LibraryFilePayload;
+  posterPending: boolean;
+}
+
+export function buildLibraryFilePayload(item: LibraryRawItem): BuiltLibraryFilePayload {
+  const relPath = item.Path || "";
+  const name = item.Name || (relPath.includes("/") ? relPath.slice(relPath.lastIndexOf("/") + 1) : relPath);
+  const size = Math.max(0, Math.trunc(Number(item.Size || 0)));
+  const modTime = item.ModTime || "";
+  const mime = item.MimeType || "";
+
+  const isVideo = isVideoItem(relPath, size, mime);
+  const cacheKey = `${relPath}|${size}|${modTime}`;
+  const meta = lookupMetaCached(cacheKey, relPath, size);
+  const override = getOverride(relPath);
+  const archived = Boolean(override?.archived);
+  const probing = isProbeInflight(cacheKey);
+  const { posterKey, poster, posterPending } = resolveMoviePoster(relPath, name, isVideo);
+
+  return {
+    file: {
+      path: relPath,
+      name,
+      size,
+      modTime,
+      isVideo,
+      cacheKey,
+      meta,
+      override,
+      archived,
+      probing,
+      posterKey,
+      poster,
+      posterPending,
+    },
+    posterPending,
+  };
+}

@@ -1,0 +1,608 @@
+import fs from "node:fs";
+import path from "node:path";
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  nativeTheme,
+  Notification,
+  screen,
+  shell,
+  type MenuItemConstructorOptions,
+} from "electron";
+import { getDataDir, getWindowStatePath } from "./config";
+import { registerIpcHandlers } from "./ipc";
+import { hasActiveJobs, setJobsChangeListener, stopAllJobs } from "./jobs";
+import { hasActivePlayers } from "./player";
+import { startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer } from "./rclone";
+import { loadAllCaches } from "./store";
+import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayTooltip } from "./tray";
+import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
+
+interface WindowState {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  isMaximized?: boolean;
+}
+
+const DEFAULT_WIDTH = 1280;
+const DEFAULT_HEIGHT = 860;
+const MIN_WIDTH = 860;
+const MIN_HEIGHT = 600;
+
+let mainWindow: BrowserWindow | null = null;
+let isQuitting = false;
+let cleanedUp = false;
+let notifiedBackgroundTransfer = false;
+let saveBoundsTimer: NodeJS.Timeout | null = null;
+
+function parseSmokeScreenshotArg(argv: string[]): string | null {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] || "";
+    if (arg.startsWith("--smoke-screenshot=")) {
+      const value = arg.slice("--smoke-screenshot=".length).trim();
+      return value ? path.resolve(value) : null;
+    }
+    if (arg === "--smoke-screenshot" && argv[i + 1]) {
+      const value = argv[i + 1].trim();
+      return value ? path.resolve(value) : null;
+    }
+  }
+  return null;
+}
+
+const SMOKE_SCREENSHOT_PATH = parseSmokeScreenshotArg(process.argv);
+
+function loadWindowState(): WindowState {
+  const fallback = getDefaultCenteredState();
+  try {
+    const statePath = getWindowStatePath();
+    if (!fs.existsSync(statePath)) {
+      return fallback;
+    }
+    const raw = JSON.parse(fs.readFileSync(statePath, "utf-8")) as Partial<WindowState>;
+    const width = Math.max(MIN_WIDTH, Math.round(Number(raw.width) || DEFAULT_WIDTH));
+    const height = Math.max(MIN_HEIGHT, Math.round(Number(raw.height) || DEFAULT_HEIGHT));
+    const isMaximized = Boolean(raw.isMaximized);
+
+    const hasPos = typeof raw.x === "number" && Number.isFinite(raw.x) && typeof raw.y === "number" && Number.isFinite(raw.y);
+    if (!hasPos) {
+      return { width, height, isMaximized };
+    }
+
+    const x = Math.round(raw.x as number);
+    const y = Math.round(raw.y as number);
+
+    if (isBoundsVisibleOnDisplays({ x, y, width, height })) {
+      return { x, y, width, height, isMaximized };
+    }
+  } catch {
+    // Ignore corrupt state file and fall back to centered defaults
+  }
+  return fallback;
+}
+
+function getDefaultCenteredState(): WindowState {
+  try {
+    const workArea = screen.getPrimaryDisplay().workArea;
+    const width = Math.min(DEFAULT_WIDTH, Math.max(MIN_WIDTH, workArea.width - 40));
+    const height = Math.min(DEFAULT_HEIGHT, Math.max(MIN_HEIGHT, workArea.height - 40));
+    const x = Math.round(workArea.x + Math.max(0, (workArea.width - width) / 2));
+    const y = Math.round(workArea.y + Math.max(0, (workArea.height - height) / 2));
+    return { x, y, width, height, isMaximized: false };
+  } catch {
+    return { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT, isMaximized: false };
+  }
+}
+
+function isBoundsVisibleOnDisplays(bounds: { x: number; y: number; width: number; height: number }): boolean {
+  try {
+    const displays = screen.getAllDisplays();
+    if (!displays.length) return true;
+    return displays.some((display) => {
+      const wa = display.workArea;
+      const overlapX = Math.min(bounds.x + bounds.width, wa.x + wa.width) - Math.max(bounds.x, wa.x);
+      const overlapY = Math.min(bounds.y + bounds.height, wa.y + wa.height) - Math.max(bounds.y, wa.y);
+      const titleBarVisible = bounds.y >= wa.y - 20 && bounds.y < wa.y + wa.height - 50;
+      return overlapX >= 140 && overlapY >= 80 && titleBarVisible;
+    });
+  } catch {
+    return true;
+  }
+}
+
+function saveWindowState(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  try {
+    const isMaximized = win.isMaximized();
+    const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
+    const state: WindowState = {
+      x: bounds.x,
+      y: bounds.y,
+      width: Math.max(MIN_WIDTH, bounds.width),
+      height: Math.max(MIN_HEIGHT, bounds.height),
+      isMaximized,
+    };
+    const statePath = getWindowStatePath();
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    const tmpPath = `${statePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), "utf-8");
+    fs.renameSync(tmpPath, statePath);
+  } catch {
+    // Best effort persistence
+  }
+}
+
+function scheduleSaveWindowState(win: BrowserWindow): void {
+  if (saveBoundsTimer) {
+    clearTimeout(saveBoundsTimer);
+  }
+  saveBoundsTimer = setTimeout(() => {
+    saveBoundsTimer = null;
+    if (!win.isDestroyed()) {
+      saveWindowState(win);
+    }
+  }, 300);
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  if (!mainWindow.isVisible()) {
+    mainWindow.show();
+  }
+  mainWindow.focus();
+  refreshTrayMenu();
+}
+
+function toggleMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+    return;
+  }
+  if (mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) {
+    mainWindow.hide();
+    refreshTrayMenu();
+  } else {
+    showMainWindow();
+  }
+}
+
+function sendMenuAction(action: string): void {
+  showMainWindow();
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.webContents.isLoadingMainFrame()) {
+    mainWindow.webContents.once("did-finish-load", () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("gwatch:menu-action", action);
+      }
+    });
+    return;
+  }
+  mainWindow.webContents.send("gwatch:menu-action", action);
+}
+
+function requestQuit(): void {
+  isQuitting = true;
+  app.quit();
+}
+
+function cleanupBeforeQuit(): void {
+  if (cleanedUp) return;
+  cleanedUp = true;
+  if (saveBoundsTimer) {
+    clearTimeout(saveBoundsTimer);
+    saveBoundsTimer = null;
+  }
+  try {
+    stopAutoUpdater();
+  } catch {
+    // Ignore cleanup errors
+  }
+  try {
+    stopStreamIdleWatchdog();
+  } catch {
+    // Ignore cleanup errors
+  }
+  try {
+    stopAllJobs();
+  } catch {
+    // Ignore cleanup errors
+  }
+  try {
+    stopStreamServer();
+  } catch {
+    // Ignore cleanup errors
+  }
+  try {
+    destroyTray();
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+function buildApplicationMenu(): Menu {
+  const isMac = process.platform === "darwin";
+
+  const template: MenuItemConstructorOptions[] = [
+    ...(isMac
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: "about" as const },
+              {
+                label: "Check for Updates...",
+                click: () => {
+                  showMainWindow();
+                  void checkForUpdates(true);
+                },
+              },
+              { type: "separator" as const },
+              { role: "services" as const },
+              { type: "separator" as const },
+              { role: "hide" as const },
+              { role: "hideOthers" as const },
+              { role: "unhide" as const },
+              { type: "separator" as const },
+              {
+                label: "Quit GWatch",
+                accelerator: "Command+Q",
+                click: () => requestQuit(),
+              },
+            ],
+          },
+        ]
+      : []),
+    {
+      label: "File",
+      submenu: [
+        {
+          label: "Add Movie from URL...",
+          accelerator: "CmdOrCtrl+N",
+          click: () => sendMenuAction("add-url"),
+        },
+        {
+          label: "Upload Local Files...",
+          accelerator: "CmdOrCtrl+U",
+          click: () => sendMenuAction("upload-files"),
+        },
+        { type: "separator" },
+        {
+          label: "Open Data Folder",
+          click: () => {
+            void shell.openPath(getDataDir());
+          },
+        },
+        ...(isMac
+          ? []
+          : [
+              {
+                label: "Check for Updates...",
+                click: () => {
+                  showMainWindow();
+                  void checkForUpdates(true);
+                },
+              },
+              { type: "separator" as const },
+              {
+                label: "Quit GWatch",
+                accelerator: "CmdOrCtrl+Q",
+                click: () => requestQuit(),
+              },
+            ]),
+      ],
+    },
+    {
+      label: "Edit",
+      submenu: [
+        { role: "undo" },
+        { role: "redo" },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        ...(isMac ? [{ role: "pasteAndMatchStyle" as const }] : []),
+        { role: "delete" },
+        { role: "selectAll" },
+      ],
+    },
+    {
+      label: "Library",
+      submenu: [
+        {
+          label: "Sync Library from Drive",
+          accelerator: isMac ? "Cmd+Shift+S" : "F5",
+          click: () => sendMenuAction("refresh"),
+        },
+        {
+          label: "Focus Search",
+          accelerator: "CmdOrCtrl+F",
+          click: () => sendMenuAction("focus-search"),
+        },
+        {
+          label: "Toggle Grid / List View",
+          accelerator: "CmdOrCtrl+Shift+V",
+          click: () => sendMenuAction("toggle-view"),
+        },
+      ],
+    },
+    {
+      label: "View",
+      submenu: [
+        { role: "reload" },
+        { role: "forceReload" },
+        { role: "toggleDevTools" },
+        { type: "separator" },
+        { role: "resetZoom" },
+        { role: "zoomIn" },
+        { role: "zoomOut" },
+        { type: "separator" },
+        { role: "togglefullscreen" },
+      ],
+    },
+    {
+      label: "Window",
+      submenu: [
+        { role: "minimize" },
+        ...(isMac ? [{ role: "zoom" as const }] : []),
+        { role: "close" },
+      ],
+    },
+  ];
+
+  return Menu.buildFromTemplate(template);
+}
+
+function setupSmokeScreenshot(win: BrowserWindow, outPath: string): void {
+  let finished = false;
+
+  const failSafe = setTimeout(() => {
+    if (finished) return;
+    finished = true;
+    console.error("[smoke] Timed out waiting for window render");
+    cleanupBeforeQuit();
+    app.exit(1);
+  }, 20_000);
+
+  win.webContents.once("did-finish-load", () => {
+    setTimeout(async () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(failSafe);
+      try {
+        // Wait two animation frames so layout/fonts/cards have painted
+        await win.webContents.executeJavaScript(
+          "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))",
+        );
+        const image = await win.webContents.capturePage();
+        fs.mkdirSync(path.dirname(outPath), { recursive: true });
+        fs.writeFileSync(outPath, image.toPNG());
+        console.log(`[smoke] Screenshot saved to ${outPath}`);
+        cleanupBeforeQuit();
+        app.exit(0);
+      } catch (err) {
+        console.error("[smoke] Screenshot failed:", err);
+        cleanupBeforeQuit();
+        app.exit(1);
+      }
+    }, 1500);
+  });
+}
+
+function createMainWindow(): BrowserWindow {
+  const state = loadWindowState();
+  const isMac = process.platform === "darwin";
+  const isWin = process.platform === "win32";
+  const iconPath = resolveIconPath(isWin);
+
+  const win = new BrowserWindow({
+    x: state.x,
+    y: state.y,
+    width: state.width,
+    height: state.height,
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
+    show: false,
+    backgroundColor: "#000000",
+    title: "GWatch",
+    icon: iconPath ?? undefined,
+    autoHideMenuBar: !isMac,
+    ...(isMac
+      ? {
+          titleBarStyle: "hiddenInset" as const,
+          trafficLightPosition: { x: 14, y: 14 },
+        }
+      : isWin
+        ? {
+            titleBarStyle: "hidden" as const,
+            titleBarOverlay: {
+              color: "#00000000",
+              symbolColor: "#a8a8a8",
+              height: 36,
+            },
+          }
+        : {}),
+    webPreferences: {
+      preload: path.join(__dirname, "..", "preload", "index.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow = win;
+
+  win.once("ready-to-show", () => {
+    if (win.isDestroyed()) return;
+    if (state.isMaximized && !SMOKE_SCREENSHOT_PATH) {
+      win.maximize();
+    }
+    win.show();
+    refreshTrayMenu();
+  });
+
+  win.on("show", () => refreshTrayMenu());
+  win.on("hide", () => refreshTrayMenu());
+  win.on("minimize", () => refreshTrayMenu());
+  win.on("restore", () => refreshTrayMenu());
+
+  if (isWin) {
+    const setOverlaySymbolColor = (symbolColor: string): void => {
+      if (win.isDestroyed()) return;
+      try {
+        win.setTitleBarOverlay({ color: "#00000000", symbolColor, height: 36 });
+      } catch {
+        // Ignore if unsupported
+      }
+    };
+    win.on("focus", () => setOverlaySymbolColor("#a8a8a8"));
+    win.on("blur", () => setOverlaySymbolColor("#555555"));
+  }
+
+  win.on("resize", () => scheduleSaveWindowState(win));
+  win.on("move", () => scheduleSaveWindowState(win));
+  win.on("maximize", () => scheduleSaveWindowState(win));
+  win.on("unmaximize", () => scheduleSaveWindowState(win));
+
+  win.on("close", (event) => {
+    if (!SMOKE_SCREENSHOT_PATH) {
+      saveWindowState(win);
+    }
+
+    if (isQuitting || SMOKE_SCREENSHOT_PATH) {
+      return;
+    }
+
+    if (hasActiveJobs()) {
+      event.preventDefault();
+      win.hide();
+      refreshTrayMenu();
+      if (!notifiedBackgroundTransfer && Notification.isSupported()) {
+        notifiedBackgroundTransfer = true;
+        try {
+          new Notification({
+            title: "GWatch",
+            body: "GWatch is still transferring in the background.",
+          }).show();
+        } catch {
+          // Ignore notification failure
+        }
+      }
+      return;
+    }
+
+    if (process.platform === "darwin") {
+      event.preventDefault();
+      win.hide();
+      refreshTrayMenu();
+    }
+  });
+
+  win.on("closed", () => {
+    if (mainWindow === win) {
+      mainWindow = null;
+    }
+    refreshTrayMenu();
+  });
+
+  // Prevent in-app navigation to external URLs; open http(s) links in default browser
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith("http://") || url.startsWith("https://")) {
+      void shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+
+  win.webContents.on("will-navigate", (event, url) => {
+    if (!url.startsWith("file://")) {
+      event.preventDefault();
+      if (url.startsWith("http://") || url.startsWith("https://")) {
+        void shell.openExternal(url);
+      }
+    }
+  });
+
+  if (SMOKE_SCREENSHOT_PATH) {
+    setupSmokeScreenshot(win, SMOKE_SCREENSHOT_PATH);
+  }
+
+  const rendererHtml = path.join(__dirname, "..", "renderer", "index.html");
+  void win.loadFile(rendererHtml);
+
+  return win;
+}
+
+// Single-instance lock (bypassed only for headless/automated --smoke-screenshot runs)
+const gotSingleInstanceLock = SMOKE_SCREENSHOT_PATH ? true : app.requestSingleInstanceLock();
+
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.setName("GWatch");
+  if (process.platform === "win32") {
+    app.setAppUserModelId("com.lukasdahlgren.gwatch");
+  }
+
+  app.on("second-instance", () => {
+    showMainWindow();
+  });
+
+  app.whenReady().then(() => {
+    nativeTheme.themeSource = "dark";
+
+    loadAllCaches();
+    startStreamIdleWatchdog(hasActivePlayers);
+
+    registerIpcHandlers(() => mainWindow, requestQuit);
+    Menu.setApplicationMenu(buildApplicationMenu());
+
+    setJobsChangeListener((activeCount) => {
+      updateTrayTooltip(activeCount);
+    });
+
+    if (!SMOKE_SCREENSHOT_PATH) {
+      createTray({
+        getMainWindow: () => mainWindow,
+        onToggleWindow: toggleMainWindow,
+        onMenuAction: sendMenuAction,
+        onQuit: requestQuit,
+      });
+      initAutoUpdater({
+        getMainWindow: () => mainWindow,
+        beforeInstall: () => {
+          isQuitting = true;
+          cleanupBeforeQuit();
+        },
+      });
+    }
+
+    createMainWindow();
+  });
+
+  app.on("activate", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      showMainWindow();
+    } else if (app.isReady()) {
+      createMainWindow();
+    }
+  });
+
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") {
+      app.quit();
+    }
+  });
+
+  app.on("before-quit", () => {
+    isQuitting = true;
+    cleanupBeforeQuit();
+  });
+}

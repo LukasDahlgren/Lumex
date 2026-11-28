@@ -1,0 +1,624 @@
+import { app, clipboard, dialog, ipcMain, shell, type BrowserWindow } from "electron";
+import type {
+  AppInfo,
+  ArchiveResponse,
+  CacheRemoveResponse,
+  CopyUrlRequest,
+  DeleteResponse,
+  LibraryFilePayload,
+  LibraryResponse,
+  MetaResponse,
+  MovieOverride,
+  PlayResponse,
+  PosterSearchResult,
+  PostersResponse,
+  RenameRequest,
+  RenameResponse,
+  SpaceInfo,
+  StreamEnsureResponse,
+  TransferJob,
+  UpdateState,
+  UploadFilesRequest,
+} from "../shared/types";
+import {
+  checkForUpdates,
+  downloadUpdate,
+  getUpdateState,
+  installUpdate,
+  openReleasePage,
+} from "./updater";
+
+import {
+  DRIVE_REMOTE,
+  encodeRemotePath,
+  getDataDir,
+  getResolvedBins,
+  REMOTE,
+  TMDB_API_KEY,
+} from "./config";
+import {
+  cancelJob,
+  dismissJob,
+  enqueueCopyUrlJob,
+  enqueueUploadFilesJobs,
+  getMergedJobs,
+} from "./jobs";
+import {
+  buildLibraryFilePayload,
+  getPendingPosterCount,
+  getPendingProbeCount,
+  resolveMoviePoster,
+  scheduleProbe,
+  searchPosters,
+} from "./media";
+import { launchPlayer } from "./player";
+import {
+  deleteRemoteMovie,
+  ensureStreamServer,
+  fetchDriveSpace,
+  getStreamPort,
+  isStreamServerRunning,
+  renameRemoteMovie,
+  syncLibraryFromDrive,
+  verifyRemoteFile,
+} from "./rclone";
+import {
+  getCachedSpace,
+  getLibrarySnapshot,
+  getMetaCache,
+  getPosterCache,
+  removeLibraryItem,
+  setMovieArchived,
+  updateOverride,
+  upsertLibraryItem,
+} from "./store";
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function sanitizeRelPath(raw: unknown): string | null {
+  const s = String(raw ?? "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "");
+  if (!s || s.includes("\0")) return null;
+  const parts = s.split("/");
+  if (parts.some((p) => p === ".." || p === ".")) return null;
+  return s;
+}
+
+function sanitizeOptionalSubdir(raw: unknown): string | null {
+  const s = String(raw ?? "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!s) return "";
+  if (s.includes("\0")) return null;
+  const parts = s.split("/");
+  if (parts.some((p) => p === ".." || p === ".")) return null;
+  return s;
+}
+
+function isValidFilename(name: string): boolean {
+  if (!name) return false;
+  if (name === "." || name === "..") return false;
+  if (name.includes("/") || name.includes("\\") || name.includes("\0")) return false;
+  return true;
+}
+
+export function registerIpcHandlers(
+  getMainWindow: () => BrowserWindow | null,
+  requestQuit: () => void,
+): void {
+  ipcMain.handle("gwatch:getAppInfo", async (): Promise<AppInfo> => {
+    const bins = getResolvedBins();
+    return {
+      version: app.getVersion(),
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+      dataDir: getDataDir(),
+      remote: REMOTE,
+      driveRemote: DRIVE_REMOTE,
+      rcloneBin: bins.rclone,
+      mpvBin: bins.mpv,
+      ffprobeBin: bins.ffprobe,
+      hasTmdbKey: Boolean(TMDB_API_KEY),
+    };
+  });
+
+  ipcMain.handle("gwatch:getLibrary", async (_event, refresh = false): Promise<LibraryResponse> => {
+    const forceRefresh = Boolean(refresh);
+    const snapshot = forceRefresh ? await syncLibraryFromDrive() : getLibrarySnapshot();
+
+    const files: LibraryFilePayload[] = [];
+    let totalBytes = 0;
+    let pendingPosters = 0;
+
+    for (const item of snapshot.files) {
+      const { file, posterPending } = buildLibraryFilePayload(item);
+      totalBytes += file.size;
+      if (posterPending) {
+        pendingPosters += 1;
+      }
+      files.push(file);
+    }
+
+    files.sort((a, b) => {
+      if (a.isVideo !== b.isVideo) return a.isVideo ? -1 : 1;
+      return a.path.toLowerCase().localeCompare(b.path.toLowerCase());
+    });
+
+    const bins = getResolvedBins();
+    const port = getStreamPort();
+
+    return {
+      remote: REMOTE,
+      streamBase: port ? `http://127.0.0.1:${port}` : "",
+      streamRunning: isStreamServerRunning(),
+      hasMpv: bins.mpv !== null,
+      hasFfprobe: bins.ffprobe !== null,
+      hasRclone: bins.rclone !== null,
+      pendingProbes: getPendingProbeCount(),
+      pendingPosters: Math.max(pendingPosters, getPendingPosterCount()),
+      totalBytes,
+      fromCache: !forceRefresh,
+      syncedAt: snapshot.syncedAt,
+      seededFromMeta: Boolean(snapshot.seededFromMeta),
+      space: snapshot.space,
+      files,
+    };
+  });
+
+  ipcMain.handle("gwatch:getMeta", async (): Promise<MetaResponse> => {
+    return {
+      meta: { ...getMetaCache() },
+      pending: getPendingProbeCount(),
+    };
+  });
+
+  ipcMain.handle("gwatch:getPosters", async (): Promise<PostersResponse> => {
+    return {
+      posters: { ...getPosterCache() },
+      pending: getPendingPosterCount(),
+    };
+  });
+
+  ipcMain.handle(
+    "gwatch:searchPosters",
+    async (
+      _event,
+      query: string,
+      year?: string,
+    ): Promise<{ results: PosterSearchResult[]; error?: string }> => {
+      try {
+        const cleanQuery = String(query ?? "").trim();
+        const cleanYear = String(year ?? "").trim();
+        if (!cleanQuery) {
+          return { results: [] };
+        }
+        const results = await searchPosters(cleanQuery, cleanYear || undefined, 12);
+        return { results };
+      } catch (err) {
+        return { results: [], error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle("gwatch:getSpace", async (_event, refresh = false): Promise<SpaceInfo> => {
+    try {
+      if (!refresh) {
+        return getCachedSpace() ?? {};
+      }
+      return await fetchDriveSpace();
+    } catch (err) {
+      return { error: errorMessage(err) };
+    }
+  });
+
+  ipcMain.handle("gwatch:getJobs", async (): Promise<Record<string, TransferJob>> => {
+    try {
+      return await getMergedJobs();
+    } catch {
+      return {};
+    }
+  });
+
+  ipcMain.handle("gwatch:playMovie", async (_event, relPath: string): Promise<PlayResponse> => {
+    try {
+      const cleanPath = sanitizeRelPath(relPath);
+      if (!cleanPath) {
+        return { ok: false, error: "Invalid path" };
+      }
+
+      const bins = getResolvedBins();
+      if (!bins.mpv) {
+        return {
+          ok: false,
+          error: "mpv was not found. Install mpv or place mpv.exe in the repo root.",
+        };
+      }
+
+      const check = await verifyRemoteFile(cleanPath);
+      if (check.status === "missing") {
+        return {
+          ok: false,
+          error: check.error || "File not found on Google Drive.",
+          missing: true,
+          path: cleanPath,
+        };
+      }
+      if (check.status !== "ok" || !check.info) {
+        return {
+          ok: false,
+          error: `Drive check failed: ${check.error || "unknown error"}`,
+        };
+      }
+
+      const updatedItem = upsertLibraryItem(cleanPath, {
+        size: check.info.Size,
+        modTime: check.info.ModTime,
+        mimeType: check.info.MimeType,
+      });
+
+      const serve = await ensureStreamServer(cleanPath, 60);
+      if (!serve.ok) {
+        return {
+          ok: false,
+          error: serve.error || "Failed to start local stream server",
+        };
+      }
+
+      const url = `${serve.streamBase}/${encodeRemotePath(cleanPath)}`;
+      const launched = launchPlayer(url);
+      if (!launched.ok) {
+        return {
+          ok: false,
+          error: launched.error || "Failed to launch media player",
+        };
+      }
+
+      const { file } = buildLibraryFilePayload(updatedItem);
+      let probing = false;
+      if (file.isVideo && file.meta === null && bins.ffprobe) {
+        scheduleProbe(file.cacheKey, cleanPath);
+        file.probing = true;
+        probing = true;
+      }
+
+      return {
+        ok: true,
+        url,
+        streamBase: serve.streamBase,
+        file,
+        probing,
+      };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+  });
+
+  ipcMain.handle(
+    "gwatch:ensureStream",
+    async (_event, relPath?: string): Promise<StreamEnsureResponse> => {
+      try {
+        let cleanPath: string | undefined;
+        if (relPath !== undefined && relPath !== null && String(relPath).trim() !== "") {
+          const validated = sanitizeRelPath(relPath);
+          if (!validated) {
+            return { ok: false, error: "Invalid path" };
+          }
+          cleanPath = validated;
+        }
+        const serve = await ensureStreamServer(cleanPath, 300);
+        if (!serve.ok) {
+          return {
+            ok: false,
+            error: serve.error || "Failed to start local stream server",
+          };
+        }
+        return {
+          ok: true,
+          streamBase: serve.streamBase,
+        };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "gwatch:removeFromCache",
+    async (_event, relPath: string): Promise<CacheRemoveResponse> => {
+      try {
+        const cleanPath = sanitizeRelPath(relPath);
+        if (!cleanPath) {
+          return { ok: false, error: "Invalid path" };
+        }
+        const removed = removeLibraryItem(cleanPath);
+        return { ok: true, removed, path: cleanPath };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "gwatch:archiveMovie",
+    async (_event, relPath: string, archived: boolean): Promise<ArchiveResponse> => {
+      try {
+        const cleanPath = sanitizeRelPath(relPath);
+        if (!cleanPath) {
+          return { ok: false, error: "Invalid path" };
+        }
+        const flag = Boolean(archived);
+        const override = setMovieArchived(cleanPath, flag);
+        return {
+          ok: true,
+          path: cleanPath,
+          archived: flag,
+          override,
+        };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "gwatch:deleteMovie",
+    async (_event, relPath: string, permanent = false): Promise<DeleteResponse> => {
+      try {
+        const cleanPath = sanitizeRelPath(relPath);
+        if (!cleanPath) {
+          return { ok: false, error: "Invalid path" };
+        }
+        const isPermanent = Boolean(permanent);
+        const res = await deleteRemoteMovie(cleanPath, isPermanent);
+        if (!res.ok) {
+          return { ok: false, error: res.error || "Failed to delete movie" };
+        }
+        return {
+          ok: true,
+          path: cleanPath,
+          permanent: isPermanent,
+          alreadyMissing: res.alreadyMissing,
+        };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "gwatch:copyUrl",
+    async (
+      _event,
+      req: CopyUrlRequest,
+    ): Promise<{ ok: boolean; jobId?: string; error?: string }> => {
+      try {
+        const url = String(req?.url ?? "").trim();
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+          return { ok: false, error: "URL must start with http:// or https://" };
+        }
+        const filename = String(req?.filename ?? "").trim();
+        if (filename && !isValidFilename(filename)) {
+          return { ok: false, error: "Invalid filename" };
+        }
+        const dest = sanitizeOptionalSubdir(req?.dest);
+        if (dest === null) {
+          return { ok: false, error: "Invalid destination folder" };
+        }
+        const cookie = String(req?.cookie ?? "").trim();
+        const jobId = enqueueCopyUrlJob({ url, filename, dest, cookie });
+        return { ok: true, jobId };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "gwatch:uploadFiles",
+    async (
+      _event,
+      req: UploadFilesRequest,
+    ): Promise<{ ok: boolean; jobIds?: string[]; error?: string }> => {
+      try {
+        const paths = Array.isArray(req?.paths) ? req.paths : [];
+        if (paths.length === 0) {
+          return { ok: false, error: "No files selected for upload" };
+        }
+        const dest = sanitizeOptionalSubdir(req?.dest);
+        if (dest === null) {
+          return { ok: false, error: "Invalid destination folder" };
+        }
+        const jobIds = enqueueUploadFilesJobs({
+          paths,
+          dest,
+          move: Boolean(req?.move),
+        });
+        if (jobIds.length === 0) {
+          return { ok: false, error: "No valid local files found to upload" };
+        }
+        return { ok: true, jobIds };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle("gwatch:pickFilesToUpload", async (): Promise<string[]> => {
+    try {
+      const win = getMainWindow();
+      const options: Electron.OpenDialogOptions = {
+        title: "Select Movie Files to Upload",
+        properties: ["openFile", "multiSelections"],
+        filters: [
+          {
+            name: "Video Files",
+            extensions: ["mkv", "mp4", "avi", "mov", "m4v", "webm", "ts", "m2ts", "wmv"],
+          },
+          { name: "All Files", extensions: ["*"] },
+        ],
+      };
+      const result =
+        win && !win.isDestroyed()
+          ? await dialog.showOpenDialog(win, options)
+          : await dialog.showOpenDialog(options);
+      if (result.canceled) return [];
+      return result.filePaths;
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle(
+    "gwatch:cancelJob",
+    async (
+      _event,
+      jobId: string,
+    ): Promise<{ ok: boolean; status?: string; error?: string }> => {
+      try {
+        return await cancelJob(jobId);
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "gwatch:dismissJob",
+    async (_event, jobId: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        return dismissJob(jobId);
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "gwatch:renameMovie",
+    async (_event, req: RenameRequest): Promise<RenameResponse> => {
+      try {
+        const oldPath = sanitizeRelPath(req?.path);
+        if (!oldPath) {
+          return { ok: false, error: "Invalid path" };
+        }
+
+        const newName = String(req?.newName ?? "").trim();
+        const clearDisplay = Boolean(req?.clearDisplay);
+        const displayTitle = String(req?.displayTitle ?? "").trim();
+        const displayYear = String(req?.displayYear ?? "").trim();
+        const hasPosterField =
+          req !== null &&
+          typeof req === "object" &&
+          ("posterUrl" in req || "clearPoster" in req);
+        const clearPoster = Boolean(req?.clearPoster);
+        const posterUrl = String(req?.posterUrl ?? "").trim();
+
+        if (posterUrl && !posterUrl.startsWith("http://") && !posterUrl.startsWith("https://")) {
+          return { ok: false, error: "Poster URL must start with http:// or https://" };
+        }
+
+        const slashIdx = oldPath.lastIndexOf("/");
+        const oldName = slashIdx >= 0 ? oldPath.slice(slashIdx + 1) : oldPath;
+        let targetPath = oldPath;
+        let targetName = oldName;
+
+        if (newName && newName !== oldName) {
+          if (!isValidFilename(newName)) {
+            return { ok: false, error: "Invalid filename" };
+          }
+          const mv = await renameRemoteMovie(oldPath, newName);
+          if (!mv.ok) {
+            return { ok: false, error: mv.error || "Failed to rename movie" };
+          }
+          targetPath = mv.targetPath || targetPath;
+          targetName = mv.targetName || newName;
+        }
+
+        const finalOverride = updateOverride(targetPath, (current) => {
+          const next: MovieOverride = { ...current };
+          if (clearDisplay) {
+            delete next.title;
+            delete next.year;
+          } else if (displayTitle || displayYear) {
+            next.title = displayTitle;
+            next.year = displayYear;
+          }
+
+          if (hasPosterField) {
+            if (clearPoster || !posterUrl) {
+              delete next.poster;
+            } else {
+              next.poster = posterUrl;
+            }
+          }
+
+          return Object.keys(next).length > 0 ? next : null;
+        });
+
+        const { posterKey, poster, posterPending } = resolveMoviePoster(
+          targetPath,
+          targetName,
+          true,
+        );
+
+        return {
+          ok: true,
+          path: targetPath,
+          name: targetName,
+          override: finalOverride,
+          posterKey,
+          poster,
+          posterPending,
+        };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle("gwatch:copyText", async (_event, text: string): Promise<{ ok: boolean }> => {
+    try {
+      clipboard.writeText(String(text ?? ""));
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
+
+  ipcMain.handle("gwatch:openDataDir", async (): Promise<{ ok: boolean }> => {
+    try {
+      const err = await shell.openPath(getDataDir());
+      return { ok: !err };
+    } catch {
+      return { ok: false };
+    }
+  });
+
+  ipcMain.handle("gwatch:quitApp", async (): Promise<{ ok: boolean }> => {
+    setTimeout(() => {
+      requestQuit();
+    }, 50);
+    return { ok: true };
+  });
+
+  ipcMain.handle("gwatch:getUpdateState", async (): Promise<UpdateState> => {
+    return getUpdateState();
+  });
+
+  ipcMain.handle("gwatch:checkForUpdates", async (): Promise<UpdateState> => {
+    return checkForUpdates(true);
+  });
+
+  ipcMain.handle("gwatch:downloadUpdate", async (): Promise<{ ok: boolean; error?: string }> => {
+    return downloadUpdate();
+  });
+
+  ipcMain.handle("gwatch:installUpdate", async (): Promise<{ ok: boolean; error?: string }> => {
+    return installUpdate();
+  });
+
+  ipcMain.handle("gwatch:openReleasePage", async (): Promise<{ ok: boolean }> => {
+    return openReleasePage();
+  });
+}

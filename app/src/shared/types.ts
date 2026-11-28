@@ -1,0 +1,284 @@
+export interface MediaMeta {
+  width?: number | null;
+  height?: number | null;
+  resolution?: string | null;
+  hdr?: string | null;
+  vcodec?: string | null;
+  audio?: string | null;
+  videoCodec?: string | null;
+  fps?: number | null;
+  bitDepth?: number | null;
+  audioCodec?: string | null;
+  audioChannels?: number | null;
+  audioLayout?: string | null;
+  audioTracks?: number;
+  subtitleTracks?: number;
+  duration?: number | null;
+  bitrate?: number | null;
+  probedAt?: number;
+  error?: boolean | string;
+}
+
+export interface MovieOverride {
+  title?: string;
+  year?: string;
+  poster?: string;
+  archived?: boolean;
+}
+
+export interface PosterCacheEntry {
+  posterUrl: string | null;
+  url?: string | null;
+  title?: string | null;
+  year?: string | null;
+  source?: string | null;
+  matchedTitle?: string | null;
+  matchedYear?: string | null;
+  ts?: number;
+}
+
+export interface PosterSearchResult {
+  posterUrl: string;
+  url?: string;
+  thumb?: string;
+  title: string;
+  year: string;
+  source: string;
+}
+
+export interface LibraryRawItem {
+  Path: string;
+  Name: string;
+  Size: number;
+  ModTime: string;
+  MimeType: string;
+}
+
+export interface SpaceInfo {
+  total?: number;
+  used?: number;
+  trashed?: number;
+  other?: number;
+  free?: number;
+  [key: string]: unknown;
+}
+
+export interface LibraryCacheFile {
+  version: number;
+  remote: string;
+  syncedAt: string | null;
+  seededFromMeta: boolean;
+  space: SpaceInfo | null;
+  files: LibraryRawItem[];
+}
+
+export interface LibraryFilePayload {
+  path: string;
+  name: string;
+  size: number;
+  modTime: string;
+  isVideo: boolean;
+  cacheKey: string;
+  meta: MediaMeta | null;
+  override: MovieOverride | null;
+  archived: boolean;
+  probing: boolean;
+  posterKey: string;
+  poster: string | null;
+  posterPending: boolean;
+}
+
+export interface LibraryResponse {
+  remote: string;
+  streamBase: string;
+  streamRunning: boolean;
+  hasMpv: boolean;
+  hasFfprobe: boolean;
+  hasRclone: boolean;
+  pendingProbes: number;
+  pendingPosters: number;
+  totalBytes: number;
+  fromCache: boolean;
+  syncedAt: string | null;
+  seededFromMeta: boolean;
+  space: SpaceInfo | null;
+  files: LibraryFilePayload[];
+}
+
+export interface MetaResponse {
+  meta: Record<string, MediaMeta>;
+  pending: number;
+}
+
+export interface PostersResponse {
+  posters: Record<string, PosterCacheEntry>;
+  pending: number;
+}
+
+export interface JobStats {
+  bytes: number;
+  totalBytes: number | null;
+  percentage: number | null;
+  percent?: number | null;
+  speed: number;
+  eta: number | null;
+  elapsed?: number | null;
+  exact?: boolean;
+  name: string | null;
+}
+
+export interface TransferJob {
+  id: string;
+  url: string;
+  filename: string;
+  status: "queued" | "running" | "done" | "error" | "cancelled";
+  log: string;
+  dest?: string;
+  startedAt?: number;
+  exitCode?: number;
+  stats?: JobStats;
+  external?: boolean;
+  pid?: number;
+  kind?: string;
+  localPath?: string;
+}
+
+export interface PlayResponse {
+  ok: boolean;
+  url?: string;
+  streamBase?: string;
+  file?: LibraryFilePayload;
+  probing?: boolean;
+  error?: string;
+  missing?: boolean;
+  path?: string;
+}
+
+export interface StreamEnsureResponse {
+  ok: boolean;
+  streamBase?: string;
+  error?: string;
+}
+
+export interface CacheRemoveResponse {
+  ok: boolean;
+  removed?: boolean;
+  path?: string;
+  error?: string;
+}
+
+export interface ArchiveResponse {
+  ok: boolean;
+  path?: string;
+  archived?: boolean;
+  override?: MovieOverride | null;
+  error?: string;
+}
+
+export interface DeleteResponse {
+  ok: boolean;
+  path?: string;
+  permanent?: boolean;
+  alreadyMissing?: boolean;
+  error?: string;
+}
+
+export interface CopyUrlRequest {
+  url: string;
+  filename?: string;
+  dest?: string;
+  cookie?: string;
+}
+
+export interface UploadFilesRequest {
+  paths: string[];
+  dest?: string;
+  move?: boolean;
+}
+
+export interface RenameRequest {
+  path: string;
+  newName?: string;
+  clearDisplay?: boolean;
+  displayTitle?: string;
+  displayYear?: string;
+  posterUrl?: string;
+  clearPoster?: boolean;
+}
+
+export interface RenameResponse {
+  ok: boolean;
+  path?: string;
+  name?: string;
+  override?: MovieOverride | null;
+  posterKey?: string;
+  poster?: string | null;
+  posterPending?: boolean;
+  error?: string;
+}
+
+export interface AppInfo {
+  version: string;
+  platform: NodeJS.Platform;
+  isPackaged: boolean;
+  dataDir: string;
+  remote: string;
+  driveRemote: string;
+  rcloneBin: string | null;
+  mpvBin: string | null;
+  ffprobeBin: string | null;
+  hasTmdbKey: boolean;
+}
+
+export type UpdateStatus =
+  | "idle"
+  | "checking"
+  | "available"
+  | "not-available"
+  | "downloading"
+  | "downloaded"
+  | "error"
+  | "unsupported";
+
+export interface UpdateState {
+  status: UpdateStatus;
+  currentVersion: string;
+  latestVersion?: string | null;
+  percent?: number | null;
+  canAutoInstall?: boolean;
+  releaseUrl?: string;
+  message?: string | null;
+  manual?: boolean;
+}
+
+export interface GWatchBridge {
+  getAppInfo: () => Promise<AppInfo>;
+  getLibrary: (refresh?: boolean) => Promise<LibraryResponse>;
+  getMeta: () => Promise<MetaResponse>;
+  getPosters: () => Promise<PostersResponse>;
+  searchPosters: (query: string, year?: string) => Promise<{ results: PosterSearchResult[]; error?: string }>;
+  getSpace: (refresh?: boolean) => Promise<SpaceInfo>;
+  getJobs: () => Promise<Record<string, TransferJob>>;
+  playMovie: (relPath: string) => Promise<PlayResponse>;
+  ensureStream: (relPath?: string) => Promise<StreamEnsureResponse>;
+  removeFromCache: (relPath: string) => Promise<CacheRemoveResponse>;
+  archiveMovie: (relPath: string, archived: boolean) => Promise<ArchiveResponse>;
+  deleteMovie: (relPath: string, permanent?: boolean) => Promise<DeleteResponse>;
+  copyUrl: (req: CopyUrlRequest) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
+  uploadFiles: (req: UploadFilesRequest) => Promise<{ ok: boolean; jobIds?: string[]; error?: string }>;
+  pickFilesToUpload: () => Promise<string[]>;
+  cancelJob: (jobId: string) => Promise<{ ok: boolean; status?: string; error?: string }>;
+  dismissJob: (jobId: string) => Promise<{ ok: boolean; error?: string }>;
+  renameMovie: (req: RenameRequest) => Promise<RenameResponse>;
+  copyText: (text: string) => Promise<{ ok: boolean }>;
+  openDataDir: () => Promise<{ ok: boolean }>;
+  quitApp: () => Promise<{ ok: boolean }>;
+  getUpdateState: () => Promise<UpdateState>;
+  checkForUpdates: () => Promise<UpdateState>;
+  downloadUpdate: () => Promise<{ ok: boolean; error?: string }>;
+  installUpdate: () => Promise<{ ok: boolean; error?: string }>;
+  openReleasePage: () => Promise<{ ok: boolean }>;
+  getPathForFile?: (file: File) => string;
+  onMenuAction: (cb: (action: string) => void) => () => void;
+  onUpdateState: (cb: (state: UpdateState) => void) => () => void;
+}

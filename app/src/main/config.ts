@@ -1,0 +1,390 @@
+import * as fs from "fs";
+import * as net from "net";
+import * as os from "os";
+import * as path from "path";
+
+export const REPO_ROOT: string = path.resolve(__dirname, "..", "..", "..");
+export const REMOTE_NAME: string = (process.env.GMOVIE_REMOTE || "movies-crypt").replace(/:+$/, "");
+export const DRIVE_NAME: string = (process.env.GMOVIE_DRIVE_REMOTE || "gdrive").replace(/:+$/, "");
+export const REMOTE: string = `${REMOTE_NAME}:`;
+export const DRIVE_REMOTE: string = `${DRIVE_NAME}:`;
+export const TMDB_API_KEY: string = (process.env.TMDB_API_KEY || "").trim();
+
+export const VIDEO_EXTS: Set<string> = new Set([
+  ".mkv",
+  ".mp4",
+  ".avi",
+  ".mov",
+  ".m4v",
+  ".webm",
+  ".ts",
+  ".m2ts",
+  ".wmv",
+]);
+
+export const STREAM_IDLE_GRACE_MS = 60_000;
+
+interface ElectronAppLike {
+  isPackaged?: boolean;
+  getPath?: (name: string) => string;
+}
+
+function getElectronApp(): ElectronAppLike | null {
+  try {
+    // Guarded require so module also loads cleanly outside Electron (e.g. unit scripts / tsc checks)
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const electron = require("electron") as unknown;
+    if (electron && typeof electron === "object" && "app" in electron) {
+      const appObj = (electron as { app?: ElectronAppLike }).app;
+      if (appObj && typeof appObj.getPath === "function") {
+        return appObj;
+      }
+    }
+  } catch {
+    // Not running inside Electron
+  }
+  return null;
+}
+
+function isDirWritable(dir: string): boolean {
+  try {
+    if (!fs.existsSync(dir)) return false;
+    if (!fs.statSync(dir).isDirectory()) return false;
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let cachedDataDir: string | null = null;
+
+export function getDataDir(): string {
+  if (cachedDataDir) {
+    return cachedDataDir;
+  }
+
+  const electronApp = getElectronApp();
+  let dir: string;
+
+  if (electronApp?.isPackaged && electronApp.getPath) {
+    dir = electronApp.getPath("userData");
+  } else if (isDirWritable(REPO_ROOT)) {
+    dir = REPO_ROOT;
+  } else if (electronApp?.getPath) {
+    dir = electronApp.getPath("userData");
+  } else {
+    dir = path.join(os.homedir(), ".gwatch");
+  }
+
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    // Best-effort; individual write helpers handle errors gracefully
+  }
+
+  cachedDataDir = dir;
+  return dir;
+}
+
+export function getLibraryCachePath(): string {
+  return path.join(getDataDir(), "library-cache.json");
+}
+
+export function getMetaCachePath(): string {
+  return path.join(getDataDir(), "media-cache.json");
+}
+
+export function getPosterCachePath(): string {
+  return path.join(getDataDir(), "poster-cache.json");
+}
+
+export function getOverridesPath(): string {
+  return path.join(getDataDir(), "media-overrides.json");
+}
+
+export function getWindowStatePath(): string {
+  return path.join(getDataDir(), "window-state.json");
+}
+
+function isExecutableFile(filePath: string): boolean {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return false;
+    const st = fs.statSync(filePath);
+    if (!st.isFile()) return false;
+    if (process.platform !== "win32") {
+      fs.accessSync(filePath, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findInPath(fileNames: string[]): string | null {
+  const pathEnv = process.env.PATH || process.env.Path || "";
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    for (const name of fileNames) {
+      const candidate = path.join(dir, name);
+      if (isExecutableFile(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+function getResourcesBinDir(): string | null {
+  const resPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (!resPath) return null;
+  return path.join(resPath, "bin");
+}
+
+function findFirstExisting(candidates: string[]): string | null {
+  for (const cand of candidates) {
+    if (cand && isExecutableFile(cand)) {
+      return cand;
+    }
+  }
+  return null;
+}
+
+function findInWingetPackages(pkgPrefix: string, exeName: string): string | null {
+  if (process.platform !== "win32") return null;
+  const localAppData = process.env.LOCALAPPDATA;
+  if (!localAppData) return null;
+  const pkgsDir = path.join(localAppData, "Microsoft", "WinGet", "Packages");
+  try {
+    if (!fs.existsSync(pkgsDir)) return null;
+    const entries = fs.readdirSync(pkgsDir);
+    const lowPrefix = pkgPrefix.toLowerCase();
+    for (const entry of entries) {
+      if (!entry.toLowerCase().startsWith(lowPrefix)) continue;
+      const pkgDir = path.join(pkgsDir, entry);
+      const direct = path.join(pkgDir, exeName);
+      if (isExecutableFile(direct)) return direct;
+      try {
+        const subEntries = fs.readdirSync(pkgDir);
+        for (const sub of subEntries) {
+          const nested = path.join(pkgDir, sub, exeName);
+          if (isExecutableFile(nested)) return nested;
+          const nestedBin = path.join(pkgDir, sub, "bin", exeName);
+          if (isExecutableFile(nestedBin)) return nestedBin;
+        }
+      } catch {
+        // Ignore unreadable subdir
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+export function findRclone(): string | null {
+  const envBin = (process.env.GWATCH_RCLONE_BIN || "").trim();
+  if (envBin && isExecutableFile(envBin)) {
+    return envBin;
+  }
+
+  const isWin = process.platform === "win32";
+  const exeName = isWin ? "rclone.exe" : "rclone";
+  const resBinDir = getResourcesBinDir();
+  const execDir = path.dirname(process.execPath);
+
+  const priorityCandidates: string[] = [];
+  if (resBinDir) priorityCandidates.push(path.join(resBinDir, exeName));
+  priorityCandidates.push(path.join(REPO_ROOT, exeName));
+  priorityCandidates.push(path.join(getDataDir(), exeName));
+  priorityCandidates.push(path.join(execDir, exeName));
+
+  const priorityHit = findFirstExisting(priorityCandidates);
+  if (priorityHit) return priorityHit;
+
+  const pathHit = findInPath([exeName]);
+  if (pathHit) return pathHit;
+
+  if (isWin) {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const home = os.homedir();
+    const fallbacks = [
+      path.join(localAppData, "Microsoft", "WinGet", "Links", "rclone.exe"),
+      path.join(home, "scoop", "shims", "rclone.exe"),
+      path.join(home, "scoop", "apps", "rclone", "current", "rclone.exe"),
+      "C:\\ProgramData\\chocolatey\\bin\\rclone.exe",
+      "C:\\Program Files\\rclone\\rclone.exe",
+      "C:\\Program Files (x86)\\rclone\\rclone.exe",
+    ];
+    return findFirstExisting(fallbacks) || findInWingetPackages("Rclone.Rclone", "rclone.exe");
+  }
+
+  return findFirstExisting(["/opt/homebrew/bin/rclone", "/usr/local/bin/rclone", "/usr/bin/rclone"]);
+}
+
+export function findMpv(): string | null {
+  const envBin = (process.env.GWATCH_MPV_BIN || "").trim();
+  if (envBin && isExecutableFile(envBin)) {
+    return envBin;
+  }
+
+  if (process.platform === "darwin" && (process.env.GMOVIE_PLAYER || "").toLowerCase() === "iina") {
+    const iina = "/Applications/IINA.app/Contents/MacOS/iina-cli";
+    if (isExecutableFile(iina)) {
+      return iina;
+    }
+  }
+
+  const isWin = process.platform === "win32";
+  const exeName = isWin ? "mpv.exe" : "mpv";
+  const resBinDir = getResourcesBinDir();
+  const execDir = path.dirname(process.execPath);
+
+  const priorityCandidates: string[] = [];
+  if (resBinDir) priorityCandidates.push(path.join(resBinDir, exeName));
+  if (isWin) {
+    // Prefer portable mpv.exe in repo root, data dir, or app dir (avoids broken WinGet mpv.COM shims)
+    priorityCandidates.push(path.join(REPO_ROOT, "mpv.exe"));
+    priorityCandidates.push(path.join(getDataDir(), "mpv.exe"));
+    priorityCandidates.push(path.join(execDir, "mpv.exe"));
+  }
+
+  const priorityHit = findFirstExisting(priorityCandidates);
+  if (priorityHit) return priorityHit;
+
+  // Explicit mpv.exe on Windows so we never pick up mpv.COM
+  const pathHit = findInPath(isWin ? ["mpv.exe", "mpvnet.exe"] : [exeName]);
+  if (pathHit) return pathHit;
+
+  if (isWin) {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const home = os.homedir();
+    const fallbacks = [
+      path.join(home, "streaming", "mpv.exe"),
+      path.join(home, "scoop", "shims", "mpv.exe"),
+      path.join(home, "scoop", "apps", "mpv", "current", "mpv.exe"),
+      path.join(localAppData, "Microsoft", "WinGet", "Links", "mpv.exe"),
+      path.join(localAppData, "Microsoft", "WinGet", "Links", "mpvnet.exe"),
+      path.join(localAppData, "Programs", "mpv.net", "mpvnet.exe"),
+      "C:\\ProgramData\\chocolatey\\bin\\mpv.exe",
+      "C:\\Program Files\\mpv\\mpv.exe",
+      "C:\\Program Files\\mpv.net\\mpvnet.exe",
+      "C:\\Program Files (x86)\\mpv\\mpv.exe",
+      "C:\\mpv\\mpv.exe",
+    ];
+    return (
+      findFirstExisting(fallbacks) ||
+      findInWingetPackages("shinchiro.mpv", "mpv.exe") ||
+      findInWingetPackages("mpv-player.mpv", "mpv.exe") ||
+      findInWingetPackages("mpv.net", "mpvnet.exe")
+    );
+  }
+
+  return findFirstExisting([
+    "/opt/homebrew/bin/mpv",
+    "/usr/local/bin/mpv",
+    "/usr/bin/mpv",
+    "/Applications/mpv.app/Contents/MacOS/mpv",
+  ]);
+}
+
+export function findFfprobe(): string | null {
+  const envBin = (process.env.GWATCH_FFPROBE_BIN || "").trim();
+  if (envBin && isExecutableFile(envBin)) {
+    return envBin;
+  }
+
+  const isWin = process.platform === "win32";
+  const exeName = isWin ? "ffprobe.exe" : "ffprobe";
+  const resBinDir = getResourcesBinDir();
+  const execDir = path.dirname(process.execPath);
+
+  const priorityCandidates: string[] = [];
+  if (resBinDir) priorityCandidates.push(path.join(resBinDir, exeName));
+  priorityCandidates.push(path.join(REPO_ROOT, exeName));
+  priorityCandidates.push(path.join(getDataDir(), exeName));
+  priorityCandidates.push(path.join(execDir, exeName));
+
+  const priorityHit = findFirstExisting(priorityCandidates);
+  if (priorityHit) return priorityHit;
+
+  const pathHit = findInPath([exeName]);
+  if (pathHit) return pathHit;
+
+  if (isWin) {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const home = os.homedir();
+    const fallbacks = [
+      path.join(localAppData, "Microsoft", "WinGet", "Links", "ffprobe.exe"),
+      path.join(home, "scoop", "shims", "ffprobe.exe"),
+      path.join(home, "scoop", "apps", "ffmpeg", "current", "bin", "ffprobe.exe"),
+      "C:\\ProgramData\\chocolatey\\bin\\ffprobe.exe",
+      "C:\\Program Files\\ffmpeg\\bin\\ffprobe.exe",
+      "C:\\ffmpeg\\bin\\ffprobe.exe",
+    ];
+    return findFirstExisting(fallbacks) || findInWingetPackages("Gyan.FFmpeg", "ffprobe.exe");
+  }
+
+  return findFirstExisting(["/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe", "/usr/bin/ffprobe"]);
+}
+
+export interface ResolvedBins {
+  rclone: string | null;
+  mpv: string | null;
+  ffprobe: string | null;
+}
+
+let cachedBins: ResolvedBins | null = null;
+
+export function getResolvedBins(refresh = false): ResolvedBins {
+  if (!cachedBins || refresh) {
+    cachedBins = {
+      rclone: findRclone(),
+      mpv: findMpv(),
+      ffprobe: findFfprobe(),
+    };
+  }
+  return cachedBins;
+}
+
+function tryBindPort(port: number): Promise<number | null> {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.unref();
+    server.once("error", () => {
+      resolve(null);
+    });
+    server.listen(port, "127.0.0.1", () => {
+      const addr = server.address();
+      const boundPort = addr && typeof addr === "object" ? addr.port : null;
+      server.close(() => resolve(boundPort));
+    });
+  });
+}
+
+export async function findFreePort(preferred = 0): Promise<number> {
+  if (preferred && preferred > 0) {
+    const got = await tryBindPort(preferred);
+    if (got !== null) {
+      return got;
+    }
+  }
+  const ephemeral = await tryBindPort(0);
+  if (ephemeral === null) {
+    throw new Error("Unable to find a free local TCP port");
+  }
+  return ephemeral;
+}
+
+export function encodeRemotePath(relPath: string): string {
+  return relPath
+    .split("/")
+    .map((part) =>
+      encodeURIComponent(part).replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)
+    )
+    .join("/");
+}
+
+export function utcNowIso(): string {
+  return new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+}

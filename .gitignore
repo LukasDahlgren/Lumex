@@ -2,6 +2,9 @@
 mpv.exe
 rclone.conf
 *.conf
+.gwatch-sync.json
+watch-history.json
+window-state.json
 
 # Media & subtitles
 *.mkv
@@ -10,9 +13,17 @@ rclone.conf
 *.mov
 *.m4v
 *.ts
+!app/src/**/*.ts
 *.srt
 *.ass
 *.vtt
+
+# Electron desktop app build artifacts (keep app/src, app/scripts, app/package*.json, app/tsconfig.json, app/electron-builder.yml)
+app/node_modules/
+app/dist/
+app/release/
+app/assets/
+app/resources-bin/
 
 # Python cache & temp files
 __pycache__/

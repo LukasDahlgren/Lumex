@@ -1,0 +1,806 @@
+import { spawn, ChildProcess } from "child_process";
+import * as net from "net";
+import {
+  JobStats,
+  LibraryCacheFile,
+  LibraryRawItem,
+  SpaceInfo,
+} from "../shared/types";
+import {
+  DRIVE_REMOTE,
+  REMOTE,
+  STREAM_IDLE_GRACE_MS,
+  findFreePort,
+  getResolvedBins,
+  utcNowIso,
+} from "./config";
+import {
+  getLibrarySnapshot,
+  migrateMetaCachePath,
+  normalizeLibraryItem,
+  removeLibraryItem,
+  removeMetaCachePath,
+  removeOverridePath,
+  renameLibraryItem,
+  renameOverridePath,
+  setCachedSpace,
+  setLibrarySnapshot,
+} from "./store";
+
+let streamPort = 0;
+let streamProc: ChildProcess | null = null;
+let streamPid: number | null = null;
+let streamRcAddr: string | null = null;
+let streamDirty = false;
+let lastStreamActivityMs = 0;
+let streamIdleGraceMs = STREAM_IDLE_GRACE_MS;
+
+let startingPromise: Promise<EnsureStreamResult> | null = null;
+let idleWatchdogTimer: NodeJS.Timeout | null = null;
+let idleWatchdogTicking = false;
+let activeProbesChecker: () => boolean = () => false;
+
+export function setActiveProbesChecker(fn: () => boolean): void {
+  activeProbesChecker = fn;
+}
+
+interface ExecResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+}
+
+function runProcess(
+  bin: string,
+  args: string[],
+  timeoutMs = 0
+): Promise<ExecResult> {
+  return new Promise((resolve, reject) => {
+    let proc: ChildProcess;
+    try {
+      proc = spawn(bin, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let timedOut = false;
+    let settled = false;
+    let timer: NodeJS.Timeout | null = null;
+
+    const finish = (res: ExecResult) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(res);
+    };
+
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        terminateProc(proc);
+      }, timeoutMs);
+      timer.unref();
+    }
+
+    proc.stdout?.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    proc.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+
+    proc.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      reject(err);
+    });
+
+    proc.once("close", (code) => {
+      finish({
+        code,
+        stdout: Buffer.concat(stdoutChunks).toString("utf-8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf-8"),
+        timedOut,
+      });
+    });
+  });
+}
+
+function isProcAlive(proc: ChildProcess | null): boolean {
+  return proc !== null && proc.exitCode === null && proc.signalCode === null && !proc.killed;
+}
+
+function terminateProc(proc: ChildProcess | null): void {
+  if (!isProcAlive(proc) || !proc) return;
+  try {
+    proc.kill("SIGTERM");
+  } catch {
+    return;
+  }
+  const killTimer = setTimeout(() => {
+    if (isProcAlive(proc)) {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // Ignore
+      }
+    }
+  }, 1500);
+  killTimer.unref();
+}
+
+function requireRcloneBin(): string {
+  const bin = getResolvedBins().rclone;
+  if (!bin) {
+    throw new Error("rclone was not found. Install rclone and ensure it is in your PATH.");
+  }
+  return bin;
+}
+
+function isAuthOrNetworkError(lowerText: string): boolean {
+  const tokens = [
+    "token",
+    "oauth",
+    "invalid_grant",
+    "unauthorized",
+    "401",
+    "403",
+    "429",
+    "rate limit",
+    "timeout",
+    "no such host",
+    "connection refused",
+  ];
+  return tokens.some((tok) => lowerText.includes(tok));
+}
+
+function isNotFoundError(code: number | null, lowerText: string): boolean {
+  if (isAuthOrNetworkError(lowerText)) return false;
+  if (code === 3 || code === 4) return true;
+  const tokens = [
+    "object not found",
+    "file not found",
+    "directory not found",
+    "not found",
+    "doesn't exist",
+    "does not exist",
+  ];
+  return tokens.some((tok) => lowerText.includes(tok));
+}
+
+function probeTcpConnect(host: string, port: number, timeoutMs = 200): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host, port });
+    let done = false;
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => finish(true));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", () => finish(false));
+  });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function forgetStreamDir(relPath = ""): Promise<void> {
+  if (!streamRcAddr) return;
+  const parent = relPath.includes("/") ? relPath.slice(0, relPath.lastIndexOf("/")) : "";
+  const body = JSON.stringify(parent ? { dir: parent } : {});
+  try {
+    await fetch(`http://${streamRcAddr}/vfs/forget`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      signal: AbortSignal.timeout(2000),
+    });
+  } catch {
+    // Best-effort cache invalidation
+  }
+}
+
+export function getStreamPort(): number {
+  return streamPort;
+}
+
+export function getStreamPid(): number | null {
+  return isStreamServerRunning() ? streamPid : null;
+}
+
+export function isStreamServerRunning(): boolean {
+  return isProcAlive(streamProc);
+}
+
+export function stopStreamServer(): void {
+  const proc = streamProc;
+  streamProc = null;
+  streamPid = null;
+  streamRcAddr = null;
+  streamDirty = false;
+  if (proc) {
+    terminateProc(proc);
+  }
+}
+
+export function markStreamDirty(relPath = ""): void {
+  if (isStreamServerRunning()) {
+    streamDirty = true;
+    void forgetStreamDir(relPath);
+  }
+}
+
+export interface EnsureStreamResult {
+  ok: boolean;
+  error?: string;
+  port: number;
+  streamBase: string;
+}
+
+export async function ensureStreamServer(
+  relPath = "",
+  idleGraceSec = 60
+): Promise<EnsureStreamResult> {
+  const requestedGraceMs = Math.max(1000, idleGraceSec * 1000);
+  lastStreamActivityMs = Date.now();
+
+  if (isStreamServerRunning()) {
+    streamIdleGraceMs = Math.max(streamIdleGraceMs, requestedGraceMs);
+    if (streamDirty) {
+      await forgetStreamDir(relPath);
+      streamDirty = false;
+    }
+    return {
+      ok: true,
+      port: streamPort,
+      streamBase: `http://127.0.0.1:${streamPort}`,
+    };
+  }
+
+  if (startingPromise) {
+    return startingPromise;
+  }
+
+  startingPromise = (async (): Promise<EnsureStreamResult> => {
+    try {
+      const rcloneBin = getResolvedBins().rclone;
+      if (!rcloneBin) {
+        return {
+          ok: false,
+          error: "rclone was not found. Install rclone and ensure it is in your PATH.",
+          port: 0,
+          streamBase: "",
+        };
+      }
+
+      const nextPort = await findFreePort(streamPort);
+      const rcPort = await findFreePort(0);
+      const rcAddr = `127.0.0.1:${rcPort}`;
+
+      const proc = spawn(
+        rcloneBin,
+        [
+          "serve",
+          "http",
+          REMOTE,
+          "--addr",
+          `127.0.0.1:${nextPort}`,
+          "--buffer-size",
+          "128M",
+          "--dir-cache-time",
+          "1h",
+          "--poll-interval",
+          "0",
+          "--rc",
+          "--rc-no-auth",
+          "--rc-addr",
+          rcAddr,
+          "--read-only",
+        ],
+        {
+          stdio: "ignore",
+          windowsHide: true,
+        }
+      );
+
+      const spawnState: { error: Error | null } = { error: null };
+      proc.once("error", (err) => {
+        spawnState.error = err;
+      });
+      proc.once("exit", () => {
+        if (streamProc === proc) {
+          streamProc = null;
+          streamPid = null;
+          streamRcAddr = null;
+          streamDirty = false;
+        }
+      });
+
+      let ready = false;
+      for (let i = 0; i < 100; i += 1) {
+        if (spawnState.error) {
+          return {
+            ok: false,
+            error: spawnState.error.message,
+            port: 0,
+            streamBase: "",
+          };
+        }
+        if (!isProcAlive(proc)) {
+          return {
+            ok: false,
+            error: "rclone serve exited unexpectedly",
+            port: 0,
+            streamBase: "",
+          };
+        }
+        if (await probeTcpConnect("127.0.0.1", nextPort, 200)) {
+          ready = true;
+          break;
+        }
+        await sleep(100);
+      }
+
+      if (!ready) {
+        terminateProc(proc);
+        return {
+          ok: false,
+          error: "Timed out starting local rclone stream server",
+          port: 0,
+          streamBase: "",
+        };
+      }
+
+      streamPort = nextPort;
+      streamProc = proc;
+      streamPid = proc.pid ?? null;
+      streamRcAddr = rcAddr;
+      streamDirty = false;
+      lastStreamActivityMs = Date.now();
+      streamIdleGraceMs = requestedGraceMs;
+
+      return {
+        ok: true,
+        port: streamPort,
+        streamBase: `http://127.0.0.1:${streamPort}`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        error: msg,
+        port: 0,
+        streamBase: "",
+      };
+    } finally {
+      startingPromise = null;
+    }
+  })();
+
+  return startingPromise;
+}
+
+export async function hasActiveStreamConnections(): Promise<boolean> {
+  if (!streamPort || !isStreamServerRunning()) {
+    return false;
+  }
+
+  const target = `127.0.0.1:${streamPort}`;
+  try {
+    if (process.platform === "win32") {
+      const res = await runProcess("netstat", ["-ano", "-p", "TCP"], 3000);
+      if (res.timedOut) return false;
+      for (const line of res.stdout.split(/\r?\n/)) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length >= 4 && parts[1] === target && parts[3].toUpperCase() === "ESTABLISHED") {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    const res = await runProcess(
+      "lsof",
+      ["-nP", `-iTCP:${streamPort}`, "-sTCP:ESTABLISHED"],
+      3000
+    );
+    return !res.timedOut && res.code === 0 && res.stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function startStreamIdleWatchdog(
+  hasActivePlayersFn: () => boolean,
+  hasActiveProbesFn?: () => boolean
+): void {
+  stopStreamIdleWatchdog();
+  idleWatchdogTimer = setInterval(() => {
+    if (idleWatchdogTicking || !isStreamServerRunning()) return;
+    idleWatchdogTicking = true;
+    void (async () => {
+      try {
+        const probing = activeProbesChecker() || (hasActiveProbesFn ? hasActiveProbesFn() : false);
+        const players = hasActivePlayersFn();
+        const conns = players || probing ? false : await hasActiveStreamConnections();
+
+        if (players || probing || conns) {
+          lastStreamActivityMs = Date.now();
+          streamIdleGraceMs = STREAM_IDLE_GRACE_MS;
+          return;
+        }
+
+        const idleForMs = Date.now() - lastStreamActivityMs;
+        if (idleForMs >= streamIdleGraceMs) {
+          stopStreamServer();
+        }
+      } finally {
+        idleWatchdogTicking = false;
+      }
+    })();
+  }, 5000);
+  idleWatchdogTimer.unref();
+}
+
+export function stopStreamIdleWatchdog(): void {
+  if (idleWatchdogTimer) {
+    clearInterval(idleWatchdogTimer);
+    idleWatchdogTimer = null;
+  }
+  idleWatchdogTicking = false;
+}
+
+export async function fetchDriveSpace(): Promise<SpaceInfo> {
+  const rcloneBin = requireRcloneBin();
+  const res = await runProcess(rcloneBin, ["about", DRIVE_REMOTE, "--json"], 15_000);
+  if (res.timedOut) {
+    throw new Error("Timed out fetching Google Drive storage usage");
+  }
+  if (res.code !== 0) {
+    const errText = (res.stderr || res.stdout || "").trim();
+    throw new Error(errText || `rclone about failed (exit code ${res.code})`);
+  }
+  const parsed = JSON.parse(res.stdout || "{}") as unknown;
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const space = parsed as SpaceInfo;
+    setCachedSpace(space);
+    return space;
+  }
+  return {};
+}
+
+export async function syncLibraryFromDrive(): Promise<LibraryCacheFile> {
+  const rcloneBin = requireRcloneBin();
+  const res = await runProcess(
+    rcloneBin,
+    ["lsjson", "-R", "--files-only", "--fast-list", REMOTE],
+    120_000
+  );
+  if (res.timedOut) {
+    throw new Error("Timed out syncing library from Google Drive");
+  }
+  if (res.code !== 0) {
+    const errText = (res.stderr || res.stdout || "").trim();
+    throw new Error(errText || `rclone lsjson failed (exit code ${res.code})`);
+  }
+
+  const rawItems = JSON.parse(res.stdout || "[]") as unknown;
+  const normalized: LibraryRawItem[] = [];
+  if (Array.isArray(rawItems)) {
+    for (const raw of rawItems) {
+      const norm = normalizeLibraryItem(raw);
+      if (norm) normalized.push(norm);
+    }
+  }
+
+  let space: SpaceInfo | null = null;
+  try {
+    const spRes = await runProcess(rcloneBin, ["about", DRIVE_REMOTE, "--json"], 15_000);
+    if (!spRes.timedOut && spRes.code === 0 && spRes.stdout.trim()) {
+      const parsedSp = JSON.parse(spRes.stdout) as unknown;
+      if (parsedSp && typeof parsedSp === "object" && !Array.isArray(parsedSp)) {
+        space = parsedSp as SpaceInfo;
+      }
+    }
+  } catch {
+    // Non-fatal: space info is optional during library sync
+  }
+
+  return setLibrarySnapshot(normalized, space, utcNowIso());
+}
+
+export interface VerifyRemoteFileResult {
+  status: "ok" | "missing" | "error";
+  info: LibraryRawItem | null;
+  error: string | null;
+}
+
+export async function verifyRemoteFile(relPath: string): Promise<VerifyRemoteFileResult> {
+  const cleanPath = relPath.replace(/^\/+/, "");
+  const rcloneBin = getResolvedBins().rclone;
+  if (!rcloneBin) {
+    return { status: "error", info: null, error: "rclone was not found" };
+  }
+
+  let res: ExecResult;
+  try {
+    res = await runProcess(rcloneBin, ["lsjson", "--stat", `${REMOTE}${cleanPath}`], 25_000);
+  } catch (err) {
+    return { status: "error", info: null, error: err instanceof Error ? err.message : String(err) };
+  }
+
+  if (res.timedOut) {
+    return { status: "error", info: null, error: "Timed out checking Google Drive" };
+  }
+
+  if (res.code === 0 && res.stdout.trim()) {
+    try {
+      const info = JSON.parse(res.stdout) as Record<string, unknown>;
+      if (info && typeof info === "object" && !info.IsDir) {
+        const parsedSize = Number.parseInt(String(info.Size ?? 0), 10);
+        const normalized: LibraryRawItem = {
+          Path: cleanPath,
+          Name: cleanPath.includes("/") ? cleanPath.slice(cleanPath.lastIndexOf("/") + 1) : cleanPath,
+          Size: Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0,
+          ModTime: String(info.ModTime ?? ""),
+          MimeType: String(info.MimeType ?? ""),
+        };
+        return { status: "ok", info: normalized, error: null };
+      }
+      return {
+        status: "missing",
+        info: null,
+        error: "File not found on Google Drive — it may have been moved or deleted.",
+      };
+    } catch (err) {
+      return {
+        status: "error",
+        info: null,
+        error: `Unexpected rclone output: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  const errText = (res.stderr || res.stdout || "").trim();
+  const low = errText.toLowerCase();
+  if (isNotFoundError(res.code, low)) {
+    return {
+      status: "missing",
+      info: null,
+      error: "File not found on Google Drive — it may have been moved or deleted.",
+    };
+  }
+
+  return {
+    status: "error",
+    info: null,
+    error: errText || `rclone check failed (exit code ${res.code})`,
+  };
+}
+
+export interface RenameRemoteMovieResult {
+  ok: boolean;
+  targetPath?: string;
+  targetName?: string;
+  conflict?: boolean;
+  error?: string;
+}
+
+export async function renameRemoteMovie(
+  oldPath: string,
+  newName: string
+): Promise<RenameRemoteMovieResult> {
+  const cleanOld = oldPath.replace(/^\/+/, "");
+  const trimmedNew = newName.trim();
+
+  if (!cleanOld || cleanOld.split("/").includes("..")) {
+    return { ok: false, error: "Invalid path" };
+  }
+
+  const slashIdx = cleanOld.lastIndexOf("/");
+  const oldDir = slashIdx >= 0 ? cleanOld.slice(0, slashIdx) : "";
+  const oldName = slashIdx >= 0 ? cleanOld.slice(slashIdx + 1) : cleanOld;
+
+  if (!trimmedNew || trimmedNew === oldName) {
+    return { ok: true, targetPath: cleanOld, targetName: oldName };
+  }
+
+  if (
+    trimmedNew.includes("/") ||
+    trimmedNew.includes("\\") ||
+    trimmedNew.includes("\0") ||
+    trimmedNew === "." ||
+    trimmedNew === ".."
+  ) {
+    return { ok: false, error: "Invalid filename" };
+  }
+
+  const targetPath = oldDir ? `${oldDir}/${trimmedNew}` : trimmedNew;
+
+  // Guard against overwriting an existing file using local cache (0 Drive reads)
+  const snapshot = getLibrarySnapshot();
+  if (snapshot.files.some((f) => f.Path === targetPath)) {
+    return {
+      ok: false,
+      conflict: true,
+      error: `'${trimmedNew}' already exists in this folder`,
+    };
+  }
+
+  const rcloneBin = getResolvedBins().rclone;
+  if (!rcloneBin) {
+    return { ok: false, error: "rclone was not found" };
+  }
+
+  let res: ExecResult;
+  try {
+    res = await runProcess(
+      rcloneBin,
+      ["moveto", `${REMOTE}${cleanOld}`, `${REMOTE}${targetPath}`],
+      60_000
+    );
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+
+  if (res.timedOut) {
+    return { ok: false, error: "Timed out renaming file on Google Drive" };
+  }
+  if (res.code !== 0) {
+    const errMsg = (res.stderr || res.stdout || "rclone moveto failed").trim();
+    return { ok: false, error: errMsg };
+  }
+
+  renameLibraryItem(cleanOld, targetPath);
+  markStreamDirty(cleanOld);
+  migrateMetaCachePath(cleanOld, targetPath);
+  renameOverridePath(cleanOld, targetPath);
+
+  return { ok: true, targetPath, targetName: trimmedNew };
+}
+
+export interface DeleteRemoteMovieResult {
+  ok: boolean;
+  alreadyMissing: boolean;
+  error: string | null;
+}
+
+export async function deleteRemoteMovie(
+  relPath: string,
+  permanent = false
+): Promise<DeleteRemoteMovieResult> {
+  const cleanPath = relPath.replace(/^\/+/, "");
+  const rcloneBin = getResolvedBins().rclone;
+  if (!rcloneBin) {
+    return { ok: false, alreadyMissing: false, error: "rclone was not found" };
+  }
+
+  const args = ["deletefile", `${REMOTE}${cleanPath}`];
+  if (permanent) {
+    args.push("--drive-use-trash=false");
+  }
+
+  let res: ExecResult;
+  try {
+    res = await runProcess(rcloneBin, args, 60_000);
+  } catch (err) {
+    return {
+      ok: false,
+      alreadyMissing: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  if (res.timedOut) {
+    return { ok: false, alreadyMissing: false, error: "Timed out deleting file on Google Drive" };
+  }
+
+  let alreadyMissing = false;
+  if (res.code !== 0) {
+    const errText = (res.stderr || res.stdout || "").trim();
+    const low = errText.toLowerCase();
+    if (!isNotFoundError(res.code, low)) {
+      return {
+        ok: false,
+        alreadyMissing: false,
+        error: errText || `rclone deletefile failed (exit code ${res.code})`,
+      };
+    }
+    alreadyMissing = true;
+  }
+
+  removeLibraryItem(cleanPath);
+  removeMetaCachePath(cleanPath);
+  removeOverridePath(cleanPath);
+  markStreamDirty(cleanPath);
+
+  return { ok: true, alreadyMissing, error: null };
+}
+
+export async function fetchRcStats(rcAddr: string): Promise<JobStats | null> {
+  if (!rcAddr) return null;
+  if (!rcAddr.startsWith("127.0.0.1:") && !rcAddr.startsWith("localhost:")) {
+    return null;
+  }
+
+  let data: Record<string, unknown>;
+  try {
+    const resp = await fetch(`http://${rcAddr}/core/stats`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(500),
+    });
+    if (!resp.ok) return null;
+    data = (await resp.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  const transferring = Array.isArray(data.transferring) ? data.transferring : [];
+  const active: Record<string, unknown> =
+    transferring.length > 0 && transferring[0] && typeof transferring[0] === "object"
+      ? (transferring[0] as Record<string, unknown>)
+      : {};
+  const hasActive = Object.keys(active).length > 0;
+
+  const rawName = String(active.name ?? "").trim();
+  const totalBytesNum = Number(active.size ?? data.totalBytes ?? 0);
+  const totalBytes = Number.isFinite(totalBytesNum) && totalBytesNum > 0 ? Math.trunc(totalBytesNum) : 0;
+
+  const doneBytesRaw = hasActive ? active.bytes ?? 0 : data.bytes ?? 0;
+  const doneBytesNum = Number(doneBytesRaw);
+  const doneBytes = Number.isFinite(doneBytesNum) && doneBytesNum >= 0 ? Math.trunc(doneBytesNum) : 0;
+
+  const speedRaw = Number(active.speedAvg ?? data.speed ?? active.speed ?? 0);
+  const speed = Number.isFinite(speedRaw) && speedRaw > 0 ? speedRaw : 0;
+
+  let eta: number | null = null;
+  const etaRaw = active.eta !== undefined && active.eta !== null ? active.eta : data.eta;
+  if (etaRaw !== undefined && etaRaw !== null) {
+    const etaNum = Number(etaRaw);
+    if (Number.isFinite(etaNum) && etaNum >= 0) {
+      eta = Math.trunc(etaNum);
+    }
+  }
+
+  let pct: number | null = null;
+  if (totalBytes > 0) {
+    pct = Math.min(100, Math.max(0, (doneBytes / totalBytes) * 100));
+  } else if (active.percentage !== undefined && active.percentage !== null) {
+    const parsedPct = Number(active.percentage);
+    if (Number.isFinite(parsedPct)) {
+      pct = parsedPct;
+    }
+  }
+  const roundedPct = pct !== null ? Math.round(pct * 10) / 10 : null;
+
+  let elapsed: number | null = null;
+  if (data.elapsedTime !== undefined && data.elapsedTime !== null) {
+    const elNum = Number(data.elapsedTime);
+    if (Number.isFinite(elNum)) {
+      elapsed = Math.trunc(elNum);
+    }
+  }
+
+  return {
+    name: rawName || null,
+    bytes: doneBytes,
+    totalBytes: totalBytes > 0 ? totalBytes : null,
+    percentage: roundedPct,
+    percent: roundedPct,
+    speed,
+    eta,
+    elapsed,
+    exact: true,
+  };
+}
