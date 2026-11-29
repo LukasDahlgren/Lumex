@@ -10,10 +10,11 @@ import { findFreePort, getResolvedBins, REMOTE, utcNowIso } from "./config";
 import { fetchRcStats, getStreamPid, markStreamDirty } from "./rclone";
 import { upsertLibraryItem } from "./store";
 import { resolveIconPath } from "./tray";
+import { openUrlForRamPipe, pumpStreamWithRamBuffer } from "./url-pipe";
 
 const execFileAsync = promisify(execFile);
 
-const TRANSFER_SUBCMDS = new Set(["copyurl", "copy", "copyto", "move", "sync"]);
+const TRANSFER_SUBCMDS = new Set(["copyurl", "rcat", "copy", "copyto", "move", "sync"]);
 const RCLONE_BOOL_FLAGS = new Set([
   "-a",
   "--auto-filename",
@@ -64,6 +65,7 @@ interface ExternalRawJob extends TransferJob {
 
 const jobs = new Map<string, TransferJob>();
 const jobProcs = new Map<string, ChildProcess>();
+const jobAborts = new Map<string, () => void>();
 const jobRcAddrs = new Map<string, string>();
 const jobQueue: QueueItem[] = [];
 let activeWorkers = 0;
@@ -361,59 +363,157 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
   }
   const rcAddr = `127.0.0.1:${rcPort}`;
 
-  const args: string[] = ["copyurl", url];
-  if (filename) {
-    args.push(`${baseRemote}${filename}`);
-  } else {
-    args.push(baseRemote, "-a");
-  }
-  args.push(
-    "--drive-chunk-size",
-    "64M",
-    "--buffer-size",
-    "256M",
-    "--stats",
-    "2s",
-    "--rc",
-    "--rc-no-auth",
-    "--rc-addr",
-    rcAddr,
-    "-v",
-  );
-  if (cookie) {
-    args.push("--header", `Cookie: ${cookie}`);
-  }
-
   job.status = "running";
   job.startedAt = Date.now() / 1000;
   job.dest = baseRemote;
   job.log = "Connecting...";
   notifyJobsChanged();
 
-  let copiedName = filename;
-  try {
-    const proc = spawn(rcloneBin, args, {
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
+  const abortController = new AbortController();
+  jobAborts.set(jobId, () => abortController.abort());
 
-    const liveJob = jobs.get(jobId);
-    if (!liveJob || liveJob.status === "cancelled") {
-      terminateChildProcess(proc);
+  let copiedName = filename;
+  let knownSize = 0;
+  try {
+    // Try full-duplex RAM pipe (Node HTTP -> 256 MiB RAM buffer -> rclone rcat) first
+    // so download and Drive chunk upload overlap simultaneously instead of alternating.
+    const opened = await openUrlForRamPipe(url, filename, cookie, abortController.signal);
+
+    const afterOpenJob = jobs.get(jobId);
+    if (!afterOpenJob || afterOpenJob.status === "cancelled") {
+      if (opened) {
+        void opened.body.cancel().catch(() => {});
+      }
       return;
     }
 
-    jobProcs.set(jobId, proc);
-    jobRcAddrs.set(jobId, rcAddr);
+    let exitCode: number;
 
-    attachRcloneOutput(proc, jobId, (name) => {
-      copiedName = name;
-    });
+    if (opened) {
+      copiedName = opened.filename;
+      knownSize = opened.contentLength;
+      if (!afterOpenJob.filename) {
+        afterOpenJob.filename = opened.filename;
+      }
 
-    const exitCode = await new Promise<number>((resolve, reject) => {
-      proc.once("error", reject);
-      proc.once("close", (code) => resolve(code ?? 1));
-    });
+      const rcatArgs = [
+        "rcat",
+        `${baseRemote}${opened.filename}`,
+        "--size",
+        String(opened.contentLength),
+        "--drive-chunk-size",
+        "128M",
+        "--stats",
+        "2s",
+        "--rc",
+        "--rc-no-auth",
+        "--rc-addr",
+        rcAddr,
+        "-v",
+      ];
+
+      const proc = spawn(rcloneBin, rcatArgs, {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+
+      const liveJob = jobs.get(jobId);
+      if (!liveJob || liveJob.status === "cancelled") {
+        void opened.body.cancel().catch(() => {});
+        terminateChildProcess(proc);
+        return;
+      }
+
+      jobProcs.set(jobId, proc);
+      jobRcAddrs.set(jobId, rcAddr);
+
+      attachRcloneOutput(proc, jobId, (name) => {
+        copiedName = name;
+      });
+
+      const exitPromise = new Promise<number>((resolve, reject) => {
+        proc.once("error", (err) => {
+          abortController.abort();
+          reject(err);
+        });
+        proc.once("close", (code) => {
+          abortController.abort();
+          resolve(code ?? 1);
+        });
+      });
+
+      let pumpError: Error | null = null;
+      try {
+        await pumpStreamWithRamBuffer(opened.body, proc.stdin, opened.contentLength, {
+          signal: abortController.signal,
+        });
+      } catch (err) {
+        pumpError = err instanceof Error ? err : new Error(String(err));
+        terminateChildProcess(proc);
+      }
+
+      exitCode = await exitPromise.catch((err) => {
+        if (!pumpError) {
+          throw err;
+        }
+        return 1;
+      });
+
+      const postJob = jobs.get(jobId);
+      if (pumpError && postJob && postJob.status !== "cancelled" && exitCode !== 0) {
+        postJob.log = pumpError.message;
+      }
+      if (pumpError && exitCode === 0) {
+        throw pumpError;
+      }
+    } else {
+      // Fallback to native rclone copyurl when Content-Length/filename cannot be pre-resolved.
+      const args: string[] = ["copyurl", url];
+      if (filename) {
+        args.push(`${baseRemote}${filename}`);
+      } else {
+        args.push(baseRemote, "-a");
+      }
+      args.push(
+        "--drive-chunk-size",
+        "128M",
+        "--buffer-size",
+        "128M",
+        "--stats",
+        "2s",
+        "--rc",
+        "--rc-no-auth",
+        "--rc-addr",
+        rcAddr,
+        "-v",
+      );
+      if (cookie) {
+        args.push("--header", `Cookie: ${cookie}`);
+      }
+
+      const proc = spawn(rcloneBin, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+
+      const liveJob = jobs.get(jobId);
+      if (!liveJob || liveJob.status === "cancelled") {
+        terminateChildProcess(proc);
+        return;
+      }
+
+      jobProcs.set(jobId, proc);
+      jobRcAddrs.set(jobId, rcAddr);
+
+      attachRcloneOutput(proc, jobId, (name) => {
+        copiedName = name;
+      });
+
+      exitCode = await new Promise<number>((resolve, reject) => {
+        proc.once("error", reject);
+        proc.once("close", (code) => resolve(code ?? 1));
+      });
+    }
 
     const currentJob = jobs.get(jobId);
     if (currentJob && currentJob.status !== "cancelled") {
@@ -424,7 +524,7 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
         currentJob.filename = finalName;
       }
       const st = currentJob.stats;
-      const finalSize = Math.floor(Number(st?.totalBytes || st?.bytes || 0));
+      const finalSize = Math.floor(Number(st?.totalBytes || st?.bytes || knownSize || 0));
 
       if (exitCode === 0) {
         if (finalName) {
@@ -458,6 +558,7 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
       );
     }
   } finally {
+    jobAborts.delete(jobId);
     jobProcs.delete(jobId);
     jobRcAddrs.delete(jobId);
   }
@@ -614,6 +715,10 @@ export async function cancelJob(
   job.status = "cancelled";
   job.log = wasRunning ? "Stopped by user." : "Cancelled from queue.";
 
+  const abort = jobAborts.get(cleanId);
+  if (abort) {
+    abort();
+  }
   const proc = jobProcs.get(cleanId);
   if (proc) {
     terminateChildProcess(proc);
@@ -633,12 +738,16 @@ export function dismissJob(jobId: string): { ok: boolean; error?: string } {
 
 export function stopAllJobs(): void {
   jobQueue.length = 0;
+  const aborts = Array.from(jobAborts.values());
   const procs = Array.from(jobProcs.values());
   for (const job of jobs.values()) {
     if (job.status === "queued" || job.status === "running") {
       job.status = "cancelled";
       job.log = "Stopped on exit.";
     }
+  }
+  for (const abort of aborts) {
+    abort();
   }
   for (const proc of procs) {
     terminateChildProcess(proc);
