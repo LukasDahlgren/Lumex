@@ -6,6 +6,7 @@ import { app, Notification, shell, type BrowserWindow } from "electron";
 import { autoUpdater, type ProgressInfo, type UpdateInfo } from "electron-updater";
 import type { UpdateState } from "../shared/types";
 import { getDataDir } from "./config";
+import { resolveIconPath } from "./tray";
 
 const execFileAsync = promisify(execFile);
 
@@ -313,6 +314,7 @@ export function initAutoUpdater(options: UpdaterOptions): void {
           new Notification({
             title: "GWatch Update Ready",
             body: `Version ${latest} has been downloaded. Restart GWatch to update.`,
+            icon: resolveIconPath(false) ?? undefined,
           }).show();
         } catch {
           // Ignore notification failure

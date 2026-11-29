@@ -72,6 +72,23 @@ export interface LibraryCacheFile {
   files: LibraryRawItem[];
 }
 
+export type LibrarySource = "drive" | "local";
+
+export interface LocalLibraryItem {
+  path: string;
+  localPath: string;
+  name: string;
+  size: number;
+  modTime: string;
+  mimeType: string;
+  addedAt: string;
+}
+
+export interface LocalLibraryFile {
+  version: number;
+  files: LocalLibraryItem[];
+}
+
 export interface LibraryFilePayload {
   path: string;
   name: string;
@@ -86,6 +103,9 @@ export interface LibraryFilePayload {
   posterKey: string;
   poster: string | null;
   posterPending: boolean;
+  source?: LibrarySource;
+  localPath?: string;
+  missingOnDisk?: boolean;
 }
 
 export interface LibraryResponse {
@@ -180,6 +200,21 @@ export interface DeleteResponse {
   path?: string;
   permanent?: boolean;
   alreadyMissing?: boolean;
+  source?: LibrarySource;
+  trashedLocal?: boolean;
+  error?: string;
+}
+
+export interface AddLocalMoviesRequest {
+  paths: string[];
+}
+
+export interface AddLocalMoviesResponse {
+  ok: boolean;
+  added?: number;
+  updated?: number;
+  skipped?: number;
+  files?: LibraryFilePayload[];
   error?: string;
 }
 
@@ -210,6 +245,7 @@ export interface RenameResponse {
   ok: boolean;
   path?: string;
   name?: string;
+  localPath?: string;
   override?: MovieOverride | null;
   posterKey?: string;
   poster?: string | null;
@@ -267,6 +303,10 @@ export interface GWatchBridge {
   copyUrl: (req: CopyUrlRequest) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
   uploadFiles: (req: UploadFilesRequest) => Promise<{ ok: boolean; jobIds?: string[]; error?: string }>;
   pickFilesToUpload: () => Promise<string[]>;
+  addLocalMovies: (req: AddLocalMoviesRequest) => Promise<AddLocalMoviesResponse>;
+  pickLocalFiles: () => Promise<string[]>;
+  pickLocalFolder: () => Promise<string[]>;
+  showInFolder: (localPath: string) => Promise<{ ok: boolean; error?: string }>;
   cancelJob: (jobId: string) => Promise<{ ok: boolean; status?: string; error?: string }>;
   dismissJob: (jobId: string) => Promise<{ ok: boolean; error?: string }>;
   renameMovie: (req: RenameRequest) => Promise<RenameResponse>;

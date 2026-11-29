@@ -27,6 +27,8 @@ win:
     - from: resources-bin
       to: bin
 nsis:
+  installerIcon: ../ui/icon.ico
+  uninstallerIcon: ../ui/icon.ico
   artifactName: "${productName}-${version}-win-${arch}-setup.${ext}"
   oneClick: true
   perMachine: false

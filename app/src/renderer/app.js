@@ -10,6 +10,8 @@ if (/Windows/i.test(navigator.userAgent)) {
 }
 
 const ICONS = {
+  cloud: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a5 5 0 1 1 .8-9.94A7 7 0 0 1 21 11a3.5 3.5 0 0 1-1.5 7Z"/></svg>`,
+  local: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>`,
   play: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>`,
   copy: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
   edit: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>`,
@@ -177,8 +179,8 @@ function isDv(m) {
 
 function renderBadges(m) {
   const badges = [];
-  if (m.missingOnDrive) {
-    badges.push({ text: "Missing on Drive", cls: "missing" });
+  if (isMovieMissing(m)) {
+    badges.push({ text: isLocalMovie(m) ? "Missing on disk" : "Missing on Drive", cls: "missing" });
   }
   if (m.archived) {
     badges.push({ text: "Archived", cls: "archived" });
@@ -391,10 +393,29 @@ $("editPosterPreview").addEventListener("error", (e) => {
   $("editPosterPreview").innerHTML = ICONS.film;
 }, true);
 
+function isLocalMovie(movie) {
+  return movie.source === "local";
+}
+
+function isMovieMissing(movie) {
+  return isLocalMovie(movie) ? movie.missingOnDisk : movie.missingOnDrive;
+}
+
+function renderStorageIcon(movie) {
+  const local = isLocalMovie(movie);
+  const label = local ? "Stored locally on this computer" : "Stored in Google Drive";
+  return `<span class="storage-icon" role="img" title="${label}" aria-label="${label}">${local ? ICONS.local : ICONS.cloud}</span>`;
+}
+
+function movieLocation(movie) {
+  if (isLocalMovie(movie)) return movie.localPath || "(local file unavailable)";
+  return streamBase ? `${streamBase}/${movie.path.split("/").map(encodeURIComponent).join("/")}` : "(starts on demand)";
+}
+
 function renderCardPills(m) {
   const pills = [];
-  if (m.missingOnDrive) {
-    pills.push(`<span class="card-pill missing" title="Not found on Google Drive">Missing</span>`);
+  if (isMovieMissing(m)) {
+    pills.push(`<span class="card-pill missing" title="${isLocalMovie(m) ? "Local file not found on disk" : "Not found on Google Drive"}">Missing</span>`);
   }
   if (m.archived) {
     pills.push(`<span class="card-pill archived" title="Archived movie">Archived</span>`);
@@ -495,8 +516,8 @@ function renderMovies() {
           : (allArchived
             ? "Switch to Archived to view or restore them to your library."
             : (needsFirstSync
-              ? "gwatch skips automatic Drive reads on startup. Sync once to build your local cache."
-              : "Click Add Movie above or drop local video files onto this window to upload."))}</span>
+              ? "Add local movies with Add → Keep Local, or sync your Google Drive library."
+              : "Click Add above or drop video files onto this window to keep them local."))}</span>
         ${allArchived ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="view-archived">View Archived (${archivedCount})</button></div>` : ""}
         ${needsFirstSync ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="sync-now">Sync from Google Drive</button></div>` : ""}
       </div>`;
@@ -510,11 +531,13 @@ function renderMovies() {
       const sizeText = humanSize(m.size);
       const isExpanded = expandedPath === m.path;
       const isSelected = selectedIdx === idx;
-      const streamUrl = streamBase
-        ? `${streamBase}/${m.path.split("/").map(encodeURIComponent).join("/")}`
-        : "(starts on demand)";
+      const streamUrl = movieLocation(m);
       const playTitle = hasMpv ? "Play in mpv" : "Play";
       const subParts = [year, dur, sizeText].filter(Boolean);
+      const resText = m.meta && !m.meta.error && m.meta.resolution ? m.meta.resolution : "";
+      const resPillHtml = resText
+        ? `<span class="card-res-pill ${resText === "4K" ? "uhd" : ""}">${escapeHtml(resText)}</span>`
+        : "";
       const archiveLabel = m.archived ? "Restore" : "Archive";
       const archiveTitle = m.archived ? "Restore from archive (A)" : "Archive movie (A)";
       const posterHtml = m.poster
@@ -533,9 +556,9 @@ function renderMovies() {
             </button>
           </div>
           ${m.meta && !m.meta.error ? `<div class="movie-specs" style="margin-top:0;">${renderBadges(m)}</div>` : ""}
-          <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(m.path)}</span></div>
+          <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(m.localPath || m.path)}</span></div>
           <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(m.modTime))}</span></div>
-          <div class="card-details-field"><span class="details-k">Stream</span><span class="details-v">${escapeHtml(streamUrl)}</span></div>
+          <div class="card-details-field"><span class="details-k">${isLocalMovie(m) ? "Location" : "Stream"}</span><span class="details-v">${escapeHtml(streamUrl)}</span></div>
         </div>` : "";
 
       return `
@@ -546,21 +569,21 @@ function renderMovies() {
             <div class="card-scrim">
               <div class="card-top-actions">
                 <button class="card-action-btn" type="button" data-action="edit" data-idx="${idx}" title="Edit title, poster &amp; filename (E)" aria-label="Edit movie">${ICONS.edit}</button>
-                <button class="card-action-btn" type="button" data-action="copy" data-idx="${idx}" title="Copy stream URL" aria-label="Copy stream URL">${ICONS.copy}</button>
+                <button class="card-action-btn" type="button" data-action="copy" data-idx="${idx}" title="${isLocalMovie(m) ? "Copy local file path" : "Copy stream URL"}" aria-label="${isLocalMovie(m) ? "Copy local file path" : "Copy stream URL"}">${ICONS.copy}</button>
                 <button class="card-action-btn" type="button" data-action="details" data-idx="${idx}" title="File details" aria-label="File details">${ICONS.info}</button>
               </div>
               <button class="card-play-btn" type="button" data-action="play" data-idx="${idx}" title="${playTitle}" aria-label="${playTitle}">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>
               </button>
-              ${m.missingOnDrive ? `<button class="btn-stop" type="button" data-action="remove-cache" data-idx="${idx}" style="margin-top:10px;" title="Remove missing entry from local cache">Remove</button>` : ""}
+              ${isMovieMissing(m) ? `<button class="btn-stop" type="button" data-action="remove-cache" data-idx="${idx}" style="margin-top:10px;" title="Remove missing entry from library">Remove</button>` : ""}
               <div class="card-bottom-actions">
                 <button class="card-pill-btn ${m.archived ? "is-archived" : ""}" type="button" data-action="archive" data-idx="${idx}" title="${archiveTitle}" aria-label="${archiveTitle}">
                   ${m.archived ? ICONS.unarchive : ICONS.archive}
                   <span>${archiveLabel}</span>
                 </button>
-                <button class="card-pill-btn danger" type="button" data-action="delete" data-idx="${idx}" title="Delete from Google Drive" aria-label="Delete movie">
+                <button class="card-pill-btn danger" type="button" data-action="delete" data-idx="${idx}" title="${isLocalMovie(m) ? "Remove local movie" : "Delete from Google Drive"}" aria-label="${isLocalMovie(m) ? "Remove local movie" : "Delete movie"}">
                   ${ICONS.trash}
-                  <span>Delete</span>
+                  <span>${isLocalMovie(m) ? "Remove" : "Delete"}</span>
                 </button>
               </div>
             </div>
@@ -568,7 +591,7 @@ function renderMovies() {
           </div>
           <div class="card-meta">
             <div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
-            <div class="card-sub">${escapeHtml(subParts.join(" · "))}</div>
+            <div class="card-sub"><span class="card-sub-text">${escapeHtml(subParts.join(" · "))}</span>${resPillHtml}${renderStorageIcon(m)}</div>
           </div>
         </div>`;
     }).join("");
@@ -578,16 +601,15 @@ function renderMovies() {
   list.innerHTML = filtered.map((m, idx) => {
     const { title, year } = m._parsed;
     const yearHtml = year ? `<span class="movie-year">${escapeHtml(year)}</span>` : "";
-    const folderName = m.path.includes("/") ? m.path.slice(0, m.path.lastIndexOf("/")) : "";
+    const displayPath = (m.localPath || m.path).replace(/\\/g, "/");
+    const folderName = displayPath.includes("/") ? displayPath.slice(0, displayPath.lastIndexOf("/")) : "";
     const folderHtml = folderName ? `<span class="folder-tag" title="${escapeHtml(folderName)}">${ICONS.folder} ${escapeHtml(folderName)}</span>` : "";
     const badges = renderBadges(m);
     const dur = m.meta && m.meta.duration ? formatDuration(m.meta.duration) : "";
     const sizeText = humanSize(m.size);
     const isExpanded = expandedPath === m.path;
     const isSelected = selectedIdx === idx;
-    const streamUrl = streamBase
-      ? `${streamBase}/${m.path.split("/").map(encodeURIComponent).join("/")}`
-      : "(starts on demand)";
+    const streamUrl = movieLocation(m);
     const playTitle = hasMpv ? "Play in mpv" : "Play";
     const archiveTitle = m.archived ? "Restore from archive (A)" : "Archive movie (A)";
     const thumbHtml = m.poster
@@ -608,6 +630,8 @@ function renderMovies() {
             <div class="movie-specs">
               ${badges}
               <span class="movie-inline-stats">${dur ? `${dur} · ` : ""}${sizeText}</span>
+              ${renderStorageIcon(m)}
+              ${isMovieMissing(m) ? `<span class="card-pill missing">Missing</span>` : ""}
             </div>
           </div>
           <div class="movie-right">
@@ -622,16 +646,16 @@ function renderMovies() {
               <button class="btn btn-icon" type="button" data-action="edit" data-idx="${idx}" title="Edit title, poster &amp; filename (E)" aria-label="Edit movie">
                 ${ICONS.edit}
               </button>
-              <button class="btn btn-icon" type="button" data-action="copy" data-idx="${idx}" title="Copy stream URL" aria-label="Copy stream URL">
+              <button class="btn btn-icon" type="button" data-action="copy" data-idx="${idx}" title="${isLocalMovie(m) ? "Copy local file path" : "Copy stream URL"}" aria-label="${isLocalMovie(m) ? "Copy local file path" : "Copy stream URL"}">
                 ${ICONS.copy}
               </button>
               <button class="btn btn-icon ${m.archived ? "is-active" : ""}" type="button" data-action="archive" data-idx="${idx}" title="${archiveTitle}" aria-label="${archiveTitle}">
                 ${m.archived ? ICONS.unarchive : ICONS.archive}
               </button>
-              <button class="btn btn-icon btn-icon-danger" type="button" data-action="delete" data-idx="${idx}" title="Delete from Google Drive" aria-label="Delete movie">
+              <button class="btn btn-icon btn-icon-danger" type="button" data-action="delete" data-idx="${idx}" title="${isLocalMovie(m) ? "Remove local movie" : "Delete from Google Drive"}" aria-label="${isLocalMovie(m) ? "Remove local movie" : "Delete movie"}">
                 ${ICONS.trash}
               </button>
-              ${m.missingOnDrive ? `<button class="btn-stop" type="button" data-action="remove-cache" data-idx="${idx}" title="Remove missing entry from local cache">Remove</button>` : ""}
+              ${isMovieMissing(m) ? `<button class="btn-stop" type="button" data-action="remove-cache" data-idx="${idx}" title="Remove missing entry from library">Remove</button>` : ""}
               <button class="btn btn-play" type="button" data-action="play" data-idx="${idx}" title="${playTitle}">
                 ${ICONS.play}
                 <span>Play</span>
@@ -642,10 +666,10 @@ function renderMovies() {
         <div class="movie-details">
           <div class="details-box">
             <span class="details-k">File</span>
-            <span class="details-v">${escapeHtml(m.path)}</span>
+            <span class="details-v">${escapeHtml(m.localPath || m.path)}</span>
             <span class="details-k">Added</span>
             <span class="details-v">${escapeHtml(formatDate(m.modTime))}</span>
-            <span class="details-k">Stream</span>
+            <span class="details-k">${isLocalMovie(m) ? "Location" : "Stream"}</span>
             <span class="details-v">${escapeHtml(streamUrl)}</span>
           </div>
         </div>
@@ -653,31 +677,66 @@ function renderMovies() {
   }).join("");
 }
 
-/* Add Drawer: Direct URL + Upload Local Files */
+/* Add Drawer: Direct URL, local library, and Drive uploads */
 function setAddMode(mode) {
-  addMode = mode === "upload" ? "upload" : "url";
-  const isUrl = addMode === "url";
-  $("addTabUrl").classList.toggle("active", isUrl);
-  $("addTabUpload").classList.toggle("active", !isUrl);
-  $("addTabUrl").setAttribute("aria-selected", String(isUrl));
-  $("addTabUpload").setAttribute("aria-selected", String(!isUrl));
-  $("addPaneUrl").hidden = !isUrl;
-  $("addPaneUpload").hidden = isUrl;
-  $("addPanelHeading").textContent = isUrl
-    ? "Stream URL to Encrypted Drive"
-    : "Upload Local Files to Encrypted Drive";
-  $("addPanelSub").textContent = isUrl
-    ? "Transfers directly through RAM via rclone copyurl — 0 GB local disk"
-    : `Encrypts on the fly and uploads straight to ${remoteName}`;
+  addMode = ["url", "local", "upload"].includes(mode) ? mode : "url";
+  for (const [key, suffix] of [["url", "Url"], ["local", "Local"], ["upload", "Upload"]]) {
+    const active = key === addMode;
+    $(`addTab${suffix}`).classList.toggle("active", active);
+    $(`addTab${suffix}`).setAttribute("aria-selected", String(active));
+    $(`addPane${suffix}`).hidden = !active;
+  }
+  $("addPanelHeading").textContent = {
+    url: "Stream URL to Encrypted Drive",
+    local: "Add Movies from This Computer",
+    upload: "Upload Local Files to Encrypted Drive",
+  }[addMode];
+  $("addPanelSub").textContent = {
+    url: "Transfers directly through RAM via rclone copyurl — 0 GB local disk",
+    local: "Files stay in place and play directly from disk. No Drive upload or extra copy.",
+    upload: `Encrypts on the fly and uploads straight to ${remoteName}`,
+  }[addMode];
 }
 
 function setAddDrawer(open) {
   const drawer = $("addDrawer");
   drawer.classList.toggle("open", open);
   drawer.setAttribute("aria-hidden", String(!open));
-  $("toggleAddBtn").classList.toggle("is-active", open);
+  const toggleBtn = $("toggleAddBtn");
+  toggleBtn.classList.toggle("is-active", open);
+  toggleBtn.setAttribute("aria-expanded", String(open));
   if (open && addMode === "url" && !$("urlFieldBox").classList.contains("has-chip")) {
     setTimeout(() => $("urlInput").focus(), 60);
+  }
+}
+
+async function addLocalMovies(paths) {
+  if (!paths || !paths.length) return;
+  try {
+    const data = await gwatch.addLocalMovies({ paths });
+    if (!data || !data.ok) throw new Error((data && data.error) || "Could not add local movies");
+    await loadLibrary(false);
+    const count = data.added || 0;
+    const updated = data.updated || 0;
+    const parts = [`Added ${count} local ${count === 1 ? "movie" : "movies"}`];
+    if (updated) parts.push(`${updated} already in library`);
+    if (data.skipped) parts.push(`${data.skipped} skipped`);
+    showToast(parts.join(" · "), "ok");
+  } catch (err) {
+    showToast(err.message || "Could not add local movies", "err");
+  }
+}
+
+async function pickLocalMovies(folder = false) {
+  const btn = $(folder ? "pickLocalFolderBtn" : "pickLocalFilesBtn");
+  btn.disabled = true;
+  try {
+    const paths = await (folder ? gwatch.pickLocalFolder() : gwatch.pickLocalFiles());
+    await addLocalMovies(paths);
+  } catch (err) {
+    showToast(err.message || "Could not open file picker", "err");
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -862,8 +921,14 @@ function openEditModal(movie) {
   const ovPoster = (movie.override && typeof movie.override.poster === "string") ? movie.override.poster.trim() : "";
   editPosterTouched = Boolean(ovPoster);
 
-  const folder = movie.path.includes("/") ? movie.path.slice(0, movie.path.lastIndexOf("/") + 1) : "";
+  const filePath = (movie.localPath || movie.path).replace(/\\/g, "/");
+  const folder = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/") + 1) : "";
   $("editFolderPrefix").textContent = folder;
+  document.querySelector('label[for="editRawInput"]').textContent = isLocalMovie(movie) ? "Local filename" : "Raw filename on Google Drive";
+  $("editRenameNotice").textContent = isLocalMovie(movie) ? "Renames local file" : "Renames on Drive";
+  $("editFilenameHint").textContent = isLocalMovie(movie)
+    ? "Renames the original file on this computer."
+    : "Instant server-side rename via rclone moveto (0 bytes transferred).";
   $("editRawInput").value = movie.name;
   $("editTitleInput").value = display.title;
   $("editYearInput").value = display.year || "";
@@ -930,7 +995,8 @@ async function saveEditModal() {
   const saveBtn = $("saveEditBtn");
   const prevText = saveBtn.textContent;
   saveBtn.disabled = true;
-  saveBtn.textContent = rawChanged ? "Renaming on Drive…" : "Saving…";
+  const local = isLocalMovie(editingMovie);
+  saveBtn.textContent = rawChanged ? (local ? "Renaming local file…" : "Renaming on Drive…") : "Saving…";
 
   try {
     const data = await gwatch.renameMovie(payload);
@@ -939,6 +1005,7 @@ async function saveEditModal() {
     const oldPath = editingMovie.path;
     if (data.path) editingMovie.path = data.path;
     if (data.name) editingMovie.name = data.name;
+    if (data.localPath) editingMovie.localPath = data.localPath;
     editingMovie.override = data.override || null;
     editingMovie.archived = Boolean(editingMovie.override && editingMovie.override.archived);
     editingMovie.posterKey = data.posterKey || editingMovie.posterKey;
@@ -952,7 +1019,7 @@ async function saveEditModal() {
     if (data.posterPending) {
       setTimeout(pollPosters, 1000);
     }
-    showToast(rawChanged ? "Renamed on Google Drive" : "Movie updated", "ok");
+    showToast(rawChanged ? (local ? "Renamed local file" : "Renamed on Google Drive") : "Movie updated", "ok");
   } catch (err) {
     showToast(err.message || "Failed to save changes", "err");
   } finally {
@@ -1017,7 +1084,8 @@ async function pollMeta() {
 
 function updateEndpointFooter() {
   const streamText = streamRunning && streamBase ? streamBase.replace(/^https?:\/\//, "") : "stream on-demand";
-  $("endpointInfo").textContent = `${streamText} · ${hasMpv ? "mpv ready" : "mpv not found"} · 0 GB disk`;
+  const localCount = allMovies.filter(isLocalMovie).length;
+  $("endpointInfo").textContent = `${streamText} · ${hasMpv ? "mpv ready" : "mpv not found"} · ${localCount ? `${localCount} local` : "0 GB disk"}`;
 }
 
 async function refreshCachedSpace(force = false) {
@@ -1056,17 +1124,14 @@ async function loadLibrary(refresh = false) {
     }
 
     remoteName = data.remote || remoteName || "movies-crypt:";
-    $("dropRemoteName").textContent = remoteName;
     if (addMode === "upload") {
       $("addPanelSub").textContent = `Encrypts on the fly and uploads straight to ${remoteName}`;
     }
 
-    const syncSuffix = lastSyncedAt ? ` · cached` : (seededFromMeta ? ` · local cache` : ` · not synced`);
-    $("remoteLabel").textContent = `${remoteName}${syncSuffix}`;
     const syncNote = lastSyncedAt
       ? `Last synced: ${formatDate(lastSyncedAt)}`
-      : (seededFromMeta ? "Seeded from local metadata cache — click Sync Drive to refresh" : "Not synced yet");
-    $("remoteBadge").title = `${remoteName} • ${syncNote} • Zero Drive reads until Play or Sync`;
+      : (seededFromMeta ? "Seeded from local cache — click Sync to refresh" : "Not synced yet");
+    refreshBtn.title = `Sync library from Google Drive • ${syncNote}`;
     updateEndpointFooter();
 
     renderFilters();
@@ -1082,7 +1147,8 @@ async function loadLibrary(refresh = false) {
       window._posterPollTimer = setTimeout(pollPosters, 900);
     }
     if (refresh) {
-      showToast(`Synced ${allMovies.length} ${allMovies.length === 1 ? "file" : "files"} from Google Drive`, "ok");
+      const driveCount = allMovies.filter((m) => !isLocalMovie(m)).length;
+      showToast(`Synced ${driveCount} ${driveCount === 1 ? "file" : "files"} from Google Drive`, "ok");
     }
   } catch (err) {
     $("statsBar").textContent = "Failed to load";
@@ -1106,6 +1172,7 @@ async function removeFromCache(movie, btnEl) {
     if (!data || !data.ok) throw new Error((data && data.error) || "Failed to remove from cache");
     allMovies = allMovies.filter((m) => m.path !== movie.path);
     totalBytes = allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
+    updateEndpointFooter();
     renderFilters();
     renderMovies();
     showToast("Removed from local cache", "ok");
@@ -1141,6 +1208,17 @@ let deleteInFlight = false;
 
 function updateDeleteModalUI() {
   const permanent = $("deletePermanentCheck").checked;
+  if (pendingDeleteMovie && isLocalMovie(pendingDeleteMovie)) {
+    $("deleteModalHeading").textContent = "Remove local movie?";
+    $("deletePermanentLabel").textContent = "Also move the original local file to this computer’s Trash / Recycle Bin";
+    $("deleteModalHint").textContent = permanent
+      ? "Removes the movie from GWatch and moves the original file to Trash / Recycle Bin."
+      : "Removes the movie from GWatch. The original file stays on this computer.";
+    if (!deleteInFlight) $("confirmDeleteBtn").textContent = permanent ? "Move to Trash" : "Remove from library";
+    return;
+  }
+  $("deleteModalHeading").textContent = "Delete movie from Drive?";
+  $("deletePermanentLabel").textContent = "Permanently delete (skip Google Drive Trash & free space immediately)";
   $("deleteModalHint").textContent = permanent
     ? "Warning: Permanently deletes the encrypted file from Google Drive immediately. This cannot be undone."
     : "By default, this moves the encrypted file to Google Drive Trash (recoverable for 30 days) and removes it from gwatch.";
@@ -1163,7 +1241,7 @@ function openDeleteModal(movie) {
   if (movie.archived) metaParts.push("Archived");
 
   $("deleteTargetName").textContent = titleLabel;
-  $("deleteTargetPath").textContent = movie.path;
+  $("deleteTargetPath").textContent = movie.localPath || movie.path;
   $("deleteTargetPath").style.display = movie.path !== titleLabel ? "" : "none";
   $("deleteTargetMeta").textContent = metaParts.filter(Boolean).join(" · ");
   $("deletePermanentCheck").checked = false;
@@ -1199,7 +1277,7 @@ async function confirmDeleteMovie() {
   cancelBtn.disabled = true;
   closeBtn.disabled = true;
   permCheck.disabled = true;
-  confirmBtn.textContent = permanent ? "Deleting permanently…" : "Deleting…";
+  confirmBtn.textContent = isLocalMovie(target) ? "Removing…" : (permanent ? "Deleting permanently…" : "Deleting…");
 
   try {
     const data = await gwatch.deleteMovie(target.path, permanent);
@@ -1211,7 +1289,10 @@ async function confirmDeleteMovie() {
     closeDeleteModal(true);
     renderFilters();
     renderMovies();
-    if (data.alreadyMissing) {
+    updateEndpointFooter();
+    if (isLocalMovie(target)) {
+      showToast(data.trashedLocal ? `Moved "${label}" to Trash / Recycle Bin` : `Removed "${label}" from library`, "ok");
+    } else if (data.alreadyMissing) {
       showToast(`Removed "${label}" (was already missing on Drive)`, "ok");
     } else if (permanent) {
       showToast(`Permanently deleted "${label}"`, "ok");
@@ -1234,19 +1315,21 @@ async function confirmDeleteMovie() {
 async function playMovie(movie, btnEl) {
   const label = movie._parsed ? movie._parsed.title : movie.name;
   if (btnEl) btnEl.classList.add("launching");
-  showToast(`Checking Drive & launching ${hasMpv ? "mpv" : "player"} for ${label}…`, "info");
+  showToast(`${isLocalMovie(movie) ? "Opening local file" : "Checking Drive"} & launching ${hasMpv ? "mpv" : "player"} for ${label}…`, "info");
   try {
     const data = await gwatch.playMovie(movie.path);
     if (!data || !data.ok) {
       if (data && data.missing) {
-        movie.missingOnDrive = true;
+        if (isLocalMovie(movie)) movie.missingOnDisk = true;
+        else movie.missingOnDrive = true;
         renderMovies();
       }
       throw new Error((data && data.error) || "Failed to launch player");
     }
     movie.missingOnDrive = false;
+    movie.missingOnDisk = false;
     if (data.streamBase) streamBase = data.streamBase;
-    streamRunning = true;
+    if (!isLocalMovie(movie)) streamRunning = true;
     updateEndpointFooter();
     if (data.file) {
       movie.size = data.file.size;
@@ -1268,29 +1351,31 @@ async function playMovie(movie, btnEl) {
   }
 }
 
-async function copyUrl(path, btnEl) {
-  try {
-    const ensureData = await gwatch.ensureStream(path);
-    if (!ensureData || !ensureData.ok) {
-      throw new Error((ensureData && ensureData.error) || "Failed to start local stream");
+async function copyUrl(movie, btnEl) {
+  const local = isLocalMovie(movie);
+  if (!local) {
+    try {
+      const ensureData = await gwatch.ensureStream(movie.path);
+      if (!ensureData || !ensureData.ok) {
+        throw new Error((ensureData && ensureData.error) || "Failed to start local stream");
+      }
+      if (ensureData.streamBase) streamBase = ensureData.streamBase;
+      streamRunning = true;
+      updateEndpointFooter();
+    } catch (err) {
+      showToast(err.message || "Failed to start local stream", "err");
+      return;
     }
-    if (ensureData.streamBase) streamBase = ensureData.streamBase;
-    streamRunning = true;
-    updateEndpointFooter();
-  } catch (err) {
-    showToast(err.message || "Failed to start local stream", "err");
-    return;
   }
 
-  const encoded = path.split("/").map(encodeURIComponent).join("/");
-  const url = `${streamBase}/${encoded}`;
+  const url = movieLocation(movie);
   try {
     if (typeof gwatch.copyText === "function") {
       await gwatch.copyText(url);
     } else {
       await navigator.clipboard.writeText(url);
     }
-    showToast("Stream URL copied", "ok");
+    showToast(local ? "Local file path copied" : "Stream URL copied", "ok");
     if (btnEl) {
       btnEl.innerHTML = ICONS.check;
       btnEl.classList.add("copied");
@@ -1300,7 +1385,7 @@ async function copyUrl(path, btnEl) {
       }, 1400);
     }
   } catch {
-    showToast("Could not copy stream URL to clipboard", "err");
+    showToast(local ? "Could not copy local file path to clipboard" : "Could not copy stream URL to clipboard", "err");
   }
 }
 
@@ -1556,7 +1641,7 @@ async function pollJobs() {
     if (doneCount > lastDoneJobs) {
       loadLibrary(false);
     } else if (extFinished) {
-      showToast("CLI transfer finished — click Sync Drive to update library", "info");
+      showToast("CLI transfer finished — click Sync to update library", "info");
     }
     lastDoneJobs = doneCount;
 
@@ -1652,7 +1737,6 @@ async function initAppInfo() {
     }
     if (info.remote) {
       remoteName = info.remote;
-      $("dropRemoteName").textContent = remoteName;
     }
     hasMpv = Boolean(info.mpvBin);
     showMissingToolBanner(info);
@@ -1660,7 +1744,7 @@ async function initAppInfo() {
   } catch {}
 }
 
-/* Drag-and-Drop Local Video Upload */
+/* Drag-and-drop keeps files local unless the Upload tab is open. */
 let dragDepth = 0;
 
 function hasFileDrag(e) {
@@ -1670,6 +1754,9 @@ function hasFileDrag(e) {
 }
 
 function setDropOverlay(visible) {
+  const upload = $("addDrawer").classList.contains("open") && addMode === "upload";
+  $("dropHeading").textContent = upload ? `Drop movies to encrypt & upload to ${remoteName}` : "Drop movies to add to your local library";
+  $("dropHint").textContent = upload ? "Encrypted on the fly via rclone directly to Google Drive" : "Files stay on this computer. No Drive upload.";
   const el = $("dropOverlay");
   el.classList.toggle("visible", visible);
   el.setAttribute("aria-hidden", String(!visible));
@@ -1722,9 +1809,15 @@ window.addEventListener("drop", async (e) => {
 
   const allPaths = extractDroppedFilePaths(rawFiles);
   if (!allPaths.length) {
-    setAddMode("upload");
+    setAddMode("local");
     setAddDrawer(true);
     showToast("Could not read dropped file paths — use Choose local movie files", "info");
+    return;
+  }
+
+  const uploadPaneActive = $("addDrawer").classList.contains("open") && addMode === "upload";
+  if (!uploadPaneActive) {
+    await addLocalMovies(allPaths);
     return;
   }
 
@@ -1735,7 +1828,6 @@ window.addEventListener("drop", async (e) => {
   }
 
   const skipped = allPaths.length - videoPaths.length;
-  const uploadPaneActive = $("addDrawer").classList.contains("open") && addMode === "upload";
   const dest = uploadPaneActive ? $("uploadDestInput").value.trim() : "";
   const move = uploadPaneActive ? $("uploadMoveCheck").checked : false;
 
@@ -1849,7 +1941,7 @@ $("movieList").addEventListener("click", (e) => {
     const movie = (window._renderedMovies || [])[Number(btn.dataset.idx)];
     if (!movie) return;
     if (action === "play") playMovie(movie, btn);
-    else if (action === "copy") copyUrl(movie.path, btn);
+    else if (action === "copy") copyUrl(movie, btn);
     else if (action === "edit") openEditModal(movie);
     else if (action === "archive") toggleArchiveMovie(movie, btn);
     else if (action === "delete") openDeleteModal(movie);
@@ -1904,7 +1996,10 @@ $("toggleAddBtn").addEventListener("click", () => setAddDrawer(!$("addDrawer").c
 $("closeAddBtn").addEventListener("click", () => setAddDrawer(false));
 
 $("addTabUrl").addEventListener("click", () => setAddMode("url"));
+$("addTabLocal").addEventListener("click", () => setAddMode("local"));
 $("addTabUpload").addEventListener("click", () => setAddMode("upload"));
+$("pickLocalFilesBtn").addEventListener("click", () => pickLocalMovies());
+$("pickLocalFolderBtn").addEventListener("click", () => pickLocalMovies(true));
 $("pickUploadFilesBtn").addEventListener("click", pickUploadFiles);
 
 $("uploadFileQueue").addEventListener("click", (e) => {
@@ -2126,28 +2221,11 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-/* Quit Button */
-$("quitBtn").addEventListener("click", async () => {
-  const activeUiJobs = Object.values(window._allJobsById || {}).filter(
-    (j) => !j.external && (j.status === "running" || j.status === "queued")
-  );
-  if (activeUiJobs.length > 0) {
-    const ok = confirm("An upload/transfer is still running. Quit GWatch and stop it?");
-    if (!ok) return;
-  }
+window.addEventListener("beforeunload", () => {
   isQuitting = true;
   clearTimeout(window._jobsPollTimer);
   clearTimeout(window._metaPollTimer);
   clearTimeout(window._posterPollTimer);
-  const btn = $("quitBtn");
-  btn.disabled = true;
-  try {
-    await gwatch.quitApp();
-  } catch {
-    isQuitting = false;
-    btn.disabled = false;
-    showToast("Failed to quit GWatch", "err");
-  }
 });
 
 /* Auto-Updater UI */
@@ -2261,6 +2339,10 @@ if (gwatch && typeof gwatch.onMenuAction === "function") {
     } else if (action === "add-url") {
       setAddMode("url");
       setAddDrawer(true);
+    } else if (action === "add-local") {
+      setAddMode("local");
+      setAddDrawer(true);
+      pickLocalMovies();
     } else if (action === "upload-files") {
       setAddMode("upload");
       setAddDrawer(true);

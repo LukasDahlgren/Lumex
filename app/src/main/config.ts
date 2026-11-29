@@ -91,6 +91,10 @@ export function getLibraryCachePath(): string {
   return path.join(getDataDir(), "library-cache.json");
 }
 
+export function getLocalLibraryPath(): string {
+  return path.join(getDataDir(), "local-library.json");
+}
+
 export function getMetaCachePath(): string {
   return path.join(getDataDir(), "media-cache.json");
 }

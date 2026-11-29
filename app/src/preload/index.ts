@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
 import type {
+  AddLocalMoviesRequest,
   CopyUrlRequest,
   GWatchBridge,
   RenameRequest,
@@ -26,6 +27,10 @@ const api: GWatchBridge = {
   copyUrl: (req: CopyUrlRequest) => ipcRenderer.invoke("gwatch:copyUrl", req),
   uploadFiles: (req: UploadFilesRequest) => ipcRenderer.invoke("gwatch:uploadFiles", req),
   pickFilesToUpload: () => ipcRenderer.invoke("gwatch:pickFilesToUpload"),
+  addLocalMovies: (req: AddLocalMoviesRequest) => ipcRenderer.invoke("gwatch:addLocalMovies", req),
+  pickLocalFiles: () => ipcRenderer.invoke("gwatch:pickLocalFiles"),
+  pickLocalFolder: () => ipcRenderer.invoke("gwatch:pickLocalFolder"),
+  showInFolder: (localPath: string) => ipcRenderer.invoke("gwatch:showInFolder", localPath),
   cancelJob: (jobId: string) => ipcRenderer.invoke("gwatch:cancelJob", jobId),
   dismissJob: (jobId: string) => ipcRenderer.invoke("gwatch:dismissJob", jobId),
   renameMovie: (req: RenameRequest) => ipcRenderer.invoke("gwatch:renameMovie", req),

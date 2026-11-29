@@ -270,7 +270,12 @@ function buildApplicationMenu(): Menu {
           click: () => sendMenuAction("add-url"),
         },
         {
-          label: "Upload Local Files...",
+          label: "Add Local Movies (No Upload)...",
+          accelerator: "CmdOrCtrl+O",
+          click: () => sendMenuAction("add-local"),
+        },
+        {
+          label: "Upload Local Files to Drive...",
           accelerator: "CmdOrCtrl+U",
           click: () => sendMenuAction("upload-files"),
         },
@@ -491,6 +496,7 @@ function createMainWindow(): BrowserWindow {
           new Notification({
             title: "GWatch",
             body: "GWatch is still transferring in the background.",
+            icon: resolveIconPath(false) ?? undefined,
           }).show();
         } catch {
           // Ignore notification failure
@@ -557,6 +563,13 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(() => {
     nativeTheme.themeSource = "dark";
+    const iconPath = resolveIconPath(false);
+    if (iconPath) {
+      app.setAboutPanelOptions({ iconPath });
+      if (process.platform === "darwin") {
+        app.dock?.setIcon(iconPath);
+      }
+    }
 
     loadAllCaches();
     startStreamIdleWatchdog(hasActivePlayers);

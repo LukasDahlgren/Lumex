@@ -1,5 +1,9 @@
+import * as fs from "fs";
+import * as path from "path";
 import { app, clipboard, dialog, ipcMain, shell, type BrowserWindow } from "electron";
 import type {
+  AddLocalMoviesRequest,
+  AddLocalMoviesResponse,
   AppInfo,
   ArchiveResponse,
   CacheRemoveResponse,
@@ -35,6 +39,7 @@ import {
   getResolvedBins,
   REMOTE,
   TMDB_API_KEY,
+  VIDEO_EXTS,
 } from "./config";
 import {
   cancelJob,
@@ -48,6 +53,7 @@ import {
   getPendingPosterCount,
   getPendingProbeCount,
   resolveMoviePoster,
+  scheduleLocalProbe,
   scheduleProbe,
   searchPosters,
 } from "./media";
@@ -65,12 +71,21 @@ import {
 import {
   getCachedSpace,
   getLibrarySnapshot,
+  getLocalLibraryEntry,
+  getLocalLibraryItemsWithStatus,
   getMetaCache,
   getPosterCache,
+  migrateMetaCachePath,
   removeLibraryItem,
+  removeLocalLibraryItem,
+  removeMetaCachePath,
+  removeOverridePath,
+  renameLocalLibraryItem,
+  renameOverridePath,
   setMovieArchived,
   updateOverride,
   upsertLibraryItem,
+  upsertLocalLibraryItem,
 } from "./store";
 
 function errorMessage(err: unknown): string {
@@ -103,6 +118,71 @@ function isValidFilename(name: string): boolean {
   return true;
 }
 
+function collectLocalVideoPaths(inputPaths: string[]): { files: string[]; skipped: number } {
+  const collected: string[] = [];
+  const seen = new Set<string>();
+  let skipped = 0;
+
+  const visit = (rawPath: string, depth: number): void => {
+    if (depth > 8) return;
+    const trimmed = String(rawPath ?? "").trim();
+    if (!trimmed) return;
+    const resolved = path.resolve(trimmed);
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(resolved);
+    } catch {
+      skipped += 1;
+      return;
+    }
+
+    if (st.isFile()) {
+      const ext = path.extname(resolved).toLowerCase();
+      if (!VIDEO_EXTS.has(ext)) {
+        skipped += 1;
+        return;
+      }
+      const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+      if (!seen.has(key)) {
+        seen.add(key);
+        collected.push(resolved);
+      }
+      return;
+    }
+
+    if (st.isDirectory()) {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(resolved, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (!entry.name || entry.name.startsWith(".")) continue;
+        const child = path.join(resolved, entry.name);
+        if (entry.isDirectory()) {
+          visit(child, depth + 1);
+        } else if (entry.isFile()) {
+          const ext = path.extname(entry.name).toLowerCase();
+          if (VIDEO_EXTS.has(ext)) {
+            const key = process.platform === "win32" ? child.toLowerCase() : child;
+            if (!seen.has(key)) {
+              seen.add(key);
+              collected.push(child);
+            }
+          }
+        }
+      }
+    }
+  };
+
+  for (const p of inputPaths) {
+    visit(p, 0);
+  }
+
+  return { files: collected, skipped };
+}
+
 export function registerIpcHandlers(
   getMainWindow: () => BrowserWindow | null,
   requestQuit: () => void,
@@ -126,13 +206,41 @@ export function registerIpcHandlers(
   ipcMain.handle("gwatch:getLibrary", async (_event, refresh = false): Promise<LibraryResponse> => {
     const forceRefresh = Boolean(refresh);
     const snapshot = forceRefresh ? await syncLibraryFromDrive() : getLibrarySnapshot();
+    const localItems = getLocalLibraryItemsWithStatus();
+    const bins = getResolvedBins();
 
     const files: LibraryFilePayload[] = [];
     let totalBytes = 0;
     let pendingPosters = 0;
 
     for (const item of snapshot.files) {
-      const { file, posterPending } = buildLibraryFilePayload(item);
+      const { file, posterPending } = buildLibraryFilePayload(item, { source: "drive" });
+      totalBytes += file.size;
+      if (posterPending) {
+        pendingPosters += 1;
+      }
+      files.push(file);
+    }
+
+    for (const local of localItems) {
+      const { file, posterPending } = buildLibraryFilePayload(
+        {
+          Path: local.path,
+          Name: local.name,
+          Size: local.size,
+          ModTime: local.modTime,
+          MimeType: local.mimeType,
+        },
+        {
+          source: "local",
+          localPath: local.localPath,
+          missingOnDisk: local.missingOnDisk,
+        },
+      );
+      if (!local.missingOnDisk && file.isVideo && file.meta === null && bins.ffprobe) {
+        scheduleLocalProbe(file.cacheKey, local.localPath);
+        file.probing = true;
+      }
       totalBytes += file.size;
       if (posterPending) {
         pendingPosters += 1;
@@ -145,7 +253,6 @@ export function registerIpcHandlers(
       return a.path.toLowerCase().localeCompare(b.path.toLowerCase());
     });
 
-    const bins = getResolvedBins();
     const port = getStreamPort();
 
     return {
@@ -235,6 +342,64 @@ export function registerIpcHandlers(
         };
       }
 
+      const localEntry = getLocalLibraryEntry(cleanPath);
+      if (localEntry) {
+        let st: fs.Stats | null = null;
+        try {
+          st = fs.statSync(localEntry.localPath);
+        } catch {
+          st = null;
+        }
+        if (!st || !st.isFile()) {
+          return {
+            ok: false,
+            error: `Local file not found on disk: ${localEntry.localPath}`,
+            missing: true,
+            path: cleanPath,
+          };
+        }
+
+        const refreshed = upsertLocalLibraryItem(localEntry.localPath);
+        const current = refreshed ? refreshed.item : localEntry;
+
+        const launched = launchPlayer(current.localPath);
+        if (!launched.ok) {
+          return {
+            ok: false,
+            error: launched.error || "Failed to launch media player",
+          };
+        }
+
+        const { file } = buildLibraryFilePayload(
+          {
+            Path: current.path,
+            Name: current.name,
+            Size: current.size,
+            ModTime: current.modTime,
+            MimeType: current.mimeType,
+          },
+          {
+            source: "local",
+            localPath: current.localPath,
+            missingOnDisk: false,
+          },
+        );
+
+        let probing = false;
+        if (file.isVideo && file.meta === null && bins.ffprobe) {
+          scheduleLocalProbe(file.cacheKey, current.localPath);
+          file.probing = true;
+          probing = true;
+        }
+
+        return {
+          ok: true,
+          url: current.localPath,
+          file,
+          probing,
+        };
+      }
+
       const check = await verifyRemoteFile(cleanPath);
       if (check.status === "missing") {
         return {
@@ -306,6 +471,9 @@ export function registerIpcHandlers(
           }
           cleanPath = validated;
         }
+        if (cleanPath && getLocalLibraryEntry(cleanPath)) {
+          return { ok: false, error: "Local movies play directly from disk. Use the local file path instead of a Drive stream URL." };
+        }
         const serve = await ensureStreamServer(cleanPath, 300);
         if (!serve.ok) {
           return {
@@ -330,6 +498,14 @@ export function registerIpcHandlers(
         const cleanPath = sanitizeRelPath(relPath);
         if (!cleanPath) {
           return { ok: false, error: "Invalid path" };
+        }
+        if (getLocalLibraryEntry(cleanPath)) {
+          const removed = removeLocalLibraryItem(cleanPath);
+          if (removed) {
+            removeOverridePath(cleanPath);
+            removeMetaCachePath(cleanPath);
+          }
+          return { ok: true, removed, path: cleanPath };
         }
         const removed = removeLibraryItem(cleanPath);
         return { ok: true, removed, path: cleanPath };
@@ -369,6 +545,31 @@ export function registerIpcHandlers(
         if (!cleanPath) {
           return { ok: false, error: "Invalid path" };
         }
+
+        const localEntry = getLocalLibraryEntry(cleanPath);
+        if (localEntry) {
+          const trashLocal = Boolean(permanent);
+          let alreadyMissing = false;
+          if (trashLocal) {
+            if (fs.existsSync(localEntry.localPath)) {
+              await shell.trashItem(localEntry.localPath);
+            } else {
+              alreadyMissing = true;
+            }
+          }
+          removeLocalLibraryItem(cleanPath);
+          removeOverridePath(cleanPath);
+          removeMetaCachePath(cleanPath);
+          return {
+            ok: true,
+            path: cleanPath,
+            source: "local",
+            permanent: trashLocal,
+            trashedLocal: trashLocal && !alreadyMissing,
+            alreadyMissing,
+          };
+        }
+
         const isPermanent = Boolean(permanent);
         const res = await deleteRemoteMovie(cleanPath, isPermanent);
         if (!res.ok) {
@@ -377,6 +578,7 @@ export function registerIpcHandlers(
         return {
           ok: true,
           path: cleanPath,
+          source: "drive",
           permanent: isPermanent,
           alreadyMissing: res.alreadyMissing,
         };
@@ -469,6 +671,129 @@ export function registerIpcHandlers(
     }
   });
 
+  ipcMain.handle("gwatch:pickLocalFiles", async (): Promise<string[]> => {
+    try {
+      const win = getMainWindow();
+      const options: Electron.OpenDialogOptions = {
+        title: "Add Local Movie Files (No Drive Upload)",
+        properties: ["openFile", "multiSelections"],
+        filters: [
+          {
+            name: "Video Files",
+            extensions: ["mkv", "mp4", "avi", "mov", "m4v", "webm", "ts", "m2ts", "wmv"],
+          },
+          { name: "All Files", extensions: ["*"] },
+        ],
+      };
+      const result =
+        win && !win.isDestroyed()
+          ? await dialog.showOpenDialog(win, options)
+          : await dialog.showOpenDialog(options);
+      if (result.canceled) return [];
+      return result.filePaths;
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle("gwatch:pickLocalFolder", async (): Promise<string[]> => {
+    try {
+      const win = getMainWindow();
+      const options: Electron.OpenDialogOptions = {
+        title: "Add Local Movie Folder (No Drive Upload)",
+        properties: ["openDirectory", "multiSelections"],
+      };
+      const result =
+        win && !win.isDestroyed()
+          ? await dialog.showOpenDialog(win, options)
+          : await dialog.showOpenDialog(options);
+      if (result.canceled) return [];
+      return result.filePaths;
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle(
+    "gwatch:addLocalMovies",
+    async (_event, req: AddLocalMoviesRequest): Promise<AddLocalMoviesResponse> => {
+      try {
+        const rawPaths = Array.isArray(req?.paths) ? req.paths : [];
+        if (rawPaths.length === 0) {
+          return { ok: false, error: "No local files or folders selected" };
+        }
+
+        const { files: videoFiles, skipped } = collectLocalVideoPaths(rawPaths);
+        if (videoFiles.length === 0) {
+          return {
+            ok: false,
+            error: "No supported video files found (.mkv, .mp4, .mov, .avi, .webm, .ts, .m2ts, .wmv)",
+          };
+        }
+
+        const bins = getResolvedBins();
+        const addedPayloads: LibraryFilePayload[] = [];
+        let added = 0;
+        let updated = 0;
+
+        for (const diskPath of videoFiles) {
+          const res = upsertLocalLibraryItem(diskPath);
+          if (!res) continue;
+          if (res.created) added += 1;
+          else updated += 1;
+
+          const { file } = buildLibraryFilePayload(
+            {
+              Path: res.item.path,
+              Name: res.item.name,
+              Size: res.item.size,
+              ModTime: res.item.modTime,
+              MimeType: res.item.mimeType,
+            },
+            {
+              source: "local",
+              localPath: res.item.localPath,
+              missingOnDisk: false,
+            },
+          );
+          if (file.isVideo && file.meta === null && bins.ffprobe) {
+            scheduleLocalProbe(file.cacheKey, res.item.localPath);
+            file.probing = true;
+          }
+          addedPayloads.push(file);
+        }
+
+        return {
+          ok: true,
+          added,
+          updated,
+          skipped,
+          files: addedPayloads,
+        };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "gwatch:showInFolder",
+    async (_event, localPath: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const clean = String(localPath ?? "").trim();
+        if (!clean) return { ok: false, error: "Invalid path" };
+        const resolved = path.resolve(clean);
+        if (!fs.existsSync(resolved)) {
+          return { ok: false, error: "Local file no longer exists on disk" };
+        }
+        shell.showItemInFolder(resolved);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
   ipcMain.handle(
     "gwatch:cancelJob",
     async (
@@ -518,21 +843,46 @@ export function registerIpcHandlers(
           return { ok: false, error: "Poster URL must start with http:// or https://" };
         }
 
+        const localEntry = getLocalLibraryEntry(oldPath);
         const slashIdx = oldPath.lastIndexOf("/");
-        const oldName = slashIdx >= 0 ? oldPath.slice(slashIdx + 1) : oldPath;
+        const oldName = localEntry ? localEntry.name : (slashIdx >= 0 ? oldPath.slice(slashIdx + 1) : oldPath);
         let targetPath = oldPath;
         let targetName = oldName;
+        let targetLocalPath = localEntry?.localPath;
 
         if (newName && newName !== oldName) {
           if (!isValidFilename(newName)) {
             return { ok: false, error: "Invalid filename" };
           }
-          const mv = await renameRemoteMovie(oldPath, newName);
-          if (!mv.ok) {
-            return { ok: false, error: mv.error || "Failed to rename movie" };
+          if (localEntry) {
+            if (!fs.existsSync(localEntry.localPath)) {
+              return { ok: false, error: "Local file no longer exists on disk" };
+            }
+            const nextLocalPath = path.join(path.dirname(localEntry.localPath), newName);
+            const sameFileCaseChange =
+              process.platform === "win32" &&
+              nextLocalPath.toLowerCase() === localEntry.localPath.toLowerCase();
+            if (!sameFileCaseChange && fs.existsSync(nextLocalPath)) {
+              return { ok: false, error: `A local file named "${newName}" already exists in that folder` };
+            }
+            fs.renameSync(localEntry.localPath, nextLocalPath);
+            const renamed = renameLocalLibraryItem(oldPath, nextLocalPath);
+            if (!renamed) {
+              return { ok: false, error: "Failed to update local library entry" };
+            }
+            targetPath = renamed.path;
+            targetName = renamed.name;
+            targetLocalPath = renamed.localPath;
+            renameOverridePath(oldPath, targetPath);
+            migrateMetaCachePath(oldPath, targetPath);
+          } else {
+            const mv = await renameRemoteMovie(oldPath, newName);
+            if (!mv.ok) {
+              return { ok: false, error: mv.error || "Failed to rename movie" };
+            }
+            targetPath = mv.targetPath || targetPath;
+            targetName = mv.targetName || newName;
           }
-          targetPath = mv.targetPath || targetPath;
-          targetName = mv.targetName || newName;
         }
 
         const finalOverride = updateOverride(targetPath, (current) => {
@@ -566,6 +916,7 @@ export function registerIpcHandlers(
           ok: true,
           path: targetPath,
           name: targetName,
+          ...(targetLocalPath ? { localPath: targetLocalPath } : {}),
           override: finalOverride,
           posterKey,
           poster,

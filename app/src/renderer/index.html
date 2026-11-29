@@ -6,7 +6,9 @@
   <meta name="theme-color" content="#000000" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self';" />
   <title>GWatch — Encrypted Movie Library</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e0e0e'/%3E%3Crect x='1' y='1' width='30' height='30' rx='7' fill='none' stroke='%23808080' stroke-opacity='0.45' stroke-width='1.5'/%3E%3Cpath d='M12.5 10.2l10 5.8-10 5.8V10.2z' fill='%23ededed'/%3E%3C/svg%3E" />
+  <link rel="icon" type="image/png" sizes="512x512" href="./icon.png" />
+  <link rel="icon" type="image/x-icon" href="./icon.ico" />
+  <link rel="apple-touch-icon" href="./icon.png" />
   <link rel="stylesheet" href="./styles.css" />
   <script src="./app.js" defer></script>
 </head>
@@ -17,29 +19,21 @@
   <header>
     <div class="brand">
       <div class="brand-mark" aria-hidden="true">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>
+        <img src="./icon.png" alt="" width="32" height="32" />
       </div>
       <div class="brand-text">
-        <h1>gwatch</h1>
-        <span class="status-pill" id="remoteBadge" title="Encrypted Google Drive • 0 GB Local Disk">
-          <span class="status-dot"></span>
-          <span id="remoteLabel">movies-crypt:</span>
-        </span>
-        <button class="version-pill" id="versionBtn" type="button" title="Click to check for updates" hidden></button>
+        <h1>GWatch</h1>
+        <button class="version-pill" id="versionBtn" type="button" title="Check for updates" hidden></button>
       </div>
     </div>
     <div class="header-actions">
-      <button class="btn" id="toggleAddBtn" type="button" title="Add movie from URL or local files (N)">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
-        <span>Add Movie</span>
+      <button class="btn btn-ghost" id="refreshBtn" type="button" title="Sync library from Google Drive">
+        <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+        <span>Sync</span>
       </button>
-      <button class="btn" id="refreshBtn" type="button" title="Sync file list &amp; Drive space from Google Drive">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
-        <span>Sync Drive</span>
-      </button>
-      <button class="btn btn-quit" id="quitBtn" type="button" title="Quit GWatch and stop local stream">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
-        <span>Quit</span>
+      <button class="btn btn-primary btn-add" id="toggleAddBtn" type="button" aria-expanded="false" title="Add movie from URL or local files (N)">
+        <svg class="btn-add-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+        <span>Add</span>
       </button>
     </div>
   </header>
@@ -108,6 +102,7 @@
           <div class="add-head-right">
             <div class="add-tabs" role="tablist" aria-label="Add movie method">
               <button class="add-tab active" id="addTabUrl" type="button" role="tab" aria-selected="true" data-add-mode="url">Direct URL</button>
+              <button class="add-tab" id="addTabLocal" type="button" role="tab" aria-selected="false" data-add-mode="local">Keep Local</button>
               <button class="add-tab" id="addTabUpload" type="button" role="tab" aria-selected="false" data-add-mode="upload">Upload Local Files</button>
             </div>
             <button class="btn btn-icon" id="closeAddBtn" type="button" title="Close (Esc)" aria-label="Close" style="opacity:1;">
@@ -157,6 +152,21 @@
               <label for="cookieInput">Cookie header (optional)</label>
               <input id="cookieInput" type="text" placeholder="session=..." />
             </div>
+          </div>
+        </div>
+
+        <div class="add-pane" id="addPaneLocal" role="tabpanel" aria-labelledby="addTabLocal" hidden>
+          <div class="upload-picker-row">
+            <button class="upload-dropzone" id="pickLocalFilesBtn" type="button">
+              <span class="upload-dropzone-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+              </span>
+              <span class="upload-dropzone-text">
+                <strong>Choose local movie files</strong>
+                <span>Play from their current location. Files stay on this computer and are never uploaded.</span>
+              </span>
+            </button>
+            <button class="btn" id="pickLocalFolderBtn" type="button">Add Folder</button>
           </div>
         </div>
 
@@ -257,8 +267,8 @@
     <div class="drop-overlay-icon" aria-hidden="true">
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
     </div>
-    <strong>Drop movies to encrypt &amp; upload to <span id="dropRemoteName">movies-crypt:</span></strong>
-    <span>Encrypted on the fly via rclone directly to Google Drive</span>
+    <strong id="dropHeading">Drop movies to add to your local library</strong>
+    <span id="dropHint">Files stay on this computer. No Drive upload.</span>
   </div>
 </div>
 
@@ -312,7 +322,7 @@
           <span class="raw-folder-prefix" id="editFolderPrefix"></span>
           <input id="editRawInput" type="text" placeholder="Movie.2026.2160p.mkv" autocomplete="off" spellcheck="false" />
         </div>
-        <span class="field-hint">Instant server-side rename via rclone moveto (0 bytes transferred).</span>
+        <span class="field-hint" id="editFilenameHint">Instant server-side rename via rclone moveto (0 bytes transferred).</span>
       </div>
     </div>
     <div class="modal-foot">
@@ -360,7 +370,7 @@
       </div>
       <label class="confirm-check">
         <input id="deletePermanentCheck" type="checkbox" />
-        <span>Permanently delete (skip Google Drive Trash &amp; free space immediately)</span>
+        <span id="deletePermanentLabel">Permanently delete (skip Google Drive Trash &amp; free space immediately)</span>
       </label>
       <span class="field-hint" id="deleteModalHint">By default, this moves the encrypted file to Google Drive Trash (recoverable for 30 days) and removes it from gwatch.</span>
     </div>

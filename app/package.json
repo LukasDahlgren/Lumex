@@ -1,7 +1,7 @@
 {
   "name": "gwatch",
   "productName": "GWatch",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Zero-disk encrypted Google Drive movie library & streaming desktop app",
   "main": "dist/main/index.js",
   "private": true,
@@ -12,11 +12,16 @@
     "build:renderer": "node scripts/copy-renderer.mjs",
     "build": "npm run build:ts && npm run build:renderer",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:local": "npm run build:ts && node --test tests/local-library.cjs",
     "start": "electron .",
     "dev": "npm run build && electron .",
     "pack": "npm run clean && npm run build && electron-builder --dir",
     "dist:win": "npm run clean && npm run build && electron-builder --win",
-    "dist:mac": "npm run clean && npm run build && electron-builder --mac"
+    "dist:mac": "npm run clean && npm run build && electron-builder --mac",
+    "update": "node scripts/update.mjs",
+    "update:win": "node scripts/update-win.mjs",
+    "update:mac": "node scripts/update-mac.mjs",
+    "ship": "node scripts/ship.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11"

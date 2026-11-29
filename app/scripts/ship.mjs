@@ -1,0 +1,74 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const appRoot = path.resolve(__dirname, "..");
+const repoRoot = path.resolve(appRoot, "..");
+const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+
+const args = process.argv.slice(2);
+const resume = args.includes("--resume");
+const bumps = args.filter((arg) => arg !== "--resume");
+const bump = (bumps[0] || "patch").trim();
+if (bumps.length > 1 || !["patch", "minor", "major"].includes(bump) || (resume && bumps.length)) {
+  console.error("Use: npm run ship -- [patch | minor | major | --resume]");
+  process.exit(1);
+}
+
+function run(cmd, args, cwd = appRoot) {
+  const res = spawnSync(cmd, args, {
+    cwd,
+    stdio: "inherit",
+    // npm.cmd needs a shell on Windows. Git must receive its arguments directly
+    // so commit/tag messages containing spaces stay a single argument.
+    shell: process.platform === "win32" && cmd === npmCmd,
+  });
+  if (res.error) console.error(`[ship] ${res.error.message}`);
+  if (res.status !== 0) {
+    process.exit(res.status ?? 1);
+  }
+}
+
+console.log("[ship] Running typecheck & build...");
+run(npmCmd, ["run", "typecheck"], appRoot);
+run(npmCmd, ["run", "build"], appRoot);
+
+if (resume) {
+  console.log("[ship] Resuming with the current package version (no version bump)...");
+} else {
+  console.log(`[ship] Bumping version (${bump})...`);
+  run(npmCmd, ["version", bump, "--no-git-tag-version"], appRoot);
+}
+
+const pkg = JSON.parse(readFileSync(path.join(appRoot, "package.json"), "utf-8"));
+const tag = `v${pkg.version}`;
+
+console.log(`[ship] Committing, tagging ${tag}, and pushing...`);
+run(
+  "git",
+  ["add", "app/", ".github/workflows/release.yml", "ui/icon.ico", "ui/icon.png"],
+  repoRoot,
+);
+run("git", ["commit", "-m", `chore: release ${tag}`], repoRoot);
+run("git", ["tag", "-a", tag, "-m", `GWatch Desktop ${tag}`], repoRoot);
+run("git", ["push", "origin", "main", "--follow-tags"], repoRoot);
+
+let repoUrl = "https://github.com/LukasDahlgren/streaming";
+try {
+  const remote = execFileSync("git", ["remote", "get-url", "origin"], {
+    cwd: repoRoot,
+    encoding: "utf-8",
+  }).trim();
+  if (remote.startsWith("https://")) {
+    repoUrl = remote.replace(/\.git$/, "");
+  }
+} catch {
+  // Keep default URL
+}
+
+console.log(`\n[ship] Shipped ${tag}!`);
+console.log(`  Actions  : ${repoUrl}/actions`);
+console.log(`  Releases : ${repoUrl}/releases`);
+console.log("  Open GWatch in ~4 min and click the version pill to auto-update.");

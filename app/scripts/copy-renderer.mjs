@@ -12,15 +12,14 @@ if (existsSync(srcRenderer)) {
   cpSync(srcRenderer, distRenderer, { recursive: true });
 }
 
-const repoIconPng = path.resolve(appRoot, "..", "ui", "icon.png");
-const repoIconIco = path.resolve(appRoot, "..", "ui", "icon.ico");
 const assetsDir = path.join(appRoot, "assets");
 mkdirSync(assetsDir, { recursive: true });
-if (existsSync(repoIconPng)) {
-  cpSync(repoIconPng, path.join(assetsDir, "icon.png"));
-}
-if (existsSync(repoIconIco)) {
-  cpSync(repoIconIco, path.join(assetsDir, "icon.ico"));
+// Keep renderer, window, tray and packaged icons on the same canonical artwork.
+// Missing icons must fail the build instead of leaving stale copies in place.
+for (const name of ["icon.png", "icon.ico"]) {
+  const source = path.resolve(appRoot, "..", "ui", name);
+  cpSync(source, path.join(assetsDir, name));
+  cpSync(source, path.join(distRenderer, name));
 }
 
 const resourcesBinDir = path.join(appRoot, "resources-bin");

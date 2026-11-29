@@ -2,6 +2,7 @@ import { spawn } from "child_process";
 import {
   LibraryFilePayload,
   LibraryRawItem,
+  LibrarySource,
   MediaMeta,
   PosterCacheEntry,
   PosterSearchResult,
@@ -811,12 +812,51 @@ export function scheduleProbe(cacheKey: string, relPath: string): void {
   })();
 }
 
+export function scheduleLocalProbe(cacheKey: string, localPath: string): void {
+  const ffprobeBin = getResolvedBins().ffprobe;
+  if (!ffprobeBin || !localPath) return;
+
+  const currentMeta = getMetaCache();
+  if (cacheKey in currentMeta || probeInflight.has(cacheKey)) {
+    return;
+  }
+
+  probeInflight.add(cacheKey);
+  void (async () => {
+    try {
+      await probeSem.run(async () => {
+        const stdout = await runFfprobe(ffprobeBin, localPath, 20_000);
+        if (stdout) {
+          const parsed = JSON.parse(stdout) as FfprobeOutput;
+          const meta = parseFfprobeData(parsed);
+          setMetaEntry(cacheKey, meta, true);
+        } else {
+          setMetaEntry(cacheKey, { error: true }, true);
+        }
+      });
+    } catch {
+      setMetaEntry(cacheKey, { error: true }, false);
+    } finally {
+      probeInflight.delete(cacheKey);
+    }
+  })();
+}
+
 export interface BuiltLibraryFilePayload {
   file: LibraryFilePayload;
   posterPending: boolean;
 }
 
-export function buildLibraryFilePayload(item: LibraryRawItem): BuiltLibraryFilePayload {
+export interface BuildPayloadExtras {
+  source?: LibrarySource;
+  localPath?: string;
+  missingOnDisk?: boolean;
+}
+
+export function buildLibraryFilePayload(
+  item: LibraryRawItem,
+  extras?: BuildPayloadExtras
+): BuiltLibraryFilePayload {
   const relPath = item.Path || "";
   const name = item.Name || (relPath.includes("/") ? relPath.slice(relPath.lastIndexOf("/") + 1) : relPath);
   const size = Math.max(0, Math.trunc(Number(item.Size || 0)));
@@ -846,6 +886,9 @@ export function buildLibraryFilePayload(item: LibraryRawItem): BuiltLibraryFileP
       posterKey,
       poster,
       posterPending,
+      source: extras?.source ?? "drive",
+      ...(extras?.localPath ? { localPath: extras.localPath } : {}),
+      ...(extras?.missingOnDisk ? { missingOnDisk: true } : {}),
     },
     posterPending,
   };

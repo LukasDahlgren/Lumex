@@ -8,6 +8,7 @@ import type { CopyUrlRequest, TransferJob, UploadFilesRequest } from "../shared/
 import { findFreePort, getResolvedBins, REMOTE, utcNowIso } from "./config";
 import { fetchRcStats, getStreamPid, markStreamDirty } from "./rclone";
 import { upsertLibraryItem } from "./store";
+import { resolveIconPath } from "./tray";
 
 const execFileAsync = promisify(execFile);
 
@@ -111,7 +112,7 @@ function notifyJobsChanged(): void {
 function showDesktopNotification(title: string, body: string): void {
   try {
     if (!Notification.isSupported()) return;
-    new Notification({ title, body }).show();
+    new Notification({ title, body, icon: resolveIconPath(false) ?? undefined }).show();
   } catch {
     // Ignore notification errors in headless/CI environments
   }
