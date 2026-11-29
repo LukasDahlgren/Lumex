@@ -5,6 +5,7 @@ const path = require("node:path");
 const Module = require("node:module");
 const { test } = require("node:test");
 const vm = require("node:vm");
+const distRoot = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
 
 test("local library lifecycle never uses Drive or upload jobs", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-local-test-"));
@@ -19,7 +20,7 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
   fs.writeFileSync(path.join(movieDir, "nested", "Second.mkv"), "second fixture");
   fs.writeFileSync(path.join(movieDir, "notes.txt"), "not a movie");
 
-  const config = require("../dist/main/config");
+  const config = require(path.join(distRoot, "main/config"));
   config.getDataDir = () => dataDir;
   for (const [getter, filename] of [
     ["getLibraryCachePath", "library-cache.json"],
@@ -51,16 +52,16 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
   const originalLoad = Module._load;
   Module._load = function (request, parent, isMain) {
     if (request === "electron") return electron;
-    if (parent?.filename.startsWith(path.resolve(__dirname, "../dist/main")) && request in mocks) return mocks[request];
+    if (parent?.filename.startsWith(path.join(distRoot, "main")) && request in mocks) return mocks[request];
     return originalLoad.call(this, request, parent, isMain);
   };
 
   try {
-    const store = require("../dist/main/store");
+    const store = require(path.join(distRoot, "main/store"));
     // Prevent poster network requests, while using the real media payload builder.
     store.getPosterEntry = () => ({ posterUrl: null, ts: Date.now() / 1000 });
     store.loadAllCaches();
-    require("../dist/main/ipc").registerIpcHandlers(() => null, () => {});
+    require(path.join(distRoot, "main/ipc")).registerIpcHandlers(() => null, () => {});
     const invoke = (name, ...args) => handlers.get(`gwatch:${name}`)(null, ...args);
     let movie;
 

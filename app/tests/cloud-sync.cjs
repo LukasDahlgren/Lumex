@@ -1,0 +1,264 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const net = require("node:net");
+const Module = require("node:module");
+const { EventEmitter } = require("node:events");
+const { test } = require("node:test");
+const { randomUUID } = require("node:crypto");
+const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const { SyncEngine } = require(path.join(dist, "main/sync-engine"));
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-outbox-test-"));
+  t.after(() => {
+    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(root).startsWith("gwatch-outbox-test-"));
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  return root;
+}
+function state(overrides = {}) {
+  return { library: { version: 1, files: [], remote: "movies-crypt:", syncedAt: null, space: null },
+    meta: {}, posters: {}, overrides, history: [], progress: {}, preferences: {} };
+}
+function engine(t, root, request, apply = () => {}) {
+  const item = new SyncEngine({ filename: path.join(root, "outbox.json"), url: "http://localhost", token: "fixture",
+    request, bootstrap: () => ({ library: { files: [] } }), apply });
+  t.after(() => item.stop());
+  return item;
+}
+const answer = (batch, snapshot = state()) => ({ ok: true, json: async () => ({ acknowledged: batch.operations.map((op) => op.id), state: snapshot }) });
+const revisionMap = (changes = {}) => Object.assign(Object.fromEntries(
+  ["library", "overrides", "meta", "posters", "preferences", "progress", "history"].map((key) => [key, "0"])), changes);
+const partialAnswer = (batch, patch, revisions) => ({ ok: true, json: async () => ({
+  acknowledged: batch.operations.map((op) => op.id), partial: true, state: patch, revisions,
+}) });
+
+test("unchanged Railway exchanges do not apply or request full snapshots", async (t) => {
+  const root = fixture(t); const applied = []; let calls = 0;
+  const item = engine(t, root, async (_url, options) => {
+    const batch = JSON.parse(options.body);
+    assert.deepEqual(batch.revisions, calls ? revisionMap() : {});
+    return partialAnswer(batch, calls++ ? {} : state(), revisionMap());
+  }, (patch) => applied.push(patch));
+  await item.flush(); await item.flush();
+  assert.equal(applied.length, 1);
+  assert.equal(item.getStatus().connected, true);
+});
+
+test("playback exchanges apply only changed domains and preserve other caches", async (t) => {
+  const root = fixture(t); const applied = []; let calls = 0;
+  const item = engine(t, root, async (_url, options) => {
+    const batch = JSON.parse(options.body);
+    return calls++ ? partialAnswer(batch, { progress: { "Movie.mkv": { positionSec: 5 } }, history: [] },
+      revisionMap({ progress: "1", history: "1" })) : partialAnswer(batch, state(), revisionMap());
+  }, (patch) => applied.push(patch));
+  await item.flush();
+  item.enqueue("/api/progress", { path: "Movie.mkv", positionSec: 5 });
+  await item.flush();
+  assert.deepEqual(Object.keys(applied[1]).sort(), ["history", "progress"]);
+  assert.equal(item.getStatus().pending, 0);
+});
+
+test("partial patches wait for in-flight local edits without losing earlier domains", async (t) => {
+  const root = fixture(t); const applied = []; let release; let calls = 0;
+  const item = engine(t, root, async (_url, options) => {
+    const batch = JSON.parse(options.body);
+    if (calls++ === 0) {
+      await new Promise((resolve) => { release = resolve; });
+      return partialAnswer(batch, state(), revisionMap());
+    }
+    assert.deepEqual(batch.revisions, revisionMap());
+    return partialAnswer(batch, { overrides: { "Movie.mkv": { title: "Newest edit" } } }, revisionMap({ overrides: "1" }));
+  }, (patch) => applied.push(patch));
+  const flight = item.flush();
+  item.enqueue("/api/overrides", { path: "Movie.mkv", title: "Newest edit" });
+  release(); await flight;
+  assert.equal(applied.length, 0);
+  await item.flush();
+  assert.equal(applied.length, 1);
+  assert.ok(applied[0].library);
+  assert.equal(applied[0].overrides["Movie.mkv"].title, "Newest edit");
+});
+
+test("missing changed domains retain the outbox and revision tokens", async (t) => {
+  const root = fixture(t); let calls = 0; let lastRequest;
+  const item = engine(t, root, async (_url, options) => {
+    const batch = lastRequest = JSON.parse(options.body);
+    return calls++ ? partialAnswer(batch, {}, revisionMap({ overrides: "1" })) : partialAnswer(batch, state(), revisionMap());
+  });
+  await item.flush();
+  item.enqueue("/api/overrides", { path: "Movie.mkv", title: "New" });
+  await item.flush(); await item.flush();
+  assert.equal(item.getStatus().pending, 1);
+  assert.deepEqual(lastRequest.revisions, revisionMap());
+  assert.match(item.getStatus().error, /Invalid cloud/);
+});
+
+test("offline edits survive process restart with the same mutation IDs", async (t) => {
+  const root = fixture(t);
+  const first = engine(t, root, async () => { throw Error("offline"); });
+  first.enqueue("/api/overrides", { path: "Movie.mkv", archived: true });
+  await first.flush(); first.stop();
+  const before = JSON.parse(fs.readFileSync(path.join(root, "outbox.json")));
+  assert.equal(before.pending.length, 2);
+  let sent;
+  const second = engine(t, root, async (_url, options) => { sent = JSON.parse(options.body); return answer(sent); });
+  await second.flush();
+  assert.deepEqual(sent.operations, before.pending);
+  assert.equal(second.getStatus().pending, 0);
+  assert.equal(second.getStatus().connected, true);
+});
+
+test("a lost response retries the exact batch without duplicating a play", async (t) => {
+  const root = fixture(t);
+  const receipts = new Set(); let plays = 0; let calls = 0;
+  const item = engine(t, root, async (_url, options) => {
+    const batch = JSON.parse(options.body);
+    for (const op of batch.operations) {
+      if (!receipts.has(op.id) && op.endpoint === "/api/history/play") plays++;
+      receipts.add(op.id);
+    }
+    if (++calls === 1) throw Error("response lost after commit");
+    return answer(batch);
+  });
+  item.enqueue("/api/history/play", { path: "Movie.mkv" });
+  await item.flush(); assert.equal(item.getStatus().pending, 2);
+  await item.flush(); assert.equal(plays, 1); assert.equal(item.getStatus().pending, 0);
+});
+
+test("edits during an in-flight pull are not overwritten by its older snapshot", async (t) => {
+  const root = fixture(t); let release; let applied = 0;
+  const item = engine(t, root, async (_url, options) => {
+    const batch = JSON.parse(options.body);
+    if (!release) await new Promise((resolve) => { release = resolve; });
+    return answer(batch);
+  }, () => applied++);
+  const flight = item.flush();
+  item.enqueue("/api/overrides", { path: "Movie.mkv", title: "Newest edit" });
+  release(); await flight;
+  assert.equal(applied, 0); assert.equal(item.getStatus().pending, 1);
+  await item.flush(); assert.equal(applied, 1); assert.equal(item.getStatus().pending, 0);
+});
+
+test("HTTP failures and incomplete acknowledgements retain the outbox", async (t) => {
+  const root = fixture(t); let mode = "http";
+  const item = engine(t, root, async () => mode === "http" ? { ok: false, status: 401 }
+    : { ok: true, json: async () => ({ acknowledged: [], state: state() }) });
+  await item.flush(); assert.match(item.getStatus().error, /401/); assert.equal(item.getStatus().pending, 1);
+  mode = "incomplete";
+  await item.flush(); assert.equal(item.getStatus().pending, 1); assert.match(item.getStatus().error, /Invalid cloud/);
+});
+
+test("a damaged queue is never silently discarded", (t) => {
+  const root = fixture(t);
+  fs.writeFileSync(path.join(root, "outbox.json"), "{damaged");
+  assert.throws(() => engine(t, root, async () => {}));
+  assert.equal(fs.readFileSync(path.join(root, "outbox.json"), "utf8"), "{damaged");
+});
+
+test("store sync excludes local paths and emits field patches without cloud echo", (t) => {
+  const root = fixture(t);
+  const config = require(path.join(dist, "main/config"));
+  config.getDataDir = () => root;
+  for (const [getter, name] of [["getLibraryCachePath", "library-cache.json"], ["getLocalLibraryPath", "local-library.json"],
+    ["getMetaCachePath", "media-cache.json"], ["getPosterCachePath", "poster-cache.json"], ["getOverridesPath", "media-overrides.json"]]) {
+    config[getter] = () => path.join(root, name);
+  }
+  fs.writeFileSync(path.join(root, "media-cache.json"), "{}");
+  const store = require(path.join(dist, "main/store"));
+  const events = require(path.join(dist, "main/sync-events"));
+  store.loadAllCaches();
+  const sent = [];
+  events.setSyncSink((endpoint, payload) => sent.push({ endpoint, payload }));
+  t.after(() => events.setSyncSink(null));
+  store.upsertLibraryItem("Movie.mkv", { size: 123, modTime: "2026-11-29T00:00:00Z", mimeType: "video/x-matroska" });
+  const afterInsert = sent.length;
+  store.upsertLibraryItem("Movie.mkv", { size: 123, modTime: "2026-11-29T00:00:00Z", mimeType: "video/x-matroska" });
+  assert.equal(sent.length, afterInsert, "playing an unchanged file must not queue a library mutation");
+  store.upsertLibraryItem("Movie.mkv", { size: 123, modTime: "2026-11-29T01:00:00Z" });
+  assert.equal(sent.length, afterInsert + 1);
+  assert.equal(sent.at(-1).endpoint, "/api/library/upsert");
+  store.updateOverride("Movie.mkv", () => ({ title: "Custom title" }));
+  store.setMovieArchived("Movie.mkv", true);
+  assert.deepEqual(sent.at(-1).payload, { path: "Movie.mkv", archived: true });
+  store.setMovieArchived("Movie.mkv", false);
+  assert.deepEqual(sent.at(-1).payload, { path: "Movie.mkv", archived: false });
+  const count = sent.length;
+  store.setMovieArchived("@local/device/Local.mkv", true);
+  store.setMetaEntry("@local/device/Local.mkv|10|2026", { duration: 5 });
+  assert.equal(sent.length, count);
+  const snapshot = state({ "Movie.mkv": { year: "2026" } });
+  store.applySharedState(snapshot);
+  assert.equal(sent.length, count);
+  assert.equal(store.getOverride("Movie.mkv").year, "2026");
+  assert.equal(store.getOverride("@local/device/Local.mkv").archived, true);
+  assert.ok(!JSON.stringify(store.getSharedState()).includes("@local/"));
+});
+
+test("mpv IPC handles partial messages, pause and EOF without resetting completion", { timeout: 10_000 }, async (t) => {
+  const root = fixture(t);
+  const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\gwatch-test-${randomUUID()}` : path.join(root, "mpv.sock");
+  let connection;
+  const server = net.createServer((client) => {
+    connection = client;
+    client.on("error", () => {});
+    client.once("data", () => {
+      client.write('{"event":"property-change","name":"duration","data":100}\n{"event":"property-change","name":"playback-');
+      setImmediate(() => client.write('time","data":50}\n{"event":"property-change","name":"pause","data":true}\n{"event":"end-file","reason":"eof"}\n'));
+    });
+  });
+  await new Promise((resolve) => server.listen(endpoint, resolve));
+  let loaded = 0; const saves = [];
+  const { observePlayback } = require(path.join(dist, "main/playback-ipc"));
+  let end;
+  const ended = new Promise((resolve) => { end = resolve; });
+  const stop = observePlayback(endpoint, { loaded: () => loaded++, progress: (position, duration, eof) => { saves.push({ position, duration, eof }); if (eof) end(); } });
+  t.after(async () => { stop(); connection?.destroy(); await new Promise((resolve) => server.close(resolve)); });
+  await ended; stop();
+  assert.equal(loaded, 1); assert.equal(saves.at(-1).position, 50); assert.equal(saves.at(-1).duration, 100);
+  assert.equal(saves.at(-1).eof, true);
+});
+
+test("playback follows a rename and older players cannot overwrite a newer session", (t) => {
+  const root = fixture(t);
+  require(path.join(dist, "main/config")).getDataDir = () => root;
+  const cloud = require(path.join(dist, "main/cloud-sync"));
+  const first = cloud.recordPlayback("Original.mkv", "Movie");
+  cloud.savePlaybackProgress("Original.mkv", first, 50, 1000);
+  cloud.renamePlayback("Original.mkv", "Renamed.mkv");
+  cloud.savePlaybackProgress("Original.mkv", first, 75, 1000);
+  assert.equal(cloud.getProgress("Renamed.mkv").positionSec, 75);
+  // Reusing the old filename refers to a new movie, not the renamed player.
+  cloud.recordPlayback("Original.mkv", "Another movie");
+  assert.equal(cloud.getProgress("Original.mkv").positionSec, 0);
+  const newer = cloud.recordPlayback("Renamed.mkv", "Movie", 75);
+  cloud.savePlaybackProgress("Renamed.mkv", newer, 500, 1000);
+  cloud.savePlaybackProgress("Original.mkv", first, 80, 1000);
+  assert.equal(cloud.getProgress("Renamed.mkv").positionSec, 500);
+  cloud.deletePlayback("Renamed.mkv");
+  cloud.savePlaybackProgress("Renamed.mkv", newer, 600, 1000);
+  assert.equal(cloud.getProgress("Renamed.mkv"), null);
+});
+
+test("update installation is blocked while transfers are active", async () => {
+  const autoUpdater = new EventEmitter();
+  let installs = 0; autoUpdater.quitAndInstall = () => installs++;
+  const original = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === "electron") return { app: { getVersion: () => "test", isPackaged: true }, shell: {}, Notification: {} };
+    if (request === "electron-updater") return { autoUpdater };
+    if (request === "./tray" && parent?.filename.endsWith("updater.js")) return {};
+    return original.call(this, request, parent, isMain);
+  };
+  try {
+    const updater = require(path.join(dist, "main/updater"));
+    updater.initAutoUpdater({ getMainWindow: () => null, canInstall: async () => false, beforeInstall: () => { throw Error("Must not stop jobs"); } });
+    assert.equal((await updater.installUpdate()).ok, false);
+    assert.equal(installs, 0);
+    if (process.platform === "win32") assert.equal(autoUpdater.autoInstallOnAppQuit, false);
+    updater.stopAutoUpdater();
+  } finally { Module._load = original; }
+});

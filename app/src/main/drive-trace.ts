@@ -1,0 +1,13 @@
+const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
+
+export function isDriveTraceEnabled(): boolean {
+  const envVal = (process.env.GWATCH_TRACE_DRIVE || "").trim().toLowerCase();
+  return TRUE_VALUES.has(envVal) || process.argv.includes("--trace-drive");
+}
+
+export function traceDrive(event: string, detail = ""): void {
+  if (!isDriveTraceEnabled()) return;
+  const ts = new Date().toISOString();
+  const suffix = detail ? ` ${detail}` : "";
+  console.log(`[drive-trace] ${ts} ${event}${suffix}`);
+}

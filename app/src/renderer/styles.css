@@ -42,27 +42,13 @@ body {
   line-height: 1.5;
 }
 
-/* Subtle custom scrollbars for desktop feel */
+/* Hide scrollbars throughout the app while preserving scrolling. */
+* {
+  scrollbar-width: none;
+}
+
 ::-webkit-scrollbar {
-  width: 9px;
-  height: 9px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: content-box;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.22);
-  border: 2px solid transparent;
-  background-clip: content-box;
+  display: none;
 }
 
 /* Seamless titlebar drag region (macOS hiddenInset & Windows titleBarOverlay) */
@@ -1141,6 +1127,26 @@ header {
 
 .jobs-list:empty { display: none; }
 
+.queued-jobs { margin-top: 10px; }
+.queued-jobs[hidden] { display: none; }
+
+.queued-jobs summary {
+  width: fit-content;
+  padding: 5px 2px;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.queued-jobs summary:hover { color: var(--text); }
+.queued-jobs summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.queued-jobs .queue-hide,
+.queued-jobs[open] .queue-show { display: none; }
+.queued-jobs[open] .queue-hide { display: inline; }
+.transfers-body .queued-jobs .jobs-list { margin-top: 6px; }
+.transfers-body .completed-jobs:not(:empty) { margin-top: 10px; }
+
 .job-item {
   background: var(--bg);
   border: 1px solid var(--border);
@@ -1332,10 +1338,25 @@ header {
 }
 
 .job-progress-fill {
+  position: relative;
+  overflow: hidden;
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
   transition: width 0.5s ease;
+}
+
+.job-progress-fill:not(.indeterminate)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(0, 0, 0, 0.13), transparent);
+  animation: progressShimmer 3s ease-in-out infinite;
+}
+
+@keyframes progressShimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
 }
 
 .job-progress-fill.indeterminate {
@@ -1347,6 +1368,13 @@ header {
 @keyframes slideBar {
   0% { transform: translateX(-110%); }
   100% { transform: translateX(310%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .job-progress-fill { transition: none; }
+  .job-progress-fill.indeterminate,
+  .job-progress-fill::after,
+  .live-dot { animation: none; }
 }
 
 .job-metrics {
@@ -1828,6 +1856,10 @@ header {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
+}
+
+.card-badges .card-pill[title] {
+  pointer-events: auto;
 }
 
 .card-pill.uhd {

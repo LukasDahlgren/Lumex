@@ -86,8 +86,13 @@
         </button>
       </div>
     </div>
-    <div class="transfers-body">
+    <div class="transfers-body" id="transfersBody">
       <div class="jobs-list" id="jobsList"></div>
+      <details class="queued-jobs" id="queuedJobs" hidden>
+        <summary><span class="queue-show">Show queued</span><span class="queue-hide">Hide queued</span> <span id="queuedJobsCount"></span></summary>
+        <div class="jobs-list" id="queuedJobsList"></div>
+      </details>
+      <div class="jobs-list completed-jobs" id="completedJobsList"></div>
     </div>
   </section>
 
@@ -229,6 +234,7 @@
           <option value="recent">Newest</option>
           <option value="size">Size</option>
           <option value="duration">Runtime</option>
+          <option value="watched">Last played</option>
         </select>
       </label>
       <div class="view-toggle" role="group" aria-label="View mode">
@@ -255,6 +261,7 @@
       <span><kbd>N</kbd> Add</span>
     </div>
     <div class="footer-right">
+      <button class="footer-link-btn" id="cloudSyncStatus" type="button" title="Sync shared state across devices">Cloud sync</button>
       <div class="endpoint-info" id="endpointInfo">0 GB local disk</div>
       <span class="sep">·</span>
       <button class="footer-link-btn" id="openDataDirBtn" type="button" title="Open GWatch local cache &amp; overrides folder">Data folder</button>

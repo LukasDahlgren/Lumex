@@ -58,6 +58,8 @@ import {
   searchPosters,
 } from "./media";
 import { launchPlayer } from "./player";
+import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, setPreferences, syncNow } from "./cloud-sync";
+import type { Preferences } from "../shared/types";
 import {
   deleteRemoteMovie,
   ensureStreamServer,
@@ -75,6 +77,7 @@ import {
   getLocalLibraryItemsWithStatus,
   getMetaCache,
   getPosterCache,
+  getOverride,
   migrateMetaCachePath,
   removeLibraryItem,
   removeLocalLibraryItem,
@@ -187,6 +190,12 @@ export function registerIpcHandlers(
   getMainWindow: () => BrowserWindow | null,
   requestQuit: () => void,
 ): void {
+  ipcMain.handle("gwatch:getPreferences", () => getPreferences());
+  ipcMain.handle("gwatch:setPreferences", (_event, patch: Preferences, seed = false) => setPreferences(patch, Boolean(seed)));
+  ipcMain.handle("gwatch:getCloudState", () => ({ preferences: getPreferences(),
+    progress: Object.fromEntries(getLibrarySnapshot().files.map((file) => [file.Path, getProgress(file.Path)]).filter(([, value]) => value)),
+    history: getHistory(), sync: getSyncStatus() }));
+  ipcMain.handle("gwatch:syncNow", () => syncNow());
   ipcMain.handle("gwatch:getAppInfo", async (): Promise<AppInfo> => {
     const bins = getResolvedBins();
     return {
@@ -203,8 +212,7 @@ export function registerIpcHandlers(
     };
   });
 
-  ipcMain.handle("gwatch:getLibrary", async (_event, refresh = false): Promise<LibraryResponse> => {
-    const forceRefresh = Boolean(refresh);
+  const readLibrary = async (forceRefresh = false): Promise<LibraryResponse> => {
     const snapshot = forceRefresh ? await syncLibraryFromDrive() : getLibrarySnapshot();
     const localItems = getLocalLibraryItemsWithStatus();
     const bins = getResolvedBins();
@@ -254,6 +262,7 @@ export function registerIpcHandlers(
     });
 
     const port = getStreamPort();
+    for (const file of files) file.progress = getProgress(file.path);
 
     return {
       remote: REMOTE,
@@ -271,7 +280,10 @@ export function registerIpcHandlers(
       space: snapshot.space,
       files,
     };
-  });
+  };
+  // Cache reads cannot become a Drive scan through a stale or accidental refresh argument.
+  ipcMain.handle("gwatch:getLibrary", () => readLibrary());
+  ipcMain.handle("gwatch:syncDrive", () => readLibrary(true));
 
   ipcMain.handle("gwatch:getMeta", async (): Promise<MetaResponse> => {
     return {
@@ -362,7 +374,7 @@ export function registerIpcHandlers(
         const refreshed = upsertLocalLibraryItem(localEntry.localPath);
         const current = refreshed ? refreshed.item : localEntry;
 
-        const launched = launchPlayer(current.localPath);
+        const launched = await launchPlayer(current.localPath, cleanPath, getOverride(cleanPath)?.title || current.name);
         if (!launched.ok) {
           return {
             ok: false,
@@ -423,15 +435,15 @@ export function registerIpcHandlers(
       });
 
       const serve = await ensureStreamServer(cleanPath, 60);
-      if (!serve.ok) {
+      if (!serve.ok || !serve.url) {
         return {
           ok: false,
           error: serve.error || "Failed to start local stream server",
         };
       }
 
-      const url = `${serve.streamBase}/${encodeRemotePath(cleanPath)}`;
-      const launched = launchPlayer(url);
+      const url = serve.url;
+      const launched = await launchPlayer(url, cleanPath, getOverride(cleanPath)?.title || updatedItem.Name);
       if (!launched.ok) {
         return {
           ok: false,
@@ -484,6 +496,7 @@ export function registerIpcHandlers(
         return {
           ok: true,
           streamBase: serve.streamBase,
+          ...(serve.url ? { url: serve.url } : {}),
         };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };
@@ -575,6 +588,7 @@ export function registerIpcHandlers(
         if (!res.ok) {
           return { ok: false, error: res.error || "Failed to delete movie" };
         }
+        deletePlayback(cleanPath);
         return {
           ok: true,
           path: cleanPath,
@@ -885,6 +899,7 @@ export function registerIpcHandlers(
           }
         }
 
+        if (oldPath !== targetPath) renamePlayback(oldPath, targetPath);
         const finalOverride = updateOverride(targetPath, (current) => {
           const next: MovieOverride = { ...current };
           if (clearDisplay) {

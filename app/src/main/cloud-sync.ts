@@ -1,0 +1,156 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { getDataDir, REPO_ROOT, REMOTE } from "./config";
+import { applySharedState, getSharedState } from "./store";
+import { isSharedPath, queueSync, setSyncSink } from "./sync-events";
+import { SyncEngine, SyncStatus, writeAtomic } from "./sync-engine";
+import type { MediaMeta, MovieProgress, Preferences, WatchHistoryItem } from "../shared/types";
+
+let engine: SyncEngine | null = null;
+let preferences: Preferences = {};
+let progress: Record<string, MovieProgress> = {};
+let history: WatchHistoryItem[] = [];
+let notify: (() => void) | undefined;
+let disabledError: string | null = null;
+let cloudConnection: { url: string; token: string } | null = null;
+const sessionPaths = new Map<string, string>();
+const latestSessions = new Map<string, string>();
+
+function read<T>(filename: string, fallback: T): T {
+  try { return JSON.parse(fs.readFileSync(filename, "utf8")) as T; } catch { return fallback; }
+}
+const dataFile = (name: string) => path.join(getDataDir(), name);
+function saveHistory(): void { writeAtomic(dataFile("watch-history.json"), { progress, history: history.slice(0, 200) }); }
+
+export function getPreferences(): Preferences { return { ...preferences }; }
+export function getProgress(relPath: string): MovieProgress | null { return progress[relPath] ? { ...progress[relPath] } : null; }
+export function getHistory(): WatchHistoryItem[] { return history.map((item) => ({ ...item })); }
+export function getSyncStatus(): SyncStatus {
+  return engine?.getStatus() || { enabled: false, connected: false, pending: 0, lastSyncAt: null, error: disabledError };
+}
+export function syncNow(): Promise<void> { return engine?.flush() || Promise.resolve(); }
+
+export type CloudMetaLookup =
+  | { status: "found"; meta: MediaMeta }
+  | { status: "missing" | "unavailable" | "disabled" };
+
+/** A failed/unsupported Railway lookup is not evidence that metadata is missing. */
+export async function lookupCloudMeta(cacheKey: string): Promise<CloudMetaLookup> {
+  if (!cloudConnection) return { status: disabledError ? "unavailable" : "disabled" };
+  try {
+    const response = await fetch(`${cloudConnection.url}/api/meta/lookup?cacheKey=${encodeURIComponent(cacheKey)}`, {
+      headers: { Authorization: `Bearer ${cloudConnection.token}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    // Old servers return 404/405. Defer probing until the server supports lookup,
+    // rather than downloading a movie again because an endpoint is unavailable.
+    if (!response.ok) return { status: "unavailable" };
+    const result = await response.json() as { meta?: MediaMeta | null };
+    if (result?.meta === null) return { status: "missing" };
+    if (!result?.meta || typeof result.meta !== "object" || Array.isArray(result.meta)) return { status: "unavailable" };
+    if (result.meta.error) return { status: "missing" };
+    return { status: "found", meta: result.meta };
+  } catch {
+    return { status: "unavailable" };
+  }
+}
+
+export function setPreferences(patch: Preferences, seed = false): Preferences {
+  const valid: Preferences = {};
+  if (["list", "grid"].includes(String(patch?.layout))) valid.layout = patch.layout;
+  if (["title", "recent", "size", "duration", "watched"].includes(String(patch?.sort))) valid.sort = patch.sort;
+  queueSync(seed ? "/api/preferences/seed" : "/api/preferences", { ...valid });
+  preferences = seed ? { ...valid, ...preferences } : { ...preferences, ...valid };
+  writeAtomic(dataFile("preferences.json"), preferences);
+  notify?.();
+  return getPreferences();
+}
+
+export function recordPlayback(relPath: string, title: string, positionSec = 0): string {
+  const sessionId = randomUUID();
+  sessionPaths.set(sessionId, relPath);
+  latestSessions.set(relPath, sessionId);
+  const playedAt = new Date().toISOString();
+  const device = os.hostname();
+  queueSync("/api/history/play", { path: relPath, title, device, positionSec, playedAt, sessionId });
+  const old = progress[relPath];
+  progress[relPath] = { ...old, positionSec, watched: false, playCount: (old?.playCount || 0) + 1, lastPlayedAt: playedAt, device };
+  history.unshift({ id: sessionId, path: relPath, title, device, positionSec, playedAt });
+  history = history.slice(0, 200);
+  saveHistory();
+  notify?.();
+  return sessionId;
+}
+
+export function savePlaybackProgress(relPath: string, sessionId: string, positionSec: number, durationSec: number | null, ended = false): void {
+  relPath = sessionPaths.get(sessionId) || relPath;
+  if (latestSessions.get(relPath) !== sessionId) return;
+  if (!Number.isFinite(positionSec) || positionSec < 0) return;
+  const old = progress[relPath];
+  const duration = durationSec && Number.isFinite(durationSec) && durationSec > 0 ? durationSec : old?.durationSec;
+  const watched = Boolean(ended || (duration && positionSec / duration >= 0.95));
+  const payload = { path: relPath, sessionId, positionSec, durationSec: duration ?? null, watched, device: os.hostname(), updatedAt: new Date().toISOString() };
+  queueSync("/api/progress", payload);
+  progress[relPath] = { ...old, positionSec, durationSec: duration, watched, playCount: old?.playCount || 1 };
+  const item = history.find((entry) => entry.id === sessionId);
+  if (item) { item.positionSec = positionSec; item.durationSec = duration; }
+  saveHistory();
+  notify?.();
+}
+
+export function renamePlayback(oldPath: string, newPath: string): void {
+  for (const [session, relPath] of sessionPaths) if (relPath === oldPath) sessionPaths.set(session, newPath);
+  const active = latestSessions.get(oldPath);
+  if (active) { latestSessions.set(newPath, active); latestSessions.delete(oldPath); }
+  if (progress[oldPath]) { progress[newPath] = progress[oldPath]; delete progress[oldPath]; }
+  history.forEach((item) => { if (item.path === oldPath) item.path = newPath; });
+  saveHistory();
+}
+export function deletePlayback(relPath: string): void { latestSessions.delete(relPath); delete progress[relPath]; saveHistory(); }
+
+export function startCloudSync(changed: () => void): void {
+  notify = changed;
+  preferences = read<Preferences>(dataFile("preferences.json"), {});
+  const saved = read<{ progress: Record<string, MovieProgress>; history: WatchHistoryItem[] }>(dataFile("watch-history.json"), { progress: {}, history: [] });
+  progress = saved.progress || {}; history = saved.history || [];
+  try {
+    const candidates = [process.cwd(), path.dirname(process.execPath), process.env.PORTABLE_EXECUTABLE_DIR, REPO_ROOT, getDataDir()];
+    const config = Object.assign({}, ...candidates.filter((dir): dir is string => Boolean(dir)).map((dir) =>
+      read<{ url?: string; token?: string }>(path.join(dir, ".gwatch-sync.json"), {})));
+    const url = (process.env.GWATCH_SYNC_URL || config.url || "").trim().replace(/\/+$/, "");
+    const token = (process.env.GWATCH_SYNC_TOKEN || config.token || "").trim();
+    if (!url || !token) return;
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname))) {
+      throw new Error("Cloud sync needs HTTPS (HTTP is allowed for localhost tests).");
+    }
+    const scope = createHash("sha256").update(`${url}|${REMOTE}`).digest("hex").slice(0, 16);
+    engine = new SyncEngine({
+      filename: dataFile(`sync-outbox-${scope}.json`), url, token, changed,
+      bootstrap: () => ({ ...getSharedState(), preferences, progress: Object.fromEntries(Object.entries(progress).filter(([key]) => isSharedPath(key))),
+        history: history.filter((item) => isSharedPath(item.path)) }),
+      apply: (state) => {
+        const oldPreferences = JSON.stringify(preferences);
+        const oldPlayback = JSON.stringify({ progress, history });
+        applySharedState(state);
+        if (state.preferences) preferences = state.preferences as Preferences;
+        if (state.progress) progress = { ...Object.fromEntries(Object.entries(progress).filter(([key]) => !isSharedPath(key))), ...state.progress as Record<string, MovieProgress> };
+        if (state.history) history = [...history.filter((item) => !isSharedPath(item.path)), ...state.history as WatchHistoryItem[]]
+          .sort((a, b) => b.playedAt.localeCompare(a.playedAt)).slice(0, 200);
+        if (oldPreferences !== JSON.stringify(preferences)) writeAtomic(dataFile("preferences.json"), preferences);
+        if (oldPlayback !== JSON.stringify({ progress, history })) saveHistory();
+      },
+    });
+    cloudConnection = { url, token };
+    setSyncSink((endpoint, payload) => engine!.enqueue(endpoint, payload));
+    engine.start();
+  } catch (err) {
+    disabledError = err instanceof Error ? err.message : "Could not initialize cloud sync";
+    setSyncSink(() => { throw new Error(disabledError!); });
+    changed();
+  }
+}
+
+export function stopCloudSync(): void { engine?.stop(); }

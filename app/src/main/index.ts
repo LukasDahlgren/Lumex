@@ -12,10 +12,11 @@ import {
 } from "electron";
 import { getDataDir, getWindowStatePath } from "./config";
 import { registerIpcHandlers } from "./ipc";
-import { hasActiveJobs, setJobsChangeListener, stopAllJobs } from "./jobs";
+import { getMergedJobs, hasActiveJobs, setJobsChangeListener, stopAllJobs } from "./jobs";
 import { hasActivePlayers } from "./player";
 import { startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer } from "./rclone";
 import { loadAllCaches } from "./store";
+import { startCloudSync, stopCloudSync } from "./cloud-sync";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayTooltip } from "./tray";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
 
@@ -197,6 +198,7 @@ function requestQuit(): void {
 function cleanupBeforeQuit(): void {
   if (cleanedUp) return;
   cleanedUp = true;
+  stopCloudSync();
   if (saveBoundsTimer) {
     clearTimeout(saveBoundsTimer);
     saveBoundsTimer = null;
@@ -324,7 +326,6 @@ function buildApplicationMenu(): Menu {
       submenu: [
         {
           label: "Sync Library from Drive",
-          accelerator: isMac ? "Cmd+Shift+S" : "F5",
           click: () => sendMenuAction("refresh"),
         },
         {
@@ -572,6 +573,9 @@ if (!gotSingleInstanceLock) {
     }
 
     loadAllCaches();
+    startCloudSync(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gwatch:cloud-state");
+    });
     startStreamIdleWatchdog(hasActivePlayers);
 
     registerIpcHandlers(() => mainWindow, requestQuit);
@@ -590,7 +594,13 @@ if (!gotSingleInstanceLock) {
       });
       initAutoUpdater({
         getMainWindow: () => mainWindow,
+        canInstall: async () => {
+          if (hasActiveJobs()) return false;
+          const jobs = await getMergedJobs();
+          return !hasActiveJobs() && !Object.values(jobs).some((job) => job.status === "running" || job.status === "queued");
+        },
         beforeInstall: () => {
+          if (hasActiveJobs()) throw new Error("Wait for active transfers before installing an update.");
           isQuitting = true;
           cleanupBeforeQuit();
         },

@@ -8,13 +8,14 @@ import {
   PosterSearchResult,
 } from "../shared/types";
 import { TMDB_API_KEY, encodeRemotePath, getResolvedBins } from "./config";
+import { lookupCloudMeta } from "./cloud-sync";
 import {
   ensureStreamServer,
   getStreamPort,
   setActiveProbesChecker,
 } from "./rclone";
+import { traceDrive } from "./drive-trace";
 import {
-  getMetaCache,
   getOverride,
   getPosterEntry,
   isVideoItem,
@@ -779,8 +780,11 @@ export function scheduleProbe(cacheKey: string, relPath: string): void {
   const ffprobeBin = getResolvedBins().ffprobe;
   if (!ffprobeBin) return;
 
-  const currentMeta = getMetaCache();
-  if (cacheKey in currentMeta || probeInflight.has(cacheKey)) {
+  if (lookupMetaCached(cacheKey)) {
+    traceDrive("probe:cache-hit", relPath);
+    return;
+  }
+  if (probeInflight.has(cacheKey)) {
     return;
   }
 
@@ -788,24 +792,48 @@ export function scheduleProbe(cacheKey: string, relPath: string): void {
   void (async () => {
     try {
       await probeSem.run(async () => {
+        // Another request or a shared-state pull may fill the cache while queued.
+        if (lookupMetaCached(cacheKey)) {
+          traceDrive("probe:cache-hit", relPath);
+          return;
+        }
+        const shared = await lookupCloudMeta(cacheKey);
+        if (lookupMetaCached(cacheKey)) {
+          traceDrive("probe:cache-hit", relPath);
+          return;
+        }
+        if (shared.status === "found") {
+          traceDrive("probe:cloud-hit", relPath);
+          setMetaEntry(cacheKey, shared.meta, true, false);
+          return;
+        }
+        if (shared.status === "unavailable") {
+          traceDrive("probe:cloud-unavailable", relPath);
+          setMetaEntry(cacheKey, { error: "cloud-unavailable", probedAt: Date.now() });
+          return;
+        }
+        // Only an explicit miss (or no configured Railway service) permits a probe.
         const ensured = await ensureStreamServer(relPath, 60);
+        if (lookupMetaCached(cacheKey)) return;
         if (!ensured.ok) {
-          setMetaEntry(cacheKey, { error: true }, false);
+          setMetaEntry(cacheKey, { error: true, probedAt: Date.now() });
           return;
         }
         const port = ensured.port || getStreamPort();
-        const url = `http://127.0.0.1:${port}/${encodeRemotePath(relPath)}`;
+        const url = ensured.url || `http://127.0.0.1:${port}/${encodeRemotePath(relPath)}`;
+        traceDrive("probe:ffprobe", relPath);
         const stdout = await runFfprobe(ffprobeBin, url, 30_000);
+        if (lookupMetaCached(cacheKey)) return;
         if (stdout) {
           const parsed = JSON.parse(stdout) as FfprobeOutput;
           const meta = parseFfprobeData(parsed);
-          setMetaEntry(cacheKey, meta, true);
+          setMetaEntry(cacheKey, { ...meta, probedAt: Date.now() }, true);
         } else {
-          setMetaEntry(cacheKey, { error: true }, true);
+          setMetaEntry(cacheKey, { error: true, probedAt: Date.now() }, true);
         }
       });
     } catch {
-      setMetaEntry(cacheKey, { error: true }, false);
+      if (!lookupMetaCached(cacheKey)) setMetaEntry(cacheKey, { error: true, probedAt: Date.now() });
     } finally {
       probeInflight.delete(cacheKey);
     }
@@ -816,8 +844,7 @@ export function scheduleLocalProbe(cacheKey: string, localPath: string): void {
   const ffprobeBin = getResolvedBins().ffprobe;
   if (!ffprobeBin || !localPath) return;
 
-  const currentMeta = getMetaCache();
-  if (cacheKey in currentMeta || probeInflight.has(cacheKey)) {
+  if (lookupMetaCached(cacheKey) || probeInflight.has(cacheKey)) {
     return;
   }
 
@@ -825,17 +852,19 @@ export function scheduleLocalProbe(cacheKey: string, localPath: string): void {
   void (async () => {
     try {
       await probeSem.run(async () => {
+        if (lookupMetaCached(cacheKey)) return;
         const stdout = await runFfprobe(ffprobeBin, localPath, 20_000);
+        if (lookupMetaCached(cacheKey)) return;
         if (stdout) {
           const parsed = JSON.parse(stdout) as FfprobeOutput;
           const meta = parseFfprobeData(parsed);
-          setMetaEntry(cacheKey, meta, true);
+          setMetaEntry(cacheKey, { ...meta, probedAt: Date.now() }, true);
         } else {
-          setMetaEntry(cacheKey, { error: true }, true);
+          setMetaEntry(cacheKey, { error: true, probedAt: Date.now() }, true);
         }
       });
     } catch {
-      setMetaEntry(cacheKey, { error: true }, false);
+      if (!lookupMetaCached(cacheKey)) setMetaEntry(cacheKey, { error: true, probedAt: Date.now() });
     } finally {
       probeInflight.delete(cacheKey);
     }

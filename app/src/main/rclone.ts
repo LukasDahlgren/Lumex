@@ -1,5 +1,9 @@
 import { spawn, ChildProcess } from "child_process";
+import * as crypto from "crypto";
+import * as http from "http";
 import * as net from "net";
+import { queueSync } from "./sync-events";
+import { traceDrive } from "./drive-trace";
 import {
   JobStats,
   LibraryCacheFile,
@@ -10,6 +14,7 @@ import {
   DRIVE_REMOTE,
   REMOTE,
   STREAM_IDLE_GRACE_MS,
+  encodeRemotePath,
   findFreePort,
   getResolvedBins,
   utcNowIso,
@@ -28,12 +33,24 @@ import {
 } from "./store";
 
 let streamPort = 0;
+let streamProxyServer: http.Server | null = null;
 let streamProc: ChildProcess | null = null;
 let streamPid: number | null = null;
-let streamRcAddr: string | null = null;
+let streamRcdPort = 0;
+let streamRcdAddr: string | null = null;
+let streamRcdAuthHeader: string | null = null;
 let streamDirty = false;
 let lastStreamActivityMs = 0;
 let streamIdleGraceMs = STREAM_IDLE_GRACE_MS;
+let activeProxyRequests = 0;
+
+interface PlaybackTarget {
+  relPath: string;
+  encodedName: string;
+}
+
+const tokenToTarget = new Map<string, PlaybackTarget>();
+const pathToToken = new Map<string, string>();
 
 let startingPromise: Promise<EnsureStreamResult> | null = null;
 let idleWatchdogTimer: NodeJS.Timeout | null = null;
@@ -56,6 +73,9 @@ function runProcess(
   args: string[],
   timeoutMs = 0
 ): Promise<ExecResult> {
+  if (bin.toLowerCase().includes("rclone")) {
+    traceDrive("rclone:exec", args.join(" "));
+  }
   return new Promise((resolve, reject) => {
     let proc: ChildProcess;
     try {
@@ -193,15 +213,214 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function forgetStreamDir(relPath = ""): Promise<void> {
-  if (!streamRcAddr) return;
-  const parent = relPath.includes("/") ? relPath.slice(0, relPath.lastIndexOf("/")) : "";
-  const body = JSON.stringify(parent ? { dir: parent } : {});
+function normalizePlaybackRelPath(relPath: string): string | null {
+  const clean = String(relPath ?? "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "");
+  if (!clean || clean.endsWith("/") || clean.includes("\0")) return null;
+  const parts = clean.split("/");
+  if (parts.some((p) => !p || p === "." || p === "..")) return null;
+  return clean;
+}
+
+function registerPlaybackTarget(relPath: string): string | null {
+  if (!streamPort) return null;
+  const clean = normalizePlaybackRelPath(relPath);
+  if (!clean) return null;
+
+  let token = pathToToken.get(clean);
+  const basename = clean.includes("/") ? clean.slice(clean.lastIndexOf("/") + 1) : clean;
+  const encodedName = encodeRemotePath(basename);
+
+  if (!token) {
+    token = crypto.randomBytes(18).toString("base64url");
+    pathToToken.set(clean, token);
+    tokenToTarget.set(token, { relPath: clean, encodedName });
+  }
+
+  return `http://127.0.0.1:${streamPort}/stream/${token}/${encodedName}`;
+}
+
+function revokePlaybackTarget(relPath: string): void {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (!clean) return;
+  const token = pathToToken.get(clean);
+  if (token) {
+    pathToToken.delete(clean);
+    tokenToTarget.delete(token);
+  }
+}
+
+function clearPlaybackTargets(): void {
+  tokenToTarget.clear();
+  pathToToken.clear();
+}
+
+function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+  const method = (req.method || "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    res.writeHead(405, { Allow: "GET, HEAD", "Content-Type": "text/plain" });
+    res.end("Method Not Allowed");
+    return;
+  }
+
+  const rawPath = (req.url || "/").split("?", 1)[0];
+  const match = /^\/stream\/([A-Za-z0-9_-]+)(?:\/([^/]+))?$/.exec(rawPath);
+  if (!match) {
+    res.writeHead(404, { "Content-Type": "text/plain" });
+    res.end("Not Found");
+    return;
+  }
+
+  const token = match[1];
+  const requestedName = match[2];
+  const target = tokenToTarget.get(token);
+  if (!target) {
+    res.writeHead(404, { "Content-Type": "text/plain" });
+    res.end("Not Found");
+    return;
+  }
+
+  if (requestedName !== undefined && requestedName !== target.encodedName) {
+    try {
+      const decodedReq = decodeURIComponent(requestedName);
+      const decodedExpected = decodeURIComponent(target.encodedName);
+      if (decodedReq !== decodedExpected) {
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("Not Found");
+        return;
+      }
+    } catch {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Not Found");
+      return;
+    }
+  }
+
+  if (!streamRcdPort || !streamRcdAuthHeader || !isProcAlive(streamProc)) {
+    res.writeHead(503, { "Content-Type": "text/plain" });
+    res.end("Stream backend unavailable");
+    return;
+  }
+
+  lastStreamActivityMs = Date.now();
+  activeProxyRequests += 1;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    activeProxyRequests = Math.max(0, activeProxyRequests - 1);
+    lastStreamActivityMs = Date.now();
+  };
+  res.once("close", release);
+  res.once("finish", release);
+
+  const upstreamHeaders: http.OutgoingHttpHeaders = {
+    Authorization: streamRcdAuthHeader,
+  };
+  for (const h of ["range", "if-range", "if-modified-since", "if-none-match"]) {
+    const val = req.headers[h];
+    if (val !== undefined) {
+      upstreamHeaders[h] = val;
+    }
+  }
+
+  const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : "";
+  traceDrive(
+    "stream:req",
+    `${method} ${target.relPath}${rangeHeader ? ` range=${rangeHeader}` : ""}`
+  );
+
+  const upstreamPath = `/[${REMOTE}]/${encodeRemotePath(target.relPath)}`;
+  const upstreamReq = http.request(
+    {
+      hostname: "127.0.0.1",
+      port: streamRcdPort,
+      method,
+      path: upstreamPath,
+      headers: upstreamHeaders,
+    },
+    (upstreamRes) => {
+      const outHeaders: http.OutgoingHttpHeaders = {};
+      for (const h of [
+        "content-type",
+        "content-length",
+        "content-range",
+        "accept-ranges",
+        "last-modified",
+        "etag",
+        "cache-control",
+        "content-disposition",
+      ]) {
+        const val = upstreamRes.headers[h];
+        if (val !== undefined) {
+          outHeaders[h] = val;
+        }
+      }
+      res.writeHead(upstreamRes.statusCode || 502, outHeaders);
+      if (method === "HEAD") {
+        upstreamRes.resume();
+        res.end();
+      } else {
+        upstreamRes.pipe(res);
+      }
+    }
+  );
+
+  upstreamReq.on("error", () => {
+    if (!res.headersSent) {
+      res.writeHead(502, { "Content-Type": "text/plain" });
+      res.end("Bad Gateway");
+    } else {
+      res.destroy();
+    }
+  });
+
+  req.on("close", () => {
+    if (!res.writableEnded) {
+      upstreamReq.destroy();
+    }
+  });
+
+  upstreamReq.end();
+}
+
+function startPlaybackProxyServer(preferredPort: number): Promise<{ server: http.Server; port: number }> {
+  const tryListen = (port: number): Promise<{ server: http.Server; port: number }> =>
+    new Promise((resolve, reject) => {
+      const server = http.createServer(handlePlaybackProxyRequest);
+      server.once("error", (err) => {
+        reject(err);
+      });
+      server.listen(port, "127.0.0.1", () => {
+        const addr = server.address();
+        const boundPort = addr && typeof addr === "object" ? addr.port : 0;
+        if (!boundPort) {
+          server.close();
+          reject(new Error("Failed to bind local playback proxy port"));
+          return;
+        }
+        server.unref();
+        resolve({ server, port: boundPort });
+      });
+    });
+
+  if (preferredPort > 0) {
+    return tryListen(preferredPort).catch(() => tryListen(0));
+  }
+  return tryListen(0);
+}
+
+async function forgetStreamCache(): Promise<void> {
+  if (!streamRcdAddr || !streamRcdAuthHeader) return;
   try {
-    await fetch(`http://${streamRcAddr}/vfs/forget`, {
+    await fetch(`http://${streamRcdAddr}/fscache/clear`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body,
+      headers: {
+        Authorization: streamRcdAuthHeader,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
       signal: AbortSignal.timeout(2000),
     });
   } catch {
@@ -218,24 +437,39 @@ export function getStreamPid(): number | null {
 }
 
 export function isStreamServerRunning(): boolean {
-  return isProcAlive(streamProc);
+  return isProcAlive(streamProc) && streamProxyServer !== null && streamProxyServer.listening;
 }
 
 export function stopStreamServer(): void {
   const proc = streamProc;
+  const proxy = streamProxyServer;
   streamProc = null;
+  streamProxyServer = null;
   streamPid = null;
-  streamRcAddr = null;
+  streamRcdPort = 0;
+  streamRcdAddr = null;
+  streamRcdAuthHeader = null;
   streamDirty = false;
+  clearPlaybackTargets();
+  if (proxy) {
+    try {
+      proxy.close();
+    } catch {
+      // Ignore
+    }
+  }
   if (proc) {
     terminateProc(proc);
   }
 }
 
 export function markStreamDirty(relPath = ""): void {
+  if (relPath) {
+    revokePlaybackTarget(relPath);
+  }
   if (isStreamServerRunning()) {
     streamDirty = true;
-    void forgetStreamDir(relPath);
+    void forgetStreamCache();
   }
 }
 
@@ -244,6 +478,7 @@ export interface EnsureStreamResult {
   error?: string;
   port: number;
   streamBase: string;
+  url?: string;
 }
 
 export async function ensureStreamServer(
@@ -256,18 +491,26 @@ export async function ensureStreamServer(
   if (isStreamServerRunning()) {
     streamIdleGraceMs = Math.max(streamIdleGraceMs, requestedGraceMs);
     if (streamDirty) {
-      await forgetStreamDir(relPath);
+      await forgetStreamCache();
       streamDirty = false;
     }
+    const url = relPath ? registerPlaybackTarget(relPath) ?? undefined : undefined;
     return {
       ok: true,
       port: streamPort,
       streamBase: `http://127.0.0.1:${streamPort}`,
+      ...(url ? { url } : {}),
     };
   }
 
   if (startingPromise) {
-    return startingPromise;
+    const started = await startingPromise;
+    if (!started.ok) return started;
+    const url = relPath ? registerPlaybackTarget(relPath) ?? undefined : undefined;
+    return {
+      ...started,
+      ...(url ? { url } : {}),
+    };
   }
 
   startingPromise = (async (): Promise<EnsureStreamResult> => {
@@ -282,33 +525,32 @@ export async function ensureStreamServer(
         };
       }
 
-      const nextPort = await findFreePort(streamPort);
-      const rcPort = await findFreePort(0);
-      const rcAddr = `127.0.0.1:${rcPort}`;
+      const rcdPort = await findFreePort(0);
+      const rcdAddr = `127.0.0.1:${rcdPort}`;
+      const rcUser = "gwatch";
+      const rcPass = crypto.randomBytes(24).toString("hex");
+      const rcAuthHeader = `Basic ${Buffer.from(`${rcUser}:${rcPass}`).toString("base64")}`;
+
+      traceDrive("rclone:rcd-start", rcdAddr);
 
       const proc = spawn(
         rcloneBin,
         [
-          "serve",
-          "http",
-          REMOTE,
-          "--addr",
-          `127.0.0.1:${nextPort}`,
+          "rcd",
+          "--rc-serve",
+          "--rc-addr",
+          rcdAddr,
           "--buffer-size",
           "128M",
-          "--dir-cache-time",
-          "1h",
-          "--poll-interval",
-          "0",
-          "--rc",
-          "--rc-no-auth",
-          "--rc-addr",
-          rcAddr,
-          "--read-only",
         ],
         {
           stdio: "ignore",
           windowsHide: true,
+          env: {
+            ...process.env,
+            RCLONE_RC_USER: rcUser,
+            RCLONE_RC_PASS: rcPass,
+          },
         }
       );
 
@@ -318,10 +560,22 @@ export async function ensureStreamServer(
       });
       proc.once("exit", () => {
         if (streamProc === proc) {
+          const proxy = streamProxyServer;
           streamProc = null;
+          streamProxyServer = null;
           streamPid = null;
-          streamRcAddr = null;
+          streamRcdPort = 0;
+          streamRcdAddr = null;
+          streamRcdAuthHeader = null;
           streamDirty = false;
+          clearPlaybackTargets();
+          if (proxy) {
+            try {
+              proxy.close();
+            } catch {
+              // Ignore
+            }
+          }
         }
       });
 
@@ -338,12 +592,12 @@ export async function ensureStreamServer(
         if (!isProcAlive(proc)) {
           return {
             ok: false,
-            error: "rclone serve exited unexpectedly",
+            error: "rclone rcd exited unexpectedly",
             port: 0,
             streamBase: "",
           };
         }
-        if (await probeTcpConnect("127.0.0.1", nextPort, 200)) {
+        if (await probeTcpConnect("127.0.0.1", rcdPort, 200)) {
           ready = true;
           break;
         }
@@ -360,18 +614,36 @@ export async function ensureStreamServer(
         };
       }
 
-      streamPort = nextPort;
+      let proxyInfo: { server: http.Server; port: number };
+      try {
+        proxyInfo = await startPlaybackProxyServer(streamPort);
+      } catch (err) {
+        terminateProc(proc);
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+          port: 0,
+          streamBase: "",
+        };
+      }
+
+      streamPort = proxyInfo.port;
+      streamProxyServer = proxyInfo.server;
       streamProc = proc;
       streamPid = proc.pid ?? null;
-      streamRcAddr = rcAddr;
+      streamRcdPort = rcdPort;
+      streamRcdAddr = rcdAddr;
+      streamRcdAuthHeader = rcAuthHeader;
       streamDirty = false;
       lastStreamActivityMs = Date.now();
       streamIdleGraceMs = requestedGraceMs;
 
+      const url = relPath ? registerPlaybackTarget(relPath) ?? undefined : undefined;
       return {
         ok: true,
         port: streamPort,
         streamBase: `http://127.0.0.1:${streamPort}`,
+        ...(url ? { url } : {}),
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -392,6 +664,9 @@ export async function ensureStreamServer(
 export async function hasActiveStreamConnections(): Promise<boolean> {
   if (!streamPort || !isStreamServerRunning()) {
     return false;
+  }
+  if (activeProxyRequests > 0) {
+    return true;
   }
 
   const target = `127.0.0.1:${streamPort}`;
@@ -478,7 +753,16 @@ export async function fetchDriveSpace(): Promise<SpaceInfo> {
   return {};
 }
 
-export async function syncLibraryFromDrive(): Promise<LibraryCacheFile> {
+let librarySyncFlight: Promise<LibraryCacheFile> | null = null;
+
+export function syncLibraryFromDrive(): Promise<LibraryCacheFile> {
+  if (!librarySyncFlight) {
+    librarySyncFlight = readLibraryFromDrive().finally(() => { librarySyncFlight = null; });
+  }
+  return librarySyncFlight;
+}
+
+async function readLibraryFromDrive(): Promise<LibraryCacheFile> {
   const rcloneBin = requireRcloneBin();
   const res = await runProcess(
     rcloneBin,
@@ -721,6 +1005,7 @@ export async function deleteRemoteMovie(
   removeLibraryItem(cleanPath);
   removeMetaCachePath(cleanPath);
   removeOverridePath(cleanPath);
+  queueSync("/api/movies/delete", { path: cleanPath });
   markStreamDirty(cleanPath);
 
   return { ok: true, alreadyMissing, error: null };

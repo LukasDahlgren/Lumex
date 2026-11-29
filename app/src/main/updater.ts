@@ -100,6 +100,7 @@ async function configurePrivateFeedIfNeeded(forceRefresh = false): Promise<void>
 export interface UpdaterOptions {
   getMainWindow: () => BrowserWindow | null;
   beforeInstall: () => void;
+  canInstall?: () => Promise<boolean>;
 }
 
 let updaterOpts: UpdaterOptions | null = null;
@@ -255,7 +256,7 @@ export function initAutoUpdater(options: UpdaterOptions): void {
 
   if (canSelfInstall()) {
     autoUpdater.autoDownload = true;
-    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.allowPrerelease = false;
 
     autoUpdater.on("checking-for-update", () => {
@@ -400,6 +401,9 @@ export async function downloadUpdate(): Promise<{ ok: boolean; error?: string }>
 }
 
 export async function installUpdate(): Promise<{ ok: boolean; error?: string }> {
+  if (updaterOpts?.canInstall && !(await updaterOpts.canInstall())) {
+    return { ok: false, error: "Transfers are still running or queued. Install the update after they finish." };
+  }
   if (!canSelfInstall() || currentState.status !== "downloaded") {
     await openReleasePage();
     return { ok: true };

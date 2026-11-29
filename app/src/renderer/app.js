@@ -48,17 +48,22 @@ let editDisplayTouched = false;
 let editPosterTouched = false;
 let isQuitting = false;
 let viewMode = localStorage.getItem("gwatch.layout") === "list" ? "list" : "grid";
+let preferencesReady = false;
+let cloudRefreshTimer = null;
 
 const $ = (id) => document.getElementById(id);
 
 const savedSort = localStorage.getItem("gwatch.sort");
-if (savedSort && ["title", "recent", "size", "duration"].includes(savedSort)) {
+if (savedSort && ["title", "recent", "size", "duration", "watched"].includes(savedSort)) {
   $("sortSelect").value = savedSort;
 }
 
-function setViewMode(mode, rerender = true) {
+function setViewMode(mode, rerender = true, persist = true) {
   viewMode = mode === "grid" ? "grid" : "list";
   localStorage.setItem("gwatch.layout", viewMode);
+  if (preferencesReady && persist && gwatch.setPreferences) {
+    gwatch.setPreferences({ layout: viewMode }).catch(() => showToast("Could not save layout", "err"));
+  }
   document.querySelector(".container").classList.toggle("view-grid", viewMode === "grid");
   $("movieList").classList.toggle("is-grid", viewMode === "grid");
   $("viewListBtn").classList.toggle("active", viewMode === "list");
@@ -69,6 +74,44 @@ function setViewMode(mode, rerender = true) {
 }
 
 setViewMode(viewMode, false);
+
+function applyPreferences(preferences) {
+  if (preferences.layout) setViewMode(preferences.layout, false, false);
+  if (preferences.sort && ["title", "recent", "size", "duration", "watched"].includes(preferences.sort)) {
+    $("sortSelect").value = preferences.sort;
+    localStorage.setItem("gwatch.sort", preferences.sort);
+  }
+}
+
+async function refreshCloudState(reload = false) {
+  if (!gwatch.getCloudState) return;
+  try {
+    const state = await gwatch.getCloudState();
+    applyPreferences(state.preferences);
+    const status = $("cloudSyncStatus");
+    status.textContent = !state.sync.enabled ? (state.sync.error ? "Cloud sync unavailable" : "Cloud sync off")
+      : state.sync.pending ? `${state.sync.connected ? "Syncing" : "Offline"} · ${state.sync.pending} pending`
+      : state.sync.connected ? "Cloud synced" : "Cloud offline";
+    status.title = state.sync.error || (state.sync.lastSyncAt ? `Last cloud sync: ${formatDate(state.sync.lastSyncAt)}` : "Sync shared state across devices");
+    if (reload) await loadLibrary(false);
+    else { renderFilters(); renderMovies(); }
+  } catch { /* Cached library remains usable offline. */ }
+}
+
+async function initPreferences() {
+  if (!gwatch.setPreferences) return;
+  try {
+    const legacy = { layout: viewMode, sort: $("sortSelect").value };
+    applyPreferences(await gwatch.setPreferences(legacy, true));
+  } catch { showToast("Could not migrate display preferences", "err"); }
+  preferencesReady = true;
+  await refreshCloudState();
+}
+
+if (gwatch.onCloudState) gwatch.onCloudState(() => {
+  clearTimeout(cloudRefreshTimer);
+  cloudRefreshTimer = setTimeout(() => refreshCloudState(true), 250);
+});
 
 function showToast(msg, tone = "info") {
   const t = $("toast");
@@ -227,6 +270,7 @@ function renderFilters() {
 
   const mainDefs = [
     { id: "all", label: "All", count: counts.all },
+    { id: "history", label: "History", count: allMovies.filter((m) => !m.archived && m.progress && m.progress.lastPlayedAt).length },
     { id: "uhd", label: "4K", count: counts.uhd },
     { id: "dv", label: "Dolby Vision", count: counts.dv },
     { id: "hdr", label: "HDR", count: counts.hdr },
@@ -300,6 +344,7 @@ function getFilteredMovies() {
       if (!m.archived) return false;
     } else {
       if (m.archived) return false;
+      if (activeFilter === "history" && !(m.progress && m.progress.lastPlayedAt)) return false;
       if (activeFilter === "uhd" && !(m.meta && m.meta.resolution === "4K")) return false;
       if (activeFilter === "dv" && !isDv(m)) return false;
       if (activeFilter === "hdr" && !isHdr(m)) return false;
@@ -317,6 +362,9 @@ function getFilteredMovies() {
 
   filtered.sort((a, b) => {
     if (a.isVideo !== b.isVideo) return a.isVideo ? -1 : 1;
+    if (sortBy === "watched" || activeFilter === "history") {
+      return ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || "");
+    }
     if (sortBy === "recent") {
       return (b.modTime || "").localeCompare(a.modTime || "");
     }
@@ -427,8 +475,7 @@ function renderCardPills(m) {
   }
   if (meta.hdr && meta.hdr !== "SDR") {
     const cls = isDv(m) ? "dv" : "hdr";
-    const shortHdr = meta.hdr.includes("DV") ? "DV" : meta.hdr;
-    pills.push(`<span class="card-pill ${cls}" title="${escapeHtml(meta.hdr)}">${escapeHtml(shortHdr)}</span>`);
+    pills.push(`<span class="card-pill ${cls}" title="${escapeHtml(meta.hdr)}">${escapeHtml(meta.hdr)}</span>`);
   }
   return pills.join("");
 }
@@ -493,6 +540,15 @@ function getActiveUrl() {
   return ($("urlFieldBox").classList.contains("has-chip") ? pendingUrl : $("urlInput").value).trim();
 }
 
+function playbackLabel(movie) {
+  const progress = movie.progress;
+  if (!progress || !progress.lastPlayedAt) return "";
+  if (progress.watched) return "Watched";
+  const minutes = Math.floor(progress.positionSec / 60);
+  const seconds = Math.floor(progress.positionSec % 60).toString().padStart(2, "0");
+  return progress.positionSec > 5 ? `Resume ${minutes}:${seconds}` : `Played ${formatDate(progress.lastPlayedAt)}`;
+}
+
 function renderMovies() {
   const list = $("movieList");
   const filtered = getFilteredMovies();
@@ -532,8 +588,8 @@ function renderMovies() {
       const isExpanded = expandedPath === m.path;
       const isSelected = selectedIdx === idx;
       const streamUrl = movieLocation(m);
-      const playTitle = hasMpv ? "Play in mpv" : "Play";
-      const subParts = [year, dur, sizeText].filter(Boolean);
+      const playTitle = playbackLabel(m).startsWith("Resume") ? `${playbackLabel(m)} in mpv` : (hasMpv ? "Play in mpv" : "Play");
+      const subParts = [year, dur, sizeText, playbackLabel(m)].filter(Boolean);
       const resText = m.meta && !m.meta.error && m.meta.resolution ? m.meta.resolution : "";
       const resPillHtml = resText
         ? `<span class="card-res-pill ${resText === "4K" ? "uhd" : ""}">${escapeHtml(resText)}</span>`
@@ -610,7 +666,7 @@ function renderMovies() {
     const isExpanded = expandedPath === m.path;
     const isSelected = selectedIdx === idx;
     const streamUrl = movieLocation(m);
-    const playTitle = hasMpv ? "Play in mpv" : "Play";
+    const playTitle = playbackLabel(m).startsWith("Resume") ? `${playbackLabel(m)} in mpv` : (hasMpv ? "Play in mpv" : "Play");
     const archiveTitle = m.archived ? "Restore from archive (A)" : "Archive movie (A)";
     const thumbHtml = m.poster
       ? `<img src="${escapeHtml(m.poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
@@ -630,6 +686,7 @@ function renderMovies() {
             <div class="movie-specs">
               ${badges}
               <span class="movie-inline-stats">${dur ? `${dur} · ` : ""}${sizeText}</span>
+              ${playbackLabel(m) ? `<span class="badge">${escapeHtml(playbackLabel(m))}</span>` : ""}
               ${renderStorageIcon(m)}
               ${isMovieMissing(m) ? `<span class="card-pill missing">Missing</span>` : ""}
             </div>
@@ -1105,7 +1162,7 @@ async function loadLibrary(refresh = false) {
   if (!allMovies.length) renderSkeleton();
 
   try {
-    const data = await gwatch.getLibrary(Boolean(refresh));
+    const data = refresh ? await gwatch.syncDrive() : await gwatch.getLibrary();
     if (!data || data.error) throw new Error((data && data.error) || "Failed to load library");
 
     allMovies = (data.files || []).map((m) => ({
@@ -1353,6 +1410,7 @@ async function playMovie(movie, btnEl) {
 
 async function copyUrl(movie, btnEl) {
   const local = isLocalMovie(movie);
+  let url = "";
   if (!local) {
     try {
       const ensureData = await gwatch.ensureStream(movie.path);
@@ -1360,15 +1418,18 @@ async function copyUrl(movie, btnEl) {
         throw new Error((ensureData && ensureData.error) || "Failed to start local stream");
       }
       if (ensureData.streamBase) streamBase = ensureData.streamBase;
+      if (ensureData.url) url = ensureData.url;
       streamRunning = true;
       updateEndpointFooter();
     } catch (err) {
       showToast(err.message || "Failed to start local stream", "err");
       return;
     }
+  } else {
+    url = movieLocation(movie);
   }
 
-  const url = movieLocation(movie);
+  if (!url) url = movieLocation(movie);
   try {
     if (typeof gwatch.copyText === "function") {
       await gwatch.copyText(url);
@@ -1393,7 +1454,7 @@ async function copyUrl(movie, btnEl) {
 let lastDoneJobs = 0;
 let lastExtPids = new Set();
 let liveBarPrimaryJob = null;
-let transfersExpanded = false;
+let transfersExpanded = true;
 let pendingStopJob = null;
 
 function formatSpeed(bps) {
@@ -1510,7 +1571,7 @@ function updateLiveBar(allEntries, activeEntries) {
   const box = $("transfersBox");
   if (!allEntries.length) {
     box.classList.remove("visible", "expanded");
-    transfersExpanded = false;
+    transfersExpanded = true;
     liveBarPrimaryJob = null;
     return;
   }
@@ -1645,42 +1706,14 @@ async function pollJobs() {
     }
     lastDoneJobs = doneCount;
 
-    if (!entries.length) {
-      $("jobsList").innerHTML = "";
-    } else {
-      $("jobsList").innerHTML = entries.map((j) => {
-        const info = !j.filename && j.url ? summarizeUrl(j.url) : null;
-        const jobLabel = j.filename || (j.localPath ? basenameFromPath(j.localPath) : "") || (info ? info.label : j.url);
-        const isActive = j.status === "running" || j.status === "queued";
-        const kindBadge = j.external
-          ? `<span class="job-ext-pill" title="Detected running outside GWatch">CLI</span>`
-          : ((j.kind === "upload" || j.localPath)
-            ? `<span class="job-ext-pill" title="Local encrypted upload">Upload</span>`
-            : "");
-        const actionBtn = isActive
-          ? `<button class="btn-stop" type="button" data-job-action="cancel" data-job-id="${escapeHtml(j.id)}" title="${j.status === "running" ? "Stop transfer" : "Remove from queue"}">
-               <svg width="9" height="9" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
-               <span>${j.status === "running" ? "Stop" : "Cancel"}</span>
-             </button>`
-          : `<button class="url-chip-btn" type="button" data-job-action="dismiss" data-job-id="${escapeHtml(j.id)}" title="Dismiss" aria-label="Dismiss">
-               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-             </button>`;
-        return `
-        <div class="job-item">
-          <div class="job-head">
-            <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
-              ${kindBadge}
-              <strong title="${escapeHtml(j.filename || j.localPath || j.url)}">${escapeHtml(jobLabel)}</strong>
-            </div>
-            <div class="job-head-right">
-              <span class="job-status ${escapeHtml(j.status)}">${escapeHtml(j.status)}</span>
-              ${actionBtn}
-            </div>
-          </div>
-          ${renderJobBody(j)}
-        </div>`;
-      }).join("");
-    }
+    const queuedEntries = entries.filter((j) => j.status === "queued").reverse();
+    const completedEntries = entries.filter((j) => j.status !== "running" && j.status !== "queued");
+    renderJobList($("jobsList"), entries.filter((j) => j.status === "running"));
+    renderJobList($("queuedJobsList"), queuedEntries);
+    renderJobList($("completedJobsList"), completedEntries);
+    $("queuedJobs").hidden = queuedEntries.length === 0;
+    $("queuedJobsCount").textContent = `(${queuedEntries.length})`;
+    if (!queuedEntries.length) $("queuedJobs").open = false;
 
     const delay = activeCount > 0 ? 2500 : 6000;
     if (!isQuitting && document.visibilityState !== "hidden") {
@@ -1691,6 +1724,73 @@ async function pollJobs() {
       window._jobsPollTimer = setTimeout(pollJobs, 6000);
     }
   }
+}
+
+function renderJobList(list, entries) {
+  const existing = new Map(Array.from(list.children, (item) => [item.dataset.jobId, item]));
+  entries.forEach((j, index) => {
+    const info = !j.filename && j.url ? summarizeUrl(j.url) : null;
+    const jobLabel = j.filename || (j.localPath ? basenameFromPath(j.localPath) : "") || (info ? info.label : j.url);
+    const isActive = j.status === "running" || j.status === "queued";
+    const kindBadge = j.external
+      ? `<span class="job-ext-pill" title="Detected running outside GWatch">CLI</span>`
+      : ((j.kind === "upload" || j.localPath)
+        ? `<span class="job-ext-pill" title="Local encrypted upload">Upload</span>`
+        : "");
+    const actionBtn = isActive
+      ? `<button class="btn-stop" type="button" data-job-action="cancel" data-job-id="${escapeHtml(j.id)}" title="${j.status === "running" ? "Stop transfer" : "Remove from queue"}">
+           <svg width="9" height="9" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
+           <span>${j.status === "running" ? "Stop" : "Cancel"}</span>
+         </button>`
+      : `<button class="url-chip-btn" type="button" data-job-action="dismiss" data-job-id="${escapeHtml(j.id)}" title="Dismiss" aria-label="Dismiss">
+           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+         </button>`;
+    const markup = `
+    <div class="job-item">
+      <div class="job-head">
+        <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
+          ${kindBadge}
+          <strong title="${escapeHtml(j.filename || j.localPath || j.url)}">${escapeHtml(jobLabel)}</strong>
+        </div>
+        <div class="job-head-right">
+          <span class="job-status ${escapeHtml(j.status)}">${escapeHtml(j.status)}</span>
+          ${actionBtn}
+        </div>
+      </div>
+      <div class="job-body">${renderJobBody(j)}</div>
+    </div>`;
+    const template = document.createElement("template");
+    template.innerHTML = markup;
+    const next = template.content.firstElementChild;
+    let item = existing.get(String(j.id));
+    if (item) {
+      existing.delete(String(j.id));
+      const head = item.querySelector(".job-head");
+      const nextHead = next.querySelector(".job-head");
+      if (head.innerHTML !== nextHead.innerHTML) head.innerHTML = nextHead.innerHTML;
+      const body = item.querySelector(".job-body");
+      const nextBody = next.querySelector(".job-body");
+      const fill = body.querySelector(".job-progress-fill");
+      const nextFill = nextBody.querySelector(".job-progress-fill");
+      if (fill && nextFill && fill.className === nextFill.className) {
+        // Keep the live bar mounted so width transitions and shimmer survive polling.
+        fill.style.width = nextFill.style.width;
+        const track = fill.parentElement;
+        for (const child of Array.from(body.childNodes)) {
+          if (child !== track) child.remove();
+        }
+        nextFill.parentElement.remove();
+        body.append(...nextBody.childNodes);
+      } else if (body.innerHTML !== nextBody.innerHTML) {
+        body.innerHTML = nextBody.innerHTML;
+      }
+    } else {
+      item = next;
+      item.dataset.jobId = j.id;
+    }
+    if (list.children[index] !== item) list.insertBefore(item, list.children[index] || null);
+  });
+  for (const item of existing.values()) item.remove();
 }
 
 /* Missing Tool Setup Banner & Platform Init */
@@ -1887,7 +1987,7 @@ $("confirmStopBtn").addEventListener("click", async () => {
   }
 });
 
-$("jobsList").addEventListener("click", async (e) => {
+$("transfersBody").addEventListener("click", async (e) => {
   const btn = e.target.closest("button[data-job-action]");
   if (!btn) return;
   const action = btn.dataset.jobAction;
@@ -1984,6 +2084,7 @@ $("clearSearchBtn").addEventListener("click", () => {
 
 $("sortSelect").addEventListener("change", () => {
   localStorage.setItem("gwatch.sort", $("sortSelect").value);
+  if (gwatch.setPreferences) gwatch.setPreferences({ sort: $("sortSelect").value }).catch(() => showToast("Could not save sort order", "err"));
   selectedIdx = -1;
   renderMovies();
 });
@@ -2360,6 +2461,11 @@ if (gwatch && typeof gwatch.onMenuAction === "function") {
 }
 
 /* Boot */
+$("cloudSyncStatus").addEventListener("click", async () => {
+  if (gwatch.syncNow) await gwatch.syncNow();
+  await refreshCloudState(true);
+});
+initPreferences();
 setAddMode("url");
 renderUploadQueue();
 initAppInfo();

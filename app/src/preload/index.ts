@@ -9,8 +9,18 @@ import type {
 } from "../shared/types";
 
 const api: GWatchBridge = {
+  getPreferences: () => ipcRenderer.invoke("gwatch:getPreferences"),
+  setPreferences: (patch, seed) => ipcRenderer.invoke("gwatch:setPreferences", patch, seed),
+  getCloudState: () => ipcRenderer.invoke("gwatch:getCloudState"),
+  syncNow: () => ipcRenderer.invoke("gwatch:syncNow"),
+  onCloudState: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on("gwatch:cloud-state", handler);
+    return () => ipcRenderer.removeListener("gwatch:cloud-state", handler);
+  },
   getAppInfo: () => ipcRenderer.invoke("gwatch:getAppInfo"),
-  getLibrary: (refresh?: boolean) => ipcRenderer.invoke("gwatch:getLibrary", Boolean(refresh)),
+  getLibrary: () => ipcRenderer.invoke("gwatch:getLibrary"),
+  syncDrive: () => ipcRenderer.invoke("gwatch:syncDrive"),
   getMeta: () => ipcRenderer.invoke("gwatch:getMeta"),
   getPosters: () => ipcRenderer.invoke("gwatch:getPosters"),
   searchPosters: (query: string, year?: string) =>

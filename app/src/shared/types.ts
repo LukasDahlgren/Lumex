@@ -1,3 +1,35 @@
+export interface Preferences {
+  layout?: "list" | "grid";
+  sort?: "title" | "recent" | "size" | "duration" | "watched";
+}
+
+export interface SyncStatus {
+  enabled: boolean;
+  connected: boolean;
+  pending: number;
+  lastSyncAt: string | null;
+  error: string | null;
+}
+
+export interface MovieProgress {
+  positionSec: number;
+  durationSec?: number | null;
+  watched: boolean;
+  playCount: number;
+  lastPlayedAt?: string | null;
+  device?: string;
+}
+
+export interface WatchHistoryItem {
+  id: string | number;
+  path: string;
+  title: string;
+  device?: string;
+  positionSec?: number;
+  durationSec?: number | null;
+  playedAt: string;
+}
+
 export interface MediaMeta {
   width?: number | null;
   height?: number | null;
@@ -90,6 +122,7 @@ export interface LocalLibraryFile {
 }
 
 export interface LibraryFilePayload {
+  progress?: MovieProgress | null;
   path: string;
   name: string;
   size: number;
@@ -177,6 +210,7 @@ export interface PlayResponse {
 export interface StreamEnsureResponse {
   ok: boolean;
   streamBase?: string;
+  url?: string;
   error?: string;
 }
 
@@ -288,8 +322,14 @@ export interface UpdateState {
 }
 
 export interface GWatchBridge {
+  getPreferences: () => Promise<Preferences>;
+  setPreferences: (patch: Preferences, seed?: boolean) => Promise<Preferences>;
+  getCloudState: () => Promise<{ preferences: Preferences; progress: Record<string, MovieProgress>; history: WatchHistoryItem[]; sync: SyncStatus }>;
+  syncNow: () => Promise<void>;
+  onCloudState: (cb: () => void) => () => void;
   getAppInfo: () => Promise<AppInfo>;
-  getLibrary: (refresh?: boolean) => Promise<LibraryResponse>;
+  getLibrary: () => Promise<LibraryResponse>;
+  syncDrive: () => Promise<LibraryResponse>;
   getMeta: () => Promise<MetaResponse>;
   getPosters: () => Promise<PostersResponse>;
   searchPosters: (query: string, year?: string) => Promise<{ results: PosterSearchResult[]; error?: string }>;

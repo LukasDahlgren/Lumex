@@ -2,6 +2,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { isSharedPath, queueSync } from "./sync-events";
 import {
   LibraryCacheFile,
   LibraryRawItem,
@@ -342,6 +343,7 @@ export function setLibrarySnapshot(
   space: SpaceInfo | null,
   syncedAt: string | null
 ): LibraryCacheFile {
+  const removed = libraryCache.files.filter((old) => !files.some((item) => item.Path === old.Path)).map((item) => item.Path);
   libraryCache = {
     version: 1,
     remote: REMOTE,
@@ -350,6 +352,7 @@ export function setLibrarySnapshot(
     space: space !== null ? space : libraryCache.space,
     files: files.map((f) => ({ ...f })),
   };
+  queueSync("/api/library/reconcile", { ...libraryCache, removed });
   saveLibraryCache();
   return getLibrarySnapshot();
 }
@@ -359,6 +362,7 @@ export function getCachedSpace(): SpaceInfo | null {
 }
 
 export function setCachedSpace(space: SpaceInfo | null): void {
+  queueSync("/api/library/space", { space });
   libraryCache.space = space ? { ...space } : null;
   saveLibraryCache();
 }
@@ -377,6 +381,7 @@ export function upsertLibraryItem(
   const name = cleanPath.includes("/") ? cleanPath.slice(cleanPath.lastIndexOf("/") + 1) : cleanPath;
 
   const existing = libraryCache.files.find((f) => f.Path === cleanPath);
+  const before = existing ? JSON.stringify(existing) : null;
   let updated: LibraryRawItem;
 
   if (existing) {
@@ -402,6 +407,9 @@ export function upsertLibraryItem(
     libraryCache.files.push(updated);
   }
 
+  // Playing an unchanged file must not invalidate the shared catalogue.
+  if (before === JSON.stringify(updated)) return { ...updated };
+  queueSync("/api/library/upsert", { ...updated });
   saveLibraryCache();
   return { ...updated };
 }
@@ -412,6 +420,7 @@ export function removeLibraryItem(relPath: string): boolean {
   libraryCache.files = libraryCache.files.filter((f) => f.Path !== cleanPath);
   const removed = libraryCache.files.length !== before;
   if (removed) {
+    queueSync("/api/library/remove", { path: cleanPath });
     saveLibraryCache();
   }
   return removed;
@@ -432,6 +441,7 @@ export function renameLibraryItem(oldPath: string, newPath: string): boolean {
     }
   }
   if (changed) {
+    queueSync("/api/movies/rename", { oldPath: cleanOld, newPath: cleanNew });
     saveLibraryCache();
   }
   return changed;
@@ -441,23 +451,21 @@ export function getMetaCache(): Record<string, MediaMeta> {
   return { ...metaCache };
 }
 
-export function lookupMetaCached(cacheKey: string, relPath: string, size: number): MediaMeta | null {
+export function lookupMetaCached(cacheKey: string, _relPath = "", _size = 0): MediaMeta | null {
   const exact = metaCache[cacheKey];
-  if (exact !== undefined) {
-    return exact;
+  if (!exact) return null;
+  if (exact.error) {
+    // Retry only when the movie is requested again. Successful results never expire.
+    const retryMs = exact.error === "cloud-unavailable" ? 60_000 : 60 * 60_000;
+    if (!exact.probedAt || Date.now() - exact.probedAt >= retryMs) return null;
   }
-  if (size > 0) {
-    const prefix = `${relPath}|${size}|`;
-    for (const [k, v] of Object.entries(metaCache)) {
-      if (k.startsWith(prefix) && v && typeof v === "object" && !v.error) {
-        return v;
-      }
-    }
-  }
-  return null;
+  // Size alone cannot identify an unchanged file: replacements can have the same size.
+  return exact;
 }
 
-export function setMetaEntry(cacheKey: string, meta: MediaMeta, persist = true): void {
+export function setMetaEntry(cacheKey: string, meta: MediaMeta, persist = true, sync = true): void {
+  const relPath = cacheKey.split("|").slice(0, -2).join("|");
+  if (sync && isSharedPath(relPath) && !meta.error) queueSync("/api/meta", { path: relPath, cacheKey, meta });
   metaCache[cacheKey] = meta;
   if (persist) {
     saveMetaCache();
@@ -504,6 +512,7 @@ export function getPosterEntry(key: string): PosterCacheEntry | undefined {
 }
 
 export function setPosterEntry(key: string, entry: PosterCacheEntry, persist = true): void {
+  if (persist) queueSync("/api/posters", { posterKey: key, entry });
   posterCache[key] = entry;
   if (persist) {
     savePosterCache();
@@ -522,7 +531,13 @@ export function updateOverride(
 ): MovieOverride | null {
   const cleanPath = relPath.replace(/^\/+/, "");
   const current: MovieOverride = overrides[cleanPath] ? { ...overrides[cleanPath] } : {};
+  const before = { ...current };
   const next = updater(current);
+  const patch: Record<string, unknown> = { path: cleanPath };
+  for (const key of ["title", "year", "poster", "archived"] as const) {
+    if (before[key] !== next?.[key]) patch[key] = next?.[key] ?? (key === "archived" ? false : null);
+  }
+  if (Object.keys(patch).length > 1) queueSync("/api/overrides", patch);
 
   if (next && typeof next === "object" && Object.keys(next).length > 0) {
     overrides[cleanPath] = { ...next };
@@ -546,9 +561,45 @@ export function renameOverridePath(oldPath: string, newPath: string): void {
 export function removeOverridePath(relPath: string): void {
   const cleanPath = relPath.replace(/^\/+/, "");
   if (cleanPath in overrides) {
+    queueSync("/api/overrides", { path: cleanPath, override: null });
     delete overrides[cleanPath];
     saveOverrides();
   }
+}
+
+/** Cloud sections replace shared caches, preserving this device's local files. */
+export function getSharedState(): Record<string, unknown> {
+  return {
+    library: getLibrarySnapshot(),
+    overrides: Object.fromEntries(Object.entries(overrides).filter(([key]) => isSharedPath(key))),
+    meta: Object.fromEntries(Object.entries(metaCache).filter(([key, meta]) => isSharedPath(key.split("|")[0]) && !meta.error)),
+    posters: getPosterCache(),
+  };
+}
+
+export function applySharedState(state: Record<string, unknown>): void {
+  const before = [libraryCache, overrides, metaCache, posterCache].map((value) => JSON.stringify(value));
+  const remote = state.library as LibraryCacheFile;
+  if (remote) libraryCache = {
+    ...remote, version: 1, remote: REMOTE,
+    files: remote.files.map(normalizeLibraryItem).filter((item): item is LibraryRawItem => Boolean(item && isSharedPath(item.Path))),
+  };
+  if (state.overrides) overrides = { ...Object.fromEntries(Object.entries(overrides).filter(([key]) => !isSharedPath(key))),
+    ...state.overrides as Record<string, MovieOverride> };
+  if (state.meta) {
+    const libraryKeys = new Set(libraryCache.files.map((item) => `${item.Path}|${item.Size}|${item.ModTime}`));
+    metaCache = { ...Object.fromEntries(Object.entries(metaCache).filter(([key]) => {
+      const relPath = key.split("|").slice(0, -2).join("|");
+      // Preserve device-local cooldowns and a targeted result arriving during an older
+      // snapshot request. A removed/replaced library file must not retain its result.
+      return !isSharedPath(relPath) || libraryKeys.has(key);
+    })), ...state.meta as Record<string, MediaMeta> };
+  }
+  if (state.posters) posterCache = state.posters as Record<string, PosterCacheEntry>;
+  const after = [libraryCache, overrides, metaCache, posterCache];
+  [saveLibraryCache, saveOverrides, saveMetaCache, savePosterCache].forEach((save, i) => {
+    if (before[i] !== JSON.stringify(after[i])) save();
+  });
 }
 
 export function setMovieArchived(relPath: string, archived: boolean): MovieOverride | null {
