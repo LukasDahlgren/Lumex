@@ -11,7 +11,7 @@ import { resolveIconPath } from "./tray";
 const execFileAsync = promisify(execFile);
 
 const GITHUB_OWNER = "LukasDahlgren";
-const GITHUB_REPO = "streaming";
+const GITHUB_REPO = "GWatch";
 const RELEASES_LATEST_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 const CHECK_DELAY_MS = 8_000;
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;

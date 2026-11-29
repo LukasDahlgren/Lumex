@@ -12,7 +12,7 @@ asarUnpack:
 publish:
   - provider: github
     owner: LukasDahlgren
-    repo: streaming
+    repo: GWatch
     releaseType: release
 win:
   target:

@@ -264,7 +264,7 @@ export function findMpv(): string | null {
     const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
     const home = os.homedir();
     const fallbacks = [
-      path.join(home, "streaming", "mpv.exe"),
+      path.join(home, "GWatch", "mpv.exe"),
       path.join(home, "scoop", "shims", "mpv.exe"),
       path.join(home, "scoop", "apps", "mpv", "current", "mpv.exe"),
       path.join(localAppData, "Microsoft", "WinGet", "Links", "mpv.exe"),
