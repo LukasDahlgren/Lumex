@@ -10,6 +10,7 @@
   <link rel="icon" type="image/x-icon" href="./icon.ico" />
   <link rel="apple-touch-icon" href="./icon.png" />
   <link rel="stylesheet" href="./styles.css" />
+  <script src="./hdr-dialog.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -399,6 +400,24 @@
     </div>
   </div>
 </div>
+
+<dialog class="hdr-dialog" id="hdrDialog" aria-labelledby="hdrHeading" aria-describedby="hdrDetail">
+  <div class="hdr-dialog-top">
+    <span class="hdr-dialog-label">BEFORE PLAYBACK</span>
+    <button class="btn btn-icon hdr-dialog-close" id="closeHdrDialogBtn" type="button" aria-label="Cancel playback" title="Cancel playback (Esc)">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="hdr-dialog-body">
+    <div class="hdr-dialog-display" aria-hidden="true">
+      <svg width="40" height="40" viewBox="0 0 40 40" fill="none"><rect x="4" y="7" width="32" height="22" rx="4" stroke="currentColor" stroke-width="1.5"/><path d="M14 34h12m-6-5v5M20 12l1.8 4.7L27 18l-5.2 1.5L20 24l-1.8-4.5L13 18l5.2-1.3L20 12Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+    </div>
+    <span class="hdr-dialog-format" id="hdrFormat"></span>
+    <h2 id="hdrHeading"></h2>
+    <p id="hdrDetail"></p>
+  </div>
+  <div class="hdr-dialog-actions" id="hdrActions"></div>
+</dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite">
   <span class="toast-dot"></span>

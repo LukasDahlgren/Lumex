@@ -12,22 +12,24 @@ const settings = [];
 let answers = [];
 let displays = [];
 const hdrPath = path.join(distRoot, "main/hdr.js");
-const originalLoad = Module._load;
-Module._load = function (request, parent, isMain) {
-  if (parent?.filename === hdrPath) {
+const windowsModule = { exports: {} };
+vm.runInNewContext(fs.readFileSync(hdrPath, "utf8"), {
+  exports: windowsModule.exports, module: windowsModule, process: { platform: "win32" }, Buffer,
+  require: (request) => {
     if (request === "electron") return {
-      dialog: { showMessageBox: async (...args) => { dialogs.push(args.at(-1)); return { response: answers.shift() ?? 2 }; } },
       shell: { openExternal: async (url) => settings.push(url) },
     };
+    if (request === "./hdr-prompt") return { showHdrPrompt: async (_window, prompt) => {
+      dialogs.push(prompt); return answers.shift() ?? prompt.cancelId;
+    } };
     if (request === "./windows-hdr") return { windowsHdr: async (_handle, target) => {
       queries.push(target);
       return displays.shift() ?? null;
     } };
-  }
-  return originalLoad.call(this, request, parent, isMain);
-};
-const { movieHdr, prepareHdrPlayback } = require(hdrPath);
-Module._load = originalLoad;
+    return require(request);
+  },
+}, { filename: hdrPath });
+const { movieHdr, prepareHdrPlayback } = windowsModule.exports;
 
 const off = { name: "HDR monitor", target: "123:0:1", supported: true, enabled: false };
 const on = { ...off, enabled: true };
@@ -65,19 +67,19 @@ test("HDR playback decisions", async (t) => {
       assert.deepEqual(settings, []);
     }
   });
-  await t.test("enables exactly the target shown in the prompt and checks the result", { skip: process.platform !== "win32" }, async () => {
+  await t.test("enables exactly the target shown in the prompt and checks the result", async () => {
     reset([off, on], [0]);
     assert.equal(await prepareHdrPlayback("Film.HDR.mkv", null, window), true);
     assert.deepEqual(queries, [undefined, off.target]);
     assert.deepEqual(settings, []);
   });
-  await t.test("a failed enable offers a fallback and respects cancellation", { skip: process.platform !== "win32" }, async () => {
+  await t.test("a failed enable offers a fallback and respects cancellation", async () => {
     reset([off, null], [0, 2]);
     assert.equal(await prepareHdrPlayback("Film.HDR.mkv", null, window), false);
     assert.match(dialogs[1].message, /didn't confirm/);
     assert.deepEqual(settings, []);
   });
-  await t.test("unknown or unsupported displays offer settings and wait for the user before playing", { skip: process.platform !== "win32" }, async () => {
+  await t.test("unknown or unsupported displays offer settings and wait for the user before playing", async () => {
     for (const status of [null, { ...off, supported: false }]) {
       reset([status], [0, 1]);
       assert.equal(await prepareHdrPlayback("Film.HDR.mkv", null, window), false);
@@ -134,15 +136,15 @@ function macFixture({ version = "24.0.0", failOpen = false } = {}) {
     exports: module.exports, module, process: { platform: "darwin" },
     require: (request) => {
       if (request === "electron") return {
-        dialog: { showMessageBox: (...args) => {
-          prompts.push(args.at(-1));
-          return new Promise((resolve) => pending.push((response) => resolve({ response })));
-        } },
         shell: { openExternal: async (url) => {
           links.push(url);
           if (failOpen) throw new Error("Cannot open settings");
         } },
       };
+      if (request === "./hdr-prompt") return { showHdrPrompt: (_window, prompt) => {
+        prompts.push(prompt);
+        return new Promise((resolve) => pending.push(resolve));
+      } };
       if (request === "node:os") return { release: () => version };
       if (request === "./windows-hdr") return { windowsHdr: () => { throw new Error("Mac must not query Windows HDR"); } };
       throw new Error(`Unexpected Mac dependency: ${request}`);

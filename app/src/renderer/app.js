@@ -1387,7 +1387,10 @@ async function confirmDeleteMovie() {
 }
 
 /* Playback & Stream URL Copy */
+let playbackLaunchInFlight = false;
 async function playMovie(movie, btnEl) {
+  if (playbackLaunchInFlight) return;
+  playbackLaunchInFlight = true;
   const label = movie._parsed ? movie._parsed.title : movie.name;
   if (btnEl) btnEl.classList.add("launching");
   showToast(`${isLocalMovie(movie) ? "Opening local file" : "Checking Drive"} & launching ${hasMpv ? "mpv" : "player"} for ${label}…`, "info");
@@ -1426,6 +1429,7 @@ async function playMovie(movie, btnEl) {
   } catch (err) {
     showToast(err.message || "Failed to launch player", "err");
   } finally {
+    playbackLaunchInFlight = false;
     if (btnEl) setTimeout(() => btnEl.classList.remove("launching"), 600);
   }
 }
@@ -2259,6 +2263,7 @@ $("startCopyBtn").addEventListener("click", async () => {
 
 /* Keyboard Shortcuts */
 document.addEventListener("keydown", (e) => {
+  if ($("hdrDialog").open) return;
   const tag = document.activeElement ? document.activeElement.tagName : "";
   const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   const editModalOpen = $("editModalBackdrop").classList.contains("open");
@@ -2468,6 +2473,7 @@ if (gwatch && typeof gwatch.onUpdateState === "function") {
 /* Native App Menu & Tray Actions */
 if (gwatch && typeof gwatch.onMenuAction === "function") {
   gwatch.onMenuAction((action) => {
+    if ($("hdrDialog").open) return;
     if (action === "refresh") {
       loadLibrary(true);
     } else if (action === "add-url") {

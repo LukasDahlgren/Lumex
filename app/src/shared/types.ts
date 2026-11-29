@@ -323,7 +323,24 @@ export interface UpdateState {
   manual?: boolean;
 }
 
+export interface HdrPromptOptions {
+  type: "info" | "warning";
+  title: string;
+  message: string;
+  detail: string;
+  format: string;
+  buttons: string[];
+  defaultId: number;
+  cancelId: number;
+}
+
+export interface HdrPrompt extends HdrPromptOptions {
+  id: string;
+}
+
 export interface GWatchBridge {
+  onHdrPrompt: (cb: (prompt: HdrPrompt) => void) => () => void;
+  respondHdrPrompt: (id: string, choice: number) => void;
   getPreferences: () => Promise<Preferences>;
   setPreferences: (patch: Preferences, seed?: boolean) => Promise<Preferences>;
   getCloudState: () => Promise<{ preferences: Preferences; progress: Record<string, MovieProgress>; history: WatchHistoryItem[]; sync: SyncStatus }>;

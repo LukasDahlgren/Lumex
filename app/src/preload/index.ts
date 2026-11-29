@@ -3,12 +3,19 @@ import type {
   AddLocalMoviesRequest,
   CopyUrlRequest,
   GWatchBridge,
+  HdrPrompt,
   RenameRequest,
   UpdateState,
   UploadFilesRequest,
 } from "../shared/types";
 
 const api: GWatchBridge = {
+  onHdrPrompt: (cb) => {
+    const handler = (_event: IpcRendererEvent, prompt: HdrPrompt) => cb(prompt);
+    ipcRenderer.on("gwatch:hdr-prompt", handler);
+    return () => ipcRenderer.removeListener("gwatch:hdr-prompt", handler);
+  },
+  respondHdrPrompt: (id, choice) => ipcRenderer.send("gwatch:hdr-prompt-response", id, choice),
   getPreferences: () => ipcRenderer.invoke("gwatch:getPreferences"),
   setPreferences: (patch, seed) => ipcRenderer.invoke("gwatch:setPreferences", patch, seed),
   getCloudState: () => ipcRenderer.invoke("gwatch:getCloudState"),

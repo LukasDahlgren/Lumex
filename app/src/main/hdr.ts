@@ -1,7 +1,8 @@
-import { dialog, shell, type BrowserWindow, type MessageBoxOptions } from "electron";
+import { shell, type BrowserWindow } from "electron";
 import { release } from "node:os";
-import type { MediaMeta } from "../shared/types";
+import type { HdrPromptOptions, MediaMeta } from "../shared/types";
 import { windowsHdr } from "./windows-hdr";
+import { showHdrPrompt } from "./hdr-prompt";
 
 export function movieHdr(name: string, meta?: MediaMeta | null): string | null {
   if (meta?.hdr) return meta.hdr === "SDR" ? null : meta.hdr;
@@ -16,16 +17,12 @@ export function movieHdr(name: string, meta?: MediaMeta | null): string | null {
 export async function prepareHdrPlayback(name: string, meta: MediaMeta | null | undefined, window: BrowserWindow | null): Promise<boolean> {
   const format = movieHdr(name, meta);
   if (!format) return true;
-  const ask = async (options: MessageBoxOptions) => {
-    const response = window && !window.isDestroyed()
-      ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
-    return response.response;
-  };
+  const ask = (options: Omit<HdrPromptOptions, "format">) => showHdrPrompt(window, { ...options, format });
   if (process.platform === "darwin") {
     const choice = await ask({
       type: "info", title: "HDR movie", message: "Check HDR before watching",
       detail: `This movie is tagged ${format}. For an external HDR display, enable High Dynamic Range in System Settings > Displays for the screen you'll watch on. Compatible built-in displays handle HDR automatically with a supported player.`,
-      buttons: ["Open Displays settings", "Play movie", "Cancel"], defaultId: 0, cancelId: 2, noLink: true,
+      buttons: ["Open Displays settings", "Play movie", "Cancel"], defaultId: 0, cancelId: 2,
     });
     if (choice === 2) return false;
     if (choice === 1) return true;
@@ -40,7 +37,7 @@ export async function prepareHdrPlayback(name: string, meta: MediaMeta | null | 
       detail: opened
         ? "Check HDR for your playback display in Displays settings, then start the movie when you're ready."
         : "GWatch couldn't open Displays settings. Open System Settings (or System Preferences) > Displays manually and check HDR for your playback display before starting the movie.",
-      buttons: ["Play movie", "Cancel"], defaultId: 0, cancelId: 1, noLink: true,
+      buttons: ["Play movie", "Cancel"], defaultId: 0, cancelId: 1,
     })) === 0;
   }
   const handle = window && !window.isDestroyed() ? window.getNativeWindowHandle() : Buffer.alloc(8);
@@ -57,7 +54,7 @@ export async function prepareHdrPlayback(name: string, meta: MediaMeta | null | 
     type: "info", title: "HDR movie", message: canEnable ? "Turn on HDR for this movie?" : "Check HDR before watching",
     detail: detail + (status ? "\n\nThis is the display containing GWatch. If mpv opens on another display, check HDR there too." : ""),
     buttons: [canEnable ? "Enable HDR & play" : process.platform === "win32" ? "Open display settings" : "Play movie", "Play anyway", "Cancel"],
-    defaultId: 0, cancelId: 2, noLink: true,
+    defaultId: 0, cancelId: 2,
   });
   if (choice === 2) return false;
   if (choice === 1 || process.platform !== "win32") return true;
@@ -67,7 +64,7 @@ export async function prepareHdrPlayback(name: string, meta: MediaMeta | null | 
     const fallback = await ask({
       type: "warning", title: "HDR couldn't be enabled", message: "Windows didn't confirm that HDR is on.",
       detail: "You can enable HDR in Windows display settings, or continue with the player's tone mapping.",
-      buttons: ["Open display settings", "Play anyway", "Cancel"], defaultId: 0, cancelId: 2, noLink: true,
+      buttons: ["Open display settings", "Play anyway", "Cancel"], defaultId: 0, cancelId: 2,
     });
     if (fallback === 2) return false;
     if (fallback === 1) return true;
@@ -76,5 +73,5 @@ export async function prepareHdrPlayback(name: string, meta: MediaMeta | null | 
   // Let the user finish changing settings before launching the player.
   return (await ask({ type: "info", title: "HDR movie", message: "Ready to play?",
     detail: "Enable HDR for your playback display in Windows settings, then start the movie.",
-    buttons: ["Play movie", "Cancel"], defaultId: 0, cancelId: 1, noLink: true })) === 0;
+    buttons: ["Play movie", "Cancel"], defaultId: 0, cancelId: 1 })) === 0;
 }
