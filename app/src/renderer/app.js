@@ -1393,6 +1393,10 @@ async function playMovie(movie, btnEl) {
   showToast(`${isLocalMovie(movie) ? "Opening local file" : "Checking Drive"} & launching ${hasMpv ? "mpv" : "player"} for ${label}…`, "info");
   try {
     const data = await gwatch.playMovie(movie.path);
+    if (data && data.cancelled) {
+      showToast("Playback cancelled", "info");
+      return;
+    }
     if (!data || !data.ok) {
       if (data && data.missing) {
         if (isLocalMovie(movie)) movie.missingOnDisk = true;

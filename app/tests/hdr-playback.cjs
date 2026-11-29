@@ -1,0 +1,199 @@
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const fs = require("node:fs");
+const Module = require("node:module");
+const vm = require("node:vm");
+const { test } = require("node:test");
+
+const distRoot = path.resolve(__dirname, "../dist");
+const queries = [];
+const dialogs = [];
+const settings = [];
+let answers = [];
+let displays = [];
+const hdrPath = path.join(distRoot, "main/hdr.js");
+const originalLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (parent?.filename === hdrPath) {
+    if (request === "electron") return {
+      dialog: { showMessageBox: async (...args) => { dialogs.push(args.at(-1)); return { response: answers.shift() ?? 2 }; } },
+      shell: { openExternal: async (url) => settings.push(url) },
+    };
+    if (request === "./windows-hdr") return { windowsHdr: async (_handle, target) => {
+      queries.push(target);
+      return displays.shift() ?? null;
+    } };
+  }
+  return originalLoad.call(this, request, parent, isMain);
+};
+const { movieHdr, prepareHdrPlayback } = require(hdrPath);
+Module._load = originalLoad;
+
+const off = { name: "HDR monitor", target: "123:0:1", supported: true, enabled: false };
+const on = { ...off, enabled: true };
+const window = { isDestroyed: () => false, getNativeWindowHandle: () => Buffer.alloc(8) };
+function reset(nextDisplays = [], nextAnswers = []) {
+  queries.length = dialogs.length = settings.length = 0;
+  displays = [...nextDisplays]; answers = [...nextAnswers];
+}
+
+test("HDR playback decisions", async (t) => {
+  await t.test("uses probe metadata first and recognizes HDR release tags without treating 4K or 10-bit as HDR", () => {
+    assert.equal(movieHdr("Film.HDR.mkv", { hdr: "SDR" }), null);
+    assert.equal(movieHdr("Film.mkv", { hdr: "Dolby Vision" }), "Dolby Vision");
+    for (const tag of ["HDR", "HDR10", "HDR10+", "HLG", "DV", "DoVi", "Dolby.Vision"]) {
+      assert.equal(movieHdr(`Film.2026.${tag}.mkv`), tag.replace(".", " "));
+    }
+    for (const filename of ["Film.2160p.10bit.mkv", "Adventure.mkv", "Film.SDR.mkv"]) assert.equal(movieHdr(filename), null);
+  });
+  await t.test("SDR and already-enabled HDR start without a reminder or a settings change", async () => {
+    reset();
+    assert.equal(await prepareHdrPlayback("Film.HDR.mkv", { hdr: "SDR" }, window), true);
+    assert.equal(queries.length, 0);
+    reset([on]);
+    assert.equal(await prepareHdrPlayback("Film.mkv", { hdr: "HDR10" }, window), true);
+    assert.deepEqual(queries, [undefined]);
+    assert.equal(dialogs.length, 0);
+  });
+  await t.test("cancel and play anyway never change HDR", async () => {
+    for (const [answer, expected] of [[2, false], [1, true]]) {
+      reset([off], [answer]);
+      assert.equal(await prepareHdrPlayback("Film.HDR.mkv", null, window), expected);
+      assert.deepEqual(queries, [undefined]);
+      assert.match(dialogs[0].detail, /HDR monitor/);
+      assert.match(dialogs[0].detail, /another display/);
+      assert.deepEqual(settings, []);
+    }
+  });
+  await t.test("enables exactly the target shown in the prompt and checks the result", { skip: process.platform !== "win32" }, async () => {
+    reset([off, on], [0]);
+    assert.equal(await prepareHdrPlayback("Film.HDR.mkv", null, window), true);
+    assert.deepEqual(queries, [undefined, off.target]);
+    assert.deepEqual(settings, []);
+  });
+  await t.test("a failed enable offers a fallback and respects cancellation", { skip: process.platform !== "win32" }, async () => {
+    reset([off, null], [0, 2]);
+    assert.equal(await prepareHdrPlayback("Film.HDR.mkv", null, window), false);
+    assert.match(dialogs[1].message, /didn't confirm/);
+    assert.deepEqual(settings, []);
+  });
+  await t.test("unknown or unsupported displays offer settings and wait for the user before playing", { skip: process.platform !== "win32" }, async () => {
+    for (const status of [null, { ...off, supported: false }]) {
+      reset([status], [0, 1]);
+      assert.equal(await prepareHdrPlayback("Film.HDR.mkv", null, window), false);
+      assert.equal(dialogs[0].buttons[0], "Open display settings");
+      assert.deepEqual(settings, ["ms-settings:display"]);
+      assert.deepEqual(queries, [undefined]);
+    }
+    reset([null], [0, 0]);
+    assert.equal(await prepareHdrPlayback("Film.HDR.mkv", null, window), true);
+  });
+});
+
+test("Drive playback checks HDR before starting a stream or player and respects cancellation", async () => {
+  const handlers = new Map();
+  const events = [];
+  let allowPlayback = false;
+  const item = { Path: "Film.mkv", Name: "Film.mkv", Size: 100, ModTime: "v1" };
+  const file = { path: item.Path, name: item.Name, meta: { hdr: "HDR10" }, isVideo: true };
+  const mocks = {
+    electron: { ipcMain: { handle: (name, handler) => handlers.set(name, handler) } },
+    "./config": { getResolvedBins: () => ({ mpv: "fixture-player" }) },
+    "./store": { getLocalLibraryEntry: () => null, upsertLibraryItem: () => item, getOverride: () => null },
+    "./rclone": {
+      verifyRemoteFile: async () => ({ status: "ok", info: item }),
+      ensureStreamServer: async () => { events.push("stream"); return { ok: true, url: "http://fixture/movie" }; },
+    },
+    "./media": { buildLibraryFilePayload: () => ({ file }) },
+    "./hdr": { prepareHdrPlayback: async (name, meta) => {
+      events.push("hdr"); assert.equal(name, item.Name); assert.equal(meta.hdr, "HDR10"); return allowPlayback;
+    } },
+    "./player": { launchPlayer: async () => { events.push("player"); return { ok: true }; } },
+  };
+  const filename = path.join(distRoot, "main/ipc.js");
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  instance.require = (request) => request in mocks ? mocks[request]
+    : request.startsWith(".") ? {} : require(request);
+  instance._compile(fs.readFileSync(filename, "utf8"), filename);
+  instance.exports.registerIpcHandlers(() => window, () => {});
+  const play = handlers.get("gwatch:playMovie");
+  assert.equal((await play(null, item.Path)).cancelled, true);
+  assert.deepEqual(events, ["hdr"]);
+  events.length = 0; allowPlayback = true;
+  assert.equal((await play(null, item.Path)).ok, true);
+  assert.deepEqual(events, ["hdr", "stream", "player"]);
+});
+
+function macFixture({ version = "24.0.0", failOpen = false } = {}) {
+  const prompts = [];
+  const links = [];
+  const pending = [];
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(hdrPath, "utf8"), {
+    exports: module.exports, module, process: { platform: "darwin" },
+    require: (request) => {
+      if (request === "electron") return {
+        dialog: { showMessageBox: (...args) => {
+          prompts.push(args.at(-1));
+          return new Promise((resolve) => pending.push((response) => resolve({ response })));
+        } },
+        shell: { openExternal: async (url) => {
+          links.push(url);
+          if (failOpen) throw new Error("Cannot open settings");
+        } },
+      };
+      if (request === "node:os") return { release: () => version };
+      if (request === "./windows-hdr") return { windowsHdr: () => { throw new Error("Mac must not query Windows HDR"); } };
+      throw new Error(`Unexpected Mac dependency: ${request}`);
+    },
+  }, { filename: hdrPath });
+  return { prepare: module.exports.prepareHdrPlayback, prompts, links, answer: (choice) => pending.shift()(choice) };
+}
+
+test("Mac reminder opens Displays and waits for explicit playback confirmation", async () => {
+  const fixture = macFixture();
+  let settled = false;
+  const result = fixture.prepare("Film.mkv", { hdr: "HDR10" }, window).then((value) => { settled = true; return value; });
+  assert.equal(fixture.prompts[0].buttons[0], "Open Displays settings");
+  assert.match(fixture.prompts[0].detail, /external HDR display/);
+  fixture.answer(0);
+  await new Promise(setImmediate);
+  assert.deepEqual(fixture.links, ["x-apple.systempreferences:com.apple.Displays-Settings.extension"]);
+  assert.equal(fixture.prompts[1].message, "Ready to play?");
+  assert.equal(settled, false, "Opening settings must not start playback");
+  fixture.answer(0);
+  assert.equal(await result, true);
+});
+
+test("Mac SDR bypasses the reminder; Play and Cancel do not open settings", async () => {
+  const fixture = macFixture();
+  assert.equal(await fixture.prepare("Film.HDR.mkv", { hdr: "SDR" }, null), true);
+  assert.equal(fixture.prompts.length, 0);
+  for (const [choice, expected] of [[1, true], [2, false]]) {
+    const result = fixture.prepare("Film.HDR.mkv", null, window);
+    fixture.answer(choice);
+    assert.equal(await result, expected);
+  }
+  assert.deepEqual(fixture.links, []);
+});
+
+test("Mac supports older Displays preferences and cancellation after opening settings", async () => {
+  const fixture = macFixture({ version: "21.6.0" });
+  const result = fixture.prepare("Film.DV.mkv", null, window);
+  fixture.answer(0);
+  await new Promise(setImmediate);
+  assert.deepEqual(fixture.links, ["x-apple.systempreferences:com.apple.preference.displays"]);
+  fixture.answer(1);
+  assert.equal(await result, false);
+});
+
+test("Mac settings launch failure gives manual instructions and still allows cancellation", async () => {
+  const fixture = macFixture({ failOpen: true });
+  const result = fixture.prepare("Film.HDR.mkv", null, window);
+  fixture.answer(0);
+  await new Promise(setImmediate);
+  assert.match(fixture.prompts[1].detail, /couldn't open Displays settings/);
+  fixture.answer(1);
+  assert.equal(await result, false);
+});

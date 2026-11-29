@@ -59,6 +59,7 @@ import {
   searchPosters,
 } from "./media";
 import { launchPlayer } from "./player";
+import { prepareHdrPlayback } from "./hdr";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, setPreferences, syncNow } from "./cloud-sync";
 import type { Preferences } from "../shared/types";
 import {
@@ -379,14 +380,6 @@ export function registerIpcHandlers(
         const refreshed = upsertLocalLibraryItem(localEntry.localPath);
         const current = refreshed ? refreshed.item : localEntry;
 
-        const launched = await launchPlayer(current.localPath, cleanPath, getOverride(cleanPath)?.title || current.name);
-        if (!launched.ok) {
-          return {
-            ok: false,
-            error: launched.error || "Failed to launch media player",
-          };
-        }
-
         const { file } = buildLibraryFilePayload(
           {
             Path: current.path,
@@ -401,6 +394,12 @@ export function registerIpcHandlers(
             missingOnDisk: false,
           },
         );
+
+        if (!await prepareHdrPlayback(current.name, file.meta, getMainWindow())) return { ok: false, cancelled: true };
+        const launched = await launchPlayer(current.localPath, cleanPath, getOverride(cleanPath)?.title || current.name);
+        if (!launched.ok) {
+          return { ok: false, error: launched.error || "Failed to launch media player" };
+        }
 
         let probing = false;
         if (file.isVideo && file.meta === null && bins.ffprobe) {
@@ -439,6 +438,9 @@ export function registerIpcHandlers(
         mimeType: check.info.MimeType,
       });
 
+      const { file } = buildLibraryFilePayload(updatedItem);
+      if (!await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow())) return { ok: false, cancelled: true };
+
       const serve = await ensureStreamServer(cleanPath, 60);
       if (!serve.ok || !serve.url) {
         return {
@@ -456,7 +458,6 @@ export function registerIpcHandlers(
         };
       }
 
-      const { file } = buildLibraryFilePayload(updatedItem);
       let probing = false;
       if (file.isVideo && file.meta === null && bins.ffprobe) {
         scheduleProbe(file.cacheKey, cleanPath);

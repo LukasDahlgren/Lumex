@@ -199,6 +199,7 @@ export interface TransferJob {
 
 export interface PlayResponse {
   ok: boolean;
+  cancelled?: boolean;
   url?: string;
   streamBase?: string;
   file?: LibraryFilePayload;

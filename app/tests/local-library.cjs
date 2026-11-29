@@ -34,6 +34,8 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
 
   const handlers = new Map();
   const played = [];
+  let allowPlayback = true;
+  const hdrChecks = [];
   const trashed = [];
   const forbidden = () => { throw new Error("Unexpected Drive/transfer operation"); };
   const electron = {
@@ -48,6 +50,7 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
     "./jobs": new Proxy({}, { get: () => forbidden }),
     "./updater": {},
     "./player": { launchPlayer: (filename) => { played.push(filename); return { ok: true }; } },
+    "./hdr": { prepareHdrPlayback: (name, meta) => { hdrChecks.push({ name, meta }); return allowPlayback; } },
   };
   const originalLoad = Module._load;
   Module._load = function (request, parent, isMain) {
@@ -85,9 +88,15 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
     });
 
     await t.test("plays the original local path and rejects Drive stream creation", async () => {
+      allowPlayback = false;
+      const cancelled = await invoke("playMovie", movie.path);
+      assert.equal(cancelled.cancelled, true);
+      assert.deepEqual(played, []);
+      allowPlayback = true;
       const playback = await invoke("playMovie", movie.path);
       assert.equal(playback.ok, true);
       assert.deepEqual(played, [moviePath]);
+      assert.equal(hdrChecks.at(-1).name, movie.name);
       assert.equal(playback.file.source, "local");
       assert.equal((await invoke("ensureStream", movie.path)).ok, false);
     });
