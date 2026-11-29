@@ -369,9 +369,9 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
   }
   args.push(
     "--drive-chunk-size",
-    "128M",
+    "64M",
     "--buffer-size",
-    "128M",
+    "256M",
     "--stats",
     "2s",
     "--rc",
@@ -512,7 +512,7 @@ async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promi
     "--drive-chunk-size",
     "128M",
     "--buffer-size",
-    "128M",
+    "256M",
     "--stats",
     "2s",
     "--rc",
