@@ -121,7 +121,7 @@ export interface LaunchPlayerResult {
   error?: string;
 }
 
-function trackPlayback(player: Player, relPath: string | undefined, title: string | undefined, start: number, started: number, mode: string): Promise<void> {
+function trackPlayback(player: Player, relPath: string | undefined, title: string | undefined, start: number, started: number, mode: string, onLoaded: () => void): Promise<void> {
   let session: string | null = null;
   player.playback = { id: randomUUID(), path: relPath || "", title: title || relPath || "Movie", status: "opening", positionSec: start, durationSec: null, controllable: false };
   return new Promise((resolve, reject) => {
@@ -131,6 +131,7 @@ function trackPlayback(player: Player, relPath: string | undefined, title: strin
       ready: () => { clearTimeout(timer); resolve(); },
       loaded: () => {
         console.info(`[playback] mpv ${mode} file loaded in ${Math.round(performance.now() - started)}ms`);
+        onLoaded();
         if (relPath) session = recordPlayback(relPath, title || relPath, start);
       },
       progress: (position, duration, ended) => {
@@ -148,10 +149,16 @@ function trackPlayback(player: Player, relPath: string | undefined, title: strin
   });
 }
 
-export async function launchPlayer(url: string, relPath?: string, title?: string): Promise<LaunchPlayerResult> {
+export async function launchPlayer(url: string, relPath?: string, title?: string, onLoaded?: () => void): Promise<LaunchPlayerResult> {
   const mpvBin = getResolvedBins().mpv;
   if (!mpvBin) return { ok: false, error: "mpv was not found. Install mpv or place mpv.exe in the app folder." };
   const started = performance.now();
+  let notifiedLoaded = false;
+  const notifyLoaded = () => {
+    if (notifiedLoaded) return;
+    notifiedLoaded = true;
+    try { onLoaded?.(); } catch { /* Window changes must not interrupt playback. */ }
+  };
   try {
     const previous = relPath ? getProgress(relPath) : null;
     const start = previous && !previous.watched && previous.positionSec > 5 ? previous.positionSec : 0;
@@ -162,7 +169,7 @@ export async function launchPlayer(url: string, relPath?: string, title?: string
       preparedPlayer = null;
       activePlayers.add(spare);
       try {
-        await trackPlayback(spare, relPath, title, start, started, "preloaded");
+        await trackPlayback(spare, relPath, title, start, started, "preloaded", notifyLoaded);
         await sendMpvCommand(spare.socketPath, ["set_property", "options/start", String(start)], 750, spare.abort.signal);
         await sendMpvCommand(spare.socketPath, ["loadfile", url, "replace"], 750, spare.abort.signal);
         console.info(`[playback] preloaded mpv handoff in ${Math.round(performance.now() - started)}ms`);
@@ -180,9 +187,11 @@ export async function launchPlayer(url: string, relPath?: string, title?: string
     activePlayers.add(player);
     if (supportsIpc) {
       // Cold starts must not wait for IPC; observation keeps retrying independently.
-      void trackPlayback(player, relPath, title, start, started, "cold").catch(() => {});
+      void trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded).catch(() => {});
     } else {
       player.playback = { id: randomUUID(), path: relPath || "", title: title || relPath || "Movie", status: "playing", positionSec: 0, durationSec: null, controllable: false };
+      // IINA has no mpv IPC load event; hand over the window after a successful spawn.
+      notifyLoaded();
       if (relPath) recordPlayback(relPath, title || relPath, 0);
     }
     console.info(`[playback] cold mpv launch in ${Math.round(performance.now() - started)}ms`);

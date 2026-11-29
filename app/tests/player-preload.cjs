@@ -118,7 +118,8 @@ test("hidden preload is reused once, resumes and records playback, and replenish
   assert.equal(f.player.hasActivePlayers(), false);
   assert.deepEqual(f.records, []);
   await f.ready(spare);
-  const result = await f.player.launchPlayer("http://localhost/movie?x=a&y=b", "Film.mkv", "Film");
+  let loaded = 0;
+  const result = await f.player.launchPlayer("http://localhost/movie?x=a&y=b", "Film.mkv", "Film", () => loaded++);
   assert.equal(result.pid, spare.pid);
   assert.equal(result.ok, true);
   assert.equal(f.player.hasActivePlayers(), true);
@@ -127,6 +128,7 @@ test("hidden preload is reused once, resumes and records playback, and replenish
   ]);
   assert.equal(f.processes.length, 2);
   await until(() => f.records.length === 1 && f.saves.length > 0);
+  assert.equal(loaded, 1, "file-loaded and playback-time must only notify the window once");
   assert.deepEqual(f.records[0], ["Film.mkv", "Film", 42]);
   assert.equal(f.saves[0][2], 42);
   f.player.stopPlayerPreload();
@@ -151,11 +153,13 @@ test("a dead spare falls back to a fresh process and prepares a replacement", { 
 test("failed handoff kills only the claimed spare before cold fallback", { timeout: 10000 }, async (t) => {
   const f = fixture(t, { rejectLoad: true });
   f.player.preloadPlayer(); await f.ready(f.processes[0]);
-  const result = await f.player.launchPlayer("Film.mkv", "Film.mkv");
+  let loaded = 0;
+  const result = await f.player.launchPlayer("Film.mkv", "Film.mkv", "Film", () => loaded++);
   assert.equal(result.ok, true);
   assert.equal(f.processes[0].killed, true);
   assert.equal(result.pid, f.processes[1].pid);
   assert.deepEqual(f.records, [], "a rejected load must not create history");
+  assert.equal(loaded, 0, "a failed load must not minimize the app");
 });
 
 test("Play during preparation launches immediately without waiting for preload IPC", { timeout: 10000 }, async (t) => {

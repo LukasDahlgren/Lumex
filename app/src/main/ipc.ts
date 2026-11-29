@@ -377,6 +377,11 @@ export function registerIpcHandlers(
         return { ok: false, error: "Invalid path" };
       }
 
+      const playbackWindow = getMainWindow();
+      const onPlayerLoaded = () => {
+        if (playbackWindow && !playbackWindow.isDestroyed()) playbackWindow.minimize();
+      };
+
       const bins = getResolvedBins();
       if (!bins.mpv) {
         return {
@@ -424,7 +429,7 @@ export function registerIpcHandlers(
         const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow());
         timing("HDR preparation (including any user prompt)");
         if (!ready) return { ok: false, cancelled: true };
-        const launched = await launchPlayer(current.localPath, cleanPath, getOverride(cleanPath)?.title || current.name);
+        const launched = await launchPlayer(current.localPath, cleanPath, getOverride(cleanPath)?.title || current.name, onPlayerLoaded);
         timing("player launch");
         if (!launched.ok) {
           return { ok: false, error: launched.error || "Failed to launch media player" };
@@ -483,7 +488,7 @@ export function registerIpcHandlers(
       }
 
       const url = serve.url;
-      const launched = await launchPlayer(url, cleanPath, getOverride(cleanPath)?.title || updatedItem.Name);
+      const launched = await launchPlayer(url, cleanPath, getOverride(cleanPath)?.title || updatedItem.Name, onPlayerLoaded);
       timing("player launch");
       if (!launched.ok) {
         return {

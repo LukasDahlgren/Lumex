@@ -18,6 +18,10 @@ const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 let cachedGhToken: string | null | undefined = undefined;
 
+function isMissingUpdateMetadata(err: unknown): boolean {
+  return (err as { code?: string } | null)?.code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND";
+}
+
 function cleanErrorMessage(raw: unknown): string {
   const text = raw instanceof Error ? raw.message : String(raw || "Update check failed.");
   if (text.includes("404") && text.includes("releases.atom")) {
@@ -172,71 +176,76 @@ function isNewerVersion(candidate: string, current: string): boolean {
   return false;
 }
 
-async function checkGithubReleaseFallback(manual: boolean): Promise<UpdateState> {
-  try {
-    const token = await resolveGithubToken(manual);
-    const headers: Record<string, string> = {
-      Accept: "application/vnd.github+json",
-      "User-Agent": `GWatch/${app.getVersion()}`,
-    };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-    const res = await fetch(
-      `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`,
-      {
-        headers,
-        signal: AbortSignal.timeout(10_000),
-      },
-    );
-    if (res.status === 404) {
-      return setState({
-        status: "not-available",
-        latestVersion: app.getVersion(),
-        percent: null,
-        releaseUrl: RELEASES_LATEST_URL,
-        message: token
-          ? "No published GitHub releases found yet."
-          : "Private repo requires 'gh auth login' or a github-token file.",
-        manual,
-      });
-    }
-    if (!res.ok) {
-      throw new Error(`GitHub API returned HTTP ${res.status}`);
-    }
-    const data = (await res.json()) as { tag_name?: string; html_url?: string };
-    const tag = String(data.tag_name || "").trim();
-    const latest = tag.replace(/^v/i, "");
-    const releaseUrl = data.html_url || releaseUrlForVersion(latest);
+function upToDate(manual: boolean): UpdateState {
+  return setState({
+    status: "not-available",
+    latestVersion: app.getVersion(),
+    percent: null,
+    releaseUrl: releaseUrlForVersion(app.getVersion()),
+    message: `GWatch v${app.getVersion()} is up to date.`,
+    manual,
+  });
+}
 
-    if (latest && isNewerVersion(latest, app.getVersion())) {
-      return setState({
-        status: "available",
-        latestVersion: latest,
-        percent: null,
-        canAutoInstall: false,
-        releaseUrl,
-        message: `Version ${latest} is available on GitHub Releases.`,
-        manual,
-      });
-    }
-
-    return setState({
-      status: "not-available",
-      latestVersion: latest || app.getVersion(),
-      percent: null,
-      releaseUrl,
-      message: `GWatch v${app.getVersion()} is up to date.`,
-      manual,
-    });
-  } catch (err) {
-    return setState({
-      status: "error",
-      percent: null,
-      message: cleanErrorMessage(err),
-      manual,
-    });
+// null means a newer Windows update is published and ready for electron-updater.
+async function checkPublishedRelease(manual: boolean): Promise<UpdateState | null> {
+  const token = await resolveGithubToken(manual);
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": `GWatch/${app.getVersion()}`,
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
+  const res = await fetch(
+    `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`,
+    {
+      headers,
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (res.status === 404) {
+    throw new Error(token
+      ? "No published GitHub release could be found or accessed."
+      : "Private repo requires 'gh auth login' or a github-token file.");
+  }
+  if (!res.ok) {
+    throw new Error(`GitHub API returned HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as {
+    tag_name?: string;
+    html_url?: string;
+    assets?: { name: string }[];
+  };
+  const tag = String(data.tag_name || "").trim();
+  const latest = tag.replace(/^v/i, "");
+  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(latest)) {
+    throw new Error("GitHub release has no valid version tag.");
+  }
+  const releaseUrl = data.html_url || releaseUrlForVersion(latest);
+
+  if (!isNewerVersion(latest, app.getVersion())) return upToDate(manual);
+
+  const assets = data.assets || [];
+  const hasDownload = assets.some(({ name }) => {
+    if (process.platform === "win32") return /-win-.*-setup\.exe$/i.test(name);
+    if (process.platform === "darwin") return /\.(dmg|zip)$/i.test(name);
+    return /\.AppImage$/i.test(name);
+  });
+  const hasWindowsMetadata = assets.some(({ name }) => name === "latest.yml");
+  // A release is created before Actions finishes uploading its platform builds.
+  if (!hasDownload || (canSelfInstall() && !hasWindowsMetadata)) return upToDate(manual);
+  if (canSelfInstall()) return null;
+
+  return setState({
+    status: "available",
+    latestVersion: latest,
+    percent: null,
+    canAutoInstall: false,
+    releaseUrl,
+    message: `Version ${latest} is available on GitHub Releases.`,
+    manual,
+  });
 }
 
 export function getUpdateState(): UpdateState {
@@ -324,6 +333,8 @@ export function initAutoUpdater(options: UpdaterOptions): void {
     });
 
     autoUpdater.on("error", (err: Error) => {
+      // A build still being published is not an update-check failure.
+      if (checkInFlight && isMissingUpdateMetadata(err)) return;
       setState({
         status: "error",
         percent: null,
@@ -368,14 +379,16 @@ export async function checkForUpdates(manual = false): Promise<UpdateState> {
       message: "Checking for updates...",
     });
 
-    if (!canSelfInstall()) {
-      return await checkGithubReleaseFallback(manual);
-    }
+    const releaseState = await checkPublishedRelease(manual);
+    if (releaseState) return releaseState;
 
     await configurePrivateFeedIfNeeded(manual);
     await autoUpdater.checkForUpdates();
     return getUpdateState();
   } catch (err) {
+    if (isMissingUpdateMetadata(err)) {
+      return upToDate(manual);
+    }
     return setState({
       status: "error",
       percent: null,

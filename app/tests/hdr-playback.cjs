@@ -96,6 +96,9 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   const handlers = new Map();
   const events = [];
   let allowPlayback = false;
+  let onPlayerLoaded;
+  let destroyed = false;
+  const playbackWindow = { ...window, isDestroyed: () => destroyed, minimize: () => events.push("minimize") };
   const item = { Path: "Film.mkv", Name: "Film.mkv", Size: 100, ModTime: "v1" };
   const file = { path: item.Path, name: item.Name, meta: { hdr: "HDR10" }, isVideo: true };
   const mocks = {
@@ -110,7 +113,7 @@ test("Drive playback checks HDR before starting a stream or player and respects 
     "./hdr": { prepareHdrPlayback: async (name, meta) => {
       events.push("hdr"); assert.equal(name, item.Name); assert.equal(meta.hdr, "HDR10"); return allowPlayback;
     } },
-    "./player": { launchPlayer: async () => { events.push("player"); return { ok: true }; } },
+    "./player": { launchPlayer: async (_url, _path, _title, onLoaded) => { onPlayerLoaded = onLoaded; events.push("player"); return { ok: true }; } },
   };
   const filename = path.join(distRoot, "main/ipc.js");
   const instance = new Module(filename, module);
@@ -118,13 +121,19 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   instance.require = (request) => request in mocks ? mocks[request]
     : request.startsWith(".") ? {} : require(request);
   instance._compile(fs.readFileSync(filename, "utf8"), filename);
-  instance.exports.registerIpcHandlers(() => window, () => {});
+  instance.exports.registerIpcHandlers(() => playbackWindow, () => {});
   const play = handlers.get("gwatch:playMovie");
   assert.equal((await play(null, item.Path)).cancelled, true);
   assert.deepEqual(events, ["hdr"]);
+  assert.equal(onPlayerLoaded, undefined);
   events.length = 0; allowPlayback = true;
   assert.equal((await play(null, item.Path)).ok, true);
   assert.deepEqual(events, ["hdr", "stream", "player"]);
+  onPlayerLoaded();
+  assert.deepEqual(events, ["hdr", "stream", "player", "minimize"], "minimize only after mpv confirms the movie loaded");
+  destroyed = true;
+  onPlayerLoaded();
+  assert.equal(events.filter((event) => event === "minimize").length, 1, "a closed GWatch window is ignored");
 });
 
 function macFixture({ version = "24.0.0", failOpen = false } = {}) {

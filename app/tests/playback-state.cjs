@@ -69,6 +69,16 @@ test("live sessions track opening, play, pause, rename, EOF and process exit", a
   assert.deepEqual(f.player.getActivePlayback(), []);
 });
 
+test("cold playback hands over the window once the movie loads, with window errors isolated", async (t) => {
+  const f = fixture(t);
+  let loaded = 0;
+  await f.player.launchPlayer("Film.mkv", "Film.mkv", "Film", () => { loaded++; throw new Error("Window closed"); });
+  assert.equal(loaded, 0, "spawning the process must not minimize before loading");
+  f.observers[0].loaded();
+  f.observers[0].loaded();
+  assert.equal(loaded, 1);
+});
+
 test("controls target only the selected live player and reject invalid or disconnected requests", async (t) => {
   const f = fixture(t);
   await f.player.launchPlayer("First.mkv", "First.mkv");
