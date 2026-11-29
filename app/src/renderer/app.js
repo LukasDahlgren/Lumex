@@ -957,11 +957,7 @@ function renderMovies() {
             ${posterHtml}
             <span class="playing-indicator" data-playing-label hidden></span>
             <div class="card-badges">${renderCardPills(m)}</div>
-            <div class="card-scrim">
-              <button class="card-play-btn" type="button" data-action="play" data-idx="${idx}" title="${playTitle}" aria-label="${playTitle}">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>
-              </button>
-            </div>
+            <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
             ${detailsOverlay}
           </div>
           <div class="card-meta">
@@ -1710,6 +1706,13 @@ function updatePlaybackIndicators() {
   $("movieList").querySelectorAll(".movie-card[data-idx], .movie-row[data-idx]").forEach((el) => {
     const movie = movies[Number(el.dataset.idx)];
     const item = activePlayback.slice().reverse().find((session) => session.path === movie?.path);
+    const opening = launchingMoviePath === movie?.path || item?.status === "opening";
+    el.classList.toggle("is-launching", opening);
+    for (const button of el.querySelectorAll(".card-play-btn, .btn-play")) {
+      button.classList.toggle("launching", opening);
+      button.disabled = opening;
+      button.setAttribute("aria-busy", String(opening));
+    }
     el.classList.toggle("is-playing", Boolean(item));
     const badge = el.querySelector("[data-playing-label]");
     if (badge) {
@@ -1739,27 +1742,8 @@ function renderMiniPlayer() {
   $("miniPlayerTitle").title = title;
   $("miniPlayerStatus").textContent = livePlaybackLabel(item);
   card.classList.toggle("is-paused", item.status === "paused");
-  const sessions = $("miniPlayerSessions");
-  sessions.hidden = activePlayback.length < 2;
-  const options = activePlayback.map((session) => `<option value="${escapeHtml(session.id)}">${escapeHtml(allMovies.find((movie) => movie.path === session.path)?._parsed?.title || session.title)}</option>`).join("");
-  if (sessions.innerHTML !== options) sessions.innerHTML = options;
-  sessions.value = item.id;
-  const seek = $("miniPlayerSeek");
-  if (!playbackSeeking && !playbackControlInFlight) {
-    seek.max = String(item.durationSec || 1);
-    seek.value = String(item.positionSec);
-  }
-  seek.disabled = !item.controllable || !item.durationSec || playbackControlInFlight;
-  seek.setAttribute("aria-valuetext", `${playbackTime(seek.value)} of ${item.durationSec ? playbackTime(item.durationSec) : "unknown duration"}`);
-  $("miniPlayerElapsed").textContent = playbackTime(playbackSeeking ? seek.value : item.positionSec);
+  $("miniPlayerElapsed").textContent = playbackTime(item.positionSec);
   $("miniPlayerDuration").textContent = item.durationSec ? playbackTime(item.durationSec) : "--:--";
-  const pause = $("miniPlayerPause");
-  const label = item.status === "paused" ? "Resume" : "Pause";
-  pause.title = label;
-  pause.setAttribute("aria-label", label);
-  pause.innerHTML = item.status === "paused" ? ICONS.play : `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>`;
-  pause.disabled = !item.controllable || playbackControlInFlight;
-  $("miniPlayerStop").disabled = !item.controllable || playbackControlInFlight;
 }
 
 async function refreshPlayback() {
@@ -1789,30 +1773,23 @@ async function sendPlaybackControl(action, positionSec) {
   finally { playbackControlInFlight = false; await refreshPlayback(); }
 }
 
-$("miniPlayerPause").addEventListener("click", () => sendPlaybackControl("toggle-pause"));
-$("miniPlayerStop").addEventListener("click", () => sendPlaybackControl("stop"));
-$("miniPlayerSessions").addEventListener("change", (event) => {
-  selectedPlaybackId = event.target.value;
-  playbackSeeking = false;
-  renderMiniPlayer();
+$("miniPlayer").addEventListener("click", () => sendPlaybackControl("focus"));
+$("miniPlayer").addEventListener("keydown", (event) => {
+ if (event.key === "Enter" || event.key === " ") { event.preventDefault(); sendPlaybackControl("focus"); }
 });
-$("miniPlayerSeek").addEventListener("input", (event) => {
-  playbackSeeking = true;
-  $("miniPlayerElapsed").textContent = playbackTime(event.target.value);
-});
-$("miniPlayerSeek").addEventListener("change", (event) => {
-  playbackSeeking = false;
-  sendPlaybackControl("seek", Number(event.target.value));
-});
-$("miniPlayerSeek").addEventListener("blur", () => { playbackSeeking = false; renderMiniPlayer(); });
 
 let playbackLaunchInFlight = false;
+let launchingMoviePath = null;
+gwatch.onPlaybackOpening?.((path) => {
+  launchingMoviePath = path;
+  updatePlaybackIndicators();
+});
 async function playMovie(movie, btnEl) {
   if (playbackLaunchInFlight) return;
   playbackLaunchInFlight = true;
   const label = movie._parsed ? movie._parsed.title : movie.name;
-  if (btnEl) btnEl.classList.add("launching");
-  showToast(`${isLocalMovie(movie) ? "Opening local file" : "Checking Drive"} & launching ${hasMpv ? "mpv" : "player"} for ${label}…`, "info");
+
+  showToast(`${isLocalMovie(movie) ? "Opening local file" : "Opening stream"} & launching ${hasMpv ? "mpv" : "player"} for ${label}…`, "info");
   try {
     const data = await gwatch.playMovie(movie.path);
     if (data && data.cancelled) {
@@ -1852,7 +1829,8 @@ async function playMovie(movie, btnEl) {
     showToast(err.message || "Failed to launch player", "err");
   } finally {
     playbackLaunchInFlight = false;
-    if (btnEl) setTimeout(() => btnEl.classList.remove("launching"), 600);
+    launchingMoviePath = null;
+    updatePlaybackIndicators();
   }
 }
 
@@ -2561,11 +2539,16 @@ $("movieList").addEventListener("click", (e) => {
   const item = e.target.closest(".movie-row[data-idx], .movie-card[data-idx]");
   if (item && !e.target.closest(".movie-details") && !e.target.closest(".card-details-overlay")) {
     selectedIdx = Number(item.dataset.idx);
+    const movie = (window._renderedMovies || [])[selectedIdx];
     renderMovies();
+    if (movie && item.classList.contains("movie-card") && e.target.closest(".card-poster")) {
+      playMovie(movie);
+    }
   }
 });
 
 $("movieList").addEventListener("dblclick", (e) => {
+  if (e.target.closest(".card-poster")) return;
   if (e.target.closest("button") || e.target.closest(".movie-details") || e.target.closest(".card-details-overlay")) return;
   const item = e.target.closest(".movie-row[data-idx], .movie-card[data-idx]");
   if (!item) return;

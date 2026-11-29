@@ -360,9 +360,10 @@ export interface ActivePlayback {
   controllable: boolean;
 }
 
-export type PlaybackAction = "toggle-pause" | "stop" | "seek";
+export type PlaybackAction = "toggle-pause" | "stop" | "seek" | "focus";
 
 export interface GWatchBridge {
+  onPlaybackOpening: (cb: (path: string) => void) => () => void;
   createFolder: (name: string) => Promise<FolderResponse>;
   renameFolder: (id: string, name: string) => Promise<FolderResponse>;
   deleteFolder: (id: string) => Promise<FolderResponse>;

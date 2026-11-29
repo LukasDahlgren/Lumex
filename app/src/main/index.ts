@@ -13,7 +13,7 @@ import {
 import { getDataDir, getWindowStatePath } from "./config";
 import { registerIpcHandlers } from "./ipc";
 import { getMergedJobs, hasActiveJobs, setJobsChangeListener, stopAllJobs } from "./jobs";
-import { hasActivePlayers, preloadPlayer, stopPlayerPreload } from "./player";
+import { hasActivePlayers, preloadPlayer, stopAllPlayers } from "./player";
 import { startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer } from "./rclone";
 import { loadAllCaches } from "./store";
 import { startCloudSync, stopCloudSync } from "./cloud-sync";
@@ -198,7 +198,7 @@ function requestQuit(): void {
 function cleanupBeforeQuit(): void {
   if (cleanedUp) return;
   cleanedUp = true;
-  stopPlayerPreload();
+  stopAllPlayers();
   stopCloudSync();
   if (saveBoundsTimer) {
     clearTimeout(saveBoundsTimer);

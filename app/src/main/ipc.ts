@@ -1,3 +1,4 @@
+import { tracePlayback } from "./playback-trace";
 import { showHdrPrompt } from "./hdr-prompt";
 import * as fs from "fs";
 import * as path from "path";
@@ -59,7 +60,7 @@ import {
   scheduleProbe,
   searchPosters,
 } from "./media";
-import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback } from "./player";
+import { prepareMovie, launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback } from "./player";
 import { prepareHdrPlayback } from "./hdr";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, setPreferences, syncNow } from "./cloud-sync";
 import type { Preferences } from "../shared/types";
@@ -72,7 +73,6 @@ import {
   isStreamServerRunning,
   renameRemoteMovie,
   syncLibraryFromDrive,
-  verifyRemoteFile,
 } from "./rclone";
 import {
   getCachedSpace,
@@ -91,7 +91,6 @@ import {
   renameOverridePath,
   setMovieArchived,
   updateOverride,
-  upsertLibraryItem,
   upsertLocalLibraryItem,
 } from "./store";
 
@@ -366,10 +365,11 @@ export function registerIpcHandlers(
 
   ipcMain.handle("gwatch:playMovie", async (_event, relPath: string): Promise<PlayResponse> => {
     const started = performance.now();
+    tracePlayback("Play requested");
     let lastStage = started;
     const timing = (stage: string) => {
       const now = performance.now();
-      console.info(`[playback] ${stage}: ${Math.round(now - lastStage)}ms (${Math.round(now - started)}ms since Play)`);
+      tracePlayback(`${stage}: ${Math.round(now - lastStage)}ms (${Math.round(now - started)}ms since Play)`);
       lastStage = now;
     };
     try {
@@ -432,6 +432,7 @@ export function registerIpcHandlers(
         const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow());
         timing("HDR preparation (including any user prompt)");
         if (!ready) return { ok: false, cancelled: true };
+        _event.sender.send("gwatch:playback-opening", cleanPath);
         const launched = await launchPlayer(current.localPath, cleanPath, getOverride(cleanPath)?.title || current.name, onPlayerLoaded, start);
         timing("player launch");
         if (!launched.ok) {
@@ -453,37 +454,34 @@ export function registerIpcHandlers(
         };
       }
 
-      const check = await verifyRemoteFile(cleanPath);
-      timing("Drive file check");
-      if (check.status === "missing") {
-        return {
-          ok: false,
-          error: check.error || "File not found on Google Drive.",
-          missing: true,
-          path: cleanPath,
-        };
-      }
-      if (check.status !== "ok" || !check.info) {
-        return {
-          ok: false,
-          error: `Drive check failed: ${check.error || "unknown error"}`,
-        };
-      }
+      // Trust the library snapshot; stream errors handle missing remote files.
+      const updatedItem = getLibrarySnapshot().files.find((item) => item.Path === cleanPath);
+      if (!updatedItem) return { ok: false, error: "Movie not found in library", path: cleanPath };
+      timing("cached library lookup");
 
-      const updatedItem = upsertLibraryItem(cleanPath, {
-        size: check.info.Size,
-        modTime: check.info.ModTime,
-        mimeType: check.info.MimeType,
+      const previous = getProgress(cleanPath);
+      const warmStart = previous && !previous.watched && previous.positionSec > 5 ? previous.positionSec : 0;
+      const streamPreparation = ensureStreamServer(cleanPath, 60);
+      let warmingCancelled = false;
+      const moviePreparation = streamPreparation.then((serve) => {
+        if (warmingCancelled || !serve.ok || !serve.url) return null;
+        return prepareMovie(serve.url, warmStart);
       });
-
+      const cancelPreparation = async () => {
+        warmingCancelled = true;
+        (await moviePreparation)?.cancel();
+      };
       const { file } = buildLibraryFilePayload(updatedItem);
       const start = await choosePlaybackStart(getMainWindow(), cleanPath, getOverride(cleanPath)?.title || updatedItem.Name);
-        if (start === null) return { ok: false, cancelled: true };
+        if (start === null) { await cancelPreparation(); return { ok: false, cancelled: true }; }
         const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow());
       timing("HDR preparation (including any user prompt)");
-      if (!ready) return { ok: false, cancelled: true };
+      if (!ready) { await cancelPreparation(); return { ok: false, cancelled: true }; }
 
-      const serve = await ensureStreamServer(cleanPath, 60);
+      const confirmedAt = performance.now();
+      tracePlayback("final playback confirmation accepted");
+      _event.sender.send("gwatch:playback-opening", cleanPath);
+      const serve = await streamPreparation;
       timing("stream server preparation");
       if (!serve.ok || !serve.url) {
         return {
@@ -493,8 +491,12 @@ export function registerIpcHandlers(
       }
 
       const url = serve.url;
-      const launched = await launchPlayer(url, cleanPath, getOverride(cleanPath)?.title || updatedItem.Name, onPlayerLoaded, start);
+      const title = getOverride(cleanPath)?.title || updatedItem.Name;
+      const preparation = await moviePreparation;
+      const launched = await preparation?.play(cleanPath, title, start, onPlayerLoaded)
+        || await launchPlayer(url, cleanPath, title, onPlayerLoaded, start);
       timing("player launch");
+      tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);
       if (!launched.ok) {
         return {
           ok: false,

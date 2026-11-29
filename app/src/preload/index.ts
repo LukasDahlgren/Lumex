@@ -40,6 +40,11 @@ const api: GWatchBridge = {
   getJobs: () => ipcRenderer.invoke("gwatch:getJobs"),
   getActivePlayback: () => ipcRenderer.invoke("gwatch:getActivePlayback"),
   controlPlayback: (id, action, positionSec) => ipcRenderer.invoke("gwatch:controlPlayback", id, action, positionSec),
+  onPlaybackOpening: (cb: (path: string) => void) => {
+    const handler = (_event: IpcRendererEvent, relPath: string) => cb(relPath);
+    ipcRenderer.on("gwatch:playback-opening", handler);
+    return () => ipcRenderer.removeListener("gwatch:playback-opening", handler);
+  },
   playMovie: (relPath: string) => ipcRenderer.invoke("gwatch:playMovie", relPath),
   ensureStream: (relPath?: string) => ipcRenderer.invoke("gwatch:ensureStream", relPath),
   removeFromCache: (relPath: string) => ipcRenderer.invoke("gwatch:removeFromCache", relPath),

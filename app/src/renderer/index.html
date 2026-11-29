@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#000000" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self';" />
-  <title>GWatch — Encrypted Movie Library</title>
+  <title>GWatch</title>
   <link rel="icon" type="image/png" sizes="512x512" href="./icon.png" />
   <link rel="icon" type="image/x-icon" href="./icon.ico" />
   <link rel="apple-touch-icon" href="./icon.png" />
@@ -454,23 +454,17 @@
   <div class="hdr-dialog-actions" id="hdrActions"></div>
 </dialog>
 
-<section class="mini-player" id="miniPlayer" aria-label="Media player" hidden>
+<section class="mini-player" id="miniPlayer" role="button" tabindex="0" aria-label="Show mpv window" title="Show mpv window" hidden>
   <div class="mini-player-poster" id="miniPlayerPoster" aria-hidden="true"></div>
   <div class="mini-player-body">
     <div class="mini-player-heading">
       <span class="mini-player-status" id="miniPlayerStatus" role="status"></span>
-      <select class="mini-player-sessions" id="miniPlayerSessions" aria-label="Active movie" hidden></select>
     </div>
     <strong class="mini-player-title" id="miniPlayerTitle"></strong>
     <div class="mini-player-timeline">
       <span id="miniPlayerElapsed">0:00</span>
-      <input id="miniPlayerSeek" type="range" min="0" max="1" value="0" step="1" aria-label="Playback position" />
-      <span id="miniPlayerDuration">--:--</span>
+      <span aria-hidden="true">/</span><span id="miniPlayerDuration">--:--</span>
     </div>
-  </div>
-  <div class="mini-player-controls">
-    <button class="btn mini-player-pause" id="miniPlayerPause" type="button" aria-label="Pause" title="Pause"></button>
-    <button class="btn mini-player-stop" id="miniPlayerStop" type="button" aria-label="Stop playback" title="Stop playback"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>
   </div>
 </section>
 

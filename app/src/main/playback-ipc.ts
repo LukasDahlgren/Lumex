@@ -1,3 +1,4 @@
+import { tracePlayback } from "./playback-trace";
 import net from "node:net";
 
 /** Observe playback over mpv's local socket. */
@@ -59,6 +60,9 @@ export function observePlayback(socketPath: string, callbacks: {
         let event;
         try { event = JSON.parse(line); } catch { continue; }
         if (!event || typeof event !== "object") continue;
+        if (["start-file", "file-loaded", "playback-restart", "video-reconfig", "end-file"].includes(event.event)) {
+          tracePlayback(`mpv ${event.event}${event.reason ? ` (${event.reason})` : ""}`);
+        }
         if (event.request_id === 1) callbacks.ready?.();
         if (event.event === "start-file") { ended = false; loaded = false; position = null; duration = null; notify(); }
         if (event.event === "file-loaded") { markLoaded(); notify(); }

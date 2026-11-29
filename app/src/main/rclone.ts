@@ -1,3 +1,4 @@
+import { tracePlayback } from "./playback-trace";
 import { spawn, ChildProcess } from "child_process";
 import * as crypto from "crypto";
 import * as http from "http";
@@ -331,6 +332,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     `${method} ${target.relPath}${rangeHeader ? ` range=${rangeHeader}` : ""}`
   );
 
+  const requestStarted = performance.now();
   const upstreamPath = `/[${REMOTE}]/${encodeRemotePath(target.relPath)}`;
   const upstreamReq = http.request(
     {
@@ -341,6 +343,10 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
       headers: upstreamHeaders,
     },
     (upstreamRes) => {
+      tracePlayback(`stream ${method}${rangeHeader ? ` ${rangeHeader}` : ""} response: ${Math.round(performance.now() - requestStarted)}ms (HTTP ${upstreamRes.statusCode})`);
+      if (method === "GET") upstreamRes.once("data", () => {
+        tracePlayback(`stream first bytes: ${Math.round(performance.now() - requestStarted)}ms`);
+      });
       const outHeaders: http.OutgoingHttpHeaders = {};
       for (const h of [
         "content-type",

@@ -75,15 +75,17 @@ body.platform-win32 .container {
 }
 
 body.platform-win32 .container {
-  padding-top: 54px;
+  --header-space: 54px;
+  padding-top: var(--header-space);
 }
 
 body.platform-win32 header {
   position: fixed;
-  top: 2px;
+  top: 0;
   left: 20px;
   right: 150px;
-  height: 32px;
+  /* Center the brand between the window top and the search field. */
+  height: var(--header-space);
   margin: 0;
   z-index: 51;
   flex-wrap: nowrap;
@@ -2743,45 +2745,47 @@ footer {
 .card-poster > .playing-indicator { position: absolute; top: 42px; left: 9px; z-index: 4; }
 .movie-card.is-playing .card-poster { border-color: rgba(52, 211, 153, 0.65); box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.15), 0 8px 22px rgba(0, 0, 0, 0.4); }
 .movie-row.is-playing { background: rgba(52, 211, 153, 0.045); }
-.has-mini-player .container { padding-bottom: 156px; }
-.has-mini-player .toast { bottom: 124px; }
+.has-mini-player .container { padding-bottom: 120px; }
+.has-mini-player .toast { bottom: 116px; }
+/* Shade the library beneath the floating status card without blocking clicks. */
+body.has-mini-player::after {
+  content: "";
+  position: fixed;
+  inset: auto 0 0;
+  height: 170px;
+  background: linear-gradient(to bottom, transparent, rgba(0, 0, 0, 0.28) 55%, rgba(0, 0, 0, 0.62));
+  pointer-events: none;
+  z-index: 59;
+}
 .mini-player {
   position: fixed;
   bottom: 18px;
-  left: 50%;
-  transform: translateX(-50%);
+  right: 18px;
   display: flex;
   align-items: center;
-  gap: 14px;
-  width: min(600px, calc(100% - 32px));
-  padding: 12px 16px 12px 12px;
-  background: rgba(20, 20, 20, 0.96);
-  backdrop-filter: blur(20px);
-  border: 1px solid var(--border-strong);
-  border-radius: 14px;
-  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.7);
+  gap: 12px;
+  width: 310px;
+  max-width: calc(100% - 36px);
+  padding: 12px 14px;
+  background: #262626;
+  color: #fafafa;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 12px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(0, 0, 0, 0.3);
   z-index: 60;
+  cursor: pointer;
+  transition: background 150ms, border-color 150ms;
 }
-.mini-player-poster { width: 44px; height: 64px; border-radius: 5px; overflow: hidden; flex-shrink: 0; background: var(--surface-active); display: grid; place-items: center; color: var(--muted); }
+.mini-player:hover { background: #303030; border-color: rgba(255, 255, 255, 0.4); }
+.mini-player-poster { width: 38px; height: 57px; border-radius: 4px; overflow: hidden; flex-shrink: 0; background: var(--surface-active); display: grid; place-items: center; color: var(--muted); }
 .mini-player-poster img { width: 100%; height: 100%; object-fit: cover; }
 .mini-player-body { flex: 1; min-width: 0; }
-.mini-player-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.mini-player-status { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; color: var(--text-2); white-space: nowrap; }
-.mini-player-title { display: block; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 2px 0 5px; }
-.mini-player-sessions { min-width: 0; max-width: 160px; font: inherit; font-size: 10px; background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border-strong); border-radius: 4px; }
-.mini-player-timeline { display: flex; align-items: center; gap: 8px; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.mini-player-timeline input { flex: 1; min-width: 24px; width: 100%; margin: 0; height: 16px; accent-color: var(--accent); cursor: pointer; }
-.mini-player-timeline input:disabled { cursor: default; opacity: 0.4; }
-.mini-player-controls { display: flex; align-items: center; gap: 6px; }
-.mini-player-controls .btn { width: 34px; height: 34px; padding: 0; }
-.mini-player-pause { background: var(--accent); color: var(--on-accent); border-color: transparent; }
-.mini-player-controls .btn:disabled { opacity: 0.4; cursor: default; }
+.mini-player-heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.mini-player-status { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #c8c8c8; white-space: nowrap; }
+.mini-player-title { display: block; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 2px 0 5px; }
+.mini-player-timeline { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #bcbcbc; font-variant-numeric: tabular-nums; }
 @media (max-width: 520px) {
-  .mini-player { gap: 10px; padding: 10px; bottom: 10px; width: calc(100% - 20px); }
-  .mini-player-poster { width: 34px; height: 52px; }
-  .mini-player-controls { gap: 4px; }
-  .mini-player-controls .btn { width: 30px; height: 32px; }
-  .mini-player-sessions { max-width: 85px; }
+  .mini-player { bottom: 10px; right: 10px; max-width: calc(100% - 20px); }
   .movie-row .playing-indicator { font-size: 10px; padding: 3px 5px; }
 }
 
@@ -2914,3 +2918,36 @@ footer {
   .movie-details-dialog .card-details-head { gap: 20px; padding-bottom: 18px; }
   .movie-details-dialog .card-details-field { margin-top: 22px; gap: 8px; }
   .movie-details-dialog .details-v { overflow-wrap: anywhere; white-space: normal; font-size: 14px; line-height: 1.6; }
+
+.mini-player { cursor: pointer; }
+.mini-player:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* Keep launch feedback visible even when the pointer leaves the poster. */
+.movie-card.is-launching .card-scrim { opacity: 1; }
+.card-play-btn.launching svg, .btn-play.launching svg { display: none; }
+.card-play-btn.launching::before, .btn-play.launching::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: play-launch-spin 0.75s linear infinite;
+}
+@keyframes play-launch-spin { to { transform: rotate(360deg); } }
+
+.poster-launch-spinner { display: none; }
+.is-launching .poster-launch-spinner {
+  display: block;
+  position: absolute;
+  top: calc(50% - 18px);
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 36px;
+  z-index: 4;
+  border: 3px solid rgba(255,255,255,.35);
+  border-top-color: white;
+  border-radius: 50%;
+  box-shadow: 0 0 20px rgba(0,0,0,.6);
+  animation: play-launch-spin .75s linear infinite;
+}
