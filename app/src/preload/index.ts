@@ -10,6 +10,10 @@ import type {
 } from "../shared/types";
 
 const api: GWatchBridge = {
+  createFolder: (name) => ipcRenderer.invoke("gwatch:createFolder", name),
+  renameFolder: (id, name) => ipcRenderer.invoke("gwatch:renameFolder", id, name),
+  deleteFolder: (id) => ipcRenderer.invoke("gwatch:deleteFolder", id),
+  setFolderMembership: (id, path, included) => ipcRenderer.invoke("gwatch:setFolderMembership", id, path, included),
   onHdrPrompt: (cb) => {
     const handler = (_event: IpcRendererEvent, prompt: HdrPrompt) => cb(prompt);
     ipcRenderer.on("gwatch:hdr-prompt", handler);
@@ -34,6 +38,8 @@ const api: GWatchBridge = {
     ipcRenderer.invoke("gwatch:searchPosters", query, year),
   getSpace: (refresh?: boolean) => ipcRenderer.invoke("gwatch:getSpace", Boolean(refresh)),
   getJobs: () => ipcRenderer.invoke("gwatch:getJobs"),
+  getActivePlayback: () => ipcRenderer.invoke("gwatch:getActivePlayback"),
+  controlPlayback: (id, action, positionSec) => ipcRenderer.invoke("gwatch:controlPlayback", id, action, positionSec),
   playMovie: (relPath: string) => ipcRenderer.invoke("gwatch:playMovie", relPath),
   ensureStream: (relPath?: string) => ipcRenderer.invoke("gwatch:ensureStream", relPath),
   removeFromCache: (relPath: string) => ipcRenderer.invoke("gwatch:removeFromCache", relPath),

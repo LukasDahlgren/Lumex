@@ -58,10 +58,11 @@ import {
   scheduleProbe,
   searchPosters,
 } from "./media";
-import { launchPlayer } from "./player";
+import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback } from "./player";
 import { prepareHdrPlayback } from "./hdr";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, setPreferences, syncNow } from "./cloud-sync";
 import type { Preferences } from "../shared/types";
+import { createFolder, deleteFolder, getFolders, renameFolder, setFolderMembership } from "./folders";
 import {
   deleteRemoteMovie,
   ensureStreamServer,
@@ -198,10 +199,24 @@ export function registerIpcHandlers(
     triggerJobQueue();
     return next;
   });
-  ipcMain.handle("gwatch:getCloudState", () => ({ preferences: getPreferences(),
+  ipcMain.handle("gwatch:getCloudState", () => ({ preferences: getPreferences(), folders: getFolders(),
     progress: Object.fromEntries(getLibrarySnapshot().files.map((file) => [file.Path, getProgress(file.Path)]).filter(([, value]) => value)),
     history: getHistory(), sync: getSyncStatus() }));
   ipcMain.handle("gwatch:syncNow", () => syncNow());
+  const folderAction = (action: () => string | void) => {
+    try { const id = action(); return { ok: true, id, folders: getFolders() }; }
+    catch (err) { return { ok: false, error: errorMessage(err) }; }
+  };
+  ipcMain.handle("gwatch:createFolder", (_event, name: string) => folderAction(() => createFolder(name)));
+  ipcMain.handle("gwatch:renameFolder", (_event, id: string, name: string) => folderAction(() => renameFolder(id, name)));
+  ipcMain.handle("gwatch:deleteFolder", (_event, id: string) => folderAction(() => deleteFolder(id)));
+  ipcMain.handle("gwatch:setFolderMembership", (_event, id: string, moviePath: string, included: boolean) => folderAction(() => {
+    const clean = sanitizeRelPath(moviePath);
+    if (!clean || (typeof included !== "boolean") || (!getLocalLibraryEntry(clean) && !getLibrarySnapshot().files.some((file) => file.Path === clean))) {
+      throw new Error("Movie is no longer in your library.");
+    }
+    setFolderMembership(id, clean, included);
+  }));
   ipcMain.handle("gwatch:getAppInfo", async (): Promise<AppInfo> => {
     const bins = getResolvedBins();
     return {
@@ -345,7 +360,17 @@ export function registerIpcHandlers(
     }
   });
 
+  ipcMain.handle("gwatch:getActivePlayback", () => getActivePlayback());
+  ipcMain.handle("gwatch:controlPlayback", (_event, id, action, positionSec) => controlPlayback(id, action, positionSec));
+
   ipcMain.handle("gwatch:playMovie", async (_event, relPath: string): Promise<PlayResponse> => {
+    const started = performance.now();
+    let lastStage = started;
+    const timing = (stage: string) => {
+      const now = performance.now();
+      console.info(`[playback] ${stage}: ${Math.round(now - lastStage)}ms (${Math.round(now - started)}ms since Play)`);
+      lastStage = now;
+    };
     try {
       const cleanPath = sanitizeRelPath(relPath);
       if (!cleanPath) {
@@ -395,8 +420,12 @@ export function registerIpcHandlers(
           },
         );
 
-        if (!await prepareHdrPlayback(current.name, file.meta, getMainWindow())) return { ok: false, cancelled: true };
+        timing("local file check");
+        const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow());
+        timing("HDR preparation (including any user prompt)");
+        if (!ready) return { ok: false, cancelled: true };
         const launched = await launchPlayer(current.localPath, cleanPath, getOverride(cleanPath)?.title || current.name);
+        timing("player launch");
         if (!launched.ok) {
           return { ok: false, error: launched.error || "Failed to launch media player" };
         }
@@ -417,6 +446,7 @@ export function registerIpcHandlers(
       }
 
       const check = await verifyRemoteFile(cleanPath);
+      timing("Drive file check");
       if (check.status === "missing") {
         return {
           ok: false,
@@ -439,9 +469,12 @@ export function registerIpcHandlers(
       });
 
       const { file } = buildLibraryFilePayload(updatedItem);
-      if (!await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow())) return { ok: false, cancelled: true };
+      const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow());
+      timing("HDR preparation (including any user prompt)");
+      if (!ready) return { ok: false, cancelled: true };
 
       const serve = await ensureStreamServer(cleanPath, 60);
+      timing("stream server preparation");
       if (!serve.ok || !serve.url) {
         return {
           ok: false,
@@ -451,6 +484,7 @@ export function registerIpcHandlers(
 
       const url = serve.url;
       const launched = await launchPlayer(url, cleanPath, getOverride(cleanPath)?.title || updatedItem.Name);
+      timing("player launch");
       if (!launched.ok) {
         return {
           ok: false,
@@ -905,7 +939,10 @@ export function registerIpcHandlers(
           }
         }
 
-        if (oldPath !== targetPath) renamePlayback(oldPath, targetPath);
+        if (oldPath !== targetPath) {
+          renamePlayback(oldPath, targetPath);
+          renameActivePlayback(oldPath, targetPath);
+        }
         const finalOverride = updateOverride(targetPath, (current) => {
           const next: MovieOverride = { ...current };
           if (clearDisplay) {

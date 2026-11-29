@@ -1,5 +1,6 @@
 export type SyncSink = (endpoint: string, payload: Record<string, unknown>) => void;
 let sink: SyncSink | null = null;
+export function hasSyncSink(): boolean { return sink !== null; }
 export function setSyncSink(next: SyncSink | null): void { sink = next; }
 export function isSharedPath(value: string): boolean { return Boolean(value) && !value.startsWith("@local/"); }
 export function queueSync(endpoint: string, payload: Record<string, unknown>): void {

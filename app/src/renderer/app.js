@@ -50,6 +50,19 @@ let isQuitting = false;
 let viewMode = localStorage.getItem("gwatch.layout") === "list" ? "list" : "grid";
 let preferencesReady = false;
 let cloudRefreshTimer = null;
+let movieFolders = {};
+let activeFolder = null;
+let folderEditorMode = "create";
+let folderEditorId = null;
+let folderPickerTarget = null;
+let folderDialogBusy = false;
+let folderReturnFocus = null;
+let activePlayback = [];
+let selectedPlaybackId = null;
+let playbackPollTimer = null;
+let playbackPollInFlight = false;
+let playbackControlInFlight = false;
+let playbackSeeking = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -101,6 +114,7 @@ async function refreshCloudState(reload = false) {
   if (!gwatch.getCloudState) return;
   try {
     const state = await gwatch.getCloudState();
+    movieFolders = state.folders || {};
     applyPreferences(state.preferences);
     const status = $("cloudSyncStatus");
     status.textContent = !state.sync.enabled ? (state.sync.error ? "Cloud sync unavailable" : "Cloud sync off")
@@ -274,9 +288,178 @@ function renderBadges(m) {
   return badges.map((b) => `<span class="badge ${b.cls}">${escapeHtml(b.text)}</span>`).join("");
 }
 
+function sortedFolders() {
+  return Object.entries(movieFolders).sort((a, b) => a[1].name.localeCompare(b[1].name, undefined, { numeric: true, sensitivity: "base" }));
+}
+
+function folderMovies() {
+  if (activeFolder && !movieFolders[activeFolder]) activeFolder = null;
+  if (!activeFolder) return allMovies;
+  const paths = new Set(movieFolders[activeFolder].paths);
+  return allMovies.filter((movie) => paths.has(movie.path));
+}
+
+function renderFolders() {
+  folderMovies();
+  const knownPaths = new Set(allMovies.map((movie) => movie.path));
+  const chip = (id, name, count) => `<button class="chip ${activeFolder === id ? "active" : ""}" type="button" data-folder-id="${id || ""}" aria-pressed="${activeFolder === id}" title="${escapeHtml(name)}">${id ? ICONS.folder : ICONS.film}<span class="folder-chip-name">${escapeHtml(name)}</span><span class="chip-count">${count}</span></button>`;
+  $("folderNav").innerHTML = chip(null, "All movies", allMovies.length) + sortedFolders().map(([id, folder]) =>
+    chip(id, folder.name, folder.paths.filter((p) => knownPaths.has(p)).length)).join("") +
+    `<button class="btn folder-new-btn" type="button" data-new-folder>+ New folder</button>`;
+  $("folderToolbar").hidden = !activeFolder;
+  $("activeFolderName").textContent = activeFolder ? movieFolders[activeFolder].name : "";
+}
+
+function acceptFolderResult(result) {
+  if (!result || !result.ok) throw new Error(result?.error || "Could not save folder changes");
+  movieFolders = result.folders || movieFolders;
+  return result;
+}
+
+function refreshFolderLibrary() {
+  selectedIdx = -1;
+  renderFilters();
+  renderMovies();
+}
+
+function openFolderEditor(mode = "create") {
+  if (mode !== "create" && !movieFolders[activeFolder]) return;
+  folderReturnFocus = document.activeElement;
+  folderEditorMode = mode;
+  folderEditorId = mode === "create" ? null : activeFolder;
+  const deleting = mode === "delete";
+  $("folderEditorHeading").textContent = deleting ? "Delete folder?" : mode === "rename" ? "Rename folder" : "New folder";
+  $("folderNameInput").value = folderEditorId ? movieFolders[folderEditorId].name : "";
+  $("folderNameInput").required = !deleting;
+  $("folderNameField").hidden = deleting;
+  $("folderEditorHint").textContent = deleting
+    ? `Delete “${movieFolders[folderEditorId].name}”? Your movies will stay in your library and any other folders.`
+    : "Organize your movies without moving any files.";
+  $("folderEditorSaveBtn").textContent = deleting ? "Delete folder" : mode === "rename" ? "Save name" : "Create folder";
+  $("folderEditorError").textContent = "";
+  $("folderEditor").showModal();
+  (deleting ? $("folderEditorSaveBtn") : $("folderNameInput")).focus();
+}
+
+function pickerChoice(key, name, included, detail = "") {
+  return `<label class="folder-choice" data-choice-name="${escapeHtml(`${name} ${detail}`.toLowerCase())}"><input type="checkbox" data-key="${escapeHtml(key)}" data-original="${included}" ${included ? "checked" : ""} /><span><strong>${escapeHtml(name)}</strong>${detail ? `<small>${escapeHtml(detail)}</small>` : ""}</span></label>`;
+}
+
+function openFolderPicker(target) {
+  if (target.id && !movieFolders[target.id]) return;
+  folderReturnFocus = document.activeElement;
+  folderPickerTarget = target;
+  const movieMode = Boolean(target.movie);
+  $("folderPickerHeading").textContent = movieMode ? "Movie folders" : movieFolders[target.id].name;
+  $("folderPickerHint").textContent = movieMode
+    ? `Choose folders for “${target.movie._parsed.title}”.${isLocalMovie(target.movie) ? " Local movie membership stays on this computer." : " A movie can be in several folders."}`
+    : "Choose movies from your library. Unchecking a movie only removes it from this folder.";
+  $("folderChoices").innerHTML = movieMode
+    ? sortedFolders().map(([id, folder]) => pickerChoice(id, folder.name, folder.paths.includes(target.movie.path))).join("")
+    : [...allMovies].filter((movie) => movie.isVideo).sort((a, b) => a._parsed.title.localeCompare(b._parsed.title)).map((movie) =>
+      pickerChoice(movie.path, movie._parsed.title, movieFolders[target.id].paths.includes(movie.path),
+        [movie._parsed.year, movie.archived ? "Archived" : "", isLocalMovie(movie) ? "This computer" : "", movie.name].filter(Boolean).join(" · "))).join("");
+  if (!$("folderChoices").children.length) $("folderChoices").innerHTML = `<p class="folder-hint">${movieMode ? "Create your first folder below." : "Add some movies to your library first."}</p>`;
+  $("folderPickerCreateRow").hidden = !movieMode;
+  $("folderPickerSearch").value = "";
+  $("folderPickerNewName").value = "";
+  $("folderPickerError").textContent = "";
+  $("folderPickerSaveBtn").textContent = movieMode ? "Save folders" : "Save movies";
+  $("folderPicker").showModal();
+  $("folderPickerSearch").focus();
+}
+
+function setFolderBusy(dialog, busy) {
+  folderDialogBusy = busy;
+  dialog.querySelectorAll("button, input").forEach((el) => { el.disabled = busy; });
+}
+
+$("folderNav").addEventListener("click", (event) => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.hasAttribute("data-new-folder")) return openFolderEditor();
+  activeFolder = button.dataset.folderId || null;
+  activeFilter = "all";
+  $("searchInput").value = "";
+  updateSearchControls();
+  refreshFolderLibrary();
+});
+$("folderAddMoviesBtn").addEventListener("click", () => openFolderPicker({ id: activeFolder }));
+$("folderRenameBtn").addEventListener("click", () => openFolderEditor("rename"));
+$("folderDeleteBtn").addEventListener("click", () => openFolderEditor("delete"));
+
+for (const id of ["folderEditor", "folderPicker"]) {
+  const dialog = $(id);
+  dialog.querySelectorAll("[data-close-folder-dialog]").forEach((button) => button.addEventListener("click", () => {
+    if (!folderDialogBusy) dialog.close();
+  }));
+  dialog.addEventListener("cancel", (event) => { if (folderDialogBusy) event.preventDefault(); });
+  dialog.addEventListener("close", () => {
+    if (folderReturnFocus?.isConnected) folderReturnFocus.focus();
+    else $("folderNav").querySelector("button")?.focus();
+  });
+}
+
+$("folderEditorForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (folderDialogBusy) return;
+  setFolderBusy($("folderEditor"), true);
+  try {
+    const name = $("folderNameInput").value.trim();
+    const result = acceptFolderResult(await (folderEditorMode === "create" ? gwatch.createFolder(name)
+      : folderEditorMode === "rename" ? gwatch.renameFolder(folderEditorId, name) : gwatch.deleteFolder(folderEditorId)));
+    if (folderEditorMode === "create") { activeFolder = result.id; activeFilter = "all"; }
+    refreshFolderLibrary();
+    $("folderEditor").close();
+    showToast(folderEditorMode === "delete" ? "Folder deleted. Movies kept in your library." : "Folder saved", "ok");
+  } catch (err) { $("folderEditorError").textContent = err.message; }
+  finally { setFolderBusy($("folderEditor"), false); }
+});
+
+function filterFolderChoices() {
+  const query = $("folderPickerSearch").value.trim().toLowerCase();
+  $("folderChoices").querySelectorAll(".folder-choice").forEach((row) => { row.hidden = !row.dataset.choiceName.includes(query); });
+}
+$("folderPickerSearch").addEventListener("input", filterFolderChoices);
+$("folderPickerCreateBtn").addEventListener("click", async () => {
+  if (folderDialogBusy) return;
+  setFolderBusy($("folderPicker"), true);
+  try {
+    const result = acceptFolderResult(await gwatch.createFolder($("folderPickerNewName").value.trim()));
+    if (!$("folderChoices").querySelector(".folder-choice")) $("folderChoices").innerHTML = "";
+    $("folderChoices").insertAdjacentHTML("beforeend", pickerChoice(result.id, movieFolders[result.id].name, false));
+    $("folderChoices").querySelector(`[data-key="${result.id}"]`).checked = true;
+    $("folderPickerNewName").value = "";
+    $("folderPickerSearch").value = "";
+    $("folderPickerError").textContent = "";
+    filterFolderChoices();
+    refreshFolderLibrary();
+  } catch (err) { $("folderPickerError").textContent = err.message; }
+  finally { setFolderBusy($("folderPicker"), false); }
+});
+$("folderPickerForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (folderDialogBusy || !folderPickerTarget) return;
+  setFolderBusy($("folderPicker"), true);
+  try {
+    for (const input of $("folderChoices").querySelectorAll("input[data-key]")) {
+      if (input.checked === (input.dataset.original === "true")) continue;
+      const target = folderPickerTarget;
+      acceptFolderResult(await gwatch.setFolderMembership(target.movie ? input.dataset.key : target.id,
+        target.movie ? target.movie.path : input.dataset.key, input.checked));
+      input.dataset.original = String(input.checked);
+    }
+    refreshFolderLibrary();
+    $("folderPicker").close();
+    showToast("Movie folders saved", "ok");
+  } catch (err) { $("folderPickerError").textContent = err.message; refreshFolderLibrary(); }
+  finally { setFolderBusy($("folderPicker"), false); }
+});
+
 function renderFilters() {
-  const activeMovies = allMovies.filter((m) => !m.archived);
-  const archivedMovies = allMovies.filter((m) => m.archived);
+  const scoped = folderMovies();
+  const activeMovies = scoped.filter((m) => !m.archived);
+  const archivedMovies = scoped.filter((m) => m.archived);
   const counts = {
     all: activeMovies.length,
     uhd: activeMovies.filter((m) => m.meta && m.meta.resolution === "4K").length,
@@ -288,7 +471,7 @@ function renderFilters() {
 
   const mainDefs = [
     { id: "all", label: "All", count: counts.all },
-    { id: "history", label: "History", count: allMovies.filter((m) => !m.archived && m.progress && m.progress.lastPlayedAt).length },
+    { id: "history", label: "History", count: activeMovies.filter((m) => m.progress && m.progress.lastPlayedAt).length },
     { id: "uhd", label: "4K", count: counts.uhd },
     { id: "dv", label: "Dolby Vision", count: counts.dv },
     { id: "hdr", label: "HDR", count: counts.hdr },
@@ -337,7 +520,7 @@ function renderDriveMeter() {
 
 function updateStatsBar(shownCount) {
   const inArchived = activeFilter === "archived";
-  const scopeMovies = allMovies.filter((m) => (inArchived ? Boolean(m.archived) : !m.archived));
+  const scopeMovies = folderMovies().filter((m) => (inArchived ? Boolean(m.archived) : !m.archived));
   const scopeBytes = scopeMovies.reduce((acc, m) => acc + (m.size || 0), 0);
   const parts = [];
   if (shownCount !== scopeMovies.length) {
@@ -357,7 +540,7 @@ function getFilteredMovies() {
   const q = $("searchInput").value.trim().toLowerCase();
   const sortBy = $("sortSelect").value;
 
-  const filtered = allMovies.filter((m) => {
+  const filtered = folderMovies().filter((m) => {
     if (activeFilter === "archived") {
       if (!m.archived) return false;
     } else {
@@ -374,7 +557,8 @@ function getFilteredMovies() {
     const metaText = m.meta
       ? [m.meta.resolution, m.meta.hdr, getMetaVideoCodec(m.meta), getMetaAudio(m.meta)].filter(Boolean).join(" ").toLowerCase()
       : "";
-    const hay = `${title} ${year || ""} ${m.path} ${metaText}`.toLowerCase();
+    const folderNames = Object.values(movieFolders).filter((folder) => folder.paths.includes(m.path)).map((folder) => folder.name).join(" ");
+    const hay = `${title} ${year || ""} ${m.path} ${metaText} ${folderNames}`.toLowerCase();
     return q.split(/\s+/).every((tok) => hay.includes(tok));
   });
 
@@ -568,6 +752,9 @@ function playbackLabel(movie) {
 }
 
 function renderMovies() {
+  renderFolders();
+  renderMiniPlayer();
+  queueMicrotask(updatePlaybackIndicators);
   const list = $("movieList");
   const filtered = getFilteredMovies();
   window._renderedMovies = filtered;
@@ -578,22 +765,25 @@ function renderMovies() {
   if (!filtered.length) {
     const hasSearch = Boolean($("searchInput").value.trim());
     const isFiltered = hasSearch || activeFilter !== "all";
-    const archivedCount = allMovies.filter((m) => m.archived).length;
-    const allArchived = !isFiltered && allMovies.length > 0 && archivedCount === allMovies.length;
+    const scoped = folderMovies();
+    const archivedCount = scoped.filter((m) => m.archived).length;
+    const allArchived = !isFiltered && scoped.length > 0 && archivedCount === scoped.length;
+    const emptyFolder = activeFolder && !scoped.length;
     const needsFirstSync = !isFiltered && !allArchived && !lastSyncedAt && !seededFromMeta;
     list.innerHTML = `
       <div class="empty">
         <div class="empty-icon">${allArchived ? ICONS.archive : ICONS.film}</div>
-        <strong>${isFiltered ? "No matching movies" : (allArchived ? "All movies are archived" : (needsFirstSync ? "Local cache is empty" : "Your encrypted library is empty"))}</strong>
+        <strong>${emptyFolder ? "This folder is empty" : isFiltered ? "No matching movies" : (allArchived ? "All movies are archived" : (needsFirstSync ? "Local cache is empty" : "Your encrypted library is empty"))}</strong>
         <span>${isFiltered
           ? "Try clearing your search or switching filters."
+          : emptyFolder ? "Use Add / remove movies above to choose movies from your library."
           : (allArchived
             ? "Switch to Archived to view or restore them to your library."
             : (needsFirstSync
               ? "Add local movies with Add → Keep Local, or sync your Google Drive library."
               : "Click Add above or drop video files onto this window to keep them local."))}</span>
         ${allArchived ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="view-archived">View Archived (${archivedCount})</button></div>` : ""}
-        ${needsFirstSync ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="sync-now">Sync from Google Drive</button></div>` : ""}
+        ${needsFirstSync && !activeFolder ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="sync-now">Sync from Google Drive</button></div>` : ""}
       </div>`;
     return;
   }
@@ -639,9 +829,11 @@ function renderMovies() {
         <div class="movie-card ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}">
           <div class="card-poster ${!m.poster && m.posterPending ? "is-loading" : ""}">
             ${posterHtml}
+            <span class="playing-indicator" data-playing-label hidden></span>
             <div class="card-badges">${renderCardPills(m)}</div>
             <div class="card-scrim">
               <div class="card-top-actions">
+                <button class="card-action-btn" type="button" data-action="folders" data-idx="${idx}" title="Add to folders" aria-label="Manage movie folders">${ICONS.folder}</button>
                 <button class="card-action-btn" type="button" data-action="edit" data-idx="${idx}" title="Edit title, poster &amp; filename (E)" aria-label="Edit movie">${ICONS.edit}</button>
                 <button class="card-action-btn" type="button" data-action="copy" data-idx="${idx}" title="${isLocalMovie(m) ? "Copy local file path" : "Copy stream URL"}" aria-label="${isLocalMovie(m) ? "Copy local file path" : "Copy stream URL"}">${ICONS.copy}</button>
                 <button class="card-action-btn" type="button" data-action="details" data-idx="${idx}" title="File details" aria-label="File details">${ICONS.info}</button>
@@ -698,6 +890,7 @@ function renderMovies() {
           <div class="movie-info">
             <div class="movie-title-line">
               <div class="movie-title" title="${escapeHtml(m.path)}">${escapeHtml(title)}</div>
+              <span class="playing-indicator" data-playing-label hidden></span>
               ${yearHtml}
               ${folderHtml}
             </div>
@@ -715,6 +908,7 @@ function renderMovies() {
               ${dur ? `<span class="movie-dur">${dur}</span>` : ""}
             </div>
             <div class="movie-actions">
+              <button class="btn btn-icon" type="button" data-action="folders" data-idx="${idx}" title="Add to folders" aria-label="Manage movie folders">${ICONS.folder}</button>
               <button class="btn btn-icon ${isExpanded ? "is-active" : ""}" type="button" data-action="details" data-idx="${idx}" title="File details" aria-label="File details" aria-expanded="${isExpanded}">
                 ${ICONS.info}
               </button>
@@ -1387,6 +1581,122 @@ async function confirmDeleteMovie() {
 }
 
 /* Playback & Stream URL Copy */
+function currentPlayback() {
+  return activePlayback.find((item) => item.id === selectedPlaybackId) || activePlayback[activePlayback.length - 1];
+}
+
+function livePlaybackLabel(item) {
+  return item.status === "paused" ? "Paused" : item.status === "opening" ? "Opening…" : "Now playing";
+}
+
+function playbackTime(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor(total / 60) % 60;
+  return `${hours ? `${hours}:` : ""}${hours ? String(minutes).padStart(2, "0") : minutes}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function updatePlaybackIndicators() {
+  const movies = window._renderedMovies || [];
+  $("movieList").querySelectorAll(".movie-card[data-idx], .movie-row[data-idx]").forEach((el) => {
+    const movie = movies[Number(el.dataset.idx)];
+    const item = activePlayback.slice().reverse().find((session) => session.path === movie?.path);
+    el.classList.toggle("is-playing", Boolean(item));
+    const badge = el.querySelector("[data-playing-label]");
+    if (badge) {
+      badge.hidden = !item;
+      badge.textContent = item ? livePlaybackLabel(item) : "";
+      badge.classList.toggle("is-paused", item?.status === "paused");
+    }
+  });
+}
+
+function renderMiniPlayer() {
+  const item = currentPlayback();
+  const card = $("miniPlayer");
+  card.hidden = !item;
+  document.body.classList.toggle("has-mini-player", Boolean(item));
+  if (!item) { selectedPlaybackId = null; return; }
+  selectedPlaybackId = item.id;
+  const movie = allMovies.find((movie) => movie.path === item.path);
+  const title = movie?._parsed?.title || item.title;
+  const poster = $("miniPlayerPoster");
+  const posterKey = movie?.poster || "";
+  if (poster.dataset.poster !== posterKey) {
+    poster.dataset.poster = posterKey;
+    poster.innerHTML = posterKey ? `<img src="${escapeHtml(posterKey)}" alt="" referrerpolicy="no-referrer" />` : ICONS.film;
+  }
+  $("miniPlayerTitle").textContent = title;
+  $("miniPlayerTitle").title = title;
+  $("miniPlayerStatus").textContent = livePlaybackLabel(item);
+  card.classList.toggle("is-paused", item.status === "paused");
+  const sessions = $("miniPlayerSessions");
+  sessions.hidden = activePlayback.length < 2;
+  const options = activePlayback.map((session) => `<option value="${escapeHtml(session.id)}">${escapeHtml(allMovies.find((movie) => movie.path === session.path)?._parsed?.title || session.title)}</option>`).join("");
+  if (sessions.innerHTML !== options) sessions.innerHTML = options;
+  sessions.value = item.id;
+  const seek = $("miniPlayerSeek");
+  if (!playbackSeeking && !playbackControlInFlight) {
+    seek.max = String(item.durationSec || 1);
+    seek.value = String(item.positionSec);
+  }
+  seek.disabled = !item.controllable || !item.durationSec || playbackControlInFlight;
+  seek.setAttribute("aria-valuetext", `${playbackTime(seek.value)} of ${item.durationSec ? playbackTime(item.durationSec) : "unknown duration"}`);
+  $("miniPlayerElapsed").textContent = playbackTime(playbackSeeking ? seek.value : item.positionSec);
+  $("miniPlayerDuration").textContent = item.durationSec ? playbackTime(item.durationSec) : "--:--";
+  const pause = $("miniPlayerPause");
+  const label = item.status === "paused" ? "Resume" : "Pause";
+  pause.title = label;
+  pause.setAttribute("aria-label", label);
+  pause.innerHTML = item.status === "paused" ? ICONS.play : `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>`;
+  pause.disabled = !item.controllable || playbackControlInFlight;
+  $("miniPlayerStop").disabled = !item.controllable || playbackControlInFlight;
+}
+
+async function refreshPlayback() {
+  if (!gwatch?.getActivePlayback || playbackPollInFlight || isQuitting) return;
+  playbackPollInFlight = true;
+  clearTimeout(playbackPollTimer);
+  try {
+    activePlayback = await gwatch.getActivePlayback();
+    renderMiniPlayer();
+    updatePlaybackIndicators();
+  } catch { /* Retain the last known state during a transient IPC failure. */ }
+  finally {
+    playbackPollInFlight = false;
+    if (!isQuitting) playbackPollTimer = setTimeout(refreshPlayback, 1000);
+  }
+}
+
+async function sendPlaybackControl(action, positionSec) {
+  const item = currentPlayback();
+  if (!item || playbackControlInFlight) return;
+  playbackControlInFlight = true;
+  renderMiniPlayer();
+  try {
+    const result = await gwatch.controlPlayback(item.id, action, positionSec);
+    if (!result?.ok) throw new Error(result?.error || "Player control failed");
+  } catch (err) { showToast(err.message || "Player control failed", "err"); }
+  finally { playbackControlInFlight = false; await refreshPlayback(); }
+}
+
+$("miniPlayerPause").addEventListener("click", () => sendPlaybackControl("toggle-pause"));
+$("miniPlayerStop").addEventListener("click", () => sendPlaybackControl("stop"));
+$("miniPlayerSessions").addEventListener("change", (event) => {
+  selectedPlaybackId = event.target.value;
+  playbackSeeking = false;
+  renderMiniPlayer();
+});
+$("miniPlayerSeek").addEventListener("input", (event) => {
+  playbackSeeking = true;
+  $("miniPlayerElapsed").textContent = playbackTime(event.target.value);
+});
+$("miniPlayerSeek").addEventListener("change", (event) => {
+  playbackSeeking = false;
+  sendPlaybackControl("seek", Number(event.target.value));
+});
+$("miniPlayerSeek").addEventListener("blur", () => { playbackSeeking = false; renderMiniPlayer(); });
+
 let playbackLaunchInFlight = false;
 async function playMovie(movie, btnEl) {
   if (playbackLaunchInFlight) return;
@@ -1426,6 +1736,9 @@ async function playMovie(movie, btnEl) {
       window._metaPollTimer = setTimeout(pollMeta, 1500);
     }
     showToast(`Playing ${label}`, "ok");
+    await refreshPlayback();
+    selectedPlaybackId = activePlayback.slice().reverse().find((item) => item.path === movie.path)?.id || selectedPlaybackId;
+    renderMiniPlayer();
   } catch (err) {
     showToast(err.message || "Failed to launch player", "err");
   } finally {
@@ -2069,6 +2382,7 @@ $("movieList").addEventListener("click", (e) => {
     if (action === "play") playMovie(movie, btn);
     else if (action === "copy") copyUrl(movie, btn);
     else if (action === "edit") openEditModal(movie);
+    else if (action === "folders") openFolderPicker({ movie });
     else if (action === "archive") toggleArchiveMovie(movie, btn);
     else if (action === "delete") openDeleteModal(movie);
     else if (action === "remove-cache") removeFromCache(movie, btn);
@@ -2264,6 +2578,8 @@ $("startCopyBtn").addEventListener("click", async () => {
 /* Keyboard Shortcuts */
 document.addEventListener("keydown", (e) => {
   if ($("hdrDialog").open) return;
+  if ($("folderEditor").open || $("folderPicker").open) return;
+  if (e.target.closest?.("#miniPlayer")) return;
   const tag = document.activeElement ? document.activeElement.tagName : "";
   const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   const editModalOpen = $("editModalBackdrop").classList.contains("open");
@@ -2365,6 +2681,7 @@ window.addEventListener("beforeunload", () => {
   clearTimeout(window._jobsPollTimer);
   clearTimeout(window._metaPollTimer);
   clearTimeout(window._posterPollTimer);
+  clearTimeout(playbackPollTimer);
 });
 
 /* Auto-Updater UI */
@@ -2513,4 +2830,5 @@ if (gwatch && typeof gwatch.getUpdateState === "function") {
 }
 loadLibrary(false);
 pollJobs();
+refreshPlayback();
 })();

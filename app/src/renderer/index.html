@@ -235,6 +235,16 @@
     </div>
   </div>
 
+  <section class="folder-library" aria-label="Movie folders">
+    <div class="folder-nav" id="folderNav"></div>
+    <div class="folder-toolbar" id="folderToolbar" hidden>
+      <strong id="activeFolderName"></strong>
+      <button class="btn" id="folderAddMoviesBtn" type="button">Add / remove movies</button>
+      <button class="btn" id="folderRenameBtn" type="button">Rename</button>
+      <button class="btn" id="folderDeleteBtn" type="button">Delete folder</button>
+    </div>
+  </section>
+
   <div class="controls-strip">
     <div class="filter-pills" id="filterPills"></div>
     <div class="meta-controls">
@@ -291,6 +301,32 @@
     <span id="dropHint">Files stay on this computer. No Drive upload.</span>
   </div>
 </div>
+
+<dialog class="folder-dialog" id="folderEditor" aria-labelledby="folderEditorHeading" aria-describedby="folderEditorHint">
+  <form id="folderEditorForm">
+    <div class="modal-head"><h3 id="folderEditorHeading">New folder</h3><button class="btn" type="button" data-close-folder-dialog="folderEditor" aria-label="Close folder editor">Close</button></div>
+    <div class="modal-body">
+      <label class="field" id="folderNameField"><span>Folder name</span><input id="folderNameInput" maxlength="100" required autocomplete="off" placeholder="e.g. Weekend movies" /></label>
+      <p class="folder-hint" id="folderEditorHint">Organize your movies without moving any files.</p>
+      <p class="folder-error" id="folderEditorError" role="alert"></p>
+    </div>
+    <div class="modal-foot"><button class="btn" type="button" data-close-folder-dialog="folderEditor">Cancel</button><button class="btn btn-primary" id="folderEditorSaveBtn" type="submit">Create folder</button></div>
+  </form>
+</dialog>
+
+<dialog class="folder-dialog" id="folderPicker" aria-labelledby="folderPickerHeading" aria-describedby="folderPickerHint">
+  <form id="folderPickerForm">
+    <div class="modal-head"><h3 id="folderPickerHeading">Movie folders</h3><button class="btn" type="button" data-close-folder-dialog="folderPicker" aria-label="Close folder picker">Close</button></div>
+    <div class="modal-body">
+      <p class="folder-hint" id="folderPickerHint"></p>
+      <input id="folderPickerSearch" class="folder-search" type="search" placeholder="Search…" aria-label="Search folder choices" autocomplete="off" />
+      <div class="folder-choices" id="folderChoices"></div>
+      <div class="folder-create-row" id="folderPickerCreateRow"><input id="folderPickerNewName" maxlength="100" placeholder="New folder name" aria-label="New folder name" /><button class="btn" id="folderPickerCreateBtn" type="button">Create folder</button></div>
+      <p class="folder-error" id="folderPickerError" role="alert"></p>
+    </div>
+    <div class="modal-foot"><button class="btn" type="button" data-close-folder-dialog="folderPicker">Cancel</button><button class="btn btn-primary" id="folderPickerSaveBtn" type="submit">Save folders</button></div>
+  </form>
+</dialog>
 
 <div class="modal-backdrop" id="editModalBackdrop" aria-hidden="true">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="editModalHeading">
@@ -418,6 +454,26 @@
   </div>
   <div class="hdr-dialog-actions" id="hdrActions"></div>
 </dialog>
+
+<section class="mini-player" id="miniPlayer" aria-label="Media player" hidden>
+  <div class="mini-player-poster" id="miniPlayerPoster" aria-hidden="true"></div>
+  <div class="mini-player-body">
+    <div class="mini-player-heading">
+      <span class="mini-player-status" id="miniPlayerStatus" role="status"></span>
+      <select class="mini-player-sessions" id="miniPlayerSessions" aria-label="Active movie" hidden></select>
+    </div>
+    <strong class="mini-player-title" id="miniPlayerTitle"></strong>
+    <div class="mini-player-timeline">
+      <span id="miniPlayerElapsed">0:00</span>
+      <input id="miniPlayerSeek" type="range" min="0" max="1" value="0" step="1" aria-label="Playback position" />
+      <span id="miniPlayerDuration">--:--</span>
+    </div>
+  </div>
+  <div class="mini-player-controls">
+    <button class="btn mini-player-pause" id="miniPlayerPause" type="button" aria-label="Pause" title="Pause"></button>
+    <button class="btn mini-player-stop" id="miniPlayerStop" type="button" aria-label="Stop playback" title="Stop playback"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>
+  </div>
+</section>
 
 <div class="toast" id="toast" role="status" aria-live="polite">
   <span class="toast-dot"></span>

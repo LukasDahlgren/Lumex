@@ -29,6 +29,7 @@ test("library reads cannot request a Drive scan through a legacy refresh flag", 
     "./media": { getPendingProbeCount: () => 0, getPendingPosterCount: () => 0 },
     "./rclone": { syncLibraryFromDrive: async () => { scans++; return snapshot; }, getStreamPort: () => 0, isStreamServerRunning: () => false },
     "./cloud-sync": {}, "./jobs": {}, "./updater": {}, "./player": {},
+    "./hdr": {}, "./folders": {},
   });
   ipc.registerIpcHandlers(() => null, () => {});
   for (const argument of [undefined, false, true, "true", {}]) {
@@ -56,6 +57,7 @@ test("concurrent explicit scans share one operation and a later request can retr
     } },
     "./config": { getResolvedBins: () => ({ rclone: "mock" }), utcNowIso: () => "fixture" },
     "./sync-events": {},
+    "./drive-trace": { traceDrive() {} },
     "./store": { setLibrarySnapshot: (files) => ({ files }) },
   });
   const first = api.syncLibraryFromDrive();

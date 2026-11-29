@@ -1,0 +1,110 @@
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { getDataDir } from "./config";
+import { hasSyncSink, isSharedPath, queueSync } from "./sync-events";
+import { writeAtomic } from "./sync-engine";
+import type { MovieFolder, MovieFolders } from "../shared/types";
+
+let folders: MovieFolders = {};
+const filename = () => path.join(getDataDir(), "movie-folders.json");
+const save = () => writeAtomic(filename(), folders);
+
+export function loadFolders(): void {
+  folders = fs.existsSync(filename()) ? normalizeFolders(JSON.parse(fs.readFileSync(filename(), "utf8"))) : {};
+}
+
+function normalizeFolders(value: unknown): MovieFolders {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid movie folders");
+  const result: MovieFolders = {};
+  for (const [id, raw] of Object.entries(value)) {
+    if (!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) || !raw || typeof raw !== "object") throw new Error("Invalid folder ID");
+    const folder = raw as MovieFolder;
+    if (typeof folder.name !== "string" || !folder.name.trim() || folder.name.length > 100 || !Array.isArray(folder.paths)
+      || folder.paths.some((p) => typeof p !== "string" || !p || p.includes("\0"))) throw new Error("Invalid movie folder");
+    result[id] = { name: folder.name.trim(), paths: [...new Set(folder.paths)] };
+  }
+  return result;
+}
+
+export function getFolders(): MovieFolders { return structuredClone(folders); }
+
+export function applyFolders(value: unknown): void {
+  const next = normalizeFolders(value);
+  for (const [id, folder] of Object.entries(next)) {
+    folder.paths = [...new Set([...folder.paths.filter(isSharedPath), ...(folders[id]?.paths.filter((p) => !isSharedPath(p)) || [])])];
+  }
+  if (JSON.stringify(folders) === JSON.stringify(next)) return;
+  writeAtomic(filename(), next);
+  folders = next;
+}
+
+function queue(endpoint: string, payload: Record<string, unknown>): void {
+  if (!hasSyncSink()) throw new Error("Set up cloud sync before editing folders.");
+  queueSync(endpoint, payload);
+}
+function cleanName(value: unknown): string {
+  if (typeof value !== "string" || !value.trim() || value.trim().length > 100 || /[\u0000-\u001f]/.test(value)) {
+    throw new Error("Enter a folder name between 1 and 100 characters.");
+  }
+  return value.trim();
+}
+function requireFolder(id: string): MovieFolder {
+  if (!Object.hasOwn(folders, id)) throw new Error("This folder no longer exists.");
+  return folders[id];
+}
+
+export function createFolder(name: string): string {
+  name = cleanName(name);
+  const id = randomUUID();
+  queue("/api/folders/create", { id, name });
+  folders[id] = { name, paths: [] };
+  save();
+  return id;
+}
+export function renameFolder(id: string, name: string): void {
+  const folder = requireFolder(id);
+  name = cleanName(name);
+  if (folder.name === name) return;
+  queue("/api/folders/rename", { id, name });
+  folder.name = name;
+  save();
+}
+export function deleteFolder(id: string): void {
+  requireFolder(id);
+  queue("/api/folders/delete", { id });
+  delete folders[id];
+  save();
+}
+export function setFolderMembership(id: string, moviePath: string, included: boolean): void {
+  const folder = requireFolder(id);
+  if (typeof moviePath !== "string" || !moviePath || moviePath.includes("\0") || moviePath.split("/").some((p) => p === ".." || p === ".")) {
+    throw new Error("Invalid movie path");
+  }
+  if (folder.paths.includes(moviePath) === included) return;
+  // Local movie identifiers and disk paths stay on this computer, like the local library.
+  if (isSharedPath(moviePath)) queue("/api/folders/member", { id, path: moviePath, included });
+  folder.paths = included ? [...folder.paths, moviePath] : folder.paths.filter((p) => p !== moviePath);
+  save();
+}
+
+// Movie rename/delete already has its own durable cloud operation. Update the cache
+// without queuing extra edits that could race a rename on another device.
+export function renameFolderMovie(oldPath: string, newPath: string): void {
+  let changed = false;
+  for (const folder of Object.values(folders)) {
+    if (!folder.paths.includes(oldPath)) continue;
+    folder.paths = [...new Set(folder.paths.map((p) => p === oldPath ? newPath : p))];
+    changed = true;
+  }
+  if (changed) save();
+}
+export function removeFolderMovie(moviePath: string): void {
+  let changed = false;
+  for (const folder of Object.values(folders)) {
+    if (!folder.paths.includes(moviePath)) continue;
+    folder.paths = folder.paths.filter((p) => p !== moviePath);
+    changed = true;
+  }
+  if (changed) save();
+}

@@ -5,7 +5,7 @@ const Module = require("node:module");
 const vm = require("node:vm");
 const { test } = require("node:test");
 
-const distRoot = path.resolve(__dirname, "../dist");
+const distRoot = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
 const queries = [];
 const dialogs = [];
 const settings = [];

@@ -1,3 +1,15 @@
+export interface MovieFolder {
+  name: string;
+  paths: string[];
+}
+export type MovieFolders = Record<string, MovieFolder>;
+export interface FolderResponse {
+  ok: boolean;
+  folders?: MovieFolders;
+  id?: string;
+  error?: string;
+}
+
 export interface Preferences {
   layout?: "list" | "grid";
   sort?: "title" | "recent" | "size" | "duration" | "watched";
@@ -338,12 +350,30 @@ export interface HdrPrompt extends HdrPromptOptions {
   id: string;
 }
 
+export interface ActivePlayback {
+  id: string;
+  path: string;
+  title: string;
+  status: "opening" | "playing" | "paused";
+  positionSec: number;
+  durationSec: number | null;
+  controllable: boolean;
+}
+
+export type PlaybackAction = "toggle-pause" | "stop" | "seek";
+
 export interface GWatchBridge {
+  createFolder: (name: string) => Promise<FolderResponse>;
+  renameFolder: (id: string, name: string) => Promise<FolderResponse>;
+  deleteFolder: (id: string) => Promise<FolderResponse>;
+  setFolderMembership: (id: string, path: string, included: boolean) => Promise<FolderResponse>;
+  getActivePlayback: () => Promise<ActivePlayback[]>;
+  controlPlayback: (id: string, action: PlaybackAction, positionSec?: number) => Promise<{ ok: boolean; error?: string }>;
   onHdrPrompt: (cb: (prompt: HdrPrompt) => void) => () => void;
   respondHdrPrompt: (id: string, choice: number) => void;
   getPreferences: () => Promise<Preferences>;
   setPreferences: (patch: Preferences, seed?: boolean) => Promise<Preferences>;
-  getCloudState: () => Promise<{ preferences: Preferences; progress: Record<string, MovieProgress>; history: WatchHistoryItem[]; sync: SyncStatus }>;
+  getCloudState: () => Promise<{ preferences: Preferences; folders: MovieFolders; progress: Record<string, MovieProgress>; history: WatchHistoryItem[]; sync: SyncStatus }>;
   syncNow: () => Promise<void>;
   onCloudState: (cb: () => void) => () => void;
   getAppInfo: () => Promise<AppInfo>;

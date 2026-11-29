@@ -6,6 +6,7 @@ import { getDataDir, REPO_ROOT, REMOTE } from "./config";
 import { applySharedState, getSharedState } from "./store";
 import { isSharedPath, queueSync, setSyncSink } from "./sync-events";
 import { SyncEngine, SyncStatus, writeAtomic } from "./sync-engine";
+import { applyFolders } from "./folders";
 import type { MediaMeta, MovieProgress, Preferences, WatchHistoryItem } from "../shared/types";
 
 let engine: SyncEngine | null = null;
@@ -143,6 +144,7 @@ export function startCloudSync(changed: () => void): void {
         const oldPreferences = JSON.stringify(preferences);
         const oldPlayback = JSON.stringify({ progress, history });
         applySharedState(state);
+        if (state.folders) applyFolders(state.folders);
         if (state.preferences) preferences = state.preferences as Preferences;
         if (state.progress) progress = { ...Object.fromEntries(Object.entries(progress).filter(([key]) => !isSharedPath(key))), ...state.progress as Record<string, MovieProgress> };
         if (state.history) history = [...history.filter((item) => !isSharedPath(item.path)), ...state.history as WatchHistoryItem[]]

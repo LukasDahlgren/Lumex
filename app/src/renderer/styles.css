@@ -914,6 +914,32 @@ header {
 }
 
 /* Edit Modal */
+.folder-library { margin: 18px 0 8px; }
+.folder-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.folder-nav .chip { max-width: 240px; }
+.folder-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-nav svg { flex-shrink: 0; }
+.folder-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding: 12px 0; border-top: 1px solid var(--divider); }
+.folder-toolbar strong { flex: 1 1 160px; font-size: 14px; overflow-wrap: anywhere; }
+.folder-toolbar .btn, .folder-new-btn { font-size: 12px; }
+.folder-dialog { width: min(540px, calc(100vw - 32px)); max-height: calc(100vh - 40px); padding: 0; color: var(--text); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65); }
+.folder-dialog::backdrop { background: rgba(0, 0, 0, 0.72); backdrop-filter: blur(6px); }
+.folder-hint { color: var(--text-2); font-size: 13px; line-height: 1.6; margin: 0; overflow-wrap: anywhere; }
+.folder-error { color: var(--red); font-size: 13px; margin: 0; }
+.folder-error:empty { display: none; }
+.folder-choices { max-height: min(420px, 42vh); overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.folder-choice { display: flex; align-items: center; gap: 12px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; }
+.folder-choice:hover { background: var(--surface-hover); }
+.folder-choice input { flex: 0 0 auto; width: 16px; height: 16px; accent-color: var(--accent); }
+.folder-choice span { min-width: 0; overflow-wrap: anywhere; }
+.folder-choice strong { font-size: 13px; font-weight: 500; }
+.folder-choice small { display: block; color: var(--muted); font-size: 11px; }
+.folder-create-row { display: flex; gap: 8px; }
+.folder-create-row input { min-width: 0; flex: 1; }
+.folder-dialog input:not([type="checkbox"]) { width: 100%; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 10px; font: inherit; font-size: 13px; }
+.folder-dialog :focus-visible, .folder-nav :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.folder-toolbar[hidden], .folder-create-row[hidden], .folder-choice[hidden], #folderNameField[hidden] { display: none; }
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -2693,6 +2719,77 @@ footer {
 .footer-link-btn:hover {
   color: var(--text-2);
   text-decoration: underline;
+}
+
+/* Live playback stays visible while browsing the library. */
+.playing-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: rgba(8, 24, 19, 0.94);
+  color: #8ceac7;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.playing-indicator[hidden], .mini-player[hidden], .mini-player-sessions[hidden] { display: none; }
+.playing-indicator::before, .mini-player-status::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--green);
+  flex-shrink: 0;
+}
+.playing-indicator.is-paused { color: var(--text-2); background: rgba(20, 20, 20, 0.94); border-color: var(--border-strong); }
+.playing-indicator.is-paused::before, .mini-player.is-paused .mini-player-status::before { background: var(--muted); }
+.card-poster > .playing-indicator { position: absolute; top: 42px; left: 9px; z-index: 4; }
+.movie-card.is-playing .card-poster { border-color: rgba(52, 211, 153, 0.65); box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.15), 0 8px 22px rgba(0, 0, 0, 0.4); }
+.movie-row.is-playing { background: rgba(52, 211, 153, 0.045); }
+.has-mini-player .container { padding-bottom: 156px; }
+.has-mini-player .toast { bottom: 124px; }
+.mini-player {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: min(600px, calc(100% - 32px));
+  padding: 12px 16px 12px 12px;
+  background: rgba(20, 20, 20, 0.96);
+  backdrop-filter: blur(20px);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.7);
+  z-index: 60;
+}
+.mini-player-poster { width: 44px; height: 64px; border-radius: 5px; overflow: hidden; flex-shrink: 0; background: var(--surface-active); display: grid; place-items: center; color: var(--muted); }
+.mini-player-poster img { width: 100%; height: 100%; object-fit: cover; }
+.mini-player-body { flex: 1; min-width: 0; }
+.mini-player-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.mini-player-status { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; color: var(--text-2); white-space: nowrap; }
+.mini-player-title { display: block; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 2px 0 5px; }
+.mini-player-sessions { min-width: 0; max-width: 160px; font: inherit; font-size: 10px; background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border-strong); border-radius: 4px; }
+.mini-player-timeline { display: flex; align-items: center; gap: 8px; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.mini-player-timeline input { flex: 1; min-width: 24px; width: 100%; margin: 0; height: 16px; accent-color: var(--accent); cursor: pointer; }
+.mini-player-timeline input:disabled { cursor: default; opacity: 0.4; }
+.mini-player-controls { display: flex; align-items: center; gap: 6px; }
+.mini-player-controls .btn { width: 34px; height: 34px; padding: 0; }
+.mini-player-pause { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.mini-player-controls .btn:disabled { opacity: 0.4; cursor: default; }
+@media (max-width: 520px) {
+  .mini-player { gap: 10px; padding: 10px; bottom: 10px; width: calc(100% - 20px); }
+  .mini-player-poster { width: 34px; height: 52px; }
+  .mini-player-controls { gap: 4px; }
+  .mini-player-controls .btn { width: 30px; height: 32px; }
+  .mini-player-sessions { max-width: 85px; }
+  .movie-row .playing-indicator { font-size: 10px; padding: 3px 5px; }
 }
 
 /* Toast */

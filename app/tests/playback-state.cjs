@@ -1,0 +1,125 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const Module = require("node:module");
+const { EventEmitter } = require("node:events");
+const { test } = require("node:test");
+const net = require("node:net");
+const os = require("node:os");
+const { randomUUID } = require("node:crypto");
+const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+
+function fixture(t) {
+  const processes = [];
+  const observers = [];
+  const commands = [];
+  const filename = path.join(dist, "main/player.js");
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  instance.paths = Module._nodeModulePaths(path.dirname(filename));
+  const mocks = {
+    child_process: { spawn: () => {
+      const proc = new EventEmitter();
+      Object.assign(proc, { pid: processes.length + 1, exitCode: null, signalCode: null, killed: false, unref() {},
+        kill() { this.killed = true; this.exitCode = 0; this.emit("exit", 0); } });
+      processes.push(proc);
+      setImmediate(() => proc.emit("spawn"));
+      return proc;
+    } },
+    "./config": { getResolvedBins: () => ({ mpv: "mpvnet.exe" }) },
+    "./cloud-sync": { getProgress: () => null, recordPlayback: () => "session", savePlaybackProgress() {} },
+    "./playback-ipc": { observePlayback: (_socket, callbacks) => {
+      observers.push(callbacks);
+      queueMicrotask(() => callbacks.ready?.());
+      return () => {};
+    } },
+    "./mpv-command": { sendMpvCommand: async (socket, command) => { commands.push({ socket, command }); } },
+  };
+  instance.require = (request) => request in mocks ? mocks[request] : Module.prototype.require.call(instance, request);
+  vm.runInThisContext(Module.wrap(fs.readFileSync(filename, "utf8")), { filename })(instance.exports, instance.require, instance, filename, path.dirname(filename));
+  const player = instance.exports;
+  t.after(() => player.stopAllPlayers());
+  const state = (index, changes = {}) => observers[index].state({ positionSec: 42, durationSec: 300, loaded: true, connected: true, paused: false, ended: false, ...changes });
+  return { player, processes, observers, commands, state };
+}
+
+test("live sessions track opening, play, pause, rename, EOF and process exit", async (t) => {
+  const f = fixture(t);
+  assert.deepEqual(f.player.getActivePlayback(), []);
+  assert.equal((await f.player.launchPlayer("Film.mkv", "Film.mkv", "Film")).ok, true);
+  const opening = f.player.getActivePlayback()[0];
+  assert.equal(opening.status, "opening");
+  assert.equal(opening.controllable, false);
+  f.state(0);
+  const playing = f.player.getActivePlayback()[0];
+  assert.equal(playing.status, "playing");
+  assert.equal(playing.positionSec, 42);
+  assert.equal(playing.durationSec, 300);
+  playing.status = "paused";
+  assert.equal(f.player.getActivePlayback()[0].status, "playing", "IPC snapshots must not mutate main state");
+  f.state(0, { paused: true });
+  assert.equal(f.player.getActivePlayback()[0].status, "paused");
+  f.player.renameActivePlayback("Film.mkv", "Renamed.mkv");
+  assert.equal(f.player.getActivePlayback()[0].path, "Renamed.mkv");
+  f.state(0, { ended: true });
+  assert.deepEqual(f.player.getActivePlayback(), []);
+  await f.player.launchPlayer("Second.mkv", "Second.mkv");
+  f.processes[1].kill();
+  assert.deepEqual(f.player.getActivePlayback(), []);
+});
+
+test("controls target only the selected live player and reject invalid or disconnected requests", async (t) => {
+  const f = fixture(t);
+  await f.player.launchPlayer("First.mkv", "First.mkv");
+  await f.player.launchPlayer("Second.mkv", "Second.mkv");
+  const [first, second] = f.player.getActivePlayback();
+  assert.equal((await f.player.controlPlayback(first.id, "toggle-pause")).ok, false);
+  f.state(0); f.state(1);
+  assert.equal((await f.player.controlPlayback(second.id, "toggle-pause")).ok, true);
+  assert.equal((await f.player.controlPlayback(second.id, "seek", 9999)).ok, true);
+  assert.equal((await f.player.controlPlayback(second.id, "stop")).ok, true);
+  assert.deepEqual(f.commands.map((item) => item.command), [["cycle", "pause"], ["seek", 300, "absolute"], ["quit"]]);
+  assert.equal(new Set(f.commands.map((item) => item.socket)).size, 1);
+  for (const [id, action, position] of [["missing", "stop"], [first.id, "seek", -1], [first.id, "seek", NaN], [first.id, "seek", "10"], [first.id, "arbitrary"]]) {
+    assert.equal((await f.player.controlPlayback(id, action, position)).ok, false);
+  }
+  f.state(0, { connected: false });
+  assert.equal(f.player.getActivePlayback()[0].controllable, false);
+  assert.equal((await f.player.controlPlayback(first.id, "stop")).ok, false);
+  f.processes[1].kill();
+  assert.equal((await f.player.controlPlayback(second.id, "stop")).ok, false);
+});
+
+test("mpv property events report live pause, resume, EOF and disconnection", { timeout: 10000 }, async (t) => {
+  const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\gwatch-live-test-${randomUUID()}` : path.join(os.tmpdir(), `gwatch-live-${randomUUID()}.sock`);
+  let client;
+  let accept;
+  const connected = new Promise((resolve) => { accept = resolve; });
+  const server = net.createServer((socket) => { client = socket; socket.on("error", () => {}); accept(); });
+  await new Promise((resolve) => server.listen(endpoint, resolve));
+  const states = [];
+  const { observePlayback } = require(path.join(dist, "main/playback-ipc"));
+  const stop = observePlayback(endpoint, { loaded() {}, progress() {}, state: (state) => states.push(state) });
+  t.after(async () => { stop(); client?.destroy(); await new Promise((resolve) => server.close(resolve)); });
+  await connected;
+  async function event(value, predicate) {
+    client.write(JSON.stringify(value) + "\n");
+    const deadline = Date.now() + 1000;
+    while (!predicate(states.at(-1))) {
+      if (Date.now() > deadline) throw new Error("Live playback state did not arrive");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+  await event({ event: "property-change", name: "playback-time", data: 70 }, (state) => state?.positionSec === 70);
+  await event({ event: "property-change", name: "duration", data: 300 }, (state) => state?.durationSec === 300);
+  await event({ event: "property-change", name: "pause", data: true }, (state) => state?.paused === true);
+  await event({ event: "property-change", name: "pause", data: false }, (state) => state?.paused === false);
+  assert.equal(states.at(-1).loaded, true);
+  await event({ event: "end-file", reason: "eof" }, (state) => state?.ended === true);
+  stop();
+  const deadline = Date.now() + 1000;
+  while (states.at(-1).connected && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(states.at(-1).connected, false);
+  assert.equal(states.at(-1).ended, true);
+});

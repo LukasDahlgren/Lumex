@@ -49,7 +49,10 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
     }, { get: (target, key) => target[key] || forbidden }),
     "./jobs": new Proxy({}, { get: () => forbidden }),
     "./updater": {},
-    "./player": { launchPlayer: (filename) => { played.push(filename); return { ok: true }; } },
+    "./player": {
+      launchPlayer: (filename) => { played.push(filename); return { ok: true }; },
+      renameActivePlayback() {}, getActivePlayback: () => [], controlPlayback: async () => ({ ok: false }),
+    },
     "./hdr": { prepareHdrPlayback: (name, meta) => { hdrChecks.push({ name, meta }); return allowPlayback; } },
   };
   const originalLoad = Module._load;
@@ -164,7 +167,7 @@ test("renderer routes local actions separately from cloud uploads", async () => 
         contains: (name) => classes.has(name),
         toggle: (name, on = !classes.has(name)) => on ? classes.add(name) : classes.delete(name),
       },
-      addEventListener() {}, setAttribute() {}, focus() {}, select() {},
+      addEventListener() {}, setAttribute() {}, focus() {}, select() {}, querySelectorAll: () => [],
     });
   }
   const generic = { classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {}, style: {} };
@@ -191,7 +194,7 @@ test("renderer routes local actions separately from cloud uploads", async () => 
       querySelector: () => generic, querySelectorAll: () => [],
     },
     localStorage: { getItem: () => null, setItem() {} },
-    setTimeout: () => 0, clearTimeout() {}, URL,
+    setTimeout: () => 0, clearTimeout() {}, queueMicrotask, URL,
     window: { gwatch: bridge, addEventListener: (name, handler) => events.set(name, handler) },
   });
   const source = fs.readFileSync(path.join(__dirname, "../src/renderer/app.js"), "utf8");

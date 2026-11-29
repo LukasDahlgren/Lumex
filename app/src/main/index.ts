@@ -13,7 +13,7 @@ import {
 import { getDataDir, getWindowStatePath } from "./config";
 import { registerIpcHandlers } from "./ipc";
 import { getMergedJobs, hasActiveJobs, setJobsChangeListener, stopAllJobs } from "./jobs";
-import { hasActivePlayers } from "./player";
+import { hasActivePlayers, preloadPlayer, stopPlayerPreload } from "./player";
 import { startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer } from "./rclone";
 import { loadAllCaches } from "./store";
 import { startCloudSync, stopCloudSync } from "./cloud-sync";
@@ -198,6 +198,7 @@ function requestQuit(): void {
 function cleanupBeforeQuit(): void {
   if (cleanedUp) return;
   cleanedUp = true;
+  stopPlayerPreload();
   stopCloudSync();
   if (saveBoundsTimer) {
     clearTimeout(saveBoundsTimer);
@@ -573,6 +574,7 @@ if (!gotSingleInstanceLock) {
     }
 
     loadAllCaches();
+    if (!SMOKE_SCREENSHOT_PATH) preloadPlayer();
     startCloudSync(() => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gwatch:cloud-state");
     });

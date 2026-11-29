@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { isSharedPath, queueSync } from "./sync-events";
+import { loadFolders, removeFolderMovie, renameFolderMovie } from "./folders";
 import {
   LibraryCacheFile,
   LibraryRawItem,
@@ -319,6 +320,7 @@ function loadLocalLibrary(): void {
 }
 
 export function loadAllCaches(): void {
+  loadFolders();
   // Meta cache MUST load first so loadLibraryCache can seed from it when library-cache.json is missing
   loadMetaCache();
   loadLibraryCache();
@@ -353,6 +355,7 @@ export function setLibrarySnapshot(
     files: files.map((f) => ({ ...f })),
   };
   queueSync("/api/library/reconcile", { ...libraryCache, removed });
+  removed.forEach(removeFolderMovie);
   saveLibraryCache();
   return getLibrarySnapshot();
 }
@@ -421,6 +424,7 @@ export function removeLibraryItem(relPath: string): boolean {
   const removed = libraryCache.files.length !== before;
   if (removed) {
     queueSync("/api/library/remove", { path: cleanPath });
+    removeFolderMovie(cleanPath);
     saveLibraryCache();
   }
   return removed;
@@ -442,6 +446,7 @@ export function renameLibraryItem(oldPath: string, newPath: string): boolean {
   }
   if (changed) {
     queueSync("/api/movies/rename", { oldPath: cleanOld, newPath: cleanNew });
+    renameFolderMovie(cleanOld, cleanNew);
     saveLibraryCache();
   }
   return changed;
@@ -703,6 +708,7 @@ export function removeLocalLibraryItem(virtualPath: string): boolean {
   localLibrary.files = localLibrary.files.filter((f) => f.path !== clean);
   const removed = localLibrary.files.length !== before;
   if (removed) {
+    removeFolderMovie(clean);
     saveLocalLibrary();
   }
   return removed;
@@ -734,6 +740,7 @@ export function renameLocalLibraryItem(
     // Keep existing stat metadata if stat fails
   }
 
+  renameFolderMovie(cleanOld, newVirtualPath);
   saveLocalLibrary();
   return { ...existing };
 }

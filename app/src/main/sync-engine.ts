@@ -10,7 +10,8 @@ export interface SyncOperation {
   payload: Record<string, unknown>;
 }
 
-const SYNC_DOMAINS = ["library", "overrides", "meta", "posters", "preferences", "progress", "history"] as const;
+const LEGACY_SYNC_DOMAINS = ["library", "overrides", "meta", "posters", "preferences", "progress", "history"] as const;
+const SYNC_DOMAINS = [...LEGACY_SYNC_DOMAINS, "folders"] as const;
 type SyncDomain = typeof SYNC_DOMAINS[number];
 type Revisions = Partial<Record<SyncDomain, string>>;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -116,18 +117,21 @@ export class SyncEngine {
       const response = await (this.options.request || fetch)(`${this.options.url}/api/sync/exchange`, {
         method: "POST",
         headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ operations: batch, revisions: this.revisions }),
+        body: JSON.stringify({ operations: batch, revisions: this.revisions, includeFolders: true }),
         signal: AbortSignal.timeout(15_000),
       });
-      if (!response.ok) throw new Error(`Cloud sync returned HTTP ${response.status}`);
+      if (!response.ok) throw new Error(`Cloud sync returned HTTP ${response.status}${response.status === 400 && batch.some((op) => op.endpoint.startsWith("/api/folders/")) ? "; Railway may need the folder update" : ""}`);
       const result = await response.json() as {
         acknowledged?: string[]; state?: Record<string, unknown>; partial?: boolean; revisions?: Revisions;
       };
       const partial = result.partial === true;
-      const validRevisions = isRecord(result.revisions) && SYNC_DOMAINS.every((domain) =>
+      // Keep existing library sync working until an older Railway server is updated.
+      const hasFolders = (isRecord(result.state) && "folders" in result.state) || (isRecord(result.revisions) && "folders" in result.revisions);
+      const domains = hasFolders ? SYNC_DOMAINS : LEGACY_SYNC_DOMAINS;
+      const validRevisions = isRecord(result.revisions) && domains.every((domain) =>
         typeof result.revisions![domain] === "string" && /^\d+$/.test(result.revisions![domain]!));
       const required = partial && validRevisions
-        ? SYNC_DOMAINS.filter((domain) => this.revisions[domain] !== result.revisions![domain]) : SYNC_DOMAINS;
+        ? domains.filter((domain) => this.revisions[domain] !== result.revisions![domain]) : domains;
       if (!Array.isArray(result.acknowledged) || (partial && !validRevisions) || !validState(result.state, required)
         || batch.some((op) => !result.acknowledged!.includes(op.id))) {
         throw new Error("Invalid cloud sync response; queued changes were retained.");

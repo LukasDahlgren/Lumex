@@ -1,0 +1,21 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const output = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-player-test-"));
+try {
+  execFileSync(process.execPath, [path.join(appRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json", "--outDir", output], { cwd: appRoot, stdio: "inherit" });
+  const bundledMpv = path.join(appRoot, "..", "mpv.exe");
+  const nativeMpv = process.env.GWATCH_TEST_MPV || (process.platform === "win32" && fs.existsSync(bundledMpv) ? bundledMpv : "");
+  execFileSync(process.execPath, ["--test", "tests/player-preload.cjs", "tests/player-native.cjs", "tests/playback-state.cjs", "tests/mini-player.cjs", "tests/hdr-playback.cjs"], {
+    cwd: appRoot, stdio: "inherit", env: { ...process.env, GWATCH_TEST_DIST: output, GWATCH_TEST_MPV: nativeMpv, NODE_PATH: path.join(appRoot, "node_modules") },
+  });
+} finally {
+  if (path.dirname(path.resolve(output)) !== path.resolve(os.tmpdir()) || !path.basename(output).startsWith("gwatch-player-test-")) {
+    throw new Error("Refusing cleanup outside the test directory");
+  }
+  fs.rmSync(output, { recursive: true, force: true });
+}
