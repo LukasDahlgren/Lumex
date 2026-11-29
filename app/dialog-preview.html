@@ -1,0 +1,296 @@
+<html><head><style>:root {
+  --bg: #000000;
+  --surface: #0e0e0e;
+  --surface-2: #141414;
+  --surface-hover: #1a1a1a;
+  --surface-active: #202020;
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --divider: rgba(255, 255, 255, 0.055);
+  --text: #f3f3f3;
+  --text-2: #a8a8a8;
+  --muted: #808080;
+  --accent: #ededed;
+  --accent-hover: #d4d4d4;
+  --accent-soft: rgba(255, 255, 255, 0.08);
+  --accent-border: rgba(255, 255, 255, 0.24);
+  --accent-text: #dedede;
+  --on-accent: #111111;
+  --green: #34d399;
+  --yellow: #fbbf24;
+  --red: #f87171;
+  --radius-lg: 14px;
+  --radius-md: 10px;
+  --radius-sm: 7px;
+}
+
+* { box-sizing: border-box; }
+
+html {
+  color-scheme: dark;
+  background: var(--bg);
+}
+
+body {
+  margin: 0;
+  
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+}
+
+.btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  gap: 6px;
+}
+
+/* Missing Tool Setup Banner */
+.setup-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  background: rgba(245, 158, 11, 0.075);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  border-radius: 12px;
+  font-size: 12.5px;
+}
+
+.setup-banner[hidden] {
+  display: none;
+}
+
+.setup-banner-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.3);
+  color: #fde68a;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.setup-banner-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.setup-banner-body strong {
+  display: block;
+  color: #fef3c7;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.setup-banner-body p {
+  margin: 2px 0 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.setup-banner-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: var(--text);
+}
+
+.setup-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Auto-Update Banner */
+.update-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 12px;
+  font-size: 12.5px;
+}
+
+.update-banner[hidden] {
+  display: none;
+}
+
+.update-banner-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #bae6fd;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.update-banner-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.update-banner-body strong {
+  display: block;
+  color: #e0f2fe;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.update-banner-body p {
+  margin: 2px 0 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Buttons */
+.btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
+  white-space: nowrap;
+}
+
+.btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.btn:active { transform: translateY(0.5px); }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
+
+.btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.btn-primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--on-accent);
+}
+
+.hdr-dialog {
+  width: min(440px, 100%);
+  
+  padding: 0;
+  color: var(--text);
+  background: radial-gradient(ellipse at 50% 0%, rgba(251, 191, 36, 0.055), transparent 62%), var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 32px 100px rgba(0, 0, 0, 0.7);
+}
+.hdr-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.76);
+  backdrop-filter: blur(8px);
+}
+.hdr-dialog-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px 0 20px;
+}
+.hdr-dialog-label { font-size: 10px; letter-spacing: 0.14em; color: var(--muted); font-weight: 600; }
+.hdr-dialog-close { opacity: 1; }
+.hdr-dialog-body { padding: 8px 22px 18px; }
+.hdr-dialog-display {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 12px;
+  color: var(--yellow);
+  background: linear-gradient(145deg, rgba(251, 191, 36, 0.12), rgba(251, 191, 36, 0.025));
+  border: 1px solid rgba(251, 191, 36, 0.16);
+  border-radius: 14px;
+}
+.hdr-dialog-format { color: var(--yellow); font-size: 11px; font-weight: 600; letter-spacing: 0.05em; }
+.hdr-dialog h2 { margin: 6px 0 8px; font-size: 20px; line-height: 1.25; font-weight: 600; letter-spacing: -0.025em; }
+.hdr-dialog p { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere; }
+.hdr-dialog-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--divider); background: rgba(0, 0, 0, 0.15); }
+.hdr-dialog-cancel { margin-right: auto; }
+.hdr-dialog button:focus-visible { outline: 2px solid var(--yellow); outline-offset: 3px; }
+.hdr-dialog[data-tone="warning"] .hdr-dialog-display { color: var(--red); border-color: rgba(248, 113, 113, 0.2); background: rgba(248, 113, 113, 0.07); }
+@media (max-width: 480px) {
+  .hdr-dialog-body { padding: 8px 18px 16px; }
+  .hdr-dialog-actions { padding: 12px; }
+  .hdr-dialog-actions .btn { flex: 1 1 auto; }
+}
+html,body{background:transparent;min-height:0}body{padding:16px 0;display:grid;gap:28px}.hdr-dialog{margin:auto;position:relative;flex-shrink:0;box-shadow:0 8px 24px #0004}</style></head><body><section class="hdr-dialog" id="hdrDialog" aria-labelledby="hdrHeading" aria-describedby="hdrDetail">
+  <div class="hdr-dialog-top">
+    <span class="hdr-dialog-label">BEFORE PLAYBACK</span>
+    <button class="btn btn-icon hdr-dialog-close" id="closeHdrDialogBtn" type="button" aria-label="Cancel playback" title="Cancel playback (Esc)">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="hdr-dialog-body">
+    
+    
+    <h2 id="hdrHeading">Continue watching?</h2>
+    <p id="hdrDetail">Example movie<br>Resume from 0:42:15, or start from the beginning.</p>
+  </div>
+  <div class="hdr-dialog-actions" id="hdrActions"><button class="btn hdr-dialog-cancel">Cancel</button><button class="btn ">Start from beginning</button><button class="btn btn-primary">Resume</button></div>
+</section><section class="hdr-dialog" id="hdrDialog" aria-labelledby="hdrHeading" aria-describedby="hdrDetail">
+  <div class="hdr-dialog-top">
+    <span class="hdr-dialog-label">BEFORE PLAYBACK</span>
+    <button class="btn btn-icon hdr-dialog-close" id="closeHdrDialogBtn" type="button" aria-label="Cancel playback" title="Cancel playback (Esc)">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="hdr-dialog-body">
+    
+    
+    <h2 id="hdrHeading">Turn on HDR for this movie?</h2>
+    <p id="hdrDetail">Windows HDR is off on your display. Enable it before starting this HDR10 movie. HDR will stay on after playback.<br><br>This is the display containing GWatch. If mpv opens on another display, check HDR there too.</p>
+  </div>
+  <div class="hdr-dialog-actions" id="hdrActions"><button class="btn hdr-dialog-cancel">Cancel</button><button class="btn ">Play anyway</button><button class="btn btn-primary">Enable HDR &amp; play</button></div>
+</section></body></html>

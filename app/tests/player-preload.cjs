@@ -124,7 +124,9 @@ test("hidden preload is reused once, resumes and records playback, and replenish
   assert.equal(result.ok, true);
   assert.equal(f.player.hasActivePlayers(), true);
   assert.deepEqual(spare.commands.filter((c) => ["set_property", "loadfile"].includes(c[0])), [
-    ["set_property", "options/start", "42"], ["loadfile", "http://localhost/movie?x=a&y=b", "replace"],
+    ["set_property", "options/start", "42"], ["set_property", "ontop", true],
+    ["set_property", "fullscreen", true],
+    ["loadfile", "http://localhost/movie?x=a&y=b", "replace"],
   ]);
   assert.equal(f.processes.length, 2);
   await until(() => f.records.length === 1 && f.saves.length > 0);
@@ -147,6 +149,8 @@ test("a dead spare falls back to a fresh process and prepares a replacement", { 
   assert.equal(result.pid, f.processes[1].pid);
   assert.ok(f.processes[1].args.includes("C:/Movies/Film.mkv"));
   assert.ok(f.processes[1].args.includes("--start=0"));
+  assert.ok(f.processes[1].args.includes("--fullscreen"));
+  assert.ok(f.processes[1].args.includes("--ontop"));
   assert.equal(f.processes.length, 3);
 });
 

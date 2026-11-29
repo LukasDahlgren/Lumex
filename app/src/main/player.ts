@@ -149,7 +149,7 @@ function trackPlayback(player: Player, relPath: string | undefined, title: strin
   });
 }
 
-export async function launchPlayer(url: string, relPath?: string, title?: string, onLoaded?: () => void): Promise<LaunchPlayerResult> {
+export async function launchPlayer(url: string, relPath?: string, title?: string, onLoaded?: () => void, startOverride?: number): Promise<LaunchPlayerResult> {
   const mpvBin = getResolvedBins().mpv;
   if (!mpvBin) return { ok: false, error: "mpv was not found. Install mpv or place mpv.exe in the app folder." };
   const started = performance.now();
@@ -161,7 +161,7 @@ export async function launchPlayer(url: string, relPath?: string, title?: string
   };
   try {
     const previous = relPath ? getProgress(relPath) : null;
-    const start = previous && !previous.watched && previous.positionSec > 5 ? previous.positionSec : 0;
+    const start = startOverride ?? (previous && !previous.watched && previous.positionSec > 5 ? previous.positionSec : 0);
     const supportsIpc = !path.basename(mpvBin).toLowerCase().includes("iina");
     const spare = preparedPlayer;
     if (spare?.ready && spare.bin === mpvBin && isAlive(spare)) {
@@ -171,6 +171,8 @@ export async function launchPlayer(url: string, relPath?: string, title?: string
       try {
         await trackPlayback(spare, relPath, title, start, started, "preloaded", notifyLoaded);
         await sendMpvCommand(spare.socketPath, ["set_property", "options/start", String(start)], 750, spare.abort.signal);
+        await sendMpvCommand(spare.socketPath, ["set_property", "ontop", true], 750, spare.abort.signal);
+        await sendMpvCommand(spare.socketPath, ["set_property", "fullscreen", true], 750, spare.abort.signal);
         await sendMpvCommand(spare.socketPath, ["loadfile", url, "replace"], 750, spare.abort.signal);
         console.info(`[playback] preloaded mpv handoff in ${Math.round(performance.now() - started)}ms`);
         preloadPlayer();
@@ -182,7 +184,7 @@ export async function launchPlayer(url: string, relPath?: string, title?: string
     }
 
     const player = createPlayer(mpvBin, supportsIpc
-      ? [`--start=${start}`, "--resume-playback=no", "--", url] : [url], supportsIpc);
+      ? ["--fullscreen", "--ontop", `--start=${start}`, "--resume-playback=no", "--", url] : [url], supportsIpc);
     if (!await player.spawned || !isAlive(player)) return { ok: false, error: "Failed to launch media player" };
     activePlayers.add(player);
     if (supportsIpc) {

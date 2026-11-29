@@ -1,3 +1,4 @@
+import { showHdrPrompt } from "./hdr-prompt";
 import * as fs from "fs";
 import * as path from "path";
 import { app, clipboard, dialog, ipcMain, shell, type BrowserWindow } from "electron";
@@ -426,10 +427,12 @@ export function registerIpcHandlers(
         );
 
         timing("local file check");
+        const start = await choosePlaybackStart(getMainWindow(), cleanPath, getOverride(cleanPath)?.title || current.name);
+        if (start === null) return { ok: false, cancelled: true };
         const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow());
         timing("HDR preparation (including any user prompt)");
         if (!ready) return { ok: false, cancelled: true };
-        const launched = await launchPlayer(current.localPath, cleanPath, getOverride(cleanPath)?.title || current.name, onPlayerLoaded);
+        const launched = await launchPlayer(current.localPath, cleanPath, getOverride(cleanPath)?.title || current.name, onPlayerLoaded, start);
         timing("player launch");
         if (!launched.ok) {
           return { ok: false, error: launched.error || "Failed to launch media player" };
@@ -474,7 +477,9 @@ export function registerIpcHandlers(
       });
 
       const { file } = buildLibraryFilePayload(updatedItem);
-      const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow());
+      const start = await choosePlaybackStart(getMainWindow(), cleanPath, getOverride(cleanPath)?.title || updatedItem.Name);
+        if (start === null) return { ok: false, cancelled: true };
+        const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow());
       timing("HDR preparation (including any user prompt)");
       if (!ready) return { ok: false, cancelled: true };
 
@@ -488,7 +493,7 @@ export function registerIpcHandlers(
       }
 
       const url = serve.url;
-      const launched = await launchPlayer(url, cleanPath, getOverride(cleanPath)?.title || updatedItem.Name, onPlayerLoaded);
+      const launched = await launchPlayer(url, cleanPath, getOverride(cleanPath)?.title || updatedItem.Name, onPlayerLoaded, start);
       timing("player launch");
       if (!launched.ok) {
         return {
@@ -1035,4 +1040,17 @@ export function registerIpcHandlers(
   ipcMain.handle("gwatch:openReleasePage", async (): Promise<{ ok: boolean }> => {
     return openReleasePage();
   });
+}
+
+async function choosePlaybackStart(window: import("electron").BrowserWindow | null, relPath: string, title: string): Promise<number | null> {
+  const previous = getProgress(relPath);
+  if (!previous || previous.watched || previous.positionSec <= 5) return 0;
+  const seconds = Math.floor(previous.positionSec);
+  const timestamp = `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  const choice = await showHdrPrompt(window, {
+    type: "info", title: "Resume movie", message: "Continue watching?",
+    detail: `${title}\nResume from ${timestamp}, or start from the beginning.`,
+    format: "CONTINUE WATCHING", buttons: ["Resume", "Start from beginning", "Cancel"], defaultId: 0, cancelId: 2,
+  });
+  return choice === 0 ? previous.positionSec : choice === 1 ? 0 : null;
 }

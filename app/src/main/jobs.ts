@@ -5,10 +5,10 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { Notification } from "electron";
 import type { CopyUrlRequest, TransferJob, UploadFilesRequest } from "../shared/types";
-import { getPreferences, normalizeMaxConcurrentTransfers } from "./cloud-sync";
 import { findFreePort, getResolvedBins, REMOTE, utcNowIso } from "./config";
 import { fetchRcStats, getStreamPid, markStreamDirty } from "./rclone";
 import { upsertLibraryItem } from "./store";
+import { buildLibraryFilePayload, scheduleProbe } from "./media";
 import { resolveIconPath } from "./tray";
 import { openUrlForRamPipe, pumpStreamWithRamBuffer } from "./url-pipe";
 
@@ -72,7 +72,7 @@ let activeWorkers = 0;
 let jobsChangeListener: ((activeCount: number) => void) | null = null;
 
 function getMaxConcurrentTransfers(): number {
-  return normalizeMaxConcurrentTransfers(getPreferences().maxConcurrentTransfers) ?? 1;
+  return Number.POSITIVE_INFINITY;
 }
 
 const extProcCache = new Map<number, { cmdline: string; startedAt: number | null }>();
@@ -530,11 +530,14 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
         if (finalName) {
           const cleanName = finalName.replace(/^\/+/, "");
           const relPath = dest ? `${dest}/${cleanName}` : cleanName;
+          const modTime = utcNowIso();
           upsertLibraryItem(relPath, {
             size: finalSize > 0 ? finalSize : null,
-            modTime: utcNowIso(),
+            modTime,
           });
           markStreamDirty(relPath);
+          const { file } = buildLibraryFilePayload({ Path: relPath, Name: cleanName, Size: finalSize, ModTime: modTime, MimeType: "" });
+          if (file.isVideo) scheduleProbe(file.cacheKey, relPath);
         }
         showDesktopNotification(
           "Transfer Complete",
@@ -665,11 +668,14 @@ async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promi
       if (exitCode === 0) {
         const cleanName = finalName.replace(/^\/+/, "");
         const relPath = dest ? `${dest}/${cleanName}` : cleanName;
-        upsertLibraryItem(relPath, {
+        const modTime = utcNowIso();
+          upsertLibraryItem(relPath, {
           size: finalSize > 0 ? finalSize : null,
-          modTime: utcNowIso(),
+          modTime,
         });
         markStreamDirty(relPath);
+          const { file } = buildLibraryFilePayload({ Path: relPath, Name: cleanName, Size: finalSize, ModTime: modTime, MimeType: "" });
+          if (file.isVideo) scheduleProbe(file.cacheKey, relPath);
         showDesktopNotification(
           "Upload Complete",
           `${finalName} ${move ? "moved" : "uploaded"} to ${REMOTE}`,
@@ -763,7 +769,7 @@ function _shortUrlLabel(rawUrl: string): string {
     let tail = "";
     if (segs.length > 0) {
       const last = decodeURIComponent(segs[segs.length - 1]);
-      tail = segs.length > 1 ? `/…/${last}` : `/${last}`;
+      tail = segs.length > 1 ? `/â€¦/${last}` : `/${last}`;
     }
     return `${host}${tail}` || rawUrl.slice(0, 60);
   } catch {
@@ -911,7 +917,7 @@ function parseRcloneTransfer(
   }
 
   const elapsed = formatElapsed(startedAt);
-  const parts = [`rclone ${subcmd}${destLabel ? ` → ${destLabel}` : ""}`, `PID ${pid}`];
+  const parts = [`rclone ${subcmd}${destLabel ? ` â†’ ${destLabel}` : ""}`, `PID ${pid}`];
   if (elapsed) {
     parts.push(`${elapsed} elapsed`);
   }
@@ -927,7 +933,7 @@ function parseRcloneTransfer(
     url: "",
     status: "running",
     startedAt: startedAt ?? undefined,
-    log: parts.join(" · "),
+    log: parts.join(" Â· "),
   };
 }
 
@@ -1114,9 +1120,9 @@ async function enrichExternalJobs(
         copy.stats = stats;
       }
       if (copy.startedAt) {
-        const baseLog = copy.log.replace(/ · [^·]+ elapsed$/, "");
+        const baseLog = copy.log.replace(/ Â· [^Â·]+ elapsed$/, "");
         const elapsed = formatElapsed(copy.startedAt);
-        copy.log = elapsed ? `${baseLog} · ${elapsed} elapsed` : baseLog;
+        copy.log = elapsed ? `${baseLog} Â· ${elapsed} elapsed` : baseLog;
       }
       enriched[jid] = copy;
     }),

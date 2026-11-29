@@ -31,7 +31,6 @@
     dialog.dataset.tone = prompt.type;
     document.getElementById("hdrHeading").textContent = prompt.message;
     document.getElementById("hdrDetail").textContent = prompt.detail;
-    document.getElementById("hdrFormat").textContent = prompt.format;
     actions.replaceChildren();
     // Keep Cancel on the left and the primary choice on the right.
     const order = prompt.buttons.map((_, index) => index).sort((a, b) => {

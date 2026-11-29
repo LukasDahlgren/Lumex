@@ -102,6 +102,7 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   const item = { Path: "Film.mkv", Name: "Film.mkv", Size: 100, ModTime: "v1" };
   const file = { path: item.Path, name: item.Name, meta: { hdr: "HDR10" }, isVideo: true };
   const mocks = {
+    "./cloud-sync": { getProgress: () => null },
     electron: { ipcMain: { handle: (name, handler) => handlers.set(name, handler) } },
     "./config": { getResolvedBins: () => ({ mpv: "fixture-player" }) },
     "./store": { getLocalLibraryEntry: () => null, upsertLibraryItem: () => item, getOverride: () => null },

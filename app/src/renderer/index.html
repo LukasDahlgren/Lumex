@@ -27,16 +27,7 @@
         <button class="version-pill" id="versionBtn" type="button" title="Check for updates" hidden></button>
       </div>
     </div>
-    <div class="header-actions">
-      <button class="btn btn-ghost" id="refreshBtn" type="button" title="Sync library from Google Drive">
-        <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
-        <span>Sync</span>
-      </button>
-      <button class="btn btn-primary btn-add" id="toggleAddBtn" type="button" aria-expanded="false" title="Add movie from URL or local files (N)">
-        <svg class="btn-add-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
-        <span>Add</span>
-      </button>
-    </div>
+
   </header>
 
   <section class="setup-banner" id="setupBanner" role="alert" hidden>
@@ -80,16 +71,9 @@
         <span class="live-bar-sub" id="liveBarSub"></span>
       </div>
       <div class="live-bar-actions">
-        <select class="sort-select" id="liveBarConcurrencySelect" aria-label="Parallel transfers" title="Parallel transfers" style="height:24px; padding:0 22px 0 8px; font-size:11px;">
-          <option value="1">1 parallel</option>
-          <option value="2">2 parallel</option>
-          <option value="3">3 parallel</option>
-          <option value="4">4 parallel</option>
-        </select>
         <button class="btn" id="liveBarToggleBtn" type="button" style="height:24px; padding:0 9px; font-size:11px;">Details</button>
-        <button class="btn-stop" id="liveBarStopBtn" type="button" title="Stop active transfer">
-          <svg width="9" height="9" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
-          <span>Stop</span>
+        <button class="btn-stop transfer-stop" aria-label="Stop active transfer" id="liveBarStopBtn" type="button" title="Stop active transfer">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
     </div>
@@ -99,7 +83,11 @@
         <summary><span class="queue-show">Show queued</span><span class="queue-hide">Hide queued</span> <span id="queuedJobsCount"></span></summary>
         <div class="jobs-list" id="queuedJobsList"></div>
       </details>
-      <div class="jobs-list completed-jobs" id="completedJobsList"></div>
+      <section class="completed-uploads" id="completedUploads" hidden>
+        <div class="completed-uploads-heading"><h3>Completed uploads</h3><button class="url-chip-btn" id="closeCompletedUploads" type="button" title="Close completed uploads" aria-label="Close completed uploads"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+        <div class="completed-poster-grid" id="completedJobsList"></div>
+      </section>
+      <div class="jobs-list" id="failedJobsList"></div>
     </div>
   </section>
 
@@ -112,16 +100,13 @@
             <p id="addPanelSub">Transfers directly through RAM via rclone copyurl — 0 GB local disk</p>
           </div>
           <div class="add-head-right">
-            <select class="sort-select" id="addConcurrencySelect" aria-label="Parallel transfers" title="Parallel transfers" style="height:30px; font-size:12px;">
-              <option value="1">1 parallel</option>
-              <option value="2">2 parallel</option>
-              <option value="3">3 parallel</option>
-              <option value="4">4 parallel</option>
-            </select>
-            <div class="add-tabs" role="tablist" aria-label="Add movie method">
-              <button class="add-tab active" id="addTabUrl" type="button" role="tab" aria-selected="true" data-add-mode="url">Direct URL</button>
-              <button class="add-tab" id="addTabLocal" type="button" role="tab" aria-selected="false" data-add-mode="local">Keep Local</button>
-              <button class="add-tab" id="addTabUpload" type="button" role="tab" aria-selected="false" data-add-mode="upload">Upload Local Files</button>
+            <div class="add-mode-menu" id="addModeMenu">
+              <button class="btn add-mode-trigger" id="addModeSelect" type="button" aria-haspopup="menu" aria-expanded="false"><span id="addModeLabel">Direct URL</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></button>
+              <div class="add-mode-options" id="addModeOptions" role="menu" aria-label="Add movie method" hidden>
+                <button type="button" role="menuitemradio" data-add-mode="url" aria-checked="true">Direct URL<span>✓</span></button>
+                <button type="button" role="menuitemradio" data-add-mode="local" aria-checked="false">Keep Local<span>✓</span></button>
+                <button type="button" role="menuitemradio" data-add-mode="upload" aria-checked="false">Upload Local Files<span>✓</span></button>
+              </div>
             </div>
             <button class="btn btn-icon" id="closeAddBtn" type="button" title="Close (Esc)" aria-label="Close" style="opacity:1;">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -129,7 +114,7 @@
           </div>
         </div>
 
-        <div class="add-pane" id="addPaneUrl" role="tabpanel" aria-labelledby="addTabUrl">
+        <div class="add-pane" id="addPaneUrl" >
           <div class="url-row">
             <div class="field url-field-box" id="urlFieldBox">
               <input id="urlInput" type="url" placeholder="Paste direct URL (long tokens are hidden automatically)..." autocomplete="off" />
@@ -152,16 +137,19 @@
                 </span>
               </div>
             </div>
+            <div class="field filename-field">
+              <label for="nameInput">Filename (optional)</label>
+              <input id="nameInput" type="text" placeholder="Auto-detect from URL" />
+            </div>
+            <button class="btn" id="transferOptionsToggle" type="button" aria-expanded="false" aria-controls="transferOptions">Options</button>
             <button class="btn btn-primary" id="startCopyBtn" type="button">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
               <span>Stream to Drive</span>
             </button>
           </div>
-          <div class="form-grid">
-            <div class="field">
-              <label for="nameInput">Filename (optional)</label>
-              <input id="nameInput" type="text" placeholder="Auto-detect from URL" />
-            </div>
+          <div class="transfer-options" id="transferOptions" hidden>
+            <div class="form-grid">
+
             <div class="field">
               <label for="destInput">Subfolder (optional)</label>
               <input id="destInput" type="text" placeholder="e.g. Sci-Fi" />
@@ -171,9 +159,10 @@
               <input id="cookieInput" type="text" placeholder="session=..." />
             </div>
           </div>
+          </div>
         </div>
 
-        <div class="add-pane" id="addPaneLocal" role="tabpanel" aria-labelledby="addTabLocal" hidden>
+        <div class="add-pane" id="addPaneLocal"  hidden>
           <div class="upload-picker-row">
             <button class="upload-dropzone" id="pickLocalFilesBtn" type="button">
               <span class="upload-dropzone-icon" aria-hidden="true">
@@ -188,7 +177,7 @@
           </div>
         </div>
 
-        <div class="add-pane" id="addPaneUpload" role="tabpanel" aria-labelledby="addTabUpload" hidden>
+        <div class="add-pane" id="addPaneUpload"  hidden>
           <div class="upload-picker-row">
             <button class="upload-dropzone" id="pickUploadFilesBtn" type="button">
               <span class="upload-dropzone-icon" aria-hidden="true">
@@ -199,6 +188,7 @@
                 <span>or drag &amp; drop video files anywhere onto the window</span>
               </span>
             </button>
+            <button class="btn" id="uploadOptionsToggle" type="button" aria-expanded="false" aria-controls="uploadOptions">Options</button>
             <button class="btn btn-primary" id="startUploadBtn" type="button" disabled>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
               <span id="startUploadBtnLabel">Encrypt &amp; Upload</span>
@@ -207,7 +197,7 @@
 
           <div class="upload-queue" id="uploadFileQueue" hidden></div>
 
-          <div class="upload-options-grid">
+          <div class="upload-options-grid" id="uploadOptions" hidden>
             <div class="field">
               <label for="uploadDestInput">Subfolder (optional)</label>
               <input id="uploadDestInput" type="text" placeholder="e.g. Sci-Fi" />
@@ -235,8 +225,21 @@
     </div>
   </div>
 
+
   <section class="folder-library" aria-label="Movie folders">
+    <div class="folder-actions-row">
     <div class="folder-nav" id="folderNav"></div>
+    <div class="header-actions">
+      <button class="btn btn-ghost" id="refreshBtn" type="button" title="Sync library from Google Drive">
+        <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+        <span>Sync</span>
+      </button>
+      <button class="btn btn-primary btn-add" id="toggleAddBtn" type="button" aria-expanded="false" title="Add movie from URL or local files (N)">
+        <svg class="btn-add-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+        <span>Add</span>
+      </button>
+    </div>
+    </div>
     <div class="folder-toolbar" id="folderToolbar" hidden>
       <strong id="activeFolderName"></strong>
       <button class="btn" id="folderAddMoviesBtn" type="button">Add / remove movies</button>
@@ -445,10 +448,6 @@
     </button>
   </div>
   <div class="hdr-dialog-body">
-    <div class="hdr-dialog-display" aria-hidden="true">
-      <svg width="40" height="40" viewBox="0 0 40 40" fill="none"><rect x="4" y="7" width="32" height="22" rx="4" stroke="currentColor" stroke-width="1.5"/><path d="M14 34h12m-6-5v5M20 12l1.8 4.7L27 18l-5.2 1.5L20 24l-1.8-4.5L13 18l5.2-1.3L20 12Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
-    </div>
-    <span class="hdr-dialog-format" id="hdrFormat"></span>
     <h2 id="hdrHeading"></h2>
     <p id="hdrDetail"></p>
   </div>

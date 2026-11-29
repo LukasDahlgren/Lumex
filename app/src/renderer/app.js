@@ -88,25 +88,12 @@ function setViewMode(mode, rerender = true, persist = true) {
 
 setViewMode(viewMode, false);
 
-function setTransferConcurrencyUi(value) {
-  const n = Math.max(1, Math.min(4, Math.floor(Number(value) || 1)));
-  const str = String(n);
-  if ($("liveBarConcurrencySelect")) $("liveBarConcurrencySelect").value = str;
-  if ($("addConcurrencySelect")) $("addConcurrencySelect").value = str;
-  localStorage.setItem("gwatch.maxConcurrentTransfers", str);
-  return n;
-}
-
-setTransferConcurrencyUi(localStorage.getItem("gwatch.maxConcurrentTransfers") || "1");
 
 function applyPreferences(preferences) {
   if (preferences.layout) setViewMode(preferences.layout, false, false);
   if (preferences.sort && ["title", "recent", "size", "duration", "watched"].includes(preferences.sort)) {
     $("sortSelect").value = preferences.sort;
     localStorage.setItem("gwatch.sort", preferences.sort);
-  }
-  if (Number.isInteger(preferences.maxConcurrentTransfers)) {
-    setTransferConcurrencyUi(preferences.maxConcurrentTransfers);
   }
 }
 
@@ -132,7 +119,6 @@ async function initPreferences() {
     const legacy = {
       layout: viewMode,
       sort: $("sortSelect").value,
-      maxConcurrentTransfers: Number(localStorage.getItem("gwatch.maxConcurrentTransfers") || "1"),
     };
     applyPreferences(await gwatch.setPreferences(legacy, true));
   } catch { showToast("Could not migrate display preferences", "err"); }
@@ -652,9 +638,9 @@ function isMovieMissing(movie) {
 }
 
 function renderStorageIcon(movie) {
-  const local = isLocalMovie(movie);
-  const label = local ? "Stored locally on this computer" : "Stored in Google Drive";
-  return `<span class="storage-icon" role="img" title="${label}" aria-label="${label}">${local ? ICONS.local : ICONS.cloud}</span>`;
+  if (!isLocalMovie(movie)) return "";
+  const label = "Stored locally on this computer";
+  return `<span class="storage-icon" role="img" title="${label}" aria-label="${label}">${ICONS.local}</span>`;
 }
 
 function movieLocation(movie) {
@@ -751,7 +737,150 @@ function playbackLabel(movie) {
   return progress.positionSec > 5 ? `Resume ${minutes}:${seconds}` : `Played ${formatDate(progress.lastPlayedAt)}`;
 }
 
+let movieContextMenu = null;
+let movieContextTarget = null;
+
+function closeMovieContextMenu(restoreFocus = false) {
+  if (!movieContextMenu) return;
+  movieContextMenu.remove();
+  movieContextMenu = null;
+  if (restoreFocus && movieContextTarget?.isConnected) movieContextTarget.focus({ preventScroll: true });
+  if (!restoreFocus) {
+    selectedIdx = -1;
+    movieContextTarget?.classList.remove("selected");
+  }
+  movieContextTarget = null;
+}
+
+function openMovieDetails(movie) {
+  document.querySelector(".movie-details-dialog")?.remove();
+  const dialog = document.createElement("dialog");
+  dialog.className = "movie-details-dialog";
+  dialog.setAttribute("aria-labelledby", "movie-details-title");
+  const url = isLocalMovie(movie) ? movie.localPath : `${streamBase}/${movie.path.split("/").map(encodeURIComponent).join("/")}`;
+  dialog.innerHTML = `
+    <div class="card-details-head"><h2 id="movie-details-title">${escapeHtml(movie.title || movie.path)}</h2><button type="button" aria-label="Close details" class="url-chip-btn">✕</button></div>
+    <div class="movie-specs">${movie.meta && !movie.meta.error ? renderBadges(movie) : ""}</div>
+    <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(movie.localPath || movie.path)}</span></div>
+    <div class="card-details-field"><span class="details-k">Size</span><span class="details-v">${escapeHtml(humanSize(movie.size))}</span></div>
+    <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(movie.modTime))}</span></div>
+    ${movie.progress?.lastPlayedAt ? `<div class="card-details-field"><span class="details-k">Watched</span><span class="details-v">${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</span></div>` : ""}
+    <div class="card-details-field"><span class="details-k">Stream / location</span><span class="details-v">${escapeHtml(url)}</span></div>`;
+  dialog.querySelector("button").onclick = () => dialog.close();
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } });
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
+function runMovieAction(action, movie, btn = null) {
+  if (action === "play") playMovie(movie, btn);
+  else if (action === "copy") copyUrl(movie, btn);
+  else if (action === "edit") openEditModal(movie);
+  else if (action === "folders") openFolderPicker({ movie });
+  else if (action === "archive") toggleArchiveMovie(movie, btn);
+  else if (action === "delete") openDeleteModal(movie);
+  else if (action === "remove-cache") removeFromCache(movie, btn);
+  else if (action === "details") {
+    openMovieDetails(movie);
+  }
+}
+
+function openMovieContextMenu(item, x, y) {
+  closeMovieContextMenu();
+  const idx = Number(item.dataset.idx);
+  const movie = (window._renderedMovies || [])[idx];
+  if (!movie) return;
+  selectedIdx = idx;
+  $("movieList").querySelectorAll(".movie-card, .movie-row").forEach((el) => {
+    el.classList.toggle("selected", el === item);
+  });
+  movieContextTarget = item;
+  const local = isLocalMovie(movie);
+  const actions = [
+    ["folders", ICONS.folder, "Manage folders"],
+    ["edit", ICONS.edit, "Edit movie"],
+    ["copy", ICONS.copy, local ? "Copy local file path" : "Copy stream URL"],
+    ["details", ICONS.info, "File details"],
+    ["archive", movie.archived ? ICONS.unarchive : ICONS.archive, movie.archived ? "Restore from archive" : "Archive"],
+    ["delete", ICONS.trash, local ? "Remove local movie" : "Delete from Google Drive"],
+  ];
+  if (isMovieMissing(movie)) actions.push(["remove-cache", ICONS.trash, "Remove missing entry"]);
+  const menu = document.createElement("div");
+  menu.className = "movie-context-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", `Actions for ${movie._parsed.title}`);
+  menu.innerHTML = actions.map(([action, icon, label]) => `
+    <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-item ${action === "delete" || action === "remove-cache" ? "danger" : ""}">${icon}<span>${label}</span></button>
+  `).join("");
+  menu.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-context-action]");
+    if (!btn) return;
+    const action = btn.dataset.contextAction;
+    closeMovieContextMenu(true);
+    runMovieAction(action, movie);
+  });
+  menu.addEventListener("contextmenu", (e) => e.preventDefault());
+  document.body.appendChild(menu);
+  movieContextMenu = menu;
+  const margin = 8;
+  menu.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - menu.offsetWidth - margin))}px`;
+  menu.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - menu.offsetHeight - margin))}px`;
+  menu.querySelector("button").focus({ preventScroll: true });
+}
+
+$("movieList").addEventListener("contextmenu", (e) => {
+  const item = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
+  if (!item) return;
+  e.preventDefault();
+  const rect = item.getBoundingClientRect();
+  openMovieContextMenu(item, e.clientX || rect.left + 16, e.clientY || rect.top + 16);
+});
+document.addEventListener("pointerdown", (e) => {
+  if (movieContextMenu && !movieContextMenu.contains(e.target)) closeMovieContextMenu();
+});
+document.addEventListener("focusin", (e) => {
+  if (movieContextMenu && !movieContextMenu.contains(e.target)) closeMovieContextMenu();
+});
+window.addEventListener("blur", () => closeMovieContextMenu());
+window.addEventListener("resize", () => closeMovieContextMenu());
+document.addEventListener("scroll", (e) => {
+  if (movieContextMenu && !movieContextMenu.contains(e.target)) closeMovieContextMenu();
+}, true);
+document.addEventListener("keydown", (e) => {
+  if (!movieContextMenu) {
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+      const item = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
+      if (item) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const rect = item.getBoundingClientRect();
+        openMovieContextMenu(item, rect.left + 16, rect.top + 16);
+      }
+    }
+    return;
+  }
+  e.stopImmediatePropagation();
+  if (e.key === "Escape" || e.key === "Tab") {
+    if (e.key === "Escape") e.preventDefault();
+    closeMovieContextMenu(true);
+  } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+    e.preventDefault();
+    const items = [...movieContextMenu.querySelectorAll("button")];
+    const current = items.indexOf(document.activeElement);
+    const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+      : (current + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next].focus();
+  } else if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    document.activeElement.click();
+  } else {
+    e.preventDefault();
+  }
+}, true);
+
 function renderMovies() {
+  closeMovieContextMenu();
   renderFolders();
   renderMiniPlayer();
   queueMicrotask(updatePlaybackIndicators);
@@ -792,18 +921,15 @@ function renderMovies() {
     list.innerHTML = filtered.map((m, idx) => {
       const { title, year } = m._parsed;
       const dur = m.meta && m.meta.duration ? formatDuration(m.meta.duration) : "";
-      const sizeText = humanSize(m.size);
       const isExpanded = expandedPath === m.path;
       const isSelected = selectedIdx === idx;
       const streamUrl = movieLocation(m);
       const playTitle = playbackLabel(m).startsWith("Resume") ? `${playbackLabel(m)} in mpv` : (hasMpv ? "Play in mpv" : "Play");
-      const subParts = [year, dur, sizeText, playbackLabel(m)].filter(Boolean);
+      const subParts = [year, dur, playbackLabel(m)].filter(Boolean);
       const resText = m.meta && !m.meta.error && m.meta.resolution ? m.meta.resolution : "";
       const resPillHtml = resText
         ? `<span class="card-res-pill ${resText === "4K" ? "uhd" : ""}">${escapeHtml(resText)}</span>`
         : "";
-      const archiveLabel = m.archived ? "Restore" : "Archive";
-      const archiveTitle = m.archived ? "Restore from archive (A)" : "Archive movie (A)";
       const posterHtml = m.poster
         ? `<img src="${escapeHtml(m.poster)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
            <div class="poster-fallback" style="display:none;">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(title)}</span></div>`
@@ -826,38 +952,21 @@ function renderMovies() {
         </div>` : "";
 
       return `
-        <div class="movie-card ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}">
+        <div class="movie-card ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
           <div class="card-poster ${!m.poster && m.posterPending ? "is-loading" : ""}">
             ${posterHtml}
             <span class="playing-indicator" data-playing-label hidden></span>
             <div class="card-badges">${renderCardPills(m)}</div>
             <div class="card-scrim">
-              <div class="card-top-actions">
-                <button class="card-action-btn" type="button" data-action="folders" data-idx="${idx}" title="Add to folders" aria-label="Manage movie folders">${ICONS.folder}</button>
-                <button class="card-action-btn" type="button" data-action="edit" data-idx="${idx}" title="Edit title, poster &amp; filename (E)" aria-label="Edit movie">${ICONS.edit}</button>
-                <button class="card-action-btn" type="button" data-action="copy" data-idx="${idx}" title="${isLocalMovie(m) ? "Copy local file path" : "Copy stream URL"}" aria-label="${isLocalMovie(m) ? "Copy local file path" : "Copy stream URL"}">${ICONS.copy}</button>
-                <button class="card-action-btn" type="button" data-action="details" data-idx="${idx}" title="File details" aria-label="File details">${ICONS.info}</button>
-              </div>
               <button class="card-play-btn" type="button" data-action="play" data-idx="${idx}" title="${playTitle}" aria-label="${playTitle}">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>
               </button>
-              ${isMovieMissing(m) ? `<button class="btn-stop" type="button" data-action="remove-cache" data-idx="${idx}" style="margin-top:10px;" title="Remove missing entry from library">Remove</button>` : ""}
-              <div class="card-bottom-actions">
-                <button class="card-pill-btn ${m.archived ? "is-archived" : ""}" type="button" data-action="archive" data-idx="${idx}" title="${archiveTitle}" aria-label="${archiveTitle}">
-                  ${m.archived ? ICONS.unarchive : ICONS.archive}
-                  <span>${archiveLabel}</span>
-                </button>
-                <button class="card-pill-btn danger" type="button" data-action="delete" data-idx="${idx}" title="${isLocalMovie(m) ? "Remove local movie" : "Delete from Google Drive"}" aria-label="${isLocalMovie(m) ? "Remove local movie" : "Delete movie"}">
-                  ${ICONS.trash}
-                  <span>${isLocalMovie(m) ? "Remove" : "Delete"}</span>
-                </button>
-              </div>
             </div>
             ${detailsOverlay}
           </div>
           <div class="card-meta">
             <div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
-            <div class="card-sub"><span class="card-sub-text">${escapeHtml(subParts.join(" · "))}</span>${resPillHtml}${renderStorageIcon(m)}</div>
+            <div class="card-sub">${resPillHtml}<span class="card-sub-text">${escapeHtml(subParts.join(" · "))}</span>${renderStorageIcon(m)}</div>
           </div>
         </div>`;
     }).join("");
@@ -951,10 +1060,10 @@ function setAddMode(mode) {
   addMode = ["url", "local", "upload"].includes(mode) ? mode : "url";
   for (const [key, suffix] of [["url", "Url"], ["local", "Local"], ["upload", "Upload"]]) {
     const active = key === addMode;
-    $(`addTab${suffix}`).classList.toggle("active", active);
-    $(`addTab${suffix}`).setAttribute("aria-selected", String(active));
     $(`addPane${suffix}`).hidden = !active;
   }
+  $("addModeLabel").textContent = { url: "Direct URL", local: "Keep Local", upload: "Upload Local Files" }[addMode];
+  $("addModeOptions").querySelectorAll("[data-add-mode]").forEach(button => button.setAttribute("aria-checked", String(button.dataset.addMode === addMode)));
   $("addPanelHeading").textContent = {
     url: "Stream URL to Encrypted Drive",
     local: "Add Movies from This Computer",
@@ -1835,7 +1944,48 @@ function getJobElapsed(j, st) {
   return null;
 }
 
+function transferMovie(job) {
+  const name = job.filename || (job.localPath ? basenameFromPath(job.localPath) : "");
+  return allMovies.find(movie => movie.name === name || (name && basenameFromPath(movie.path) === name));
+}
+function transferTitle(job) {
+  const movie = transferMovie(job);
+  const raw = job.filename || (job.localPath ? basenameFromPath(job.localPath) : "") || (job.url ? summarizeUrl(job.url).label : "") || job.id;
+  return movie?._parsed?.title || parseTitle(raw).title || raw;
+}
+
+const transferPosterCache = new Map();
+function renderTransferThumbnail(job) {
+  const raw = job.filename || (job.localPath || "").split(/[\\/]/).pop() || "";
+  const parsed = parseTitle(raw);
+  const movie = allMovies.find(m => m.name === raw);
+  const key = `${parsed.title}|${parsed.year || ""}`;
+  const poster = movie?.poster || transferPosterCache.get(key);
+  if (!poster && parsed.title && !transferPosterCache.has(key)) {
+    transferPosterCache.set(key, "");
+    (async () => {
+      try {
+        const data = await gwatch.searchPosters(parsed.title, parsed.year);
+        const result = (data?.results || [])[0];
+        transferPosterCache.set(key, result?.posterUrl || result?.url || "");
+      } catch { /* Keep the placeholder when artwork is unavailable. */ }
+    })();
+  }
+  return `<div class="transfer-thumbnail">${poster ? `<img src="${escapeHtml(poster)}" alt="" referrerpolicy="no-referrer">` : ""}</div>`;
+}
+
 function renderJobBody(j) {
+  if (j.status === "done") {
+    const movie = transferMovie(j);
+    const title = transferTitle(j);
+    const metadata = [movie?._parsed?.year, movie?.meta?.duration ? formatDuration(movie.meta.duration) : "", movie?.size ? humanSize(movie.size) : ""].filter(Boolean);
+    const resolution = movie?.meta?.resolution;
+    return `<button class="transfer-poster card-poster" type="button" data-job-action="play" data-job-id="${escapeHtml(j.id)}" aria-label="Play ${escapeHtml(title)}" ${movie ? "" : "disabled"}>
+      ${movie?.poster ? `<img src="${escapeHtml(movie.poster)}" alt="${escapeHtml(title)}" referrerpolicy="no-referrer">` : `<span class="transfer-poster-placeholder">${ICONS.film}</span>`}
+      ${movie ? `<div class="card-badges">${renderCardPills(movie)}</div>` : ""}
+      <span class="transfer-poster-play">▶</span>
+    </button><div class="card-meta"><div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div><div class="card-sub">${resolution ? `<span class="card-res-pill ${resolution === "4K" ? "uhd" : ""}">${escapeHtml(resolution)}</span>` : ""}<span class="card-sub-text">${escapeHtml(metadata.join(" · "))}</span>${movie ? renderStorageIcon(movie) : ""}</div></div>`;
+  }
   const st = j.stats;
   if (j.status === "running" && st) {
     const exact = getJobExact(st);
@@ -1855,9 +2005,6 @@ function renderJobBody(j) {
       leftParts.push(`<span>${humanSize(st.bytes)} <span class="job-muted">/ ${humanSize(st.totalBytes)}</span></span>`);
     } else if (st.bytes != null && st.bytes > 0) {
       leftParts.push(`<span>${tilde}${humanSize(st.bytes)} <span class="job-muted">streamed</span></span>`);
-    }
-    if (j.dest) {
-      leftParts.push(`<span class="job-muted">→ ${escapeHtml(j.dest)}</span>`);
     }
 
     const rightParts = [];
@@ -1920,7 +2067,7 @@ function updateLiveBar(allEntries, activeEntries) {
   liveBarPrimaryJob = isActive ? primary : null;
 
   const info = !primary.filename && primary.url ? summarizeUrl(primary.url) : null;
-  const label = primary.filename || (primary.localPath ? basenameFromPath(primary.localPath) : "") || (info ? info.label : primary.url);
+  const label = transferTitle(primary);
 
   const subParts = [];
   const st = primary.stats;
@@ -2014,6 +2161,12 @@ async function cancelTransferJob(jobId, btnEl) {
   }
 }
 
+let hiddenCompletedUploadIds = new Set();
+$("closeCompletedUploads").addEventListener("click", () => {
+  hiddenCompletedUploadIds = new Set(Object.values(window._allJobsById || {}).filter(job => job.status === "done").map(job => String(job.id)));
+  $("completedUploads").hidden = true;
+});
+
 async function pollJobs() {
   clearTimeout(window._jobsPollTimer);
   if (isQuitting) return;
@@ -2039,7 +2192,7 @@ async function pollJobs() {
     updateLiveBar(entries, activeEntries);
 
     if (doneCount > lastDoneJobs) {
-      loadLibrary(false);
+      await loadLibrary(false);
     } else if (extFinished) {
       showToast("CLI transfer finished — click Sync to update library", "info");
     }
@@ -2049,7 +2202,9 @@ async function pollJobs() {
     const completedEntries = entries.filter((j) => j.status !== "running" && j.status !== "queued");
     renderJobList($("jobsList"), entries.filter((j) => j.status === "running"));
     renderJobList($("queuedJobsList"), queuedEntries);
-    renderJobList($("completedJobsList"), completedEntries);
+    renderJobList($("completedJobsList"), completedEntries.filter(j => j.status === "done" && !hiddenCompletedUploadIds.has(String(j.id))));
+    $("completedUploads").hidden = !completedEntries.some(j => j.status === "done" && !hiddenCompletedUploadIds.has(String(j.id)));
+    renderJobList($("failedJobsList"), completedEntries.filter(j => j.status !== "done"));
     $("queuedJobs").hidden = queuedEntries.length === 0;
     $("queuedJobsCount").textContent = `(${queuedEntries.length})`;
     if (!queuedEntries.length) $("queuedJobs").open = false;
@@ -2069,7 +2224,7 @@ function renderJobList(list, entries) {
   const existing = new Map(Array.from(list.children, (item) => [item.dataset.jobId, item]));
   entries.forEach((j, index) => {
     const info = !j.filename && j.url ? summarizeUrl(j.url) : null;
-    const jobLabel = j.filename || (j.localPath ? basenameFromPath(j.localPath) : "") || (info ? info.label : j.url);
+    const jobLabel = transferTitle(j);
     const isActive = j.status === "running" || j.status === "queued";
     const kindBadge = j.external
       ? `<span class="job-ext-pill" title="Detected running outside GWatch">CLI</span>`
@@ -2077,22 +2232,26 @@ function renderJobList(list, entries) {
         ? `<span class="job-ext-pill" title="Local encrypted upload">Upload</span>`
         : "");
     const actionBtn = isActive
-      ? `<button class="btn-stop" type="button" data-job-action="cancel" data-job-id="${escapeHtml(j.id)}" title="${j.status === "running" ? "Stop transfer" : "Remove from queue"}">
-           <svg width="9" height="9" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
-           <span>${j.status === "running" ? "Stop" : "Cancel"}</span>
+      ? `<button class="btn-stop transfer-stop" type="button" aria-label="${j.status === "running" ? "Stop transfer" : "Remove from queue"}" data-job-action="cancel" data-job-id="${escapeHtml(j.id)}" title="${j.status === "running" ? "Stop transfer" : "Remove from queue"}">
+           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
          </button>`
       : `<button class="url-chip-btn" type="button" data-job-action="dismiss" data-job-id="${escapeHtml(j.id)}" title="Dismiss" aria-label="Dismiss">
            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
          </button>`;
-    const markup = `
-    <div class="job-item">
+    const markup = j.status === "done" ? `
+    <div class="job-item completed-poster-card">
+      <div class="job-head">${actionBtn}</div>
+      <div class="job-body">${renderJobBody(j)}</div>
+    </div>` : `
+    <div class="job-item has-transfer-thumbnail">
+      ${renderTransferThumbnail(j)}
       <div class="job-head">
         <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
           ${kindBadge}
           <strong title="${escapeHtml(j.filename || j.localPath || j.url)}">${escapeHtml(jobLabel)}</strong>
         </div>
         <div class="job-head-right">
-          <span class="job-status ${escapeHtml(j.status)}">${escapeHtml(j.status)}</span>
+          <span class="job-status ${escapeHtml(j.status)}">${j.status === "running" ? 'Uploading<span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>' : escapeHtml(j.status)}</span>
           ${actionBtn}
         </div>
       </div>
@@ -2104,6 +2263,13 @@ function renderJobList(list, entries) {
     let item = existing.get(String(j.id));
     if (item) {
       existing.delete(String(j.id));
+      item.className = next.className;
+      const thumbnail = item.querySelector(".transfer-thumbnail");
+      const nextThumbnail = next.querySelector(".transfer-thumbnail");
+      if (nextThumbnail) {
+        if (!thumbnail) item.prepend(nextThumbnail);
+        else if (thumbnail.innerHTML !== nextThumbnail.innerHTML) thumbnail.replaceWith(nextThumbnail);
+      } else if (thumbnail) thumbnail.remove();
       const head = item.querySelector(".job-head");
       const nextHead = next.querySelector(".job-head");
       if (head.innerHTML !== nextHead.innerHTML) head.innerHTML = nextHead.innerHTML;
@@ -2294,6 +2460,10 @@ $("openDataDirBtn").addEventListener("click", () => {
 });
 
 $("liveBarToggleBtn").addEventListener("click", () => setTransfersExpanded(!transfersExpanded));
+document.querySelector(".live-bar-head").addEventListener("click", (event) => {
+  if (event.target.closest("button, select, input, a, summary, [role='button']")) return;
+  setTransfersExpanded(!transfersExpanded);
+});
 $("liveBarStopBtn").addEventListener("click", () => {
   if (liveBarPrimaryJob) openStopConfirm(liveBarPrimaryJob);
 });
@@ -2331,6 +2501,11 @@ $("transfersBody").addEventListener("click", async (e) => {
   if (!btn) return;
   const action = btn.dataset.jobAction;
   const jobId = btn.dataset.jobId;
+  if (action === "play") {
+    const movie = transferMovie((window._allJobsById || {})[jobId] || {});
+    if (movie) playMovie(movie, btn);
+    return;
+  }
   if (action === "cancel") {
     const job = (window._allJobsById || {})[jobId] || { id: jobId, status: "running" };
     openStopConfirm(job);
@@ -2379,17 +2554,7 @@ $("movieList").addEventListener("click", (e) => {
     }
     const movie = (window._renderedMovies || [])[Number(btn.dataset.idx)];
     if (!movie) return;
-    if (action === "play") playMovie(movie, btn);
-    else if (action === "copy") copyUrl(movie, btn);
-    else if (action === "edit") openEditModal(movie);
-    else if (action === "folders") openFolderPicker({ movie });
-    else if (action === "archive") toggleArchiveMovie(movie, btn);
-    else if (action === "delete") openDeleteModal(movie);
-    else if (action === "remove-cache") removeFromCache(movie, btn);
-    else if (action === "details") {
-      expandedPath = expandedPath === movie.path ? null : movie.path;
-      renderMovies();
-    }
+    runMovieAction(action, movie, btn);
     return;
   }
 
@@ -2429,16 +2594,6 @@ $("sortSelect").addEventListener("change", () => {
   renderMovies();
 });
 
-for (const id of ["liveBarConcurrencySelect", "addConcurrencySelect"]) {
-  const el = $(id);
-  if (!el) continue;
-  el.addEventListener("change", () => {
-    const n = setTransferConcurrencyUi(el.value);
-    if (gwatch.setPreferences) {
-      gwatch.setPreferences({ maxConcurrentTransfers: n }).catch(() => showToast("Could not save transfer concurrency", "err"));
-    }
-  });
-}
 
 $("viewListBtn").addEventListener("click", () => setViewMode("list"));
 $("viewGridBtn").addEventListener("click", () => setViewMode("grid"));
@@ -2447,9 +2602,46 @@ $("refreshBtn").addEventListener("click", () => loadLibrary(true));
 $("toggleAddBtn").addEventListener("click", () => setAddDrawer(!$("addDrawer").classList.contains("open")));
 $("closeAddBtn").addEventListener("click", () => setAddDrawer(false));
 
-$("addTabUrl").addEventListener("click", () => setAddMode("url"));
-$("addTabLocal").addEventListener("click", () => setAddMode("local"));
-$("addTabUpload").addEventListener("click", () => setAddMode("upload"));
+function closeAddModeMenu(restoreFocus = false) {
+  $("addModeOptions").hidden = true;
+  $("addModeSelect").setAttribute("aria-expanded", "false");
+  if (restoreFocus) $("addModeSelect").focus();
+}
+$("addModeSelect").addEventListener("click", () => {
+  const open = $("addModeOptions").hidden;
+  $("addModeOptions").hidden = !open;
+  $("addModeSelect").setAttribute("aria-expanded", String(open));
+  if (open) $("addModeOptions").querySelector('[aria-checked="true"]').focus();
+});
+$("addModeOptions").addEventListener("click", event => {
+  const button = event.target.closest("[data-add-mode]");
+  if (!button) return;
+  setAddMode(button.dataset.addMode);
+  closeAddModeMenu(true);
+});
+$("addModeMenu").addEventListener("keydown", event => {
+  if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeAddModeMenu(true); }
+  if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+    event.preventDefault();
+    const buttons = [...$("addModeOptions").querySelectorAll("button")];
+    $("addModeOptions").hidden = false;
+    $("addModeSelect").setAttribute("aria-expanded", "true");
+    const index = buttons.indexOf(document.activeElement);
+    buttons[event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length].focus();
+  }
+  if (event.key === "Tab") closeAddModeMenu();
+});
+document.addEventListener("click", event => { if (!$("addModeMenu").contains(event.target)) closeAddModeMenu(); });
+$("uploadOptionsToggle").addEventListener("click", () => {
+  const panel = $("uploadOptions");
+  panel.hidden = !panel.hidden;
+  $("uploadOptionsToggle").setAttribute("aria-expanded", String(!panel.hidden));
+});
+$("transferOptionsToggle").addEventListener("click", () => {
+  const panel = $("transferOptions");
+  panel.hidden = !panel.hidden;
+  $("transferOptionsToggle").setAttribute("aria-expanded", String(!panel.hidden));
+});
 $("pickLocalFilesBtn").addEventListener("click", () => pickLocalMovies());
 $("pickLocalFolderBtn").addEventListener("click", () => pickLocalMovies(true));
 $("pickUploadFilesBtn").addEventListener("click", pickUploadFiles);

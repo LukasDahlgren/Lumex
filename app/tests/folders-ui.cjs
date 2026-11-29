@@ -16,11 +16,18 @@ const movies = ["Arrival.2016.mkv", "Dune.2021.mkv", "Interstellar.2014.mkv"].ma
   path: name, name, size: 123456789, isVideo: true, source: "drive", posterPending: false, meta: { resolution: "4K", hdr: "HDR10" },
 }));
 const folderResult = (id) => ({ ok: true, id, folders });
+let copiedText = "";
 const methods = {
   getLibrary: () => ({ files: movies, hasMpv: true, syncedAt: "2026-11-29T00:00:00Z" }),
   getJobs: () => ({}), getActivePlayback: () => [], getSpace: () => ({}),
   getAppInfo: () => ({ version: "test", platform: "win32", rcloneBin: "fixture", mpvBin: "fixture" }),
   setPreferences: (patch) => patch,
+  ensureStream: (moviePath) => ({ ok: true, url: `http://fixture/${moviePath}` }),
+  copyText: (value) => { copiedText = value; },
+  archiveMovie: (moviePath, archived) => {
+    movies.find((movie) => movie.path === moviePath).archived = archived;
+    return { ok: true, archived };
+  },
   getCloudState: () => ({ folders, preferences: {}, sync: { enabled: true, connected: true, pending: 0 } }),
   createFolder: (name) => { const id = randomUUID(); folders[id] = { name, paths: [] }; return folderResult(id); },
   renameFolder: (id, name) => { folders[id].name = name; return folderResult(); },
@@ -43,7 +50,10 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false, width: 1250, height: 920, webPreferences: { preload, backgroundThrottling: false } });
   const errors = [];
   win.webContents.on("console-message", (_event, level, message) => { if (level >= 3 && !message.includes("ERR_FILE_NOT_FOUND")) errors.push(message); });
-  const run = (code) => win.webContents.executeJavaScript(code);
+  const run = (code) => win.webContents.executeJavaScript(code).catch((error) => {
+    console.error("Renderer check failed:", code, errors);
+    throw error;
+  });
   const until = async (code) => {
     const start = Date.now();
     while (!await run(code)) {
@@ -54,11 +64,58 @@ app.whenReady().then(async () => {
   const click = (selector) => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const input = (id, value) => run(`document.getElementById(${JSON.stringify(id)}).value = ${JSON.stringify(value)}`);
   const submit = (id) => run(`document.getElementById(${JSON.stringify(id)}).requestSubmit()`);
+  const context = (selector = ".movie-card") => run(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: innerWidth - 2, clientY: innerHeight - 2 }))`);
+  const key = (value) => run(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(value)}, bubbles: true, cancelable: true }))`);
   try {
     const rendererDir = path.join(root, "renderer");
     fs.cpSync(path.resolve(__dirname, "../src/renderer"), rendererDir, { recursive: true });
     fs.copyFileSync(path.resolve(__dirname, "../../ui/icon.png"), path.join(rendererDir, "icon.png"));
     await win.loadFile(path.join(rendererDir, "index.html"));
+    await until("document.querySelectorAll('.movie-card').length === 3");
+    assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
+    await context();
+    assert.deepEqual(await run("[...document.querySelectorAll('[role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "edit", "copy", "details", "archive", "delete"]);
+    assert.equal(await run("const r = document.querySelector('[role=menu]').getBoundingClientRect(); r.right <= innerWidth - 7 && r.bottom <= innerHeight - 7 && r.left >= 8 && r.top >= 8"), true);
+    await key("End");
+    assert.equal(await run("document.activeElement.dataset.contextAction"), "delete");
+    await key("ArrowDown");
+    assert.equal(await run("document.activeElement.dataset.contextAction"), "folders");
+    await key("Escape");
+    assert.equal(await run("document.querySelector('[role=menu]')"), null);
+    assert.equal(await run("document.activeElement.classList.contains('movie-card')"), true);
+    await key("ContextMenu");
+    await run("document.getElementById('searchInput').dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}))");
+    assert.equal(await run("document.querySelector('[role=menu]')"), null);
+    assert.equal(await run("document.querySelectorAll('.movie-card.selected').length"), 0, "clicking outside clears the context movie highlight");
+    assert.equal(await run("document.activeElement.closest('.movie-card')"), null, "clicking outside does not leave the poster focused");
+    await run("document.getElementById('sortSelect').dispatchEvent(new Event('change', {bubbles:true}))");
+    assert.equal(await run("document.querySelectorAll('.movie-card.selected').length"), 0, "the dismissed highlight stays cleared after rendering");
+    await context();
+    await click('[data-context-action="copy"]');
+    await until("document.querySelector('.toast')?.textContent.includes('copied')");
+    assert.equal(copiedText, "http://fixture/Arrival.2016.mkv");
+    await context();
+    await click('[data-context-action="details"]');
+    assert.equal(await run("document.querySelectorAll('.card-details-overlay').length"), 1);
+    await click('.card-details-overlay [data-action="details"]');
+    await context();
+    await click('[data-context-action="edit"]');
+    assert.equal(await run("document.getElementById('editModalBackdrop').classList.contains('open')"), true);
+    await click("#cancelEditBtn");
+    await context();
+    await click('[data-context-action="delete"]');
+    assert.equal(await run("document.getElementById('deleteModalBackdrop').classList.contains('open')"), true);
+    assert.match(await run("document.getElementById('deleteTargetName').textContent"), /Arrival/);
+    await click("#cancelDeleteBtn");
+    await context();
+    await click('[data-context-action="archive"]');
+    await until("document.querySelectorAll('.movie-card').length === 2");
+    await click('[data-filter="archived"]');
+    await context();
+    assert.equal(await run("document.querySelector('[data-context-action=archive]').textContent.trim()"), "Restore from archive");
+    await click('[data-context-action="archive"]');
+    await until("document.querySelectorAll('.movie-card').length === 3");
+    await click('[data-filter="all"]');
     await until("document.querySelectorAll('.movie-card').length === 3");
     await click("[data-new-folder]");
     await input("folderNameInput", "Weekend");
@@ -80,8 +137,9 @@ app.whenReady().then(async () => {
     await submit("folderEditorForm");
     await until("!document.getElementById('folderEditor').open");
     assert.equal(folders[id].name, "Watch next");
-    // Add a movie to a second folder from its own folder button.
-    await click('.movie-card [data-action="folders"]');
+    // Add a movie to a second folder from its context menu.
+    await context();
+    await click('[data-context-action="folders"]');
     await input("folderPickerNewName", "Favorites");
     await click("#folderPickerCreateBtn");
     await until("document.querySelectorAll('#folderChoices input').length === 2");
@@ -122,6 +180,6 @@ app.whenReady().then(async () => {
     assert.deepEqual(folders[secondId].paths, ["Arrival.2016.mkv"]);
     assert.equal(movies.length, 3);
     assert.deepEqual(errors, []);
-    console.log("Folder UI passed: create, browse, rename, multi-folder membership, batch selection, search, list/grid, and safe deletion.");
+    console.log("Poster context menu and folder UI passed: action routing, archive/restore, delete confirmation, keyboard, dismissal, viewport edges, folders, search, list/grid, and safe deletion.");
   } finally { win.destroy(); }
 }).then(() => app.exit(0)).catch((error) => { console.error(error); app.exit(1); });
