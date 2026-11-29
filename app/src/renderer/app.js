@@ -75,11 +75,25 @@ function setViewMode(mode, rerender = true, persist = true) {
 
 setViewMode(viewMode, false);
 
+function setTransferConcurrencyUi(value) {
+  const n = Math.max(1, Math.min(4, Math.floor(Number(value) || 1)));
+  const str = String(n);
+  if ($("liveBarConcurrencySelect")) $("liveBarConcurrencySelect").value = str;
+  if ($("addConcurrencySelect")) $("addConcurrencySelect").value = str;
+  localStorage.setItem("gwatch.maxConcurrentTransfers", str);
+  return n;
+}
+
+setTransferConcurrencyUi(localStorage.getItem("gwatch.maxConcurrentTransfers") || "1");
+
 function applyPreferences(preferences) {
   if (preferences.layout) setViewMode(preferences.layout, false, false);
   if (preferences.sort && ["title", "recent", "size", "duration", "watched"].includes(preferences.sort)) {
     $("sortSelect").value = preferences.sort;
     localStorage.setItem("gwatch.sort", preferences.sort);
+  }
+  if (Number.isInteger(preferences.maxConcurrentTransfers)) {
+    setTransferConcurrencyUi(preferences.maxConcurrentTransfers);
   }
 }
 
@@ -101,7 +115,11 @@ async function refreshCloudState(reload = false) {
 async function initPreferences() {
   if (!gwatch.setPreferences) return;
   try {
-    const legacy = { layout: viewMode, sort: $("sortSelect").value };
+    const legacy = {
+      layout: viewMode,
+      sort: $("sortSelect").value,
+      maxConcurrentTransfers: Number(localStorage.getItem("gwatch.maxConcurrentTransfers") || "1"),
+    };
     applyPreferences(await gwatch.setPreferences(legacy, true));
   } catch { showToast("Could not migrate display preferences", "err"); }
   preferencesReady = true;
@@ -2088,6 +2106,17 @@ $("sortSelect").addEventListener("change", () => {
   selectedIdx = -1;
   renderMovies();
 });
+
+for (const id of ["liveBarConcurrencySelect", "addConcurrencySelect"]) {
+  const el = $(id);
+  if (!el) continue;
+  el.addEventListener("change", () => {
+    const n = setTransferConcurrencyUi(el.value);
+    if (gwatch.setPreferences) {
+      gwatch.setPreferences({ maxConcurrentTransfers: n }).catch(() => showToast("Could not save transfer concurrency", "err"));
+    }
+  });
+}
 
 $("viewListBtn").addEventListener("click", () => setViewMode("list"));
 $("viewGridBtn").addEventListener("click", () => setViewMode("grid"));

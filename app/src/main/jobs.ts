@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { Notification } from "electron";
 import type { CopyUrlRequest, TransferJob, UploadFilesRequest } from "../shared/types";
+import { getPreferences, normalizeMaxConcurrentTransfers } from "./cloud-sync";
 import { findFreePort, getResolvedBins, REMOTE, utcNowIso } from "./config";
 import { fetchRcStats, getStreamPid, markStreamDirty } from "./rclone";
 import { upsertLibraryItem } from "./store";
@@ -65,8 +66,12 @@ const jobs = new Map<string, TransferJob>();
 const jobProcs = new Map<string, ChildProcess>();
 const jobRcAddrs = new Map<string, string>();
 const jobQueue: QueueItem[] = [];
-let workerRunning = false;
+let activeWorkers = 0;
 let jobsChangeListener: ((activeCount: number) => void) | null = null;
+
+function getMaxConcurrentTransfers(): number {
+  return normalizeMaxConcurrentTransfers(getPreferences().maxConcurrentTransfers) ?? 1;
+}
 
 const extProcCache = new Map<number, { cmdline: string; startedAt: number | null }>();
 let extScanTs = 0;
@@ -234,30 +239,33 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
   return jobIds;
 }
 
-async function drainQueue(): Promise<void> {
-  if (workerRunning) return;
-  workerRunning = true;
-  try {
-    while (jobQueue.length > 0) {
-      const item = jobQueue.shift();
-      if (!item) continue;
-      const job = jobs.get(item.jobId);
-      if (!job || job.status === "cancelled") {
-        continue;
-      }
-      if (item.kind === "copyurl") {
-        await runCopyUrlJob(item);
-      } else {
-        await runUploadJob(item);
-      }
+async function runQueueItem(item: QueueItem): Promise<void> {
+  if (item.kind === "copyurl") {
+    await runCopyUrlJob(item);
+  } else {
+    await runUploadJob(item);
+  }
+}
+
+export function triggerJobQueue(): void {
+  drainQueue();
+}
+
+function drainQueue(): void {
+  const limit = getMaxConcurrentTransfers();
+  while (activeWorkers < limit && jobQueue.length > 0) {
+    const item = jobQueue.shift();
+    if (!item) continue;
+    const job = jobs.get(item.jobId);
+    if (!job || job.status === "cancelled") {
+      continue;
+    }
+    activeWorkers += 1;
+    void runQueueItem(item).finally(() => {
+      activeWorkers -= 1;
       notifyJobsChanged();
-    }
-  } finally {
-    workerRunning = false;
-    notifyJobsChanged();
-    if (jobQueue.length > 0) {
-      void drainQueue();
-    }
+      drainQueue();
+    });
   }
 }
 

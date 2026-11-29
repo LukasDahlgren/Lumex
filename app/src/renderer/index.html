@@ -79,6 +79,12 @@
         <span class="live-bar-sub" id="liveBarSub"></span>
       </div>
       <div class="live-bar-actions">
+        <select class="sort-select" id="liveBarConcurrencySelect" aria-label="Parallel transfers" title="Parallel transfers" style="height:24px; padding:0 22px 0 8px; font-size:11px;">
+          <option value="1">1 parallel</option>
+          <option value="2">2 parallel</option>
+          <option value="3">3 parallel</option>
+          <option value="4">4 parallel</option>
+        </select>
         <button class="btn" id="liveBarToggleBtn" type="button" style="height:24px; padding:0 9px; font-size:11px;">Details</button>
         <button class="btn-stop" id="liveBarStopBtn" type="button" title="Stop active transfer">
           <svg width="9" height="9" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
@@ -105,6 +111,12 @@
             <p id="addPanelSub">Transfers directly through RAM via rclone copyurl — 0 GB local disk</p>
           </div>
           <div class="add-head-right">
+            <select class="sort-select" id="addConcurrencySelect" aria-label="Parallel transfers" title="Parallel transfers" style="height:30px; font-size:12px;">
+              <option value="1">1 parallel</option>
+              <option value="2">2 parallel</option>
+              <option value="3">3 parallel</option>
+              <option value="4">4 parallel</option>
+            </select>
             <div class="add-tabs" role="tablist" aria-label="Add movie method">
               <button class="add-tab active" id="addTabUrl" type="button" role="tab" aria-selected="true" data-add-mode="url">Direct URL</button>
               <button class="add-tab" id="addTabLocal" type="button" role="tab" aria-selected="false" data-add-mode="local">Keep Local</button>

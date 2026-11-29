@@ -47,6 +47,7 @@ import {
   enqueueCopyUrlJob,
   enqueueUploadFilesJobs,
   getMergedJobs,
+  triggerJobQueue,
 } from "./jobs";
 import {
   buildLibraryFilePayload,
@@ -191,7 +192,11 @@ export function registerIpcHandlers(
   requestQuit: () => void,
 ): void {
   ipcMain.handle("gwatch:getPreferences", () => getPreferences());
-  ipcMain.handle("gwatch:setPreferences", (_event, patch: Preferences, seed = false) => setPreferences(patch, Boolean(seed)));
+  ipcMain.handle("gwatch:setPreferences", (_event, patch: Preferences, seed = false) => {
+    const next = setPreferences(patch, Boolean(seed));
+    triggerJobQueue();
+    return next;
+  });
   ipcMain.handle("gwatch:getCloudState", () => ({ preferences: getPreferences(),
     progress: Object.fromEntries(getLibrarySnapshot().files.map((file) => [file.Path, getProgress(file.Path)]).filter(([, value]) => value)),
     history: getHistory(), sync: getSyncStatus() }));

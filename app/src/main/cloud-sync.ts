@@ -57,10 +57,18 @@ export async function lookupCloudMeta(cacheKey: string): Promise<CloudMetaLookup
   }
 }
 
+export function normalizeMaxConcurrentTransfers(value: unknown): number | undefined {
+  const n = Number(value);
+  if (!Number.isInteger(n)) return undefined;
+  return Math.max(1, Math.min(4, n));
+}
+
 export function setPreferences(patch: Preferences, seed = false): Preferences {
   const valid: Preferences = {};
   if (["list", "grid"].includes(String(patch?.layout))) valid.layout = patch.layout;
   if (["title", "recent", "size", "duration", "watched"].includes(String(patch?.sort))) valid.sort = patch.sort;
+  const maxConcurrentTransfers = normalizeMaxConcurrentTransfers(patch?.maxConcurrentTransfers);
+  if (maxConcurrentTransfers !== undefined) valid.maxConcurrentTransfers = maxConcurrentTransfers;
   queueSync(seed ? "/api/preferences/seed" : "/api/preferences", { ...valid });
   preferences = seed ? { ...valid, ...preferences } : { ...preferences, ...valid };
   writeAtomic(dataFile("preferences.json"), preferences);

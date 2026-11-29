@@ -1,6 +1,7 @@
 export interface Preferences {
   layout?: "list" | "grid";
   sort?: "title" | "recent" | "size" | "duration" | "watched";
+  maxConcurrentTransfers?: number;
 }
 
 export interface SyncStatus {
