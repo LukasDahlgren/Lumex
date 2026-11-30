@@ -448,15 +448,6 @@ function createMainWindow(): BrowserWindow {
 
   mainWindow = win;
 
-  win.once("ready-to-show", () => {
-    if (win.isDestroyed()) return;
-    if (state.isMaximized && !SMOKE_SCREENSHOT_PATH) {
-      win.maximize();
-    }
-    win.show();
-    refreshTrayMenu();
-  });
-
   win.on("show", () => refreshTrayMenu());
   win.on("hide", () => refreshTrayMenu());
   win.on("minimize", () => refreshTrayMenu());
@@ -544,7 +535,21 @@ function createMainWindow(): BrowserWindow {
   }
 
   const rendererHtml = path.join(__dirname, "..", "renderer", "index.html");
-  void win.loadFile(rendererHtml);
+  if (state.isMaximized && !SMOKE_SCREENSHOT_PATH) {
+    win.maximize();
+  }
+  win.show();
+  void win.loadFile(rendererHtml).catch((err) => {
+    // Electron aborts this navigation if the window closes or the page is reloaded.
+    if (win.isDestroyed() || err?.code === "ERR_ABORTED") return;
+    console.error("[startup] Could not load the main window:", err);
+    void dialog.showMessageBox(win, {
+      type: "error",
+      title: "GWatch could not load",
+      message: "The GWatch interface could not be loaded.",
+      detail: err instanceof Error ? err.message : String(err),
+    });
+  });
 
   return win;
 }
@@ -561,19 +566,11 @@ if (!gotSingleInstanceLock) {
   }
 
   app.on("second-instance", () => {
-    showMainWindow();
+    if (app.isReady()) showMainWindow();
   });
 
   app.whenReady().then(() => {
     nativeTheme.themeSource = "dark";
-    const iconPath = resolveIconPath(false);
-    if (iconPath) {
-      app.setAboutPanelOptions({ iconPath });
-      if (process.platform === "darwin") {
-        app.dock?.setIcon(iconPath);
-      }
-    }
-
     loadAllCaches();
     startCloudSync(() => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gwatch:cloud-state");
@@ -588,6 +585,15 @@ if (!gotSingleInstanceLock) {
     startStreamIdleWatchdog(hasActivePlayers);
 
     registerIpcHandlers(() => mainWindow, requestQuit);
+    showMainWindow();
+
+    const iconPath = resolveIconPath(false);
+    if (iconPath) {
+      app.setAboutPanelOptions({ iconPath });
+      if (process.platform === "darwin") {
+        app.dock?.setIcon(iconPath);
+      }
+    }
     Menu.setApplicationMenu(buildApplicationMenu());
 
     setJobsChangeListener((activeCount) => {
@@ -615,8 +621,10 @@ if (!gotSingleInstanceLock) {
         },
       });
     }
-
-    createMainWindow();
+  }).catch((err) => {
+    console.error("[startup] Could not initialize GWatch:", err);
+    dialog.showErrorBox("GWatch startup failed", err instanceof Error ? err.message : String(err));
+    if (!mainWindow || mainWindow.isDestroyed()) app.quit();
   });
 
   app.on("activate", () => {
