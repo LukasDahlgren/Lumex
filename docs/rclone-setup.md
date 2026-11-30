@@ -1,32 +1,26 @@
-# rclone & Crypt Setup Guide (macOS + Windows)
+# Google Drive setup
 
-This guide walks through setting up `gdrive:` (Google Drive) and `movies-crypt:` (client-side encryption) from scratch, or syncing your existing config between Mac and Windows.
+Connect an encrypted Google Drive library to GWatch on Windows or macOS. rclone connects to Drive through `gdrive:` and encrypts movie contents, filenames, and folder names through `movies-crypt:`. For local movies, use [Build and run](../README.md#build-and-run).
 
----
+## 1. Install rclone
 
-## 1. Install `rclone` and `mpv`
+With Homebrew on macOS:
 
-### macOS
 ```bash
-brew install rclone mpv
-# Optional: fuzzy picker for gplay / gdownload / grm
-brew install fzf
+brew install rclone
 ```
 
-### Windows
+With WinGet on Windows:
+
 ```powershell
-winget install Rclone.Rclone
-winget install mpv.net
-# Optional: Python 3 for the gwatch Web UI
-winget install Python.Python.3.13
+winget install --id Rclone.Rclone -e
 ```
-*(Alternatively, download a portable `mpv.exe` build and drop it in the root of this repo — the Windows scripts detect it automatically.)*
 
----
+Open a new terminal after installation. [Other rclone installation options](https://rclone.org/install/).
 
-## 2. Already Set Up on One Machine? Sync `rclone.conf`
+## 2. Reuse an existing rclone configuration
 
-If you already configured `gdrive:` and `movies-crypt:` on your Mac or Windows PC, you do **not** need to recreate your remotes — just copy your `rclone.conf` file to the other machine!
+If you already use `gdrive:` and `movies-crypt:` on another computer, copy its `rclone.conf`. It contains the encryption keys needed to read the same library.
 
 | OS | `rclone.conf` location |
 | --- | --- |
@@ -40,20 +34,18 @@ rclone config file
 
 After copying `rclone.conf`, test it:
 ```bash
-rclone ls movies-crypt:
+rclone lsf movies-crypt: --max-depth 1
 ```
 If Google asks to re-authorize on the new machine:
 ```bash
 rclone config reconnect gdrive:
 ```
 
-> **Security tip:** Transfer `rclone.conf` via a password manager (e.g. Bitwarden / 1Password) or AirDrop / encrypted channel — never commit `rclone.conf` to Git!
->
-> **Cloud sync tip:** If you also use Railway cross-device sync for watch history, archives, and metadata, copy `.gwatch-sync.json` into the repo root on the new machine too (see the **Cross-Device Cloud Sync** section in [`README.md`](../README.md)).
+Store a private backup of `rclone.conf` and transfer it through a password manager or an encrypted channel. Once the remote works, skip to [Load your library](#4-load-your-library). To share watch history and other app state separately, see [Cross-device sync](cloud-sync.md).
 
 ---
 
-## 3. Fresh Setup from Scratch
+## 3. Create an encrypted Drive library
 
 ### What IDs & Secrets You Need
 
@@ -67,7 +59,7 @@ rclone config reconnect gdrive:
 
 ---
 
-### Step A: Create Google Cloud `client_id` & `client_secret`
+### Step A. Optional personal Google OAuth client
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and create a new project (e.g. `rclone-streaming`).
 2. Go to **APIs & Services → Library**, search for **Google Drive API**, and click **Enable**.
@@ -80,7 +72,7 @@ rclone config reconnect gdrive:
    - Name: e.g. `rclone`
    - Click **Create** and copy both the **Client ID** and **Client Secret**.
 
-*(Optional: you can leave `client_id` and `client_secret` blank during `rclone config` for quick testing, but speeds and API quota will be heavily throttled.)*
+For a quicker initial setup, skip Step A and leave both fields blank in Step B to use rclone’s shared client ID. A personal client ID gives you your own API quota. [rclone’s Google Drive documentation](https://rclone.org/drive/).
 
 ### Step B: Create the Google Drive remote (`gdrive:`)
 
@@ -92,8 +84,8 @@ Choose:
 1. `n` (New remote)
 2. Name: `gdrive`
 3. Storage: `drive` (Google Drive)
-4. `client_id`: paste the **Client ID** from Step A
-5. `client_secret`: paste the **Client Secret** from Step A
+4. `client_id`: paste the **Client ID** from Step A or press Enter
+5. `client_secret`: paste the **Client Secret** from Step A or press Enter
 6. Scope: `1` (`drive` — Full access)
 7. Root folder ID / Service Account: press Enter (leave blank)
 8. Edit advanced config: `n`
@@ -137,19 +129,24 @@ password = <rclone-obscured-password>
 password2 = <rclone-obscured-salt>
 ```
 
-### Step D: Verify Both Remotes
+### Step D. Create and verify the library folder
 
 ```bash
 rclone about gdrive:
-rclone ls movies-crypt:
+rclone mkdir movies-crypt:
+rclone lsf movies-crypt: --max-depth 1
 ```
 
 ---
 
-## 4. Important Notes
+## 4. Load your library
 
-- **Always target `movies-crypt:`** (all `g*` scripts do this automatically) so filenames, folder names, and video bytes are encrypted before leaving your device.
-- **Google Drive 750 GB / 24h upload limit:** If you hit the daily cap, wait 24 hours and re-run — already-uploaded files are skipped automatically.
+Open or relaunch GWatch and choose **Library → Sync Library from Drive**. Use **Add → Upload Local Files** to put an existing movie in the encrypted library or **Add → Direct URL** to transfer a direct movie file link. Use **Sync Library from Drive** again when you add files from outside the app.
+
+## Troubleshooting and backups
+
+- Use `movies-crypt:` for movie transfers so rclone encrypts the contents, filenames, and folder names on your device.
+- If Drive reports an upload quota error, retry after the quota resets. Keep a private backup of your crypt password and salt so you can recover the library on a new device.
 - **OAuth 7-day expiry:** If your custom Google Cloud OAuth app is in **Testing** mode, refresh the token weekly with:
   ```bash
   rclone config reconnect gdrive:
@@ -161,7 +158,7 @@ rclone ls movies-crypt:
 - Run `npm run test:stream` from `app/` for a real rclone test against a local encrypted HTTP fixture. Use a local movie for UI and mpv smoke tests that do not need Drive.
 - Use `npm run dev` for a real Drive playback check. It passes `--dev-playback`, enabling authenticated, read-only loopback `rclone serve http` with VFS full caching. Use rclone 1.76 or newer for the `--vfs-handle-caching` option. The dev server uses a 16 MiB buffer, zero extra read-ahead, 64 MiB initial chunks capped at 128 MiB, and closes file handles without the post-close grace period.
 - Cached **decrypted ranges** persist under `%LOCALAPPDATA%\GWatch\dev-playback` on Windows and `~/Library/Caches/GWatch/dev-playback` on macOS. rclone targets a 10 GiB cache and evicts ranges after 24 hours of inactivity. Set `GWATCH_DEV_CACHE_DIR` to use another private directory on a sparse-file-capable filesystem. Give concurrent rclone instances separate cache directories. The dev VFS can still look up directory metadata to validate files.
-- Dev mode uses cached and Railway metadata and skips automatic remote ffprobe on a miss. Local probing still runs. Keep routine development on the cached library and use **Sync Drive** only when testing or refreshing the Drive index.
+- Dev mode uses cached and Railway metadata and skips automatic remote ffprobe on a miss. Local probing still runs. Keep routine development on the cached library and use **Sync Library from Drive** only when testing or refreshing the Drive index.
 - Run `npm run dev -- --trace-drive --trace-playback` for traces. On Windows, after building with `npm run build` from `app/`, `windows/diagnose-streaming.ps1 -Mode App` launches the same dev playback mode with traces. Look for `rclone:vfs-start`, `stream:req`, and `stream:end` under the system temp folder in `gwatch-diagnostics`. Byte counts describe data forwarded by the loopback proxy. A new HTTP range can be served from the VFS cache without a Drive media GET.
 - Use `npm run build` followed by `npm start` for an intentional check of the packaged app's direct-object streaming path. That route uses `rcd --rc-serve`, where VFS cache flags do not apply. CLI `gplay` still streams without a disk cache and uses a 16 MiB buffer.
 - When changing the Drive OAuth client ID or secret, reconnect the underlying remote with `rclone config reconnect gdrive:`. For `downloadQuotaExceeded`, stop repeating cold reads of the affected file and use a local fixture while the file quota recovers.

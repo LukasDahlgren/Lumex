@@ -64,8 +64,11 @@ test("live sessions track opening, play, pause, rename, EOF and process exit", a
   assert.equal(f.player.getActivePlayback()[0].path, "Renamed.mkv");
   f.state(0, { ended: true });
   assert.deepEqual(f.player.getActivePlayback(), []);
-  await f.player.launchPlayer("Second.mkv", "Second.mkv");
-  f.processes[1].kill();
+  const second = await f.player.launchPlayer("Second.mkv", "Second.mkv");
+  assert.equal(second.ok, true);
+  assert.equal(f.processes.length, 1);
+  assert.equal(f.player.getActivePlayback()[0].path, "Second.mkv");
+  f.processes[0].kill();
   assert.deepEqual(f.player.getActivePlayback(), []);
 });
 
@@ -79,25 +82,31 @@ test("cold playback hands over the window once the movie loads, with window erro
   assert.equal(loaded, 1);
 });
 
-test("controls target only the selected live player and reject invalid or disconnected requests", async (t) => {
+test("controls target the current movie after player reuse and reject stale or disconnected requests", async (t) => {
   const f = fixture(t);
   await f.player.launchPlayer("First.mkv", "First.mkv");
-  await f.player.launchPlayer("Second.mkv", "Second.mkv");
-  const [first, second] = f.player.getActivePlayback();
+  const [first] = f.player.getActivePlayback();
+  f.state(0);
+  assert.equal((await f.player.launchPlayer("Second.mkv", "Second.mkv")).ok, true);
+  const [second] = f.player.getActivePlayback();
+  assert.equal(f.player.getActivePlayback().length, 1);
+  assert.notEqual(second.id, first.id);
   assert.equal((await f.player.controlPlayback(first.id, "toggle-pause")).ok, false);
-  f.state(0); f.state(1);
+  assert.equal((await f.player.controlPlayback(second.id, "toggle-pause")).ok, false);
+  f.commands.length = 0;
+  f.state(1);
   assert.equal((await f.player.controlPlayback(second.id, "toggle-pause")).ok, true);
   assert.equal((await f.player.controlPlayback(second.id, "seek", 9999)).ok, true);
   assert.equal((await f.player.controlPlayback(second.id, "stop")).ok, true);
   assert.deepEqual(f.commands.map((item) => item.command), [["cycle", "pause"], ["seek", 300, "absolute"], ["quit"]]);
   assert.equal(new Set(f.commands.map((item) => item.socket)).size, 1);
-  for (const [id, action, position] of [["missing", "stop"], [first.id, "seek", -1], [first.id, "seek", NaN], [first.id, "seek", "10"], [first.id, "arbitrary"]]) {
+  for (const [id, action, position] of [["missing", "stop"], [second.id, "seek", -1], [second.id, "seek", NaN], [second.id, "seek", "10"], [second.id, "arbitrary"]]) {
     assert.equal((await f.player.controlPlayback(id, action, position)).ok, false);
   }
-  f.state(0, { connected: false });
+  f.state(1, { connected: false });
   assert.equal(f.player.getActivePlayback()[0].controllable, false);
-  assert.equal((await f.player.controlPlayback(first.id, "stop")).ok, false);
-  f.processes[1].kill();
+  assert.equal((await f.player.controlPlayback(second.id, "stop")).ok, false);
+  f.processes[0].kill();
   assert.equal((await f.player.controlPlayback(second.id, "stop")).ok, false);
 });
 

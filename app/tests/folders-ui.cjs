@@ -74,18 +74,23 @@ app.whenReady().then(async () => {
     await until("document.querySelectorAll('.movie-card').length === 3");
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
-    assert.deepEqual(await run("[...document.querySelectorAll('[role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "edit", "copy", "details", "archive", "delete"]);
-    assert.equal(await run("const r = document.querySelector('[role=menu]').getBoundingClientRect(); r.right <= innerWidth - 7 && r.bottom <= innerHeight - 7 && r.left >= 8 && r.top >= 8"), true);
+    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "edit", "copy", "details", "archive", "delete"]);
+    const bounds = await run(`(() => {
+      const { left, top, right, bottom } = document.querySelector('.movie-context-menu').getBoundingClientRect();
+      return { left, top, right, bottom, width: innerWidth, height: innerHeight };
+    })()`);
+    assert.ok(bounds.right <= bounds.width - 7 && bounds.bottom <= bounds.height - 7 &&
+      bounds.left >= 8 && bounds.top >= 8, `Menu should fit the viewport: ${JSON.stringify(bounds)}`);
     await key("End");
     assert.equal(await run("document.activeElement.dataset.contextAction"), "delete");
     await key("ArrowDown");
     assert.equal(await run("document.activeElement.dataset.contextAction"), "folders");
     await key("Escape");
-    assert.equal(await run("document.querySelector('[role=menu]')"), null);
+    assert.equal(await run("document.querySelector('.movie-context-menu')"), null);
     assert.equal(await run("document.activeElement.classList.contains('movie-card')"), true);
     await key("ContextMenu");
     await run("document.getElementById('searchInput').dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}))");
-    assert.equal(await run("document.querySelector('[role=menu]')"), null);
+    assert.equal(await run("document.querySelector('.movie-context-menu')"), null);
     assert.equal(await run("document.querySelectorAll('.movie-card.selected').length"), 0, "clicking outside clears the context movie highlight");
     assert.equal(await run("document.activeElement.closest('.movie-card')"), null, "clicking outside does not leave the poster focused");
     await run("document.getElementById('sortSelect').dispatchEvent(new Event('change', {bubbles:true}))");
@@ -96,8 +101,9 @@ app.whenReady().then(async () => {
     assert.equal(copiedText, "http://fixture/Arrival.2016.mkv");
     await context();
     await click('[data-context-action="details"]');
-    assert.equal(await run("document.querySelectorAll('.card-details-overlay').length"), 1);
-    await click('.card-details-overlay [data-action="details"]');
+    assert.equal(await run("document.querySelector('.movie-details-dialog')?.open"), true);
+    await click('.movie-details-dialog [aria-label="Close details"]');
+    await until("!document.querySelector('.movie-details-dialog')");
     await context();
     await click('[data-context-action="edit"]');
     assert.equal(await run("document.getElementById('editModalBackdrop').classList.contains('open')"), true);

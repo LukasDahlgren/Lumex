@@ -1,9 +1,16 @@
-# Local binaries & credentials
+# Local binaries and rclone configuration
 mpv.exe
 rclone.conf
 *.conf
+
+# Local GWatch data
 .gwatch-sync.json
+/library-cache.json
+/media-cache.json
+/media-overrides.json
+/poster-cache.json
 local-library.json
+movie-folders.json
 watch-history.json
 window-state.json
 preferences.json
@@ -21,7 +28,7 @@ sync-outbox-*.json
 *.ass
 *.vtt
 
-# Electron desktop app build artifacts (keep app/src, app/scripts, app/package*.json, app/tsconfig.json, app/electron-builder.yml)
+# Electron dependencies and generated build files
 app/node_modules/
 app/dist/
 app/release/
@@ -37,4 +44,3 @@ __pycache__/
 .DS_Store
 Thumbs.db
 desktop.ini
-movie-folders.json

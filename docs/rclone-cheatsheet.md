@@ -1,4 +1,6 @@
-# Encrypted Movies Cheat Sheet (`rclone` — macOS & Windows)
+# rclone cheat sheet
+
+Use these commands to work with your encrypted Google Drive library from a terminal. [Drive setup](rclone-setup.md) · [GWatch command-line tools](command-line.md)
 
 - **Encrypted remote:** `movies-crypt:` (stored encrypted in `gdrive:EncryptedMovies`)
 - **Raw Google Drive remote:** `gdrive:`
@@ -10,7 +12,7 @@
 
 ---
 
-## 1. Watch a Movie (0 GB disk space, full native quality)
+## 1. Stream a movie
 
 **Easiest (no URL copying):**
 ```bash
@@ -31,7 +33,7 @@ mpv "http://127.0.0.1:8080/Movie.Name.mkv"
 
 ---
 
-## 2. Stream to Smart TV (DLNA, 0 GB disk space)
+## 2. Stream to a smart TV over DLNA
 
 **Shortcut:** `gtv`
 
@@ -52,7 +54,7 @@ rclone serve dlna movies-crypt: \
 
 ## 3. Stream a Direct Download Link Straight to Encrypted Drive (`copyurl`)
 
-Downloads into RAM in chunks, encrypts on the fly, and uploads directly to `movies-crypt:` using **0 GB local disk space**.
+rclone reads the file from its URL, encrypts it, and uploads it directly to `movies-crypt:` without staging a local copy.
 
 **Shortcut:** `gmovie "https://example.com/movie.mkv" ["Optional.Name.mkv"]`
 
@@ -93,7 +95,7 @@ rclone copy "./MoviesFolder" movies-crypt: --include "*.mkv" -P --drive-chunk-si
 
 ## 5. List Library & Check Storage
 
-**Shortcut:** `gls --space`
+**Shortcut:** `gls --space` shows your cached library and Drive usage. Add `--refresh` to scan Drive.
 
 **Raw commands:**
 ```bash
@@ -157,7 +159,7 @@ rclone cleanup gdrive:
 
 ## 9. Maintenance
 
-- **750 GB / 24h cap:** Google Drive caps uploads at 750 GB per 24 hours. Re-run the next day; completed files are skipped automatically.
+- **Upload quota:** If Drive reports a quota error, retry after the quota resets.
 - **Reconnect expired Google OAuth token:**
   ```bash
   rclone config reconnect gdrive:

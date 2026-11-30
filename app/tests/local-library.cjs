@@ -34,6 +34,7 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
 
   const handlers = new Map();
   const played = [];
+  const playbackOpening = [];
   let allowPlayback = true;
   const hdrChecks = [];
   const trashed = [];
@@ -68,7 +69,8 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
     store.getPosterEntry = () => ({ posterUrl: null, ts: Date.now() / 1000 });
     store.loadAllCaches();
     require(path.join(distRoot, "main/ipc")).registerIpcHandlers(() => null, () => {});
-    const invoke = (name, ...args) => handlers.get(`gwatch:${name}`)(null, ...args);
+    const event = { sender: { send: (...args) => playbackOpening.push(args) } };
+    const invoke = (name, ...args) => handlers.get(`gwatch:${name}`)(event, ...args);
     let movie;
 
     await t.test("imports folders, deduplicates, and persists file references", async () => {
@@ -95,10 +97,12 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
       const cancelled = await invoke("playMovie", movie.path);
       assert.equal(cancelled.cancelled, true);
       assert.deepEqual(played, []);
+      assert.deepEqual(playbackOpening, []);
       allowPlayback = true;
       const playback = await invoke("playMovie", movie.path);
       assert.equal(playback.ok, true);
       assert.deepEqual(played, [moviePath]);
+      assert.deepEqual(playbackOpening, [["gwatch:playback-opening", movie.path]]);
       assert.equal(hdrChecks.at(-1).name, movie.name);
       assert.equal(playback.file.source, "local");
       assert.equal((await invoke("ensureStream", movie.path)).ok, false);
@@ -207,7 +211,7 @@ test("renderer routes local actions separately from cloud uploads", async () => 
   const cards = nodes.get("movieList").innerHTML;
   assert.match(cards, /class="card-sub"[^\n]*class="storage-icon"/);
   assert.match(cards, /aria-label="Stored locally on this computer"/);
-  assert.match(cards, /aria-label="Stored in Google Drive"/);
+  assert.equal((cards.match(/class="storage-icon"/g) || []).length, 1);
   await api.copyUrl(local);
   assert.deepEqual(copied, [local.localPath]);
   api.openDeleteModal(local);

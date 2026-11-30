@@ -6,12 +6,8 @@ const { test } = require("node:test");
 
 function node() {
   const classes = new Set();
-  const listeners = {};
-  return { dataset: {}, textContent: "", innerHTML: "", value: "0", hidden: false, disabled: false,
+  return { dataset: {}, textContent: "", innerHTML: "", hidden: false,
     classList: { toggle(name, value) { if (value) classes.add(name); else classes.delete(name); }, contains: (name) => classes.has(name) },
-    setAttribute(name, value) { this[name] = value; },
-    addEventListener: (name, callback) => { listeners[name] = callback; },
-    emit(name) { return listeners[name]?.({ target: this }); },
   };
 }
 function fixture() {
@@ -22,19 +18,16 @@ function fixture() {
   const movieCard = node();
   movieCard.dataset.idx = "0";
   movieCard.querySelector = () => badge;
+  movieCard.querySelectorAll = () => [];
   get("movieList").querySelectorAll = () => [movieCard];
   const movie = { path: "Film.mkv", _parsed: { title: "Film" }, poster: "https://example.com/poster.jpg" };
-  const calls = [];
-  const context = vm.createContext({ document: { body }, $: get, ICONS: { film: "film", play: "play" },
-    allMovies: [movie], activePlayback: [], selectedPlaybackId: null, playbackPollInFlight: false,
-    playbackControlInFlight: false, playbackSeeking: false, playbackPollTimer: null, isQuitting: false,
-    window: { _renderedMovies: [movie] }, setTimeout: () => 1, clearTimeout() {},
-    escapeHtml: (value) => String(value), showToast() {},
+  const context = vm.createContext({ document: { body }, $: get, ICONS: { film: "film" },
+    allMovies: [movie], activePlayback: [], selectedPlaybackId: null, launchingMoviePath: null,
+    window: { _renderedMovies: [movie] }, escapeHtml: (value) => String(value),
   });
-  context.gwatch = { getActivePlayback: async () => context.activePlayback, controlPlayback: async (...args) => { calls.push(args); return { ok: true }; } };
   const source = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");
-  vm.runInContext(source.slice(source.indexOf("function currentPlayback()"), source.indexOf("let playbackLaunchInFlight")), context);
-  return { get, body, badge, movieCard, calls, context, update: (items) => { context.activePlayback = items; context.renderMiniPlayer(); context.updatePlaybackIndicators(); } };
+  vm.runInContext(source.slice(source.indexOf("function currentPlayback()"), source.indexOf("async function refreshPlayback()")), context);
+  return { get, body, badge, movieCard, context, update: (items) => { context.activePlayback = items; context.renderMiniPlayer(); context.updatePlaybackIndicators(); } };
 }
 const session = (changes = {}) => ({ id: "one", path: "Film.mkv", title: "Film.mkv", status: "playing", positionSec: 65, durationSec: 7200, controllable: true, ...changes });
 
@@ -47,10 +40,9 @@ test("poster and bottom card follow live state and clear when playback closes", 
   assert.equal(f.movieCard.classList.contains("is-playing"), true);
   assert.equal(f.get("miniPlayerElapsed").textContent, "1:05");
   assert.equal(f.get("miniPlayerDuration").textContent, "2:00:00");
-  assert.equal(f.get("miniPlayerSeek").value, "65");
   f.update([session({ status: "paused" })]);
   assert.equal(f.badge.textContent, "Paused");
-  assert.equal(f.get("miniPlayerPause")["aria-label"], "Resume");
+  assert.equal(f.get("miniPlayerStatus").textContent, "Paused");
   f.context.window._renderedMovies = [];
   f.update([session()]);
   assert.equal(f.get("miniPlayer").hidden, false, "filtering out the movie keeps its player available");
@@ -60,24 +52,12 @@ test("poster and bottom card follow live state and clear when playback closes", 
   assert.equal(f.body.classList.contains("has-mini-player"), false);
 });
 
-test("card switches sessions, preserves a dragged seek position, and sends controls to the selected session", async () => {
+test("the poster shows opening until playback starts", () => {
   const f = fixture();
-  f.update([session(), session({ id: "two", path: "Second.mkv", title: "Second" })]);
-  assert.equal(f.get("miniPlayerSessions").hidden, false);
-  f.get("miniPlayerSessions").value = "one";
-  f.get("miniPlayerSessions").emit("change");
-  assert.equal(f.get("miniPlayerTitle").textContent, "Film");
-  f.get("miniPlayerSeek").value = "150";
-  f.get("miniPlayerSeek").emit("input");
-  f.context.renderMiniPlayer();
-  assert.equal(f.get("miniPlayerSeek").value, "150");
-  assert.equal(f.get("miniPlayerElapsed").textContent, "2:30");
-  f.get("miniPlayerSeek").emit("change");
-  await new Promise(setImmediate);
-  assert.deepEqual(f.calls[0], ["one", "seek", 150]);
-  await f.get("miniPlayerPause").emit("click");
-  assert.deepEqual(f.calls[1], ["one", "toggle-pause", undefined]);
-  f.update([session({ controllable: false, status: "opening", durationSec: null })]);
-  assert.equal(f.get("miniPlayerPause").disabled, true);
-  assert.equal(f.get("miniPlayerSeek").disabled, true);
+  f.context.launchingMoviePath = "Film.mkv";
+  f.update([]);
+  assert.equal(f.movieCard.classList.contains("is-launching"), true);
+  f.context.launchingMoviePath = null;
+  f.update([session()]);
+  assert.equal(f.movieCard.classList.contains("is-launching"), false);
 });

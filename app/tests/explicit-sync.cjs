@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
+const { createRequire } = require("node:module");
 const { EventEmitter } = require("node:events");
 const { spawnSync } = require("node:child_process");
 const { test } = require("node:test");
@@ -11,8 +12,9 @@ const repo = path.resolve(__dirname, "../..");
 
 function loadModule(filename, mocks) {
   const exports = {};
+  const requireFromModule = createRequire(filename);
   vm.runInNewContext(fs.readFileSync(filename, "utf8"), {
-    exports, require: (name) => name in mocks ? mocks[name] : require(name),
+    exports, require: (name) => name in mocks ? mocks[name] : requireFromModule(name),
     Buffer, setTimeout, clearTimeout, setInterval, clearInterval, process,
   }, { filename });
   return exports;
@@ -29,7 +31,7 @@ test("library reads cannot request a Drive scan through a legacy refresh flag", 
     "./media": { getPendingProbeCount: () => 0, getPendingPosterCount: () => 0 },
     "./rclone": { syncLibraryFromDrive: async () => { scans++; return snapshot; }, getStreamPort: () => 0, isStreamServerRunning: () => false },
     "./cloud-sync": {}, "./jobs": {}, "./updater": {}, "./player": {},
-    "./hdr": {}, "./folders": {},
+    "./hdr": {}, "./hdr-prompt": {}, "./folders": {}, "./playback-trace": { tracePlayback() {} },
   });
   ipc.registerIpcHandlers(() => null, () => {});
   for (const argument of [undefined, false, true, "true", {}]) {
@@ -58,6 +60,8 @@ test("concurrent explicit scans share one operation and a later request can retr
     "./config": { getResolvedBins: () => ({ rclone: "mock" }), utcNowIso: () => "fixture" },
     "./sync-events": {},
     "./drive-trace": { traceDrive() {} },
+    "./diagnostic-log": { diagnosticLog() {} },
+    "./playback-trace": { tracePlayback() {} },
     "./store": { setLibrarySnapshot: (files) => ({ files }) },
   });
   const first = api.syncLibraryFromDrive();
