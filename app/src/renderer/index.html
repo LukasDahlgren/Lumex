@@ -24,7 +24,19 @@
       </div>
       <div class="brand-text">
         <h1>GWatch</h1>
-        <button class="version-pill" id="versionBtn" type="button" title="Check for updates" hidden></button>
+        <div class="version-controls">
+          <button class="version-pill" id="versionBtn" type="button" title="Check for updates" hidden></button>
+          <button class="update-action" id="updateActionBtn" type="button" hidden>
+            <svg id="updateDownloadIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+            <svg id="updateRestartIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M3 12a9 9 0 1 1 2.6 6.4M3 5v7h7"/></svg>
+            <span id="updateProgress" aria-hidden="true" hidden></span>
+          </button>
+        </div>
+      </div>
+      <div class="drive-activity" id="driveActivity" hidden
+        title="Drive media reads and uploads measured by GWatch on this device">
+        <span id="driveRate"></span>
+        <span id="driveTotal"></span>
       </div>
     </div>
 
@@ -46,22 +58,6 @@
     </div>
   </section>
 
-  <section class="update-banner" id="updateBanner" role="status" aria-live="polite" hidden>
-    <div class="update-banner-icon" aria-hidden="true">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-    </div>
-    <div class="update-banner-body">
-      <strong id="updateBannerTitle">Update available</strong>
-      <p id="updateBannerText"></p>
-    </div>
-    <div class="update-banner-actions">
-      <button class="btn btn-primary" id="updateActionBtn" type="button">Restart &amp; Update</button>
-      <button class="btn btn-icon" id="dismissUpdateBannerBtn" type="button" title="Dismiss" aria-label="Dismiss update banner" style="opacity:1;">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-      </button>
-    </div>
-  </section>
-
   <section class="transfers-box" id="transfersBox" role="status" aria-live="polite">
     <div class="live-bar-head">
       <div class="live-bar-info">
@@ -72,11 +68,13 @@
       </div>
       <div class="live-bar-actions">
         <button class="btn" id="liveBarToggleBtn" type="button" style="height:24px; padding:0 9px; font-size:11px;">Details</button>
+        <button class="btn transfer-pause" id="liveBarPauseBtn" type="button" hidden>Pause</button>
         <button class="btn-stop transfer-stop" aria-label="Stop active transfer" id="liveBarStopBtn" type="button" title="Stop active transfer">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
     </div>
+    <div class="transfer-rates" id="transferRates" hidden></div>
     <div class="transfers-body" id="transfersBody">
       <div class="jobs-list" id="jobsList"></div>
       <details class="queued-jobs" id="queuedJobs" hidden>
@@ -230,6 +228,7 @@
     <div class="folder-actions-row">
     <div class="folder-nav" id="folderNav"></div>
     <div class="header-actions">
+      <button class="btn btn-ghost" id="dlnaBtn" type="button" title="Share your Drive movies with TVs on your network">Start TV Sharing</button>
       <button class="btn btn-ghost" id="refreshBtn" type="button" title="Sync library from Google Drive">
         <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
         <span>Sync</span>
@@ -291,6 +290,8 @@
       <div class="endpoint-info" id="endpointInfo">0 GB local disk</div>
       <span class="sep">·</span>
       <button class="footer-link-btn" id="openDataDirBtn" type="button" title="Open GWatch local cache &amp; overrides folder">Data folder</button>
+      <span class="sep">·</span>
+      <button class="footer-link-btn" id="settingsBtn" type="button" aria-haspopup="dialog">Settings</button>
     </div>
   </footer>
 </div>
@@ -304,6 +305,17 @@
     <span id="dropHint">Files stay on this computer. No Drive upload.</span>
   </div>
 </div>
+
+<dialog class="folder-dialog" id="settingsDialog" aria-labelledby="settingsHeading">
+  <form id="settingsForm">
+    <div class="modal-head"><h3 id="settingsHeading">Settings</h3></div>
+    <div class="modal-body">
+      <label class="field"><span>Name shown on your TV</span><input id="dlnaNameInput" maxlength="64" required autocomplete="off" aria-describedby="dlnaNameHint" /></label>
+      <p class="folder-hint" id="dlnaNameHint">Changes apply the next time you start TV Sharing.</p>
+    </div>
+    <div class="modal-foot"><button class="btn" id="settingsCancelBtn" type="button">Cancel</button><button class="btn btn-primary" type="submit">Save</button></div>
+  </form>
+</dialog>
 
 <dialog class="folder-dialog" id="folderEditor" aria-labelledby="folderEditorHeading" aria-describedby="folderEditorHint">
   <form id="folderEditorForm">
@@ -453,6 +465,7 @@
   </div>
   <div class="hdr-dialog-actions" id="hdrActions"></div>
 </dialog>
+
 
 <section class="mini-player" id="miniPlayer" role="button" tabindex="0" aria-label="Show mpv window" title="Show mpv window" hidden>
   <div class="mini-player-poster" id="miniPlayerPoster" aria-hidden="true"></div>

@@ -1,4 +1,5 @@
 import type { Writable } from "node:stream";
+import type { SourceTransferStats } from "../shared/types";
 
 export const DEFAULT_RAM_BUFFER_BYTES = 256 * 1024 * 1024; // 256 MiB read-ahead
 const WRITE_BATCH_BYTES = 1024 * 1024; // Coalesce queued chunks up to 1 MiB per pipe write
@@ -152,6 +153,8 @@ export async function pumpStreamWithRamBuffer(
   options?: {
     maxBufferBytes?: number;
     signal?: AbortSignal;
+    waitWhilePaused?: () => Promise<void> | undefined;
+    onSample?: (stats: SourceTransferStats) => void;
   },
 ): Promise<{ bytesTransferred: number }> {
   const maxBufferBytes = Math.max(1024 * 1024, options?.maxBufferBytes ?? DEFAULT_RAM_BUFFER_BYTES);
@@ -175,6 +178,8 @@ export async function pumpStreamWithRamBuffer(
     doneResolve = resolve;
     doneReject = reject;
   });
+  // The destination can fail while the producer is waiting on the source.
+  void consumerFinished.catch(() => {});
 
   const wakeProducer = () => {
     if (spaceWaiter) {
@@ -284,6 +289,22 @@ export async function pumpStreamWithRamBuffer(
     }
   };
 
+  const onSample = options?.onSample;
+  let lastSampleTime = performance.now();
+  let lastSampleBytes = 0;
+  const sampleTimer = onSample && setInterval(() => {
+    const now = performance.now();
+    onSample({
+      speed: (bytesRead - lastSampleBytes) * 1000 / (now - lastSampleTime),
+      bufferedBytes,
+      bufferCapacity: maxBufferBytes,
+      waitingForRclone: spaceWaiter !== null,
+      complete: producerDone,
+    });
+    lastSampleTime = now;
+    lastSampleBytes = bytesRead;
+  }, 2000);
+
   try {
     if (signal?.aborted) {
       throw new Error("Transfer aborted.");
@@ -297,6 +318,9 @@ export async function pumpStreamWithRamBuffer(
         if (aborted) break;
       }
 
+      const pause = options?.waitWhilePaused?.();
+      if (pause) await Promise.race([pause, consumerFinished]);
+      if (aborted) break;
       const { done, value } = await reader.read();
       if (aborted) break;
       if (done) {
@@ -324,6 +348,13 @@ export async function pumpStreamWithRamBuffer(
     }
 
     await consumerFinished;
+    onSample?.({
+      speed: 0,
+      bufferedBytes: 0,
+      bufferCapacity: maxBufferBytes,
+      waitingForRclone: false,
+      complete: true,
+    });
     return { bytesTransferred: bytesRead };
   } catch (err) {
     const error = err instanceof Error ? err : new Error(String(err));
@@ -332,6 +363,7 @@ export async function pumpStreamWithRamBuffer(
     await consumerFinished.catch(() => {});
     throw error;
   } finally {
+    clearInterval(sampleTimer);
     writable.off("error", onWritableError);
     writable.off("close", onWritableClose);
     signal?.removeEventListener("abort", onAbort);

@@ -4,13 +4,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { Notification } from "electron";
-import type { CopyUrlRequest, TransferJob, UploadFilesRequest } from "../shared/types";
+import type { CopyUrlRequest, MediaMeta, TransferJob, UploadFilesRequest } from "../shared/types";
 import { findFreePort, getResolvedBins, REMOTE, utcNowIso } from "./config";
-import { fetchRcStats, getStreamPid, markStreamDirty } from "./rclone";
-import { upsertLibraryItem } from "./store";
-import { buildLibraryFilePayload, scheduleProbe } from "./media";
+import { fetchRcStats, getStreamPid, markStreamDirty, verifyRemoteFile } from "./rclone";
+import { isVideoItem, setMetaEntry, upsertLibraryItem } from "./store";
+import { probeUploadSource, scheduleProbe } from "./media";
 import { resolveIconPath } from "./tray";
 import { openUrlForRamPipe, pumpStreamWithRamBuffer } from "./url-pipe";
+import { setTransferProcessPaused } from "./transfer-process";
+import { recordDriveCounter } from "./drive-activity";
 
 const execFileAsync = promisify(execFile);
 
@@ -67,6 +69,8 @@ const jobs = new Map<string, TransferJob>();
 const jobProcs = new Map<string, ChildProcess>();
 const jobAborts = new Map<string, () => void>();
 const jobRcAddrs = new Map<string, string>();
+const changingPause = new Set<string>();
+const pausedSources = new Map<string, { wait: Promise<void>; resume: () => void }>();
 const jobQueue: QueueItem[] = [];
 let activeWorkers = 0;
 let jobsChangeListener: ((activeCount: number) => void) | null = null;
@@ -90,7 +94,7 @@ export function setJobsChangeListener(listener: ((activeCount: number) => void) 
 export function getActiveJobCount(): number {
   let count = 0;
   for (const job of jobs.values()) {
-    if (job.status === "queued" || job.status === "running") {
+    if (job.status === "queued" || job.status === "running" || job.status === "paused") {
       count += 1;
     }
   }
@@ -133,16 +137,16 @@ function cleanSubdir(dest?: string): string {
     .replace(/^\/+|\/+$/g, "");
 }
 
-function terminateChildProcess(proc: ChildProcess): void {
-  if (proc.exitCode !== null) return;
+function terminateChildProcess(proc: ChildProcess, suspended = false): void {
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
   const pid = proc.pid;
   try {
-    proc.kill("SIGTERM");
+    proc.kill(suspended ? "SIGKILL" : "SIGTERM");
   } catch {
     // Ignore
   }
   const timer = setTimeout(() => {
-    if (proc.exitCode !== null) return;
+    if (proc.exitCode !== null || proc.signalCode !== null) return;
     try {
       if (process.platform === "win32" && pid) {
         execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {
@@ -280,7 +284,7 @@ function attachRcloneOutput(
   let stdoutBuf = "";
   let stderrBuf = "";
 
-  const handleLine = (rawLine: string) => {
+  const appendLogLine = (rawLine: string) => {
     const line = rawLine.trimEnd();
     if (!line) return;
 
@@ -309,6 +313,25 @@ function attachRcloneOutput(
       }
       job.log = block.join("\n");
     }
+  };
+
+  const handleLine = (line: string) => {
+    if (line.startsWith("{")) {
+      try {
+        const entry = JSON.parse(line);
+        if (entry && typeof entry.msg === "string") {
+          recordDriveCounter("upload", proc, entry.stats?.bytes);
+          const level = String(entry.level || "info").toUpperCase().padEnd(5);
+          const object = typeof entry.object === "string" ? `${entry.object}: ` : "";
+          const message = `${entry.time || ""} ${level}: ${object}${entry.msg}`;
+          for (const messageLine of message.split("\n")) appendLogLine(messageLine);
+          return;
+        }
+      } catch {
+        // Non-JSON output can still be useful in the job log.
+      }
+    }
+    appendLogLine(line);
   };
 
   const feed = (chunk: Buffer | string, isErr: boolean) => {
@@ -357,12 +380,14 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
   try {
     rcPort = await findFreePort(0);
   } catch (err) {
+    if (jobs.get(jobId)?.status === "cancelled") return;
     job.status = "error";
     job.log = err instanceof Error ? err.message : String(err);
     return;
   }
   const rcAddr = `127.0.0.1:${rcPort}`;
 
+  if (job.status !== "queued") return;
   job.status = "running";
   job.startedAt = Date.now() / 1000;
   job.dest = baseRemote;
@@ -403,6 +428,7 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
         String(opened.contentLength),
         "--drive-chunk-size",
         "128M",
+        "--use-json-log",
         "--stats",
         "2s",
         "--rc",
@@ -434,10 +460,12 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
       const exitPromise = new Promise<number>((resolve, reject) => {
         proc.once("error", (err) => {
           abortController.abort();
+          resumeSource(jobId);
           reject(err);
         });
         proc.once("close", (code) => {
           abortController.abort();
+          resumeSource(jobId);
           resolve(code ?? 1);
         });
       });
@@ -446,6 +474,10 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
       try {
         await pumpStreamWithRamBuffer(opened.body, proc.stdin, opened.contentLength, {
           signal: abortController.signal,
+          waitWhilePaused: () => pausedSources.get(jobId)?.wait,
+          onSample: (stats) => {
+            if (liveJob.status === "running") liveJob.sourceStats = stats;
+          },
         });
       } catch (err) {
         pumpError = err instanceof Error ? err : new Error(String(err));
@@ -479,6 +511,7 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
         "128M",
         "--buffer-size",
         "128M",
+        "--use-json-log",
         "--stats",
         "2s",
         "--rc",
@@ -530,14 +563,7 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
         if (finalName) {
           const cleanName = finalName.replace(/^\/+/, "");
           const relPath = dest ? `${dest}/${cleanName}` : cleanName;
-          const modTime = utcNowIso();
-          upsertLibraryItem(relPath, {
-            size: finalSize > 0 ? finalSize : null,
-            modTime,
-          });
-          markStreamDirty(relPath);
-          const { file } = buildLibraryFilePayload({ Path: relPath, Name: cleanName, Size: finalSize, ModTime: modTime, MimeType: "" });
-          if (file.isVideo) scheduleProbe(file.cacheKey, relPath);
+          await recordTransferCompletion(relPath, finalSize);
         }
         showDesktopNotification(
           "Transfer Complete",
@@ -567,6 +593,32 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
   }
 }
 
+async function recordTransferCompletion(
+  relPath: string,
+  finalSize: number,
+  source?: { stat: fs.Stats; meta: MediaMeta },
+): Promise<void> {
+  // The sync index uses rclone's modification time, which copy/move preserve.
+  const remote = isVideoItem(relPath, finalSize, "")
+    ? (await verifyRemoteFile(relPath)).info
+    : null;
+  const file = upsertLibraryItem(relPath, {
+    size: remote?.Size ?? (finalSize > 0 ? finalSize : null),
+    modTime: remote?.ModTime || utcNowIso(),
+    mimeType: remote?.MimeType,
+  });
+  markStreamDirty(relPath);
+  if (!isVideoItem(file.Path, file.Size, file.MimeType)) return;
+
+  const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
+  if (source && remote && remote.Size === source.stat.size &&
+      Math.abs(Date.parse(remote.ModTime) - source.stat.mtimeMs) < 1) {
+    setMetaEntry(cacheKey, source.meta);
+  } else if (remote?.ModTime) {
+    scheduleProbe(cacheKey, file.Path);
+  }
+}
+
 async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promise<void> {
   const { jobId, localPath, filename, dest, move } = item;
   const rcloneBin = getResolvedBins().rclone;
@@ -582,15 +634,14 @@ async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promi
     return;
   }
 
-  let localSize = 0;
+  let localStat: fs.Stats;
   try {
-    const st = fs.statSync(localPath);
-    if (!st.isFile()) {
+    localStat = fs.statSync(localPath);
+    if (!localStat.isFile()) {
       job.status = "error";
       job.log = "Selected path is not a file.";
       return;
     }
-    localSize = st.size;
   } catch {
     job.status = "error";
     job.log = `File not found: ${localPath}`;
@@ -598,16 +649,21 @@ async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promi
     return;
   }
 
+  const localMeta = isVideoItem(filename, localStat.size, "") ? await probeUploadSource(localPath) : null;
+  if (job.status !== "queued") return;
+
   let rcPort: number;
   try {
     rcPort = await findFreePort(0);
   } catch (err) {
+    if (jobs.get(jobId)?.status === "cancelled") return;
     job.status = "error";
     job.log = err instanceof Error ? err.message : String(err);
     return;
   }
   const rcAddr = `127.0.0.1:${rcPort}`;
 
+  if (job.status !== "queued") return;
   const subcmd = move ? "move" : "copy";
   const args = [
     subcmd,
@@ -617,6 +673,7 @@ async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promi
     "128M",
     "--buffer-size",
     "256M",
+    "--use-json-log",
     "--stats",
     "2s",
     "--rc",
@@ -663,19 +720,13 @@ async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promi
       currentJob.exitCode = exitCode;
       const finalName = (copiedName || filename).trim();
       const st = currentJob.stats;
-      const finalSize = localSize || Math.floor(Number(st?.totalBytes || st?.bytes || 0));
+      const finalSize = localStat.size || Math.floor(Number(st?.totalBytes || st?.bytes || 0));
 
       if (exitCode === 0) {
         const cleanName = finalName.replace(/^\/+/, "");
         const relPath = dest ? `${dest}/${cleanName}` : cleanName;
-        const modTime = utcNowIso();
-          upsertLibraryItem(relPath, {
-          size: finalSize > 0 ? finalSize : null,
-          modTime,
-        });
-        markStreamDirty(relPath);
-          const { file } = buildLibraryFilePayload({ Path: relPath, Name: cleanName, Size: finalSize, ModTime: modTime, MimeType: "" });
-          if (file.isVideo) scheduleProbe(file.cacheKey, relPath);
+        await recordTransferCompletion(relPath, finalSize,
+          localMeta ? { stat: localStat, meta: localMeta } : undefined);
         showDesktopNotification(
           "Upload Complete",
           `${finalName} ${move ? "moved" : "uploaded"} to ${REMOTE}`,
@@ -697,6 +748,50 @@ async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promi
   }
 }
 
+function resumeSource(jobId: string): void {
+  pausedSources.get(jobId)?.resume();
+  pausedSources.delete(jobId);
+}
+
+export async function setJobPaused(
+  jobId: string,
+  paused: boolean,
+): Promise<{ ok: boolean; error?: string }> {
+  const job = jobs.get(jobId);
+  const proc = jobProcs.get(jobId);
+  const rcAddr = jobRcAddrs.get(jobId);
+  if (!job || !proc || !rcAddr || (job.status !== "running" && job.status !== "paused")) {
+    return { ok: false, error: "Transfer is unavailable. Try again once it has started." };
+  }
+  if (changingPause.has(jobId)) {
+    return { ok: false, error: "A transfer action is already in progress." };
+  }
+  const targetStatus = paused ? "paused" : "running";
+  if (job.status === targetStatus) return { ok: true };
+
+  const previousStatus = job.status;
+  changingPause.add(jobId);
+  try {
+    await setTransferProcessPaused(proc, rcAddr, paused);
+    if (job.status !== previousStatus || jobProcs.get(jobId) !== proc ||
+        proc.exitCode !== null || proc.signalCode !== null || proc.killed) {
+      return { ok: false, error: "Transfer has already stopped." };
+    }
+    if (paused && jobAborts.has(jobId)) {
+      let resume!: () => void;
+      const wait = new Promise<void>((resolve) => { resume = resolve; });
+      pausedSources.set(jobId, { wait, resume });
+    } else if (!paused) {
+      resumeSource(jobId);
+    }
+    job.status = targetStatus;
+    notifyJobsChanged();
+    return { ok: true };
+  } finally {
+    changingPause.delete(jobId);
+  }
+}
+
 export async function cancelJob(
   jobId: string,
 ): Promise<{ ok: boolean; status?: string; error?: string }> {
@@ -713,11 +808,12 @@ export async function cancelJob(
   if (!job) {
     return { ok: false, error: "Job not found" };
   }
-  if (job.status !== "queued" && job.status !== "running") {
+  if (job.status !== "queued" && job.status !== "running" && job.status !== "paused") {
     return { ok: true, status: job.status };
   }
 
-  const wasRunning = job.status === "running";
+  const wasRunning = job.status !== "queued";
+  const suspended = job.status === "paused" || changingPause.has(cleanId);
   job.status = "cancelled";
   job.log = wasRunning ? "Stopped by user." : "Cancelled from queue.";
 
@@ -725,9 +821,10 @@ export async function cancelJob(
   if (abort) {
     abort();
   }
+  resumeSource(cleanId);
   const proc = jobProcs.get(cleanId);
   if (proc) {
-    terminateChildProcess(proc);
+    terminateChildProcess(proc, suspended);
   }
   notifyJobsChanged();
   return { ok: true, status: "cancelled" };
@@ -736,7 +833,7 @@ export async function cancelJob(
 export function dismissJob(jobId: string): { ok: boolean; error?: string } {
   const cleanId = String(jobId || "").trim();
   const job = jobs.get(cleanId);
-  if (job && job.status !== "running" && job.status !== "queued") {
+  if (job && job.status !== "running" && job.status !== "queued" && job.status !== "paused") {
     jobs.delete(cleanId);
   }
   return { ok: true };
@@ -745,9 +842,11 @@ export function dismissJob(jobId: string): { ok: boolean; error?: string } {
 export function stopAllJobs(): void {
   jobQueue.length = 0;
   const aborts = Array.from(jobAborts.values());
-  const procs = Array.from(jobProcs.values());
+  for (const [jobId, proc] of jobProcs) {
+    terminateChildProcess(proc, jobs.get(jobId)?.status === "paused" || changingPause.has(jobId));
+  }
   for (const job of jobs.values()) {
-    if (job.status === "queued" || job.status === "running") {
+    if (job.status === "queued" || job.status === "running" || job.status === "paused") {
       job.status = "cancelled";
       job.log = "Stopped on exit.";
     }
@@ -755,8 +854,8 @@ export function stopAllJobs(): void {
   for (const abort of aborts) {
     abort();
   }
-  for (const proc of procs) {
-    terminateChildProcess(proc);
+  for (const jobId of pausedSources.keys()) {
+    resumeSource(jobId);
   }
   notifyJobsChanged();
 }
@@ -905,7 +1004,7 @@ function parseRcloneTransfer(
     }
   } else {
     const src = pos[0] || "";
-    const dest = pos[1] || "";
+    const dest = (subcmd === "rcat" ? pos[0] : pos[1]) || "";
     destLabel = dest;
     const normalizedSrc = src.replace(/[/\\]+$/, "").replace(/\\/g, "/");
     let srcName = normalizedSrc ? normalizedSrc.split("/").pop() || "" : "";
@@ -1198,7 +1297,7 @@ export async function getMergedJobs(): Promise<Record<string, TransferJob>> {
       Array.from(jobs.entries()).map(async ([jid, job]) => {
         const copy: TransferJob = { ...job };
         const rcAddr = jobRcAddrs.get(jid);
-        if (copy.status === "running" && rcAddr) {
+        if (copy.status === "running" && rcAddr && !changingPause.has(jid)) {
           const stats = await fetchRcStats(rcAddr);
           if (stats) {
             if (stats.name && !copy.filename) {
@@ -1212,9 +1311,11 @@ export async function getMergedJobs(): Promise<Record<string, TransferJob>> {
               }
               live.stats = stats;
             }
+          } else if (copy.stats) {
+            copy.stats = { ...copy.stats, totalSpeed: undefined, errors: undefined, speed: 0 };
           }
         }
-        return [jid, copy] as const;
+        return [jid, { ...copy, status: job.status, canPause: jobProcs.has(jid) }] as const;
       }),
     ),
   ]);

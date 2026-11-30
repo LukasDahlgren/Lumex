@@ -1,4 +1,5 @@
 import { diagnosticLog } from "./diagnostic-log";
+import { recordDriveCounter } from "./drive-activity";
 import { StreamErrors } from "./stream-errors";
 import { tracePlayback } from "./playback-trace";
 import { spawn, ChildProcess } from "child_process";
@@ -1079,25 +1080,44 @@ export async function deleteRemoteMovie(
   return { ok: true, alreadyMissing, error: null };
 }
 
-export async function fetchRcStats(rcAddr: string): Promise<JobStats | null> {
+async function fetchRcCounters(rcAddr: string, authorization?: string): Promise<Record<string, unknown> | null> {
   if (!rcAddr) return null;
   if (!rcAddr.startsWith("127.0.0.1:") && !rcAddr.startsWith("localhost:")) {
     return null;
   }
 
-  let data: Record<string, unknown>;
   try {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (authorization) headers.Authorization = authorization;
     const resp = await fetch(`http://${rcAddr}/core/stats`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: "{}",
       signal: AbortSignal.timeout(500),
     });
     if (!resp.ok) return null;
-    data = (await resp.json()) as Record<string, unknown>;
+    return (await resp.json()) as Record<string, unknown>;
   } catch {
     return null;
   }
+}
+
+let samplingStreamReads = false;
+export async function sampleStreamDriveReads(): Promise<void> {
+  const proc = streamProc;
+  if (samplingStreamReads || !proc || !streamRcdAddr || !streamRcdAuthHeader) return;
+  samplingStreamReads = true;
+  try {
+    const data = await fetchRcCounters(streamRcdAddr, streamRcdAuthHeader);
+    if (data) recordDriveCounter("read", proc, data.bytes);
+  } finally {
+    samplingStreamReads = false;
+  }
+}
+
+export async function fetchRcStats(rcAddr: string): Promise<JobStats | null> {
+  const data = await fetchRcCounters(rcAddr);
+  if (!data) return null;
 
   const transferring = Array.isArray(data.transferring) ? data.transferring : [];
   const active: Record<string, unknown> =
@@ -1116,6 +1136,8 @@ export async function fetchRcStats(rcAddr: string): Promise<JobStats | null> {
 
   const speedRaw = Number(active.speedAvg ?? data.speed ?? active.speed ?? 0);
   const speed = Number.isFinite(speedRaw) && speedRaw > 0 ? speedRaw : 0;
+  const totalSpeed = Number(data.speed ?? speed);
+  const errors = Number(data.errors ?? 0);
 
   let eta: number | null = null;
   const etaRaw = active.eta !== undefined && active.eta !== null ? active.eta : data.eta;
@@ -1152,6 +1174,8 @@ export async function fetchRcStats(rcAddr: string): Promise<JobStats | null> {
     percentage: roundedPct,
     percent: roundedPct,
     speed,
+    totalSpeed: Number.isFinite(totalSpeed) && totalSpeed >= 0 ? totalSpeed : speed,
+    errors: Number.isFinite(errors) && errors > 0 ? errors : 0,
     eta,
     elapsed,
     exact: true,

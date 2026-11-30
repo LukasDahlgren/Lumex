@@ -14,7 +14,7 @@ const GITHUB_OWNER = "LukasDahlgren";
 const GITHUB_REPO = "GWatch";
 const RELEASES_LATEST_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 const CHECK_DELAY_MS = 8_000;
-const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const CHECK_INTERVAL_MS = 10 * 60 * 1000;
 
 let cachedGhToken: string | null | undefined = undefined;
 
@@ -264,7 +264,7 @@ export function initAutoUpdater(options: UpdaterOptions): void {
   };
 
   if (canSelfInstall()) {
-    autoUpdater.autoDownload = true;
+    autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.allowPrerelease = false;
 
@@ -280,9 +280,9 @@ export function initAutoUpdater(options: UpdaterOptions): void {
       setState({
         status: "available",
         latestVersion: latest,
-        percent: 0,
+        percent: null,
         releaseUrl: releaseUrlForVersion(latest),
-        message: latest ? `Downloading GWatch v${latest}...` : "Downloading update...",
+        message: latest ? `GWatch v${latest} is available.` : "Update available.",
       });
     });
 
@@ -333,6 +333,8 @@ export function initAutoUpdater(options: UpdaterOptions): void {
     });
 
     autoUpdater.on("error", (err: Error) => {
+      // downloadUpdate handles failures and restores the download action.
+      if (currentState.status === "downloading") return;
       // A build still being published is not an update-check failure.
       if (checkInFlight && isMissingUpdateMetadata(err)) return;
       setState({
@@ -368,7 +370,7 @@ export function stopAutoUpdater(): void {
 }
 
 export async function checkForUpdates(manual = false): Promise<UpdateState> {
-  if (checkInFlight) {
+  if (checkInFlight || currentState.status === "downloading" || currentState.status === "downloaded") {
     return getUpdateState();
   }
   checkInFlight = true;
@@ -402,14 +404,19 @@ export async function checkForUpdates(manual = false): Promise<UpdateState> {
 
 export async function downloadUpdate(): Promise<{ ok: boolean; error?: string }> {
   if (!canSelfInstall()) {
-    await openReleasePage();
-    return { ok: true };
+    return openReleasePage();
   }
+  if (checkInFlight || currentState.status !== "available") {
+    return { ok: false, error: "No update is ready to download." };
+  }
+  const availableState = currentState;
+  setState({ status: "downloading", percent: 0, manual: false, message: "Downloading update..." });
   try {
     await autoUpdater.downloadUpdate();
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    setState(availableState);
+    return { ok: false, error: cleanErrorMessage(err) };
   }
 }
 

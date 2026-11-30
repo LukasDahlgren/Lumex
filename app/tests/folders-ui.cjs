@@ -17,13 +17,16 @@ const movies = ["Arrival.2016.mkv", "Dune.2021.mkv", "Interstellar.2014.mkv"].ma
 }));
 const folderResult = (id) => ({ ok: true, id, folders });
 let copiedText = "";
+let playbackRequests = 0;
 const methods = {
   getLibrary: () => ({ files: movies, hasMpv: true, syncedAt: "2026-11-29T00:00:00Z" }),
   getJobs: () => ({}), getActivePlayback: () => [], getSpace: () => ({}),
+  getDriveActivity: () => ({ readPerSecond: 5 * 1024 ** 2, uploadPerSecond: 0, read24h: 8 * 1024 ** 3, upload24h: 2 * 1024 ** 3 }),
   getAppInfo: () => ({ version: "test", platform: "win32", rcloneBin: "fixture", mpvBin: "fixture" }),
   setPreferences: (patch) => patch,
   ensureStream: (moviePath) => ({ ok: true, url: `http://fixture/${moviePath}` }),
   copyText: (value) => { copiedText = value; },
+  playMovie: () => { playbackRequests += 1; return { ok: true }; },
   archiveMovie: (moviePath, archived) => {
     movies.find((movie) => movie.path === moviePath).archived = archived;
     return { ok: true, archived };
@@ -72,9 +75,30 @@ app.whenReady().then(async () => {
     fs.copyFileSync(path.resolve(__dirname, "../../ui/icon.png"), path.join(rendererDir, "icon.png"));
     await win.loadFile(path.join(rendererDir, "index.html"));
     await until("document.querySelectorAll('.movie-card').length === 3");
+    await until("!document.getElementById('driveActivity').hidden");
+    assert.equal(await run("document.getElementById('driveRate').textContent"), "Drive ↓ 5.00 MB/s  ↑ 0 B/s");
+    assert.equal(await run("document.getElementById('driveTotal').textContent"), "24h ↓ 8.00 GB  ↑ 2.00 GB");
+    assert.equal(await run(`(() => {
+      const meter = document.getElementById('driveActivity').getBoundingClientRect();
+      const version = document.getElementById('versionBtn').getBoundingClientRect();
+      return meter.left >= version.right && meter.top < version.bottom && meter.bottom > version.top;
+    })()`), true, "Drive activity should sit beside the version");
+    await click("#toggleAddBtn");
+    await click("#addModeSelect");
+    await click('[data-add-mode="local"]');
+    await click("#addModeSelect");
+    await until("getComputedStyle(document.getElementById('addDrawer')).opacity === '1'");
+    assert.deepEqual(await run(`Array.from(document.querySelectorAll('#addModeOptions button'), button => {
+      const { left, width, bottom } = button.getBoundingClientRect();
+      return document.elementFromPoint(left + width / 2, bottom - 2)?.closest('button')?.dataset.addMode;
+    })`), ["url", "local", "upload"], "All add modes should be clickable when Keep Local is selected");
+    await click('[data-add-mode="upload"]');
+    assert.equal(await run("document.getElementById('addPaneUpload').hidden"), false);
+    await click("#closeAddBtn");
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
     assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "edit", "copy", "details", "archive", "delete"]);
+    assert.equal(await run("getComputedStyle(document.querySelector('.movie-card')).cursor"), "default");
     const bounds = await run(`(() => {
       const { left, top, right, bottom } = document.querySelector('.movie-context-menu').getBoundingClientRect();
       return { left, top, right, bottom, width: innerWidth, height: innerHeight };
@@ -89,10 +113,16 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelector('.movie-context-menu')"), null);
     assert.equal(await run("document.activeElement.classList.contains('movie-card')"), true);
     await key("ContextMenu");
-    await run("document.getElementById('searchInput').dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}))");
+    const poster = ".movie-card[data-idx='1'] .card-poster";
+    await run(`document.querySelector(${JSON.stringify(poster)}).dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, cancelable:true, button:0}))`);
+    await click(poster);
     assert.equal(await run("document.querySelector('.movie-context-menu')"), null);
     assert.equal(await run("document.querySelectorAll('.movie-card.selected').length"), 0, "clicking outside clears the context movie highlight");
     assert.equal(await run("document.activeElement.closest('.movie-card')"), null, "clicking outside does not leave the poster focused");
+    assert.equal(playbackRequests, 0, "the dismissal click does not start playback");
+    await click(poster);
+    await until("document.querySelector('.toast')?.textContent.includes('Playing')");
+    assert.equal(playbackRequests, 1, "the next click starts playback");
     await run("document.getElementById('sortSelect').dispatchEvent(new Event('change', {bubbles:true}))");
     assert.equal(await run("document.querySelectorAll('.movie-card.selected').length"), 0, "the dismissed highlight stays cleared after rendering");
     await context();

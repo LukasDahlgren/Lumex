@@ -214,8 +214,15 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
   // Freshly load rclone module so it uses our environment
   delete require.cache[require.resolve(path.join(dist, "main/rclone.js"))];
   const rcloneMod = require(path.join(dist, "main/rclone.js"));
+  const activityPath = path.join(dist, "main/drive-activity.js");
+  const activity = require(activityPath);
+  const config = require(path.join(dist, "main/config.js"));
+  const originalGetDataDir = config.getDataDir;
+  config.getDataDir = () => tmp;
 
   t.after(() => {
+    activity.flushDriveActivity();
+    config.getDataDir = originalGetDataDir;
     rcloneMod.stopStreamServer();
     audit.server.close();
     if (prevRcloneConfig === undefined) delete process.env.RCLONE_CONFIG;
@@ -249,6 +256,10 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
   assert.equal(tailRes.status, 206);
   const tailBuf = Buffer.from(await tailRes.arrayBuffer());
   assert.equal(tailBuf.equals(payload.subarray(199000, 200000)), true);
+  await rcloneMod.sampleStreamDriveReads();
+  assert.equal(activity.getDriveActivity().read24h, midBuf.length + tailBuf.length);
+  await rcloneMod.sampleStreamDriveReads();
+  assert.equal(activity.getDriveActivity().read24h, midBuf.length + tailBuf.length, "polling must not recount bytes");
 
   // 3. Verify NO directory enumeration happened on the backend!
   const dirListings = audit.requests.filter((r) => r.path === "/" || r.path.endsWith("/"));
@@ -365,12 +376,21 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
       };
       const isMediaGet = (request) => request.method === "GET" && !request.path.endsWith("/");
       audit.requests.length = 0;
+      const beforeColdRead = activity.getDriveActivity().read24h;
       await readRange();
+      await rcloneMod.sampleStreamDriveReads();
+      const afterColdRead = activity.getDriveActivity().read24h;
       assert.ok(audit.requests.some(isMediaGet), "cold read should reach the media origin");
+      assert.ok(afterColdRead > beforeColdRead, "cold VFS reads should count toward Drive activity");
       await restartBackend();
       audit.requests.length = 0;
       await readRange();
+      await rcloneMod.sampleStreamDriveReads();
       assert.deepEqual(audit.requests.filter(isMediaGet), [], "warm read should come from the VFS cache");
+      assert.equal(activity.getDriveActivity().read24h, afterColdRead, "cache hits should not count toward Drive activity");
+      activity.flushDriveActivity();
+      delete require.cache[require.resolve(activityPath)];
+      assert.equal(require(activityPath).getDriveActivity().read24h, afterColdRead, "totals should survive restart");
     } finally {
       if (rcloneMod.getStreamPid()) await restartBackend();
       process.argv.pop();

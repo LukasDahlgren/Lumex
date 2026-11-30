@@ -48,6 +48,7 @@ export interface MediaMeta {
   height?: number | null;
   resolution?: string | null;
   hdr?: string | null;
+  imax?: boolean;
   vcodec?: string | null;
   audio?: string | null;
   videoCodec?: string | null;
@@ -187,22 +188,34 @@ export interface JobStats {
   percentage: number | null;
   percent?: number | null;
   speed: number;
+  totalSpeed?: number;
+  errors?: number;
   eta: number | null;
   elapsed?: number | null;
   exact?: boolean;
   name: string | null;
 }
 
+export interface SourceTransferStats {
+  speed: number;
+  bufferedBytes: number;
+  bufferCapacity: number;
+  waitingForRclone: boolean;
+  complete: boolean;
+}
+
 export interface TransferJob {
   id: string;
   url: string;
   filename: string;
-  status: "queued" | "running" | "done" | "error" | "cancelled";
+  status: "queued" | "running" | "paused" | "done" | "error" | "cancelled";
+  canPause?: boolean;
   log: string;
   dest?: string;
   startedAt?: number;
   exitCode?: number;
   stats?: JobStats;
+  sourceStats?: SourceTransferStats;
   external?: boolean;
   pid?: number;
   kind?: string;
@@ -362,7 +375,23 @@ export interface ActivePlayback {
 
 export type PlaybackAction = "toggle-pause" | "stop" | "seek" | "focus";
 
+export interface DlnaState {
+  status: "stopped" | "starting" | "running" | "stopping";
+  name: string;
+  error?: string;
+}
+
+export interface DriveActivity {
+  readPerSecond: number;
+  uploadPerSecond: number;
+  read24h: number;
+  upload24h: number;
+}
+
 export interface GWatchBridge {
+  getDlnaState: () => Promise<DlnaState>;
+  setDlnaRunning: (running: boolean, name?: string) => Promise<void>;
+  onDlnaState: (cb: (state: DlnaState) => void) => () => void;
   onPlaybackOpening: (cb: (path: string) => void) => () => void;
   createFolder: (name: string) => Promise<FolderResponse>;
   renameFolder: (id: string, name: string) => Promise<FolderResponse>;
@@ -378,6 +407,7 @@ export interface GWatchBridge {
   syncNow: () => Promise<void>;
   onCloudState: (cb: () => void) => () => void;
   getAppInfo: () => Promise<AppInfo>;
+  onTitlebarHover: (cb: (hovered: boolean) => void) => () => void;
   getLibrary: () => Promise<LibraryResponse>;
   syncDrive: () => Promise<LibraryResponse>;
   getMeta: () => Promise<MetaResponse>;
@@ -385,6 +415,7 @@ export interface GWatchBridge {
   searchPosters: (query: string, year?: string) => Promise<{ results: PosterSearchResult[]; error?: string }>;
   getSpace: (refresh?: boolean) => Promise<SpaceInfo>;
   getJobs: () => Promise<Record<string, TransferJob>>;
+  getDriveActivity: () => Promise<DriveActivity>;
   playMovie: (relPath: string) => Promise<PlayResponse>;
   ensureStream: (relPath?: string) => Promise<StreamEnsureResponse>;
   removeFromCache: (relPath: string) => Promise<CacheRemoveResponse>;
@@ -398,6 +429,7 @@ export interface GWatchBridge {
   pickLocalFolder: () => Promise<string[]>;
   showInFolder: (localPath: string) => Promise<{ ok: boolean; error?: string }>;
   cancelJob: (jobId: string) => Promise<{ ok: boolean; status?: string; error?: string }>;
+  setJobPaused: (jobId: string, paused: boolean) => Promise<{ ok: boolean; error?: string }>;
   dismissJob: (jobId: string) => Promise<{ ok: boolean; error?: string }>;
   renameMovie: (req: RenameRequest) => Promise<RenameResponse>;
   copyText: (text: string) => Promise<{ ok: boolean }>;

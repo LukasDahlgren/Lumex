@@ -137,13 +137,22 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         await sendMpvCommand(current.socketPath, ["stop"], 3000, current.abort.signal);
         await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded);
         await sendMpvCommand(current.socketPath, ["set_property", "options/start", String(start)], 3000, current.abort.signal);
+        await sendMpvCommand(current.socketPath, ["set_property", "options/force-media-title", title || ""], 3000, current.abort.signal);
         await sendMpvCommand(current.socketPath, ["loadfile", url, "replace"], 3000, current.abort.signal);
         await sendMpvCommand(current.socketPath, ["set_property", "pause", false], 3000, current.abort.signal);
         return { ok: true, pid: current.proc.pid };
       } catch { discardPlayer(current); }
     } else if (current) { discardPlayer(current); }
+    const appDir = path.resolve(__dirname, "../..");
+    // mpv opens this file itself, so packaged launches must use the unpacked path.
+    const assetRoot = path.basename(appDir) === "app.asar" ? `${appDir}.unpacked` : appDir;
+    const controls = path.join(assetRoot, "assets", "gwatch-controls.lua");
+    const controlsArgs = supportsIpc && fs.existsSync(controls)
+      ? ["--osc=no", `--script=${controls}`, ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : [])]
+      : [];
+    const titleArgs = title ? [`--force-media-title=${title}`] : [];
     const player = createPlayer(mpvBin, supportsIpc
-      ? ["--idle=yes", "--fullscreen", "--ontop=no", `--start=${start}`, "--resume-playback=no", "--", url] : [url], supportsIpc);
+      ? ["--idle=yes", "--fullscreen", "--ontop=no", ...controlsArgs, ...titleArgs, `--start=${start}`, "--resume-playback=no", "--", url] : [url], supportsIpc);
     if (!await player.spawned || !isAlive(player)) return { ok: false, error: "Failed to launch media player" };
     activePlayers.add(player);
     if (supportsIpc) {

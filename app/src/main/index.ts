@@ -6,16 +6,17 @@ import {
   BrowserWindow,
   Menu,
   nativeTheme,
-  Notification,
   screen,
   shell,
   type MenuItemConstructorOptions,
 } from "electron";
 import { getDataDir, getWindowStatePath } from "./config";
 import { registerIpcHandlers } from "./ipc";
+import { stopDlnaServer } from "./dlna";
+import { flushDriveActivity } from "./drive-activity";
 import { getMergedJobs, hasActiveJobs, setJobsChangeListener, stopAllJobs } from "./jobs";
 import { hasActivePlayers, stopAllPlayers, stopFailedPlayback } from "./player";
-import { startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener } from "./rclone";
+import { sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener } from "./rclone";
 import { loadAllCaches } from "./store";
 import { startCloudSync, stopCloudSync } from "./cloud-sync";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayTooltip } from "./tray";
@@ -37,7 +38,7 @@ const MIN_HEIGHT = 600;
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
 let cleanedUp = false;
-let notifiedBackgroundTransfer = false;
+let transferClosePromptOpen = false;
 let saveBoundsTimer: NodeJS.Timeout | null = null;
 
 function parseSmokeScreenshotArg(argv: string[]): string | null {
@@ -192,13 +193,50 @@ function sendMenuAction(action: string): void {
 }
 
 function requestQuit(): void {
-  isQuitting = true;
   app.quit();
 }
+
+async function confirmCloseDuringTransfers(windowToClose?: BrowserWindow): Promise<void> {
+  if (transferClosePromptOpen) return;
+  transferClosePromptOpen = true;
+  try {
+    const parent = windowToClose ?? mainWindow;
+    const options: Electron.MessageBoxOptions = {
+      type: "warning",
+      title: "GWatch transfers in progress",
+      message: "GWatch has active downloads or uploads.",
+      detail: "Quitting will cancel active and queued transfers managed by GWatch.",
+      buttons: windowToClose
+        ? ["Keep Open", "Quit and Cancel Transfers", "Run in Background"]
+        : ["Keep Running", "Quit and Cancel Transfers"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    };
+    const { response } = parent && !parent.isDestroyed() && parent.isVisible()
+      ? await dialog.showMessageBox(parent, options)
+      : await dialog.showMessageBox(options);
+    if (response === 1) {
+      isQuitting = true;
+      requestQuit();
+    } else if (response === 2 && windowToClose && !windowToClose.isDestroyed()) {
+      windowToClose.hide();
+      refreshTrayMenu();
+    }
+  } catch (err) {
+    console.error("[transfers] Could not show the close confirmation:", err);
+  } finally {
+    transferClosePromptOpen = false;
+  }
+}
+
+let driveReadTimer: NodeJS.Timeout | undefined;
 
 function cleanupBeforeQuit(): void {
   if (cleanedUp) return;
   cleanedUp = true;
+  clearInterval(driveReadTimer);
+  flushDriveActivity();
   stopAllPlayers();
   stopCloudSync();
   if (saveBoundsTimer) {
@@ -221,6 +259,7 @@ function cleanupBeforeQuit(): void {
     // Ignore cleanup errors
   }
   try {
+    stopDlnaServer();
     stopStreamServer();
   } catch {
     // Ignore cleanup errors
@@ -405,6 +444,36 @@ function setupSmokeScreenshot(win: BrowserWindow, outPath: string): void {
   });
 }
 
+function trackTitlebarHover(win: BrowserWindow): void {
+  let hovered = false;
+  let timer: NodeJS.Timeout | undefined;
+
+  const updateHover = (force = false): void => {
+    // Electron's native drag regions do not deliver DOM pointer events.
+    const cursor = screen.getCursorScreenPoint();
+    const { x, y, width } = win.getContentBounds();
+    const headerHeight = 54; // Matches --header-space in the Windows renderer.
+    const next = win.isFocused() && cursor.x >= x && cursor.x < x + width &&
+      cursor.y >= y && cursor.y < y + headerHeight;
+    if (force || next !== hovered) {
+      hovered = next;
+      win.webContents.send("gwatch:titlebar-hover", hovered);
+    }
+  };
+
+  win.on("focus", () => {
+    clearInterval(timer);
+    updateHover();
+    timer = setInterval(updateHover, 50);
+  });
+  win.on("blur", () => {
+    clearInterval(timer);
+    updateHover();
+  });
+  win.on("closed", () => clearInterval(timer));
+  win.webContents.on("did-finish-load", () => updateHover(true));
+}
+
 function createMainWindow(): BrowserWindow {
   const state = loadWindowState();
   const isMac = process.platform === "darwin";
@@ -454,6 +523,7 @@ function createMainWindow(): BrowserWindow {
   win.on("restore", () => refreshTrayMenu());
 
   if (isWin) {
+    trackTitlebarHover(win);
     const setOverlaySymbolColor = (symbolColor: string): void => {
       if (win.isDestroyed()) return;
       try {
@@ -480,22 +550,9 @@ function createMainWindow(): BrowserWindow {
       return;
     }
 
-    if (hasActiveJobs()) {
+    if (transferClosePromptOpen || hasActiveJobs()) {
       event.preventDefault();
-      win.hide();
-      refreshTrayMenu();
-      if (!notifiedBackgroundTransfer && Notification.isSupported()) {
-        notifiedBackgroundTransfer = true;
-        try {
-          new Notification({
-            title: "GWatch",
-            body: "GWatch is still transferring in the background.",
-            icon: resolveIconPath(false) ?? undefined,
-          }).show();
-        } catch {
-          // Ignore notification failure
-        }
-      }
+      void confirmCloseDuringTransfers(win);
       return;
     }
 
@@ -583,6 +640,7 @@ if (!gotSingleInstanceLock) {
       }
     });
     startStreamIdleWatchdog(hasActivePlayers);
+    driveReadTimer = setInterval(() => void sampleStreamDriveReads(), 2000);
 
     registerIpcHandlers(() => mainWindow, requestQuit);
     showMainWindow();
@@ -612,7 +670,8 @@ if (!gotSingleInstanceLock) {
         canInstall: async () => {
           if (hasActiveJobs()) return false;
           const jobs = await getMergedJobs();
-          return !hasActiveJobs() && !Object.values(jobs).some((job) => job.status === "running" || job.status === "queued");
+          return !hasActiveJobs() && !Object.values(jobs).some((job) =>
+            job.status === "running" || job.status === "queued" || job.status === "paused");
         },
         beforeInstall: () => {
           if (hasActiveJobs()) throw new Error("Wait for active transfers before installing an update.");
@@ -641,7 +700,12 @@ if (!gotSingleInstanceLock) {
     }
   });
 
-  app.on("before-quit", () => {
+  app.on("before-quit", (event) => {
+    if (!isQuitting && !SMOKE_SCREENSHOT_PATH && (transferClosePromptOpen || hasActiveJobs())) {
+      event.preventDefault();
+      void confirmCloseDuringTransfers();
+      return;
+    }
     isQuitting = true;
     cleanupBeforeQuit();
   });

@@ -9,6 +9,16 @@ if (/Windows/i.test(navigator.userAgent)) {
   document.body.classList.add("platform-darwin");
 }
 
+function updateTitlebarFade() {
+  document.body.classList.toggle("page-scrolled", window.scrollY > 0);
+}
+
+window.addEventListener("scroll", updateTitlebarFade, { passive: true });
+updateTitlebarFade();
+gwatch?.onTitlebarHover?.((hovered) => {
+  document.body.classList.toggle("titlebar-hovered", hovered);
+});
+
 const ICONS = {
   cloud: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a5 5 0 1 1 .8-9.94A7 7 0 0 1 21 11a3.5 3.5 0 0 1-1.5 7Z"/></svg>`,
   local: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>`,
@@ -58,10 +68,10 @@ let folderPickerTarget = null;
 let folderDialogBusy = false;
 let folderReturnFocus = null;
 let activePlayback = [];
-let selectedPlaybackId = null;
 let playbackPollTimer = null;
-let playbackPollInFlight = false;
+let selectedPlaybackId = null;
 let playbackControlInFlight = false;
+let playbackPollInFlight = false;
 let playbackSeeking = false;
 
 const $ = (id) => document.getElementById(id);
@@ -151,6 +161,24 @@ function humanSize(bytes) {
   return `${b >= 100 ? b.toFixed(1) : b.toFixed(2)} ${u[i]}`;
 }
 
+let driveActivityTimer;
+async function pollDriveActivity() {
+  if (!gwatch?.getDriveActivity || isQuitting) return;
+  try {
+    const activity = await gwatch.getDriveActivity();
+    const meter = $("driveActivity");
+    $("driveRate").textContent =
+      `Drive ↓ ${humanSize(Math.round(activity.readPerSecond))}/s  ↑ ${humanSize(Math.round(activity.uploadPerSecond))}/s`;
+    $("driveTotal").textContent =
+      `24h ↓ ${humanSize(activity.read24h)}  ↑ ${humanSize(activity.upload24h)}`;
+    meter.hidden = false;
+  } catch {
+    $("driveActivity").hidden = true;
+  } finally {
+    if (!isQuitting) driveActivityTimer = setTimeout(pollDriveActivity, 2000);
+  }
+}
+
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({
     "&": "&amp;",
@@ -238,6 +266,11 @@ function isDv(m) {
   return Boolean(m.meta && m.meta.hdr && (m.meta.hdr.includes("DV") || m.meta.hdr.includes("Dolby")));
 }
 
+function isImax(m) {
+  const imaxTag = /(?:^|[^a-z0-9])imax(?=$|[^a-z0-9])/i;
+  return m.meta?.imax === true || imaxTag.test(m.name || "") || imaxTag.test(m.override?.title || "");
+}
+
 function renderBadges(m) {
   const badges = [];
   if (isMovieMissing(m)) {
@@ -245,6 +278,9 @@ function renderBadges(m) {
   }
   if (m.archived) {
     badges.push({ text: "Archived", cls: "archived" });
+  }
+  if (isImax(m)) {
+    badges.push({ text: "IMAX", cls: "" });
   }
   const meta = m.meta;
   if (!meta) {
@@ -451,6 +487,7 @@ function renderFilters() {
     uhd: activeMovies.filter((m) => m.meta && m.meta.resolution === "4K").length,
     dv: activeMovies.filter((m) => isDv(m)).length,
     hdr: activeMovies.filter((m) => isHdr(m)).length,
+    imax: activeMovies.filter(isImax).length,
     hd: activeMovies.filter((m) => m.meta && m.meta.resolution === "1080p").length,
     archived: archivedMovies.length,
   };
@@ -461,6 +498,7 @@ function renderFilters() {
     { id: "uhd", label: "4K", count: counts.uhd },
     { id: "dv", label: "Dolby Vision", count: counts.dv },
     { id: "hdr", label: "HDR", count: counts.hdr },
+    { id: "imax", label: "IMAX", count: counts.imax },
     { id: "hd", label: "1080p", count: counts.hd },
   ].filter((d) => d.id === "all" || d.count > 0);
 
@@ -535,6 +573,7 @@ function getFilteredMovies() {
       if (activeFilter === "uhd" && !(m.meta && m.meta.resolution === "4K")) return false;
       if (activeFilter === "dv" && !isDv(m)) return false;
       if (activeFilter === "hdr" && !isHdr(m)) return false;
+      if (activeFilter === "imax" && !isImax(m)) return false;
       if (activeFilter === "hd" && !(m.meta && m.meta.resolution === "1080p")) return false;
     }
 
@@ -544,7 +583,7 @@ function getFilteredMovies() {
       ? [m.meta.resolution, m.meta.hdr, getMetaVideoCodec(m.meta), getMetaAudio(m.meta)].filter(Boolean).join(" ").toLowerCase()
       : "";
     const folderNames = Object.values(movieFolders).filter((folder) => folder.paths.includes(m.path)).map((folder) => folder.name).join(" ");
-    const hay = `${title} ${year || ""} ${m.path} ${metaText} ${folderNames}`.toLowerCase();
+    const hay = `${title} ${year || ""} ${m.path} ${metaText} ${isImax(m) ? "IMAX" : ""} ${folderNames}`.toLowerCase();
     return q.split(/\s+/).every((tok) => hay.includes(tok));
   });
 
@@ -656,6 +695,9 @@ function renderCardPills(m) {
   if (m.archived) {
     pills.push(`<span class="card-pill archived" title="Archived movie">Archived</span>`);
   }
+  if (isImax(m)) {
+    pills.push(`<span class="card-pill">IMAX</span>`);
+  }
   const meta = m.meta;
   if (!meta || meta.error) return pills.join("");
   if (meta.resolution) {
@@ -760,7 +802,7 @@ function openMovieDetails(movie) {
   const url = isLocalMovie(movie) ? movie.localPath : `${streamBase}/${movie.path.split("/").map(encodeURIComponent).join("/")}`;
   dialog.innerHTML = `
     <div class="card-details-head"><h2 id="movie-details-title">${escapeHtml(movie.title || movie.path)}</h2><button type="button" aria-label="Close details" class="url-chip-btn">✕</button></div>
-    <div class="movie-specs">${movie.meta && !movie.meta.error ? renderBadges(movie) : ""}</div>
+    <div class="movie-specs">${isImax(movie) || (movie.meta && !movie.meta.error) ? renderBadges(movie) : ""}</div>
     <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(movie.localPath || movie.path)}</span></div>
     <div class="card-details-field"><span class="details-k">Size</span><span class="details-v">${escapeHtml(humanSize(movie.size))}</span></div>
     <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(movie.modTime))}</span></div>
@@ -837,8 +879,17 @@ $("movieList").addEventListener("contextmenu", (e) => {
   openMovieContextMenu(item, e.clientX || rect.left + 16, e.clientY || rect.top + 16);
 });
 document.addEventListener("pointerdown", (e) => {
-  if (movieContextMenu && !movieContextMenu.contains(e.target)) closeMovieContextMenu();
-});
+  if (!movieContextMenu || movieContextMenu.contains(e.target)) return;
+  // Keep focus in the menu until the outside click can be consumed.
+  if (e.button === 0) e.preventDefault();
+  else closeMovieContextMenu();
+}, true);
+document.addEventListener("click", (e) => {
+  if (!movieContextMenu || movieContextMenu.contains(e.target)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  closeMovieContextMenu();
+}, true);
 document.addEventListener("focusin", (e) => {
   if (movieContextMenu && !movieContextMenu.contains(e.target)) closeMovieContextMenu();
 });
@@ -882,7 +933,6 @@ document.addEventListener("keydown", (e) => {
 function renderMovies() {
   closeMovieContextMenu();
   renderFolders();
-  renderMiniPlayer();
   queueMicrotask(updatePlaybackIndicators);
   const list = $("movieList");
   const filtered = getFilteredMovies();
@@ -945,7 +995,7 @@ function renderMovies() {
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
             </button>
           </div>
-          ${m.meta && !m.meta.error ? `<div class="movie-specs" style="margin-top:0;">${renderBadges(m)}</div>` : ""}
+          ${isImax(m) || (m.meta && !m.meta.error) ? `<div class="movie-specs" style="margin-top:0;">${renderBadges(m)}</div>` : ""}
           <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(m.localPath || m.path)}</span></div>
           <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(m.modTime))}</span></div>
           <div class="card-details-field"><span class="details-k">${isLocalMovie(m) ? "Location" : "Stream"}</span><span class="details-v">${escapeHtml(streamUrl)}</span></div>
@@ -955,7 +1005,6 @@ function renderMovies() {
         <div class="movie-card ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
           <div class="card-poster ${!m.poster && m.posterPending ? "is-loading" : ""}">
             ${posterHtml}
-            <span class="playing-indicator" data-playing-label hidden></span>
             <div class="card-badges">${renderCardPills(m)}</div>
             <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
             ${detailsOverlay}
@@ -995,7 +1044,6 @@ function renderMovies() {
           <div class="movie-info">
             <div class="movie-title-line">
               <div class="movie-title" title="${escapeHtml(m.path)}">${escapeHtml(title)}</div>
-              <span class="playing-indicator" data-playing-label hidden></span>
               ${yearHtml}
               ${folderHtml}
             </div>
@@ -1713,13 +1761,8 @@ function updatePlaybackIndicators() {
       button.disabled = opening;
       button.setAttribute("aria-busy", String(opening));
     }
-    el.classList.toggle("is-playing", Boolean(item));
-    const badge = el.querySelector("[data-playing-label]");
-    if (badge) {
-      badge.hidden = !item;
-      badge.textContent = item ? livePlaybackLabel(item) : "";
-      badge.classList.toggle("is-paused", item?.status === "paused");
-    }
+    const playing = Boolean(item) && !opening;
+    el.classList.toggle("is-playing", playing);
   });
 }
 
@@ -1823,8 +1866,6 @@ async function playMovie(movie, btnEl) {
     }
     showToast(`Playing ${label}`, "ok");
     await refreshPlayback();
-    selectedPlaybackId = activePlayback.slice().reverse().find((item) => item.path === movie.path)?.id || selectedPlaybackId;
-    renderMiniPlayer();
   } catch (err) {
     showToast(err.message || "Failed to launch player", "err");
   } finally {
@@ -1965,7 +2006,8 @@ function renderJobBody(j) {
     </button><div class="card-meta"><div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div><div class="card-sub">${resolution ? `<span class="card-res-pill ${resolution === "4K" ? "uhd" : ""}">${escapeHtml(resolution)}</span>` : ""}<span class="card-sub-text">${escapeHtml(metadata.join(" · "))}</span>${movie ? renderStorageIcon(movie) : ""}</div></div>`;
   }
   const st = j.stats;
-  if (j.status === "running" && st) {
+  const paused = j.status === "paused";
+  if ((j.status === "running" || paused) && st) {
     const exact = getJobExact(st);
     const tilde = exact ? "" : "~";
     const pct = getJobPct(st);
@@ -1973,7 +2015,7 @@ function renderJobBody(j) {
     const elapsed = getJobElapsed(j, st);
     const barHtml = hasPct
       ? `<div class="job-progress-track"><div class="job-progress-fill" style="width:${Math.min(100, Math.max(0, pct))}%"></div></div>`
-      : `<div class="job-progress-track"><div class="job-progress-fill indeterminate"></div></div>`;
+      : paused ? "" : `<div class="job-progress-track"><div class="job-progress-fill indeterminate"></div></div>`;
 
     const leftParts = [];
     if (hasPct) {
@@ -1986,15 +2028,15 @@ function renderJobBody(j) {
     }
 
     const rightParts = [];
-    if (st.speed != null && st.speed > 0) {
+    if (!paused && st.speed != null && st.speed > 0) {
       rightParts.push(`<span class="job-speed">${tilde}${formatSpeed(st.speed)}</span>`);
-    } else if (!exact) {
+    } else if (!paused && !exact) {
       rightParts.push(`<span class="job-muted">Measuring speed…</span>`);
     }
-    if (st.eta != null) {
+    if (!paused && st.eta != null) {
       rightParts.push(`<span><span class="job-muted">ETA</span> ${formatTimeShort(st.eta)}</span>`);
     }
-    if (elapsed != null) {
+    if (!paused && elapsed != null) {
       rightParts.push(`<span class="job-muted">${formatTimeShort(elapsed)} elapsed</span>`);
     }
 
@@ -2008,7 +2050,11 @@ function renderJobBody(j) {
         <div class="job-metrics-group">${leftParts.join('<span class="sep">·</span>')}</div>
         <div class="job-metrics-group">${rightParts.join('<span class="sep">·</span>')}</div>
       </div>
-      ${subNote}`;
+      ${subNote}${paused ? "" : renderSourceTransfer(j.sourceStats)}`;
+  }
+  if (paused) return "";
+  if (j.status === "running" && j.sourceStats) {
+    return renderSourceTransfer(j.sourceStats);
   }
   if (j.status === "running" && j.external && !st) {
     return `
@@ -2021,6 +2067,52 @@ function renderJobBody(j) {
   return `<pre class="job-log">${escapeHtml(j.log || (j.status === "queued" ? "Waiting in queue..." : "Starting transfer..."))}</pre>`;
 }
 
+function renderSourceTransfer(source) {
+  if (!source) return "";
+  const downloading = source.complete
+    ? "Source download complete"
+    : `Source download ${formatSpeed(source.speed) || "0 B/s"}`;
+  const buffer = `RAM buffer ${humanSize(source.bufferedBytes)} / ${humanSize(source.bufferCapacity)}`;
+  const waiting = source.waitingForRclone ? " · Source waiting for rclone" : "";
+  return `<div class="job-subnote">${downloading} · ${buffer}${waiting}</div>`;
+}
+
+function updateTransferRates(activeEntries) {
+  const rates = $("transferRates");
+  const running = activeEntries.filter(j => j.status === "running");
+  rates.hidden = running.length === 0;
+  if (!running.length) return;
+
+  const toDrive = j => j.dest?.toLowerCase().startsWith(remoteName.toLowerCase());
+  const measured = running.filter(j => Number.isFinite(j.stats?.totalSpeed));
+  const driveJobs = measured.filter(toDrive);
+  const sourceJobs = running.filter(j => j.sourceStats);
+  const missingSources = running.filter(j => !j.sourceStats && (j.kind === "copyurl" || j.kind === "rcat")).length;
+  const rate = (entries, getSpeed) => formatSpeed(entries.reduce((sum, job) => sum + getSpeed(job), 0)) || "0 B/s";
+  const allToDrive = running.every(toDrive);
+  const rcloneRate = rate(measured, j => j.stats.totalSpeed);
+  const label = allToDrive ? "To Drive total" : "Transfer total";
+  const parts = [measured.length ? `<strong>${label} ${rcloneRate}</strong>` : "<strong>Transfer rate unavailable</strong>"];
+  if (measured.length && measured.length < running.length) {
+    parts.push(`<span>${measured.length} of ${running.length} rates available</span>`);
+  }
+  if (sourceJobs.length) {
+    parts.push(`<span><strong>Source download ${rate(sourceJobs, j => j.sourceStats.speed)}</strong></span>`);
+  }
+  if (!allToDrive && driveJobs.length) {
+    parts.push(`<span class="transfer-rate-detail">To Drive ${rate(driveJobs, j => j.stats.totalSpeed)}</span>`);
+  }
+  if (missingSources) {
+    parts.push(`<span class="transfer-rate-detail">Source rate unavailable for ${missingSources} ${missingSources === 1 ? "job" : "jobs"}</span>`);
+  }
+  const errors = measured.reduce((sum, job) => sum + (job.stats.errors || 0), 0);
+  if (errors) {
+    parts.push(`<span class="transfer-rate-detail">rclone reported ${errors} ${errors === 1 ? "error" : "errors"}</span>`);
+  }
+  const markup = parts.join("");
+  if (rates.innerHTML !== markup) rates.innerHTML = markup;
+}
+
 function setTransfersExpanded(expanded) {
   transfersExpanded = Boolean(expanded);
   const box = $("transfersBox");
@@ -2029,10 +2121,15 @@ function setTransfersExpanded(expanded) {
   $("liveBarToggleBtn").classList.toggle("is-active", transfersExpanded);
   const showQuickStop = !transfersExpanded && Boolean(liveBarPrimaryJob);
   $("liveBarStopBtn").style.display = showQuickStop ? "" : "none";
+  const pauseBtn = $("liveBarPauseBtn");
+  pauseBtn.hidden = !showQuickStop || !liveBarPrimaryJob?.canPause;
+  pauseBtn.textContent = liveBarPrimaryJob?.status === "paused" ? "Resume" : "Pause";
+  pauseBtn.disabled = pendingTransferPause.has(liveBarPrimaryJob?.id);
 }
 
 function updateLiveBar(allEntries, activeEntries) {
   const box = $("transfersBox");
+  updateTransferRates(activeEntries);
   if (!allEntries.length) {
     box.classList.remove("visible", "expanded");
     transfersExpanded = true;
@@ -2040,16 +2137,20 @@ function updateLiveBar(allEntries, activeEntries) {
     return;
   }
 
-  const primary = activeEntries.find((j) => j.status === "running") || activeEntries[0] || allEntries[0];
-  const isActive = primary.status === "running" || primary.status === "queued";
+  const runningEntries = activeEntries.filter((j) => j.status === "running");
+  const primary = runningEntries[0] || activeEntries[0] || allEntries[0];
+  const isActive = isPendingTransfer(primary);
   liveBarPrimaryJob = isActive ? primary : null;
 
-  const info = !primary.filename && primary.url ? summarizeUrl(primary.url) : null;
-  const label = transferTitle(primary);
+  const count = runningEntries.length;
+  const pausedCount = activeEntries.filter((j) => j.status === "paused").length;
+  const label = count || !pausedCount
+    ? `${count} ${count === 1 ? "movie" : "movies"} in progress${pausedCount ? ` · ${pausedCount} paused` : ""}`
+    : `${pausedCount} ${pausedCount === 1 ? "movie" : "movies"} paused`;
 
   const subParts = [];
   const st = primary.stats;
-  if (isActive && st) {
+  if (primary.status === "running" && st) {
     const exact = getJobExact(st);
     const tilde = exact ? "" : "~";
     const pct = getJobPct(st);
@@ -2062,11 +2163,11 @@ function updateLiveBar(allEntries, activeEntries) {
   } else {
     subParts.push(primary.external ? `PID ${primary.pid}` : primary.status);
   }
-  if (allEntries.length > 1) subParts.push(`+${allEntries.length - 1} more`);
-
   $("liveBarDot").classList.toggle("idle", !isActive);
   const pill = $("liveBarExtPill");
-  if (primary.external) {
+  if (count > 1) {
+    pill.style.display = "none";
+  } else if (primary.external) {
     pill.textContent = "CLI";
     pill.style.display = "";
   } else if (primary.kind === "upload" || primary.localPath) {
@@ -2076,8 +2177,8 @@ function updateLiveBar(allEntries, activeEntries) {
     pill.style.display = "none";
   }
   $("liveBarTitle").textContent = label;
-  $("liveBarTitle").title = primary.log || label;
-  $("liveBarSub").textContent = subParts.join(" · ");
+  $("liveBarTitle").title = label;
+  $("liveBarSub").textContent = count > 1 ? "" : subParts.join(" · ");
   box.classList.add("visible");
   setTransfersExpanded(transfersExpanded);
 }
@@ -2110,7 +2211,7 @@ function openStopConfirm(job) {
     ? "This will remove the transfer from the queue before it starts."
     : "This will terminate the rclone process immediately and discard upload progress so far.";
   $("confirmStopBtn").textContent = isQueued ? "Remove from queue" : "Stop transfer";
-  $("cancelStopBtn").textContent = isQueued ? "Keep queued" : "Keep running";
+  $("cancelStopBtn").textContent = isQueued ? "Keep queued" : job.status === "paused" ? "Keep paused" : "Keep running";
 
   const backdrop = $("stopModalBackdrop");
   backdrop.classList.add("open");
@@ -2139,10 +2240,39 @@ async function cancelTransferJob(jobId, btnEl) {
   }
 }
 
+const pendingTransferPause = new Set();
+
+function isPendingTransfer(job) {
+  return job.status === "running" || job.status === "queued" || job.status === "paused";
+}
+
+async function toggleTransferPause(job, button) {
+  if (!job?.canPause || pendingTransferPause.has(job.id)) return;
+  pendingTransferPause.add(job.id);
+  button.disabled = true;
+  try {
+    const result = await gwatch.setJobPaused(job.id, job.status !== "paused");
+    if (!result?.ok) showToast(result?.error || "Transfer action failed", "err");
+  } catch {
+    showToast("Transfer action failed", "err");
+  } finally {
+    pendingTransferPause.delete(job.id);
+    button.disabled = false;
+    await pollJobs();
+  }
+}
+
 let hiddenCompletedUploadIds = new Set();
+
+function isVisibleTransfer(job) {
+  return job.status !== "done" || !hiddenCompletedUploadIds.has(String(job.id));
+}
+
 $("closeCompletedUploads").addEventListener("click", () => {
-  hiddenCompletedUploadIds = new Set(Object.values(window._allJobsById || {}).filter(job => job.status === "done").map(job => String(job.id)));
+  const entries = Object.values(window._allJobsById || {}).reverse();
+  hiddenCompletedUploadIds = new Set(entries.filter(job => job.status === "done").map(job => String(job.id)));
   $("completedUploads").hidden = true;
+  updateLiveBar(entries.filter(isVisibleTransfer), entries.filter(isPendingTransfer));
 });
 
 async function pollJobs() {
@@ -2151,7 +2281,7 @@ async function pollJobs() {
   try {
     const jobs = (await gwatch.getJobs()) || {};
     const entries = Object.values(jobs).reverse();
-    const activeEntries = entries.filter((j) => j.status === "running" || j.status === "queued");
+    const activeEntries = entries.filter(isPendingTransfer);
     const activeCount = activeEntries.length;
     const doneCount = entries.filter((j) => j.status === "done").length;
 
@@ -2167,7 +2297,7 @@ async function pollJobs() {
 
     window._allJobsById = jobs;
     window._activeJobs = activeEntries;
-    updateLiveBar(entries, activeEntries);
+    updateLiveBar(entries.filter(isVisibleTransfer), activeEntries);
 
     if (doneCount > lastDoneJobs) {
       await loadLibrary(false);
@@ -2177,11 +2307,12 @@ async function pollJobs() {
     lastDoneJobs = doneCount;
 
     const queuedEntries = entries.filter((j) => j.status === "queued").reverse();
-    const completedEntries = entries.filter((j) => j.status !== "running" && j.status !== "queued");
-    renderJobList($("jobsList"), entries.filter((j) => j.status === "running"));
+    const completedEntries = entries.filter((j) => !isPendingTransfer(j));
+    renderJobList($("jobsList"), activeEntries.filter((j) => j.status !== "queued"));
     renderJobList($("queuedJobsList"), queuedEntries);
-    renderJobList($("completedJobsList"), completedEntries.filter(j => j.status === "done" && !hiddenCompletedUploadIds.has(String(j.id))));
-    $("completedUploads").hidden = !completedEntries.some(j => j.status === "done" && !hiddenCompletedUploadIds.has(String(j.id)));
+    const visibleCompletedUploads = completedEntries.filter(j => j.status === "done" && isVisibleTransfer(j));
+    renderJobList($("completedJobsList"), visibleCompletedUploads);
+    $("completedUploads").hidden = visibleCompletedUploads.length === 0;
     renderJobList($("failedJobsList"), completedEntries.filter(j => j.status !== "done"));
     $("queuedJobs").hidden = queuedEntries.length === 0;
     $("queuedJobsCount").textContent = `(${queuedEntries.length})`;
@@ -2203,14 +2334,19 @@ function renderJobList(list, entries) {
   entries.forEach((j, index) => {
     const info = !j.filename && j.url ? summarizeUrl(j.url) : null;
     const jobLabel = transferTitle(j);
-    const isActive = j.status === "running" || j.status === "queued";
+    const isActive = isPendingTransfer(j);
+    const stopLabel = j.status === "queued" ? "Remove from queue" : "Stop transfer";
+    const pauseLabel = j.status === "paused" ? "Resume" : "Pause";
+    const pauseBtn = isActive && j.canPause
+      ? `<button class="btn transfer-pause" type="button" data-job-action="pause" data-job-id="${escapeHtml(j.id)}" ${pendingTransferPause.has(j.id) ? "disabled" : ""}>${pauseLabel}</button>`
+      : "";
     const kindBadge = j.external
       ? `<span class="job-ext-pill" title="Detected running outside GWatch">CLI</span>`
       : ((j.kind === "upload" || j.localPath)
         ? `<span class="job-ext-pill" title="Local encrypted upload">Upload</span>`
         : "");
     const actionBtn = isActive
-      ? `<button class="btn-stop transfer-stop" type="button" aria-label="${j.status === "running" ? "Stop transfer" : "Remove from queue"}" data-job-action="cancel" data-job-id="${escapeHtml(j.id)}" title="${j.status === "running" ? "Stop transfer" : "Remove from queue"}">
+      ? `<button class="btn-stop transfer-stop" type="button" aria-label="${stopLabel}" data-job-action="cancel" data-job-id="${escapeHtml(j.id)}" title="${stopLabel}">
            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
          </button>`
       : `<button class="url-chip-btn" type="button" data-job-action="dismiss" data-job-id="${escapeHtml(j.id)}" title="Dismiss" aria-label="Dismiss">
@@ -2229,8 +2365,8 @@ function renderJobList(list, entries) {
           <strong title="${escapeHtml(j.filename || j.localPath || j.url)}">${escapeHtml(jobLabel)}</strong>
         </div>
         <div class="job-head-right">
-          <span class="job-status ${escapeHtml(j.status)}">${j.status === "running" ? 'Uploading<span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>' : escapeHtml(j.status)}</span>
-          ${actionBtn}
+          <span class="job-status ${escapeHtml(j.status)}">${j.status === "running" ? '<span class="upload-label">Uploading</span><span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>' : escapeHtml(j.status)}</span>
+          ${pauseBtn}${actionBtn}
         </div>
       </div>
       <div class="job-body">${renderJobBody(j)}</div>
@@ -2442,6 +2578,9 @@ document.querySelector(".live-bar-head").addEventListener("click", (event) => {
   if (event.target.closest("button, select, input, a, summary, [role='button']")) return;
   setTransfersExpanded(!transfersExpanded);
 });
+$("liveBarPauseBtn").addEventListener("click", (event) => {
+  void toggleTransferPause(liveBarPrimaryJob, event.currentTarget);
+});
 $("liveBarStopBtn").addEventListener("click", () => {
   if (liveBarPrimaryJob) openStopConfirm(liveBarPrimaryJob);
 });
@@ -2482,6 +2621,10 @@ $("transfersBody").addEventListener("click", async (e) => {
   if (action === "play") {
     const movie = transferMovie((window._allJobsById || {})[jobId] || {});
     if (movie) playMovie(movie, btn);
+    return;
+  }
+  if (action === "pause") {
+    await toggleTransferPause((window._allJobsById || {})[jobId], btn);
     return;
   }
   if (action === "cancel") {
@@ -2753,8 +2896,7 @@ $("startCopyBtn").addEventListener("click", async () => {
 /* Keyboard Shortcuts */
 document.addEventListener("keydown", (e) => {
   if ($("hdrDialog").open) return;
-  if ($("folderEditor").open || $("folderPicker").open) return;
-  if (e.target.closest?.("#miniPlayer")) return;
+  if ($("folderEditor").open || $("folderPicker").open || $("settingsDialog")?.open) return;
   const tag = document.activeElement ? document.activeElement.tagName : "";
   const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   const editModalOpen = $("editModalBackdrop").classList.contains("open");
@@ -2853,6 +2995,7 @@ document.addEventListener("keydown", (e) => {
 
 window.addEventListener("beforeunload", () => {
   isQuitting = true;
+  clearTimeout(driveActivityTimer);
   clearTimeout(window._jobsPollTimer);
   clearTimeout(window._metaPollTimer);
   clearTimeout(window._posterPollTimer);
@@ -2861,89 +3004,71 @@ window.addEventListener("beforeunload", () => {
 
 /* Auto-Updater UI */
 let latestUpdateState = null;
-let dismissedUpdateVersion = null;
+let updateActionPending = false;
+const updateActionBtn = $("updateActionBtn");
+
+function renderUpdateAction() {
+  const state = latestUpdateState;
+  if (!state || !updateActionBtn) return;
+
+  const downloading = state.status === "downloading";
+  const downloaded = state.status === "downloaded";
+  updateActionBtn.hidden = !(state.status === "available" || downloading || downloaded);
+  updateActionBtn.disabled = downloading || updateActionPending;
+  $("updateDownloadIcon").toggleAttribute("hidden", downloading || downloaded);
+  $("updateRestartIcon").toggleAttribute("hidden", !downloaded);
+
+  const progress = $("updateProgress");
+  progress.hidden = !downloading;
+  progress.textContent = downloading ? `${state.percent ?? 0}%` : "";
+
+  const version = state.latestVersion ? ` v${state.latestVersion}` : "";
+  let label = state.canAutoInstall ? `Download GWatch${version}` : `Open GWatch${version} release downloads`;
+  if (downloading) label = `Downloading GWatch${version} (${progress.textContent})`;
+  if (downloaded) label = updateActionPending ? "Restarting GWatch…" : `Restart to install GWatch${version}`;
+  updateActionBtn.title = label;
+  updateActionBtn.setAttribute("aria-label", label);
+}
 
 function renderUpdateState(state) {
   if (!state || typeof state !== "object") return;
   latestUpdateState = state;
-  const banner = $("updateBanner");
-  const titleEl = $("updateBannerTitle");
-  const textEl = $("updateBannerText");
-  const actionBtn = $("updateActionBtn");
-  if (!banner || !titleEl || !textEl || !actionBtn) return;
+  renderUpdateAction();
 
   if (state.manual && state.status === "not-available") {
     showToast(state.message || `GWatch v${state.currentVersion} is up to date.`, "ok");
   } else if (state.manual && state.status === "error") {
     showToast(`Update check failed: ${state.message || "unknown error"}`, "err");
   }
-
-  const versionTag = state.latestVersion ? `v${state.latestVersion}` : "New version";
-  if (
-    dismissedUpdateVersion &&
-    dismissedUpdateVersion === versionTag &&
-    state.status !== "downloaded"
-  ) {
-    banner.hidden = true;
-    return;
-  }
-
-  if (state.status === "downloading") {
-    const pct = typeof state.percent === "number" ? `${state.percent}%` : "";
-    titleEl.textContent = `Downloading GWatch ${versionTag}${pct ? ` (${pct})` : ""}`;
-    textEl.textContent = "Downloading update in the background. You can keep using GWatch.";
-    actionBtn.textContent = "Downloading...";
-    actionBtn.disabled = true;
-    banner.hidden = false;
-  } else if (state.status === "downloaded") {
-    titleEl.textContent = `GWatch ${versionTag} is ready to install`;
-    textEl.textContent = "Restart GWatch to replace the current build cleanly in place.";
-    actionBtn.textContent = "Restart & Update";
-    actionBtn.disabled = false;
-    banner.hidden = false;
-  } else if (state.status === "available") {
-    titleEl.textContent = `GWatch ${versionTag} is available`;
-    textEl.textContent = state.canAutoInstall
-      ? "Downloading update automatically from GitHub Releases..."
-      : `You are on v${state.currentVersion}. Download the latest release from GitHub.`;
-    actionBtn.textContent = state.canAutoInstall ? "Download Update" : "Download Release";
-    actionBtn.disabled = false;
-    banner.hidden = false;
-  } else {
-    banner.hidden = true;
-  }
 }
 
-const updateActionBtn = $("updateActionBtn");
 if (updateActionBtn) {
   updateActionBtn.addEventListener("click", async () => {
-    if (!latestUpdateState || !gwatch) return;
-    if (latestUpdateState.status === "downloaded" && latestUpdateState.canAutoInstall) {
-      updateActionBtn.disabled = true;
-      updateActionBtn.textContent = "Updating...";
-      const res = await gwatch.installUpdate();
-      if (!res || !res.ok) {
-        updateActionBtn.disabled = false;
-        updateActionBtn.textContent = "Restart & Update";
-        showToast(res?.error || "Failed to install update", "err");
-      }
-    } else if (latestUpdateState.canAutoInstall) {
-      updateActionBtn.disabled = true;
-      updateActionBtn.textContent = "Downloading...";
-      await gwatch.downloadUpdate();
-    } else {
-      await gwatch.openReleasePage();
-    }
-  });
-}
+    const state = latestUpdateState;
+    if (!state || !gwatch || updateActionPending) return;
+    const restarting = state.status === "downloaded";
+    if (!restarting && state.status !== "available") return;
 
-const dismissUpdateBannerBtn = $("dismissUpdateBannerBtn");
-if (dismissUpdateBannerBtn) {
-  dismissUpdateBannerBtn.addEventListener("click", () => {
-    dismissedUpdateVersion = latestUpdateState?.latestVersion
-      ? `v${latestUpdateState.latestVersion}`
-      : "New version";
-    $("updateBanner").hidden = true;
+    updateActionPending = true;
+    renderUpdateAction();
+    let restartingSuccessfully = false;
+    try {
+      let result;
+      if (restarting) {
+        result = await gwatch.installUpdate();
+      } else if (state.canAutoInstall) {
+        result = await gwatch.downloadUpdate();
+      } else {
+        result = await gwatch.openReleasePage();
+      }
+      if (!result?.ok) throw new Error(result?.error || "Update action failed.");
+      restartingSuccessfully = restarting;
+    } catch (err) {
+      showToast(err.message || "Update action failed.", "err");
+    } finally {
+      updateActionPending = restartingSuccessfully;
+      renderUpdateAction();
+    }
   });
 }
 
@@ -2992,6 +3117,84 @@ if (gwatch && typeof gwatch.onMenuAction === "function") {
 }
 
 /* Boot */
+const dlnaBtn = $("dlnaBtn");
+const settingsDialog = $("settingsDialog");
+const dlnaNameInput = $("dlnaNameInput");
+const dlnaNameKey = "gwatch.dlnaName";
+let dlnaName = localStorage.getItem(dlnaNameKey) || "GWatch";
+let dlnaState = { status: "stopped", name: dlnaName };
+let showingDlnaStop = false;
+function renderDlnaState(state = dlnaState) {
+  dlnaState = state;
+  const dlnaStatus = showingDlnaStop ? "stopping" : state.status;
+  dlnaBtn.classList.toggle("is-running", dlnaStatus === "running");
+  dlnaBtn.classList.toggle("is-stopping", dlnaStatus === "stopping");
+  dlnaBtn.disabled = dlnaStatus === "starting" || dlnaStatus === "stopping";
+  dlnaBtn.textContent = {
+    stopped: "Start TV Sharing",
+    starting: "Starting TV Sharing…",
+    running: "Stop TV Sharing",
+    stopping: "Stopping TV Sharing…",
+  }[dlnaStatus];
+  dlnaBtn.title = dlnaStatus === "running"
+    ? `${state.name} is available on your network`
+    : "Share your Drive movies with TVs on your network";
+}
+
+if (settingsDialog) {
+  $("settingsBtn").addEventListener("click", () => {
+    dlnaNameInput.value = dlnaName;
+    dlnaNameInput.setCustomValidity("");
+    settingsDialog.showModal();
+    dlnaNameInput.select();
+  });
+  $("settingsCancelBtn").addEventListener("click", () => settingsDialog.close());
+  dlnaNameInput.addEventListener("input", () => dlnaNameInput.setCustomValidity(""));
+  $("settingsForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const name = dlnaNameInput.value.trim();
+    if (!name || /[\p{Cc}\p{Cs}\uFFFE\uFFFF]/u.test(name)) {
+      dlnaNameInput.setCustomValidity("Enter a name without control characters.");
+      dlnaNameInput.reportValidity();
+      return;
+    }
+    localStorage.setItem(dlnaNameKey, name);
+    dlnaName = name;
+    settingsDialog.close();
+  });
+}
+
+if (dlnaBtn && gwatch.getDlnaState) {
+  gwatch.onDlnaState((state) => {
+    renderDlnaState(state);
+    if (state.error) showToast(state.error, "err");
+    else if (state.status === "running") showToast(`Select ${state.name} on your TV`, "ok");
+  });
+  gwatch.getDlnaState().then(renderDlnaState).catch(() => {});
+  dlnaBtn.addEventListener("click", async () => {
+    const stopping = dlnaState.status === "running";
+    const stopAnimation = stopping ? new Promise((resolve) => setTimeout(resolve, 500)) : null;
+    if (stopping) {
+      showingDlnaStop = true;
+      renderDlnaState();
+    }
+    dlnaBtn.disabled = true;
+    try {
+      await gwatch.setDlnaRunning(!stopping, dlnaName);
+      renderDlnaState(await gwatch.getDlnaState());
+    } catch (err) {
+      if (!stopping) dlnaBtn.disabled = false;
+      showToast(err.message || "Could not change TV Sharing state", "err");
+    } finally {
+      if (stopAnimation) {
+        await stopAnimation;
+        showingDlnaStop = false;
+        renderDlnaState();
+      }
+    }
+  });
+}
+
 $("cloudSyncStatus").addEventListener("click", async () => {
   if (gwatch.syncNow) await gwatch.syncNow();
   await refreshCloudState(true);
@@ -3005,5 +3208,6 @@ if (gwatch && typeof gwatch.getUpdateState === "function") {
 }
 loadLibrary(false);
 pollJobs();
+pollDriveActivity();
 refreshPlayback();
 })();

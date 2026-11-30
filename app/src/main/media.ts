@@ -559,11 +559,16 @@ export function isProbeInflight(cacheKey: string): boolean {
 
 interface FfprobeStream {
   codec_type?: string;
+  tags?: Record<string, string>;
   codec_name?: string;
   profile?: string;
   width?: number;
   height?: number;
   channels?: number;
+  channel_layout?: string;
+  avg_frame_rate?: string;
+  pix_fmt?: string;
+  bits_per_raw_sample?: string | number;
   color_transfer?: string;
   disposition?: {
     attached_pic?: number;
@@ -576,6 +581,8 @@ interface FfprobeOutput {
   streams?: FfprobeStream[];
   format?: {
     duration?: string | number;
+    bit_rate?: string | number;
+    tags?: Record<string, string>;
   };
 }
 
@@ -706,12 +713,35 @@ export function parseFfprobeData(probe: FfprobeOutput): MediaMeta {
     durationSec = Math.trunc(rawDur);
   }
 
+  const imax = [fmt.tags, video?.tags].some((tags) =>
+    Object.entries(tags ?? {}).some(([key, value]) =>
+      /^(title|edition)$/i.test(key) && /(?:^|[^a-z0-9])imax(?=$|[^a-z0-9])/i.test(value)
+    )
+  );
+
+  const [frames, seconds] = (video?.avg_frame_rate ?? "").split("/").map(Number);
+  const fps = frames / seconds;
+  const bitDepth = Number(video?.bits_per_raw_sample) ||
+    Number(video?.pix_fmt?.match(/p(9|10|12|14|16)(?:le|be)$/)?.[1]);
+  const bitrate = Number(fmt.bit_rate);
+
   return {
+    width: video?.width || null,
+    height: video?.height || null,
+    fps: Number.isFinite(fps) && fps > 0 ? fps : null,
+    bitDepth: Number.isFinite(bitDepth) && bitDepth > 0 ? bitDepth : null,
     resolution: res,
     hdr,
+    ...(imax ? { imax: true } : {}),
     vcodec,
     audio: audioLabel,
+    audioCodec: audio?.codec_name || null,
+    audioChannels: audio?.channels || null,
+    audioLayout: audio?.channel_layout || null,
+    audioTracks: audioStreams.length,
+    subtitleTracks: streams.filter((stream) => stream.codec_type === "subtitle").length,
     duration: durationSec,
+    bitrate: Number.isFinite(bitrate) && bitrate > 0 ? bitrate : null,
   };
 }
 
@@ -844,6 +874,21 @@ export function scheduleProbe(cacheKey: string, relPath: string): void {
   })();
 }
 
+async function readLocalMediaMetadata(ffprobeBin: string, localPath: string): Promise<MediaMeta | null> {
+  try {
+    const stdout = await runFfprobe(ffprobeBin, localPath, 20_000);
+    if (!stdout) return null;
+    return { ...parseFfprobeData(JSON.parse(stdout) as FfprobeOutput), probedAt: Date.now() };
+  } catch {
+    return null;
+  }
+}
+
+export async function probeUploadSource(localPath: string): Promise<MediaMeta | null> {
+  const ffprobeBin = getResolvedBins().ffprobe;
+  return ffprobeBin ? probeSem.run(() => readLocalMediaMetadata(ffprobeBin, localPath)) : null;
+}
+
 export function scheduleLocalProbe(cacheKey: string, localPath: string): void {
   const ffprobeBin = getResolvedBins().ffprobe;
   if (!ffprobeBin || !localPath) return;
@@ -857,15 +902,9 @@ export function scheduleLocalProbe(cacheKey: string, localPath: string): void {
     try {
       await probeSem.run(async () => {
         if (lookupMetaCached(cacheKey)) return;
-        const stdout = await runFfprobe(ffprobeBin, localPath, 20_000);
+        const meta = await readLocalMediaMetadata(ffprobeBin, localPath);
         if (lookupMetaCached(cacheKey)) return;
-        if (stdout) {
-          const parsed = JSON.parse(stdout) as FfprobeOutput;
-          const meta = parseFfprobeData(parsed);
-          setMetaEntry(cacheKey, { ...meta, probedAt: Date.now() }, true);
-        } else {
-          setMetaEntry(cacheKey, { error: true, probedAt: Date.now() }, true);
-        }
+        setMetaEntry(cacheKey, meta ?? { error: true, probedAt: Date.now() });
       });
     } catch {
       if (!lookupMetaCached(cacheKey)) setMetaEntry(cacheKey, { error: true, probedAt: Date.now() });

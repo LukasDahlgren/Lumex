@@ -54,7 +54,7 @@ function fixture(t, { tag = "v1.0.10", assets = completeAssets, httpStatus = 200
     beforeInstall: () => { throw new Error("Must not install during a check"); },
   });
   t.after(() => updater.stopAutoUpdater());
-  return { updater, states, requests: () => requests, updateChecks: () => updateChecks };
+  return { updater, autoUpdater, states, requests: () => requests, updateChecks: () => updateChecks };
 }
 
 test("the current release reports up to date before requesting update metadata", async (t) => {
@@ -101,14 +101,47 @@ test("unrelated updater errors remain errors", async (t) => {
   assert.equal(requests(), 1);
 });
 
-test("a ready newer Windows release starts the normal automatic update", async (t) => {
-  const { updater, requests, updateChecks } = fixture(t, { tag: "v1.0.11", normal: true });
+test("a ready newer Windows release waits for the download action", async (t) => {
+  const { updater, autoUpdater, requests, updateChecks } = fixture(t, { tag: "v1.0.11", normal: true });
   const state = await updater.checkForUpdates(true);
   assert.equal(state.status, "available");
   assert.equal(state.latestVersion, "1.0.11");
   assert.equal(state.canAutoInstall, true);
+  assert.equal(autoUpdater.autoDownload, false);
   assert.equal(requests(), 1);
   assert.equal(updateChecks(), 1);
+});
+
+test("checks preserve download progress and the ready-to-restart state", async (t) => {
+  const { updater, autoUpdater, requests } = fixture(t, { tag: "v1.0.11", normal: true });
+  autoUpdater.downloadUpdate = async () => {
+    assert.equal(updater.getUpdateState().status, "downloading");
+    autoUpdater.emit("download-progress", { percent: 40 });
+    const during = await updater.checkForUpdates();
+    assert.equal(during.status, "downloading");
+    assert.equal(during.percent, 40);
+    autoUpdater.emit("update-downloaded", { version: "1.0.11" });
+  };
+
+  await updater.checkForUpdates();
+  assert.equal((await updater.downloadUpdate()).ok, true);
+  assert.equal((await updater.checkForUpdates()).status, "downloaded");
+  assert.equal(requests(), 1);
+});
+
+test("a failed download restores the download action for retry", async (t) => {
+  const { updater, autoUpdater } = fixture(t, { tag: "v1.0.11", normal: true });
+  autoUpdater.downloadUpdate = async () => {
+    const err = new Error("Connection failed");
+    autoUpdater.emit("error", err);
+    throw err;
+  };
+
+  await updater.checkForUpdates();
+  const result = await updater.downloadUpdate();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Connection failed/);
+  assert.equal(updater.getUpdateState().status, "available");
 });
 
 test("background checks also treat an unfinished build as up to date", async (t) => {

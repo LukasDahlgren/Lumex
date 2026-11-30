@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "ele
 import type {
   AddLocalMoviesRequest,
   CopyUrlRequest,
+  DlnaState,
   GWatchBridge,
   HdrPrompt,
   RenameRequest,
@@ -10,6 +11,13 @@ import type {
 } from "../shared/types";
 
 const api: GWatchBridge = {
+  getDlnaState: () => ipcRenderer.invoke("gwatch:getDlnaState"),
+  setDlnaRunning: (running, name) => ipcRenderer.invoke("gwatch:setDlnaRunning", running, name),
+  onDlnaState: (cb) => {
+    const handler = (_event: IpcRendererEvent, state: DlnaState) => cb(state);
+    ipcRenderer.on("gwatch:dlna-state", handler);
+    return () => ipcRenderer.removeListener("gwatch:dlna-state", handler);
+  },
   createFolder: (name) => ipcRenderer.invoke("gwatch:createFolder", name),
   renameFolder: (id, name) => ipcRenderer.invoke("gwatch:renameFolder", id, name),
   deleteFolder: (id) => ipcRenderer.invoke("gwatch:deleteFolder", id),
@@ -30,6 +38,11 @@ const api: GWatchBridge = {
     return () => ipcRenderer.removeListener("gwatch:cloud-state", handler);
   },
   getAppInfo: () => ipcRenderer.invoke("gwatch:getAppInfo"),
+  onTitlebarHover: (cb) => {
+    const handler = (_event: IpcRendererEvent, hovered: boolean) => cb(hovered);
+    ipcRenderer.on("gwatch:titlebar-hover", handler);
+    return () => ipcRenderer.removeListener("gwatch:titlebar-hover", handler);
+  },
   getLibrary: () => ipcRenderer.invoke("gwatch:getLibrary"),
   syncDrive: () => ipcRenderer.invoke("gwatch:syncDrive"),
   getMeta: () => ipcRenderer.invoke("gwatch:getMeta"),
@@ -38,6 +51,7 @@ const api: GWatchBridge = {
     ipcRenderer.invoke("gwatch:searchPosters", query, year),
   getSpace: (refresh?: boolean) => ipcRenderer.invoke("gwatch:getSpace", Boolean(refresh)),
   getJobs: () => ipcRenderer.invoke("gwatch:getJobs"),
+  getDriveActivity: () => ipcRenderer.invoke("gwatch:getDriveActivity"),
   getActivePlayback: () => ipcRenderer.invoke("gwatch:getActivePlayback"),
   controlPlayback: (id, action, positionSec) => ipcRenderer.invoke("gwatch:controlPlayback", id, action, positionSec),
   onPlaybackOpening: (cb: (path: string) => void) => {
@@ -60,6 +74,7 @@ const api: GWatchBridge = {
   pickLocalFolder: () => ipcRenderer.invoke("gwatch:pickLocalFolder"),
   showInFolder: (localPath: string) => ipcRenderer.invoke("gwatch:showInFolder", localPath),
   cancelJob: (jobId: string) => ipcRenderer.invoke("gwatch:cancelJob", jobId),
+  setJobPaused: (jobId: string, paused: boolean) => ipcRenderer.invoke("gwatch:setJobPaused", jobId, paused),
   dismissJob: (jobId: string) => ipcRenderer.invoke("gwatch:dismissJob", jobId),
   renameMovie: (req: RenameRequest) => ipcRenderer.invoke("gwatch:renameMovie", req),
   copyText: (text: string) => ipcRenderer.invoke("gwatch:copyText", text),

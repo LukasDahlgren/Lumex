@@ -14,6 +14,7 @@ if (existsSync(srcRenderer)) {
 
 const assetsDir = path.join(appRoot, "assets");
 mkdirSync(assetsDir, { recursive: true });
+cpSync(path.join(appRoot, "src", "mpv", "gwatch-controls.lua"), path.join(assetsDir, "gwatch-controls.lua"));
 // Keep renderer, window, tray and packaged icons on the same canonical artwork.
 // Missing icons must fail the build instead of leaving stale copies in place.
 for (const name of ["icon.png", "icon.ico"]) {

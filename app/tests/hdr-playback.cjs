@@ -111,11 +111,18 @@ test("Drive playback checks HDR before starting a stream or player and respects 
       verifyRemoteFile: async () => ({ status: "ok", info: item }),
       ensureStreamServer: async () => { events.push("stream"); return { ok: true, url: "http://fixture/movie" }; },
     },
-    "./media": { buildLibraryFilePayload: () => ({ file }) },
+    "./media": {
+      buildLibraryFilePayload: () => ({ file }),
+      resolveDisplay: (moviePath, name) => {
+        assert.equal(moviePath, item.Path);
+        assert.equal(name, item.Name);
+        return { title: "Film" };
+      },
+    },
     "./hdr": { prepareHdrPlayback: async (name, meta) => {
       events.push("hdr"); assert.equal(name, item.Name); assert.equal(meta.hdr, "HDR10"); return allowPlayback;
     } },
-    "./player": { launchPlayer: async (_url, _path, _title, onLoaded) => { onPlayerLoaded = onLoaded; events.push("player"); return { ok: true }; } },
+    "./player": { launchPlayer: async (_url, _path, title, onLoaded) => { assert.equal(title, "Film"); onPlayerLoaded = onLoaded; events.push("player"); return { ok: true }; } },
   };
   const filename = path.join(distRoot, "main/ipc.js");
   const instance = new Module(filename, module);

@@ -43,7 +43,7 @@ let metaCache: Record<string, MediaMeta> = {};
 let posterCache: Record<string, PosterCacheEntry> = {};
 let overrides: Record<string, MovieOverride> = {};
 
-function writeJsonAtomic(filePath: string, data: unknown): void {
+export function writeJsonAtomic(filePath: string, data: unknown): void {
   const dir = path.dirname(filePath);
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -62,7 +62,7 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
   }
 }
 
-function readJsonFile<T>(filePath: string): T | null {
+export function readJsonFile<T>(filePath: string): T | null {
   try {
     if (!fs.existsSync(filePath)) return null;
     const raw = fs.readFileSync(filePath, { encoding: "utf-8" });

@@ -175,6 +175,60 @@ test("metadata reuses Railway and persists exact-version results without cloud m
     assert.equal(streams, beforeStreams);
     assert.equal(store.lookupMetaCached("@local/movie.mkv|10|v1").hdr, "HDR10");
   });
+
+  await t.test("a successful move publishes source metadata under the exact uploaded version", async () => {
+    const sourcePath = path.join(root, "Moved.mkv");
+    const relPath = "Test/Moved.mkv";
+    const modTime = "2024-01-02T03:04:05.123Z";
+    fs.writeFileSync(sourcePath, "media fixture");
+    fs.utimesSync(sourcePath, new Date(modTime), new Date(modTime));
+    const size = fs.statSync(sourcePath).size;
+    const key = `${relPath}|${size}|${modTime}`;
+    const before = { probes, lookups, streams };
+    const steps = [];
+    config.getResolvedBins = () => ({ ffprobe: "fixture-ffprobe", rclone: "fixture-rclone", mpv: null });
+    Module._load = function (request, parent, isMain) {
+      if (parent?.filename === path.join(dist, "main/jobs.js")) {
+        if (request === "./tray") return {};
+        if (request === "./rclone") return {
+          async verifyRemoteFile(remotePath) {
+            steps.push(["stat", remotePath]);
+            return { info: { Size: size, ModTime: modTime, MimeType: "" } };
+          },
+          markStreamDirty() {},
+        };
+        if (request === "node:child_process") return {
+          ...originalLoad.call(this, request, parent, isMain),
+          spawn(bin, args) {
+            steps.push([bin, args[0]]);
+            const proc = new EventEmitter();
+            queueMicrotask(() => {
+              steps.push(["source probes at move", probes - before.probes]);
+              fs.unlinkSync(sourcePath);
+              proc.emit("close", 0);
+            });
+            return proc;
+          },
+        };
+      }
+      return originalLoad.call(this, request, parent, isMain);
+    };
+    const jobs = require(path.join(dist, "main/jobs"));
+    Module._load = originalLoad;
+    jobs.enqueueUploadFilesJobs({ paths: [sourcePath], dest: "Test", move: true });
+    await new Promise((resolve) => jobs.setJobsChangeListener((active) => {
+      if (!active && steps.some(([step]) => step === "stat")) resolve();
+    }));
+    jobs.setJobsChangeListener(null);
+
+    assert.deepEqual(steps, [["fixture-rclone", "move"], ["source probes at move", 1], ["stat", relPath]]);
+    assert.equal(lookups, before.lookups);
+    assert.equal(streams, before.streams);
+    assert.equal(store.getLibrarySnapshot().files.find((item) => item.Path === relPath).ModTime, modTime);
+    assert.equal(store.lookupMetaCached(key).hdr, "HDR10");
+    assert.equal(store.lookupMetaCached(key).width, 3840);
+    assert.equal(writes.filter(({ endpoint, payload }) => endpoint === "/api/meta" && payload.cacheKey === key).length, 1);
+  });
 });
 
 test("metadata lookup distinguishes missing records from unavailable and older servers", async (t) => {

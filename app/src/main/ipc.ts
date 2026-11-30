@@ -1,5 +1,6 @@
 import { tracePlayback } from "./playback-trace";
 import { showHdrPrompt } from "./hdr-prompt";
+import { getDlnaState, startDlnaServer, stopDlnaServer } from "./dlna";
 import * as fs from "fs";
 import * as path from "path";
 import { app, clipboard, dialog, ipcMain, shell, type BrowserWindow } from "electron";
@@ -26,6 +27,7 @@ import type {
   UpdateState,
   UploadFilesRequest,
 } from "../shared/types";
+import { getDriveActivity } from "./drive-activity";
 import {
   checkForUpdates,
   downloadUpdate,
@@ -49,12 +51,14 @@ import {
   enqueueCopyUrlJob,
   enqueueUploadFilesJobs,
   getMergedJobs,
+  setJobPaused,
   triggerJobQueue,
 } from "./jobs";
 import {
   buildLibraryFilePayload,
   getPendingPosterCount,
   getPendingProbeCount,
+  resolveDisplay,
   resolveMoviePoster,
   scheduleLocalProbe,
   scheduleProbe,
@@ -81,7 +85,6 @@ import {
   getLocalLibraryItemsWithStatus,
   getMetaCache,
   getPosterCache,
-  getOverride,
   migrateMetaCachePath,
   removeLibraryItem,
   removeLocalLibraryItem,
@@ -193,6 +196,15 @@ export function registerIpcHandlers(
   getMainWindow: () => BrowserWindow | null,
   requestQuit: () => void,
 ): void {
+  ipcMain.handle("gwatch:getDlnaState", () => getDlnaState());
+  ipcMain.handle("gwatch:setDlnaRunning", (_event, running: boolean, name?: string) => {
+    const publish = (state: ReturnType<typeof getDlnaState>) => {
+      const win = getMainWindow();
+      if (win && !win.isDestroyed()) win.webContents.send("gwatch:dlna-state", state);
+    };
+    if (running === true) startDlnaServer(name, publish);
+    if (running === false) stopDlnaServer(publish);
+  });
   ipcMain.handle("gwatch:getPreferences", () => getPreferences());
   ipcMain.handle("gwatch:setPreferences", (_event, patch: Preferences, seed = false) => {
     const next = setPreferences(patch, Boolean(seed));
@@ -352,6 +364,7 @@ export function registerIpcHandlers(
     }
   });
 
+  ipcMain.handle("gwatch:getDriveActivity", () => getDriveActivity());
   ipcMain.handle("gwatch:getJobs", async (): Promise<Record<string, TransferJob>> => {
     try {
       return await getMergedJobs();
@@ -423,13 +436,14 @@ export function registerIpcHandlers(
         );
 
         timing("local file check");
-        const start = await choosePlaybackStart(getMainWindow(), cleanPath, getOverride(cleanPath)?.title || current.name);
+        const { title } = resolveDisplay(cleanPath, file.name);
+        const start = await choosePlaybackStart(getMainWindow(), cleanPath, title);
         if (start === null) return { ok: false, cancelled: true };
         const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow());
         timing("HDR preparation (including any user prompt)");
         if (!ready) return { ok: false, cancelled: true };
         _event.sender.send("gwatch:playback-opening", cleanPath);
-        const launched = await launchPlayer(current.localPath, cleanPath, getOverride(cleanPath)?.title || current.name, undefined, start);
+        const launched = await launchPlayer(current.localPath, cleanPath, title, undefined, start);
         timing("player launch");
         if (!launched.ok) {
           return { ok: false, error: launched.error || "Failed to launch media player" };
@@ -456,9 +470,10 @@ export function registerIpcHandlers(
       timing("cached library lookup");
 
       const { file } = buildLibraryFilePayload(updatedItem);
-      const start = await choosePlaybackStart(getMainWindow(), cleanPath, getOverride(cleanPath)?.title || updatedItem.Name);
-        if (start === null) { return { ok: false, cancelled: true }; }
-        const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow());
+      const { title } = resolveDisplay(cleanPath, file.name);
+      const start = await choosePlaybackStart(getMainWindow(), cleanPath, title);
+      if (start === null) { return { ok: false, cancelled: true }; }
+      const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow());
       timing("HDR preparation (including any user prompt)");
       if (!ready) { return { ok: false, cancelled: true }; }
 
@@ -475,7 +490,6 @@ export function registerIpcHandlers(
       }
 
       const url = serve.url;
-      const title = getOverride(cleanPath)?.title || updatedItem.Name;
       const launched = await launchPlayer(url, cleanPath, title, undefined, start);
       timing("player launch");
       tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);
@@ -852,6 +866,20 @@ export function registerIpcHandlers(
         return await cancelJob(jobId);
       } catch (err) {
         return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "gwatch:setJobPaused",
+    async (_event, jobId: string, paused: boolean) => {
+      if (typeof jobId !== "string" || typeof paused !== "boolean") {
+        return { ok: false, error: "Invalid transfer action." };
+      }
+      try {
+        return await setJobPaused(jobId, paused);
+      } catch {
+        return { ok: false, error: paused ? "Could not pause the transfer." : "Could not resume the transfer." };
       }
     },
   );
