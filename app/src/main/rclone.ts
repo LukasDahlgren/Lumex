@@ -1,10 +1,12 @@
+import { diagnosticLog } from "./diagnostic-log";
+import { StreamErrors } from "./stream-errors";
 import { tracePlayback } from "./playback-trace";
 import { spawn, ChildProcess } from "child_process";
 import * as crypto from "crypto";
 import * as http from "http";
 import * as net from "net";
 import { queueSync } from "./sync-events";
-import { traceDrive } from "./drive-trace";
+import { traceDrive, isDriveTraceEnabled } from "./drive-trace";
 import {
   JobStats,
   LibraryCacheFile,
@@ -17,7 +19,9 @@ import {
   STREAM_IDLE_GRACE_MS,
   encodeRemotePath,
   findFreePort,
+  getDevPlaybackCacheDir,
   getResolvedBins,
+  isDevPlayback,
   utcNowIso,
 } from "./config";
 import {
@@ -33,17 +37,23 @@ import {
   setLibrarySnapshot,
 } from "./store";
 
+let streamErrors = new StreamErrors();
+let playbackStreamError: ((relPath: string, message: string) => void) | null = null;
+export function setPlaybackStreamErrorListener(listener: (relPath: string, message: string) => void): void {
+  playbackStreamError = listener;
+}
 let streamPort = 0;
 let streamProxyServer: http.Server | null = null;
 let streamProc: ChildProcess | null = null;
 let streamPid: number | null = null;
-let streamRcdPort = 0;
+let streamBackendPort = 0;
 let streamRcdAddr: string | null = null;
 let streamRcdAuthHeader: string | null = null;
 let streamDirty = false;
 let lastStreamActivityMs = 0;
 let streamIdleGraceMs = STREAM_IDLE_GRACE_MS;
 let activeProxyRequests = 0;
+let streamRequestId = 0;
 
 interface PlaybackTarget {
   relPath: string;
@@ -54,6 +64,7 @@ const tokenToTarget = new Map<string, PlaybackTarget>();
 const pathToToken = new Map<string, string>();
 
 let startingPromise: Promise<EnsureStreamResult> | null = null;
+let streamStartup: AbortController | null = null;
 let idleWatchdogTimer: NodeJS.Timeout | null = null;
 let idleWatchdogTicking = false;
 let activeProbesChecker: () => boolean = () => false;
@@ -143,7 +154,7 @@ function terminateProc(proc: ChildProcess | null): void {
     return;
   }
   const killTimer = setTimeout(() => {
-    if (isProcAlive(proc)) {
+    if (proc.exitCode === null && proc.signalCode === null) {
       try {
         proc.kill("SIGKILL");
       } catch {
@@ -298,7 +309,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     }
   }
 
-  if (!streamRcdPort || !streamRcdAuthHeader || !isProcAlive(streamProc)) {
+  if (!streamBackendPort || !streamRcdAuthHeader || !isProcAlive(streamProc)) {
     res.writeHead(503, { "Content-Type": "text/plain" });
     res.end("Stream backend unavailable");
     return;
@@ -306,12 +317,25 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
 
   lastStreamActivityMs = Date.now();
   activeProxyRequests += 1;
+  const traceEnabled = isDriveTraceEnabled();
+  const requestId = traceEnabled ? ++streamRequestId : 0;
+  const requestStarted = performance.now();
+  const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : "";
+  const requestDetail = `${method} ${target.relPath}${rangeHeader ? ` range=${rangeHeader}` : ""}`;
+  const upstreamPath = isDevPlayback()
+    ? `/${encodeRemotePath(target.relPath)}`
+    : `/[${REMOTE}]/${encodeRemotePath(target.relPath)}`;
+  let forwardedBytes = 0;
   let released = false;
   const release = () => {
     if (released) return;
     released = true;
     activeProxyRequests = Math.max(0, activeProxyRequests - 1);
     lastStreamActivityMs = Date.now();
+    if (traceEnabled) {
+      const outcome = res.writableFinished ? "finished" : "closed";
+      traceDrive("stream:end", `${requestDetail} id=${requestId} ${outcome} bytes=${forwardedBytes} elapsedMs=${Math.round(performance.now() - requestStarted)}`);
+    }
   };
   res.once("close", release);
   res.once("finish", release);
@@ -326,18 +350,11 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     }
   }
 
-  const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : "";
-  traceDrive(
-    "stream:req",
-    `${method} ${target.relPath}${rangeHeader ? ` range=${rangeHeader}` : ""}`
-  );
-
-  const requestStarted = performance.now();
-  const upstreamPath = `/[${REMOTE}]/${encodeRemotePath(target.relPath)}`;
+  if (traceEnabled) traceDrive("stream:req", `${requestDetail} id=${requestId}`);
   const upstreamReq = http.request(
     {
       hostname: "127.0.0.1",
-      port: streamRcdPort,
+      port: streamBackendPort,
       method,
       path: upstreamPath,
       headers: upstreamHeaders,
@@ -347,6 +364,11 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
       if (method === "GET") upstreamRes.once("data", () => {
         tracePlayback(`stream first bytes: ${Math.round(performance.now() - requestStarted)}ms`);
       });
+      if ((upstreamRes.statusCode || 502) >= 400) {
+        const status = upstreamRes.statusCode || 502;
+        // stderr and HTTP arrive on separate pipes; allow the error line to catch up.
+        setTimeout(() => playbackStreamError?.(target.relPath, streamErrors.message(target.relPath, status)), 100).unref();
+      }
       const outHeaders: http.OutgoingHttpHeaders = {};
       for (const h of [
         "content-type",
@@ -368,12 +390,15 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
         upstreamRes.resume();
         res.end();
       } else {
+        if (traceEnabled) upstreamRes.on("data", (chunk: Buffer) => { forwardedBytes += chunk.length; });
+        upstreamRes.once("aborted", () => res.destroy());
         upstreamRes.pipe(res);
       }
     }
   );
 
   upstreamReq.on("error", () => {
+    if (res.destroyed) return;
     if (!res.headersSent) {
       res.writeHead(502, { "Content-Type": "text/plain" });
       res.end("Bad Gateway");
@@ -382,8 +407,8 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     }
   });
 
-  req.on("close", () => {
-    if (!res.writableEnded) {
+  res.on("close", () => {
+    if (!res.writableFinished) {
       upstreamReq.destroy();
     }
   });
@@ -420,7 +445,8 @@ function startPlaybackProxyServer(preferredPort: number): Promise<{ server: http
 async function forgetStreamCache(): Promise<void> {
   if (!streamRcdAddr || !streamRcdAuthHeader) return;
   try {
-    await fetch(`http://${streamRcdAddr}/fscache/clear`, {
+    const endpoint = isDevPlayback() ? "vfs/forget" : "fscache/clear";
+    await fetch(`http://${streamRcdAddr}/${endpoint}`, {
       method: "POST",
       headers: {
         Authorization: streamRcdAuthHeader,
@@ -447,12 +473,13 @@ export function isStreamServerRunning(): boolean {
 }
 
 export function stopStreamServer(): void {
+  streamStartup?.abort();
   const proc = streamProc;
   const proxy = streamProxyServer;
   streamProc = null;
   streamProxyServer = null;
   streamPid = null;
-  streamRcdPort = 0;
+  streamBackendPort = 0;
   streamRcdAddr = null;
   streamRcdAuthHeader = null;
   streamDirty = false;
@@ -460,6 +487,7 @@ export function stopStreamServer(): void {
   if (proxy) {
     try {
       proxy.close();
+      proxy.closeAllConnections();
     } catch {
       // Ignore
     }
@@ -519,6 +547,8 @@ export async function ensureStreamServer(
     };
   }
 
+  const startup = new AbortController();
+  streamStartup = startup;
   startingPromise = (async (): Promise<EnsureStreamResult> => {
     try {
       const rcloneBin = getResolvedBins().rclone;
@@ -531,34 +561,60 @@ export async function ensureStreamServer(
         };
       }
 
-      const rcdPort = await findFreePort(0);
+      const cached = isDevPlayback();
+      const backendPort = await findFreePort(0);
+      const backendAddr = `127.0.0.1:${backendPort}`;
+      let rcdPort = backendPort;
+      if (cached) {
+        do {
+          rcdPort = await findFreePort(0);
+        } while (rcdPort === backendPort);
+      }
+      startup.signal.throwIfAborted();
       const rcdAddr = `127.0.0.1:${rcdPort}`;
       const rcUser = "gwatch";
       const rcPass = crypto.randomBytes(24).toString("hex");
       const rcAuthHeader = `Basic ${Buffer.from(`${rcUser}:${rcPass}`).toString("base64")}`;
 
-      traceDrive("rclone:rcd-start", rcdAddr);
+      streamErrors = new StreamErrors();
+      traceDrive(cached ? "rclone:vfs-start" : "rclone:rcd-start", backendAddr);
 
       const proc = spawn(
         rcloneBin,
         [
-          "rcd",
-          "--rc-serve",
+          ...(cached
+            ? ["serve", "http", REMOTE, "--addr", backendAddr, "--rc", "--read-only",
+                "--dir-cache-time", "5m", "--poll-interval", "0",
+                "--buffer-size", "16M", "--vfs-read-ahead", "0",
+                "--vfs-handle-caching", "0",
+                "--vfs-read-chunk-size", "64M", "--vfs-read-chunk-size-limit", "128M",
+                "--vfs-read-chunk-streams", "0", "--vfs-cache-mode", "full",
+                "--cache-dir", getDevPlaybackCacheDir(), "--vfs-cache-max-age", "24h",
+                "--vfs-cache-max-size", "10G"]
+            : ["rcd", "--rc-serve", "--buffer-size", "128M"]),
+          "--use-json-log",
+          "--log-level", "INFO",
           "--rc-addr",
           rcdAddr,
-          "--buffer-size",
-          "128M",
         ],
         {
-          stdio: "ignore",
+          stdio: ["ignore", "ignore", "pipe"],
           windowsHide: true,
           env: {
             ...process.env,
             RCLONE_RC_USER: rcUser,
             RCLONE_RC_PASS: rcPass,
+            ...(cached ? { RCLONE_USER: rcUser, RCLONE_PASS: rcPass } : {}),
           },
         }
       );
+      streamProc = proc;
+
+      proc.stderr?.setEncoding("utf8");
+      proc.stderr?.on("data", (chunk: string) => {
+        streamErrors.push(chunk);
+        if (isDriveTraceEnabled()) diagnosticLog("app-rclone", chunk);
+      });
 
       const spawnState: { error: Error | null } = { error: null };
       proc.once("error", (err) => {
@@ -570,7 +626,7 @@ export async function ensureStreamServer(
           streamProc = null;
           streamProxyServer = null;
           streamPid = null;
-          streamRcdPort = 0;
+          streamBackendPort = 0;
           streamRcdAddr = null;
           streamRcdAuthHeader = null;
           streamDirty = false;
@@ -603,7 +659,7 @@ export async function ensureStreamServer(
             streamBase: "",
           };
         }
-        if (await probeTcpConnect("127.0.0.1", rcdPort, 200)) {
+        if (await probeTcpConnect("127.0.0.1", backendPort, 200)) {
           ready = true;
           break;
         }
@@ -620,6 +676,7 @@ export async function ensureStreamServer(
         };
       }
 
+      startup.signal.throwIfAborted();
       let proxyInfo: { server: http.Server; port: number };
       try {
         proxyInfo = await startPlaybackProxyServer(streamPort);
@@ -632,12 +689,16 @@ export async function ensureStreamServer(
           streamBase: "",
         };
       }
+      if (startup.signal.aborted || !isProcAlive(proc)) {
+        proxyInfo.server.close();
+        throw new Error("rclone stream startup was interrupted");
+      }
 
       streamPort = proxyInfo.port;
       streamProxyServer = proxyInfo.server;
       streamProc = proc;
       streamPid = proc.pid ?? null;
-      streamRcdPort = rcdPort;
+      streamBackendPort = backendPort;
       streamRcdAddr = rcdAddr;
       streamRcdAuthHeader = rcAuthHeader;
       streamDirty = false;
@@ -660,6 +721,7 @@ export async function ensureStreamServer(
         streamBase: "",
       };
     } finally {
+      streamStartup = null;
       startingPromise = null;
     }
   })();
@@ -849,7 +911,7 @@ export async function verifyRemoteFile(relPath: string): Promise<VerifyRemoteFil
       return {
         status: "missing",
         info: null,
-        error: "File not found on Google Drive — it may have been moved or deleted.",
+        error: "File not found on Google Drive â€” it may have been moved or deleted.",
       };
     } catch (err) {
       return {
@@ -866,7 +928,7 @@ export async function verifyRemoteFile(relPath: string): Promise<VerifyRemoteFil
     return {
       status: "missing",
       info: null,
-      error: "File not found on Google Drive — it may have been moved or deleted.",
+      error: "File not found on Google Drive â€” it may have been moved or deleted.",
     };
   }
 

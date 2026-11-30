@@ -48,6 +48,8 @@ rclone config reconnect gdrive:
 ```
 
 > **Security tip:** Transfer `rclone.conf` via a password manager (e.g. Bitwarden / 1Password) or AirDrop / encrypted channel — never commit `rclone.conf` to Git!
+>
+> **Cloud sync tip:** If you also use Railway cross-device sync for watch history, archives, and metadata, copy `.gwatch-sync.json` into the repo root on the new machine too (see the **Cross-Device Cloud Sync** section in [`README.md`](../README.md)).
 
 ---
 
@@ -153,3 +155,13 @@ rclone ls movies-crypt:
   rclone config reconnect gdrive:
   ```
   (Publishing the OAuth app in Google Cloud Console avoids the 7-day expiry.)
+
+## Development playback
+
+- Run `npm run test:stream` from `app/` for a real rclone test against a local encrypted HTTP fixture. Use a local movie for UI and mpv smoke tests that do not need Drive.
+- Use `npm run dev` for a real Drive playback check. It passes `--dev-playback`, enabling authenticated, read-only loopback `rclone serve http` with VFS full caching. Use rclone 1.76 or newer for the `--vfs-handle-caching` option. The dev server uses a 16 MiB buffer, zero extra read-ahead, 64 MiB initial chunks capped at 128 MiB, and closes file handles without the post-close grace period.
+- Cached **decrypted ranges** persist under `%LOCALAPPDATA%\GWatch\dev-playback` on Windows and `~/Library/Caches/GWatch/dev-playback` on macOS. rclone targets a 10 GiB cache and evicts ranges after 24 hours of inactivity. Set `GWATCH_DEV_CACHE_DIR` to use another private directory on a sparse-file-capable filesystem. Give concurrent rclone instances separate cache directories. The dev VFS can still look up directory metadata to validate files.
+- Dev mode uses cached and Railway metadata and skips automatic remote ffprobe on a miss. Local probing still runs. Keep routine development on the cached library and use **Sync Drive** only when testing or refreshing the Drive index.
+- Run `npm run dev -- --trace-drive --trace-playback` for traces. On Windows, after building with `npm run build` from `app/`, `windows/diagnose-streaming.ps1 -Mode App` launches the same dev playback mode with traces. Look for `rclone:vfs-start`, `stream:req`, and `stream:end` under the system temp folder in `gwatch-diagnostics`. Byte counts describe data forwarded by the loopback proxy. A new HTTP range can be served from the VFS cache without a Drive media GET.
+- Use `npm run build` followed by `npm start` for an intentional check of the packaged app's direct-object streaming path. That route uses `rcd --rc-serve`, where VFS cache flags do not apply. CLI `gplay` still streams without a disk cache and uses a 16 MiB buffer.
+- When changing the Drive OAuth client ID or secret, reconnect the underlying remote with `rclone config reconnect gdrive:`. For `downloadQuotaExceeded`, stop repeating cold reads of the affected file and use a local fixture while the file quota recovers.

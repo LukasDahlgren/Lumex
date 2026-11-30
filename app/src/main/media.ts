@@ -7,7 +7,7 @@ import {
   PosterCacheEntry,
   PosterSearchResult,
 } from "../shared/types";
-import { TMDB_API_KEY, encodeRemotePath, getResolvedBins } from "./config";
+import { TMDB_API_KEY, encodeRemotePath, getResolvedBins, isDevPlayback } from "./config";
 import { lookupCloudMeta } from "./cloud-sync";
 import {
   ensureStreamServer,
@@ -805,6 +805,10 @@ export function scheduleProbe(cacheKey: string, relPath: string): void {
         if (shared.status === "found") {
           traceDrive("probe:cloud-hit", relPath);
           setMetaEntry(cacheKey, shared.meta, true, false);
+          return;
+        }
+        if (isDevPlayback()) {
+          traceDrive("probe:dev-skip", relPath);
           return;
         }
         if (shared.status === "unavailable") {

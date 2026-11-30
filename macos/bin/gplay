@@ -7,16 +7,18 @@ source "$SCRIPT_DIR/_gcommon.sh"
 
 usage() {
   cat <<EOF
-Usage: gplay [URL | SEARCH_TERM]
+Usage: gplay [URL | SEARCH_TERM] [--refresh]
 
 Play a movie from ${REMOTE} in mpv with 0 GB local disk space.
+  - Uses local library-cache.json to pick without scanning Google Drive.
+  - Verifies the selected file on Drive right before streaming.
+  - Pass --refresh to force a fresh library sync from Google Drive first.
   - Pass an http(s):// URL to play it directly in mpv.
-  - Pass a movie name or partial search term to find and stream it automatically.
-  - Pass nothing to pick from your library interactively.
 
 Examples:
   gplay
   gplay dune
+  gplay --refresh dune
   gplay "http://127.0.0.1:8080/Movie.mkv"
 EOF
 }
@@ -35,7 +37,24 @@ fi
 
 require_rclone
 
-MOVIE="$(pick_movie "$*")" || exit 1
+FORCE_REFRESH=0
+QUERY_PARTS=()
+for arg in "$@"; do
+  case "$arg" in
+    -r|--refresh) FORCE_REFRESH=1 ;;
+    *) QUERY_PARTS+=("$arg") ;;
+  esac
+done
+
+MOVIE="$(pick_movie "${QUERY_PARTS[*]:-}" "$FORCE_REFRESH")" || exit 1
+
+dim "Checking Google Drive for: ${MOVIE}"
+if ! rclone lsjson --stat "${REMOTE}${MOVIE}" >/dev/null 2>&1; then
+  err "'${MOVIE}' was not found on Google Drive (or Drive check failed)."
+  warn "Run 'gplay --refresh' (or click Sync Drive in gwatch) to update your local cache."
+  exit 1
+fi
+
 ENCODED="$(url_encode_path "$MOVIE")"
 
 # Pick a random high port so we don't collide with an existing gserve
@@ -50,11 +69,22 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+DIAGNOSTIC_ARGS=()
+if [[ "${GWATCH_TRACE_DRIVE:-}" == "1" ]]; then
+  DIAGNOSTIC_DIR="${TMPDIR:-/tmp}/gwatch-diagnostics"
+  mkdir -p "$DIAGNOSTIC_DIR"
+  DIAGNOSTIC_LOG="$DIAGNOSTIC_DIR/gplay-rclone-$(date +%Y%m%d-%H%M%S).log"
+  DIAGNOSTIC_ARGS=(--use-json-log --log-level INFO --log-file "$DIAGNOSTIC_LOG")
+  info "Streaming diagnostics: $DIAGNOSTIC_LOG"
+fi
+
 info "Starting local decrypt stream for: ${MOVIE}"
 rclone serve http "$REMOTE" \
   --addr "127.0.0.1:${PORT}" \
-  --buffer-size 128M \
-  --read-only >/dev/null 2>&1 &
+  --buffer-size 16M \
+  --dir-cache-time 1h \
+  --poll-interval 0 \
+  --read-only "${DIAGNOSTIC_ARGS[@]}" >/dev/null 2>&1 &
 SERVE_PID=$!
 
 # Wait up to 10s for the local HTTP server to listen

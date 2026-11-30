@@ -124,6 +124,7 @@ function startAuditHttpServer(rootDir) {
       "Content-Length": size,
       "Accept-Ranges": "bytes",
       "Last-Modified": st.mtime.toUTCString(),
+      "Last-Modified": st.mtime.toUTCString(),
     });
     if (req.method === "HEAD") {
       res.end();
@@ -332,4 +333,49 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
   // 7. markStreamDirty revokes the old playback URL immediately
   rcloneMod.markStreamDirty(targetRel);
   assert.equal((await fetch(ensured.url)).status, 404);
+
+  await t.test("dev playback reuses cached media ranges after rclone restarts", async () => {
+    async function restartBackend() {
+      const pid = rcloneMod.getStreamPid();
+      assert.ok(pid);
+      rcloneMod.stopStreamServer();
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        try {
+          process.kill(pid, 0);
+        } catch (error) {
+          if (error.code === "ESRCH") return;
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.fail("rclone was still running after stopStreamServer");
+    }
+
+    await restartBackend();
+    const previousCacheDir = process.env.GWATCH_DEV_CACHE_DIR;
+    process.env.GWATCH_DEV_CACHE_DIR = path.join(tmp, "vfs-cache");
+    process.argv.push("--dev-playback");
+    try {
+      const readRange = async () => {
+        const stream = await rcloneMod.ensureStreamServer(targetRel);
+        assert.equal(stream.ok, true, stream.error);
+        const response = await fetch(stream.url, { headers: { Range: "bytes=120000-124095" } });
+        assert.equal(response.status, 206);
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()), payload.subarray(120000, 124096));
+      };
+      const isMediaGet = (request) => request.method === "GET" && !request.path.endsWith("/");
+      audit.requests.length = 0;
+      await readRange();
+      assert.ok(audit.requests.some(isMediaGet), "cold read should reach the media origin");
+      await restartBackend();
+      audit.requests.length = 0;
+      await readRange();
+      assert.deepEqual(audit.requests.filter(isMediaGet), [], "warm read should come from the VFS cache");
+    } finally {
+      if (rcloneMod.getStreamPid()) await restartBackend();
+      process.argv.pop();
+      if (previousCacheDir === undefined) delete process.env.GWATCH_DEV_CACHE_DIR;
+      else process.env.GWATCH_DEV_CACHE_DIR = previousCacheDir;
+    }
+  });
 });

@@ -5,11 +5,15 @@ and launching them directly in mpv with one click (zero URL copying, 0 GB local 
 """
 
 import argparse
+import base64
 import csv
+import http.client
 import json
 import os
 import queue
 import re
+import secrets
+import select
 import shlex
 import shutil
 import signal
@@ -22,6 +26,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -43,6 +48,28 @@ JOB_QUEUE = queue.Queue()
 JOBS_LOCK = threading.Lock()
 JOB_WORKER_STARTED = False
 RCLONE_SERVE_PID = None
+RCLONE_SERVE_PROC = None
+STREAM_PROXY_SERVER = None
+STREAM_PROXY_THREAD = None
+STREAM_RCD_PORT = 0
+STREAM_RC_ADDR = None
+STREAM_RC_AUTH = None
+STREAM_DIRTY = False
+STREAM_LOCK = threading.Lock()
+STREAM_TOKEN_TO_TARGET = {}
+STREAM_PATH_TO_TOKEN = {}
+ACTIVE_PROXY_REQUESTS = 0
+LAST_STREAM_ACTIVITY = 0.0
+STREAM_IDLE_GRACE = 60.0
+LIBRARY_CACHE = {
+    "version": 1,
+    "remote": REMOTE,
+    "syncedAt": None,
+    "seededFromMeta": False,
+    "space": None,
+    "files": [],
+}
+LIBRARY_LOCK = threading.Lock()
 EXT_PROC_CACHE = {}
 EXT_SCAN_LOCK = threading.Lock()
 EXT_SCAN_RESULT = {"ts": 0.0, "jobs": {}}
@@ -54,14 +81,41 @@ POSTER_INFLIGHT = set()
 POSTER_LOCK = threading.Lock()
 OVERRIDES = {}
 OVERRIDES_LOCK = threading.Lock()
+HISTORY_LOCK = threading.Lock()
+WATCH_HISTORY = []
+MOVIE_PROGRESS = {}
+DEVICE_NAME = os.environ.get("GWATCH_DEVICE", "").strip() or socket.gethostname()
+SYNC_URL = ""
+SYNC_TOKEN = ""
+SYNC_STATUS = {"enabled": False, "connected": False, "lastSyncAt": None, "lastError": None, "host": ""}
+SYNC_STATUS_LOCK = threading.Lock()
+SYNC_QUEUE = queue.Queue()
+SYNC_WORKER_STARTED = False
+SYNC_WORKER_LOCK = threading.Lock()
+SYNC_PULL_LOCK = threading.Lock()
+SYNC_REVISIONS = {}
+SYNC_DOMAINS = ("library", "overrides", "meta", "posters", "preferences", "progress", "history")
 TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "").strip()
 STREAM_PORT = 0
 MPV_BIN = None
 FFPROBE_BIN = None
 
+SHUTDOWN_EVENT = threading.Event()
+CLIENTS_LOCK = threading.Lock()
+ACTIVE_CLIENTS = {}
+HAD_CLIENT = False
+LAST_CLIENT_DISCONNECT = 0.0
+PLAYER_LOCK = threading.Lock()
+PLAYER_PROCS = []
+SERVER_REF = None
+
 
 def get_cache_path() -> Path:
     return REPO_ROOT / "media-cache.json"
+
+
+def get_library_cache_path() -> Path:
+    return REPO_ROOT / "library-cache.json"
 
 
 def get_poster_cache_path() -> Path:
@@ -70,6 +124,991 @@ def get_poster_cache_path() -> Path:
 
 def get_overrides_path() -> Path:
     return REPO_ROOT / "media-overrides.json"
+
+
+def get_history_cache_path() -> Path:
+    return REPO_ROOT / "watch-history.json"
+
+
+def get_sync_config_path() -> Path:
+    return REPO_ROOT / ".gwatch-sync.json"
+
+
+def load_sync_config():
+    global SYNC_URL, SYNC_TOKEN
+    url = os.environ.get("GWATCH_SYNC_URL", "").strip()
+    token = os.environ.get("GWATCH_SYNC_TOKEN", "").strip()
+    cfg_path = get_sync_config_path()
+    if (not url or not token) and cfg_path.exists():
+        try:
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                if not url:
+                    url = str(raw.get("url") or "").strip()
+                if not token:
+                    token = str(raw.get("token") or "").strip()
+        except Exception:
+            pass
+    SYNC_URL = url.rstrip("/")
+    SYNC_TOKEN = token
+    host = ""
+    if SYNC_URL:
+        try:
+            host = urllib.parse.urlparse(SYNC_URL).hostname or SYNC_URL
+        except Exception:
+            host = SYNC_URL
+    with SYNC_STATUS_LOCK:
+        SYNC_STATUS["enabled"] = bool(SYNC_URL and SYNC_TOKEN)
+        SYNC_STATUS["host"] = host
+        if not SYNC_STATUS["enabled"]:
+            SYNC_STATUS["connected"] = False
+            SYNC_STATUS["lastError"] = None
+
+
+def get_sync_status() -> dict:
+    with SYNC_STATUS_LOCK:
+        return dict(SYNC_STATUS)
+
+
+def load_history_cache():
+    global WATCH_HISTORY, MOVIE_PROGRESS
+    path = get_history_cache_path()
+    if not path.exists():
+        return
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            hist = raw.get("history")
+            prog = raw.get("progress")
+            with HISTORY_LOCK:
+                WATCH_HISTORY = hist if isinstance(hist, list) else []
+                MOVIE_PROGRESS = prog if isinstance(prog, dict) else {}
+    except Exception:
+        pass
+
+
+def save_history_cache():
+    path = get_history_cache_path()
+    tmp = path.with_suffix(".tmp")
+    try:
+        with HISTORY_LOCK:
+            data = json.dumps(
+                {"history": WATCH_HISTORY[:200], "progress": MOVIE_PROGRESS},
+                indent=2,
+                ensure_ascii=False,
+            )
+        tmp.write_text(data, encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
+def _sync_request(method: str, endpoint: str, payload: dict | None = None, timeout: float = 12.0) -> dict | None:
+    if not SYNC_URL or not SYNC_TOKEN:
+        return None
+    url = f"{SYNC_URL}{endpoint}"
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {
+        "Authorization": f"Bearer {SYNC_TOKEN}",
+        "Accept": "application/json",
+    }
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw.strip() else {}
+        with SYNC_STATUS_LOCK:
+            SYNC_STATUS["connected"] = True
+            SYNC_STATUS["lastSyncAt"] = _utc_now_iso()
+            SYNC_STATUS["lastError"] = None
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception as exc:
+        with SYNC_STATUS_LOCK:
+            SYNC_STATUS["connected"] = False
+            SYNC_STATUS["lastError"] = str(exc)
+        return None
+
+
+def _ensure_sync_worker():
+    global SYNC_WORKER_STARTED
+    with SYNC_WORKER_LOCK:
+        if SYNC_WORKER_STARTED:
+            return
+        SYNC_WORKER_STARTED = True
+    threading.Thread(target=_sync_worker_loop, daemon=True).start()
+
+
+def _sync_worker_loop():
+    while True:
+        method, endpoint, payload = SYNC_QUEUE.get()
+        try:
+            _sync_request(method, endpoint, payload, timeout=15.0)
+        finally:
+            SYNC_QUEUE.task_done()
+
+
+def enqueue_sync(method: str, endpoint: str, payload: dict | None = None):
+    if not SYNC_URL or not SYNC_TOKEN:
+        return
+    _ensure_sync_worker()
+    SYNC_QUEUE.put((method, endpoint, payload))
+
+
+def record_local_play(rel_path: str, title: str, duration_sec: int | None = None) -> dict:
+    clean_path = rel_path.lstrip("/")
+    now_iso = _utc_now_iso()
+    with HISTORY_LOCK:
+        prev = dict(MOVIE_PROGRESS.get(clean_path) or {})
+        play_count = int(prev.get("playCount") or 0) + 1
+        prog = {
+            "positionSec": float(prev.get("positionSec") or 0),
+            "durationSec": float(duration_sec) if duration_sec else prev.get("durationSec"),
+            "watched": bool(prev.get("watched", False)),
+            "playCount": play_count,
+            "lastPlayedAt": now_iso,
+            "device": DEVICE_NAME,
+        }
+        MOVIE_PROGRESS[clean_path] = prog
+        WATCH_HISTORY.insert(0, {
+            "path": clean_path,
+            "title": title,
+            "device": DEVICE_NAME,
+            "durationSec": duration_sec,
+            "positionSec": prog["positionSec"],
+            "playedAt": now_iso,
+        })
+        if len(WATCH_HISTORY) > 200:
+            del WATCH_HISTORY[200:]
+    save_history_cache()
+    enqueue_sync("POST", "/api/history/play", {
+        "path": clean_path,
+        "title": title,
+        "device": DEVICE_NAME,
+        "durationSec": duration_sec,
+    })
+    return prog
+
+
+def migrate_history_path(old_path: str, new_path: str):
+    clean_old = old_path.lstrip("/")
+    clean_new = new_path.lstrip("/")
+    changed = False
+    with HISTORY_LOCK:
+        if clean_old in MOVIE_PROGRESS:
+            MOVIE_PROGRESS[clean_new] = MOVIE_PROGRESS.pop(clean_old)
+            changed = True
+        for h in WATCH_HISTORY:
+            if h.get("path") == clean_old:
+                h["path"] = clean_new
+                changed = True
+    if changed:
+        save_history_cache()
+
+
+def remove_history_path(rel_path: str):
+    clean_path = rel_path.lstrip("/")
+    changed = False
+    with HISTORY_LOCK:
+        if clean_path in MOVIE_PROGRESS:
+            MOVIE_PROGRESS.pop(clean_path, None)
+            changed = True
+    if changed:
+        save_history_cache()
+
+
+def pull_cloud_state(bootstrap_if_empty: bool = False) -> tuple[bool, str | None]:
+    # Startup and a visible browser tab can both request a pull.
+    with SYNC_PULL_LOCK:
+        return _pull_cloud_state(bootstrap_if_empty)
+
+
+def _fetch_cloud_patch(revisions: dict) -> tuple[dict, dict] | None:
+    result = _sync_request("POST", "/api/sync/exchange", {"operations": [], "revisions": revisions}, timeout=15.0)
+    if not isinstance(result, dict) or not isinstance(result.get("state"), dict):
+        return None
+    state = result["state"]
+    partial = result.get("partial") is True
+    next_revisions = result.get("revisions") if partial else {}
+    if partial:
+        if not isinstance(next_revisions, dict) or any(
+            not isinstance(next_revisions.get(key), str) or not next_revisions[key].isdigit()
+            or (next_revisions[key] != revisions.get(key) and key not in state)
+            for key in SYNC_DOMAINS
+        ):
+            return None
+    elif any(key not in state for key in SYNC_DOMAINS):
+        return None
+    for key, value in state.items():
+        if key not in SYNC_DOMAINS or not isinstance(value, list if key == "history" else dict):
+            return None
+    if "library" in state and not isinstance(state["library"].get("files"), list):
+        return None
+    return state, next_revisions
+
+
+def _pull_cloud_state(bootstrap_if_empty: bool = False) -> tuple[bool, str | None]:
+    """Pull shared state from Railway sync backend and refresh local caches."""
+    global LIBRARY_CACHE, OVERRIDES, META_CACHE, POSTER_CACHE, WATCH_HISTORY, MOVIE_PROGRESS
+    global SYNC_REVISIONS
+    if not SYNC_URL or not SYNC_TOKEN:
+        return (False, "Cloud sync is not configured")
+
+    fetched = _fetch_cloud_patch(SYNC_REVISIONS)
+    if fetched is None:
+        return (False, get_sync_status().get("lastError") or "Failed to reach Railway sync server")
+    state, next_revisions = fetched
+
+    cloud_lib = state.get("library") if isinstance(state.get("library"), dict) else {}
+    cloud_files = cloud_lib.get("files") if isinstance(cloud_lib.get("files"), list) else []
+    cloud_overrides = state.get("overrides") if isinstance(state.get("overrides"), dict) else {}
+    cloud_meta = state.get("meta") if isinstance(state.get("meta"), dict) else {}
+    cloud_posters = state.get("posters") if isinstance(state.get("posters"), dict) else {}
+    cloud_progress = state.get("progress") if isinstance(state.get("progress"), dict) else {}
+    cloud_history = state.get("history") if isinstance(state.get("history"), list) else []
+
+    cloud_is_empty = (
+        not cloud_files
+        and not cloud_overrides
+        and not cloud_meta
+        and not cloud_posters
+        and not cloud_history
+        and not cloud_lib.get("syncedAt")
+    )
+
+    if bootstrap_if_empty and all(key in state for key in SYNC_DOMAINS) and cloud_is_empty:
+        with LIBRARY_LOCK:
+            local_lib = {
+                "remote": LIBRARY_CACHE.get("remote") or REMOTE,
+                "syncedAt": LIBRARY_CACHE.get("syncedAt"),
+                "seededFromMeta": bool(LIBRARY_CACHE.get("seededFromMeta", False)),
+                "space": LIBRARY_CACHE.get("space"),
+                "files": [dict(f) for f in (LIBRARY_CACHE.get("files") or [])],
+            }
+        with OVERRIDES_LOCK:
+            local_ov = dict(OVERRIDES)
+        with META_LOCK:
+            local_meta = {key: value for key, value in META_CACHE.items()
+                          if isinstance(value, dict) and not value.get("error")}
+        with POSTER_LOCK:
+            local_posters = dict(POSTER_CACHE)
+
+        if local_lib["files"] or local_ov or local_meta or local_posters:
+            boot = _sync_request("POST", "/api/sync/bootstrap", {
+                "library": local_lib,
+                "overrides": local_ov,
+                "meta": local_meta,
+                "posters": local_posters,
+            }, timeout=25.0)
+            if boot is not None:
+                refreshed = _fetch_cloud_patch({})
+                if refreshed is not None:
+                    state, next_revisions = refreshed
+                    cloud_lib = state.get("library") if isinstance(state.get("library"), dict) else {}
+                    cloud_files = cloud_lib.get("files") if isinstance(cloud_lib.get("files"), list) else []
+                    cloud_overrides = state.get("overrides") if isinstance(state.get("overrides"), dict) else {}
+                    cloud_meta = state.get("meta") if isinstance(state.get("meta"), dict) else {}
+                    cloud_posters = state.get("posters") if isinstance(state.get("posters"), dict) else {}
+                    cloud_progress = state.get("progress") if isinstance(state.get("progress"), dict) else {}
+                    cloud_history = state.get("history") if isinstance(state.get("history"), list) else []
+
+    if "library" in state:
+        normalized = []
+        for it in cloud_files:
+            norm = _normalize_library_item(it)
+            if norm:
+                normalized.append(norm)
+        with LIBRARY_LOCK:
+            LIBRARY_CACHE["remote"] = str(cloud_lib.get("remote") or REMOTE)
+            LIBRARY_CACHE["syncedAt"] = cloud_lib.get("syncedAt")
+            LIBRARY_CACHE["seededFromMeta"] = bool(cloud_lib.get("seededFromMeta", False))
+            if cloud_lib.get("space") is not None:
+                LIBRARY_CACHE["space"] = cloud_lib.get("space")
+            LIBRARY_CACHE["files"] = normalized
+        save_library_cache()
+
+    if "overrides" in state:
+        with OVERRIDES_LOCK:
+            OVERRIDES = dict(cloud_overrides)
+        save_overrides()
+
+    if cloud_meta:
+        with META_LOCK:
+            META_CACHE.update(cloud_meta)
+        save_meta_cache()
+
+    if cloud_posters:
+        with POSTER_LOCK:
+            POSTER_CACHE.update(cloud_posters)
+        save_poster_cache()
+
+    if "progress" in state or "history" in state:
+        with HISTORY_LOCK:
+            if "progress" in state:
+                MOVIE_PROGRESS = dict(cloud_progress)
+            if "history" in state:
+                WATCH_HISTORY = list(cloud_history)
+        save_history_cache()
+
+    SYNC_REVISIONS = next_revisions
+
+    return (True, None)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _normalize_library_item(item: dict) -> dict | None:
+    if not isinstance(item, dict):
+        return None
+    rel_path = str(item.get("Path") or item.get("path") or "").lstrip("/")
+    if not rel_path:
+        return None
+    name = str(item.get("Name") or item.get("name") or rel_path.rsplit("/", 1)[-1])
+    try:
+        size = int(item.get("Size") if "Size" in item else (item.get("size") or 0))
+    except Exception:
+        size = 0
+    mod_time = str(item.get("ModTime") or item.get("modTime") or "")
+    mime = str(item.get("MimeType") or item.get("mimeType") or "")
+    return {
+        "Path": rel_path,
+        "Name": name,
+        "Size": max(0, size),
+        "ModTime": mod_time,
+        "MimeType": mime,
+    }
+
+
+def save_library_cache():
+    path = get_library_cache_path()
+    tmp = path.with_suffix(".tmp")
+    try:
+        with LIBRARY_LOCK:
+            data = json.dumps(LIBRARY_CACHE, indent=2, ensure_ascii=False)
+        tmp.write_text(data, encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
+def load_library_cache():
+    global LIBRARY_CACHE
+    path = get_library_cache_path()
+    if path.exists():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                files = []
+                for it in (raw.get("files") or []):
+                    norm = _normalize_library_item(it)
+                    if norm:
+                        files.append(norm)
+                space = raw.get("space") if isinstance(raw.get("space"), dict) else None
+                LIBRARY_CACHE = {
+                    "version": 1,
+                    "remote": str(raw.get("remote") or REMOTE),
+                    "syncedAt": raw.get("syncedAt"),
+                    "seededFromMeta": bool(raw.get("seededFromMeta", False)),
+                    "space": space,
+                    "files": files,
+                }
+                return
+        except Exception:
+            pass
+
+    # Zero-read bootstrap: seed initial library cache from existing media-cache.json keys
+    seeded_by_path = {}
+    with META_LOCK:
+        meta_keys = list(META_CACHE.keys())
+    for key in meta_keys:
+        parts = key.rsplit("|", 2)
+        if len(parts) != 3:
+            continue
+        rel_path, size_str, mod_time = parts
+        if not rel_path:
+            continue
+        try:
+            size = int(size_str)
+        except Exception:
+            size = 0
+        prev = seeded_by_path.get(rel_path)
+        if prev is None or mod_time > prev["ModTime"]:
+            seeded_by_path[rel_path] = {
+                "Path": rel_path,
+                "Name": rel_path.rsplit("/", 1)[-1],
+                "Size": max(0, size),
+                "ModTime": mod_time,
+                "MimeType": "",
+            }
+
+    if seeded_by_path:
+        LIBRARY_CACHE = {
+            "version": 1,
+            "remote": REMOTE,
+            "syncedAt": None,
+            "seededFromMeta": True,
+            "space": None,
+            "files": sorted(seeded_by_path.values(), key=lambda x: x["Path"].lower()),
+        }
+        save_library_cache()
+
+
+def upsert_library_item(
+    rel_path: str,
+    size: int | None = None,
+    mod_time: str | None = None,
+    mime_type: str | None = None,
+) -> dict:
+    clean_path = rel_path.lstrip("/")
+    name = clean_path.rsplit("/", 1)[-1]
+    with LIBRARY_LOCK:
+        files = LIBRARY_CACHE.setdefault("files", [])
+        for existing in files:
+            if existing.get("Path") == clean_path:
+                existing["Name"] = name
+                if size is not None:
+                    existing["Size"] = max(0, int(size))
+                if mod_time is not None:
+                    existing["ModTime"] = str(mod_time)
+                if mime_type is not None:
+                    existing["MimeType"] = str(mime_type)
+                updated = dict(existing)
+                break
+        else:
+            updated = {
+                "Path": clean_path,
+                "Name": name,
+                "Size": max(0, int(size or 0)),
+                "ModTime": str(mod_time or _utc_now_iso()),
+                "MimeType": str(mime_type or ""),
+            }
+            files.append(updated)
+    save_library_cache()
+    enqueue_sync("POST", "/api/library/upsert", updated)
+    return updated
+
+
+def remove_library_item(rel_path: str) -> bool:
+    clean_path = rel_path.lstrip("/")
+    removed = False
+    with LIBRARY_LOCK:
+        files = LIBRARY_CACHE.get("files") or []
+        kept = [f for f in files if f.get("Path") != clean_path]
+        if len(kept) != len(files):
+            LIBRARY_CACHE["files"] = kept
+            removed = True
+    if removed:
+        save_library_cache()
+    return removed
+
+
+def rename_library_item(old_path: str, new_path: str):
+    clean_old = old_path.lstrip("/")
+    clean_new = new_path.lstrip("/")
+    new_name = clean_new.rsplit("/", 1)[-1]
+    changed = False
+    with LIBRARY_LOCK:
+        for item in (LIBRARY_CACHE.get("files") or []):
+            if item.get("Path") == clean_old:
+                item["Path"] = clean_new
+                item["Name"] = new_name
+                changed = True
+                break
+    if changed:
+        save_library_cache()
+
+
+def lookup_meta_cached(cache_key: str, rel_path: str, size: int) -> dict | None:
+    with META_LOCK:
+        exact = META_CACHE.get(cache_key)
+        if isinstance(exact, dict) and (not exact.get("error") or exact.get("retryAfter", 0) > time.time()):
+            return exact
+    return None
+
+
+def _is_video_item(path: str, size: int, mime: str) -> bool:
+    mime_l = (mime or "").lower()
+    return (
+        Path(path).suffix.lower() in VIDEO_EXTS
+        or mime_l.startswith("video/")
+        or (size >= 50 * 1024 * 1024 and mime_l in ("", "application/octet-stream"))
+    )
+
+
+def build_library_file_payload(item: dict) -> tuple[dict, bool]:
+    path = item.get("Path", "")
+    name = item.get("Name", path.rsplit("/", 1)[-1])
+    size = int(item.get("Size", 0) or 0)
+    mod_time = item.get("ModTime", "")
+    mime = item.get("MimeType") or ""
+    is_video = _is_video_item(path, size, mime)
+    cache_key = f"{path}|{size}|{mod_time}"
+    meta = lookup_meta_cached(cache_key, path, size)
+    with OVERRIDES_LOCK:
+        override = OVERRIDES.get(path)
+    archived = bool(isinstance(override, dict) and override.get("archived"))
+    with HISTORY_LOCK:
+        progress = dict(MOVIE_PROGRESS.get(path)) if path in MOVIE_PROGRESS else None
+    with META_LOCK:
+        probing = cache_key in META_INFLIGHT
+    poster_key, poster_url, poster_pending = resolve_movie_poster(path, name, is_video)
+    return (
+        {
+            "path": path,
+            "name": name,
+            "size": size,
+            "modTime": mod_time,
+            "isVideo": is_video,
+            "cacheKey": cache_key,
+            "meta": meta,
+            "override": override,
+            "archived": archived,
+            "progress": progress,
+            "probing": probing,
+            "posterKey": poster_key,
+            "poster": poster_url,
+            "posterPending": poster_pending,
+        },
+        poster_pending,
+    )
+
+
+def sync_library_from_drive() -> dict:
+    proc = subprocess.run(
+        ["rclone", "lsjson", "-R", "--files-only", "--fast-list", REMOTE],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+        creationflags=NO_WINDOW_FLAGS,
+    )
+    raw_items = json.loads(proc.stdout or "[]")
+    normalized = []
+    for raw in raw_items:
+        norm = _normalize_library_item(raw)
+        if norm:
+            normalized.append(norm)
+
+    space = None
+    try:
+        sp_proc = subprocess.run(
+            ["rclone", "about", DRIVE_REMOTE, "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=NO_WINDOW_FLAGS,
+        )
+        if sp_proc.returncode == 0 and sp_proc.stdout.strip():
+            parsed_sp = json.loads(sp_proc.stdout)
+            if isinstance(parsed_sp, dict):
+                space = parsed_sp
+    except Exception:
+        pass
+
+    now_iso = _utc_now_iso()
+    with LIBRARY_LOCK:
+        LIBRARY_CACHE["remote"] = REMOTE
+        LIBRARY_CACHE["syncedAt"] = now_iso
+        LIBRARY_CACHE["seededFromMeta"] = False
+        LIBRARY_CACHE["files"] = normalized
+        if space is not None:
+            LIBRARY_CACHE["space"] = space
+        snapshot = dict(LIBRARY_CACHE)
+    save_library_cache()
+    enqueue_sync("PUT", "/api/library", snapshot)
+    return snapshot
+
+
+def verify_remote_file(rel_path: str) -> tuple[str, dict | None, str | None]:
+    """Single-file existence check on Google Drive right before streaming."""
+    try:
+        proc = subprocess.run(
+            ["rclone", "lsjson", "--stat", f"{REMOTE}{rel_path}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=25,
+            creationflags=NO_WINDOW_FLAGS,
+        )
+    except subprocess.TimeoutExpired:
+        return ("error", None, "Timed out checking Google Drive")
+    except Exception as exc:
+        return ("error", None, str(exc))
+
+    if proc.returncode == 0 and proc.stdout.strip():
+        try:
+            info = json.loads(proc.stdout)
+        except Exception as exc:
+            return ("error", None, f"Unexpected rclone output: {exc}")
+        if isinstance(info, dict) and not info.get("IsDir"):
+            normalized = {
+                "Path": rel_path,
+                "Name": rel_path.rsplit("/", 1)[-1],
+                "Size": max(0, int(info.get("Size", 0) or 0)),
+                "ModTime": str(info.get("ModTime") or ""),
+                "MimeType": str(info.get("MimeType") or ""),
+            }
+            return ("ok", normalized, None)
+        return ("missing", None, "File not found on Google Drive — it may have been moved or deleted.")
+
+    err_text = (proc.stderr or proc.stdout or "").strip()
+    low = err_text.lower()
+    auth_or_net = any(
+        tok in low
+        for tok in ("token", "oauth", "invalid_grant", "unauthorized", "401", "403", "429", "rate limit", "timeout", "no such host", "connection refused")
+    )
+    is_missing = (not auth_or_net) and (
+        proc.returncode in (3, 4)
+        or any(tok in low for tok in ("object not found", "file not found", "directory not found", "not found", "doesn't exist", "does not exist"))
+    )
+    if is_missing:
+        return ("missing", None, "File not found on Google Drive — it may have been moved or deleted.")
+    return ("error", None, err_text or f"rclone check failed (exit code {proc.returncode})")
+
+
+def _normalize_playback_rel_path(rel_path: str):
+    clean = str(rel_path or "").replace("\\", "/").lstrip("/")
+    if not clean or clean.endswith("/") or "\x00" in clean:
+        return None
+    parts = clean.split("/")
+    if any(not p or p in (".", "..") for p in parts):
+        return None
+    return clean
+
+
+def register_playback_url(rel_path: str) -> str:
+    clean = _normalize_playback_rel_path(rel_path)
+    if not clean:
+        return ""
+    basename = clean.rsplit("/", 1)[-1]
+    encoded_name = encode_remote_path(basename)
+    with STREAM_LOCK:
+        token = STREAM_PATH_TO_TOKEN.get(clean)
+        if not token:
+            token = secrets.token_urlsafe(18)
+            STREAM_PATH_TO_TOKEN[clean] = token
+            STREAM_TOKEN_TO_TARGET[token] = (clean, encoded_name)
+        port = STREAM_PORT
+    return f"http://127.0.0.1:{port}/stream/{token}/{encoded_name}"
+
+
+def _revoke_playback_target_unlocked(rel_path: str):
+    clean = _normalize_playback_rel_path(rel_path)
+    if not clean:
+        return
+    token = STREAM_PATH_TO_TOKEN.pop(clean, None)
+    if token:
+        STREAM_TOKEN_TO_TARGET.pop(token, None)
+
+
+class _PlaybackProxyHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):
+        return
+
+    def _handle_stream(self, method: str):
+        global ACTIVE_PROXY_REQUESTS, LAST_STREAM_ACTIVITY
+        raw_path = self.path.split("?", 1)[0]
+        m = re.match(r"^/stream/([A-Za-z0-9_-]+)(?:/([^/]+))?$", raw_path)
+        if not m:
+            self.send_response(404)
+            self.send_header("Content-Length", "9")
+            self.end_headers()
+            if method != "HEAD":
+                self.wfile.write(b"Not Found")
+            return
+
+        token, req_name = m.group(1), m.group(2)
+        with STREAM_LOCK:
+            target = STREAM_TOKEN_TO_TARGET.get(token)
+            rcd_port = STREAM_RCD_PORT
+            rc_auth = STREAM_RC_AUTH
+            proc = RCLONE_SERVE_PROC
+
+        if not target:
+            self.send_response(404)
+            self.send_header("Content-Length", "9")
+            self.end_headers()
+            if method != "HEAD":
+                self.wfile.write(b"Not Found")
+            return
+
+        rel_path, encoded_name = target
+        if req_name is not None and req_name != encoded_name:
+            if urllib.parse.unquote(req_name) != urllib.parse.unquote(encoded_name):
+                self.send_response(404)
+                self.send_header("Content-Length", "9")
+                self.end_headers()
+                if method != "HEAD":
+                    self.wfile.write(b"Not Found")
+                return
+
+        if not rcd_port or not rc_auth or proc is None or proc.poll() is not None:
+            self.send_response(503)
+            self.send_header("Content-Length", "26")
+            self.end_headers()
+            if method != "HEAD":
+                self.wfile.write(b"Stream backend unavailable")
+            return
+
+        with STREAM_LOCK:
+            ACTIVE_PROXY_REQUESTS += 1
+            LAST_STREAM_ACTIVITY = time.monotonic()
+
+        conn = None
+        try:
+            headers = {"Authorization": rc_auth}
+            for h in ("Range", "If-Range", "If-Modified-Since", "If-None-Match"):
+                val = self.headers.get(h)
+                if val is not None:
+                    headers[h] = val
+
+            upstream_path = f"/[{REMOTE}]/{encode_remote_path(rel_path)}"
+            conn = http.client.HTTPConnection("127.0.0.1", rcd_port, timeout=30)
+            conn.request(method, upstream_path, headers=headers)
+            resp = conn.getresponse()
+
+            self.send_response(resp.status)
+            for h in (
+                "Content-Type",
+                "Content-Length",
+                "Content-Range",
+                "Accept-Ranges",
+                "Last-Modified",
+                "ETag",
+                "Cache-Control",
+                "Content-Disposition",
+            ):
+                val = resp.getheader(h)
+                if val is not None:
+                    self.send_header(h, val)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+            if method != "HEAD":
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception:
+            try:
+                self.send_response(502)
+                self.send_header("Content-Length", "11")
+                self.end_headers()
+                if method != "HEAD":
+                    self.wfile.write(b"Bad Gateway")
+            except Exception:
+                pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            with STREAM_LOCK:
+                ACTIVE_PROXY_REQUESTS = max(0, ACTIVE_PROXY_REQUESTS - 1)
+                LAST_STREAM_ACTIVITY = time.monotonic()
+
+    def do_GET(self):
+        self._handle_stream("GET")
+
+    def do_HEAD(self):
+        self._handle_stream("HEAD")
+
+    def _method_not_allowed(self):
+        self.send_response(405)
+        self.send_header("Allow", "GET, HEAD")
+        self.send_header("Content-Length", "18")
+        self.end_headers()
+        self.wfile.write(b"Method Not Allowed")
+
+    do_POST = _method_not_allowed
+    do_PUT = _method_not_allowed
+    do_DELETE = _method_not_allowed
+    do_PATCH = _method_not_allowed
+
+
+class _PlaybackProxyServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def is_stream_server_running() -> bool:
+    with STREAM_LOCK:
+        return (
+            RCLONE_SERVE_PROC is not None
+            and RCLONE_SERVE_PROC.poll() is None
+            and STREAM_PROXY_SERVER is not None
+        )
+
+
+def stop_stream_server():
+    global RCLONE_SERVE_PROC, RCLONE_SERVE_PID, STREAM_PROXY_SERVER, STREAM_PROXY_THREAD
+    global STREAM_RCD_PORT, STREAM_RC_ADDR, STREAM_RC_AUTH, STREAM_DIRTY
+    with STREAM_LOCK:
+        proc = RCLONE_SERVE_PROC
+        proxy = STREAM_PROXY_SERVER
+        RCLONE_SERVE_PROC = None
+        RCLONE_SERVE_PID = None
+        STREAM_PROXY_SERVER = None
+        STREAM_PROXY_THREAD = None
+        STREAM_RCD_PORT = 0
+        STREAM_RC_ADDR = None
+        STREAM_RC_AUTH = None
+        STREAM_DIRTY = False
+        STREAM_TOKEN_TO_TARGET.clear()
+        STREAM_PATH_TO_TOKEN.clear()
+    if proxy is not None:
+        try:
+            proxy.shutdown()
+            proxy.server_close()
+        except Exception:
+            pass
+    if proc is not None and proc.poll() is None:
+        _terminate_proc(proc)
+
+
+def _forget_stream_cache_unlocked():
+    if not STREAM_RC_ADDR or not STREAM_RC_AUTH:
+        return
+    try:
+        req = urllib.request.Request(
+            f"http://{STREAM_RC_ADDR}/fscache/clear",
+            data=b"{}",
+            method="POST",
+            headers={
+                "Authorization": STREAM_RC_AUTH,
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=2.0):
+            pass
+    except Exception:
+        pass
+
+
+def mark_stream_dirty(rel_path: str = ""):
+    global STREAM_DIRTY
+    with STREAM_LOCK:
+        if rel_path:
+            _revoke_playback_target_unlocked(rel_path)
+        if RCLONE_SERVE_PROC is not None and RCLONE_SERVE_PROC.poll() is None:
+            _forget_stream_cache_unlocked()
+            STREAM_DIRTY = True
+
+
+def ensure_stream_server(rel_path: str = "", idle_grace: float = 60.0) -> tuple[bool, str]:
+    global STREAM_PORT, RCLONE_SERVE_PROC, RCLONE_SERVE_PID, STREAM_PROXY_SERVER, STREAM_PROXY_THREAD
+    global STREAM_RCD_PORT, STREAM_RC_ADDR, STREAM_RC_AUTH, STREAM_DIRTY
+    global LAST_STREAM_ACTIVITY, STREAM_IDLE_GRACE
+
+    with STREAM_LOCK:
+        LAST_STREAM_ACTIVITY = time.monotonic()
+        running = (
+            RCLONE_SERVE_PROC is not None
+            and RCLONE_SERVE_PROC.poll() is None
+            and STREAM_PROXY_SERVER is not None
+        )
+        STREAM_IDLE_GRACE = max(STREAM_IDLE_GRACE, idle_grace) if running else idle_grace
+
+        if running:
+            if STREAM_DIRTY:
+                _forget_stream_cache_unlocked()
+                STREAM_DIRTY = False
+            return True, ""
+
+        rcd_port = find_free_port(0)
+        rcd_addr = f"127.0.0.1:{rcd_port}"
+        rc_user = "gwatch"
+        rc_pass = secrets.token_hex(24)
+        rc_auth = "Basic " + base64.b64encode(f"{rc_user}:{rc_pass}".encode("utf-8")).decode("ascii")
+
+        env = os.environ.copy()
+        env["RCLONE_RC_USER"] = rc_user
+        env["RCLONE_RC_PASS"] = rc_pass
+
+        proc = subprocess.Popen(
+            [
+                "rclone", "rcd", "--rc-serve",
+                "--rc-addr", rcd_addr,
+                "--buffer-size", "128M",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            creationflags=NO_WINDOW_FLAGS,
+        )
+
+        ready = False
+        for _ in range(100):
+            if proc.poll() is not None:
+                return False, "rclone rcd exited unexpectedly"
+            try:
+                with socket.create_connection(("127.0.0.1", rcd_port), timeout=0.2):
+                    ready = True
+                    break
+            except OSError:
+                time.sleep(0.1)
+
+        if not ready:
+            _terminate_proc(proc)
+            return False, "Timed out starting local rclone stream server"
+
+        try:
+            proxy_port = find_free_port(STREAM_PORT)
+            proxy = _PlaybackProxyServer(("127.0.0.1", proxy_port), _PlaybackProxyHandler)
+            proxy_port = proxy.server_address[1]
+            proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+            proxy_thread.start()
+        except Exception as exc:
+            _terminate_proc(proc)
+            return False, str(exc)
+
+        STREAM_PORT = proxy_port
+        STREAM_PROXY_SERVER = proxy
+        STREAM_PROXY_THREAD = proxy_thread
+        RCLONE_SERVE_PROC = proc
+        RCLONE_SERVE_PID = proc.pid
+        STREAM_RCD_PORT = rcd_port
+        STREAM_RC_ADDR = rcd_addr
+        STREAM_RC_AUTH = rc_auth
+        STREAM_DIRTY = False
+        LAST_STREAM_ACTIVITY = time.monotonic()
+        STREAM_IDLE_GRACE = idle_grace
+        print(f"[stream] Started on-demand rclone rcd playback proxy on http://127.0.0.1:{STREAM_PORT}", flush=True)
+        return True, ""
+
+
+def _stream_idle_watchdog():
+    global LAST_STREAM_ACTIVITY, STREAM_IDLE_GRACE
+    while not SHUTDOWN_EVENT.wait(5.0):
+        if not is_stream_server_running():
+            continue
+        with META_LOCK:
+            probing_active = bool(META_INFLIGHT)
+        if has_active_players() or has_active_stream_connections() or probing_active:
+            with STREAM_LOCK:
+                LAST_STREAM_ACTIVITY = time.monotonic()
+                STREAM_IDLE_GRACE = 60.0
+            continue
+        with STREAM_LOCK:
+            idle_for = time.monotonic() - LAST_STREAM_ACTIVITY
+            grace = STREAM_IDLE_GRACE
+        if idle_for >= grace:
+            stop_stream_server()
+            print("[stream] Stopped idle rclone serve (no active playback).", flush=True)
 
 
 def load_overrides():
@@ -95,6 +1134,35 @@ def save_overrides():
         pass
 
 
+def set_movie_archived(rel_path: str, archived: bool) -> dict | None:
+    clean_path = rel_path.lstrip("/")
+    with OVERRIDES_LOCK:
+        existing_ov = dict(OVERRIDES.get(clean_path) or {})
+        if archived:
+            existing_ov["archived"] = True
+        else:
+            existing_ov.pop("archived", None)
+        if existing_ov:
+            OVERRIDES[clean_path] = existing_ov
+        else:
+            OVERRIDES.pop(clean_path, None)
+        final_override = OVERRIDES.get(clean_path)
+    save_overrides()
+    enqueue_sync("PATCH", "/api/overrides", {"path": clean_path, "archived": archived})
+    return final_override
+
+
+def remove_override_path(rel_path: str):
+    clean_path = rel_path.lstrip("/")
+    changed = False
+    with OVERRIDES_LOCK:
+        if clean_path in OVERRIDES:
+            OVERRIDES.pop(clean_path, None)
+            changed = True
+    if changed:
+        save_overrides()
+
+
 def migrate_meta_cache_path(old_path: str, new_path: str):
     prefix = f"{old_path}|"
     changed = False
@@ -106,6 +1174,64 @@ def migrate_meta_cache_path(old_path: str, new_path: str):
                 changed = True
     if changed:
         save_meta_cache()
+
+
+def remove_meta_cache_path(rel_path: str):
+    prefix = f"{rel_path.lstrip('/')}|"
+    changed = False
+    with META_LOCK:
+        for key in list(META_CACHE.keys()):
+            if key.startswith(prefix):
+                META_CACHE.pop(key, None)
+                changed = True
+    if changed:
+        save_meta_cache()
+
+
+def delete_remote_movie(rel_path: str, permanent: bool = False) -> tuple[bool, bool, str | None]:
+    """Delete a movie from the encrypted remote via rclone deletefile and clean local caches."""
+    clean_path = rel_path.lstrip("/")
+    cmd = ["rclone", "deletefile", f"{REMOTE}{clean_path}"]
+    if permanent:
+        cmd.append("--drive-use-trash=false")
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            creationflags=NO_WINDOW_FLAGS,
+        )
+    except subprocess.TimeoutExpired:
+        return (False, False, "Timed out deleting file on Google Drive")
+    except Exception as exc:
+        return (False, False, str(exc))
+
+    already_missing = False
+    if proc.returncode != 0:
+        err_text = (proc.stderr or proc.stdout or "").strip()
+        low = err_text.lower()
+        auth_or_net = any(
+            tok in low
+            for tok in ("token", "oauth", "invalid_grant", "unauthorized", "401", "403", "429", "rate limit", "timeout", "no such host", "connection refused")
+        )
+        is_missing = (not auth_or_net) and (
+            proc.returncode in (3, 4)
+            or any(tok in low for tok in ("object not found", "file not found", "directory not found", "not found", "doesn't exist", "does not exist"))
+        )
+        if not is_missing:
+            return (False, False, err_text or f"rclone deletefile failed (exit code {proc.returncode})")
+        already_missing = True
+
+    remove_library_item(clean_path)
+    remove_meta_cache_path(clean_path)
+    remove_override_path(clean_path)
+    remove_history_path(clean_path)
+    mark_stream_dirty(clean_path)
+    enqueue_sync("POST", "/api/movies/delete", {"path": clean_path})
+    return (True, already_missing, None)
 
 
 def load_meta_cache():
@@ -484,6 +1610,7 @@ def poster_worker(poster_key: str, title: str, year: str):
         with POSTER_LOCK:
             POSTER_CACHE[poster_key] = result
         save_poster_cache()
+        enqueue_sync("POST", "/api/posters", {"posterKey": poster_key, "entry": result})
     except Exception:
         with POSTER_LOCK:
             POSTER_CACHE[poster_key] = {"posterUrl": None, "ts": int(time.time())}
@@ -648,7 +1775,27 @@ PROBE_SEM = threading.Semaphore(5)
 def probe_movie_worker(cache_key: str, rel_path: str):
     try:
         with PROBE_SEM:
-            url = f"http://127.0.0.1:{STREAM_PORT}/{encode_remote_path(rel_path)}"
+            # Another pull/probe may have filled the cache while this request waited.
+            if lookup_meta_cached(cache_key, rel_path, 0) is not None:
+                return
+            if SYNC_URL and SYNC_TOKEN:
+                result = _sync_request("GET", "/api/meta/lookup?" + urllib.parse.urlencode({"cacheKey": cache_key}), timeout=5.0)
+                if lookup_meta_cached(cache_key, rel_path, 0) is not None:
+                    return
+                if not isinstance(result, dict) or "meta" not in result or (
+                    result["meta"] is not None and not isinstance(result["meta"], dict)
+                ):
+                    # Offline/old servers are not evidence that we need to read the movie.
+                    with META_LOCK:
+                        META_CACHE[cache_key] = {"error": True, "retryAfter": time.time() + 60}
+                    save_meta_cache()
+                    return
+                if isinstance(result["meta"], dict) and not result["meta"].get("error"):
+                    with META_LOCK:
+                        META_CACHE[cache_key] = result["meta"]
+                    save_meta_cache()
+                    return
+            url = register_playback_url(rel_path)
             proc = subprocess.run(
                 [
                     FFPROBE_BIN,
@@ -670,13 +1817,16 @@ def probe_movie_worker(cache_key: str, rel_path: str):
             if proc.returncode == 0 and proc.stdout.strip():
                 meta = parse_ffprobe_data(json.loads(proc.stdout))
             else:
-                meta = {"error": True}
+                meta = {"error": True, "retryAfter": time.time() + 3600}
             with META_LOCK:
                 META_CACHE[cache_key] = meta
             save_meta_cache()
+            if not meta.get("error"):
+                enqueue_sync("POST", "/api/meta", {"cacheKey": cache_key, "path": rel_path, "meta": meta})
     except Exception:
         with META_LOCK:
-            META_CACHE[cache_key] = {"error": True}
+            META_CACHE[cache_key] = {"error": True, "retryAfter": time.time() + 3600}
+        save_meta_cache()
     finally:
         with META_LOCK:
             META_INFLIGHT.discard(cache_key)
@@ -685,8 +1835,10 @@ def probe_movie_worker(cache_key: str, rel_path: str):
 def schedule_probe(cache_key: str, rel_path: str):
     if not FFPROBE_BIN:
         return
+    if lookup_meta_cached(cache_key, rel_path, 0) is not None:
+        return
     with META_LOCK:
-        if cache_key in META_CACHE or cache_key in META_INFLIGHT:
+        if cache_key in META_INFLIGHT:
             return
         META_INFLIGHT.add(cache_key)
     threading.Thread(target=probe_movie_worker, args=(cache_key, rel_path), daemon=True).start()
@@ -774,6 +1926,111 @@ def stop_all_jobs():
                 job["status"] = "cancelled"
     for proc in procs:
         _terminate_proc(proc)
+
+
+def register_player_proc(proc: subprocess.Popen):
+    with PLAYER_LOCK:
+        PLAYER_PROCS[:] = [p for p in PLAYER_PROCS if p.poll() is None]
+        PLAYER_PROCS.append(proc)
+
+
+def has_active_jobs() -> bool:
+    with JOBS_LOCK:
+        if any(p.poll() is None for p in JOB_PROCS.values()):
+            return True
+        return any(j.get("status") in ("queued", "running") for j in JOBS.values())
+
+
+def has_active_players() -> bool:
+    with PLAYER_LOCK:
+        PLAYER_PROCS[:] = [p for p in PLAYER_PROCS if p.poll() is None]
+        return bool(PLAYER_PROCS)
+
+
+def has_active_stream_connections() -> bool:
+    if not STREAM_PORT or not is_stream_server_running():
+        return False
+    target = f"127.0.0.1:{STREAM_PORT}"
+    try:
+        if os.name == "nt":
+            res = subprocess.run(
+                ["netstat", "-ano", "-p", "TCP"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=3,
+                creationflags=NO_WINDOW_FLAGS,
+            )
+            for line in res.stdout.splitlines():
+                parts = line.split()
+                if len(parts) >= 4 and parts[1] == target and parts[3].upper() == "ESTABLISHED":
+                    return True
+            return False
+        if shutil.which("lsof"):
+            res = subprocess.run(
+                ["lsof", "-nP", f"-iTCP:{STREAM_PORT}", "-sTCP:ESTABLISHED"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            return res.returncode == 0 and bool(res.stdout.strip())
+    except Exception:
+        pass
+    return False
+
+
+def has_active_work() -> bool:
+    return has_active_jobs() or has_active_players() or has_active_stream_connections()
+
+
+def _unregister_client_id(client_id: str):
+    global LAST_CLIENT_DISCONNECT
+    with CLIENTS_LOCK:
+        to_remove = [cid for cid, owner in ACTIVE_CLIENTS.items() if owner == client_id]
+        for cid in to_remove:
+            ACTIVE_CLIENTS.pop(cid, None)
+        if to_remove and not ACTIVE_CLIENTS:
+            LAST_CLIENT_DISCONNECT = time.monotonic()
+
+
+def touch_client_activity():
+    global LAST_CLIENT_DISCONNECT
+    with CLIENTS_LOCK:
+        if HAD_CLIENT and not ACTIVE_CLIENTS:
+            LAST_CLIENT_DISCONNECT = time.monotonic()
+
+
+def request_shutdown():
+    if SHUTDOWN_EVENT.is_set():
+        return
+    SHUTDOWN_EVENT.set()
+    srv = SERVER_REF
+    if srv is not None:
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+
+def _auto_shutdown_watchdog(grace_seconds: float):
+    global LAST_CLIENT_DISCONNECT
+    if grace_seconds <= 0:
+        return
+    while not SHUTDOWN_EVENT.wait(1.0):
+        with CLIENTS_LOCK:
+            had_client = HAD_CLIENT
+            client_count = len(ACTIVE_CLIENTS)
+            disconnected_at = LAST_CLIENT_DISCONNECT
+        if not had_client or client_count > 0:
+            continue
+        if (time.monotonic() - disconnected_at) < grace_seconds:
+            continue
+        if has_active_work():
+            with CLIENTS_LOCK:
+                if not ACTIVE_CLIENTS:
+                    LAST_CLIENT_DISCONNECT = time.monotonic()
+            continue
+        print("\nAll UI windows closed and no active playback/transfers — shutting down.", flush=True)
+        request_shutdown()
+        return
 
 
 TRANSFER_SUBCMDS = {"copyurl", "copy", "copyto", "move", "sync"}
@@ -1202,10 +2459,16 @@ def run_copyurl_job(job_id: str, url: str, filename: str, dest: str, cookie: str
 
         assert proc.stdout is not None
         block = []
+        copied_name = filename
         for line in proc.stdout:
             line = line.rstrip()
             if not line:
                 continue
+            copied_m = re.search(r"INFO\s+:\s+(.+?):\s+Copied\b", line)
+            if copied_m:
+                cand_name = copied_m.group(1).strip()
+                if cand_name:
+                    copied_name = cand_name
             with JOBS_LOCK:
                 if job_id not in JOBS or JOBS[job_id]["status"] == "cancelled":
                     break
@@ -1224,11 +2487,25 @@ def run_copyurl_job(job_id: str, url: str, filename: str, dest: str, cookie: str
                         JOBS[job_id]["log"] = "\n".join(block)
 
         code = proc.wait()
+        final_name = copied_name
+        final_size = 0
         with JOBS_LOCK:
             job = JOBS.get(job_id)
             if job and job["status"] != "cancelled":
                 job["status"] = "done" if code == 0 else "error"
                 job["exitCode"] = code
+                if not final_name and job.get("filename"):
+                    final_name = str(job["filename"]).strip()
+                st = job.get("stats") or {}
+                final_size = int(st.get("totalBytes") or st.get("bytes") or 0)
+        if code == 0 and final_name:
+            clean_dir = dest.strip("/\\") if dest else ""
+            rel_path = f"{clean_dir}/{final_name.lstrip('/')}" if clean_dir else final_name.lstrip("/")
+            mod_time = _utc_now_iso()
+            upsert_library_item(rel_path, size=final_size if final_size > 0 else None, mod_time=mod_time)
+            mark_stream_dirty(rel_path)
+            if _is_video_item(rel_path, final_size, ""):
+                schedule_probe(f"{rel_path}|{final_size}|{mod_time}", rel_path)
     except Exception as exc:
         with JOBS_LOCK:
             job = JOBS.get(job_id)
@@ -1246,26 +2523,66 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>gwatch — Encrypted Movie Library</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2312141e'/%3E%3Crect x='1' y='1' width='30' height='30' rx='7' fill='none' stroke='%236366f1' stroke-opacity='0.45' stroke-width='1.5'/%3E%3Cpath d='M12.5 10.2l10 5.8-10 5.8V10.2z' fill='%23818cf8'/%3E%3C/svg%3E" />
+<meta name="theme-color" content="#000000" />
+<title>GWatch</title>
+<link rel="icon" type="image/png" sizes="512x512" href="/icon.png?v=2" />
+<link rel="icon" type="image/x-icon" href="/favicon.ico?v=2" />
+<link rel="apple-touch-icon" href="/icon.png?v=2" />
+<script>
+(function () {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("app") !== "1") return;
+    const reqW = parseInt(params.get("w") || "", 10);
+    const reqH = parseInt(params.get("h") || "", 10);
+    const hasCustom = (Number.isFinite(reqW) && reqW > 0) || (Number.isFinite(reqH) && reqH > 0);
+    window.history.replaceState(null, "", (window.location.pathname || "/") + (window.location.hash || ""));
+    if (!hasCustom && localStorage.getItem("gwatch.windowSized") === "1") return;
+    const applyDefaultBounds = () => {
+      if (!(window.outerWidth > 0 && window.outerHeight > 0)) return;
+      const aw = screen.availWidth || 1280;
+      const ah = screen.availHeight || 860;
+      const al = screen.availLeft || 0;
+      const at = screen.availTop || 0;
+      const desiredW = Number.isFinite(reqW) && reqW > 0 ? reqW : 1280;
+      const desiredH = Number.isFinite(reqH) && reqH > 0 ? reqH : 860;
+      const tw = Math.min(desiredW, Math.floor(aw * 0.90));
+      const th = Math.min(desiredH, Math.floor(ah * 0.88));
+      if (Math.abs(window.outerWidth - tw) > 60 || Math.abs(window.outerHeight - th) > 60) {
+        window.resizeTo(tw, th);
+        window.moveTo(al + Math.floor((aw - tw) / 2), at + Math.floor((ah - th) / 2));
+      }
+      if (!hasCustom) {
+        localStorage.setItem("gwatch.windowSized", "1");
+      }
+    };
+    if (window.outerWidth > 0 && window.outerHeight > 0) {
+      applyDefaultBounds();
+    } else {
+      window.addEventListener("load", applyDefaultBounds, { once: true });
+    }
+  } catch {}
+})();
+</script>
 <style>
   :root {
-    --bg: #090a0f;
-    --surface: #101219;
-    --surface-2: #151822;
-    --surface-hover: #171b26;
-    --surface-active: #1c2130;
+    --bg: #000000;
+    --surface: #0e0e0e;
+    --surface-2: #141414;
+    --surface-hover: #1a1a1a;
+    --surface-active: #202020;
     --border: rgba(255, 255, 255, 0.075);
     --border-strong: rgba(255, 255, 255, 0.14);
     --divider: rgba(255, 255, 255, 0.055);
-    --text: #f3f5fa;
-    --text-2: #a5aec2;
-    --muted: #6e778c;
-    --accent: #6366f1;
-    --accent-hover: #5558ea;
-    --accent-soft: rgba(99, 102, 241, 0.14);
-    --accent-border: rgba(99, 102, 241, 0.28);
-    --accent-text: #a5b4fc;
+    --text: #f3f3f3;
+    --text-2: #a8a8a8;
+    --muted: #808080;
+    --accent: #ededed;
+    --accent-hover: #d4d4d4;
+    --accent-soft: rgba(255, 255, 255, 0.08);
+    --accent-border: rgba(255, 255, 255, 0.24);
+    --accent-text: #dedede;
+    --on-accent: #111111;
     --green: #34d399;
     --yellow: #fbbf24;
     --red: #f87171;
@@ -1287,9 +2604,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    background:
-      radial-gradient(ellipse 75% 320px at 50% -90px, rgba(99, 102, 241, 0.11), transparent 72%),
-      var(--bg);
+    background: var(--bg);
     color: var(--text);
     line-height: 1.5;
   }
@@ -1302,7 +2617,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .container.view-grid {
-    max-width: 1120px;
+    max-width: 1440px;
   }
 
   /* Header */
@@ -1323,16 +2638,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .brand-mark {
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
-    background: linear-gradient(155deg, rgba(99, 102, 241, 0.22), rgba(139, 92, 246, 0.08));
-    border: 1px solid rgba(129, 140, 248, 0.28);
+    width: 38px;
+    height: 38px;
     display: grid;
     place-items: center;
-    color: #a5b4fc;
     flex-shrink: 0;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  .brand-mark img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.55));
   }
 
   .brand-text {
@@ -1371,7 +2689,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
     height: 6px;
     border-radius: 50%;
     background: var(--green);
-    box-shadow: 0 0 8px rgba(52, 211, 153, 0.65);
     flex-shrink: 0;
   }
 
@@ -1418,15 +2735,15 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .btn-primary {
     background: var(--accent);
-    border-color: rgba(129, 140, 248, 0.45);
-    color: #fff;
+    border-color: var(--accent);
+    color: var(--on-accent);
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.16);
   }
 
   .btn-primary:hover {
     background: var(--accent-hover);
-    border-color: rgba(165, 180, 252, 0.55);
-    color: #fff;
+    border-color: var(--accent-hover);
+    color: var(--on-accent);
   }
 
   .btn-danger {
@@ -1440,6 +2757,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
     background: #b91c1c;
     border-color: rgba(252, 165, 165, 0.55);
     color: #fff;
+  }
+
+  .btn-quit:hover {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(248, 113, 113, 0.35);
+    color: #fca5a5;
   }
 
   .confirm-target {
@@ -1496,6 +2819,30 @@ HTML_PAGE = r"""<!DOCTYPE html>
     border-color: rgba(52, 211, 153, 0.25);
   }
 
+  .btn-icon-danger:hover {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(248, 113, 113, 0.35);
+    color: #fca5a5;
+  }
+
+  .confirm-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    font-size: 12.5px;
+    color: var(--text-2);
+    cursor: pointer;
+    user-select: none;
+    line-height: 1.4;
+  }
+
+  .confirm-check input {
+    margin-top: 2px;
+    accent-color: #dc2626;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
   .job-pill-count {
     display: inline-flex;
     align-items: center;
@@ -1505,7 +2852,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     padding: 0 5px;
     border-radius: 999px;
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
     font-size: 10.5px;
     font-weight: 650;
     font-variant-numeric: tabular-nums;
@@ -1671,7 +3018,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(5, 6, 10, 0.72);
+    background: rgba(0, 0, 0, 0.72);
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
     display: flex;
@@ -1692,7 +3039,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .modal {
     width: 100%;
     max-width: 560px;
-    background: #12151e;
+    background: var(--surface-2);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-lg);
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
@@ -1777,7 +3124,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .raw-input-wrap:focus-within {
     border-color: var(--accent);
-    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.12);
   }
 
   .raw-folder-prefix {
@@ -1863,10 +3210,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
     transition: border-color 0.14s ease, box-shadow 0.14s ease;
   }
 
-  .field input::placeholder { color: #4d5569; }
+  .field input::placeholder { color: var(--muted); }
   .field input:focus {
     border-color: var(--accent);
-    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.12);
   }
 
   .jobs-list {
@@ -1885,6 +3232,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
     padding: 10px 12px;
     font-size: 12px;
   }
+.has-transfer-thumbnail { position: relative; padding-left: 72px; min-height: 100px; }
+.transfer-thumbnail { position: absolute; left: 12px; top: 10px; width: 48px; height: 72px; border-radius: 5px; overflow: hidden; background: var(--surface-2); }
+.transfer-thumbnail img { width: 100%; height: 100%; object-fit: cover; }
+
 
   .job-head {
     display: flex;
@@ -1921,7 +3272,38 @@ HTML_PAGE = r"""<!DOCTYPE html>
     letter-spacing: 0.04em;
   }
 
-  .job-status.running { color: var(--yellow); }
+  .job-status.running {
+  text-transform: none;
+  color: #60a5fa;
+  background: linear-gradient(110deg, #60a5fa 35%, #bfdbfe 48%, #eff6ff 50%, #bfdbfe 52%, #60a5fa 65%);
+  background-size: 300% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: running-shimmer 2.4s linear infinite;
+}
+.job-status.running { gap: 0; }
+.upload-dots { display: inline-flex; width: 0.9em; }
+.upload-dots span:nth-child(2) { animation: upload-dot-two 2s step-end infinite; }
+.upload-dots span:nth-child(3) { animation: upload-dot-three 2s step-end infinite; }
+@keyframes upload-dot-two {
+  0%, 80%, 100% { opacity: 0; }
+  20%, 60% { opacity: 1; }
+}
+@keyframes upload-dot-three {
+  0%, 60%, 100% { opacity: 0; }
+  40% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .upload-dots span { animation: none; }
+}
+@keyframes running-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .job-status.running { animation: none; background: none; -webkit-text-fill-color: currentColor; }
+}
   .job-status.queued { color: var(--accent-text); }
   .job-status.done { color: var(--green); }
   .job-status.error { color: var(--red); }
@@ -1951,6 +3333,20 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .btn-stop:disabled { opacity: 0.5; pointer-events: none; }
+.btn-stop.transfer-stop {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  border-color: transparent;
+  background: transparent;
+  color: #b87c7c;
+}
+.btn-stop.transfer-stop:hover {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.06);
+}
+
 
   .job-ext-pill {
     font-size: 10px;
@@ -1959,9 +3355,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
     text-transform: uppercase;
     padding: 1px 6px;
     border-radius: 5px;
-    background: rgba(56, 189, 248, 0.12);
-    border: 1px solid rgba(56, 189, 248, 0.25);
-    color: #7dd3fc;
+    background: var(--accent-soft);
+    border: 1px solid var(--border-strong);
+    color: var(--text-2);
     flex-shrink: 0;
   }
 
@@ -1978,6 +3374,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .transfers-box.visible { display: block; }
 
   .live-bar-head {
+  cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -2016,7 +3413,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
     height: 7px;
     border-radius: 50%;
     background: var(--yellow);
-    box-shadow: 0 0 8px rgba(251, 191, 36, 0.65);
     animation: pulse 1.3s ease-in-out infinite;
     flex-shrink: 0;
   }
@@ -2072,13 +3468,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .job-progress-fill {
     height: 100%;
     border-radius: 999px;
-    background: linear-gradient(90deg, #6366f1, #8b5cf6);
+    background: var(--accent);
     transition: width 0.5s ease;
   }
 
   .job-progress-fill.indeterminate {
     width: 34%;
-    background: linear-gradient(90deg, transparent, rgba(129, 140, 248, 0.85), transparent);
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.85), transparent);
     animation: slideBar 1.8s ease-in-out infinite;
   }
 
@@ -2111,7 +3507,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .job-speed {
-    color: var(--green);
+    color: var(--text);
     font-weight: 600;
   }
 
@@ -2122,7 +3518,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .job-subnote {
     margin-top: 5px;
     font-size: 11px;
-    color: #555e74;
+    color: var(--muted);
   }
 
   /* Search & Filter Bar */
@@ -2154,11 +3550,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
     transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
   }
 
-  .search-wrap input::placeholder { color: #545d73; }
+  .search-wrap input::placeholder { color: var(--muted); }
   .search-wrap input:focus {
     background: var(--surface-2);
-    border-color: rgba(129, 140, 248, 0.5);
-    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.14);
+    border-color: var(--accent-border);
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.12);
   }
 
   .search-right {
@@ -2256,6 +3652,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .chip.active .chip-count { color: var(--text-2); }
 
+  .chip-divider {
+    width: 1px;
+    height: 14px;
+    background: var(--border-strong);
+    margin: 0 2px;
+  }
+
   .meta-controls {
     display: flex;
     align-items: center;
@@ -2300,7 +3703,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     padding: 3px 22px 3px 8px;
     cursor: pointer;
     outline: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b95b0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a8a8a8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 6px center;
     transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
@@ -2313,7 +3716,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .sort-select:focus-visible { border-color: var(--accent-border); }
-  .sort-select option { background: #141720; color: var(--text); }
+  .sort-select option { background: var(--surface-2); color: var(--text); }
 
   /* View Mode Segmented Toggle */
   .view-toggle {
@@ -2366,8 +3769,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
     border-radius: 0;
     overflow: visible;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
-    gap: 18px 16px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
+    gap: 24px 18px;
   }
 
   .movie-sheet.is-grid > .empty {
@@ -2405,7 +3808,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
     display: grid;
     place-items: center;
-    color: #4b546b;
+    color: var(--muted);
   }
 
   .movie-thumb img {
@@ -2436,10 +3839,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
     height: 100%;
     padding: 8px;
     text-align: center;
-    color: #555f78;
-    background:
-      radial-gradient(circle at 50% 25%, rgba(99, 102, 241, 0.12), transparent 68%),
-      linear-gradient(160deg, #151925, #0e1018);
+    color: var(--muted);
+    background: var(--surface-2);
   }
 
   .poster-fallback-title {
@@ -2469,7 +3870,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     aspect-ratio: 2 / 3;
     border-radius: 11px;
     overflow: hidden;
-    background: #12151f;
+    background: var(--surface-2);
     border: 1px solid var(--border);
     box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
     transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
@@ -2483,7 +3884,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .movie-card.selected .card-poster {
     border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.45), 0 12px 28px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.24), 0 12px 28px rgba(0, 0, 0, 0.5);
   }
 
   .card-poster img {
@@ -2519,35 +3920,33 @@ HTML_PAGE = r"""<!DOCTYPE html>
     font-size: 10px;
     font-weight: 650;
     letter-spacing: 0.02em;
-    background: rgba(9, 10, 15, 0.76);
+    background: rgba(0, 0, 0, 0.76);
     border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #e5e7eb;
+    color: var(--text);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
   }
 
-  .card-pill.uhd {
-    background: rgba(49, 46, 129, 0.78);
-    border-color: rgba(129, 140, 248, 0.45);
-    color: #e0e7ff;
+  .card-badges .card-pill[title] {
+    pointer-events: auto;
   }
 
-  .card-pill.dv {
-    background: rgba(88, 28, 135, 0.78);
-    border-color: rgba(192, 132, 252, 0.45);
-    color: #f3e8ff;
+  .card-pill.missing {
+    background: rgba(153, 27, 27, 0.85);
+    border-color: rgba(248, 113, 113, 0.55);
+    color: #fee2e2;
   }
 
-  .card-pill.hdr {
-    background: rgba(120, 53, 15, 0.78);
+  .card-pill.archived {
+    background: rgba(120, 53, 15, 0.82);
     border-color: rgba(251, 191, 36, 0.45);
-    color: #fef3c7;
+    color: #fde68a;
   }
 
   .card-scrim {
     position: absolute;
     inset: 0;
-    background: linear-gradient(180deg, rgba(9, 10, 15, 0.45) 0%, rgba(9, 10, 15, 0.15) 45%, rgba(9, 10, 15, 0.78) 100%);
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0.45) 0%, rgba(0, 0, 0, 0.15) 45%, rgba(0, 0, 0, 0.78) 100%);
     opacity: 0;
     transition: opacity 0.16s ease;
     display: flex;
@@ -2567,9 +3966,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
     width: 48px;
     height: 48px;
     border-radius: 999px;
-    border: 1px solid rgba(199, 210, 254, 0.5);
-    background: rgba(99, 102, 241, 0.92);
-    color: #fff;
+    border: 1px solid var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -2589,48 +3988,58 @@ HTML_PAGE = r"""<!DOCTYPE html>
     pointer-events: none;
   }
 
-  .card-top-actions {
-    position: absolute;
-    top: 7px;
-    right: 7px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    z-index: 4;
-  }
-
-  .card-action-btn {
-    width: 28px;
-    height: 28px;
-    border-radius: 7px;
+  .movie-context-menu {
+    position: fixed;
+    z-index: 1000;
+    width: 244px;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+    padding: 5px;
     border: 1px solid rgba(255, 255, 255, 0.14);
-    background: rgba(9, 10, 15, 0.76);
-    color: var(--text-2);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    display: inline-flex;
+    border-radius: 11px;
+    background: rgba(24, 24, 24, 0.98);
+    color: var(--text);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  }
+
+  .movie-menu-item {
+    display: flex;
     align-items: center;
-    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 36px;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
     cursor: pointer;
-    padding: 0;
-    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
   }
 
-  .card-action-btn:hover {
-    background: rgba(23, 27, 38, 0.96);
-    border-color: rgba(255, 255, 255, 0.28);
-    color: #fff;
-  }
+  .movie-menu-item svg { width: 16px; height: 16px; flex-shrink: 0; }
+  .movie-menu-item:hover,
+  .movie-menu-item:focus-visible { background: rgba(255, 255, 255, 0.09); outline: none; }
+  .movie-menu-item.danger { color: #fca5a5; }
+  .movie-menu-item.danger:hover,
+  .movie-menu-item.danger:focus-visible { background: rgba(239, 68, 68, 0.16); }
+  .movie-menu-item[data-context-action="archive"] { margin-top: 4px; }
 
-  .card-action-btn.copied {
-    color: var(--green);
-    border-color: rgba(52, 211, 153, 0.4);
-  }
+
+  .movie-details-dialog { width: min(680px, calc(100vw - 48px)); max-height: calc(100vh - 64px); box-sizing: border-box; padding: 28px; border: 1px solid var(--divider); border-radius: 18px; background: #141414; color: var(--text); box-shadow: 0 24px 90px #0009; overflow-y: auto; }
+  .movie-details-dialog::backdrop { background: #0009; backdrop-filter: blur(5px); }
+  .movie-details-dialog h2 { margin: 0; font-size: 22px; overflow-wrap: anywhere; }
+  .movie-details-dialog .card-details-head { gap: 20px; padding-bottom: 18px; }
+  .movie-details-dialog .card-details-field { margin-top: 22px; gap: 8px; }
+  .movie-details-dialog .details-v { overflow-wrap: anywhere; white-space: normal; font-size: 14px; line-height: 1.6; }
 
   .card-details-overlay {
     position: absolute;
     inset: 0;
-    background: rgba(11, 13, 20, 0.95);
+    background: rgba(14, 14, 14, 0.95);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
     z-index: 5;
@@ -2776,7 +4185,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .poster-choice.active {
     border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.28);
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.18);
   }
 
   .poster-choice img {
@@ -2784,7 +4193,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     aspect-ratio: 2 / 3;
     object-fit: cover;
     display: block;
-    background: #141720;
+    background: var(--surface-2);
   }
 
   .poster-choice-meta {
@@ -2889,35 +4298,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
     white-space: nowrap;
   }
 
-  .badge.uhd {
-    background: rgba(99, 102, 241, 0.14);
-    border-color: rgba(129, 140, 248, 0.25);
-    color: #c7d2fe;
-  }
-
-  .badge.dv {
-    background: rgba(168, 85, 247, 0.14);
-    border-color: rgba(192, 132, 252, 0.24);
-    color: #e9d5ff;
-  }
-
-  .badge.hdr {
-    background: rgba(245, 158, 11, 0.13);
-    border-color: rgba(251, 191, 36, 0.24);
-    color: #fde68a;
-  }
-
   .badge.sdr {
     background: transparent;
     border-color: rgba(255, 255, 255, 0.06);
     color: var(--muted);
     font-weight: 500;
-  }
-
-  .badge.audio {
-    background: rgba(16, 185, 129, 0.11);
-    border-color: rgba(52, 211, 153, 0.2);
-    color: #a7f3d0;
   }
 
   .badge.codec {
@@ -2934,6 +4319,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
     color: var(--muted);
     font-weight: 450;
     gap: 5px;
+  }
+
+  .badge.missing {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(248, 113, 113, 0.35);
+    color: #fca5a5;
+  }
+
+  .badge.archived {
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(251, 191, 36, 0.28);
+    color: #fde68a;
   }
 
   .pulse-dot {
@@ -3006,9 +4403,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .btn-play:hover,
   .btn-play:focus-visible {
     background: var(--accent);
-    border-color: rgba(165, 180, 252, 0.45);
-    color: #fff;
-    box-shadow: 0 2px 10px rgba(99, 102, 241, 0.28);
+    border-color: var(--accent);
+    color: var(--on-accent);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
   }
 
   .btn-play:hover {
@@ -3061,7 +4458,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .container { padding: 20px 14px 48px; }
     .movie-row-main { padding: 10px 12px; gap: 10px; }
     .movie-thumb { width: 34px; height: 51px; }
-    .movie-sheet.is-grid { grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 14px 11px; }
+    .movie-sheet.is-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 136px), 1fr)); gap: 18px 11px; }
     .movie-numbers { display: none; }
     .movie-inline-stats { display: block; width: 100%; margin-top: 2px; }
     .movie-actions { gap: 2px; }
@@ -3158,7 +4555,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .endpoint-info {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 11px;
-    color: #555e74;
+    color: var(--muted);
   }
 
   /* Toast */
@@ -3167,7 +4564,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     bottom: 22px;
     left: 50%;
     transform: translate(-50%, 10px);
-    background: #171b26;
+    background: var(--surface-hover);
     border: 1px solid var(--border-strong);
     color: var(--text);
     padding: 9px 15px;
@@ -3203,11 +4600,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
 </style>
 </head>
 <body>
-<div class="container">
+<div class="container view-grid">
   <header>
     <div class="brand">
       <div class="brand-mark" aria-hidden="true">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>
+        <img src="/icon.png?v=2" alt="" width="38" height="38" />
       </div>
       <div class="brand-text">
         <h1>gwatch</h1>
@@ -3222,9 +4619,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
         <span>Add URL</span>
       </button>
-      <button class="btn" id="refreshBtn" type="button" title="Refresh library">
+      <button class="btn" id="refreshBtn" type="button" title="Sync file list &amp; Drive space from Google Drive">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
-        <span>Refresh</span>
+        <span>Sync Drive</span>
+      </button>
+      <button class="btn btn-quit" id="quitBtn" type="button" title="Quit gwatch server and stop local stream">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+        <span>Quit</span>
       </button>
     </div>
   </header>
@@ -3239,9 +4640,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
       <div class="live-bar-actions">
         <button class="btn" id="liveBarToggleBtn" type="button" style="height:24px; padding:0 9px; font-size:11px;">Details</button>
-        <button class="btn-stop" id="liveBarStopBtn" type="button" title="Stop active transfer">
-          <svg width="9" height="9" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
-          <span>Stop</span>
+        <button class="btn-stop transfer-stop" aria-label="Stop active transfer" id="liveBarStopBtn" type="button" title="Stop active transfer">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
     </div>
@@ -3335,17 +4735,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </select>
       </label>
       <div class="view-toggle" role="group" aria-label="View mode">
-        <button class="view-btn active" id="viewListBtn" type="button" data-view="list" title="List view (V)" aria-label="List view">
+        <button class="view-btn" id="viewListBtn" type="button" data-view="list" title="List view (V)" aria-label="List view" aria-pressed="false">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
         </button>
-        <button class="view-btn" id="viewGridBtn" type="button" data-view="grid" title="Poster wall view (V)" aria-label="Poster wall view">
+        <button class="view-btn active" id="viewGridBtn" type="button" data-view="grid" title="Poster wall view (V)" aria-label="Poster wall view" aria-pressed="true">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
         </button>
       </div>
     </div>
   </div>
 
-  <main class="movie-sheet" id="movieList" aria-live="polite"></main>
+  <main class="movie-sheet is-grid" id="movieList" aria-live="polite"></main>
 
   <footer>
     <div class="shortcuts">
@@ -3353,6 +4753,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <span><kbd>↑↓</kbd> Navigate</span>
       <span><kbd>Enter</kbd> Play</span>
       <span><kbd>E</kbd> Edit</span>
+      <span><kbd>A</kbd> Archive</span>
       <span><kbd>V</kbd> View</span>
       <span><kbd>N</kbd> Add URL</span>
     </div>
@@ -3442,6 +4843,33 @@ HTML_PAGE = r"""<!DOCTYPE html>
   </div>
 </div>
 
+<div class="modal-backdrop" id="deleteModalBackdrop" aria-hidden="true">
+  <div class="modal" style="max-width:460px;" role="dialog" aria-modal="true" aria-labelledby="deleteModalHeading">
+    <div class="modal-head">
+      <h3 id="deleteModalHeading">Delete movie from Drive?</h3>
+      <button class="btn btn-icon" id="closeDeleteModalBtn" type="button" title="Close (Esc)" aria-label="Close" style="opacity:1;">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body" style="gap:12px;">
+      <div class="confirm-target">
+        <strong id="deleteTargetName"></strong>
+        <span id="deleteTargetPath"></span>
+        <span id="deleteTargetMeta"></span>
+      </div>
+      <label class="confirm-check">
+        <input id="deletePermanentCheck" type="checkbox" />
+        <span>Permanently delete (skip Google Drive Trash &amp; free space immediately)</span>
+      </label>
+      <span class="field-hint" id="deleteModalHint">By default, this moves the encrypted file to Google Drive Trash (recoverable for 30 days) and removes it from gwatch.</span>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="cancelDeleteBtn" type="button">Cancel</button>
+      <button class="btn btn-danger" id="confirmDeleteBtn" type="button">Delete movie</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite">
   <span class="toast-dot"></span>
   <span id="toastText"></span>
@@ -3452,6 +4880,10 @@ const ICONS = {
   play: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>`,
   copy: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
   edit: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>`,
+  archive: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>`,
+  unarchive: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M12 17v-5"/><path d="m9.5 14.5 2.5-2.5 2.5 2.5"/></svg>`,
+  history: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>`,
+  trash: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`,
   check: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`,
   info: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>`,
   folder: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`,
@@ -3460,8 +4892,13 @@ const ICONS = {
 
 let allMovies = [];
 let streamBase = "";
+let streamRunning = false;
+let lastSyncedAt = null;
+let seededFromMeta = false;
 let hasMpv = true;
 let driveSpace = null;
+let syncInfo = { enabled: false, connected: false, lastSyncAt: null, lastError: null, host: "" };
+let lastCloudPullMs = 0;
 let totalBytes = 0;
 let activeFilter = "all";
 let selectedIdx = -1;
@@ -3471,7 +4908,8 @@ let pendingUrl = "";
 let editingMovie = null;
 let editDisplayTouched = false;
 let editPosterTouched = false;
-let viewMode = localStorage.getItem("gwatch.view") === "grid" ? "grid" : "list";
+// Start the new poster layout in grid mode, including for previous list defaults.
+let viewMode = localStorage.getItem("gwatch.layout") === "list" ? "list" : "grid";
 
 const $ = (id) => document.getElementById(id);
 
@@ -3482,11 +4920,13 @@ if (savedSort && ["title", "recent", "size", "duration"].includes(savedSort)) {
 
 function setViewMode(mode, rerender = true) {
   viewMode = mode === "grid" ? "grid" : "list";
-  localStorage.setItem("gwatch.view", viewMode);
+  localStorage.setItem("gwatch.layout", viewMode);
   document.querySelector(".container").classList.toggle("view-grid", viewMode === "grid");
   $("movieList").classList.toggle("is-grid", viewMode === "grid");
   $("viewListBtn").classList.toggle("active", viewMode === "list");
   $("viewGridBtn").classList.toggle("active", viewMode === "grid");
+  $("viewListBtn").setAttribute("aria-pressed", String(viewMode === "list"));
+  $("viewGridBtn").setAttribute("aria-pressed", String(viewMode === "grid"));
   if (rerender && allMovies.length) renderMovies();
 }
 
@@ -3569,39 +5009,54 @@ function isDv(m) {
 }
 
 function renderBadges(m) {
+  const badges = [];
+  if (m.missingOnDrive) {
+    badges.push({ text: "Missing on Drive", cls: "missing" });
+  }
+  if (m.archived) {
+    badges.push({ text: "Archived", cls: "archived" });
+  }
   const meta = m.meta;
   if (!meta) {
-    return m.probing ? `<span class="badge probing"><span class="pulse-dot"></span>Analyzing</span>` : "";
+    if (m.probing) {
+      return badges.map((b) => `<span class="badge ${b.cls}">${escapeHtml(b.text)}</span>`).join("") +
+        `<span class="badge probing"><span class="pulse-dot"></span>Analyzing</span>`;
+    }
+    return badges.map((b) => `<span class="badge ${b.cls}">${escapeHtml(b.text)}</span>`).join("");
   }
-  if (meta.error) return "";
-
-  const badges = [];
-  if (meta.resolution) {
-    badges.push({ text: meta.resolution, cls: meta.resolution === "4K" ? "uhd" : "" });
-  }
-  if (meta.hdr) {
-    const cls = isDv(m) ? "dv" : (meta.hdr === "SDR" ? "sdr" : "hdr");
-    badges.push({ text: meta.hdr, cls });
-  }
-  if (meta.audio) {
-    badges.push({ text: meta.audio, cls: "audio" });
-  }
-  if (meta.vcodec) {
-    badges.push({ text: meta.vcodec, cls: "codec" });
+  if (!meta.error) {
+    if (meta.resolution) {
+      badges.push({ text: meta.resolution, cls: meta.resolution === "4K" ? "uhd" : "" });
+    }
+    if (meta.hdr) {
+      const cls = isDv(m) ? "dv" : (meta.hdr === "SDR" ? "sdr" : "hdr");
+      badges.push({ text: meta.hdr, cls });
+    }
+    if (meta.audio) {
+      badges.push({ text: meta.audio, cls: "audio" });
+    }
+    if (meta.vcodec) {
+      badges.push({ text: meta.vcodec, cls: "codec" });
+    }
   }
   return badges.map((b) => `<span class="badge ${b.cls}">${escapeHtml(b.text)}</span>`).join("");
 }
 
 function renderFilters() {
+  const activeMovies = allMovies.filter((m) => !m.archived);
+  const archivedMovies = allMovies.filter((m) => m.archived);
+  const watchedMovies = allMovies.filter((m) => m.progress && m.progress.lastPlayedAt);
   const counts = {
-    all: allMovies.length,
-    uhd: allMovies.filter((m) => m.meta && m.meta.resolution === "4K").length,
-    dv: allMovies.filter((m) => isDv(m)).length,
-    hdr: allMovies.filter((m) => isHdr(m)).length,
-    hd: allMovies.filter((m) => m.meta && m.meta.resolution === "1080p").length,
+    all: activeMovies.length,
+    uhd: activeMovies.filter((m) => m.meta && m.meta.resolution === "4K").length,
+    dv: activeMovies.filter((m) => isDv(m)).length,
+    hdr: activeMovies.filter((m) => isHdr(m)).length,
+    hd: activeMovies.filter((m) => m.meta && m.meta.resolution === "1080p").length,
+    history: watchedMovies.length,
+    archived: archivedMovies.length,
   };
 
-  const defs = [
+  const mainDefs = [
     { id: "all", label: "All", count: counts.all },
     { id: "uhd", label: "4K", count: counts.uhd },
     { id: "dv", label: "Dolby Vision", count: counts.dv },
@@ -3609,24 +5064,63 @@ function renderFilters() {
     { id: "hd", label: "1080p", count: counts.hd },
   ].filter((d) => d.id === "all" || d.count > 0);
 
-  if (!defs.some((d) => d.id === activeFilter)) activeFilter = "all";
+  const validIds = mainDefs.map((d) => d.id);
+  if (counts.history > 0) validIds.push("history");
+  if (counts.archived > 0) validIds.push("archived");
+  if (!validIds.includes(activeFilter)) activeFilter = "all";
 
-  $("filterPills").innerHTML = defs.map((d) => `
+  const mainHtml = mainDefs.map((d) => `
     <button class="chip ${activeFilter === d.id ? "active" : ""}" type="button" data-filter="${d.id}">
       <span>${d.label}</span>
       <span class="chip-count">${d.count}</span>
     </button>
   `).join("");
+
+  const secondaryParts = [];
+  if (counts.history > 0) {
+    secondaryParts.push(`
+      <button class="chip ${activeFilter === "history" ? "active" : ""}" type="button" data-filter="history">
+        ${ICONS.history}
+        <span>History</span>
+        <span class="chip-count">${counts.history}</span>
+      </button>
+    `);
+  }
+  if (counts.archived > 0) {
+    secondaryParts.push(`
+      <button class="chip ${activeFilter === "archived" ? "active" : ""}" type="button" data-filter="archived">
+        ${ICONS.archive}
+        <span>Archived</span>
+        <span class="chip-count">${counts.archived}</span>
+      </button>
+    `);
+  }
+  const secondaryHtml = secondaryParts.length
+    ? `<span class="chip-divider" aria-hidden="true"></span>${secondaryParts.join("")}`
+    : "";
+
+  $("filterPills").innerHTML = mainHtml + secondaryHtml;
 }
 
 function updateStatsBar(shownCount) {
+  const inArchived = activeFilter === "archived";
+  const inHistory = activeFilter === "history";
+  const scopeMovies = inHistory
+    ? allMovies.filter((m) => m.progress && m.progress.lastPlayedAt)
+    : allMovies.filter((m) => (inArchived ? Boolean(m.archived) : !m.archived));
+  const scopeBytes = scopeMovies.reduce((acc, m) => acc + (m.size || 0), 0);
   const parts = [];
-  if (shownCount !== allMovies.length) {
-    parts.push(`<span><strong>${shownCount}</strong> of ${allMovies.length}</span>`);
+  if (shownCount !== scopeMovies.length) {
+    const suffix = inArchived ? " archived" : (inHistory ? " watched" : "");
+    parts.push(`<span><strong>${shownCount}</strong> of ${scopeMovies.length}${suffix}</span>`);
+  } else if (inArchived) {
+    parts.push(`<span><strong>${scopeMovies.length}</strong> archived</span>`);
+  } else if (inHistory) {
+    parts.push(`<span><strong>${scopeMovies.length}</strong> watched</span>`);
   } else {
-    parts.push(`<span><strong>${allMovies.length}</strong> ${allMovies.length === 1 ? "movie" : "movies"}</span>`);
+    parts.push(`<span><strong>${scopeMovies.length}</strong> ${scopeMovies.length === 1 ? "movie" : "movies"}</span>`);
   }
-  parts.push(`<span><strong>${humanSize(totalBytes)}</strong></span>`);
+  parts.push(`<span><strong>${humanSize(scopeBytes)}</strong></span>`);
   if (driveSpace && driveSpace.free != null) {
     parts.push(`<span><strong>${humanSize(driveSpace.free)}</strong> free</span>`);
   }
@@ -3638,10 +5132,17 @@ function getFilteredMovies() {
   const sortBy = $("sortSelect").value;
 
   const filtered = allMovies.filter((m) => {
-    if (activeFilter === "uhd" && !(m.meta && m.meta.resolution === "4K")) return false;
-    if (activeFilter === "dv" && !isDv(m)) return false;
-    if (activeFilter === "hdr" && !isHdr(m)) return false;
-    if (activeFilter === "hd" && !(m.meta && m.meta.resolution === "1080p")) return false;
+    if (activeFilter === "history") {
+      if (!(m.progress && m.progress.lastPlayedAt)) return false;
+    } else if (activeFilter === "archived") {
+      if (!m.archived) return false;
+    } else {
+      if (m.archived) return false;
+      if (activeFilter === "uhd" && !(m.meta && m.meta.resolution === "4K")) return false;
+      if (activeFilter === "dv" && !isDv(m)) return false;
+      if (activeFilter === "hdr" && !isHdr(m)) return false;
+      if (activeFilter === "hd" && !(m.meta && m.meta.resolution === "1080p")) return false;
+    }
 
     if (!q) return true;
     const { title, year } = m._parsed;
@@ -3653,6 +5154,9 @@ function getFilteredMovies() {
   });
 
   filtered.sort((a, b) => {
+    if (activeFilter === "history") {
+      return ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || "");
+    }
     if (a.isVideo !== b.isVideo) return a.isVideo ? -1 : 1;
     if (sortBy === "recent") {
       return (b.modTime || "").localeCompare(a.modTime || "");
@@ -3720,16 +5224,21 @@ function handlePosterError(imgEl) {
 }
 
 function renderCardPills(m) {
-  const meta = m.meta;
-  if (!meta || meta.error) return "";
   const pills = [];
+  if (m.missingOnDrive) {
+    pills.push(`<span class="card-pill missing" title="Not found on Google Drive">Missing</span>`);
+  }
+  if (m.archived) {
+    pills.push(`<span class="card-pill archived" title="Archived movie">Archived</span>`);
+  }
+  const meta = m.meta;
+  if (!meta || meta.error) return pills.join("");
   if (meta.resolution) {
     pills.push(`<span class="card-pill ${meta.resolution === "4K" ? "uhd" : ""}">${escapeHtml(meta.resolution)}</span>`);
   }
   if (meta.hdr && meta.hdr !== "SDR") {
     const cls = isDv(m) ? "dv" : "hdr";
-    const shortHdr = meta.hdr.includes("DV") ? "DV" : meta.hdr;
-    pills.push(`<span class="card-pill ${cls}" title="${escapeHtml(meta.hdr)}">${escapeHtml(shortHdr)}</span>`);
+    pills.push(`<span class="card-pill ${cls}" title="${escapeHtml(meta.hdr)}">${escapeHtml(meta.hdr)}</span>`);
   }
   return pills.join("");
 }
@@ -3794,7 +5303,147 @@ function getActiveUrl() {
   return ($("urlFieldBox").classList.contains("has-chip") ? pendingUrl : $("urlInput").value).trim();
 }
 
+let movieContextMenu = null;
+let movieContextTarget = null;
+
+function closeMovieContextMenu(restoreFocus = false) {
+  if (!movieContextMenu) return;
+  movieContextMenu.remove();
+  movieContextMenu = null;
+  if (restoreFocus && movieContextTarget?.isConnected) movieContextTarget.focus({ preventScroll: true });
+  if (!restoreFocus) {
+    selectedIdx = -1;
+    movieContextTarget?.classList.remove("selected");
+  }
+  movieContextTarget = null;
+}
+
+function openMovieDetails(movie) {
+  document.querySelector(".movie-details-dialog")?.remove();
+  const dialog = document.createElement("dialog");
+  dialog.className = "movie-details-dialog";
+  dialog.setAttribute("aria-labelledby", "movie-details-title");
+  const url = `${streamBase}/${movie.path.split("/").map(encodeURIComponent).join("/")}`;
+  dialog.innerHTML = `
+    <div class="card-details-head"><h2 id="movie-details-title">${escapeHtml(movie.title || movie.path)}</h2><button type="button" aria-label="Close details" class="url-chip-btn">✕</button></div>
+    <div class="movie-specs">${movie.meta && !movie.meta.error ? renderBadges(movie) : ""}</div>
+    <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(movie.path)}</span></div>
+    <div class="card-details-field"><span class="details-k">Size</span><span class="details-v">${escapeHtml(humanSize(movie.size))}</span></div>
+    <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(movie.modTime))}</span></div>
+    ${movie.progress?.lastPlayedAt ? `<div class="card-details-field"><span class="details-k">Watched</span><span class="details-v">${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</span></div>` : ""}
+    <div class="card-details-field"><span class="details-k">Stream / location</span><span class="details-v">${escapeHtml(url)}</span></div>`;
+  dialog.querySelector("button").onclick = () => dialog.close();
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } });
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
+function runMovieAction(action, movie, btn = null) {
+  if (action === "play") playMovie(movie, btn);
+  else if (action === "copy") copyUrl(movie.path, btn);
+  else if (action === "edit") openEditModal(movie);
+  else if (action === "archive") toggleArchiveMovie(movie, btn);
+  else if (action === "delete") openDeleteModal(movie);
+  else if (action === "remove-cache") removeFromCache(movie, btn);
+  else if (action === "details") {
+    openMovieDetails(movie);
+  }
+}
+
+function openMovieContextMenu(item, x, y) {
+  closeMovieContextMenu();
+  const idx = Number(item.dataset.idx);
+  const movie = (window._renderedMovies || [])[idx];
+  if (!movie) return;
+  selectedIdx = idx;
+  $("movieList").querySelectorAll(".movie-card, .movie-row").forEach((el) => {
+    el.classList.toggle("selected", el === item);
+  });
+  movieContextTarget = item;
+  const actions = [
+    ["edit", ICONS.edit, "Edit movie"],
+    ["copy", ICONS.copy, "Copy stream URL"],
+    ["details", ICONS.info, "File details"],
+    ["archive", movie.archived ? ICONS.unarchive : ICONS.archive, movie.archived ? "Restore from archive" : "Archive"],
+    ["delete", ICONS.trash, "Delete from Google Drive"],
+  ];
+  if (movie.missingOnDrive) actions.push(["remove-cache", ICONS.trash, "Remove missing entry"]);
+  const menu = document.createElement("div");
+  menu.className = "movie-context-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", `Actions for ${movie._parsed.title}`);
+  menu.innerHTML = actions.map(([action, icon, label]) => `
+    <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-item ${action === "delete" || action === "remove-cache" ? "danger" : ""}">${icon}<span>${label}</span></button>
+  `).join("");
+  menu.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-context-action]");
+    if (!btn) return;
+    const action = btn.dataset.contextAction;
+    closeMovieContextMenu(true);
+    runMovieAction(action, movie);
+  });
+  menu.addEventListener("contextmenu", (e) => e.preventDefault());
+  document.body.appendChild(menu);
+  movieContextMenu = menu;
+  const margin = 8;
+  menu.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - menu.offsetWidth - margin))}px`;
+  menu.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - menu.offsetHeight - margin))}px`;
+  menu.querySelector("button").focus({ preventScroll: true });
+}
+
+$("movieList").addEventListener("contextmenu", (e) => {
+  const item = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
+  if (!item) return;
+  e.preventDefault();
+  const rect = item.getBoundingClientRect();
+  openMovieContextMenu(item, e.clientX || rect.left + 16, e.clientY || rect.top + 16);
+});
+document.addEventListener("pointerdown", (e) => {
+  if (movieContextMenu && !movieContextMenu.contains(e.target)) closeMovieContextMenu();
+});
+document.addEventListener("focusin", (e) => {
+  if (movieContextMenu && !movieContextMenu.contains(e.target)) closeMovieContextMenu();
+});
+window.addEventListener("blur", () => closeMovieContextMenu());
+window.addEventListener("resize", () => closeMovieContextMenu());
+document.addEventListener("scroll", (e) => {
+  if (movieContextMenu && !movieContextMenu.contains(e.target)) closeMovieContextMenu();
+}, true);
+document.addEventListener("keydown", (e) => {
+  if (!movieContextMenu) {
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+      const item = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
+      if (item) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const rect = item.getBoundingClientRect();
+        openMovieContextMenu(item, rect.left + 16, rect.top + 16);
+      }
+    }
+    return;
+  }
+  e.stopImmediatePropagation();
+  if (e.key === "Escape" || e.key === "Tab") {
+    if (e.key === "Escape") e.preventDefault();
+    closeMovieContextMenu(true);
+  } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+    e.preventDefault();
+    const items = [...movieContextMenu.querySelectorAll("button")];
+    const current = items.indexOf(document.activeElement);
+    const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+      : (current + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next].focus();
+  } else if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    document.activeElement.click();
+  } else {
+    e.preventDefault();
+  }
+}, true);
+
 function renderMovies() {
+  closeMovieContextMenu();
   const list = $("movieList");
   const filtered = getFilteredMovies();
   window._renderedMovies = filtered;
@@ -3803,12 +5452,24 @@ function renderMovies() {
   if (selectedIdx >= filtered.length) selectedIdx = filtered.length - 1;
 
   if (!filtered.length) {
-    const isFiltered = Boolean($("searchInput").value.trim() || activeFilter !== "all");
+    const hasSearch = Boolean($("searchInput").value.trim());
+    const isFiltered = hasSearch || activeFilter !== "all";
+    const archivedCount = allMovies.filter((m) => m.archived).length;
+    const allArchived = !isFiltered && allMovies.length > 0 && archivedCount === allMovies.length;
+    const needsFirstSync = !isFiltered && !allArchived && !lastSyncedAt && !seededFromMeta;
     list.innerHTML = `
       <div class="empty">
-        <div class="empty-icon">${ICONS.film}</div>
-        <strong>${isFiltered ? "No matching movies" : "Your encrypted library is empty"}</strong>
-        <span>${isFiltered ? "Try clearing your search or switching filters." : "Click Add URL above to stream a movie straight to Google Drive."}</span>
+        <div class="empty-icon">${allArchived ? ICONS.archive : ICONS.film}</div>
+        <strong>${isFiltered ? "No matching movies" : (allArchived ? "All movies are archived" : (needsFirstSync ? "Local cache is empty" : "Your encrypted library is empty"))}</strong>
+        <span>${isFiltered
+          ? "Try clearing your search or switching filters."
+          : (allArchived
+            ? "Switch to Archived to view or restore them to your library."
+            : (needsFirstSync
+              ? "gwatch skips automatic Drive reads on startup. Sync once to build your local cache."
+              : "Click Add URL above to stream a movie straight to Google Drive."))}</span>
+        ${allArchived ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="view-archived">View Archived (${archivedCount})</button></div>` : ""}
+        ${needsFirstSync ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="sync-now">Sync from Google Drive</button></div>` : ""}
       </div>`;
     return;
   }
@@ -3817,12 +5478,17 @@ function renderMovies() {
     list.innerHTML = filtered.map((m, idx) => {
       const { title, year } = m._parsed;
       const dur = m.meta && m.meta.duration ? formatDuration(m.meta.duration) : "";
-      const sizeText = humanSize(m.size);
       const isExpanded = expandedPath === m.path;
       const isSelected = selectedIdx === idx;
       const streamUrl = `${streamBase}/${m.path.split("/").map(encodeURIComponent).join("/")}`;
       const playTitle = hasMpv ? "Play in mpv" : "Play";
-      const subParts = [year, dur, sizeText].filter(Boolean);
+      const watchedLabel = (activeFilter === "history" && m.progress && m.progress.lastPlayedAt)
+        ? `Watched ${formatDate(m.progress.lastPlayedAt)}`
+        : "";
+      const subParts = watchedLabel ? [watchedLabel] : [year, dur].filter(Boolean);
+      const watchedDetail = (m.progress && m.progress.lastPlayedAt)
+        ? `${m.progress.playCount > 1 ? `${m.progress.playCount}× · ` : ""}${formatDate(m.progress.lastPlayedAt)}${m.progress.device ? ` (${m.progress.device})` : ""}`
+        : "";
       const posterHtml = m.poster
         ? `<img src="${escapeHtml(m.poster)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="handlePosterError(this)" />
            <div class="poster-fallback" style="display:none;">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(title)}</span></div>`
@@ -3841,20 +5507,16 @@ function renderMovies() {
           ${m.meta && !m.meta.error ? `<div class="movie-specs" style="margin-top:0;">${renderBadges(m)}</div>` : ""}
           <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(m.path)}</span></div>
           <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(m.modTime))}</span></div>
+          ${watchedDetail ? `<div class="card-details-field"><span class="details-k">Watched</span><span class="details-v">${escapeHtml(watchedDetail)}</span></div>` : ""}
           <div class="card-details-field"><span class="details-k">Stream</span><span class="details-v">${escapeHtml(streamUrl)}</span></div>
         </div>` : "";
 
       return `
-        <div class="movie-card ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}">
+        <div class="movie-card ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
           <div class="card-poster ${!m.poster && m.posterPending ? "is-loading" : ""}">
             ${posterHtml}
             <div class="card-badges">${renderCardPills(m)}</div>
             <div class="card-scrim">
-              <div class="card-top-actions">
-                <button class="card-action-btn" type="button" data-action="edit" data-idx="${idx}" title="Edit title, poster & filename (E)" aria-label="Edit movie">${ICONS.edit}</button>
-                <button class="card-action-btn" type="button" data-action="copy" data-idx="${idx}" title="Copy stream URL" aria-label="Copy stream URL">${ICONS.copy}</button>
-                <button class="card-action-btn" type="button" data-action="details" data-idx="${idx}" title="File details" aria-label="File details">${ICONS.info}</button>
-              </div>
               <button class="card-play-btn" type="button" data-action="play" data-idx="${idx}" title="${playTitle}" aria-label="${playTitle}">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>
               </button>
@@ -3882,6 +5544,7 @@ function renderMovies() {
     const isSelected = selectedIdx === idx;
     const streamUrl = `${streamBase}/${m.path.split("/").map(encodeURIComponent).join("/")}`;
     const playTitle = hasMpv ? "Play in mpv" : "Play";
+    const archiveTitle = m.archived ? "Restore from archive (A)" : "Archive movie (A)";
     const thumbHtml = m.poster
       ? `<img src="${escapeHtml(m.poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="handlePosterError(this)" />
          <div class="poster-fallback" style="display:none; padding:0;">${ICONS.film}</div>`
@@ -3917,6 +5580,13 @@ function renderMovies() {
               <button class="btn btn-icon" type="button" data-action="copy" data-idx="${idx}" title="Copy stream URL" aria-label="Copy stream URL">
                 ${ICONS.copy}
               </button>
+              <button class="btn btn-icon ${m.archived ? "is-active" : ""}" type="button" data-action="archive" data-idx="${idx}" title="${archiveTitle}" aria-label="${archiveTitle}">
+                ${m.archived ? ICONS.unarchive : ICONS.archive}
+              </button>
+              <button class="btn btn-icon btn-icon-danger" type="button" data-action="delete" data-idx="${idx}" title="Delete from Google Drive" aria-label="Delete movie">
+                ${ICONS.trash}
+              </button>
+              ${m.missingOnDrive ? `<button class="btn-stop" type="button" data-action="remove-cache" data-idx="${idx}" title="Remove missing entry from local cache">Remove</button>` : ""}
               <button class="btn btn-play" type="button" data-action="play" data-idx="${idx}" title="${playTitle}">
                 ${ICONS.play}
                 <span>Play</span>
@@ -3930,6 +5600,7 @@ function renderMovies() {
             <span class="details-v">${escapeHtml(m.path)}</span>
             <span class="details-k">Added</span>
             <span class="details-v">${escapeHtml(formatDate(m.modTime))}</span>
+            ${(m.progress && m.progress.lastPlayedAt) ? `<span class="details-k">Watched</span><span class="details-v">${escapeHtml(`${m.progress.playCount > 1 ? `${m.progress.playCount}× · ` : ""}${formatDate(m.progress.lastPlayedAt)}${m.progress.device ? ` (${m.progress.device})` : ""}`)}</span>` : ""}
             <span class="details-k">Stream</span>
             <span class="details-v">${escapeHtml(streamUrl)}</span>
           </div>
@@ -4126,6 +5797,7 @@ async function saveEditModal() {
     editingMovie.path = data.path;
     editingMovie.name = data.name;
     editingMovie.override = data.override || null;
+    editingMovie.archived = Boolean(editingMovie.override && editingMovie.override.archived);
     editingMovie.posterKey = data.posterKey || editingMovie.posterKey;
     editingMovie.poster = data.poster || null;
     editingMovie.posterPending = Boolean(data.posterPending);
@@ -4198,24 +5870,71 @@ async function pollMeta() {
   } catch {}
 }
 
-async function loadLibrary() {
+function updateEndpointFooter() {
+  const streamText = streamRunning ? streamBase.replace(/^https?:\/\//, "") : "stream on-demand";
+  const parts = [streamText, hasMpv ? "mpv ready" : "mpv not found"];
+  if (syncInfo && syncInfo.enabled) {
+    parts.push(syncInfo.connected ? "cloud synced" : "cloud sync");
+  }
+  parts.push("0 GB disk");
+  $("endpointInfo").textContent = parts.join(" · ");
+}
+
+async function pullCloudSync(silent = true) {
+  if (!syncInfo || !syncInfo.enabled) return;
+  lastCloudPullMs = Date.now();
+  try {
+    const res = await fetch("/api/sync", { method: "POST" });
+    const data = await res.json();
+    if (data && data.sync) {
+      syncInfo = data.sync;
+      updateEndpointFooter();
+    }
+    if (res.ok && data.ok) {
+      await loadLibrary(false, false);
+    }
+  } catch {}
+}
+
+async function loadLibrary(refresh = false, triggerCloudPull = true) {
   const refreshBtn = $("refreshBtn");
   refreshBtn.classList.add("spin");
+  refreshBtn.disabled = true;
   if (!allMovies.length) renderSkeleton();
 
   try {
-    const res = await fetch("/api/library");
+    const url = refresh ? "/api/library?refresh=1" : "/api/library";
+    const res = await fetch(url);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Failed to load library");
 
-    allMovies = (data.files || []).map((m) => ({ ...m, _parsed: resolveDisplay(m) }));
+    allMovies = (data.files || []).map((m) => ({
+      ...m,
+      archived: Boolean(m.archived || (m.override && m.override.archived)),
+      _parsed: resolveDisplay(m),
+    }));
     totalBytes = data.totalBytes || 0;
     streamBase = data.streamBase || "";
+    streamRunning = Boolean(data.streamRunning);
+    lastSyncedAt = data.syncedAt || null;
+    seededFromMeta = Boolean(data.seededFromMeta);
     hasMpv = data.hasMpv;
+    if (data.sync) syncInfo = data.sync;
+    if (data.space && data.space.free != null) {
+      driveSpace = data.space;
+    }
 
-    $("remoteLabel").textContent = data.remote || "movies-crypt:";
-    $("remoteBadge").title = `${data.remote} • Local decrypt stream ${streamBase} • 0 GB local disk`;
-    $("endpointInfo").textContent = `${streamBase.replace(/^https?:\/\//, "")} · ${hasMpv ? "mpv ready" : "mpv not found"} · 0 GB disk`;
+    const remoteText = data.remote || "movies-crypt:";
+    const syncSuffix = lastSyncedAt ? ` · cached` : (seededFromMeta ? ` · local cache` : ` · not synced`);
+    $("remoteLabel").textContent = `${remoteText}${syncSuffix}`;
+    const syncNote = lastSyncedAt
+      ? `Last synced: ${formatDate(lastSyncedAt)}`
+      : (seededFromMeta ? "Seeded from local metadata cache — click Sync Drive to refresh" : "Not synced yet");
+    const cloudNote = syncInfo && syncInfo.enabled
+      ? ` • Cloud Sync: ${syncInfo.connected ? "connected" : "connecting"} (${syncInfo.host})`
+      : "";
+    $("remoteBadge").title = `${remoteText} • ${syncNote}${cloudNote} • Zero Drive reads until Play or Sync`;
+    updateEndpointFooter();
 
     renderFilters();
     renderMovies();
@@ -4226,13 +5945,11 @@ async function loadLibrary() {
     if (data.pendingPosters > 0) {
       setTimeout(pollPosters, 900);
     }
-
-    fetch("/api/space").then((r) => r.json()).then((sp) => {
-      if (sp && sp.free != null) {
-        driveSpace = sp;
-        updateStatsBar((window._renderedMovies || []).length);
-      }
-    }).catch(() => {});
+    if (refresh) {
+      showToast(`Synced ${allMovies.length} ${allMovies.length === 1 ? "file" : "files"} from Google Drive`, "ok");
+    } else if (triggerCloudPull && syncInfo && syncInfo.enabled && (Date.now() - lastCloudPullMs) > 20000) {
+      pullCloudSync(true);
+    }
   } catch (err) {
     $("statsBar").textContent = "Failed to load";
     $("movieList").innerHTML = `
@@ -4243,13 +5960,160 @@ async function loadLibrary() {
       </div>`;
   } finally {
     refreshBtn.classList.remove("spin");
+    refreshBtn.disabled = false;
+  }
+}
+
+async function removeFromCache(movie, btnEl) {
+  if (!movie) return;
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const res = await fetch("/api/cache/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: movie.path }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to remove from cache");
+    allMovies = allMovies.filter((m) => m.path !== movie.path);
+    totalBytes = allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
+    renderFilters();
+    renderMovies();
+    showToast("Removed from local cache", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
+async function toggleArchiveMovie(movie, btnEl) {
+  if (!movie) return;
+  const nextArchived = !Boolean(movie.archived);
+  const label = movie._parsed ? movie._parsed.title : movie.name;
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const res = await fetch("/api/archive", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: movie.path, archived: nextArchived }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to update archive state");
+    movie.archived = Boolean(data.archived);
+    movie.override = data.override || null;
+    if (expandedPath === movie.path) expandedPath = null;
+    renderFilters();
+    renderMovies();
+    showToast(nextArchived ? `Archived "${label}"` : `Restored "${label}" to library`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
+let pendingDeleteMovie = null;
+let deleteInFlight = false;
+
+function updateDeleteModalUI() {
+  const permanent = $("deletePermanentCheck").checked;
+  $("deleteModalHint").textContent = permanent
+    ? "Warning: Permanently deletes the encrypted file from Google Drive immediately. This cannot be undone."
+    : "By default, this moves the encrypted file to Google Drive Trash (recoverable for 30 days) and removes it from gwatch.";
+  if (!deleteInFlight) {
+    $("confirmDeleteBtn").textContent = permanent ? "Delete permanently" : "Delete movie";
+  }
+}
+
+function openDeleteModal(movie) {
+  if (!movie) return;
+  pendingDeleteMovie = movie;
+  const display = movie._parsed || resolveDisplay(movie);
+  const titleLabel = display.year ? `${display.title} (${display.year})` : display.title;
+  const metaParts = [humanSize(movie.size)];
+  if (movie.meta && !movie.meta.error) {
+    if (movie.meta.resolution) metaParts.push(movie.meta.resolution);
+    if (movie.meta.hdr && movie.meta.hdr !== "SDR") metaParts.push(movie.meta.hdr);
+    if (movie.meta.duration) metaParts.push(formatDuration(movie.meta.duration));
+  }
+  if (movie.archived) metaParts.push("Archived");
+
+  $("deleteTargetName").textContent = titleLabel;
+  $("deleteTargetPath").textContent = movie.path;
+  $("deleteTargetPath").style.display = movie.path !== titleLabel ? "" : "none";
+  $("deleteTargetMeta").textContent = metaParts.filter(Boolean).join(" · ");
+  $("deletePermanentCheck").checked = false;
+  $("deletePermanentCheck").disabled = false;
+  updateDeleteModalUI();
+
+  const backdrop = $("deleteModalBackdrop");
+  backdrop.classList.add("open");
+  backdrop.setAttribute("aria-hidden", "false");
+  setTimeout(() => $("cancelDeleteBtn").focus(), 40);
+}
+
+function closeDeleteModal(force = false) {
+  if (deleteInFlight && !force) return;
+  pendingDeleteMovie = null;
+  const backdrop = $("deleteModalBackdrop");
+  backdrop.classList.remove("open");
+  backdrop.setAttribute("aria-hidden", "true");
+}
+
+async function confirmDeleteMovie() {
+  if (!pendingDeleteMovie || deleteInFlight) return;
+  const target = pendingDeleteMovie;
+  const permanent = $("deletePermanentCheck").checked;
+  const label = target._parsed ? target._parsed.title : target.name;
+  const confirmBtn = $("confirmDeleteBtn");
+  const cancelBtn = $("cancelDeleteBtn");
+  const closeBtn = $("closeDeleteModalBtn");
+  const permCheck = $("deletePermanentCheck");
+
+  deleteInFlight = true;
+  confirmBtn.disabled = true;
+  cancelBtn.disabled = true;
+  closeBtn.disabled = true;
+  permCheck.disabled = true;
+  confirmBtn.textContent = permanent ? "Deleting permanently…" : "Deleting…";
+
+  try {
+    const res = await fetch("/api/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: target.path, permanent }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to delete movie");
+
+    allMovies = allMovies.filter((m) => m.path !== target.path);
+    totalBytes = allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
+    if (expandedPath === target.path) expandedPath = null;
+    closeDeleteModal(true);
+    renderFilters();
+    renderMovies();
+    if (data.alreadyMissing) {
+      showToast(`Removed "${label}" (was already missing on Drive)`, "ok");
+    } else if (permanent) {
+      showToast(`Permanently deleted "${label}"`, "ok");
+    } else {
+      showToast(`Moved "${label}" to Google Drive Trash`, "ok");
+    }
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    deleteInFlight = false;
+    confirmBtn.disabled = false;
+    cancelBtn.disabled = false;
+    closeBtn.disabled = false;
+    permCheck.disabled = false;
+    updateDeleteModalUI();
   }
 }
 
 async function playMovie(movie, btnEl) {
   const label = movie._parsed ? movie._parsed.title : movie.name;
   if (btnEl) btnEl.classList.add("launching");
-  showToast(`Launching ${hasMpv ? "mpv" : "player"} for ${label}…`, "info");
+  showToast(`Checking Drive & launching ${hasMpv ? "mpv" : "player"} for ${label}…`, "info");
   try {
     const res = await fetch("/api/play", {
       method: "POST",
@@ -4257,7 +6121,31 @@ async function playMovie(movie, btnEl) {
       body: JSON.stringify({ path: movie.path }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Failed to launch mpv");
+    if (!res.ok) {
+      if (res.status === 404 && data.missing) {
+        movie.missingOnDrive = true;
+        renderMovies();
+      }
+      throw new Error(data.error || "Failed to launch mpv");
+    }
+    movie.missingOnDrive = false;
+    if (data.streamBase) streamBase = data.streamBase;
+    streamRunning = true;
+    updateEndpointFooter();
+    if (data.file) {
+      movie.size = data.file.size;
+      movie.modTime = data.file.modTime;
+      movie.cacheKey = data.file.cacheKey;
+      movie.meta = data.file.meta || movie.meta;
+      movie.progress = data.file.progress || movie.progress;
+      movie.probing = Boolean(data.probing);
+      totalBytes = allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
+      renderFilters();
+      renderMovies();
+    }
+    if (data.probing) {
+      setTimeout(pollMeta, 1500);
+    }
     showToast(`Playing ${label}`, "ok");
   } catch (err) {
     showToast(err.message, "err");
@@ -4267,8 +6155,28 @@ async function playMovie(movie, btnEl) {
 }
 
 async function copyUrl(path, btnEl) {
-  const encoded = path.split("/").map(encodeURIComponent).join("/");
-  const url = `${streamBase}/${encoded}`;
+  let url = "";
+  try {
+    const ensureRes = await fetch("/api/stream/ensure", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    });
+    const ensureData = await ensureRes.json();
+    if (!ensureRes.ok) throw new Error(ensureData.error || "Failed to start local stream");
+    if (ensureData.streamBase) streamBase = ensureData.streamBase;
+    if (ensureData.url) url = ensureData.url;
+    streamRunning = true;
+    updateEndpointFooter();
+  } catch (err) {
+    showToast(err.message, "err");
+    return;
+  }
+
+  if (!url) {
+    const encoded = path.split("/").map(encodeURIComponent).join("/");
+    url = `${streamBase}/${encoded}`;
+  }
   try {
     await navigator.clipboard.writeText(url);
     showToast("Stream URL copied", "ok");
@@ -4305,6 +6213,26 @@ function formatTimeShort(sec) {
   return `${rem}s`;
 }
 
+const transferPosterCache = new Map();
+function renderTransferThumbnail(job) {
+  const raw = job.filename || (job.localPath || "").split(/[\\/]/).pop() || "";
+  const parsed = parseTitle(raw);
+  const movie = allMovies.find(m => m.name === raw);
+  const key = `${parsed.title}|${parsed.year || ""}`;
+  const poster = movie?.poster || transferPosterCache.get(key);
+  if (!poster && parsed.title && !transferPosterCache.has(key)) {
+    transferPosterCache.set(key, "");
+    (async () => {
+      try {
+        const data = await (await fetch(`/api/posters/search?${new URLSearchParams({q: parsed.title, year: parsed.year || ""})}`)).json();
+        const result = (data?.results || [])[0];
+        transferPosterCache.set(key, result?.posterUrl || result?.url || "");
+      } catch { /* Keep the placeholder when artwork is unavailable. */ }
+    })();
+  }
+  return `<div class="transfer-thumbnail">${poster ? `<img src="${escapeHtml(poster)}" alt="" referrerpolicy="no-referrer">` : ""}</div>`;
+}
+
 function renderJobBody(j) {
   const st = j.stats;
   if (j.status === "running" && st) {
@@ -4323,9 +6251,6 @@ function renderJobBody(j) {
       leftParts.push(`<span>${humanSize(st.bytes)} <span class="job-muted">/ ${humanSize(st.totalBytes)}</span></span>`);
     } else if (st.bytes != null && st.bytes > 0) {
       leftParts.push(`<span>${tilde}${humanSize(st.bytes)} <span class="job-muted">streamed</span></span>`);
-    }
-    if (j.dest) {
-      leftParts.push(`<span class="job-muted">→ ${escapeHtml(j.dest)}</span>`);
     }
 
     const rightParts = [];
@@ -4502,8 +6427,10 @@ async function pollJobs() {
     window._activeJobs = activeEntries;
     updateLiveBar(entries, activeEntries);
 
-    if (doneCount > lastDoneJobs || extFinished) {
-      loadLibrary();
+    if (doneCount > lastDoneJobs) {
+      loadLibrary(false);
+    } else if (extFinished) {
+      showToast("CLI transfer finished — click Sync Drive to update library", "info");
     }
     lastDoneJobs = doneCount;
 
@@ -4516,22 +6443,22 @@ async function pollJobs() {
         const isActive = j.status === "running" || j.status === "queued";
         const extBadge = j.external ? `<span class="job-ext-pill" title="Detected running outside gwatch">CLI</span>` : "";
         const actionBtn = isActive
-          ? `<button class="btn-stop" type="button" data-job-action="cancel" data-job-id="${escapeHtml(j.id)}" title="${j.status === "running" ? "Stop transfer" : "Remove from queue"}">
-               <svg width="9" height="9" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
-               <span>${j.status === "running" ? "Stop" : "Cancel"}</span>
+          ? `<button class="btn-stop transfer-stop" type="button" aria-label="${j.status === "running" ? "Stop transfer" : "Remove from queue"}" data-job-action="cancel" data-job-id="${escapeHtml(j.id)}" title="${j.status === "running" ? "Stop transfer" : "Remove from queue"}">
+               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
              </button>`
           : `<button class="url-chip-btn" type="button" data-job-action="dismiss" data-job-id="${escapeHtml(j.id)}" title="Dismiss" aria-label="Dismiss">
                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
              </button>`;
         return `
-        <div class="job-item">
+        <div class="job-item has-transfer-thumbnail">
+          ${renderTransferThumbnail(j)}
           <div class="job-head">
             <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
               ${extBadge}
               <strong title="${escapeHtml(j.filename || j.url)}">${escapeHtml(jobLabel)}</strong>
             </div>
             <div class="job-head-right">
-              <span class="job-status ${escapeHtml(j.status)}">${escapeHtml(j.status)}</span>
+              <span class="job-status ${escapeHtml(j.status)}">${j.status === "running" ? 'Uploading<span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>' : escapeHtml(j.status)}</span>
               ${actionBtn}
             </div>
           </div>
@@ -4541,21 +6468,30 @@ async function pollJobs() {
     }
 
     const delay = activeCount > 0 ? 2500 : 6000;
-    if (document.visibilityState !== "hidden") {
+    if (!isQuitting && document.visibilityState !== "hidden") {
       window._jobsPollTimer = setTimeout(pollJobs, delay);
     }
   } catch {
-    if (document.visibilityState !== "hidden") {
+    if (!isQuitting && document.visibilityState !== "hidden") {
       window._jobsPollTimer = setTimeout(pollJobs, 6000);
     }
   }
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") pollJobs();
+  if (!isQuitting && document.visibilityState === "visible") {
+    pollJobs();
+    if (syncInfo && syncInfo.enabled && (Date.now() - lastCloudPullMs) > 20000) {
+      pullCloudSync(true);
+    }
+  }
 });
 
 $("liveBarToggleBtn").addEventListener("click", () => setTransfersExpanded(!transfersExpanded));
+document.querySelector(".live-bar-head").addEventListener("click", (event) => {
+  if (event.target.closest("button, select, input, a, summary, [role='button']")) return;
+  setTransfersExpanded(!transfersExpanded);
+});
 $("liveBarStopBtn").addEventListener("click", () => {
   if (liveBarPrimaryJob) openStopConfirm(liveBarPrimaryJob);
 });
@@ -4565,6 +6501,14 @@ $("cancelStopBtn").addEventListener("click", closeStopConfirm);
 $("stopModalBackdrop").addEventListener("click", (e) => {
   if (e.target === $("stopModalBackdrop")) closeStopConfirm();
 });
+
+$("closeDeleteModalBtn").addEventListener("click", () => closeDeleteModal());
+$("cancelDeleteBtn").addEventListener("click", () => closeDeleteModal());
+$("deleteModalBackdrop").addEventListener("click", (e) => {
+  if (e.target === $("deleteModalBackdrop")) closeDeleteModal();
+});
+$("deletePermanentCheck").addEventListener("change", updateDeleteModalUI);
+$("confirmDeleteBtn").addEventListener("click", confirmDeleteMovie);
 $("confirmStopBtn").addEventListener("click", async () => {
   if (!pendingStopJob) return;
   const targetId = pendingStopJob.id;
@@ -4623,16 +6567,21 @@ $("filterPills").addEventListener("click", (e) => {
 $("movieList").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-action]");
   if (btn) {
+    const action = btn.dataset.action;
+    if (action === "sync-now") {
+      loadLibrary(true);
+      return;
+    }
+    if (action === "view-archived") {
+      activeFilter = "archived";
+      selectedIdx = -1;
+      renderFilters();
+      renderMovies();
+      return;
+    }
     const movie = (window._renderedMovies || [])[Number(btn.dataset.idx)];
     if (!movie) return;
-    const action = btn.dataset.action;
-    if (action === "play") playMovie(movie, btn);
-    else if (action === "copy") copyUrl(movie.path, btn);
-    else if (action === "edit") openEditModal(movie);
-    else if (action === "details") {
-      expandedPath = expandedPath === movie.path ? null : movie.path;
-      renderMovies();
-    }
+    runMovieAction(action, movie, btn);
     return;
   }
 
@@ -4674,7 +6623,7 @@ $("sortSelect").addEventListener("change", () => {
 $("viewListBtn").addEventListener("click", () => setViewMode("list"));
 $("viewGridBtn").addEventListener("click", () => setViewMode("grid"));
 
-$("refreshBtn").addEventListener("click", loadLibrary);
+$("refreshBtn").addEventListener("click", () => loadLibrary(true));
 $("toggleAddBtn").addEventListener("click", () => setAddDrawer(!$("addDrawer").classList.contains("open")));
 $("closeAddBtn").addEventListener("click", () => setAddDrawer(false));
 
@@ -4777,10 +6726,13 @@ document.addEventListener("keydown", (e) => {
   const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   const editModalOpen = $("editModalBackdrop").classList.contains("open");
   const stopModalOpen = $("stopModalBackdrop").classList.contains("open");
-  const modalOpen = editModalOpen || stopModalOpen;
+  const deleteModalOpen = $("deleteModalBackdrop").classList.contains("open");
+  const modalOpen = editModalOpen || stopModalOpen || deleteModalOpen;
 
   if (e.key === "Escape") {
-    if (stopModalOpen) {
+    if (deleteModalOpen) {
+      closeDeleteModal();
+    } else if (stopModalOpen) {
       closeStopConfirm();
     } else if (editModalOpen) {
       closeEditModal();
@@ -4830,6 +6782,13 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
+  if ((e.key === "a" || e.key === "A") && !inInput && !e.metaKey && !e.ctrlKey && selectedIdx >= 0) {
+    e.preventDefault();
+    const movie = list[selectedIdx];
+    if (movie) toggleArchiveMovie(movie, null);
+    return;
+  }
+
   const navNext = (e.key === "ArrowDown" || (viewMode === "grid" && e.key === "ArrowRight" && !inInput));
   const navPrev = (e.key === "ArrowUp" || (viewMode === "grid" && e.key === "ArrowLeft" && !inInput));
   if (navNext && (!inInput || document.activeElement === $("searchInput"))) {
@@ -4852,6 +6811,67 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+const CLIENT_ID = (window.crypto && crypto.randomUUID)
+  ? crypto.randomUUID()
+  : (Math.random().toString(36).slice(2) + Date.now().toString(36));
+let clientStream = null;
+let clientDisconnected = false;
+let isQuitting = false;
+
+function connectClientStream() {
+  if (isQuitting || clientStream) return;
+  try {
+    clientStream = new EventSource("/api/client/stream?id=" + encodeURIComponent(CLIENT_ID));
+  } catch {}
+}
+
+function notifyClientDisconnect() {
+  if (clientDisconnected) return;
+  clientDisconnected = true;
+  if (clientStream) {
+    try { clientStream.close(); } catch {}
+    clientStream = null;
+  }
+  try {
+    const payload = new Blob([JSON.stringify({ clientId: CLIENT_ID })], { type: "application/json" });
+    navigator.sendBeacon("/api/client/bye", payload);
+  } catch {}
+}
+
+window.addEventListener("pagehide", notifyClientDisconnect);
+window.addEventListener("beforeunload", notifyClientDisconnect);
+
+$("quitBtn").addEventListener("click", async () => {
+  const activeUiJobs = Object.values(window._allJobsById || {}).filter(
+    (j) => !j.external && (j.status === "running" || j.status === "queued")
+  );
+  if (activeUiJobs.length > 0) {
+    const ok = confirm("An upload/transfer is still running. Quit gwatch and stop it?");
+    if (!ok) return;
+  }
+  isQuitting = true;
+  clientDisconnected = true;
+  clearTimeout(window._jobsPollTimer);
+  if (clientStream) {
+    try { clientStream.close(); } catch {}
+    clientStream = null;
+  }
+  const btn = $("quitBtn");
+  btn.disabled = true;
+  try {
+    await fetch("/api/shutdown", { method: "POST" });
+  } catch {}
+  const dot = document.querySelector(".status-dot");
+  if (dot) {
+    dot.style.background = "var(--red)";
+    dot.style.boxShadow = "none";
+  }
+  $("remoteLabel").textContent = "stopped";
+  showToast("gwatch stopped — you can close this window.", "ok");
+  setTimeout(() => { window.close(); }, 150);
+});
+
+connectClientStream();
 loadLibrary();
 pollJobs();
 </script>
@@ -4860,10 +6880,60 @@ pollJobs();
 """
 
 
+class GWatchHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 class GWatchHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         # Keep terminal output clean
         return
+
+    def _handle_client_stream(self, client_id: str):
+        global HAD_CLIENT, LAST_CLIENT_DISCONNECT
+        conn_id = uuid.uuid4().hex
+        with CLIENTS_LOCK:
+            HAD_CLIENT = True
+            ACTIVE_CLIENTS[conn_id] = client_id
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(b": connected\n\n")
+            self.wfile.flush()
+
+            last_ping = time.monotonic()
+            while not SHUTDOWN_EVENT.is_set():
+                with CLIENTS_LOCK:
+                    if conn_id not in ACTIVE_CLIENTS:
+                        break
+                try:
+                    readable, _, _ = select.select([self.connection], [], [], 0.5)
+                except (OSError, ValueError):
+                    break
+                if readable:
+                    try:
+                        chunk = self.connection.recv(1024)
+                        if not chunk:
+                            break
+                    except OSError:
+                        break
+                now = time.monotonic()
+                if now - last_ping >= 10.0:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    last_ping = now
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
+            pass
+        finally:
+            with CLIENTS_LOCK:
+                if conn_id in ACTIVE_CLIENTS:
+                    ACTIVE_CLIENTS.pop(conn_id, None)
+                    if not ACTIVE_CLIENTS:
+                        LAST_CLIENT_DISCONNECT = time.monotonic()
 
     def _send_bytes(self, status: int, content_type: str, body: bytes):
         try:
@@ -4888,77 +6958,83 @@ class GWatchHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/":
+            touch_client_activity()
             self._send_bytes(200, "text/html; charset=utf-8", HTML_PAGE.encode("utf-8"))
+            return
+
+        if parsed.path in ("/icon.png", "/favicon.ico"):
+            asset_name = "icon.png" if parsed.path == "/icon.png" else "icon.ico"
+            content_type = "image/png" if parsed.path == "/icon.png" else "image/x-icon"
+            asset_path = REPO_ROOT / "ui" / asset_name
+            try:
+                data = asset_path.read_bytes()
+            except OSError:
+                self._send_bytes(404, "text/plain; charset=utf-8", b"Not found")
+                return
+            self._send_bytes(200, content_type, data)
+            return
+
+        if parsed.path == "/api/client/stream":
+            qs = urllib.parse.parse_qs(parsed.query)
+            client_id = (qs.get("id") or [uuid.uuid4().hex])[0][:64]
+            self._handle_client_stream(client_id)
             return
 
         if parsed.path == "/api/library":
             try:
-                proc = subprocess.run(
-                    ["rclone", "lsjson", "-R", "--files-only", REMOTE],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    check=True,
-                    creationflags=NO_WINDOW_FLAGS,
-                )
-                raw_items = json.loads(proc.stdout or "[]")
+                qs = urllib.parse.parse_qs(parsed.query)
+                force_refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+                if force_refresh:
+                    snapshot = sync_library_from_drive()
+                else:
+                    with LIBRARY_LOCK:
+                        snapshot = {
+                            "remote": LIBRARY_CACHE.get("remote") or REMOTE,
+                            "syncedAt": LIBRARY_CACHE.get("syncedAt"),
+                            "seededFromMeta": bool(LIBRARY_CACHE.get("seededFromMeta", False)),
+                            "space": LIBRARY_CACHE.get("space"),
+                            "files": [dict(f) for f in (LIBRARY_CACHE.get("files") or [])],
+                        }
+
                 files = []
                 total_bytes = 0
-                pending_probes = 0
                 pending_posters = 0
-                for item in raw_items:
-                    path = item.get("Path", "")
-                    name = item.get("Name", path)
-                    size = int(item.get("Size", 0) or 0)
-                    mod_time = item.get("ModTime", "")
-                    mime = (item.get("MimeType") or "").lower()
-                    total_bytes += size
-                    is_video = (
-                        Path(path).suffix.lower() in VIDEO_EXTS
-                        or mime.startswith("video/")
-                        or (size >= 50 * 1024 * 1024 and mime == "application/octet-stream")
-                    )
-                    cache_key = f"{path}|{size}|{mod_time}"
-                    with META_LOCK:
-                        meta = META_CACHE.get(cache_key)
-                    with OVERRIDES_LOCK:
-                        override = OVERRIDES.get(path)
-                    probing = False
-                    if is_video and meta is None and FFPROBE_BIN:
-                        schedule_probe(cache_key, path)
-                        probing = True
-                        pending_probes += 1
-                    poster_key, poster_url, poster_pending = resolve_movie_poster(path, name, is_video)
+                for item in snapshot["files"]:
+                    entry, poster_pending = build_library_file_payload(item)
+                    total_bytes += entry["size"]
                     if poster_pending:
                         pending_posters += 1
-                    files.append({
-                        "path": path,
-                        "name": name,
-                        "size": size,
-                        "modTime": mod_time,
-                        "isVideo": is_video,
-                        "cacheKey": cache_key,
-                        "meta": meta,
-                        "override": override,
-                        "probing": probing,
-                        "posterKey": poster_key,
-                        "poster": poster_url,
-                        "posterPending": poster_pending,
-                    })
+                    files.append(entry)
+
                 files.sort(key=lambda x: (not x["isVideo"], x["path"].lower()))
+                with META_LOCK:
+                    pending_probes = len(META_INFLIGHT)
                 self._send_json(200, {
                     "remote": REMOTE,
                     "streamBase": f"http://127.0.0.1:{STREAM_PORT}",
+                    "streamRunning": is_stream_server_running(),
                     "hasMpv": MPV_BIN is not None,
                     "hasFfprobe": FFPROBE_BIN is not None,
                     "pendingProbes": pending_probes,
                     "pendingPosters": pending_posters,
                     "totalBytes": total_bytes,
+                    "fromCache": not force_refresh,
+                    "syncedAt": snapshot.get("syncedAt"),
+                    "seededFromMeta": bool(snapshot.get("seededFromMeta", False)),
+                    "space": snapshot.get("space"),
+                    "sync": get_sync_status(),
                     "files": files,
                 })
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/history":
+            with HISTORY_LOCK:
+                self._send_json(200, {
+                    "history": list(WATCH_HISTORY[:100]),
+                    "progress": dict(MOVIE_PROGRESS),
+                })
             return
 
         if parsed.path == "/api/meta":
@@ -4993,6 +7069,13 @@ class GWatchHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/space":
             try:
+                qs = urllib.parse.parse_qs(parsed.query)
+                force_refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+                if not force_refresh:
+                    with LIBRARY_LOCK:
+                        cached_space = LIBRARY_CACHE.get("space")
+                    self._send_json(200, cached_space or {})
+                    return
                 proc = subprocess.run(
                     ["rclone", "about", DRIVE_REMOTE, "--json"],
                     capture_output=True,
@@ -5002,7 +7085,12 @@ class GWatchHandler(BaseHTTPRequestHandler):
                     check=True,
                     creationflags=NO_WINDOW_FLAGS,
                 )
-                self._send_json(200, json.loads(proc.stdout or "{}"))
+                space = json.loads(proc.stdout or "{}")
+                if isinstance(space, dict):
+                    with LIBRARY_LOCK:
+                        LIBRARY_CACHE["space"] = space
+                    save_library_cache()
+                self._send_json(200, space)
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
             return
@@ -5019,6 +7107,12 @@ class GWatchHandler(BaseHTTPRequestHandler):
                         if stats.get("name") and not jcopy.get("filename"):
                             jcopy["filename"] = stats["name"]
                         jcopy["stats"] = stats
+                        with JOBS_LOCK:
+                            live_job = JOBS.get(jid)
+                            if live_job is not None:
+                                if stats.get("name") and not live_job.get("filename"):
+                                    live_job["filename"] = stats["name"]
+                                live_job["stats"] = stats
                 merged[jid] = jcopy
             merged.update(ext_jobs)
             self._send_json(200, merged)
@@ -5039,7 +7133,32 @@ class GWatchHandler(BaseHTTPRequestHandler):
                     self._send_json(500, {"error": "mpv was not found. Install mpv or place mpv.exe in the repo root."})
                     return
 
-                url = f"http://127.0.0.1:{STREAM_PORT}/{encode_remote_path(rel_path)}"
+                # Single targeted Drive check right when the user presses Play
+                status, remote_info, err_msg = verify_remote_file(rel_path)
+                if status == "missing":
+                    self._send_json(404, {
+                        "error": err_msg or "File not found on Google Drive.",
+                        "missing": True,
+                        "path": rel_path,
+                    })
+                    return
+                if status != "ok" or remote_info is None:
+                    self._send_json(502, {"error": f"Drive check failed: {err_msg or 'unknown error'}"})
+                    return
+
+                updated_item = upsert_library_item(
+                    rel_path,
+                    size=remote_info["Size"],
+                    mod_time=remote_info["ModTime"],
+                    mime_type=remote_info["MimeType"],
+                )
+
+                ok, serve_err = ensure_stream_server(rel_path=rel_path, idle_grace=60.0)
+                if not ok:
+                    self._send_json(500, {"error": serve_err or "Failed to start local stream server"})
+                    return
+
+                url = register_playback_url(rel_path)
                 print(f"[play] {MPV_BIN} {url}", flush=True)
                 popen_kwargs = {
                     "stdout": subprocess.DEVNULL,
@@ -5047,8 +7166,118 @@ class GWatchHandler(BaseHTTPRequestHandler):
                 }
                 if os.name == "nt":
                     popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW_FLAGS
-                subprocess.Popen([MPV_BIN, url], **popen_kwargs)
-                self._send_json(200, {"ok": True, "url": url})
+                proc = subprocess.Popen([MPV_BIN, "--fullscreen", "--ontop=no", url], **popen_kwargs)
+                register_player_proc(proc)
+
+                display_title, _, _ = resolve_display_py(rel_path, updated_item.get("Name", rel_path.rsplit("/", 1)[-1]))
+                existing_meta = lookup_meta_cached(
+                    f"{rel_path}|{updated_item.get('Size', 0)}|{updated_item.get('ModTime', '')}",
+                    rel_path,
+                    int(updated_item.get("Size", 0) or 0),
+                )
+                dur_sec = existing_meta.get("duration") if isinstance(existing_meta, dict) else None
+                record_local_play(rel_path, display_title, dur_sec)
+
+                file_payload, _ = build_library_file_payload(updated_item)
+                probing = False
+                if file_payload["isVideo"] and file_payload["meta"] is None and FFPROBE_BIN:
+                    schedule_probe(file_payload["cacheKey"], rel_path)
+                    file_payload["probing"] = True
+                    probing = True
+
+                self._send_json(200, {
+                    "ok": True,
+                    "url": url,
+                    "streamBase": f"http://127.0.0.1:{STREAM_PORT}",
+                    "file": file_payload,
+                    "probing": probing,
+                })
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/stream/ensure":
+            try:
+                data = self._read_json()
+                rel_path = str(data.get("path", "")).lstrip("/")
+                ok, serve_err = ensure_stream_server(rel_path=rel_path, idle_grace=300.0)
+                if not ok:
+                    self._send_json(500, {"error": serve_err or "Failed to start local stream server"})
+                    return
+                resp_payload = {
+                    "ok": True,
+                    "streamBase": f"http://127.0.0.1:{STREAM_PORT}",
+                }
+                if rel_path:
+                    resp_payload["url"] = register_playback_url(rel_path)
+                self._send_json(200, resp_payload)
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/cache/remove":
+            try:
+                data = self._read_json()
+                rel_path = str(data.get("path", "")).lstrip("/")
+                if not rel_path or ".." in rel_path.split("/"):
+                    self._send_json(400, {"error": "Invalid path"})
+                    return
+                removed = remove_library_item(rel_path)
+                enqueue_sync("POST", "/api/library/remove", {"path": rel_path})
+                self._send_json(200, {"ok": True, "removed": removed, "path": rel_path})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/sync":
+            try:
+                ok, err_msg = pull_cloud_state(bootstrap_if_empty=True)
+                self._send_json(200 if ok else 502, {
+                    "ok": ok,
+                    "error": err_msg,
+                    "sync": get_sync_status(),
+                })
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/archive":
+            try:
+                data = self._read_json()
+                rel_path = str(data.get("path", "")).lstrip("/")
+                if not rel_path or ".." in rel_path.split("/"):
+                    self._send_json(400, {"error": "Invalid path"})
+                    return
+                archived = bool(data.get("archived", True))
+                final_override = set_movie_archived(rel_path, archived)
+                self._send_json(200, {
+                    "ok": True,
+                    "path": rel_path,
+                    "archived": archived,
+                    "override": final_override,
+                })
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/delete":
+            try:
+                data = self._read_json()
+                rel_path = str(data.get("path", "")).lstrip("/")
+                if not rel_path or ".." in rel_path.split("/"):
+                    self._send_json(400, {"error": "Invalid path"})
+                    return
+                permanent = bool(data.get("permanent", False))
+                ok, already_missing, err_msg = delete_remote_movie(rel_path, permanent=permanent)
+                if not ok:
+                    self._send_json(500, {"error": err_msg or "Failed to delete movie"})
+                    return
+                self._send_json(200, {
+                    "ok": True,
+                    "path": rel_path,
+                    "permanent": permanent,
+                    "alreadyMissing": already_missing,
+                })
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
             return
@@ -5142,24 +7371,12 @@ class GWatchHandler(BaseHTTPRequestHandler):
                     target_path = f"{old_dir}/{new_name}" if old_dir else new_name
                     target_name = new_name
 
-                    # Guard against overwriting an existing file in the same folder
-                    folder_remote = f"{REMOTE}{old_dir}" if old_dir else REMOTE
-                    chk = subprocess.run(
-                        ["rclone", "lsjson", "--files-only", folder_remote],
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        creationflags=NO_WINDOW_FLAGS,
-                    )
-                    if chk.returncode == 0:
-                        try:
-                            existing = {item.get("Name") for item in json.loads(chk.stdout or "[]")}
-                            if target_name in existing:
-                                self._send_json(409, {"error": f"'{target_name}' already exists in this folder"})
-                                return
-                        except Exception:
-                            pass
+                    # Guard against overwriting an existing file using local cache (0 Drive reads)
+                    with LIBRARY_LOCK:
+                        cached_paths = {item.get("Path") for item in (LIBRARY_CACHE.get("files") or [])}
+                    if target_path in cached_paths:
+                        self._send_json(409, {"error": f"'{target_name}' already exists in this folder"})
+                        return
 
                     mv = subprocess.run(
                         ["rclone", "moveto", f"{REMOTE}{old_path}", f"{REMOTE}{target_path}"],
@@ -5174,10 +7391,14 @@ class GWatchHandler(BaseHTTPRequestHandler):
                         self._send_json(500, {"error": err_msg})
                         return
 
+                    rename_library_item(old_path, target_path)
+                    mark_stream_dirty(old_path)
                     migrate_meta_cache_path(old_path, target_path)
+                    migrate_history_path(old_path, target_path)
                     with OVERRIDES_LOCK:
                         if old_path in OVERRIDES:
                             OVERRIDES[target_path] = OVERRIDES.pop(old_path)
+                    enqueue_sync("POST", "/api/movies/rename", {"oldPath": old_path, "newPath": target_path})
 
                 with OVERRIDES_LOCK:
                     existing_ov = dict(OVERRIDES.get(target_path) or {})
@@ -5200,6 +7421,7 @@ class GWatchHandler(BaseHTTPRequestHandler):
                         OVERRIDES.pop(target_path, None)
                     final_override = OVERRIDES.get(target_path)
                 save_overrides()
+                enqueue_sync("PATCH", "/api/overrides", {"path": target_path, "override": final_override})
 
                 poster_key, resolved_poster, poster_pending = resolve_movie_poster(target_path, target_name, True)
 
@@ -5216,11 +7438,27 @@ class GWatchHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"error": str(exc)})
             return
 
+        if parsed.path == "/api/client/bye":
+            try:
+                data = self._read_json()
+                client_id = str(data.get("clientId", "")).strip()
+                if client_id:
+                    _unregister_client_id(client_id)
+            except Exception:
+                pass
+            self._send_json(200, {"ok": True})
+            return
+
+        if parsed.path == "/api/shutdown":
+            self._send_json(200, {"ok": True})
+            threading.Timer(0.15, request_shutdown).start()
+            return
+
         self._send_json(404, {"error": "Not found"})
 
 
 def main():
-    global STREAM_PORT, MPV_BIN, FFPROBE_BIN, RCLONE_SERVE_PID
+    global STREAM_PORT, MPV_BIN, FFPROBE_BIN, RCLONE_SERVE_PID, SERVER_REF
 
     parser = argparse.ArgumentParser(
         prog="gwatch",
@@ -5229,6 +7467,17 @@ def main():
     parser.add_argument("--port", type=int, default=8765, help="Web UI port (default: 8765)")
     parser.add_argument("--stream-port", type=int, default=0, help="Internal rclone HTTP port (default: auto)")
     parser.add_argument("--no-open", action="store_true", help="Do not automatically open the browser")
+    parser.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=5.0,
+        help="Seconds to wait after last UI window closes before auto-shutting down (0 to disable, default: 5)",
+    )
+    parser.add_argument(
+        "--no-auto-shutdown",
+        action="store_true",
+        help="Keep running in the background after all UI windows close",
+    )
     args = parser.parse_args()
 
     if not shutil.which("rclone"):
@@ -5237,42 +7486,54 @@ def main():
 
     MPV_BIN = find_mpv()
     FFPROBE_BIN = find_ffprobe()
+    load_sync_config()
     load_meta_cache()
+    load_library_cache()
     load_poster_cache()
     load_overrides()
+    load_history_cache()
     ui_port = find_free_port(args.port)
     STREAM_PORT = find_free_port(args.stream_port)
+
+    idle_timeout = 0.0 if args.no_auto_shutdown else max(0.0, float(args.idle_timeout))
+    sync_st = get_sync_status()
 
     print("=== gwatch — Encrypted Movie Launcher ===")
     print(f"Remote     : {REMOTE}")
     print(f"Web UI     : http://127.0.0.1:{ui_port}")
-    print(f"Stream     : http://127.0.0.1:{STREAM_PORT}")
+    print(f"Stream     : on-demand (starts when you press Play, port {STREAM_PORT})")
+    print(f"Cache      : {get_library_cache_path()} (0 Drive reads on launch)")
+    print(f"Cloud Sync : {sync_st['host'] + ' (Railway)' if sync_st['enabled'] else 'disabled (set GWATCH_SYNC_URL & GWATCH_SYNC_TOKEN or .gwatch-sync.json)'}")
     print(f"Player     : {MPV_BIN or 'NOT FOUND (install mpv)'}")
     print(f"Metadata   : {FFPROBE_BIN or 'NOT FOUND (install ffmpeg for auto HDR/codec detection)'}")
     print(f"Posters    : {'TMDB + IMDb/iTunes' if TMDB_API_KEY else 'IMDb + iTunes (zero-key; set TMDB_API_KEY for TMDB)'}")
+    print(f"Auto-stop  : {'disabled' if idle_timeout <= 0 else f'{idle_timeout:g}s after last UI closes (waits for mpv/transfers)'}")
     print("Press Ctrl + C to stop.\n")
 
-    rclone_proc = subprocess.Popen(
-        [
-            "rclone", "serve", "http", REMOTE,
-            "--addr", f"127.0.0.1:{STREAM_PORT}",
-            "--buffer-size", "128M",
-            "--dir-cache-time", "2s",
-            "--read-only",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=NO_WINDOW_FLAGS,
-    )
-    RCLONE_SERVE_PID = rclone_proc.pid
+    if sync_st["enabled"]:
+        threading.Thread(
+            target=pull_cloud_state,
+            kwargs={"bootstrap_if_empty": True},
+            daemon=True,
+        ).start()
 
-    server = ThreadingHTTPServer(("127.0.0.1", ui_port), GWatchHandler)
+    server = GWatchHTTPServer(("127.0.0.1", ui_port), GWatchHandler)
+    SERVER_REF = server
 
     def shutdown(*_):
-        threading.Thread(target=server.shutdown, daemon=True).start()
+        request_shutdown()
 
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
+
+    threading.Thread(target=_stream_idle_watchdog, daemon=True).start()
+
+    if idle_timeout > 0:
+        threading.Thread(
+            target=_auto_shutdown_watchdog,
+            args=(idle_timeout,),
+            daemon=True,
+        ).start()
 
     if not args.no_open:
         threading.Timer(0.6, lambda: webbrowser.open(f"http://127.0.0.1:{ui_port}")).start()
@@ -5280,16 +7541,14 @@ def main():
     try:
         server.serve_forever()
     finally:
+        SHUTDOWN_EVENT.set()
         server.server_close()
         stop_all_jobs()
-        if rclone_proc.poll() is None:
-            rclone_proc.terminate()
-            try:
-                rclone_proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                rclone_proc.kill()
+        stop_stream_server()
         print("\nStopped gwatch.")
 
 
 if __name__ == "__main__":
     main()
+
+

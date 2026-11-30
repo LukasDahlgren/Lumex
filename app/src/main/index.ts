@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   app,
+  dialog,
   BrowserWindow,
   Menu,
   nativeTheme,
@@ -13,8 +14,8 @@ import {
 import { getDataDir, getWindowStatePath } from "./config";
 import { registerIpcHandlers } from "./ipc";
 import { getMergedJobs, hasActiveJobs, setJobsChangeListener, stopAllJobs } from "./jobs";
-import { hasActivePlayers, preloadPlayer, stopAllPlayers } from "./player";
-import { startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer } from "./rclone";
+import { hasActivePlayers, stopAllPlayers, stopFailedPlayback } from "./player";
+import { startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener } from "./rclone";
 import { loadAllCaches } from "./store";
 import { startCloudSync, stopCloudSync } from "./cloud-sync";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayTooltip } from "./tray";
@@ -574,9 +575,15 @@ if (!gotSingleInstanceLock) {
     }
 
     loadAllCaches();
-    if (!SMOKE_SCREENSHOT_PATH) preloadPlayer();
     startCloudSync(() => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gwatch:cloud-state");
+    });
+    setPlaybackStreamErrorListener((relPath, message) => {
+      if (!stopFailedPlayback(relPath)) return; // Ignore metadata probes and duplicate failures.
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+        void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback unavailable", message, buttons: ["OK"] });
+      }
     });
     startStreamIdleWatchdog(hasActivePlayers);
 

@@ -24,6 +24,20 @@ export const VIDEO_EXTS: Set<string> = new Set([
 
 export const STREAM_IDLE_GRACE_MS = 60_000;
 
+export function isDevPlayback(): boolean {
+  return process.argv.includes("--dev-playback");
+}
+
+export function getDevPlaybackCacheDir(): string {
+  const override = process.env.GWATCH_DEV_CACHE_DIR?.trim();
+  if (override) return path.resolve(override);
+  const home = os.homedir();
+  const cacheRoot = process.platform === "win32"
+    ? (process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"))
+    : path.join(home, "Library", "Caches");
+  return path.join(cacheRoot, "GWatch", "dev-playback");
+}
+
 interface ElectronAppLike {
   isPackaged?: boolean;
   getPath?: (name: string) => string;

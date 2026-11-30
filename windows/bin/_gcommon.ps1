@@ -64,12 +64,101 @@ function Encode-RemotePath {
     return ($encoded -join '/')
 }
 
-function Pick-Movie {
-    param([string]$Query = "")
+function Get-LibraryCachePath {
+    return (Join-Path $script:REPO_ROOT "library-cache.json")
+}
 
-    $files = @(& rclone lsf -R --files-only $script:REMOTE 2>$null | Where-Object { $_ -and $_.Trim() -ne "" } | Sort-Object)
+function Read-CachedMovieList {
+    $cachePath = Get-LibraryCachePath
+    if (-not (Test-Path $cachePath)) { return @() }
+    try {
+        $raw = Get-Content -Path $cachePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($raw -and $raw.files) {
+            return @($raw.files | ForEach-Object { $_.Path } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object)
+        }
+    } catch {}
+    return @()
+}
+
+function Sync-LibraryCache {
+    $jsonText = (& rclone lsjson -R --files-only --fast-list $script:REMOTE 2>$null) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($jsonText)) { return @() }
+    try {
+        $items = @($jsonText | ConvertFrom-Json)
+        $cleanFiles = @($items | Where-Object { $_.Path } | ForEach-Object {
+            [ordered]@{
+                Path     = [string]$_.Path
+                Name     = if ($_.Name) { [string]$_.Name } else { ([string]$_.Path -split '/')[-1] }
+                Size     = if ($null -ne $_.Size) { [long]$_.Size } else { 0 }
+                ModTime  = if ($_.ModTime) { [string]$_.ModTime } else { "" }
+                MimeType = if ($_.MimeType) { [string]$_.MimeType } else { "" }
+            }
+        })
+        $cachePath = Get-LibraryCachePath
+        $existingSpace = $null
+        if (Test-Path $cachePath) {
+            try {
+                $prev = Get-Content -Path $cachePath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($prev -and $prev.space) { $existingSpace = $prev.space }
+            } catch {}
+        }
+        $payload = [ordered]@{
+            version        = 1
+            remote         = $script:REMOTE
+            syncedAt       = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            seededFromMeta = $false
+            space          = $existingSpace
+            files          = $cleanFiles
+        }
+        $payload | ConvertTo-Json -Depth 5 | Set-Content -Path $cachePath -Encoding UTF8
+        return @($cleanFiles | ForEach-Object { $_.Path } | Sort-Object)
+    } catch {
+        return @()
+    }
+}
+
+function Remove-LibraryCacheItem {
+    param([string]$RelativePath)
+    $cachePath = Get-LibraryCachePath
+    if (-not (Test-Path $cachePath) -or [string]::IsNullOrWhiteSpace($RelativePath)) { return }
+    try {
+        $raw = Get-Content -Path $cachePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($raw -and $raw.files) {
+            $cleanTarget = $RelativePath.TrimStart('/')
+            $raw.files = @($raw.files | Where-Object { $_.Path -ne $cleanTarget })
+            $raw | ConvertTo-Json -Depth 5 | Set-Content -Path $cachePath -Encoding UTF8
+        }
+    } catch {}
+}
+
+function Test-RemoteFileExists {
+    param([string]$RelativePath)
+    $cleanPath = $RelativePath.TrimStart('/')
+    $out = (& rclone lsjson --stat "$($script:REMOTE)$cleanPath" 2>&1)
+    if ($LASTEXITCODE -eq 0) {
+        return @{ Exists = $true; Missing = $false; Error = "" }
+    }
+    $errText = ($out | Out-String).Trim()
+    $low = $errText.ToLowerInvariant()
+    $isAuthOrNet = ($low -match 'token|oauth|invalid_grant|unauthorized|401|403|429|rate limit|timeout|no such host|connection refused')
+    $isMissing = (-not $isAuthOrNet) -and (($LASTEXITCODE -in 3, 4) -or ($low -match 'object not found|file not found|directory not found|not found|doesn''t exist|does not exist'))
+    return @{ Exists = $false; Missing = $isMissing; Error = $errText }
+}
+
+function Pick-Movie {
+    param(
+        [string]$Query = "",
+        [switch]$Refresh
+    )
+
+    $files = @()
+    if ($Refresh) {
+        $files = @(Sync-LibraryCache)
+    } else {
+        $files = @(Read-CachedMovieList)
+    }
     if ($files.Count -eq 0) {
-        Write-Host "Error: No files found in $($script:REMOTE)" -ForegroundColor Red
+        Write-Host "No cached movies. Click Sync Drive in GWatch or run 'gls --refresh' to scan Drive explicitly." -ForegroundColor Yellow
         return $null
     }
 

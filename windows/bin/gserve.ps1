@@ -63,4 +63,6 @@ if ($openBrowser) {
 & rclone serve http $script:REMOTE `
     --addr "${bindHost}:$port" `
     --buffer-size 128M `
+    --dir-cache-time 1h `
+    --poll-interval 0 `
     --read-only

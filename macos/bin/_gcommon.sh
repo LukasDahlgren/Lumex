@@ -10,6 +10,8 @@ GMOVIE_DLNA_NAME="${GMOVIE_DLNA_NAME:-My Movies}"
 
 REMOTE="${GMOVIE_REMOTE%:}:"
 DRIVE_REMOTE="${GMOVIE_DRIVE_REMOTE%:}:"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+LIBRARY_CACHE_PATH="${REPO_ROOT}/library-cache.json"
 
 if [[ -t 1 ]]; then
   C_CYAN=$'\033[36m'
@@ -51,19 +53,112 @@ require_mpv() {
   fi
 }
 
-# Resolve a movie path from movies-crypt: via exact match, search filter, or interactive picker.
+read_cached_movies() {
+  if [[ -f "$LIBRARY_CACHE_PATH" ]] && command -v python3 >/dev/null 2>&1; then
+    python3 - "$LIBRARY_CACHE_PATH" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    for it in sorted(data.get("files") or [], key=lambda x: str(x.get("Path", "")).lower()):
+        p = str(it.get("Path") or "").strip()
+        if p:
+            print(p)
+except Exception:
+    pass
+PY
+  fi
+}
+
+sync_library_cache() {
+  local raw_json
+  raw_json="$(rclone lsjson -R --files-only --fast-list "$REMOTE" 2>/dev/null || true)"
+  [[ -z "$raw_json" ]] && return 0
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import json, sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+cache_path = Path(sys.argv[1])
+remote = sys.argv[2]
+raw_items = json.loads(sys.stdin.read() or "[]")
+files = []
+for it in raw_items:
+    p = str(it.get("Path") or "").lstrip("/")
+    if not p:
+        continue
+    files.append({
+        "Path": p,
+        "Name": str(it.get("Name") or p.rsplit("/", 1)[-1]),
+        "Size": max(0, int(it.get("Size") or 0)),
+        "ModTime": str(it.get("ModTime") or ""),
+        "MimeType": str(it.get("MimeType") or ""),
+    })
+space = None
+if cache_path.exists():
+    try:
+        prev = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(prev.get("space"), dict):
+            space = prev["space"]
+    except Exception:
+        pass
+payload = {
+    "version": 1,
+    "remote": remote,
+    "syncedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "seededFromMeta": False,
+    "space": space,
+    "files": files,
+}
+tmp = cache_path.with_suffix(".tmp")
+tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+tmp.replace(cache_path)
+for f in sorted(files, key=lambda x: x["Path"].lower()):
+    print(f["Path"])
+' "$LIBRARY_CACHE_PATH" "$REMOTE" <<<"$raw_json" 2>/dev/null || true
+  else
+    rclone lsf -R --files-only --fast-list "$REMOTE" 2>/dev/null | sort
+  fi
+}
+
+remove_library_cache_item() {
+  local target="${1#/}"
+  if [[ -f "$LIBRARY_CACHE_PATH" && -n "$target" ]] && command -v python3 >/dev/null 2>&1; then
+    python3 - "$LIBRARY_CACHE_PATH" "$target" <<'PY' 2>/dev/null || true
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+target = sys.argv[2]
+data = json.loads(p.read_text(encoding="utf-8"))
+files = data.get("files") or []
+data["files"] = [f for f in files if f.get("Path") != target]
+tmp = p.with_suffix(".tmp")
+tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+tmp.replace(p)
+PY
+  fi
+}
+
+# Resolve a movie path from local library-cache.json; only --refresh scans Drive.
 # Prints the selected remote relative path to stdout.
 pick_movie() {
   local query="${1:-}"
+  local force_refresh="${2:-0}"
   local files=()
   local line
 
-  while IFS= read -r line; do
-    [[ -n "$line" ]] && files+=("$line")
-  done < <(rclone lsf -R --files-only "$REMOTE" 2>/dev/null | sort)
+  if [[ "$force_refresh" == "1" ]]; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && files+=("$line")
+    done < <(sync_library_cache)
+  else
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && files+=("$line")
+    done < <(read_cached_movies)
+  fi
 
   if [[ ${#files[@]} -eq 0 ]]; then
-    err "No files found in ${REMOTE}"
+    err "No cached movies. Click Sync Drive in GWatch or run 'gls --refresh' to scan Drive explicitly."
     return 1
   fi
 

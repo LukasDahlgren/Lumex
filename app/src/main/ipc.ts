@@ -60,7 +60,7 @@ import {
   scheduleProbe,
   searchPosters,
 } from "./media";
-import { prepareMovie, launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback } from "./player";
+import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback } from "./player";
 import { prepareHdrPlayback } from "./hdr";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, setPreferences, syncNow } from "./cloud-sync";
 import type { Preferences } from "../shared/types";
@@ -378,10 +378,6 @@ export function registerIpcHandlers(
         return { ok: false, error: "Invalid path" };
       }
 
-      const playbackWindow = getMainWindow();
-      const onPlayerLoaded = () => {
-        if (playbackWindow && !playbackWindow.isDestroyed()) playbackWindow.minimize();
-      };
 
       const bins = getResolvedBins();
       if (!bins.mpv) {
@@ -433,7 +429,7 @@ export function registerIpcHandlers(
         timing("HDR preparation (including any user prompt)");
         if (!ready) return { ok: false, cancelled: true };
         _event.sender.send("gwatch:playback-opening", cleanPath);
-        const launched = await launchPlayer(current.localPath, cleanPath, getOverride(cleanPath)?.title || current.name, onPlayerLoaded, start);
+        const launched = await launchPlayer(current.localPath, cleanPath, getOverride(cleanPath)?.title || current.name, undefined, start);
         timing("player launch");
         if (!launched.ok) {
           return { ok: false, error: launched.error || "Failed to launch media player" };
@@ -459,29 +455,17 @@ export function registerIpcHandlers(
       if (!updatedItem) return { ok: false, error: "Movie not found in library", path: cleanPath };
       timing("cached library lookup");
 
-      const previous = getProgress(cleanPath);
-      const warmStart = previous && !previous.watched && previous.positionSec > 5 ? previous.positionSec : 0;
-      const streamPreparation = ensureStreamServer(cleanPath, 60);
-      let warmingCancelled = false;
-      const moviePreparation = streamPreparation.then((serve) => {
-        if (warmingCancelled || !serve.ok || !serve.url) return null;
-        return prepareMovie(serve.url, warmStart);
-      });
-      const cancelPreparation = async () => {
-        warmingCancelled = true;
-        (await moviePreparation)?.cancel();
-      };
       const { file } = buildLibraryFilePayload(updatedItem);
       const start = await choosePlaybackStart(getMainWindow(), cleanPath, getOverride(cleanPath)?.title || updatedItem.Name);
-        if (start === null) { await cancelPreparation(); return { ok: false, cancelled: true }; }
+        if (start === null) { return { ok: false, cancelled: true }; }
         const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow());
       timing("HDR preparation (including any user prompt)");
-      if (!ready) { await cancelPreparation(); return { ok: false, cancelled: true }; }
+      if (!ready) { return { ok: false, cancelled: true }; }
 
       const confirmedAt = performance.now();
       tracePlayback("final playback confirmation accepted");
       _event.sender.send("gwatch:playback-opening", cleanPath);
-      const serve = await streamPreparation;
+      const serve = await ensureStreamServer(cleanPath, 60);
       timing("stream server preparation");
       if (!serve.ok || !serve.url) {
         return {
@@ -492,9 +476,7 @@ export function registerIpcHandlers(
 
       const url = serve.url;
       const title = getOverride(cleanPath)?.title || updatedItem.Name;
-      const preparation = await moviePreparation;
-      const launched = await preparation?.play(cleanPath, title, start, onPlayerLoaded)
-        || await launchPlayer(url, cleanPath, title, onPlayerLoaded, start);
+      const launched = await launchPlayer(url, cleanPath, title, undefined, start);
       timing("player launch");
       tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);
       if (!launched.ok) {

@@ -66,6 +66,7 @@ if (-not $force) {
 
 & rclone deletefile "$($script:REMOTE)$movie"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Remove-LibraryCacheItem -RelativePath $movie
 Write-Host "Deleted: $movie" -ForegroundColor Green
 
 if ($cleanup) {

@@ -4,16 +4,18 @@
 
 if ($args.Count -ge 1 -and ($args[0] -in '-h', '--help')) {
     @"
-Usage: gplay [URL | SEARCH_TERM]
+Usage: gplay [URL | SEARCH_TERM] [--refresh]
 
 Play a movie from $($script:REMOTE) in mpv with 0 GB local disk space.
+  - Uses local library-cache.json to pick without scanning Google Drive.
+  - Verifies the selected file on Drive right before streaming.
+  - Pass --refresh to force a fresh library sync from Google Drive first.
   - Pass an http(s):// URL to play it directly in mpv.
-  - Pass a movie name or partial search term to find and stream it automatically.
-  - Pass nothing to pick from your library interactively.
 
 Examples:
   gplay
   gplay dune
+  gplay --refresh dune
   gplay "http://127.0.0.1:8080/Movie.mkv"
 "@
     exit 0
@@ -28,16 +30,48 @@ if ($args.Count -ge 1 -and ([string]$args[0] -match '^https?://')) {
 
 Require-Rclone
 
-$query = ($args -join ' ').Trim()
-$movie = Pick-Movie -Query $query
+$refresh = $false
+$queryParts = [System.Collections.Generic.List[string]]::new()
+foreach ($a in $args) {
+    $s = [string]$a
+    if ($s -in '-r', '--refresh') {
+        $refresh = $true
+    } else {
+        $queryParts.Add($s)
+    }
+}
+
+$query = ($queryParts -join ' ').Trim()
+$movie = Pick-Movie -Query $query -Refresh:$refresh
 if (-not $movie) { exit 1 }
+
+Write-Host "Checking Google Drive for: $movie" -ForegroundColor DarkGray
+$check = Test-RemoteFileExists -RelativePath $movie
+if (-not $check.Exists) {
+    if ($check.Missing) {
+        Write-Host "Error: '$movie' was not found on Google Drive (moved or deleted?)." -ForegroundColor Red
+        Write-Host "Run 'gplay --refresh' (or click Sync Drive in gwatch) to update your local cache." -ForegroundColor Yellow
+    } else {
+        Write-Host "Error: Could not verify file on Google Drive: $($check.Error)" -ForegroundColor Red
+    }
+    exit 1
+}
 
 $encoded = Encode-RemotePath -RelativePath $movie
 $port = Get-Random -Minimum 18080 -Maximum 28080
 
+$diagnosticArgs = @()
+if ($env:GWATCH_TRACE_DRIVE -eq '1') {
+    $diagnosticDir = Join-Path $env:TEMP 'gwatch-diagnostics'
+    New-Item -ItemType Directory -Force -Path $diagnosticDir | Out-Null
+    $diagnosticLog = Join-Path $diagnosticDir ('gplay-rclone-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+    $diagnosticArgs = @('--use-json-log', '--log-level', 'INFO', '--log-file', ('"' + $diagnosticLog + '"'))
+    Write-Host "Streaming diagnostics: $diagnosticLog" -ForegroundColor DarkGray
+}
+
 Write-Host "Starting local decrypt stream for: $movie" -ForegroundColor Cyan
 $rcloneProc = Start-Process -FilePath "rclone" `
-    -ArgumentList @("serve", "http", $script:REMOTE, "--addr", "127.0.0.1:$port", "--buffer-size", "128M", "--read-only") `
+    -ArgumentList (@("serve", "http", $script:REMOTE, "--addr", "127.0.0.1:$port", "--buffer-size", "16M", "--dir-cache-time", "1h", "--poll-interval", "0", "--read-only") + $diagnosticArgs) `
     -PassThru -WindowStyle Hidden
 
 try {
@@ -66,7 +100,9 @@ try {
 
     $streamUrl = "http://127.0.0.1:$port/$encoded"
     Write-Host "Launching mpv..." -ForegroundColor Green
-    & $mpvPath $streamUrl
+    # A pipeline makes PowerShell wait for GUI executables such as mpv.exe.
+    # Keep rclone alive until the player exits, then run the cleanup below.
+    & $mpvPath $streamUrl | Out-Host
 } finally {
     if ($rcloneProc -and -not $rcloneProc.HasExited) {
         Stop-Process -Id $rcloneProc.Id -Force -ErrorAction SilentlyContinue

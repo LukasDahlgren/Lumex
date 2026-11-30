@@ -1,0 +1,411 @@
+"""Integration tests against a disposable schema, never the live library tables.
+
+Set GWATCH_TEST_DATABASE_URL to a PostgreSQL connection string, then run:
+    python -m unittest discover -s server -p test_sync.py -v
+"""
+import os
+import asyncio
+import json
+import unittest
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+from urllib.parse import urlsplit, urlencode
+
+import psycopg
+from psycopg import sql
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+import app as backend
+
+
+class AsgiClient:
+    """Exercise the real HTTP handlers without adding dependencies to production."""
+    def request(self, method, path, headers=None, json=None):
+        body = globals()["json"].dumps(json or {}).encode()
+        parsed = urlsplit(path)
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
+            "scheme": "http", "path": parsed.path, "raw_path": parsed.path.encode(), "query_string": parsed.query.encode(), "root_path": "",
+            "headers": [(b"content-type", b"application/json")] + [(key.lower().encode(), value.encode()) for key, value in (headers or {}).items()],
+            "server": ("test", 80), "client": ("127.0.0.1", 1234)}
+        messages = []
+        async def run():
+            received = False
+            async def receive():
+                nonlocal received
+                if received:
+                    await asyncio.Event().wait()
+                received = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            async def send(message):
+                messages.append(message)
+            await backend.app(scope, receive, send)
+        asyncio.run(run())
+        status = next(message["status"] for message in messages if message["type"] == "http.response.start")
+        text = b"".join(message.get("body", b"") for message in messages if message["type"] == "http.response.body").decode()
+        return type("Response", (), {"status_code": status, "text": text, "json": lambda self: globals()["json"].loads(text)})()
+
+    def post(self, path, **kwargs): return self.request("POST", path, **kwargs)
+    def get(self, path, **kwargs): return self.request("GET", path, **kwargs)
+    def patch(self, path, **kwargs): return self.request("PATCH", path, **kwargs)
+    def close(self): pass
+
+
+class ReadSpy:
+    """In-memory query spy: unit tests never open a PostgreSQL connection."""
+    def __init__(self):
+        self.queries = []
+        self.revisions = {domain: "1" for domain in backend.SYNC_DOMAINS}
+        self.metadata = {}
+        self.rows = []
+
+    def __enter__(self): return self
+    def __exit__(self, *_): pass
+    def cursor(self): return self
+    def execute(self, query, params=None):
+        self.queries.append((query, params))
+        if query == "SELECT domain, revision FROM sync_revisions":
+            self.rows = [{"domain": key, "revision": value} for key, value in self.revisions.items()]
+        elif query == "SELECT meta FROM media_meta WHERE cache_key = %s":
+            self.rows = [{"meta": self.metadata[params[0]]}] if params[0] in self.metadata else []
+        elif "INSERT INTO sync_receipts" in query:
+            self.rows = [{"mutation_id": params[0]}]
+        else:
+            self.rows = []
+        return self
+
+    def fetchall(self): return self.rows
+    def fetchone(self): return self.rows[0] if self.rows else None
+
+
+class ConditionalReadTests(unittest.TestCase):
+    def setUp(self):
+        self.db = ReadSpy()
+        @contextmanager
+        def connection():
+            yield self.db
+        for name, value in (("pool", object()), ("db_connection", connection), ("SYNC_TOKEN", "test-token")):
+            patcher = patch.object(backend, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.client = AsgiClient()
+        self.headers = {"Authorization": "Bearer test-token"}
+
+    def request(self, revisions, operations=None):
+        return self.client.post("/api/sync/exchange", headers=self.headers,
+                                json={"operations": operations or [], "revisions": revisions})
+
+    def test_idle_exchange_reads_only_revision_rows(self):
+        response = self.request(self.db.revisions.copy())
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["state"], {})
+        self.assertTrue(response.json()["partial"])
+        self.assertEqual(self.db.queries, [("SELECT domain, revision FROM sync_revisions", None)])
+
+    def test_transfer_limit_preferences_sync_and_seed(self):
+        for endpoint in ("/api/preferences", "/api/preferences/seed"):
+            for value in (1, 2, 3, 4):
+                op = {"id": str(uuid.uuid4()), "endpoint": endpoint,
+                      "payload": {"maxConcurrentTransfers": value}}
+                response = self.request(self.db.revisions.copy(), [op])
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["acknowledged"], [op["id"]])
+            for value in (0, 5, True, "2", 2.5, None):
+                op = {"id": str(uuid.uuid4()), "endpoint": endpoint,
+                      "payload": {"maxConcurrentTransfers": value}}
+                self.assertEqual(self.request(self.db.revisions.copy(), [op]).status_code, 400)
+
+    def test_playback_write_reads_no_catalogue_tables(self):
+        known = self.db.revisions.copy()
+        def progress(_payload):
+            self.db.revisions.update(progress="2", history="2")
+        op = {"id": str(uuid.uuid4()), "endpoint": "/api/progress", "payload": {"path": "Movie.mkv"}}
+        with patch.object(backend, "_sync_progress", progress):
+            response = self.request(known, [op])
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(set(response.json()["state"]), {"progress", "history"})
+        self.assertEqual(response.json()["acknowledged"], [op["id"]])
+        queries = "\n".join(query for query, _ in self.db.queries)
+        for table in ("library_files", "media_meta", "posters", "overrides", "kv_state"):
+            self.assertNotIn("FROM " + table, queries)
+
+    def test_initial_exchange_and_legacy_clients_receive_complete_state(self):
+        response = self.request({})
+        self.assertEqual(set(response.json()["state"]), set(backend.LEGACY_SYNC_DOMAINS))
+        response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": []})
+        self.assertEqual(set(response.json()["state"]), set(backend.LEGACY_SYNC_DOMAINS))
+        self.assertNotIn("partial", response.json())
+        response = self.client.post("/api/sync/exchange", headers=self.headers,
+                                    json={"operations": [], "revisions": {}, "includeFolders": True})
+        self.assertEqual(set(response.json()["state"]), set(backend.SYNC_DOMAINS))
+
+    def test_invalid_revisions_are_rejected_before_database_access(self):
+        for revisions in (None, [], {"library": 1}, {"unknown": "1"}, {"meta": "-1"}):
+            with self.subTest(revisions=revisions):
+                self.assertEqual(self.request(revisions).status_code, 400)
+        self.assertEqual(self.db.queries, [])
+
+    def test_metadata_lookup_is_authenticated_and_uses_only_exact_version(self):
+        key = "Movie.mkv|123|2026-11-29T00:00:00Z"
+        self.db.metadata[key] = {"hdr": "HDR10"}
+        url = "/api/meta/lookup?" + urlencode({"cacheKey": key})
+        self.assertEqual(self.client.get(url).status_code, 401)
+        self.assertEqual(self.db.queries, [])
+        response = self.client.get(url, headers=self.headers)
+        self.assertEqual(response.json(), {"meta": {"hdr": "HDR10"}})
+        self.assertEqual(self.db.queries, [("SELECT meta FROM media_meta WHERE cache_key = %s", (key,))])
+        response = self.client.get("/api/meta/lookup?" + urlencode({"cacheKey": key + "changed"}), headers=self.headers)
+        self.assertEqual(response.json(), {"meta": None})
+        self.assertEqual(self.client.get("/api/meta/lookup?cacheKey=@local/movie|1|date", headers=self.headers).status_code, 400)
+
+    def test_schema_installs_row_revisions_for_mutations_and_statement_revisions_for_truncate(self):
+        backend._init_db()
+        queries = [query for query, _ in self.db.queries]
+        for table, domain in backend.REVISION_TABLES.items():
+            self.assertIn(f"CREATE TRIGGER gwatch_revision AFTER INSERT OR UPDATE OR DELETE ON {table} "
+                          f"FOR EACH ROW EXECUTE FUNCTION gwatch_bump_revision('{domain}')", queries)
+            self.assertIn(f"CREATE TRIGGER gwatch_revision_truncate AFTER TRUNCATE ON {table} "
+                          f"FOR EACH STATEMENT EXECUTE FUNCTION gwatch_bump_revision('{domain}')", queries)
+
+    def test_unchanged_library_upsert_has_sql_guard(self):
+        backend.upsert_library_file({"Path": "Movie.mkv", "Size": 123, "ModTime": "date"})
+        query, params = self.db.queries[-1]
+        self.assertIn("WHERE library_files.name IS DISTINCT FROM EXCLUDED.name", query)
+        self.assertIn("library_files.mod_time IS DISTINCT FROM EXCLUDED.mod_time", query)
+        self.assertEqual(params[:4], ("Movie.mkv", "Movie.mkv", 123, "date"))
+
+
+@unittest.skipUnless(os.environ.get("GWATCH_TEST_DATABASE_URL"), "GWATCH_TEST_DATABASE_URL is required")
+class SyncTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.url = os.environ["GWATCH_TEST_DATABASE_URL"]
+        cls.schema = "gwatch_test_" + uuid.uuid4().hex
+        with psycopg.connect(cls.url, connect_timeout=10) as conn:
+            conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema)))
+        cls.addClassCleanup(cls.drop_schema)
+        backend.pool = ConnectionPool(cls.url, min_size=1, max_size=3,
+            kwargs={"row_factory": dict_row, "options": f"-c search_path={cls.schema}", "connect_timeout": 10})
+        backend.SYNC_TOKEN = "integration-test-token"
+        backend._init_db()
+        cls.client = AsgiClient()  # Lifespan omitted: use only the isolated pool above.
+        cls.headers = {"Authorization": "Bearer integration-test-token"}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.close()
+        backend.pool.close()
+
+    @classmethod
+    def drop_schema(cls):
+        # Only this randomly named test schema can be dropped.
+        assert cls.schema.startswith("gwatch_test_") and len(cls.schema) == len("gwatch_test_") + 32
+        with psycopg.connect(cls.url, connect_timeout=10) as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema)))
+
+    def setUp(self):
+        with backend.db_connection() as conn:
+            conn.execute("TRUNCATE library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders")
+
+    def op(self, endpoint, payload):
+        return {"id": str(uuid.uuid4()), "endpoint": endpoint, "payload": payload}
+
+    def exchange(self, *ops, status=200):
+        response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": list(ops), "includeFolders": True})
+        self.assertEqual(response.status_code, status, response.text)
+        return response.json()
+
+    def seed(self):
+        return self.exchange(self.op("/api/sync/migrate", {
+            "library": {"remote": "movies-crypt:", "files": [{"Path": "Movie.mkv", "Size": 123}]},
+            "overrides": {"Movie.mkv": {"title": "Original"}}, "meta": {}, "posters": {}, "preferences": {"layout": "grid"},
+        }))
+
+    def test_folders_sync_independent_memberships_and_safe_deletion(self):
+        self.seed()
+        first_id, second_id = str(uuid.uuid4()), str(uuid.uuid4())
+        create = self.op("/api/folders/create", {"id": first_id, "name": "Weekend"})
+        self.exchange(create, self.op("/api/folders/create", {"id": second_id, "name": "Favorites"}),
+                      self.op("/api/folders/member", {"id": first_id, "path": "Movie.mkv", "included": True}),
+                      self.op("/api/folders/member", {"id": second_id, "path": "Movie.mkv", "included": True}))
+        # Another device adds a different movie without replacing the first device's edits.
+        self.exchange(self.op("/api/library/upsert", {"Path": "Second.mkv", "Size": 456}),
+                      self.op("/api/folders/member", {"id": first_id, "path": "Second.mkv", "included": True}))
+        snapshot = self.exchange()["state"]
+        self.assertEqual(snapshot["folders"][first_id]["paths"], ["Movie.mkv", "Second.mkv"])
+        self.assertEqual(snapshot["folders"][second_id]["paths"], ["Movie.mkv"])
+        self.exchange(self.op("/api/folders/rename", {"id": first_id, "name": "Watch next"}),
+                      self.op("/api/folders/member", {"id": first_id, "path": "Movie.mkv", "included": False}))
+        snapshot = self.exchange()["state"]
+        self.assertEqual(snapshot["folders"][first_id], {"name": "Watch next", "paths": ["Second.mkv"]})
+        # Deleting a grouping leaves the shared catalogue and other grouping untouched.
+        snapshot = self.exchange(self.op("/api/folders/delete", {"id": first_id}))["state"]
+        self.assertNotIn(first_id, snapshot["folders"])
+        self.assertEqual(snapshot["folders"][second_id]["paths"], ["Movie.mkv"])
+        self.assertEqual(len(snapshot["library"]["files"]), 2)
+        # Delayed operations from an offline device cannot resurrect the removed folder.
+        snapshot = self.exchange(create, self.op("/api/folders/create", {"id": first_id, "name": "Old copy"}),
+            self.op("/api/folders/rename", {"id": first_id, "name": "Old name"}),
+            self.op("/api/folders/member", {"id": first_id, "path": "Movie.mkv", "included": True}))["state"]
+        self.assertNotIn(first_id, snapshot["folders"])
+
+    def test_folder_memberships_follow_movie_rename_and_library_removal(self):
+        self.seed()
+        folder_id = str(uuid.uuid4())
+        self.exchange(self.op("/api/folders/create", {"id": folder_id, "name": "Favorites"}),
+                      self.op("/api/folders/member", {"id": folder_id, "path": "Movie.mkv", "included": True}))
+        snapshot = self.exchange(self.op("/api/movies/rename", {"oldPath": "Movie.mkv", "newPath": "Renamed.mkv"}))["state"]
+        self.assertEqual(snapshot["folders"][folder_id]["paths"], ["Renamed.mkv"])
+        snapshot = self.exchange(self.op("/api/library/remove", {"path": "Renamed.mkv"}),
+            self.op("/api/folders/member", {"id": folder_id, "path": "Renamed.mkv", "included": True}))["state"]
+        self.assertEqual(snapshot["folders"][folder_id]["paths"], [])
+        self.assertEqual(snapshot["library"]["files"], [])
+        self.exchange(self.op("/api/library/upsert", {"Path": "Second.mkv"}),
+                      self.op("/api/folders/member", {"id": folder_id, "path": "Second.mkv", "included": True}))
+        self.client.request("PUT", "/api/library", headers=self.headers, json={"files": []})
+        self.assertEqual(self.exchange()["state"]["folders"][folder_id]["paths"], [])
+
+    def test_folder_revision_pulls_are_incremental_and_retries_are_idempotent(self):
+        self.seed()
+        folder_id = str(uuid.uuid4())
+        known = self.client.post("/api/sync/exchange", headers=self.headers,
+            json={"operations": [], "revisions": {}, "includeFolders": True}).json()["revisions"]
+        create = self.op("/api/folders/create", {"id": folder_id, "name": "Weekend"})
+        add = self.op("/api/folders/member", {"id": folder_id, "path": "Movie.mkv", "included": True})
+        first = self.client.post("/api/sync/exchange", headers=self.headers,
+            json={"operations": [create, add], "revisions": known}).json()
+        self.assertEqual(set(first["state"]), {"folders"})
+        self.assertEqual(first["state"]["folders"][folder_id]["paths"], ["Movie.mkv"])
+        replay = self.client.post("/api/sync/exchange", headers=self.headers,
+            json={"operations": [create, add], "revisions": first["revisions"]}).json()
+        self.assertEqual(replay["state"], {})
+        self.assertEqual(replay["revisions"], first["revisions"])
+
+    def test_folder_validation_auth_and_failed_transaction(self):
+        self.seed()
+        folder_id = str(uuid.uuid4())
+        self.assertEqual(self.client.post("/api/folders/create", json={"id": folder_id, "name": "Private"}).status_code, 401)
+        for payload in ({"id": "invalid", "name": "Folder"}, {"id": folder_id, "name": " "},
+                        {"id": folder_id, "name": "x" * 101}, {"id": folder_id, "name": "bad\x00name"}):
+            self.exchange(self.op("/api/folders/create", payload), status=400)
+        self.exchange(self.op("/api/folders/create", {"id": folder_id, "name": "Rolled back"}),
+                      self.op("/api/folders/member", {"id": folder_id, "path": "@local/device/Movie.mkv", "included": True}), status=400)
+        self.assertEqual(self.exchange()["state"]["folders"], {})
+
+    def test_authentication(self):
+        self.assertEqual(self.client.post("/api/sync/exchange", json={"operations": []}).status_code, 401)
+
+    def test_cloud_authority_and_no_resurrection_from_second_device(self):
+        self.seed()
+        self.exchange(self.op("/api/movies/delete", {"path": "Movie.mkv"}))
+        result = self.seed()["state"]
+        self.assertEqual(result["library"]["files"], [])
+        self.assertEqual(result["overrides"], {})
+        # A legacy Python client must not re-seed deleted rows either.
+        response = self.client.post("/api/sync/bootstrap", headers=self.headers, json={"library": {"files": [{"Path": "Movie.mkv"}]}})
+        self.assertTrue(response.json()["skipped"])
+
+    def test_preferences_and_independent_override_fields_merge(self):
+        self.seed()
+        self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "title": "Custom"}))
+        result = self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "archived": True}),
+            self.op("/api/preferences", {"layout": "list"}), self.op("/api/preferences/seed", {"layout": "grid", "sort": "size"}))["state"]
+        self.assertEqual(result["overrides"]["Movie.mkv"], {"title": "Custom", "archived": True})
+        self.assertEqual(result["preferences"], {"layout": "list", "sort": "size"})
+
+    def test_transaction_rollback_includes_receipts(self):
+        self.seed()
+        good = self.op("/api/overrides", {"path": "Movie.mkv", "archived": True})
+        self.exchange(good, self.op("/api/preferences", {"layout": "invalid"}), status=400)
+        state = self.exchange()["state"]
+        self.assertNotIn("archived", state["overrides"]["Movie.mkv"])
+        self.assertTrue(self.exchange(good)["state"]["overrides"]["Movie.mkv"]["archived"])
+
+    def test_replay_after_lost_response_does_not_duplicate_history(self):
+        self.seed()
+        now = datetime.now(timezone.utc).isoformat()
+        play = self.op("/api/history/play", {"path": "Movie.mkv", "sessionId": str(uuid.uuid4()), "playedAt": now, "title": "Movie"})
+        self.exchange(play)
+        result = self.exchange(play)["state"]
+        self.assertEqual(len(result["history"]), 1)
+        self.assertEqual(result["progress"]["Movie.mkv"]["playCount"], 1)
+
+    def test_old_session_cannot_overwrite_newer_device_resume_position(self):
+        self.seed()
+        now = datetime.now(timezone.utc)
+        old, new = str(uuid.uuid4()), str(uuid.uuid4())
+        self.exchange(self.op("/api/history/play", {"path": "Movie.mkv", "sessionId": new, "playedAt": now.isoformat()}),
+            self.op("/api/progress", {"path": "Movie.mkv", "sessionId": new, "positionSec": 500, "updatedAt": (now + timedelta(seconds=10)).isoformat()}))
+        result = self.exchange(self.op("/api/history/play", {"path": "Movie.mkv", "sessionId": old, "playedAt": (now - timedelta(days=1)).isoformat()}),
+            self.op("/api/progress", {"path": "Movie.mkv", "sessionId": old, "positionSec": 10, "updatedAt": (now - timedelta(hours=1)).isoformat()}))["state"]
+        self.assertEqual(result["progress"]["Movie.mkv"]["positionSec"], 500)
+        self.assertEqual(result["progress"]["Movie.mkv"]["playCount"], 2)
+
+    def test_rename_moves_metadata_history_and_live_progress_session(self):
+        self.seed()
+        session = str(uuid.uuid4()); now = datetime.now(timezone.utc)
+        self.exchange(self.op("/api/history/play", {"path": "Movie.mkv", "sessionId": session, "playedAt": now.isoformat()}),
+            self.op("/api/meta", {"cacheKey": "Movie.mkv|123|date", "path": "Movie.mkv", "meta": {"duration": 1000}}))
+        result = self.exchange(self.op("/api/movies/rename", {"oldPath": "Movie.mkv", "newPath": "Renamed.mkv"}),
+            self.op("/api/progress", {"path": "Renamed.mkv", "sessionId": session, "positionSec": 400, "updatedAt": (now + timedelta(seconds=10)).isoformat()}))["state"]
+        self.assertEqual(result["progress"]["Renamed.mkv"]["positionSec"], 400)
+        self.assertEqual(result["history"][0]["path"], "Renamed.mkv")
+        self.assertIn("Renamed.mkv|123|date", result["meta"])
+        # A second rename notification cannot remove the target's library row.
+        result = self.exchange(self.op("/api/movies/rename", {"oldPath": "Movie.mkv", "newPath": "Renamed.mkv"}))["state"]
+        self.assertEqual(result["library"]["files"][0]["Path"], "Renamed.mkv")
+
+    def test_drive_reconcile_preserves_other_devices_new_uploads(self):
+        self.seed()
+        self.exchange(self.op("/api/library/upsert", {"Path": "New upload.mkv"}))
+        result = self.exchange(self.op("/api/library/reconcile", {"files": [], "removed": ["Movie.mkv"]}))["state"]
+        self.assertEqual([item["Path"] for item in result["library"]["files"]], ["New upload.mkv"])
+
+    def test_legacy_endpoints_remain_compatible(self):
+        self.seed()
+        response = self.client.patch("/api/overrides", headers=self.headers, json={"path": "Movie.mkv", "archived": True})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(self.exchange()["state"]["overrides"]["Movie.mkv"]["archived"])
+
+    def test_local_paths_are_rejected_without_committing_receipts(self):
+        self.exchange(self.op("/api/overrides", {"path": "@local/computer/Movie.mkv", "archived": True}), status=400)
+        self.assertEqual(self.exchange()["state"]["overrides"], {})
+
+    def test_conditional_exchange_skips_idle_and_unchanged_library_then_tracks_legacy_writes(self):
+        self.seed()
+        first = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [], "revisions": {}}).json()
+        self.assertEqual(set(first["state"]), set(backend.LEGACY_SYNC_DOMAINS))
+        known = first["revisions"]
+        idle = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [], "revisions": known}).json()
+        self.assertEqual(idle["state"], {})
+        unchanged = self.op("/api/library/upsert", {"Path": "Movie.mkv", "Size": 123})
+        response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [unchanged], "revisions": known})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["state"], {})
+        self.client.patch("/api/overrides", headers=self.headers, json={"path": "Movie.mkv", "archived": True})
+        response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [], "revisions": known}).json()
+        self.assertEqual(response["state"], {"overrides": {"Movie.mkv": {"title": "Original", "archived": True}}})
+
+    def test_conditional_playback_does_not_return_library_or_metadata(self):
+        self.seed()
+        first = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [], "revisions": {}}).json()
+        play = self.op("/api/history/play", {"path": "Movie.mkv", "sessionId": str(uuid.uuid4()),
+                                            "playedAt": datetime.now(timezone.utc).isoformat()})
+        response = self.client.post("/api/sync/exchange", headers=self.headers,
+                                    json={"operations": [play], "revisions": first["revisions"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(set(response.json()["state"]), {"progress", "history"})
+
+    def test_failed_transaction_rolls_back_domain_revisions(self):
+        self.seed()
+        first = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [], "revisions": {}}).json()
+        self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "title": "Rolled back"}),
+                      self.op("/api/preferences", {"layout": "invalid"}), status=400)
+        response = self.client.post("/api/sync/exchange", headers=self.headers,
+                                    json={"operations": [], "revisions": first["revisions"]}).json()
+        self.assertEqual(response["state"], {})
+
+
+if __name__ == "__main__":
+    unittest.main()

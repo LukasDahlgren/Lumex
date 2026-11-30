@@ -38,5 +38,5 @@ Write-Host "Keep this window open while watching. Press Ctrl + C to stop.`n" -Fo
     --vfs-read-chunk-size 64M `
     --vfs-read-chunk-size-limit 2G `
     --dir-cache-time 24h `
-    --poll-interval 15s `
+    --poll-interval 0 `
     -v

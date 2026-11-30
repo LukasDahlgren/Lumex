@@ -1,4 +1,4 @@
-# Encrypted Google Drive Streaming Guide & Scripts (macOS + Windows)
+# GWatch (macOS + Windows)
 
 A zero-local-storage personal movie library and streaming toolkit for **macOS** and **Windows**. Files are encrypted client-side with **rclone crypt**, stored on **Google Drive**, ingested directly from URLs through RAM, and streamed in full native quality with **mpv** — using **0 GB of local disk space**.
 
@@ -29,7 +29,8 @@ GWatch ships as a standalone **Electron desktop app** in [`app/`](./app/) with z
 ### Native Desktop Features
 - **Zero-Python runtime:** Pure TypeScript/Node.js main process + sandboxed renderer — only `rclone` and `mpv` (plus optional `ffprobe`) are needed.
 - **System tray & background transfers:** Closing the window while an upload/transfer is active keeps GWatch running quietly in the system tray with live tooltip progress and native OS completion notifications.
-- **Drag-and-drop local uploads:** Drop `.mkv`/`.mp4`/`.mov` files anywhere onto the window (or use the **Upload Local Files** tab) to encrypt on the fly via `rclone copy` / `rclone move` directly to `movies-crypt:`.
+- **Local movies without uploads:** Use **Add → Keep Local** to choose files or a folder, or drop movies onto the window. GWatch remembers their locations and plays them directly in mpv without copying or uploading the video. The files must remain accessible on that computer. A small computer or cloud icon at the right of each card’s metadata shows where the movie is stored.
+- **Encrypted Drive uploads:** Use **Add → Upload Local Files**, or drop files while that tab is open, to encrypt on the fly via `rclone copy` / `rclone move` directly to `movies-crypt:`. Removing a local movie from the library keeps its original file unless you select the option to move it to Trash / Recycle Bin.
 - **Native menus & shortcuts:** Platform application menu (`File`, `Edit`, `Library`, `View`, `Window`), persistent window bounds, single-instance focus, and macOS hidden-inset titlebar.
 - **Packaged installers & auto-updates:** Build standalone Windows (one-click NSIS installer / portable `.exe`) and macOS (`.dmg` + `.zip`) bundles with `electron-builder`, with built-in GitHub Releases auto-updating via `electron-updater` (silent in-place replacement on Windows, one-click release download on macOS/portable).
 
@@ -40,8 +41,10 @@ Requires **Node.js 20+**:
 ```bash
 cd app
 npm install
-npm run dev        # Build TypeScript + renderer and launch GWatch
+npm run dev        # Build and launch with quota-conscious dev playback
 ```
+
+Use a local media fixture for routine playback tests. Run `npm run test:stream` from `app/` to exercise authenticated streaming, byte ranges, and cache reuse against an encrypted loopback fixture without contacting Drive. If a real Drive smoke test is needed, use `npm run dev` and replay the same small test file so cached ranges can be reused. See the [development playback setup and trace commands](docs/rclone-setup.md#development-playback).
 
 **Package standalone builds (auto-cleans old `app/release/` builds first):**
 
@@ -104,8 +107,8 @@ All Google Drive auth and encryption keys live in a **single file** (`rclone.con
 
 1. **Clone the repo:**
    ```bash
-   git clone https://github.com/LukasDahlgren/streaming.git ~/streaming
-   cd ~/streaming
+   git clone https://github.com/LukasDahlgren/GWatch.git ~/GWatch
+   cd ~/GWatch
    ```
 
 2. **Install dependencies** (via [Homebrew](https://brew.sh/)):
@@ -143,8 +146,8 @@ All Google Drive auth and encryption keys live in a **single file** (`rclone.con
 
 1. **Clone the repo:**
    ```powershell
-   git clone https://github.com/LukasDahlgren/streaming.git "$HOME\streaming"
-   cd "$HOME\streaming"
+   git clone https://github.com/LukasDahlgren/GWatch.git "$HOME\GWatch"
+   cd "$HOME\GWatch"
    ```
 
 2. **Install dependencies:**
@@ -176,6 +179,26 @@ All Google Drive auth and encryption keys live in a **single file** (`rclone.con
 ### Cross-Device Cloud Sync (Optional — Railway + Postgres)
 
 To share **watch history, archived movies, custom titles/posters, `ffprobe` metadata, poster cache, and the cached library index** across your Mac and Windows machines (while keeping `rclone.conf` keys and video streaming 100% local):
+
+The Electron app also syncs **layout, sort order, and mpv playback position**. Railway Postgres is authoritative for shared state. Local JSON files are startup/offline caches; `sync-outbox-*.json` stores changes until the server acknowledges them. Keep those outbox files until pending changes have synced. Window placement, local movie references, credentials, and transfer processes stay on their device.
+
+The desktop library supports **virtual movie folders**. Use **New folder**, open a folder and choose **Add / remove movies**, or use the folder button on a movie to place it in several folders. You can rename folders, search by folder name, and delete a folder while keeping all its movies. Folder names and Drive movie membership live in Railway; `movie-folders.json` is an offline cache. Local-only movie membership stays on its device. Folder actions never move, rename, copy, or upload files on Drive. Edits need cloud sync configured, work offline after setup, and retry through the durable outbox. Deploy the updated backend before activating a desktop build with folders; older desktop clients continue to receive compatible snapshots.
+
+Electron reads `.gwatch-sync.json` from its data folder (open **Data folder** in the app). Development builds also read the repository root; the working directory, executable directory, and portable executable directory are fallback locations. Environment variables override the file. Give each device the same URL/token and Drive remote, and configure rclone separately on each device. No credentials are included in application builds.
+
+On the first upgraded desktop connection, the server imports missing library, override, metadata, poster, history, and progress data without overwriting existing cloud rows. Later devices adopt cloud state rather than importing stale caches that could resurrect deleted movies. Existing layout/sort choices seed missing cloud preferences. Sync checks run every 15 seconds and pending edits retry automatically; the footer shows sync status and pending changes and can be clicked to sync now.
+
+Updated clients exchange per-section revision tokens with Railway. Idle checks return no unchanged sections; playback progress does not fetch the library, posters, or media metadata again. Older clients can still use full snapshots. These Railway checks never start a Drive scan. Drive discovery requires **Sync Library from Drive** or an explicit CLI `--refresh`; an empty or unreadable local cache never triggers it automatically. `gls` defaults to the saved library, and overlapping desktop Sync requests share one scan.
+
+HDR/codec results are saved for the exact path, size, and modification time, with no expiration for successful probes. Before probing an uncached cloud movie, the desktop and Python UI look up that version in Railway. A failed or unsupported lookup defers probing; actual probe failures have a retry cooldown. Renaming through the app migrates cached metadata. Replacing a file can require a fresh probe. Simultaneous first-ever requests on different devices can still probe concurrently; there is no shared probe lock. The existing rclone streaming server can still enumerate a containing folder on a cold cache.
+
+mpv reports position roughly every 10 seconds and when paused or closed. Movies resume from their saved position, and reaching the end marks them watched. History and resume labels appear in the library. IINA can still launch and record plays, but position tracking requires mpv's JSON IPC support. Playback observation uses only a private local socket or Windows named pipe; it never controls transfer jobs.
+
+The backend and desktop source must both be updated for the new sync exchange API. Backend schema additions happen at startup and preserve existing rows and legacy Python API routes. Update installation is blocked while transfers are running or queued, and updates no longer install automatically on quit. Source edits and tests alone do not upgrade or restart a running app.
+
+To validate desktop sync without modifying the installed app or `app/dist`, run `npm --prefix app run test:sync`. Backend integration tests use a disposable PostgreSQL schema: install `server/requirements.txt`, set `GWATCH_TEST_DATABASE_URL`, and run `python -m unittest discover -s server -p test_sync.py -v`.
+
+The Python UI read-policy tests require no services: `python -B -m unittest discover -s ui -p test_cloud_reads.py -v`. Deploy the updated backend before activating updated clients to enable conditional reads and the metadata lookup endpoint; source edits do not change a running app or server.
 
 #### Connect another device to an existing Railway sync server
 Copy `.gwatch-sync.json` (gitignored) into the repo root on the new machine:
@@ -343,3 +366,20 @@ All scripts default to `movies-crypt:` and `gdrive:` out of the box. Override an
   rclone config reconnect gdrive:
   ```
 - **Back up `rclone.conf`:** Store your `rclone.conf` (especially the `[movies-crypt]` password and salt) in your password manager. Without those keys, encrypted files on Google Drive cannot be recovered.
+
+### Playback startup diagnostics
+
+Playback timing logs are off by default. In PowerShell, start Electron with:
+
+```powershell
+$env:GWATCH_TRACE_PLAYBACK = "1"
+npm --prefix app run build
+npm --prefix app start
+```
+
+Alternatively pass `--trace-playback` to the Electron app. Fully exit the existing
+GWatch instance first so the new process receives the flag. Logs appear in the
+launching terminal as `[playback-trace]` with UTC timestamps: Play, final dialog
+confirmation, stream response/first bytes, mpv handoff, file loaded and playback
+restart. The diagnostics do not issue additional Drive requests. Disable for
+future launches with `Remove-Item Env:GWATCH_TRACE_PLAYBACK`.

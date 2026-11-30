@@ -17,7 +17,7 @@ Options:
 Examples:
   gupload .\Movie.2026.2160p.mkv
   gupload .\Movie.2026.2160p.mkv --move
-  gupload C:\Users\lukas\streaming --include "*.mkv"
+  gupload C:\Users\lukas\GWatch --include "*.mkv"
   gupload .\Episode01.mkv --dest "Shows/Severance"
 "@
 }

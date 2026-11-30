@@ -3,8 +3,11 @@ mpv.exe
 rclone.conf
 *.conf
 .gwatch-sync.json
+local-library.json
 watch-history.json
 window-state.json
+preferences.json
+sync-outbox-*.json
 
 # Media & subtitles
 *.mkv
@@ -34,3 +37,4 @@ __pycache__/
 .DS_Store
 Thumbs.db
 desktop.ini
+movie-folders.json

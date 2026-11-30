@@ -1,0 +1,126 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const net = require("node:net");
+const Module = require("node:module");
+const { EventEmitter } = require("node:events");
+const { test } = require("node:test");
+
+const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const turn = () => new Promise(setImmediate);
+async function until(predicate) {
+  const deadline = Date.now() + 3000;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("Fixture condition timed out");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+function fixture(t, options = {}) {
+  const processes = [];
+  const servers = [];
+  const connections = new Set();
+  const records = [];
+  const saves = [];
+  let bin = options.bin || "mpv.exe";
+  const spawn = (_bin, args) => {
+    const proc = new EventEmitter();
+    Object.assign(proc, { pid: processes.length + 100, exitCode: null, signalCode: null, killed: false, args, commands: [], clients: new Set() });
+    proc.unref = () => {};
+    proc.kill = () => {
+      proc.killed = true; proc.exitCode = 0;
+      for (const client of proc.clients) client.destroy();
+      proc.server?.close();
+      proc.emit("exit", 0);
+      return true;
+    };
+    processes.push(proc);
+    setImmediate(() => {
+      if (proc.killed) return;
+      if (options.spawnError) { proc.emit("error", new Error("ENOENT")); return; }
+      proc.emit("spawn");
+      const socketPath = args.find((arg) => arg.startsWith("--input-ipc-server="))?.split("=").slice(1).join("=");
+      if (!socketPath || options.noIpc) return;
+      const server = net.createServer((client) => {
+        connections.add(client); proc.clients.add(client);
+        client.on("error", () => {});
+        client.on("close", () => { connections.delete(client); proc.clients.delete(client); });
+        let buffer = "";
+        client.setEncoding("utf8");
+        client.on("data", (chunk) => {
+          buffer += chunk;
+          let newline;
+          while ((newline = buffer.indexOf("\n")) >= 0) {
+            const request = JSON.parse(buffer.slice(0, newline)); buffer = buffer.slice(newline + 1);
+            const command = request.command;
+            proc.commands.push(command);
+            if (command[0] === "loadfile" && options.stallLoad) continue;
+            if (command[0] === "loadfile" && options.rejectLoad) {
+              client.write(JSON.stringify({ request_id: request.request_id, error: "invalid parameter" }) + "\n");
+              continue;
+            }
+            if (command[0] === "loadfile") {
+              for (const observer of proc.clients) {
+                observer.write('{"event":"file-loaded"}\n{"event":"property-change","name":"duration","data":300}\n{"event":"property-change","name":"playback-time","data":42}\n');
+              }
+            }
+            // Split responses to exercise IPC framing, with an unrelated event first.
+            const reply = JSON.stringify({ request_id: request.request_id, error: "success", data: true }) + "\n";
+            if (request.request_id === undefined) { client.write(reply); continue; }
+            client.write('null\n{"event":"idle"}\n' + reply.slice(0, 12));
+            setImmediate(() => { if (!client.destroyed) client.write(reply.slice(12)); });
+          }
+        });
+      });
+      proc.server = server; servers.push(server);
+      server.listen(socketPath);
+    });
+    return proc;
+  };
+  const filename = path.join(dist, "main/player.js");
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  instance.paths = Module._nodeModulePaths(path.dirname(filename));
+  const mocks = {
+    child_process: { spawn },
+    "./config": { getResolvedBins: () => ({ mpv: bin }) },
+    "./cloud-sync": {
+      getProgress: () => options.previous || null,
+      recordPlayback: (...args) => { records.push(args); return "session"; },
+      savePlaybackProgress: (...args) => saves.push(args),
+    },
+  };
+  instance.require = (request) => request in mocks ? mocks[request] : Module.prototype.require.call(instance, request);
+  instance._compile(fs.readFileSync(filename, "utf8"), filename);
+  const player = instance.exports;
+  // Readiness can be detected through a second successful connection, without inspecting internals.
+  const ready = async (proc) => {
+    await until(() => proc.commands.some((c) => c[0] === "get_property"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  t.after(async () => {
+    player.stopAllPlayers();
+    for (const proc of processes) if (!proc.killed && proc.exitCode === null) proc.kill();
+    for (const client of connections) client.destroy();
+    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+  });
+  return { player, processes, records, saves, ready, setBin: (value) => { bin = value; } };
+}
+
+test("starts no player until playback is requested", async (t) => {
+  const f = fixture(t, { previous: { positionSec: 42, watched: false } });
+  await turn();
+  assert.equal(f.processes.length, 0);
+  const result = await f.player.launchPlayer("http://fixture/movie", "movie", "Movie");
+  assert.equal(result.ok, true);
+  assert.equal(f.processes.length, 1);
+  assert.ok(f.processes[0].args.includes("http://fixture/movie"));
+  assert.ok(f.processes[0].args.includes("--start=42"));
+  await f.ready(f.processes[0]);
+  assert.equal(f.processes.length, 1, "no spare player is started");
+});
+
+test("reports player spawn failure", async (t) => {
+  const f = fixture(t, { spawnError: true });
+  assert.equal((await f.player.launchPlayer("http://fixture/movie")).ok, false);
+});

@@ -102,10 +102,11 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   const item = { Path: "Film.mkv", Name: "Film.mkv", Size: 100, ModTime: "v1" };
   const file = { path: item.Path, name: item.Name, meta: { hdr: "HDR10" }, isVideo: true };
   const mocks = {
+    "./playback-trace": { tracePlayback: () => {} },
     "./cloud-sync": { getProgress: () => null },
     electron: { ipcMain: { handle: (name, handler) => handlers.set(name, handler) } },
     "./config": { getResolvedBins: () => ({ mpv: "fixture-player" }) },
-    "./store": { getLocalLibraryEntry: () => null, upsertLibraryItem: () => item, getOverride: () => null },
+    "./store": { getLibrarySnapshot: () => ({ files: [item] }), getLocalLibraryEntry: () => null, upsertLibraryItem: () => item, getOverride: () => null },
     "./rclone": {
       verifyRemoteFile: async () => ({ status: "ok", info: item }),
       ensureStreamServer: async () => { events.push("stream"); return { ok: true, url: "http://fixture/movie" }; },
@@ -124,17 +125,13 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   instance._compile(fs.readFileSync(filename, "utf8"), filename);
   instance.exports.registerIpcHandlers(() => playbackWindow, () => {});
   const play = handlers.get("gwatch:playMovie");
-  assert.equal((await play(null, item.Path)).cancelled, true);
+  assert.equal((await play({ sender: { send: () => {} } }, item.Path)).cancelled, true);
   assert.deepEqual(events, ["hdr"]);
   assert.equal(onPlayerLoaded, undefined);
   events.length = 0; allowPlayback = true;
-  assert.equal((await play(null, item.Path)).ok, true);
+  assert.equal((await play({ sender: { send: () => {} } }, item.Path)).ok, true);
   assert.deepEqual(events, ["hdr", "stream", "player"]);
-  onPlayerLoaded();
-  assert.deepEqual(events, ["hdr", "stream", "player", "minimize"], "minimize only after mpv confirms the movie loaded");
-  destroyed = true;
-  onPlayerLoaded();
-  assert.equal(events.filter((event) => event === "minimize").length, 1, "a closed GWatch window is ignored");
+  assert.equal(onPlayerLoaded, undefined, "GWatch stays open when mpv loads");
 });
 
 function macFixture({ version = "24.0.0", failOpen = false } = {}) {

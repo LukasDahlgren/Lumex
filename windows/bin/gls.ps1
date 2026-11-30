@@ -1,4 +1,4 @@
-# gls - List decrypted movies in movies-crypt: and optionally show Drive storage
+# gls - List cached movies; scan Drive only with --refresh
 
 . "$PSScriptRoot\_gcommon.ps1"
 
@@ -6,22 +6,23 @@ function Show-Usage {
     @"
 Usage: gls [SUBPATH] [OPTIONS]
 
-List decrypted filenames and human-readable sizes in $($script:REMOTE).
+List cached filenames and human-readable sizes in $($script:REMOTE).
 
 Options:
+  -r, --refresh   Explicitly sync the library from Google Drive first
   -s, --space     Also show Google Drive storage quota ($($script:DRIVE_REMOTE))
   -h, --help      Show this help
 
 Examples:
   gls
+  gls --refresh
   gls --space
   gls Shows
 "@
 }
 
-Require-Rclone
-
 $showSpace = $false
+$refresh = $false
 $subpath = ""
 
 foreach ($a in $args) {
@@ -29,6 +30,7 @@ foreach ($a in $args) {
     switch ($s) {
         { $_ -in '-h', '--help' }  { Show-Usage; exit 0 }
         { $_ -in '-s', '--space' } { $showSpace = $true }
+        { $_ -in '-r', '--refresh' } { $refresh = $true }
         default {
             if ($s.StartsWith('-')) {
                 Write-Host "Error: Unknown option: $s" -ForegroundColor Red
@@ -41,16 +43,30 @@ foreach ($a in $args) {
 }
 
 $target = "$($script:REMOTE)$($subpath.TrimStart('/', '\'))"
-Write-Host "=== $target ===" -ForegroundColor Cyan
+Write-Host "=== $target (cached) ===" -ForegroundColor Cyan
 
-$lines = @(& rclone ls $target 2>$null | Where-Object { $_ -and $_.Trim() -ne "" })
-$items = foreach ($line in $lines) {
-    if ($line -match '^\s*(\d+)\s+(.+)$') {
-        [PSCustomObject]@{
-            Bytes = [long]$Matches[1]
-            Name  = $Matches[2]
-        }
+if ($refresh -or $showSpace) { Require-Rclone }
+if ($refresh) { $null = Sync-LibraryCache }
+
+$items = @()
+$cachePath = Get-LibraryCachePath
+if (Test-Path -LiteralPath $cachePath) {
+    try {
+        $cache = Get-Content -LiteralPath $cachePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $prefix = $subpath.Trim('/', '\').Replace('\', '/')
+        $items = @($cache.files | Where-Object {
+            $_.Path -and (-not $prefix -or $_.Path -eq $prefix -or $_.Path.StartsWith("$prefix/"))
+        } | ForEach-Object {
+            [PSCustomObject]@{
+                Bytes = [long]$_.Size
+                Name = [string]$_.Path
+            }
+        })
+    } catch {
+        Write-Host "Library cache is unreadable. Use 'gls --refresh' to rebuild it." -ForegroundColor Yellow
     }
+} else {
+    Write-Host "No library cache. Click Sync Drive in GWatch or run 'gls --refresh'." -ForegroundColor Yellow
 }
 
 $sorted = @($items | Sort-Object Name)

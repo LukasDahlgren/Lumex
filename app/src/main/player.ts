@@ -17,7 +17,6 @@ interface Player {
   socketPath: string;
   spawned: Promise<boolean>;
   abort: AbortController;
-  ready: boolean;
   disposed: boolean;
   dispose: () => void;
   stopObserving?: () => void;
@@ -26,8 +25,6 @@ interface Player {
 }
 
 const activePlayers = new Set<Player>();
-let preparedPlayer: Player | null = null;
-let shuttingDown = false;
 
 function isAlive(player: Player): boolean {
   return !player.disposed && player.proc.exitCode === null && player.proc.signalCode === null && !player.proc.killed;
@@ -47,7 +44,7 @@ function createPlayer(bin: string, args: string[], ipc: boolean): Player {
     throw error;
   }
   const player: Player = {
-    bin, proc, socketPath, abort: new AbortController(), ready: false, disposed: false,
+    bin, proc, socketPath, abort: new AbortController(), disposed: false,
     spawned: new Promise<boolean>((resolve) => {
       proc.once("spawn", () => resolve(true));
       proc.once("error", () => resolve(false));
@@ -58,7 +55,6 @@ function createPlayer(bin: string, args: string[], ipc: boolean): Player {
       player.abort.abort();
       player.stopObserving?.();
       activePlayers.delete(player);
-      if (preparedPlayer === player) preparedPlayer = null;
       if (socketDir) {
         try { fs.unlinkSync(socketPath); } catch { /* mpv may already have removed the socket. */ }
         try { fs.rmdirSync(socketDir); } catch { /* Best effort. */ }
@@ -76,45 +72,6 @@ function discardPlayer(player: Player): void {
     try { player.proc.kill("SIGTERM"); } catch { /* Already exited. */ }
   }
   player.dispose();
-}
-
-/** Keep one native mpv ready, without opening a window or reading a movie. */
-export function preloadPlayer(): void {
-  if (shuttingDown || hasActivePlayers()) return;
-  const bin = getResolvedBins().mpv;
-  // GUI wrappers (IINA/mpv.net) own their windows and process reuse; launch them normally.
-  if (!bin || !/^mpv(?:\.exe)?$/i.test(path.basename(bin))) return;
-  if (preparedPlayer && isAlive(preparedPlayer)) {
-    if (preparedPlayer.bin === bin) return;
-    discardPlayer(preparedPlayer);
-  }
-  try {
-    const started = performance.now();
-    const player = createPlayer(bin, ["--idle=yes", "--force-window=no", "--terminal=no", "--resume-playback=no", "--fullscreen", "--ontop=no"], true);
-    preparedPlayer = player;
-    void (async () => {
-      if (!await player.spawned || !isAlive(player)) return;
-      const deadline = Date.now() + 15_000;
-      while (isAlive(player) && !shuttingDown && Date.now() < deadline) {
-        try {
-          await sendMpvCommand(player.socketPath, ["get_property", "idle-active"], 750, player.abort.signal);
-          if (!isAlive(player) || shuttingDown) break;
-          player.ready = true;
-          tracePlayback(`mpv preload ready in ${Math.round(performance.now() - started)}ms`);
-          return;
-        } catch { /* mpv may still be loading its configuration and scripts. */ }
-        if (!isAlive(player) || shuttingDown) break;
-        await new Promise<void>((resolve) => { const timer = setTimeout(resolve, 100); timer.unref(); });
-      }
-      discardPlayer(player);
-    })().catch(() => discardPlayer(player));
-  } catch { /* Preparation is optional; Play can still launch a new process. */ }
-}
-
-/** Stop only the unused spare. Playing movies retain their normal independent lifecycle. */
-export function stopPlayerPreload(): void {
-  shuttingDown = true;
-  if (preparedPlayer) discardPlayer(preparedPlayer);
 }
 
 export interface LaunchPlayerResult {
@@ -154,49 +111,6 @@ function trackPlayback(player: Player, relPath: string | undefined, title: strin
   });
 }
 
-/** A paused audio-only load parses the container without creating a video window. */
-export function prepareMovie(url: string, start: number) {
-  let player: Player | null = null;
-  let cancelled = false;
-  const ready = (async () => {
-    const bin = getResolvedBins().mpv;
-    if (!bin || !/^mpv(?:\.exe)?$/i.test(path.basename(bin))) return null;
-    const spare = preparedPlayer;
-    if (!spare?.ready || !isAlive(spare)) return null;
-    preparedPlayer = null;
-    player = spare;
-    try {
-      for (const [name, value] of [["pause", true], ["vid", "no"], ["demuxer-max-bytes", 16 * 1024 * 1024], ["demuxer-readahead-secs", 5], ["options/start", String(start)]] as const) {
-        if (cancelled) return null;
-        await sendMpvCommand(spare.socketPath, ["set_property", name, value], 1500, spare.abort.signal);
-      }
-      if (cancelled) return null;
-      await sendMpvCommand(spare.socketPath, ["loadfile", url, "replace"], 1500, spare.abort.signal);
-      tracePlayback("movie warming paused without video window (16 MiB read-ahead limit)");
-      return spare;
-    } catch {
-      discardPlayer(spare);
-      return null;
-    }
-  })();
-  return {
-    cancel() { cancelled = true; if (player) discardPlayer(player); },
-    async play(relPath: string, title: string, startPosition: number, onLoaded: () => void): Promise<LaunchPlayerResult | null> {
-      const warm = await ready;
-      if (!warm || cancelled || !isAlive(warm)) return null;
-      try {
-        activePlayers.add(warm);
-        await trackPlayback(warm, relPath, title, startPosition, performance.now(), "warmed", onLoaded);
-        if (startPosition !== start) await sendMpvCommand(warm.socketPath, ["seek", startPosition, "absolute"], 3000, warm.abort.signal);
-        await sendMpvCommand(warm.socketPath, ["set_property", "vid", "auto"], 3000, warm.abort.signal);
-        await sendMpvCommand(warm.socketPath, ["set_property", "pause", false], 3000, warm.abort.signal);
-        preloadPlayer();
-        return { ok: true, pid: warm.proc.pid };
-      } catch { discardPlayer(warm); return null; }
-    },
-  };
-}
-
 let launchQueue: Promise<unknown> = Promise.resolve();
 export function launchPlayer(...args: Parameters<typeof launchPlayerInternal>): Promise<LaunchPlayerResult> {
   const result = launchQueue.then(() => launchPlayerInternal(...args));
@@ -228,27 +142,6 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         return { ok: true, pid: current.proc.pid };
       } catch { discardPlayer(current); }
     } else if (current) { discardPlayer(current); }
-    if (preparedPlayer && !preparedPlayer.ready) discardPlayer(preparedPlayer);
-    const spare = preparedPlayer;
-    if (spare?.ready && spare.bin === mpvBin && isAlive(spare)) {
-      // Claim synchronously, so simultaneous Play requests never share a player.
-      preparedPlayer = null;
-      activePlayers.add(spare);
-      try {
-        tracePlayback("claiming ready preloaded mpv");
-        await trackPlayback(spare, relPath, title, start, started, "preloaded", notifyLoaded);
-        tracePlayback(`mpv observer ready: ${Math.round(performance.now() - started)}ms`);
-        await sendMpvCommand(spare.socketPath, ["set_property", "options/start", String(start)], 750, spare.abort.signal);
-        await sendMpvCommand(spare.socketPath, ["loadfile", url, "replace"], 750, spare.abort.signal);
-        tracePlayback(`preloaded mpv handoff in ${Math.round(performance.now() - started)}ms`);
-        preloadPlayer();
-        return { ok: true, pid: spare.proc.pid };
-      } catch {
-        discardPlayer(spare);
-        tracePlayback("mpv preload unavailable; launching a new player");
-      }
-    }
-
     const player = createPlayer(mpvBin, supportsIpc
       ? ["--idle=yes", "--fullscreen", "--ontop=no", `--start=${start}`, "--resume-playback=no", "--", url] : [url], supportsIpc);
     if (!await player.spawned || !isAlive(player)) return { ok: false, error: "Failed to launch media player" };
@@ -263,7 +156,6 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       if (relPath) recordPlayback(relPath, title || relPath, 0);
     }
     tracePlayback(`cold mpv launch in ${Math.round(performance.now() - started)}ms`);
-    preloadPlayer();
     return { ok: true, pid: player.proc.pid };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -310,6 +202,14 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
 }
 
 export function stopAllPlayers(): void {
-  stopPlayerPreload();
   for (const player of activePlayers) discardPlayer(player);
+}
+
+/** Stop only the player affected by a failed stream, including one still opening. */
+export function stopFailedPlayback(relPath: string): boolean {
+  let stopped = false;
+  for (const player of activePlayers) {
+    if (player.playback?.path === relPath) { discardPlayer(player); stopped = true; }
+  }
+  return stopped;
 }

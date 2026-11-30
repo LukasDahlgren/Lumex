@@ -9,7 +9,7 @@ const { test } = require("node:test");
 const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
 const mpv = process.env.GWATCH_TEST_MPV;
 
-test("native mpv stays hidden, accepts a preloaded movie at its resume position and exits at EOF", {
+test("native mpv starts on demand, resumes and reports EOF", {
   skip: !mpv && "Set GWATCH_TEST_MPV to run against a native mpv binary", timeout: 15000,
 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-native-player-"));
@@ -65,21 +65,17 @@ test("native mpv stays hidden, accepts a preloaded movie at its resume position 
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
   };
-  player.preloadPlayer();
-  await until(() => logs.some((line) => line.includes("preload ready")));
-  assert.equal(player.hasActivePlayers(), false);
-  assert.deepEqual(player.getActivePlayback(), []);
-  assert.equal(records.length, 0);
-  const spare = processes[0];
+  assert.equal(processes.length, 0);
   const result = await player.launchPlayer(wavPath, "@local/native-test.wav", "Native test");
   assert.equal(result.ok, true);
-  assert.equal(result.pid, spare.proc.pid, "must reuse the prepared native process");
+  const spare = processes[0];
   await until(() => records.length === 1 && Math.abs((player.getActivePlayback()[0]?.positionSec ?? 0) - 12.5) < 0.1);
-  assert.equal(player.getActivePlayback()[0].status, "paused");
+  await until(() => player.getActivePlayback()[0]?.status === "paused");
   assert.equal(player.getActivePlayback()[0].durationSec, 90);
   await sendMpvCommand(spare.socketPath, ["seek", 89.99, "absolute+exact"]);
   await sendMpvCommand(spare.socketPath, ["set_property", "pause", false]);
-  await until(() => spare.proc.exitCode !== null);
+  await until(() => player.getActivePlayback().length === 0);
+  player.stopAllPlayers();
   assert.equal(player.hasActivePlayers(), false);
   assert.deepEqual(player.getActivePlayback(), []);
 });

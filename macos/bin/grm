@@ -61,6 +61,7 @@ if [[ "$FORCE" -ne 1 ]]; then
 fi
 
 rclone deletefile "${REMOTE}${MOVIE}"
+remove_library_cache_item "$MOVIE"
 ok "Deleted: ${MOVIE}"
 
 if [[ "$CLEANUP" -eq 1 ]]; then

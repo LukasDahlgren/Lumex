@@ -1,3 +1,4 @@
+import { diagnosticLog } from "./diagnostic-log";
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
 
 export function isPlaybackTraceEnabled(): boolean {
@@ -8,5 +9,7 @@ export function isPlaybackTraceEnabled(): boolean {
 /** Local diagnostics only: never makes a Drive request. */
 export function tracePlayback(detail: string): void {
   if (!isPlaybackTraceEnabled()) return;
-  console.info(`[playback-trace] ${new Date().toISOString()} ${detail}`);
+  const line = `[playback-trace] ${new Date().toISOString()} ${detail}`;
+  diagnosticLog("app", line);
+  console.info(line);
 }

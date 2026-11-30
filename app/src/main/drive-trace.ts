@@ -1,3 +1,4 @@
+import { diagnosticLog } from "./diagnostic-log";
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
 
 export function isDriveTraceEnabled(): boolean {
@@ -9,5 +10,7 @@ export function traceDrive(event: string, detail = ""): void {
   if (!isDriveTraceEnabled()) return;
   const ts = new Date().toISOString();
   const suffix = detail ? ` ${detail}` : "";
-  console.log(`[drive-trace] ${ts} ${event}${suffix}`);
+  const line = `[drive-trace] ${ts} ${event}${suffix}`;
+  diagnosticLog("app", line);
+  console.log(line);
 }
