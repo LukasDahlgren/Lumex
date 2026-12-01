@@ -5,5 +5,5 @@ module.exports = async function verifyNativePlayer(context) {
   const architecture = { 1: 'x86_64', 3: 'arm64' }[context.arch];
   if (!architecture) throw new Error('Unsupported macOS player architecture');
   const binary = path.join(context.packager.projectDir, 'assets/mac-native/GWatchPlayerHelper');
-  execFileSync('/usr/bin/lipo', ['-verify_arch', architecture, binary]);
+  execFileSync('/usr/bin/lipo', [binary, '-verify_arch', architecture]);
 };
