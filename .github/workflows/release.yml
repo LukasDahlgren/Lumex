@@ -37,11 +37,15 @@ jobs:
           - os: windows-latest
             platform_flag: --win
           - os: macos-latest
-            platform_flag: --mac
+            platform_flag: --mac --arm64
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install native macOS player dependencies
+        if: runner.os == 'macOS'
+        run: brew install mpv
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
