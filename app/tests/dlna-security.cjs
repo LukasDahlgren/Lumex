@@ -350,11 +350,18 @@ test("buildRcloneDlnaArgs binds loopback only and applies media filters or files
     internalPort: 45124,
     xmlName: "GWatch",
     filesFromPath: "/tmp/files-from.txt",
+    cacheDir: "/tmp/dlna-cache",
   });
   assert.ok(scopedArgs.includes("--addr=127.0.0.1:45124"));
   assert.ok(scopedArgs.includes("--files-from-raw"));
   assert.ok(scopedArgs.includes("/tmp/files-from.txt"));
   assert.ok(!scopedArgs.includes("--exclude"), "files-from-raw mode should not mix generic exclude *");
+  assert.equal(scopedArgs[scopedArgs.indexOf("--buffer-size") + 1], "16M");
+  assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-read-chunk-size") + 1], "16M");
+  assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-read-chunk-size-limit") + 1], "128M");
+  assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-read-ahead") + 1], "0");
+  assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-cache-mode") + 1], "full");
+  assert.equal(scopedArgs[scopedArgs.indexOf("--cache-dir") + 1], "/tmp/dlna-cache");
 });
 
 test("Local DlnaSettings persistence is isolated from cloud sync and tracks sanitized Drive paths", (t) => {
@@ -418,13 +425,18 @@ test("Local DlnaSettings persistence is isolated from cloud sync and tracks sani
     null,
     "2026-12-01T00:00:00Z",
   );
-  store.setMetaEntry(
-    "Movies/Clean.mkv|1000|2026-12-01T00:00:00Z",
-    { vcodec: "HEVC", sanitized: { version: 1, mode: "remux", cleanedAt: "2026-12-01T00:00:00Z" } },
-    true,
-    false,
-  );
+  const cacheKey = "Movies/Clean.mkv|1000|2026-12-01T00:00:00Z";
+  const sanitized = { version: 1, mode: "remux", cleanedAt: "2026-12-01T00:00:00Z" };
+  store.setMetaEntry(cacheKey, { sanitized }, true, false);
+  assert.equal(store.lookupMetaCached(cacheKey), null, "A marker alone should still permit a metadata probe");
   assert.deepEqual(store.getSanitizedDrivePaths(), ["Movies/Clean.mkv"]);
+  store.setMetaEntry(cacheKey, { vcodec: "HEVC" }, true, false);
+  assert.deepEqual(store.getSharedState().meta[cacheKey], { vcodec: "HEVC", sanitized });
+  assert.deepEqual(store.getSanitizedDrivePaths(), ["Movies/Clean.mkv"]);
+  assert.equal(store.normalizeLibraryItem({
+    Path: "Movies/.gwatch-ingest-45ac6a52-86ff-4c28-9ce3-de32b703f592.partial",
+    Size: 100_000_000,
+  }), null);
 });
 
 test("selectPrivateLanAddress prefers physical LAN and excludes VPN/public interfaces", () => {

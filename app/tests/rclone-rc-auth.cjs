@@ -76,13 +76,14 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
     "./tray": { resolveIconPath: () => null },
     "./config": {
       ...configMod,
-      getResolvedBins: () => ({ rclone: rcloneBin, mpv: null, ffprobe: null }),
+      findFfmpeg: () => "mock-ffmpeg",
+      getResolvedBins: () => ({ rclone: rcloneBin, mpv: null, ffprobe: "mock-ffprobe" }),
     },
     "./rclone": {
       fetchRcStats: rcloneMod.fetchRcStats,
       getStreamPid: () => null,
       markStreamDirty() {},
-      verifyRemoteFile: async () => ({ status: "ok", info: null, error: null }),
+      verifyRemoteFile: rcloneMod.verifyRemoteFile,
     },
     "./store": {
       isVideoItem: () => false,
@@ -96,8 +97,10 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
       }),
     },
     "./media": {
-      probeUploadSource: async () => null,
       scheduleProbe() {},
+    },
+    "./remux": {
+      async remuxToStaging({ fileHandle }, output) { output.end(await fileHandle.readFile()); },
     },
     "node:child_process": {
       ...childProcess,
@@ -204,12 +207,22 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
 
 test("isDevPlayback returns false when app.isPackaged is true and dev cache dir uses 0700 on POSIX", async (t) => {
   const hadFlag = process.argv.includes("--dev-playback");
+  const hadDirectFlag = process.argv.includes("--direct-playback");
+  const prevDevCacheEnv = process.env.GWATCH_DEV_CACHE_DIR;
   if (!hadFlag) process.argv.push("--dev-playback");
+  if (!hadDirectFlag) process.argv.push("--direct-playback");
+  process.env.GWATCH_DEV_CACHE_DIR = path.join(os.tmpdir(), "untrusted-env-cache");
   t.after(() => {
     if (!hadFlag) {
       const idx = process.argv.indexOf("--dev-playback");
       if (idx >= 0) process.argv.splice(idx, 1);
     }
+    if (!hadDirectFlag) {
+      const idx = process.argv.indexOf("--direct-playback");
+      if (idx >= 0) process.argv.splice(idx, 1);
+    }
+    if (prevDevCacheEnv === undefined) delete process.env.GWATCH_DEV_CACHE_DIR;
+    else process.env.GWATCH_DEV_CACHE_DIR = prevDevCacheEnv;
   });
 
   const configPath = path.join(dist, "main/config.js");
@@ -222,6 +235,15 @@ test("isDevPlayback returns false when app.isPackaged is true and dev cache dir 
     false,
     "isDevPlayback() must return false when app.isPackaged === true even with --dev-playback",
   );
+  assert.equal(
+    packagedConfig.isDirectPlayback(),
+    false,
+    "isDirectPlayback() must return false when app.isPackaged === true even with --direct-playback",
+  );
+  assert.ok(
+    packagedConfig.getPlaybackCacheDir().endsWith(path.join("GWatch", "playback-cache")),
+    "getPlaybackCacheDir() must ignore GWATCH_DEV_CACHE_DIR when packaged",
+  );
 
   const unpackagedConfig = loadIsolatedModule(configPath, {
     electron: { app: { isPackaged: false } },
@@ -230,6 +252,11 @@ test("isDevPlayback returns false when app.isPackaged is true and dev cache dir 
     unpackagedConfig.isDevPlayback(),
     true,
     "isDevPlayback() should return true when unpackaged and --dev-playback is present",
+  );
+  assert.equal(
+    unpackagedConfig.isDirectPlayback(),
+    true,
+    "isDirectPlayback() should return true when unpackaged and --direct-playback is present",
   );
 
   if (process.platform !== "win32") {
@@ -388,13 +415,14 @@ test("rclone child process env strips GWATCH_SYNC_TOKEN, TMDB_API_KEY, and GWATC
     "./tray": { resolveIconPath: () => null },
     "./config": {
       ...configMod,
-      getResolvedBins: () => ({ rclone: "mock-rclone", mpv: null, ffprobe: null }),
+      findFfmpeg: () => "mock-ffmpeg",
+      getResolvedBins: () => ({ rclone: "mock-rclone", mpv: null, ffprobe: "mock-ffprobe" }),
     },
     "./rclone": {
       fetchRcStats: async () => null,
       getStreamPid: () => null,
       markStreamDirty() {},
-      verifyRemoteFile: async () => ({ status: "ok", info: null, error: null }),
+      verifyRemoteFile: async () => ({ status: "missing", info: null, error: null }),
     },
     "./store": {
       isVideoItem: () => false,
@@ -408,6 +436,8 @@ test("rclone child process env strips GWATCH_SYNC_TOKEN, TMDB_API_KEY, and GWATC
       }),
     },
     "./media": { probeUploadSource: async () => null, scheduleProbe() {} },
+    "./remux": { async remuxToStaging(_input, output) { output.end(MKV_HEADER); } },
+    "./diagnostic-log": { diagnosticLog() {} },
     "./url-pipe": {
       openUrlForRamPipe: async () => ({
         filename: "Stream.mkv",
@@ -424,6 +454,7 @@ test("rclone child process env strips GWATCH_SYNC_TOKEN, TMDB_API_KEY, and GWATC
     },
     "node:child_process": {
       ...childProcess,
+      execFile(_bin, _args, _options, callback) { callback(null, "", ""); },
       spawn(_bin, args, opts) {
         copyUrlCalls.push({ args: [...args], env: opts?.env ? { ...opts.env } : null });
         const proc = new EventEmitter();
@@ -473,6 +504,7 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
 
     const uploadedChunks = [];
     let spawnArgs = null;
+    let published = false;
     const configMod = require(path.join(dist, "main/config.js"));
 
     // Hook fs.promises.open to swap the file on disk immediately after runUploadJob opens its FD
@@ -497,13 +529,20 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
       "./tray": { resolveIconPath: () => null },
       "./config": {
         ...configMod,
-        getResolvedBins: () => ({ rclone: "mock-rclone", mpv: null, ffprobe: null }),
+        findFfmpeg: () => "mock-ffmpeg",
+        getResolvedBins: () => ({ rclone: "mock-rclone", mpv: null, ffprobe: "mock-ffprobe" }),
       },
       "./rclone": {
         fetchRcStats: async () => null,
         getStreamPid: () => null,
         markStreamDirty() {},
-        verifyRemoteFile: async () => ({ status: "ok", info: null, error: null }),
+        verifyRemoteFile: async (relPath) => {
+          const isStage = relPath.endsWith(".partial");
+          const exists = isStage ? !published : published;
+          return exists
+            ? { status: "ok", info: { Size: originalPayload.length, ModTime: "2026-12-01T22:00:00Z" } }
+            : { status: "missing", info: null };
+        },
       },
       "./store": {
         isVideoItem: () => true,
@@ -516,12 +555,16 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
           MimeType: opts.mimeType || "",
         }),
       },
-      "./media": {
-        probeUploadSource: async () => ({ vcodec: "H.264", duration: 60 }),
-        scheduleProbe() {},
+      "./media": { scheduleProbe() {} },
+      "./remux": {
+        async remuxToStaging({ fileHandle }, output) { output.end(await fileHandle.readFile()); },
       },
       "node:child_process": {
         ...childProcess,
+        execFile(_bin, args, _options, callback) {
+          if (args[0] === "moveto") published = true;
+          callback(null, "", "");
+        },
         spawn(_bin, args) {
           spawnArgs = [...args];
           const proc = new EventEmitter();
@@ -562,11 +605,12 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
     };
   };
 
-  // 1. Copy with disk swap after FD open: must upload exact original validated bytes via rcat --size
+  // 1. Copy with disk swap after FD open: the remux receives the original FD.
   const swappedCopy = await runScenario({ move: false, swapAfterOpen: true });
   assert.equal(swappedCopy.job.status, "done", swappedCopy.job.log);
   assert.equal(swappedCopy.spawnArgs[0], "rcat");
-  assert.equal(swappedCopy.spawnArgs[swappedCopy.spawnArgs.indexOf("--size") + 1], String(originalPayload.length));
+  assert.match(swappedCopy.spawnArgs[1], /\.gwatch-ingest-[0-9a-f-]+\.partial$/);
+  assert.equal(swappedCopy.spawnArgs.includes("--size"), false, "Remux output size is not the source size");
   assert.equal(swappedCopy.uploaded.equals(originalPayload), true, "Must upload original validated bytes from FD");
   assert.equal(swappedCopy.uploaded.includes("MZ_MALICIOUS"), false, "Must never upload swapped payload");
 
@@ -584,4 +628,114 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
   assert.equal(cleanMove.job.status, "done", cleanMove.job.log);
   assert.equal(cleanMove.uploaded.equals(originalPayload), true);
   assert.equal(fs.existsSync(cleanMove.localPath), false, "Clean move must unlink the uploaded file");
+});
+
+test("Windows ingest publishes only verified remux output on an encrypted remote", { timeout: 45_000 }, async (t) => {
+  const config = require(path.join(dist, "main/config.js"));
+  const rcloneBin = config.findRclone();
+  const ffmpegBin = config.findFfmpeg();
+  const ffprobeBin = config.findFfprobe();
+  const { windowsSandboxLauncherPath } = require(path.join(dist, "main/windows-media-sandbox.js"));
+  if (process.platform !== "win32" || !rcloneBin || !ffmpegBin || !ffprobeBin || !fs.existsSync(windowsSandboxLauncherPath())) {
+    return t.skip("Requires Windows, FFmpeg, rclone, and the media sandbox launcher");
+  }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-ingest-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const encrypted = path.join(root, "encrypted");
+  fs.mkdirSync(encrypted);
+  const conf = path.join(root, "rclone.conf");
+  const password = childProcess.execFileSync(rcloneBin, ["obscure", "test-ingest-password"], { encoding: "utf8" }).trim();
+  fs.writeFileSync(conf, `[movies-crypt]\ntype = crypt\nremote = ${encrypted.replace(/\\/g, "/")}\npassword = ${password}\n`);
+  const scopedConfig = {
+    ...config,
+    REMOTE: "movies-crypt:",
+    getResolvedBins: () => ({ rclone: rcloneBin, mpv: null, ffprobe: ffprobeBin }),
+    createRcloneEnv: (extra) => config.createRcloneEnv({ ...extra, RCLONE_CONFIG: conf }),
+  };
+  const rclone = loadIsolatedModule(path.join(dist, "main/rclone.js"), { "./config": scopedConfig });
+  const markers = new Map();
+  let urlBytes;
+  let onStageVerified;
+  const jobs = loadIsolatedModule(path.join(dist, "main/jobs.js"), {
+    electron: { Notification: { isSupported: () => false } },
+    "./tray": { resolveIconPath: () => null },
+    "./config": scopedConfig,
+    "./rclone": {
+      ...rclone,
+      markStreamDirty() {},
+      async verifyRemoteFile(relPath) {
+        const result = await rclone.verifyRemoteFile(relPath);
+        if (relPath.endsWith(".partial") && result.status === "ok") await onStageVerified?.();
+        return result;
+      },
+    },
+    "./store": {
+      setMetaEntry: (key, meta) => markers.set(key, meta),
+      upsertLibraryItem: (Path, { size, modTime }) => ({ Path, Size: size, ModTime: modTime }),
+    },
+    "./media": { scheduleProbe() {} },
+    "./url-pipe": {
+      openUrlForRamPipe: async () => ({
+        filename: "From URL.mkv",
+        contentLength: urlBytes.length,
+        body: new ReadableStream({
+          start(controller) { controller.enqueue(urlBytes); controller.close(); },
+        }),
+      }),
+    },
+  });
+  const waitForJob = async (id) => {
+    await new Promise((resolve) => jobs.setJobsChangeListener((active) => { if (!active) resolve(); }));
+    jobs.setJobsChangeListener(null);
+    return (await jobs.getMergedJobs())[id];
+  };
+  const runLocal = (file, move = false) => waitForJob(jobs.enqueueUploadFilesJobs({ paths: [file], dest: "Test", move })[0]);
+  const list = () => childProcess.execFileSync(rcloneBin, ["--config", conf, "lsf", "-R", "--files-only", "movies-crypt:"],
+    { encoding: "utf8" }).trim().split(/\r?\n/).sort();
+
+  const source = path.join(root, "Local source.mp4");
+  fs.copyFileSync(path.resolve(__dirname, "../fixtures/development-60s.mp4"), source);
+  const uploaded = await runLocal(source);
+  assert.equal(uploaded.status, "done", uploaded.log);
+  const published = await rclone.verifyRemoteFile("Test/Local source.mkv");
+  assert.equal(published.status, "ok", published.error);
+  const { Path, Size, ModTime } = published.info;
+  assert.equal(markers.get(`${Path}|${Size}|${ModTime}`).sanitized.mode, "remux");
+  urlBytes = childProcess.execFileSync(rcloneBin, ["--config", conf, "cat", "movies-crypt:" + Path], { maxBuffer: 8 * 1024 * 1024 });
+  assert.deepEqual(urlBytes.subarray(0, 4), MKV_HEADER.subarray(0, 4));
+  const fromUrl = await waitForJob(jobs.enqueueCopyUrlJob({ url: "https://example.test/movie.mkv", dest: "Test" }));
+  assert.equal(fromUrl.status, "done", fromUrl.log);
+
+  const collision = await runLocal(source, true);
+  assert.equal(collision.status, "error", collision.log);
+  assert.match(collision.log, /already exists/);
+  assert.equal(fs.existsSync(source), true);
+
+  const bad = path.join(root, "Corrupt.mkv");
+  fs.writeFileSync(bad, MKV_HEADER);
+  const corrupt = await runLocal(bad, true);
+  assert.equal(corrupt.status, "error", corrupt.log);
+  assert.equal(fs.existsSync(bad), true);
+
+  const cancelledSource = path.join(root, "Cancelled.mp4");
+  fs.copyFileSync(source, cancelledSource);
+  let reachedStage;
+  const reachedStagePromise = new Promise((resolve) => { reachedStage = resolve; });
+  let releaseStage;
+  const stageGate = new Promise((resolve) => { releaseStage = resolve; });
+  onStageVerified = () => { reachedStage(); return stageGate; };
+  const [cancelledId] = jobs.enqueueUploadFilesJobs({ paths: [cancelledSource], dest: "Test", move: true });
+  await reachedStagePromise;
+  assert.equal((await jobs.cancelJob(cancelledId)).status, "cancelled");
+  const cleanupFinished = new Promise((resolve) => {
+    let subscribed = false;
+    jobs.setJobsChangeListener((active) => { if (subscribed && !active) resolve(); });
+    subscribed = true;
+  });
+  releaseStage();
+  await cleanupFinished;
+  jobs.setJobsChangeListener(null);
+  assert.equal(fs.existsSync(cancelledSource), true);
+  assert.equal(markers.size, 2);
+  assert.deepEqual(list(), ["Test/From URL.mkv", "Test/Local source.mkv"]);
 });

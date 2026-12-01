@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 
 class CloudReadTests(unittest.TestCase):
     def setUp(self):
-        spec = importlib.util.spec_from_file_location("gwatch_fixture", Path(__file__).with_name("gwatch.py"))
+        module_name = f"{__package__}.gwatch_fixture" if __package__ else "gwatch_fixture"
+        spec = importlib.util.spec_from_file_location(module_name, Path(__file__).with_name("gwatch.py"))
         self.ui = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.ui)
         self.ui.SYNC_URL = "https://fixture.invalid"
@@ -98,6 +99,16 @@ class CloudReadTests(unittest.TestCase):
     def test_changed_file_version_never_uses_same_size_old_metadata(self):
         self.ui.META_CACHE[self.key] = {"hdr": "HDR10"}
         self.assertIsNone(self.ui.lookup_meta_cached("Movie.mkv|100|version-2", "Movie.mkv", 100))
+
+    def test_completed_transfer_uses_drive_version_for_library_and_probe(self):
+        remote = {"Size": 100, "ModTime": "version-1", "MimeType": "video/x-matroska"}
+        self.ui.verify_remote_file = Mock(return_value=("ok", remote, None))
+        self.ui.schedule_probe = Mock()
+        with patch.object(self.ui.gwatch_playback, "mark_stream_dirty"):
+            self.ui._record_transfer_completion("Movie.mkv", 0)
+        self.ui.verify_remote_file.assert_called_once_with("Movie.mkv")
+        self.ui.schedule_probe.assert_called_once_with(self.key, "Movie.mkv")
+        self.assertEqual(self.ui.LIBRARY_CACHE["files"][0]["ModTime"], remote["ModTime"])
 
 
 if __name__ == "__main__":

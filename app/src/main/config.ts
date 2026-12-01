@@ -31,6 +31,13 @@ export function isDevPlayback(): boolean {
   return process.argv.includes("--dev-playback");
 }
 
+export function isDirectPlayback(): boolean {
+  if (getElectronApp()?.isPackaged === true) {
+    return false;
+  }
+  return process.argv.includes("--direct-playback");
+}
+
 const STRIPPED_RCLONE_ENV_KEYS = new Set([
   "GWATCH_SYNC_TOKEN",
   "GWATCH_GH_TOKEN",
@@ -54,14 +61,28 @@ export function createRcloneEnv(extra?: Record<string, string>): NodeJS.ProcessE
   return env;
 }
 
+function getCacheRoot(): string {
+  const home = os.homedir();
+  return process.platform === "win32"
+    ? (process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"))
+    : path.join(home, "Library", "Caches");
+}
+
 export function getDevPlaybackCacheDir(): string {
   const override = process.env.GWATCH_DEV_CACHE_DIR?.trim();
   if (override) return path.resolve(override);
-  const home = os.homedir();
-  const cacheRoot = process.platform === "win32"
-    ? (process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"))
-    : path.join(home, "Library", "Caches");
-  return path.join(cacheRoot, "GWatch", "dev-playback");
+  return path.join(getCacheRoot(), "GWatch", "dev-playback");
+}
+
+export function getPlaybackCacheDir(): string {
+  if (isDevPlayback()) {
+    return getDevPlaybackCacheDir();
+  }
+  return path.join(getCacheRoot(), "GWatch", "playback-cache");
+}
+
+export function getDlnaCacheDir(): string {
+  return path.join(getCacheRoot(), "GWatch", "dlna-cache");
 }
 
 interface ElectronAppLike {
@@ -292,6 +313,7 @@ export function findMpv(): string | null {
   if (resBinDir) priorityCandidates.push(path.join(resBinDir, exeName));
   if (isWin) {
     // Prefer portable mpv.exe in repo root, data dir, or app dir (avoids broken WinGet mpv.COM shims)
+    priorityCandidates.push(path.join(REPO_ROOT, "app", "resources-bin", "mpv.exe"));
     priorityCandidates.push(path.join(REPO_ROOT, "mpv.exe"));
     priorityCandidates.push(path.join(getDataDir(), "mpv.exe"));
     priorityCandidates.push(path.join(execDir, "mpv.exe"));
@@ -301,7 +323,7 @@ export function findMpv(): string | null {
   if (priorityHit) return priorityHit;
 
   // Explicit mpv.exe on Windows so we never pick up mpv.COM
-  const pathHit = findInPath(isWin ? ["mpv.exe", "mpvnet.exe"] : [exeName]);
+  const pathHit = findInPath([exeName]);
   if (pathHit) return pathHit;
 
   if (isWin) {
@@ -312,19 +334,15 @@ export function findMpv(): string | null {
       path.join(home, "scoop", "shims", "mpv.exe"),
       path.join(home, "scoop", "apps", "mpv", "current", "mpv.exe"),
       path.join(localAppData, "Microsoft", "WinGet", "Links", "mpv.exe"),
-      path.join(localAppData, "Microsoft", "WinGet", "Links", "mpvnet.exe"),
-      path.join(localAppData, "Programs", "mpv.net", "mpvnet.exe"),
       "C:\\ProgramData\\chocolatey\\bin\\mpv.exe",
       "C:\\Program Files\\mpv\\mpv.exe",
-      "C:\\Program Files\\mpv.net\\mpvnet.exe",
       "C:\\Program Files (x86)\\mpv\\mpv.exe",
       "C:\\mpv\\mpv.exe",
     ];
     return (
       findFirstExisting(fallbacks) ||
       findInWingetPackages("shinchiro.mpv", "mpv.exe") ||
-      findInWingetPackages("mpv-player.mpv", "mpv.exe") ||
-      findInWingetPackages("mpv.net", "mpvnet.exe")
+      findInWingetPackages("mpv-player.mpv", "mpv.exe")
     );
   }
 
@@ -337,13 +355,21 @@ export function findMpv(): string | null {
 }
 
 export function findFfprobe(): string | null {
-  const envBin = (process.env.GWATCH_FFPROBE_BIN || "").trim();
+  return findFfmpegTool("ffprobe");
+}
+
+export function findFfmpeg(): string | null {
+  return findFfmpegTool("ffmpeg");
+}
+
+function findFfmpegTool(tool: "ffprobe" | "ffmpeg"): string | null {
+  const envBin = (process.env[`GWATCH_${tool.toUpperCase()}_BIN`] || "").trim();
   if (envBin && isExecutableFile(envBin)) {
     return envBin;
   }
 
   const isWin = process.platform === "win32";
-  const exeName = isWin ? "ffprobe.exe" : "ffprobe";
+  const exeName = isWin ? `${tool}.exe` : tool;
   const resBinDir = getResourcesBinDir();
   const execDir = path.dirname(process.execPath);
 
@@ -363,17 +389,17 @@ export function findFfprobe(): string | null {
     const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
     const home = os.homedir();
     const fallbacks = [
-      path.join(localAppData, "Microsoft", "WinGet", "Links", "ffprobe.exe"),
-      path.join(home, "scoop", "shims", "ffprobe.exe"),
-      path.join(home, "scoop", "apps", "ffmpeg", "current", "bin", "ffprobe.exe"),
-      "C:\\ProgramData\\chocolatey\\bin\\ffprobe.exe",
-      "C:\\Program Files\\ffmpeg\\bin\\ffprobe.exe",
-      "C:\\ffmpeg\\bin\\ffprobe.exe",
+      path.join(localAppData, "Microsoft", "WinGet", "Links", exeName),
+      path.join(home, "scoop", "shims", exeName),
+      path.join(home, "scoop", "apps", "ffmpeg", "current", "bin", exeName),
+      path.join("C:\\ProgramData\\chocolatey\\bin", exeName),
+      path.join("C:\\Program Files\\ffmpeg\\bin", exeName),
+      path.join("C:\\ffmpeg\\bin", exeName),
     ];
-    return findFirstExisting(fallbacks) || findInWingetPackages("Gyan.FFmpeg", "ffprobe.exe");
+    return findFirstExisting(fallbacks) || findInWingetPackages("Gyan.FFmpeg", exeName);
   }
 
-  return findFirstExisting(["/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe", "/usr/bin/ffprobe"]);
+  return findFirstExisting([`/opt/homebrew/bin/${tool}`, `/usr/local/bin/${tool}`, `/usr/bin/${tool}`]);
 }
 
 export interface ResolvedBins {

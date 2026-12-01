@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config";
+import { protectWindowsPrivatePath } from "./windows-private-paths";
+
+const windowsDirectoryProtection = new Map<string, boolean>();
 
 export function getDiagnosticDirectory(): string {
   return path.join(getDataDir(), "diagnostics");
@@ -15,7 +18,20 @@ export function diagnosticLog(name: "app" | "app-rclone" | "playback-errors", te
   try {
     const dir = getDiagnosticDirectory();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (process.platform !== "win32") {
+    if (process.platform === "win32") {
+      if (!windowsDirectoryProtection.has(dir)) {
+        windowsDirectoryProtection.set(dir, false);
+        protectWindowsPrivatePath(dir, "directory");
+        for (const log of ["app", "app-rclone", "playback-errors"]) {
+          for (const suffix of [".log", ".log.previous"]) {
+            const existing = path.join(dir, log + suffix);
+            if (fs.lstatSync(existing, { throwIfNoEntry: false })) protectWindowsPrivatePath(existing, "file");
+          }
+        }
+        windowsDirectoryProtection.set(dir, true);
+      }
+      if (!windowsDirectoryProtection.get(dir)) return;
+    } else {
       try { fs.chmodSync(dir, 0o700); } catch { /* Best effort. */ }
     }
     const file = path.join(dir, `${name}.log`);

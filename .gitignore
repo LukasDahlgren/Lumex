@@ -5,7 +5,12 @@ rclone.conf
 
 # Local GWatch data
 .gwatch-sync.json
+github-token
+.env
+.env.*
+!.env.example
 /library-cache.json
+/drive-activity.json
 /media-cache.json
 /media-overrides.json
 /poster-cache.json

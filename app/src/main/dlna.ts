@@ -13,8 +13,9 @@ import type {
   DlnaState,
   DlnaStopReason,
 } from "../shared/types";
-import { createRcloneEnv, getResolvedBins, REMOTE, utcNowIso, VIDEO_EXTS } from "./config";
+import { createRcloneEnv, getDlnaCacheDir, getResolvedBins, REMOTE, utcNowIso, VIDEO_EXTS } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
+import { protectWindowsPrivatePath } from "./windows-private-paths";
 import {
   DlnaProxy,
   isRfc1918Ipv4,
@@ -100,7 +101,9 @@ function getEphemeralLoopbackPort(): Promise<number> {
 
 function writeFilesFromTemp(paths: string[]): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-dlna-"));
-  if (process.platform !== "win32") {
+  if (process.platform === "win32") {
+    try { protectWindowsPrivatePath(dir, "directory"); } catch { /* best-effort */ }
+  } else {
     try { fs.chmodSync(dir, 0o700); } catch { /* best-effort */ }
   }
   const filePath = path.join(dir, "files-from.txt");
@@ -175,6 +178,7 @@ export function buildRcloneDlnaArgs(opts: {
   internalPort: number;
   xmlName: string;
   filesFromPath?: string;
+  cacheDir?: string;
 }): string[] {
   const args = [
     "serve",
@@ -183,13 +187,23 @@ export function buildRcloneDlnaArgs(opts: {
     `--addr=127.0.0.1:${opts.internalPort}`,
     `--name=${opts.xmlName}`,
     "--read-only",
-    "--buffer-size", "128M",
-    "--vfs-read-chunk-size", "64M",
-    "--vfs-read-chunk-size-limit", "2G",
+    "--buffer-size", "16M",
+    "--vfs-read-ahead", "0",
+    "--vfs-read-chunk-size", "16M",
+    "--vfs-read-chunk-size-limit", "128M",
+    "--vfs-read-chunk-streams", "0",
     "--dir-cache-time", "24h",
     "--poll-interval", "0",
     "-v",
   ];
+  if (opts.cacheDir) {
+    args.push(
+      "--vfs-cache-mode", "full",
+      "--cache-dir", opts.cacheDir,
+      "--vfs-cache-max-age", "24h",
+      "--vfs-cache-max-size", "10G",
+    );
+  }
   if (opts.filesFromPath) {
     args.push("--files-from-raw", opts.filesFromPath);
   } else {
@@ -373,16 +387,26 @@ export function startDlnaServer(
         filesFromTempPath = writeFilesFromTemp(filesFromList);
       }
 
+      const dlnaCacheDir = getDlnaCacheDir();
+      if (process.platform !== "win32") {
+        fs.mkdirSync(dlnaCacheDir, { recursive: true, mode: 0o700 });
+        fs.chmodSync(dlnaCacheDir, 0o700);
+      } else {
+        fs.mkdirSync(dlnaCacheDir, { recursive: true });
+        protectWindowsPrivatePath(dlnaCacheDir, "directory");
+      }
+
       const args = buildRcloneDlnaArgs({
         internalPort,
         xmlName,
         filesFromPath: filesFromTempPath || undefined,
+        cacheDir: dlnaCacheDir,
       });
 
       const child = spawn(rclone, args, {
         stdio: ["ignore", "ignore", "pipe"],
         windowsHide: true,
-        env: createRcloneEnv(),
+        env: createRcloneEnv({ RCLONE_VFS_HANDLE_CACHING: "0" }),
       });
       server = child;
 

@@ -39,10 +39,13 @@ test("native mpv starts on demand, resumes and reports EOF", {
         testArgs = ["--no-config", "--vo=null", "--ao=null", "--pause=yes", ...args];
       }
       const proc = spawn(bin, testArgs, options);
-      processes.push({ proc, socketPath: args.find((arg) => arg.startsWith("--input-ipc-server=")).slice("--input-ipc-server=".length) });
+      processes.push({ proc, args, socketPath: args.find((arg) => arg.startsWith("--input-ipc-server="))?.slice("--input-ipc-server=".length) });
       return proc;
     } },
     "./config": { getResolvedBins: () => ({ mpv }) },
+    "./windows-player": { usesWindowsPlayerSandbox: () => false },
+    "./player-focus": { focusPlayerWindow() {} },
+    "./playback-trace": { tracePlayback: (message) => logs.push(message) },
     "./cloud-sync": {
       getProgress: () => ({ positionSec: 12.5, watched: false }),
       recordPlayback: (...args) => { records.push(args); return "native-session"; },
@@ -67,7 +70,7 @@ test("native mpv starts on demand, resumes and reports EOF", {
   const until = async (condition) => {
     const deadline = Date.now() + 8000;
     while (!condition()) {
-      if (Date.now() > deadline) throw new Error("Native mpv condition timed out: " + logs.join("; "));
+      if (Date.now() > deadline) throw new Error(`Native mpv condition timed out (${JSON.stringify(player.getActivePlayback())}, history count ${records.length}): ${logs.join("; ")}`);
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
   };

@@ -90,6 +90,7 @@ function createIpcFixture({ getMainWindow } = {}) {
       cancelJob: async (id) => { calls.push(["cancelJob", id]); return { ok: true }; },
       dismissJob: (id) => { calls.push(["dismissJob", id]); return { ok: true }; },
       enqueueCopyUrlJob: (req) => { calls.push(["enqueueCopyUrlJob", req]); return "job-1"; },
+      enqueueCleanMovieJob: (relPath) => { calls.push(["enqueueCleanMovieJob", relPath]); return "clean-1"; },
       enqueueUploadFilesJobs: (req) => { calls.push(["enqueueUploadFilesJobs", req]); return ["job-2"]; },
       getMergedJobs: async () => { calls.push(["getMergedJobs"]); return {}; },
       setJobPaused: async (id, paused) => { calls.push(["setJobPaused", id, paused]); return { ok: true }; },
@@ -265,6 +266,7 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
 
   for (const bad of badPaths) {
     assert.equal((await handlers.get("gwatch:playMovie")(trusted, bad)).ok, false, `playMovie should reject ${String(bad)}`);
+    assert.equal((await handlers.get("gwatch:cleanMovie")(trusted, bad)).ok, false, `cleanMovie should reject ${String(bad)}`);
     assert.equal((await handlers.get("gwatch:deleteMovie")(trusted, bad)).ok, false, `deleteMovie should reject ${String(bad)}`);
     assert.equal((await handlers.get("gwatch:archiveMovie")(trusted, bad, true)).ok, false, `archiveMovie should reject ${String(bad)}`);
     assert.equal((await handlers.get("gwatch:removeFromCache")(trusted, bad)).ok, false, `removeFromCache should reject ${String(bad)}`);
@@ -703,4 +705,26 @@ test("renderer DLNA UI uses XSS-safe DOM APIs and exposes Phase 4 security contr
   assert.ok(dlnaBlock.includes('stopReason === "network-changed"'), "DLNA UI must handle network-changed stopReason toast");
   assert.ok(dlnaBlock.includes("singleMoviePath: movie.path"), "Single-movie Share to TV must pass singleMoviePath");
   assert.ok(dlnaBlock.includes("if (!movie || isLocalMovie(movie)"), "Share to TV must guard against local movies");
+});
+
+test("gwatch:cleanMovie validates Drive paths and renderer exposes Phase 3 cleaner controls", async () => {
+  const { handlers, calls, mainWebContents, mainFrame, item } = createIpcFixture();
+  const trusted = { sender: mainWebContents, senderFrame: mainFrame };
+
+  const okRes = await handlers.get("gwatch:cleanMovie")(trusted, item.Path);
+  assert.deepEqual(okRes, { ok: true, jobId: "clean-1" });
+  assert.deepEqual(calls.find(([name]) => name === "enqueueCleanMovieJob"), ["enqueueCleanMovieJob", item.Path]);
+
+  const localFixture = createIpcFixture();
+  const localHandlers = localFixture.handlers;
+  const localTrusted = { sender: localFixture.mainWebContents, senderFrame: localFixture.mainFrame };
+  const localRes = await localHandlers.get("gwatch:cleanMovie")(localTrusted, "Sci-Fi/Film.mkv");
+  assert.equal(localRes.ok, true);
+
+  const js = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");
+  assert.ok(js.includes("function isMovieCleaned("), "Renderer must define isMovieCleaned");
+  assert.ok(js.includes('text: "Cleaned"'), "Renderer must show Cleaned badge");
+  assert.ok(js.includes("Clean movie (for TV/DLNA)"), "Renderer must expose Clean movie (for TV/DLNA) action");
+  assert.ok(js.includes("function openCleanConfirmModal("), "Renderer must confirm quota impact before cleaning");
+  assert.ok(js.includes("gwatch.cleanMovie(movie.path)"), "Renderer must invoke gwatch.cleanMovie");
 });

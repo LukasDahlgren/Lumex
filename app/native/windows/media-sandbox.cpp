@@ -1,0 +1,313 @@
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <userenv.h>
+#include <sddl.h>
+#include <aclapi.h>
+#include <io.h>
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+constexpr wchar_t probeProfile[] = L"GWatch.MediaProbe.v1";
+constexpr wchar_t playerProfile[] = L"GWatch.MediaPlayer.v1";
+constexpr wchar_t remuxProfile[] = L"GWatch.MediaRemux.v1";
+
+int failure(const wchar_t* operation, DWORD error = GetLastError()) {
+    fwprintf(stderr, L"GWatch media sandbox: %ls failed (0x%08lx)\n", operation, error);
+    return 125;
+}
+
+// Quote arguments using the Windows CRT command-line rules.
+std::wstring quote(const std::wstring& argument) {
+    std::wstring result = L"\"";
+    size_t slashes = 0;
+    for (wchar_t ch : argument) {
+        if (ch == L'\\') {
+            ++slashes;
+            continue;
+        }
+        result.append(ch == L'"' ? 2 * slashes + 1 : slashes, L'\\');
+        slashes = 0;
+        result += ch;
+    }
+    return result + std::wstring(2 * slashes, L'\\') + L'"';
+}
+
+std::wstring sidString(PSID sid) {
+    wchar_t* value = nullptr;
+    if (!ConvertSidToStringSidW(sid, &value)) return {};
+    std::wstring result(value);
+    LocalFree(value);
+    return result;
+}
+
+std::wstring currentUserSid() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return {};
+    DWORD size = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    std::vector<BYTE> buffer(size);
+    BOOL ok = GetTokenInformation(token, TokenUser, buffer.data(), size, &size);
+    CloseHandle(token);
+    return ok ? sidString(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid) : L"";
+}
+
+bool sameAcl(PACL current, PACL desired) {
+    if (!current || current->AceCount != desired->AceCount) return false;
+    for (DWORD i = 0; i < desired->AceCount; ++i) {
+        void* left = nullptr;
+        void* right = nullptr;
+        if (!GetAce(current, i, &left) || !GetAce(desired, i, &right)) return false;
+        auto leftSize = static_cast<ACE_HEADER*>(left)->AceSize;
+        auto rightSize = static_cast<ACE_HEADER*>(right)->AceSize;
+        if (leftSize != rightSize || std::memcmp(left, right, rightSize) != 0) return false;
+    }
+    return true;
+}
+
+bool protectPath(const std::wstring& target, const std::wstring& user,
+                 const std::wstring& container, bool directory, bool writable = false) {
+    const std::wstring inherit = directory ? L"OICI" : L"";
+    std::wstring sddl = L"D:P(A;" + inherit + L";FA;;;SY)(A;" + inherit +
+        L";FA;;;" + user + L")";
+    if (!container.empty()) sddl += L"(A;" + (writable ? inherit : L"") +
+        (writable ? L";GRGWGX;;;" : L";GRGX;;;") + container + L")";
+    if (writable) sddl += L"S:(ML;OICI;NW;;;LW)";
+    // Work on the opened object and reject links before changing its ACL.
+    HANDLE object = CreateFileW(target.c_str(), READ_CONTROL | WRITE_DAC | (writable ? WRITE_OWNER : 0),
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (object == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    DWORD error = ERROR_SUCCESS;
+    if (!GetFileInformationByHandle(object, &info)) {
+        error = GetLastError();
+    } else if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+               (directory != !!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) ||
+               (!directory && info.nNumberOfLinks != 1)) {
+        error = ERROR_INVALID_PARAMETER;
+    }
+
+    PSECURITY_DESCRIPTOR existing = nullptr;
+    PSID owner = nullptr;
+    PACL currentAcl = nullptr;
+    if (error == ERROR_SUCCESS) {
+        error = GetSecurityInfo(object, SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &owner, nullptr, &currentAcl, nullptr, &existing);
+        if (error == ERROR_SUCCESS) {
+            std::wstring ownerSid = owner ? sidString(owner) : L"";
+            if (ownerSid != user && ownerSid != L"S-1-5-18") error = ERROR_ACCESS_DENIED;
+        }
+    }
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (error == ERROR_SUCCESS) {
+        PACL acl = nullptr;
+        BOOL present = FALSE, defaulted = FALSE;
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr) &&
+            GetSecurityDescriptorDacl(descriptor, &present, &acl, &defaulted)) {
+            SECURITY_DESCRIPTOR_CONTROL control = 0;
+            DWORD revision = 0;
+            const bool alreadyProtected = GetSecurityDescriptorControl(existing, &control, &revision) &&
+                (control & SE_DACL_PROTECTED) && sameAcl(currentAcl, acl);
+            if (!alreadyProtected) {
+                error = SetSecurityInfo(object, SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    nullptr, nullptr, acl, nullptr);
+            }
+            if (error == ERROR_SUCCESS && writable) {
+                PACL label = nullptr;
+                if (!GetSecurityDescriptorSacl(descriptor, &present, &label, &defaulted))
+                    error = GetLastError();
+                else error = SetSecurityInfo(object, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION,
+                    nullptr, nullptr, nullptr, label);
+            }
+        } else {
+            error = GetLastError();
+        }
+    }
+    LocalFree(existing);
+    LocalFree(descriptor);
+    CloseHandle(object);
+    SetLastError(error);
+    return error == ERROR_SUCCESS;
+}
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring(argv[1]) == L"--version") {
+        puts("GWatch media sandbox 1");
+        return 0;
+    }
+    if (argc == 4 && std::wstring(argv[1]) == L"--protect-private") {
+        const std::wstring type = argv[2];
+        if (type != L"directory" && type != L"file") return failure(L"path type", ERROR_INVALID_PARAMETER);
+        const std::wstring user = currentUserSid();
+        if (user.empty()) return failure(L"resolve current user");
+        return protectPath(argv[3], user, L"", type == L"directory")
+            ? 0 : failure(L"protect private path");
+    }
+    const bool player = argc > 1 && std::wstring(argv[1]) == L"--player-stream";
+    const bool remux = argc > 1 && std::wstring(argv[1]) == L"--remux";
+    const int first = player ? 4 : remux ? 2 : 1;
+    if (argc < first + 3) return failure(L"arguments", ERROR_INVALID_PARAMETER);
+    wchar_t* end = nullptr;
+    const DWORD parentPid = wcstoul(argv[first], &end, 10);
+    if (!parentPid || *end) return failure(L"parent PID", ERROR_INVALID_PARAMETER);
+    const HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, parentPid);
+    if (!parent) return failure(L"open parent process");
+
+    SECURITY_CAPABILITIES capabilities{};
+    const auto profileName = player ? playerProfile : remux ? remuxProfile : probeProfile;
+    HRESULT hr = CreateAppContainerProfile(profileName, profileName,
+        L"Isolated media process for GWatch", nullptr, 0,
+        &capabilities.AppContainerSid);
+    if (hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) {
+        hr = DeriveAppContainerSidFromAppContainerName(profileName, &capabilities.AppContainerSid);
+    }
+    if (FAILED(hr)) return failure(L"create AppContainer profile", hr);
+
+    const std::wstring user = currentUserSid();
+    const std::wstring container = sidString(capabilities.AppContainerSid);
+    if (user.empty() || container.empty()) return failure(L"resolve security identifiers");
+    const std::wstring workspace = argv[first + 1];
+    if (!protectPath(workspace, user, container, true)) return failure(L"protect workspace");
+    const std::wstring temporary = workspace + L"\\tmp";
+    if (!CreateDirectoryW(temporary.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return failure(L"create temporary directory");
+    if (!protectPath(temporary, user, container, true, !remux)) return failure(L"protect temporary directory");
+    // AppContainer initialization derives TEMP from LOCALAPPDATA, even when TEMP was supplied.
+    // Precreate that private hierarchy; all descendants inherit only our scoped writable ACL.
+    std::wstring packageTemporary = temporary;
+    for (const auto part : {L"Packages", profileName, L"AC", L"Temp"}) {
+        packageTemporary += L"\\";
+        packageTemporary += part;
+        if (!CreateDirectoryW(packageTemporary.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+            return failure(L"create AppContainer temporary directory");
+        if (!protectPath(packageTemporary, user, container, true, !remux))
+            return failure(L"protect AppContainer temporary directory");
+    }
+    for (const auto name : {L"TEMP", L"TMP", L"APPDATA", L"LOCALAPPDATA", L"USERPROFILE"}) {
+        if (!SetEnvironmentVariableW(name, temporary.c_str())) return failure(L"set temporary environment");
+    }
+    // Stage only the trusted executable. Media arrives through a read-only inherited handle.
+    const std::wstring executable = workspace + L"\\media-tool.exe";
+    if (!CopyFileW(argv[first + 2], executable.c_str(), TRUE)) return failure(L"stage executable");
+    if (!protectPath(executable, user, container, false)) return failure(L"protect executable");
+    const std::wstring plugin = workspace + L"\\GWatchMpvStream.dll";
+    const std::wstring controls = workspace + L"\\gwatch-controls.lua";
+    const bool hasControls = player && *argv[3];
+    if (player) {
+        if (!CopyFileW(argv[2], plugin.c_str(), TRUE) || !protectPath(plugin, user, container, false))
+            return failure(L"stage mpv stream plugin");
+        if (hasControls &&
+            (!CopyFileW(argv[3], controls.c_str(), TRUE) || !protectPath(controls, user, container, false)))
+            return failure(L"stage mpv controls");
+    }
+
+    const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) return failure(L"create job");
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+        return failure(L"set job limits");
+    JOBOBJECT_BASIC_UI_RESTRICTIONS ui{};
+    ui.UIRestrictionsClass = JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD |
+        JOB_OBJECT_UILIMIT_WRITECLIPBOARD | JOB_OBJECT_UILIMIT_GLOBALATOMS |
+        JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_EXITWINDOWS |
+        JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS;
+    if (!SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof(ui)))
+        return failure(L"set job UI restrictions");
+
+    // The media child only inherits stdio and, for mpv, its connected control channel.
+    HANDLE handles[5]{};
+    const DWORD stdHandles[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
+    for (int i = 0; i < 3; ++i) {
+        if (player && i == 1) {
+            // stdout carries the trusted launcher PID message. mpv cannot write to it.
+            SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+            handles[i] = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (handles[i] == INVALID_HANDLE_VALUE) return failure(L"open mpv stdout");
+        } else if (!DuplicateHandle(GetCurrentProcess(), GetStdHandle(stdHandles[i]),
+                    GetCurrentProcess(), &handles[i], 0, TRUE, DUPLICATE_SAME_ACCESS)) {
+            return failure(L"duplicate stdio handle");
+        }
+    }
+    const int handleCount = player ? 5 : 3;
+    for (int i = 3; i < handleCount; ++i) {
+        const HANDLE endpoint = reinterpret_cast<HANDLE>(_get_osfhandle(i));
+        if (GetFileType(endpoint) != FILE_TYPE_PIPE ||
+            !DuplicateHandle(GetCurrentProcess(), endpoint, GetCurrentProcess(), &handles[i],
+                0, TRUE, DUPLICATE_SAME_ACCESS)) return failure(L"duplicate mpv channel");
+    }
+
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = handles[0];
+    startup.StartupInfo.hStdOutput = handles[1];
+    startup.StartupInfo.hStdError = handles[2];
+    SIZE_T size = 0;
+    const DWORD attributeCount = player ? 4 : 5;
+    InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &size);
+    std::vector<BYTE> attributes(size);
+    startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, attributeCount, 0, &size))
+        return failure(L"initialize process attributes");
+    const auto setAttribute = [&](DWORD_PTR key, void* value, SIZE_T length) {
+        return UpdateProcThreadAttribute(startup.lpAttributeList, 0, key, value, length,
+            nullptr, nullptr);
+    };
+    DWORD packagePolicy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
+    DWORD64 mitigation = PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_ON |
+        PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON |
+        PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON;
+    HANDLE jobs[] = {job};
+    if (!setAttribute(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities)) ||
+        (!player && !setAttribute(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &packagePolicy, sizeof(packagePolicy))) ||
+        !setAttribute(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigation, sizeof(mitigation)) ||
+        !setAttribute(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, handleCount * sizeof(HANDLE)) ||
+        !setAttribute(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs)))
+        return failure(L"set sandbox attributes");
+
+    std::wstring commandLine = quote(executable);
+    if (player) {
+        commandLine += L" --input-ipc-client=handle://" +
+            std::to_wstring(reinterpret_cast<UINT_PTR>(handles[3]));
+        const auto endpoint = std::to_wstring(reinterpret_cast<UINT_PTR>(handles[4]));
+        if (!SetEnvironmentVariableW(L"GWATCH_MEDIA_PIPE_HANDLE", endpoint.c_str()))
+            return failure(L"publish media handle");
+        commandLine += L" " + quote(L"--script=" + plugin);
+        if (hasControls) commandLine += L" " + quote(L"--script=" + controls);
+    }
+    for (int i = first + 3; i < argc; ++i) commandLine += L" " + quote(argv[i]);
+    PROCESS_INFORMATION process{};
+    if (WaitForSingleObject(parent, 0) != WAIT_TIMEOUT)
+        return failure(L"check parent process", ERROR_PROCESS_ABORTED);
+    BOOL started = CreateProcessW(executable.c_str(), commandLine.data(), nullptr, nullptr,
+        TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, workspace.c_str(),
+        &startup.StartupInfo, &process);
+    if (!started) return failure(L"launch isolated process");
+    if (player) {
+        printf("%lu\n", process.dwProcessId);
+        fflush(stdout);
+    }
+    DeleteProcThreadAttributeList(startup.lpAttributeList);
+    FreeSid(capabilities.AppContainerSid);
+    CloseHandle(process.hThread);
+    for (HANDLE handle : handles) if (handle) CloseHandle(handle);
+    const HANDLE waitHandles[] = {process.hProcess, parent};
+    if (WaitForMultipleObjects(2, waitHandles, FALSE, INFINITE) != WAIT_OBJECT_0)
+        return failure(L"wait for isolated process", ERROR_PROCESS_ABORTED);
+    DWORD exitCode = 0;
+    if (!GetExitCodeProcess(process.hProcess, &exitCode)) return failure(L"read child exit code");
+    return static_cast<int>(exitCode);
+}

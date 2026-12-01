@@ -96,7 +96,7 @@ export function normalizeLibraryItem(item: unknown): LibraryRawItem | null {
   if (!item || typeof item !== "object") return null;
   const rec = item as Record<string, unknown>;
   const rawPath = String(rec.Path ?? rec.path ?? "").replace(/^\/+/, "");
-  if (!rawPath) return null;
+  if (!rawPath || /(?:^|\/)\.gwatch-ingest-[0-9a-f-]{36}\.partial$/i.test(rawPath)) return null;
 
   const fallbackName = rawPath.includes("/") ? rawPath.slice(rawPath.lastIndexOf("/") + 1) : rawPath;
   const name = String(rec.Name ?? rec.name ?? fallbackName);
@@ -480,6 +480,7 @@ export function getMetaCache(): Record<string, MediaMeta> {
 export function lookupMetaCached(cacheKey: string, _relPath = "", _size = 0): MediaMeta | null {
   const exact = metaCache[cacheKey];
   if (!exact) return null;
+  if (exact.sanitized && Object.keys(exact).length === 1) return null;
   if (exact.error) {
     // Retry only when the movie is requested again. Successful results never expire.
     const retryMs = exact.error === "cloud-unavailable" ? 60_000 : 60 * 60_000;
@@ -490,6 +491,12 @@ export function lookupMetaCached(cacheKey: string, _relPath = "", _size = 0): Me
 }
 
 export function setMetaEntry(cacheKey: string, meta: MediaMeta, persist = true, sync = true): void {
+  const previous = metaCache[cacheKey];
+  if (meta.sanitized && Object.keys(meta).length === 1 && previous && !previous.error) {
+    meta = { ...previous, ...meta };
+  } else if (previous?.sanitized && !meta.sanitized) {
+    meta = { ...meta, sanitized: previous.sanitized };
+  }
   const relPath = cacheKey.split("|").slice(0, -2).join("|");
   if (sync && isSharedPath(relPath) && !meta.error) queueSync("/api/meta", { path: relPath, cacheKey, meta });
   metaCache[cacheKey] = meta;

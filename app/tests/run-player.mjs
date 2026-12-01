@@ -8,8 +8,8 @@ const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const output = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-player-test-"));
 try {
   execFileSync(process.execPath, [path.join(appRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json", "--outDir", output], { cwd: appRoot, stdio: "inherit" });
-  const bundledMpv = path.join(appRoot, "..", "mpv.exe");
-  const nativeMpv = process.env.GWATCH_TEST_MPV || (process.platform === "win32" && fs.existsSync(bundledMpv) ? bundledMpv : "");
+  const windowsMpv = [path.join(appRoot, "resources-bin", "mpv.exe"), path.join(appRoot, "..", "mpv.exe")];
+  const nativeMpv = process.env.GWATCH_TEST_MPV || (process.platform === "win32" ? windowsMpv.find(fs.existsSync) || "" : "");
   execFileSync(process.execPath, ["--test", "tests/native-mac-session.cjs", "tests/player-focus.cjs", "tests/player-launch.cjs", "tests/player-native.cjs", "tests/playback-state.cjs", "tests/mini-player.cjs", "tests/hdr-playback.cjs"], {
     cwd: appRoot, stdio: "inherit", env: { ...process.env, GWATCH_TEST_DIST: output, GWATCH_TEST_MPV: nativeMpv, NODE_PATH: path.join(appRoot, "node_modules") },
   });

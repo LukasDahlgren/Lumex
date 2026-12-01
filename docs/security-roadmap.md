@@ -3,9 +3,10 @@
 This document captures the planned next security milestones after `v1.0.20` (macOS Seatbelt isolation and cross-platform app hardening).
 
 Recommended implementation order:
-1. **Phase 1 — Windows OS-level sandboxing & ACL hardening** (do first on Windows)
-2. **Phase 2 — Option 2: Sandboxed strict remux on ingest** (new downloads & uploads)
-3. **Phase 3 — Per-movie on-demand cleaner in the UI** (for existing Drive movies before DLNA/TV playback)
+1. **Phase 1 — Windows OS-level sandboxing & ACL hardening** *(Implemented)*
+2. **Phase 2 — Option 2: Sandboxed strict remux on ingest** *(Implemented)*
+3. **Phase 3 — Per-movie on-demand cleaner in the UI** *(Implemented)*
+4. **Phase 4 — DLNA Hardening** *(Implemented)*
 
 Implementing Phase 1 before Phase 2 ensures `ffmpeg.exe` on Windows runs inside the same kernel sandbox as `mpv.exe` and `ffprobe.exe` rather than exposing an unsandboxed `ffmpeg.exe` to untrusted downloads.
 
@@ -24,12 +25,16 @@ Already implemented on macOS only:
 - macOS Seatbelt (`sandbox-exec`) profiles in `app/src/main/sandbox.ts` for `GWatchPlayerHelper`, external `mpv`, and `ffprobe` (deny-default filesystem, exact loopback port pinning, narrowed `mach-lookup` allowlist, denied network for `ffprobe`, denied Keychain/Pasteboard/AppleEvents).
 - Owner-only permissions (`chmod 600 ~/.config/rclone/rclone.conf`, `0700` socket/temp/diagnostic dirs).
 
-**Current gap on Windows:**
-- `wrapMacSandbox()` in `app/src/main/sandbox.ts` is a no-op on `win32`. `mpv.exe` and `ffprobe.exe` still run under the normal Windows user token without OS-level filesystem, process-spawn, or network isolation.
+**Phase 1 in the Windows Electron app:**
+- Electron metadata probes now launch a static `ffprobe.exe` in a capability-free, less-privileged AppContainer with a one-process job, job UI limits, and handle and image-load mitigations. The launcher restricts its workspace and stages the executable there. Remote probes receive a pipe and local probes receive a seekable read-only stdin handle, so there is no ACL change to the selected media. Probe launch errors return no metadata.
+- For source builds, run `npm run build:win-sandbox` from `app/` with Visual Studio x64 C++ Build Tools or MSYS2 UCRT64 g++ on PATH. Windows packaging builds the launcher and stream plugin automatically. Playback requires standalone `mpv.exe` with C plugin and inherited IPC support, verified with v0.42.0. Local probes require a static ffprobe build with the `fd:` protocol.
+- GWatch applies current-user and SYSTEM DACLs to its packaged data directory, stored sync and updater credentials, diagnostics and the default development playback cache. Startup also protects the existing default `%APPDATA%\\rclone` directory and its config file. New files inherit access from the protected directories, including rclone config replacements. The source checkout and custom config and cache locations retain their existing ACLs.
+- Windows desktop playback uses a separate AppContainer and one-process job for `mpv.exe`. The app passes inherited control and media channels. For Drive playback the broker reads byte ranges from GWatch's existing loopback proxy. For local playback it reads from a read-only handle after validating the media header on that handle. The player receives an opaque source ID and the selected movie's bytes. Switching movies revokes the old source and reuses the process.
+- `npm run test:win-sandbox` verifies both AppContainer profiles and tests local playback, HTTP range seeks, and movie switching when standalone mpv is available. The Windows release workflow verifies the test download's hash and runs those checks before packaging.
 
 ---
 
-## Phase 1: Windows OS-Level Security Parity
+## Phase 1: Windows OS-Level Security Parity (Implemented)
 
 ### 1. Native Windows Sandbox Launcher (AppContainer + Job Object + Mitigations)
 Build a small native Windows helper executable (C/C++ or Rust, compiled during Windows build/CI and bundled into `app/assets/win-native/` or `resources-bin/`) that launches untrusted media children (`mpv.exe`, `ffprobe.exe`, and later `ffmpeg.exe`) inside a locked-down Windows sandbox:
@@ -43,21 +48,21 @@ Build a small native Windows helper executable (C/C++ or Rust, compiled during W
   - **`mpv.exe`:**
     - **No `internetClient` capability** (outbound internet exfiltration blocked by the Windows kernel).
     - Allow loopback-only access to GWatch's local stream proxy (or stream over a dedicated named pipe / handle) so playback works without granting general LAN/internet access.
-    - Grant read-only ACL only to the unpacked `assets/` directory (for `gwatch-controls.lua`) and, for local playback, only the single selected video file.
-    - Isolate `TEMP`/`APPDATA`/`LOCALAPPDATA` to a per-session sandbox temp directory.
+    - Stage the trusted stream plugin and `gwatch-controls.lua` with read-only AppContainer ACLs. The broker supplies the selected video through inherited IPC without changing the video's ACL.
+    - Point `TEMP`/`APPDATA`/`LOCALAPPDATA` at the per-session workspace with a DACL scoped to GWatch and the player.
 - **Win32 Job Object:**
   - `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (sandboxed child cannot survive GWatch exit).
   - `JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 1` (blocks spawning child processes like `cmd.exe`, `powershell.exe`, `mshta.exe`).
   - `JOB_OBJECT_UILIMIT_*` flags (blocks clipboard access, global atoms, desktop switching, and sending window messages to GWatch or other apps).
 - **Process Mitigation Policies (`PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`):**
-  - `PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_CHILD_PROCESS_CREATION`
+  - The job's one-process limit blocks child creation for both media tools. The separate Windows child-process restriction caused DLL initialization to fail in the tested ffprobe build.
   - Strict handle checks and DLL/image-load hardening compatible with `mpv.exe` and GPU drivers.
 
 ### 2. Windows NTFS ACL Hardening (Windows equivalent of `chmod 600`/`0700`)
 On Windows, `fs.chmodSync(..., 0o700)` is skipped. Add owner-only NTFS DACLs (current user SID + `SYSTEM` only, inheritance disabled) for:
 - `%APPDATA%\rclone\rclone.conf` (and verify on startup or setup script).
 - GWatch data, diagnostics, dev-cache, and per-session sandbox temp directories.
-- The `\\.\pipe\gwatch-<uuid>` IPC named pipe (restrict pipe security descriptor to the current user SID + the specific AppContainer SID if needed).
+- Windows desktop playback passes connected pipe handles through the launcher's explicit handle list. There is no public mpv control listener to connect to.
 
 ### 3. Binary Hygiene & CI Verification
 - Keep bundled `mpv.exe` and installed `ffprobe.exe` / `ffmpeg.exe` up to date so known FFmpeg/libass/libmpv CVEs are patched.
@@ -75,7 +80,7 @@ On Windows, `fs.chmodSync(..., 0o700)` is skipped. Add owner-only NTFS DACLs (cu
 
 ---
 
-## Phase 2: Option 2 — Sandboxed Strict Remux on Ingest
+## Phase 2: Option 2 — Sandboxed Strict Remux on Ingest (Implemented)
 
 Rebuild untrusted movie containers into clean containers **in-flight while uploading**, before bytes ever land on encrypted Google Drive.
 
@@ -118,7 +123,7 @@ HTTPS Download (or Local Single-FD File)
 
 ---
 
-## Phase 3: Per-Movie On-Demand Cleaner in the UI (Existing Drive Movies / DLNA)
+## Phase 3: Per-Movie On-Demand Cleaner in the UI (Implemented)
 
 ### Why Per-Movie Instead of Full-Library Batch
 - Movies already on Google Drive cannot execute while stored, and playing them on Mac (and Windows after Phase 1) is already protected by the playback sandbox.

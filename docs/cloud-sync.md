@@ -26,6 +26,18 @@ Keep the token private. You can also set `GWATCH_SYNC_URL` and `GWATCH_SYNC_TOKE
 - mpv saves position during playback and when paused or closed. Finishing a movie marks it watched. IINA can record plays, while resume tracking uses mpv's JSON IPC.
 - Drive media details are cached by path, size, and modification time. GWatch checks Railway for cached details before probing an uncached movie. Replacing the file can require a new probe.
 
+## Read playback errors
+
+The desktop app always records failed Drive stream requests in `gwatch-diagnostics/playback-errors.log` under the system temp directory. With cloud sync configured, it sends those records to Railway and retries queued uploads when the service is unreachable. Records contain the movie's Drive path, device hostname, app version, time, backend, HTTP status, byte range, and a classified reason when available. Railway keeps the latest 1,000 records.
+
+On Windows, read recent errors using the configuration in GWatch's data folder.
+
+```powershell
+$sync = Get-Content "$env:APPDATA\GWatch\.gwatch-sync.json" -Raw | ConvertFrom-Json
+$endpoint = $sync.url.TrimEnd('/') + '/api/diagnostics/playback?limit=20'
+(Invoke-RestMethod $endpoint -Headers @{ Authorization = "Bearer $($sync.token)" }).events
+```
+
 ## Deploy a sync service
 
 Install and sign in to the [Railway CLI](https://docs.railway.com/cli). Run these commands from the repository root in Bash to create a project. Set a private bearer token and use it on each device.

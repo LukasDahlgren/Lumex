@@ -47,7 +47,9 @@ test('native is the Electron macOS default; Windows and explicit external mode s
   assert.equal(check('darwin', true, true), false);
 });
 
-test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-RPC over 0700 socket', async (t) => {
+test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-RPC over 0700 socket', {
+  skip: process.platform === 'win32' && 'Requires the Unix domain socket transport',
+}, async (t) => {
   const socketDir = fs.mkdtempSync(path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp', 'gw-sess-'));
   if (process.platform !== 'win32') fs.chmodSync(socketDir, 0o700);
   const socketPath = path.join(socketDir, 'rpc.sock');

@@ -33,6 +33,7 @@ const ICONS = {
   folder: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`,
   film: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/></svg>`,
   tv: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>`,
+  shield: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
   closeSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`
 };
 
@@ -286,6 +287,10 @@ function isImax(m) {
   return m.meta?.imax === true || imaxTag.test(m.name || "") || imaxTag.test(m.override?.title || "");
 }
 
+function isMovieCleaned(m) {
+  return Boolean(m?.meta?.sanitized?.cleanedAt);
+}
+
 function renderBadges(m) {
   const badges = [];
   if (isMovieMissing(m)) {
@@ -294,16 +299,19 @@ function renderBadges(m) {
   if (m.archived) {
     badges.push({ text: "Archived", cls: "archived" });
   }
+  if (isMovieCleaned(m)) {
+    badges.push({ text: "Cleaned", cls: "cleaned", title: "Cleaned for TV/DLNA" });
+  }
   if (isImax(m)) {
     badges.push({ text: "IMAX", cls: "" });
   }
   const meta = m.meta;
   if (!meta) {
     if (m.probing) {
-      return badges.map((b) => `<span class="badge ${b.cls}">${escapeHtml(b.text)}</span>`).join("") +
+      return badges.map((b) => `<span class="badge ${b.cls}"${b.title ? ` title="${escapeHtml(b.title)}"` : ""}>${escapeHtml(b.text)}</span>`).join("") +
         `<span class="badge probing"><span class="pulse-dot"></span>Analyzing</span>`;
     }
-    return badges.map((b) => `<span class="badge ${b.cls}">${escapeHtml(b.text)}</span>`).join("");
+    return badges.map((b) => `<span class="badge ${b.cls}"${b.title ? ` title="${escapeHtml(b.title)}"` : ""}>${escapeHtml(b.text)}</span>`).join("");
   }
   if (!meta.error) {
     if (meta.resolution) {
@@ -322,7 +330,7 @@ function renderBadges(m) {
       badges.push({ text: vcodecText, cls: "codec" });
     }
   }
-  return badges.map((b) => `<span class="badge ${b.cls}">${escapeHtml(b.text)}</span>`).join("");
+  return badges.map((b) => `<span class="badge ${b.cls}"${b.title ? ` title="${escapeHtml(b.title)}"` : ""}>${escapeHtml(b.text)}</span>`).join("");
 }
 
 function sortedFolders() {
@@ -815,21 +823,68 @@ function closeMovieContextMenu(restoreFocus = false) {
   movieContextTarget = null;
 }
 
+function openCleanConfirmModal(movie) {
+  document.querySelector(".movie-clean-dialog")?.remove();
+  const dialog = document.createElement("dialog");
+  dialog.className = "movie-details-dialog movie-clean-dialog";
+  dialog.setAttribute("aria-labelledby", "movie-clean-title");
+  const sizeText = humanSize(movie.size || 0);
+  dialog.innerHTML = `
+    <div class="card-details-head"><h2 id="movie-clean-title">Clean movie (for TV/DLNA)</h2><button type="button" aria-label="Close" class="url-chip-btn">✕</button></div>
+    <p style="margin:0 0 12px;color:var(--muted);line-height:1.45;">Remux <strong>${escapeHtml(movie._parsed?.title || movie.title || movie.name)}</strong> into a clean Matroska container inside the sandbox, verify it, and replace the Drive file.</p>
+    <div class="card-details-field"><span class="details-k">File size</span><span class="details-v">${escapeHtml(sizeText)}</span></div>
+    <p style="margin:12px 0 16px;color:var(--muted);font-size:12.5px;line-height:1.45;">This will download and re-upload <strong>${escapeHtml(sizeText)}</strong> against your Google Drive upload quota (750 GB/day). Progress and Cancel appear in Transfers.</p>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button type="button" class="btn" data-clean-cancel>Cancel</button>
+      <button type="button" class="btn btn-primary" data-clean-confirm>Clean movie</button>
+    </div>`;
+  const close = () => dialog.close();
+  dialog.querySelector(".url-chip-btn").onclick = close;
+  dialog.querySelector("[data-clean-cancel]").onclick = close;
+  dialog.querySelector("[data-clean-confirm]").onclick = async (e) => {
+    const confirmBtn = e.currentTarget;
+    confirmBtn.disabled = true;
+    try {
+      const result = await gwatch.cleanMovie(movie.path);
+      if (!result?.ok) throw new Error(result?.error || "Could not start cleaning job");
+      close();
+      showToast("Cleaning started in Transfers", "ok");
+      void pollJobs();
+    } catch (err) {
+      confirmBtn.disabled = false;
+      showToast(err.message || "Could not start cleaning job", "err");
+    }
+  };
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } });
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
 function openMovieDetails(movie) {
   document.querySelector(".movie-details-dialog")?.remove();
   const dialog = document.createElement("dialog");
   dialog.className = "movie-details-dialog";
   dialog.setAttribute("aria-labelledby", "movie-details-title");
   const url = isLocalMovie(movie) ? movie.localPath : `${streamBase}/${movie.path.split("/").map(encodeURIComponent).join("/")}`;
+  const canClean = !isLocalMovie(movie) && !isMovieMissing(movie) && !isMovieCleaned(movie);
   dialog.innerHTML = `
     <div class="card-details-head"><h2 id="movie-details-title">${escapeHtml(movie.title || movie.path)}</h2><button type="button" aria-label="Close details" class="url-chip-btn">✕</button></div>
-    <div class="movie-specs">${isImax(movie) || (movie.meta && !movie.meta.error) ? renderBadges(movie) : ""}</div>
+    <div class="movie-specs">${isImax(movie) || isMovieCleaned(movie) || (movie.meta && !movie.meta.error) ? renderBadges(movie) : ""}</div>
     <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(movie.localPath || movie.path)}</span></div>
     <div class="card-details-field"><span class="details-k">Size</span><span class="details-v">${escapeHtml(humanSize(movie.size))}</span></div>
     <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(movie.modTime))}</span></div>
     ${movie.progress?.lastPlayedAt ? `<div class="card-details-field"><span class="details-k">Last played</span><span class="details-v">${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</span></div>` : ""}
-    <div class="card-details-field"><span class="details-k">Stream / location</span><span class="details-v">${escapeHtml(url)}</span></div>`;
+    <div class="card-details-field"><span class="details-k">Stream / location</span><span class="details-v">${escapeHtml(url)}</span></div>
+    ${canClean ? `<div style="display:flex;justify-content:flex-end;margin-top:14px;"><button type="button" class="btn" data-detail-clean>${ICONS.shield}<span>Clean movie (for TV/DLNA)</span></button></div>` : ""}`;
   dialog.querySelector("button").onclick = () => dialog.close();
+  const cleanBtn = dialog.querySelector("[data-detail-clean]");
+  if (cleanBtn) {
+    cleanBtn.onclick = () => {
+      dialog.close();
+      openCleanConfirmModal(movie);
+    };
+  }
   dialog.addEventListener("click", (event) => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } });
   dialog.addEventListener("close", () => dialog.remove());
   document.body.appendChild(dialog);
@@ -853,6 +908,7 @@ async function toggleMovieWatched(movie, btn) {
 function runMovieAction(action, movie, btn = null) {
   if (action === "play") playMovie(movie, btn);
   else if (action === "share-tv") shareMovieToTv(movie, btn);
+  else if (action === "clean") openCleanConfirmModal(movie);
   else if (action === "copy") copyUrl(movie, btn);
   else if (action === "edit") openEditModal(movie);
   else if (action === "watched") toggleMovieWatched(movie, btn);
@@ -880,6 +936,7 @@ function openMovieContextMenu(item, x, y) {
     ["folders", ICONS.folder, "Manage folders"],
     ["watched", ICONS.check, movie.progress?.watched ? "Mark as not watched" : "Mark as watched"],
     ...(!local ? [["share-tv", ICONS.tv, "Share to TV"]] : []),
+    ...(!local && !isMovieMissing(movie) && !isMovieCleaned(movie) ? [["clean", ICONS.shield, "Clean movie (for TV/DLNA)"]] : []),
     ["edit", ICONS.edit, "Edit movie"],
     ["copy", ICONS.copy, local ? "Copy local file path" : "Copy stream URL"],
     ["details", ICONS.info, "File details"],
@@ -2365,9 +2422,11 @@ function renderJobList(list, entries) {
       : "";
     const kindBadge = j.external
       ? `<span class="job-ext-pill" title="Detected running outside GWatch">CLI</span>`
-      : ((j.kind === "upload" || j.localPath)
-        ? `<span class="job-ext-pill" title="Local encrypted upload">Upload</span>`
-        : "");
+      : j.kind === "clean"
+        ? `<span class="job-ext-pill" title="Sandboxed container clean for TV/DLNA">Clean</span>`
+        : ((j.kind === "upload" || j.localPath)
+          ? `<span class="job-ext-pill" title="Local encrypted upload">Upload</span>`
+          : "");
     const actionBtn = isActive
       ? `<button class="btn-stop transfer-stop" type="button" aria-label="${stopLabel}" data-job-action="cancel" data-job-id="${escapeHtml(j.id)}" title="${stopLabel}">
            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -2389,7 +2448,7 @@ function renderJobList(list, entries) {
           <strong title="${escapeHtml(j.filename || j.localPath || j.url || "")}">${escapeHtml(jobLabel)}</strong>
         </div>
         <div class="job-head-right">
-          <span class="job-status ${statusClass}">${j.status === "running" ? '<span class="upload-label">Uploading</span><span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>' : escapeHtml(j.status)}</span>
+          <span class="job-status ${statusClass}">${j.status === "running" ? `<span class="upload-label">${j.kind === "clean" ? "Cleaning" : "Uploading"}</span><span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>` : escapeHtml(j.status)}</span>
           ${pauseBtn}${actionBtn}
         </div>
       </div>

@@ -40,27 +40,38 @@ export function assertVideoHeader(header: Uint8Array, filename: string): void {
 }
 
 /** Inspect a bounded prefix, then replay every byte from the SAME response for upload. */
-export async function inspectVideoStream(body: ReadableStream<Uint8Array>, filename: string): Promise<ReadableStream<Uint8Array>> {
+export async function inspectVideoStream(
+  body: ReadableStream<Uint8Array>,
+  filename: string,
+  signal?: AbortSignal,
+): Promise<ReadableStream<Uint8Array>> {
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;
   let ended = false;
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; void reader.cancel(new Error("Video header check timed out.")).catch(() => {}); }, 15_000);
+  const abort = () => { void reader.cancel(signal?.reason).catch(() => {}); };
+  signal?.addEventListener("abort", abort, { once: true });
   try {
+    signal?.throwIfAborted();
     assertVideoFilename(filename);
     while (length < HEADER_BYTES) {
       const { done, value } = await reader.read();
       if (done) { ended = true; break; }
       if (value?.length) { chunks.push(value); length += value.length; }
     }
+    signal?.throwIfAborted();
     if (timedOut) throw new Error("Video header check timed out.");
     const prefix = Buffer.concat(chunks.map((c) => Buffer.from(c).subarray(0, HEADER_BYTES)), Math.min(length, HEADER_BYTES));
     assertVideoHeader(prefix, filename);
   } catch (error) {
     void reader.cancel(error).catch(() => {});
     throw error;
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
   let index = 0;
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -102,8 +113,9 @@ export async function assertMediaSource(source: string, filename: string): Promi
 }
 
 // Local files cannot fetch network references; remote streams are piped over stdin so ffprobe never opens sockets.
-export function probeSafetyArgs(source: string): string[] {
-  return ["-protocol_whitelist", /^https?:\/\//i.test(source) ? "pipe,fd" : "file",
+export function probeSafetyArgs(source: string, localThroughStdin = false): string[] {
+  const protocols = /^https?:\/\//i.test(source) ? "pipe,fd" : localThroughStdin ? "fd" : "file";
+  return ["-protocol_whitelist", protocols,
     "-format_whitelist", "matroska,webm,mov,avi,asf,mpegts"];
 }
 

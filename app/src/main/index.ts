@@ -22,6 +22,7 @@ import { startCloudSync, stopCloudSync } from "./cloud-sync";
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayTooltip } from "./tray";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
+import { protectWindowsStartupPaths } from "./windows-private-paths";
 
 interface WindowState {
   x?: number;
@@ -635,6 +636,9 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    if (!SMOKE_SCREENSHOT_PATH) {
+      protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
+    }
     nativeTheme.themeSource = "dark";
     loadAllCaches();
     setPlaybackDiagnosticVersion(app.getVersion());

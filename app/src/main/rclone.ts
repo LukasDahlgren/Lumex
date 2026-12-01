@@ -1,4 +1,5 @@
 import { diagnosticLog } from "./diagnostic-log";
+import { protectWindowsPrivatePath } from "./windows-private-paths";
 import { recordDriveCounter } from "./drive-activity";
 import { StreamErrors } from "./stream-errors";
 import { recordStreamFailure } from "./playback-diagnostics";
@@ -23,9 +24,10 @@ import {
   createRcloneEnv,
   encodeRemotePath,
   findFreePort,
-  getDevPlaybackCacheDir,
+  getPlaybackCacheDir,
   getResolvedBins,
   isDevPlayback,
+  isDirectPlayback,
   utcNowIso,
 } from "./config";
 import {
@@ -349,7 +351,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     }
   }
 
-  const cached = isDevPlayback();
+  const cached = !isDirectPlayback();
   const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : "";
   const failureContext = { path: target.relPath, backend: cached ? "vfs" as const : "direct" as const, method, range: rangeHeader };
   if (!streamBackendPort || !streamRcdAuthHeader || !isProcAlive(streamProc)) {
@@ -493,7 +495,7 @@ function startPlaybackProxyServer(preferredPort: number): Promise<{ server: http
 async function forgetStreamCache(): Promise<void> {
   if (!streamRcdAddr || !streamRcdAuthHeader) return;
   try {
-    const endpoint = isDevPlayback() ? "vfs/forget" : "fscache/clear";
+    const endpoint = !isDirectPlayback() ? "vfs/forget" : "fscache/clear";
     await fetch(`http://${streamRcdAddr}/${endpoint}`, {
       method: "POST",
       headers: {
@@ -609,15 +611,17 @@ export async function ensureStreamServer(
         };
       }
 
-      const cached = isDevPlayback();
+      const cached = !isDirectPlayback();
       let cacheDir = "";
       if (cached) {
-        cacheDir = getDevPlaybackCacheDir();
+        cacheDir = getPlaybackCacheDir();
+        const usesCustomDevCacheDir = isDevPlayback() && Boolean(process.env.GWATCH_DEV_CACHE_DIR?.trim());
         if (process.platform !== "win32") {
           fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
           fs.chmodSync(cacheDir, 0o700);
         } else {
           fs.mkdirSync(cacheDir, { recursive: true });
+          if (!usesCustomDevCacheDir) protectWindowsPrivatePath(cacheDir, "directory");
         }
       }
       const backendPort = await findFreePort(0);
@@ -643,13 +647,13 @@ export async function ensureStreamServer(
         [
           ...(cached
             ? ["serve", "http", REMOTE, "--addr", backendAddr, "--rc", "--read-only",
-                "--dir-cache-time", "5m", "--poll-interval", "0",
+                "--dir-cache-time", "30m", "--poll-interval", "0",
                 "--buffer-size", "16M", "--vfs-read-ahead", "0",
-                "--vfs-read-chunk-size", "64M", "--vfs-read-chunk-size-limit", "128M",
+                "--vfs-read-chunk-size", "16M", "--vfs-read-chunk-size-limit", "128M",
                 "--vfs-read-chunk-streams", "0", "--vfs-cache-mode", "full",
                 "--cache-dir", cacheDir, "--vfs-cache-max-age", "24h",
                 "--vfs-cache-max-size", "10G"]
-            : ["rcd", "--rc-serve", "--buffer-size", "128M"]),
+            : ["rcd", "--rc-serve", "--buffer-size", "16M"]),
           "--use-json-log",
           // Direct serving logs object-open failures at DEBUG before returning HTTP 404.
           "--log-level", cached ? "INFO" : "DEBUG",

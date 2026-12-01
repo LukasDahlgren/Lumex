@@ -8,6 +8,8 @@ Browse your own movies in a poster grid and play them with mpv. Keep files on yo
 
 [Build GWatch](#build-and-run) · [Set up Google Drive](docs/rclone-setup.md) · [Sync across devices](docs/cloud-sync.md)
 
+![GWatch movie library showing the poster grid, format filters, and resume times](docs/images/gwatch-library.png)
+
 ## Build and run
 
 Git clones the source, Node.js 22 builds it, and mpv plays your movies. Install any of these tools you’re missing.

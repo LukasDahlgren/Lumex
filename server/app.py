@@ -12,13 +12,14 @@ import hmac
 import json
 import os
 import uuid
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
+from pydantic import AwareDatetime, BaseModel, Field
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 SYNC_TOKEN = os.environ.get("GWATCH_SYNC_TOKEN", "").strip()
@@ -44,6 +45,12 @@ def db_connection():
 
 
 SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS playback_diagnostics (
+    id UUID PRIMARY KEY,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    event JSONB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS playback_diagnostics_received_idx ON playback_diagnostics (received_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS sync_receipts (
     mutation_id UUID PRIMARY KEY,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -222,6 +229,41 @@ def require_auth(authorization: str | None = Header(default=None)):
     token = authorization[7:].strip()
     if not hmac.compare_digest(token, SYNC_TOKEN):
         raise HTTPException(status_code=401, detail="Invalid token")
+
+
+class PlaybackDiagnostic(BaseModel):
+    id: uuid.UUID
+    occurredAt: AwareDatetime
+    path: str = Field(min_length=1, max_length=2048)
+    status: int = Field(ge=400, le=599)
+    reason: Literal["drive-quota", "drive-rate-limit", "drive-not-found", "drive-access",
+                    "object-not-found", "open-failed", "unknown", "backend-unavailable", "backend-connection"]
+    backend: Literal["direct", "vfs"]
+    method: Literal["HEAD", "GET"]
+    range: str = Field(pattern=r"^(?:bytes=\d{0,20}-\d{0,20})?$")
+    device: str = Field(max_length=255)
+    version: str = Field(max_length=64)
+
+
+@app.post("/api/diagnostics/playback", status_code=204, dependencies=[Depends(require_auth)])
+def store_playback_diagnostics(events: Annotated[list[PlaybackDiagnostic], Field(min_length=1, max_length=25)]):
+    with db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO playback_diagnostics (id, event) VALUES (%s, %s) ON CONFLICT (id) DO NOTHING",
+                [(event.id, Jsonb(event.model_dump(mode="json"))) for event in events],
+            )
+        conn.execute("""DELETE FROM playback_diagnostics
+                        WHERE id IN (SELECT id FROM playback_diagnostics
+                                     ORDER BY received_at DESC, id DESC OFFSET 1000)""")
+
+
+@app.get("/api/diagnostics/playback", dependencies=[Depends(require_auth)])
+def list_playback_diagnostics(limit: int = Query(default=50, ge=1, le=200)):
+    with db_connection() as conn:
+        rows = conn.execute("""SELECT received_at, event FROM playback_diagnostics
+                               ORDER BY received_at DESC, id DESC LIMIT %s""", (limit,)).fetchall()
+    return {"events": [{**row["event"], "receivedAt": _iso(row["received_at"])} for row in rows]}
 
 
 def _clean_path(raw: Any) -> str:

@@ -64,6 +64,22 @@ jobs:
           npm run typecheck
           npm run build
 
+      - name: Verify Windows media sandbox
+        if: runner.os == 'Windows'
+        working-directory: app
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'mpv-v0.42.0-test.zip'
+          $player = Join-Path $env:RUNNER_TEMP 'mpv-v0.42.0-test'
+          Invoke-WebRequest 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-w64-mingw32-full.zip' -OutFile $archive
+          $expected = 'c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Windows mpv test archive failed SHA-256 verification'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $player
+          $env:GWATCH_TEST_MPV = (Get-ChildItem -LiteralPath $player -Filter 'mpv.exe' -Recurse | Select-Object -First 1).FullName
+          if (!$env:GWATCH_TEST_MPV) { throw 'Windows mpv test binary is missing' }
+          npm run test:win-sandbox
+
       - name: Package and publish to GitHub Releases
         working-directory: app
         env:

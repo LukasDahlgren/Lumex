@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { getProgress, recordPlayback, savePlaybackProgress } from "./cloud-sync";
 import { observePlayback } from "./playback-ipc";
 import { sendMpvCommand } from "./mpv-command";
+import { launchWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
 import { focusPlayerWindow } from "./player-focus";
 import { NativePlayerSession, usesNativeMacPlayer, nativeMacPlayerPath } from "./native-mac-player";
 import {
@@ -31,6 +32,7 @@ interface Player {
   bin: string;
   proc: ChildProcess | NativePlayerSession;
   socketPath: string;
+  windows?: ReturnType<typeof launchWindowsPlayer>;
   sandboxScope: PlayerSandboxScope;
   spawned: Promise<boolean>;
   abort: AbortController;
@@ -71,25 +73,42 @@ function canReuseSandboxScope(current: PlayerSandboxScope, next: PlayerSandboxSc
   return false;
 }
 
+function playerPid(player: Player): number | undefined {
+  return player.windows ? player.windows.pid : player.proc.pid;
+}
+
+async function sendPlayerCommand(player: Player, command: unknown[]): Promise<void> {
+  if (player.windows) {
+    await player.windows.ipc.command(command, 3000, player.abort.signal);
+  } else {
+    await sendMpvCommand(player.socketPath, command, 3000, player.abort.signal);
+  }
+}
+
 function createPlayer(
   bin: string,
   args: string[],
   ipc: boolean,
   url: string,
   assetRoot: string,
+  windowsControls: string,
   native?: { url: string; title: string; start: number }
 ): Player {
   const socketDir = ipc && process.platform !== "win32" ? createShortSocketDir("gw-") : null;
   const socketPath = socketDir
     ? path.join(socketDir, native ? "rpc.sock" : "mpv.sock")
     : `\\\\.\\pipe\\gwatch-${randomUUID()}`;
-  const sandboxTempDir = native ? null : createSandboxTempDir("gwatch-mpv-home-");
+  const sandboxTempDir = native || usesWindowsPlayerSandbox() ? null : createSandboxTempDir("gwatch-mpv-home-");
   const sandboxScope = resolveSandboxScope(url);
   let proc: ChildProcess | NativePlayerSession;
+  let windows: Player["windows"];
   try {
     if (native) {
       proc = new NativePlayerSession(socketPath, native.url, native.title, native.start);
       proc.on("quit-requested", () => quitApp());
+    } else if (usesWindowsPlayerSandbox()) {
+      windows = launchWindowsPlayer(bin, args, windowsControls);
+      proc = windows.proc;
     } else {
       const mpvArgs = [...(ipc ? [`--input-ipc-server=${socketPath}`] : []), ...args];
       const isHttp = isLoopbackHttpUrl(url) || /^https?:\/\//i.test(url);
@@ -127,7 +146,7 @@ function createPlayer(
     throw error;
   }
   const player: Player = {
-    bin, proc, socketPath, sandboxScope, abort: new AbortController(), disposed: false,
+    bin, proc, socketPath, windows, sandboxScope, abort: new AbortController(), disposed: false,
     spawned: new Promise<boolean>((resolve) => {
       proc.once("spawn", () => resolve(true));
       proc.once("error", () => resolve(false));
@@ -137,6 +156,8 @@ function createPlayer(
       player.disposed = true;
       player.abort.abort();
       player.stopObserving?.();
+      windows?.ipc.close();
+      windows?.broker.close();
       activePlayers.delete(player);
       if (socketDir) {
         try { fs.unlinkSync(socketPath); } catch { /* mpv may already have removed the socket. */ }
@@ -149,6 +170,9 @@ function createPlayer(
   };
   proc.once("exit", player.dispose);
   proc.once("error", player.dispose);
+  windows?.ipc.once("disconnect", () => {
+    if (!player.disposed) discardPlayer(player);
+  });
   proc.unref();
   return player;
 }
@@ -198,7 +222,7 @@ function trackPlayback(
         tracePlayback(`mpv ${mode} file loaded in ${Math.round(performance.now() - started)}ms`);
         onLoaded();
         if (player.proc instanceof NativePlayerSession) void player.proc.focus().catch(() => {});
-        else focusPlayerWindow(player.proc.pid);
+        else focusPlayerWindow(playerPid(player));
         if (relPath) session = recordPlayback(relPath, title || relPath, start);
       },
       progress: (position: number, duration: number | null, ended: boolean) => {
@@ -211,11 +235,12 @@ function trackPlayback(
         player.playback.status = !state.loaded ? "opening" : state.paused ? "paused" : "playing";
         player.playback.controllable = state.connected && state.loaded && !state.ended;
         player.ended = state.ended;
+        if (state.ended) player.windows?.broker.releaseSource();
       },
     };
     player.stopObserving = player.proc instanceof NativePlayerSession
       ? player.proc.observe(callbacks)
-      : observePlayback(player.socketPath, callbacks);
+      : observePlayback(player.socketPath, callbacks, undefined, player.windows?.ipc);
   });
 }
 
@@ -229,6 +254,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
   const native = usesNativeMacPlayer();
   const mpvBin = native ? nativeMacPlayerPath() : getResolvedBins().mpv;
   if (!mpvBin) return { ok: false, error: "mpv was not found. Install mpv or place mpv.exe in the app folder." };
+  const windows = usesWindowsPlayerSandbox();
   const started = performance.now();
   let notifiedLoaded = false;
   const notifyLoaded = () => {
@@ -239,10 +265,13 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
   try {
     const previous = relPath ? getProgress(relPath) : null;
     const start = startOverride ?? (previous && !previous.watched && previous.positionSec > 5 ? previous.positionSec : 0);
-    const supportsIpc = !path.basename(mpvBin).toLowerCase().includes("iina");
+    const supportsIpc = windows || !path.basename(mpvBin).toLowerCase().includes("iina");
     const nextScope = resolveSandboxScope(url);
     const current = [...activePlayers].find(isAlive);
-    if (current && supportsIpc && current.bin === mpvBin && canReuseSandboxScope(current.sandboxScope, nextScope)) {
+    if (current && supportsIpc && current.bin === mpvBin &&
+        (current.windows || canReuseSandboxScope(current.sandboxScope, nextScope))) {
+      // Source rejection must reach the caller without discarding a healthy player.
+      current.windows?.broker.validate(url);
       try {
         if (current.proc instanceof NativePlayerSession) {
           await current.proc.stop(current.abort.signal);
@@ -250,43 +279,57 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
           await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal);
           return { ok: true, pid: current.proc.pid };
         }
-        await sendMpvCommand(current.socketPath, ["stop"], 3000, current.abort.signal);
+        current.windows?.broker.releaseSource();
+        await sendPlayerCommand(current, ["stop"]);
         await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded);
-        await sendMpvCommand(current.socketPath, ["set_property", "options/start", String(start)], 3000, current.abort.signal);
-        await sendMpvCommand(current.socketPath, ["set_property", "options/force-media-title", title || ""], 3000, current.abort.signal);
-        await sendMpvCommand(current.socketPath, ["loadfile", url, "replace"], 3000, current.abort.signal);
-        await sendMpvCommand(current.socketPath, ["set_property", "pause", false], 3000, current.abort.signal);
-        return { ok: true, pid: current.proc.pid };
+        await sendPlayerCommand(current, ["set_property", "options/start", String(start)]);
+        await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
+        await sendPlayerCommand(current, ["loadfile", current.windows?.broker.select(url) ?? url, "replace"]);
+        await sendPlayerCommand(current, ["set_property", "pause", false]);
+        return { ok: true, pid: playerPid(current) };
       } catch { discardPlayer(current); }
     } else if (current) { discardPlayer(current); }
     const appDir = path.resolve(__dirname, "../..");
     // mpv opens this file itself, so packaged launches must use the unpacked path.
     const assetRoot = path.basename(appDir) === "app.asar" ? `${appDir}.unpacked` : appDir;
     const controls = path.join(assetRoot, "assets", "gwatch-controls.lua");
-    const controlsArgs = !native && supportsIpc && fs.existsSync(controls)
-      ? ["--osc=no", "--osd-bar=no", `--script=${controls}`, ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [])]
+    const hasControls = !native && supportsIpc && fs.existsSync(controls);
+    const controlsArgs = hasControls
+      ? ["--osc=no", "--osd-bar=no", ...(windows ? [] : [`--script=${controls}`]), ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [])]
       : [];
     const titleArgs = title ? [`--force-media-title=${title}`] : [];
     // Never expose loopback stream bearer tokens in external mpv process argv; send via IPC once ready.
-    const loadTokenViaIpc = !native && supportsIpc && isLoopbackHttpUrl(url) && /\/stream\/[A-Za-z0-9_-]+/.test(url);
+    const loadViaIpc = !native && supportsIpc &&
+      (windows || (isLoopbackHttpUrl(url) && /\/stream\/[A-Za-z0-9_-]+/.test(url)));
     const player = createPlayer(
       mpvBin,
       supportsIpc
-        ? [...MPV_SAFETY_ARGS, "--idle=yes", "--fullscreen", "--ontop=no", ...controlsArgs, ...(process.platform === "darwin" ? ["--autofit-larger=70%x70%", "--macos-app-activation-policy=accessory"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=10", ...(loadTokenViaIpc ? [] : ["--", url])]
+        ? [...MPV_SAFETY_ARGS, "--idle=yes", "--fullscreen", "--ontop=no", ...controlsArgs, ...(process.platform === "darwin" ? ["--autofit-larger=70%x70%", "--macos-app-activation-policy=accessory"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=10", ...(loadViaIpc ? [] : ["--", url])]
         : [url],
       supportsIpc,
       url,
       path.join(assetRoot, "assets"),
+      windows && hasControls ? controls : "",
       native ? { url, title: title || relPath || "Movie", start } : undefined
     );
     if (!await player.spawned || !isAlive(player)) return { ok: false, error: "Failed to launch media player" };
     activePlayers.add(player);
-    if (supportsIpc) {
+    if (player.windows) {
+      try {
+        await player.windows.ready;
+        await trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded);
+        const source = player.windows.broker.select(url);
+        await sendPlayerCommand(player, ["loadfile", source, "replace"]);
+      } catch (error) {
+        discardPlayer(player);
+        throw error;
+      }
+    } else if (supportsIpc) {
       // Cold starts must not wait for IPC; observation keeps retrying independently.
       const tracking = trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded);
-      if (loadTokenViaIpc) {
+      if (loadViaIpc) {
         void tracking
-          .then(() => sendMpvCommand(player.socketPath, ["loadfile", url, "replace"], 3000, player.abort.signal))
+          .then(() => sendPlayerCommand(player, ["loadfile", url, "replace"]))
           .catch(() => { if (isAlive(player)) discardPlayer(player); });
       } else {
         void tracking.catch(() => {});
@@ -298,7 +341,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       if (relPath) recordPlayback(relPath, title || relPath, 0);
     }
     tracePlayback(`cold mpv launch in ${Math.round(performance.now() - started)}ms`);
-    return { ok: true, pid: player.proc.pid };
+    return { ok: true, pid: playerPid(player) };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -362,11 +405,11 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
     command = ["seek", Math.min(positionSec, player.playback.durationSec ?? positionSec), "absolute"];
   } else return { ok: false, error: "Invalid player control" };
   try {
-    await sendMpvCommand(player.socketPath, command, 3000, player.abort.signal);
+    await sendPlayerCommand(player, command);
     if (action === "focus") {
-      focusPlayerWindow(player.proc.pid);
-      await sendMpvCommand(player.socketPath, ["set_property", "ontop", true], 3000, player.abort.signal);
-      await sendMpvCommand(player.socketPath, ["set_property", "ontop", false], 3000, player.abort.signal);
+      focusPlayerWindow(playerPid(player));
+      await sendPlayerCommand(player, ["set_property", "ontop", true]);
+      await sendPlayerCommand(player, ["set_property", "ontop", false]);
     }
     return { ok: true };
   }

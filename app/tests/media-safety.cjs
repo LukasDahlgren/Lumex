@@ -137,20 +137,27 @@ test('metadata probing rejects disguised files before spawn and kills excessive 
   };
   instance.require = request => request in mocks ? mocks[request] : Module.prototype.require.call(instance, request);
   instance._compile(await fs.readFile(filename, 'utf8'), filename);
+  const { runFfprobe, parseFfprobeData } = instance.exports;
   await fs.writeFile(file, 'MZ executable');
-  assert.equal(await instance.exports.probeUploadSource(file), null);
+  assert.equal(await runFfprobe('fixture-ffprobe', file), null);
   assert.equal(spawns.length, 0);
   await fs.writeFile(file, mp4);
-  assert.equal((await instance.exports.probeUploadSource(file)).duration, 60);
-  const firstArgs = process.platform === 'darwin' ? spawns[0].args.slice(3) : spawns[0].args;
+  assert.equal(parseFfprobeData(JSON.parse(await runFfprobe('fixture-ffprobe', file))).duration, 60);
+  const windows = process.platform === 'win32';
+  const firstArgs = process.platform === 'darwin' || windows ? spawns[0].args.slice(3) : spawns[0].args;
+  if (windows) {
+    assert.equal(path.basename(spawns[0].bin), 'GWatchMediaSandbox.exe');
+    assert.equal(typeof spawns[0].opts.stdio[0], 'number');
+    assert.equal(firstArgs.at(-1), 'fd:');
+  }
   if (process.platform === 'darwin') {
     assert.equal(spawns[0].bin, '/usr/bin/sandbox-exec');
     assert.equal(spawns[0].args[0], '-p');
     assert.match(spawns[0].args[1], /\(deny network\*\)/);
     assert.equal(spawns[0].args[2], 'fixture-ffprobe');
   }
-  assert.deepEqual(firstArgs.slice(0, 4), probeSafetyArgs(file));
+  assert.deepEqual(firstArgs.slice(0, 4), probeSafetyArgs(file, windows));
   excessive = true;
-  assert.equal(await instance.exports.probeUploadSource(file), null);
+  assert.equal(await runFfprobe('fixture-ffprobe', file), null);
   assert.deepEqual(kills, ['SIGKILL']);
 });

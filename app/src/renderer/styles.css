@@ -2850,6 +2850,12 @@ body:has(.movie-context-menu) #movieList .movie-card * {
   color: #fde68a;
 }
 
+.badge.cleaned {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.34);
+  color: #a7f3d0;
+}
+
 .pulse-dot {
   width: 5px;
   height: 5px;

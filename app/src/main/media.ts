@@ -1,4 +1,4 @@
-import { assertMediaSource, assertVideoFilename, inspectVideoStream, probeSafetyArgs } from "./media-safety";
+import { assertMediaSource, assertVideoHeader, HEADER_BYTES, assertVideoFilename, inspectVideoStream, probeSafetyArgs } from "./media-safety";
 import {
   buildFfprobeSandboxProfile,
   canonicalizePath,
@@ -7,6 +7,9 @@ import {
   wrapMacSandbox,
 } from "./sandbox";
 import { spawn, type ChildProcess } from "child_process";
+import { closeSync, openSync, fstatSync, readSync } from "node:fs";
+import { diagnosticLog } from "./diagnostic-log";
+import { prepareWindowsMediaSandbox } from "./windows-media-sandbox";
 import {
   LibraryFilePayload,
   LibraryRawItem,
@@ -791,15 +794,16 @@ export async function runFfprobe(
     }
   } else {
     try {
-      await assertMediaSource(url, filename);
+      if (process.platform !== "win32") await assertMediaSource(url, filename);
       resolvedLocalPath = canonicalizePath(url);
     } catch {
       return null;
     }
   }
 
+  const windows = process.platform === "win32";
   const ffprobeArgs = [
-    ...probeSafetyArgs(url),
+    ...probeSafetyArgs(url, windows),
     "-v",
     "quiet",
     "-analyzeduration",
@@ -811,7 +815,7 @@ export async function runFfprobe(
     "-show_streams",
     "-show_format",
     "-i",
-    isRemote ? "-" : resolvedLocalPath!,
+    isRemote ? "-" : windows ? "fd:" : resolvedLocalPath!,
   ];
 
   const profile = buildFfprobeSandboxProfile({
@@ -823,19 +827,44 @@ export async function runFfprobe(
 
   return new Promise((resolve) => {
     let proc: ChildProcess;
+    let sandbox: ReturnType<typeof prepareWindowsMediaSandbox> | undefined;
+    let localInput: number | undefined;
     try {
-      proc = spawn(wrapped.command, wrapped.args, {
-        stdio: [isRemote ? "pipe" : "ignore", "pipe", "ignore"],
+      if (windows) {
+        sandbox = prepareWindowsMediaSandbox(ffprobeBin, ffprobeArgs);
+        if (resolvedLocalPath) {
+          localInput = openSync(resolvedLocalPath, "r");
+          if (!fstatSync(localInput).isFile()) throw new Error("Invalid local video");
+          const header = Buffer.alloc(HEADER_BYTES);
+          const bytesRead = readSync(localInput, header, 0, HEADER_BYTES, 0);
+          assertVideoHeader(header.subarray(0, bytesRead), filename);
+          assertVideoFilename(filename);
+        }
+      }
+      const launch = sandbox ?? wrapped;
+      proc = spawn(launch.command, launch.args, {
+        stdio: [localInput ?? (isRemote ? "pipe" : "ignore"), "pipe", windows ? "pipe" : "ignore"],
         windowsHide: true,
-        env,
+        env: sandbox?.env ?? env,
       });
-    } catch {
+    } catch (error) {
+      if (windows) diagnosticLog("app", `Windows probe sandbox setup failed: ${error instanceof Error ? error.message : String(error)}`);
+      sandbox?.cleanup();
       fetchAbort?.abort();
       void inspectedRemoteStream?.cancel().catch(() => {});
       resolve(null);
       return;
+    } finally {
+      if (localInput !== undefined) closeSync(localInput);
     }
 
+    let stderr = Buffer.alloc(0);
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < 4096) stderr = Buffer.concat([stderr, chunk.subarray(0, 4096 - stderr.length)]);
+    });
+    const logFailure = (code: number | string | null) => {
+      if (windows) diagnosticLog("app", `Windows probe sandbox failed (${code ?? "terminated"}): ${stderr.toString("utf8").trim()}`);
+    };
     const chunks: Buffer[] = [];
     let settled = false;
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -875,12 +904,14 @@ export async function runFfprobe(
         chunks.push(c);
       }
     });
-    proc.once("error", () => finish(null));
+    proc.once("error", (error: NodeJS.ErrnoException) => { logFailure(error.code ?? "error"); finish(null); });
     proc.once("close", (code) => {
+      sandbox?.cleanup();
       if (code === 0) {
         const text = Buffer.concat(chunks).toString("utf-8").trim();
         finish(text || null);
       } else {
+        logFailure(code);
         finish(null);
       }
     });
@@ -959,7 +990,7 @@ export function scheduleProbe(cacheKey: string, relPath: string): void {
         if (shared.status === "found") {
           traceDrive("probe:cloud-hit", relPath);
           setMetaEntry(cacheKey, shared.meta, true, false);
-          return;
+          if (lookupMetaCached(cacheKey)) return;
         }
         if (isDevPlayback()) {
           traceDrive("probe:dev-skip", relPath);
@@ -1006,11 +1037,6 @@ async function readLocalMediaMetadata(ffprobeBin: string, localPath: string): Pr
   } catch {
     return null;
   }
-}
-
-export async function probeUploadSource(localPath: string): Promise<MediaMeta | null> {
-  const ffprobeBin = getResolvedBins().ffprobe;
-  return ffprobeBin ? probeSem.run(() => readLocalMediaMetadata(ffprobeBin, localPath)) : null;
 }
 
 export function scheduleLocalProbe(cacheKey: string, localPath: string): void {

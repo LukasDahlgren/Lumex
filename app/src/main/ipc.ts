@@ -60,6 +60,7 @@ import {
 import {
   cancelJob,
   dismissJob,
+  enqueueCleanMovieJob,
   enqueueCopyUrlJob,
   enqueueUploadFilesJobs,
   getMergedJobs,
@@ -783,6 +784,25 @@ export function registerIpcHandlers(
         }
         const cookie = typeof req.cookie === "string" ? req.cookie.trim() : "";
         const jobId = enqueueCopyUrlJob({ url, filename, dest, cookie });
+        return { ok: true, jobId };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  handleTrusted(
+    "gwatch:cleanMovie",
+    async (_event, relPath: string): Promise<{ ok: boolean; jobId?: string; error?: string }> => {
+      try {
+        const cleanPath = sanitizeRelPath(relPath);
+        if (!cleanPath) {
+          return { ok: false, error: "Invalid movie path" };
+        }
+        if (getLocalLibraryEntry(cleanPath)) {
+          return { ok: false, error: "Local files do not need Drive cleaning" };
+        }
+        const jobId = enqueueCleanMovieJob(cleanPath);
         return { ok: true, jobId };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };

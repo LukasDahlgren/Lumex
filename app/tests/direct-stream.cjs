@@ -220,7 +220,14 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
   const originalGetDataDir = config.getDataDir;
   config.getDataDir = () => tmp;
 
+  const hadDirectFlag = process.argv.includes("--direct-playback");
+  if (!hadDirectFlag) process.argv.push("--direct-playback");
+
   t.after(() => {
+    if (!hadDirectFlag) {
+      const idx = process.argv.indexOf("--direct-playback");
+      if (idx >= 0) process.argv.splice(idx, 1);
+    }
     activity.flushDriveActivity();
     config.getDataDir = originalGetDataDir;
     rcloneMod.stopStreamServer();
@@ -374,7 +381,7 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
   rcloneMod.markStreamDirty(targetRel);
   assert.equal((await fetch(ensured.url)).status, 404);
 
-  await t.test("dev playback reuses cached media ranges after rclone restarts", async () => {
+  await t.test("default VFS playback reuses cached media ranges after rclone restarts", async () => {
     async function restartBackend() {
       const pid = rcloneMod.getStreamPid();
       assert.ok(pid);
@@ -392,9 +399,29 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
     }
 
     await restartBackend();
+    const directIdx = process.argv.indexOf("--direct-playback");
+    if (directIdx >= 0) process.argv.splice(directIdx, 1);
     const previousCacheDir = process.env.GWATCH_DEV_CACHE_DIR;
-    process.env.GWATCH_DEV_CACHE_DIR = path.join(tmp, "vfs-cache");
-    process.argv.push("--dev-playback");
+    const previousLocalAppData = process.env.LOCALAPPDATA;
+    const useWindowsDefault = process.platform === "win32" &&
+      fs.existsSync(path.resolve(__dirname, "../resources-bin/GWatchMediaSandbox.exe"));
+    const useDevOverride = process.platform === "win32" && !useWindowsDefault;
+    const cacheDir = useWindowsDefault
+      ? path.join(tmp, "GWatch", "playback-cache")
+      : useDevOverride
+        ? path.join(tmp, "vfs-cache")
+        : config.getPlaybackCacheDir();
+    if (useWindowsDefault) {
+      process.env.LOCALAPPDATA = tmp;
+      delete process.env.GWATCH_DEV_CACHE_DIR;
+    } else if (useDevOverride) {
+      process.env.GWATCH_DEV_CACHE_DIR = cacheDir;
+      process.argv.push("--dev-playback");
+    } else {
+      process.env.GWATCH_DEV_CACHE_DIR = path.join(tmp, "vfs-cache");
+      process.argv.push("--dev-playback");
+    }
+    const effectiveCacheDir = useWindowsDefault ? cacheDir : process.env.GWATCH_DEV_CACHE_DIR;
     try {
       const readRange = async () => {
         const stream = await rcloneMod.ensureStreamServer(targetRel);
@@ -412,7 +439,7 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
       assert.ok(audit.requests.some(isMediaGet), "cold read should reach the media origin");
       assert.ok(afterColdRead > beforeColdRead, "cold VFS reads should count toward Drive activity");
       // The response can arrive before rclone closes the file and saves its cached ranges.
-      const metaDir = path.join(process.env.GWATCH_DEV_CACHE_DIR, "vfsMeta");
+      const metaDir = path.join(effectiveCacheDir, "vfsMeta");
       let savedRange = false;
       for (let attempt = 0; attempt < 100 && !savedRange; attempt += 1) {
         const files = fs.readdirSync(metaDir, { recursive: true, withFileTypes: true });
@@ -439,9 +466,14 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
       assert.equal(require(activityPath).getDriveActivity().read24h, afterColdRead, "totals should survive restart");
     } finally {
       if (rcloneMod.getStreamPid()) await restartBackend();
-      process.argv.pop();
+      if (!useWindowsDefault) {
+        const devIdx = process.argv.indexOf("--dev-playback");
+        if (devIdx >= 0) process.argv.splice(devIdx, 1);
+      }
       if (previousCacheDir === undefined) delete process.env.GWATCH_DEV_CACHE_DIR;
       else process.env.GWATCH_DEV_CACHE_DIR = previousCacheDir;
+      if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+      else process.env.LOCALAPPDATA = previousLocalAppData;
     }
   });
 });

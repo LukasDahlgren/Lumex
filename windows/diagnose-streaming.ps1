@@ -1,8 +1,11 @@
 param(
     [ValidateSet('App', 'Play')][string]$Mode = 'App',
-    [string]$Movie = 'Incendies'
+    [string]$Movie
 )
 $ErrorActionPreference = 'Stop'
+if ($Mode -eq 'Play' -and [string]::IsNullOrWhiteSpace($Movie)) {
+    throw 'Pass a movie title with -Movie when using -Mode Play.'
+}
 $repoDir = Split-Path -Parent $PSScriptRoot
 $env:GWATCH_TRACE_DRIVE = '1'
 $env:GWATCH_TRACE_PLAYBACK = '1'

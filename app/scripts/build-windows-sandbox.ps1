@@ -1,0 +1,64 @@
+param([switch]$WithTest)
+
+$ErrorActionPreference = 'Stop'
+$appRoot = Split-Path -Parent $PSScriptRoot
+$resources = Join-Path $appRoot 'resources-bin'
+$output = Join-Path $resources 'GWatchMediaSandbox.exe'
+New-Item -ItemType Directory -Force -Path $resources | Out-Null
+
+$compiler = Get-Command g++.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+    Where-Object { $_.Source -match '\\ucrt64\\bin\\' } |
+    Select-Object -First 1 -ExpandProperty Source
+if (-not $compiler) {
+    $defaultCompiler = Join-Path $env:SystemDrive 'msys64/ucrt64/bin/g++.exe'
+    if (Test-Path -LiteralPath $defaultCompiler -PathType Leaf) { $compiler = $defaultCompiler }
+}
+$useGcc = [bool]$compiler
+if (-not $useGcc) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if (-not (Test-Path -LiteralPath $vswhere)) {
+        throw 'Install Visual Studio Build Tools with Desktop development with C++ or put MSYS2 UCRT64 g++ on PATH.'
+    }
+    $vcvars = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC/Auxiliary/Build/vcvars64.bat'
+    if (-not $vcvars) { throw 'Visual Studio x64 C++ build tools were not found.' }
+}
+
+function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [switch]$Dll) {
+    if ($useGcc) {
+        $linkArgs = $Libraries | ForEach-Object { "-l$_" }
+        $kind = if ($Dll) { '-shared' } else { '-municode' }
+        $originalPath = $env:Path
+        try {
+            $env:Path = "$(Split-Path -Parent $compiler);$originalPath"
+            & $compiler -std=c++17 -Wall -Wextra -Werror $kind -static $Source -o $Destination @linkArgs
+        } finally {
+            $env:Path = $originalPath
+        }
+    } else {
+        $obj = Join-Path $env:TEMP ('gwatch-sandbox-' + [Guid]::NewGuid() + '.obj')
+        try {
+            $linkArgs = ($Libraries | ForEach-Object { "$_.lib" }) -join ' '
+            $kind = if ($Dll) { '/LD' } else { '' }
+            $command = 'call "{0}" && cl.exe /nologo /std:c++17 /EHsc /O2 /MT /W4 {5} /Fo"{1}" /Fe"{2}" "{3}" {4}' -f $vcvars, $obj, $Destination, $Source, $linkArgs, $kind
+            if ($Dll) { $command += ' /link /IMPLIB:"' + $obj + '.lib"' }
+            & $env:ComSpec /d /c $command
+        } finally {
+            if (Test-Path -LiteralPath $obj) { Remove-Item -LiteralPath $obj }
+            foreach ($extension in '.lib', '.exp') {
+                if (Test-Path -LiteralPath ($obj + $extension)) { Remove-Item -LiteralPath ($obj + $extension) }
+            }
+        }
+    }
+    if ($LASTEXITCODE -ne 0) { throw "Windows native compilation failed ($LASTEXITCODE)." }
+}
+
+Build-NativeExecutable (Join-Path $appRoot 'native/windows/media-sandbox.cpp') $output @('userenv', 'advapi32')
+Build-NativeExecutable (Join-Path $appRoot 'native/windows/mpv-stream.cpp') (Join-Path $resources 'GWatchMpvStream.dll') @() -Dll
+if ((& $output --version) -ne 'GWatch media sandbox 1' -or $LASTEXITCODE -ne 0) {
+    throw 'Windows media sandbox verification failed.'
+}
+if ($WithTest) {
+    $testDir = Join-Path $appRoot 'release-native'
+    New-Item -ItemType Directory -Force -Path $testDir | Out-Null
+    Build-NativeExecutable (Join-Path $appRoot 'native/windows/sandbox-check.cpp') (Join-Path $testDir 'GWatchSandboxCheck.exe') @('ws2_32', 'advapi32')
+}

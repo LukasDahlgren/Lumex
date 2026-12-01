@@ -96,6 +96,13 @@ class ConditionalReadTests(unittest.TestCase):
         return self.client.post("/api/sync/exchange", headers=self.headers,
                                 json={"operations": operations or [], "revisions": revisions})
 
+    def test_playback_diagnostics_require_auth_and_validate_events(self):
+        endpoint = "/api/diagnostics/playback"
+        self.assertEqual(self.client.get(endpoint).status_code, 401)
+        self.assertEqual(self.client.post(endpoint, json=[]).status_code, 401)
+        self.assertEqual(self.client.post(endpoint, headers=self.headers, json=[{}]).status_code, 422)
+        self.assertEqual(self.db.queries, [])
+
     def test_idle_exchange_reads_only_revision_rows(self):
         response = self.request(self.db.revisions.copy())
         self.assertEqual(response.status_code, 200, response.text)
@@ -206,10 +213,25 @@ class SyncTests(unittest.TestCase):
 
     def setUp(self):
         with backend.db_connection() as conn:
-            conn.execute("TRUNCATE library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders")
+            conn.execute("TRUNCATE library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders, playback_diagnostics")
 
     def op(self, endpoint, payload):
         return {"id": str(uuid.uuid4()), "endpoint": endpoint, "payload": payload}
+
+    def test_playback_diagnostics_round_trip_and_retry(self):
+        endpoint = "/api/diagnostics/playback"
+        event = {"id": str(uuid.uuid4()), "occurredAt": "2026-12-01T00:00:00Z",
+                 "path": "Fixture.mkv", "status": 404, "reason": "object-not-found",
+                 "backend": "direct", "method": "GET", "range": "bytes=0-",
+                 "device": "test-device", "version": "1.0.16"}
+        for _ in range(2):
+            self.assertEqual(self.client.post(endpoint, headers=self.headers, json=[event]).status_code, 204)
+        response = self.client.get(endpoint, headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        entries = [item for item in response.json()["events"] if item["id"] == event["id"]]
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(entries[0].pop("receivedAt"))
+        self.assertEqual(entries[0], event)
 
     def exchange(self, *ops, status=200):
         response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": list(ops), "includeFolders": True})

@@ -1,5 +1,6 @@
 import { tracePlayback } from "./playback-trace";
 import net from "node:net";
+import type { MpvInheritedIpc } from "./mpv-inherited-ipc";
 
 /** Observe playback over mpv's local socket. */
 export function observePlayback(socketPath: string, callbacks: {
@@ -8,7 +9,7 @@ export function observePlayback(socketPath: string, callbacks: {
   loaded: () => void;
   progress: (position: number, duration: number | null, ended: boolean) => void;
   state?: (state: { positionSec: number; durationSec: number | null; paused: boolean; connected: boolean; loaded: boolean; ended: boolean }) => void;
-}, retryMs = 100): () => void {
+}, retryMs = 100, inherited?: MpvInheritedIpc): () => void {
   let socket: net.Socket | null = null;
   let retry: NodeJS.Timeout | null = null;
   let stopped = false;
@@ -20,6 +21,8 @@ export function observePlayback(socketPath: string, callbacks: {
   let paused = false;
   let connected = false;
   let ended = false;
+  // The shared connection can still deliver state from the previous movie while switching.
+  let started = !inherited;
   const notify = () => {
     try { callbacks.state?.({ positionSec: position ?? 0, durationSec: duration, paused, connected, loaded, ended }); } catch { /* UI must not interrupt playback. */ }
   };
@@ -35,6 +38,50 @@ export function observePlayback(socketPath: string, callbacks: {
     loaded = true;
     try { callbacks.loaded(); } catch { /* Keep playback running if persistence fails. */ }
   };
+  const observers = [[1, "playback-time"], [2, "duration"], [3, "pause"]] as const;
+  const handleEvent = (event: Record<string, unknown>) => {
+    if (typeof event.event === "string" && ["start-file", "file-loaded", "playback-restart", "video-reconfig", "end-file"].includes(event.event)) {
+      const reason = typeof event.reason === "string" ? ` (${event.reason})` : "";
+      tracePlayback(`mpv ${event.event}${reason}`);
+    }
+    if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 1 && event.args[0] === "gwatch-quit-app") callbacks.quitRequested?.();
+    if (event.event === "start-file") { started = true; ended = false; loaded = false; position = null; duration = null; notify(); }
+    if (event.event === "file-loaded" && started) { markLoaded(); notify(); }
+    if (event.event === "property-change") {
+      if (started && event.name === "playback-time" && typeof event.data === "number" && Number.isFinite(event.data) && event.data >= 0) {
+        position = event.data;
+        if (!inherited) markLoaded();
+        if (loaded) save();
+      }
+      if (started && event.name === "duration" && typeof event.data === "number" && Number.isFinite(event.data) && event.data > 0) duration = event.data;
+      if (event.name === "pause" && typeof event.data === "boolean") { paused = event.data; if (paused) save(true); }
+      notify();
+    }
+    if (event.event === "end-file" && started) { ended = true; save(true, event.reason === "eof"); notify(); }
+  };
+  const disconnected = () => {
+    connected = false;
+    notify();
+    save(true);
+  };
+  if (inherited) {
+    inherited.on("event", handleEvent);
+    inherited.once("disconnect", disconnected);
+    connected = true;
+    notify();
+    const subscriptions = observers.map(([id, name]) =>
+      inherited.command(["observe_property", id, name], 5000));
+    void Promise.all(subscriptions).then(() => {
+      if (!stopped) callbacks.ready?.();
+    }).catch(() => { if (!stopped) disconnected(); });
+    return () => {
+      stopped = true;
+      inherited.off("event", handleEvent);
+      inherited.off("disconnect", disconnected);
+      save(true);
+      for (const [id] of observers) void inherited.command(["unobserve_property", id]).catch(() => {});
+    };
+  }
   const connect = () => {
     if (stopped) return;
     let buffer = "";
@@ -46,7 +93,7 @@ export function observePlayback(socketPath: string, callbacks: {
       didConnect = true;
       connected = true;
       notify();
-      for (const [id, name] of [[1, "playback-time"], [2, "duration"], [3, "pause"]]) {
+      for (const [id, name] of observers) {
         client.write(JSON.stringify({ command: ["observe_property", id, name] }) + "\n");
       }
       // The reply is a barrier: mpv has registered the observers before we load a file.
@@ -61,28 +108,13 @@ export function observePlayback(socketPath: string, callbacks: {
         let event;
         try { event = JSON.parse(line); } catch { continue; }
         if (!event || typeof event !== "object") continue;
-        if (["start-file", "file-loaded", "playback-restart", "video-reconfig", "end-file"].includes(event.event)) {
-          tracePlayback(`mpv ${event.event}${event.reason ? ` (${event.reason})` : ""}`);
-        }
-        if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 1 && event.args[0] === "gwatch-quit-app") callbacks.quitRequested?.();
         if (event.request_id === 1) callbacks.ready?.();
-        if (event.event === "start-file") { ended = false; loaded = false; position = null; duration = null; notify(); }
-        if (event.event === "file-loaded") { markLoaded(); notify(); }
-        if (event.event === "property-change") {
-          if (event.name === "playback-time" && typeof event.data === "number" && Number.isFinite(event.data) && event.data >= 0) {
-            position = event.data; markLoaded(); save();
-          }
-          if (event.name === "duration" && typeof event.data === "number" && Number.isFinite(event.data) && event.data > 0) duration = event.data;
-          if (event.name === "pause" && typeof event.data === "boolean") { paused = event.data; if (paused) save(true); }
-          notify();
-        }
-        if (event.event === "end-file") { ended = true; save(true, event.reason === "eof"); notify(); }
+        handleEvent(event);
       }
     });
     client.on("error", () => {});
     client.on("close", () => {
-      connected = false; notify();
-      save(true);
+      disconnected();
       if (!stopped && Date.now() < deadline) {
         // Reconnect if startup has not completed or an IPC connection was briefly lost.
         retry = setTimeout(connect, didConnect ? 250 : retryMs); retry.unref();

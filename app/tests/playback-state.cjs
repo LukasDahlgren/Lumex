@@ -20,6 +20,7 @@ function fixture(t) {
   instance.filename = filename;
   instance.paths = Module._nodeModulePaths(path.dirname(filename));
   const mocks = {
+    "./windows-player": { usesWindowsPlayerSandbox: () => false },
     child_process: { spawn: () => {
       const proc = new EventEmitter();
       Object.assign(proc, { pid: processes.length + 1, exitCode: null, signalCode: null, killed: false, unref() {},

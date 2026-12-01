@@ -1,17 +1,21 @@
-import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
+import { assertVideoFilename } from "./media-safety";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { Notification } from "electron";
-import type { CopyUrlRequest, MediaMeta, TransferJob, UploadFilesRequest } from "../shared/types";
-import { createRcloneEnv, findFreePort, getResolvedBins, REMOTE, utcNowIso } from "./config";
-import { fetchRcStats, getStreamPid, markStreamDirty, verifyRemoteFile } from "./rclone";
-import { isVideoItem, setMetaEntry, upsertLibraryItem } from "./store";
-import { probeUploadSource, scheduleProbe } from "./media";
+import type { CopyUrlRequest, TransferJob, UploadFilesRequest } from "../shared/types";
+import { createRcloneEnv, findFfmpeg, findFreePort, getResolvedBins, REMOTE, utcNowIso } from "./config";
+import { ensureStreamServer, fetchRcStats, getStreamPid, markStreamDirty, verifyRemoteFile } from "./rclone";
+import { migrateMetaCachePath, renameLibraryItem, renameOverridePath, setMetaEntry, upsertLibraryItem } from "./store";
+import { parseFfprobeData, runFfprobe, scheduleProbe } from "./media";
+import { renamePlayback } from "./cloud-sync";
+import { renameActivePlayback } from "./player";
 import { resolveIconPath } from "./tray";
-import { openUrlForRamPipe, pumpStreamWithRamBuffer } from "./url-pipe";
+import { openUrlForRamPipe } from "./url-pipe";
+import { remuxToStaging } from "./remux";
+import { diagnosticLog } from "./diagnostic-log";
 import { setTransferProcessPaused } from "./transfer-process";
 import { recordDriveCounter } from "./drive-activity";
 
@@ -60,6 +64,11 @@ type QueueItem =
       filename: string;
       dest: string;
       move: boolean;
+    }
+  | {
+      kind: "clean";
+      jobId: string;
+      relPath: string;
     };
 
 interface ExternalRawJob extends TransferJob {
@@ -72,6 +81,8 @@ const jobAborts = new Map<string, () => void>();
 const jobRcAddrs = new Map<string, string>();
 const jobRcAuths = new Map<string, string>();
 const changingPause = new Set<string>();
+const publishingJobs = new Set<string>();
+const ingestPaths = new Set<string>();
 
 function createEphemeralRcAuth(): { rcUser: string; rcPass: string; rcAuthHeader: string } {
   const rcUser = "gwatch";
@@ -84,71 +95,13 @@ function isSameLocalFile(localPath: string, expectedStat: fs.Stats): boolean {
   try {
     const current = fs.statSync(localPath);
     if (!current.isFile()) return false;
-    if (process.platform !== "win32") {
-      return current.dev === expectedStat.dev && current.ino === expectedStat.ino;
-    }
-    return current.size === expectedStat.size && current.mtimeMs === expectedStat.mtimeMs;
+    return current.ino !== 0 && current.dev === expectedStat.dev && current.ino === expectedStat.ino &&
+      current.size === expectedStat.size && current.mtimeMs === expectedStat.mtimeMs;
   } catch {
     return false;
   }
 }
 
-function createFileHandleStream(
-  fileHandle: fs.promises.FileHandle,
-  prefix: Buffer,
-  totalSize: number,
-): { stream: ReadableStream<Uint8Array>; waitIdle: () => Promise<void> } {
-  let sentPrefix = false;
-  let offset = prefix.byteLength;
-  let inflight: Promise<void> = Promise.resolve();
-  const CHUNK_SIZE = 1024 * 1024;
-
-  const stream = new ReadableStream<Uint8Array>({
-    pull(controller) {
-      if (!sentPrefix) {
-        sentPrefix = true;
-        if (prefix.byteLength > 0) {
-          controller.enqueue(prefix);
-          if (offset >= totalSize) {
-            controller.close();
-          }
-          return;
-        }
-      }
-      if (offset >= totalSize) {
-        controller.close();
-        return;
-      }
-      const remaining = totalSize - offset;
-      const toRead = Math.min(CHUNK_SIZE, remaining);
-      const buf = Buffer.allocUnsafe(toRead);
-      const readPos = offset;
-      const p = fileHandle
-        .read(buf, 0, toRead, readPos)
-        .then(({ bytesRead }) => {
-          if (bytesRead === 0) {
-            controller.close();
-            return;
-          }
-          offset += bytesRead;
-          controller.enqueue(buf.subarray(0, bytesRead));
-          if (offset >= totalSize) {
-            controller.close();
-          }
-        })
-        .catch((err) => {
-          controller.error(err);
-        });
-      inflight = p.catch(() => {});
-      return p;
-    },
-  });
-
-  return {
-    stream,
-    waitIdle: () => inflight,
-  };
-}
 const pausedSources = new Map<string, { wait: Promise<void>; resume: () => void }>();
 const jobQueue: QueueItem[] = [];
 let activeWorkers = 0;
@@ -324,12 +277,32 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
   return jobIds;
 }
 
-async function runQueueItem(item: QueueItem): Promise<void> {
-  if (item.kind === "copyurl") {
-    await runCopyUrlJob(item);
-  } else {
-    await runUploadJob(item);
+export function enqueueCleanMovieJob(relPath: string): string {
+  const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
+  if (!cleanPath) throw new Error("Invalid movie path.");
+  assertVideoFilename(path.posix.basename(cleanPath));
+  for (const existing of jobs.values()) {
+    if (existing.kind === "clean" && existing.url === cleanPath &&
+        (existing.status === "queued" || existing.status === "running" || existing.status === "paused")) {
+      throw new Error("This movie is already queued for cleaning.");
+    }
   }
+  const jobId = crypto.randomBytes(4).toString("hex");
+  const dir = path.posix.dirname(cleanPath);
+  const dest = dir === "." ? REMOTE : `${REMOTE}${dir}/`;
+  jobs.set(jobId, {
+    id: jobId,
+    url: cleanPath,
+    filename: path.posix.basename(cleanPath),
+    dest,
+    kind: "clean",
+    status: "queued",
+    log: "Waiting in queue...",
+  });
+  jobQueue.push({ kind: "clean", jobId, relPath: cleanPath });
+  notifyJobsChanged();
+  void drainQueue();
+  return jobId;
 }
 
 export function triggerJobQueue(): void {
@@ -346,7 +319,8 @@ function drainQueue(): void {
       continue;
     }
     activeWorkers += 1;
-    void runQueueItem(item).finally(() => {
+    const runner = item.kind === "clean" ? runCleanJob(item) : runIngestJob(item);
+    void runner.finally(() => {
       activeWorkers -= 1;
       notifyJobsChanged();
       drainQueue();
@@ -354,11 +328,7 @@ function drainQueue(): void {
   }
 }
 
-function attachRcloneOutput(
-  proc: ChildProcess,
-  jobId: string,
-  onCopiedName: (name: string) => void,
-): void {
+function attachRcloneOutput(proc: ChildProcess, jobId: string): void {
   let block: string[] = [];
   let stdoutBuf = "";
   let stderrBuf = "";
@@ -366,14 +336,6 @@ function attachRcloneOutput(
   const appendLogLine = (rawLine: string) => {
     const line = rawLine.trimEnd();
     if (!line) return;
-
-    const copiedMatch = /INFO\s+:\s+(.+?):\s+(?:Copied|Moved)\b/.exec(line);
-    if (copiedMatch && copiedMatch[1]) {
-      const candidate = copiedMatch[1].trim();
-      if (candidate) {
-        onCopiedName(candidate);
-      }
-    }
 
     const job = jobs.get(jobId);
     if (!job || job.status === "cancelled") {
@@ -440,461 +402,366 @@ function attachRcloneOutput(
   });
 }
 
-async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Promise<void> {
-  const { jobId, url, filename, dest, cookie } = item;
-  const rcloneBin = getResolvedBins().rclone;
-  const baseRemote = dest ? `${REMOTE}${dest}/` : REMOTE;
-
-  const job = jobs.get(jobId);
-  if (!job || job.status === "cancelled") return;
-
-  if (!rcloneBin) {
-    job.status = "error";
-    job.log = "rclone was not found. Install rclone and configure movies-crypt:.";
-    showDesktopNotification("Transfer Failed", "rclone was not found.");
-    return;
-  }
-
-  let rcPort: number;
-  try {
-    rcPort = await findFreePort(0);
-  } catch (err) {
-    if (jobs.get(jobId)?.status === "cancelled") return;
-    job.status = "error";
-    job.log = err instanceof Error ? err.message : String(err);
-    return;
-  }
-  const rcAddr = `127.0.0.1:${rcPort}`;
-
-  if (job.status !== "queued") return;
-  job.status = "running";
-  job.startedAt = Date.now() / 1000;
-  job.dest = baseRemote;
-  job.log = "Connecting...";
-  notifyJobsChanged();
-
-  const abortController = new AbortController();
-  jobAborts.set(jobId, () => abortController.abort());
-
-  let copiedName = filename;
-  let knownSize = 0;
-  try {
-    // Try full-duplex RAM pipe (Node HTTP -> 256 MiB RAM buffer -> rclone rcat) first
-    // so download and Drive chunk upload overlap simultaneously instead of alternating.
-    const opened = await openUrlForRamPipe(url, filename, cookie, abortController.signal);
-
-    const afterOpenJob = jobs.get(jobId);
-    if (!afterOpenJob || afterOpenJob.status === "cancelled") {
-      if (opened) {
-        void opened.body.cancel().catch(() => {});
-      }
-      return;
-    }
-
-    let exitCode: number;
-
-    if (opened) {
-      copiedName = opened.filename;
-      knownSize = opened.contentLength;
-      if (!afterOpenJob.filename) {
-        afterOpenJob.filename = opened.filename;
-      }
-
-      const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
-      const rcatArgs = [
-        "rcat",
-        `${baseRemote}${opened.filename}`,
-        "--size",
-        String(opened.contentLength),
-        "--drive-chunk-size",
-        "128M",
-        "--use-json-log",
-        "--stats",
-        "2s",
-        "--rc",
-        "--rc-addr",
-        rcAddr,
-        "-v",
-      ];
-
-      const proc = spawn(rcloneBin, rcatArgs, {
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-        env: createRcloneEnv({
-          RCLONE_RC_USER: rcUser,
-          RCLONE_RC_PASS: rcPass,
-        }),
-      });
-
-      const liveJob = jobs.get(jobId);
-      if (!liveJob || liveJob.status === "cancelled") {
-        void opened.body.cancel().catch(() => {});
-        terminateChildProcess(proc);
-        return;
-      }
-
-      jobProcs.set(jobId, proc);
-      jobRcAddrs.set(jobId, rcAddr);
-      jobRcAuths.set(jobId, rcAuthHeader);
-
-      attachRcloneOutput(proc, jobId, (name) => {
-        copiedName = name;
-      });
-
-      const exitPromise = new Promise<number>((resolve, reject) => {
-        proc.once("error", (err) => {
-          abortController.abort();
-          resumeSource(jobId);
-          reject(err);
-        });
-        proc.once("close", (code) => {
-          if (code !== 0) {
-            abortController.abort();
-          }
-          resumeSource(jobId);
-          resolve(code ?? 1);
-        });
-      });
-      void exitPromise.catch(() => {});
-
-      let pumpError: Error | null = null;
-      try {
-        await pumpStreamWithRamBuffer(opened.body, proc.stdin, opened.contentLength, {
-          signal: abortController.signal,
-          waitWhilePaused: () => pausedSources.get(jobId)?.wait,
-          onSample: (stats) => {
-            if (liveJob.status === "running") liveJob.sourceStats = stats;
-          },
-        });
-      } catch (err) {
-        pumpError = err instanceof Error ? err : new Error(String(err));
-        terminateChildProcess(proc);
-      }
-
-      exitCode = await exitPromise.catch((err) => {
-        if (!pumpError) {
-          throw err;
-        }
-        return 1;
-      });
-
-      const postJob = jobs.get(jobId);
-      if (pumpError && postJob && postJob.status !== "cancelled" && exitCode !== 0) {
-        postJob.log = pumpError.message;
-      }
-      if (pumpError && exitCode === 0) {
-        throw pumpError;
-      }
-    } else {
-      throw new Error("Download blocked: could not verify the video response, filename and size. Use a direct video link with Content-Length.");
-    }
-
-    const currentJob = jobs.get(jobId);
-    if (currentJob && currentJob.status !== "cancelled") {
-      currentJob.status = exitCode === 0 ? "done" : "error";
-      currentJob.exitCode = exitCode;
-      const finalName = (copiedName || currentJob.filename || "").trim();
-      if (finalName && !currentJob.filename) {
-        currentJob.filename = finalName;
-      }
-      const st = currentJob.stats;
-      const finalSize = Math.floor(Number(st?.totalBytes || st?.bytes || knownSize || 0));
-
-      if (exitCode === 0) {
-        if (finalName) {
-          const cleanName = finalName.replace(/^\/+/, "");
-          const relPath = dest ? `${dest}/${cleanName}` : cleanName;
-          await recordTransferCompletion(relPath, finalSize);
-        }
-        showDesktopNotification(
-          "Transfer Complete",
-          `${finalName || "Movie"} is now ready in ${REMOTE}`,
-        );
-      } else {
-        showDesktopNotification(
-          "Transfer Failed",
-          `${finalName || _shortUrlLabel(url)} failed (exit ${exitCode}).`,
-        );
-      }
-    }
-  } catch (err) {
-    const currentJob = jobs.get(jobId);
-    if (currentJob && currentJob.status !== "cancelled") {
-      currentJob.status = "error";
-      currentJob.log = err instanceof Error ? err.message : String(err);
-      showDesktopNotification(
-        "Transfer Failed",
-        `${filename || _shortUrlLabel(url)}: ${currentJob.log}`,
-      );
-    }
-  } finally {
-    jobAborts.delete(jobId);
-    jobProcs.delete(jobId);
-    jobRcAddrs.delete(jobId);
-    jobRcAuths.delete(jobId);
-  }
-}
-
-async function recordTransferCompletion(
-  relPath: string,
-  finalSize: number,
-  source?: { stat: fs.Stats; meta: MediaMeta },
+async function streamRemuxToStage(
+  jobId: string,
+  job: TransferJob,
+  rcloneBin: string,
+  ffmpegBin: string,
+  ffprobeBin: string,
+  input: Parameters<typeof remuxToStaging>[0],
+  stage: string,
+  signal: AbortSignal,
 ): Promise<void> {
-  // The sync index uses rclone's modification time, which copy/move preserve.
-  const remote = isVideoItem(relPath, finalSize, "")
-    ? (await verifyRemoteFile(relPath)).info
-    : null;
-  const file = upsertLibraryItem(relPath, {
-    size: remote?.Size ?? (finalSize > 0 ? finalSize : null),
-    modTime: remote?.ModTime || utcNowIso(),
-    mimeType: remote?.MimeType,
+  const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
+  signal.throwIfAborted();
+  const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
+  const proc = spawn(rcloneBin, [
+    "rcat", REMOTE + stage, "--drive-chunk-size", "128M",
+    "--use-json-log", "--stats", "2s", "--rc", "--rc-addr", rcAddr, "-v",
+  ], {
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+    env: createRcloneEnv({ RCLONE_RC_USER: rcUser, RCLONE_RC_PASS: rcPass }),
   });
-  markStreamDirty(relPath);
-  if (!isVideoItem(file.Path, file.Size, file.MimeType)) return;
+  jobProcs.set(jobId, proc);
+  jobRcAddrs.set(jobId, rcAddr);
+  jobRcAuths.set(jobId, rcAuthHeader);
+  attachRcloneOutput(proc, jobId);
+  // A fast rclone failure can close stdin before the worker attaches its pipeline.
+  proc.stdin?.on("error", () => {});
+  const uploadController = new AbortController();
+  const uploadFailure = new Error("Drive rejected the staged upload.");
+  const exited = new Promise<number | null>((resolve) => {
+    proc.on("error", () => uploadController.abort(uploadFailure));
+    proc.once("close", (code) => {
+      if (code !== 0) uploadController.abort(uploadFailure);
+      resumeSource(jobId);
+      resolve(code);
+    });
+  });
+  let remuxError: unknown;
+  try {
+    await remuxToStaging(input, proc.stdin!, {
+      ffmpegBin, ffprobeBin,
+      signal: AbortSignal.any([signal, uploadController.signal]),
+      sourceOptions: {
+        waitWhilePaused: () => pausedSources.get(jobId)?.wait,
+        onSample: (sample) => { if (job.status === "running") job.sourceStats = sample; },
+      },
+    });
+  } catch (error) {
+    remuxError = error;
+    terminateChildProcess(proc, jobs.get(jobId)?.status === "paused" || changingPause.has(jobId));
+  }
+  const exitCode = await exited;
+  jobProcs.delete(jobId);
+  jobRcAddrs.delete(jobId);
+  jobRcAuths.delete(jobId);
+  signal.throwIfAborted();
+  if (remuxError) throw remuxError;
+  if (exitCode !== 0) throw uploadFailure;
+}
 
-  const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
-  if (source && remote && remote.Size === source.stat.size &&
-      Math.abs(Date.parse(remote.ModTime) - source.stat.mtimeMs) < 1) {
-    setMetaEntry(cacheKey, source.meta);
-  } else if (remote?.ModTime) {
-    scheduleProbe(cacheKey, file.Path);
+async function cleanupStagedRemoteFile(rcloneBin: string | null | undefined, stagedPath: string | undefined): Promise<void> {
+  if (!stagedPath || !rcloneBin) return;
+  try {
+    await execFileAsync(rcloneBin, ["deletefile", REMOTE + stagedPath, "--drive-use-trash=false"], {
+      env: createRcloneEnv(), timeout: 30_000, windowsHide: true,
+    });
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    if (code !== 3 && code !== 4) {
+      diagnosticLog("app", `Could not remove unfinished staging object: ${stagedPath}`);
+    }
   }
 }
 
-async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promise<void> {
-  const { jobId, localPath, filename, dest, move } = item;
-  const rcloneBin = getResolvedBins().rclone;
-  const baseRemote = dest ? `${REMOTE}${dest}/` : REMOTE;
-
+async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise<void> {
+  const { jobId, relPath } = item;
   const job = jobs.get(jobId);
-  if (!job || job.status === "cancelled") return;
+  if (!job || job.status !== "queued") return;
 
-  if (!rcloneBin) {
-    job.status = "error";
-    job.log = "rclone was not found. Install rclone and configure movies-crypt:.";
-    showDesktopNotification("Upload Failed", "rclone was not found.");
-    return;
-  }
+  const { rclone: rcloneBin, ffprobe: ffprobeBin } = getResolvedBins();
+  const ffmpegBin = findFfmpeg();
+  const controller = new AbortController();
+  const { signal } = controller;
+  jobAborts.set(jobId, () => controller.abort());
 
-  let fileHandle: fs.promises.FileHandle;
+  let input: Parameters<typeof remuxToStaging>[0] | undefined;
+  let stagedPath: string | undefined;
+  const ownedPaths: string[] = [];
   try {
-    fileHandle = await fs.promises.open(localPath, "r");
-  } catch {
-    job.status = "error";
-    job.log = `File not found: ${localPath}`;
-    showDesktopNotification("Upload Failed", `File not found: ${filename}`);
-    return;
-  }
-
-  let fileClosed = false;
-  let waitStreamIdle: () => Promise<void> = () => Promise.resolve();
-  const closeFileHandle = async () => {
-    if (fileClosed) return;
-    fileClosed = true;
-    await waitStreamIdle().catch(() => {});
-    await fileHandle.close().catch(() => {});
-  };
-
-  try {
-    const localStat = await fileHandle.stat();
-    if (!localStat.isFile()) {
-      job.status = "error";
-      job.log = "Selected path is not a file.";
-      return;
-    }
-
-    const headerTarget = Math.min(HEADER_BYTES, localStat.size);
-    const headerBuf = Buffer.alloc(headerTarget);
-    let headerRead = 0;
-    while (headerRead < headerTarget) {
-      const { bytesRead } = await fileHandle.read(
-        headerBuf,
-        headerRead,
-        headerTarget - headerRead,
-        headerRead,
-      );
-      if (bytesRead === 0) break;
-      headerRead += bytesRead;
-    }
-    const validatedPrefix = headerBuf.subarray(0, headerRead);
-
-    try {
-      assertVideoHeader(validatedPrefix, filename);
-    } catch (error) {
-      job.status = "error";
-      job.log = error instanceof Error ? error.message : String(error);
-      showDesktopNotification("Upload Failed", job.log);
-      return;
-    }
-
-    const localMeta =
-      isVideoItem(filename, localStat.size, "") && isSameLocalFile(localPath, localStat)
-        ? await probeUploadSource(localPath)
-        : null;
-    const verifiedLocalMeta =
-      localMeta && isSameLocalFile(localPath, localStat) ? localMeta : null;
-    if (job.status !== "queued") return;
-
-    let rcPort: number;
-    try {
-      rcPort = await findFreePort(0);
-    } catch (err) {
-      if (jobs.get(jobId)?.status === "cancelled") return;
-      job.status = "error";
-      job.log = err instanceof Error ? err.message : String(err);
-      return;
-    }
-    const rcAddr = `127.0.0.1:${rcPort}`;
-
-    if (job.status !== "queued") return;
-    const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
-    const args = [
-      "rcat",
-      `${baseRemote}${filename}`,
-      "--size",
-      String(localStat.size),
-      "--drive-chunk-size",
-      "128M",
-      "--buffer-size",
-      "256M",
-      "--use-json-log",
-      "--stats",
-      "2s",
-      "--rc",
-      "--rc-addr",
-      rcAddr,
-      "-v",
-    ];
+    if (!rcloneBin) throw new Error("rclone was not found. Install rclone and configure movies-crypt:.");
+    if (!ffmpegBin || !ffprobeBin) throw new Error("Install FFmpeg and ffprobe to clean movies.");
 
     job.status = "running";
     job.startedAt = Date.now() / 1000;
-    job.dest = baseRemote;
-    job.log = move ? "Encrypting & moving to Drive..." : "Encrypting & uploading to Drive...";
+    job.log = "Checking movie on Drive...";
     notifyJobsChanged();
 
-    const abortController = new AbortController();
-    jobAborts.set(jobId, () => abortController.abort());
+    const fileName = path.posix.basename(relPath);
+    assertVideoFilename(fileName);
+    const dir = path.posix.dirname(relPath);
+    const prefix = dir === "." ? "" : `${dir}/`;
+    const finalName = path.posix.parse(fileName).name + ".mkv";
+    const target = `${prefix}${finalName}`;
 
-    let copiedName = filename;
-    const proc = spawn(rcloneBin, args, {
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      env: createRcloneEnv({
-        RCLONE_RC_USER: rcUser,
-        RCLONE_RC_PASS: rcPass,
-      }),
-    });
-
-    const liveJob = jobs.get(jobId);
-    if (!liveJob || liveJob.status === "cancelled") {
-      terminateChildProcess(proc);
-      return;
+    if (ingestPaths.has(relPath) || ingestPaths.has(target)) {
+      throw new Error("Another transfer is already using this movie.");
+    }
+    ingestPaths.add(relPath);
+    ownedPaths.push(relPath);
+    if (target !== relPath) {
+      ingestPaths.add(target);
+      ownedPaths.push(target);
     }
 
-    jobProcs.set(jobId, proc);
-    jobRcAddrs.set(jobId, rcAddr);
-    jobRcAuths.set(jobId, rcAuthHeader);
+    const original = await verifyRemoteFile(relPath);
+    if (original.status === "missing") throw new Error("Movie was not found on Drive.");
+    if (original.status !== "ok" || !original.info) throw new Error(original.error || "Could not check movie on Drive.");
+    if (target !== relPath) {
+      const existingTarget = await verifyRemoteFile(target);
+      if (existingTarget.status === "ok") throw new Error(`"${finalName}" already exists on Drive.`);
+      if (existingTarget.status !== "missing") throw new Error(existingTarget.error || "Could not check destination on Drive.");
+    }
 
-    attachRcloneOutput(proc, jobId, (name) => {
-      copiedName = name;
+    signal.throwIfAborted();
+    job.log = "Connecting to Drive stream...";
+    const stream = await ensureStreamServer(relPath);
+    if (!stream.ok || !stream.url) throw new Error(stream.error || "Could not start local Drive stream.");
+    const response = await fetch(stream.url, {
+      redirect: "error",
+      headers: { "Accept-Encoding": "identity" },
+      signal,
     });
+    if (!response.ok || !response.body) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`Could not read movie from Drive (HTTP ${response.status}).`);
+    }
+    const rawLen = response.headers.get("content-length");
+    const contentLength = rawLen && /^\d+$/.test(rawLen) ? Number(rawLen) : original.info.Size;
+    input = {
+      filename: fileName,
+      body: response.body,
+      contentLength: Number.isSafeInteger(contentLength) && contentLength > 0 ? contentLength : undefined,
+    };
 
-    const exitPromise = new Promise<number>((resolve, reject) => {
-      proc.once("error", (err) => {
-        abortController.abort();
-        resumeSource(jobId);
-        reject(err);
-      });
-      proc.once("close", (code) => {
-        if (code !== 0) {
-          abortController.abort();
-        }
-        resumeSource(jobId);
-        resolve(code ?? 1);
-      });
-    });
-    void exitPromise.catch(() => {});
+    const stage = `${prefix}.gwatch-clean-${jobId}-${finalName}`;
+    stagedPath = stage;
+    job.log = "Remuxing and uploading clean copy...";
+    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal);
 
-    const { stream: fileStream, waitIdle } = createFileHandleStream(
-      fileHandle,
-      validatedPrefix,
-      localStat.size,
-    );
-    waitStreamIdle = waitIdle;
+    job.log = "Verifying clean copy on Drive...";
+    const staged = (await verifyRemoteFile(stage)).info;
+    if (!staged?.Size || staged.Size <= 0 || !staged.ModTime) {
+      throw new Error("Could not verify the cleaned movie on Drive.");
+    }
+    signal.throwIfAborted();
 
-    let pumpError: Error | null = null;
+    markStreamDirty(stage);
+    const stageStream = await ensureStreamServer(stage);
+    if (!stageStream.ok || !stageStream.url) {
+      throw new Error(stageStream.error || "Could not open cleaned movie for verification.");
+    }
+    const probeJson = await runFfprobe(ffprobeBin, stageStream.url, 30_000, finalName);
+    if (!probeJson) throw new Error("Cleaned movie failed ffprobe sanity verification.");
+    const parsedProbe = JSON.parse(probeJson) as Parameters<typeof parseFfprobeData>[0];
+    if (!Array.isArray(parsedProbe.streams) || parsedProbe.streams.length === 0) {
+      throw new Error("Cleaned movie has no readable media streams.");
+    }
+    const verifiedMeta = parseFfprobeData(parsedProbe);
+    signal.throwIfAborted();
+
+    publishingJobs.add(jobId);
+    job.log = "Replacing original movie on Drive...";
+    const rcloneOptions = { windowsHide: true, env: createRcloneEnv(), timeout: 60_000 };
+    const movetoArgs = target === relPath
+      ? ["moveto", REMOTE + stage, REMOTE + target]
+      : ["moveto", REMOTE + stage, REMOTE + target, "--immutable", "--ignore-existing"];
+    let publishError: unknown;
     try {
-      await pumpStreamWithRamBuffer(fileStream, proc.stdin, localStat.size, {
-        maxBufferBytes: 16 * 1024 * 1024,
-        signal: abortController.signal,
-        waitWhilePaused: () => pausedSources.get(jobId)?.wait,
-      });
-    } catch (err) {
-      pumpError = err instanceof Error ? err : new Error(String(err));
-      terminateChildProcess(proc);
+      await execFileAsync(rcloneBin, movetoArgs, rcloneOptions);
+    } catch (error) {
+      publishError = error;
+    }
+    const remaining = await verifyRemoteFile(stage);
+    if (remaining.status === "ok") {
+      throw publishError ?? new Error("Could not replace the original movie on Drive.");
+    }
+    if (remaining.status !== "missing") throw new Error("Could not confirm Drive replaced the movie.");
+    stagedPath = undefined;
+
+    const published = (await verifyRemoteFile(target)).info;
+    if (!published || published.Size !== staged.Size || published.ModTime !== staged.ModTime) {
+      throw publishError ?? new Error("Could not verify the cleaned movie on Drive.");
     }
 
-    const exitCode = await exitPromise.catch((err) => {
-      if (!pumpError) {
-        throw err;
+    if (target !== relPath) {
+      try {
+        await execFileAsync(rcloneBin, ["deletefile", REMOTE + relPath, "--drive-use-trash=false"], {
+          env: createRcloneEnv(), timeout: 30_000, windowsHide: true,
+        });
+      } catch {
+        diagnosticLog("app", `Cleaned movie published to ${target}, but could not remove original ${relPath}`);
       }
-      return 1;
+      renameLibraryItem(relPath, target);
+      renameOverridePath(relPath, target);
+      migrateMetaCachePath(relPath, target);
+      renamePlayback(relPath, target);
+      renameActivePlayback(relPath, target);
+      markStreamDirty(relPath);
+    }
+
+    const file = upsertLibraryItem(target, { size: published.Size, modTime: published.ModTime, mimeType: published.MimeType });
+    const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
+    setMetaEntry(cacheKey, {
+      ...verifiedMeta,
+      probedAt: Date.now(),
+      sanitized: { version: 1, mode: "remux", cleanedAt: utcNowIso() },
     });
+    markStreamDirty(target);
+    scheduleProbe(cacheKey, target);
 
-    await closeFileHandle();
-
-    const postJob = jobs.get(jobId);
-    if (pumpError && postJob && postJob.status !== "cancelled" && exitCode !== 0) {
-      postJob.log = pumpError.message;
-    }
-    if (pumpError && exitCode === 0) {
-      throw pumpError;
-    }
-
-    const currentJob = jobs.get(jobId);
-    if (currentJob && currentJob.status !== "cancelled") {
-      currentJob.status = exitCode === 0 ? "done" : "error";
-      currentJob.exitCode = exitCode;
-      const finalName = (copiedName || filename).trim();
-      const st = currentJob.stats;
-      const finalSize = localStat.size || Math.floor(Number(st?.totalBytes || st?.bytes || 0));
-
-      if (exitCode === 0) {
-        if (move && isSameLocalFile(localPath, localStat)) {
-          try {
-            fs.unlinkSync(localPath);
-          } catch {
-            // Ignore unlink failures after upload completed
-          }
-        }
-        const cleanName = finalName.replace(/^\/+/, "");
-        const relPath = dest ? `${dest}/${cleanName}` : cleanName;
-        await recordTransferCompletion(
-          relPath,
-          finalSize,
-          verifiedLocalMeta ? { stat: localStat, meta: verifiedLocalMeta } : undefined,
-        );
-        showDesktopNotification(
-          "Upload Complete",
-          `${finalName} ${move ? "moved" : "uploaded"} to ${REMOTE}`,
-        );
-      } else {
-        showDesktopNotification("Upload Failed", `${finalName} failed (exit ${exitCode}).`);
-      }
-    }
-  } catch (err) {
-    const currentJob = jobs.get(jobId);
-    if (currentJob && currentJob.status !== "cancelled") {
-      currentJob.status = "error";
-      currentJob.log = err instanceof Error ? err.message : String(err);
-      showDesktopNotification("Upload Failed", `${filename}: ${currentJob.log}`);
+    job.filename = finalName;
+    job.status = "done";
+    job.exitCode = 0;
+    job.log = "Cleaned movie ready on Drive.";
+    showDesktopNotification("Movie Cleaned", `${finalName} is now cleaned and ready for TV/DLNA.`);
+  } catch (error) {
+    if (!signal.aborted) {
+      job.status = "error";
+      job.log = error instanceof Error ? error.message : String(error);
+      showDesktopNotification("Clean Failed", job.log);
     }
   } finally {
+    controller.abort();
+    if (input && "body" in input && !input.body.locked) void input.body.cancel().catch(() => {});
+    await cleanupStagedRemoteFile(rcloneBin, stagedPath);
+    publishingJobs.delete(jobId);
+    for (const owned of ownedPaths) ingestPaths.delete(owned);
     jobAborts.delete(jobId);
     jobProcs.delete(jobId);
     jobRcAddrs.delete(jobId);
     jobRcAuths.delete(jobId);
-    await closeFileHandle();
+  }
+}
+
+async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promise<void> {
+  const { jobId, dest } = item;
+  const job = jobs.get(jobId);
+  if (!job || job.status !== "queued") return;
+  const { rclone: rcloneBin, ffprobe: ffprobeBin } = getResolvedBins();
+  const ffmpegBin = findFfmpeg();
+  const controller = new AbortController();
+  const { signal } = controller;
+  jobAborts.set(jobId, () => controller.abort());
+
+  let fileHandle: fs.promises.FileHandle | undefined;
+  let localStat: fs.Stats | undefined;
+  let input: Parameters<typeof remuxToStaging>[0] | undefined;
+  let ownedPath: string | undefined;
+  let stagedPath: string | undefined;
+  try {
+    if (!rcloneBin) throw new Error("rclone was not found. Install rclone and configure movies-crypt:.");
+    if (!ffmpegBin || !ffprobeBin) throw new Error("Install FFmpeg and ffprobe to upload movies.");
+
+    job.status = "running";
+    job.startedAt = Date.now() / 1000;
+    job.log = item.kind === "copyurl" ? "Connecting..." : "Checking local file...";
+    notifyJobsChanged();
+
+    if (item.kind === "copyurl") {
+      const opened = await openUrlForRamPipe(item.url, item.filename, item.cookie, signal);
+      signal.throwIfAborted();
+      if (!opened) throw new Error("Download blocked. Use a direct video link with a verified filename and Content-Length.");
+      input = opened;
+    } else {
+      fileHandle = await fs.promises.open(item.localPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+      localStat = await fileHandle.stat();
+      if (!localStat.isFile()) throw new Error("Selected path is not a file.");
+      input = { filename: item.filename, localPath: item.localPath, fileHandle };
+    }
+
+    assertVideoFilename(input.filename);
+    const finalName = path.parse(input.filename).name + ".mkv";
+    const prefix = dest ? dest + "/" : "";
+    const target = prefix + finalName;
+    if (ingestPaths.has(target)) throw new Error("Another upload is already using this movie name.");
+    ingestPaths.add(target);
+    ownedPath = target;
+    job.filename = finalName;
+    const existing = await verifyRemoteFile(target);
+    if (existing.status === "ok") throw new Error("A movie with this name already exists on Drive.");
+    if (existing.status !== "missing") throw new Error(existing.error || "Could not check the upload destination.");
+
+    job.log = "Remuxing and uploading to Drive...";
+    const stage = `${prefix}.gwatch-ingest-${crypto.randomUUID()}.partial`;
+    stagedPath = stage;
+    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal);
+
+    if (fileHandle) {
+      const afterRemux = await fileHandle.stat();
+      if (afterRemux.size !== localStat?.size || afterRemux.mtimeMs !== localStat.mtimeMs ||
+          afterRemux.ctimeMs !== localStat.ctimeMs) {
+        throw new Error("The local video changed during remuxing.");
+      }
+      await fileHandle.close();
+      fileHandle = undefined;
+    }
+    const staged = (await verifyRemoteFile(stage)).info;
+    if (!staged?.Size || !staged.ModTime) throw new Error("Could not verify the staged movie on Drive.");
+    signal.throwIfAborted();
+    // Once the rename starts, the complete object can become visible even if the request times out.
+    publishingJobs.add(jobId);
+    job.log = "Publishing verified movie...";
+    const rcloneOptions = { windowsHide: true, env: createRcloneEnv(), timeout: 60_000 };
+    let publishError: unknown;
+    try {
+      await execFileAsync(rcloneBin, ["moveto", REMOTE + stage, REMOTE + target, "--immutable", "--ignore-existing"], rcloneOptions);
+    } catch (error) {
+      publishError = error;
+    }
+    const remaining = await verifyRemoteFile(stage);
+    if (remaining.status === "ok") {
+      throw publishError ?? new Error("A movie with this name already exists on Drive.");
+    }
+    if (remaining.status !== "missing") throw new Error("Could not confirm Drive published the movie.");
+    stagedPath = undefined;
+    const published = (await verifyRemoteFile(target)).info;
+    if (!published || published.Size !== staged.Size || published.ModTime !== staged.ModTime) {
+      throw publishError ?? new Error("Could not verify the published movie on Drive.");
+    }
+
+    const file = upsertLibraryItem(target, { size: published.Size, modTime: published.ModTime, mimeType: published.MimeType });
+    const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
+    setMetaEntry(cacheKey, { sanitized: { version: 1, mode: "remux", cleanedAt: utcNowIso() } });
+    markStreamDirty(target);
+    scheduleProbe(cacheKey, target);
+
+    if (item.kind === "upload" && item.move && localStat && isSameLocalFile(item.localPath, localStat)) {
+      try { fs.unlinkSync(item.localPath); } catch { /* The published movie remains available. */ }
+    }
+    job.status = "done";
+    job.exitCode = 0;
+    job.log = "Movie ready on Drive.";
+    showDesktopNotification("Transfer Complete", `${finalName} is now ready in ${REMOTE}`);
+  } catch (error) {
+    if (!signal.aborted) {
+      job.status = "error";
+      job.log = error instanceof Error ? error.message : String(error);
+      showDesktopNotification("Transfer Failed", job.log);
+    }
+  } finally {
+    controller.abort();
+    if (input && "body" in input && !input.body.locked) void input.body.cancel().catch(() => {});
+    await fileHandle?.close().catch(() => {});
+    await cleanupStagedRemoteFile(rcloneBin, stagedPath);
+    publishingJobs.delete(jobId);
+    if (ownedPath) ingestPaths.delete(ownedPath);
+    jobAborts.delete(jobId);
+    jobProcs.delete(jobId);
+    jobRcAddrs.delete(jobId);
+    jobRcAuths.delete(jobId);
   }
 }
 
@@ -960,6 +827,10 @@ export async function cancelJob(
   }
   if (job.status !== "queued" && job.status !== "running" && job.status !== "paused") {
     return { ok: true, status: job.status };
+  }
+
+  if (publishingJobs.has(cleanId)) {
+    return { ok: false, error: "The complete movie is being published to Drive." };
   }
 
   const wasRunning = job.status !== "queued";

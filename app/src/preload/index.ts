@@ -82,6 +82,7 @@ const api: GWatchBridge = {
     ipcRenderer.invoke("gwatch:archiveMovie", relPath, archived),
   deleteMovie: (relPath: string, permanent?: boolean) =>
     ipcRenderer.invoke("gwatch:deleteMovie", relPath, Boolean(permanent)),
+  cleanMovie: (relPath: string) => ipcRenderer.invoke("gwatch:cleanMovie", relPath),
   copyUrl: (req: CopyUrlRequest) => ipcRenderer.invoke("gwatch:copyUrl", req),
   uploadFiles: (req: UploadFilesRequest) => ipcRenderer.invoke("gwatch:uploadFiles", req),
   pickFilesToUpload: () => ipcRenderer.invoke("gwatch:pickFilesToUpload"),

@@ -22,7 +22,7 @@ function fixture(t, options = {}) {
   const connections = new Set();
   const records = [];
   const saves = [];
-  let bin = options.bin || "mpv.exe";
+  let bin = options.bin || "fixture-mpv.exe";
   const spawn = (_bin, args) => {
     const proc = new EventEmitter();
     Object.assign(proc, { pid: processes.length + 100, exitCode: null, signalCode: null, killed: false, args, commands: [], clients: new Set() });
@@ -82,6 +82,7 @@ function fixture(t, options = {}) {
   instance.filename = filename;
   instance.paths = Module._nodeModulePaths(path.dirname(filename));
   const mocks = {
+    "./windows-player": { usesWindowsPlayerSandbox: () => false },
     "node:fs": { ...fs, existsSync: (filename) => filename.endsWith("gwatch-controls.lua") ? !!options.customControls : fs.existsSync(filename) },
     child_process: { spawn },
     "./config": { getResolvedBins: () => ({ mpv: bin }) },
