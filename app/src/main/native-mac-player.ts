@@ -17,7 +17,7 @@ import { tracePlayback } from "./playback-trace";
 const MAX_RPC_BUFFER_BYTES = 256 * 1024;
 const MAX_STRING_BYTES = 512;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file"]);
+const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested"]);
 const ALLOWED_END_REASONS = new Set(["eof", "stop", "quit", "error", "redirect", "unknown"]);
 
 export interface HelperStatus {
@@ -33,7 +33,7 @@ export interface HelperStatus {
 export type ValidatedHelperMessage =
   | { kind: "response"; id: number; result?: Record<string, unknown>; error?: { code: number; message: string } }
   | { kind: "ready"; pid: number }
-  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file"; reason?: string; error?: string }
+  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file" | "quit-requested"; reason?: string; error?: string }
   | { kind: "status"; status: HelperStatus };
 
 export interface NativeObserveCallbacks {
@@ -175,7 +175,7 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
       const err = typeof params.error === "string" ? params.error.slice(0, MAX_STRING_BYTES) : undefined;
       return { kind: "event", type: "end-file", reason, ...(err ? { error: err } : {}) };
     }
-    return { kind: "event", type: type as "start-file" | "file-loaded" };
+    return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" };
   }
 
   if (method === "status") {
@@ -439,7 +439,9 @@ export class NativePlayerSession extends EventEmitter {
 
     if (msg.kind === "event") {
       tracePlayback(`helper ${msg.type}${msg.reason ? ` (${msg.reason})` : ""}`);
-      if (msg.type === "start-file") {
+      if (msg.type === "quit-requested") {
+        this.emit("quit-requested");
+      } else if (msg.type === "start-file") {
         this.ended = false;
         this.loaded = false;
         this.finished = false;

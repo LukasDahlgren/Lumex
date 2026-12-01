@@ -15,7 +15,7 @@ import { isAllowedRendererUrl, registerIpcHandlers } from "./ipc";
 import { stopDlnaServer } from "./dlna";
 import { flushDriveActivity } from "./drive-activity";
 import { getMergedJobs, hasActiveJobs, setJobsChangeListener, stopAllJobs } from "./jobs";
-import { hasActivePlayers, stopAllPlayers, stopFailedPlayback, restoreActivePlayerWindows } from "./player";
+import { setPlayerQuitHandler, hasActivePlayers, stopAllPlayers, stopFailedPlayback, restoreActivePlayerWindows } from "./player";
 import { sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener } from "./rclone";
 import { loadAllCaches } from "./store";
 import { startCloudSync, stopCloudSync } from "./cloud-sync";
@@ -518,6 +518,11 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
+  if (isMac) {
+    win.on("enter-full-screen", () => win.setWindowButtonVisibility(false));
+    win.on("leave-full-screen", () => win.setWindowButtonVisibility(true));
+  }
+
   mainWindow = win;
 
   win.on("show", () => refreshTrayMenu());
@@ -646,6 +651,7 @@ if (!gotSingleInstanceLock) {
     startStreamIdleWatchdog(hasActivePlayers);
     driveReadTimer = setInterval(() => void sampleStreamDriveReads(), 2000);
 
+    setPlayerQuitHandler(requestQuit);
     registerIpcHandlers(() => mainWindow, requestQuit);
     showMainWindow();
 

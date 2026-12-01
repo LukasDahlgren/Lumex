@@ -153,3 +153,15 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
   assert.equal(session.kill(), false);
   assert.ok(fakeProc);
 });
+
+test('helper quit request is distinct from playback ending', () => {
+  const { validateHelperMessage, NativePlayerSession } = loadModule();
+  const message = validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'quit-requested' } }));
+  assert.deepEqual(message, { kind: 'event', type: 'quit-requested' });
+  const session = Object.create(NativePlayerSession.prototype);
+  EventEmitter.call(session);
+  let requests = 0;
+  session.on('quit-requested', () => requests++);
+  session.dispatchValidatedMessage(message);
+  assert.equal(requests, 1);
+});

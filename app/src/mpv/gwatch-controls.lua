@@ -707,8 +707,8 @@ local function render()
         forward = rect(transport.x + 113, transport.y + 5, 44, 40),
         volume = rect(volume_panel.x + 46, volume_panel.y + 5, 90, 26),
         mute = rect(volume_panel.x + 4, volume_panel.y + 4, 36, 28),
-        fullscreen = fullscreen and rect(window.x + 2, window.y + 3, 36, 30) or nil,
-        close = fullscreen and rect(window.x + 42, window.y + 3, 36, 30) or nil,
+        fullscreen = fullscreen and not macos and rect(window.x + 2, window.y + 3, 36, 30) or nil,
+        close = fullscreen and not macos and rect(window.x + 42, window.y + 3, 36, 30) or nil,
     }
 
     local mouse_x, mouse_y = mp.get_mouse_pos()
@@ -756,7 +756,7 @@ local function render()
     draw_controls(eased_fade())
     if move_areas then
         set_area("gwatch-volume", volume_panel)
-        set_area("gwatch-window", fullscreen and window or nil)
+        set_area("gwatch-window", fullscreen and not macos and window or nil)
         set_area("gwatch-transport", transport)
         set_area("gwatch-details", details)
     end
@@ -775,6 +775,7 @@ local function render()
 end
 
 local function hide()
+    mp.set_property("cursor-autohide", "always")
     visible = false
     dragging = false
     pressed = nil
@@ -789,6 +790,7 @@ end)
 hide_timer:kill()
 
 local function show()
+    mp.set_property("cursor-autohide", "no")
     visible = true
     if dragging and pressed == "volume" and layout then
         local x = mp.get_mouse_pos()
@@ -994,3 +996,10 @@ mp.observe_property("video-params/gamma", "string", function()
     overlay.data = ""
     render()
 end)
+
+-- Command-Q quits the host; caption close continues to close only playback.
+if macos then
+    mp.add_forced_key_binding("Meta+q", "gwatch-quit-app", function()
+        mp.commandv("script-message", "gwatch-quit-app")
+    end)
+end

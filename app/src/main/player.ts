@@ -42,6 +42,11 @@ interface Player {
 }
 
 const activePlayers = new Set<Player>();
+let quitApp = () => {};
+
+export function setPlayerQuitHandler(handler: () => void): void {
+  quitApp = handler;
+}
 
 function isAlive(player: Player): boolean {
   return !player.disposed && player.proc.exitCode === null && player.proc.signalCode === null && !player.proc.killed;
@@ -84,6 +89,7 @@ function createPlayer(
   try {
     if (native) {
       proc = new NativePlayerSession(socketPath, native.url, native.title, native.start);
+      proc.on("quit-requested", () => quitApp());
     } else {
       const mpvArgs = [...(ipc ? [`--input-ipc-server=${socketPath}`] : []), ...args];
       const isHttp = isLoopbackHttpUrl(url) || /^https?:\/\//i.test(url);
@@ -186,6 +192,7 @@ function trackPlayback(
     const timer = setTimeout(() => reject(new Error("mpv observer timed out")), timeoutMs);
     timer.unref();
     const callbacks = {
+      quitRequested: () => quitApp(),
       ready: () => { clearTimeout(timer); resolve(); },
       loaded: () => {
         tracePlayback(`mpv ${mode} file loaded in ${Math.round(performance.now() - started)}ms`);

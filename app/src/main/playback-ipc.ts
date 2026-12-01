@@ -4,6 +4,7 @@ import net from "node:net";
 /** Observe playback over mpv's local socket. */
 export function observePlayback(socketPath: string, callbacks: {
   ready?: () => void;
+  quitRequested?: () => void;
   loaded: () => void;
   progress: (position: number, duration: number | null, ended: boolean) => void;
   state?: (state: { positionSec: number; durationSec: number | null; paused: boolean; connected: boolean; loaded: boolean; ended: boolean }) => void;
@@ -63,6 +64,7 @@ export function observePlayback(socketPath: string, callbacks: {
         if (["start-file", "file-loaded", "playback-restart", "video-reconfig", "end-file"].includes(event.event)) {
           tracePlayback(`mpv ${event.event}${event.reason ? ` (${event.reason})` : ""}`);
         }
+        if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 1 && event.args[0] === "gwatch-quit-app") callbacks.quitRequested?.();
         if (event.request_id === 1) callbacks.ready?.();
         if (event.event === "start-file") { ended = false; loaded = false; position = null; duration = null; notify(); }
         if (event.event === "file-loaded") { markLoaded(); notify(); }

@@ -12,12 +12,22 @@ app.whenReady().then(async () => {
   const markup = fs.readFileSync(path.join(renderer, 'index.html'), 'utf8');
   assert(!markup.includes('data-window-action'), 'DOM must not duplicate native caption buttons');
   const main = fs.readFileSync(path.resolve(__dirname, '../src/main/index.ts'), 'utf8');
-  assert(!main.includes('setWindowButtonVisibility(false)'), 'Main window must retain native controls');
+  assert(main.includes('if (isMac) {\n    win.on("enter-full-screen", () => win.setWindowButtonVisibility(false));\n    win.on("leave-full-screen", () => win.setWindowButtonVisibility(true));'),
+    'Mac native controls must hide in fullscreen and return afterward');
   const html = path.join(root, 'test.html');
   fs.writeFileSync(html, `<link rel="stylesheet" href="file://${renderer}/styles.css"><body class="platform-darwin"><div class="window-titlebar"></div>`);
   const win = new BrowserWindow({ show: false, width: 900, height: 600,
     titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 19 },
     webPreferences: { contextIsolation: true, sandbox: true } });
+  let buttonsVisible = true;
+  const setButtonsVisible = visible => {
+    win.setWindowButtonVisibility(visible);
+    buttonsVisible = visible;
+  };
+  if (process.platform === 'darwin') {
+    win.on('enter-full-screen', () => setButtonsVisible(false));
+    win.on('leave-full-screen', () => setButtonsVisible(true));
+  }
   try {
     await win.loadFile(html);
     win.show();
@@ -36,6 +46,7 @@ app.whenReady().then(async () => {
         win.setFullScreen(fullscreen);
         await changed;
         assert.equal(win.isFullScreen(), fullscreen);
+        assert.equal(buttonsVisible, !fullscreen);
       }
       assert.deepEqual(win.getWindowButtonPosition(), { x: 16, y: 19 });
     }
