@@ -58,6 +58,7 @@ let networkTimer: NodeJS.Timeout | null = null;
 let lastStateCallback: ((s: DlnaState) => void) | null = null;
 let lastActivityAt = Date.now();
 let pendingStopReason: DlnaStopReason | undefined;
+let startGeneration = 0;
 
 const sessionAllowedIps = new Set<string>();
 
@@ -256,7 +257,7 @@ export function startDlnaServer(
   requestedOptions: unknown,
   onState: (state: DlnaState) => void,
 ): void {
-  if (server || proxy) return;
+  if (server || proxy || state.status === "starting" || state.status === "stopping") return;
   lastStateCallback = onState;
 
   const settings = readStoreDlnaSettings();
@@ -346,6 +347,7 @@ export function startDlnaServer(
   }
 
   pendingStopReason = undefined;
+  const generation = ++startGeneration;
   sessionAllowedIps.clear();
   lastActivityAt = Date.now();
 
@@ -366,6 +368,7 @@ export function startDlnaServer(
   void (async () => {
     try {
       const internalPort = await getEphemeralLoopbackPort();
+      if (generation !== startGeneration || state.status !== "starting") return;
       if (filesFromList) {
         filesFromTempPath = writeFilesFromTemp(filesFromList);
       }
@@ -405,7 +408,7 @@ export function startDlnaServer(
             allowedPaths,
             deviceName: name,
             policy: {
-              isRequireApproval: () => readStoreDlnaSettings().requireApproval,
+              isRequireApproval: () => state.requireApproval ?? readStoreDlnaSettings().requireApproval,
               isAllowedIp: (ip) =>
                 sessionAllowedIps.has(ip) || readStoreDlnaSettings().allowedIps.some((d) => d.ip === ip),
               isBlockedIp: (ip) => readStoreDlnaSettings().blockedIps.some((d) => d.ip === ip),
@@ -423,6 +426,11 @@ export function startDlnaServer(
           });
           proxy = dlnaProxy;
           const proxyPort = await dlnaProxy.start();
+          if (state.status !== "starting" || server !== child || child.killed) {
+            if (proxy === dlnaProxy) proxy = null;
+            await dlnaProxy.stop();
+            return;
+          }
 
           // Start idle timeout & Wi-Fi/LAN IP change kill-switch timers
           clearWatchTimers();
@@ -467,7 +475,7 @@ export function startDlnaServer(
       createInterface({ input: child.stderr }).on("line", (line) => {
         diagnosticLog("app", `[DLNA] ${line}`);
         if (/\b(?:ERROR\s*:|CRITICAL\s*:|Failed to)/i.test(line)) rcloneError = line;
-        if (state.status === "starting" && !child.killed && (line.includes("Serving HTTP on ") || line.includes("Started SSDP on "))) {
+        if (state.status === "starting" && !child.killed && line.includes("Serving HTTP on ")) {
           void startProxy();
         }
       });
@@ -502,6 +510,7 @@ export function startDlnaServer(
         }, onState);
       });
     } catch (err) {
+      if (generation !== startGeneration) return;
       clearWatchTimers();
       cleanupFilesFromTemp();
       sessionAllowedIps.clear();
@@ -515,8 +524,9 @@ export function startDlnaServer(
 }
 
 export function stopDlnaServer(onState?: (state: DlnaState) => void, reason: DlnaStopReason = "user"): void {
-  if (!server && !proxy) return;
+  if (!server && !proxy && state.status !== "starting") return;
   if (state.status === "stopping") return;
+  startGeneration += 1;
   pendingStopReason = reason;
   clearWatchTimers();
   if (proxy) {

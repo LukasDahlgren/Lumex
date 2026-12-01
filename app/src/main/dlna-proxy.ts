@@ -129,9 +129,11 @@ export function classifyDlnaRequest(rawUrl: string):
     return { kind: "control" };
   }
 
-  // rclone serve dlna serves media at /res?path=<relPath> (or /res/<relPath>)
+  // rclone serves media at /r/<escaped path>. Keep legacy /res forms supported.
   let candidatePath: string | null = null;
-  if (decodedPathname === "/res") {
+  if (decodedPathname.startsWith("/r/")) {
+    candidatePath = decodedPathname.slice("/r/".length);
+  } else if (decodedPathname === "/res") {
     const qPath = parsed.searchParams.get("path");
     if (!qPath) return { kind: "invalid", reason: "Missing media path parameter" };
     candidatePath = qPath;

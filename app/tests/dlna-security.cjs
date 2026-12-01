@@ -1,6 +1,8 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
+const net = require("node:net");
+const { spawn, spawnSync } = require("node:child_process");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -439,4 +441,97 @@ test("selectPrivateLanAddress prefers physical LAN and excludes VPN/public inter
     }),
     null,
   );
+});
+
+
+test("real rclone resource URLs pass the proxy and retain single-movie isolation", async (t) => {
+  const rclone = process.env.GWATCH_TEST_RCLONE || "rclone";
+  if (spawnSync(rclone, ["version"], { stdio: "ignore" }).error?.code === "ENOENT") {
+    t.skip("rclone is not installed");
+    return;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-dlna-real-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const movie = "Movie & space.mkv";
+  const bytes = makeValidMkvBuffer();
+  fs.writeFileSync(path.join(dir, movie), bytes);
+  fs.writeFileSync(path.join(dir, "Other.mkv"), bytes);
+  const listener = net.createServer();
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  const port = listener.address().port;
+  await new Promise((resolve) => listener.close(resolve));
+  const child = spawn(rclone, ["serve", "dlna", dir, "--config", path.join(dir, "empty.conf"),
+    `--addr=127.0.0.1:${port}`, "--read-only"], {
+    env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  t.after(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    await new Promise((resolve) => { child.once("close", resolve); child.kill("SIGKILL"); });
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("local rclone startup timed out")), 5000);
+    child.once("error", (err) => { clearTimeout(timer); reject(err); });
+    child.once("exit", (code) => { clearTimeout(timer); reject(new Error(`rclone exited: ${code}`)); });
+    child.stderr.on("data", (chunk) => {
+      if (chunk.toString().includes("Serving HTTP on")) { clearTimeout(timer); resolve(); }
+    });
+  });
+  const proxy = new DlnaProxy({
+    bindHost: "127.0.0.1", preferredPort: 0, upstreamPort: port,
+    singleMoviePath: movie, disableSsdp: true,
+    policy: { isRequireApproval: () => true, isAllowedIp: () => false,
+      isBlockedIp: () => false, onPendingDevice: () => {} },
+  });
+  const proxyPort = await proxy.start();
+  t.after(() => proxy.stop());
+  const url = `/r/${encodeURIComponent(movie)}`;
+  const response = await sendHttp({ port: proxyPort, reqPath: url });
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, bytes);
+  const seek = await sendHttp({ port: proxyPort, reqPath: url, headers: { Range: "bytes=5000-5999" } });
+  assert.equal(seek.status, 206);
+  assert.deepEqual(seek.body, bytes.subarray(5000, 6000));
+  assert.equal((await sendHttp({ port: proxyPort, reqPath: "/r/Other.mkv" })).status, 403);
+});
+
+test("DLNA stop cancels pending startup and repeated start spawns only one child", async (t) => {
+  const cp = require("node:child_process");
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const cfg = require(path.join(dist, "main/config.js"));
+  const dlna = require(path.join(dist, "main/dlna.js"));
+  const originals = { spawn: cp.spawn, bins: cfg.getResolvedBins, interfaces: os.networkInterfaces };
+  let spawns = 0;
+  cp.spawn = () => {
+    spawns++;
+    const child = new EventEmitter();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = () => {
+      child.killed = true;
+      setImmediate(() => { child.stderr.end(); child.emit("close", 0); });
+      return true;
+    };
+    return child;
+  };
+  cfg.getResolvedBins = () => ({ rclone: "/test/rclone" });
+  os.networkInterfaces = () => ({ en0: [{ address: "192.168.1.25", family: "IPv4", internal: false }] });
+  t.after(() => {
+    dlna.stopDlnaServer();
+    cp.spawn = originals.spawn;
+    cfg.getResolvedBins = originals.bins;
+    os.networkInterfaces = originals.interfaces;
+  });
+  const opts = { cleanedOnly: false };
+  dlna.startDlnaServer(opts, () => {});
+  dlna.stopDlnaServer();
+  // Start again before the cancelled port reservation resolves.
+  dlna.startDlnaServer(opts, () => {});
+  dlna.startDlnaServer(opts, () => {});
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(spawns, 1, "cancelled and duplicate starts must not spawn extra rclone processes");
+  dlna.stopDlnaServer();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(dlna.getDlnaState().status, "stopped");
 });
