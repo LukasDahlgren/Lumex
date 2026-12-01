@@ -588,13 +588,7 @@ local function controls_scale(width, height)
 end
 
 local function caption_target(width, x, y)
-    if macos then
-        local _, height = mp.get_osd_size()
-        local factor = caption_scale(width, height)
-        x, y = x / factor, y / factor
-        if y < 15 or y >= 37 or x < 12 or x >= 81 then return end
-        return captions[math.floor((x - 12) / 23) + 1]
-    end
+    if macos then return end -- AppKit owns the caption hit targets.
     if y < 0 or y >= title_height or x < 0 or x >= width then return end
     return captions[math.floor((x - width) / caption_width) + #captions + 1]
 end
@@ -602,7 +596,7 @@ end
 local function render_title_bar(width, height, fullscreen, idle)
     if not windows and not macos then return end
     if fullscreen or idle or width <= 0 or height <= 0 then
-        if title_bar.data ~= "" then
+        if title_bar.data ~= "" or macos then
             title_bar:remove()
             title_bar.data = ""
             mp.disable_key_bindings("gwatch-title-bar")
@@ -612,33 +606,10 @@ local function render_title_bar(width, height, fullscreen, idle)
         return
     end
     if macos then
+        -- Keep the video drag restriction, but leave all captions to AppKit.
+        title_bar.data = ""
+        mp.disable_key_bindings("gwatch-title-bar")
         local factor = caption_scale(width, height)
-        frame = {}
-        -- Match T3 Code: 14-point circles, 23-point centers, inset 16 x 19.
-        local focused = mp.get_property_bool("focused", true)
-        local colors = focused and { "575FFF", "2EBCFE", "40C828" } or { "383838", "383838", "383838" }
-        local mouse_x, mouse_y = mp.get_mouse_pos()
-        local hovered = caption_target(width, mouse_x, mouse_y)
-        for index, name in ipairs(captions) do
-            local left = 16 + (index - 1) * 23
-            path(left, 19, focused and colors[index] or "707070",
-                "m 7 0 b 10.87 0 14 3.13 14 7 b 14 10.87 10.87 14 7 14 b 3.13 14 0 10.87 0 7 b 0 3.13 3.13 0 7 0")
-            path(left + 0.6, 19.6, colors[index],
-                "m 6.4 0 b 9.93 0 12.8 2.87 12.8 6.4 b 12.8 9.93 9.93 12.8 6.4 12.8 b 2.87 12.8 0 9.93 0 6.4 b 0 2.87 2.87 0 6.4 0")
-            if hovered then
-                local drawing = name == "close" and "m 0 1 l 1 0 7 6 6 7 m 6 0 l 7 1 1 7 0 6"
-                    or name == "minimize" and "m 0 3 l 7 3 7 4 0 4"
-                    or "m 0 0 l 5 0 5 1 1 1 1 5 0 5 m 7 2 l 7 7 2 7 2 6 6 6 6 2"
-                path(left + 3.5, 22.5, "242424", drawing)
-            end
-        end
-        title_bar.res_x, title_bar.res_y = math.floor(width / factor), math.floor(height / factor)
-        title_bar.data = ui_colors(table.concat(frame, "\n"))
-        title_bar:update()
-        mp.set_mouse_area(12 * factor, 15 * factor, 81 * factor, 37 * factor, "gwatch-title-bar")
-        mp.enable_key_bindings("gwatch-title-bar")
-        -- An active mouse section without allow-vo-dragging blocks native
-        -- dragging below the top strip even when playback controls are hidden.
         mp.set_mouse_area(0, 52 * factor, width, height, "gwatch-video")
         mp.enable_key_bindings("gwatch-video", "allow-hide-cursor")
         return

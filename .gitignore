@@ -19,6 +19,7 @@ sync-outbox-*.json
 # Media & subtitles
 *.mkv
 *.mp4
+!app/fixtures/development-60s.mp4
 *.avi
 *.mov
 *.m4v
@@ -44,3 +45,4 @@ __pycache__/
 .DS_Store
 Thumbs.db
 desktop.ini
+app/release-native/

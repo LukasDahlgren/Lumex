@@ -58,6 +58,13 @@ test("HDR playback decisions", async (t) => {
     assert.deepEqual(queries, [undefined]);
     assert.equal(dialogs.length, 0);
   });
+  await t.test("SDR native output never prompts to enable display HDR", async () => {
+    reset([off]);
+    assert.equal(await prepareHdrPlayback("Film.HDR.mkv", { hdr: "HDR10" }, window, "sdr"), true);
+    assert.deepEqual(queries, []);
+    assert.deepEqual(dialogs, []);
+    assert.deepEqual(settings, []);
+  });
   await t.test("cancel and play anyway never change HDR", async () => {
     for (const [answer, expected] of [[2, false], [1, true]]) {
       reset([off], [answer]);
@@ -97,12 +104,20 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   const handlers = new Map();
   const events = [];
   let allowPlayback = false;
+  let safeMedia = true;
   let onPlayerLoaded;
   let destroyed = false;
   const playbackWindow = { ...window, isDestroyed: () => destroyed, minimize: () => events.push("minimize") };
   const item = { Path: "Film.mkv", Name: "Film.mkv", Size: 100, ModTime: "v1" };
   const file = { path: item.Path, name: item.Name, meta: { hdr: "HDR10" }, isVideo: true };
   const mocks = {
+    "./native-mac-player": { usesNativeMacPlayer: () => false },
+    "./media-safety": { assertMediaSource: async (url, name) => {
+      events.push("header");
+      assert.equal(url, "http://fixture/movie");
+      assert.equal(name, item.Name);
+      if (!safeMedia) throw new Error("File blocked: invalid video header");
+    } },
     "./playback-trace": { tracePlayback: () => {} },
     "./cloud-sync": { getProgress: () => null },
     electron: { ipcMain: { handle: (name, handler) => handlers.set(name, handler) } },
@@ -138,7 +153,12 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   assert.equal(onPlayerLoaded, undefined);
   events.length = 0; allowPlayback = true;
   assert.equal((await play({ sender: { send: () => {} } }, item.Path)).ok, true);
-  assert.deepEqual(events, ["hdr", "stream", "player"]);
+  assert.deepEqual(events, ["hdr", "stream", "header", "player"]);
+  events.length = 0; safeMedia = false;
+  const blocked = await play({ sender: { send: () => {} } }, item.Path);
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /File blocked/);
+  assert.deepEqual(events, ["hdr", "stream", "header"], "invalid files never reach the player");
   assert.equal(onPlayerLoaded, undefined, "GWatch stays open when mpv loads");
 });
 

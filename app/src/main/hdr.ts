@@ -15,7 +15,8 @@ export function movieHdr(name: string, meta?: MediaMeta | null): string | null {
 }
 
 /** Run before spawning mpv so the reminder cannot get hidden behind the movie. */
-export async function prepareHdrPlayback(name: string, meta: MediaMeta | null | undefined, window: BrowserWindow | null): Promise<boolean> {
+export async function prepareHdrPlayback(name: string, meta: MediaMeta | null | undefined, window: BrowserWindow | null, output: "sdr" | "hdr-capable" = "hdr-capable"): Promise<boolean> {
+  if (output === "sdr") return true; // Native GL tone-maps HDR; display HDR cannot enable EDR here.
   const format = movieHdr(name, meta);
   if (!format) return true;
   const ask = (options: Omit<HdrPromptOptions, "format">) => showHdrPrompt(window, { ...options, format });

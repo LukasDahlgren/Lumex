@@ -25,7 +25,33 @@ export const VIDEO_EXTS: Set<string> = new Set([
 export const STREAM_IDLE_GRACE_MS = 60_000;
 
 export function isDevPlayback(): boolean {
+  if (getElectronApp()?.isPackaged === true) {
+    return false;
+  }
   return process.argv.includes("--dev-playback");
+}
+
+const STRIPPED_RCLONE_ENV_KEYS = new Set([
+  "GWATCH_SYNC_TOKEN",
+  "GWATCH_GH_TOKEN",
+  "GH_TOKEN",
+  "TMDB_API_KEY",
+]);
+
+export function createRcloneEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (STRIPPED_RCLONE_ENV_KEYS.has(upper) || upper.startsWith("GWATCH_")) {
+      continue;
+    }
+    env[key] = value;
+  }
+  if (extra) {
+    Object.assign(env, extra);
+  }
+  return env;
 }
 
 export function getDevPlaybackCacheDir(): string {
@@ -50,7 +76,7 @@ function getElectronApp(): ElectronAppLike | null {
     const electron = require("electron") as unknown;
     if (electron && typeof electron === "object" && "app" in electron) {
       const appObj = (electron as { app?: ElectronAppLike }).app;
-      if (appObj && typeof appObj.getPath === "function") {
+      if (appObj && typeof appObj === "object") {
         return appObj;
       }
     }

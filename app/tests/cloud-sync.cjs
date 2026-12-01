@@ -262,3 +262,36 @@ test("update installation is blocked while transfers are active", async () => {
     updater.stopAutoUpdater();
   } finally { Module._load = original; }
 });
+
+
+test("manual watched choices persist without inventing playback and resist current player updates", (t) => {
+  const root = fixture(t);
+  require(path.join(dist, "main/config")).getDataDir = () => root;
+  const events = require(path.join(dist, "main/sync-events"));
+  const cloud = require(path.join(dist, "main/cloud-sync"));
+  const sent = [];
+  events.setSyncSink((endpoint, payload) => sent.push({ endpoint, payload }));
+  t.after(() => events.setSyncSink(null));
+  const before = cloud.getHistory().length;
+  const marked = cloud.setMovieWatched("Unplayed.mkv", true);
+  assert.equal(marked.watched, true);
+  assert.equal(marked.playCount, 0);
+  assert.equal(marked.lastPlayedAt, undefined);
+  assert.equal(cloud.getHistory().length, before);
+  assert.equal(sent.at(-1).endpoint, "/api/progress/watched");
+  const session = cloud.recordPlayback("Manual.mkv", "Movie");
+  cloud.savePlaybackProgress("Manual.mkv", session, 400, 1000);
+  cloud.setMovieWatched("Manual.mkv", true);
+  cloud.savePlaybackProgress("Manual.mkv", session, 450, 1000);
+  assert.equal(cloud.getProgress("Manual.mkv").watched, true);
+  assert.equal(cloud.getProgress("Manual.mkv").positionSec, 400);
+  cloud.setMovieWatched("Manual.mkv", false);
+  assert.equal(cloud.getProgress("Manual.mkv").watched, false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, "watch-history.json"))).progress["Manual.mkv"].watched, false);
+  const count = sent.length;
+  cloud.setMovieWatched("@local/device/Test.mkv", true);
+  assert.equal(sent.length, count, "local movies stay on device");
+  events.setSyncSink(() => { throw new Error("queue failure"); });
+  assert.throws(() => cloud.setMovieWatched("Manual.mkv", true), /queue failure/);
+  assert.equal(cloud.getProgress("Manual.mkv").watched, false);
+});

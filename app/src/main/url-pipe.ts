@@ -1,4 +1,8 @@
-import type { Writable } from "node:stream";
+import { inspectVideoStream } from "./media-safety";
+import { Readable, type Writable } from "node:stream";
+import { lookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
+import { request } from "node:https";
 import type { SourceTransferStats } from "../shared/types";
 
 export const DEFAULT_RAM_BUFFER_BYTES = 256 * 1024 * 1024; // 256 MiB read-ahead
@@ -65,9 +69,76 @@ export function resolveStreamFilename(
   return extractFilenameFromUrl(finalUrl);
 }
 
+// Allow public destinations only, even when DNS returns mixed public/private answers.
+const blockedIPv4 = new BlockList();
+for (const [address, prefix] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16],
+  ["192.0.0.0", 24], ["192.0.2.0", 24], ["198.18.0.0", 15],
+  ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4],
+] as const) blockedIPv4.addSubnet(address, prefix);
+const publicIPv6 = new BlockList();
+publicIPv6.addSubnet("2000::", 3, "ipv6");
+const blockedIPv6 = new BlockList();
+// Special-purpose, documentation and transition ranges are not public destinations.
+blockedIPv6.addSubnet("2001::", 23, "ipv6");
+blockedIPv6.addSubnet("2001:db8::", 32, "ipv6");
+blockedIPv6.addSubnet("2002::", 16, "ipv6");
+blockedIPv6.addSubnet("3fff::", 20, "ipv6");
+
+function assertDownloadUrl(url: URL): void {
+  if (url.protocol !== "https:" || url.username || url.password) {
+    throw new Error("Downloads require an HTTPS URL without embedded credentials.");
+  }
+}
+
+type DownloadResponse = Pick<Response, "status" | "ok" | "headers"> & {
+  body: ReadableStream<Uint8Array>;
+};
+
+async function openPinnedResponse(url: URL, headers: Record<string, string>, signal: AbortSignal) {
+  assertDownloadUrl(url);
+  signal.throwIfAborted();
+  const hostname = url.hostname.replace(/^\[|\]$/g, "");
+  const family = isIP(hostname);
+  const addresses = family ? [{ address: hostname, family }] : await lookup(hostname, { all: true });
+  if (!addresses.length || addresses.some(({ address }) => {
+    const version = isIP(address);
+    if (version === 4) return blockedIPv4.check(address, "ipv4");
+    return version !== 6 || !publicIPv6.check(address, "ipv6") || blockedIPv6.check(address, "ipv6");
+  })) {
+    throw new Error("Download blocked: destination must resolve only to public IP addresses.");
+  }
+  signal.throwIfAborted();
+  const pinned = addresses[0];
+  // Preserve the URL for Host, SNI and certificate checks; replace only DNS.
+  // A fresh agent prevents socket reuse or another DNS lookup bypassing validation.
+  return new Promise<DownloadResponse>((resolve, reject) => {
+    const req = request(url, {
+      method: "GET", headers, signal, agent: false,
+      lookup: (_hostname, options, callback) => {
+        if (options.all) callback(null, [pinned]);
+        else callback(null, pinned.address, pinned.family);
+      },
+    }, (res) => {
+      const responseHeaders = new Headers();
+      for (let i = 0; i < res.rawHeaders.length; i += 2) {
+        responseHeaders.append(res.rawHeaders[i], res.rawHeaders[i + 1]);
+      }
+      const status = res.statusCode ?? 0;
+      resolve({
+        status, ok: status >= 200 && status < 300, headers: responseHeaders,
+        body: Readable.toWeb(res) as ReadableStream<Uint8Array>,
+      });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
 /**
- * Opens an HTTP(S) GET stream suitable for full-duplex RAM piping into `rclone rcat`.
- * Returns `null` when Content-Length or filename cannot be determined (caller falls back to `rclone copyurl`).
+ * Opens a public HTTPS GET stream suitable for full-duplex RAM piping into `rclone rcat`.
+ * Returns `null` when Content-Length or filename cannot be determined (caller must fail closed).
  */
 export async function openUrlForRamPipe(
   url: string,
@@ -75,6 +146,8 @@ export async function openUrlForRamPipe(
   cookie: string,
   signal: AbortSignal,
 ): Promise<OpenedUrlStream | null> {
+  const parsedUrl = new URL(url);
+  assertDownloadUrl(parsedUrl);
   const headers: Record<string, string> = {
     "Accept-Encoding": "identity",
     "User-Agent": "rclone/v1.76.0",
@@ -83,14 +156,21 @@ export async function openUrlForRamPipe(
     headers.Cookie = cookie;
   }
 
-  let res: Response;
+  let res: DownloadResponse;
+  let current = parsedUrl;
   try {
-    res = await fetch(url, {
-      method: "GET",
-      headers,
-      redirect: "follow",
-      signal,
-    });
+    for (let redirects = 0; ; redirects++) {
+      res = await openPinnedResponse(current, headers, signal);
+      if (![301, 302, 303, 307, 308].includes(res.status)) break;
+      const location = res.headers.get("location");
+      await res.body?.cancel();
+      if (!location || redirects >= 5) throw new Error("Too many download redirects.");
+      const next = new URL(location, current);
+      assertDownloadUrl(next);
+      // A host serving the movie must not receive another host's session cookie.
+      if (next.origin !== current.origin) delete headers.Cookie;
+      current = next;
+    }
   } catch {
     return null;
   }
@@ -117,7 +197,7 @@ export async function openUrlForRamPipe(
 
   const rawLength = res.headers.get("content-length");
   const contentLength = rawLength && /^\d+$/.test(rawLength.trim()) ? Number(rawLength.trim()) : 0;
-  const finalUrl = res.url || url;
+  const finalUrl = current.href;
   const filename = resolveStreamFilename(
     explicitFilename,
     res.headers.get("content-disposition"),
@@ -134,7 +214,7 @@ export async function openUrlForRamPipe(
   }
 
   return {
-    body: res.body,
+    body: await inspectVideoStream(res.body, filename),
     contentLength,
     filename,
     finalUrl,

@@ -110,6 +110,18 @@ export function savePlaybackProgress(relPath: string, sessionId: string, positio
   notify?.();
 }
 
+/** A manual choice supersedes updates from the current playback session. */
+export function setMovieWatched(relPath: string, watched: boolean): MovieProgress {
+  if (typeof watched !== "boolean") throw new Error("Invalid watched status.");
+  const old = progress[relPath];
+  queueSync("/api/progress/watched", { path: relPath, watched, updatedAt: new Date().toISOString(), device: os.hostname() });
+  latestSessions.delete(relPath);
+  progress[relPath] = { ...old, positionSec: old?.positionSec || 0, playCount: old?.playCount || 0, watched };
+  saveHistory();
+  notify?.();
+  return { ...progress[relPath] };
+}
+
 export function renamePlayback(oldPath: string, newPath: string): void {
   for (const [session, relPath] of sessionPaths) if (relPath === oldPath) sessionPaths.set(session, newPath);
   const active = latestSessions.get(oldPath);
@@ -126,7 +138,8 @@ export function startCloudSync(changed: () => void): void {
   const saved = read<{ progress: Record<string, MovieProgress>; history: WatchHistoryItem[] }>(dataFile("watch-history.json"), { progress: {}, history: [] });
   progress = saved.progress || {}; history = saved.history || [];
   try {
-    const candidates = [process.cwd(), path.dirname(process.execPath), process.env.PORTABLE_EXECUTABLE_DIR, REPO_ROOT, getDataDir()];
+    // Never read .gwatch-sync.json from untrusted process.cwd(); use trusted app/data directories only.
+    const candidates = [path.dirname(process.execPath), process.env.PORTABLE_EXECUTABLE_DIR, REPO_ROOT, getDataDir()];
     const config = Object.assign({}, ...candidates.filter((dir): dir is string => Boolean(dir)).map((dir) =>
       read<{ url?: string; token?: string }>(path.join(dir, ".gwatch-sync.json"), {})));
     const url = (process.env.GWATCH_SYNC_URL || config.url || "").trim().replace(/\/+$/, "");

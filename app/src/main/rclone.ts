@@ -5,6 +5,7 @@ import { recordStreamFailure } from "./playback-diagnostics";
 import { tracePlayback } from "./playback-trace";
 import { spawn, ChildProcess } from "child_process";
 import * as crypto from "crypto";
+import * as fs from "fs";
 import * as http from "http";
 import * as net from "net";
 import { queueSync } from "./sync-events";
@@ -19,6 +20,7 @@ import {
   DRIVE_REMOTE,
   REMOTE,
   STREAM_IDLE_GRACE_MS,
+  createRcloneEnv,
   encodeRemotePath,
   findFreePort,
   getDevPlaybackCacheDir,
@@ -82,6 +84,28 @@ interface ExecResult {
   timedOut: boolean;
 }
 
+function safeRcloneEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  if (typeof createRcloneEnv === "function") {
+    return createRcloneEnv(extra);
+  }
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (
+      upper === "GWATCH_SYNC_TOKEN" ||
+      upper === "GWATCH_GH_TOKEN" ||
+      upper === "GH_TOKEN" ||
+      upper === "TMDB_API_KEY" ||
+      upper.startsWith("GWATCH_")
+    ) {
+      continue;
+    }
+    env[key] = value;
+  }
+  return extra ? { ...env, ...extra } : env;
+}
+
 function runProcess(
   bin: string,
   args: string[],
@@ -96,6 +120,7 @@ function runProcess(
       proc = spawn(bin, args, {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
+        env: safeRcloneEnv(),
       });
     } catch (err) {
       reject(err);
@@ -270,7 +295,20 @@ function clearPlaybackTargets(): void {
   pathToToken.clear();
 }
 
+function isAllowedLoopbackHostHeader(hostHeader: string | undefined, port: number): boolean {
+  if (!port || typeof hostHeader !== "string") return false;
+  const normalized = hostHeader.trim().toLowerCase();
+  return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}`;
+}
+
 function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+  const boundPort = req.socket?.localPort || streamPort;
+  if (!isAllowedLoopbackHostHeader(req.headers.host, boundPort)) {
+    res.writeHead(403, { "Content-Type": "text/plain" });
+    res.end("Forbidden");
+    return;
+  }
+
   const method = (req.method || "GET").toUpperCase();
   if (method !== "GET" && method !== "HEAD") {
     res.writeHead(405, { Allow: "GET, HEAD", "Content-Type": "text/plain" });
@@ -572,6 +610,16 @@ export async function ensureStreamServer(
       }
 
       const cached = isDevPlayback();
+      let cacheDir = "";
+      if (cached) {
+        cacheDir = getDevPlaybackCacheDir();
+        if (process.platform !== "win32") {
+          fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+          fs.chmodSync(cacheDir, 0o700);
+        } else {
+          fs.mkdirSync(cacheDir, { recursive: true });
+        }
+      }
       const backendPort = await findFreePort(0);
       const backendAddr = `127.0.0.1:${backendPort}`;
       let rcdPort = backendPort;
@@ -599,7 +647,7 @@ export async function ensureStreamServer(
                 "--buffer-size", "16M", "--vfs-read-ahead", "0",
                 "--vfs-read-chunk-size", "64M", "--vfs-read-chunk-size-limit", "128M",
                 "--vfs-read-chunk-streams", "0", "--vfs-cache-mode", "full",
-                "--cache-dir", getDevPlaybackCacheDir(), "--vfs-cache-max-age", "24h",
+                "--cache-dir", cacheDir, "--vfs-cache-max-age", "24h",
                 "--vfs-cache-max-size", "10G"]
             : ["rcd", "--rc-serve", "--buffer-size", "128M"]),
           "--use-json-log",
@@ -611,13 +659,12 @@ export async function ensureStreamServer(
         {
           stdio: ["ignore", "ignore", "pipe"],
           windowsHide: true,
-          env: {
-            ...process.env,
+          env: safeRcloneEnv({
             RCLONE_RC_USER: rcUser,
             RCLONE_RC_PASS: rcPass,
             // rclone 1.70.3 ignores the newer option when supplied via the environment.
             ...(cached ? { RCLONE_USER: rcUser, RCLONE_PASS: rcPass, RCLONE_VFS_HANDLE_CACHING: "0" } : {}),
-          },
+          }),
         }
       );
       streamProc = proc;
@@ -1126,8 +1173,8 @@ export async function sampleStreamDriveReads(): Promise<void> {
   }
 }
 
-export async function fetchRcStats(rcAddr: string): Promise<JobStats | null> {
-  const data = await fetchRcCounters(rcAddr);
+export async function fetchRcStats(rcAddr: string, authorization?: string): Promise<JobStats | null> {
+  const data = await fetchRcCounters(rcAddr, authorization);
   if (!data) return null;
 
   const transferring = Array.isArray(data.transferring) ? data.transferring : [];

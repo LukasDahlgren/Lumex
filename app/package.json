@@ -12,12 +12,14 @@
     "build:renderer": "node scripts/copy-renderer.mjs",
     "build": "npm run build:ts && npm run build:renderer",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "fixture:video": "node scripts/generate-dev-video.mjs",
     "test:local": "npm run build:ts && node --test tests/local-library.cjs",
     "test:sync": "node tests/run-sync.mjs",
     "test:updater": "node tests/run-updater.mjs",
     "test:folders-ui": "node tests/run-folders-ui.mjs",
     "test:player": "node tests/run-player.mjs",
     "test:window-controls": "node tests/run-window-controls.mjs",
+    "test:safety": "npm run build:ts && node --test tests/media-safety.cjs tests/url-pipe.cjs tests/process-isolation.cjs tests/rclone-rc-auth.cjs tests/ipc-renderer-security.cjs",
     "test:stream": "npm run build:ts && node --test tests/direct-stream.cjs tests/stream-errors.cjs",
     "start": "electron .",
     "dev": "npm run build && electron . --dev-playback",
@@ -27,15 +29,16 @@
     "update": "node scripts/update.mjs",
     "update:win": "node scripts/update-win.mjs",
     "update:mac": "node scripts/update-mac.mjs",
-    "ship": "node scripts/ship.mjs"
+    "ship": "node scripts/ship.mjs",
+    "test:mac-player": "node scripts/run-native-mac-player.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
-    "electron": "^35.2.0",
-    "electron-builder": "^26.0.12",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.8.3"
   }
 }

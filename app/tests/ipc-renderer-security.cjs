@@ -1,0 +1,665 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const Module = require("node:module");
+const vm = require("node:vm");
+const { test } = require("node:test");
+const ts = require("typescript");
+
+const appRoot = path.resolve(__dirname, "..");
+
+function loadIpcModule(mocks) {
+  const filename = path.join(appRoot, "src/main/ipc.ts");
+  const source = fs.readFileSync(filename, "utf8");
+  const transpiled = ts.transpileModule(source, {
+    fileName: filename,
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+  }).outputText;
+
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  instance.require = (request) => {
+    if (request in mocks) return mocks[request];
+    if (request.startsWith(".")) return {};
+    return require(request);
+  };
+  instance._compile(transpiled, filename);
+  return instance.exports;
+}
+
+function createIpcFixture({ getMainWindow } = {}) {
+  const handlers = new Map();
+  const calls = [];
+  const mainFrame = { id: "main-frame" };
+  const mainWebContents = { mainFrame, send: (...args) => calls.push(["send", ...args]) };
+  const win = {
+    isDestroyed: () => false,
+    isFullScreen: () => false,
+    close: () => calls.push(["close"]),
+    minimize: () => calls.push(["minimize"]),
+    setFullScreen: (flag) => calls.push(["fullscreen", flag]),
+    webContents: mainWebContents,
+  };
+  const item = { Path: "Sci-Fi/Film.mkv", Name: "Film.mkv", Size: 1024, ModTime: "2026-01-01T00:00:00Z", MimeType: "video/x-matroska" };
+  const filePayload = { path: item.Path, name: item.Name, size: item.Size, modTime: item.ModTime, isVideo: true, cacheKey: "k", meta: { hdr: "SDR" }, override: null, archived: false, probing: false, posterKey: "pk", poster: null, posterPending: false };
+
+  const mocks = {
+    electron: {
+      app: { getVersion: () => "1.0.0", isPackaged: false },
+      clipboard: { writeText: (text) => calls.push(["clipboard", text]) },
+      dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+      ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+      shell: {
+        openPath: async () => { calls.push(["openPath"]); return ""; },
+        showItemInFolder: (p) => calls.push(["showInFolder", p]),
+        trashItem: async (p) => calls.push(["trashItem", p]),
+      },
+    },
+    "./config": {
+      DRIVE_REMOTE: "gdrive:",
+      REMOTE: "movies-crypt:",
+      TMDB_API_KEY: "",
+      VIDEO_EXTS: new Set([".mkv", ".mp4"]),
+      encodeRemotePath: (p) => p,
+      getDataDir: () => "/tmp/gwatch-test",
+      getResolvedBins: () => ({ rclone: "rclone", mpv: "mpv", ffprobe: null }),
+    },
+    "./dlna": {
+      getDlnaState: () => { calls.push(["getDlnaState"]); return { status: "stopped", name: "GWatch" }; },
+      startDlnaServer: () => calls.push(["startDlnaServer"]),
+      stopDlnaServer: () => calls.push(["stopDlnaServer"]),
+    },
+    "./drive-activity": {
+      getDriveActivity: () => { calls.push(["getDriveActivity"]); return { readPerSecond: 0, uploadPerSecond: 0, read24h: 0, upload24h: 0 }; },
+    },
+    "./updater": {
+      checkForUpdates: async () => { calls.push(["checkForUpdates"]); return { status: "idle", currentVersion: "1.0.0" }; },
+      downloadUpdate: async () => { calls.push(["downloadUpdate"]); return { ok: true }; },
+      getUpdateState: () => { calls.push(["getUpdateState"]); return { status: "idle", currentVersion: "1.0.0" }; },
+      installUpdate: async () => { calls.push(["installUpdate"]); return { ok: true }; },
+      openReleasePage: async () => { calls.push(["openReleasePage"]); return { ok: true }; },
+    },
+    "./jobs": {
+      cancelJob: async (id) => { calls.push(["cancelJob", id]); return { ok: true }; },
+      dismissJob: (id) => { calls.push(["dismissJob", id]); return { ok: true }; },
+      enqueueCopyUrlJob: (req) => { calls.push(["enqueueCopyUrlJob", req]); return "job-1"; },
+      enqueueUploadFilesJobs: (req) => { calls.push(["enqueueUploadFilesJobs", req]); return ["job-2"]; },
+      getMergedJobs: async () => { calls.push(["getMergedJobs"]); return {}; },
+      setJobPaused: async (id, paused) => { calls.push(["setJobPaused", id, paused]); return { ok: true }; },
+      triggerJobQueue: () => calls.push(["triggerJobQueue"]),
+    },
+    "./media": {
+      buildLibraryFilePayload: () => ({ file: { ...filePayload }, posterPending: false }),
+      getPendingPosterCount: () => 0,
+      getPendingProbeCount: () => 0,
+      resolveDisplay: () => ({ title: "Film", year: "2026" }),
+      resolveMoviePoster: () => ({ posterKey: "pk", poster: null, posterPending: false }),
+      scheduleLocalProbe: () => {},
+      scheduleProbe: () => {},
+      searchPosters: async () => [],
+    },
+    "./media-safety": {
+      assertMediaSource: async (url, name) => calls.push(["assertMediaSource", url, name]),
+    },
+    "./playback-trace": { tracePlayback: () => {} },
+    "./hdr-prompt": { showHdrPrompt: async () => 0 },
+    "./hdr": { prepareHdrPlayback: async () => true },
+    "./native-mac-player": { usesNativeMacPlayer: () => false },
+    "./player": {
+      launchPlayer: async (url, relPath, title) => {
+        calls.push(["launchPlayer", url, relPath, title]);
+        return { ok: true };
+      },
+      getActivePlayback: () => { calls.push(["getActivePlayback"]); return []; },
+      controlPlayback: async () => { calls.push(["controlPlayback"]); return { ok: true }; },
+      renameActivePlayback: () => {},
+    },
+    "./cloud-sync": {
+      deletePlayback: () => {},
+      getHistory: () => [],
+      getPreferences: () => { calls.push(["getPreferences"]); return { layout: "grid" }; },
+      getProgress: () => null,
+      getSyncStatus: () => ({ enabled: false, connected: false, pending: 0, lastSyncAt: null, error: null }),
+      renamePlayback: () => {},
+      setMovieWatched: (p, w) => { calls.push(["setMovieWatched", p, w]); return { positionSec: 0, watched: w, playCount: 0 }; },
+      setPreferences: (patch) => { calls.push(["setPreferences", patch]); return patch; },
+      syncNow: async () => calls.push(["syncNow"]),
+    },
+    "./folders": {
+      createFolder: (name) => { calls.push(["createFolder", name]); return "folder-1"; },
+      deleteFolder: (id) => calls.push(["deleteFolder", id]),
+      getFolders: () => ({}),
+      renameFolder: (id, name) => calls.push(["renameFolder", id, name]),
+      setFolderMembership: (id, p, inc) => calls.push(["setFolderMembership", id, p, inc]),
+    },
+    "./rclone": {
+      deleteRemoteMovie: async (p) => { calls.push(["deleteRemoteMovie", p]); return { ok: true }; },
+      ensureStreamServer: async (p) => {
+        calls.push(["ensureStreamServer", p]);
+        return {
+          ok: true,
+          streamBase: "http://127.0.0.1:41234",
+          url: `http://127.0.0.1:41234/stream/opaque-secret-token/${p || ""}`,
+        };
+      },
+      fetchDriveSpace: async () => ({ free: 1000 }),
+      getStreamPort: () => 41234,
+      isStreamServerRunning: () => true,
+      renameRemoteMovie: async (oldPath, newName) => {
+        calls.push(["renameRemoteMovie", oldPath, newName]);
+        return { ok: true, targetPath: newName, targetName: newName };
+      },
+      syncLibraryFromDrive: async () => { calls.push(["syncLibraryFromDrive"]); return { files: [item], syncedAt: "now", space: null }; },
+    },
+    "./store": {
+      getCachedSpace: () => ({ free: 1000 }),
+      getLibrarySnapshot: () => ({ files: [item], syncedAt: "now", space: null }),
+      getLocalLibraryEntry: () => null,
+      getLocalLibraryItemsWithStatus: () => [],
+      getMetaCache: () => ({}),
+      getPosterCache: () => ({}),
+      migrateMetaCachePath: () => {},
+      removeLibraryItem: (p) => { calls.push(["removeLibraryItem", p]); return true; },
+      removeLocalLibraryItem: () => false,
+      removeMetaCachePath: () => {},
+      removeOverridePath: () => {},
+      renameLocalLibraryItem: () => null,
+      renameOverridePath: () => {},
+      setMovieArchived: (p, archived) => { calls.push(["setMovieArchived", p, archived]); return { archived }; },
+      updateOverride: (_p, fn) => fn({}),
+      upsertLocalLibraryItem: () => null,
+    },
+  };
+
+  const ipc = loadIpcModule(mocks);
+  ipc.registerIpcHandlers(getMainWindow || (() => win), () => calls.push(["requestQuit"]));
+  return { handlers, calls, win, mainWebContents, mainFrame, item };
+}
+
+test("IPC handlers reject foreign event.sender and non-main senderFrame across all channels", async () => {
+  const { handlers, calls, mainWebContents, mainFrame } = createIpcFixture();
+  assert.ok(handlers.size >= 40, `Expected all IPC handlers registered, got ${handlers.size}`);
+
+  const foreignEvent = { sender: { id: "foreign-webContents", send: () => {} }, senderFrame: mainFrame };
+  const subframeEvent = { sender: mainWebContents, senderFrame: { id: "subframe" } };
+
+  for (const [channel, handler] of handlers.entries()) {
+    await assert.rejects(
+      () => handler(foreignEvent),
+      /Untrusted IPC sender/,
+      `${channel} must reject foreign event.sender`,
+    );
+    await assert.rejects(
+      () => handler(subframeEvent),
+      /Untrusted IPC sender/,
+      `${channel} must reject non-main event.senderFrame`,
+    );
+    await assert.rejects(
+      () => handler(null),
+      /Untrusted IPC sender/,
+      `${channel} must reject missing event`,
+    );
+  }
+  assert.deepEqual(calls, [], "No underlying IPC handler logic should execute for untrusted senders");
+
+  // Legitimate sender + mainFrame is allowed
+  const trustedEvent = { sender: mainWebContents, senderFrame: mainFrame };
+  const library = await handlers.get("gwatch:getLibrary")(trustedEvent);
+  assert.equal(library.files.length, 1);
+  assert.deepEqual(await handlers.get("gwatch:getPreferences")(trustedEvent), { layout: "grid" });
+
+  // Legitimate sender without senderFrame property is also allowed
+  const senderOnlyEvent = { sender: mainWebContents };
+  assert.equal((await handlers.get("gwatch:getLibrary")(senderOnlyEvent)).files.length, 1);
+});
+
+test("IPC handlers preserve test compatibility when mainWindow is null or lacks webContents", async () => {
+  const nullWin = createIpcFixture({ getMainWindow: () => null });
+  assert.equal((await nullWin.handlers.get("gwatch:getLibrary")(null)).files.length, 1);
+
+  const mockWin = createIpcFixture({ getMainWindow: () => ({ isDestroyed: () => false }) });
+  assert.equal((await mockWin.handlers.get("gwatch:getLibrary")({ sender: { send: () => {} } })).files.length, 1);
+});
+
+test("gwatch:playMovie omits the opaque stream token URL from the IPC response while passing it to launchPlayer", async () => {
+  const { handlers, calls, mainWebContents, mainFrame, item } = createIpcFixture();
+  const trustedEvent = { sender: mainWebContents, senderFrame: mainFrame };
+
+  const res = await handlers.get("gwatch:playMovie")(trustedEvent, item.Path);
+  assert.equal(res.ok, true);
+  assert.equal(res.streamBase, "http://127.0.0.1:41234");
+  assert.equal(res.url, undefined, "playMovie must not expose the live stream token URL to the renderer");
+  assert.ok(!JSON.stringify(res).includes("opaque-secret-token"));
+
+  const launched = calls.find(([name]) => name === "launchPlayer");
+  assert.ok(launched, "launchPlayer should be invoked");
+  assert.equal(launched[1], `http://127.0.0.1:41234/stream/opaque-secret-token/${item.Path}`);
+});
+
+test("IPC path, destination, filename, and non-string/NUL-byte sanitization blocks traversal and unsafe inputs", async () => {
+  const { handlers, calls, mainWebContents, mainFrame, item } = createIpcFixture();
+  const trusted = { sender: mainWebContents, senderFrame: mainFrame };
+
+  const badPaths = [
+    "../secret.mkv",
+    "a/../../secret.mkv",
+    "a\\..\\secret.mkv",
+    "Movie\0.mkv",
+    "a//b.mkv",
+    "a/",
+    ".",
+    "..",
+    123,
+    {},
+    ["Sci-Fi/Film.mkv"],
+    null,
+    undefined,
+  ];
+
+  for (const bad of badPaths) {
+    assert.equal((await handlers.get("gwatch:playMovie")(trusted, bad)).ok, false, `playMovie should reject ${String(bad)}`);
+    assert.equal((await handlers.get("gwatch:deleteMovie")(trusted, bad)).ok, false, `deleteMovie should reject ${String(bad)}`);
+    assert.equal((await handlers.get("gwatch:archiveMovie")(trusted, bad, true)).ok, false, `archiveMovie should reject ${String(bad)}`);
+    assert.equal((await handlers.get("gwatch:removeFromCache")(trusted, bad)).ok, false, `removeFromCache should reject ${String(bad)}`);
+    assert.equal((await handlers.get("gwatch:renameMovie")(trusted, { path: bad, displayTitle: "X" })).ok, false, `renameMovie should reject ${String(bad)}`);
+    assert.equal((await handlers.get("gwatch:setMovieWatched")(trusted, bad, true)).ok, false, `setMovieWatched should reject ${String(bad)}`);
+    assert.equal((await handlers.get("gwatch:setFolderMembership")(trusted, "f1", bad, true)).ok, false, `setFolderMembership should reject ${String(bad)}`);
+  }
+
+  // ensureStream allows undefined/null/empty, but rejects traversal, NUL, and non-string
+  for (const bad of ["../escape.mkv", "a\0b.mkv", 42, {}, ["Film.mkv"]]) {
+    assert.equal((await handlers.get("gwatch:ensureStream")(trusted, bad)).ok, false, `ensureStream should reject ${String(bad)}`);
+  }
+
+  // copyUrl dest / filename / url / cookie validation
+  for (const badDest of ["../escape", "sub/../../x", "sub\0dir", 123, ["sub"], {}]) {
+    assert.equal(
+      (await handlers.get("gwatch:copyUrl")(trusted, { url: "https://example.com/a.mkv", dest: badDest })).ok,
+      false,
+      `copyUrl should reject dest ${String(badDest)}`,
+    );
+  }
+  for (const badName of ["../evil.mkv", "a/b.mkv", "a\\b.mkv", "evil\0.mkv", "..", ".", 123, {}]) {
+    assert.equal(
+      (await handlers.get("gwatch:copyUrl")(trusted, { url: "https://example.com/a.mkv", filename: badName })).ok,
+      false,
+      `copyUrl should reject filename ${String(badName)}`,
+    );
+  }
+  assert.equal((await handlers.get("gwatch:copyUrl")(trusted, { url: "javascript:alert(1)" })).ok, false);
+  assert.equal((await handlers.get("gwatch:copyUrl")(trusted, { url: "https://example.com/a.mkv", cookie: 123 })).ok, false);
+
+  // uploadFiles & addLocalMovies & showInFolder reject non-string and NUL bytes
+  assert.equal((await handlers.get("gwatch:uploadFiles")(trusted, { paths: ["valid.mkv", "bad\0.mkv"] })).ok, false);
+  assert.equal((await handlers.get("gwatch:uploadFiles")(trusted, { paths: [123] })).ok, false);
+  assert.equal((await handlers.get("gwatch:uploadFiles")(trusted, { paths: ["valid.mkv"], dest: "../escape" })).ok, false);
+  assert.equal((await handlers.get("gwatch:addLocalMovies")(trusted, { paths: ["bad\0.mkv"] })).ok, false);
+  assert.equal((await handlers.get("gwatch:addLocalMovies")(trusted, { paths: [{}] })).ok, false);
+  assert.equal((await handlers.get("gwatch:showInFolder")(trusted, "bad\0path")).ok, false);
+  assert.equal((await handlers.get("gwatch:showInFolder")(trusted, 123)).ok, false);
+
+  // renameMovie rejects unsafe posterUrl schemes and non-string newName
+  for (const badPoster of ["javascript:alert(1)", "data:text/html,<script>", "file:///etc/passwd", "https://example.com/\0a.jpg", 123]) {
+    assert.equal(
+      (await handlers.get("gwatch:renameMovie")(trusted, { path: item.Path, posterUrl: badPoster })).ok,
+      false,
+      `renameMovie should reject posterUrl ${String(badPoster)}`,
+    );
+  }
+  assert.equal((await handlers.get("gwatch:renameMovie")(trusted, { path: item.Path, newName: 123 })).ok, false);
+  assert.equal((await handlers.get("gwatch:renameMovie")(trusted, { path: item.Path, newName: "../evil.mkv" })).ok, false);
+
+  // Valid copyUrl with clean optional subdir succeeds
+  const validCopy = await handlers.get("gwatch:copyUrl")(trusted, {
+    url: "https://example.com/movie.mkv",
+    filename: "Movie.mkv",
+    dest: "4K/Sci-Fi",
+    cookie: "sid=abc",
+  });
+  assert.equal(validCopy.ok, true);
+  const copyCall = calls.find(([name]) => name === "enqueueCopyUrlJob");
+  assert.deepEqual(copyCall[1], {
+    url: "https://example.com/movie.mkv",
+    filename: "Movie.mkv",
+    dest: "4K/Sci-Fi",
+    cookie: "sid=abc",
+  });
+});
+
+function createRendererFixture(bridgeOverrides = {}) {
+  const html = fs.readFileSync(path.join(appRoot, "src/renderer/index.html"), "utf8");
+  const nodes = new Map();
+  const createdDialogs = [];
+
+  const makeNode = (tagName = "DIV") => {
+    const classes = new Set();
+    const listeners = new Map();
+    const node = {
+      tagName,
+      value: "",
+      checked: false,
+      hidden: false,
+      disabled: false,
+      open: false,
+      title: "",
+      placeholder: "",
+      textContent: "",
+      innerHTML: "",
+      style: {},
+      dataset: {},
+      children: [],
+      childNodes: [],
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
+        contains: (n) => classes.has(n),
+        toggle: (n, on = !classes.has(n)) => (on ? classes.add(n) : classes.delete(n)),
+      },
+      addEventListener: (name, fn) => {
+        if (!listeners.has(name)) listeners.set(name, []);
+        listeners.get(name).push(fn);
+      },
+      dispatch: async (name, event = {}) => {
+        for (const fn of listeners.get(name) || []) {
+          await fn(event);
+        }
+      },
+      setAttribute() {},
+      removeAttribute() {},
+      toggleAttribute() {},
+      focus() {},
+      select() {},
+      showModal() { node.open = true; },
+      close() { node.open = false; },
+      remove() {},
+      insertAdjacentHTML(_pos, markup) { node.innerHTML += markup; },
+      querySelector: () => makeNode("BUTTON"),
+      querySelectorAll: () => [],
+      contains: () => false,
+    };
+    return node;
+  };
+
+  for (const match of html.matchAll(/id="([^"]+)"/g)) {
+    nodes.set(match[1], makeNode());
+  }
+
+  const generic = makeNode();
+  const bridge = {
+    getLibrary: async () => ({ files: [], hasMpv: true }),
+    getSpace: async () => ({}),
+    getJobs: async () => ({}),
+    getActivePlayback: async () => [],
+    getCloudState: async () => ({ preferences: {}, folders: {}, progress: {}, history: [], sync: { enabled: false, connected: false, pending: 0 } }),
+    searchPosters: async () => ({ results: [] }),
+    copyUrl: async () => ({ ok: true, jobId: "j1" }),
+    ...bridgeOverrides,
+  };
+
+  const context = vm.createContext({
+    navigator: { userAgent: "Macintosh" },
+    document: {
+      body: { ...generic, appendChild: (el) => createdDialogs.push(el) },
+      visibilityState: "visible",
+      addEventListener() {},
+      createElement: (tag) => {
+        const el = makeNode(tag.toUpperCase());
+        if (tag === "template") {
+          el.content = { get firstElementChild() { return makeNode("DIV"); } };
+        }
+        return el;
+      },
+      getElementById: (id) => {
+        assert.ok(nodes.has(id), `Missing HTML element: ${id}`);
+        return nodes.get(id);
+      },
+      querySelector: () => generic,
+      querySelectorAll: () => [],
+    },
+    localStorage: { getItem: () => null, setItem() {} },
+    setTimeout: () => 0,
+    clearTimeout() {},
+    queueMicrotask,
+    URL,
+    window: {
+      gwatch: bridge,
+      addEventListener() {},
+      alert() {},
+    },
+  });
+
+  const source = fs.readFileSync(path.join(appRoot, "src/renderer/app.js"), "utf8");
+  vm.runInContext(
+    source.slice(0, source.indexOf("/* Boot */")) + `
+      window.testApi = {
+        loadLibrary,
+        renderMovies,
+        renderFolders,
+        renderEditPosterPreview,
+        searchPostersForModal,
+        renderMiniPlayer,
+        renderJobBody,
+        renderTransferThumbnail,
+        updateTransferRates,
+        openMovieDetails,
+        setViewMode,
+        setState: (s) => {
+          if ("movieFolders" in s) movieFolders = s.movieFolders;
+          if ("allMovies" in s) allMovies = s.allMovies;
+          if ("activePlayback" in s) activePlayback = s.activePlayback;
+        },
+        safeImageUrl,
+      };
+    })();`,
+    context,
+  );
+
+  return { nodes, api: context.window.testApi, createdDialogs };
+}
+
+test("renderer clears cookieInput immediately upon URL copy submit on success, error, and rejection", async () => {
+  const received = [];
+  let cookieDuringRequest = null;
+  let nextResponse = async (payload) => {
+    cookieDuringRequest = nodes.get("cookieInput").value;
+    received.push(payload);
+    return { ok: true, jobId: "job-1" };
+  };
+
+  const { nodes } = createRendererFixture({
+    copyUrl: (payload) => nextResponse(payload),
+  });
+
+  // Case 1: Successful submission
+  nodes.get("urlInput").value = "https://cdn.example.com/movie.mkv";
+  nodes.get("nameInput").value = "Movie.mkv";
+  nodes.get("cookieInput").value = "session=secret-token-1";
+  await nodes.get("startCopyBtn").dispatch("click");
+  assert.equal(received.length, 1);
+  assert.equal(received[0].cookie, "session=secret-token-1");
+  assert.equal(cookieDuringRequest, "", "cookieInput must be cleared before awaiting IPC completion");
+  assert.equal(nodes.get("cookieInput").value, "", "cookieInput must stay cleared after success");
+
+  // Case 2: Failed response ({ ok: false })
+  nextResponse = async (payload) => {
+    received.push(payload);
+    return { ok: false, error: "Rejected" };
+  };
+  nodes.get("urlInput").value = "https://cdn.example.com/movie2.mkv";
+  nodes.get("cookieInput").value = "session=secret-token-2";
+  await nodes.get("startCopyBtn").dispatch("click");
+  assert.equal(received.length, 2);
+  assert.equal(received[1].cookie, "session=secret-token-2");
+  assert.equal(nodes.get("cookieInput").value, "", "cookieInput must be cleared even when copyUrl returns ok:false");
+
+  // Case 3: Thrown IPC error
+  nextResponse = async (payload) => {
+    received.push(payload);
+    throw new Error("IPC boom");
+  };
+  nodes.get("urlInput").value = "https://cdn.example.com/movie3.mkv";
+  nodes.get("cookieInput").value = "session=secret-token-3";
+  await nodes.get("startCopyBtn").dispatch("click");
+  assert.equal(received.length, 3);
+  assert.equal(nodes.get("cookieInput").value, "", "cookieInput must be cleared even when copyUrl throws");
+});
+
+test("renderer escapes XSS payloads and rejects unsafe poster URL schemes across all DOM sinks", async () => {
+  const xssTag = `<img src=x onerror=alert(1)>`;
+  const xssAttr = `" onmouseover="alert(1)`;
+  const evilMovie = {
+    path: `dir/${xssTag}/${xssAttr}.mkv`,
+    name: `${xssTag}${xssAttr}.mkv`,
+    title: `${xssTag}${xssAttr}`,
+    size: 123456,
+    modTime: `<script>alert(1)</script>`,
+    isVideo: true,
+    source: "drive",
+    poster: `javascript:alert(1)`,
+    posterPending: false,
+    meta: {
+      resolution: `4K${xssTag}`,
+      hdr: `HDR10${xssAttr}`,
+      audio: `Atmos${xssTag}`,
+      vcodec: `HEVC${xssAttr}`,
+      duration: `NaN${xssTag}`,
+    },
+    progress: {
+      positionSec: 1,
+      watched: false,
+      lastPlayedAt: `${xssAttr}`,
+    },
+  };
+  const validPosterMovie = {
+    path: "Good.mkv",
+    name: "Good.mkv",
+    size: 5000,
+    modTime: "2026-01-01T00:00:00Z",
+    isVideo: true,
+    source: "drive",
+    poster: "https://image.tmdb.org/t/p/w500/good.jpg",
+    posterPending: false,
+    meta: { resolution: "4K", hdr: "SDR" },
+  };
+  const dataPosterMovie = {
+    ...validPosterMovie,
+    path: "Data.mkv",
+    name: "Data.mkv",
+    poster: "data:text/html,<script>alert(1)</script>",
+  };
+
+  const { nodes, api, createdDialogs } = createRendererFixture({
+    getLibrary: async () => ({
+      files: [evilMovie, validPosterMovie, dataPosterMovie],
+      hasMpv: true,
+      streamBase: "http://127.0.0.1:41234",
+    }),
+    searchPosters: async () => ({
+      results: [
+        { posterUrl: "javascript:alert(1)", thumb: "javascript:alert(2)", title: xssTag, year: "2026", source: xssAttr },
+        { posterUrl: "data:image/svg+xml,<svg onload=alert(1)>", title: "Data", year: "2026", source: "bad" },
+        { posterUrl: "file:///etc/passwd", title: "File", year: "2026", source: "bad" },
+        { posterUrl: "https://image.tmdb.org/t/p/w500/safe.jpg", thumb: "javascript:alert(3)", title: `Safe ${xssTag}`, year: "2026", source: xssAttr },
+      ],
+    }),
+  });
+
+  // safeImageUrl unit checks
+  assert.equal(api.safeImageUrl("https://image.tmdb.org/a.jpg"), "https://image.tmdb.org/a.jpg");
+  assert.equal(api.safeImageUrl("http://example.com/a.jpg"), "http://example.com/a.jpg");
+  assert.equal(api.safeImageUrl("javascript:alert(1)"), "");
+  assert.equal(api.safeImageUrl("  JAVASCRIPT:alert(1)"), "");
+  assert.equal(api.safeImageUrl("data:text/html,<script>alert(1)</script>"), "");
+  assert.equal(api.safeImageUrl("file:///etc/passwd"), "");
+
+  // Folders with XSS in both folder ID and folder name
+  api.setState({
+    movieFolders: {
+      [`id${xssAttr}`]: { name: `${xssTag} ${xssAttr}`, paths: [evilMovie.path] },
+    },
+  });
+
+  // Load library (grid view)
+  await api.loadLibrary(false);
+  const gridHtml = nodes.get("movieList").innerHTML;
+  const folderNavHtml = nodes.get("folderNav").innerHTML;
+
+  // Also test list view
+  api.setViewMode("list", true, false);
+  const listHtml = nodes.get("movieList").innerHTML;
+
+  // Test poster search modal
+  nodes.get("editTitleInput").value = xssTag;
+  await api.searchPostersForModal();
+  const pickerHtml = nodes.get("posterPickerGrid").innerHTML;
+
+  // Test edit poster preview with javascript: and https:
+  api.renderEditPosterPreview("javascript:alert(1)");
+  const badPreviewHtml = nodes.get("editPosterPreview").innerHTML;
+  api.renderEditPosterPreview("https://image.tmdb.org/t/p/w500/preview.jpg");
+  const goodPreviewHtml = nodes.get("editPosterPreview").innerHTML;
+
+  // Test mini-player with javascript: poster
+  api.setState({
+    activePlayback: [{ id: "p1", path: evilMovie.path, title: xssTag, status: "playing", positionSec: 10, durationSec: 100 }],
+  });
+  api.renderMiniPlayer();
+  const miniPosterHtml = nodes.get("miniPlayerPoster").innerHTML;
+
+  // Test transfer job body, thumbnail, and rates with malicious fields
+  const evilJob = {
+    id: `job${xssAttr}`,
+    status: "running",
+    external: true,
+    pid: `999${xssTag}`,
+    filename: evilMovie.name,
+    log: xssTag,
+    stats: { bytes: 10, totalBytes: 100, percentage: 10, speed: 5, totalSpeed: 5, errors: `1${xssTag}` },
+  };
+  const jobBodyHtml = api.renderJobBody(evilJob);
+  const doneJobHtml = api.renderJobBody({ id: "done1", status: "done", filename: evilMovie.name });
+  const thumbHtml = api.renderTransferThumbnail(evilJob);
+  api.updateTransferRates([evilJob, { ...evilJob, id: "j2" }]);
+  const ratesHtml = nodes.get("transferRates").innerHTML;
+
+  // Test openMovieDetails dialog
+  api.openMovieDetails(evilMovie);
+  const detailsHtml = createdDialogs.at(-1).innerHTML;
+
+  const allRendered = [
+    ["grid", gridHtml],
+    ["list", listHtml],
+    ["folderNav", folderNavHtml],
+    ["posterPicker", pickerHtml],
+    ["badPreview", badPreviewHtml],
+    ["miniPoster", miniPosterHtml],
+    ["jobBody", jobBodyHtml],
+    ["doneJob", doneJobHtml],
+    ["thumb", thumbHtml],
+    ["rates", ratesHtml],
+    ["details", detailsHtml],
+  ];
+
+  for (const [label, markup] of allRendered) {
+    assert.ok(!markup.includes("<img src=x onerror"), `${label} leaked unescaped <img> tag: ${markup}`);
+    assert.ok(!markup.includes("<script>"), `${label} leaked unescaped <script> tag: ${markup}`);
+    assert.ok(!markup.includes("<svg onload"), `${label} leaked unescaped <svg onload> tag: ${markup}`);
+    assert.ok(!/" onmouseover="/.test(markup), `${label} leaked unescaped attribute breakout: ${markup}`);
+    assert.ok(!/src="javascript:/i.test(markup), `${label} allowed javascript: in img src: ${markup}`);
+    assert.ok(!/src="data:/i.test(markup), `${label} allowed data: in img src: ${markup}`);
+    assert.ok(!/src="file:/i.test(markup), `${label} allowed file: in img src: ${markup}`);
+    assert.ok(!/data-url="javascript:/i.test(markup), `${label} allowed javascript: in data-url: ${markup}`);
+  }
+
+  // Legitimate https:// posters are still rendered properly
+  assert.ok(gridHtml.includes('src="https://image.tmdb.org/t/p/w500/good.jpg"'), "Valid https poster should render in grid");
+  assert.ok(listHtml.includes('src="https://image.tmdb.org/t/p/w500/good.jpg"'), "Valid https poster should render in list");
+  assert.ok(pickerHtml.includes('src="https://image.tmdb.org/t/p/w500/safe.jpg"'), "Valid https poster should fall back from unsafe thumb in picker");
+  assert.ok(goodPreviewHtml.includes('src="https://image.tmdb.org/t/p/w500/preview.jpg"'), "Valid https poster should render in edit preview");
+  assert.ok(!badPreviewHtml.includes("<img"), "javascript: poster preview must fall back to icon");
+  assert.ok(!miniPosterHtml.includes("<img"), "javascript: mini-player poster must fall back to icon");
+});

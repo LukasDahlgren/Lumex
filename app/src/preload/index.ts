@@ -24,6 +24,7 @@ const api: GWatchBridge = {
     ipcRenderer.on("gwatch:dlna-state", handler);
     return () => ipcRenderer.removeListener("gwatch:dlna-state", handler);
   },
+  setMovieWatched: (path, watched) => ipcRenderer.invoke("gwatch:setMovieWatched", path, watched),
   createFolder: (name) => ipcRenderer.invoke("gwatch:createFolder", name),
   renameFolder: (id, name) => ipcRenderer.invoke("gwatch:renameFolder", id, name),
   deleteFolder: (id) => ipcRenderer.invoke("gwatch:deleteFolder", id),

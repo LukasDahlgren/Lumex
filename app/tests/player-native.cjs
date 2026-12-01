@@ -32,7 +32,13 @@ test("native mpv starts on demand, resumes and reports EOF", {
   const mocks = {
     child_process: { spawn: (bin, args, options) => {
       // Exercise the real binary and IPC, while avoiding a window, sound or user configuration.
-      const proc = spawn(bin, ["--no-config", "--vo=null", "--ao=null", "--pause=yes", ...args], options);
+      let testArgs;
+      if (bin === "/usr/bin/sandbox-exec" && args[0] === "-p") {
+        testArgs = [args[0], args[1], args[2], "--no-config", "--vo=null", "--ao=null", "--pause=yes", ...args.slice(3)];
+      } else {
+        testArgs = ["--no-config", "--vo=null", "--ao=null", "--pause=yes", ...args];
+      }
+      const proc = spawn(bin, testArgs, options);
       processes.push({ proc, socketPath: args.find((arg) => arg.startsWith("--input-ipc-server=")).slice("--input-ipc-server=".length) });
       return proc;
     } },

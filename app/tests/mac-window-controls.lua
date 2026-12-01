@@ -5,6 +5,7 @@ local command, minimized
 local y = 26
 local width, height = 1280, 720
 local mouse_areas, section_flags = {}, {}
+local now, periodic = 0, {}
 local events, props = {}, { ["sub-hdr-peak"]=65, ["image-subs-hdr-peak"]=65, ["sub-color"]="#FFC7C7C7", ["sub-scale"]=1, ["video-params/gamma"]="pq" }
 package.loaded["mp.utils"] = { parse_json=function() return {} end }
 local noop = function() end
@@ -29,7 +30,8 @@ local mp = setmetatable({
  register_event = function(n,cb) events[n]=cb end,
  set_property_bool = function(n,v) minimized=n=='window-minimized' and v; props[n]=v end,
  add_timeout = function() return {kill=noop,resume=noop} end,
- add_periodic_timer = function() return {kill=noop,resume=noop} end,
+ get_time = function() return now end,
+ add_periodic_timer = function(_, callback) periodic[#periodic+1]=callback; return {kill=noop,resume=noop} end,
 }, {__index=function() return noop end})
 package.loaded.mp=mp
 dofile('src/mpv/gwatch-controls.lua')
@@ -37,20 +39,15 @@ assert(props['sub-hdr-peak']==1000, 'reserve HDR headroom for subtitles')
 assert(props['sub-color']=='#FF7C7C7C', '100% subtitles reach 203 nits despite old dim configuration')
 assert(props['image-subs-hdr-peak']==203)
 observers.fullscreen()
-assert(overlays[3].data~='', 'buttons visible while controls hidden')
-local function click(at)
- x=at; bindings['gwatch-title-bar'][1][3](); bindings['gwatch-title-bar'][1][2]()
-end
-click(23); assert(command=='quit')
-click(46); assert(minimized)
-click(69); assert(command=='cycle:fullscreen')
+assert(overlays[3].data=='', 'macOS captions are drawn by AppKit')
+assert(not enabled['gwatch-title-bar'], 'Lua must not intercept native caption clicks')
 fullscreen=true; observers.fullscreen()
-assert(overlays[3].data=='' and not enabled['gwatch-title-bar'])
+assert(overlays[3].data=='' and not enabled['gwatch-video'])
 fullscreen=false; observers.fullscreen()
-assert(overlays[3].data~='' and enabled['gwatch-title-bar'])
+assert(overlays[3].data=='' and enabled['gwatch-video'])
 idle=true; observers['idle-active']()
-assert(overlays[3].data=='' and not enabled['gwatch-title-bar'])
-print('Mac window controls passed')
+assert(overlays[3].data=='' and not enabled['gwatch-video'])
+print('Native Mac window controls passed')
 
 -- Open the subtitle picker and operate its independent brightness/size buttons.
 idle=false
@@ -92,16 +89,23 @@ assert(props['sub-hdr-peak']==1000, 'UI remains independent at subtitle limits')
 -- At HDR maximum, text reaches the reserved peak while UI colors stay fixed.
 props['video-params/gamma']='pq'
 observers['video-params/gamma']()
-local ui_color = overlays[3].data
+local function ui_foreground()
+ now=now+1; periodic[1]() -- Advance the real control fade before checking colors.
+ for color in overlays[1].data:gmatch('\\1c&H(%x+)&') do
+  if color ~= '000000' then return color end
+ end
+end
+local ui_color = ui_foreground()
+assert(ui_color, 'transport UI has a color')
 for _ = 1, 60 do ui_click(plus_x*scale,brightness_y*scale) end
 assert(props['sub-color']=='#FFFFFFFF', 'HDR max text reaches 1000 nits')
 assert(props['image-subs-hdr-peak']==1000, 'HDR max bitmap reaches 1000 nits')
-assert(overlays[3].data==ui_color, 'UI colors unchanged by subtitle brightness')
+assert(ui_foreground()==ui_color, 'UI colors unchanged by subtitle brightness')
 props['video-params/gamma']='bt.1886'; observers['video-params/gamma']()
-assert(overlays[3].data~=ui_color, 'HDR UI compensation is removed for SDR')
+assert(ui_foreground()~=ui_color, 'HDR UI compensation is removed for SDR')
 print('HDR brightness range passed')
 
--- Drag-blocking remains active when controls hide; captions scale with DPI.
+-- Drag-blocking remains active when controls hide and scales with DPI.
 props['display-hidpi-scale']=1
 observers['display-hidpi-scale']()
 assert(mouse_areas['gwatch-video'][2]==52)
@@ -110,13 +114,12 @@ assert(section_flags['gwatch-video']=='allow-hide-cursor')
 assert(not section_flags['gwatch-video']:find('allow-vo-dragging'))
 local ordinary_scale=height/overlays[1].res_y
 assert(ordinary_scale>=1.25, 'readable minimum size at ordinary DPI')
-assert(overlays[3].data:find('14 7',1,true), 'caption diameter matches 14-point reference')
+assert(overlays[3].data=='', 'no duplicate drawn captions')
 props['display-hidpi-scale']=2
 observers['display-hidpi-scale']()
 assert(height/overlays[1].res_y>ordinary_scale, 'controls grow for Retina')
 assert(mouse_areas['gwatch-video'][2]==104, 'drag strip scales with DPI')
-assert(mouse_areas['gwatch-title-bar'][3]==162, 'caption hit targets scale with DPI')
-x,y=46,52; click(46); assert(command=='quit', 'Retina caption click matches drawing')
+assert(not enabled['gwatch-title-bar'], 'native hit targets remain owned by AppKit at Retina DPI')
 width,height=2560,1440
 observers['osd-dimensions']()
 assert(math.abs(height/overlays[1].res_y-2.5)<.01, 'Retina minimum uses logical pixels')
@@ -133,14 +136,14 @@ assert(overlays[1].res_x>=729 and overlays[1].res_y>=450, 'small windows keep co
 print('Responsive sizing and top-only dragging passed')
 
 props.focused=true
--- The focus property changes native-looking inactive/active traffic lights.
+-- AppKit owns both active and inactive traffic lights.
 local original_bool=mp.get_property_bool
 mp.get_property_bool=function(n) if n=='focused' then return props.focused end return original_bool(n) end
 observers.focused()
 local active_buttons=overlays[3].data
 props.focused=false; observers.focused()
-assert(overlays[3].data~=active_buttons, 'inactive player buttons turn gray')
-print('Reference chrome sizing and focus appearance passed')
+assert(overlays[3].data=='' and active_buttons=='', 'focus styling remains owned by AppKit')
+print('Native caption ownership and focus passed')
 
 -- Selecting a paused embedded track enables visibility and refreshes cue data.
 width,height=1280,720

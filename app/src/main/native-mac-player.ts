@@ -1,0 +1,711 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import {
+  buildPlayerSandboxProfile,
+  canonicalizePath,
+  createSandboxTempDir,
+  createSanitizedEnv,
+  extractLoopbackPort,
+  isLoopbackHttpUrl,
+  wrapMacSandbox,
+} from "./sandbox";
+import { tracePlayback } from "./playback-trace";
+
+const MAX_RPC_BUFFER_BYTES = 256 * 1024;
+const MAX_STRING_BYTES = 512;
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file"]);
+const ALLOWED_END_REASONS = new Set(["eof", "stop", "quit", "error", "redirect", "unknown"]);
+
+export interface HelperStatus {
+  pid?: number;
+  positionSec?: number;
+  durationSec?: number;
+  paused?: boolean;
+  fullscreen?: boolean;
+  audioTrack?: string;
+  subtitleTrack?: string;
+}
+
+export type ValidatedHelperMessage =
+  | { kind: "response"; id: number; result?: Record<string, unknown>; error?: { code: number; message: string } }
+  | { kind: "ready"; pid: number }
+  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file"; reason?: string; error?: string }
+  | { kind: "status"; status: HelperStatus };
+
+export interface NativeObserveCallbacks {
+  ready?: () => void;
+  loaded: () => void;
+  progress: (position: number, duration: number | null, ended: boolean) => void;
+  state?: (state: {
+    positionSec: number;
+    durationSec: number | null;
+    paused: boolean;
+    connected: boolean;
+    loaded: boolean;
+    ended: boolean;
+  }) => void;
+}
+
+export type SandboxScope =
+  | { kind: "loopback"; port?: number }
+  | { kind: "local"; canonicalPath: string };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function hasForbiddenKeys(value: unknown, depth = 0): boolean {
+  if (depth > 6) return true;
+  if (Array.isArray(value)) {
+    return value.some((item) => hasForbiddenKeys(item, depth + 1));
+  }
+  if (typeof value === "object" && value !== null) {
+    for (const key of Object.keys(value)) {
+      if (FORBIDDEN_KEYS.has(key)) return true;
+      if (hasForbiddenKeys((value as Record<string, unknown>)[key], depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeTrackValue(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+    return String(value);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "no" || trimmed === "auto" || /^\d{1,6}$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return undefined;
+}
+
+function sanitizeStatus(raw: unknown): HelperStatus | null {
+  if (!isPlainObject(raw)) return null;
+  const status: HelperStatus = {};
+  if (typeof raw.pid === "number" && Number.isSafeInteger(raw.pid) && raw.pid > 0) {
+    status.pid = raw.pid;
+  }
+  if (typeof raw.positionSec === "number" && Number.isFinite(raw.positionSec) && raw.positionSec >= 0 && raw.positionSec <= 1e9) {
+    status.positionSec = raw.positionSec;
+  }
+  if (typeof raw.durationSec === "number" && Number.isFinite(raw.durationSec) && raw.durationSec > 0 && raw.durationSec <= 1e9) {
+    status.durationSec = raw.durationSec;
+  }
+  if (typeof raw.paused === "boolean") {
+    status.paused = raw.paused;
+  }
+  if (typeof raw.fullscreen === "boolean") {
+    status.fullscreen = raw.fullscreen;
+  }
+  const audioTrack = sanitizeTrackValue(raw.audioTrack);
+  if (audioTrack !== undefined) status.audioTrack = audioTrack;
+  const subtitleTrack = sanitizeTrackValue(raw.subtitleTrack);
+  if (subtitleTrack !== undefined) status.subtitleTrack = subtitleTrack;
+  return status;
+}
+
+function sanitizePlainResult(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (FORBIDDEN_KEYS.has(key) || key.length > 64) continue;
+    if (typeof value === "boolean") out[key] = value;
+    else if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+    else if (typeof value === "string") out[key] = value.slice(0, MAX_STRING_BYTES);
+  }
+  return out;
+}
+
+/** Validate any incoming JSON-RPC line from the sandboxed helper as untrusted data. */
+export function validateHelperMessage(rawLine: string): ValidatedHelperMessage | null {
+  if (typeof rawLine !== "string" || rawLine.length === 0 || Buffer.byteLength(rawLine, "utf8") > MAX_RPC_BUFFER_BYTES) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawLine);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed) || hasForbiddenKeys(parsed)) return null;
+  if (parsed.jsonrpc !== "2.0") return null;
+
+  // JSON-RPC Response
+  if ("id" in parsed && parsed.id !== undefined) {
+    const id = parsed.id;
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return null;
+    if ("error" in parsed && parsed.error !== undefined) {
+      if (!isPlainObject(parsed.error)) return null;
+      const code = parsed.error.code;
+      const message = parsed.error.message;
+      if (typeof code !== "number" || !Number.isSafeInteger(code)) return null;
+      const safeMsg = typeof message === "string" ? message.slice(0, MAX_STRING_BYTES) : "Helper error";
+      return { kind: "response", id, error: { code, message: safeMsg } };
+    }
+    if ("result" in parsed && isPlainObject(parsed.result)) {
+      return { kind: "response", id, result: sanitizePlainResult(parsed.result) };
+    }
+    return null;
+  }
+
+  // JSON-RPC Notification
+  const method = parsed.method;
+  const params = parsed.params;
+  if (typeof method !== "string" || !isPlainObject(params)) return null;
+
+  if (method === "ready") {
+    if (typeof params.pid !== "number" || !Number.isSafeInteger(params.pid) || params.pid <= 0) return null;
+    return { kind: "ready", pid: params.pid };
+  }
+
+  if (method === "event") {
+    const type = params.type;
+    if (typeof type !== "string" || !ALLOWED_EVENT_TYPES.has(type)) return null;
+    if (type === "end-file") {
+      const reason = typeof params.reason === "string" && ALLOWED_END_REASONS.has(params.reason)
+        ? params.reason
+        : "unknown";
+      const err = typeof params.error === "string" ? params.error.slice(0, MAX_STRING_BYTES) : undefined;
+      return { kind: "event", type: "end-file", reason, ...(err ? { error: err } : {}) };
+    }
+    return { kind: "event", type: type as "start-file" | "file-loaded" };
+  }
+
+  if (method === "status") {
+    const status = sanitizeStatus(params);
+    if (!status) return null;
+    return { kind: "status", status };
+  }
+
+  return null;
+}
+
+export function usesNativeMacPlayer(): boolean {
+  return process.platform === "darwin" && Boolean(process.versions.electron) && process.env.GWATCH_EXTERNAL_PLAYER !== "1";
+}
+
+export function nativeMacAssets(): string {
+  const root = path.resolve(__dirname, "../..");
+  return path.join(path.basename(root) === "app.asar" ? `${root}.unpacked` : root, "assets");
+}
+
+export function nativeMacPlayerPath(): string {
+  return path.join(nativeMacAssets(), "mac-native", "GWatchPlayerHelper");
+}
+
+let activeSession: NativePlayerSession | null = null;
+
+export function getActiveNativeSession(): NativePlayerSession | null {
+  if (!activeSession || activeSession.exitCode !== null || activeSession.killed) return null;
+  return activeSession;
+}
+
+export async function getActiveNativeWindowState(): Promise<Record<string, unknown> | null> {
+  if (!activeSession || activeSession.exitCode !== null || activeSession.killed) return null;
+  try {
+    return await activeSession.getWindowState();
+  } catch {
+    return null;
+  }
+}
+
+interface PendingRpc {
+  resolve: (result: Record<string, unknown>) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+/**
+ * Out-of-process, Seatbelt-sandboxed macOS native libmpv player session.
+ * Communicates strictly over a 0700 Unix domain socket using JSON-RPC 2.0.
+ */
+export class NativePlayerSession extends EventEmitter {
+  pid: number | undefined = undefined;
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  killed = false;
+  readonly sandboxScope: SandboxScope;
+
+  private readonly socketPath: string;
+  private readonly initialLoad: { url: string; title: string; start: number };
+  private readonly sandboxTempDir: string;
+  private readonly server: net.Server;
+  private client: net.Socket | null = null;
+  private child: ChildProcess | null = null;
+  private readBuffer = "";
+  private nextRequestId = 1;
+  private readonly pending = new Map<number, PendingRpc>();
+  private ready = false;
+  private readyResolvers: Array<() => void> = [];
+  private readyRejectors: Array<(err: Error) => void> = [];
+  private cleanedUp = false;
+  private unrefRequested = false;
+
+  // Tracked playback state for observers.
+  private connected = false;
+  private loaded = false;
+  private ended = false;
+  private finished = false;
+  private paused = false;
+  private position: number | null = null;
+  private duration: number | null = null;
+  private lastSave = 0;
+  private observer: NativeObserveCallbacks | null = null;
+
+  constructor(socketPath: string, url: string, title: string, start: number) {
+    super();
+    this.socketPath = socketPath;
+    this.initialLoad = { url, title, start };
+    this.sandboxTempDir = createSandboxTempDir("gwatch-player-home-");
+
+    const isLoopback = isLoopbackHttpUrl(url);
+    const loopbackPort = extractLoopbackPort(url);
+    const localFilePath = !isLoopback && path.isAbsolute(url) ? canonicalizePath(url) : undefined;
+    this.sandboxScope = isLoopback
+      ? { kind: "loopback", port: loopbackPort }
+      : { kind: "local", canonicalPath: localFilePath || url };
+
+    const socketDir = path.dirname(socketPath);
+    if (process.platform !== "win32") {
+      try { fs.chmodSync(socketDir, 0o700); } catch { /* Best effort. */ }
+    }
+
+    const assetsDir = nativeMacAssets();
+    const helperBin = nativeMacPlayerPath();
+    const snapshotPath = process.env.GWATCH_NATIVE_SMOKE_SNAPSHOT || "";
+
+    const profile = buildPlayerSandboxProfile({
+      socketDir,
+      tempDir: this.sandboxTempDir,
+      readOnlyDirs: [assetsDir],
+      localFilePath,
+      allowLoopbackTcp: isLoopback,
+      loopbackPort,
+      snapshotPath: snapshotPath || undefined,
+    });
+
+    const helperArgs = [
+      "--ipc-socket",
+      canonicalizePath(socketPath),
+      "--resources",
+      canonicalizePath(assetsDir),
+      ...(snapshotPath ? ["--snapshot", canonicalizePath(snapshotPath)] : []),
+    ];
+
+    const wrapped = wrapMacSandbox(helperBin, helperArgs, profile);
+    const env = createSanitizedEnv({
+      homeDir: this.sandboxTempDir,
+      tmpDir: this.sandboxTempDir,
+    });
+
+    this.server = net.createServer((socket) => {
+      if (this.client || this.cleanedUp) {
+        socket.destroy();
+        return;
+      }
+      this.client = socket;
+      if (this.unrefRequested) socket.unref();
+      this.connected = true;
+      this.notifyObserverState();
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => this.handleIncomingChunk(chunk));
+      socket.on("error", () => { /* Handled via close/exit. */ });
+      socket.on("close", () => {
+        this.connected = false;
+        this.saveObserverProgress(true, false);
+        this.notifyObserverState();
+        this.rejectAllPending(new Error("Helper IPC disconnected"));
+      });
+    });
+
+    this.server.once("error", (err) => {
+      this.cleanup(1, null);
+      this.emit("error", err);
+    });
+
+    this.server.listen(socketPath, () => {
+      if (this.cleanedUp) return;
+      if (this.unrefRequested) this.server.unref();
+      if (process.platform !== "win32") {
+        try { fs.chmodSync(socketPath, 0o600); } catch { /* Best effort. */ }
+      }
+      let proc: ChildProcess;
+      try {
+        proc = spawn(wrapped.command, wrapped.args, {
+          stdio: ["ignore", "ignore", "pipe"],
+          env,
+          windowsHide: true,
+        });
+      } catch (err) {
+        this.cleanup(1, null);
+        this.emit("error", err);
+        return;
+      }
+      this.child = proc;
+      this.pid = proc.pid;
+      activeSession = this;
+      if (this.unrefRequested) proc.unref();
+      // Drain stderr so the helper never blocks on full pipe buffers.
+      proc.stderr?.resume();
+
+      proc.once("spawn", () => {
+        this.pid = proc.pid;
+        this.emit("spawn");
+      });
+
+      proc.once("error", (err) => {
+        this.cleanup(1, null);
+        this.emit("error", err);
+      });
+
+      proc.once("exit", (code, signal) => {
+        this.exitCode = code ?? (signal ? 1 : 0);
+        this.signalCode = signal;
+        this.cleanup(this.exitCode, signal);
+        this.emit("exit", this.exitCode, signal);
+      });
+    });
+  }
+
+  private waitUntilReady(timeoutMs = 15_000): Promise<void> {
+    if (this.ready) return Promise.resolve();
+    if (this.cleanedUp) return Promise.reject(new Error("Native player session closed"));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error("GWatchPlayerHelper did not become ready"));
+      }, timeoutMs);
+      timer.unref();
+      this.readyResolvers.push(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      this.readyRejectors.push((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+  }
+
+  private handleIncomingChunk(chunk: string): void {
+    this.readBuffer += chunk;
+    if (Buffer.byteLength(this.readBuffer, "utf8") > MAX_RPC_BUFFER_BYTES) {
+      this.kill();
+      return;
+    }
+    let newline: number;
+    while ((newline = this.readBuffer.indexOf("\n")) >= 0) {
+      const line = this.readBuffer.slice(0, newline);
+      this.readBuffer = this.readBuffer.slice(newline + 1);
+      if (!line.trim()) continue;
+      const msg = validateHelperMessage(line);
+      if (!msg) continue;
+      this.dispatchValidatedMessage(msg);
+    }
+  }
+
+  private dispatchValidatedMessage(msg: ValidatedHelperMessage): void {
+    if (msg.kind === "response") {
+      const entry = this.pending.get(msg.id);
+      if (!entry) return;
+      this.pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.error) entry.reject(new Error(`helper: ${msg.error.message}`));
+      else entry.resolve(msg.result || {});
+      return;
+    }
+
+    if (msg.kind === "ready") {
+      if (!this.ready) {
+        this.ready = true;
+        // Dispatch the initial load before waking queued RPC callers so load always goes first.
+        void this.sendRpcDirect("load", this.initialLoad, 5000).catch(() => {
+          if (!this.cleanedUp) this.kill();
+        });
+        const resolvers = this.readyResolvers.splice(0);
+        this.readyRejectors.length = 0;
+        for (const fn of resolvers) fn();
+      }
+      this.observer?.ready?.();
+      this.notifyObserverState();
+      return;
+    }
+
+    if (msg.kind === "event") {
+      tracePlayback(`helper ${msg.type}${msg.reason ? ` (${msg.reason})` : ""}`);
+      if (msg.type === "start-file") {
+        this.ended = false;
+        this.loaded = false;
+        this.finished = false;
+        this.position = null;
+        this.duration = null;
+        this.notifyObserverState();
+      } else if (msg.type === "file-loaded") {
+        this.markObserverLoaded();
+        this.notifyObserverState();
+      } else if (msg.type === "end-file") {
+        this.ended = true;
+        this.saveObserverProgress(true, msg.reason === "eof");
+        this.notifyObserverState();
+      }
+      return;
+    }
+
+    if (msg.kind === "status") {
+      const s = msg.status;
+      if (s.positionSec !== undefined) {
+        this.position = s.positionSec;
+        this.markObserverLoaded();
+        this.saveObserverProgress(false, false);
+      }
+      if (s.durationSec !== undefined) {
+        this.duration = s.durationSec;
+      }
+      if (s.paused !== undefined) {
+        this.paused = s.paused;
+        if (this.paused) this.saveObserverProgress(true, false);
+      }
+      this.notifyObserverState();
+    }
+  }
+
+  private markObserverLoaded(): void {
+    if (this.loaded) return;
+    this.loaded = true;
+    try {
+      this.observer?.loaded();
+    } catch {
+      /* Keep playback running if persistence fails. */
+    }
+  }
+
+  private saveObserverProgress(force: boolean, isEof: boolean): void {
+    if (this.position === null || (!force && Date.now() - this.lastSave < 10_000)) return;
+    this.lastSave = Date.now();
+    this.finished ||= isEof;
+    try {
+      this.observer?.progress(this.position, this.duration, this.finished);
+    } catch {
+      /* A disk error must not stop playback. */
+    }
+  }
+
+  private notifyObserverState(): void {
+    try {
+      this.observer?.state?.({
+        positionSec: this.position ?? 0,
+        durationSec: this.duration,
+        paused: this.paused,
+        connected: this.connected,
+        loaded: this.loaded,
+        ended: this.ended,
+      });
+    } catch {
+      /* UI must not interrupt playback. */
+    }
+  }
+
+  observe(callbacks: NativeObserveCallbacks): () => void {
+    this.observer = callbacks;
+    this.loaded = false;
+    this.ended = false;
+    this.finished = false;
+    this.position = null;
+    this.duration = null;
+    this.lastSave = 0;
+    this.notifyObserverState();
+    if (this.ready) {
+      queueMicrotask(() => {
+        if (this.observer === callbacks) callbacks.ready?.();
+      });
+    }
+    return () => {
+      if (this.observer === callbacks) {
+        this.saveObserverProgress(true, false);
+        this.observer = null;
+      }
+    };
+  }
+
+  private sendRpcDirect(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 3000,
+    signal?: AbortSignal
+  ): Promise<Record<string, unknown>> {
+    if (signal?.aborted) return Promise.reject(new Error("Helper RPC cancelled"));
+    if (!this.client || this.client.destroyed || this.cleanedUp) {
+      return Promise.reject(new Error("Helper IPC not connected"));
+    }
+    const id = this.nextRequestId++;
+    const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        const entry = this.pending.get(id);
+        if (!entry) return;
+        this.pending.delete(id);
+        clearTimeout(entry.timer);
+        reject(new Error("Helper RPC cancelled"));
+      };
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        signal?.removeEventListener("abort", abort);
+        reject(new Error(`Helper RPC '${method}' timed out`));
+      }, timeoutMs);
+      timer.unref();
+      signal?.addEventListener("abort", abort, { once: true });
+      this.pending.set(id, {
+        resolve: (res) => {
+          signal?.removeEventListener("abort", abort);
+          resolve(res);
+        },
+        reject: (err) => {
+          signal?.removeEventListener("abort", abort);
+          reject(err);
+        },
+        timer,
+      });
+      this.client!.write(payload, (err) => {
+        if (err) {
+          const entry = this.pending.get(id);
+          if (entry) {
+            this.pending.delete(id);
+            clearTimeout(entry.timer);
+            signal?.removeEventListener("abort", abort);
+            reject(err);
+          }
+        }
+      });
+    });
+  }
+
+  private async callRpc(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 3000,
+    signal?: AbortSignal
+  ): Promise<Record<string, unknown>> {
+    if (signal?.aborted) throw new Error("Helper RPC cancelled");
+    await this.waitUntilReady(timeoutMs);
+    return this.sendRpcDirect(method, params, timeoutMs, signal);
+  }
+
+  async load(url: string, title: string, start: number, signal?: AbortSignal): Promise<void> {
+    this.loaded = false;
+    this.ended = false;
+    this.finished = false;
+    this.position = null;
+    this.duration = null;
+    await this.callRpc("load", { url, title, start }, 5000, signal);
+  }
+
+  async play(signal?: AbortSignal): Promise<void> {
+    await this.callRpc("play", {}, 3000, signal);
+  }
+
+  async pause(paused?: boolean, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("pause", paused === undefined ? {} : { paused }, 3000, signal);
+  }
+
+  async togglePause(signal?: AbortSignal): Promise<void> {
+    await this.callRpc("togglePause", {}, 3000, signal);
+  }
+
+  async seek(positionSec: number, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("seek", { positionSec }, 3000, signal);
+  }
+
+  async setAudioTrack(trackId: number | "no" | "auto", signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setAudioTrack", { trackId }, 3000, signal);
+  }
+
+  async setSubtitleTrack(trackId: number | "no" | "auto", signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setSubtitleTrack", { trackId }, 3000, signal);
+  }
+
+  async setFullscreen(fullscreen: boolean, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setFullscreen", { fullscreen }, 3000, signal);
+  }
+
+  async stop(signal?: AbortSignal): Promise<void> {
+    await this.callRpc("stop", {}, 3000, signal);
+  }
+
+  async quit(signal?: AbortSignal): Promise<void> {
+    await this.callRpc("quit", {}, 3000, signal);
+  }
+
+  async getStatus(signal?: AbortSignal): Promise<HelperStatus> {
+    const res = await this.callRpc("getStatus", {}, 3000, signal);
+    return sanitizeStatus(res) || {};
+  }
+
+  async getWindowState(signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+    return await this.callRpc("getWindowState", {}, 3000, signal);
+  }
+
+  async focus(signal?: AbortSignal): Promise<void> {
+    if (this.exitCode !== null || this.killed) return;
+    await this.callRpc("focus", {}, 3000, signal);
+  }
+
+  unref(): void {
+    this.unrefRequested = true;
+    this.child?.unref();
+    this.server.unref();
+    this.client?.unref();
+  }
+
+  kill(): boolean {
+    if (this.exitCode !== null || this.killed) return false;
+    this.killed = true;
+    const proc = this.child;
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        // Already exited.
+      }
+      const killTimer = setTimeout(() => {
+        if (proc.exitCode === null && proc.signalCode === null) {
+          try { proc.kill("SIGKILL"); } catch { /* Already exited. */ }
+        }
+      }, 1000);
+      killTimer.unref();
+    } else {
+      this.exitCode = 0;
+      this.cleanup(0, null);
+      this.emit("exit", 0, null);
+    }
+    return true;
+  }
+
+  private rejectAllPending(error: Error): void {
+    const rejectors = this.readyRejectors.splice(0);
+    this.readyResolvers.length = 0;
+    for (const reject of rejectors) reject(error);
+    for (const [, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+    this.pending.clear();
+  }
+
+  private cleanup(_code: number | null, _signal: NodeJS.Signals | null): void {
+    if (this.cleanedUp) return;
+    this.cleanedUp = true;
+    if (activeSession === this) activeSession = null;
+    this.rejectAllPending(new Error("Native player session closed"));
+    try { this.client?.destroy(); } catch { /* Ignore. */ }
+    this.client = null;
+    try { this.server.close(); } catch { /* Ignore. */ }
+    try { fs.unlinkSync(this.socketPath); } catch { /* Ignore. */ }
+    try { fs.rmSync(this.sandboxTempDir, { recursive: true, force: true }); } catch { /* Ignore. */ }
+  }
+}

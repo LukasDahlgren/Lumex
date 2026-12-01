@@ -1,13 +1,23 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
 const { EventEmitter } = require("node:events");
+const { Writable } = require("node:stream");
 const { test } = require("node:test");
 const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
 
-test("metadata reuses Railway and persists exact-version results without cloud media reads", async (t) => {
+test("metadata reuses Railway and persists exact-version results without cloud media reads", { timeout: 10000 }, async (t) => {
+  const mkvHeader = Buffer.from("1a45dfa38b4282886d6174726f736b61", "hex");
+  const mockStreamServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "video/x-matroska", "Content-Length": mkvHeader.length });
+    res.end(mkvHeader);
+  });
+  await new Promise((resolve) => mockStreamServer.listen(0, "127.0.0.1", resolve));
+  const mockStreamPort = mockStreamServer.address().port;
+
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-meta-test-"));
   const config = require(path.join(dist, "main/config"));
   config.getDataDir = () => root;
@@ -32,14 +42,18 @@ test("metadata reuses Railway and persists exact-version results without cloud m
   const originalLoad = Module._load;
   Module._load = function (request, parent, isMain) {
     if (parent?.filename === path.join(dist, "main/media.js")) {
+      if (request === "./media-safety") return {
+        ...require(path.join(dist, "main/media-safety")), assertMediaSource: async () => {},
+      };
       if (request === "./cloud-sync") return { lookupCloudMeta: (...args) => { lookups++; return lookup(...args); } };
       if (request === "./rclone") return {
-        setActiveProbesChecker() {}, getStreamPort: () => 1,
-        ensureStreamServer: async () => { streams++; return { ok: true, port: 1 }; },
+        setActiveProbesChecker() {}, getStreamPort: () => mockStreamPort,
+        ensureStreamServer: async () => { streams++; return { ok: true, port: mockStreamPort }; },
       };
       if (request === "child_process") return { spawn() {
         probes++;
         const proc = new EventEmitter();
+        proc.stdin = new Writable({ write(_chunk, _enc, cb) { cb(); } });
         proc.stdout = new EventEmitter();
         proc.kill = () => { throw new Error("Tests must not terminate a process"); };
         queueMicrotask(() => {
@@ -57,6 +71,8 @@ test("metadata reuses Railway and persists exact-version results without cloud m
   const media = require(path.join(dist, "main/media"));
   Module._load = originalLoad;
   t.after(() => {
+    mockStreamServer.closeAllConnections();
+    mockStreamServer.close();
     Module._load = originalLoad;
     events.setSyncSink(null);
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
@@ -64,7 +80,10 @@ test("metadata reuses Railway and persists exact-version results without cloud m
     fs.rmSync(root, { recursive: true, force: true });
   });
   async function settled() {
-    for (let i = 0; i < 50 && media.getPendingProbeCount(); i++) await new Promise(setImmediate);
+    const deadline = Date.now() + 3000;
+    while (media.getPendingProbeCount() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
     assert.equal(media.getPendingProbeCount(), 0);
   }
 
@@ -180,7 +199,7 @@ test("metadata reuses Railway and persists exact-version results without cloud m
     const sourcePath = path.join(root, "Moved.mkv");
     const relPath = "Test/Moved.mkv";
     const modTime = "2024-01-02T03:04:05.123Z";
-    fs.writeFileSync(sourcePath, "media fixture");
+    fs.writeFileSync(sourcePath, Buffer.from("1a45dfa38b4282886d6174726f736b61", "hex"));
     fs.utimesSync(sourcePath, new Date(modTime), new Date(modTime));
     const size = fs.statSync(sourcePath).size;
     const key = `${relPath}|${size}|${modTime}`;
@@ -202,10 +221,13 @@ test("metadata reuses Railway and persists exact-version results without cloud m
           spawn(bin, args) {
             steps.push([bin, args[0]]);
             const proc = new EventEmitter();
-            queueMicrotask(() => {
-              steps.push(["source probes at move", probes - before.probes]);
-              fs.unlinkSync(sourcePath);
-              proc.emit("close", 0);
+            proc.stdin = new Writable({
+              write(_chunk, _enc, cb) { cb(); },
+              final(cb) {
+                steps.push(["source probes at move", probes - before.probes]);
+                cb();
+                queueMicrotask(() => proc.emit("close", 0));
+              },
             });
             return proc;
           },
@@ -221,7 +243,8 @@ test("metadata reuses Railway and persists exact-version results without cloud m
     }));
     jobs.setJobsChangeListener(null);
 
-    assert.deepEqual(steps, [["fixture-rclone", "move"], ["source probes at move", 1], ["stat", relPath]]);
+    assert.deepEqual(steps, [["fixture-rclone", "rcat"], ["source probes at move", 1], ["stat", relPath]]);
+    assert.equal(fs.existsSync(sourcePath), false);
     assert.equal(lookups, before.lookups);
     assert.equal(streams, before.streams);
     assert.equal(store.getLibrarySnapshot().files.find((item) => item.Path === relPath).ModTime, modTime);

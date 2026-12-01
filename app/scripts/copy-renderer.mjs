@@ -1,3 +1,4 @@
+import { buildMacPlayer } from "./build-mac-player.mjs";
 import { cpSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,3 +30,5 @@ const repoMpvExe = path.resolve(appRoot, "..", "mpv.exe");
 if (existsSync(repoMpvExe)) {
   cpSync(repoMpvExe, path.join(resourcesBinDir, "mpv.exe"));
 }
+
+if (process.platform === "darwin") buildMacPlayer();

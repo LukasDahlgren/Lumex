@@ -1,8 +1,10 @@
+import { assertMediaSource } from "./media-safety";
 import { tracePlayback } from "./playback-trace";
 import { showHdrPrompt } from "./hdr-prompt";
 import { getDlnaState, startDlnaServer, stopDlnaServer } from "./dlna";
 import * as fs from "fs";
 import * as path from "path";
+import { pathToFileURL } from "node:url";
 import { app, clipboard, dialog, ipcMain, shell, type BrowserWindow } from "electron";
 import type {
   AddLocalMoviesRequest,
@@ -65,8 +67,9 @@ import {
   searchPosters,
 } from "./media";
 import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback } from "./player";
+import { usesNativeMacPlayer } from "./native-mac-player";
 import { prepareHdrPlayback } from "./hdr";
-import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, setPreferences, syncNow } from "./cloud-sync";
+import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
 import type { Preferences } from "../shared/types";
 import { createFolder, deleteFolder, getFolders, renameFolder, setFolderMembership } from "./folders";
 import {
@@ -102,39 +105,45 @@ function errorMessage(err: unknown): string {
 }
 
 function sanitizeRelPath(raw: unknown): string | null {
-  const s = String(raw ?? "")
+  if (typeof raw !== "string" || raw.includes("\0")) return null;
+  const s = raw
     .replace(/\\/g, "/")
     .replace(/^\/+/, "");
-  if (!s || s.includes("\0")) return null;
+  if (!s) return null;
   const parts = s.split("/");
-  if (parts.some((p) => p === ".." || p === ".")) return null;
+  if (parts.some((p) => !p || p === ".." || p === ".")) return null;
   return s;
 }
 
 function sanitizeOptionalSubdir(raw: unknown): string | null {
-  const s = String(raw ?? "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (raw === undefined || raw === null) return "";
+  if (typeof raw !== "string" || raw.includes("\0")) return null;
+  const s = raw.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
   if (!s) return "";
-  if (s.includes("\0")) return null;
   const parts = s.split("/");
-  if (parts.some((p) => p === ".." || p === ".")) return null;
+  if (parts.some((p) => !p || p === ".." || p === ".")) return null;
   return s;
 }
 
-function isValidFilename(name: string): boolean {
-  if (!name) return false;
+function isValidFilename(name: unknown): boolean {
+  if (typeof name !== "string" || !name) return false;
   if (name === "." || name === "..") return false;
   if (name.includes("/") || name.includes("\\") || name.includes("\0")) return false;
   return true;
 }
 
-function collectLocalVideoPaths(inputPaths: string[]): { files: string[]; skipped: number } {
+function collectLocalVideoPaths(inputPaths: unknown[]): { files: string[]; skipped: number } {
   const collected: string[] = [];
   const seen = new Set<string>();
   let skipped = 0;
 
-  const visit = (rawPath: string, depth: number): void => {
+  const visit = (rawPath: unknown, depth: number): void => {
     if (depth > 8) return;
-    const trimmed = String(rawPath ?? "").trim();
+    if (typeof rawPath !== "string" || rawPath.includes("\0")) {
+      skipped += 1;
+      return;
+    }
+    const trimmed = rawPath.trim();
     if (!trimmed) return;
     const resolved = path.resolve(trimmed);
     let st: fs.Stats;
@@ -192,19 +201,74 @@ function collectLocalVideoPaths(inputPaths: string[]): { files: string[]; skippe
   return { files: collected, skipped };
 }
 
+export function isAllowedRendererUrl(
+  rawUrl: string,
+  rendererHtmlPath = path.join(__dirname, "..", "renderer", "index.html"),
+): boolean {
+  if (typeof rawUrl !== "string" || !rawUrl) return false;
+  try {
+    const candidate = new URL(rawUrl);
+    if (candidate.protocol !== "file:") return false;
+    const expected = pathToFileURL(path.resolve(rendererHtmlPath));
+    const a = path.resolve(decodeURIComponent(candidate.pathname));
+    const b = path.resolve(decodeURIComponent(expected.pathname));
+    return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch {
+    return false;
+  }
+}
+
 export function registerIpcHandlers(
   getMainWindow: () => BrowserWindow | null,
   requestQuit: () => void,
 ): void {
-  ipcMain.handle("gwatch:windowAction", (event, action: unknown) => {
+  const isTrustedSender = (event: Electron.IpcMainInvokeEvent | null | undefined): boolean => {
+    const win = getMainWindow();
+    if (!win || (typeof win.isDestroyed === "function" && win.isDestroyed())) {
+      return true;
+    }
+    const expectedWebContents = win.webContents;
+    if (!expectedWebContents) {
+      return true;
+    }
+    if (!event || event.sender !== expectedWebContents) {
+      return false;
+    }
+    if (
+      event.senderFrame &&
+      expectedWebContents.mainFrame &&
+      event.senderFrame !== expectedWebContents.mainFrame
+    ) {
+      return false;
+    }
+    const frameUrl = event.senderFrame?.url;
+    if (typeof frameUrl === "string" && frameUrl.length > 0 && !isAllowedRendererUrl(frameUrl)) {
+      return false;
+    }
+    return true;
+  };
+
+  const handleTrusted = <Args extends unknown[], Result>(
+    channel: string,
+    handler: (event: Electron.IpcMainInvokeEvent, ...args: Args) => Result,
+  ): void => {
+    ipcMain.handle(channel, async (event, ...args) => {
+      if (!isTrustedSender(event)) {
+        throw new Error("Untrusted IPC sender");
+      }
+      return await handler(event, ...(args as Args));
+    });
+  };
+
+  handleTrusted("gwatch:windowAction", (event, action: unknown) => {
     const win = getMainWindow();
     if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
     if (action === "close") win.close();
     else if (action === "minimize") win.minimize();
     else if (action === "fullscreen") win.setFullScreen(!win.isFullScreen());
   });
-  ipcMain.handle("gwatch:getDlnaState", () => getDlnaState());
-  ipcMain.handle("gwatch:setDlnaRunning", (_event, running: boolean, name?: string) => {
+  handleTrusted("gwatch:getDlnaState", () => getDlnaState());
+  handleTrusted("gwatch:setDlnaRunning", (_event, running: boolean, name?: string) => {
     const publish = (state: ReturnType<typeof getDlnaState>) => {
       const win = getMainWindow();
       if (win && !win.isDestroyed()) win.webContents.send("gwatch:dlna-state", state);
@@ -212,31 +276,40 @@ export function registerIpcHandlers(
     if (running === true) startDlnaServer(name, publish);
     if (running === false) stopDlnaServer(publish);
   });
-  ipcMain.handle("gwatch:getPreferences", () => getPreferences());
-  ipcMain.handle("gwatch:setPreferences", (_event, patch: Preferences, seed = false) => {
+  handleTrusted("gwatch:getPreferences", () => getPreferences());
+  handleTrusted("gwatch:setPreferences", (_event, patch: Preferences, seed = false) => {
     const next = setPreferences(patch, Boolean(seed));
     triggerJobQueue();
     return next;
   });
-  ipcMain.handle("gwatch:getCloudState", () => ({ preferences: getPreferences(), folders: getFolders(),
+  handleTrusted("gwatch:getCloudState", () => ({ preferences: getPreferences(), folders: getFolders(),
     progress: Object.fromEntries(getLibrarySnapshot().files.map((file) => [file.Path, getProgress(file.Path)]).filter(([, value]) => value)),
     history: getHistory(), sync: getSyncStatus() }));
-  ipcMain.handle("gwatch:syncNow", () => syncNow());
+  handleTrusted("gwatch:setMovieWatched", (_event, moviePath: string, watched: boolean) => {
+    try {
+      const clean = sanitizeRelPath(moviePath);
+      if (!clean || typeof watched !== "boolean" || (!getLocalLibraryEntry(clean) && !getLibrarySnapshot().files.some((file) => file.Path === clean))) {
+        throw new Error("Movie is no longer in your library.");
+      }
+      return { ok: true, progress: setMovieWatched(clean, watched) };
+    } catch (err) { return { ok: false, error: errorMessage(err) }; }
+  });
+  handleTrusted("gwatch:syncNow", () => syncNow());
   const folderAction = (action: () => string | void) => {
     try { const id = action(); return { ok: true, id, folders: getFolders() }; }
     catch (err) { return { ok: false, error: errorMessage(err) }; }
   };
-  ipcMain.handle("gwatch:createFolder", (_event, name: string) => folderAction(() => createFolder(name)));
-  ipcMain.handle("gwatch:renameFolder", (_event, id: string, name: string) => folderAction(() => renameFolder(id, name)));
-  ipcMain.handle("gwatch:deleteFolder", (_event, id: string) => folderAction(() => deleteFolder(id)));
-  ipcMain.handle("gwatch:setFolderMembership", (_event, id: string, moviePath: string, included: boolean) => folderAction(() => {
+  handleTrusted("gwatch:createFolder", (_event, name: string) => folderAction(() => createFolder(name)));
+  handleTrusted("gwatch:renameFolder", (_event, id: string, name: string) => folderAction(() => renameFolder(id, name)));
+  handleTrusted("gwatch:deleteFolder", (_event, id: string) => folderAction(() => deleteFolder(id)));
+  handleTrusted("gwatch:setFolderMembership", (_event, id: string, moviePath: string, included: boolean) => folderAction(() => {
     const clean = sanitizeRelPath(moviePath);
     if (!clean || (typeof included !== "boolean") || (!getLocalLibraryEntry(clean) && !getLibrarySnapshot().files.some((file) => file.Path === clean))) {
       throw new Error("Movie is no longer in your library.");
     }
     setFolderMembership(id, clean, included);
   }));
-  ipcMain.handle("gwatch:getAppInfo", async (): Promise<AppInfo> => {
+  handleTrusted("gwatch:getAppInfo", async (): Promise<AppInfo> => {
     const bins = getResolvedBins();
     return {
       version: app.getVersion(),
@@ -322,24 +395,24 @@ export function registerIpcHandlers(
     };
   };
   // Cache reads cannot become a Drive scan through a stale or accidental refresh argument.
-  ipcMain.handle("gwatch:getLibrary", () => readLibrary());
-  ipcMain.handle("gwatch:syncDrive", () => readLibrary(true));
+  handleTrusted("gwatch:getLibrary", () => readLibrary());
+  handleTrusted("gwatch:syncDrive", () => readLibrary(true));
 
-  ipcMain.handle("gwatch:getMeta", async (): Promise<MetaResponse> => {
+  handleTrusted("gwatch:getMeta", async (): Promise<MetaResponse> => {
     return {
       meta: { ...getMetaCache() },
       pending: getPendingProbeCount(),
     };
   });
 
-  ipcMain.handle("gwatch:getPosters", async (): Promise<PostersResponse> => {
+  handleTrusted("gwatch:getPosters", async (): Promise<PostersResponse> => {
     return {
       posters: { ...getPosterCache() },
       pending: getPendingPosterCount(),
     };
   });
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:searchPosters",
     async (
       _event,
@@ -347,8 +420,8 @@ export function registerIpcHandlers(
       year?: string,
     ): Promise<{ results: PosterSearchResult[]; error?: string }> => {
       try {
-        const cleanQuery = String(query ?? "").trim();
-        const cleanYear = String(year ?? "").trim();
+        const cleanQuery = typeof query === "string" ? query.trim() : "";
+        const cleanYear = typeof year === "string" ? year.trim() : "";
         if (!cleanQuery) {
           return { results: [] };
         }
@@ -360,7 +433,7 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle("gwatch:getSpace", async (_event, refresh = false): Promise<SpaceInfo> => {
+  handleTrusted("gwatch:getSpace", async (_event, refresh = false): Promise<SpaceInfo> => {
     try {
       if (!refresh) {
         return getCachedSpace() ?? {};
@@ -371,8 +444,8 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle("gwatch:getDriveActivity", () => getDriveActivity());
-  ipcMain.handle("gwatch:getJobs", async (): Promise<Record<string, TransferJob>> => {
+  handleTrusted("gwatch:getDriveActivity", () => getDriveActivity());
+  handleTrusted("gwatch:getJobs", async (): Promise<Record<string, TransferJob>> => {
     try {
       return await getMergedJobs();
     } catch {
@@ -380,10 +453,10 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle("gwatch:getActivePlayback", () => getActivePlayback());
-  ipcMain.handle("gwatch:controlPlayback", (_event, id, action, positionSec) => controlPlayback(id, action, positionSec));
+  handleTrusted("gwatch:getActivePlayback", () => getActivePlayback());
+  handleTrusted("gwatch:controlPlayback", (_event, id: string, action: "toggle-pause" | "stop" | "seek" | "focus", positionSec?: number) => controlPlayback(id, action, positionSec));
 
-  ipcMain.handle("gwatch:playMovie", async (_event, relPath: string): Promise<PlayResponse> => {
+  handleTrusted("gwatch:playMovie", async (_event, relPath: string): Promise<PlayResponse> => {
     const started = performance.now();
     tracePlayback("Play requested");
     let lastStage = started;
@@ -400,7 +473,7 @@ export function registerIpcHandlers(
 
 
       const bins = getResolvedBins();
-      if (!bins.mpv) {
+      if (!bins.mpv && !usesNativeMacPlayer()) {
         return {
           ok: false,
           error: "mpv was not found. Install mpv or place mpv.exe in the repo root.",
@@ -442,11 +515,12 @@ export function registerIpcHandlers(
           },
         );
 
+        await assertMediaSource(current.localPath, current.name);
         timing("local file check");
         const { title } = resolveDisplay(cleanPath, file.name);
         const start = await choosePlaybackStart(getMainWindow(), cleanPath, title);
         if (start === null) return { ok: false, cancelled: true };
-        const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow());
+        const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow(), usesNativeMacPlayer() ? "sdr" : "hdr-capable");
         timing("HDR preparation (including any user prompt)");
         if (!ready) return { ok: false, cancelled: true };
         _event.sender.send("gwatch:playback-opening", cleanPath);
@@ -465,7 +539,6 @@ export function registerIpcHandlers(
 
         return {
           ok: true,
-          url: current.localPath,
           file,
           probing,
         };
@@ -480,7 +553,7 @@ export function registerIpcHandlers(
       const { title } = resolveDisplay(cleanPath, file.name);
       const start = await choosePlaybackStart(getMainWindow(), cleanPath, title);
       if (start === null) { return { ok: false, cancelled: true }; }
-      const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow());
+      const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), usesNativeMacPlayer() ? "sdr" : "hdr-capable");
       timing("HDR preparation (including any user prompt)");
       if (!ready) { return { ok: false, cancelled: true }; }
 
@@ -497,6 +570,7 @@ export function registerIpcHandlers(
       }
 
       const url = serve.url;
+      await assertMediaSource(url, updatedItem.Name);
       const launched = await launchPlayer(url, cleanPath, title, undefined, start);
       timing("player launch");
       tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);
@@ -516,7 +590,6 @@ export function registerIpcHandlers(
 
       return {
         ok: true,
-        url,
         streamBase: serve.streamBase,
         file,
         probing,
@@ -526,17 +599,22 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:ensureStream",
     async (_event, relPath?: string): Promise<StreamEnsureResponse> => {
       try {
         let cleanPath: string | undefined;
-        if (relPath !== undefined && relPath !== null && String(relPath).trim() !== "") {
-          const validated = sanitizeRelPath(relPath);
-          if (!validated) {
+        if (relPath !== undefined && relPath !== null) {
+          if (typeof relPath !== "string") {
             return { ok: false, error: "Invalid path" };
           }
-          cleanPath = validated;
+          if (relPath.trim() !== "") {
+            const validated = sanitizeRelPath(relPath);
+            if (!validated) {
+              return { ok: false, error: "Invalid path" };
+            }
+            cleanPath = validated;
+          }
         }
         if (cleanPath && getLocalLibraryEntry(cleanPath)) {
           return { ok: false, error: "Local movies play directly from disk. Use the local file path instead of a Drive stream URL." };
@@ -548,6 +626,7 @@ export function registerIpcHandlers(
             error: serve.error || "Failed to start local stream server",
           };
         }
+        if (cleanPath && serve.url) await assertMediaSource(serve.url, cleanPath);
         return {
           ok: true,
           streamBase: serve.streamBase,
@@ -559,7 +638,7 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:removeFromCache",
     async (_event, relPath: string): Promise<CacheRemoveResponse> => {
       try {
@@ -583,7 +662,7 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:archiveMovie",
     async (_event, relPath: string, archived: boolean): Promise<ArchiveResponse> => {
       try {
@@ -605,7 +684,7 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:deleteMovie",
     async (_event, relPath: string, permanent = false): Promise<DeleteResponse> => {
       try {
@@ -657,26 +736,35 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:copyUrl",
     async (
       _event,
       req: CopyUrlRequest,
     ): Promise<{ ok: boolean; jobId?: string; error?: string }> => {
       try {
-        const url = String(req?.url ?? "").trim();
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+        if (!req || typeof req !== "object" || typeof req.url !== "string") {
           return { ok: false, error: "URL must start with http:// or https://" };
         }
-        const filename = String(req?.filename ?? "").trim();
+        const url = req.url.trim();
+        if ((!url.startsWith("http://") && !url.startsWith("https://")) || url.includes("\0")) {
+          return { ok: false, error: "URL must start with http:// or https://" };
+        }
+        if (req.filename !== undefined && req.filename !== null && typeof req.filename !== "string") {
+          return { ok: false, error: "Invalid filename" };
+        }
+        const filename = typeof req.filename === "string" ? req.filename.trim() : "";
         if (filename && !isValidFilename(filename)) {
           return { ok: false, error: "Invalid filename" };
         }
-        const dest = sanitizeOptionalSubdir(req?.dest);
+        const dest = sanitizeOptionalSubdir(req.dest);
         if (dest === null) {
           return { ok: false, error: "Invalid destination folder" };
         }
-        const cookie = String(req?.cookie ?? "").trim();
+        if (req.cookie !== undefined && req.cookie !== null && typeof req.cookie !== "string") {
+          return { ok: false, error: "Invalid cookie" };
+        }
+        const cookie = typeof req.cookie === "string" ? req.cookie.trim() : "";
         const jobId = enqueueCopyUrlJob({ url, filename, dest, cookie });
         return { ok: true, jobId };
       } catch (err) {
@@ -685,23 +773,26 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:uploadFiles",
     async (
       _event,
       req: UploadFilesRequest,
     ): Promise<{ ok: boolean; jobIds?: string[]; error?: string }> => {
       try {
-        const paths = Array.isArray(req?.paths) ? req.paths : [];
-        if (paths.length === 0) {
+        const rawPaths = Array.isArray(req?.paths) ? req.paths : [];
+        if (rawPaths.length === 0) {
           return { ok: false, error: "No files selected for upload" };
+        }
+        if (rawPaths.some((p) => typeof p !== "string" || !p.trim() || p.includes("\0"))) {
+          return { ok: false, error: "Invalid file path" };
         }
         const dest = sanitizeOptionalSubdir(req?.dest);
         if (dest === null) {
           return { ok: false, error: "Invalid destination folder" };
         }
         const jobIds = enqueueUploadFilesJobs({
-          paths,
+          paths: rawPaths,
           dest,
           move: Boolean(req?.move),
         });
@@ -715,7 +806,7 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle("gwatch:pickFilesToUpload", async (): Promise<string[]> => {
+  handleTrusted("gwatch:pickFilesToUpload", async (): Promise<string[]> => {
     try {
       const win = getMainWindow();
       const options: Electron.OpenDialogOptions = {
@@ -740,7 +831,7 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle("gwatch:pickLocalFiles", async (): Promise<string[]> => {
+  handleTrusted("gwatch:pickLocalFiles", async (): Promise<string[]> => {
     try {
       const win = getMainWindow();
       const options: Electron.OpenDialogOptions = {
@@ -765,7 +856,7 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle("gwatch:pickLocalFolder", async (): Promise<string[]> => {
+  handleTrusted("gwatch:pickLocalFolder", async (): Promise<string[]> => {
     try {
       const win = getMainWindow();
       const options: Electron.OpenDialogOptions = {
@@ -783,13 +874,16 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:addLocalMovies",
     async (_event, req: AddLocalMoviesRequest): Promise<AddLocalMoviesResponse> => {
       try {
         const rawPaths = Array.isArray(req?.paths) ? req.paths : [];
         if (rawPaths.length === 0) {
           return { ok: false, error: "No local files or folders selected" };
+        }
+        if (rawPaths.some((p) => typeof p !== "string" || p.includes("\0"))) {
+          return { ok: false, error: "Invalid local path" };
         }
 
         const { files: videoFiles, skipped } = collectLocalVideoPaths(rawPaths);
@@ -845,11 +939,14 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:showInFolder",
     async (_event, localPath: string): Promise<{ ok: boolean; error?: string }> => {
       try {
-        const clean = String(localPath ?? "").trim();
+        if (typeof localPath !== "string" || localPath.includes("\0")) {
+          return { ok: false, error: "Invalid path" };
+        }
+        const clean = localPath.trim();
         if (!clean) return { ok: false, error: "Invalid path" };
         const resolved = path.resolve(clean);
         if (!fs.existsSync(resolved)) {
@@ -863,13 +960,16 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:cancelJob",
     async (
       _event,
       jobId: string,
     ): Promise<{ ok: boolean; status?: string; error?: string }> => {
       try {
+        if (typeof jobId !== "string" || !jobId || jobId.includes("\0")) {
+          return { ok: false, error: "Invalid job id" };
+        }
         return await cancelJob(jobId);
       } catch (err) {
         return { ok: false, error: errorMessage(err) };
@@ -877,7 +977,7 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:setJobPaused",
     async (_event, jobId: string, paused: boolean) => {
       if (typeof jobId !== "string" || typeof paused !== "boolean") {
@@ -891,10 +991,13 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:dismissJob",
     async (_event, jobId: string): Promise<{ ok: boolean; error?: string }> => {
       try {
+        if (typeof jobId !== "string" || !jobId || jobId.includes("\0")) {
+          return { ok: false, error: "Invalid job id" };
+        }
         return dismissJob(jobId);
       } catch (err) {
         return { ok: false, error: errorMessage(err) };
@@ -902,7 +1005,7 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "gwatch:renameMovie",
     async (_event, req: RenameRequest): Promise<RenameResponse> => {
       try {
@@ -911,19 +1014,34 @@ export function registerIpcHandlers(
           return { ok: false, error: "Invalid path" };
         }
 
-        const newName = String(req?.newName ?? "").trim();
+        if (req?.newName !== undefined && req?.newName !== null && typeof req.newName !== "string") {
+          return { ok: false, error: "Invalid filename" };
+        }
+        const newName = typeof req?.newName === "string" ? req.newName.trim() : "";
         const clearDisplay = Boolean(req?.clearDisplay);
-        const displayTitle = String(req?.displayTitle ?? "").trim();
-        const displayYear = String(req?.displayYear ?? "").trim();
+        const displayTitle = typeof req?.displayTitle === "string" ? req.displayTitle.trim() : "";
+        const displayYear = typeof req?.displayYear === "string" ? req.displayYear.trim() : "";
         const hasPosterField =
           req !== null &&
           typeof req === "object" &&
           ("posterUrl" in req || "clearPoster" in req);
         const clearPoster = Boolean(req?.clearPoster);
-        const posterUrl = String(req?.posterUrl ?? "").trim();
-
-        if (posterUrl && !posterUrl.startsWith("http://") && !posterUrl.startsWith("https://")) {
+        if (req?.posterUrl !== undefined && req?.posterUrl !== null && typeof req.posterUrl !== "string") {
           return { ok: false, error: "Poster URL must start with http:// or https://" };
+        }
+        const posterUrl = typeof req?.posterUrl === "string" ? req.posterUrl.trim() : "";
+
+        if (posterUrl) {
+          let validPosterUrl = false;
+          try {
+            const parsed = new URL(posterUrl);
+            validPosterUrl = parsed.protocol === "http:" || parsed.protocol === "https:";
+          } catch {
+            validPosterUrl = false;
+          }
+          if (!validPosterUrl || posterUrl.includes("\0")) {
+            return { ok: false, error: "Poster URL must start with http:// or https://" };
+          }
         }
 
         const localEntry = getLocalLibraryEntry(oldPath);
@@ -1015,16 +1133,17 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle("gwatch:copyText", async (_event, text: string): Promise<{ ok: boolean }> => {
+  handleTrusted("gwatch:copyText", async (_event, text: string): Promise<{ ok: boolean }> => {
     try {
-      clipboard.writeText(String(text ?? ""));
+      if (typeof text !== "string") return { ok: false };
+      clipboard.writeText(text);
       return { ok: true };
     } catch {
       return { ok: false };
     }
   });
 
-  ipcMain.handle("gwatch:openDataDir", async (): Promise<{ ok: boolean }> => {
+  handleTrusted("gwatch:openDataDir", async (): Promise<{ ok: boolean }> => {
     try {
       const err = await shell.openPath(getDataDir());
       return { ok: !err };
@@ -1033,30 +1152,30 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle("gwatch:quitApp", async (): Promise<{ ok: boolean }> => {
+  handleTrusted("gwatch:quitApp", async (): Promise<{ ok: boolean }> => {
     setTimeout(() => {
       requestQuit();
     }, 50);
     return { ok: true };
   });
 
-  ipcMain.handle("gwatch:getUpdateState", async (): Promise<UpdateState> => {
+  handleTrusted("gwatch:getUpdateState", async (): Promise<UpdateState> => {
     return getUpdateState();
   });
 
-  ipcMain.handle("gwatch:checkForUpdates", async (): Promise<UpdateState> => {
+  handleTrusted("gwatch:checkForUpdates", async (): Promise<UpdateState> => {
     return checkForUpdates(true);
   });
 
-  ipcMain.handle("gwatch:downloadUpdate", async (): Promise<{ ok: boolean; error?: string }> => {
+  handleTrusted("gwatch:downloadUpdate", async (): Promise<{ ok: boolean; error?: string }> => {
     return downloadUpdate();
   });
 
-  ipcMain.handle("gwatch:installUpdate", async (): Promise<{ ok: boolean; error?: string }> => {
+  handleTrusted("gwatch:installUpdate", async (): Promise<{ ok: boolean; error?: string }> => {
     return installUpdate();
   });
 
-  ipcMain.handle("gwatch:openReleasePage", async (): Promise<{ ok: boolean }> => {
+  handleTrusted("gwatch:openReleasePage", async (): Promise<{ ok: boolean }> => {
     return openReleasePage();
   });
 }

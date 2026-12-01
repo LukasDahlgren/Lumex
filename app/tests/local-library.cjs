@@ -16,7 +16,8 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
   fs.writeFileSync(path.join(dataDir, "media-cache.json"), "{}");
   fs.mkdirSync(path.join(movieDir, "nested"), { recursive: true });
   const moviePath = path.join(movieDir, "Movie.2026.mp4");
-  fs.writeFileSync(moviePath, "fixture video");
+  const movieBytes = Buffer.from("000000186674797069736f6d0000000069736f6d6d703432", "hex");
+  fs.writeFileSync(moviePath, movieBytes);
   fs.writeFileSync(path.join(movieDir, "nested", "Second.mkv"), "second fixture");
   fs.writeFileSync(path.join(movieDir, "notes.txt"), "not a movie");
 
@@ -81,7 +82,7 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
       movie = added.files.find((file) => file.localPath === moviePath);
       assert.equal(movie.source, "local");
       assert.equal(movie.size, fs.statSync(moviePath).size);
-      assert.equal(fs.readFileSync(moviePath, "utf8"), "fixture video");
+      assert.deepEqual(fs.readFileSync(moviePath), movieBytes);
       const again = await invoke("addLocalMovies", { paths: [moviePath] });
       assert.equal(again.added, 0);
       assert.equal(again.updated, 1);
@@ -100,12 +101,23 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
       assert.deepEqual(playbackOpening, []);
       allowPlayback = true;
       const playback = await invoke("playMovie", movie.path);
-      assert.equal(playback.ok, true);
+      assert.equal(playback.ok, true, playback.error);
       assert.deepEqual(played, [moviePath]);
       assert.deepEqual(playbackOpening, [["gwatch:playback-opening", movie.path]]);
       assert.equal(hdrChecks.at(-1).name, movie.name);
       assert.equal(playback.file.source, "local");
       assert.equal((await invoke("ensureStream", movie.path)).ok, false);
+    });
+
+    await t.test("blocks a disguised local file before launching the player", async () => {
+      fs.writeFileSync(moviePath, "MZ disguised executable");
+      const count = played.length;
+      try {
+        const result = await invoke("playMovie", movie.path);
+        assert.equal(result.ok, false);
+        assert.match(result.error, /File blocked/);
+        assert.equal(played.length, count);
+      } finally { fs.writeFileSync(moviePath, movieBytes); }
     });
 
     await t.test("renames on disk and keeps display overrides through reload", async () => {

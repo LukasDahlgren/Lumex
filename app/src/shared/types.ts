@@ -406,6 +406,7 @@ export interface GWatchBridge {
   getPreferences: () => Promise<Preferences>;
   setPreferences: (patch: Preferences, seed?: boolean) => Promise<Preferences>;
   getCloudState: () => Promise<{ preferences: Preferences; folders: MovieFolders; progress: Record<string, MovieProgress>; history: WatchHistoryItem[]; sync: SyncStatus }>;
+  setMovieWatched: (path: string, watched: boolean) => Promise<{ ok: boolean; progress?: MovieProgress; error?: string }>;
   syncNow: () => Promise<void>;
   onCloudState: (cb: () => void) => () => void;
   getAppInfo: () => Promise<AppInfo>;

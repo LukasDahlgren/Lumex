@@ -1,3 +1,4 @@
+import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -5,7 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { Notification } from "electron";
 import type { CopyUrlRequest, MediaMeta, TransferJob, UploadFilesRequest } from "../shared/types";
-import { findFreePort, getResolvedBins, REMOTE, utcNowIso } from "./config";
+import { createRcloneEnv, findFreePort, getResolvedBins, REMOTE, utcNowIso } from "./config";
 import { fetchRcStats, getStreamPid, markStreamDirty, verifyRemoteFile } from "./rclone";
 import { isVideoItem, setMetaEntry, upsertLibraryItem } from "./store";
 import { probeUploadSource, scheduleProbe } from "./media";
@@ -69,7 +70,85 @@ const jobs = new Map<string, TransferJob>();
 const jobProcs = new Map<string, ChildProcess>();
 const jobAborts = new Map<string, () => void>();
 const jobRcAddrs = new Map<string, string>();
+const jobRcAuths = new Map<string, string>();
 const changingPause = new Set<string>();
+
+function createEphemeralRcAuth(): { rcUser: string; rcPass: string; rcAuthHeader: string } {
+  const rcUser = "gwatch";
+  const rcPass = crypto.randomBytes(24).toString("hex");
+  const rcAuthHeader = `Basic ${Buffer.from(`${rcUser}:${rcPass}`).toString("base64")}`;
+  return { rcUser, rcPass, rcAuthHeader };
+}
+
+function isSameLocalFile(localPath: string, expectedStat: fs.Stats): boolean {
+  try {
+    const current = fs.statSync(localPath);
+    if (!current.isFile()) return false;
+    if (process.platform !== "win32") {
+      return current.dev === expectedStat.dev && current.ino === expectedStat.ino;
+    }
+    return current.size === expectedStat.size && current.mtimeMs === expectedStat.mtimeMs;
+  } catch {
+    return false;
+  }
+}
+
+function createFileHandleStream(
+  fileHandle: fs.promises.FileHandle,
+  prefix: Buffer,
+  totalSize: number,
+): { stream: ReadableStream<Uint8Array>; waitIdle: () => Promise<void> } {
+  let sentPrefix = false;
+  let offset = prefix.byteLength;
+  let inflight: Promise<void> = Promise.resolve();
+  const CHUNK_SIZE = 1024 * 1024;
+
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (!sentPrefix) {
+        sentPrefix = true;
+        if (prefix.byteLength > 0) {
+          controller.enqueue(prefix);
+          if (offset >= totalSize) {
+            controller.close();
+          }
+          return;
+        }
+      }
+      if (offset >= totalSize) {
+        controller.close();
+        return;
+      }
+      const remaining = totalSize - offset;
+      const toRead = Math.min(CHUNK_SIZE, remaining);
+      const buf = Buffer.allocUnsafe(toRead);
+      const readPos = offset;
+      const p = fileHandle
+        .read(buf, 0, toRead, readPos)
+        .then(({ bytesRead }) => {
+          if (bytesRead === 0) {
+            controller.close();
+            return;
+          }
+          offset += bytesRead;
+          controller.enqueue(buf.subarray(0, bytesRead));
+          if (offset >= totalSize) {
+            controller.close();
+          }
+        })
+        .catch((err) => {
+          controller.error(err);
+        });
+      inflight = p.catch(() => {});
+      return p;
+    },
+  });
+
+  return {
+    stream,
+    waitIdle: () => inflight,
+  };
+}
 const pausedSources = new Map<string, { wait: Promise<void>; resume: () => void }>();
 const jobQueue: QueueItem[] = [];
 let activeWorkers = 0;
@@ -421,6 +500,7 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
         afterOpenJob.filename = opened.filename;
       }
 
+      const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
       const rcatArgs = [
         "rcat",
         `${baseRemote}${opened.filename}`,
@@ -432,7 +512,6 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
         "--stats",
         "2s",
         "--rc",
-        "--rc-no-auth",
         "--rc-addr",
         rcAddr,
         "-v",
@@ -441,6 +520,10 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
       const proc = spawn(rcloneBin, rcatArgs, {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
+        env: createRcloneEnv({
+          RCLONE_RC_USER: rcUser,
+          RCLONE_RC_PASS: rcPass,
+        }),
       });
 
       const liveJob = jobs.get(jobId);
@@ -452,6 +535,7 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
 
       jobProcs.set(jobId, proc);
       jobRcAddrs.set(jobId, rcAddr);
+      jobRcAuths.set(jobId, rcAuthHeader);
 
       attachRcloneOutput(proc, jobId, (name) => {
         copiedName = name;
@@ -464,11 +548,14 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
           reject(err);
         });
         proc.once("close", (code) => {
-          abortController.abort();
+          if (code !== 0) {
+            abortController.abort();
+          }
           resumeSource(jobId);
           resolve(code ?? 1);
         });
       });
+      void exitPromise.catch(() => {});
 
       let pumpError: Error | null = null;
       try {
@@ -499,53 +586,7 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
         throw pumpError;
       }
     } else {
-      // Fallback to native rclone copyurl when Content-Length/filename cannot be pre-resolved.
-      const args: string[] = ["copyurl", url];
-      if (filename) {
-        args.push(`${baseRemote}${filename}`);
-      } else {
-        args.push(baseRemote, "-a");
-      }
-      args.push(
-        "--drive-chunk-size",
-        "128M",
-        "--buffer-size",
-        "128M",
-        "--use-json-log",
-        "--stats",
-        "2s",
-        "--rc",
-        "--rc-no-auth",
-        "--rc-addr",
-        rcAddr,
-        "-v",
-      );
-      if (cookie) {
-        args.push("--header", `Cookie: ${cookie}`);
-      }
-
-      const proc = spawn(rcloneBin, args, {
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-      });
-
-      const liveJob = jobs.get(jobId);
-      if (!liveJob || liveJob.status === "cancelled") {
-        terminateChildProcess(proc);
-        return;
-      }
-
-      jobProcs.set(jobId, proc);
-      jobRcAddrs.set(jobId, rcAddr);
-
-      attachRcloneOutput(proc, jobId, (name) => {
-        copiedName = name;
-      });
-
-      exitCode = await new Promise<number>((resolve, reject) => {
-        proc.once("error", reject);
-        proc.once("close", (code) => resolve(code ?? 1));
-      });
+      throw new Error("Download blocked: could not verify the video response, filename and size. Use a direct video link with Content-Length.");
     }
 
     const currentJob = jobs.get(jobId);
@@ -590,6 +631,7 @@ async function runCopyUrlJob(item: Extract<QueueItem, { kind: "copyurl" }>): Pro
     jobAborts.delete(jobId);
     jobProcs.delete(jobId);
     jobRcAddrs.delete(jobId);
+    jobRcAuths.delete(jobId);
   }
 }
 
@@ -634,14 +676,9 @@ async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promi
     return;
   }
 
-  let localStat: fs.Stats;
+  let fileHandle: fs.promises.FileHandle;
   try {
-    localStat = fs.statSync(localPath);
-    if (!localStat.isFile()) {
-      job.status = "error";
-      job.log = "Selected path is not a file.";
-      return;
-    }
+    fileHandle = await fs.promises.open(localPath, "r");
   } catch {
     job.status = "error";
     job.log = `File not found: ${localPath}`;
@@ -649,51 +686,103 @@ async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promi
     return;
   }
 
-  const localMeta = isVideoItem(filename, localStat.size, "") ? await probeUploadSource(localPath) : null;
-  if (job.status !== "queued") return;
+  let fileClosed = false;
+  let waitStreamIdle: () => Promise<void> = () => Promise.resolve();
+  const closeFileHandle = async () => {
+    if (fileClosed) return;
+    fileClosed = true;
+    await waitStreamIdle().catch(() => {});
+    await fileHandle.close().catch(() => {});
+  };
 
-  let rcPort: number;
   try {
-    rcPort = await findFreePort(0);
-  } catch (err) {
-    if (jobs.get(jobId)?.status === "cancelled") return;
-    job.status = "error";
-    job.log = err instanceof Error ? err.message : String(err);
-    return;
-  }
-  const rcAddr = `127.0.0.1:${rcPort}`;
+    const localStat = await fileHandle.stat();
+    if (!localStat.isFile()) {
+      job.status = "error";
+      job.log = "Selected path is not a file.";
+      return;
+    }
 
-  if (job.status !== "queued") return;
-  const subcmd = move ? "move" : "copy";
-  const args = [
-    subcmd,
-    localPath,
-    baseRemote,
-    "--drive-chunk-size",
-    "128M",
-    "--buffer-size",
-    "256M",
-    "--use-json-log",
-    "--stats",
-    "2s",
-    "--rc",
-    "--rc-no-auth",
-    "--rc-addr",
-    rcAddr,
-    "-v",
-  ];
+    const headerTarget = Math.min(HEADER_BYTES, localStat.size);
+    const headerBuf = Buffer.alloc(headerTarget);
+    let headerRead = 0;
+    while (headerRead < headerTarget) {
+      const { bytesRead } = await fileHandle.read(
+        headerBuf,
+        headerRead,
+        headerTarget - headerRead,
+        headerRead,
+      );
+      if (bytesRead === 0) break;
+      headerRead += bytesRead;
+    }
+    const validatedPrefix = headerBuf.subarray(0, headerRead);
 
-  job.status = "running";
-  job.startedAt = Date.now() / 1000;
-  job.dest = baseRemote;
-  job.log = move ? "Encrypting & moving to Drive..." : "Encrypting & uploading to Drive...";
-  notifyJobsChanged();
+    try {
+      assertVideoHeader(validatedPrefix, filename);
+    } catch (error) {
+      job.status = "error";
+      job.log = error instanceof Error ? error.message : String(error);
+      showDesktopNotification("Upload Failed", job.log);
+      return;
+    }
 
-  let copiedName = filename;
-  try {
+    const localMeta =
+      isVideoItem(filename, localStat.size, "") && isSameLocalFile(localPath, localStat)
+        ? await probeUploadSource(localPath)
+        : null;
+    const verifiedLocalMeta =
+      localMeta && isSameLocalFile(localPath, localStat) ? localMeta : null;
+    if (job.status !== "queued") return;
+
+    let rcPort: number;
+    try {
+      rcPort = await findFreePort(0);
+    } catch (err) {
+      if (jobs.get(jobId)?.status === "cancelled") return;
+      job.status = "error";
+      job.log = err instanceof Error ? err.message : String(err);
+      return;
+    }
+    const rcAddr = `127.0.0.1:${rcPort}`;
+
+    if (job.status !== "queued") return;
+    const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
+    const args = [
+      "rcat",
+      `${baseRemote}${filename}`,
+      "--size",
+      String(localStat.size),
+      "--drive-chunk-size",
+      "128M",
+      "--buffer-size",
+      "256M",
+      "--use-json-log",
+      "--stats",
+      "2s",
+      "--rc",
+      "--rc-addr",
+      rcAddr,
+      "-v",
+    ];
+
+    job.status = "running";
+    job.startedAt = Date.now() / 1000;
+    job.dest = baseRemote;
+    job.log = move ? "Encrypting & moving to Drive..." : "Encrypting & uploading to Drive...";
+    notifyJobsChanged();
+
+    const abortController = new AbortController();
+    jobAborts.set(jobId, () => abortController.abort());
+
+    let copiedName = filename;
     const proc = spawn(rcloneBin, args, {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      env: createRcloneEnv({
+        RCLONE_RC_USER: rcUser,
+        RCLONE_RC_PASS: rcPass,
+      }),
     });
 
     const liveJob = jobs.get(jobId);
@@ -704,15 +793,63 @@ async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promi
 
     jobProcs.set(jobId, proc);
     jobRcAddrs.set(jobId, rcAddr);
+    jobRcAuths.set(jobId, rcAuthHeader);
 
     attachRcloneOutput(proc, jobId, (name) => {
       copiedName = name;
     });
 
-    const exitCode = await new Promise<number>((resolve, reject) => {
-      proc.once("error", reject);
-      proc.once("close", (code) => resolve(code ?? 1));
+    const exitPromise = new Promise<number>((resolve, reject) => {
+      proc.once("error", (err) => {
+        abortController.abort();
+        resumeSource(jobId);
+        reject(err);
+      });
+      proc.once("close", (code) => {
+        if (code !== 0) {
+          abortController.abort();
+        }
+        resumeSource(jobId);
+        resolve(code ?? 1);
+      });
     });
+    void exitPromise.catch(() => {});
+
+    const { stream: fileStream, waitIdle } = createFileHandleStream(
+      fileHandle,
+      validatedPrefix,
+      localStat.size,
+    );
+    waitStreamIdle = waitIdle;
+
+    let pumpError: Error | null = null;
+    try {
+      await pumpStreamWithRamBuffer(fileStream, proc.stdin, localStat.size, {
+        maxBufferBytes: 16 * 1024 * 1024,
+        signal: abortController.signal,
+        waitWhilePaused: () => pausedSources.get(jobId)?.wait,
+      });
+    } catch (err) {
+      pumpError = err instanceof Error ? err : new Error(String(err));
+      terminateChildProcess(proc);
+    }
+
+    const exitCode = await exitPromise.catch((err) => {
+      if (!pumpError) {
+        throw err;
+      }
+      return 1;
+    });
+
+    await closeFileHandle();
+
+    const postJob = jobs.get(jobId);
+    if (pumpError && postJob && postJob.status !== "cancelled" && exitCode !== 0) {
+      postJob.log = pumpError.message;
+    }
+    if (pumpError && exitCode === 0) {
+      throw pumpError;
+    }
 
     const currentJob = jobs.get(jobId);
     if (currentJob && currentJob.status !== "cancelled") {
@@ -723,10 +860,20 @@ async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promi
       const finalSize = localStat.size || Math.floor(Number(st?.totalBytes || st?.bytes || 0));
 
       if (exitCode === 0) {
+        if (move && isSameLocalFile(localPath, localStat)) {
+          try {
+            fs.unlinkSync(localPath);
+          } catch {
+            // Ignore unlink failures after upload completed
+          }
+        }
         const cleanName = finalName.replace(/^\/+/, "");
         const relPath = dest ? `${dest}/${cleanName}` : cleanName;
-        await recordTransferCompletion(relPath, finalSize,
-          localMeta ? { stat: localStat, meta: localMeta } : undefined);
+        await recordTransferCompletion(
+          relPath,
+          finalSize,
+          verifiedLocalMeta ? { stat: localStat, meta: verifiedLocalMeta } : undefined,
+        );
         showDesktopNotification(
           "Upload Complete",
           `${finalName} ${move ? "moved" : "uploaded"} to ${REMOTE}`,
@@ -743,8 +890,11 @@ async function runUploadJob(item: Extract<QueueItem, { kind: "upload" }>): Promi
       showDesktopNotification("Upload Failed", `${filename}: ${currentJob.log}`);
     }
   } finally {
+    jobAborts.delete(jobId);
     jobProcs.delete(jobId);
     jobRcAddrs.delete(jobId);
+    jobRcAuths.delete(jobId);
+    await closeFileHandle();
   }
 }
 
@@ -1290,15 +1440,25 @@ export async function stopExternalTransfer(
   }
 }
 
+function redactJobUrlForUi(rawUrl: string): string {
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return "";
+  }
+}
+
 export async function getMergedJobs(): Promise<Record<string, TransferJob>> {
   const [extJobs, uiEntries] = await Promise.all([
     scanExternalTransfers(false),
     Promise.all(
       Array.from(jobs.entries()).map(async ([jid, job]) => {
-        const copy: TransferJob = { ...job };
+        const copy: TransferJob = { ...job, url: redactJobUrlForUi(job.url) };
         const rcAddr = jobRcAddrs.get(jid);
         if (copy.status === "running" && rcAddr && !changingPause.has(jid)) {
-          const stats = await fetchRcStats(rcAddr);
+          const stats = await fetchRcStats(rcAddr, jobRcAuths.get(jid));
           if (stats) {
             if (stats.name && !copy.filename) {
               copy.filename = stats.name;

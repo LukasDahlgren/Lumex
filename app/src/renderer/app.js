@@ -180,13 +180,26 @@ async function pollDriveActivity() {
 }
 
 function escapeHtml(str) {
-  return String(str).replace(/[&<>"']/g, (c) => ({
+  return String(str ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;",
     "<": "&lt;",
     ">": "&gt;",
     '"': "&quot;",
     "'": "&#39;",
   }[c]));
+}
+
+function safeImageUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.href;
+    }
+  } catch {}
+  return "";
 }
 
 function basenameFromPath(filePath) {
@@ -230,9 +243,10 @@ function parseTitle(filename) {
 }
 
 function formatDuration(sec) {
-  if (!sec || sec <= 0) return "";
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
+  const n = Number(sec);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const h = Math.floor(n / 3600);
+  const m = Math.floor((n % 3600) / 60);
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
@@ -324,7 +338,7 @@ function folderMovies() {
 function renderFolders() {
   folderMovies();
   const knownPaths = new Set(allMovies.map((movie) => movie.path));
-  const chip = (id, name, count) => `<button class="chip ${activeFolder === id ? "active" : ""}" type="button" data-folder-id="${id || ""}" aria-pressed="${activeFolder === id}" title="${escapeHtml(name)}">${id ? ICONS.folder : ICONS.film}<span class="folder-chip-name">${escapeHtml(name)}</span><span class="chip-count">${count}</span></button>`;
+  const chip = (id, name, count) => `<button class="chip ${activeFolder === id ? "active" : ""}" type="button" data-folder-id="${escapeHtml(id || "")}" aria-pressed="${activeFolder === id}" title="${escapeHtml(name)}">${id ? ICONS.folder : ICONS.film}<span class="folder-chip-name">${escapeHtml(name)}</span><span class="chip-count">${count}</span></button>`;
   $("folderNav").innerHTML = chip(null, "All movies", allMovies.length) + sortedFolders().map(([id, folder]) =>
     chip(id, folder.name, folder.paths.filter((p) => knownPaths.has(p)).length)).join("") +
     `<button class="btn folder-new-btn" type="button" data-new-folder>+ New folder</button>`;
@@ -450,7 +464,9 @@ $("folderPickerCreateBtn").addEventListener("click", async () => {
     const result = acceptFolderResult(await gwatch.createFolder($("folderPickerNewName").value.trim()));
     if (!$("folderChoices").querySelector(".folder-choice")) $("folderChoices").innerHTML = "";
     $("folderChoices").insertAdjacentHTML("beforeend", pickerChoice(result.id, movieFolders[result.id].name, false));
-    $("folderChoices").querySelector(`[data-key="${result.id}"]`).checked = true;
+    const addedInput = Array.from($("folderChoices").querySelectorAll("input[data-key]"))
+      .find((el) => el.dataset.key === String(result.id));
+    if (addedInput) addedInput.checked = true;
     $("folderPickerNewName").value = "";
     $("folderPickerSearch").value = "";
     $("folderPickerError").textContent = "";
@@ -494,13 +510,15 @@ function renderFilters() {
 
   const mainDefs = [
     { id: "all", label: "All", count: counts.all },
+    { id: "unwatched", label: "Not watched", count: activeMovies.filter((m) => !m.progress?.watched).length },
+    { id: "watched", label: "Watched", count: activeMovies.filter((m) => m.progress?.watched).length },
     { id: "history", label: "History", count: activeMovies.filter((m) => m.progress && m.progress.lastPlayedAt).length },
     { id: "uhd", label: "4K", count: counts.uhd },
     { id: "dv", label: "Dolby Vision", count: counts.dv },
     { id: "hdr", label: "HDR", count: counts.hdr },
     { id: "imax", label: "IMAX", count: counts.imax },
     { id: "hd", label: "1080p", count: counts.hd },
-  ].filter((d) => d.id === "all" || d.count > 0);
+  ].filter((d) => ["all", "unwatched", "watched"].includes(d.id) || d.count > 0);
 
   const validIds = mainDefs.map((d) => d.id);
   if (counts.archived > 0) validIds.push("archived");
@@ -569,6 +587,8 @@ function getFilteredMovies() {
       if (!m.archived) return false;
     } else {
       if (m.archived) return false;
+      if (activeFilter === "unwatched" && m.progress?.watched) return false;
+      if (activeFilter === "watched" && !m.progress?.watched) return false;
       if (activeFilter === "history" && !(m.progress && m.progress.lastPlayedAt)) return false;
       if (activeFilter === "uhd" && !(m.meta && m.meta.resolution === "4K")) return false;
       if (activeFilter === "dv" && !isDv(m)) return false;
@@ -772,8 +792,8 @@ function getActiveUrl() {
 
 function playbackLabel(movie) {
   const progress = movie.progress;
-  if (!progress || !progress.lastPlayedAt) return "";
-  if (progress.watched) return "Watched";
+  if (progress?.watched) return "Watched";
+  if (!progress?.lastPlayedAt) return "";
   const minutes = Math.floor(progress.positionSec / 60);
   const seconds = Math.floor(progress.positionSec % 60).toString().padStart(2, "0");
   return progress.positionSec > 5 ? `Resume ${minutes}:${seconds}` : `Played ${formatDate(progress.lastPlayedAt)}`;
@@ -806,7 +826,7 @@ function openMovieDetails(movie) {
     <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(movie.localPath || movie.path)}</span></div>
     <div class="card-details-field"><span class="details-k">Size</span><span class="details-v">${escapeHtml(humanSize(movie.size))}</span></div>
     <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(movie.modTime))}</span></div>
-    ${movie.progress?.lastPlayedAt ? `<div class="card-details-field"><span class="details-k">Watched</span><span class="details-v">${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</span></div>` : ""}
+    ${movie.progress?.lastPlayedAt ? `<div class="card-details-field"><span class="details-k">Last played</span><span class="details-v">${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</span></div>` : ""}
     <div class="card-details-field"><span class="details-k">Stream / location</span><span class="details-v">${escapeHtml(url)}</span></div>`;
   dialog.querySelector("button").onclick = () => dialog.close();
   dialog.addEventListener("click", (event) => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } });
@@ -815,10 +835,25 @@ function openMovieDetails(movie) {
   dialog.showModal();
 }
 
+async function toggleMovieWatched(movie, btn) {
+  if (btn) btn.disabled = true;
+  const watched = !movie.progress?.watched;
+  try {
+    const result = await gwatch.setMovieWatched(movie.path, watched);
+    if (!result.ok) throw new Error(result.error || "Could not save watched status");
+    movie.progress = result.progress;
+    renderFilters();
+    renderMovies();
+    showToast(watched ? "Marked as watched" : "Marked as not watched", "ok");
+  } catch (err) { showToast(err.message || "Could not save watched status", "err"); }
+  finally { if (btn) btn.disabled = false; }
+}
+
 function runMovieAction(action, movie, btn = null) {
   if (action === "play") playMovie(movie, btn);
   else if (action === "copy") copyUrl(movie, btn);
   else if (action === "edit") openEditModal(movie);
+  else if (action === "watched") toggleMovieWatched(movie, btn);
   else if (action === "folders") openFolderPicker({ movie });
   else if (action === "archive") toggleArchiveMovie(movie, btn);
   else if (action === "delete") openDeleteModal(movie);
@@ -841,6 +876,7 @@ function openMovieContextMenu(item, x, y) {
   const local = isLocalMovie(movie);
   const actions = [
     ["folders", ICONS.folder, "Manage folders"],
+    ["watched", ICONS.check, movie.progress?.watched ? "Mark as not watched" : "Mark as watched"],
     ["edit", ICONS.edit, "Edit movie"],
     ["copy", ICONS.copy, local ? "Copy local file path" : "Copy stream URL"],
     ["details", ICONS.info, "File details"],
@@ -980,8 +1016,9 @@ function renderMovies() {
       const resPillHtml = resText
         ? `<span class="card-res-pill ${resText === "4K" ? "uhd" : ""}">${escapeHtml(resText)}</span>`
         : "";
-      const posterHtml = m.poster
-        ? `<img src="${escapeHtml(m.poster)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
+      const posterUrl = safeImageUrl(m.poster);
+      const posterHtml = posterUrl
+        ? `<img src="${escapeHtml(posterUrl)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
            <div class="poster-fallback" style="display:none;">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(title)}</span></div>`
         : (m.posterPending
           ? ""
@@ -1003,7 +1040,7 @@ function renderMovies() {
 
       return `
         <div class="movie-card ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
-          <div class="card-poster ${!m.poster && m.posterPending ? "is-loading" : ""}">
+          <div class="card-poster ${!posterUrl && m.posterPending ? "is-loading" : ""}">
             ${posterHtml}
             <div class="card-badges">${renderCardPills(m)}</div>
             <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
@@ -1032,15 +1069,16 @@ function renderMovies() {
     const streamUrl = movieLocation(m);
     const playTitle = playbackLabel(m).startsWith("Resume") ? `${playbackLabel(m)} in mpv` : (hasMpv ? "Play in mpv" : "Play");
     const archiveTitle = m.archived ? "Restore from archive (A)" : "Archive movie (A)";
-    const thumbHtml = m.poster
-      ? `<img src="${escapeHtml(m.poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
+    const posterUrl = safeImageUrl(m.poster);
+    const thumbHtml = posterUrl
+      ? `<img src="${escapeHtml(posterUrl)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
          <div class="poster-fallback" style="display:none; padding:0;">${ICONS.film}</div>`
       : (m.posterPending ? "" : `${ICONS.film}`);
 
     return `
       <div class="movie-row ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}">
         <div class="movie-row-main">
-          <div class="movie-thumb ${!m.poster && m.posterPending ? "is-loading" : ""}">${thumbHtml}</div>
+          <div class="movie-thumb ${!posterUrl && m.posterPending ? "is-loading" : ""}">${thumbHtml}</div>
           <div class="movie-info">
             <div class="movie-title-line">
               <div class="movie-title" title="${escapeHtml(m.path)}">${escapeHtml(title)}</div>
@@ -1078,7 +1116,7 @@ function renderMovies() {
                 ${ICONS.trash}
               </button>
               ${isMovieMissing(m) ? `<button class="btn-stop" type="button" data-action="remove-cache" data-idx="${idx}" title="Remove missing entry from library">Remove</button>` : ""}
-              <button class="btn btn-play" type="button" data-action="play" data-idx="${idx}" title="${playTitle}">
+              <button class="btn btn-play" type="button" data-action="play" data-idx="${idx}" title="${escapeHtml(playTitle)}">
                 ${ICONS.play}
                 <span>Play</span>
               </button>
@@ -1273,9 +1311,9 @@ function updateEditModalHints() {
 
 function renderEditPosterPreview(url) {
   const box = $("editPosterPreview");
-  const clean = (url || "").trim();
-  if (clean && /^https?:\/\//i.test(clean)) {
-    box.innerHTML = `<img src="${escapeHtml(clean)}" alt="Poster preview" referrerpolicy="no-referrer" />`;
+  const safeUrl = safeImageUrl(url);
+  if (safeUrl) {
+    box.innerHTML = `<img src="${escapeHtml(safeUrl)}" alt="Poster preview" referrerpolicy="no-referrer" />`;
   } else {
     box.innerHTML = ICONS.film;
   }
@@ -1312,15 +1350,15 @@ async function searchPostersForModal() {
   try {
     const data = await gwatch.searchPosters(title, year);
     if (data && data.error) throw new Error(data.error);
-    const items = (data && data.results) || [];
+    const items = ((data && data.results) || []).filter((item) => Boolean(safeImageUrl(item?.posterUrl || item?.url || "")));
     if (!items.length) {
       grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">No posters found for "${escapeHtml(title)}". Try tweaking the title or pasting an image URL.</div>`;
       return;
     }
     const currentUrl = $("editPosterInput").value.trim();
     grid.innerHTML = items.map((item) => {
-      const fullUrl = item.posterUrl || item.url || "";
-      const thumbUrl = item.thumb || fullUrl;
+      const fullUrl = safeImageUrl(item.posterUrl || item.url || "");
+      const thumbUrl = safeImageUrl(item.thumb || "") || fullUrl;
       const label = [item.title, item.year].filter(Boolean).join(" · ");
       const isAct = currentUrl && currentUrl === fullUrl;
       return `
@@ -1776,7 +1814,7 @@ function renderMiniPlayer() {
   const movie = allMovies.find((movie) => movie.path === item.path);
   const title = movie?._parsed?.title || item.title;
   const poster = $("miniPlayerPoster");
-  const posterKey = movie?.poster || "";
+  const posterKey = safeImageUrl(movie?.poster || "");
   if (poster.dataset.poster !== posterKey) {
     poster.dataset.poster = posterKey;
     poster.innerHTML = posterKey ? `<img src="${escapeHtml(posterKey)}" alt="" referrerpolicy="no-referrer" />` : ICONS.film;
@@ -1965,7 +2003,7 @@ function transferMovie(job) {
 }
 function transferTitle(job) {
   const movie = transferMovie(job);
-  const raw = job.filename || (job.localPath ? basenameFromPath(job.localPath) : "") || (job.url ? summarizeUrl(job.url).label : "") || job.id;
+  const raw = job.filename || (job.localPath ? basenameFromPath(job.localPath) : "") || (job.url ? summarizeUrl(job.url)?.label : "") || job.id;
   return movie?._parsed?.title || parseTitle(raw).title || raw;
 }
 
@@ -1975,14 +2013,14 @@ function renderTransferThumbnail(job) {
   const parsed = parseTitle(raw);
   const movie = allMovies.find(m => m.name === raw);
   const key = `${parsed.title}|${parsed.year || ""}`;
-  const poster = movie?.poster || transferPosterCache.get(key);
+  const poster = safeImageUrl(movie?.poster || transferPosterCache.get(key) || "");
   if (!poster && parsed.title && !transferPosterCache.has(key)) {
     transferPosterCache.set(key, "");
     (async () => {
       try {
         const data = await gwatch.searchPosters(parsed.title, parsed.year);
         const result = (data?.results || [])[0];
-        transferPosterCache.set(key, result?.posterUrl || result?.url || "");
+        transferPosterCache.set(key, safeImageUrl(result?.posterUrl || result?.url || ""));
       } catch { /* Keep the placeholder when artwork is unavailable. */ }
     })();
   }
@@ -1995,8 +2033,9 @@ function renderJobBody(j) {
     const title = transferTitle(j);
     const metadata = [movie?._parsed?.year, movie?.meta?.duration ? formatDuration(movie.meta.duration) : "", movie?.size ? humanSize(movie.size) : ""].filter(Boolean);
     const resolution = movie?.meta?.resolution;
+    const posterUrl = safeImageUrl(movie?.poster || "");
     return `<button class="transfer-poster card-poster" type="button" data-job-action="play" data-job-id="${escapeHtml(j.id)}" aria-label="Play ${escapeHtml(title)}" ${movie ? "" : "disabled"}>
-      ${movie?.poster ? `<img src="${escapeHtml(movie.poster)}" alt="${escapeHtml(title)}" referrerpolicy="no-referrer">` : `<span class="transfer-poster-placeholder">${ICONS.film}</span>`}
+      ${posterUrl ? `<img src="${escapeHtml(posterUrl)}" alt="${escapeHtml(title)}" referrerpolicy="no-referrer">` : `<span class="transfer-poster-placeholder">${ICONS.film}</span>`}
       ${movie ? `<div class="card-badges">${renderCardPills(movie)}</div>` : ""}
       <span class="transfer-poster-play">▶</span>
     </button><div class="card-meta"><div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div><div class="card-sub">${resolution ? `<span class="card-res-pill ${resolution === "4K" ? "uhd" : ""}">${escapeHtml(resolution)}</span>` : ""}<span class="card-sub-text">${escapeHtml(metadata.join(" · "))}</span>${movie ? renderStorageIcon(movie) : ""}</div></div>`;
@@ -2037,8 +2076,8 @@ function renderJobBody(j) {
     }
 
     const subNote = !exact && j.external
-      ? `<div class="job-subnote">PID ${j.pid} · started without --rc (new gmovie or GWatch transfers show exact % &amp; ETA)</div>`
-      : (j.external ? `<div class="job-subnote">PID ${j.pid} · live rclone telemetry</div>` : "");
+      ? `<div class="job-subnote">PID ${escapeHtml(j.pid ?? "")} · started without --rc (new gmovie or GWatch transfers show exact % &amp; ETA)</div>`
+      : (j.external ? `<div class="job-subnote">PID ${escapeHtml(j.pid ?? "")} · live rclone telemetry</div>` : "");
 
     return `
       ${barHtml}
@@ -2084,7 +2123,7 @@ function updateTransferRates(activeEntries) {
       parts.push(`<span>${measured.length} of ${running.length} rates available</span>`);
     }
   }
-  const errors = measured.reduce((sum, job) => sum + (job.stats.errors || 0), 0);
+  const errors = measured.reduce((sum, job) => sum + (Number(job.stats.errors) || 0), 0);
   if (errors) {
     parts.push(`<span>rclone reported ${errors} ${errors === 1 ? "error" : "errors"}</span>`);
   }
@@ -2332,6 +2371,7 @@ function renderJobList(list, entries) {
       : `<button class="url-chip-btn" type="button" data-job-action="dismiss" data-job-id="${escapeHtml(j.id)}" title="Dismiss" aria-label="Dismiss">
            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
          </button>`;
+    const statusClass = ["queued", "running", "paused", "done", "error", "cancelled"].includes(j.status) ? j.status : "";
     const markup = j.status === "done" ? `
     <div class="job-item completed-poster-card">
       <div class="job-head">${actionBtn}</div>
@@ -2342,10 +2382,10 @@ function renderJobList(list, entries) {
       <div class="job-head">
         <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
           ${kindBadge}
-          <strong title="${escapeHtml(j.filename || j.localPath || j.url)}">${escapeHtml(jobLabel)}</strong>
+          <strong title="${escapeHtml(j.filename || j.localPath || j.url || "")}">${escapeHtml(jobLabel)}</strong>
         </div>
         <div class="job-head-right">
-          <span class="job-status ${escapeHtml(j.status)}">${j.status === "running" ? '<span class="upload-label">Uploading</span><span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>' : escapeHtml(j.status)}</span>
+          <span class="job-status ${statusClass}">${j.status === "running" ? '<span class="upload-label">Uploading</span><span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>' : escapeHtml(j.status)}</span>
           ${pauseBtn}${actionBtn}
         </div>
       </div>
@@ -2851,6 +2891,7 @@ $("startCopyBtn").addEventListener("click", async () => {
     dest: $("destInput").value.trim(),
     cookie: $("cookieInput").value.trim(),
   };
+  $("cookieInput").value = "";
   try {
     const data = await gwatch.copyUrl(payload);
     if (!data || !data.ok) {
@@ -2864,6 +2905,8 @@ $("startCopyBtn").addEventListener("click", async () => {
     pollJobs();
   } catch (err) {
     showToast(err.message || "Failed to start transfer", "err");
+  } finally {
+    $("cookieInput").value = "";
   }
 });
 

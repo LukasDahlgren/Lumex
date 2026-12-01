@@ -273,6 +273,35 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
   assert.equal((await fetch(`${ensured.streamBase}/stream/invalid-token/Movie.mkv`)).status, 404);
   assert.equal((await fetch(`${ensured.streamBase}/core/version`, { method: "POST" })).status, 405);
   assert.equal((await fetch(`${ensured.streamBase}/fscache/clear`, { method: "POST" })).status, 405);
+  // DNS-rebinding protection: non-loopback Host headers must be rejected with 403
+  const parsedUrl = new URL(ensured.url);
+  for (const badHost of ["evil.example.com", `evil.example.com:${parsedUrl.port}`, "127.0.0.1:1", "127.0.0.1"]) {
+    const status = await new Promise((resolve, reject) => {
+      const req = http.request({
+        hostname: "127.0.0.1",
+        port: Number(parsedUrl.port),
+        path: parsedUrl.pathname,
+        method: "HEAD",
+        headers: { Host: badHost },
+      }, (res) => { res.resume(); resolve(res.statusCode); });
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(status, 403, `Expected 403 for Host: ${badHost}, got ${status}`);
+  }
+  // Valid localhost:<port> Host header must be accepted
+  const localhostStatus = await new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: "127.0.0.1",
+      port: Number(parsedUrl.port),
+      path: parsedUrl.pathname,
+      method: "HEAD",
+      headers: { Host: `localhost:${parsedUrl.port}` },
+    }, (res) => { res.resume(); resolve(res.statusCode); });
+    req.on("error", reject);
+    req.end();
+  });
+  assert.equal(localhostStatus, 200);
   // Mismatched filename on valid token must be rejected
   const tokenPrefix = ensured.url.slice(0, ensured.url.lastIndexOf("/"));
   assert.equal((await fetch(`${tokenPrefix}/WrongName.mkv`)).status, 404);

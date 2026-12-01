@@ -135,10 +135,25 @@ test("custom controls disable mpv's native seek bar", async (t) => {
   assert.ok(args.includes("--demuxer-mkv-subtitle-preroll=yes"));
   assert.ok(args.includes("--demuxer-mkv-subtitle-preroll-secs=10"));
   assert.ok(args.some((arg) => arg.startsWith("--script=") && arg.endsWith("gwatch-controls.lua")));
+  if (process.platform === "darwin") {
+    assert.ok(args.includes("--border=yes"));
+    assert.ok(args.includes("--title-bar=yes"));
+    assert.ok(!args.includes("--border=no"));
+  }
 });
 
 test("macOS player is an accessory without its own Dock icon", async (t) => {
   const f = fixture(t);
   await f.player.launchPlayer("http://fixture/movie");
   assert.equal(f.processes[0].args.includes("--macos-app-activation-policy=accessory"), process.platform === "darwin");
+});
+
+ test("external player restricts untrusted media while retaining bundled controls", async (t) => {
+  const f = fixture(t, { customControls: true });
+  assert.equal((await f.player.launchPlayer("http://fixture/movie")).ok, true);
+  const args = f.processes[0].args;
+  for (const option of ["config", "load-scripts", "ytdl", "access-references", "load-unsafe-playlists", "sub-auto", "audio-file-auto", "cover-art-auto"]) {
+    assert.ok(args.includes(`--${option}=no`), option);
+  }
+  assert.ok(args.some(arg => arg.startsWith("--script=") && arg.endsWith("gwatch-controls.lua")));
 });

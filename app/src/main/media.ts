@@ -1,4 +1,12 @@
-import { spawn } from "child_process";
+import { assertMediaSource, assertVideoFilename, inspectVideoStream, probeSafetyArgs } from "./media-safety";
+import {
+  buildFfprobeSandboxProfile,
+  canonicalizePath,
+  createSanitizedEnv,
+  isLoopbackHttpUrl,
+  wrapMacSandbox,
+} from "./sandbox";
+import { spawn, type ChildProcess } from "child_process";
 import {
   LibraryFilePayload,
   LibraryRawItem,
@@ -745,47 +753,110 @@ export function parseFfprobeData(probe: FfprobeOutput): MediaMeta {
   };
 }
 
-function runFfprobe(ffprobeBin: string, url: string, timeoutMs = 30_000): Promise<string | null> {
-  return new Promise((resolve) => {
-    let proc;
+const MAX_PROBE_STDOUT_BYTES = 2 * 1024 * 1024;
+const MAX_REMOTE_PROBE_BYTES = 16 * 1024 * 1024;
+
+export async function runFfprobe(
+  ffprobeBin: string,
+  url: string,
+  timeoutMs = 30_000,
+  filename = url
+): Promise<string | null> {
+  const isRemote = /^https?:\/\//i.test(url);
+  let inspectedRemoteStream: ReadableStream<Uint8Array> | null = null;
+  let fetchAbort: AbortController | null = null;
+  let resolvedLocalPath: string | undefined;
+
+  if (isRemote) {
+    if (!isLoopbackHttpUrl(url)) return null;
     try {
-      proc = spawn(
-        ffprobeBin,
-        [
-          "-v",
-          "quiet",
-          "-analyzeduration",
-          "500000",
-          "-probesize",
-          "1000000",
-          "-print_format",
-          "json",
-          "-show_streams",
-          "-show_format",
-          url,
-        ],
-        {
-          stdio: ["ignore", "pipe", "ignore"],
-          windowsHide: true,
-        }
-      );
+      assertVideoFilename(filename);
+      fetchAbort = new AbortController();
+      const response = await fetch(url, {
+        headers: {
+          Range: `bytes=0-${MAX_REMOTE_PROBE_BYTES - 1}`,
+          "Accept-Encoding": "identity",
+        },
+        redirect: "error",
+        signal: fetchAbort.signal,
+      });
+      if (!response.ok || !response.body) {
+        void response.body?.cancel().catch(() => {});
+        return null;
+      }
+      inspectedRemoteStream = await inspectVideoStream(response.body, filename);
     } catch {
+      fetchAbort?.abort();
+      return null;
+    }
+  } else {
+    try {
+      await assertMediaSource(url, filename);
+      resolvedLocalPath = canonicalizePath(url);
+    } catch {
+      return null;
+    }
+  }
+
+  const ffprobeArgs = [
+    ...probeSafetyArgs(url),
+    "-v",
+    "quiet",
+    "-analyzeduration",
+    "500000",
+    "-probesize",
+    "1000000",
+    "-print_format",
+    "json",
+    "-show_streams",
+    "-show_format",
+    "-i",
+    isRemote ? "-" : resolvedLocalPath!,
+  ];
+
+  const profile = buildFfprobeSandboxProfile({
+    ffprobeBin,
+    localFilePath: resolvedLocalPath,
+  });
+  const wrapped = wrapMacSandbox(ffprobeBin, ffprobeArgs, profile);
+  const env = createSanitizedEnv();
+
+  return new Promise((resolve) => {
+    let proc: ChildProcess;
+    try {
+      proc = spawn(wrapped.command, wrapped.args, {
+        stdio: [isRemote ? "pipe" : "ignore", "pipe", "ignore"],
+        windowsHide: true,
+        env,
+      });
+    } catch {
+      fetchAbort?.abort();
+      void inspectedRemoteStream?.cancel().catch(() => {});
       resolve(null);
       return;
     }
 
     const chunks: Buffer[] = [];
     let settled = false;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
     const finish = (out: string | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      fetchAbort?.abort();
+      if (reader) {
+        void reader.cancel().catch(() => {});
+        reader = null;
+      } else if (inspectedRemoteStream && !inspectedRemoteStream.locked) {
+        void inspectedRemoteStream.cancel().catch(() => {});
+      }
       resolve(out);
     };
 
     const timer = setTimeout(() => {
       try {
-        proc.kill("SIGTERM");
+        proc.kill("SIGKILL");
       } catch {
         // Ignore
       }
@@ -793,7 +864,17 @@ function runFfprobe(ffprobeBin: string, url: string, timeoutMs = 30_000): Promis
     }, timeoutMs);
     timer.unref();
 
-    proc.stdout?.on("data", (c: Buffer) => chunks.push(c));
+    let outputBytes = 0;
+    proc.stdout?.on("data", (c: Buffer) => {
+      if (settled) return;
+      outputBytes += c.length;
+      if (outputBytes > MAX_PROBE_STDOUT_BYTES) {
+        try { proc.kill("SIGKILL"); } catch { /* Already exited. */ }
+        finish(null);
+      } else {
+        chunks.push(c);
+      }
+    });
     proc.once("error", () => finish(null));
     proc.once("close", (code) => {
       if (code === 0) {
@@ -803,6 +884,49 @@ function runFfprobe(ffprobeBin: string, url: string, timeoutMs = 30_000): Promis
         finish(null);
       }
     });
+
+    if (isRemote && inspectedRemoteStream && proc.stdin) {
+      const stdin = proc.stdin;
+      stdin.on("error", () => {
+        // ffprobe closes stdin early (EPIPE) once headers have been parsed.
+        fetchAbort?.abort();
+      });
+      reader = inspectedRemoteStream.getReader();
+      const activeReader = reader;
+      void (async () => {
+        try {
+          let pipedBytes = 0;
+          while (!settled && !stdin.destroyed) {
+            const { done, value } = await activeReader.read();
+            if (done || settled || stdin.destroyed) break;
+            if (!value || value.length === 0) continue;
+            pipedBytes += value.length;
+            const buf = pipedBytes > MAX_REMOTE_PROBE_BYTES
+              ? Buffer.from(value.subarray(0, value.length - (pipedBytes - MAX_REMOTE_PROBE_BYTES)))
+              : Buffer.from(value);
+            if (!stdin.write(buf)) {
+              await new Promise<void>((res) => {
+                const onDone = () => {
+                  stdin.off("drain", onDone);
+                  stdin.off("close", onDone);
+                  stdin.off("error", onDone);
+                  res();
+                };
+                stdin.once("drain", onDone);
+                stdin.once("close", onDone);
+                stdin.once("error", onDone);
+              });
+            }
+            if (pipedBytes >= MAX_REMOTE_PROBE_BYTES) break;
+          }
+        } catch {
+          // Stream cancelled or aborted on early ffprobe completion.
+        } finally {
+          try { stdin.end(); } catch { /* Ignore. */ }
+          void activeReader.cancel().catch(() => {});
+        }
+      })();
+    }
   });
 }
 
@@ -856,7 +980,7 @@ export function scheduleProbe(cacheKey: string, relPath: string): void {
         const port = ensured.port || getStreamPort();
         const url = ensured.url || `http://127.0.0.1:${port}/${encodeRemotePath(relPath)}`;
         traceDrive("probe:ffprobe", relPath);
-        const stdout = await runFfprobe(ffprobeBin, url, 30_000);
+        const stdout = await runFfprobe(ffprobeBin, url, 30_000, relPath);
         if (lookupMetaCached(cacheKey)) return;
         if (stdout) {
           const parsed = JSON.parse(stdout) as FfprobeOutput;

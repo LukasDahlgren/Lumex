@@ -31,6 +31,11 @@ const methods = {
     movies.find((movie) => movie.path === moviePath).archived = archived;
     return { ok: true, archived };
   },
+  setMovieWatched: (moviePath, watched) => {
+    const movie = movies.find((movie) => movie.path === moviePath);
+    movie.progress = { positionSec: 0, playCount: 0, watched };
+    return { ok: true, progress: movie.progress };
+  },
   getCloudState: () => ({ folders, preferences: {}, sync: { enabled: true, connected: true, pending: 0 } }),
   createFolder: (name) => { const id = randomUUID(); folders[id] = { name, paths: [] }; return folderResult(id); },
   renameFolder: (id, name) => { folders[id].name = name; return folderResult(); },
@@ -59,7 +64,7 @@ app.whenReady().then(async () => {
   });
   const until = async (code) => {
     const start = Date.now();
-    while (!await run(code)) {
+    while (!(typeof code === "function" ? await code() : await run(code))) {
       if (Date.now() - start > 4000) throw new Error(`Timed out: ${code}`);
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
@@ -83,6 +88,23 @@ app.whenReady().then(async () => {
       const version = document.getElementById('versionBtn').getBoundingClientRect();
       return meter.left >= version.right && meter.top < version.bottom && meter.bottom > version.top;
     })()`), true, "Drive activity should sit beside the version");
+    await click('[data-filter="unwatched"]');
+    assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
+    await context();
+    await click('[data-context-action="watched"]');
+    await until("document.querySelectorAll('.movie-card').length === 2");
+    assert.equal(await run("document.querySelector('[data-filter=unwatched] .chip-count').textContent"), "2");
+    await click('[data-filter="watched"]');
+    assert.equal(await run("document.querySelectorAll('.movie-card').length"), 1);
+    assert.match(await run("document.querySelector('.movie-card').textContent"), /Watched/);
+    await context();
+    assert.match(await run("document.querySelector('[data-context-action=watched]').textContent"), /Mark as not watched/);
+    await click('[data-context-action="watched"]');
+    await until("document.querySelectorAll('.movie-card').length === 0");
+    assert.equal(await run("document.querySelector('[data-filter=watched]').classList.contains('active')"), true, "empty watched filter stays selected");
+    await click('[data-filter="unwatched"]');
+    assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
+    await click('[data-filter="all"]');
     await click("#toggleAddBtn");
     await click("#addModeSelect");
     await click('[data-add-mode="local"]');
@@ -97,7 +119,7 @@ app.whenReady().then(async () => {
     await click("#closeAddBtn");
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
-    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "edit", "copy", "details", "archive", "delete"]);
+    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "edit", "copy", "details", "archive", "delete"]);
     assert.equal(await run("getComputedStyle(document.querySelector('.movie-card')).cursor"), "default");
     const bounds = await run(`(() => {
       const { left, top, right, bottom } = document.querySelector('.movie-context-menu').getBoundingClientRect();
@@ -121,7 +143,7 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.activeElement.closest('.movie-card')"), null, "clicking outside does not leave the poster focused");
     assert.equal(playbackRequests, 0, "the dismissal click does not start playback");
     await click(poster);
-    await until("document.querySelector('.toast')?.textContent.includes('Playing')");
+    await until(() => playbackRequests === 1);
     assert.equal(playbackRequests, 1, "the next click starts playback");
     await run("document.getElementById('sortSelect').dispatchEvent(new Event('change', {bubbles:true}))");
     assert.equal(await run("document.querySelectorAll('.movie-card.selected').length"), 0, "the dismissed highlight stays cleared after rendering");
@@ -168,6 +190,20 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 2);
     assert.deepEqual(folders[id].paths.sort(), ["Arrival.2016.mkv", "Dune.2021.mkv"]);
 
+    await click('[data-filter="unwatched"]');
+    await context();
+    await click('[data-context-action="watched"]');
+    await until("document.querySelectorAll('.movie-card').length === 1");
+    assert.equal(await run("document.querySelector('[data-filter=unwatched] .chip-count').textContent"), "1", "watched counts respect the current folder");
+    await click('[data-filter="watched"]');
+    assert.equal(await run("document.querySelectorAll('.movie-card').length"), 1);
+    await click("#viewListBtn");
+    assert.match(await run("document.querySelector('.movie-row').textContent"), /Watched/);
+    await context(".movie-row");
+    await click('[data-context-action="watched"]');
+    await until("document.querySelectorAll('.movie-row').length === 0");
+    await click('[data-filter="all"]');
+    await click("#viewGridBtn");
     await click("#folderRenameBtn");
     await input("folderNameInput", "Watch next");
     await submit("folderEditorForm");
@@ -216,6 +252,6 @@ app.whenReady().then(async () => {
     assert.deepEqual(folders[secondId].paths, ["Arrival.2016.mkv"]);
     assert.equal(movies.length, 3);
     assert.deepEqual(errors, []);
-    console.log("Poster context menu and folder UI passed: action routing, archive/restore, delete confirmation, keyboard, dismissal, viewport edges, folders, search, list/grid, and safe deletion.");
+    console.log("Poster context menu and folder UI passed: action routing, archive/restore, delete confirmation, keyboard, dismissal, viewport edges, folders, watched filters and marking, search, list/grid, and safe deletion.");
   } finally { win.destroy(); }
 }).then(() => app.exit(0)).catch((error) => { console.error(error); app.exit(1); });

@@ -11,7 +11,7 @@ import {
   type MenuItemConstructorOptions,
 } from "electron";
 import { getDataDir, getWindowStatePath } from "./config";
-import { registerIpcHandlers } from "./ipc";
+import { isAllowedRendererUrl, registerIpcHandlers } from "./ipc";
 import { stopDlnaServer } from "./dlna";
 import { flushDriveActivity } from "./drive-activity";
 import { getMergedJobs, hasActiveJobs, setJobsChangeListener, stopAllJobs } from "./jobs";
@@ -57,7 +57,7 @@ function parseSmokeScreenshotArg(argv: string[]): string | null {
   return null;
 }
 
-const SMOKE_SCREENSHOT_PATH = parseSmokeScreenshotArg(process.argv);
+const SMOKE_SCREENSHOT_PATH = app.isPackaged ? null : parseSmokeScreenshotArg(process.argv);
 
 function loadWindowState(): WindowState {
   const fallback = getDefaultCenteredState();
@@ -518,15 +518,6 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
-  if (isMac) {
-    // Draw the same 14-point traffic lights as the player in renderer CSS.
-    win.setWindowButtonVisibility(false);
-    win.on("enter-full-screen", () => win.webContents.send("gwatch:window-fullscreen", true));
-    win.on("leave-full-screen", () => {
-      win.setWindowButtonVisibility(false);
-      win.webContents.send("gwatch:window-fullscreen", false);
-    });
-  }
   mainWindow = win;
 
   win.on("show", () => refreshTrayMenu());
@@ -582,7 +573,9 @@ function createMainWindow(): BrowserWindow {
     refreshTrayMenu();
   });
 
-  // Prevent in-app navigation to external URLs; open http(s) links in default browser
+  const rendererHtml = path.join(__dirname, "..", "renderer", "index.html");
+
+  // Prevent in-app navigation to external or arbitrary local file:// URLs; open http(s) links in default browser
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("http://") || url.startsWith("https://")) {
       void shell.openExternal(url);
@@ -591,7 +584,7 @@ function createMainWindow(): BrowserWindow {
   });
 
   win.webContents.on("will-navigate", (event, url) => {
-    if (!url.startsWith("file://")) {
+    if (!isAllowedRendererUrl(url, rendererHtml)) {
       event.preventDefault();
       if (url.startsWith("http://") || url.startsWith("https://")) {
         void shell.openExternal(url);
@@ -602,8 +595,6 @@ function createMainWindow(): BrowserWindow {
   if (SMOKE_SCREENSHOT_PATH) {
     setupSmokeScreenshot(win, SMOKE_SCREENSHOT_PATH);
   }
-
-  const rendererHtml = path.join(__dirname, "..", "renderer", "index.html");
   if (state.isMaximized && !SMOKE_SCREENSHOT_PATH) {
     win.maximize();
   }

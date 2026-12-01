@@ -582,15 +582,76 @@ export function getSharedState(): Record<string, unknown> {
   };
 }
 
+const FORBIDDEN_STATE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isSafeHttpPosterUrl(value: unknown): value is string {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    const parsed = new URL(value.trim());
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeSharedOverrides(raw: unknown): Record<string, MovieOverride> {
+  const out: Record<string, MovieOverride> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (FORBIDDEN_STATE_KEYS.has(key) || !val || typeof val !== "object" || Array.isArray(val)) continue;
+    const item = val as Record<string, unknown>;
+    const clean: MovieOverride = {};
+    if (typeof item.title === "string") clean.title = item.title;
+    if (typeof item.year === "string") clean.year = item.year;
+    if (isSafeHttpPosterUrl(item.poster)) clean.poster = item.poster.trim();
+    if (typeof item.archived === "boolean") clean.archived = item.archived;
+    if (Object.keys(clean).length > 0) out[key] = clean;
+  }
+  return out;
+}
+
+function sanitizeSharedMeta(raw: unknown): Record<string, MediaMeta> {
+  const out: Record<string, MediaMeta> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (FORBIDDEN_STATE_KEYS.has(key) || !val || typeof val !== "object" || Array.isArray(val)) continue;
+    const entry: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (!FORBIDDEN_STATE_KEYS.has(k)) entry[k] = v;
+    }
+    out[key] = entry as MediaMeta;
+  }
+  return out;
+}
+
+function sanitizeSharedPosters(raw: unknown): Record<string, PosterCacheEntry> {
+  const out: Record<string, PosterCacheEntry> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (FORBIDDEN_STATE_KEYS.has(key) || !val || typeof val !== "object" || Array.isArray(val)) continue;
+    const item = val as Record<string, unknown>;
+    const posterUrl = isSafeHttpPosterUrl(item.posterUrl) ? item.posterUrl.trim() : null;
+    const url = isSafeHttpPosterUrl(item.url) ? item.url.trim() : undefined;
+    const entry: PosterCacheEntry = { posterUrl };
+    if (url) entry.url = url;
+    if (typeof item.title === "string") entry.title = item.title;
+    if (typeof item.year === "string") entry.year = item.year;
+    if (typeof item.source === "string") entry.source = item.source;
+    if (typeof item.ts === "number" && Number.isFinite(item.ts)) entry.ts = item.ts;
+    out[key] = entry;
+  }
+  return out;
+}
+
 export function applySharedState(state: Record<string, unknown>): void {
   const before = [libraryCache, overrides, metaCache, posterCache].map((value) => JSON.stringify(value));
   const remote = state.library as LibraryCacheFile;
-  if (remote) libraryCache = {
+  if (remote && Array.isArray(remote.files)) libraryCache = {
     ...remote, version: 1, remote: REMOTE,
     files: remote.files.map(normalizeLibraryItem).filter((item): item is LibraryRawItem => Boolean(item && isSharedPath(item.Path))),
   };
   if (state.overrides) overrides = { ...Object.fromEntries(Object.entries(overrides).filter(([key]) => !isSharedPath(key))),
-    ...state.overrides as Record<string, MovieOverride> };
+    ...sanitizeSharedOverrides(state.overrides) };
   if (state.meta) {
     const libraryKeys = new Set(libraryCache.files.map((item) => `${item.Path}|${item.Size}|${item.ModTime}`));
     metaCache = { ...Object.fromEntries(Object.entries(metaCache).filter(([key]) => {
@@ -598,9 +659,9 @@ export function applySharedState(state: Record<string, unknown>): void {
       // Preserve device-local cooldowns and a targeted result arriving during an older
       // snapshot request. A removed/replaced library file must not retain its result.
       return !isSharedPath(relPath) || libraryKeys.has(key);
-    })), ...state.meta as Record<string, MediaMeta> };
+    })), ...sanitizeSharedMeta(state.meta) };
   }
-  if (state.posters) posterCache = state.posters as Record<string, PosterCacheEntry>;
+  if (state.posters) posterCache = sanitizeSharedPosters(state.posters);
   const after = [libraryCache, overrides, metaCache, posterCache];
   [saveLibraryCache, saveOverrides, saveMetaCache, savePosterCache].forEach((save, i) => {
     if (before[i] !== JSON.stringify(after[i])) save();

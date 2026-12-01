@@ -1,18 +1,37 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { getDataDir } from "./config";
 
-export const diagnosticDirectory = path.join(os.tmpdir(), "gwatch-diagnostics");
-/** Bounded local logs; logging failure must never interrupt playback. */
+export function getDiagnosticDirectory(): string {
+  return path.join(getDataDir(), "diagnostics");
+}
+
+export function scrubDiagnosticText(text: string): string {
+  return String(text).replace(/\/stream\/[A-Za-z0-9_-]+/g, "/stream/[REDACTED]");
+}
+
+/** Bounded, owner-only local logs inside GWatch data dir; logging failure must never interrupt playback. */
 export function diagnosticLog(name: "app" | "app-rclone" | "playback-errors", text: string): void {
   try {
-    fs.mkdirSync(diagnosticDirectory, { recursive: true });
-    const file = path.join(diagnosticDirectory, `${name}.log`);
+    const dir = getDiagnosticDirectory();
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") {
+      try { fs.chmodSync(dir, 0o700); } catch { /* Best effort. */ }
+    }
+    const file = path.join(dir, `${name}.log`);
     if (fs.existsSync(file) && fs.statSync(file).size > 5 * 1024 * 1024) {
       fs.rmSync(`${file}.previous`, { force: true });
       fs.renameSync(file, `${file}.previous`);
     }
+    const scrubbed = scrubDiagnosticText(text);
     // Preserve stderr chunk boundaries without inserting newlines into JSON records.
-    fs.appendFileSync(file, name === "app-rclone" || text.endsWith("\n") ? text : `${text}\n`, "utf8");
+    fs.appendFileSync(
+      file,
+      name === "app-rclone" || scrubbed.endsWith("\n") ? scrubbed : `${scrubbed}\n`,
+      { encoding: "utf8", mode: 0o600 },
+    );
+    if (process.platform !== "win32") {
+      try { fs.chmodSync(file, 0o600); } catch { /* Best effort. */ }
+    }
   } catch { /* Best effort. */ }
 }

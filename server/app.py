@@ -995,6 +995,25 @@ def _sync_progress(payload):
         conn.execute("UPDATE watch_history SET position_sec = %s, duration_sec = COALESCE(%s, duration_sec) WHERE session_id = %s", (pos, duration, session))
 
 
+def _sync_watched(payload):
+    rel = _clean_path(payload.get("path"))
+    event = _event_time(payload.get("updatedAt"))
+    watched = payload.get("watched")
+    if not isinstance(watched, bool):
+        raise HTTPException(400, "Invalid watched status")
+    with db_connection() as conn:
+        if not conn.execute("SELECT 1 FROM library_files WHERE path = %s", (rel,)).fetchone():
+            return
+        conn.execute(
+            """INSERT INTO movie_progress (path, watched, device, event_at)
+               VALUES (%s, %s, %s, %s)
+               ON CONFLICT (path) DO UPDATE SET watched = EXCLUDED.watched,
+                 session_id = NULL, device = EXCLUDED.device, event_at = EXCLUDED.event_at, updated_at = NOW()
+               WHERE movie_progress.event_at <= EXCLUDED.event_at""",
+            (rel, watched, payload.get("device"), event),
+        )
+
+
 def _migrate_desktop(payload):
     with db_connection() as conn:
         if conn.execute("SELECT 1 FROM kv_state WHERE key = 'desktopMigrationV1'").fetchone():
@@ -1130,6 +1149,7 @@ def exchange(payload: dict[str, Any]):
         "/api/overrides": patch_override, "/api/meta": upsert_meta, "/api/posters": upsert_poster,
         "/api/movies/rename": rename_movie, "/api/movies/delete": delete_movie,
         "/api/history/play": _sync_play, "/api/progress": _sync_progress,
+        "/api/progress/watched": _sync_watched,
         "/api/folders/create": create_folder, "/api/folders/rename": rename_folder,
         "/api/folders/delete": delete_folder, "/api/folders/member": folder_member,
     }

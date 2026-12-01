@@ -2,6 +2,17 @@
 
 . "$PSScriptRoot\_gcommon.ps1"
 
+$mpvSafetyArgs = @(
+    "--config=no",
+    "--load-scripts=no",
+    "--ytdl=no",
+    "--access-references=no",
+    "--load-unsafe-playlists=no",
+    "--sub-auto=no",
+    "--audio-file-auto=no",
+    "--cover-art-auto=no"
+)
+
 if ($args.Count -ge 1 -and ($args[0] -in '-h', '--help')) {
     @"
 Usage: gplay [URL | SEARCH_TERM] [--refresh]
@@ -10,7 +21,7 @@ Play a movie from $($script:REMOTE) in mpv with 0 GB local disk space.
   - Uses local library-cache.json to pick without scanning Google Drive.
   - Verifies the selected file on Drive right before streaming.
   - Pass --refresh to force a fresh library sync from Google Drive first.
-  - Pass an http(s):// URL to play it directly in mpv.
+  - Pass an https:// or loopback http:// URL to play it directly in mpv.
 
 Examples:
   gplay
@@ -24,7 +35,13 @@ Examples:
 $mpvPath = Resolve-Mpv
 
 if ($args.Count -ge 1 -and ([string]$args[0] -match '^https?://')) {
-    & $mpvPath @args
+    $directUrl = [string]$args[0]
+    if ($directUrl -match '^http://' -and $directUrl -notmatch '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/|$)') {
+        Write-Host "Error: Refusing plaintext non-loopback HTTP URL. Use https:// instead." -ForegroundColor Red
+        exit 1
+    }
+    $extraArgs = if ($args.Count -gt 1) { $args[1..($args.Count - 1)] } else { @() }
+    & $mpvPath @mpvSafetyArgs -- $directUrl @extraArgs
     exit $LASTEXITCODE
 }
 
@@ -102,7 +119,7 @@ try {
     Write-Host "Launching mpv..." -ForegroundColor Green
     # A pipeline makes PowerShell wait for GUI executables such as mpv.exe.
     # Keep rclone alive until the player exits, then run the cleanup below.
-    & $mpvPath $streamUrl | Out-Host
+    & $mpvPath @mpvSafetyArgs -- $streamUrl | Out-Host
 } finally {
     if ($rcloneProc -and -not $rcloneProc.HasExited) {
         Stop-Process -Id $rcloneProc.Id -Force -ErrorAction SilentlyContinue

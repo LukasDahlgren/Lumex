@@ -5,6 +5,17 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/
 # shellcheck source=_gcommon.sh
 source "$SCRIPT_DIR/_gcommon.sh"
 
+MPV_SAFETY_ARGS=(
+  --config=no
+  --load-scripts=no
+  --ytdl=no
+  --access-references=no
+  --load-unsafe-playlists=no
+  --sub-auto=no
+  --audio-file-auto=no
+  --cover-art-auto=no
+)
+
 usage() {
   cat <<EOF
 Usage: gplay [URL | SEARCH_TERM] [--refresh]
@@ -13,7 +24,7 @@ Play a movie from ${REMOTE} in mpv with 0 GB local disk space.
   - Uses local library-cache.json to pick without scanning Google Drive.
   - Verifies the selected file on Drive right before streaming.
   - Pass --refresh to force a fresh library sync from Google Drive first.
-  - Pass an http(s):// URL to play it directly in mpv.
+  - Pass an https:// or loopback http:// URL to play it directly in mpv.
 
 Examples:
   gplay
@@ -29,10 +40,15 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
 fi
 
 require_mpv
+MPV_BIN="$(command -v mpv)"
 
-# If user passed a direct HTTP URL, play it straight away
+# If user passed a direct URL, require HTTPS or loopback HTTP and apply safety flags
 if [[ "${1:-}" =~ ^https?:// ]]; then
-  exec mpv "$1" "${@:2}"
+  if [[ "${1}" =~ ^http:// ]] && [[ ! "${1}" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/|$) ]]; then
+    err "Refusing plaintext non-loopback HTTP URL. Use https:// instead."
+    exit 1
+  fi
+  exec "$MPV_BIN" "${MPV_SAFETY_ARGS[@]}" -- "$1" "${@:2}"
 fi
 
 require_rclone
@@ -60,19 +76,25 @@ ENCODED="$(url_encode_path "$MOVIE")"
 # Pick a random high port so we don't collide with an existing gserve
 PORT=$((18080 + RANDOM % 10000))
 SERVE_PID=""
+SANDBOX_HOME="$(mktemp -d "${TMPDIR:-/tmp}/gplay-home-XXXXXX")"
+chmod 700 "$SANDBOX_HOME"
+SANDBOX_HOME_REAL="$(realpath "$SANDBOX_HOME" 2>/dev/null || echo "$SANDBOX_HOME")"
 
 cleanup() {
   if [[ -n "$SERVE_PID" ]]; then
     kill "$SERVE_PID" 2>/dev/null || true
     wait "$SERVE_PID" 2>/dev/null || true
   fi
+  if [[ -n "$SANDBOX_HOME" && -d "$SANDBOX_HOME" ]]; then
+    rm -rf "$SANDBOX_HOME"
+  fi
 }
 trap cleanup EXIT INT TERM
 
 DIAGNOSTIC_ARGS=()
 if [[ "${GWATCH_TRACE_DRIVE:-}" == "1" ]]; then
-  DIAGNOSTIC_DIR="${TMPDIR:-/tmp}/gwatch-diagnostics"
-  mkdir -p "$DIAGNOSTIC_DIR"
+  DIAGNOSTIC_DIR="${HOME}/.gwatch/diagnostics"
+  mkdir -p -m 700 "$DIAGNOSTIC_DIR"
   DIAGNOSTIC_LOG="$DIAGNOSTIC_DIR/gplay-rclone-$(date +%Y%m%d-%H%M%S).log"
   DIAGNOSTIC_ARGS=(--use-json-log --log-level INFO --log-file "$DIAGNOSTIC_LOG")
   info "Streaming diagnostics: $DIAGNOSTIC_LOG"
@@ -99,5 +121,70 @@ for _ in $(seq 1 50); do
   sleep 0.2
 done
 
-ok "Launching mpv..."
-mpv "http://127.0.0.1:${PORT}/${ENCODED}"
+ok "Launching sandboxed mpv..."
+if [[ "$(uname -s)" == "Darwin" && -x /usr/bin/sandbox-exec ]]; then
+  SANDBOX_PROFILE="(version 1)
+(deny default)
+(allow process-exec*)
+(allow sysctl-read)
+(allow file-read-metadata)
+(allow file-read*
+  (subpath \"/usr\")
+  (subpath \"/System\")
+  (subpath \"/Library/Frameworks\")
+  (subpath \"/Library/Fonts\")
+  (subpath \"/Library/Audio\")
+  (subpath \"/Library/Preferences\")
+  (subpath \"/Library/ColorSync\")
+  (subpath \"/opt/homebrew\")
+  (subpath \"/usr/local\")
+  (literal \"/\")
+  (literal \"/private/etc/ssl/openssl.cnf\")
+  (literal \"/dev/null\")
+  (literal \"/dev/urandom\")
+  (literal \"/dev/random\"))
+(allow file-read* file-write*
+  (subpath \"${SANDBOX_HOME_REAL}\")
+  (literal \"/dev/null\"))
+(allow network-outbound (remote tcp \"localhost:${PORT}\"))
+(allow mach-lookup
+  (global-name \"com.apple.windowserver.active\")
+  (global-name \"com.apple.windowmanager.server\")
+  (global-name \"com.apple.window_proxies\")
+  (global-name \"com.apple.MenuBarAgent.systemservices\")
+  (global-name \"com.apple.CARenderServer\")
+  (global-name \"com.apple.CoreDisplay.master\")
+  (global-name \"com.apple.CoreDisplay.Notification\")
+  (global-name \"com.apple.dock.server\")
+  (global-name \"com.apple.dock.fullscreen\")
+  (global-name \"com.apple.tsm.uiserver\")
+  (global-name \"com.apple.iohideventsystem\")
+  (global-name \"com.apple.cvmsServ\")
+  (global-name \"com.apple.MTLCompilerService\")
+  (global-name \"com.apple.coremedia.videodecoder\")
+  (global-name \"com.apple.audio.coreaudiod\")
+  (global-name \"com.apple.audio.audiohald\")
+  (global-name \"com.apple.audio.AudioComponentRegistrar\")
+  (global-name \"com.apple.fonts\")
+  (global-name \"com.apple.FontObjectsServer\")
+  (global-name \"com.apple.colorsyncd\")
+  (global-name \"com.apple.cfprefsd.daemon\")
+  (global-name \"com.apple.cfprefsd.agent\")
+  (global-name \"com.apple.system.logger\")
+  (global-name \"com.apple.system.notification_center\")
+  (global-name \"com.apple.distributed_notifications@Uv3\")
+  (global-name \"com.apple.CoreServices.coreservicesd\")
+  (global-name \"com.apple.coreservices.launchservicesd\")
+  (global-name \"com.apple.PowerManagement.control\")
+  (global-name-prefix \"com.apple.videotoolbox.\")
+  (global-name-prefix \"com.apple.audio.\")
+  (global-name-prefix \"com.apple.CoreDisplay.\")
+  (global-name-prefix \"com.apple.windowserver.\"))
+(allow iokit-open)
+(allow ipc-posix-shm-read-data ipc-posix-shm-write-data ipc-posix-shm-write-create)"
+  env -i PATH=/usr/bin:/bin HOME="$SANDBOX_HOME_REAL" TMPDIR="$SANDBOX_HOME_REAL" LANG=en_US.UTF-8 \
+    /usr/bin/sandbox-exec -p "$SANDBOX_PROFILE" "$MPV_BIN" "${MPV_SAFETY_ARGS[@]}" -- "http://127.0.0.1:${PORT}/${ENCODED}"
+else
+  env -i PATH=/usr/bin:/bin HOME="$SANDBOX_HOME_REAL" TMPDIR="$SANDBOX_HOME_REAL" LANG=en_US.UTF-8 \
+    "$MPV_BIN" "${MPV_SAFETY_ARGS[@]}" -- "http://127.0.0.1:${PORT}/${ENCODED}"
+fi

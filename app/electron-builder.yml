@@ -1,5 +1,6 @@
 appId: com.lukasdahlgren.gwatch
 productName: GWatch
+beforePack: scripts/verify-native-player.cjs
 afterSign: scripts/verify-mac-signature.cjs
 directories:
   output: release
