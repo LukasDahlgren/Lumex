@@ -146,3 +146,14 @@ HTTPS Download (or Local Single-FD File)
 
 - **Option 3 (Sandboxed Hardware Re-encode / Full CDR):** An optional toggle ("Deep Clean / Re-encode for TV") for sketchy sources where you want every video/audio frame decoded and re-encoded from scratch via Apple Silicon VideoToolbox / NVIDIA NVENC. Tradeoffs: 2–25 min encode time, slight generation loss, and stripping of Dolby Vision / HDR10+ / Atmos object metadata.
 - **DLNA network layer:** Cleaning a movie protects the TV's media parser from container exploits, but DLNA itself remains unauthenticated plaintext HTTP on the LAN. Continue enabling DLNA only while watching, on a trusted home network (or an isolated IoT/TV VLAN).
+
+---
+
+## Phase 4: DLNA Hardening (Implemented)
+
+GWatch places a hardened Node HTTP reverse proxy and lightweight SSDP responder (`app/src/main/dlna-proxy.ts`, `app/src/main/dlna.ts`) in front of a loopback-only `rclone serve dlna` instance (`127.0.0.1:<ephemeralPort>`):
+
+- **IP Allowlist & Device Approval ("Approve TV in GWatch"):** Default-deny (`403 Forbidden`) for unknown LAN IPs when `requireApproval` is enabled (default `true`). Normalizes IPv4-mapped IPv6 (`::ffff:192.168.x.x`), rejects non-RFC 1918 remote IPs, queues unknown LAN clients in a bounded `pendingDevices` list (max 20), and supports `allow-once` (session-only), `remember`, `block`, and `remove` decisions persisted locally in `dlna-settings.json` (`0600`, never cloud-synced).
+- **Scoped Sharing Modes:** Supports sharing all media (`all`), only movies marked `sanitized` (`cleaned-only`, failing closed if none are cleaned), or a single selected movie (`single-movie`), enforced both via `rclone --files-from-raw` (`0600` temp file cleaned on stop) and in the HTTP proxy.
+- **Auto-Stop Idle Timeout & Network Change Kill-Switch:** Configurable `idleTimeoutMinutes` (default `30`, paused while `activeStreams > 0`) auto-stops DLNA with `stopReason: "idle"`. A 5-second LAN interface check immediately stops DLNA with `stopReason: "network-changed"` if the bound private LAN IP disappears or changes.
+- **Strict File Filtering & 4 KiB Media Header Gate:** Enforces safe HTTP methods, `Host` header validation, dotfile/traversal/extension blocking (video extensions + `.srt` only), XML/SOAP host rewriting, and 4 KiB container header validation (`assertVideoHeader`) with clean byte replay on byte-0 requests and cached byte-0 preflight on mid-file Range seeks.

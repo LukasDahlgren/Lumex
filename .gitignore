@@ -14,7 +14,9 @@ movie-folders.json
 watch-history.json
 window-state.json
 preferences.json
+dlna-settings.json
 sync-outbox-*.json
+/diagnostics/
 
 # Media & subtitles
 *.mkv

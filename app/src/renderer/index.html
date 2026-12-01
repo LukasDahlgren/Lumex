@@ -58,6 +58,19 @@
     </div>
   </section>
 
+  <section class="dlna-approval-banner" id="dlnaApprovalBanner" role="region" aria-label="TV Sharing device approval" hidden>
+    <div class="dlna-approval-head">
+      <div class="dlna-approval-icon" aria-hidden="true">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
+      </div>
+      <div class="dlna-approval-title">
+        <strong>TV Sharing device approval required</strong>
+        <span>Approve a device on your Wi-Fi to let it browse your shared movies.</span>
+      </div>
+    </div>
+    <div class="dlna-pending-list" id="dlnaPendingList"></div>
+  </section>
+
   <section class="transfers-box" id="transfersBox" role="status" aria-live="polite">
     <div class="live-bar-head">
       <div class="live-bar-info">
@@ -228,6 +241,7 @@
     <div class="folder-actions-row">
     <div class="folder-nav" id="folderNav"></div>
     <div class="header-actions">
+      <span class="dlna-status-pill" id="dlnaStatusPill" hidden></span>
       <button class="btn btn-ghost" id="dlnaBtn" type="button" title="Share your Drive movies with TVs on your network">Start TV Sharing</button>
       <button class="btn btn-ghost" id="refreshBtn" type="button" title="Sync library from Google Drive">
         <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
@@ -306,12 +320,64 @@
   </div>
 </div>
 
-<dialog class="folder-dialog" id="settingsDialog" aria-labelledby="settingsHeading">
+<dialog class="folder-dialog settings-dialog" id="settingsDialog" aria-labelledby="settingsHeading">
   <form id="settingsForm">
-    <div class="modal-head"><h3 id="settingsHeading">Settings</h3></div>
-    <div class="modal-body">
-      <label class="field"><span>Name shown on your TV</span><input id="dlnaNameInput" maxlength="64" required autocomplete="off" aria-describedby="dlnaNameHint" /></label>
+    <div class="modal-head"><h3 id="settingsHeading">TV Sharing Settings</h3></div>
+    <div class="modal-body settings-body">
+      <label class="field">
+        <span>Name shown on your TV</span>
+        <input id="dlnaNameInput" maxlength="64" required autocomplete="off" aria-describedby="dlnaNameHint" />
+      </label>
       <p class="folder-hint" id="dlnaNameHint">Changes apply the next time you start TV Sharing.</p>
+
+      <div class="settings-section">
+        <label class="settings-check-row">
+          <input id="dlnaRequireApprovalCheck" type="checkbox" checked />
+          <span class="settings-check-text">
+            <strong>Require device approval</strong>
+            <span class="folder-hint">New devices on your Wi-Fi must be approved before browsing.</span>
+          </span>
+        </label>
+
+        <label class="settings-check-row">
+          <input id="dlnaCleanedOnlyCheck" type="checkbox" />
+          <span class="settings-check-text">
+            <strong>Only share cleaned movies</strong>
+            <span class="folder-hint">Restricts TV Sharing to movies marked as cleaned.</span>
+          </span>
+        </label>
+
+        <label class="field settings-select-field">
+          <span>Auto-stop after idle</span>
+          <select id="dlnaIdleTimeoutSelect" class="settings-select">
+            <option value="15">15 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="60">60 minutes</option>
+            <option value="120">120 minutes</option>
+            <option value="0">Off</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="settings-section" id="dlnaAllowedSection">
+        <div class="settings-section-head">
+          <h4>Allowed devices</h4>
+        </div>
+        <div class="dlna-device-list" id="dlnaAllowedList"></div>
+        <div class="dlna-add-device-row">
+          <input id="dlnaAddIpInput" type="text" placeholder="TV IP (e.g. 192.168.1.50)" autocomplete="off" aria-label="TV IP address" />
+          <input id="dlnaAddLabelInput" type="text" placeholder="Label (optional)" maxlength="64" autocomplete="off" aria-label="Device label" />
+          <button class="btn" id="dlnaAddDeviceBtn" type="button">Add</button>
+        </div>
+        <p class="folder-error" id="dlnaDeviceError" role="alert"></p>
+      </div>
+
+      <div class="settings-section" id="dlnaBlockedSection" hidden>
+        <div class="settings-section-head">
+          <h4>Blocked devices</h4>
+        </div>
+        <div class="dlna-device-list" id="dlnaBlockedList"></div>
+      </div>
     </div>
     <div class="modal-foot"><button class="btn" id="settingsCancelBtn" type="button">Cancel</button><button class="btn btn-primary" type="submit">Save</button></div>
   </form>

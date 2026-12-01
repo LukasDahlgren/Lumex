@@ -119,7 +119,7 @@ app.whenReady().then(async () => {
     await click("#closeAddBtn");
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
-    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "edit", "copy", "details", "archive", "delete"]);
+    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "share-tv", "edit", "copy", "details", "archive", "delete"]);
     assert.equal(await run("getComputedStyle(document.querySelector('.movie-card')).cursor"), "default");
     const bounds = await run(`(() => {
       const { left, top, right, bottom } = document.querySelector('.movie-context-menu').getBoundingClientRect();

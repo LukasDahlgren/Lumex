@@ -5,6 +5,9 @@ import * as path from "path";
 import { isSharedPath, queueSync } from "./sync-events";
 import { loadFolders, removeFolderMovie, renameFolderMovie } from "./folders";
 import {
+  DlnaAllowedDevice,
+  DlnaBlockedDevice,
+  DlnaSettings,
   LibraryCacheFile,
   LibraryRawItem,
   LocalLibraryFile,
@@ -17,6 +20,7 @@ import {
 import {
   REMOTE,
   VIDEO_EXTS,
+  getDlnaSettingsPath,
   getLibraryCachePath,
   getLocalLibraryPath,
   getMetaCachePath,
@@ -42,6 +46,22 @@ let localLibrary: LocalLibraryFile = {
 let metaCache: Record<string, MediaMeta> = {};
 let posterCache: Record<string, PosterCacheEntry> = {};
 let overrides: Record<string, MovieOverride> = {};
+
+const DEFAULT_DLNA_SETTINGS: DlnaSettings = {
+  name: "GWatch",
+  requireApproval: true,
+  cleanedOnly: false,
+  idleTimeoutMinutes: 30,
+  allowedIps: [],
+  blockedIps: [],
+};
+
+let dlnaSettings: DlnaSettings = {
+  ...DEFAULT_DLNA_SETTINGS,
+  allowedIps: [],
+  blockedIps: [],
+};
+let dlnaSettingsLoaded = false;
 
 export function writeJsonAtomic(filePath: string, data: unknown): void {
   const dir = path.dirname(filePath);
@@ -327,6 +347,7 @@ export function loadAllCaches(): void {
   loadLocalLibrary();
   loadPosterCache();
   loadOverrides();
+  loadDlnaSettings();
 }
 
 export function getLibrarySnapshot(): LibraryCacheFile {
@@ -804,4 +825,165 @@ export function renameLocalLibraryItem(
   renameFolderMovie(cleanOld, newVirtualPath);
   saveLocalLibrary();
   return { ...existing };
+}
+
+function isValidLanIpString(ip: unknown): ip is string {
+  if (typeof ip !== "string") return false;
+  const trimmed = ip.trim();
+  const parts = trimmed.split(".").map((n) => Number(n));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  if (parts[0] === 10) return true;
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  if (parts[0] === 192 && parts[1] === 168) return true;
+  return false;
+}
+
+function sanitizeDlnaName(raw: unknown): string {
+  if (typeof raw !== "string") return DEFAULT_DLNA_SETTINGS.name;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64 || /[\p{Cc}\p{Cs}\uFFFE\uFFFF]/u.test(trimmed)) {
+    return DEFAULT_DLNA_SETTINGS.name;
+  }
+  return trimmed;
+}
+
+function sanitizeIdleTimeoutMinutes(raw: unknown): number {
+  const n = typeof raw === "number" ? Math.trunc(raw) : Number.parseInt(String(raw ?? ""), 10);
+  if (!Number.isFinite(n)) return DEFAULT_DLNA_SETTINGS.idleTimeoutMinutes;
+  if (n <= 0) return 0;
+  return Math.max(5, Math.min(240, n));
+}
+
+function sanitizeAllowedDevices(raw: unknown): DlnaAllowedDevice[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: DlnaAllowedDevice[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (!isValidLanIpString(rec.ip)) continue;
+    const ip = rec.ip.trim();
+    if (seen.has(ip)) continue;
+    seen.add(ip);
+    const entry: DlnaAllowedDevice = {
+      ip,
+      addedAt: typeof rec.addedAt === "string" && rec.addedAt ? rec.addedAt : utcNowIso(),
+    };
+    if (typeof rec.label === "string" && rec.label.trim()) {
+      entry.label = rec.label.trim().slice(0, 64);
+    }
+    if (typeof rec.userAgent === "string" && rec.userAgent.trim()) {
+      entry.userAgent = rec.userAgent.trim().slice(0, 200);
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+function sanitizeBlockedDevices(raw: unknown): DlnaBlockedDevice[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: DlnaBlockedDevice[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (!isValidLanIpString(rec.ip)) continue;
+    const ip = rec.ip.trim();
+    if (seen.has(ip)) continue;
+    seen.add(ip);
+    const entry: DlnaBlockedDevice = {
+      ip,
+      blockedAt: typeof rec.blockedAt === "string" && rec.blockedAt ? rec.blockedAt : utcNowIso(),
+    };
+    if (typeof rec.label === "string" && rec.label.trim()) {
+      entry.label = rec.label.trim().slice(0, 64);
+    }
+    if (typeof rec.userAgent === "string" && rec.userAgent.trim()) {
+      entry.userAgent = rec.userAgent.trim().slice(0, 200);
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+function saveDlnaSettings(): void {
+  const filePath = getDlnaSettingsPath();
+  writeJsonAtomic(filePath, dlnaSettings);
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {
+      // Best-effort permission hardening
+    }
+  }
+}
+
+export function loadDlnaSettings(): void {
+  const raw = readJsonFile<Record<string, unknown>>(getDlnaSettingsPath());
+  dlnaSettingsLoaded = true;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    dlnaSettings = {
+      ...DEFAULT_DLNA_SETTINGS,
+      allowedIps: [],
+      blockedIps: [],
+    };
+    return;
+  }
+  dlnaSettings = {
+    name: sanitizeDlnaName(raw.name),
+    requireApproval: typeof raw.requireApproval === "boolean" ? raw.requireApproval : DEFAULT_DLNA_SETTINGS.requireApproval,
+    cleanedOnly: typeof raw.cleanedOnly === "boolean" ? raw.cleanedOnly : DEFAULT_DLNA_SETTINGS.cleanedOnly,
+    idleTimeoutMinutes: sanitizeIdleTimeoutMinutes(raw.idleTimeoutMinutes),
+    allowedIps: sanitizeAllowedDevices(raw.allowedIps),
+    blockedIps: sanitizeBlockedDevices(raw.blockedIps),
+  };
+}
+
+export function getDlnaSettings(): DlnaSettings {
+  if (!dlnaSettingsLoaded) loadDlnaSettings();
+  return {
+    ...dlnaSettings,
+    allowedIps: dlnaSettings.allowedIps.map((d) => ({ ...d })),
+    blockedIps: dlnaSettings.blockedIps.map((d) => ({ ...d })),
+  };
+}
+
+export function updateDlnaSettings(patch: Partial<DlnaSettings>): DlnaSettings {
+  if (!dlnaSettingsLoaded) loadDlnaSettings();
+  if (patch && typeof patch === "object") {
+    if ("name" in patch && patch.name !== undefined) {
+      dlnaSettings.name = sanitizeDlnaName(patch.name);
+    }
+    if ("requireApproval" in patch && typeof patch.requireApproval === "boolean") {
+      dlnaSettings.requireApproval = patch.requireApproval;
+    }
+    if ("cleanedOnly" in patch && typeof patch.cleanedOnly === "boolean") {
+      dlnaSettings.cleanedOnly = patch.cleanedOnly;
+    }
+    if ("idleTimeoutMinutes" in patch && patch.idleTimeoutMinutes !== undefined) {
+      dlnaSettings.idleTimeoutMinutes = sanitizeIdleTimeoutMinutes(patch.idleTimeoutMinutes);
+    }
+    if ("allowedIps" in patch && patch.allowedIps !== undefined) {
+      dlnaSettings.allowedIps = sanitizeAllowedDevices(patch.allowedIps);
+    }
+    if ("blockedIps" in patch && patch.blockedIps !== undefined) {
+      dlnaSettings.blockedIps = sanitizeBlockedDevices(patch.blockedIps);
+    }
+  }
+  saveDlnaSettings();
+  return getDlnaSettings();
+}
+
+/** Return Drive movie relative paths whose current MediaMeta is marked sanitized. */
+export function getSanitizedDrivePaths(): string[] {
+  const out: string[] = [];
+  for (const item of libraryCache.files) {
+    if (!item.Path || item.Path.startsWith("@local/")) continue;
+    const cacheKey = `${item.Path}|${item.Size}|${item.ModTime}`;
+    const meta = metaCache[cacheKey];
+    if (meta?.sanitized && typeof meta.sanitized.cleanedAt === "string") {
+      out.push(item.Path);
+    }
+  }
+  return out;
 }

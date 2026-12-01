@@ -70,6 +70,9 @@ function createIpcFixture({ getMainWindow } = {}) {
     },
     "./dlna": {
       getDlnaState: () => { calls.push(["getDlnaState"]); return { status: "stopped", name: "GWatch" }; },
+      getDlnaSettings: () => { calls.push(["getDlnaSettings"]); return { name: "GWatch", requireApproval: true, cleanedOnly: false, idleTimeoutMinutes: 30, allowedIps: [], blockedIps: [] }; },
+      updateDlnaSettings: (patch) => { calls.push(["updateDlnaSettings", patch]); return { name: "GWatch", requireApproval: true, cleanedOnly: false, idleTimeoutMinutes: 30, allowedIps: [], blockedIps: [], ...patch }; },
+      respondDlnaDevice: (ip, decision, label) => { calls.push(["respondDlnaDevice", ip, decision, label]); return { status: "stopped", name: "GWatch" }; },
       startDlnaServer: () => calls.push(["startDlnaServer"]),
       stopDlnaServer: () => calls.push(["stopDlnaServer"]),
     },
@@ -662,4 +665,42 @@ test("renderer escapes XSS payloads and rejects unsafe poster URL schemes across
   assert.ok(goodPreviewHtml.includes('src="https://image.tmdb.org/t/p/w500/preview.jpg"'), "Valid https poster should render in edit preview");
   assert.ok(!badPreviewHtml.includes("<img"), "javascript: poster preview must fall back to icon");
   assert.ok(!miniPosterHtml.includes("<img"), "javascript: mini-player poster must fall back to icon");
+});
+
+test("renderer DLNA UI uses XSS-safe DOM APIs and exposes Phase 4 security controls", () => {
+  const html = fs.readFileSync(path.join(appRoot, "src/renderer/index.html"), "utf8");
+  const js = fs.readFileSync(path.join(appRoot, "src/renderer/app.js"), "utf8");
+
+  for (const id of [
+    "dlnaApprovalBanner",
+    "dlnaPendingList",
+    "dlnaStatusPill",
+    "dlnaRequireApprovalCheck",
+    "dlnaCleanedOnlyCheck",
+    "dlnaIdleTimeoutSelect",
+    "dlnaAllowedList",
+    "dlnaBlockedSection",
+    "dlnaBlockedList",
+    "dlnaAddIpInput",
+    "dlnaAddLabelInput",
+    "dlnaAddDeviceBtn",
+    "dlnaDeviceError",
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html missing #${id}`);
+  }
+
+  const dlnaStart = js.indexOf("function renderDlnaPendingBanner(");
+  const dlnaEnd = js.indexOf('$("cloudSyncStatus").addEventListener');
+  assert.ok(dlnaStart > 0 && dlnaEnd > dlnaStart, "DLNA UI block should exist in app.js");
+  const dlnaBlock = js.slice(dlnaStart, dlnaEnd);
+
+  assert.ok(!dlnaBlock.includes("innerHTML"), "DLNA UI block must not use innerHTML");
+  assert.ok(!dlnaBlock.includes("outerHTML"), "DLNA UI block must not use outerHTML");
+  assert.ok(!dlnaBlock.includes("insertAdjacentHTML"), "DLNA UI block must not use insertAdjacentHTML");
+  assert.ok(dlnaBlock.includes("document.createElement"), "DLNA UI must build elements via document.createElement");
+  assert.ok(dlnaBlock.includes(".textContent"), "DLNA UI must set untrusted fields via .textContent");
+  assert.ok(dlnaBlock.includes('stopReason === "idle"'), "DLNA UI must handle idle stopReason toast");
+  assert.ok(dlnaBlock.includes('stopReason === "network-changed"'), "DLNA UI must handle network-changed stopReason toast");
+  assert.ok(dlnaBlock.includes("singleMoviePath: movie.path"), "Single-movie Share to TV must pass singleMoviePath");
+  assert.ok(dlnaBlock.includes("if (!movie || isLocalMovie(movie)"), "Share to TV must guard against local movies");
 });

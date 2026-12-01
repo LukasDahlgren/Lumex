@@ -63,6 +63,11 @@ export interface MediaMeta {
   bitrate?: number | null;
   probedAt?: number;
   error?: boolean | string;
+  sanitized?: {
+    version: number;
+    mode: string;
+    cleanedAt: string;
+  };
 }
 
 export interface MovieOverride {
@@ -375,10 +380,66 @@ export interface ActivePlayback {
 
 export type PlaybackAction = "toggle-pause" | "stop" | "seek" | "focus";
 
+export type DlnaShareMode = "all" | "cleaned-only" | "single-movie";
+export type DlnaStopReason = "user" | "idle" | "network-changed" | "error";
+export type DlnaDeviceDecision = "allow-once" | "remember" | "block" | "remove";
+
+export interface DlnaAllowedDevice {
+  ip: string;
+  label?: string;
+  userAgent?: string;
+  addedAt: string;
+}
+
+export interface DlnaBlockedDevice {
+  ip: string;
+  label?: string;
+  userAgent?: string;
+  blockedAt: string;
+}
+
+export interface DlnaPendingDevice {
+  ip: string;
+  userAgent?: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+export interface DlnaSettings {
+  name: string;
+  requireApproval: boolean;
+  cleanedOnly: boolean;
+  idleTimeoutMinutes: number;
+  allowedIps: DlnaAllowedDevice[];
+  blockedIps: DlnaBlockedDevice[];
+}
+
+export interface DlnaStartOptions {
+  name?: string;
+  cleanedOnly?: boolean;
+  singleMoviePath?: string;
+  singleMovieTitle?: string;
+  idleTimeoutMinutes?: number;
+  requireApproval?: boolean;
+}
+
 export interface DlnaState {
   status: "stopped" | "starting" | "running" | "stopping";
   name: string;
   error?: string;
+  lanIp?: string;
+  port?: number;
+  mode?: DlnaShareMode;
+  singleMoviePath?: string;
+  singleMovieTitle?: string;
+  requireApproval?: boolean;
+  pendingDevices?: DlnaPendingDevice[];
+  allowedIps?: DlnaAllowedDevice[];
+  sessionAllowedIps?: string[];
+  blockedIps?: DlnaBlockedDevice[];
+  idleTimeoutMinutes?: number;
+  activeStreams?: number;
+  stopReason?: DlnaStopReason;
 }
 
 export interface DriveActivity {
@@ -392,8 +453,11 @@ export interface GWatchBridge {
   windowAction: (action: "close" | "minimize" | "fullscreen") => Promise<void>;
   onWindowFullscreen: (cb: (fullscreen: boolean) => void) => () => void;
   getDlnaState: () => Promise<DlnaState>;
-  setDlnaRunning: (running: boolean, name?: string) => Promise<void>;
+  setDlnaRunning: (running: boolean, options?: string | DlnaStartOptions) => Promise<void>;
   onDlnaState: (cb: (state: DlnaState) => void) => () => void;
+  getDlnaSettings: () => Promise<DlnaSettings>;
+  updateDlnaSettings: (patch: Partial<DlnaSettings>) => Promise<DlnaSettings>;
+  respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision, label?: string) => Promise<DlnaState>;
   onPlaybackOpening: (cb: (path: string) => void) => () => void;
   createFolder: (name: string) => Promise<FolderResponse>;
   renameFolder: (id: string, name: string) => Promise<FolderResponse>;

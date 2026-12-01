@@ -1,7 +1,14 @@
 import { assertMediaSource } from "./media-safety";
 import { tracePlayback } from "./playback-trace";
 import { showHdrPrompt } from "./hdr-prompt";
-import { getDlnaState, startDlnaServer, stopDlnaServer } from "./dlna";
+import {
+  getDlnaSettings,
+  getDlnaState,
+  respondDlnaDevice,
+  startDlnaServer,
+  stopDlnaServer,
+  updateDlnaSettings,
+} from "./dlna";
 import * as fs from "fs";
 import * as path from "path";
 import { pathToFileURL } from "node:url";
@@ -14,6 +21,9 @@ import type {
   CacheRemoveResponse,
   CopyUrlRequest,
   DeleteResponse,
+  DlnaDeviceDecision,
+  DlnaSettings,
+  DlnaStartOptions,
   LibraryFilePayload,
   LibraryResponse,
   MetaResponse,
@@ -267,15 +277,22 @@ export function registerIpcHandlers(
     else if (action === "minimize") win.minimize();
     else if (action === "fullscreen") win.setFullScreen(!win.isFullScreen());
   });
+  const publishDlnaState = (dlnaState: ReturnType<typeof getDlnaState>) => {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send("gwatch:dlna-state", dlnaState);
+  };
   handleTrusted("gwatch:getDlnaState", () => getDlnaState());
-  handleTrusted("gwatch:setDlnaRunning", (_event, running: boolean, name?: string) => {
-    const publish = (state: ReturnType<typeof getDlnaState>) => {
-      const win = getMainWindow();
-      if (win && !win.isDestroyed()) win.webContents.send("gwatch:dlna-state", state);
-    };
-    if (running === true) startDlnaServer(name, publish);
-    if (running === false) stopDlnaServer(publish);
+  handleTrusted("gwatch:setDlnaRunning", (_event, running: boolean, options?: string | DlnaStartOptions) => {
+    if (running === true) startDlnaServer(options, publishDlnaState);
+    if (running === false) stopDlnaServer(publishDlnaState);
   });
+  handleTrusted("gwatch:getDlnaSettings", () => getDlnaSettings());
+  handleTrusted("gwatch:updateDlnaSettings", (_event, patch: Partial<DlnaSettings>) =>
+    updateDlnaSettings(patch, publishDlnaState),
+  );
+  handleTrusted("gwatch:respondDlnaDevice", (_event, ip: string, decision: DlnaDeviceDecision, label?: string) =>
+    respondDlnaDevice(ip, decision, label, publishDlnaState),
+  );
   handleTrusted("gwatch:getPreferences", () => getPreferences());
   handleTrusted("gwatch:setPreferences", (_event, patch: Preferences, seed = false) => {
     const next = setPreferences(patch, Boolean(seed));

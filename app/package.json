@@ -19,7 +19,7 @@
     "test:folders-ui": "node tests/run-folders-ui.mjs",
     "test:player": "node tests/run-player.mjs",
     "test:window-controls": "node tests/run-window-controls.mjs",
-    "test:safety": "npm run build:ts && node --test tests/media-safety.cjs tests/url-pipe.cjs tests/process-isolation.cjs tests/rclone-rc-auth.cjs tests/ipc-renderer-security.cjs",
+    "test:safety": "npm run build:ts && node --test tests/media-safety.cjs tests/url-pipe.cjs tests/process-isolation.cjs tests/rclone-rc-auth.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs",
     "test:stream": "npm run build:ts && node --test tests/direct-stream.cjs tests/stream-errors.cjs",
     "start": "electron .",
     "dev": "npm run build && electron . --dev-playback",

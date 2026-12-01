@@ -2,6 +2,9 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "ele
 import type {
   AddLocalMoviesRequest,
   CopyUrlRequest,
+  DlnaDeviceDecision,
+  DlnaSettings,
+  DlnaStartOptions,
   DlnaState,
   GWatchBridge,
   HdrPrompt,
@@ -18,12 +21,18 @@ const api: GWatchBridge = {
     return () => ipcRenderer.removeListener("gwatch:window-fullscreen", handler);
   },
   getDlnaState: () => ipcRenderer.invoke("gwatch:getDlnaState"),
-  setDlnaRunning: (running, name) => ipcRenderer.invoke("gwatch:setDlnaRunning", running, name),
+  setDlnaRunning: (running: boolean, options?: string | DlnaStartOptions) =>
+    ipcRenderer.invoke("gwatch:setDlnaRunning", running, options),
   onDlnaState: (cb) => {
     const handler = (_event: IpcRendererEvent, state: DlnaState) => cb(state);
     ipcRenderer.on("gwatch:dlna-state", handler);
     return () => ipcRenderer.removeListener("gwatch:dlna-state", handler);
   },
+  getDlnaSettings: () => ipcRenderer.invoke("gwatch:getDlnaSettings"),
+  updateDlnaSettings: (patch: Partial<DlnaSettings>) =>
+    ipcRenderer.invoke("gwatch:updateDlnaSettings", patch),
+  respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision, label?: string) =>
+    ipcRenderer.invoke("gwatch:respondDlnaDevice", ip, decision, label),
   setMovieWatched: (path, watched) => ipcRenderer.invoke("gwatch:setMovieWatched", path, watched),
   createFolder: (name) => ipcRenderer.invoke("gwatch:createFolder", name),
   renameFolder: (id, name) => ipcRenderer.invoke("gwatch:renameFolder", id, name),

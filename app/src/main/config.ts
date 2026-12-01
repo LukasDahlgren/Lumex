@@ -147,6 +147,10 @@ export function getOverridesPath(): string {
   return path.join(getDataDir(), "media-overrides.json");
 }
 
+export function getDlnaSettingsPath(): string {
+  return path.join(getDataDir(), "dlna-settings.json");
+}
+
 export function getWindowStatePath(): string {
   return path.join(getDataDir(), "window-state.json");
 }

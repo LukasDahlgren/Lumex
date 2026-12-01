@@ -1,0 +1,442 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+
+const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+
+const {
+  DlnaProxy,
+  classifyDlnaRequest,
+  normalizeClientIp,
+  sanitizeMediaRelPath,
+} = require(path.join(dist, "main/dlna-proxy.js"));
+const {
+  DLNA_MEDIA_FILTER_ARGS,
+  buildRcloneDlnaArgs,
+  selectPrivateLanAddress,
+} = require(path.join(dist, "main/dlna.js"));
+
+// Valid minimal MKV (EBML + DocType "matroska") padded to 8192 bytes
+function makeValidMkvBuffer(size = 8192) {
+  const buf = Buffer.alloc(size, 0x20);
+  const header = Buffer.from([
+    0x1a, 0x45, 0xdf, 0xa3, // EBML ID
+    0x9f,                   // size
+    0x42, 0x82,             // DocType ID
+    0x88,                   // VINT length 8
+    ...Buffer.from("matroska", "ascii"),
+  ]);
+  header.copy(buf, 0);
+  return buf;
+}
+
+// Valid minimal MP4 (ftyp isom) padded to 8192 bytes
+function makeValidMp4Buffer(size = 8192) {
+  const buf = Buffer.alloc(size, 0x00);
+  const header = Buffer.from("000000186674797069736f6d0000000069736f6d6d703432", "hex");
+  header.copy(buf, 0);
+  return buf;
+}
+
+function sendHttp({ port, method = "GET", reqPath = "/", headers = {}, host }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: reqPath,
+        method,
+        headers: {
+          ...(host !== null ? { Host: host ?? `127.0.0.1:${port}` } : {}),
+          ...headers,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function createMockUpstream(files) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url, range: req.headers.range, host: req.headers.host });
+    const parsed = new URL(req.url, "http://127.0.0.1");
+    const addr = server.address();
+    if (parsed.pathname === "/rootDesc.xml") {
+      res.writeHead(200, { "Content-Type": "text/xml; charset=utf-8" });
+      res.end(`<root><device><UDN>uuid:test-device-1234</UDN><presentationURL>http://127.0.0.1:${addr.port}/</presentationURL></device></root>`);
+      return;
+    }
+    if (parsed.pathname === "/ctl") {
+      res.writeHead(200, { "Content-Type": "text/xml; charset=utf-8" });
+      res.end(`<s:Envelope><res>http://127.0.0.1:${addr.port}/res?path=Movies%2FGood.mkv</res></s:Envelope>`);
+      return;
+    }
+    const mediaPath = parsed.pathname === "/res" ? parsed.searchParams.get("path") : parsed.pathname.slice(1);
+    const data = files[mediaPath];
+    if (!data) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Not Found");
+      return;
+    }
+    const range = req.headers.range;
+    if (range) {
+      const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+      if (m) {
+        const start = Number(m[1]);
+        const end = m[2] ? Math.min(data.length - 1, Number(m[2])) : data.length - 1;
+        res.writeHead(206, {
+          "Content-Type": "application/octet-stream",
+          "Content-Range": `bytes ${start}-${end}/${data.length}`,
+          "Content-Length": String(end - start + 1),
+        });
+        res.end(data.subarray(start, end + 1));
+        return;
+      }
+    }
+    res.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": String(data.length),
+    });
+    res.end(data);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { server, port: server.address().port, requests };
+}
+
+test("normalizeClientIp handles IPv4-mapped IPv6, RFC1918, loopback, and rejects public IPs", () => {
+  assert.equal(normalizeClientIp("::ffff:192.168.1.50"), "192.168.1.50");
+  assert.equal(normalizeClientIp("::FFFF:10.0.0.12"), "10.0.0.12");
+  assert.equal(normalizeClientIp("172.16.5.9"), "172.16.5.9");
+  assert.equal(normalizeClientIp("172.31.255.1"), "172.31.255.1");
+  assert.equal(normalizeClientIp("127.0.0.1"), "127.0.0.1");
+  assert.equal(normalizeClientIp("::ffff:127.0.0.1"), "127.0.0.1");
+
+  // Non-private / public / malformed IPs must be rejected
+  assert.equal(normalizeClientIp("8.8.8.8"), null);
+  assert.equal(normalizeClientIp("::ffff:1.1.1.1"), null);
+  assert.equal(normalizeClientIp("172.32.0.1"), null);
+  assert.equal(normalizeClientIp("192.169.1.1"), null);
+  assert.equal(normalizeClientIp("::1"), null);
+  assert.equal(normalizeClientIp("2001:db8::1"), null);
+  assert.equal(normalizeClientIp(""), null);
+  assert.equal(normalizeClientIp(undefined), null);
+});
+
+test("classifyDlnaRequest and sanitizeMediaRelPath enforce strict file filtering", () => {
+  assert.deepEqual(classifyDlnaRequest("/rootDesc.xml"), { kind: "control" });
+  assert.deepEqual(classifyDlnaRequest("/ctl"), { kind: "control" });
+  assert.deepEqual(classifyDlnaRequest("/static/ContentDirectory.xml"), { kind: "control" });
+
+  assert.deepEqual(classifyDlnaRequest("/res?path=Sci-Fi%2FMovie.mkv"), {
+    kind: "media",
+    relPath: "Sci-Fi/Movie.mkv",
+    isVideo: true,
+    isSubtitle: false,
+  });
+  assert.deepEqual(classifyDlnaRequest("/res?path=Sci-Fi%2FMovie.srt"), {
+    kind: "media",
+    relPath: "Sci-Fi/Movie.srt",
+    isVideo: false,
+    isSubtitle: true,
+  });
+
+  // Dotfiles, traversal, control chars, and non-media extensions must be rejected
+  for (const bad of [
+    "/res?path=.gwatch-sync.json",
+    "/res?path=Movies/.hidden.mkv",
+    "/res?path=../secret.mkv",
+    "/res?path=Movies/../../etc/passwd",
+    "/res?path=Movies/readme.txt",
+    "/res?path=Movies/payload.exe",
+    "/res?path=Movies/config.json",
+    "/.gwatch-sync.json",
+    "/../secret.mkv",
+  ]) {
+    const res = classifyDlnaRequest(bad);
+    assert.equal(res.kind, "invalid", `Expected ${bad} to be rejected`);
+  }
+
+  assert.equal(sanitizeMediaRelPath("Movies/Film.mkv"), "Movies/Film.mkv");
+  assert.equal(sanitizeMediaRelPath("Movies/Film\0.mkv"), null);
+  assert.equal(sanitizeMediaRelPath(".gwatch-sync.json"), null);
+});
+
+test("DlnaProxy enforces Host header, HTTP methods, XML rewriting, and 4 KiB header gate", async (t) => {
+  const validMkv = makeValidMkvBuffer(8192);
+  const validMp4 = makeValidMp4Buffer(8192);
+  const fakeMkv = Buffer.from("<html><body>Not a real video file!</body></html>".repeat(200), "utf8");
+  const validSrt = Buffer.from("1\n00:00:01,000 --> 00:00:03,000\nHello TV\n", "utf8");
+
+  const upstream = await createMockUpstream({
+    "Movies/Good.mkv": validMkv,
+    "Movies/Good.mp4": validMp4,
+    "Movies/Evil.mkv": fakeMkv,
+    "Movies/Good.srt": validSrt,
+    ".gwatch-sync.json": Buffer.from('{"secret":true}'),
+  });
+  t.after(() => {
+    upstream.server.closeAllConnections?.();
+    upstream.server.close();
+  });
+
+  let activityCount = 0;
+  const proxy = new DlnaProxy({
+    bindHost: "127.0.0.1",
+    preferredPort: 0,
+    upstreamHost: "127.0.0.1",
+    upstreamPort: upstream.port,
+    disableSsdp: true,
+    policy: {
+      isRequireApproval: () => true,
+      isAllowedIp: () => true,
+      isBlockedIp: () => false,
+      onPendingDevice: () => {},
+      onActivity: () => { activityCount += 1; },
+    },
+  });
+  const proxyPort = await proxy.start();
+  t.after(() => proxy.stop());
+
+  // 1. Disallowed HTTP methods -> 405
+  const delRes = await sendHttp({ port: proxyPort, method: "DELETE", reqPath: "/rootDesc.xml" });
+  assert.equal(delRes.status, 405);
+  const putRes = await sendHttp({ port: proxyPort, method: "PUT", reqPath: "/rootDesc.xml" });
+  assert.equal(putRes.status, 405);
+
+  // 2. Invalid Host header -> 403
+  const badHostRes = await sendHttp({ port: proxyPort, reqPath: "/rootDesc.xml", host: "evil.example.com:7879" });
+  assert.equal(badHostRes.status, 403);
+
+  // 3. XML/SOAP response rewrites upstream 127.0.0.1:<internalPort> to proxy host:port
+  const descRes = await sendHttp({ port: proxyPort, reqPath: "/rootDesc.xml" });
+  assert.equal(descRes.status, 200);
+  const descText = descRes.body.toString("utf8");
+  assert.ok(descText.includes(`127.0.0.1:${proxyPort}`), "XML must rewrite upstream port to proxy port");
+  assert.ok(!descText.includes(`127.0.0.1:${upstream.port}`), "XML must not leak internal upstream port");
+
+  // 4. Dotfile / non-media blocked before reaching upstream
+  const dotRes = await sendHttp({ port: proxyPort, reqPath: "/res?path=.gwatch-sync.json" });
+  assert.equal(dotRes.status, 403);
+
+  // 5. Valid MKV passes 4 KiB header gate and replays full 8192 bytes cleanly without double-fetching
+  const beforeGoodCount = upstream.requests.length;
+  const goodRes = await sendHttp({ port: proxyPort, reqPath: "/res?path=Movies%2FGood.mkv" });
+  assert.equal(goodRes.status, 200);
+  assert.equal(goodRes.body.length, validMkv.length);
+  assert.ok(goodRes.body.equals(validMkv), "Replayed MKV bytes must match upstream byte-for-byte");
+  assert.equal(upstream.requests.length - beforeGoodCount, 1, "Byte-0 inspection must not double-fetch");
+
+  // 6. Mid-file Range seek on already-verified MKV streams directly without extra preflight
+  const beforeSeekCount = upstream.requests.length;
+  const seekRes = await sendHttp({
+    port: proxyPort,
+    reqPath: "/res?path=Movies%2FGood.mkv",
+    headers: { Range: "bytes=5000-5999" },
+  });
+  assert.equal(seekRes.status, 206);
+  assert.equal(seekRes.body.length, 1000);
+  assert.equal(upstream.requests.length - beforeSeekCount, 1, "Verified file mid-file seek should be single fetch");
+
+  // 7. Fake/HTML payload disguised as .mkv is blocked on byte-0 request
+  const evilRes = await sendHttp({ port: proxyPort, reqPath: "/res?path=Movies%2FEvil.mkv" });
+  assert.equal(evilRes.status, 403);
+
+  // 8. Fake .mkv is also blocked on mid-file Range seek via byte-0 preflight
+  const evilSeekRes = await sendHttp({
+    port: proxyPort,
+    reqPath: "/res?path=Movies%2FEvil.mkv",
+    headers: { Range: "bytes=4096-5000" },
+  });
+  assert.equal(evilSeekRes.status, 403);
+
+  // 9. Valid .mp4 mid-file Range seek (not yet verified) succeeds via byte-0 preflight
+  const mp4SeekRes = await sendHttp({
+    port: proxyPort,
+    reqPath: "/res?path=Movies%2FGood.mp4",
+    headers: { Range: "bytes=4096-4195" },
+  });
+  assert.equal(mp4SeekRes.status, 206);
+  assert.equal(mp4SeekRes.body.length, 100);
+
+  // 10. .srt subtitle is allowed without video header check
+  const srtRes = await sendHttp({ port: proxyPort, reqPath: "/res?path=Movies%2FGood.srt" });
+  assert.equal(srtRes.status, 200);
+  assert.ok(srtRes.body.toString("utf8").includes("Hello TV"));
+  assert.ok(activityCount > 0);
+});
+
+test("DlnaProxy enforces singleMoviePath and cleaned-only allowedPaths scoping", async (t) => {
+  const validMkv = makeValidMkvBuffer(8192);
+  const upstream = await createMockUpstream({
+    "Movies/Allowed.mkv": validMkv,
+    "Movies/Other.mkv": validMkv,
+  });
+  t.after(() => {
+    upstream.server.closeAllConnections?.();
+    upstream.server.close();
+  });
+
+  // Single-movie mode
+  const singleProxy = new DlnaProxy({
+    bindHost: "127.0.0.1",
+    preferredPort: 0,
+    upstreamHost: "127.0.0.1",
+    upstreamPort: upstream.port,
+    singleMoviePath: "Movies/Allowed.mkv",
+    disableSsdp: true,
+    policy: {
+      isRequireApproval: () => false,
+      isAllowedIp: () => true,
+      isBlockedIp: () => false,
+      onPendingDevice: () => {},
+    },
+  });
+  const singlePort = await singleProxy.start();
+  t.after(() => singleProxy.stop());
+
+  assert.equal((await sendHttp({ port: singlePort, reqPath: "/rootDesc.xml" })).status, 200);
+  assert.equal((await sendHttp({ port: singlePort, reqPath: "/res?path=Movies%2FAllowed.mkv" })).status, 200);
+  assert.equal((await sendHttp({ port: singlePort, reqPath: "/res?path=Movies%2FOther.mkv" })).status, 403);
+
+  // Cleaned-only allowedPaths mode
+  const cleanedProxy = new DlnaProxy({
+    bindHost: "127.0.0.1",
+    preferredPort: 0,
+    upstreamHost: "127.0.0.1",
+    upstreamPort: upstream.port,
+    allowedPaths: new Set(["Movies/Allowed.mkv"]),
+    disableSsdp: true,
+    policy: {
+      isRequireApproval: () => false,
+      isAllowedIp: () => true,
+      isBlockedIp: () => false,
+      onPendingDevice: () => {},
+    },
+  });
+  const cleanedPort = await cleanedProxy.start();
+  t.after(() => cleanedProxy.stop());
+
+  assert.equal((await sendHttp({ port: cleanedPort, reqPath: "/res?path=Movies%2FAllowed.mkv" })).status, 200);
+  assert.equal((await sendHttp({ port: cleanedPort, reqPath: "/res?path=Movies%2FOther.mkv" })).status, 403);
+});
+
+test("buildRcloneDlnaArgs binds loopback only and applies media filters or files-from-raw", () => {
+  const allArgs = buildRcloneDlnaArgs({ internalPort: 45123, xmlName: "GWatch" });
+  assert.ok(allArgs.includes("--addr=127.0.0.1:45123"), "rclone must bind loopback only");
+  assert.ok(allArgs.includes("--read-only"));
+  for (const flag of DLNA_MEDIA_FILTER_ARGS) {
+    assert.ok(allArgs.includes(flag), `Missing filter arg ${flag}`);
+  }
+
+  const scopedArgs = buildRcloneDlnaArgs({
+    internalPort: 45124,
+    xmlName: "GWatch",
+    filesFromPath: "/tmp/files-from.txt",
+  });
+  assert.ok(scopedArgs.includes("--addr=127.0.0.1:45124"));
+  assert.ok(scopedArgs.includes("--files-from-raw"));
+  assert.ok(scopedArgs.includes("/tmp/files-from.txt"));
+  assert.ok(!scopedArgs.includes("--exclude"), "files-from-raw mode should not mix generic exclude *");
+});
+
+test("Local DlnaSettings persistence is isolated from cloud sync and tracks sanitized Drive paths", (t) => {
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), "gw-dlna-store-"));
+  const cfg = require(path.join(dist, "main/config.js"));
+  const origSettingsPath = cfg.getDlnaSettingsPath;
+  const origLibraryPath = cfg.getLibraryCachePath;
+  const origMetaPath = cfg.getMetaCachePath;
+  cfg.getDlnaSettingsPath = () => path.join(tmpData, "dlna-settings.json");
+  cfg.getLibraryCachePath = () => path.join(tmpData, "library-cache.json");
+  cfg.getMetaCachePath = () => path.join(tmpData, "media-cache.json");
+  t.after(() => {
+    cfg.getDlnaSettingsPath = origSettingsPath;
+    cfg.getLibraryCachePath = origLibraryPath;
+    cfg.getMetaCachePath = origMetaPath;
+    fs.rmSync(tmpData, { recursive: true, force: true });
+  });
+
+  const store = require(path.join(dist, "main/store.js"));
+  store.loadDlnaSettings();
+
+  const defaults = store.getDlnaSettings();
+  assert.equal(defaults.requireApproval, true);
+  assert.equal(defaults.cleanedOnly, false);
+  assert.equal(defaults.idleTimeoutMinutes, 30);
+  assert.deepEqual(defaults.allowedIps, []);
+  assert.deepEqual(defaults.blockedIps, []);
+
+  const updated = store.updateDlnaSettings({
+    name: "Living Room",
+    idleTimeoutMinutes: 45,
+    cleanedOnly: true,
+    allowedIps: [
+      { ip: "192.168.1.99", label: "LG OLED", addedAt: "2026-12-01T00:00:00Z" },
+      { ip: "8.8.8.8", label: "Public IP should be stripped", addedAt: "2026-12-01T00:00:00Z" },
+    ],
+  });
+  assert.equal(updated.name, "Living Room");
+  assert.equal(updated.idleTimeoutMinutes, 45);
+  assert.equal(updated.cleanedOnly, true);
+  assert.equal(updated.allowedIps.length, 1);
+  assert.equal(updated.allowedIps[0].ip, "192.168.1.99");
+
+  // Verify local-only: dlnaSettings must NOT appear in getSharedState()
+  const shared = store.getSharedState();
+  assert.equal("dlnaSettings" in shared, false, "DLNA settings must never be included in cloud sync state");
+
+  // Verify permissions on dlna-settings.json (0600 on POSIX)
+  const settingsFile = cfg.getDlnaSettingsPath();
+  assert.ok(fs.existsSync(settingsFile));
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(settingsFile).mode & 0o777, 0o600);
+  }
+
+  // Verify getSanitizedDrivePaths
+  store.setLibrarySnapshot(
+    [
+      { Path: "Movies/Clean.mkv", Name: "Clean.mkv", Size: 1000, ModTime: "2026-12-01T00:00:00Z", MimeType: "video/x-matroska" },
+      { Path: "Movies/Raw.mkv", Name: "Raw.mkv", Size: 2000, ModTime: "2026-12-01T00:00:00Z", MimeType: "video/x-matroska" },
+    ],
+    null,
+    "2026-12-01T00:00:00Z",
+  );
+  store.setMetaEntry(
+    "Movies/Clean.mkv|1000|2026-12-01T00:00:00Z",
+    { vcodec: "HEVC", sanitized: { version: 1, mode: "remux", cleanedAt: "2026-12-01T00:00:00Z" } },
+    true,
+    false,
+  );
+  assert.deepEqual(store.getSanitizedDrivePaths(), ["Movies/Clean.mkv"]);
+});
+
+test("selectPrivateLanAddress prefers physical LAN and excludes VPN/public interfaces", () => {
+  assert.equal(
+    selectPrivateLanAddress({
+      utun0: [{ address: "10.8.0.2", family: "IPv4", internal: false }],
+      en0: [{ address: "192.168.1.25", family: "IPv4", internal: false }],
+    }),
+    "192.168.1.25",
+  );
+  assert.equal(
+    selectPrivateLanAddress({
+      en0: [{ address: "203.0.113.5", family: "IPv4", internal: false }],
+    }),
+    null,
+  );
+});

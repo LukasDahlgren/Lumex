@@ -32,6 +32,7 @@ const ICONS = {
   info: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>`,
   folder: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`,
   film: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/></svg>`,
+  tv: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>`,
   closeSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`
 };
 
@@ -851,6 +852,7 @@ async function toggleMovieWatched(movie, btn) {
 
 function runMovieAction(action, movie, btn = null) {
   if (action === "play") playMovie(movie, btn);
+  else if (action === "share-tv") shareMovieToTv(movie, btn);
   else if (action === "copy") copyUrl(movie, btn);
   else if (action === "edit") openEditModal(movie);
   else if (action === "watched") toggleMovieWatched(movie, btn);
@@ -877,6 +879,7 @@ function openMovieContextMenu(item, x, y) {
   const actions = [
     ["folders", ICONS.folder, "Manage folders"],
     ["watched", ICONS.check, movie.progress?.watched ? "Mark as not watched" : "Mark as watched"],
+    ...(!local ? [["share-tv", ICONS.tv, "Share to TV"]] : []),
     ["edit", ICONS.edit, "Edit movie"],
     ["copy", ICONS.copy, local ? "Copy local file path" : "Copy stream URL"],
     ["details", ICONS.info, "File details"],
@@ -1100,6 +1103,7 @@ function renderMovies() {
             </div>
             <div class="movie-actions">
               <button class="btn btn-icon" type="button" data-action="folders" data-idx="${idx}" title="Add to folders" aria-label="Manage movie folders">${ICONS.folder}</button>
+              ${!isLocalMovie(m) ? `<button class="btn btn-icon" type="button" data-action="share-tv" data-idx="${idx}" title="Share to TV" aria-label="Share to TV">${ICONS.tv}</button>` : ""}
               <button class="btn btn-icon ${isExpanded ? "is-active" : ""}" type="button" data-action="details" data-idx="${idx}" title="File details" aria-label="File details" aria-expanded="${isExpanded}">
                 ${ICONS.info}
               </button>
@@ -3141,39 +3145,409 @@ if (gwatch && typeof gwatch.onMenuAction === "function") {
 
 /* Boot */
 const dlnaBtn = $("dlnaBtn");
+const dlnaStatusPill = $("dlnaStatusPill");
+const dlnaApprovalBanner = $("dlnaApprovalBanner");
+const dlnaPendingList = $("dlnaPendingList");
 const settingsDialog = $("settingsDialog");
 const dlnaNameInput = $("dlnaNameInput");
+const dlnaRequireApprovalCheck = $("dlnaRequireApprovalCheck");
+const dlnaCleanedOnlyCheck = $("dlnaCleanedOnlyCheck");
+const dlnaIdleTimeoutSelect = $("dlnaIdleTimeoutSelect");
+const dlnaAllowedList = $("dlnaAllowedList");
+const dlnaBlockedSection = $("dlnaBlockedSection");
+const dlnaBlockedList = $("dlnaBlockedList");
+const dlnaAddIpInput = $("dlnaAddIpInput");
+const dlnaAddLabelInput = $("dlnaAddLabelInput");
+const dlnaAddDeviceBtn = $("dlnaAddDeviceBtn");
+const dlnaDeviceError = $("dlnaDeviceError");
 const dlnaNameKey = "gwatch.dlnaName";
 let dlnaName = localStorage.getItem(dlnaNameKey) || "GWatch";
+let dlnaSettings = {
+  name: dlnaName,
+  requireApproval: true,
+  cleanedOnly: false,
+  idleTimeoutMinutes: 30,
+  allowedIps: [],
+  blockedIps: [],
+};
 let dlnaState = { status: "stopped", name: dlnaName };
 let showingDlnaStop = false;
+let prevDlnaStatus = "stopped";
+let prevDlnaStopReason = null;
+let prevDlnaError = null;
+
+function isPrivateIpv4(ip) {
+  const parts = String(ip || "").trim().split(".");
+  if (parts.length !== 4) return false;
+  const nums = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    if (part.length > 1 && part.startsWith("0")) return false;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return false;
+    nums.push(n);
+  }
+  const [a, b] = nums;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+function normalizeDlnaSettings(raw) {
+  const name = typeof raw?.name === "string" && raw.name.trim() ? raw.name.trim() : dlnaName;
+  const idle = Number(raw?.idleTimeoutMinutes);
+  return {
+    name,
+    requireApproval: raw?.requireApproval !== false,
+    cleanedOnly: Boolean(raw?.cleanedOnly),
+    idleTimeoutMinutes: Number.isFinite(idle) && idle >= 0 ? idle : 30,
+    allowedIps: Array.isArray(raw?.allowedIps) ? raw.allowedIps : [],
+    blockedIps: Array.isArray(raw?.blockedIps) ? raw.blockedIps : [],
+  };
+}
+
+async function loadDlnaSettings() {
+  if (typeof gwatch.getDlnaSettings !== "function") return dlnaSettings;
+  try {
+    const loaded = normalizeDlnaSettings(await gwatch.getDlnaSettings());
+    dlnaSettings = loaded;
+    dlnaName = loaded.name;
+    localStorage.setItem(dlnaNameKey, dlnaName);
+  } catch {
+    // Fall back to current in-memory settings
+  }
+  return dlnaSettings;
+}
+
+function renderDlnaPendingBanner(state) {
+  if (!dlnaApprovalBanner || !dlnaPendingList) return;
+  const pending = state.status === "running" && Array.isArray(state.pendingDevices)
+    ? state.pendingDevices
+    : [];
+  dlnaPendingList.replaceChildren();
+  dlnaApprovalBanner.hidden = pending.length === 0;
+  if (pending.length === 0) return;
+
+  for (const dev of pending) {
+    const row = document.createElement("div");
+    row.className = "dlna-pending-row";
+
+    const info = document.createElement("div");
+    info.className = "dlna-pending-info";
+    const ipEl = document.createElement("strong");
+    ipEl.className = "dlna-pending-ip";
+    ipEl.textContent = dev.ip || "";
+    info.appendChild(ipEl);
+    if (dev.userAgent) {
+      const uaEl = document.createElement("span");
+      uaEl.className = "dlna-pending-ua";
+      uaEl.textContent = dev.userAgent;
+      info.appendChild(uaEl);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "dlna-pending-actions";
+    const buttons = [];
+    const specs = [
+      { decision: "allow-once", label: "Allow once", cls: "btn" },
+      { decision: "remember", label: "Remember", cls: "btn btn-primary" },
+      { decision: "block", label: "Block", cls: "btn btn-danger-ghost" },
+    ];
+    for (const spec of specs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = spec.cls;
+      btn.textContent = spec.label;
+      btn.addEventListener("click", async () => {
+        if (typeof gwatch.respondDlnaDevice !== "function") return;
+        for (const b of buttons) b.disabled = true;
+        try {
+          const nextState = await gwatch.respondDlnaDevice(dev.ip, spec.decision);
+          renderDlnaState(nextState);
+          const verb = spec.decision === "allow-once"
+            ? "Allowed once"
+            : spec.decision === "remember"
+              ? "Remembered"
+              : "Blocked";
+          showToast(`${verb}: ${dev.ip}`, "ok");
+        } catch (err) {
+          for (const b of buttons) b.disabled = false;
+          showToast(err?.message || "Could not update device approval", "err");
+        }
+      });
+      buttons.push(btn);
+      actions.appendChild(btn);
+    }
+
+    row.appendChild(info);
+    row.appendChild(actions);
+    dlnaPendingList.appendChild(row);
+  }
+}
+
+function renderDlnaDeviceLists(settings = dlnaSettings) {
+  if (dlnaAllowedList) {
+    dlnaAllowedList.replaceChildren();
+    const allowed = Array.isArray(settings.allowedIps) ? settings.allowedIps : [];
+    if (allowed.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "folder-hint dlna-device-empty";
+      empty.textContent = "No remembered TVs yet.";
+      dlnaAllowedList.appendChild(empty);
+    } else {
+      for (const dev of allowed) {
+        const row = document.createElement("div");
+        row.className = "dlna-device-row";
+
+        const info = document.createElement("div");
+        info.className = "dlna-device-info";
+        const ipEl = document.createElement("strong");
+        ipEl.textContent = dev.ip || "";
+        info.appendChild(ipEl);
+        const detail = dev.label || dev.userAgent || "";
+        if (detail) {
+          const metaEl = document.createElement("span");
+          metaEl.textContent = detail;
+          info.appendChild(metaEl);
+        }
+
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "btn";
+        removeBtn.textContent = "Remove";
+        removeBtn.addEventListener("click", async () => {
+          if (typeof gwatch.respondDlnaDevice !== "function") return;
+          removeBtn.disabled = true;
+          try {
+            const nextState = await gwatch.respondDlnaDevice(dev.ip, "remove");
+            renderDlnaState(nextState);
+            await loadDlnaSettings();
+            renderDlnaDeviceLists(dlnaSettings);
+            showToast(`Removed ${dev.ip}`, "ok");
+          } catch (err) {
+            removeBtn.disabled = false;
+            showToast(err?.message || "Could not remove device", "err");
+          }
+        });
+
+        row.appendChild(info);
+        row.appendChild(removeBtn);
+        dlnaAllowedList.appendChild(row);
+      }
+    }
+  }
+
+  if (dlnaBlockedSection && dlnaBlockedList) {
+    dlnaBlockedList.replaceChildren();
+    const blocked = Array.isArray(settings.blockedIps) ? settings.blockedIps : [];
+    dlnaBlockedSection.hidden = blocked.length === 0;
+    for (const dev of blocked) {
+      const row = document.createElement("div");
+      row.className = "dlna-device-row";
+
+      const info = document.createElement("div");
+      info.className = "dlna-device-info";
+      const ipEl = document.createElement("strong");
+      ipEl.textContent = dev.ip || "";
+      info.appendChild(ipEl);
+      const detail = dev.label || dev.userAgent || "";
+      if (detail) {
+        const metaEl = document.createElement("span");
+        metaEl.textContent = detail;
+        info.appendChild(metaEl);
+      }
+
+      const unblockBtn = document.createElement("button");
+      unblockBtn.type = "button";
+      unblockBtn.className = "btn";
+      unblockBtn.textContent = "Unblock";
+      unblockBtn.addEventListener("click", async () => {
+        if (typeof gwatch.respondDlnaDevice !== "function") return;
+        unblockBtn.disabled = true;
+        try {
+          const nextState = await gwatch.respondDlnaDevice(dev.ip, "remove");
+          renderDlnaState(nextState);
+          await loadDlnaSettings();
+          renderDlnaDeviceLists(dlnaSettings);
+          showToast(`Unblocked ${dev.ip}`, "ok");
+        } catch (err) {
+          unblockBtn.disabled = false;
+          showToast(err?.message || "Could not unblock device", "err");
+        }
+      });
+
+      row.appendChild(info);
+      row.appendChild(unblockBtn);
+      dlnaBlockedList.appendChild(row);
+    }
+  }
+}
+
 function renderDlnaState(state = dlnaState) {
   dlnaState = state;
   const dlnaStatus = showingDlnaStop ? "stopping" : state.status;
+  const pendingCount = Array.isArray(state.pendingDevices) ? state.pendingDevices.length : 0;
   dlnaBtn.classList.toggle("is-running", dlnaStatus === "running");
   dlnaBtn.classList.toggle("is-stopping", dlnaStatus === "stopping");
   dlnaBtn.disabled = dlnaStatus === "starting" || dlnaStatus === "stopping";
-  dlnaBtn.textContent = {
+  const baseLabel = {
     stopped: "Start TV Sharing",
     starting: "Starting TV Sharing…",
     running: "Stop TV Sharing",
     stopping: "Stopping TV Sharing…",
-  }[dlnaStatus];
-  dlnaBtn.title = dlnaStatus === "running"
-    ? `${state.name} is available on your network`
-    : "Share your Drive movies with TVs on your network";
+  }[dlnaStatus] || "Start TV Sharing";
+  dlnaBtn.textContent = dlnaStatus === "running" && pendingCount > 0
+    ? `${baseLabel} (${pendingCount})`
+    : baseLabel;
+
+  if (dlnaStatus === "running") {
+    const parts = [state.name || dlnaName];
+    if (state.lanIp && state.port) parts.push(`${state.lanIp}:${state.port}`);
+    if (state.mode === "single-movie") {
+      parts.push(`Single movie: ${state.singleMovieTitle || state.singleMoviePath || ""}`);
+    } else if (state.mode === "cleaned-only") {
+      parts.push("Cleaned only");
+    }
+    if (pendingCount > 0) {
+      parts.push(`${pendingCount} pending ${pendingCount === 1 ? "device" : "devices"}`);
+    }
+    dlnaBtn.title = parts.join(" · ");
+  } else {
+    dlnaBtn.title = "Share your Drive movies with TVs on your network";
+  }
+
+  if (dlnaStatusPill) {
+    if (dlnaStatus === "running") {
+      const pillParts = [];
+      if (state.mode === "single-movie") {
+        pillParts.push(`Single movie: ${state.singleMovieTitle || state.singleMoviePath || ""}`);
+      } else if (state.mode === "cleaned-only") {
+        pillParts.push("Cleaned only");
+      } else if (state.lanIp && state.port) {
+        pillParts.push(`${state.lanIp}:${state.port}`);
+      }
+      if (pendingCount > 0) {
+        pillParts.push(`${pendingCount} pending`);
+      }
+      dlnaStatusPill.textContent = pillParts.join(" · ");
+      dlnaStatusPill.hidden = pillParts.length === 0;
+      dlnaStatusPill.classList.toggle("has-pending", pendingCount > 0);
+    } else {
+      dlnaStatusPill.textContent = "";
+      dlnaStatusPill.hidden = true;
+      dlnaStatusPill.classList.remove("has-pending");
+    }
+  }
+
+  renderDlnaPendingBanner(state);
+  if (settingsDialog?.open && (Array.isArray(state.allowedIps) || Array.isArray(state.blockedIps))) {
+    dlnaSettings = {
+      ...dlnaSettings,
+      allowedIps: Array.isArray(state.allowedIps) ? state.allowedIps : dlnaSettings.allowedIps,
+      blockedIps: Array.isArray(state.blockedIps) ? state.blockedIps : dlnaSettings.blockedIps,
+    };
+    renderDlnaDeviceLists(dlnaSettings);
+  }
+}
+
+async function shareMovieToTv(movie, btn = null) {
+  if (!movie || isLocalMovie(movie) || typeof gwatch.setDlnaRunning !== "function") return;
+  const displayTitle = movie._parsed?.title || movie.name || movie.path;
+  if (btn) btn.disabled = true;
+  try {
+    await loadDlnaSettings();
+    if (dlnaState.status === "running") {
+      await gwatch.setDlnaRunning(false);
+    }
+    await gwatch.setDlnaRunning(true, {
+      name: dlnaSettings.name,
+      singleMoviePath: movie.path,
+      singleMovieTitle: displayTitle,
+      cleanedOnly: false,
+      idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,
+      requireApproval: dlnaSettings.requireApproval,
+    });
+    if (typeof gwatch.getDlnaState === "function") {
+      renderDlnaState(await gwatch.getDlnaState());
+    }
+  } catch (err) {
+    showToast(err?.message || "Could not share movie to TV", "err");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 if (settingsDialog) {
-  $("settingsBtn").addEventListener("click", () => {
-    dlnaNameInput.value = dlnaName;
+  $("settingsBtn").addEventListener("click", async () => {
+    const settings = await loadDlnaSettings();
+    dlnaNameInput.value = settings.name;
     dlnaNameInput.setCustomValidity("");
+    if (dlnaRequireApprovalCheck) dlnaRequireApprovalCheck.checked = settings.requireApproval !== false;
+    if (dlnaCleanedOnlyCheck) dlnaCleanedOnlyCheck.checked = Boolean(settings.cleanedOnly);
+    if (dlnaIdleTimeoutSelect) {
+      const val = String(settings.idleTimeoutMinutes);
+      dlnaIdleTimeoutSelect.value = ["0", "15", "30", "60", "120"].includes(val) ? val : "30";
+    }
+    if (dlnaAddIpInput) dlnaAddIpInput.value = "";
+    if (dlnaAddLabelInput) dlnaAddLabelInput.value = "";
+    if (dlnaDeviceError) dlnaDeviceError.textContent = "";
+    renderDlnaDeviceLists(settings);
     settingsDialog.showModal();
     dlnaNameInput.select();
   });
   $("settingsCancelBtn").addEventListener("click", () => settingsDialog.close());
   dlnaNameInput.addEventListener("input", () => dlnaNameInput.setCustomValidity(""));
-  $("settingsForm").addEventListener("submit", (event) => {
+
+  const handleAddDlnaDevice = async () => {
+    if (!dlnaAddIpInput || typeof gwatch.respondDlnaDevice !== "function") return;
+    const ip = dlnaAddIpInput.value.trim();
+    const label = dlnaAddLabelInput ? dlnaAddLabelInput.value.trim() : "";
+    if (dlnaDeviceError) dlnaDeviceError.textContent = "";
+    if (!isPrivateIpv4(ip)) {
+      if (dlnaDeviceError) {
+        dlnaDeviceError.textContent = "Enter a private IPv4 address (10.x.x.x, 172.16-31.x.x, or 192.168.x.x).";
+      }
+      dlnaAddIpInput.focus();
+      return;
+    }
+    if (dlnaAddDeviceBtn) dlnaAddDeviceBtn.disabled = true;
+    try {
+      const nextState = await gwatch.respondDlnaDevice(ip, "remember", label || undefined);
+      renderDlnaState(nextState);
+      await loadDlnaSettings();
+      renderDlnaDeviceLists(dlnaSettings);
+      dlnaAddIpInput.value = "";
+      if (dlnaAddLabelInput) dlnaAddLabelInput.value = "";
+      showToast(`Added ${ip}`, "ok");
+    } catch (err) {
+      if (dlnaDeviceError) dlnaDeviceError.textContent = err?.message || "Could not add device.";
+    } finally {
+      if (dlnaAddDeviceBtn) dlnaAddDeviceBtn.disabled = false;
+    }
+  };
+  if (dlnaAddDeviceBtn) dlnaAddDeviceBtn.addEventListener("click", handleAddDlnaDevice);
+  if (dlnaAddIpInput) {
+    dlnaAddIpInput.addEventListener("input", () => {
+      if (dlnaDeviceError) dlnaDeviceError.textContent = "";
+    });
+    dlnaAddIpInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        handleAddDlnaDevice();
+      }
+    });
+  }
+  if (dlnaAddLabelInput) {
+    dlnaAddLabelInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        handleAddDlnaDevice();
+      }
+    });
+  }
+
+  $("settingsForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const name = dlnaNameInput.value.trim();
     if (!name || /[\p{Cc}\p{Cs}\uFFFE\uFFFF]/u.test(name)) {
@@ -3181,19 +3555,58 @@ if (settingsDialog) {
       dlnaNameInput.reportValidity();
       return;
     }
-    localStorage.setItem(dlnaNameKey, name);
-    dlnaName = name;
-    settingsDialog.close();
+    const patch = {
+      name,
+      requireApproval: dlnaRequireApprovalCheck ? dlnaRequireApprovalCheck.checked : true,
+      cleanedOnly: dlnaCleanedOnlyCheck ? dlnaCleanedOnlyCheck.checked : false,
+      idleTimeoutMinutes: dlnaIdleTimeoutSelect ? Number(dlnaIdleTimeoutSelect.value) : 30,
+    };
+    try {
+      if (typeof gwatch.updateDlnaSettings === "function") {
+        dlnaSettings = normalizeDlnaSettings(await gwatch.updateDlnaSettings(patch));
+      } else {
+        dlnaSettings = { ...dlnaSettings, ...patch };
+      }
+      localStorage.setItem(dlnaNameKey, name);
+      dlnaName = name;
+      settingsDialog.close();
+      showToast("TV Sharing settings saved", "ok");
+    } catch (err) {
+      showToast(err?.message || "Could not save TV Sharing settings", "err");
+    }
   });
 }
 
 if (dlnaBtn && gwatch.getDlnaState) {
+  loadDlnaSettings().catch(() => {});
   gwatch.onDlnaState((state) => {
+    const wasStatus = prevDlnaStatus;
+    const wasStopReason = prevDlnaStopReason;
+    const wasError = prevDlnaError;
+    prevDlnaStatus = state.status;
+    prevDlnaStopReason = state.stopReason || null;
+    prevDlnaError = state.error || null;
+
     renderDlnaState(state);
-    if (state.error) showToast(state.error, "err");
-    else if (state.status === "running") showToast(`Select ${state.name} on your TV`, "ok");
+
+    if (state.error && state.error !== wasError) {
+      showToast(state.error, "err");
+    } else if (state.status === "running" && wasStatus !== "running") {
+      showToast(`Select ${state.name} on your TV`, "ok");
+    } else if (state.status === "stopped" && (wasStatus !== "stopped" || state.stopReason !== wasStopReason)) {
+      if (state.stopReason === "idle") {
+        showToast("TV Sharing stopped automatically after being idle.", "ok");
+      } else if (state.stopReason === "network-changed") {
+        showToast("TV Sharing stopped because your network changed.", "ok");
+      }
+    }
   });
-  gwatch.getDlnaState().then(renderDlnaState).catch(() => {});
+  gwatch.getDlnaState().then((state) => {
+    prevDlnaStatus = state.status;
+    prevDlnaStopReason = state.stopReason || null;
+    prevDlnaError = state.error || null;
+    renderDlnaState(state);
+  }).catch(() => {});
   dlnaBtn.addEventListener("click", async () => {
     const stopping = dlnaState.status === "running";
     const stopAnimation = stopping ? new Promise((resolve) => setTimeout(resolve, 500)) : null;
@@ -3203,7 +3616,17 @@ if (dlnaBtn && gwatch.getDlnaState) {
     }
     dlnaBtn.disabled = true;
     try {
-      await gwatch.setDlnaRunning(!stopping, dlnaName);
+      if (stopping) {
+        await gwatch.setDlnaRunning(false);
+      } else {
+        await loadDlnaSettings();
+        await gwatch.setDlnaRunning(true, {
+          name: dlnaSettings.name,
+          cleanedOnly: Boolean(dlnaSettings.cleanedOnly),
+          idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,
+          requireApproval: dlnaSettings.requireApproval,
+        });
+      }
       renderDlnaState(await gwatch.getDlnaState());
     } catch (err) {
       if (!stopping) dlnaBtn.disabled = false;

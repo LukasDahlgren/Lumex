@@ -1,25 +1,65 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
+import path from "node:path";
 import { createInterface } from "node:readline";
-import type { DlnaState } from "../shared/types";
-import { createRcloneEnv, getResolvedBins, REMOTE } from "./config";
+import type {
+  DlnaDeviceDecision,
+  DlnaPendingDevice,
+  DlnaSettings,
+  DlnaShareMode,
+  DlnaStartOptions,
+  DlnaState,
+  DlnaStopReason,
+} from "../shared/types";
+import { createRcloneEnv, getResolvedBins, REMOTE, utcNowIso, VIDEO_EXTS } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
+import {
+  DlnaProxy,
+  isRfc1918Ipv4,
+  normalizeClientIp,
+  sanitizeMediaRelPath,
+} from "./dlna-proxy";
+import {
+  getDlnaSettings as readStoreDlnaSettings,
+  getSanitizedDrivePaths,
+  updateDlnaSettings as writeStoreDlnaSettings,
+} from "./store";
 
 const VPN_OR_VIRTUAL_IFACE_RE = /^(?:utun|tun|tap|wg|ppp|zt|tailscale|docker|br-|veth|virbr|vmnet|bridge|awdl|llw|anpi|lo)/i;
 const PREFERRED_LAN_IFACE_RE = /^(?:en0|en1|eth0|wi-fi|wifi|ethernet)/i;
 const DLNA_DEFAULT_PORT = 7879;
+const NETWORK_CHECK_INTERVAL_MS = 5_000;
+const IDLE_CHECK_INTERVAL_MS = 10_000;
+
+export const DLNA_MEDIA_FILTER_ARGS = [
+  "--exclude", ".*",
+  "--exclude", "**/.**",
+  "--include", "*.mkv",
+  "--include", "*.mp4",
+  "--include", "*.avi",
+  "--include", "*.mov",
+  "--include", "*.m4v",
+  "--include", "*.webm",
+  "--include", "*.ts",
+  "--include", "*.m2ts",
+  "--include", "*.wmv",
+  "--include", "*.srt",
+  "--exclude", "*",
+];
 
 let state: DlnaState = { status: "stopped", name: "GWatch" };
 let server: ChildProcess | null = null;
+let proxy: DlnaProxy | null = null;
+let filesFromTempPath: string | null = null;
+let idleTimer: NodeJS.Timeout | null = null;
+let networkTimer: NodeJS.Timeout | null = null;
+let lastStateCallback: ((s: DlnaState) => void) | null = null;
+let lastActivityAt = Date.now();
+let pendingStopReason: DlnaStopReason | undefined;
 
-function isRfc1918Ipv4(address: string): boolean {
-  const parts = address.split(".").map((n) => Number(n));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  if (parts[0] === 10) return true;
-  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-  if (parts[0] === 192 && parts[1] === 168) return true;
-  return false;
-}
+const sessionAllowedIps = new Set<string>();
 
 /**
  * Pick a private RFC 1918 LAN IPv4 address so DLNA never binds 0.0.0.0 across VPNs or public interfaces.
@@ -45,72 +85,452 @@ export function selectPrivateLanAddress(
   return candidates[0]?.address ?? null;
 }
 
-export function getDlnaState(): DlnaState {
+function getEphemeralLoopbackPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = addr && typeof addr === "object" ? addr.port : 0;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+function writeFilesFromTemp(paths: string[]): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-dlna-"));
+  if (process.platform !== "win32") {
+    try { fs.chmodSync(dir, 0o700); } catch { /* best-effort */ }
+  }
+  const filePath = path.join(dir, "files-from.txt");
+  fs.writeFileSync(filePath, `${paths.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
+  return filePath;
+}
+
+function cleanupFilesFromTemp(): void {
+  if (!filesFromTempPath) return;
+  const target = filesFromTempPath;
+  filesFromTempPath = null;
+  try {
+    fs.rmSync(path.dirname(target), { recursive: true, force: true });
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+function clearWatchTimers(): void {
+  if (idleTimer) {
+    clearInterval(idleTimer);
+    idleTimer = null;
+  }
+  if (networkTimer) {
+    clearInterval(networkTimer);
+    networkTimer = null;
+  }
+}
+
+function buildStateSnapshot(overrides: Partial<DlnaState> = {}): DlnaState {
+  const settings = readStoreDlnaSettings();
+  const next: DlnaState = {
+    ...state,
+    ...overrides,
+    allowedIps: settings.allowedIps,
+    blockedIps: settings.blockedIps,
+    sessionAllowedIps: Array.from(sessionAllowedIps),
+    pendingDevices: proxy ? proxy.getPendingDevices() : [],
+    activeStreams: proxy ? proxy.getActiveStreams() : 0,
+  };
+  return next;
+}
+
+function publishState(overrides: Partial<DlnaState> = {}, onState?: (s: DlnaState) => void): DlnaState {
+  state = buildStateSnapshot(overrides);
+  const cb = onState || lastStateCallback;
+  cb?.(state);
   return state;
 }
 
-export function startDlnaServer(requestedName: unknown, onState: (state: DlnaState) => void): void {
-  if (server) return;
+export function getDlnaState(): DlnaState {
+  return buildStateSnapshot();
+}
 
-  const name = typeof requestedName === "string" ? requestedName.trim() || "GWatch" : "GWatch";
+export function getDlnaSettings(): DlnaSettings {
+  return readStoreDlnaSettings();
+}
+
+export function updateDlnaSettings(patch: Partial<DlnaSettings>, onState?: (s: DlnaState) => void): DlnaSettings {
+  const updated = writeStoreDlnaSettings(patch);
+  publishState(
+    {
+      requireApproval: updated.requireApproval,
+      idleTimeoutMinutes: updated.idleTimeoutMinutes,
+    },
+    onState,
+  );
+  return updated;
+}
+
+export function buildRcloneDlnaArgs(opts: {
+  internalPort: number;
+  xmlName: string;
+  filesFromPath?: string;
+}): string[] {
+  const args = [
+    "serve",
+    "dlna",
+    REMOTE,
+    `--addr=127.0.0.1:${opts.internalPort}`,
+    `--name=${opts.xmlName}`,
+    "--read-only",
+    "--buffer-size", "128M",
+    "--vfs-read-chunk-size", "64M",
+    "--vfs-read-chunk-size-limit", "2G",
+    "--dir-cache-time", "24h",
+    "--poll-interval", "0",
+    "-v",
+  ];
+  if (opts.filesFromPath) {
+    args.push("--files-from-raw", opts.filesFromPath);
+  } else {
+    args.push(...DLNA_MEDIA_FILTER_ARGS);
+  }
+  return args;
+}
+
+export function respondDlnaDevice(
+  rawIp: string,
+  decision: DlnaDeviceDecision,
+  label?: string,
+  onState?: (s: DlnaState) => void,
+): DlnaState {
+  const ip = normalizeClientIp(rawIp);
+  if (!ip || ip === "127.0.0.1") {
+    throw new Error("Invalid LAN device IP address.");
+  }
+
+  const pendingList: DlnaPendingDevice[] = proxy ? proxy.getPendingDevices() : [];
+  const pendingEntry = pendingList.find((d) => d.ip === ip);
+  const cleanLabel = typeof label === "string" && label.trim() ? label.trim().slice(0, 64) : undefined;
+  const userAgent = pendingEntry?.userAgent;
+
+  const settings = readStoreDlnaSettings();
+  const allowed = settings.allowedIps.filter((d) => d.ip !== ip);
+  const blocked = settings.blockedIps.filter((d) => d.ip !== ip);
+
+  if (decision === "allow-once") {
+    sessionAllowedIps.add(ip);
+    writeStoreDlnaSettings({ blockedIps: blocked });
+    proxy?.removePendingDevice(ip);
+  } else if (decision === "remember") {
+    sessionAllowedIps.delete(ip);
+    allowed.push({
+      ip,
+      ...(cleanLabel ? { label: cleanLabel } : {}),
+      ...(userAgent ? { userAgent } : {}),
+      addedAt: utcNowIso(),
+    });
+    writeStoreDlnaSettings({ allowedIps: allowed, blockedIps: blocked });
+    proxy?.removePendingDevice(ip);
+  } else if (decision === "block") {
+    sessionAllowedIps.delete(ip);
+    blocked.push({
+      ip,
+      ...(cleanLabel ? { label: cleanLabel } : {}),
+      ...(userAgent ? { userAgent } : {}),
+      blockedAt: utcNowIso(),
+    });
+    writeStoreDlnaSettings({ allowedIps: allowed, blockedIps: blocked });
+    proxy?.removePendingDevice(ip);
+  } else if (decision === "remove") {
+    sessionAllowedIps.delete(ip);
+    writeStoreDlnaSettings({ allowedIps: allowed, blockedIps: blocked });
+    proxy?.removePendingDevice(ip);
+  } else {
+    throw new Error("Invalid device decision.");
+  }
+
+  return publishState({}, onState);
+}
+
+export function startDlnaServer(
+  requestedOptions: unknown,
+  onState: (state: DlnaState) => void,
+): void {
+  if (server || proxy) return;
+  lastStateCallback = onState;
+
+  const settings = readStoreDlnaSettings();
+  const opts: DlnaStartOptions =
+    typeof requestedOptions === "string"
+      ? { name: requestedOptions }
+      : requestedOptions && typeof requestedOptions === "object"
+        ? (requestedOptions as DlnaStartOptions)
+        : {};
+
+  const name = typeof opts.name === "string" ? opts.name.trim() || settings.name || "GWatch" : settings.name || "GWatch";
   if (name.length > 64 || /[\p{Cc}\p{Cs}\uFFFE\uFFFF]/u.test(name)) {
     throw new Error("Enter a name of up to 64 characters without control characters.");
   }
-  // rclone's device description inserts the friendly name into a plain-text XML template.
   const xmlName = name.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
-  const publish = (status: DlnaState["status"], error?: string) => {
-    state = { status, name, error };
-    onState(state);
-  };
+  const requireApproval = typeof opts.requireApproval === "boolean" ? opts.requireApproval : settings.requireApproval;
+  const idleTimeoutMinutes =
+    typeof opts.idleTimeoutMinutes === "number" && Number.isFinite(opts.idleTimeoutMinutes)
+      ? opts.idleTimeoutMinutes <= 0
+        ? 0
+        : Math.max(5, Math.min(240, Math.trunc(opts.idleTimeoutMinutes)))
+      : settings.idleTimeoutMinutes;
+
+  let mode: DlnaShareMode = "all";
+  let singleMoviePath: string | undefined;
+  let singleMovieTitle: string | undefined;
+  let allowedPaths: Set<string> | undefined;
+  let filesFromList: string[] | undefined;
+
+  if (typeof opts.singleMoviePath === "string" && opts.singleMoviePath.trim()) {
+    const clean = sanitizeMediaRelPath(opts.singleMoviePath.trim());
+    if (!clean || !VIDEO_EXTS.has(path.extname(clean).toLowerCase())) {
+      publishState({
+        status: "stopped",
+        name,
+        error: "Invalid movie path selected for single-movie TV Sharing.",
+        stopReason: "error",
+      }, onState);
+      return;
+    }
+    mode = "single-movie";
+    singleMoviePath = clean;
+    singleMovieTitle = typeof opts.singleMovieTitle === "string" && opts.singleMovieTitle.trim()
+      ? opts.singleMovieTitle.trim().slice(0, 120)
+      : path.basename(clean);
+    filesFromList = [clean];
+  } else if (opts.cleanedOnly === true || (opts.cleanedOnly === undefined && settings.cleanedOnly)) {
+    mode = "cleaned-only";
+    const sanitized = getSanitizedDrivePaths();
+    if (sanitized.length === 0) {
+      publishState({
+        status: "stopped",
+        name,
+        mode,
+        error: "No movies are marked as cleaned yet. Clean a movie first or disable 'Cleaned movies only'.",
+        stopReason: "error",
+      }, onState);
+      return;
+    }
+    allowedPaths = new Set(sanitized);
+    filesFromList = sanitized;
+  }
+
   const rclone = getResolvedBins(true).rclone;
   if (!rclone) {
-    publish("stopped", "rclone was not found. Install rclone to start TV Sharing.");
+    publishState({
+      status: "stopped",
+      name,
+      mode,
+      error: "rclone was not found. Install rclone to start TV Sharing.",
+      stopReason: "error",
+    }, onState);
     return;
   }
 
   const lanIp = selectPrivateLanAddress();
   if (!lanIp) {
-    publish("stopped", "No private LAN network interface found for TV Sharing.");
+    publishState({
+      status: "stopped",
+      name,
+      mode,
+      error: "No private LAN network interface found for TV Sharing.",
+      stopReason: "error",
+    }, onState);
     return;
   }
 
-  const child = spawn(rclone, [
-    "serve", "dlna", REMOTE, `--addr=${lanIp}:${DLNA_DEFAULT_PORT}`, `--name=${xmlName}`, "--read-only",
-    "--buffer-size", "128M", "--vfs-read-chunk-size", "64M",
-    "--vfs-read-chunk-size-limit", "2G", "--dir-cache-time", "24h",
-    "--poll-interval", "0", "-v",
-  ], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true, env: createRcloneEnv() });
-  server = child;
-  publish("starting");
+  pendingStopReason = undefined;
+  sessionAllowedIps.clear();
+  lastActivityAt = Date.now();
 
-  let error = "";
-  const startup = setTimeout(() => {
-    if (state.status !== "starting") return;
-    error ||= "TV Sharing did not start within 15 seconds.";
-    child.kill();
-  }, 15_000);
+  publishState({
+    status: "starting",
+    name,
+    error: undefined,
+    stopReason: undefined,
+    lanIp,
+    port: undefined,
+    mode,
+    singleMoviePath,
+    singleMovieTitle,
+    requireApproval,
+    idleTimeoutMinutes,
+  }, onState);
 
-  createInterface({ input: child.stderr }).on("line", (line) => {
-    diagnosticLog("app", `[DLNA] ${line}`);
-    if (/\b(?:ERROR\s*:|CRITICAL\s*:|Failed to)/i.test(line)) error = line;
-    if (state.status === "starting" && !child.killed && line.includes("Started SSDP on ")) {
-      clearTimeout(startup);
-      publish("running");
+  void (async () => {
+    try {
+      const internalPort = await getEphemeralLoopbackPort();
+      if (filesFromList) {
+        filesFromTempPath = writeFilesFromTemp(filesFromList);
+      }
+
+      const args = buildRcloneDlnaArgs({
+        internalPort,
+        xmlName,
+        filesFromPath: filesFromTempPath || undefined,
+      });
+
+      const child = spawn(rclone, args, {
+        stdio: ["ignore", "ignore", "pipe"],
+        windowsHide: true,
+        env: createRcloneEnv(),
+      });
+      server = child;
+
+      let rcloneError = "";
+      const startup = setTimeout(() => {
+        if (state.status !== "starting") return;
+        rcloneError ||= "TV Sharing did not start within 15 seconds.";
+        child.kill();
+      }, 15_000);
+
+      let proxyStarted = false;
+      const startProxy = async () => {
+        if (proxyStarted || child.killed || state.status !== "starting") return;
+        proxyStarted = true;
+        clearTimeout(startup);
+        try {
+          const dlnaProxy = new DlnaProxy({
+            bindHost: lanIp,
+            preferredPort: DLNA_DEFAULT_PORT,
+            upstreamHost: "127.0.0.1",
+            upstreamPort: internalPort,
+            singleMoviePath,
+            allowedPaths,
+            deviceName: name,
+            policy: {
+              isRequireApproval: () => readStoreDlnaSettings().requireApproval,
+              isAllowedIp: (ip) =>
+                sessionAllowedIps.has(ip) || readStoreDlnaSettings().allowedIps.some((d) => d.ip === ip),
+              isBlockedIp: (ip) => readStoreDlnaSettings().blockedIps.some((d) => d.ip === ip),
+              onPendingDevice: () => {
+                publishState({}, onState);
+              },
+              onActivity: () => {
+                lastActivityAt = Date.now();
+              },
+              onActiveStreamsChange: () => {
+                lastActivityAt = Date.now();
+                publishState({}, onState);
+              },
+            },
+          });
+          proxy = dlnaProxy;
+          const proxyPort = await dlnaProxy.start();
+
+          // Start idle timeout & Wi-Fi/LAN IP change kill-switch timers
+          clearWatchTimers();
+          idleTimer = setInterval(() => {
+            if (state.status !== "running") return;
+            const timeoutMin = state.idleTimeoutMinutes ?? readStoreDlnaSettings().idleTimeoutMinutes;
+            if (!timeoutMin || timeoutMin <= 0) return;
+            if ((proxy?.getActiveStreams() ?? 0) > 0) {
+              lastActivityAt = Date.now();
+              return;
+            }
+            if (Date.now() - lastActivityAt >= timeoutMin * 60_000) {
+              diagnosticLog("app", `[DLNA] Auto-stopping after ${timeoutMin} minutes of inactivity.`);
+              stopDlnaServer(onState, "idle");
+            }
+          }, IDLE_CHECK_INTERVAL_MS);
+          idleTimer.unref();
+
+          networkTimer = setInterval(() => {
+            if (state.status !== "running") return;
+            const currentIp = selectPrivateLanAddress();
+            if (!currentIp || currentIp !== lanIp) {
+              diagnosticLog("app", `[DLNA] Network interface changed (${lanIp} -> ${currentIp ?? "none"}); stopping TV Sharing.`);
+              stopDlnaServer(onState, "network-changed");
+            }
+          }, NETWORK_CHECK_INTERVAL_MS);
+          networkTimer.unref();
+
+          publishState({
+            status: "running",
+            lanIp,
+            port: proxyPort,
+            error: undefined,
+            stopReason: undefined,
+          }, onState);
+        } catch (err) {
+          rcloneError = (err as Error).message || "Failed to start DLNA security proxy.";
+          child.kill();
+        }
+      };
+
+      createInterface({ input: child.stderr }).on("line", (line) => {
+        diagnosticLog("app", `[DLNA] ${line}`);
+        if (/\b(?:ERROR\s*:|CRITICAL\s*:|Failed to)/i.test(line)) rcloneError = line;
+        if (state.status === "starting" && !child.killed && (line.includes("Serving HTTP on ") || line.includes("Started SSDP on "))) {
+          void startProxy();
+        }
+      });
+
+      child.on("error", (err) => {
+        rcloneError = err.message;
+      });
+
+      child.once("close", (code) => {
+        clearTimeout(startup);
+        clearWatchTimers();
+        cleanupFilesFromTemp();
+        sessionAllowedIps.clear();
+        server = null;
+        const activeProxy = proxy;
+        proxy = null;
+        if (activeProxy) {
+          void activeProxy.stop();
+        }
+        const reason: DlnaStopReason =
+          pendingStopReason || (state.status === "stopping" ? "user" : "error");
+        pendingStopReason = undefined;
+        const failure =
+          reason === "user" || reason === "idle" || reason === "network-changed"
+            ? undefined
+            : rcloneError || `TV Sharing stopped unexpectedly (code ${code ?? "unknown"}).`;
+        publishState({
+          status: "stopped",
+          error: failure,
+          port: undefined,
+          stopReason: reason,
+        }, onState);
+      });
+    } catch (err) {
+      clearWatchTimers();
+      cleanupFilesFromTemp();
+      sessionAllowedIps.clear();
+      publishState({
+        status: "stopped",
+        error: (err as Error).message || "Failed to start TV Sharing.",
+        stopReason: "error",
+      }, onState);
     }
-  });
-  child.on("error", (err) => { error = err.message; });
-  child.once("close", (code) => {
-    clearTimeout(startup);
-    server = null;
-    const failure = state.status === "stopping" ? undefined : error || `TV Sharing stopped unexpectedly (code ${code ?? "unknown"}).`;
-    publish("stopped", failure);
-  });
+  })();
 }
 
-export function stopDlnaServer(onState?: (state: DlnaState) => void): void {
-  if (!server || state.status === "stopping") return;
-  if (!server.kill()) return;
-  state = { status: "stopping", name: state.name };
-  onState?.(state);
+export function stopDlnaServer(onState?: (state: DlnaState) => void, reason: DlnaStopReason = "user"): void {
+  if (!server && !proxy) return;
+  if (state.status === "stopping") return;
+  pendingStopReason = reason;
+  clearWatchTimers();
+  if (proxy) {
+    const activeProxy = proxy;
+    proxy = null;
+    void activeProxy.stop();
+  }
+  if (server) {
+    server.kill();
+  } else {
+    cleanupFilesFromTemp();
+    sessionAllowedIps.clear();
+    publishState({ status: "stopped", port: undefined, stopReason: reason }, onState);
+    return;
+  }
+  publishState({ status: "stopping", stopReason: reason }, onState);
 }

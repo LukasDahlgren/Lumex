@@ -376,6 +376,7 @@ test("rclone child process env strips GWATCH_SYNC_TOKEN, TMDB_API_KEY, and GWATC
     "./diagnostic-log": { diagnosticLog() {} },
   });
   dlnaMod.startDlnaServer("GWatch", () => {});
+  await new Promise((resolve) => setTimeout(resolve, 40));
   dlnaMod.stopDlnaServer();
   assert.equal(dlnaEnvs.length, 1);
   assertScrubbedEnv(dlnaEnvs[0], "dlna.ts startDlnaServer");
