@@ -6,8 +6,9 @@ local title_bar = mp.create_osd_overlay("ass-events")
 overlay.z = 1
 title_bar.z = 2
 local windows = package.config:sub(1, 1) == "\\"
+local macos = not windows and mp.get_property("platform") == "darwin"
 local title_height, caption_width = 56, 64
-local captions = { "minimize", "maximize", "close" }
+local captions = macos and { "close", "minimize", "maximize" } or { "minimize", "maximize", "close" }
 local caption_pressed
 local visible = false
 local dragging = false
@@ -490,12 +491,16 @@ local function draw_picker(x, y, viewport_width)
 end
 
 local function caption_target(width, x, y)
+    if macos then
+        if y < 8 or y >= 28 or x < 8 or x >= 68 then return end
+        return captions[math.floor((x - 8) / 20) + 1]
+    end
     if y < 0 or y >= title_height or x < 0 or x >= width then return end
     return captions[math.floor((x - width) / caption_width) + #captions + 1]
 end
 
 local function render_title_bar(width, height, fullscreen, idle)
-    if not windows then return end
+    if not windows and not macos then return end
     if fullscreen or idle or width <= 0 or height <= 0 then
         if title_bar.data ~= "" then
             title_bar:remove()
@@ -504,6 +509,21 @@ local function render_title_bar(width, height, fullscreen, idle)
             mp.disable_key_bindings("gwatch-video")
             caption_pressed = nil
         end
+        return
+    end
+    if macos then
+        frame = {}
+        -- Persistent traffic lights float over the video without a title strip.
+        local colors = { "5F5BFF", "2FBDFF", "4FCA28" }
+        for index = 1, 3 do
+            path(12 + (index - 1) * 20, 12, colors[index],
+                "m 6 0 b 9.31 0 12 2.69 12 6 b 12 9.31 9.31 12 6 12 b 2.69 12 0 9.31 0 6 b 0 2.69 2.69 0 6 0")
+        end
+        title_bar.res_x, title_bar.res_y = width, height
+        title_bar.data = table.concat(frame, "\n")
+        title_bar:update()
+        mp.set_mouse_area(8, 8, 68, 28, "gwatch-title-bar")
+        mp.enable_key_bindings("gwatch-title-bar")
         return
     end
     local mouse = mp.get_property_native("mouse-pos", {})
@@ -791,7 +811,7 @@ mp.set_key_bindings({
         if name == "minimize" then
             mp.set_property_bool("window-minimized", true)
         elseif name == "maximize" then
-            mp.commandv("cycle", "window-maximized")
+            mp.commandv("cycle", macos and "fullscreen" or "window-maximized")
         else
             mp.commandv(unpack_args(actions[name]))
         end

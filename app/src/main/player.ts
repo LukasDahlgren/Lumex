@@ -148,11 +148,11 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const assetRoot = path.basename(appDir) === "app.asar" ? `${appDir}.unpacked` : appDir;
     const controls = path.join(assetRoot, "assets", "gwatch-controls.lua");
     const controlsArgs = supportsIpc && fs.existsSync(controls)
-      ? ["--osc=no", `--script=${controls}`, ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : [])]
+      ? ["--osc=no", `--script=${controls}`, ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=no", "--window-dragging=yes"] : [])]
       : [];
     const titleArgs = title ? [`--force-media-title=${title}`] : [];
     const player = createPlayer(mpvBin, supportsIpc
-      ? ["--idle=yes", "--fullscreen", "--ontop=no", ...controlsArgs, ...titleArgs, `--start=${start}`, "--resume-playback=no", "--", url] : [url], supportsIpc);
+      ? ["--idle=yes", "--fullscreen", "--ontop=no", ...controlsArgs, ...(process.platform === "darwin" ? ["--autofit-larger=70%x70%"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--", url] : [url], supportsIpc);
     if (!await player.spawned || !isAlive(player)) return { ok: false, error: "Failed to launch media player" };
     activePlayers.add(player);
     if (supportsIpc) {

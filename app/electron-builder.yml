@@ -1,5 +1,6 @@
 appId: com.lukasdahlgren.gwatch
 productName: GWatch
+afterSign: scripts/verify-mac-signature.cjs
 directories:
   output: release
 files:
@@ -38,6 +39,9 @@ nsis:
 portable:
   artifactName: "${productName}-${version}-win-${arch}-portable.${ext}"
 mac:
+  # Seal the complete bundle even without a paid Developer ID certificate.
+  identity: "-"
+  notarize: false
   category: public.app-category.video
   icon: ../ui/icon.png
   target:
