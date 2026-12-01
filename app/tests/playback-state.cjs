@@ -14,6 +14,7 @@ function fixture(t) {
   const processes = [];
   const observers = [];
   const commands = [];
+  const focused = [];
   const filename = path.join(dist, "main/player.js");
   const instance = new Module(filename, module);
   instance.filename = filename;
@@ -27,6 +28,7 @@ function fixture(t) {
       setImmediate(() => proc.emit("spawn"));
       return proc;
     } },
+    "./player-focus": { focusPlayerWindow: (pid) => focused.push(pid) },
     "./config": { getResolvedBins: () => ({ mpv: "mpvnet.exe" }) },
     "./cloud-sync": { getProgress: () => null, recordPlayback: () => "session", savePlaybackProgress() {} },
     "./playback-ipc": { observePlayback: (_socket, callbacks) => {
@@ -41,7 +43,7 @@ function fixture(t) {
   const player = instance.exports;
   t.after(() => player.stopAllPlayers());
   const state = (index, changes = {}) => observers[index].state({ positionSec: 42, durationSec: 300, loaded: true, connected: true, paused: false, ended: false, ...changes });
-  return { player, processes, observers, commands, state };
+  return { player, processes, observers, commands, state, focused };
 }
 
 test("live sessions track opening, play, pause, rename, EOF and process exit", async (t) => {
@@ -141,4 +143,27 @@ test("mpv property events report live pause, resume, EOF and disconnection", { t
   while (states.at(-1).connected && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(states.at(-1).connected, false);
   assert.equal(states.at(-1).ended, true);
+});
+
+test("reopening restores only the active movie without launching or resuming playback", async (t) => {
+  const f = fixture(t);
+  await f.player.restoreActivePlayerWindows();
+  assert.equal(f.processes.length, 0);
+  await f.player.launchPlayer("Film.mkv", "Film.mkv");
+  await f.player.restoreActivePlayerWindows();
+  assert.deepEqual(f.commands, []);
+  f.state(0, { paused: true });
+  await f.player.restoreActivePlayerWindows();
+  assert.equal(f.processes.length, 1);
+  assert.deepEqual(f.commands.map((item) => item.command), [
+    ["set_property", "window-minimized", false],
+    ["set_property", "ontop", true],
+    ["set_property", "ontop", false],
+  ]);
+  assert.equal(f.player.getActivePlayback()[0].status, "paused");
+  assert.deepEqual(f.focused, [f.processes[0].pid]);
+  f.commands.length = 0;
+  f.state(0, { ended: true });
+  await f.player.restoreActivePlayerWindows();
+  assert.deepEqual(f.commands, []);
 });

@@ -43,7 +43,7 @@ mac:
   identity: "-"
   notarize: false
   category: public.app-category.video
-  icon: ../ui/icon.png
+  icon: ../ui/icon-mac.png
   target:
     - target: dmg
       arch:

@@ -1,7 +1,7 @@
 {
   "name": "gwatch",
   "productName": "GWatch",
-  "version": "1.0.18",
+  "version": "1.0.19",
   "description": "Zero-disk encrypted Google Drive movie library & streaming desktop app",
   "main": "dist/main/index.js",
   "private": true,
@@ -17,6 +17,7 @@
     "test:updater": "node tests/run-updater.mjs",
     "test:folders-ui": "node tests/run-folders-ui.mjs",
     "test:player": "node tests/run-player.mjs",
+    "test:window-controls": "node tests/run-window-controls.mjs",
     "test:stream": "npm run build:ts && node --test tests/direct-stream.cjs tests/stream-errors.cjs",
     "start": "electron .",
     "dev": "npm run build && electron . --dev-playback",

@@ -196,6 +196,13 @@ export function registerIpcHandlers(
   getMainWindow: () => BrowserWindow | null,
   requestQuit: () => void,
 ): void {
+  ipcMain.handle("gwatch:windowAction", (event, action: unknown) => {
+    const win = getMainWindow();
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
+    if (action === "close") win.close();
+    else if (action === "minimize") win.minimize();
+    else if (action === "fullscreen") win.setFullScreen(!win.isFullScreen());
+  });
   ipcMain.handle("gwatch:getDlnaState", () => getDlnaState());
   ipcMain.handle("gwatch:setDlnaRunning", (_event, running: boolean, name?: string) => {
     const publish = (state: ReturnType<typeof getDlnaState>) => {

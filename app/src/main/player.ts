@@ -148,11 +148,11 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const assetRoot = path.basename(appDir) === "app.asar" ? `${appDir}.unpacked` : appDir;
     const controls = path.join(assetRoot, "assets", "gwatch-controls.lua");
     const controlsArgs = supportsIpc && fs.existsSync(controls)
-      ? ["--osc=no", `--script=${controls}`, ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=no", "--window-dragging=yes"] : [])]
+      ? ["--osc=no", "--osd-bar=no", `--script=${controls}`, ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=no", "--window-dragging=yes"] : [])]
       : [];
     const titleArgs = title ? [`--force-media-title=${title}`] : [];
     const player = createPlayer(mpvBin, supportsIpc
-      ? ["--idle=yes", "--fullscreen", "--ontop=no", ...controlsArgs, ...(process.platform === "darwin" ? ["--autofit-larger=70%x70%"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--", url] : [url], supportsIpc);
+      ? ["--idle=yes", "--fullscreen", "--ontop=no", ...controlsArgs, ...(process.platform === "darwin" ? ["--autofit-larger=70%x70%", "--macos-app-activation-policy=accessory"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=10", "--", url] : [url], supportsIpc);
     if (!await player.spawned || !isAlive(player)) return { ok: false, error: "Failed to launch media player" };
     activePlayers.add(player);
     if (supportsIpc) {
@@ -181,6 +181,12 @@ export function getActivePlayback(): ActivePlayback[] {
   return [...activePlayers].filter((player) => player.playback && !player.ended).map((player) => ({ ...player.playback! }));
 }
 
+/** Reopening GWatch also brings back its current movie, without starting playback. */
+export async function restoreActivePlayerWindows(): Promise<void> {
+  await Promise.all(getActivePlayback().filter((playback) => playback.controllable)
+    .map((playback) => controlPlayback(playback.id, "focus")));
+}
+
 export function renameActivePlayback(oldPath: string, newPath: string): void {
   for (const player of activePlayers) if (player.playback?.path === oldPath) player.playback.path = newPath;
 }
@@ -199,6 +205,7 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
   try {
     await sendMpvCommand(player.socketPath, command, 3000, player.abort.signal);
     if (action === "focus") {
+      focusPlayerWindow(player.proc.pid);
       await sendMpvCommand(player.socketPath, ["set_property", "ontop", true], 3000, player.abort.signal);
       await sendMpvCommand(player.socketPath, ["set_property", "ontop", false], 3000, player.abort.signal);
     }

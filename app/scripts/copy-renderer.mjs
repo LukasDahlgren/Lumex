@@ -15,9 +15,9 @@ if (existsSync(srcRenderer)) {
 const assetsDir = path.join(appRoot, "assets");
 mkdirSync(assetsDir, { recursive: true });
 cpSync(path.join(appRoot, "src", "mpv", "gwatch-controls.lua"), path.join(assetsDir, "gwatch-controls.lua"));
-// Keep renderer, window, tray and packaged icons on the same canonical artwork.
+// The Mac app variant adds system-icon padding to the canonical artwork.
 // Missing icons must fail the build instead of leaving stale copies in place.
-for (const name of ["icon.png", "icon.ico"]) {
+for (const name of ["icon.png", "icon.ico", "icon-mac.png"]) {
   const source = path.resolve(appRoot, "..", "ui", name);
   cpSync(source, path.join(assetsDir, name));
   cpSync(source, path.join(distRenderer, name));

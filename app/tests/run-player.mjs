@@ -10,7 +10,7 @@ try {
   execFileSync(process.execPath, [path.join(appRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json", "--outDir", output], { cwd: appRoot, stdio: "inherit" });
   const bundledMpv = path.join(appRoot, "..", "mpv.exe");
   const nativeMpv = process.env.GWATCH_TEST_MPV || (process.platform === "win32" && fs.existsSync(bundledMpv) ? bundledMpv : "");
-  execFileSync(process.execPath, ["--test", "tests/player-launch.cjs", "tests/player-native.cjs", "tests/playback-state.cjs", "tests/mini-player.cjs", "tests/hdr-playback.cjs"], {
+  execFileSync(process.execPath, ["--test", "tests/player-focus.cjs", "tests/player-launch.cjs", "tests/player-native.cjs", "tests/playback-state.cjs", "tests/mini-player.cjs", "tests/hdr-playback.cjs"], {
     cwd: appRoot, stdio: "inherit", env: { ...process.env, GWATCH_TEST_DIST: output, GWATCH_TEST_MPV: nativeMpv, NODE_PATH: path.join(appRoot, "node_modules") },
   });
 } finally {

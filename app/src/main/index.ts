@@ -15,7 +15,7 @@ import { registerIpcHandlers } from "./ipc";
 import { stopDlnaServer } from "./dlna";
 import { flushDriveActivity } from "./drive-activity";
 import { getMergedJobs, hasActiveJobs, setJobsChangeListener, stopAllJobs } from "./jobs";
-import { hasActivePlayers, stopAllPlayers, stopFailedPlayback } from "./player";
+import { hasActivePlayers, stopAllPlayers, stopFailedPlayback, restoreActivePlayerWindows } from "./player";
 import { sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener } from "./rclone";
 import { loadAllCaches } from "./store";
 import { startCloudSync, stopCloudSync } from "./cloud-sync";
@@ -154,6 +154,7 @@ function scheduleSaveWindowState(win: BrowserWindow): void {
 function showMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     createMainWindow();
+    void restoreActivePlayerWindows();
     return;
   }
   if (mainWindow.isMinimized()) {
@@ -163,6 +164,7 @@ function showMainWindow(): void {
     mainWindow.show();
   }
   mainWindow.focus();
+  void restoreActivePlayerWindows();
   refreshTrayMenu();
 }
 
@@ -496,7 +498,7 @@ function createMainWindow(): BrowserWindow {
     ...(isMac
       ? {
           titleBarStyle: "hiddenInset" as const,
-          trafficLightPosition: { x: 14, y: 14 },
+          trafficLightPosition: { x: 16, y: 19 },
         }
       : isWin
         ? {
@@ -516,6 +518,15 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
+  if (isMac) {
+    // Draw the same 14-point traffic lights as the player in renderer CSS.
+    win.setWindowButtonVisibility(false);
+    win.on("enter-full-screen", () => win.webContents.send("gwatch:window-fullscreen", true));
+    win.on("leave-full-screen", () => {
+      win.setWindowButtonVisibility(false);
+      win.webContents.send("gwatch:window-fullscreen", false);
+    });
+  }
   mainWindow = win;
 
   win.on("show", () => refreshTrayMenu());
@@ -647,7 +658,7 @@ if (!gotSingleInstanceLock) {
     registerIpcHandlers(() => mainWindow, requestQuit);
     showMainWindow();
 
-    const iconPath = resolveIconPath(false);
+    const iconPath = resolveIconPath(false, process.platform === "darwin");
     if (iconPath) {
       app.setAboutPanelOptions({ iconPath });
       if (process.platform === "darwin") {
@@ -692,7 +703,7 @@ if (!gotSingleInstanceLock) {
     if (mainWindow && !mainWindow.isDestroyed()) {
       showMainWindow();
     } else if (app.isReady()) {
-      createMainWindow();
+      showMainWindow();
     }
   });
 

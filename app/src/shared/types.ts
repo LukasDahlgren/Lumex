@@ -389,6 +389,8 @@ export interface DriveActivity {
 }
 
 export interface GWatchBridge {
+  windowAction: (action: "close" | "minimize" | "fullscreen") => Promise<void>;
+  onWindowFullscreen: (cb: (fullscreen: boolean) => void) => () => void;
   getDlnaState: () => Promise<DlnaState>;
   setDlnaRunning: (running: boolean, name?: string) => Promise<void>;
   onDlnaState: (cb: (state: DlnaState) => void) => () => void;

@@ -82,6 +82,7 @@ function fixture(t, options = {}) {
   instance.filename = filename;
   instance.paths = Module._nodeModulePaths(path.dirname(filename));
   const mocks = {
+    "node:fs": { ...fs, existsSync: (filename) => filename.endsWith("gwatch-controls.lua") ? !!options.customControls : fs.existsSync(filename) },
     child_process: { spawn },
     "./config": { getResolvedBins: () => ({ mpv: bin }) },
     "./cloud-sync": {
@@ -123,4 +124,21 @@ test("starts no player until playback is requested", async (t) => {
 test("reports player spawn failure", async (t) => {
   const f = fixture(t, { spawnError: true });
   assert.equal((await f.player.launchPlayer("http://fixture/movie")).ok, false);
+});
+
+test("custom controls disable mpv's native seek bar", async (t) => {
+  const f = fixture(t, { customControls: true });
+  assert.equal((await f.player.launchPlayer("http://fixture/movie")).ok, true);
+  const args = f.processes[0].args;
+  assert.ok(args.includes("--osc=no"));
+  assert.ok(args.includes("--osd-bar=no"));
+  assert.ok(args.includes("--demuxer-mkv-subtitle-preroll=yes"));
+  assert.ok(args.includes("--demuxer-mkv-subtitle-preroll-secs=10"));
+  assert.ok(args.some((arg) => arg.startsWith("--script=") && arg.endsWith("gwatch-controls.lua")));
+});
+
+test("macOS player is an accessory without its own Dock icon", async (t) => {
+  const f = fixture(t);
+  await f.player.launchPlayer("http://fixture/movie");
+  assert.equal(f.processes[0].args.includes("--macos-app-activation-policy=accessory"), process.platform === "darwin");
 });

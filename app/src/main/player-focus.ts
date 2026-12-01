@@ -2,7 +2,19 @@ import { execFile } from "node:child_process";
 
 /** Activate only the player that this Play action opened. Never move the pointer. */
 export function focusPlayerWindow(pid: number | undefined): void {
-  if (process.platform !== "win32" || !pid || !Number.isSafeInteger(pid)) return;
+  if (!pid || !Number.isSafeInteger(pid)) return;
+  if (process.platform === "darwin") {
+    // mpv is an accessory app: changing ontop does not activate it or switch Spaces.
+    // AppKit activation targets our child PID and requires no Accessibility permission.
+    const script = `ObjC.import('AppKit');
+const player = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid});
+if (!player.isNil()) player.activateWithOptions(3);`;
+    execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], { timeout: 5000 }, (error) => {
+      if (error) console.info("[playback] Mac player focus handoff unavailable:", error.message);
+    });
+    return;
+  }
+  if (process.platform !== "win32") return;
   const script = `
 $ErrorActionPreference = 'Stop'
 $activation = New-Object -ComObject WScript.Shell

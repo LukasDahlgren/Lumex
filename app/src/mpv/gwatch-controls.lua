@@ -24,6 +24,74 @@ local audio_items
 local controls_data = ""
 local areas = { "volume", "window", "transport", "details" }
 
+-- Reserve HDR headroom for subtitles; compensate custom UI colors to keep
+-- their white at 203 nits independently of the subtitle brightness setting.
+local hdr_ceiling, ui_white = 1000, 203
+local original_color = mp.get_property("sub-color", "#FFFFFFFF")
+local subtitle_brightness = 100
+local subtitle_size = mp.get_property_number("sub-scale", 1)
+local settings_path = mp.command_native({ "expand-path", "~~/gwatch-subtitles.json" })
+local utils = require "mp.utils"
+local function clamp(value, low, high) return math.max(low, math.min(high, value)) end
+if type(settings_path) == "string" then
+    local file = io.open(settings_path, "r")
+    if file then
+        local settings = utils.parse_json(file:read("*a"))
+        file:close()
+        if type(settings) == "table" then
+            if type(settings.brightness) == "number" then subtitle_brightness = clamp(settings.brightness, 10, 500) end
+            if type(settings.size) == "number" then subtitle_size = clamp(settings.size, 0.5, 2) end
+        end
+    end
+end
+local function save_subtitle_settings()
+    if type(settings_path) ~= "string" then return end
+    local file = io.open(settings_path, "w")
+    if file then
+        file:write(utils.format_json({ brightness = subtitle_brightness, size = subtitle_size }))
+        file:close()
+    end
+end
+local function decode_srgb(value)
+    return value <= 0.04045 and value / 12.92 or ((value + 0.055) / 1.055) ^ 2.4
+end
+local function encode_srgb(value)
+    return value <= 0.0031308 and value * 12.92 or 1.055 * value ^ (1 / 2.4) - 0.055
+end
+local function hdr_video()
+    local gamma = mp.get_property("video-params/gamma", "")
+    return gamma == "pq" or gamma == "hlg"
+end
+local function scale_color(rgb, multiplier)
+    return (rgb:gsub("%x%x", function(component)
+        local linear = decode_srgb(tonumber(component, 16) / 255)
+        return string.format("%02X", math.floor(clamp(encode_srgb(linear * multiplier), 0, 1) * 255 + 0.5))
+    end))
+end
+local function ui_colors(data)
+    if not hdr_video() then return data end
+    return (data:gsub("(\\[1234]?c&H)(%x+)&", function(tag, rgb)
+        return tag .. scale_color(rgb, ui_white / hdr_ceiling) .. "&"
+    end))
+end
+local function apply_subtitle_settings()
+    local nits = math.min(hdr_ceiling, ui_white * subtitle_brightness / 100)
+    local multiplier = hdr_video() and nits / hdr_ceiling or subtitle_brightness / 100
+    local hex = original_color:match("^#(%x+)$")
+    local alpha, rgb = "FF", "FFFFFF"
+    if hex and #hex == 8 then alpha, rgb = hex:sub(1, 2), hex:sub(3)
+    elseif hex and #hex == 6 then rgb = hex end
+    -- Normalize the configured hue, so gray cannot silently cap the maximum.
+    local maximum = 0
+    for component in rgb:gmatch("%x%x") do maximum = math.max(maximum, decode_srgb(tonumber(component, 16) / 255)) end
+    if maximum > 0 then multiplier = multiplier / maximum else rgb = "FFFFFF" end
+    mp.set_property("sub-color", "#" .. alpha .. scale_color(rgb, multiplier))
+    mp.set_property_number("image-subs-hdr-peak", nits)
+    mp.set_property_number("sub-scale", subtitle_size)
+end
+mp.set_property_number("sub-hdr-peak", hdr_ceiling)
+apply_subtitle_settings()
+
 local function rect(x, y, w, h)
     return { x = x, y = y, w = w, h = h }
 end
@@ -57,7 +125,7 @@ local function draw_controls(amount)
         end
         return
     end
-    local data = controls_data
+    local data = ui_colors(controls_data)
     if amount < 1 then
         local alpha = string.format("{\\alpha&H%02X&}", math.floor(255 * (1 - amount) + 0.5))
         data = data:gsub("[^\n]+", function(line) return alpha .. line end)
@@ -399,7 +467,7 @@ local function draw_picker(x, y, viewport_width)
         items = { { title = "Off", id = "no" } }
         for _, track in ipairs(mp.get_property_native("track-list", {})) do
             if track.type == "sub" then
-                items[#items + 1] = { id = track.id, title = track.title or track.lang or ("Subtitle " .. track.id) }
+                items[#items + 1] = { id = track.id, title = track.title or track.lang or ("Subtitle " .. track.id), external = track.external }
             end
         end
     else
@@ -432,12 +500,13 @@ local function draw_picker(x, y, viewport_width)
     if not subtitles then
         width, row_height = math.min(250, math.max(190, math.floor(viewport_width / 4))), 34
     end
-    local height = 31 + count * row_height
+    local height = 31 + count * row_height + (subtitles and 58 or 0)
     local left = math.max(5, math.min(viewport_width - width - 5, anchor.x + (anchor.w - width) / 2))
     local panel = rect(left, anchor.y - height - 5, width, height)
     layout.picker_panel = panel
     layout.picker_rows = {}
     layout.picker_items = items
+    layout.subtitle_adjustments = {}
     local tooltip
     fill(panel, "414141", 5)
     fill(rect(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2), "141414", 4)
@@ -468,6 +537,22 @@ local function draw_picker(x, y, viewport_width)
         end
         if is_selected then label(row.x + row.w - 8, row.y + row.h / 2, 6, "✓", 12) end
     end
+    if subtitles then
+        local row_y = panel.y + 29 + count * row_height
+        for index, setting in ipairs({
+            { key = "brightness", text = string.format("Brightness %d%%", subtitle_brightness) },
+            { key = "size", text = string.format("Size %d%%", math.floor(subtitle_size * 100 + 0.5)) },
+        }) do
+            local cy = row_y + (index - 1) * 26
+            label(panel.x + 10, cy + 10, 4, setting.text, 11)
+            for i, delta in ipairs({ -1, 1 }) do
+                local box = rect(panel.x + panel.w - 48 + (i - 1) * 22, cy, 20, 22)
+                fill(box, hit(box, x, y) and "505050" or "303030", 3)
+                label(box.x + 10, box.y + 11, 5, delta < 0 and "−" or "+", 14)
+                layout.subtitle_adjustments[#layout.subtitle_adjustments + 1] = { box = box, key = setting.key, delta = delta }
+            end
+        end
+    end
     if tooltip then
         local lines = {}
         local tooltip_width = math.min(390, viewport_width - 10)
@@ -490,10 +575,25 @@ local function draw_picker(x, y, viewport_width)
     end
 end
 
+local function display_scale()
+    return math.max(1, mp.get_property_number("display-hidpi-scale", 1))
+end
+local function caption_scale(width, height)
+    return math.min(display_scale(), width / 160, height / 104)
+end
+local function controls_scale(width, height)
+    -- Logical-pixel minimum for readability; grow with larger windows, and
+    -- shrink only when needed to keep the controls inside a small window.
+    return math.min(math.max(1.25 * display_scale(), height / 810), width / 729, height / 450)
+end
+
 local function caption_target(width, x, y)
     if macos then
-        if y < 8 or y >= 28 or x < 8 or x >= 68 then return end
-        return captions[math.floor((x - 8) / 20) + 1]
+        local _, height = mp.get_osd_size()
+        local factor = caption_scale(width, height)
+        x, y = x / factor, y / factor
+        if y < 15 or y >= 37 or x < 12 or x >= 81 then return end
+        return captions[math.floor((x - 12) / 23) + 1]
     end
     if y < 0 or y >= title_height or x < 0 or x >= width then return end
     return captions[math.floor((x - width) / caption_width) + #captions + 1]
@@ -512,18 +612,35 @@ local function render_title_bar(width, height, fullscreen, idle)
         return
     end
     if macos then
+        local factor = caption_scale(width, height)
         frame = {}
-        -- Persistent traffic lights float over the video without a title strip.
-        local colors = { "5F5BFF", "2FBDFF", "4FCA28" }
-        for index = 1, 3 do
-            path(12 + (index - 1) * 20, 12, colors[index],
-                "m 6 0 b 9.31 0 12 2.69 12 6 b 12 9.31 9.31 12 6 12 b 2.69 12 0 9.31 0 6 b 0 2.69 2.69 0 6 0")
+        -- Match T3 Code: 14-point circles, 23-point centers, inset 16 x 19.
+        local focused = mp.get_property_bool("focused", true)
+        local colors = focused and { "575FFF", "2EBCFE", "40C828" } or { "383838", "383838", "383838" }
+        local mouse_x, mouse_y = mp.get_mouse_pos()
+        local hovered = caption_target(width, mouse_x, mouse_y)
+        for index, name in ipairs(captions) do
+            local left = 16 + (index - 1) * 23
+            path(left, 19, focused and colors[index] or "707070",
+                "m 7 0 b 10.87 0 14 3.13 14 7 b 14 10.87 10.87 14 7 14 b 3.13 14 0 10.87 0 7 b 0 3.13 3.13 0 7 0")
+            path(left + 0.6, 19.6, colors[index],
+                "m 6.4 0 b 9.93 0 12.8 2.87 12.8 6.4 b 12.8 9.93 9.93 12.8 6.4 12.8 b 2.87 12.8 0 9.93 0 6.4 b 0 2.87 2.87 0 6.4 0")
+            if hovered then
+                local drawing = name == "close" and "m 0 1 l 1 0 7 6 6 7 m 6 0 l 7 1 1 7 0 6"
+                    or name == "minimize" and "m 0 3 l 7 3 7 4 0 4"
+                    or "m 0 0 l 5 0 5 1 1 1 1 5 0 5 m 7 2 l 7 7 2 7 2 6 6 6 6 2"
+                path(left + 3.5, 22.5, "242424", drawing)
+            end
         end
-        title_bar.res_x, title_bar.res_y = width, height
-        title_bar.data = table.concat(frame, "\n")
+        title_bar.res_x, title_bar.res_y = math.floor(width / factor), math.floor(height / factor)
+        title_bar.data = ui_colors(table.concat(frame, "\n"))
         title_bar:update()
-        mp.set_mouse_area(8, 8, 68, 28, "gwatch-title-bar")
+        mp.set_mouse_area(12 * factor, 15 * factor, 81 * factor, 37 * factor, "gwatch-title-bar")
         mp.enable_key_bindings("gwatch-title-bar")
+        -- An active mouse section without allow-vo-dragging blocks native
+        -- dragging below the top strip even when playback controls are hidden.
+        mp.set_mouse_area(0, 52 * factor, width, height, "gwatch-video")
+        mp.enable_key_bindings("gwatch-video", "allow-hide-cursor")
         return
     end
     local mouse = mp.get_property_native("mouse-pos", {})
@@ -562,7 +679,7 @@ local function render_title_bar(width, height, fullscreen, idle)
                 "m 0 1 l 1 0 16 15 15 16 m 15 0 l 16 1 1 16 0 15")
         end
     end
-    local data = table.concat(frame, "\n")
+    local data = ui_colors(table.concat(frame, "\n"))
     if title_bar.res_x ~= width or title_bar.res_y ~= height or title_bar.data == "" then
         -- Leave the rest of the bar available for mpv's native window dragging.
         local buttons_left = math.max(0, width - #captions * caption_width)
@@ -594,21 +711,23 @@ local function render()
         return
     end
 
-    scale = math.min(height / 810, width / 729)
+    scale = controls_scale(width, height)
     local w, h = math.floor(width / scale), math.floor(height / scale)
     local inset = math.floor(w / 6)
     local details = rect(inset, h - 114, w - 2 * inset, 94)
     local transport = rect((w - 162) / 2, h / 2 - 25, 162, 50)
     local top = 4 + (windows and not fullscreen and math.ceil(title_height / scale) or 0)
+    if macos and not fullscreen then top = top + math.ceil(52 * caption_scale(width, height) / scale) end
     local volume_panel = rect(inset, top + 5, 148, 36)
     local window_width = 80
     local window = rect(w - inset - window_width, top, window_width, 36)
     local move_areas = not layout or layout.width ~= width or layout.height ~= height
-        or layout.fullscreen_mode ~= fullscreen
+        or layout.fullscreen_mode ~= fullscreen or layout.ui_scale ~= scale
     layout = {
         width = width,
         height = height,
         fullscreen_mode = fullscreen,
+        ui_scale = scale,
         seek = rect(details.x + 16, details.y + 58, details.w - 32, 18),
         audio = rect(details.x + details.w - 88, details.y + 28, 34, 30),
         subtitles = rect(details.x + details.w - 50, details.y + 28, 34, 30),
@@ -727,6 +846,9 @@ local function target()
         if hit(layout[name], x, y) then return name end
     end
     if picker then
+        for index, adjustment in ipairs(layout.subtitle_adjustments or {}) do
+            if hit(adjustment.box, x, y) then return "subtitle-adjust-" .. index end
+        end
         for index, row in ipairs(layout.picker_rows or {}) do
             if hit(row.box, x, y) then return index end
         end
@@ -756,10 +878,31 @@ local function release()
             if picker == pressed then picker = nil else picker = pressed end
             picker_offset = 0
             picker_focus = nil
+        elseif type(pressed) == "string" and pressed:match("^subtitle%-adjust%-%d+$") then
+            local adjustment = layout.subtitle_adjustments[tonumber(pressed:match("%d+$"))]
+            if adjustment.key == "brightness" then
+                subtitle_brightness = clamp(subtitle_brightness + adjustment.delta * 10, 10, 500)
+            else
+                subtitle_size = clamp(subtitle_size + adjustment.delta * 0.1, 0.5, 2)
+            end
+            apply_subtitle_settings()
+            save_subtitle_settings()
         elseif type(pressed) == "number" then
             local row = layout.picker_rows[pressed]
             if row.item.id then
                 mp.set_property(row.property, tostring(row.item.id))
+                if row.property == "sid" and row.item.id ~= "no" then
+                    -- An explicit selection must show subtitles, including
+                    -- after mpv's visibility shortcut was used to hide them.
+                    mp.set_property_bool("sub-visibility", true)
+                    -- Embedded cues can begin before the paused video frame.
+                    -- Re-read at the same position instead of waiting for the
+                    -- next cue or requiring the user to rewind manually.
+                    if not row.item.external and mp.get_property_bool("pause")
+                        and mp.get_property_bool("seekable") then
+                        mp.commandv("seek", "0", "relative+exact")
+                    end
+                end
                 picker = nil
                 picker_focus = nil
             end
@@ -845,9 +988,10 @@ mp.set_key_bindings({
     { "MOUSE_MOVE", function() picker_focus = nil; show() end },
     { "MOUSE_LEAVE", hide },
 }, "gwatch-motion", "force")
+mp.set_key_bindings({}, "gwatch-video", "force")
 mp.enable_key_bindings("gwatch-motion", "allow-hide-cursor+allow-vo-dragging")
 
-for _, property in ipairs({ "osd-dimensions", "fullscreen", "window-maximized", "pause", "mute", "volume",
+for _, property in ipairs({ "osd-dimensions", "display-hidpi-scale", "focused", "fullscreen", "window-maximized", "pause", "mute", "volume",
     "duration", "seekable", "idle-active", "aid", "sid" }) do
     mp.observe_property(property, "native", render)
 end
@@ -873,3 +1017,9 @@ mp.register_event("file-loaded", function()
     show()
 end)
 mp.register_event("end-file", hide)
+
+mp.observe_property("video-params/gamma", "string", function()
+    apply_subtitle_settings()
+    overlay.data = ""
+    render()
+end)

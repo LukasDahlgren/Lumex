@@ -14,8 +14,8 @@ let trayInstance: Tray | null = null;
 let trayCallbacks: TrayCallbacks | null = null;
 let lastActiveJobCount = 0;
 
-export function resolveIconPath(preferIco: boolean): string | null {
-  const names = preferIco ? ["icon.ico", "icon.png"] : ["icon.png", "icon.ico"];
+export function resolveIconPath(preferIco: boolean, macAppIcon = false): string | null {
+  const names = macAppIcon ? ["icon-mac.png", "icon.png"] : preferIco ? ["icon.ico", "icon.png"] : ["icon.png", "icon.ico"];
   const dirs = [
     ...(process.resourcesPath
       ? [

@@ -11,6 +11,12 @@ import type {
 } from "../shared/types";
 
 const api: GWatchBridge = {
+  windowAction: (action) => ipcRenderer.invoke("gwatch:windowAction", action),
+  onWindowFullscreen: (cb) => {
+    const handler = (_event: IpcRendererEvent, fullscreen: boolean) => cb(fullscreen);
+    ipcRenderer.on("gwatch:window-fullscreen", handler);
+    return () => ipcRenderer.removeListener("gwatch:window-fullscreen", handler);
+  },
   getDlnaState: () => ipcRenderer.invoke("gwatch:getDlnaState"),
   setDlnaRunning: (running, name) => ipcRenderer.invoke("gwatch:setDlnaRunning", running, name),
   onDlnaState: (cb) => {

@@ -69,8 +69,43 @@ body.platform-win32 .window-titlebar {
 }
 
 body.platform-darwin .window-titlebar {
+  height: 52px;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.92) 55%, transparent);
 }
+
+/* 14-point traffic lights, 23-point centers, inset 16 x 19 like T3 Code. */
+.mac-window-controls { display: none; }
+body.platform-darwin .mac-window-controls:not([hidden]) {
+  display: flex;
+  position: absolute;
+  left: 16px;
+  top: 19px;
+  gap: 9px;
+  -webkit-app-region: no-drag;
+}
+.mac-window-controls button {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: linear-gradient(#484848, #303030);
+  box-shadow: inset 0 0 0 0.6px #707070;
+  color: #242424;
+  cursor: default;
+  font: 14px/14px -apple-system, BlinkMacSystemFont, sans-serif;
+}
+.mac-window-controls span { visibility: hidden; pointer-events: none; }
+.mac-window-controls:hover span,
+.mac-window-controls button:focus-visible span { visibility: visible; }
+.mac-window-controls.is-focused .mac-close { background: #ff5f57; box-shadow: inset 0 0 0 0.5px #dc4943; }
+.mac-window-controls.is-focused .mac-minimize { background: #febc2e; box-shadow: inset 0 0 0 0.5px #dca025; }
+.mac-window-controls.is-focused .mac-fullscreen { background: #28c840; box-shadow: inset 0 0 0 0.5px #20a832; }
+.mac-window-controls button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+body.platform-darwin .container { padding-top: 64px; }
 
 body.platform-win32 {
   --header-space: 54px;
@@ -97,7 +132,6 @@ body.platform-win32.page-scrolled.titlebar-hovered .window-titlebar::before {
   --titlebar-color: #000;
 }
 
-body.platform-darwin .container,
 body.platform-win32 .container {
   padding-top: 40px;
 }

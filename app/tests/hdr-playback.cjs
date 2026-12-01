@@ -22,6 +22,7 @@ vm.runInNewContext(fs.readFileSync(hdrPath, "utf8"), {
     if (request === "./hdr-prompt") return { showHdrPrompt: async (_window, prompt) => {
       dialogs.push(prompt); return answers.shift() ?? prompt.cancelId;
     } };
+    if (request === "./mac-hdr") return { macHdr: async () => null };
     if (request === "./windows-hdr") return { windowsHdr: async (_handle, target) => {
       queries.push(target);
       return displays.shift() ?? null;
@@ -141,7 +142,7 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   assert.equal(onPlayerLoaded, undefined, "GWatch stays open when mpv loads");
 });
 
-function macFixture({ version = "24.0.0", failOpen = false } = {}) {
+function macFixture({ version = "24.0.0", failOpen = false, display = null } = {}) {
   const prompts = [];
   const links = [];
   const pending = [];
@@ -160,6 +161,7 @@ function macFixture({ version = "24.0.0", failOpen = false } = {}) {
         return new Promise((resolve) => pending.push(resolve));
       } };
       if (request === "node:os") return { release: () => version };
+      if (request === "./mac-hdr") return { macHdr: async () => display };
       if (request === "./windows-hdr") return { windowsHdr: () => { throw new Error("Mac must not query Windows HDR"); } };
       throw new Error(`Unexpected Mac dependency: ${request}`);
     },
@@ -171,13 +173,16 @@ test("Mac reminder opens Displays and waits for explicit playback confirmation",
   const fixture = macFixture();
   let settled = false;
   const result = fixture.prepare("Film.mkv", { hdr: "HDR10" }, window).then((value) => { settled = true; return value; });
+  await new Promise(setImmediate);
   assert.equal(fixture.prompts[0].buttons[0], "Open Displays settings");
   assert.match(fixture.prompts[0].detail, /external HDR display/);
+  await new Promise(setImmediate);
   fixture.answer(0);
   await new Promise(setImmediate);
   assert.deepEqual(fixture.links, ["x-apple.systempreferences:com.apple.Displays-Settings.extension"]);
   assert.equal(fixture.prompts[1].message, "Ready to play?");
   assert.equal(settled, false, "Opening settings must not start playback");
+  await new Promise(setImmediate);
   fixture.answer(0);
   assert.equal(await result, true);
 });
@@ -188,6 +193,7 @@ test("Mac SDR bypasses the reminder; Play and Cancel do not open settings", asyn
   assert.equal(fixture.prompts.length, 0);
   for (const [choice, expected] of [[1, true], [2, false]]) {
     const result = fixture.prepare("Film.HDR.mkv", null, window);
+    await new Promise(setImmediate);
     fixture.answer(choice);
     assert.equal(await result, expected);
   }
@@ -197,6 +203,7 @@ test("Mac SDR bypasses the reminder; Play and Cancel do not open settings", asyn
 test("Mac supports older Displays preferences and cancellation after opening settings", async () => {
   const fixture = macFixture({ version: "21.6.0" });
   const result = fixture.prepare("Film.DV.mkv", null, window);
+  await new Promise(setImmediate);
   fixture.answer(0);
   await new Promise(setImmediate);
   assert.deepEqual(fixture.links, ["x-apple.systempreferences:com.apple.preference.displays"]);
@@ -207,9 +214,30 @@ test("Mac supports older Displays preferences and cancellation after opening set
 test("Mac settings launch failure gives manual instructions and still allows cancellation", async () => {
   const fixture = macFixture({ failOpen: true });
   const result = fixture.prepare("Film.HDR.mkv", null, window);
+  await new Promise(setImmediate);
   fixture.answer(0);
   await new Promise(setImmediate);
   assert.match(fixture.prompts[1].detail, /couldn't open Displays settings/);
   fixture.answer(1);
+  assert.equal(await result, false);
+});
+
+test("Mac skips prompts for SDR, automatic built-in, and active HDR displays", async () => {
+  for (const display of [
+    { name: "SDR", supported: false, automatic: false, active: false },
+    { name: "Built-in", supported: true, automatic: true, active: false },
+    { name: "HDR", supported: true, automatic: false, active: true },
+  ]) {
+    const fixture = macFixture({ display });
+    assert.equal(await fixture.prepare("Film.HDR.mkv", null, window), true);
+    assert.equal(fixture.prompts.length, 0);
+  }
+});
+test("Mac inactive external HDR display offers settings", async () => {
+  const fixture = macFixture({ display: { name: "External HDR", supported: true, automatic: false, active: false } });
+  const result = fixture.prepare("Film.HDR.mkv", null, window);
+  await new Promise(setImmediate);
+  assert.match(fixture.prompts[0].detail, /External HDR/);
+  fixture.answer(2);
   assert.equal(await result, false);
 });

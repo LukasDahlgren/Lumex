@@ -1,6 +1,7 @@
 import { shell, type BrowserWindow } from "electron";
 import { release } from "node:os";
 import type { HdrPromptOptions, MediaMeta } from "../shared/types";
+import { macHdr } from "./mac-hdr";
 import { windowsHdr } from "./windows-hdr";
 import { showHdrPrompt } from "./hdr-prompt";
 
@@ -19,9 +20,11 @@ export async function prepareHdrPlayback(name: string, meta: MediaMeta | null | 
   if (!format) return true;
   const ask = (options: Omit<HdrPromptOptions, "format">) => showHdrPrompt(window, { ...options, format });
   if (process.platform === "darwin") {
+    const display = await macHdr(window);
+    if (display && (!display.supported || display.automatic || display.active)) return true;
     const choice = await ask({
       type: "info", title: "HDR movie", message: "Check HDR before watching",
-      detail: `This movie is tagged ${format}. For an external HDR display, enable High Dynamic Range in System Settings > Displays for the screen you'll watch on. Compatible built-in displays handle HDR automatically with a supported player.`,
+      detail: `${display ? "HDR output is not active on " + display.name + "." : "GWatch couldn't check the playback display."} This movie is tagged ${format}. For an external HDR display, enable High Dynamic Range in System Settings > Displays for the screen you'll watch on. Compatible built-in displays handle HDR automatically with a supported player.`,
       buttons: ["Open Displays settings", "Play movie", "Cancel"], defaultId: 0, cancelId: 2,
     });
     if (choice === 2) return false;
