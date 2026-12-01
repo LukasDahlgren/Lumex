@@ -1,0 +1,148 @@
+# GWatch Security Roadmap: Windows Parity, Sandboxed Remux & Per-Movie Cleaner
+
+This document captures the planned next security milestones after `v1.0.20` (macOS Seatbelt isolation and cross-platform app hardening).
+
+Recommended implementation order:
+1. **Phase 1 — Windows OS-level sandboxing & ACL hardening** (do first on Windows)
+2. **Phase 2 — Option 2: Sandboxed strict remux on ingest** (new downloads & uploads)
+3. **Phase 3 — Per-movie on-demand cleaner in the UI** (for existing Drive movies before DLNA/TV playback)
+
+Implementing Phase 1 before Phase 2 ensures `ffmpeg.exe` on Windows runs inside the same kernel sandbox as `mpv.exe` and `ffprobe.exe` rather than exposing an unsandboxed `ffmpeg.exe` to untrusted downloads.
+
+---
+
+## Current Baseline (`v1.0.20`)
+
+Already implemented cross-platform:
+- Out-of-process `mpv` and `ffprobe` execution with all 8 `MPV_SAFETY_ARGS`, stream bearer tokens passed via IPC (`loadfile`) instead of `argv`, and remote `ffprobe` piped over `stdin` (`-protocol_whitelist pipe,fd -i -`).
+- HTTPS-only URL downloads with DNS/SSRF validation, IP pinning, redirect limits, cookie stripping on origin change, and 4 KiB container header inspection.
+- Single-FD TOCTOU-protected local uploads (`rclone rcat` with `(dev, ino)` verification before `move` unlink).
+- Per-job authenticated `rclone` RC credentials (no `--rc-no-auth`), scrubbed child environment variables, Electron IPC sender/frame validation, renderer XSS/cookie clearing, private RFC 1918 LAN binding for DLNA, and owner-only diagnostic logs with token redaction.
+
+Already implemented on macOS only:
+- Standalone out-of-process `GWatchPlayerHelper` over a `0700` Unix domain socket (JSON-RPC 2.0).
+- macOS Seatbelt (`sandbox-exec`) profiles in `app/src/main/sandbox.ts` for `GWatchPlayerHelper`, external `mpv`, and `ffprobe` (deny-default filesystem, exact loopback port pinning, narrowed `mach-lookup` allowlist, denied network for `ffprobe`, denied Keychain/Pasteboard/AppleEvents).
+- Owner-only permissions (`chmod 600 ~/.config/rclone/rclone.conf`, `0700` socket/temp/diagnostic dirs).
+
+**Current gap on Windows:**
+- `wrapMacSandbox()` in `app/src/main/sandbox.ts` is a no-op on `win32`. `mpv.exe` and `ffprobe.exe` still run under the normal Windows user token without OS-level filesystem, process-spawn, or network isolation.
+
+---
+
+## Phase 1: Windows OS-Level Security Parity
+
+### 1. Native Windows Sandbox Launcher (AppContainer + Job Object + Mitigations)
+Build a small native Windows helper executable (C/C++ or Rust, compiled during Windows build/CI and bundled into `app/assets/win-native/` or `resources-bin/`) that launches untrusted media children (`mpv.exe`, `ffprobe.exe`, and later `ffmpeg.exe`) inside a locked-down Windows sandbox:
+
+- **Windows AppContainer (`CreateAppContainerProfile` + `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`):**
+  - Default-deny access to `%USERPROFILE%`, `%APPDATA%` (`rclone.conf`), Documents, browser profiles, SSH keys, and other user files.
+  - **`ffprobe.exe` / `ffmpeg.exe` (remote/stdin mode):**
+    - **Zero network capabilities** (cannot reach internet or localhost).
+    - Reads media bytes exclusively from inherited `stdin` pipe; writes output exclusively to `stdout`/`stderr`.
+    - For local files, grant read-only access only to the single selected file (or pass an inherited read-only file handle).
+  - **`mpv.exe`:**
+    - **No `internetClient` capability** (outbound internet exfiltration blocked by the Windows kernel).
+    - Allow loopback-only access to GWatch's local stream proxy (or stream over a dedicated named pipe / handle) so playback works without granting general LAN/internet access.
+    - Grant read-only ACL only to the unpacked `assets/` directory (for `gwatch-controls.lua`) and, for local playback, only the single selected video file.
+    - Isolate `TEMP`/`APPDATA`/`LOCALAPPDATA` to a per-session sandbox temp directory.
+- **Win32 Job Object:**
+  - `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (sandboxed child cannot survive GWatch exit).
+  - `JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 1` (blocks spawning child processes like `cmd.exe`, `powershell.exe`, `mshta.exe`).
+  - `JOB_OBJECT_UILIMIT_*` flags (blocks clipboard access, global atoms, desktop switching, and sending window messages to GWatch or other apps).
+- **Process Mitigation Policies (`PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`):**
+  - `PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_CHILD_PROCESS_CREATION`
+  - Strict handle checks and DLL/image-load hardening compatible with `mpv.exe` and GPU drivers.
+
+### 2. Windows NTFS ACL Hardening (Windows equivalent of `chmod 600`/`0700`)
+On Windows, `fs.chmodSync(..., 0o700)` is skipped. Add owner-only NTFS DACLs (current user SID + `SYSTEM` only, inheritance disabled) for:
+- `%APPDATA%\rclone\rclone.conf` (and verify on startup or setup script).
+- GWatch data, diagnostics, dev-cache, and per-session sandbox temp directories.
+- The `\\.\pipe\gwatch-<uuid>` IPC named pipe (restrict pipe security descriptor to the current user SID + the specific AppContainer SID if needed).
+
+### 3. Binary Hygiene & CI Verification
+- Keep bundled `mpv.exe` and installed `ffprobe.exe` / `ffmpeg.exe` up to date so known FFmpeg/libass/libmpv CVEs are patched.
+- Compile and package the Windows sandbox launcher in `.github/workflows/release.yml` (`windows-latest`), with a verification hook mirroring macOS's `verify-native-player.cjs`.
+- Add Windows test coverage to `app/tests/process-isolation.cjs` (and CI) proving a sandboxed Windows child:
+  - Cannot read `%APPDATA%\rclone\rclone.conf` or decoy files in `%USERPROFILE%`.
+  - Cannot write outside its sandbox temp dir.
+  - Cannot spawn `cmd.exe` / `powershell.exe`.
+  - Cannot make outbound internet connections.
+
+### 4. Windows Host Baseline (Manual Checklist on PC)
+- Enable BitLocker / Windows Device Encryption.
+- Keep Windows Defender Real-Time Protection and SmartScreen enabled.
+- Keep Windows Update current.
+
+---
+
+## Phase 2: Option 2 — Sandboxed Strict Remux on Ingest
+
+Rebuild untrusted movie containers into clean containers **in-flight while uploading**, before bytes ever land on encrypted Google Drive.
+
+### Why Option 2 (Strict Remux) as the Default
+- **Lossless (`-c copy`):** Preserves 100% original video and audio quality, including Dolby Vision, HDR10+, TrueHD/Atmos, and DTS-HD MA.
+- **Fast & zero extra Drive quota:** Streams in RAM during the existing download-to-Drive transfer — adds virtually zero wall time, 0 GB local disk, and 0 extra Google Drive upload quota.
+- **Neutralizes container-level attacks before storage:** Eliminates malformed Matroska/MP4 headers, hidden attachments, embedded fonts, polyglot files (e.g., MKV+EXE/ZIP), unexpected streams, and untrusted metadata tags — benefiting Mac, Windows, and unsandboxed DLNA/TV devices alike.
+
+### Pipeline Architecture
+```text
+HTTPS Download (or Local Single-FD File)
+  -> 4 KiB Header Inspection (existing media-safety.ts)
+  -> Sandboxed ffmpeg Strict Remux (Seatbelt on macOS / AppContainer+Job on Windows)
+       - Zero network access, no filesystem writes, stripped env, hard timeout
+       - Input: stdin pipe (-protocol_whitelist pipe,fd -i pipe:0)
+       - Stream selection: clean video, audio, and text subtitles only
+       - Strip: all attachments (-map -0:t), data streams (-map -0:d),
+         embedded fonts, and untrusted container metadata (-map_metadata -1)
+       - Output: fresh clean Matroska container to stdout (pipe:1)
+  -> Bounded RAM Buffer
+  -> rclone rcat -> movies-crypt: (encrypted Google Drive)
+```
+
+### Key Implementation Details
+- **Fail closed:** If strict remux fails (corrupt container, unsupported/malicious stream layout, sandbox violation, timeout), abort the transfer and surface a clear error. Do not silently fall back to uploading raw un-remuxed bytes.
+- **Container considerations:**
+  - Matroska (`.mkv`) streams cleanly over `pipe:0` -> `pipe:1` with `-f matroska`.
+  - For `.mp4`/`.mov` inputs, either remux to clean `.mkv` (simplest and supports streaming without a seekable output file) or use fragmented MP4 / seekable handling where required.
+  - Handle subtitle tracks safely: keep plain text subtitles (`subrip`/`srt`, `webvtt`) and review whether to keep or strip styled `ass`/`ssa` and image subtitles (`hdmv_pgs_subtitle`, `dvd_subtitle`) — never keep font attachments (`-map -0:t`).
+- **Metadata tracking:**
+  - Record a `sanitized` field in GWatch cloud-sync metadata (`app/src/main/store.ts` / `cloud-sync.ts`), e.g.:
+    ```json
+    { "version": 1, "mode": "remux", "cleanedAt": "2026-12-01T17:40:00Z" }
+    ```
+  - Persist across devices so GWatch knows which Drive movies were already ingested through the strict remux pipeline.
+- **Regression tests:**
+  - Test that attachments, embedded fonts, unknown data streams, and trailing polyglot bytes are stripped.
+  - Test that valid video/audio/subtitle playback, seeking, and HDR metadata remain intact after remux.
+  - Test that `ffmpeg` runs inside the OS sandbox (cannot read `rclone.conf`, write files, or reach the network).
+
+---
+
+## Phase 3: Per-Movie On-Demand Cleaner in the UI (Existing Drive Movies / DLNA)
+
+### Why Per-Movie Instead of Full-Library Batch
+- Movies already on Google Drive cannot execute while stored, and playing them on Mac (and Windows after Phase 1) is already protected by the playback sandbox.
+- Cleaning an existing Drive movie downloads the full file from Drive and uploads the cleaned copy back, counting against **Google Drive's 750 GB/day upload quota** and home bandwidth.
+- A **per-movie UI button** lets you selectively clean only the specific existing movies you plan to watch over **DLNA on a TV** (or clean favorites one by one without burning quota).
+
+### User Experience
+- **Badge / status indicator:** Movies already cleaned (via Phase 2 ingest or on-demand cleaning) show a subtle **"Cleaned"** indicator in movie details / hover info.
+- **Per-movie action:** Movies not yet marked as cleaned expose a **"Clean movie (for TV/DLNA)"** action in the movie context menu / detail view.
+- **Confirmation & progress:**
+  - Show file size (reminding the user it will download + re-upload that amount against Drive quota).
+  - Run as a normal tracked job in the existing Transfers/Jobs panel with live progress and a Cancel button.
+
+### Safe Zero-Disk Execution Flow
+1. Stream the existing movie from `movies-crypt:` through GWatch's local authenticated rclone proxy into the **exact same Phase 2 sandboxed `ffmpeg` strict remux pipeline**.
+2. Upload the clean remuxed output via `rclone rcat` to a temporary sibling path on `movies-crypt:` (e.g., `<dir>/.gwatch-clean-<id>-<filename>`).
+3. **Verify before replacing:** Confirm the clean remote object exists, has a sane non-zero size, and passes header + sandboxed `ffprobe` sanity verification.
+4. **Atomic swap:** Move/replace the original Drive file with the verified clean copy (if moving/deleting fails, keep the original intact and clean up the temporary remote file).
+5. **Update metadata:** Mark the movie as `sanitized` in cloud-sync metadata and refresh cached media metadata (`ffprobe` tracks/duration) so all synced devices see the cleaned status.
+6. **Cancellation / error safety:** If cancelled or if any step fails, delete the temporary remote upload (if created) and leave the original Drive movie completely untouched.
+
+---
+
+## Optional Future Considerations (Not Required Initially)
+
+- **Option 3 (Sandboxed Hardware Re-encode / Full CDR):** An optional toggle ("Deep Clean / Re-encode for TV") for sketchy sources where you want every video/audio frame decoded and re-encoded from scratch via Apple Silicon VideoToolbox / NVIDIA NVENC. Tradeoffs: 2–25 min encode time, slight generation loss, and stripping of Dolby Vision / HDR10+ / Atmos object metadata.
+- **DLNA network layer:** Cleaning a movie protects the TV's media parser from container exploits, but DLNA itself remains unauthenticated plaintext HTTP on the LAN. Continue enabling DLNA only while watching, on a trusted home network (or an isolated IoT/TV VLAN).
