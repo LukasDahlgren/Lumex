@@ -12,15 +12,28 @@ export class StreamErrors {
       this.errors = this.errors.slice(-32);
     }
   }
-  message(relPath: string, status: number): string {
+  reason(relPath: string): StreamErrorReason {
     const evidence = this.errors.filter(e => Date.now() - e.at < 10000 &&
       (e.text.includes(relPath) || e.text.includes(encodeURIComponent(relPath)))).map(e => e.text).join("\n");
-    if (/downloadQuotaExceeded|download quota.*exceeded/i.test(evidence)) {
+    if (/downloadQuotaExceeded|download quota.*exceeded/i.test(evidence)) return "drive-quota";
+    if (/userRateLimitExceeded|rateLimitExceeded|rate limit.*exceeded/i.test(evidence)) return "drive-rate-limit";
+    if (/googleapi: Error 404/i.test(evidence)) return "drive-not-found";
+    if (/googleapi: Error 40[13]/i.test(evidence)) return "drive-access";
+    if (/object not found|directory not found|file not found/i.test(evidence)) return "object-not-found";
+    if (/failed to open|get request open error/i.test(evidence)) return "open-failed";
+    return "unknown";
+  }
+  message(relPath: string, status: number): string {
+    const reason = this.reason(relPath);
+    if (reason === "drive-quota") {
       return "Google Drive has temporarily blocked downloads of this movie because its download quota was exceeded. Try again later. This error does not indicate an account suspension.";
     }
-    if (/userRateLimitExceeded|rateLimitExceeded|rate limit.*exceeded/i.test(evidence)) {
+    if (reason === "drive-rate-limit") {
       return "Google Drive is limiting requests. Wait before trying playback again.";
     }
     return `The movie stream failed (HTTP ${status}). The file may be unavailable or Drive may have refused the download. Try again later.`;
   }
 }
+
+export type StreamErrorReason = "drive-quota" | "drive-rate-limit" | "drive-not-found" |
+  "drive-access" | "object-not-found" | "open-failed" | "unknown";

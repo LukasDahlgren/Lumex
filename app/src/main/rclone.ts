@@ -1,6 +1,7 @@
 import { diagnosticLog } from "./diagnostic-log";
 import { recordDriveCounter } from "./drive-activity";
 import { StreamErrors } from "./stream-errors";
+import { recordStreamFailure } from "./playback-diagnostics";
 import { tracePlayback } from "./playback-trace";
 import { spawn, ChildProcess } from "child_process";
 import * as crypto from "crypto";
@@ -310,7 +311,11 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     }
   }
 
+  const cached = isDevPlayback();
+  const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : "";
+  const failureContext = { path: target.relPath, backend: cached ? "vfs" as const : "direct" as const, method, range: rangeHeader };
   if (!streamBackendPort || !streamRcdAuthHeader || !isProcAlive(streamProc)) {
+    recordStreamFailure({ ...failureContext, status: 503, reason: "backend-unavailable" });
     res.writeHead(503, { "Content-Type": "text/plain" });
     res.end("Stream backend unavailable");
     return;
@@ -321,9 +326,9 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
   const traceEnabled = isDriveTraceEnabled();
   const requestId = traceEnabled ? ++streamRequestId : 0;
   const requestStarted = performance.now();
-  const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : "";
   const requestDetail = `${method} ${target.relPath}${rangeHeader ? ` range=${rangeHeader}` : ""}`;
-  const upstreamPath = isDevPlayback()
+  const errorLog = streamErrors;
+  const upstreamPath = cached
     ? `/${encodeRemotePath(target.relPath)}`
     : `/[${REMOTE}]/${encodeRemotePath(target.relPath)}`;
   let forwardedBytes = 0;
@@ -368,7 +373,10 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
       if ((upstreamRes.statusCode || 502) >= 400) {
         const status = upstreamRes.statusCode || 502;
         // stderr and HTTP arrive on separate pipes; allow the error line to catch up.
-        setTimeout(() => playbackStreamError?.(target.relPath, streamErrors.message(target.relPath, status)), 100).unref();
+        setTimeout(() => {
+          recordStreamFailure({ ...failureContext, status, reason: errorLog.reason(target.relPath) });
+          playbackStreamError?.(target.relPath, errorLog.message(target.relPath, status));
+        }, 100).unref();
       }
       const outHeaders: http.OutgoingHttpHeaders = {};
       for (const h of [
@@ -400,6 +408,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
 
   upstreamReq.on("error", () => {
     if (res.destroyed) return;
+    recordStreamFailure({ ...failureContext, status: 502, reason: "backend-connection" });
     if (!res.headersSent) {
       res.writeHead(502, { "Content-Type": "text/plain" });
       res.end("Bad Gateway");
@@ -578,6 +587,7 @@ export async function ensureStreamServer(
       const rcAuthHeader = `Basic ${Buffer.from(`${rcUser}:${rcPass}`).toString("base64")}`;
 
       streamErrors = new StreamErrors();
+      const backendErrors = streamErrors;
       traceDrive(cached ? "rclone:vfs-start" : "rclone:rcd-start", backendAddr);
 
       const proc = spawn(
@@ -587,14 +597,14 @@ export async function ensureStreamServer(
             ? ["serve", "http", REMOTE, "--addr", backendAddr, "--rc", "--read-only",
                 "--dir-cache-time", "5m", "--poll-interval", "0",
                 "--buffer-size", "16M", "--vfs-read-ahead", "0",
-                "--vfs-handle-caching", "0",
                 "--vfs-read-chunk-size", "64M", "--vfs-read-chunk-size-limit", "128M",
                 "--vfs-read-chunk-streams", "0", "--vfs-cache-mode", "full",
                 "--cache-dir", getDevPlaybackCacheDir(), "--vfs-cache-max-age", "24h",
                 "--vfs-cache-max-size", "10G"]
             : ["rcd", "--rc-serve", "--buffer-size", "128M"]),
           "--use-json-log",
-          "--log-level", "INFO",
+          // Direct serving logs object-open failures at DEBUG before returning HTTP 404.
+          "--log-level", cached ? "INFO" : "DEBUG",
           "--rc-addr",
           rcdAddr,
         ],
@@ -605,7 +615,8 @@ export async function ensureStreamServer(
             ...process.env,
             RCLONE_RC_USER: rcUser,
             RCLONE_RC_PASS: rcPass,
-            ...(cached ? { RCLONE_USER: rcUser, RCLONE_PASS: rcPass } : {}),
+            // rclone 1.70.3 ignores the newer option when supplied via the environment.
+            ...(cached ? { RCLONE_USER: rcUser, RCLONE_PASS: rcPass, RCLONE_VFS_HANDLE_CACHING: "0" } : {}),
           },
         }
       );
@@ -613,7 +624,7 @@ export async function ensureStreamServer(
 
       proc.stderr?.setEncoding("utf8");
       proc.stderr?.on("data", (chunk: string) => {
-        streamErrors.push(chunk);
+        backendErrors.push(chunk);
         if (isDriveTraceEnabled()) diagnosticLog("app-rclone", chunk);
       });
 

@@ -4,7 +4,7 @@ import path from "node:path";
 
 export const diagnosticDirectory = path.join(os.tmpdir(), "gwatch-diagnostics");
 /** Bounded local logs; logging failure must never interrupt playback. */
-export function diagnosticLog(name: "app" | "app-rclone", text: string): void {
+export function diagnosticLog(name: "app" | "app-rclone" | "playback-errors", text: string): void {
   try {
     fs.mkdirSync(diagnosticDirectory, { recursive: true });
     const file = path.join(diagnosticDirectory, `${name}.log`);

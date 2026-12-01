@@ -1785,6 +1785,9 @@ function renderMiniPlayer() {
   $("miniPlayerTitle").title = title;
   $("miniPlayerStatus").textContent = livePlaybackLabel(item);
   card.classList.toggle("is-paused", item.status === "paused");
+  card.classList.toggle("is-live", item.status === "playing");
+  const progress = item.durationSec > 0 ? item.positionSec / item.durationSec : 0;
+  $("miniPlayerProgress").style.width = `${Math.min(1, Math.max(0, progress || 0)) * 100}%`;
   $("miniPlayerElapsed").textContent = playbackTime(item.positionSec);
   $("miniPlayerDuration").textContent = item.durationSec ? playbackTime(item.durationSec) : "--:--";
 }
@@ -1812,7 +1815,7 @@ async function sendPlaybackControl(action, positionSec) {
   try {
     const result = await gwatch.controlPlayback(item.id, action, positionSec);
     if (!result?.ok) throw new Error(result?.error || "Player control failed");
-  } catch (err) { showToast(err.message || "Player control failed", "err"); }
+  } catch (err) { window.alert(err.message || "Player control failed"); }
   finally { playbackControlInFlight = false; await refreshPlayback(); }
 }
 
@@ -1830,15 +1833,9 @@ gwatch.onPlaybackOpening?.((path) => {
 async function playMovie(movie, btnEl) {
   if (playbackLaunchInFlight) return;
   playbackLaunchInFlight = true;
-  const label = movie._parsed ? movie._parsed.title : movie.name;
-
-  showToast(`${isLocalMovie(movie) ? "Opening local file" : "Opening stream"} & launching ${hasMpv ? "mpv" : "player"} for ${label}…`, "info");
   try {
     const data = await gwatch.playMovie(movie.path);
-    if (data && data.cancelled) {
-      showToast("Playback cancelled", "info");
-      return;
-    }
+    if (data?.cancelled) return;
     if (!data || !data.ok) {
       if (data && data.missing) {
         if (isLocalMovie(movie)) movie.missingOnDisk = true;
@@ -1864,10 +1861,9 @@ async function playMovie(movie, btnEl) {
     if (data.probing) {
       window._metaPollTimer = setTimeout(pollMeta, 1500);
     }
-    showToast(`Playing ${label}`, "ok");
     await refreshPlayback();
   } catch (err) {
-    showToast(err.message || "Failed to launch player", "err");
+    window.alert(err.message || "Failed to launch player");
   } finally {
     playbackLaunchInFlight = false;
     launchingMoviePath = null;
@@ -2029,14 +2025,14 @@ function renderJobBody(j) {
 
     const rightParts = [];
     if (!paused && st.speed != null && st.speed > 0) {
-      rightParts.push(`<span class="job-speed">${tilde}${formatSpeed(st.speed)}</span>`);
+      const sourceDetails = describeSourceTransfer(j.sourceStats);
+      rightParts.push(`<span class="job-speed"${sourceDetails ? ` title="${escapeHtml(sourceDetails)}"` : ""}>${tilde}${formatSpeed(st.speed)}</span>`);
     } else if (!paused && !exact) {
       rightParts.push(`<span class="job-muted">Measuring speed…</span>`);
     }
     if (!paused && st.eta != null) {
       rightParts.push(`<span><span class="job-muted">ETA</span> ${formatTimeShort(st.eta)}</span>`);
-    }
-    if (!paused && elapsed != null) {
+    } else if (!paused && elapsed != null) {
       rightParts.push(`<span class="job-muted">${formatTimeShort(elapsed)} elapsed</span>`);
     }
 
@@ -2050,12 +2046,9 @@ function renderJobBody(j) {
         <div class="job-metrics-group">${leftParts.join('<span class="sep">·</span>')}</div>
         <div class="job-metrics-group">${rightParts.join('<span class="sep">·</span>')}</div>
       </div>
-      ${subNote}${paused ? "" : renderSourceTransfer(j.sourceStats)}`;
+      ${subNote}`;
   }
   if (paused) return "";
-  if (j.status === "running" && j.sourceStats) {
-    return renderSourceTransfer(j.sourceStats);
-  }
   if (j.status === "running" && j.external && !st) {
     return `
       <div class="job-progress-track"><div class="job-progress-fill indeterminate"></div></div>
@@ -2067,48 +2060,35 @@ function renderJobBody(j) {
   return `<pre class="job-log">${escapeHtml(j.log || (j.status === "queued" ? "Waiting in queue..." : "Starting transfer..."))}</pre>`;
 }
 
-function renderSourceTransfer(source) {
+function describeSourceTransfer(source) {
   if (!source) return "";
   const downloading = source.complete
     ? "Source download complete"
     : `Source download ${formatSpeed(source.speed) || "0 B/s"}`;
   const buffer = `RAM buffer ${humanSize(source.bufferedBytes)} / ${humanSize(source.bufferCapacity)}`;
   const waiting = source.waitingForRclone ? " · Source waiting for rclone" : "";
-  return `<div class="job-subnote">${downloading} · ${buffer}${waiting}</div>`;
+  return `${downloading} · ${buffer}${waiting}`;
 }
 
 function updateTransferRates(activeEntries) {
   const rates = $("transferRates");
   const running = activeEntries.filter(j => j.status === "running");
-  rates.hidden = running.length === 0;
-  if (!running.length) return;
-
   const toDrive = j => j.dest?.toLowerCase().startsWith(remoteName.toLowerCase());
   const measured = running.filter(j => Number.isFinite(j.stats?.totalSpeed));
-  const driveJobs = measured.filter(toDrive);
-  const sourceJobs = running.filter(j => j.sourceStats);
-  const missingSources = running.filter(j => !j.sourceStats && (j.kind === "copyurl" || j.kind === "rcat")).length;
-  const rate = (entries, getSpeed) => formatSpeed(entries.reduce((sum, job) => sum + getSpeed(job), 0)) || "0 B/s";
-  const allToDrive = running.every(toDrive);
-  const rcloneRate = rate(measured, j => j.stats.totalSpeed);
-  const label = allToDrive ? "To Drive total" : "Transfer total";
-  const parts = [measured.length ? `<strong>${label} ${rcloneRate}</strong>` : "<strong>Transfer rate unavailable</strong>"];
-  if (measured.length && measured.length < running.length) {
-    parts.push(`<span>${measured.length} of ${running.length} rates available</span>`);
-  }
-  if (sourceJobs.length) {
-    parts.push(`<span><strong>Source download ${rate(sourceJobs, j => j.sourceStats.speed)}</strong></span>`);
-  }
-  if (!allToDrive && driveJobs.length) {
-    parts.push(`<span class="transfer-rate-detail">To Drive ${rate(driveJobs, j => j.stats.totalSpeed)}</span>`);
-  }
-  if (missingSources) {
-    parts.push(`<span class="transfer-rate-detail">Source rate unavailable for ${missingSources} ${missingSources === 1 ? "job" : "jobs"}</span>`);
+  const parts = [];
+  if (running.length > 1 && measured.length) {
+    const speed = formatSpeed(measured.reduce((sum, job) => sum + job.stats.totalSpeed, 0)) || "0 B/s";
+    const label = running.every(toDrive) ? "To Drive total" : "Transfer total";
+    parts.push(`<strong>${label} ${speed}</strong>`);
+    if (measured.length < running.length) {
+      parts.push(`<span>${measured.length} of ${running.length} rates available</span>`);
+    }
   }
   const errors = measured.reduce((sum, job) => sum + (job.stats.errors || 0), 0);
   if (errors) {
-    parts.push(`<span class="transfer-rate-detail">rclone reported ${errors} ${errors === 1 ? "error" : "errors"}</span>`);
+    parts.push(`<span>rclone reported ${errors} ${errors === 1 ? "error" : "errors"}</span>`);
   }
+  rates.hidden = parts.length === 0;
   const markup = parts.join("");
   if (rates.innerHTML !== markup) rates.innerHTML = markup;
 }

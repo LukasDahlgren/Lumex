@@ -7,6 +7,7 @@ import { applySharedState, getSharedState } from "./store";
 import { isSharedPath, queueSync, setSyncSink } from "./sync-events";
 import { SyncEngine, SyncStatus, writeAtomic } from "./sync-engine";
 import { applyFolders } from "./folders";
+import { startPlaybackDiagnosticUpload } from "./playback-diagnostics";
 import type { MediaMeta, MovieProgress, Preferences, WatchHistoryItem } from "../shared/types";
 
 let engine: SyncEngine | null = null;
@@ -154,6 +155,7 @@ export function startCloudSync(changed: () => void): void {
       },
     });
     cloudConnection = { url, token };
+    startPlaybackDiagnosticUpload({ url, token, filename: dataFile(`playback-outbox-${scope}.json`) });
     setSyncSink((endpoint, payload) => engine!.enqueue(endpoint, payload));
     engine.start();
   } catch (err) {

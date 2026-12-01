@@ -382,6 +382,23 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
       const afterColdRead = activity.getDriveActivity().read24h;
       assert.ok(audit.requests.some(isMediaGet), "cold read should reach the media origin");
       assert.ok(afterColdRead > beforeColdRead, "cold VFS reads should count toward Drive activity");
+      // The response can arrive before rclone closes the file and saves its cached ranges.
+      const metaDir = path.join(process.env.GWATCH_DEV_CACHE_DIR, "vfsMeta");
+      let savedRange = false;
+      for (let attempt = 0; attempt < 100 && !savedRange; attempt += 1) {
+        const files = fs.readdirSync(metaDir, { recursive: true, withFileTypes: true });
+        for (const file of files) {
+          if (!file.isFile()) continue;
+          try {
+            const metadata = JSON.parse(fs.readFileSync(path.join(file.parentPath, file.name), "utf8"));
+            savedRange ||= metadata.Rs?.some(({ Pos, Size }) => Pos <= 120000 && Pos + Size >= 124096);
+          } catch (error) {
+            if (!(error instanceof SyntaxError)) throw error;
+          }
+        }
+        if (!savedRange) await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(savedRange, "rclone should persist the requested range before restart");
       await restartBackend();
       audit.requests.length = 0;
       await readRange();

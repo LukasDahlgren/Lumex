@@ -19,6 +19,7 @@ import { hasActivePlayers, stopAllPlayers, stopFailedPlayback } from "./player";
 import { sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener } from "./rclone";
 import { loadAllCaches } from "./store";
 import { startCloudSync, stopCloudSync } from "./cloud-sync";
+import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayTooltip } from "./tray";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
 
@@ -629,6 +630,7 @@ if (!gotSingleInstanceLock) {
   app.whenReady().then(() => {
     nativeTheme.themeSource = "dark";
     loadAllCaches();
+    setPlaybackDiagnosticVersion(app.getVersion());
     startCloudSync(() => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gwatch:cloud-state");
     });

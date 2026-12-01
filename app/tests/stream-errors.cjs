@@ -15,3 +15,11 @@ test('rate limits and unknown failures have distinct messages without raw logs',
   assert.doesNotMatch(errors.message('Movie.mkv',404), /private diagnostic/);
   assert.match(errors.message('Other.mkv',404), /HTTP 404/);
 });
+
+test('rclone direct serving logs the cause of an HTTP 404 at debug level', () => {
+  const errors = new StreamErrors();
+  errors.push(JSON.stringify({ level: 'debug', object: 'Movie.mkv', msg: 'Get request open error: googleapi: Error 403: downloadQuotaExceeded' }) + '\n');
+  errors.push(JSON.stringify({ level: 'debug', object: 'Backup.mkv', msg: 'Get request open error: unexpected EOF' }) + '\n');
+  assert.equal(errors.reason('Movie.mkv'), 'drive-quota');
+  assert.equal(errors.reason('Backup.mkv'), 'open-failed');
+});

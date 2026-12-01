@@ -501,6 +501,7 @@ local function render_title_bar(width, height, fullscreen, idle)
             title_bar:remove()
             title_bar.data = ""
             mp.disable_key_bindings("gwatch-title-bar")
+            mp.disable_key_bindings("gwatch-video")
             caption_pressed = nil
         end
         return
@@ -547,6 +548,9 @@ local function render_title_bar(width, height, fullscreen, idle)
         local buttons_left = math.max(0, width - #captions * caption_width)
         mp.set_mouse_area(buttons_left, 0, width, title_height, "gwatch-title-bar")
         mp.enable_key_bindings("gwatch-title-bar")
+        -- This section blocks native dragging without binding any mouse buttons.
+        mp.set_mouse_area(0, title_height, width, height, "gwatch-video")
+        mp.enable_key_bindings("gwatch-video", "allow-hide-cursor")
     end
     if title_bar.data ~= data or title_bar.res_x ~= width or title_bar.res_y ~= height then
         title_bar.res_x, title_bar.res_y, title_bar.data = width, height, data
