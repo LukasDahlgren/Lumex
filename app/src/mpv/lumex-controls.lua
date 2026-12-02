@@ -523,11 +523,11 @@ local function draw_picker(x, y, viewport_width)
     layout.picker_max_offset = #items - count
     picker_offset = math.max(0, math.min(picker_offset, layout.picker_max_offset))
     local anchor = layout[picker]
-    local width, row_height = 166, 23
+    local width, row_height = 220, 28
     if not subtitles then
-        width, row_height = math.min(250, math.max(190, math.floor(viewport_width / 4))), 34
+        width, row_height = math.min(280, math.max(220, math.floor(viewport_width / 3.5))), 38
     end
-    local height = 31 + count * row_height + (subtitles and 58 or 0)
+    local height = 35 + count * row_height + (subtitles and 66 or 0)
     local left = math.max(5, math.min(viewport_width - width - 5, anchor.x + (anchor.w - width) / 2))
     local panel = rect(left, anchor.y - height - 5, width, height)
     layout.picker_panel = panel
@@ -537,15 +537,15 @@ local function draw_picker(x, y, viewport_width)
     local tooltip
     fill(panel, "414141", 5)
     fill(rect(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2), "141414", 4)
-    label(panel.x + 10, panel.y + 14, 4, subtitles and "Subtitles" or "Audio tracks", 12, "\\b1")
+    label(panel.x + 10, panel.y + 16, 4, subtitles and "Subtitles" or "Audio tracks", 14, "\\b1")
     if layout.picker_max_offset > 0 then
         local range = string.format("%d–%d / %d", picker_offset + 1, picker_offset + count, #items)
-        label(panel.x + panel.w - 10, panel.y + 14, 6, range, 10, "\\1c&HA8A8A8&")
+        label(panel.x + panel.w - 10, panel.y + 16, 6, range, 11, "\\1c&HA8A8A8&")
     end
     for index = 1, count do
         local item = items[picker_offset + index]
         local is_selected = item.id ~= nil and (item.id == selected or (item.id == "no" and not selected))
-        local row = rect(panel.x + 5, panel.y + 26 + (index - 1) * row_height, panel.w - 10, row_height - 1)
+        local row = rect(panel.x + 5, panel.y + 30 + (index - 1) * row_height, panel.w - 10, row_height - 1)
         layout.picker_rows[index] = { box = row, item = item, property = property }
         local focused = item.id and (picker_focus == picker_offset + index
             or (not picker_focus and hit(row, x, y)))
@@ -555,27 +555,27 @@ local function draw_picker(x, y, viewport_width)
         end
         local clip = string.format("\\clip(%d,%d,%d,%d)", row.x + 8, row.y, row.x + row.w - 23, row.y + row.h)
         local name = item.title
-        if not subtitles then name = fit_label(name, row.w - 31, 12) end
+        if not subtitles then name = fit_label(name, row.w - 31, 13) end
         local center = row.y + row.h / 2
-        label(row.x + 8, item.details and center - 6 or center, 4, escape_label(name), 12, clip)
+        label(row.x + 8, item.details and center - 7 or center, 4, escape_label(name), 13, clip)
         if item.details then
-            local details = fit_label(item.details, row.w - 31, 10)
-            label(row.x + 8, center + 7, 4, escape_label(details), 10, clip .. "\\1c&HBEBEBE&")
+            local details = fit_label(item.details, row.w - 31, 11)
+            label(row.x + 8, center + 8, 4, escape_label(details), 11, clip .. "\\1c&HBEBEBE&")
         end
-        if is_selected then label(row.x + row.w - 8, row.y + row.h / 2, 6, "✓", 12) end
+        if is_selected then label(row.x + row.w - 8, row.y + row.h / 2, 6, "✓", 13) end
     end
     if subtitles then
-        local row_y = panel.y + 29 + count * row_height
+        local row_y = panel.y + 33 + count * row_height
         for index, setting in ipairs({
             { key = "brightness", text = string.format("Brightness %d%%", subtitle_brightness) },
             { key = "size", text = string.format("Size %d%%", math.floor(subtitle_size * 100 + 0.5)) },
         }) do
-            local cy = row_y + (index - 1) * 26
-            label(panel.x + 10, cy + 10, 4, setting.text, 11)
+            local cy = row_y + (index - 1) * 30
+            label(panel.x + 10, cy + 12, 4, setting.text, 13)
             for i, delta in ipairs({ -1, 1 }) do
-                local box = rect(panel.x + panel.w - 48 + (i - 1) * 22, cy, 20, 22)
+                local box = rect(panel.x + panel.w - 56 + (i - 1) * 26, cy, 24, 24)
                 fill(box, hit(box, x, y) and "505050" or "303030", 3)
-                label(box.x + 10, box.y + 11, 5, delta < 0 and "−" or "+", 14)
+                label(box.x + 12, box.y + 12, 5, delta < 0 and "−" or "+", 15)
                 layout.subtitle_adjustments[#layout.subtitle_adjustments + 1] = { box = box, key = setting.key, delta = delta }
             end
         end
@@ -709,10 +709,8 @@ local function render()
 
     scale = controls_scale()
     local w, h = math.floor(width / scale), math.floor(height / scale)
-    local min_inset = 24
-    local max_ui_width = 960
-    local ui_width = math.min(max_ui_width, math.max(0, w - 2 * min_inset))
-    local inset = math.floor((w - ui_width) / 2)
+    local inset = math.max(24, math.floor(w / 6))
+    local ui_width = math.max(0, w - 2 * inset)
     local details = rect(inset, h - 114, ui_width, 94)
     local transport = rect((w - 162) / 2, h / 2 - 25, 162, 50)
     local top = 4 + (windows and not fullscreen and math.ceil(title_height / scale) or 0)
@@ -758,8 +756,20 @@ local function render()
     button(layout.audio, "audio")
     button(layout.subtitles, "subtitles")
     slider(layout.seek, fraction, seekable, seek_style)
+    local sprite_path = mp.get_opt("lumex_sprite")
+    if sprite_path and sprite_path ~= "" and seekable and hit_test(layout.seek, x, y) then
+        local hover_frac = slider_fraction(layout.seek, x)
+        local idx = math.min(199, math.max(0, math.floor(hover_frac * 200)))
+        local tw, th = 160, 90
+        local ox = math.floor(math.max(8, math.min(width * scale - tw - 8, mouse_x - tw / 2)))
+        local oy = math.floor(math.max(8, layout.seek.y * scale - th - 12))
+        mp.commandv("overlay-add", "1", tostring(ox), tostring(oy), sprite_path, string.format("%d", idx * tw * th * 4), "bgra", tostring(tw), tostring(th), tostring(tw * 4))
+    else
+        mp.commandv("overlay-remove", "1")
+    end
+    local remaining = math.max(0, duration - position)
     label(layout.seek.x, details.y + 81, 4, clock(position), 12)
-    label(layout.seek.x + layout.seek.w, details.y + 81, 6, duration > 0 and clock(duration) or "--:--", 12)
+    label(layout.seek.x + layout.seek.w, details.y + 81, 6, duration > 0 and ("-" .. clock(remaining)) or "--:--", 12)
 
     transport_icon(layout.back, "back")
     transport_icon(layout.play, mp.get_property_bool("pause") and "play" or "pause")
@@ -1054,3 +1064,120 @@ if macos then
         mp.commandv("script-message", "lumex-quit-app")
     end)
 end
+
+-- Shift+I toggles a readable live playback inspector.
+local inspector = mp.create_osd_overlay("ass-events")
+inspector.z = 5
+local inspector_visible = false
+local function info_value(name, suffix, decimals)
+    local value = mp.get_property(name)
+    if not value or value == "" then return "—" end
+    if decimals then
+        local number = tonumber(value)
+        if not number then return "—" end
+        value = string.format("%." .. decimals .. "f", number)
+    end
+    return value .. (suffix or "")
+end
+local function draw_inspector()
+    if not inspector_visible then return end
+    local width, height = mp.get_osd_size()
+    if not width or width <= 0 or height <= 0 then return end
+    local factor = math.min(height / 790, width / 870)
+    local w, h = width / factor, height / factor
+    local x, y, card_w = w - 826, 64, 798
+    local column_x, column_w = x, 388
+    local previous_frame = frame
+    frame = {}
+    -- Use the same neutral surfaces and drawing primitives as the track pickers.
+    fill(rect(x, y, card_w, 654), "292929", 14)
+    fill(rect(x + 1, y + 1, card_w - 2, 652), "0E0E0E", 13)
+    label(x + 22, y + 31, 4, "Playback info", 20, "\\b1")
+    fill(rect(x + card_w - 90, y + 18, 68, 26), "202020", 7)
+    label(x + card_w - 56, y + 31, 5, "Shift + I", 12, "\\1c&HA8A8A8&")
+    local row_y = y + 69
+    local function section(name)
+        label(column_x + 22, row_y, 4, name, 13, "\\b1\\1c&H808080&")
+        row_y = row_y + 29
+    end
+    local function row(name, value)
+        label(column_x + 22, row_y, 4, name, 15, "\\1c&HA8A8A8&")
+        label(column_x + column_w - 22, row_y, 6, escape_label(fit_label(value, 185, 15)), 15)
+        row_y = row_y + 29
+    end
+    local function divider()
+        fill(rect(column_x + 22, row_y + 1, column_w - 44, 1), "202020")
+        row_y = row_y + 26
+    end
+    local function scaled(property, divisor, suffix, precision)
+        local value = mp.get_property_number(property)
+        if not value then return "—" end
+        return string.format("%." .. (precision or 1) .. "f", value / divisor) .. suffix
+    end
+    local source_gamma = mp.get_property("video-params/gamma")
+    local dv = mp.get_property_number("current-tracks/video/dolby-vision-profile")
+    local source_format = "—"
+    if dv and dv > 0 then source_format = "Dolby Vision P" .. dv
+    elseif source_gamma == "pq" then source_format = "HDR (PQ)"
+    elseif source_gamma == "hlg" then source_format = "HLG"
+    elseif source_gamma then source_format = "SDR" end
+    section("Video")
+    row("Codec", info_value("video-format"))
+    row("Resolution", info_value("video-params/w") .. " × " .. info_value("video-params/h"))
+    row("Frame rate", info_value("container-fps", " fps", 2))
+    row("Video bitrate", scaled("video-bitrate", 1000000, " Mbps"))
+    row("Pixel format / depth", info_value("video-params/pixelformat"))
+    row("Hardware decoder", info_value("hwdec-current"))
+    divider()
+    section("HDR & output")
+    row("Source format", source_format)
+    row("Source primaries", info_value("video-params/primaries"))
+    row("Source transfer", info_value("video-params/gamma"))
+    row("Output primaries", info_value("video-target-params/primaries"))
+    row("Output transfer", info_value("video-target-params/gamma"))
+    row("Tone-map setting", info_value("tone-mapping"))
+    row("Source MaxCLL", info_value("video-params/max-cll", " nits", 0))
+    row("Source MaxFALL", info_value("video-params/max-fall", " nits", 0))
+    row("Output peak", info_value("video-target-params/max-luma", " nits", 0))
+    column_x = x + 410
+    row_y = y + 69
+    fill(rect(x + 399, y + 64, 1, 551), "202020")
+    section("Audio")
+    row("Codec", info_value("audio-codec-name"))
+    row("Channels", info_value("audio-params/hr-channels"))
+    row("Sample rate", info_value("audio-params/samplerate", " Hz"))
+    row("Audio bitrate", scaled("audio-bitrate", 1000, " kbps", 0))
+    row("Language", info_value("current-tracks/audio/lang"))
+    row("Output channels", info_value("audio-out-params/hr-channels"))
+    divider()
+    section("Streaming")
+    row("Player buffer", info_value("demuxer-cache-duration", " s", 1))
+    row("Player cached data", scaled("demuxer-cache-state/total-bytes", 1048576, " MiB"))
+    row("Player read speed", scaled("demuxer-cache-state/raw-input-rate", 1048576, " MiB/s"))
+    row("Buffering", info_value("paused-for-cache"))
+    divider()
+    section("Playback health")
+    row("Dropped frames", info_value("frame-drop-count"))
+    row("Decoder drops", info_value("decoder-frame-drop-count"))
+    row("A/V sync", info_value("avsync", " s", 3))
+    row("Display refresh", info_value("display-fps", " Hz", 2))
+    label(x + 22, y + 632, 4, "Live player statistics · — means unavailable", 12, "\\1c&H808080&")
+    inspector.res_x, inspector.res_y = w, h
+    inspector.data = ui_colors(table.concat(frame, "\n"))
+    frame = previous_frame
+    inspector:update()
+end
+local inspector_timer = mp.add_periodic_timer(0.5, draw_inspector)
+inspector_timer:kill()
+mp.add_forced_key_binding("I", "lumex-playback-info", function()
+    inspector_visible = not inspector_visible
+    if inspector_visible then
+        draw_inspector()
+        inspector_timer:resume()
+    else
+        inspector_timer:kill()
+        inspector:remove()
+    end
+end)
+mp.observe_property("osd-dimensions", "native", draw_inspector)
+mp.register_event("file-loaded", draw_inspector)
