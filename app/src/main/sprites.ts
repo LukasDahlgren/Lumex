@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -11,8 +12,8 @@ const execFileAsync = promisify(execFile);
 export const SPRITE_COUNT = 200;
 export const SPRITE_COLS = 20;
 export const SPRITE_ROWS = 10;
-export const SPRITE_TILE_W = 160;
-export const SPRITE_TILE_H = 90;
+export const SPRITE_TILE_W = 320;
+export const SPRITE_TILE_H = 180;
 export const SPRITE_FRAME_BYTES = SPRITE_TILE_W * SPRITE_TILE_H * 4;
 
 const SPRITE_REMOTE_DIR = ".lumex-sprites";
@@ -32,7 +33,7 @@ export function getLocalSpriteJpgPath(relPath: string): string {
 }
 
 export function getLocalSpriteBgraPath(relPath: string): string {
-  return path.join(getSpriteDir(), `${spriteKey(relPath)}.bgra`);
+  return path.join(os.tmpdir(), `lumex-sprite-${spriteKey(relPath)}.bgra`);
 }
 
 export function getRemoteSpritePath(relPath: string): string {
@@ -69,7 +70,7 @@ export async function generateSpriteSheet(localVideoPath: string, relPath: strin
 
     await execFileAsync(
       ffmpegBin,
-      ["-y", "-i", localVideoPath, "-vf", vf, "-frames:v", "1", "-q:v", "5", tmpPath],
+      ["-y", "-i", localVideoPath, "-vf", vf, "-frames:v", "1", "-q:v", "3", tmpPath],
       { windowsHide: true, timeout: 120_000 }
     );
 
@@ -150,6 +151,7 @@ export async function ensureLocalSpriteBgra(relPath: string): Promise<string | n
     if (stdout.length < expectedGridBytes) return null;
 
     const outBuf = Buffer.allocUnsafe(SPRITE_COUNT * SPRITE_FRAME_BYTES);
+    const cornerRadius = 5;
     for (let i = 0; i < SPRITE_COUNT; i++) {
       const col = i % SPRITE_COLS;
       const row = Math.floor(i / SPRITE_COLS);
@@ -157,6 +159,26 @@ export async function ensureLocalSpriteBgra(relPath: string): Promise<string | n
       for (let y = 0; y < SPRITE_TILE_H; y++) {
         const srcOffset = (row * SPRITE_TILE_H + y) * gridStride + col * tileStride;
         stdout.copy(outBuf, dstBase + y * tileStride, srcOffset, srcOffset + tileStride);
+      }
+      // Apply a subtle anti-aliased rounded-corner alpha mask to match Lumex's card radius.
+      for (let y = 0; y < cornerRadius; y++) {
+        for (let x = 0; x < cornerRadius; x++) {
+          const dx = cornerRadius - 0.5 - x;
+          const dy = cornerRadius - 0.5 - y;
+          const dist = Math.hypot(dx, dy);
+          const alpha = dist <= cornerRadius - 0.5 ? 255 : dist >= cornerRadius + 0.5 ? 0 : Math.round((cornerRadius + 0.5 - dist) * 255);
+          if (alpha < 255) {
+            const corners: [number, number][] = [
+              [x, y],
+              [SPRITE_TILE_W - 1 - x, y],
+              [x, SPRITE_TILE_H - 1 - y],
+              [SPRITE_TILE_W - 1 - x, SPRITE_TILE_H - 1 - y],
+            ];
+            for (const [cx, cy] of corners) {
+              outBuf[dstBase + (cy * SPRITE_TILE_W + cx) * 4 + 3] = alpha;
+            }
+          }
+        }
       }
     }
 
