@@ -119,6 +119,7 @@ test("Drive playback checks HDR before starting a stream or player and respects 
       if (!safeMedia) throw new Error("File blocked: invalid video header");
     } },
     "./playback-trace": { tracePlayback: () => {} },
+    "./drive-request-trace": { traceDrivePlayConfirmed: () => {} },
     "./cloud-sync": { getProgress: () => null },
     electron: { ipcMain: { handle: (name, handler) => handlers.set(name, handler) } },
     "./config": { getResolvedBins: () => ({ mpv: "fixture-player" }) },

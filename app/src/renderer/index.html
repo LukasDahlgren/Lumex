@@ -388,15 +388,20 @@
           </select>
         </label>
 
-        <label class="field settings-select-field">
-          <span>Max TV bitrate (transcode above limit)</span>
-          <select id="dlnaMaxBitrateSelect" class="settings-select">
-            <option value="50">50 Mbps (100 Mbps TV Ethernet)</option>
-            <option value="35">35 Mbps (Balanced 4K)</option>
-            <option value="20">20 Mbps (Low bandwidth)</option>
-            <option value="0">Original quality (Direct Play)</option>
-          </select>
-        </label>
+        <div class="field settings-range-field">
+          <div class="settings-range-head">
+            <label for="dlnaMaxBitrateSlider">Max TV bitrate (transcode above limit)</label>
+            <span id="dlnaMaxBitrateValue" class="settings-range-value">50 Mbps</span>
+          </div>
+          <input id="dlnaMaxBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="50" aria-describedby="dlnaMaxBitrateHint" />
+          <div class="settings-range-scale" aria-hidden="true">
+            <span>8 Mbps</span>
+            <span>50 Mbps</span>
+            <span>100 Mbps</span>
+            <span>Original</span>
+          </div>
+        </div>
+        <p class="folder-hint" id="dlnaMaxBitrateHint">Transcodes videos above 50 Mbps to fit TV bandwidth.</p>
 
         <label class="field">
           <span>Start stream at timepoint (optional)</span>
@@ -434,6 +439,124 @@
       </div>
     </div>
     <div class="modal-foot"><button class="btn" id="settingsCancelBtn" type="button">Cancel</button><button class="btn btn-primary" type="submit">Save</button></div>
+  </form>
+</dialog>
+
+<dialog class="folder-dialog settings-dialog dlna-share-dialog" id="dlnaShareDialog" aria-labelledby="dlnaShareHeading">
+  <form id="dlnaShareForm">
+    <div class="modal-head dlna-share-head">
+      <div class="dlna-share-head-text">
+        <h3 id="dlnaShareHeading">Share to TV</h3>
+        <p class="dlna-share-movie-sub" id="dlnaShareMovieTitle"></p>
+      </div>
+      <span class="dlna-share-badge" id="dlnaShareMovieBadge" hidden></span>
+    </div>
+    <div class="modal-body settings-body">
+      <div class="settings-section dlna-share-section-first">
+        <div class="settings-section-head">
+          <h4>1. Target TV (IP Address)</h4>
+        </div>
+        <div class="dlna-share-radio-list" id="dlnaShareTargetList" role="radiogroup" aria-label="Target TV"></div>
+        <div class="dlna-share-custom-ip" id="dlnaShareCustomIpPanel" hidden>
+          <div class="dlna-add-device-row">
+            <input id="dlnaShareCustomIpInput" type="text" placeholder="TV IP (e.g. 192.168.1.50)" autocomplete="off" aria-label="TV IP address" />
+            <input id="dlnaShareCustomLabelInput" type="text" placeholder="Label (optional)" maxlength="64" autocomplete="off" aria-label="TV label" />
+          </div>
+          <label class="settings-check-row">
+            <input id="dlnaShareRememberIpCheck" type="checkbox" checked />
+            <span class="settings-check-text">
+              <strong>Remember this TV</strong>
+              <span class="folder-hint">Save this IP to your allowed devices list for future sessions.</span>
+            </span>
+          </label>
+          <p class="folder-error" id="dlnaShareIpError" role="alert"></p>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-section-head">
+          <h4>2. Bitrate &amp; Quality</h4>
+        </div>
+        <div class="field settings-range-field">
+          <div class="settings-range-head">
+            <label for="dlnaShareBitrateSlider">Max TV bitrate (transcode above limit)</label>
+            <span id="dlnaShareBitrateValue" class="settings-range-value">50 Mbps</span>
+          </div>
+          <input id="dlnaShareBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="50" aria-describedby="dlnaShareBitrateHint" />
+          <div class="settings-range-scale" aria-hidden="true">
+            <span>8 Mbps</span>
+            <span>50 Mbps</span>
+            <span>100 Mbps</span>
+            <span>Original</span>
+          </div>
+        </div>
+        <p class="folder-hint" id="dlnaShareBitrateHint">Transcodes videos above 50 Mbps to fit TV bandwidth.</p>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-section-head">
+          <h4>3. Starting Time</h4>
+        </div>
+        <div class="dlna-share-radio-list" id="dlnaShareStartList" role="radiogroup" aria-label="Starting time">
+          <label class="dlna-share-radio-card">
+            <input type="radio" name="dlnaShareStartMode" value="beginning" checked />
+            <span class="dlna-share-radio-text">
+              <strong>From the beginning</strong>
+              <span class="folder-hint">00:00:00</span>
+            </span>
+          </label>
+          <label class="dlna-share-radio-card" id="dlnaShareResumeOption" hidden>
+            <input type="radio" name="dlnaShareStartMode" value="resume" />
+            <span class="dlna-share-radio-text">
+              <strong>Resume from saved progress</strong>
+              <span class="folder-hint" id="dlnaShareResumeLabel">00:00:00</span>
+            </span>
+          </label>
+          <label class="dlna-share-radio-card">
+            <input type="radio" name="dlnaShareStartMode" value="custom" />
+            <span class="dlna-share-radio-text">
+              <strong>Custom timestamp</strong>
+              <span class="folder-hint">Jump to a specific time (HH:MM:SS or seconds)</span>
+            </span>
+          </label>
+        </div>
+        <div class="dlna-share-custom-time" id="dlnaShareCustomTimePanel" hidden>
+          <input id="dlnaShareStartTimeInput" type="text" placeholder="00:00:00 (e.g. 01:23:45 or 90)" autocomplete="off" aria-label="Custom starting timestamp" />
+          <p class="folder-hint">Remuxes or transcodes via ffmpeg starting from this timestamp.</p>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-section-head">
+          <h4>4. TV Sharing Settings</h4>
+        </div>
+        <label class="field">
+          <span>Name shown on your TV</span>
+          <input id="dlnaShareNameInput" maxlength="64" required autocomplete="off" />
+        </label>
+        <label class="field settings-select-field">
+          <span>Auto-stop after idle</span>
+          <select id="dlnaShareIdleTimeoutSelect" class="settings-select">
+            <option value="15">15 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="60">60 minutes</option>
+            <option value="120">120 minutes</option>
+            <option value="0">Off</option>
+          </select>
+        </label>
+        <label class="settings-check-row">
+          <input id="dlnaShareSaveDefaultsCheck" type="checkbox" />
+          <span class="settings-check-text">
+            <strong>Save these as my default TV Sharing settings</strong>
+            <span class="folder-hint">Updates your global TV Sharing preferences for future shares.</span>
+          </span>
+        </label>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="dlnaShareCancelBtn" type="button">Cancel</button>
+      <button class="btn btn-primary" id="dlnaShareSubmitBtn" type="submit">Start Sharing to TV</button>
+    </div>
   </form>
 </dialog>
 

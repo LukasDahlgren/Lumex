@@ -17,6 +17,13 @@ import {
   type DlnaMediaProbe,
 } from "./dlna-transcode";
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
+import {
+  buildPlayerSandboxProfile,
+  canonicalizePath,
+  createSanitizedEnv,
+  wrapMacSandbox,
+} from "./sandbox";
+import { fetchPublicHttpsBuffer } from "./url-pipe";
 
 const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST", "SUBSCRIBE", "UNSUBSCRIBE"]);
 const ALLOWED_SUBTITLE_EXTS = new Set([".srt"]);
@@ -200,6 +207,9 @@ export interface DlnaMediaDisplay {
 
 const MAX_POSTER_CACHE_ENTRIES = 256;
 const MAX_POSTER_BYTES = 5 * 1024 * 1024;
+const MAX_PROBE_CACHE_ENTRIES = 256;
+const MAX_CONCURRENT_TRANSCODES = 2;
+const TRANSCODE_FIRST_BYTE_TIMEOUT_MS = 30_000;
 
 function escapeXmlText(value: string): string {
   return value
@@ -210,14 +220,22 @@ function escapeXmlText(value: string): string {
     .replaceAll("'", "&apos;");
 }
 
+const XML_ENTITY_MAP: Record<string, string> = {
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#34;": '"',
+  "&#x22;": '"',
+  "&apos;": "'",
+  "&#39;": "'",
+  "&#x27;": "'",
+  "&amp;": "&",
+};
+
 function unescapeXmlText(value: string): string {
-  return value
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&apos;", "'")
-    .replaceAll("&#39;", "'")
-    .replaceAll("&amp;", "&");
+  return value.replace(/&(?:lt|gt|quot|apos|amp|#34|#x22|#39|#x27);/gi, (entity) => {
+    return XML_ENTITY_MAP[entity.toLowerCase()] ?? entity;
+  });
 }
 
 function extractVideoRelPathFromRes(itemXml: string): string | null {
@@ -239,20 +257,24 @@ function extractVideoRelPathFromRes(itemXml: string): string | null {
   return null;
 }
 
+const LIVE_STREAM_DLNA_FEATURES = "DLNA.ORG_OP=10;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000";
+
 export function rewriteDidlLiteXml(
   didlXml: string,
   baseUrl: string,
   resolveMediaDisplay?: (relPath: string) => DlnaMediaDisplay | null,
+  isLiveStream?: (relPath: string) => boolean,
 ): string {
-  if (!resolveMediaDisplay) return didlXml;
+  if (!resolveMediaDisplay && !isLiveStream) return didlXml;
   return didlXml.replace(/<item\b[^>]*>[\s\S]*?<\/item>/gi, (itemXml) => {
     const relPath = extractVideoRelPathFromRes(itemXml);
     if (!relPath) return itemXml;
-    const display = resolveMediaDisplay(relPath);
-    if (!display) return itemXml;
+    const display = resolveMediaDisplay ? resolveMediaDisplay(relPath) : null;
+    const live = isLiveStream ? isLiveStream(relPath) : false;
+    if (!display && !live) return itemXml;
 
     let updated = itemXml;
-    if (display.title) {
+    if (display?.title) {
       const escapedTitle = escapeXmlText(display.title);
       if (/<dc:title\b[^>]*>[\s\S]*?<\/dc:title>/i.test(updated)) {
         updated = updated.replace(
@@ -262,11 +284,24 @@ export function rewriteDidlLiteXml(
       }
     }
 
-    if (display.posterUrl && /^https:\/\//i.test(display.posterUrl.trim())) {
+    if (display?.posterUrl && /^https:\/\//i.test(display.posterUrl.trim())) {
       const posterProxyUrl = `${baseUrl}/dlna-poster?path=${encodeURIComponent(relPath)}`;
       const artTag = `<upnp:albumArtURI>${escapeXmlText(posterProxyUrl)}</upnp:albumArtURI>`;
       updated = updated.replace(/<upnp:albumArtURI\b[^>]*>[\s\S]*?<\/upnp:albumArtURI>/gi, "");
       updated = updated.replace(/<\/item>$/i, `${artTag}</item>`);
+    }
+
+    if (live) {
+      updated = updated.replace(/<res\b([^>]*)>/gi, (_m, attrs: string) => {
+        const withoutSize = attrs.replace(/\s+size="[^"]*"/gi, "");
+        const withProtocol = /\sprotocolInfo="[^"]*"/i.test(withoutSize)
+          ? withoutSize.replace(
+              /protocolInfo="[^"]*"/i,
+              `protocolInfo="http-get:*:video/mp4:${LIVE_STREAM_DLNA_FEATURES}"`,
+            )
+          : `${withoutSize} protocolInfo="http-get:*:video/mp4:${LIVE_STREAM_DLNA_FEATURES}"`;
+        return `<res${withProtocol}>`;
+      });
     }
 
     return updated;
@@ -314,6 +349,7 @@ export class DlnaProxy {
   private activeStreams = 0;
   private readonly pendingMap = new Map<string, DlnaPendingDevice>();
   private readonly verifiedMediaPaths = new Set<string>();
+  private readonly mediaSizes = new Map<string, number>();
   private readonly inFlightPreflight = new Map<string, Promise<boolean>>();
   private readonly probeCache = new Map<string, DlnaMediaProbe | null>();
   private readonly inFlightProbes = new Map<string, Promise<DlnaMediaProbe | null>>();
@@ -555,6 +591,16 @@ export class DlnaProxy {
                 reject(new Error(`Upstream returned ${status}`));
                 return;
               }
+              const contentRange = String(upstreamRes.headers["content-range"] || "");
+              const totalMatch = /\/\s*(\d+)\s*$/.exec(contentRange);
+              const parsedTotal = totalMatch ? Number(totalMatch[1]) : Number(upstreamRes.headers["content-length"] || 0);
+              if (Number.isSafeInteger(parsedTotal) && parsedTotal > 0) {
+                if (this.mediaSizes.size >= MAX_PROBE_CACHE_ENTRIES) {
+                  const oldest = this.mediaSizes.keys().next().value;
+                  if (oldest) this.mediaSizes.delete(oldest);
+                }
+                this.mediaSizes.set(relPath, parsedTotal);
+              }
               const chunks: Buffer[] = [];
               let len = 0;
               upstreamRes.on("data", (chunk: Buffer) => {
@@ -683,7 +729,7 @@ export class DlnaProxy {
         }
         if (effectiveStartSec > 0) {
           this.policy.onActivity?.();
-          await this.serveFfmpegMedia(req, res, rawUrl, classified.relPath, { kind: "remux" });
+          await this.serveFfmpegMedia(req, res, rawUrl, classified.relPath, { kind: "remux", probe });
           return;
         }
       }
@@ -724,8 +770,9 @@ export class DlnaProxy {
     let cached = this.posterCache.get(posterUrl);
     if (!cached) {
       try {
-        const upstream = await fetch(posterUrl, {
-          signal: AbortSignal.timeout(6_000),
+        const upstream = await fetchPublicHttpsBuffer(posterUrl, {
+          maxBytes: MAX_POSTER_BYTES,
+          timeoutMs: 6_000,
           headers: { Accept: "image/*" },
         });
         if (!upstream.ok) {
@@ -739,19 +786,25 @@ export class DlnaProxy {
           res.end("Invalid poster content type");
           return;
         }
-        const arr = await upstream.arrayBuffer();
-        if (arr.byteLength === 0 || arr.byteLength > MAX_POSTER_BYTES) {
+        if (upstream.data.byteLength === 0 || upstream.data.byteLength > MAX_POSTER_BYTES) {
           res.writeHead(404, { "Content-Type": "text/plain" });
           res.end("Poster size out of bounds");
           return;
         }
-        cached = { contentType: rawType, data: Buffer.from(arr) };
+        cached = { contentType: rawType, data: upstream.data };
         if (this.posterCache.size >= MAX_POSTER_CACHE_ENTRIES) {
           const oldest = this.posterCache.keys().next().value;
           if (oldest) this.posterCache.delete(oldest);
         }
         this.posterCache.set(posterUrl, cached);
-      } catch {
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "";
+        if (message.includes("public IP") || message.includes("HTTPS URL") || message.includes("redirects")) {
+          diagnosticLog("app", `[DLNA] Blocked unsafe poster URL for ${relPath}: ${message}`);
+          res.writeHead(403, { "Content-Type": "text/plain" });
+          res.end("Forbidden: unsafe poster URL");
+          return;
+        }
         res.writeHead(502, { "Content-Type": "text/plain" });
         res.end("Poster fetch failed");
         return;
@@ -783,8 +836,15 @@ export class DlnaProxy {
     if (!ffprobe) return Promise.resolve(null);
 
     const upstreamUrl = `http://${this.upstreamHost}:${this.upstreamPort}${rawUrl}`;
-    const task = probeDlnaMedia(ffprobe, upstreamUrl)
+    const task = probeDlnaMedia(ffprobe, upstreamUrl, 15_000, {
+      filename: relPath,
+      fileSizeBytes: this.mediaSizes.get(relPath),
+    })
       .then((probe) => {
+        if (this.probeCache.size >= MAX_PROBE_CACHE_ENTRIES) {
+          const oldest = this.probeCache.keys().next().value;
+          if (oldest) this.probeCache.delete(oldest);
+        }
         this.probeCache.set(relPath, probe);
         return probe;
       })
@@ -800,14 +860,14 @@ export class DlnaProxy {
     res: http.ServerResponse,
     rawUrl: string,
     relPath: string,
-    mode: { kind: "transcode"; probe: DlnaMediaProbe } | { kind: "remux" },
+    mode: { kind: "transcode"; probe: DlnaMediaProbe } | { kind: "remux"; probe?: DlnaMediaProbe | null },
   ): Promise<void> {
     const method = (req.method || "GET").toUpperCase();
     const dlnaHeaders: http.OutgoingHttpHeaders = {
-      "Content-Type": "video/x-matroska",
+      "Content-Type": "video/mp4",
       "Accept-Ranges": "none",
       "transferMode.dlna.org": "Streaming",
-      "contentFeatures.dlna.org": "DLNA.ORG_OP=10;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000",
+      "contentFeatures.dlna.org": LIVE_STREAM_DLNA_FEATURES,
     };
 
     if (method === "HEAD") {
@@ -820,6 +880,12 @@ export class DlnaProxy {
     if (!ffmpeg) {
       res.writeHead(502, { "Content-Type": "text/plain" });
       res.end("ffmpeg unavailable");
+      return;
+    }
+
+    if (this.activeTranscodes.size >= MAX_CONCURRENT_TRANSCODES) {
+      res.writeHead(503, { "Content-Type": "text/plain", "Retry-After": "5" });
+      res.end("Too many active DLNA transcode streams");
       return;
     }
 
@@ -843,18 +909,59 @@ export class DlnaProxy {
         `[DLNA] Transcoding ${relPath} (${mode.probe.bitrateMbps.toFixed(1)} Mbps -> <=${this.maxBitrateMbps} Mbps via ${encoder}, start=${startSec.toFixed(1)}s)`,
       );
     } else {
-      args = buildDlnaRemuxSeekArgs({ upstreamUrl, startSec });
+      args = buildDlnaRemuxSeekArgs({ upstreamUrl, startSec, probe: mode.probe });
       diagnosticLog(
         "app",
         `[DLNA] Remuxing ${relPath} from timepoint start=${startSec.toFixed(1)}s`,
       );
     }
 
-    const proc = spawn(ffmpeg, args, {
+    if (this.activeTranscodes.size >= MAX_CONCURRENT_TRANSCODES) {
+      res.writeHead(503, { "Content-Type": "text/plain", "Retry-After": "5" });
+      res.end("Too many active DLNA transcode streams");
+      return;
+    }
+
+    const binDir = path.isAbsolute(ffmpeg) ? path.dirname(canonicalizePath(ffmpeg)) : undefined;
+    const sanitizedEnv = createSanitizedEnv(binDir ? { extraPathDirs: [binDir] } : {});
+    const launch =
+      process.platform === "darwin"
+        ? wrapMacSandbox(
+            ffmpeg,
+            args,
+            buildPlayerSandboxProfile({
+              allowLoopbackTcp: true,
+              loopbackPort: this.upstreamPort,
+              readOnlyDirs: binDir ? [binDir] : [],
+            }),
+          )
+        : { command: ffmpeg, args };
+
+    const proc = spawn(launch.command, launch.args, {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+      env: sanitizedEnv,
     });
     this.activeTranscodes.add(proc);
+
+    let firstByteTimer: NodeJS.Timeout | null = setTimeout(() => {
+      firstByteTimer = null;
+      if (!headersSent && !proc.killed) {
+        diagnosticLog("app", `[DLNA] Transcode startup timed out for ${relPath}`);
+        try {
+          proc.kill();
+        } catch {
+          // Ignore kill errors
+        }
+      }
+    }, TRANSCODE_FIRST_BYTE_TIMEOUT_MS);
+    firstByteTimer.unref();
+    const clearFirstByteTimer = () => {
+      if (firstByteTimer) {
+        clearTimeout(firstByteTimer);
+        firstByteTimer = null;
+      }
+    };
 
     let streamTracked = false;
     const markStart = () => {
@@ -864,6 +971,7 @@ export class DlnaProxy {
       this.policy.onActiveStreamsChange?.(this.activeStreams);
     };
     const markEnd = () => {
+      clearFirstByteTimer();
       this.activeTranscodes.delete(proc);
       if (!streamTracked) return;
       streamTracked = false;
@@ -880,6 +988,7 @@ export class DlnaProxy {
     const ensureHeaders = () => {
       if (headersSent) return;
       headersSent = true;
+      clearFirstByteTimer();
       markStart();
       if (!res.headersSent) {
         res.writeHead(200, dlnaHeaders);
@@ -1003,11 +1112,17 @@ export class DlnaProxy {
               .replaceAll(`${this.upstreamHost}:${this.upstreamPort}`, `${this.bindHost}:${this.boundPort}`)
               .replaceAll(`127.0.0.1:${this.upstreamPort}`, `${this.bindHost}:${this.boundPort}`)
               .replaceAll(`localhost:${this.upstreamPort}`, `${this.bindHost}:${this.boundPort}`);
-            if (this.resolveMediaDisplay && rewritten.includes("&lt;DIDL-Lite")) {
+            if (
+              (this.resolveMediaDisplay || this.ffmpegBin) &&
+              rewritten.includes("&lt;DIDL-Lite")
+            ) {
               const baseUrl = `http://${this.bindHost}:${this.boundPort}`;
+              const isLiveStream = this.ffmpegBin
+                ? (relPath: string) => this.getEffectiveStartSeconds(relPath) > 0
+                : undefined;
               rewritten = rewritten.replace(/<Result>([\s\S]*?)<\/Result>/gi, (_m, inner: string) => {
                 const unescaped = unescapeXmlText(inner);
-                const updatedDidl = rewriteDidlLiteXml(unescaped, baseUrl, this.resolveMediaDisplay);
+                const updatedDidl = rewriteDidlLiteXml(unescaped, baseUrl, this.resolveMediaDisplay, isLiveStream);
                 return `<Result>${escapeXmlText(updatedDidl)}</Result>`;
               });
             }

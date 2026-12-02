@@ -311,6 +311,21 @@ export function startDlnaServer(
       ? opts.resumeFromProgress
       : Boolean(settings.resumeFromProgress);
 
+  let targetIp: string | undefined;
+  if (typeof opts.targetIp === "string" && opts.targetIp.trim()) {
+    const normalizedTarget = normalizeClientIp(opts.targetIp.trim());
+    if (!normalizedTarget || normalizedTarget === "127.0.0.1") {
+      publishState({
+        status: "stopped",
+        name,
+        error: "Invalid target TV IP address.",
+        stopReason: "error",
+      }, onState);
+      return;
+    }
+    targetIp = normalizedTarget;
+  }
+
   let mode: DlnaShareMode = "all";
   let singleMoviePath: string | undefined;
   let singleMovieTitle: string | undefined;
@@ -420,6 +435,7 @@ export function startDlnaServer(
     maxBitrateMbps,
     startAtSeconds,
     resumeFromProgress,
+    targetIp,
   }, onState);
 
   void (async () => {
@@ -493,9 +509,11 @@ export function startDlnaServer(
               return prev.positionSec;
             },
             policy: {
-              isRequireApproval: () => state.requireApproval ?? readStoreDlnaSettings().requireApproval,
+              isRequireApproval: () => Boolean(targetIp) || (state.requireApproval ?? readStoreDlnaSettings().requireApproval),
               isAllowedIp: (ip) =>
-                sessionAllowedIps.has(ip) || readStoreDlnaSettings().allowedIps.some((d) => d.ip === ip),
+                targetIp
+                  ? ip === targetIp
+                  : sessionAllowedIps.has(ip) || readStoreDlnaSettings().allowedIps.some((d) => d.ip === ip),
               isBlockedIp: (ip) => readStoreDlnaSettings().blockedIps.some((d) => d.ip === ip),
               onPendingDevice: () => {
                 publishState({}, onState);
@@ -591,6 +609,7 @@ export function startDlnaServer(
           status: "stopped",
           error: failure,
           port: undefined,
+          targetIp: undefined,
           stopReason: reason,
         }, onState);
       });
@@ -602,6 +621,7 @@ export function startDlnaServer(
       publishState({
         status: "stopped",
         error: (err as Error).message || "Failed to start TV Sharing.",
+        targetIp: undefined,
         stopReason: "error",
       }, onState);
     }
@@ -624,7 +644,7 @@ export function stopDlnaServer(onState?: (state: DlnaState) => void, reason: Dln
   } else {
     cleanupFilesFromTemp();
     sessionAllowedIps.clear();
-    publishState({ status: "stopped", port: undefined, stopReason: reason }, onState);
+    publishState({ status: "stopped", port: undefined, targetIp: undefined, stopReason: reason }, onState);
     return;
   }
   publishState({ status: "stopping", stopReason: reason }, onState);

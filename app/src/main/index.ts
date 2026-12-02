@@ -32,10 +32,11 @@ interface WindowState {
   isMaximized?: boolean;
 }
 
-const DEFAULT_WIDTH = 1280;
-const DEFAULT_HEIGHT = 860;
+const DEFAULT_WIDTH = 1380;
+const DEFAULT_HEIGHT = 920;
 const MIN_WIDTH = 860;
 const MIN_HEIGHT = 600;
+const DEFAULT_ZOOM_FACTOR = 0.92;
 
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
@@ -392,7 +393,16 @@ function buildApplicationMenu(): Menu {
         { role: "forceReload" },
         { role: "toggleDevTools" },
         { type: "separator" },
-        { role: "resetZoom" },
+        {
+          label: "Actual Size",
+          accelerator: "CmdOrCtrl+0",
+          click: (_item, focusedWindow) => {
+            if (!(focusedWindow instanceof BrowserWindow)) return;
+            focusedWindow.webContents.setZoomFactor(
+              focusedWindow === mainWindow ? DEFAULT_ZOOM_FACTOR : 1,
+            );
+          },
+        },
         { role: "zoomIn" },
         { role: "zoomOut" },
         { type: "separator" },
@@ -516,6 +526,7 @@ function createMainWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      zoomFactor: DEFAULT_ZOOM_FACTOR,
     },
   });
 

@@ -624,6 +624,8 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
   assert.ok(nvencArgs.includes("main10") && nvencArgs.includes("p010le"));
   assert.ok(nvencArgs.includes("50M") && nvencArgs.includes("100M"));
   assert.ok(nvencArgs.includes("ac3") && nvencArgs.includes("640k"));
+  assert.ok(nvencArgs.includes("-f") && nvencArgs.includes("mp4"));
+  assert.ok(nvencArgs.includes("frag_keyframe+empty_moov+default_base_moof+delay_moov"));
 
   const copyAudioArgs = buildDlnaTranscodeArgs({
     upstreamUrl: "http://127.0.0.1:9999/Movie.mkv",
@@ -640,7 +642,17 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
   });
   assert.ok(remuxArgs.includes("-ss") && remuxArgs.includes("3661.500"));
   assert.ok(remuxArgs.includes("-c") && remuxArgs.includes("copy"));
-  assert.ok(remuxArgs.includes("-f") && remuxArgs.includes("matroska"));
+  assert.ok(remuxArgs.includes("-f") && remuxArgs.includes("mp4"));
+  assert.ok(remuxArgs.includes("frag_keyframe+empty_moov+default_base_moof+delay_moov"));
+
+  const truehdRemuxArgs = buildDlnaRemuxSeekArgs({
+    upstreamUrl: "http://127.0.0.1:9999/Movie.mkv",
+    startSec: 120,
+    probe: highProbe,
+  });
+  assert.ok(truehdRemuxArgs.includes("-c:v") && truehdRemuxArgs.includes("copy"));
+  assert.ok(truehdRemuxArgs.includes("-c:a") && truehdRemuxArgs.includes("ac3"));
+  assert.ok(truehdRemuxArgs.includes("-f") && truehdRemuxArgs.includes("mp4"));
 
   const ffmpegBin = cfg.findFfmpeg();
   if (ffmpegBin) {
@@ -678,11 +690,23 @@ test("DlnaProxy rewrites DIDL-Lite titles and injects /dlna-poster albumArtURI w
     ),
   );
 
+  const liveDidl = rewriteDidlLiteXml(
+    didl.replace("<res ", '<res size="33251567407" '),
+    "http://192.168.1.10:7879",
+    undefined,
+    (relPath) => relPath === "Movies/Test.Movie.2024.2160p.WEB-DL.mkv",
+  );
+  assert.ok(liveDidl.includes("http-get:*:video/mp4:DLNA.ORG_OP=10;DLNA.ORG_CI=1;"));
+  assert.ok(!liveDidl.includes('size="33251567407"'));
+
   // End-to-end Browse SOAP response rewriting & /dlna-poster scope enforcement
+  // Escape using Go encoding/xml conventions (&#34; for quotes, &#39; for apostrophes)
   const escapedDidl = didl
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&#34;")
+    .replaceAll("'", "&#39;");
   const soapBody = `<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:BrowseResponse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1"><Result>${escapedDidl}</Result></u:BrowseResponse></s:Body></s:Envelope>`;
 
   const upstream = http.createServer((req, res) => {
@@ -719,6 +743,9 @@ test("DlnaProxy rewrites DIDL-Lite titles and injects /dlna-poster albumArtURI w
   assert.equal(ctlRes.status, 200);
   const ctlText = ctlRes.body.toString("utf8");
   assert.ok(ctlText.includes("&lt;dc:title&gt;Test Movie (2024)&lt;/dc:title&gt;"));
+  assert.ok(!ctlText.includes("&amp;#34;"), "DIDL-Lite quotes must not be double-escaped");
+  assert.ok(!ctlText.includes("&amp;#39;"), "DIDL-Lite apostrophes must not be double-escaped");
+  assert.ok(ctlText.includes("xmlns=&quot;urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/&quot;"));
 
   const blockedPoster = await sendHttp({ port: proxyPort, reqPath: "/dlna-poster?path=Movies/Other.mkv" });
   assert.equal(blockedPoster.status, 403);
@@ -728,4 +755,194 @@ test("DlnaProxy rewrites DIDL-Lite titles and injects /dlna-poster albumArtURI w
     reqPath: "/dlna-poster?path=Movies/Test.Movie.2024.2160p.WEB-DL.mkv",
   });
   assert.equal(missingPoster.status, 404);
+});
+
+test("DLNA transcode enforces protocol whitelist, loopback URLs, stripped env, concurrency cap, and poster SSRF blocking", async (t) => {
+  const {
+    buildDlnaTranscodeArgs,
+    buildDlnaRemuxSeekArgs,
+    probeDlnaMedia,
+  } = require(path.join(dist, "main/dlna-transcode.js"));
+
+  const sampleProbe = {
+    durationSec: 120,
+    bitrateMbps: 78,
+    videoCodec: "hevc",
+    is10Bit: true,
+    audioCodec: "ac3",
+    audioChannels: 6,
+  };
+
+  // 1. Protocol whitelist, metadata stripping, and loopback-only URL validation
+  const txArgs = buildDlnaTranscodeArgs({
+    upstreamUrl: "http://127.0.0.1:9999/r/Movie.mkv",
+    maxBitrateMbps: 50,
+    encoder: "libx265",
+    probe: sampleProbe,
+    startSec: 10,
+  });
+  assert.equal(txArgs[txArgs.indexOf("-protocol_whitelist") + 1], "http,tcp,pipe");
+  assert.equal(txArgs[txArgs.indexOf("-map_metadata") + 1], "-1");
+
+  const rmArgs = buildDlnaRemuxSeekArgs({
+    upstreamUrl: "http://127.0.0.1:9999/r/Movie.mkv",
+    startSec: 10,
+  });
+  assert.equal(rmArgs[rmArgs.indexOf("-protocol_whitelist") + 1], "http,tcp,pipe");
+  assert.equal(rmArgs[rmArgs.indexOf("-map_metadata") + 1], "-1");
+
+  for (const badUrl of [
+    "https://evil.example/movie.mkv",
+    "http://192.168.1.50:8080/movie.mkv",
+    "file:///C:/Users/secret.mkv",
+  ]) {
+    assert.throws(() =>
+      buildDlnaTranscodeArgs({
+        upstreamUrl: badUrl,
+        maxBitrateMbps: 50,
+        encoder: "libx265",
+        probe: sampleProbe,
+      }),
+    );
+    assert.throws(() => buildDlnaRemuxSeekArgs({ upstreamUrl: badUrl, startSec: 5 }));
+    assert.equal(await probeDlnaMedia("/nonexistent/ffprobe", badUrl), null);
+  }
+
+  // 2. /dlna-poster blocks SSRF targets (loopback, RFC1918, link-local metadata, credentials)
+  const upstream = http.createServer((req, res) => {
+    if (req.url === "/r/Movies/Movie.mkv") {
+      const buf = makeValidMkvBuffer();
+      res.writeHead(206, {
+        "Content-Type": "video/x-matroska",
+        "Content-Range": `bytes 0-${buf.length - 1}/${buf.length}`,
+        "Content-Length": String(buf.length),
+      });
+      res.end(buf);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const upstreamPort = upstream.address().port;
+  t.after(() => upstream.close());
+
+  let activePosterUrl = "https://127.0.0.1:443/poster.jpg";
+  const posterProxy = new DlnaProxy({
+    bindHost: "127.0.0.1",
+    preferredPort: 0,
+    upstreamPort,
+    disableSsdp: true,
+    resolveMediaDisplay: () => ({ title: "Movie", posterUrl: activePosterUrl }),
+    policy: {
+      isRequireApproval: () => false,
+      isAllowedIp: () => true,
+      isBlockedIp: () => false,
+      onPendingDevice: () => {},
+    },
+  });
+  const posterProxyPort = await posterProxy.start();
+  t.after(() => posterProxy.stop());
+
+  for (const unsafePoster of [
+    "https://127.0.0.1:443/poster.jpg",
+    "https://169.254.169.254/latest/meta-data",
+    "https://192.168.1.1/poster.jpg",
+    "https://user:pass@image.tmdb.org/t/p/w342/a.jpg",
+  ]) {
+    activePosterUrl = unsafePoster;
+    const r = await sendHttp({ port: posterProxyPort, reqPath: "/dlna-poster?path=Movies/Movie.mkv" });
+    assert.equal(r.status, 403, `Expected 403 for unsafe poster URL ${unsafePoster}, got ${r.status}`);
+  }
+
+  // 3. Stripped child env & concurrency cap (503 on 3rd concurrent ffmpeg stream)
+  const cp = require("node:child_process");
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const origSpawn = cp.spawn;
+  const origToken = process.env.GWATCH_SYNC_TOKEN;
+  const origTmdb = process.env.TMDB_API_KEY;
+  process.env.GWATCH_SYNC_TOKEN = "super-secret-sync-token";
+  process.env.TMDB_API_KEY = "super-secret-tmdb-key";
+
+  const spawnedEnvs = [];
+  const liveChildren = [];
+  cp.spawn = (_cmd, _args, options) => {
+    spawnedEnvs.push(options?.env || {});
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = () => {
+      if (child.killed) return true;
+      child.killed = true;
+      setImmediate(() => {
+        child.stdout.end();
+        child.stderr.end();
+        child.emit("close", 0);
+      });
+      return true;
+    };
+    liveChildren.push(child);
+    setImmediate(() => child.stdout.write(Buffer.from("ftypmp42")));
+    return child;
+  };
+
+  t.after(() => {
+    cp.spawn = origSpawn;
+    if (origToken === undefined) delete process.env.GWATCH_SYNC_TOKEN;
+    else process.env.GWATCH_SYNC_TOKEN = origToken;
+    if (origTmdb === undefined) delete process.env.TMDB_API_KEY;
+    else process.env.TMDB_API_KEY = origTmdb;
+    for (const c of liveChildren) c.kill();
+  });
+
+  const txProxy = new DlnaProxy({
+    bindHost: "127.0.0.1",
+    preferredPort: 0,
+    upstreamPort,
+    disableSsdp: true,
+    startAtSeconds: 60,
+    ffmpegBin: "/fake/ffmpeg",
+    policy: {
+      isRequireApproval: () => false,
+      isAllowedIp: () => true,
+      isBlockedIp: () => false,
+      onPendingDevice: () => {},
+    },
+  });
+  const txPort = await txProxy.start();
+  t.after(() => txProxy.stop());
+
+  const openStreamingReq = () =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: txPort,
+          path: "/r/Movies/Movie.mkv",
+          method: "GET",
+          headers: { Host: `127.0.0.1:${txPort}` },
+        },
+        (res) => resolve({ req, res }),
+      );
+      req.on("error", reject);
+      req.end();
+    });
+
+  const s1 = await openStreamingReq();
+  const s2 = await openStreamingReq();
+  assert.equal(s1.res.statusCode, 200);
+  assert.equal(s2.res.statusCode, 200);
+  assert.equal(spawnedEnvs.length, 2);
+  for (const env of spawnedEnvs) {
+    assert.equal(env.GWATCH_SYNC_TOKEN, undefined, "GWATCH_SYNC_TOKEN must be stripped from ffmpeg env");
+    assert.equal(env.TMDB_API_KEY, undefined, "TMDB_API_KEY must be stripped from ffmpeg env");
+  }
+
+  const s3 = await sendHttp({ port: txPort, reqPath: "/r/Movies/Movie.mkv" });
+  assert.equal(s3.status, 503, "3rd concurrent transcode must be rejected with 503");
+
+  s1.req.destroy();
+  s2.req.destroy();
+  for (const c of liveChildren) c.kill();
 });

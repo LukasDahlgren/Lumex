@@ -333,7 +333,7 @@ test("rclone child process env strips GWATCH_SYNC_TOKEN, TMDB_API_KEY, and GWATC
     "./drive-trace": { traceDrive() {}, isDriveTraceEnabled: () => false },
     "./diagnostic-log": { diagnosticLog() {} },
     "./playback-trace": { tracePlayback() {} },
-    "./store": {},
+    "./store": { getPlaybackCacheLimitGiB: () => 0 },
   });
   await rcloneMod.verifyRemoteFile("Movie.mkv");
   assert.equal(rcloneRunEnvs.length, 1);

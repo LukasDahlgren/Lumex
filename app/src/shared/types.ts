@@ -432,6 +432,7 @@ export interface DlnaStartOptions {
   maxBitrateMbps?: number;
   startAtSeconds?: number;
   resumeFromProgress?: boolean;
+  targetIp?: string;
 }
 
 export interface DlnaState {
@@ -452,6 +453,7 @@ export interface DlnaState {
   maxBitrateMbps?: number;
   startAtSeconds?: number;
   resumeFromProgress?: boolean;
+  targetIp?: string;
   activeStreams?: number;
   stopReason?: DlnaStopReason;
 }

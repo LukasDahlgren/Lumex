@@ -29,6 +29,7 @@ const ICONS = {
   unarchive: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M12 17v-5"/><path d="m9.5 14.5 2.5-2.5 2.5 2.5"/></svg>`,
   trash: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`,
   check: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`,
+  eye: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
   info: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>`,
   folder: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`,
   film: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/></svg>`,
@@ -123,8 +124,8 @@ async function refreshCloudState(reload = false) {
       : state.sync.pending ? `${state.sync.connected ? "Syncing" : "Offline"} · ${state.sync.pending} pending`
       : state.sync.connected ? "Cloud synced" : "Cloud offline";
     status.title = state.sync.error || (state.sync.lastSyncAt ? `Last cloud sync: ${formatDate(state.sync.lastSyncAt)}` : "Sync shared state across devices");
-    if (reload) await loadLibrary(false);
-    else { renderFilters(); renderMovies(); }
+    if (reload) await loadLibrary(false, { keepContextMenu: true });
+    else { renderFilters(); renderMovies({ keepContextMenu: true }); }
   } catch { /* Cached library remains usable offline. */ }
 }
 
@@ -345,7 +346,7 @@ function renderFolders() {
   const chip = (id, name, count) => `<button class="chip ${activeFolder === id ? "active" : ""}" type="button" data-folder-id="${escapeHtml(id || "")}" aria-pressed="${activeFolder === id}" title="${escapeHtml(name)}">${id ? ICONS.folder : ICONS.film}<span class="folder-chip-name">${escapeHtml(name)}</span><span class="chip-count">${count}</span></button>`;
   $("folderNav").innerHTML = chip(null, "All movies", allMovies.length) + sortedFolders().map(([id, folder]) =>
     chip(id, folder.name, folder.paths.filter((p) => knownPaths.has(p)).length)).join("") +
-    `<button class="btn folder-new-btn" type="button" data-new-folder>+ New folder</button>`;
+    `<button class="chip folder-new-btn" type="button" data-new-folder>+ New folder</button>`;
   $("folderToolbar").hidden = !activeFolder;
   $("activeFolderName").textContent = activeFolder ? movieFolders[activeFolder].name : "";
 }
@@ -730,7 +731,7 @@ function movieLocation(movie) {
 
 function renderCleanedPosterBadge(m) {
   if (!isMovieCleaned(m)) return "";
-  return `<span class="card-cleaned-mark" title="Cleaned for TV/DLNA" aria-label="Cleaned for TV/DLNA"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg></span>`;
+  return `<span class="card-cleaned-mark" title="Cleaned for TV/DLNA" aria-label="Cleaned for TV/DLNA"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>`;
 }
 
 function renderWatchedPosterBadge(m) {
@@ -932,8 +933,16 @@ async function toggleMovieWatched(movie, btn) {
     const result = await gwatch.setMovieWatched(movie.path, watched);
     if (!result.ok) throw new Error(result.error || "Could not save watched status");
     movie.progress = result.progress;
+    const inContextMenu = Boolean(btn && movieContextMenu?.contains(btn));
+    if (inContextMenu) {
+      const label = watched ? "Mark as not watched" : "Mark as watched";
+      btn.classList.toggle("is-watched", watched);
+      btn.setAttribute("aria-pressed", watched ? "true" : "false");
+      btn.title = label;
+      btn.setAttribute("aria-label", label);
+    }
     renderFilters();
-    renderMovies();
+    renderMovies({ keepContextMenu: inContextMenu });
     showToast(watched ? "Marked as watched" : "Marked as not watched", "ok");
   } catch (err) { showToast(err.message || "Could not save watched status", "err"); }
   finally { if (btn) btn.disabled = false; }
@@ -980,19 +989,20 @@ function openMovieContextMenu(item, x, y) {
     el.classList.toggle("selected", el === item);
   });
   movieContextTarget = item;
+  const moviePath = movie.path;
   const local = isLocalMovie(movie);
-  const isTvPicked = !local && Array.isArray(dlnaSettings.selectedPaths) && dlnaSettings.selectedPaths.includes(movie.path);
-  const actions = [
+  const isWatched = Boolean(movie.progress?.watched);
+  const watchedLabel = isWatched ? "Mark as not watched" : "Mark as watched";
+  const quickActions = [
     ["folders", ICONS.folder, "Manage folders"],
-    ["watched", ICONS.check, movie.progress?.watched ? "Mark as not watched" : "Mark as watched"],
+    ["watched", ICONS.eye, watchedLabel],
+    ...(!local ? [["share-tv", ICONS.tv, "Share to TV"]] : []),
+    ["copy", ICONS.copy, local ? "Copy local file path" : "Copy stream URL"],
+  ];
+  const actions = [
     ...(hasResumeTimestamp(movie) ? [["reset-progress", ICONS.reset, "Reset timestamp"]] : []),
-    ...(!local ? [
-      ["share-tv", ICONS.tv, "Share to TV"],
-      ["toggle-tv-pick", ICONS.tv, isTvPicked ? "Remove from TV picks" : "Add to TV picks"],
-    ] : []),
     ...(!local && !isMovieMissing(movie) && !isMovieCleaned(movie) ? [["clean", ICONS.shield, "Clean movie (for TV/DLNA)"]] : []),
     ["edit", ICONS.edit, "Edit movie"],
-    ["copy", ICONS.copy, local ? "Copy local file path" : "Copy stream URL"],
     ["details", ICONS.info, "File details"],
     ["archive", movie.archived ? ICONS.unarchive : ICONS.archive, movie.archived ? "Restore from archive" : "Archive"],
     ["delete", ICONS.trash, local ? "Remove local movie" : "Delete from Google Drive"],
@@ -1002,15 +1012,28 @@ function openMovieContextMenu(item, x, y) {
   menu.className = "movie-context-menu";
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", `Actions for ${movie._parsed.title}`);
-  menu.innerHTML = actions.map(([action, icon, label]) => `
-    <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-item ${action === "delete" || action === "remove-cache" ? "danger" : ""}">${icon}<span>${label}</span></button>
-  `).join("");
+  menu.innerHTML = `
+    <div class="movie-menu-quick" role="group" aria-label="Quick actions">
+      ${quickActions.map(([action, icon, label]) => `
+        <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-quick-btn${action === "watched" && isWatched ? " is-watched" : ""}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"${action === "watched" ? ` aria-pressed="${isWatched}"` : ""}>${icon}</button>
+      `).join("")}
+    </div>
+    <div class="movie-menu-divider" role="separator"></div>
+    ${actions.map(([action, icon, label]) => `
+      <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-item ${action === "delete" || action === "remove-cache" ? "danger" : ""}">${icon}<span>${label}</span></button>
+    `).join("")}
+  `;
   menu.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-context-action]");
     if (!btn) return;
     const action = btn.dataset.contextAction;
+    const currentMovie = allMovies.find((m) => m.path === moviePath) || movie;
+    if (action === "watched") {
+      runMovieAction(action, currentMovie, btn);
+      return;
+    }
     closeMovieContextMenu(true);
-    runMovieAction(action, movie);
+    runMovieAction(action, currentMovie);
   });
   menu.addEventListener("contextmenu", (e) => e.preventDefault());
   document.body.appendChild(menu);
@@ -1080,8 +1103,9 @@ document.addEventListener("keydown", (e) => {
   }
 }, true);
 
-function renderMovies() {
-  closeMovieContextMenu();
+function renderMovies(opts = {}) {
+  const keepContextMenu = Boolean(opts.keepContextMenu && movieContextMenu);
+  if (!keepContextMenu) closeMovieContextMenu();
   renderFolders();
   queueMicrotask(updatePlaybackIndicators);
   const list = $("movieList");
@@ -1092,6 +1116,7 @@ function renderMovies() {
   if (selectedIdx >= filtered.length) selectedIdx = filtered.length - 1;
 
   if (!filtered.length) {
+    if (keepContextMenu) movieContextTarget = null;
     const hasSearch = Boolean($("searchInput").value.trim());
     const isFiltered = hasSearch || activeFilter !== "all";
     const scoped = folderMovies();
@@ -1250,6 +1275,12 @@ function renderMovies() {
         </div>
       </div>`;
   }).join("");
+  if (keepContextMenu) {
+    movieContextTarget = selectedIdx >= 0
+      ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
+      : null;
+    if (movieContextTarget) movieContextTarget.classList.add("selected");
+  }
 }
 
 /* Add Drawer: Direct URL, local library, and Drive uploads */
@@ -1673,7 +1704,7 @@ async function refreshCachedSpace(force = false) {
   } catch {}
 }
 
-async function loadLibrary(refresh = false) {
+async function loadLibrary(refresh = false, opts = {}) {
   const refreshBtn = $("refreshBtn");
   refreshBtn.classList.add("spin");
   refreshBtn.disabled = true;
@@ -1710,7 +1741,7 @@ async function loadLibrary(refresh = false) {
     updateEndpointFooter();
 
     renderFilters();
-    renderMovies();
+    renderMovies({ keepContextMenu: Boolean(opts.keepContextMenu) });
 
     if (!driveSpace) {
       refreshCachedSpace(false);
@@ -2025,6 +2056,7 @@ async function playMovie(movie, btnEl) {
 }
 
 async function copyUrl(movie, btnEl) {
+  const moviePath = movie.path;
   const local = isLocalMovie(movie);
   let url = "";
   if (!local) {
@@ -3315,7 +3347,12 @@ const dlnaSelectedMoviesList = $("dlnaSelectedMoviesList");
 const dlnaPickedCount = $("dlnaPickedCount");
 const dlnaClearPickedBtn = $("dlnaClearPickedBtn");
 const dlnaIdleTimeoutSelect = $("dlnaIdleTimeoutSelect");
-const dlnaMaxBitrateSelect = $("dlnaMaxBitrateSelect");
+const dlnaMaxBitrateSlider = $("dlnaMaxBitrateSlider");
+const dlnaMaxBitrateValue = $("dlnaMaxBitrateValue");
+const dlnaMaxBitrateHint = $("dlnaMaxBitrateHint");
+const DLNA_BITRATE_MIN_MBPS = 8;
+const DLNA_BITRATE_MAX_MBPS = 200;
+const DLNA_BITRATE_ORIGINAL_SLIDER_VALUE = 201;
 const dlnaStartTimeInput = $("dlnaStartTimeInput");
 const dlnaResumeProgressCheck = $("dlnaResumeProgressCheck");
 const dlnaAllowedList = $("dlnaAllowedList");
@@ -3395,6 +3432,38 @@ function formatDlnaStartTimeInput(seconds) {
   const pad = (n) => String(n).padStart(2, "0");
   const secPart = frac > 0 ? `${pad(s)}.${String(frac).slice(2)}` : pad(s);
   return `${pad(h)}:${pad(m)}:${secPart}`;
+}
+
+function dlnaBitrateSliderToMbps(rawSliderValue) {
+  const n = Math.trunc(Number(rawSliderValue));
+  if (!Number.isFinite(n)) return 50;
+  if (n >= DLNA_BITRATE_ORIGINAL_SLIDER_VALUE) return 0;
+  return Math.max(DLNA_BITRATE_MIN_MBPS, Math.min(DLNA_BITRATE_MAX_MBPS, n));
+}
+
+function renderDlnaMaxBitrateReadout(mbps, valueEl = dlnaMaxBitrateValue, hintEl = dlnaMaxBitrateHint) {
+  if (valueEl) {
+    valueEl.textContent = mbps <= 0 ? "Original (Direct Play)" : `${mbps} Mbps`;
+  }
+  if (hintEl) {
+    hintEl.textContent = mbps <= 0
+      ? "Streams the original file without bitrate-based transcoding."
+      : `Transcodes videos above ${mbps} Mbps to fit TV bandwidth.`;
+  }
+}
+
+function setDlnaMaxBitrateSlider(
+  rawMbps,
+  sliderEl = dlnaMaxBitrateSlider,
+  valueEl = dlnaMaxBitrateValue,
+  hintEl = dlnaMaxBitrateHint,
+) {
+  const n = rawMbps === undefined || rawMbps === null ? 50 : Math.trunc(Number(rawMbps));
+  const mbps = !Number.isFinite(n) ? 50 : n <= 0 ? 0 : Math.max(DLNA_BITRATE_MIN_MBPS, Math.min(DLNA_BITRATE_MAX_MBPS, n));
+  if (sliderEl) {
+    sliderEl.value = String(mbps <= 0 ? DLNA_BITRATE_ORIGINAL_SLIDER_VALUE : mbps);
+  }
+  renderDlnaMaxBitrateReadout(mbps, valueEl, hintEl);
 }
 
 function normalizeDlnaSettings(raw) {
@@ -3724,33 +3793,339 @@ function renderDlnaPickedMoviesList() {
   }
 }
 
+const dlnaShareDialog = $("dlnaShareDialog");
+const dlnaShareForm = $("dlnaShareForm");
+const dlnaShareMovieTitle = $("dlnaShareMovieTitle");
+const dlnaShareMovieBadge = $("dlnaShareMovieBadge");
+const dlnaShareTargetList = $("dlnaShareTargetList");
+const dlnaShareCustomIpPanel = $("dlnaShareCustomIpPanel");
+const dlnaShareCustomIpInput = $("dlnaShareCustomIpInput");
+const dlnaShareCustomLabelInput = $("dlnaShareCustomLabelInput");
+const dlnaShareRememberIpCheck = $("dlnaShareRememberIpCheck");
+const dlnaShareIpError = $("dlnaShareIpError");
+const dlnaShareBitrateSlider = $("dlnaShareBitrateSlider");
+const dlnaShareBitrateValue = $("dlnaShareBitrateValue");
+const dlnaShareBitrateHint = $("dlnaShareBitrateHint");
+const dlnaShareResumeOption = $("dlnaShareResumeOption");
+const dlnaShareResumeLabel = $("dlnaShareResumeLabel");
+const dlnaShareCustomTimePanel = $("dlnaShareCustomTimePanel");
+const dlnaShareStartTimeInput = $("dlnaShareStartTimeInput");
+const dlnaShareNameInput = $("dlnaShareNameInput");
+const dlnaShareIdleTimeoutSelect = $("dlnaShareIdleTimeoutSelect");
+const dlnaShareSaveDefaultsCheck = $("dlnaShareSaveDefaultsCheck");
+const dlnaShareCancelBtn = $("dlnaShareCancelBtn");
+const dlnaShareSubmitBtn = $("dlnaShareSubmitBtn");
+let pendingShareMovie = null;
+
+function createDlnaShareRadioCard(name, value, title, subtitle, checked = false) {
+  const label = document.createElement("label");
+  label.className = "dlna-share-radio-card";
+  const radio = document.createElement("input");
+  radio.type = "radio";
+  radio.name = name;
+  radio.value = value;
+  radio.checked = checked;
+  const textWrap = document.createElement("span");
+  textWrap.className = "dlna-share-radio-text";
+  const strong = document.createElement("strong");
+  strong.textContent = title;
+  textWrap.appendChild(strong);
+  if (subtitle) {
+    const hint = document.createElement("span");
+    hint.className = "folder-hint";
+    hint.textContent = subtitle;
+    textWrap.appendChild(hint);
+  }
+  label.append(radio, textWrap);
+  return label;
+}
+
+function getSelectedRadioValue(container, name, fallback = "") {
+  const checked = container?.querySelector(`input[name="${name}"]:checked`);
+  return checked ? checked.value : fallback;
+}
+
+function syncDlnaShareCustomPanels() {
+  const targetVal = getSelectedRadioValue(dlnaShareTargetList, "dlnaShareTarget", "any-remembered");
+  if (dlnaShareCustomIpPanel) dlnaShareCustomIpPanel.hidden = targetVal !== "custom-ip";
+  if (dlnaShareIpError) dlnaShareIpError.textContent = "";
+  const startVal = getSelectedRadioValue(dlnaShareForm, "dlnaShareStartMode", "beginning");
+  if (dlnaShareCustomTimePanel) dlnaShareCustomTimePanel.hidden = startVal !== "custom";
+}
+
+function renderDlnaShareTargets(settings) {
+  if (!dlnaShareTargetList) return;
+  dlnaShareTargetList.replaceChildren();
+  const allowed = Array.isArray(settings.allowedIps) ? settings.allowedIps : [];
+  let defaultVal = "any-remembered";
+  if (settings.requireApproval === false) defaultVal = "any-wifi";
+  else if (allowed.length === 1) defaultVal = `ip:${allowed[0].ip}`;
+
+  for (const dev of allowed) {
+    const val = `ip:${dev.ip}`;
+    const title = dev.label ? `${dev.label} (${dev.ip})` : dev.ip;
+    const sub = dev.userAgent ? `Only allow this TV · ${dev.userAgent}` : "Only allow this TV";
+    dlnaShareTargetList.appendChild(createDlnaShareRadioCard("dlnaShareTarget", val, title, sub, defaultVal === val));
+  }
+  dlnaShareTargetList.appendChild(
+    createDlnaShareRadioCard(
+      "dlnaShareTarget",
+      "custom-ip",
+      "Specific TV IP address…",
+      "Enter a private LAN IPv4 address for this share",
+      defaultVal === "custom-ip",
+    ),
+  );
+  dlnaShareTargetList.appendChild(
+    createDlnaShareRadioCard(
+      "dlnaShareTarget",
+      "any-remembered",
+      "Any remembered TV (prompt for new)",
+      "Allows saved TVs and asks before allowing new devices",
+      defaultVal === "any-remembered",
+    ),
+  );
+  dlnaShareTargetList.appendChild(
+    createDlnaShareRadioCard(
+      "dlnaShareTarget",
+      "any-wifi",
+      "Any TV on Wi-Fi (no approval)",
+      "Any device on your local network can browse and play",
+      defaultVal === "any-wifi",
+    ),
+  );
+}
+
+async function waitForDlnaStopped(timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (typeof gwatch.getDlnaState !== "function") return;
+    const s = await gwatch.getDlnaState().catch(() => null);
+    if (!s || s.status === "stopped") return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
 async function shareMovieToTv(movie, btn = null) {
   if (!movie || isLocalMovie(movie) || typeof gwatch.setDlnaRunning !== "function") return;
   const displayTitle = movie._parsed?.title || movie.name || movie.path;
+  if (!dlnaShareDialog || !dlnaShareForm) {
+    if (btn) btn.disabled = true;
+    try {
+      await loadDlnaSettings();
+      if (dlnaState.status === "running" || dlnaState.status === "starting") {
+        await gwatch.setDlnaRunning(false);
+        await waitForDlnaStopped();
+      }
+      await gwatch.setDlnaRunning(true, {
+        name: dlnaSettings.name,
+        singleMoviePath: movie.path,
+        singleMovieTitle: displayTitle,
+        cleanedOnly: false,
+        idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,
+        requireApproval: dlnaSettings.requireApproval,
+        maxBitrateMbps: dlnaSettings.maxBitrateMbps,
+        ...(dlnaSettings.startAtSeconds > 0 ? { startAtSeconds: dlnaSettings.startAtSeconds } : {}),
+      });
+      if (typeof gwatch.getDlnaState === "function") {
+        renderDlnaState(await gwatch.getDlnaState());
+      }
+    } catch (err) {
+      showToast(err?.message || "Could not share movie to TV", "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+    return;
+  }
+
   if (btn) btn.disabled = true;
   try {
-    await loadDlnaSettings();
-    if (dlnaState.status === "running") {
-      await gwatch.setDlnaRunning(false);
+    const settings = await loadDlnaSettings();
+    pendingShareMovie = movie;
+    const yearLabel = movie._parsed?.year ? ` (${movie._parsed.year})` : "";
+    if (dlnaShareMovieTitle) dlnaShareMovieTitle.textContent = `${displayTitle}${yearLabel}`;
+    const resumeSec = movie.progress && !movie.progress.watched && movie.progress.positionSec > 5
+      ? Math.floor(movie.progress.positionSec)
+      : 0;
+    if (dlnaShareMovieBadge) {
+      if (isMovieCleaned(movie)) {
+        dlnaShareMovieBadge.textContent = "Cleaned";
+        dlnaShareMovieBadge.hidden = false;
+      } else if (resumeSec > 0) {
+        dlnaShareMovieBadge.textContent = `Saved ${formatDlnaStartTimeInput(resumeSec)}`;
+        dlnaShareMovieBadge.hidden = false;
+      } else {
+        dlnaShareMovieBadge.hidden = true;
+      }
     }
-    await gwatch.setDlnaRunning(true, {
-      name: dlnaSettings.name,
-      singleMoviePath: movie.path,
-      singleMovieTitle: displayTitle,
-      cleanedOnly: false,
-      idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,
-      requireApproval: dlnaSettings.requireApproval,
-      maxBitrateMbps: dlnaSettings.maxBitrateMbps,
-      ...(dlnaSettings.startAtSeconds > 0 ? { startAtSeconds: dlnaSettings.startAtSeconds } : {}),
-    });
-    if (typeof gwatch.getDlnaState === "function") {
-      renderDlnaState(await gwatch.getDlnaState());
+
+    renderDlnaShareTargets(settings);
+    if (dlnaShareCustomIpInput) dlnaShareCustomIpInput.value = "";
+    if (dlnaShareCustomLabelInput) dlnaShareCustomLabelInput.value = "";
+    if (dlnaShareRememberIpCheck) dlnaShareRememberIpCheck.checked = true;
+    if (dlnaShareIpError) dlnaShareIpError.textContent = "";
+
+    setDlnaMaxBitrateSlider(
+      settings.maxBitrateMbps ?? 50,
+      dlnaShareBitrateSlider,
+      dlnaShareBitrateValue,
+      dlnaShareBitrateHint,
+    );
+
+    if (dlnaShareResumeOption) dlnaShareResumeOption.hidden = resumeSec <= 0;
+    if (dlnaShareResumeLabel && resumeSec > 0) {
+      dlnaShareResumeLabel.textContent = `Resume at ${formatDlnaStartTimeInput(resumeSec)}`;
     }
+    let startMode = "beginning";
+    if (settings.startAtSeconds > 0) {
+      startMode = "custom";
+    } else if (resumeSec > 0 && settings.resumeFromProgress) {
+      startMode = "resume";
+    }
+    for (const radio of dlnaShareForm.querySelectorAll('input[name="dlnaShareStartMode"]')) {
+      radio.checked = radio.value === startMode;
+    }
+    if (dlnaShareStartTimeInput) {
+      dlnaShareStartTimeInput.value = settings.startAtSeconds > 0 ? formatDlnaStartTimeInput(settings.startAtSeconds) : "";
+      dlnaShareStartTimeInput.setCustomValidity("");
+    }
+    if (dlnaShareNameInput) {
+      dlnaShareNameInput.value = settings.name || dlnaName;
+      dlnaShareNameInput.setCustomValidity("");
+    }
+    if (dlnaShareIdleTimeoutSelect) {
+      const val = String(settings.idleTimeoutMinutes);
+      dlnaShareIdleTimeoutSelect.value = ["0", "15", "30", "60", "120"].includes(val) ? val : "30";
+    }
+    if (dlnaShareSaveDefaultsCheck) dlnaShareSaveDefaultsCheck.checked = false;
+
+    syncDlnaShareCustomPanels();
+    dlnaShareDialog.showModal();
   } catch (err) {
-    showToast(err?.message || "Could not share movie to TV", "err");
+    showToast(err?.message || "Could not open TV Sharing options", "err");
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+
+if (dlnaShareDialog && dlnaShareForm) {
+  dlnaShareCancelBtn?.addEventListener("click", () => {
+    pendingShareMovie = null;
+    dlnaShareDialog.close();
+  });
+  dlnaShareDialog.addEventListener("close", () => {
+    pendingShareMovie = null;
+  });
+  dlnaShareBitrateSlider?.addEventListener("input", () => {
+    renderDlnaMaxBitrateReadout(
+      dlnaBitrateSliderToMbps(dlnaShareBitrateSlider.value),
+      dlnaShareBitrateValue,
+      dlnaShareBitrateHint,
+    );
+  });
+  dlnaShareTargetList?.addEventListener("change", syncDlnaShareCustomPanels);
+  dlnaShareForm.addEventListener("change", (e) => {
+    if (e.target?.name === "dlnaShareStartMode") syncDlnaShareCustomPanels();
+  });
+  dlnaShareCustomIpInput?.addEventListener("input", () => {
+    if (dlnaShareIpError) dlnaShareIpError.textContent = "";
+  });
+  dlnaShareStartTimeInput?.addEventListener("input", () => dlnaShareStartTimeInput.setCustomValidity(""));
+  dlnaShareNameInput?.addEventListener("input", () => dlnaShareNameInput.setCustomValidity(""));
+
+  dlnaShareForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const movie = pendingShareMovie;
+    if (!movie || isLocalMovie(movie) || typeof gwatch.setDlnaRunning !== "function") return;
+
+    const name = dlnaShareNameInput ? dlnaShareNameInput.value.trim() : dlnaSettings.name;
+    if (!name || /[\p{Cc}\p{Cs}\uFFFE\uFFFF]/u.test(name)) {
+      dlnaShareNameInput?.setCustomValidity("Enter a name without control characters.");
+      dlnaShareNameInput?.reportValidity();
+      return;
+    }
+
+    const startMode = getSelectedRadioValue(dlnaShareForm, "dlnaShareStartMode", "beginning");
+    let startAtSeconds = 0;
+    if (startMode === "resume") {
+      const pos = movie.progress && !movie.progress.watched ? Math.floor(movie.progress.positionSec) : 0;
+      startAtSeconds = pos > 5 ? pos : 0;
+    } else if (startMode === "custom") {
+      const parsedStart = parseDlnaStartTimeInput(dlnaShareStartTimeInput?.value ?? "");
+      if (parsedStart === null) {
+        dlnaShareStartTimeInput?.setCustomValidity("Enter seconds (e.g. 90) or HH:MM:SS (e.g. 01:23:45).");
+        dlnaShareStartTimeInput?.reportValidity();
+        return;
+      }
+      startAtSeconds = parsedStart;
+    }
+
+    const targetChoice = getSelectedRadioValue(dlnaShareTargetList, "dlnaShareTarget", "any-remembered");
+    let targetIp;
+    let requireApproval = true;
+    let rememberCustomIp = false;
+    let customLabel = "";
+    if (targetChoice === "custom-ip") {
+      const ip = dlnaShareCustomIpInput ? dlnaShareCustomIpInput.value.trim() : "";
+      customLabel = dlnaShareCustomLabelInput ? dlnaShareCustomLabelInput.value.trim() : "";
+      if (!isPrivateIpv4(ip)) {
+        if (dlnaShareIpError) {
+          dlnaShareIpError.textContent = "Enter a private IPv4 address (10.x.x.x, 172.16-31.x.x, or 192.168.x.x).";
+        }
+        dlnaShareCustomIpInput?.focus();
+        return;
+      }
+      targetIp = ip;
+      rememberCustomIp = Boolean(dlnaShareRememberIpCheck?.checked);
+    } else if (targetChoice.startsWith("ip:")) {
+      targetIp = targetChoice.slice(3);
+    } else if (targetChoice === "any-wifi") {
+      requireApproval = false;
+    }
+
+    const maxBitrateMbps = dlnaShareBitrateSlider ? dlnaBitrateSliderToMbps(dlnaShareBitrateSlider.value) : 50;
+    const idleTimeoutMinutes = dlnaShareIdleTimeoutSelect ? Number(dlnaShareIdleTimeoutSelect.value) : 30;
+    const displayTitle = movie._parsed?.title || movie.name || movie.path;
+
+    if (dlnaShareSubmitBtn) dlnaShareSubmitBtn.disabled = true;
+    try {
+      if (rememberCustomIp && targetIp && typeof gwatch.respondDlnaDevice === "function") {
+        await gwatch.respondDlnaDevice(targetIp, "remember", customLabel || undefined);
+      }
+      if (dlnaShareSaveDefaultsCheck?.checked && typeof gwatch.updateDlnaSettings === "function") {
+        dlnaSettings = normalizeDlnaSettings(await gwatch.updateDlnaSettings({
+          name,
+          maxBitrateMbps,
+          idleTimeoutMinutes,
+          requireApproval,
+          startAtSeconds,
+        }));
+      }
+      if (dlnaState.status === "running" || dlnaState.status === "starting") {
+        await gwatch.setDlnaRunning(false);
+        await waitForDlnaStopped();
+      }
+      await gwatch.setDlnaRunning(true, {
+        name,
+        singleMoviePath: movie.path,
+        singleMovieTitle: displayTitle,
+        cleanedOnly: false,
+        idleTimeoutMinutes,
+        requireApproval,
+        maxBitrateMbps,
+        startAtSeconds,
+        ...(targetIp ? { targetIp } : {}),
+      });
+      if (typeof gwatch.getDlnaState === "function") {
+        renderDlnaState(await gwatch.getDlnaState());
+      }
+      dlnaShareDialog.close();
+    } catch (err) {
+      showToast(err?.message || "Could not share movie to TV", "err");
+    } finally {
+      if (dlnaShareSubmitBtn) dlnaShareSubmitBtn.disabled = false;
+    }
+  });
 }
 
 if (settingsDialog) {
@@ -3773,10 +4148,7 @@ if (settingsDialog) {
       const val = String(settings.idleTimeoutMinutes);
       dlnaIdleTimeoutSelect.value = ["0", "15", "30", "60", "120"].includes(val) ? val : "30";
     }
-    if (dlnaMaxBitrateSelect) {
-      const val = String(settings.maxBitrateMbps ?? 50);
-      dlnaMaxBitrateSelect.value = ["0", "20", "35", "50"].includes(val) ? val : "50";
-    }
+    setDlnaMaxBitrateSlider(settings.maxBitrateMbps ?? 50);
     if (dlnaStartTimeInput) {
       dlnaStartTimeInput.value = formatDlnaStartTimeInput(settings.startAtSeconds);
       dlnaStartTimeInput.setCustomValidity("");
@@ -3793,6 +4165,11 @@ if (settingsDialog) {
   });
   $("settingsCancelBtn").addEventListener("click", () => settingsDialog.close());
   dlnaNameInput.addEventListener("input", () => dlnaNameInput.setCustomValidity(""));
+  if (dlnaMaxBitrateSlider) {
+    dlnaMaxBitrateSlider.addEventListener("input", () => {
+      renderDlnaMaxBitrateReadout(dlnaBitrateSliderToMbps(dlnaMaxBitrateSlider.value));
+    });
+  }
   if (dlnaCleanedOnlyCheck && dlnaSelectedOnlyCheck) {
     dlnaCleanedOnlyCheck.addEventListener("change", () => {
       if (dlnaCleanedOnlyCheck.checked) dlnaSelectedOnlyCheck.checked = false;
@@ -3886,7 +4263,7 @@ if (settingsDialog) {
       selectedOnly: dlnaSelectedOnlyCheck ? dlnaSelectedOnlyCheck.checked : false,
       selectedPaths: Array.from(draftSelectedPaths),
       idleTimeoutMinutes: dlnaIdleTimeoutSelect ? Number(dlnaIdleTimeoutSelect.value) : 30,
-      maxBitrateMbps: dlnaMaxBitrateSelect ? Number(dlnaMaxBitrateSelect.value) : 50,
+      maxBitrateMbps: dlnaMaxBitrateSlider ? dlnaBitrateSliderToMbps(dlnaMaxBitrateSlider.value) : 50,
       startAtSeconds,
       resumeFromProgress: dlnaResumeProgressCheck ? dlnaResumeProgressCheck.checked : false,
     };

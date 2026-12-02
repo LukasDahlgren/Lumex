@@ -93,14 +93,19 @@ app.whenReady().then(async () => {
     await context();
     await click('[data-context-action="watched"]');
     await until("document.querySelectorAll('.movie-card').length === 2");
+    assert.ok(await run("document.querySelector('.movie-context-menu [data-context-action=watched].is-watched')"), "watched button stays open and turns green");
+    assert.equal(await run("document.querySelector('[data-context-action=watched]').getAttribute('aria-pressed')"), "true");
+    await key("Escape");
     assert.equal(await run("document.querySelector('[data-filter=unwatched] .chip-count').textContent"), "2");
     await click('[data-filter="watched"]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 1);
-    assert.match(await run("document.querySelector('.movie-card').textContent"), /Watched/);
+    assert.ok(await run("document.querySelector('.movie-card .card-watched-mark')"));
     await context();
-    assert.match(await run("document.querySelector('[data-context-action=watched]').textContent"), /Mark as not watched/);
+    assert.match(await run("document.querySelector('[data-context-action=watched]').getAttribute('aria-label')"), /Mark as not watched/);
     await click('[data-context-action="watched"]');
     await until("document.querySelectorAll('.movie-card').length === 0");
+    assert.equal(await run("document.querySelector('[data-context-action=watched]').classList.contains('is-watched')"), false);
+    await key("Escape");
     assert.equal(await run("document.querySelector('[data-filter=watched]').classList.contains('active')"), true, "empty watched filter stays selected");
     await click('[data-filter="unwatched"]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
@@ -119,7 +124,7 @@ app.whenReady().then(async () => {
     await click("#closeAddBtn");
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
-    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "share-tv", "edit", "copy", "details", "archive", "delete"]);
+    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "share-tv", "copy", "clean", "edit", "details", "archive", "delete"]);
     assert.equal(await run("getComputedStyle(document.querySelector('.movie-card')).cursor"), "default");
     const bounds = await run(`(() => {
       const { left, top, right, bottom } = document.querySelector('.movie-context-menu').getBoundingClientRect();
@@ -194,6 +199,7 @@ app.whenReady().then(async () => {
     await context();
     await click('[data-context-action="watched"]');
     await until("document.querySelectorAll('.movie-card').length === 1");
+    await key("Escape");
     assert.equal(await run("document.querySelector('[data-filter=unwatched] .chip-count').textContent"), "1", "watched counts respect the current folder");
     await click('[data-filter="watched"]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 1);
@@ -202,6 +208,7 @@ app.whenReady().then(async () => {
     await context(".movie-row");
     await click('[data-context-action="watched"]');
     await until("document.querySelectorAll('.movie-row').length === 0");
+    await key("Escape");
     await click('[data-filter="all"]');
     await click("#viewGridBtn");
     await click("#folderRenameBtn");

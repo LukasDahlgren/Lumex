@@ -137,6 +137,82 @@ async function openPinnedResponse(url: URL, headers: Record<string, string>, sig
 }
 
 /**
+ * Fetch a bounded public HTTPS resource with full SSRF / DNS-rebinding / IP-pinning
+ * and HTTPS-only redirect validation.
+ */
+export async function fetchPublicHttpsBuffer(
+  rawUrl: string,
+  options: {
+    maxBytes: number;
+    timeoutMs: number;
+    headers?: Record<string, string>;
+    maxRedirects?: number;
+  },
+): Promise<{ status: number; ok: boolean; headers: Headers; data: Buffer }> {
+  const maxRedirects = options.maxRedirects ?? 5;
+  const maxBytes = Math.max(1, options.maxBytes);
+  const signal = AbortSignal.timeout(Math.max(500, options.timeoutMs));
+  const reqHeaders: Record<string, string> = { ...(options.headers || {}) };
+
+  let current = new URL(rawUrl);
+  assertDownloadUrl(current);
+  let res: DownloadResponse;
+
+  for (let redirects = 0; ; redirects++) {
+    res = await openPinnedResponse(current, reqHeaders, signal);
+    if (![301, 302, 303, 307, 308].includes(res.status)) break;
+    const location = res.headers.get("location");
+    await res.body?.cancel();
+    if (!location || redirects >= maxRedirects) {
+      throw new Error("Too many redirects.");
+    }
+    const next = new URL(location, current);
+    assertDownloadUrl(next);
+    if (next.origin !== current.origin) delete reqHeaders.Cookie;
+    current = next;
+  }
+
+  if (!res.ok || !res.body) {
+    try {
+      await res.body?.cancel();
+    } catch {
+      // Ignore cleanup errors
+    }
+    return { status: res.status, ok: false, headers: res.headers, data: Buffer.alloc(0) };
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error("Response size out of bounds.");
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore release errors
+    }
+  }
+
+  return {
+    status: res.status,
+    ok: true,
+    headers: res.headers,
+    data: Buffer.concat(chunks, total),
+  };
+}
+
+/**
  * Opens a public HTTPS GET stream suitable for full-duplex RAM piping into `rclone rcat`.
  * Returns `null` when Content-Length or filename cannot be determined (caller must fail closed).
  */

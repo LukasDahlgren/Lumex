@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process";
+import path from "node:path";
 import { promisify } from "node:util";
 import { diagnosticLog } from "./diagnostic-log";
+import { runFfprobe } from "./media";
+import { createSanitizedEnv, isLoopbackHttpUrl } from "./sandbox";
 
 const execFileAsync = promisify(execFile);
 
@@ -74,30 +77,34 @@ export function shouldTranscodeForBitrate(
   return probe.bitrateMbps > maxBitrateMbps * 1.05;
 }
 
+function ffmpegSanitizedEnv(ffmpegBin: string): NodeJS.ProcessEnv {
+  const binDir = path.isAbsolute(ffmpegBin) ? path.dirname(ffmpegBin) : undefined;
+  return createSanitizedEnv(binDir ? { extraPathDirs: [binDir] } : {});
+}
+
+function assertLoopbackUpstreamUrl(upstreamUrl: string): void {
+  if (!isLoopbackHttpUrl(upstreamUrl)) {
+    throw new Error("DLNA media upstream URL must be a loopback HTTP URL.");
+  }
+}
+
 /**
- * Probe an upstream media URL with `ffprobe` to inspect bitrate, bit depth, and audio codec.
+ * Probe an upstream loopback media URL with sandboxed `ffprobe` (via stdin pipe)
+ * to inspect bitrate, bit depth, and audio codec.
  */
 export async function probeDlnaMedia(
   ffprobeBin: string,
   upstreamUrl: string,
   timeoutMs = 15_000,
+  opts?: { filename?: string; fileSizeBytes?: number },
 ): Promise<DlnaMediaProbe | null> {
+  if (!isLoopbackHttpUrl(upstreamUrl)) {
+    diagnosticLog("app", "[DLNA] Rejected non-loopback ffprobe URL");
+    return null;
+  }
   try {
-    const { stdout } = await execFileAsync(
-      ffprobeBin,
-      [
-        "-v", "error",
-        "-print_format", "json",
-        "-show_format",
-        "-show_streams",
-        upstreamUrl,
-      ],
-      {
-        timeout: timeoutMs,
-        maxBuffer: 2 * 1024 * 1024,
-        windowsHide: true,
-      },
-    );
+    const stdout = await runFfprobe(ffprobeBin, upstreamUrl, timeoutMs, opts?.filename || upstreamUrl);
+    if (!stdout) return null;
     const parsed = JSON.parse(stdout || "{}") as {
       format?: { duration?: string; bit_rate?: string; size?: string };
       streams?: Array<{
@@ -107,6 +114,7 @@ export async function probeDlnaMedia(
         bits_per_raw_sample?: string;
         bit_rate?: string;
         channels?: number;
+        tags?: Record<string, string>;
       }>;
     };
 
@@ -118,11 +126,17 @@ export async function probeDlnaMedia(
     const durationSec = Math.max(0, Number(parsed.format?.duration) || 0);
     let bitrateBps = Number(parsed.format?.bit_rate) || 0;
     if (bitrateBps <= 0) {
-      const streamSum = streams.reduce((acc, s) => acc + (Number(s.bit_rate) || 0), 0);
-      if (streamSum > 0) {
+      const streamSum = streams.reduce((acc, s) => {
+        const direct = Number(s.bit_rate) || 0;
+        if (direct > 0) return acc + direct;
+        const tagBps = Number(s.tags?.BPS ?? s.tags?.["BPS-eng"]) || 0;
+        return acc + (tagBps > 0 ? tagBps : 0);
+      }, 0);
+      const knownSize = Math.max(Number(parsed.format?.size) || 0, opts?.fileSizeBytes || 0);
+      if (durationSec > 0 && knownSize > 0) {
+        bitrateBps = (knownSize * 8) / durationSec;
+      } else if (streamSum > 0) {
         bitrateBps = streamSum;
-      } else if (durationSec > 0 && Number(parsed.format?.size) > 0) {
-        bitrateBps = (Number(parsed.format?.size) * 8) / durationSec;
       }
     }
 
@@ -163,6 +177,7 @@ async function canRunEncoder(ffmpegBin: string, encoder: DlnaVideoEncoder): Prom
       {
         timeout: 6_000,
         windowsHide: true,
+        env: ffmpegSanitizedEnv(ffmpegBin),
       },
     );
     return true;
@@ -187,6 +202,7 @@ export async function detectDlnaVideoEncoder(ffmpegBin: string): Promise<DlnaVid
         timeout: 5_000,
         maxBuffer: 2 * 1024 * 1024,
         windowsHide: true,
+        env: ffmpegSanitizedEnv(ffmpegBin),
       });
       available = stdout || "";
     } catch {
@@ -217,7 +233,31 @@ export async function detectDlnaVideoEncoder(ffmpegBin: string): Promise<DlnaVid
 }
 
 /**
- * Build ffmpeg CLI arguments to transcode a high-bitrate video into a TV-friendly Matroska stream.
+ * Append TV-compatible audio stream arguments (copy when passthrough-safe, else transcode to AC3).
+ */
+function appendDlnaAudioArgs(args: string[], probe?: DlnaMediaProbe | null): void {
+  if (!probe) {
+    args.push("-c:a", "copy");
+    return;
+  }
+  if (probe.audioCodec && TV_PASSTHROUGH_AUDIO_CODECS.has(probe.audioCodec)) {
+    args.push("-c:a", "copy");
+    return;
+  }
+  const channels = probe.audioChannels >= 6 ? 6 : 2;
+  const audioBitrate = channels >= 6 ? "640k" : "384k";
+  args.push("-c:a", "ac3", "-ac", String(channels), "-b:a", audioBitrate);
+}
+
+const DLNA_FMP4_OUTPUT_ARGS = [
+  "-strict", "unofficial",
+  "-f", "mp4",
+  "-movflags", "frag_keyframe+empty_moov+default_base_moof+delay_moov",
+  "pipe:1",
+];
+
+/**
+ * Build ffmpeg CLI arguments to transcode a high-bitrate video into a TV-friendly fragmented MP4 stream.
  */
 export function buildDlnaTranscodeArgs(opts: {
   upstreamUrl: string;
@@ -226,6 +266,7 @@ export function buildDlnaTranscodeArgs(opts: {
   probe: DlnaMediaProbe;
   startSec?: number;
 }): string[] {
+  assertLoopbackUpstreamUrl(opts.upstreamUrl);
   const maxMbps = Math.max(8, Math.min(200, Math.round(opts.maxBitrateMbps)));
   const targetMbps = Math.max(6, Math.round(maxMbps * 0.8));
   const bufMbps = maxMbps * 2;
@@ -235,11 +276,15 @@ export function buildDlnaTranscodeArgs(opts: {
     "-hide_banner",
     "-nostdin",
     "-loglevel", "warning",
+    "-protocol_whitelist", "http,tcp,pipe",
     ...(startSec > 0 ? ["-ss", startSec.toFixed(3)] : []),
     "-i", opts.upstreamUrl,
     "-map", "0:v:0",
     "-map", "0:a:0?",
     "-sn",
+    "-dn",
+    "-map_metadata", "-1",
+    "-map_chapters", "-1",
   ];
 
   if (opts.encoder === "hevc_nvenc") {
@@ -276,15 +321,9 @@ export function buildDlnaTranscodeArgs(opts: {
     );
   }
 
-  if (opts.probe.audioCodec && TV_PASSTHROUGH_AUDIO_CODECS.has(opts.probe.audioCodec)) {
-    args.push("-c:a", "copy");
-  } else {
-    const channels = opts.probe.audioChannels >= 6 ? 6 : 2;
-    const audioBitrate = channels >= 6 ? "640k" : "384k";
-    args.push("-c:a", "ac3", "-ac", String(channels), "-b:a", audioBitrate);
-  }
+  appendDlnaAudioArgs(args, opts.probe);
 
-  args.push("-f", "matroska", "pipe:1");
+  args.push(...DLNA_FMP4_OUTPUT_ARGS);
   return args;
 }
 
@@ -294,19 +333,30 @@ export function buildDlnaTranscodeArgs(opts: {
 export function buildDlnaRemuxSeekArgs(opts: {
   upstreamUrl: string;
   startSec: number;
+  probe?: DlnaMediaProbe | null;
 }): string[] {
+  assertLoopbackUpstreamUrl(opts.upstreamUrl);
   const startSec = opts.startSec > 0 ? opts.startSec : 0;
-  return [
+  const args: string[] = [
     "-hide_banner",
     "-nostdin",
     "-loglevel", "warning",
+    "-protocol_whitelist", "http,tcp,pipe",
     ...(startSec > 0 ? ["-ss", startSec.toFixed(3)] : []),
     "-i", opts.upstreamUrl,
     "-map", "0:v:0",
     "-map", "0:a:0?",
     "-sn",
-    "-c", "copy",
-    "-f", "matroska",
-    "pipe:1",
+    "-dn",
+    "-map_metadata", "-1",
+    "-map_chapters", "-1",
   ];
+  if (!opts.probe) {
+    args.push("-c", "copy");
+  } else {
+    args.push("-c:v", "copy");
+    appendDlnaAudioArgs(args, opts.probe);
+  }
+  args.push(...DLNA_FMP4_OUTPUT_ARGS);
+  return args;
 }

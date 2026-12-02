@@ -693,6 +693,47 @@ header {
   font-size: 13px;
 }
 
+.settings-range-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-range-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.settings-range-head label {
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.settings-range-value {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.settings-range {
+  width: 100%;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.settings-range-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .dlna-device-list {
   display: flex;
   flex-direction: column;
@@ -810,6 +851,125 @@ header {
 .dlna-add-device-row .btn {
   height: 34px;
   padding: 0 12px;
+}
+
+.dlna-share-head {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dlna-share-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.dlna-share-movie-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dlna-share-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+}
+
+.dlna-share-badge[hidden] {
+  display: none;
+}
+
+.dlna-share-section-first {
+  padding-top: 0;
+  border-top: none;
+}
+
+.dlna-share-radio-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dlna-share-radio-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.dlna-share-radio-card:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.dlna-share-radio-card:has(input[type="radio"]:checked) {
+  border-color: var(--accent);
+  background: var(--surface-active);
+}
+
+.dlna-share-radio-card[hidden] {
+  display: none;
+}
+
+.dlna-share-radio-card input[type="radio"] {
+  width: 15px !important;
+  height: 15px;
+  margin: 2px 0 0;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.dlna-share-radio-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dlna-share-radio-text strong {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text);
+}
+
+.dlna-share-custom-ip,
+.dlna-share-custom-time {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.dlna-share-custom-ip[hidden],
+.dlna-share-custom-time[hidden] {
+  display: none;
+}
+
+.dlna-share-custom-ip .dlna-add-device-row {
+  grid-template-columns: 1fr 1fr;
 }
 
 .btn-add .btn-add-icon {
@@ -1345,12 +1505,12 @@ header {
 .folder-actions-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .folder-actions-row .folder-nav { flex: 1; min-width: 0; }
 .folder-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
-.folder-nav .chip { max-width: 240px; }
+.folder-nav .chip { max-width: 240px; height: 30px; border-radius: 8px; }
 .folder-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-nav svg { flex-shrink: 0; }
 .folder-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding: 12px 0; border-top: 1px solid var(--divider); }
 .folder-toolbar strong { flex: 1 1 160px; font-size: 14px; overflow-wrap: anywhere; }
-.folder-toolbar .btn, .folder-new-btn { font-size: 12px; }
+.folder-toolbar .btn { font-size: 12px; }
 .folder-dialog { width: min(540px, calc(100vw - 32px)); max-height: calc(100vh - 40px); padding: 0; color: var(--text); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65); }
 .folder-dialog::backdrop { background: rgba(0, 0, 0, 0.72); backdrop-filter: blur(6px); }
 .folder-hint { color: var(--text-2); font-size: 13px; line-height: 1.6; margin: 0; overflow-wrap: anywhere; }
@@ -2081,11 +2241,13 @@ header {
   border: 1px solid transparent;
   background: transparent;
   color: var(--muted);
-  padding: 4px 10px;
-  border-radius: 999px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
   font-family: inherit;
   font-size: 12px;
   font-weight: 550;
+  line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -2113,7 +2275,9 @@ header {
 .chip.active .chip-count { color: var(--text-2); }
 
 .filter-expand-btn {
-  padding: 4px 6px;
+  width: 28px;
+  padding: 0;
+  justify-content: center;
 }
 
 .filter-expand-btn svg {
@@ -2571,6 +2735,48 @@ body:has(.movie-context-menu) #movieList .movie-card * {
   background: rgba(24, 24, 24, 0.98);
   color: var(--text);
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+}
+
+.movie-menu-quick {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+}
+
+.movie-menu-quick-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.movie-menu-quick-btn svg { width: 16px; height: 16px; }
+
+.movie-menu-quick-btn:hover,
+.movie-menu-quick-btn:focus-visible { background: rgba(255, 255, 255, 0.1); outline: none; }
+
+.movie-menu-quick-btn.is-watched {
+  background: rgba(34, 197, 94, 0.18);
+  border-color: rgba(34, 197, 94, 0.48);
+  color: #4ade80;
+}
+
+.movie-menu-quick-btn.is-watched:hover,
+.movie-menu-quick-btn.is-watched:focus-visible { background: rgba(34, 197, 94, 0.26); }
+
+.movie-menu-divider {
+  height: 1px;
+  margin: 4px 4px 5px;
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .movie-menu-item {
