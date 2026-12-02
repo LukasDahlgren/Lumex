@@ -757,32 +757,24 @@ local function render()
     button(layout.subtitles, "subtitles")
     slider(layout.seek, fraction, seekable, seek_style)
     local sprite_path = mp.get_opt("lumex_sprite")
-    if seekable and x >= layout.seek.x and x <= layout.seek.x + layout.seek.w and y >= layout.seek.y and y <= layout.seek.y + layout.seek.h then
-        if not sprite_path or sprite_path == "" then
-            mp.osd_message("no lumex_sprite", 2)
-        else
-            local hover_frac = slider_fraction(layout.seek, x)
-            local idx = math.min(199, math.max(0, math.floor(hover_frac * 200)))
-            local tw, th = 160, 90
-            local ox = math.floor(math.max(8, math.min(width * scale - tw - 8, mouse_x - tw / 2)))
-            local oy = math.floor(math.max(8, layout.seek.y * scale - th - 12))
-            local ok, err = pcall(mp.command_native, {
-                name = "overlay-add",
-                id = 1,
-                x = ox,
-                y = oy,
-                file = sprite_path,
-                offset = math.floor(idx * tw * th * 4),
-                fmt = "bgra",
-                w = tw,
-                h = th,
-                stride = tw * 4
-            })
-            mp.osd_message(string.format("sprite %d @ %d,%d ok=%s", idx, ox, oy, tostring(ok)), 1)
-            if not ok then
-                mp.osd_message("overlay-add err: " .. tostring(err), 3)
-            end
-        end
+    if sprite_path and sprite_path ~= "" and seekable and x >= layout.seek.x and x <= layout.seek.x + layout.seek.w and y >= layout.seek.y and y <= layout.seek.y + layout.seek.h then
+        local hover_frac = slider_fraction(layout.seek, x)
+        local idx = math.min(199, math.max(0, math.floor(hover_frac * 200)))
+        local tw, th = 160, 90
+        local ox = math.floor(math.max(8, math.min(width * scale - tw - 8, mouse_x - tw / 2)))
+        local oy = math.floor(math.max(8, layout.seek.y * scale - th - 12))
+        pcall(mp.command_native, {
+            name = "overlay-add",
+            id = 1,
+            x = ox,
+            y = oy,
+            file = sprite_path,
+            offset = math.floor(idx * tw * th * 4),
+            fmt = "bgra",
+            w = tw,
+            h = th,
+            stride = tw * 4
+        })
     else
         mp.commandv("overlay-remove", "1")
     end
