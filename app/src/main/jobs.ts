@@ -5,8 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { Notification } from "electron";
-import type { CopyUrlRequest, TransferJob, UploadFilesRequest } from "../shared/types";
-import { createRcloneEnv, findFfmpeg, findFreePort, getResolvedBins, REMOTE, utcNowIso } from "./config";
+import type { LibraryRawItem, CopyUrlRequest, TransferJob, UploadFilesRequest } from "../shared/types";
+import { createRcloneEnv, findFfmpeg, findFreePort, getDataDir, getResolvedBins, REMOTE, utcNowIso } from "./config";
 import { ensureStreamServer, fetchRcStats, getStreamPid, markStreamDirty, verifyRemoteFile } from "./rclone";
 import { migrateMetaCachePath, renameLibraryItem, renameOverridePath, setMetaEntry, upsertLibraryItem } from "./store";
 import { parseFfprobeData, runFfprobe, scheduleProbe } from "./media";
@@ -18,6 +18,8 @@ import { remuxToStaging } from "./remux";
 import { diagnosticLog } from "./diagnostic-log";
 import { setTransferProcessPaused } from "./transfer-process";
 import { recordDriveCounter } from "./drive-activity";
+
+import { finishCleanSwap, type CleanSwap } from "./clean-swap";
 
 const execFileAsync = promisify(execFile);
 
@@ -476,6 +478,84 @@ async function cleanupStagedRemoteFile(rcloneBin: string | null | undefined, sta
   }
 }
 
+function cleanJournalDir(): string {
+  return path.join(getDataDir(), ".gwatch-clean-recovery");
+}
+
+function writeCleanJournal(swap: CleanSwap): string {
+  const dir = cleanJournalDir();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const journal = path.join(dir, `${crypto.randomUUID()}.json`);
+  fs.writeFileSync(journal + ".tmp", JSON.stringify(swap), { flag: "wx", mode: 0o600, flush: true });
+  fs.renameSync(journal + ".tmp", journal);
+  return journal;
+}
+
+async function recoverCleanSwap(journal: string, swap: CleanSwap, rclone: string, publish: boolean): Promise<boolean> {
+  const options = { windowsHide: true, env: createRcloneEnv(), timeout: 60_000 };
+  const result = await finishCleanSwap(swap, {
+    async stat(relPath) {
+      const result = await verifyRemoteFile(relPath);
+      if (result.status === "error") throw new Error(result.error || "Could not check the movie on Drive.");
+      return result.info;
+    },
+    async move(from, to) {
+      try {
+        await execFileAsync(rclone, ["moveto", REMOTE + from, REMOTE + to, "--immutable", "--retries", "1"], options);
+      } finally {
+        markStreamDirty(from);
+        markStreamDirty(to);
+      }
+    },
+    async trash(relPath) {
+      await execFileAsync(rclone, ["deletefile", REMOTE + relPath, "--drive-use-trash=true"], options);
+      markStreamDirty(relPath);
+    },
+    commit(file: LibraryRawItem) {
+      const { original, target } = swap;
+      if (target !== original) {
+        renameLibraryItem(original, target);
+        renameOverridePath(original, target);
+        migrateMetaCachePath(original, target);
+        renamePlayback(original, target);
+        renameActivePlayback(original, target);
+        markStreamDirty(original);
+      }
+      const updated = upsertLibraryItem(target, { size: file.Size, modTime: file.ModTime, mimeType: file.MimeType });
+      const cacheKey = `${updated.Path}|${updated.Size}|${updated.ModTime}`;
+      setMetaEntry(cacheKey, swap.meta);
+      markStreamDirty(target);
+    },
+  }, publish);
+  fs.unlinkSync(journal);
+  return result;
+}
+
+let cleanRecovery = Promise.resolve();
+const pendingCleanPaths = new Set<string>();
+
+export function startCleanRecovery(): void {
+  cleanRecovery = (async () => {
+    const dir = cleanJournalDir();
+    if (!fs.existsSync(dir)) return;
+    const { rclone } = getResolvedBins();
+    for (const name of fs.readdirSync(dir).filter((entry) => /^[a-f0-9-]{36}\.json$/.test(entry))) {
+      const journal = path.join(dir, name);
+      try {
+        const swap = JSON.parse(fs.readFileSync(journal, "utf8")) as CleanSwap;
+        pendingCleanPaths.add(swap.original);
+        pendingCleanPaths.add(swap.target);
+        if (!rclone) continue;
+        await recoverCleanSwap(journal, swap, rclone, false);
+        pendingCleanPaths.delete(swap.original);
+        pendingCleanPaths.delete(swap.target);
+      } catch (error) {
+        diagnosticLog("app", `Movie cleaner recovery pending: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  })().catch((error) => diagnosticLog("app", `Could not read movie cleaner recovery: ${String(error)}`));
+}
+
 async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise<void> {
   const { jobId, relPath } = item;
   const job = jobs.get(jobId);
@@ -506,6 +586,10 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     const finalName = path.posix.parse(fileName).name + ".mkv";
     const target = `${prefix}${finalName}`;
 
+    await cleanRecovery;
+    if (pendingCleanPaths.has(relPath) || pendingCleanPaths.has(target)) {
+      throw new Error("This movie has an unfinished replacement. Restart GWatch to retry recovery.");
+    }
     if (ingestPaths.has(relPath) || ingestPaths.has(target)) {
       throw new Error("Another transfer is already using this movie.");
     }
@@ -519,6 +603,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     const original = await verifyRemoteFile(relPath);
     if (original.status === "missing") throw new Error("Movie was not found on Drive.");
     if (original.status !== "ok" || !original.info) throw new Error(original.error || "Could not check movie on Drive.");
+    if (!original.info.ID) throw new Error("Movie replacement requires a stable Drive file ID.");
     if (target !== relPath) {
       const existingTarget = await verifyRemoteFile(target);
       if (existingTarget.status === "ok") throw new Error(`"${finalName}" already exists on Drive.`);
@@ -546,7 +631,8 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
       contentLength: Number.isSafeInteger(contentLength) && contentLength > 0 ? contentLength : undefined,
     };
 
-    const stage = `${prefix}.gwatch-clean-${jobId}-${finalName}`;
+    const swapId = crypto.randomUUID();
+    const stage = `${prefix}.gwatch-clean-${swapId}.stage.mkv`;
     stagedPath = stage;
     job.log = "Remuxing and uploading clean copy...";
     await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal);
@@ -574,53 +660,26 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
 
     publishingJobs.add(jobId);
     job.log = "Replacing original movie on Drive...";
-    const rcloneOptions = { windowsHide: true, env: createRcloneEnv(), timeout: 60_000 };
-    const movetoArgs = target === relPath
-      ? ["moveto", REMOTE + stage, REMOTE + target]
-      : ["moveto", REMOTE + stage, REMOTE + target, "--immutable", "--ignore-existing"];
-    let publishError: unknown;
+    if (!staged.ID) throw new Error("The staged movie has no stable Drive file ID.");
+    const swap: CleanSwap = {
+      original: relPath, target, stage, backup: `${prefix}.gwatch-clean-${swapId}.backup`,
+      originalId: original.info.ID, stagedId: staged.ID,
+      originalSize: original.info.Size, originalModTime: original.info.ModTime,
+      meta: { ...verifiedMeta, probedAt: Date.now(), sanitized: { version: 1, mode: "remux", cleanedAt: utcNowIso() } },
+    };
+    const journal = writeCleanJournal(swap);
+    pendingCleanPaths.add(relPath);
+    pendingCleanPaths.add(target);
+    stagedPath = undefined; // The recovery record now owns the staged file.
+    let published: boolean;
     try {
-      await execFileAsync(rcloneBin, movetoArgs, rcloneOptions);
-    } catch (error) {
-      publishError = error;
+      published = await recoverCleanSwap(journal, swap, rcloneBin, true);
+    } catch {
+      published = await recoverCleanSwap(journal, swap, rcloneBin, false);
     }
-    const remaining = await verifyRemoteFile(stage);
-    if (remaining.status === "ok") {
-      throw publishError ?? new Error("Could not replace the original movie on Drive.");
-    }
-    if (remaining.status !== "missing") throw new Error("Could not confirm Drive replaced the movie.");
-    stagedPath = undefined;
-
-    const published = (await verifyRemoteFile(target)).info;
-    if (!published || published.Size !== staged.Size || published.ModTime !== staged.ModTime) {
-      throw publishError ?? new Error("Could not verify the cleaned movie on Drive.");
-    }
-
-    if (target !== relPath) {
-      try {
-        await execFileAsync(rcloneBin, ["deletefile", REMOTE + relPath, "--drive-use-trash=false"], {
-          env: createRcloneEnv(), timeout: 30_000, windowsHide: true,
-        });
-      } catch {
-        diagnosticLog("app", `Cleaned movie published to ${target}, but could not remove original ${relPath}`);
-      }
-      renameLibraryItem(relPath, target);
-      renameOverridePath(relPath, target);
-      migrateMetaCachePath(relPath, target);
-      renamePlayback(relPath, target);
-      renameActivePlayback(relPath, target);
-      markStreamDirty(relPath);
-    }
-
-    const file = upsertLibraryItem(target, { size: published.Size, modTime: published.ModTime, mimeType: published.MimeType });
-    const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
-    setMetaEntry(cacheKey, {
-      ...verifiedMeta,
-      probedAt: Date.now(),
-      sanitized: { version: 1, mode: "remux", cleanedAt: utcNowIso() },
-    });
-    markStreamDirty(target);
-    scheduleProbe(cacheKey, target);
+    pendingCleanPaths.delete(relPath);
+    pendingCleanPaths.delete(target);
+    if (!published) throw new Error("Could not publish the cleaned movie. The original was preserved.");
 
     job.filename = finalName;
     job.status = "done";
@@ -686,7 +745,9 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     const finalName = path.parse(input.filename).name + ".mkv";
     const prefix = dest ? dest + "/" : "";
     const target = prefix + finalName;
-    if (ingestPaths.has(target)) throw new Error("Another upload is already using this movie name.");
+    await cleanRecovery;
+    signal.throwIfAborted();
+    if (pendingCleanPaths.has(target) || ingestPaths.has(target)) throw new Error("Another upload is already using this movie name.");
     ingestPaths.add(target);
     ownedPath = target;
     job.filename = finalName;

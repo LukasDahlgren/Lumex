@@ -141,9 +141,9 @@ HTTPS Download (or Local Single-FD File)
 1. Stream the existing movie from `movies-crypt:` through GWatch's local authenticated rclone proxy into the **exact same Phase 2 sandboxed `ffmpeg` strict remux pipeline**.
 2. Upload the clean remuxed output via `rclone rcat` to a temporary sibling path on `movies-crypt:` (e.g., `<dir>/.gwatch-clean-<id>-<filename>`).
 3. **Verify before replacing:** Confirm the clean remote object exists, has a sane non-zero size, and passes header + sandboxed `ffprobe` sanity verification.
-4. **Atomic swap:** Move/replace the original Drive file with the verified clean copy (if moving/deleting fails, keep the original intact and clean up the temporary remote file).
+4. **Recoverable swap:** Record the Drive file IDs before publishing. For a same-name replacement, park the original at a unique backup path and move the verified copy into place. For a new extension, verify the clean copy at the new path before retiring the original. Send the original to Drive Trash after verifying publication.
 5. **Update metadata:** Mark the movie as `sanitized` in cloud-sync metadata and refresh cached media metadata (`ffprobe` tracks/duration) so all synced devices see the cleaned status.
-6. **Cancellation / error safety:** If cancelled or if any step fails, delete the temporary remote upload (if created) and leave the original Drive movie completely untouched.
+6. **Cancellation / error safety:** Cancellation before publication leaves the original in place. If publication is interrupted, check the recorded Drive IDs and restore the original or finish publication. Keep the recovery files if Drive cannot confirm their state.
 
 ---
 

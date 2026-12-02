@@ -53,3 +53,4 @@ __pycache__/
 Thumbs.db
 desktop.ini
 app/release-native/
+/.gwatch-clean-recovery/

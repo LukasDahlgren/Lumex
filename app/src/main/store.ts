@@ -97,7 +97,7 @@ export function normalizeLibraryItem(item: unknown): LibraryRawItem | null {
   if (!item || typeof item !== "object") return null;
   const rec = item as Record<string, unknown>;
   const rawPath = String(rec.Path ?? rec.path ?? "").replace(/^\/+/, "");
-  if (!rawPath || /(?:^|\/)\.gwatch-ingest-[0-9a-f-]{36}\.partial$/i.test(rawPath)) return null;
+  if (!rawPath || /(?:^|\/)(?:\.gwatch-ingest-[0-9a-f-]{36}\.partial|\.gwatch-clean-[0-9a-f-]{36}\.(?:stage\.mkv|backup))$/i.test(rawPath)) return null;
 
   const fallbackName = rawPath.includes("/") ? rawPath.slice(rawPath.lastIndexOf("/") + 1) : rawPath;
   const name = String(rec.Name ?? rec.name ?? fallbackName);

@@ -1012,6 +1012,7 @@ export async function verifyRemoteFile(relPath: string): Promise<VerifyRemoteFil
       if (info && typeof info === "object" && !info.IsDir) {
         const parsedSize = Number.parseInt(String(info.Size ?? 0), 10);
         const normalized: LibraryRawItem = {
+          ...(typeof info.ID === "string" && info.ID ? { ID: info.ID } : {}),
           Path: cleanPath,
           Name: cleanPath.includes("/") ? cleanPath.slice(cleanPath.lastIndexOf("/") + 1) : cleanPath,
           Size: Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0,

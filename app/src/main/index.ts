@@ -14,7 +14,7 @@ import { getDataDir, getWindowStatePath } from "./config";
 import { isAllowedRendererUrl, registerIpcHandlers } from "./ipc";
 import { stopDlnaServer } from "./dlna";
 import { flushDriveActivity } from "./drive-activity";
-import { getMergedJobs, hasActiveJobs, setJobsChangeListener, stopAllJobs } from "./jobs";
+import { getMergedJobs, hasActiveJobs, setJobsChangeListener, startCleanRecovery, stopAllJobs } from "./jobs";
 import { setPlayerQuitHandler, hasActivePlayers, stopAllPlayers, stopFailedPlayback, restoreActivePlayerWindows } from "./player";
 import { sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener } from "./rclone";
 import { loadAllCaches } from "./store";
@@ -641,6 +641,7 @@ if (!gotSingleInstanceLock) {
     }
     nativeTheme.themeSource = "dark";
     loadAllCaches();
+    if (!SMOKE_SCREENSHOT_PATH) startCleanRecovery();
     setPlaybackDiagnosticVersion(app.getVersion());
     startCloudSync(() => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gwatch:cloud-state");

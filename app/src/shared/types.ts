@@ -98,6 +98,7 @@ export interface PosterSearchResult {
 }
 
 export interface LibraryRawItem {
+  ID?: string;
   Path: string;
   Name: string;
   Size: number;
