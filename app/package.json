@@ -1,7 +1,7 @@
 {
   "name": "lumex",
   "productName": "Lumex",
-  "version": "1.0.25",
+  "version": "1.0.26",
   "description": "Private, single-user encrypted cloud video library & sandboxed streaming desktop app",
   "main": "dist/main/index.js",
   "private": true,
