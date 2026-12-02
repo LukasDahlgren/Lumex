@@ -766,7 +766,18 @@ local function render()
             local tw, th = 160, 90
             local ox = math.floor(math.max(8, math.min(width * scale - tw - 8, mouse_x - tw / 2)))
             local oy = math.floor(math.max(8, layout.seek.y * scale - th - 12))
-            local ok, err = mp.commandv("overlay-add", "1", tostring(ox), tostring(oy), sprite_path, string.format("%d", idx * tw * th * 4), "bgra", tostring(tw), tostring(th), tostring(tw * 4))
+            local ok, err = pcall(mp.command_native, {
+                name = "overlay-add",
+                id = 1,
+                x = ox,
+                y = oy,
+                file = sprite_path,
+                offset = math.floor(idx * tw * th * 4),
+                fmt = "bgra",
+                w = tw,
+                h = th,
+                stride = tw * 4
+            })
             if not ok then
                 mp.osd_message("overlay-add err: " .. tostring(err), 3)
             end
