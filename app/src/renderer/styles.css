@@ -52,6 +52,28 @@ body {
 }
 
 /* Seamless titlebar drag region (macOS hiddenInset & Windows titleBarOverlay) */
+.startup-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: grid;
+  place-items: center;
+  background: #000;
+}
+
+.startup-loading img {
+  animation: startup-pulse 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes startup-pulse {
+  from { opacity: 0.55; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .startup-loading img { animation: none; }
+}
+
 .window-titlebar {
   display: none;
 }
@@ -1326,6 +1348,12 @@ header {
 
 .upload-move-check input {
   accent-color: var(--accent);
+}
+
+.deep-clean-check {
+  grid-column: 1 / -1;
+  padding-bottom: 0;
+  color: var(--text-2);
 }
 
 .url-row {

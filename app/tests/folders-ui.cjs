@@ -81,7 +81,7 @@ app.whenReady().then(async () => {
     await win.loadFile(path.join(rendererDir, "index.html"));
     await until("document.querySelectorAll('.movie-card').length === 3");
     await until("!document.getElementById('driveActivity').hidden");
-    assert.equal(await run("document.getElementById('driveRate').textContent"), "Drive ↓ 5.00 MB/s  ↑ 0 B/s");
+    assert.equal(await run("document.getElementById('driveRate').textContent"), "Cloud ↓ 5.00 MB/s  ↑ 0 B/s");
     assert.equal(await run("document.getElementById('driveTotal').textContent"), "24h ↓ 8.00 GB  ↑ 2.00 GB");
     assert.equal(await run(`(() => {
       const meter = document.getElementById('driveActivity').getBoundingClientRect();
@@ -118,7 +118,7 @@ app.whenReady().then(async () => {
     assert.deepEqual(await run(`Array.from(document.querySelectorAll('#addModeOptions button'), button => {
       const { left, width, bottom } = button.getBoundingClientRect();
       return document.elementFromPoint(left + width / 2, bottom - 2)?.closest('button')?.dataset.addMode;
-    })`), ["url", "local", "upload"], "All add modes should be clickable when Keep Local is selected");
+    })`), ["url", "local", "upload", "cloud"], "All add modes should be clickable when Keep Local is selected");
     await click('[data-add-mode="upload"]');
     assert.equal(await run("document.getElementById('addPaneUpload').hidden"), false);
     await click("#closeAddBtn");

@@ -13,7 +13,7 @@ if (process.platform !== "win32") {
 
 const args = new Set(process.argv.slice(2));
 const noLaunch = args.has("--no-launch");
-const skipTypecheck = args.has("--skip-typecheck");
+// Keep accepting the legacy flag. The emitting build already checks types.
 for (const arg of args) {
   if (arg !== "--no-launch" && arg !== "--skip-typecheck") {
     console.error(`Unknown option: ${arg}`);
@@ -69,11 +69,8 @@ function stopRunningLumex() {
 
 console.log("[update:win] Cleaning old builds, typechecking, and building NSIS installer...");
 runTool("npm", ["run", "clean"]);
-if (!skipTypecheck) {
-  runTool("npm", ["run", "typecheck"]);
-}
 runTool("npm", ["run", "build"]);
-runTool("npx", ["electron-builder", "--win", "nsis", "--x64", "--publish", "never"], {
+runTool("npx", ["electron-builder", "--win", "nsis", "--config.compression=store", "--x64", "--publish", "never"], {
   CSC_IDENTITY_AUTO_DISCOVERY: "false",
 });
 

@@ -873,6 +873,10 @@ function sanitizeIdleTimeoutMinutes(raw: unknown): number {
   return Math.max(5, Math.min(240, n));
 }
 
+function sanitizeDlnaMaxResolution(raw: unknown): 0 | 720 | 1080 {
+  return raw === 720 || raw === 1080 ? raw : 0;
+}
+
 function sanitizeMaxBitrateMbps(raw: unknown): number {
   if (raw === undefined || raw === null) return DEFAULT_DLNA_SETTINGS.maxBitrateMbps ?? 50;
   const n = typeof raw === "number" ? Math.trunc(raw) : Number.parseInt(String(raw ?? ""), 10);
@@ -988,6 +992,7 @@ export function loadDlnaSettings(): void {
     selectedPaths: sanitizeSelectedPaths(raw.selectedPaths),
     idleTimeoutMinutes: sanitizeIdleTimeoutMinutes(raw.idleTimeoutMinutes),
     maxBitrateMbps: sanitizeMaxBitrateMbps(raw.maxBitrateMbps),
+    maxResolution: sanitizeDlnaMaxResolution(raw.maxResolution),
     startAtSeconds: sanitizeStartAtSeconds(raw.startAtSeconds),
     resumeFromProgress: typeof raw.resumeFromProgress === "boolean" ? raw.resumeFromProgress : DEFAULT_DLNA_SETTINGS.resumeFromProgress,
     allowedIps: sanitizeAllowedDevices(raw.allowedIps),
@@ -1025,6 +1030,9 @@ export function updateDlnaSettings(patch: Partial<DlnaSettings>): DlnaSettings {
     }
     if ("idleTimeoutMinutes" in patch && patch.idleTimeoutMinutes !== undefined) {
       dlnaSettings.idleTimeoutMinutes = sanitizeIdleTimeoutMinutes(patch.idleTimeoutMinutes);
+    }
+    if ("maxResolution" in patch && patch.maxResolution !== undefined) {
+      dlnaSettings.maxResolution = sanitizeDlnaMaxResolution(patch.maxResolution);
     }
     if ("maxBitrateMbps" in patch && patch.maxBitrateMbps !== undefined) {
       dlnaSettings.maxBitrateMbps = sanitizeMaxBitrateMbps(patch.maxBitrateMbps);

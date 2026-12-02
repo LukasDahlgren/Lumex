@@ -48,8 +48,9 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
       ...windowsPlayer,
       launchWindowsPlayer(bin, args, controls) {
         playerArgs = args;
+        // Apply test options last so production read-ahead cannot buffer the seek target.
         const session = windowsPlayer.launchWindowsPlayer(bin,
-          ["--vo=null", "--ao=null", "--cache=no", "--demuxer-max-back-bytes=0", ...args], controls);
+          [...args, "--vo=null", "--ao=null", "--cache=no", "--demuxer-max-back-bytes=0", "--demuxer-readahead-secs=0", "--stream-buffer-size=64KiB"], controls);
         launches.push(session);
         return session;
       },
@@ -258,7 +259,7 @@ test("Windows media AppContainers block private files, child processes, and netw
     proc.stderr.on("data", (chunk) => { output += chunk; });
     const [exit] = await once(proc, "close");
     assert.equal(exit, 0, `${mode}\n${output}`);
-    for (const check of ["AppContainer without capabilities", "job", "temporary write policy",
+    for (const check of ["AppContainer without capabilities", "job", "job memory limit", "job CPU limit", "temporary write policy",
       "staged executable write", "workspace write", "user profile read", "rclone config read",
       "outside write", "cmd child", "PowerShell child", "loopback TCP", "outbound TCP"]) {
       assert.ok(output.includes(`${check}: PASS`), `${mode}: missing ${check} assertion\n${output}`);
@@ -343,6 +344,12 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
   const trailer = Buffer.from("Lumex test trailing bytes");
   fs.appendFileSync(fixture, trailer);
 
+  const overLimit = path.join(temp, "over-limit.mkv");
+  await assert.rejects(remuxToStaging({ localPath: fixture, filename: "source.mkv" }, overLimit, {
+    ...remuxOptions, maxOutputBytes: 4096,
+  }), /Remux output reached its size limit/);
+  assert.equal(fs.existsSync(overLimit), false, "Rejected output is removed even if FFmpeg exits successfully");
+
   for (const [mode, input] of Object.entries({
     local: { localPath: fixture },
     streamed: { body: Readable.toWeb(fs.createReadStream(fixture)), contentLength: fs.statSync(fixture).size },
@@ -373,7 +380,7 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
   fs.writeFileSync(invalid, fs.readFileSync(fixture).subarray(0, 64));
   await assert.rejects(remuxToStaging({ localPath: invalid, filename: "invalid.mkv" },
     path.join(temp, "invalid-out.mkv"), remuxOptions),
-  /Could not inspect the video's subtitle tracks/);
+  /Could not inspect the video's media streams/);
 
   const mp4 = path.join(temp, "trailing-moov.mp4");
   execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=12",
@@ -407,6 +414,103 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
   assert.equal(cancelled, true);
 });
 
+test("Windows strict remux rejects compressed MKV expansion with its default budget", {
+  skip: process.platform !== "win32" && "Windows AppContainer remux test",
+  timeout: 30_000,
+}, async (t) => {
+  const { deflateSync } = require("node:zlib");
+  const { Readable } = require("node:stream");
+  const { remuxToStaging } = require(path.join(dist, "main/remux.js"));
+  const cfg = require(path.join(dist, "main/config.js"));
+  const ffprobe = process.env.LUMEX_TEST_FFPROBE || cfg.findFfprobe();
+  const ffmpeg = process.env.LUMEX_TEST_FFMPEG || cfg.findFfmpeg();
+  if (!ffmpeg || !ffprobe || !fs.existsSync(windowsSandboxLauncherPath())) {
+    return t.skip("Requires the Windows sandbox launcher and FFmpeg");
+  }
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-expansion-test-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const jpeg = path.join(temp, "frame.jpg");
+  execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=black:s=16x16",
+    "-frames:v", "1", jpeg], { timeout: 10_000, windowsHide: true, stdio: "pipe" });
+  const vint = (n) => {
+    for (let width = 1; width <= 6; width++) {
+      if (n >= 2 ** (7 * width) - 1) continue;
+      let value = BigInt(n) | (1n << BigInt(7 * width));
+      const bytes = Buffer.alloc(width);
+      for (let i = width - 1; i >= 0; i--) { bytes[i] = Number(value & 255n); value >>= 8n; }
+      return bytes;
+    }
+    throw new Error("Fixture element too large");
+  };
+  const element = (id, value) => Buffer.concat([Buffer.from(id, "hex"), vint(value.length), value]);
+  const uint = (id, value) => {
+    const hex = value.toString(16);
+    return element(id, Buffer.from(hex.length % 2 ? `0${hex}` : hex, "hex"));
+  };
+  const text = (id, value) => element(id, Buffer.from(value));
+  const master = (id, ...children) => element(id, Buffer.concat(children));
+  // Ordinary Matroska zlib compression; total expanded payload stays near 1 MiB.
+  const compressed = deflateSync(Buffer.concat([fs.readFileSync(jpeg), Buffer.alloc(64 * 1024)]));
+  const header = master("1a45dfa3", uint("4286", 1), uint("42f7", 1), uint("42f2", 4),
+    uint("42f3", 8), text("4282", "matroska"), uint("4287", 4), uint("4285", 2));
+  const info = master("1549a966", uint("2ad7b1", 1_000_000), text("4d80", "bounded test"), text("5741", "bounded test"));
+  const tracks = master("1654ae6b", master("ae", uint("d7", 1), uint("73c5", 1), uint("83", 1),
+    text("86", "V_MJPEG"), uint("23e383", 40_000_000), master("e0", uint("b0", 16), uint("ba", 16)),
+    master("6d80", master("6240", uint("5032", 1), uint("5033", 0), master("5034", uint("4254", 0))))));
+  const blocks = Array.from({ length: 16 }, (_, index) => {
+    const blockHeader = Buffer.from([0x81, 0, 0, 0x80]);
+    blockHeader.writeInt16BE(index * 40, 1);
+    return element("a3", Buffer.concat([blockHeader, compressed]));
+  });
+  const bytes = Buffer.concat([header, master("18538067", info, tracks,
+    master("1f43b675", uint("e7", 0), ...blocks))]);
+  assert.ok(bytes.length < 8192);
+  const source = path.join(temp, "source.mkv");
+  fs.writeFileSync(source, bytes);
+  for (const [mode, input] of Object.entries({
+    local: { localPath: source },
+    streamed: { body: Readable.toWeb(Readable.from([bytes])), contentLength: bytes.length },
+  })) {
+    const output = path.join(temp, `${mode}.mkv`);
+    await assert.rejects(remuxToStaging({ ...input, filename: "source.mkv" }, output,
+      { ffmpegBin: ffmpeg, ffprobeBin: ffprobe }), /Remux output reached its size limit/);
+    assert.equal(fs.existsSync(output), false, `${mode}: expanded staging file is removed`);
+  }
+});
+
+test("Remux reservations share disk headroom and enforce a ceiling while writing", async () => {
+  const file = path.join(dist, "main/remux-resources.js");
+  const mod = new Module(file, module);
+  const MiB = 1024 ** 2;
+  const blocks = (mebibytes) => BigInt(mebibytes * 1024);
+  let free = blocks(430);
+  mod.require = (id) => id === "node:fs/promises" ?
+    { statfs: async () => ({ bavail: free, bsize: 1024n }) } : Module.prototype.require.call(mod, id);
+  mod._compile(fs.readFileSync(file, "utf8"), file);
+  const { reserveRemuxSpace, remuxOutputLimit } = mod.exports;
+  assert.equal(remuxOutputLimit(4 * 1024), 516 * 1024);
+  assert.equal(remuxOutputLimit(96 * 1024 ** 3), 120 * 1024 ** 3);
+  assert.throws(() => remuxOutputLimit(Infinity), /input size/);
+  const [first, second] = await Promise.allSettled([
+    reserveRemuxSpace("test-volume", 1, 100 * MiB),
+    reserveRemuxSpace("test-volume", 1, 100 * MiB),
+  ]);
+  assert.equal(first.status, "fulfilled");
+  assert.equal(second.status, "rejected");
+  assert.match(second.reason.message, /Not enough free disk space/);
+  const pending = first.value;
+  const otherVolume = await reserveRemuxSpace("other-volume", 2, 100 * MiB);
+  otherVolume.release();
+  free = blocks(375);
+  await pending.check(55n * BigInt(MiB));
+  await assert.rejects(pending.check(100n * BigInt(MiB)), /output reached its size limit/);
+  free = blocks(270);
+  await assert.rejects(pending.check(60n * BigInt(MiB)), /Not enough free disk space/);
+  pending.release();
+  const next = await reserveRemuxSpace("test-volume", 1, 10 * MiB);
+  next.release();
+});
+
 test("Remux probe prefix replays a response chunk that crosses the probe limit", async () => {
   const { bufferRemuxPrefix } = require(path.join(dist, "main/remux-input.js"));
   const first = Buffer.alloc(4 * 1024 * 1024 + 19, 0x4a);
@@ -427,6 +531,145 @@ test("Remux probe prefix replays a response chunk that crosses the probe limit",
   assert.deepEqual((await reader.read()).value, first.subarray(bytes.length));
   assert.deepEqual((await reader.read()).value, last);
   assert.equal((await reader.read()).done, true);
+});
+
+test("Remux stream allowlist validates mainstream codecs, dimensions, FPS, channels, and track counts", () => {
+  const { validateRemuxStreams } = require(path.join(dist, "main/remux-input.js"));
+
+  const valid = validateRemuxStreams([
+    { codec_type: "video", codec_name: "mjpeg", width: 600, height: 900, disposition: { attached_pic: 1 } },
+    { codec_type: "video", codec_name: "hevc", width: 3840, height: 2160, avg_frame_rate: "24000/1001" },
+    { codec_type: "audio", codec_name: "truehd", channels: 8 },
+    { codec_type: "audio", codec_name: "eac3", channels: 6 },
+    { codec_type: "subtitle", codec_name: "ass", tags: { language: "eng" } },
+    { codec_type: "subtitle", codec_name: "subrip", tags: { language: "ENG" } },
+    { codec_type: "subtitle", codec_name: "webvtt", tags: { language: "invalid-lang" } },
+    { codec_type: "attachment", codec_name: "ttf" },
+  ]);
+  assert.deepEqual(valid.video.map((v) => v.ordinal), [1]);
+  assert.deepEqual(valid.audio, [{ ordinal: 0, channels: 8 }, { ordinal: 1, channels: 6 }]);
+  assert.deepEqual(valid.subtitles, [
+    { ordinal: 1, language: "eng" },
+    { ordinal: 2, language: undefined },
+  ]);
+
+  // Unknown VFR avg_frame_rate ("0/0") and high frame rate (120fps) are accepted.
+  assert.equal(validateRemuxStreams([
+    { codec_type: "video", codec_name: "h264", width: 1920, height: 1080, avg_frame_rate: "0/0" },
+    { codec_type: "video", codec_name: "av1", width: 7680, height: 4320, avg_frame_rate: "120000/1001" },
+  ]).video.length, 2);
+
+  // Disallowed video and audio codecs are blocked.
+  assert.throws(() => validateRemuxStreams([
+    { codec_type: "video", codec_name: "rawvideo", width: 1920, height: 1080, avg_frame_rate: "24/1" },
+  ]), /unsupported video codec/i);
+  assert.throws(() => validateRemuxStreams([
+    { codec_type: "video", codec_name: "mjpeg", width: 1920, height: 1080, avg_frame_rate: "24/1" },
+  ]), /unsupported video codec/i);
+  assert.throws(() => validateRemuxStreams([
+    { codec_type: "video", codec_name: "h264", width: 1920, height: 1080, avg_frame_rate: "24/1" },
+    { codec_type: "audio", codec_name: "wmav2", channels: 2 },
+  ]), /unsupported audio codec/i);
+
+  // Missing video track (audio-only or attached-pic-only) is blocked.
+  assert.throws(() => validateRemuxStreams([
+    { codec_type: "video", codec_name: "mjpeg", width: 600, height: 900, disposition: { attached_pic: 1 } },
+    { codec_type: "audio", codec_name: "aac", channels: 2 },
+  ]), /no supported video track/i);
+
+  // Extreme dimensions, frame rate, and channel counts are blocked.
+  assert.throws(() => validateRemuxStreams([
+    { codec_type: "video", codec_name: "h264", width: 16384, height: 1080, avg_frame_rate: "24/1" },
+  ]), /unsupported video dimensions/i);
+  assert.throws(() => validateRemuxStreams([
+    { codec_type: "video", codec_name: "h264", width: 8, height: 8, avg_frame_rate: "24/1" },
+  ]), /unsupported video dimensions/i);
+  assert.throws(() => validateRemuxStreams([
+    { codec_type: "video", codec_name: "h264", width: 1920, height: 1080, avg_frame_rate: "1000/1" },
+  ]), /unsupported video frame rate/i);
+  assert.throws(() => validateRemuxStreams([
+    { codec_type: "video", codec_name: "h264", width: 1920, height: 1080, avg_frame_rate: "24/1" },
+    { codec_type: "audio", codec_name: "aac", channels: 32 },
+  ]), /unsupported audio channel layout/i);
+
+  // Excessive video, audio, or total stream counts are blocked; extra subtitles are capped safely.
+  const baseVideo = { codec_type: "video", codec_name: "h264", width: 1280, height: 720, avg_frame_rate: "24/1" };
+  assert.throws(() => validateRemuxStreams(Array.from({ length: 5 }, () => baseVideo)), /too many video tracks/i);
+  assert.throws(() => validateRemuxStreams([
+    baseVideo,
+    ...Array.from({ length: 25 }, () => ({ codec_type: "audio", codec_name: "aac", channels: 2 })),
+  ]), /too many audio tracks/i);
+  assert.throws(() => validateRemuxStreams(Array.from({ length: 129 }, () => baseVideo)), /too many streams/i);
+  const manySubs = validateRemuxStreams([
+    baseVideo,
+    ...Array.from({ length: 40 }, () => ({ codec_type: "subtitle", codec_name: "subrip", tags: { language: "eng" } })),
+  ]);
+  assert.equal(manySubs.subtitles.length, 32);
+});
+
+test("buildRemuxArgs supports lossless container remux and deep-clean re-encoding", () => {
+  const { buildRemuxArgs } = require(path.join(dist, "main/remux.js"));
+  const hdrStreams = {
+    video: [{
+      ordinal: 0,
+      is10Bit: true,
+      colorPrimaries: "bt2020",
+      colorTransfer: "smpte2084",
+      colorSpace: "bt2020nc",
+      colorRange: "tv",
+    }],
+    audio: [{ ordinal: 0, channels: 8 }],
+    subtitles: [{ ordinal: 1, language: "eng" }],
+  };
+  const sdrStreams = {
+    video: [{ ordinal: 0, is10Bit: false }],
+    audio: [{ ordinal: 0, channels: 2 }],
+    subtitles: [],
+  };
+
+  // Default remux uses stream copy and explicit validated mappings.
+  const copyArgs = buildRemuxArgs({ streams: hdrStreams, localInput: true, toolLimit: 100_000 });
+  assert.ok(copyArgs.includes("-c") && copyArgs[copyArgs.indexOf("-c") + 1] === "copy");
+  assert.ok(copyArgs.includes("0:v:0") && copyArgs.includes("0:a:0") && copyArgs.includes("0:s:1"));
+  assert.equal(copyArgs[copyArgs.indexOf("-threads") + 1], "2");
+
+  // Deep clean with NVENC on 10-bit HDR preserves HDR10 metadata, uses main10, and re-encodes audio to AAC 512k.
+  const nvencArgs = buildRemuxArgs({
+    streams: hdrStreams,
+    localInput: false,
+    toolLimit: 100_000,
+    deepClean: true,
+    encoder: "hevc_nvenc",
+  });
+  assert.equal(nvencArgs.includes("copy"), false);
+  assert.equal(nvencArgs[nvencArgs.indexOf("-c:v") + 1], "hevc_nvenc");
+  assert.equal(nvencArgs[nvencArgs.indexOf("-profile:v") + 1], "main10");
+  assert.equal(nvencArgs[nvencArgs.indexOf("-color_trc") + 1], "smpte2084");
+  assert.equal(nvencArgs[nvencArgs.indexOf("-c:a") + 1], "aac");
+  assert.equal(nvencArgs[nvencArgs.indexOf("-b:a") + 1], "512k");
+  assert.equal(nvencArgs[nvencArgs.indexOf("-c:s") + 1], "srt");
+  assert.equal(nvencArgs[nvencArgs.indexOf("-threads") + 1], "4");
+
+  // Deep clean software fallback uses fast libx264 for 8-bit SDR and libx265 for 10-bit HDR.
+  const swSdr = buildRemuxArgs({
+    streams: sdrStreams,
+    localInput: true,
+    toolLimit: 100_000,
+    deepClean: true,
+    encoder: "libx265",
+  });
+  assert.equal(swSdr[swSdr.indexOf("-c:v") + 1], "libx264");
+  assert.equal(swSdr[swSdr.indexOf("-b:a") + 1], "192k");
+
+  const swHdr = buildRemuxArgs({
+    streams: hdrStreams,
+    localInput: true,
+    toolLimit: 100_000,
+    deepClean: true,
+    encoder: "libx265",
+  });
+  assert.equal(swHdr[swHdr.indexOf("-c:v") + 1], "libx265");
+  assert.equal(swHdr[swHdr.indexOf("-pix_fmt") + 1], "yuv420p10le");
 });
 
 function findBin(name) {

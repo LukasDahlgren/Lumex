@@ -14,7 +14,7 @@ if (process.platform !== "darwin") {
 
 const args = new Set(process.argv.slice(2));
 const noLaunch = args.has("--no-launch");
-const skipTypecheck = args.has("--skip-typecheck");
+// Keep accepting the legacy flag. The emitting build already checks types.
 for (const arg of args) {
   if (arg !== "--no-launch" && arg !== "--skip-typecheck") {
     console.error(`Unknown option: ${arg}`);
@@ -68,11 +68,8 @@ function stopRunningLumex() {
 
 console.log("[update:mac] Cleaning old builds, typechecking, and building Lumex.app...");
 run("npm", ["run", "clean"]);
-if (!skipTypecheck) {
-  run("npm", ["run", "typecheck"]);
-}
 run("npm", ["run", "build"]);
-run("npx", ["electron-builder", "--mac", "--dir", "--publish", "never"], {
+run("npx", ["electron-builder", "--mac", "--dir", `--${process.arch}`, "--publish", "never"], {
   CSC_IDENTITY_AUTO_DISCOVERY: "false",
 });
 

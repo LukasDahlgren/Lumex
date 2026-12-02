@@ -162,8 +162,21 @@ LRESULT CALLBACK aspectWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     return CallWindowProcW(originalWndProc, hwnd, msg, wParam, lParam);
 }
 
+void applyWindowIcon(HWND hwnd) {
+    wchar_t iconPath[MAX_PATH]{};
+    DWORD length = GetEnvironmentVariableW(L"LUMEX_WINDOW_ICON", iconPath, MAX_PATH);
+    if (!length || length >= MAX_PATH) return;
+    HICON bigIcon = static_cast<HICON>(LoadImageW(
+        nullptr, iconPath, IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_LOADFROMFILE));
+    HICON smallIcon = static_cast<HICON>(LoadImageW(
+        nullptr, iconPath, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE));
+    if (bigIcon) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
+    if (smallIcon) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
+}
+
 void installWindowHook(HWND hwnd) {
     if (!hwnd || hwnd == hookedWindow || !IsWindow(hwnd)) return;
+    applyWindowIcon(hwnd);
     if (hookedWindow && originalWndProc && IsWindow(hookedWindow)) {
         SetWindowLongPtrW(hookedWindow, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(originalWndProc));
     }

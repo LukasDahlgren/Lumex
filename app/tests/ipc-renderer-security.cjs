@@ -333,7 +333,16 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
     filename: "Movie.mkv",
     dest: "4K/Sci-Fi",
     cookie: "sid=abc",
+    deepClean: false,
   });
+
+  const deepCopy = await handlers.get("lumex:copyUrl")(trusted, {
+    url: "https://example.com/movie2.mkv",
+    deepClean: true,
+  });
+  assert.equal(deepCopy.ok, true);
+  const deepCall = calls.filter(([name]) => name === "enqueueCopyUrlJob").at(-1);
+  assert.equal(deepCall[1].deepClean, true);
 });
 
 function createRendererFixture(bridgeOverrides = {}) {
@@ -377,6 +386,10 @@ function createRendererFixture(bridgeOverrides = {}) {
       setAttribute() {},
       removeAttribute() {},
       toggleAttribute() {},
+      setCustomValidity() {},
+      append(...children) { node.children.push(...children); },
+      appendChild(child) { node.children.push(child); return child; },
+      replaceChildren(...children) { node.children = children; },
       focus() {},
       select() {},
       showModal() { node.open = true; },
@@ -440,7 +453,7 @@ function createRendererFixture(bridgeOverrides = {}) {
 
   const source = fs.readFileSync(path.join(appRoot, "src/renderer/app.js"), "utf8");
   vm.runInContext(
-    source.slice(0, source.indexOf("/* Boot */")) + `
+    source.slice(0, source.indexOf("\ninitPreferences();")) + `
       window.testApi = {
         loadLibrary,
         renderMovies,
@@ -452,6 +465,7 @@ function createRendererFixture(bridgeOverrides = {}) {
         renderTransferThumbnail,
         updateTransferRates,
         openMovieDetails,
+        shareMovieToTv,
         setViewMode,
         setState: (s) => {
           if ("movieFolders" in s) movieFolders = s.movieFolders;
@@ -466,6 +480,36 @@ function createRendererFixture(bridgeOverrides = {}) {
 
   return { nodes, api: context.window.testApi, createdDialogs };
 }
+
+test("TV Sharing settings keep both restrictions and single-movie actions defer to saved scope", async () => {
+  const starts = [];
+  const { nodes, api } = createRendererFixture({
+    getDlnaSettings: async () => ({
+      name: "Lumex",
+      cleanedOnly: true,
+      selectedOnly: true,
+      selectedPaths: ["Picked.mkv"],
+    }),
+    setDlnaRunning: async (...args) => { starts.push(args); },
+  });
+  await nodes.get("settingsBtn").dispatch("click");
+  const cleaned = nodes.get("dlnaCleanedOnlyCheck");
+  const picked = nodes.get("dlnaSelectedOnlyCheck");
+  assert.equal(cleaned.checked, true);
+  assert.equal(picked.checked, true);
+  await picked.dispatch("change");
+  await cleaned.dispatch("change");
+  assert.equal(cleaned.checked, true);
+  assert.equal(picked.checked, true);
+
+  await api.shareMovieToTv({ path: "One.mkv", name: "One" });
+  assert.equal(nodes.get("dlnaShareDialog").open, true);
+  await nodes.get("dlnaShareForm").dispatch("submit", { preventDefault() {} });
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0][0], true);
+  assert.equal(starts[0][1].singleMoviePath, "One.mkv");
+  assert.equal(Object.hasOwn(starts[0][1], "cleanedOnly"), false);
+});
 
 test("renderer clears cookieInput immediately upon URL copy submit on success, error, and rejection", async () => {
   const received = [];

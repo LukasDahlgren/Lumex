@@ -296,7 +296,10 @@ function renderBadges(m) {
     badges.push({ text: "Archived", cls: "archived" });
   }
   if (isMovieCleaned(m)) {
-    badges.push({ text: "Cleaned", cls: "cleaned", title: "Cleaned for TV/DLNA" });
+    const deep = m?.meta?.sanitized?.mode === "reencode";
+    badges.push(deep
+      ? { text: "Deep Cleaned", cls: "cleaned", title: "Re-encoded locally before upload for maximum safety" }
+      : { text: "Cleaned", cls: "cleaned", title: "Container cleaned for TV/DLNA" });
   }
   if (isImax(m)) {
     badges.push({ text: "IMAX", cls: "" });
@@ -1488,10 +1491,11 @@ async function startCloudImport() {
   if (!sourceRemote || !paths.length) return false;
   const dest = $("cloudImportDestInput")?.value?.trim() || "";
   const removeSource = Boolean($("cloudImportRemoveCheck")?.checked);
+  const deepClean = Boolean($("cloudImportDeepCleanCheck")?.checked);
   const btn = $("startCloudImportBtn");
   btn.disabled = true;
   try {
-    const res = await lumex.importFromCloud({ sourceRemote, paths, dest, removeSource });
+    const res = await lumex.importFromCloud({ sourceRemote, paths, dest, removeSource, deepClean });
     if (!res?.ok) throw new Error(res?.error || "Could not start cloud import");
     showToast(`Queued ${paths.length} ${paths.length === 1 ? "video" : "videos"} to encrypt & sanitize into ${remoteName}`, "ok");
     cloudImportFiles = cloudImportFiles.filter((f) => !cloudImportSelected.has(f.path));
@@ -1611,13 +1615,13 @@ async function pickUploadFiles() {
   }
 }
 
-async function startLocalUpload(paths, dest = "", move = false) {
+async function startLocalUpload(paths, dest = "", move = false, deepClean = false) {
   if (!paths || !paths.length) {
     showToast("Select at least one video file first", "err");
     return false;
   }
   try {
-    const data = await lumex.uploadFiles({ paths, dest, move });
+    const data = await lumex.uploadFiles({ paths, dest, move, deepClean });
     if (!data || !data.ok) {
       throw new Error((data && data.error) || "Failed to start upload");
     }
@@ -3216,10 +3220,11 @@ $("uploadFileQueue").addEventListener("click", (e) => {
 $("startUploadBtn").addEventListener("click", async () => {
   const dest = $("uploadDestInput").value.trim();
   const move = $("uploadMoveCheck").checked;
+  const deepClean = Boolean($("uploadDeepCleanCheck")?.checked);
   const btn = $("startUploadBtn");
   btn.disabled = true;
   try {
-    const ok = await startLocalUpload([...queuedUploadPaths], dest, move);
+    const ok = await startLocalUpload([...queuedUploadPaths], dest, move, deepClean);
     if (ok) {
       queuedUploadPaths = [];
       renderUploadQueue();
@@ -3295,6 +3300,7 @@ $("startCopyBtn").addEventListener("click", async () => {
     filename: $("nameInput").value.trim(),
     dest: $("destInput").value.trim(),
     cookie: $("cookieInput").value.trim(),
+    deepClean: Boolean($("urlDeepCleanCheck")?.checked),
   };
   $("cookieInput").value = "";
   try {
@@ -3562,6 +3568,7 @@ const dlnaSelectedMoviesList = $("dlnaSelectedMoviesList");
 const dlnaPickedCount = $("dlnaPickedCount");
 const dlnaClearPickedBtn = $("dlnaClearPickedBtn");
 const dlnaIdleTimeoutSelect = $("dlnaIdleTimeoutSelect");
+const dlnaMaxResolutionSelect = $("dlnaMaxResolutionSelect");
 const dlnaMaxBitrateSlider = $("dlnaMaxBitrateSlider");
 const dlnaMaxBitrateValue = $("dlnaMaxBitrateValue");
 const dlnaMaxBitrateHint = $("dlnaMaxBitrateHint");
@@ -3693,6 +3700,7 @@ function normalizeDlnaSettings(raw) {
     selectedOnly: Boolean(raw?.selectedOnly),
     selectedPaths: Array.isArray(raw?.selectedPaths) ? raw.selectedPaths.filter((p) => typeof p === "string") : [],
     idleTimeoutMinutes: Number.isFinite(idle) && idle >= 0 ? idle : 30,
+    maxResolution: [720, 1080].includes(raw?.maxResolution) ? raw.maxResolution : 0,
     maxBitrateMbps: Number.isFinite(maxBitrate) && maxBitrate >= 0 ? maxBitrate : 50,
     startAtSeconds: Number.isFinite(startAt) && startAt > 0 ? Math.min(86_400, startAt) : 0,
     resumeFromProgress: Boolean(raw?.resumeFromProgress),
@@ -4018,6 +4026,7 @@ const dlnaShareCustomIpInput = $("dlnaShareCustomIpInput");
 const dlnaShareCustomLabelInput = $("dlnaShareCustomLabelInput");
 const dlnaShareRememberIpCheck = $("dlnaShareRememberIpCheck");
 const dlnaShareIpError = $("dlnaShareIpError");
+const dlnaShareResolutionSelect = $("dlnaShareResolutionSelect");
 const dlnaShareBitrateSlider = $("dlnaShareBitrateSlider");
 const dlnaShareBitrateValue = $("dlnaShareBitrateValue");
 const dlnaShareBitrateHint = $("dlnaShareBitrateHint");
@@ -4136,10 +4145,10 @@ async function shareMovieToTv(movie, btn = null) {
         name: dlnaSettings.name,
         singleMoviePath: movie.path,
         singleMovieTitle: displayTitle,
-        cleanedOnly: false,
         idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,
         requireApproval: dlnaSettings.requireApproval,
         maxBitrateMbps: dlnaSettings.maxBitrateMbps,
+        maxResolution: dlnaSettings.maxResolution,
         ...(dlnaSettings.startAtSeconds > 0 ? { startAtSeconds: dlnaSettings.startAtSeconds } : {}),
       });
       if (typeof lumex.getDlnaState === "function") {
@@ -4180,6 +4189,7 @@ async function shareMovieToTv(movie, btn = null) {
     if (dlnaShareRememberIpCheck) dlnaShareRememberIpCheck.checked = true;
     if (dlnaShareIpError) dlnaShareIpError.textContent = "";
 
+    dlnaShareResolutionSelect.value = String(settings.maxResolution ?? 0);
     setDlnaMaxBitrateSlider(
       settings.maxBitrateMbps ?? 50,
       dlnaShareBitrateSlider,
@@ -4311,6 +4321,7 @@ if (dlnaShareDialog && dlnaShareForm) {
         dlnaSettings = normalizeDlnaSettings(await lumex.updateDlnaSettings({
           name,
           maxBitrateMbps,
+          maxResolution: Number(dlnaShareResolutionSelect.value),
           idleTimeoutMinutes,
           requireApproval,
           startAtSeconds,
@@ -4324,10 +4335,10 @@ if (dlnaShareDialog && dlnaShareForm) {
         name,
         singleMoviePath: movie.path,
         singleMovieTitle: displayTitle,
-        cleanedOnly: false,
         idleTimeoutMinutes,
         requireApproval,
         maxBitrateMbps,
+        maxResolution: Number(dlnaShareResolutionSelect.value),
         startAtSeconds,
         ...(targetIp ? { targetIp } : {}),
       });
@@ -4355,7 +4366,7 @@ if (settingsDialog) {
     dlnaNameInput.value = settings.name;
     dlnaNameInput.setCustomValidity("");
     if (dlnaRequireApprovalCheck) dlnaRequireApprovalCheck.checked = settings.requireApproval !== false;
-    if (dlnaCleanedOnlyCheck) dlnaCleanedOnlyCheck.checked = Boolean(settings.cleanedOnly) && !settings.selectedOnly;
+    if (dlnaCleanedOnlyCheck) dlnaCleanedOnlyCheck.checked = Boolean(settings.cleanedOnly);
     if (dlnaSelectedOnlyCheck) dlnaSelectedOnlyCheck.checked = Boolean(settings.selectedOnly);
     draftSelectedPaths = new Set(Array.isArray(settings.selectedPaths) ? settings.selectedPaths : []);
     renderDlnaPickedMoviesList();
@@ -4363,6 +4374,7 @@ if (settingsDialog) {
       const val = String(settings.idleTimeoutMinutes);
       dlnaIdleTimeoutSelect.value = ["0", "15", "30", "60", "120"].includes(val) ? val : "30";
     }
+    dlnaMaxResolutionSelect.value = String(settings.maxResolution ?? 0);
     setDlnaMaxBitrateSlider(settings.maxBitrateMbps ?? 50);
     if (dlnaStartTimeInput) {
       dlnaStartTimeInput.value = formatDlnaStartTimeInput(settings.startAtSeconds);
@@ -4385,16 +4397,7 @@ if (settingsDialog) {
       renderDlnaMaxBitrateReadout(dlnaBitrateSliderToMbps(dlnaMaxBitrateSlider.value));
     });
   }
-  if (dlnaCleanedOnlyCheck && dlnaSelectedOnlyCheck) {
-    dlnaCleanedOnlyCheck.addEventListener("change", () => {
-      if (dlnaCleanedOnlyCheck.checked) dlnaSelectedOnlyCheck.checked = false;
-      renderDlnaPickedMoviesList();
-    });
-    dlnaSelectedOnlyCheck.addEventListener("change", () => {
-      if (dlnaSelectedOnlyCheck.checked) dlnaCleanedOnlyCheck.checked = false;
-      renderDlnaPickedMoviesList();
-    });
-  }
+  dlnaSelectedOnlyCheck?.addEventListener("change", renderDlnaPickedMoviesList);
   if (dlnaClearPickedBtn) {
     dlnaClearPickedBtn.addEventListener("click", () => {
       draftSelectedPaths.clear();
@@ -4478,6 +4481,7 @@ if (settingsDialog) {
       selectedOnly: dlnaSelectedOnlyCheck ? dlnaSelectedOnlyCheck.checked : false,
       selectedPaths: Array.from(draftSelectedPaths),
       idleTimeoutMinutes: dlnaIdleTimeoutSelect ? Number(dlnaIdleTimeoutSelect.value) : 30,
+      maxResolution: Number(dlnaMaxResolutionSelect.value),
       maxBitrateMbps: dlnaMaxBitrateSlider ? dlnaBitrateSliderToMbps(dlnaMaxBitrateSlider.value) : 50,
       startAtSeconds,
       resumeFromProgress: dlnaResumeProgressCheck ? dlnaResumeProgressCheck.checked : false,
@@ -4553,6 +4557,7 @@ if (dlnaBtn && lumex.getDlnaState) {
           idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,
           requireApproval: dlnaSettings.requireApproval,
           maxBitrateMbps: dlnaSettings.maxBitrateMbps,
+          maxResolution: dlnaSettings.maxResolution,
           startAtSeconds: dlnaSettings.startAtSeconds,
           resumeFromProgress: Boolean(dlnaSettings.resumeFromProgress),
         });
@@ -4582,7 +4587,7 @@ initAppInfo();
 if (lumex && typeof lumex.getUpdateState === "function") {
   lumex.getUpdateState().then(renderUpdateState).catch(() => {});
 }
-loadLibrary(false);
+loadLibrary(false).finally(() => $("startupLoading")?.remove());
 pollJobs();
 pollDriveActivity();
 refreshPlayback();

@@ -290,12 +290,14 @@ export interface CopyUrlRequest {
   filename?: string;
   dest?: string;
   cookie?: string;
+  deepClean?: boolean;
 }
 
 export interface UploadFilesRequest {
   paths: string[];
   dest?: string;
   move?: boolean;
+  deepClean?: boolean;
 }
 
 export interface SourceRemoteFile {
@@ -310,6 +312,7 @@ export interface ImportCloudRequest {
   paths: string[];
   dest?: string;
   removeSource?: boolean;
+  deepClean?: boolean;
 }
 
 export interface RenameRequest {
@@ -428,6 +431,7 @@ export interface DlnaSettings {
   selectedPaths?: string[];
   idleTimeoutMinutes: number;
   maxBitrateMbps?: number;
+  maxResolution?: 0 | 720 | 1080;
   startAtSeconds?: number;
   resumeFromProgress?: boolean;
   allowedIps: DlnaAllowedDevice[];
@@ -444,6 +448,7 @@ export interface DlnaStartOptions {
   idleTimeoutMinutes?: number;
   requireApproval?: boolean;
   maxBitrateMbps?: number;
+  maxResolution?: 0 | 720 | 1080;
   startAtSeconds?: number;
   resumeFromProgress?: boolean;
   targetIp?: string;
@@ -465,6 +470,7 @@ export interface DlnaState {
   blockedIps?: DlnaBlockedDevice[];
   idleTimeoutMinutes?: number;
   maxBitrateMbps?: number;
+  maxResolution?: 0 | 720 | 1080;
   startAtSeconds?: number;
   resumeFromProgress?: boolean;
   targetIp?: string;

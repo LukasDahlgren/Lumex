@@ -530,14 +530,19 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
   const { PassThrough } = require("node:stream");
   const cfg = require(path.join(dist, "main/config.js"));
   const dlna = require(path.join(dist, "main/dlna.js"));
+  const store = require(path.join(dist, "main/store.js"));
   const originals = {
     spawn: cp.spawn, bins: cfg.getResolvedBins, cacheDir: cfg.getDlnaCacheDir, interfaces: os.networkInterfaces,
+    settings: store.getDlnaSettings, cleanedPaths: store.getSanitizedDrivePaths,
   };
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-dlna-start-"));
   const cacheDir = path.join(temp, "tv-cache");
   const spawns = [];
+  const listedMovies = [];
   cp.spawn = (_bin, args) => {
     spawns.push(args);
+    const filesFromIndex = args.indexOf("--files-from-raw");
+    if (filesFromIndex >= 0) listedMovies.push(fs.readFileSync(args[filesFromIndex + 1], "utf8").trim().split(/\r?\n/));
     const child = new EventEmitter();
     child.stderr = new PassThrough();
     child.killed = false;
@@ -551,15 +556,30 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
   cfg.getResolvedBins = () => ({ rclone: "/test/rclone" });
   cfg.getDlnaCacheDir = () => cacheDir;
   os.networkInterfaces = () => ({ en0: [{ address: "192.168.1.25", family: "IPv4", internal: false }] });
+  store.getDlnaSettings = () => ({
+    ...originals.settings(),
+    cleanedOnly: true,
+    selectedOnly: true,
+    selectedPaths: ["Picked/Clean.mkv", "Picked/Raw.mkv"],
+  });
+  store.getSanitizedDrivePaths = () => ["Picked/Clean.mkv", "Unpicked/Clean.mkv"];
   t.after(() => {
     dlna.stopDlnaServer();
     cp.spawn = originals.spawn;
     cfg.getResolvedBins = originals.bins;
     cfg.getDlnaCacheDir = originals.cacheDir;
     os.networkInterfaces = originals.interfaces;
+    store.getDlnaSettings = originals.settings;
+    store.getSanitizedDrivePaths = originals.cleanedPaths;
     fs.rmSync(temp, { recursive: true, force: true });
   });
   const opts = { cleanedOnly: false };
+  dlna.startDlnaServer({ ...opts, singleMoviePath: "Picked/Raw.mkv" }, () => {});
+  assert.equal(dlna.getDlnaState().status, "stopped");
+  assert.match(dlna.getDlnaState().error, /must be cleaned/);
+  dlna.startDlnaServer({ ...opts, selectedPaths: ["Picked/Raw.mkv"] }, () => {});
+  assert.equal(dlna.getDlnaState().status, "stopped");
+  assert.match(dlna.getDlnaState().error, /None of the movies picked/);
   dlna.startDlnaServer(opts, () => {});
   dlna.stopDlnaServer();
   // Start again before the cancelled port reservation resolves.
@@ -567,6 +587,7 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
   dlna.startDlnaServer(opts, () => {});
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(spawns.length, 1, "cancelled and duplicate starts must not spawn extra rclone processes");
+  assert.deepEqual(listedMovies, [["Picked/Clean.mkv"]]);
   const [args] = spawns;
   const usesCache = process.platform !== "darwin";
   assert.equal(args[args.indexOf("--vfs-cache-mode") + 1], usesCache ? "full" : "off");
@@ -574,6 +595,11 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
   dlna.stopDlnaServer();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(dlna.getDlnaState().status, "stopped");
+
+  dlna.startDlnaServer({ singleMoviePath: "Unpicked/Clean.mkv" }, () => {});
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(dlna.getDlnaState().mode, "single-movie");
+  assert.deepEqual(listedMovies[1], ["Unpicked/Clean.mkv"]);
 });
 
 test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and build NVENC/AC3 args", async () => {
@@ -613,7 +639,6 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
   assert.equal(shouldTranscodeForBitrate(highProbe, 0), false);
 
   const nvencArgs = buildDlnaTranscodeArgs({
-    upstreamUrl: "http://127.0.0.1:9999/Movie.mkv",
     maxBitrateMbps: 50,
     encoder: "hevc_nvenc",
     probe: highProbe,
@@ -628,7 +653,6 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
   assert.ok(nvencArgs.includes("frag_keyframe+empty_moov+default_base_moof+delay_moov"));
 
   const copyAudioArgs = buildDlnaTranscodeArgs({
-    upstreamUrl: "http://127.0.0.1:9999/Movie.mkv",
     maxBitrateMbps: 50,
     encoder: "hevc_nvenc",
     probe: lowProbe,
@@ -637,7 +661,6 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
   assert.ok(copyAudioArgs.includes("-c:a") && copyAudioArgs.includes("copy"));
 
   const remuxArgs = buildDlnaRemuxSeekArgs({
-    upstreamUrl: "http://127.0.0.1:9999/Movie.mkv",
     startSec: 3661.5,
   });
   assert.ok(remuxArgs.includes("-ss") && remuxArgs.includes("3661.500"));
@@ -646,7 +669,6 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
   assert.ok(remuxArgs.includes("frag_keyframe+empty_moov+default_base_moof+delay_moov"));
 
   const truehdRemuxArgs = buildDlnaRemuxSeekArgs({
-    upstreamUrl: "http://127.0.0.1:9999/Movie.mkv",
     startSec: 120,
     probe: highProbe,
   });
@@ -757,7 +779,66 @@ test("DlnaProxy rewrites DIDL-Lite titles and injects /dlna-poster albumArtURI w
   assert.equal(missingPoster.status, 404);
 });
 
-test("DLNA transcode enforces protocol whitelist, loopback URLs, stripped env, concurrency cap, and poster SSRF blocking", async (t) => {
+test("sandboxed DLNA FFmpeg resumes and transcodes an actual MKV through the broker", { timeout: 45_000 }, async (t) => {
+  const { findFfmpeg, findFfprobe } = require(path.join(dist, "main/config.js"));
+  const { windowsSandboxLauncherPath } = require(path.join(dist, "main/windows-media-sandbox.js"));
+  const ffmpeg = findFfmpeg();
+  const ffprobe = findFfprobe();
+  if (!ffmpeg || !ffprobe ||
+      (process.platform === "win32" && !fs.existsSync(windowsSandboxLauncherPath())) ||
+      !["win32", "darwin"].includes(process.platform)) {
+    t.skip("Requires FFmpeg, FFprobe, and the platform media sandbox");
+    return;
+  }
+  const mkv = spawnSync(ffmpeg, [
+    "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=960x768:r=10:d=4",
+    "-c:v", "libx264", "-g", "10", "-bf", "0", "-f", "matroska", "pipe:1",
+  ], { timeout: 10_000 });
+  assert.equal(mkv.status, 0, mkv.stderr?.toString());
+  const upstream = await createMockUpstream({ "r/Movies/Fixture.mkv": mkv.stdout });
+  t.after(() => upstream.server.close());
+  const options = {
+    bindHost: "127.0.0.1", preferredPort: 0, upstreamPort: upstream.port,
+    ffmpegBin: ffmpeg, disableSsdp: true, startAtSeconds: 1,
+    policy: {
+      isRequireApproval: () => false, isAllowedIp: () => true,
+      isBlockedIp: () => false, onPendingDevice: () => {},
+    },
+  };
+  const proxy = new DlnaProxy(options);
+  const port = await proxy.start();
+  t.after(() => proxy.stop());
+  for (const [headers, expectedDuration] of [[{}, 3], [{ "TimeSeekRange.dlna.org": "npt=2-" }, 2]]) {
+    const response = await sendHttp({ port, reqPath: "/r/Movies/Fixture.mkv", headers });
+    assert.equal(response.status, 200, response.body.toString());
+    assert.equal(response.headers["content-type"], "video/mp4");
+    const probe = spawnSync(ffprobe, [
+      "-v", "error", "-count_frames", "-select_streams", "v:0",
+      "-show_entries", "stream=codec_name,nb_read_frames", "-of", "json", "pipe:0",
+    ], { input: response.body, timeout: 10_000 });
+    assert.equal(probe.status, 0, probe.stderr?.toString());
+    assert.deepEqual(JSON.parse(probe.stdout).streams, [
+      { codec_name: "h264", nb_read_frames: String(expectedDuration * 10) },
+    ]);
+  }
+  assert.equal(upstream.requests.filter((req) => !req.range).length, 2);
+
+  const transcode = new DlnaProxy({ ...options, ffprobeBin: ffprobe, maxResolution: 720 });
+  const transcodePort = await transcode.start();
+  t.after(() => transcode.stop());
+  const response = await sendHttp({ port: transcodePort, reqPath: "/r/Movies/Fixture.mkv" });
+  assert.equal(response.status, 200, response.body.toString());
+  const probe = spawnSync(ffprobe, [
+    "-v", "error", "-count_frames", "-select_streams", "v:0",
+    "-show_entries", "stream=codec_name,height,nb_read_frames", "-of", "json", "pipe:0",
+  ], { input: response.body, timeout: 10_000 });
+  assert.equal(probe.status, 0, probe.stderr?.toString());
+  assert.deepEqual(JSON.parse(probe.stdout).streams, [
+    { codec_name: "hevc", height: 720, nb_read_frames: "30" },
+  ]);
+});
+
+test("DLNA conversion uses sandboxed pipe input, limits concurrent children, and blocks poster SSRF", async (t) => {
   const {
     buildDlnaTranscodeArgs,
     buildDlnaRemuxSeekArgs,
@@ -775,20 +856,20 @@ test("DLNA transcode enforces protocol whitelist, loopback URLs, stripped env, c
 
   // 1. Protocol whitelist, metadata stripping, and loopback-only URL validation
   const txArgs = buildDlnaTranscodeArgs({
-    upstreamUrl: "http://127.0.0.1:9999/r/Movie.mkv",
     maxBitrateMbps: 50,
     encoder: "libx265",
     probe: sampleProbe,
     startSec: 10,
   });
-  assert.equal(txArgs[txArgs.indexOf("-protocol_whitelist") + 1], "http,tcp,pipe");
+  assert.equal(txArgs[txArgs.indexOf("-protocol_whitelist") + 1], "pipe");
   assert.equal(txArgs[txArgs.indexOf("-map_metadata") + 1], "-1");
 
   const rmArgs = buildDlnaRemuxSeekArgs({
-    upstreamUrl: "http://127.0.0.1:9999/r/Movie.mkv",
     startSec: 10,
   });
-  assert.equal(rmArgs[rmArgs.indexOf("-protocol_whitelist") + 1], "http,tcp,pipe");
+  assert.equal(rmArgs[rmArgs.indexOf("-protocol_whitelist") + 1], "pipe");
+  assert.equal(rmArgs[rmArgs.indexOf("-i") + 1], "pipe:0");
+  assert.ok(rmArgs.indexOf("-ss") > rmArgs.indexOf("-i"));
   assert.equal(rmArgs[rmArgs.indexOf("-map_metadata") + 1], "-1");
 
   for (const badUrl of [
@@ -796,15 +877,6 @@ test("DLNA transcode enforces protocol whitelist, loopback URLs, stripped env, c
     "http://192.168.1.50:8080/movie.mkv",
     "file:///C:/Users/secret.mkv",
   ]) {
-    assert.throws(() =>
-      buildDlnaTranscodeArgs({
-        upstreamUrl: badUrl,
-        maxBitrateMbps: 50,
-        encoder: "libx265",
-        probe: sampleProbe,
-      }),
-    );
-    assert.throws(() => buildDlnaRemuxSeekArgs({ upstreamUrl: badUrl, startSec: 5 }));
     assert.equal(await probeDlnaMedia("/nonexistent/ffprobe", badUrl), null);
   }
 
@@ -812,7 +884,7 @@ test("DLNA transcode enforces protocol whitelist, loopback URLs, stripped env, c
   const upstream = http.createServer((req, res) => {
     if (req.url === "/r/Movies/Movie.mkv") {
       const buf = makeValidMkvBuffer();
-      res.writeHead(206, {
+      res.writeHead(req.headers.range ? 206 : 200, {
         "Content-Type": "video/x-matroska",
         "Content-Range": `bytes 0-${buf.length - 1}/${buf.length}`,
         "Content-Length": String(buf.length),
@@ -866,9 +938,17 @@ test("DLNA transcode enforces protocol whitelist, loopback URLs, stripped env, c
 
   const spawnedEnvs = [];
   const liveChildren = [];
-  cp.spawn = (_cmd, _args, options) => {
+  const inputs = [];
+  cp.spawn = (cmd, args, options) => {
     spawnedEnvs.push(options?.env || {});
+    if (process.platform === "win32") {
+      assert.equal(path.basename(cmd), "LumexMediaSandbox.exe");
+      assert.equal(args[0], "--remux");
+    } else if (process.platform === "darwin") {
+      assert.equal(cmd, "/usr/bin/sandbox-exec");
+    }
     const child = new EventEmitter();
+    child.stdin = new PassThrough();
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
     child.killed = false;
@@ -883,7 +963,12 @@ test("DLNA transcode enforces protocol whitelist, loopback URLs, stripped env, c
       return true;
     };
     liveChildren.push(child);
-    setImmediate(() => child.stdout.write(Buffer.from("ftypmp42")));
+    const chunks = [];
+    child.stdin.on("data", (chunk) => chunks.push(chunk));
+    child.stdin.on("end", () => {
+      inputs.push(Buffer.concat(chunks));
+      child.stdout.write(Buffer.from("ftypmp42"));
+    });
     return child;
   };
 
@@ -934,6 +1019,7 @@ test("DLNA transcode enforces protocol whitelist, loopback URLs, stripped env, c
   assert.equal(s1.res.statusCode, 200);
   assert.equal(s2.res.statusCode, 200);
   assert.equal(spawnedEnvs.length, 2);
+  assert.deepEqual(inputs, [makeValidMkvBuffer(), makeValidMkvBuffer()]);
   for (const env of spawnedEnvs) {
     assert.equal(env.LUMEX_SYNC_TOKEN, undefined, "LUMEX_SYNC_TOKEN must be stripped from ffmpeg env");
     assert.equal(env.TMDB_API_KEY, undefined, "TMDB_API_KEY must be stripped from ffmpeg env");

@@ -36,18 +36,10 @@ function run(cmd, cmdArgs, cwd = appRoot) {
 }
 
 console.log("[ship] Running typecheck & build...");
-run(npmCmd, ["run", "typecheck"], appRoot);
 run(npmCmd, ["run", "build"], appRoot);
 
-const initialPkg = JSON.parse(readFileSync(path.join(appRoot, "package.json"), "utf-8"));
 if (!skipTests) {
-  const preflightScripts = ["test:local", "test:stream", "test:updater"].filter(
-    (name) => Boolean(initialPkg.scripts?.[name]),
-  );
-  for (const scriptName of preflightScripts) {
-    console.log(`[ship] Running ${scriptName}...`);
-    run(npmCmd, ["run", scriptName], appRoot);
-  }
+  run(npmCmd, ["run", "test:headless:built"], appRoot);
 
   const releaseTests = ["release-assets.cjs", "mac-signature.cjs"]
     .map((file) => path.join("tests", file))

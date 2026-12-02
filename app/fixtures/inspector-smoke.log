@@ -1,0 +1,406 @@
+[   0.002][v][cplayer] mpv v0.42.0 Copyright © 2000-2026 mpv/MPlayer/mplayer2 projects
+[   0.002][v][cplayer]  built on Nov  5 2026 00:08:16
+[   0.002][v][cplayer] libplacebo version: v7.387.0
+[   0.002][v][cplayer] FFmpeg version: 7cb5051
+[   0.002][v][cplayer] FFmpeg library versions:
+[   0.002][v][cplayer]    libavcodec      63.1.102
+[   0.002][v][cplayer]    libavdevice     63.1.102
+[   0.002][v][cplayer]    libavfilter     12.1.102
+[   0.002][v][cplayer]    libavformat     63.1.102
+[   0.002][v][cplayer]    libavutil       61.1.102
+[   0.002][v][cplayer]    libswresample   7.1.102
+[   0.002][v][cplayer]    libswscale      10.1.102
+[   0.002][v][cplayer] Configuration: -Dwrap_mode=forcefallback -Ddefault_library=static '-Dc_args=-ID:\a\mpv\mpv\subprojects\amf-headers' -Dlibmpv=false -Dtests=true -Dgpl=true -Dffmpeg:gpl=enabled -Dffmpeg:tests=enabled -Dffmpeg:programs=enabled -Dffmpeg:sdl2=disabled -Dffmpeg:vulkan=auto -Dffmpeg:libdav1d=enabled -Dffmpeg:libjxl=enabled -Dffmpeg:libaom=enabled -Dharfbuzz:freetype=enabled -Dlcms2:fastfloat=true -Dlcms2:jpeg=disabled -Dlcms2:tiff=disabled -Dlibass:test=enabled -Dlibjpeg-turbo:tests=disabled -Dlibusb:tests=false -Dlibusb:examples=false -Dlibplacebo:demos=false -Dlibplacebo:lcms=enabled -Dlibplacebo:shaderc=enabled -Dlibplacebo:tests=false -Dlibplacebo:vulkan=enabled -Dlibplacebo:d3d11=enabled -Dlibpsl:tests=false -Dxxhash:inline-all=true -Dxxhash:cli=false -Dluajit:amalgam=true -Damf=enabled -Dd3d11=enabled -Dsubrandr=enabled -Dvapoursynth=enabled -Dvulkan=enabled -Djavascript=enabled -Dwin32-smtc=enabled -Dlua=luajit -Ddrm=disabled -Dlibarchive=disabled -Drubberband=disabled -Dwayland=disabled -Dx11=disabled
+[   0.002][v][cplayer] List of enabled features: amf build-date cplugins cuda-hwaccel cuda-interop d3d-hwaccel d3d11 d3d9-hwaccel debug direct3d dos-paths dxgi-debug-d3d11 ffmpeg ffnvcodec gl gl-win32 glob glob-win32 gpl iconv javascript jpeg lcms2 libass libavdevice libcurl libdl libplacebo luajit shaderc spirv-cross subrandr uchardet vapoursynth vector vk-khr-display vulkan wasapi win32 win32-desktop win32-executable win32-smtc win32-threads zlib
+[   0.002][v][cplayer] Command line options: '--no-config' '--vo=null' '--ao=null' '--length=1' '--script=C:\Users\lukas\AppData\Local\Temp\lumex-inspector-smoke.lua' '--log-file=app/fixtures/inspector-smoke.log' 'app/fixtures/development-60s.mp4'
+[   0.002][v][cplayer] mpv v0.42.0 Copyright © 2000-2026 mpv/MPlayer/mplayer2 projects
+[   0.002][v][cplayer]  built on Nov  5 2026 00:08:16
+[   0.002][v][cplayer] libplacebo version: v7.387.0
+[   0.002][v][cplayer] FFmpeg version: 7cb5051
+[   0.002][v][cplayer] FFmpeg library versions:
+[   0.002][v][cplayer]    libavcodec      63.1.102
+[   0.002][v][cplayer]    libavdevice     63.1.102
+[   0.002][v][cplayer]    libavfilter     12.1.102
+[   0.002][v][cplayer]    libavformat     63.1.102
+[   0.002][v][cplayer]    libavutil       61.1.102
+[   0.002][v][cplayer]    libswresample   7.1.102
+[   0.002][v][cplayer]    libswscale      10.1.102
+[   0.002][v][cplayer] Configuration: -Dwrap_mode=forcefallback -Ddefault_library=static '-Dc_args=-ID:\a\mpv\mpv\subprojects\amf-headers' -Dlibmpv=false -Dtests=true -Dgpl=true -Dffmpeg:gpl=enabled -Dffmpeg:tests=enabled -Dffmpeg:programs=enabled -Dffmpeg:sdl2=disabled -Dffmpeg:vulkan=auto -Dffmpeg:libdav1d=enabled -Dffmpeg:libjxl=enabled -Dffmpeg:libaom=enabled -Dharfbuzz:freetype=enabled -Dlcms2:fastfloat=true -Dlcms2:jpeg=disabled -Dlcms2:tiff=disabled -Dlibass:test=enabled -Dlibjpeg-turbo:tests=disabled -Dlibusb:tests=false -Dlibusb:examples=false -Dlibplacebo:demos=false -Dlibplacebo:lcms=enabled -Dlibplacebo:shaderc=enabled -Dlibplacebo:tests=false -Dlibplacebo:vulkan=enabled -Dlibplacebo:d3d11=enabled -Dlibpsl:tests=false -Dxxhash:inline-all=true -Dxxhash:cli=false -Dluajit:amalgam=true -Damf=enabled -Dd3d11=enabled -Dsubrandr=enabled -Dvapoursynth=enabled -Dvulkan=enabled -Djavascript=enabled -Dwin32-smtc=enabled -Dlua=luajit -Ddrm=disabled -Dlibarchive=disabled -Drubberband=disabled -Dwayland=disabled -Dx11=disabled
+[   0.002][v][cplayer] List of enabled features: amf build-date cplugins cuda-hwaccel cuda-interop d3d-hwaccel d3d11 d3d9-hwaccel debug direct3d dos-paths dxgi-debug-d3d11 ffmpeg ffnvcodec gl gl-win32 glob glob-win32 gpl iconv javascript jpeg lcms2 libass libavdevice libcurl libdl libplacebo luajit shaderc spirv-cross subrandr uchardet vapoursynth vector vk-khr-display vulkan wasapi win32 win32-desktop win32-executable win32-smtc win32-threads zlib
+[   0.002][d][global] home path: '' -> '-'
+[   0.002][d][global] user path: '~~home/' -> ''
+[   0.002][d][global] user path: '~~old_home/' -> ''
+[   0.002][v][cplayer] Setting option 'config' = 'no' (flags = 8)
+[   0.002][v][cplayer] Setting option 'vo' = 'null' (flags = 8)
+[   0.002][v][cplayer] Setting option 'ao' = 'null' (flags = 8)
+[   0.002][v][cplayer] Setting option 'length' = '1' (flags = 8)
+[   0.002][v][cplayer] Setting option 'scripts-append' = 'C:\Users\lukas\AppData\Local\Temp\lumex-inspector-smoke.lua' (flags = 8)
+[   0.002][v][cplayer] Setting option 'log-file' = 'app/fixtures/inspector-smoke.log' (flags = 8)
+[   0.003][d][osc] Loading lua script @osc.lua...
+[   0.003][d][ytdl_hook] Loading lua script @ytdl_hook.lua...
+[   0.003][d][stats] Loading lua script @stats.lua...
+[   0.003][d][console] Loading lua script @console.lua...
+[   0.003][d][auto_profiles] Loading lua script @auto_profiles.lua...
+[   0.003][d][select] Loading lua script @select.lua...
+[   0.003][d][positioning] Loading lua script @positioning.lua...
+[   0.003][d][commands] Loading lua script @commands.lua...
+[   0.003][v][clipboard] Initialized win32 clipboard backend.
+[   0.004][d][ytdl_hook] loading mp.defaults
+[   0.004][d][console] loading mp.defaults
+[   0.004][d][stats] loading mp.defaults
+[   0.004][d][osc] loading mp.defaults
+[   0.004][d][auto_profiles] loading mp.defaults
+[   0.004][d][select] loading mp.defaults
+[   0.004][d][positioning] loading mp.defaults
+[   0.004][d][lumex_inspector_smoke] Loading lua script C:\Users\lukas\AppData\Local\Temp\lumex-inspector-smoke.lua...
+[   0.004][d][commands] loading mp.defaults
+[   0.004][v][cplayer] Waiting for scripts...
+[   0.004][d][lumex_inspector_smoke] loading mp.defaults
+[   0.004][d][stats] loading @stats.lua
+[   0.004][d][ytdl_hook] loading @ytdl_hook.lua
+[   0.004][d][auto_profiles] loading @auto_profiles.lua
+[   0.004][d][osc] loading @osc.lua
+[   0.004][d][console] loading @console.lua
+[   0.004][d][select] loading @select.lua
+[   0.004][d][positioning] loading @positioning.lua
+[   0.004][d][commands] loading @commands.lua
+[   0.005][d][positioning] reading options for positioning
+[   0.005][d][positioning] script-opts/positioning.conf not found.
+[   0.005][d][lumex_inspector_smoke] loading file C:\Users\lukas\AppData\Local\Temp\lumex-inspector-smoke.lua
+[   0.005][d][cplayer] Run command: define-section, flags=64, args=[name="input_positioning", contents="", flags="default"]
+[   0.005][d][cplayer] Run command: enable-section, flags=64, args=[name="input_positioning", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.005][d][commands] reading options for commands
+[   0.005][d][commands] script-opts/commands.conf not found.
+[   0.005][d][cplayer] Run command: define-section, flags=64, args=[name="input_forced_positioning", contents="", flags="force"]
+[   0.005][d][cplayer] Run command: enable-section, flags=64, args=[name="input_forced_positioning", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.005][d][cplayer] Run command: define-section, flags=64, args=[name="input_commands", contents="", flags="default"]
+[   0.005][d][cplayer] Run command: enable-section, flags=64, args=[name="input_commands", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.005][d][cplayer] Run command: define-section, flags=64, args=[name="input_forced_commands", contents="", flags="force"]
+[   0.005][d][cplayer] Run command: enable-section, flags=64, args=[name="input_forced_commands", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.005][d][ytdl_hook] reading options for ytdl_hook
+[   0.005][d][ytdl_hook] script-opts/ytdl_hook.conf not found.
+[   0.006][d][select] reading options for select
+[   0.006][d][select] script-opts/select.conf not found.
+[   0.006][d][auto_profiles] Destroying client handle...
+[   0.006][d][cplayer] Run command: define-section, flags=64, args=[name="input_select", contents="", flags="default"]
+[   0.006][d][cplayer] Run command: enable-section, flags=64, args=[name="input_select", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.006][d][cplayer] Run command: define-section, flags=64, args=[name="input_forced_select", contents="", flags="force"]
+[   0.006][d][cplayer] Run command: enable-section, flags=64, args=[name="input_forced_select", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.006][d][stats] reading options for stats
+[   0.006][d][stats] script-opts/stats.conf not found.
+[   0.007][d][cplayer] Run command: define-section, flags=64, args=[name="input_stats", contents="", flags="default"]
+[   0.007][d][cplayer] Run command: enable-section, flags=64, args=[name="input_stats", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.007][d][cplayer] Run command: define-section, flags=64, args=[name="input_forced_stats", contents="", flags="force"]
+[   0.007][d][cplayer] Run command: enable-section, flags=64, args=[name="input_forced_stats", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.007][d][console] reading options for console
+[   0.007][d][console] script-opts/console.conf not found.
+[   0.007][d][cplayer] Run command: define-section, flags=64, args=[name="input_console", contents="", flags="default"]
+[   0.007][d][cplayer] Run command: enable-section, flags=64, args=[name="input_console", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.007][d][cplayer] Run command: define-section, flags=64, args=[name="input_forced_console", contents="", flags="force"]
+[   0.007][d][cplayer] Run command: enable-section, flags=64, args=[name="input_forced_console", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.009][d][cplayer] Run command: define-section, flags=64, args=[name="showhide", contents="mouse_move script-binding osc/__keybinding1\nmouse_leave script-binding osc/__keybinding2\n", flags="force"]
+[   0.009][d][cplayer] Run command: define-section, flags=64, args=[name="showhide_wc", contents="mouse_move script-binding osc/__keybinding3\nmouse_leave script-binding osc/__keybinding4\n", flags="force"]
+[   0.009][d][cplayer] Run command: enable-section, flags=64, args=[name="showhide", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.009][d][cplayer] Run command: enable-section, flags=64, args=[name="showhide_wc", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.009][d][cplayer] Run command: define-section, flags=64, args=[name="input", contents="mbtn_left script-binding osc/__keybinding5\nmbtn_mid script-binding osc/__keybinding6\nmbtn_right script-binding osc/__keybinding7\nshift+mbtn_left script-binding osc/__keybinding8\nwheel_up script-binding osc/__keybinding9\nwheel_down script-binding osc/__keybinding10\nmbtn_left_dbl ignore\nshift+mbtn_left_dbl ignore\nmbtn_right_dbl ignore\n", flags="force"]
+[   0.009][d][cplayer] Run command: enable-section, flags=64, args=[name="input", flags=""]
+[   0.009][d][cplayer] Run command: define-section, flags=64, args=[name="window-controls", contents="mbtn_left script-binding osc/__keybinding11\n", flags="force"]
+[   0.009][d][cplayer] Run command: enable-section, flags=64, args=[name="window-controls", flags=""]
+[   0.010][d][osc] reading options for osc
+[   0.010][d][osc] script-opts/osc.conf not found.
+[   0.010][v][cplayer] Set property: user-data/osc/visibility="auto" -> 1
+[   0.010][d][cplayer] Run command: disable-section, flags=64, args=[name="input"]
+[   0.010][d][cplayer] Run command: disable-section, flags=64, args=[name="window-controls"]
+[   0.010][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.010][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.010][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.010][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.010][v][cplayer] Set property: user-data/osc/margins={"l":0,"r":0,"t":0,"b":0} -> 1
+[   0.010][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.010][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.010][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.010][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.010][v][cplayer] Set property: user-data/osc/margins={"l":0,"r":0,"t":0,"b":0} -> 1
+[   0.010][d][osc] osc_init
+[   0.011][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.011][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.011][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.011][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.011][v][cplayer] Set property: user-data/osc/margins={"l":0,"r":0,"t":0,"b":0} -> 1
+[   0.011][d][osd/libass] ASS library version: 0x1705000 (runtime 0x1705000)
+[   0.011][v][osd/libass] libass API version: 0x1705000
+[   0.011][v][osd/libass] libass source: meson, commit: 00fe2ec7ae677b7568fbbcbcbcb67d34bb4292a3
+[   0.011][v][osd/libass] Shaper: FriBidi 1.0.18 (SIMPLE) HarfBuzz-ng 13.0.1 (COMPLEX)
+[   0.011][v][osd/libass] Setting up fonts...
+[   0.012][v][osd/libass] Using font provider directwrite (with GDI)
+[   0.012][v][osd/libass] Done.
+[   0.013][d][cplayer] Run command: define-section, flags=64, args=[name="input_osc", contents="", flags="default"]
+[   0.013][d][cplayer] Run command: enable-section, flags=64, args=[name="input_osc", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.013][d][cplayer] Run command: define-section, flags=64, args=[name="input_forced_osc", contents="", flags="force"]
+[   0.013][d][cplayer] Run command: enable-section, flags=64, args=[name="input_forced_osc", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.019][d][global] user path: '~~/lumex-subtitles.json' -> 'lumex-subtitles.json'
+[   0.019][v][cplayer] Set property: sub-hdr-peak=1000 -> 1
+[   0.019][v][cplayer] Set property: sub-color="#FFFFFFFF" -> 1
+[   0.019][v][cplayer] Set property: image-subs-hdr-peak=203 -> 1
+[   0.019][v][cplayer] Set property: sub-scale=1 -> 1
+[   0.019][d][cplayer] Run command: define-section, flags=64, args=[name="lumex-title-bar", contents="MBTN_LEFT script-binding lumex_inspector_smoke/__keybinding1\nMBTN_LEFT_DBL ignore\n", flags="force"]
+[   0.019][d][cplayer] Run command: define-section, flags=64, args=[name="lumex-volume", contents="MBTN_LEFT script-binding lumex_inspector_smoke/__keybinding2\nMBTN_LEFT_DBL ignore\n", flags="force"]
+[   0.019][d][cplayer] Run command: define-section, flags=64, args=[name="lumex-window", contents="MBTN_LEFT script-binding lumex_inspector_smoke/__keybinding3\nMBTN_LEFT_DBL ignore\n", flags="force"]
+[   0.019][d][cplayer] Run command: define-section, flags=64, args=[name="lumex-transport", contents="MBTN_LEFT script-binding lumex_inspector_smoke/__keybinding4\nMBTN_LEFT_DBL ignore\n", flags="force"]
+[   0.019][d][cplayer] Run command: define-section, flags=64, args=[name="lumex-details", contents="MBTN_LEFT script-binding lumex_inspector_smoke/__keybinding5\nMBTN_LEFT_DBL ignore\n", flags="force"]
+[   0.019][d][cplayer] Run command: define-section, flags=64, args=[name="lumex-picker", contents="MBTN_LEFT script-binding lumex_inspector_smoke/__keybinding6\nMBTN_LEFT_DBL ignore\nESC script-binding lumex_inspector_smoke/__keybinding7\n", flags="force"]
+[   0.019][d][cplayer] Run command: define-section, flags=64, args=[name="lumex-picker-scroll", contents="WHEEL_UP script-binding lumex_inspector_smoke/__keybinding8\nWHEEL_DOWN script-binding lumex_inspector_smoke/__keybinding9\n", flags="force"]
+[   0.019][d][cplayer] Run command: define-section, flags=64, args=[name="lumex-audio-picker-keys", contents="UP script-binding lumex_inspector_smoke/__keybinding10\nDOWN script-binding lumex_inspector_smoke/__keybinding11\nENTER script-binding lumex_inspector_smoke/__keybinding12\n", flags="force"]
+[   0.019][d][cplayer] Run command: define-section, flags=64, args=[name="lumex-motion", contents="MOUSE_MOVE script-binding lumex_inspector_smoke/__keybinding13\nMOUSE_LEAVE script-binding lumex_inspector_smoke/__keybinding14\n", flags="force"]
+[   0.019][d][cplayer] Run command: define-section, flags=64, args=[name="lumex-video", contents="", flags="force"]
+[   0.019][d][cplayer] Run command: enable-section, flags=64, args=[name="lumex-motion", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.020][v][cplayer] Done loading scripts.
+[   0.020][d][global] state path: 'watch_later' -> '-'
+[   0.020][v][cplayer] Running hook: auto_profiles/on_before_start_file
+[   0.020][v][cplayer] Failed sending hook command auto_profiles/on_before_start_file. Removing hook.
+[   0.020][d][global] state path: 'watch_later' -> '-'
+[   0.020][v][cplayer] Running hook: auto_profiles/on_load
+[   0.020][v][cplayer] Failed sending hook command auto_profiles/on_load. Removing hook.
+[   0.020][v][cplayer] Running hook: ytdl_hook/on_load
+[   0.020][v][cplayer] Running hook: ytdl_hook/on_load
+[   0.020][v][ytdl_hook] playlist hook
+[   0.020][d][cplayer] Run command: enable-section, flags=64, args=[name="lumex-title-bar", flags=""]
+[   0.020][d][cplayer] Run command: enable-section, flags=64, args=[name="lumex-video", flags="allow-hide-cursor"]
+[   0.020][d][osd/libass] ASS library version: 0x1705000 (runtime 0x1705000)
+[   0.020][v][osd/libass] libass API version: 0x1705000
+[   0.020][v][osd/libass] libass source: meson, commit: 00fe2ec7ae677b7568fbbcbcbcb67d34bb4292a3
+[   0.020][v][file] Opening C:\Users\lukas\Lumex\app\fixtures\development-60s.mp4
+[   0.020][v][osd/libass] Shaper: FriBidi 1.0.18 (SIMPLE) HarfBuzz-ng 13.0.1 (COMPLEX)
+[   0.020][v][osd/libass] Setting up fonts...
+[   0.020][d][file] resize stream to 131072 bytes, drop 0 bytes
+[   0.020][d][file] Stream opened successfully.
+[   0.020][v][demux] Trying demuxers for level=normal.
+[   0.020][d][demux] Trying demuxer: directory (force-level: normal)
+[   0.020][d][demux] Trying demuxer: disc (force-level: normal)
+[   0.020][d][demux] Trying demuxer: edl (force-level: normal)
+[   0.021][d][demux] Trying demuxer: cue (force-level: normal)
+[   0.021][d][demux] Trying demuxer: rawaudio (force-level: normal)
+[   0.021][d][demux] Trying demuxer: rawvideo (force-level: normal)
+[   0.021][d][demux] Trying demuxer: mkv (force-level: normal)
+[   0.021][d][demux] Trying demuxer: subrandr (force-level: normal)
+[   0.021][d][demux] Trying demuxer: lavf (force-level: normal)
+[   0.021][v][osd/libass] Using font provider directwrite (with GDI)
+[   0.021][v][osd/libass] Done.
+[   0.021][v][lavf] Found 'mov,mp4,m4a,3gp,3g2,mj2' at score=100 size=2048.
+[   0.022][v][cplayer] Set property: sub-color="#FFFFFFFF" -> 1
+[   0.022][v][cplayer] Set property: image-subs-hdr-peak=203 -> 1
+[   0.022][v][cplayer] Set property: sub-scale=1 -> 1
+[   0.022][d][cplayer] Run command: define-section, flags=64, args=[name="input_lumex_inspector_smoke", contents="", flags="default"]
+[   0.022][d][cplayer] Run command: enable-section, flags=64, args=[name="input_lumex_inspector_smoke", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.022][d][cplayer] Run command: define-section, flags=64, args=[name="input_forced_lumex_inspector_smoke", contents="I nonscalable script-binding lumex_inspector_smoke/lumex-playback-info\n", flags="force"]
+[   0.022][d][cplayer] Run command: enable-section, flags=64, args=[name="input_forced_lumex_inspector_smoke", flags="allow-hide-cursor+allow-vo-dragging"]
+[   0.023][v][lavf] Could not set AVOption http_persistent='0'
+[   0.023][v][lavf] Could not set AVOption http_multiple='1'
+[   0.024][v][demux] Detected file format: mov,mp4,m4a,3gp,3g2,mj2 (libavformat)
+[   0.024][v][cplayer] Opening done: C:\Users\lukas\Lumex\app\fixtures\development-60s.mp4
+[   0.024][v][find_files] Loading external files in C:\Users\lukas\Lumex\app\fixtures\
+[   0.024][v][cplayer] Running hook: auto_profiles/on_preloaded
+[   0.024][v][cplayer] Failed sending hook command auto_profiles/on_preloaded. Removing hook.
+[   0.024][v][cplayer] Running hook: ytdl_hook/on_preloaded
+[   0.024][v][cplayer] Running hook: auto_profiles/on_loaded
+[   0.024][v][cplayer] Failed sending hook command auto_profiles/on_loaded. Removing hook.
+[   0.024][v][lavf] select track 0
+[   0.024][v][lavf] select track 1
+[   0.024][i][cplayer] ● Video  --vid=1  (h264 640x360 30 fps 302 kbps) [default]
+[   0.024][i][cplayer] ● Audio  --aid=1  (aac 1ch 48000 Hz 64 kbps) [default]
+[   0.025][v][vd] Container reported FPS: 30.000000
+[   0.025][v][vd] Codec list:
+[   0.025][v][vd]     h264 - H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10
+[   0.025][v][vd] Opening decoder h264
+[   0.025][v][vd] No hardware decoding requested.
+[   0.025][v][vd] Using software decoding.
+[   0.025][v][vd] Detected 12 logical cores.
+[   0.025][v][vd] Requesting 13 threads for decoding.
+[   0.026][v][vd] Selected decoder: h264 - H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10
+[   0.026][v][vf] User filter list:
+[   0.026][v][vf]   (empty)
+[   0.026][v][ad] Codec list:
+[   0.026][v][ad]     aac - AAC (Advanced Audio Coding)
+[   0.026][v][ad]     aac_fixed (aac) - AAC (Advanced Audio Coding)
+[   0.026][v][ad] Opening decoder aac
+[   0.026][v][ad] Requesting 1 threads for decoding.
+[   0.027][v][ad] Selected decoder: aac - AAC (Advanced Audio Coding)
+[   0.027][v][af] User filter list:
+[   0.027][v][af]   (empty)
+[   0.027][v][cplayer] Starting playback...
+[   0.028][v][cplayer] Set property: cursor-autohide="no" -> 1
+[   0.028][v][af] [in] 48000Hz mono 1ch floatp
+[   0.028][v][af] [userspeed] 48000Hz mono 1ch floatp
+[   0.028][v][af] [userspeed] (disabled)
+[   0.028][v][af] [convert] 48000Hz mono 1ch floatp
+[   0.028][d][ffmpeg/video] h264: Reinit context to 640x368, pix_fmt: yuv420p
+[   0.028][d][vd] DR parameter change to 640x386 yuv420p align=64
+[   0.028][d][vd] Allocating new (host-cached) DR image...
+[   0.028][d][vd] ...failed..
+[   0.028][v][vd] DR failed - disabling.
+[   0.033][v][vd] Using software decoding.
+[   0.033][v][vd] Decoder format: 640x360 yuv420p auto/auto/auto/auto/auto CL=mpeg2/4/h264 crop=640x360+0+0 A=none
+[   0.033][v][vd] Using container aspect ratio.
+[   0.033][v][vf] [in] 640x360 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=640x360+0+0 A=none
+[   0.033][v][vf] [userdeint] 640x360 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=640x360+0+0 A=none
+[   0.033][v][vf] [userdeint] (disabled)
+[   0.033][v][vf] [autovflip] 640x360 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=640x360+0+0 A=none
+[   0.033][v][vf] [autovflip] (disabled)
+[   0.033][v][vf] [autorotate] 640x360 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=640x360+0+0 A=none
+[   0.033][v][vf] [autorotate] (disabled)
+[   0.034][v][vf] [convert] 640x360 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=640x360+0+0 A=none
+[   0.034][v][vf] [convert] (disabled)
+[   0.034][v][vf] [out] 640x360 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=640x360+0+0 A=none
+[   0.034][d][cplayer] Run command: enable-section, flags=64, args=[name="lumex-volume", flags=""]
+[   0.034][d][osc] osc_init
+[   0.034][v][ao] Trying audio driver 'null'
+[   0.034][v][ao/null] requested format: 48000 Hz, mono channels, floatp
+[   0.034][v][ao/null] Channel layouts:
+[   0.034][v][ao/null]  - anything
+[   0.034][v][ao/null] result: mono
+[   0.034][v][ao/null] device buffer: 9472 samples.
+[   0.034][v][ao/null] using soft-buffer of 9600 samples.
+[   0.034][i][cplayer] AO: [null] 48000Hz mono 1ch floatp
+[   0.034][v][cplayer] AO: Description: Null audio output
+[   0.034][v][af] [convert] (disabled)
+[   0.034][v][af] [out] 48000Hz mono 1ch floatp
+[   0.034][i][cplayer] VO: [null] 640x360 yuv420p
+[   0.034][v][cplayer] VO: Description: Null video output
+[   0.034][v][vo/null] reconfig to 640x360 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=640x360+0+0 A=none
+[   0.034][v][cplayer] first video frame after restart shown
+[   0.036][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-window"]
+[   0.036][d][cplayer] Run command: enable-section, flags=64, args=[name="lumex-transport", flags=""]
+[   0.036][d][cplayer] Run command: enable-section, flags=64, args=[name="lumex-details", flags=""]
+[   0.036][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.036][v][cplayer] audio ready
+[   0.036][d][cplayer] starting video playback
+[   0.036][v][cplayer] delaying audio start 0.021333 vs. 0.000000, diff=0.021333
+[   0.036][v][cplayer] playback restart complete @ 0.000000, audio=ready, video=playing
+[   0.036][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.036][v][cplayer] starting audio playback
+[   0.036][v][ao/null] starting AO
+[   0.036][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.036][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.036][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.036][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.036][v][cplayer] Set property: sub-color="#FFFFFFFF" -> 1
+[   0.037][v][cplayer] Set property: image-subs-hdr-peak=203 -> 1
+[   0.037][v][cplayer] Set property: sub-scale=1 -> 1
+[   0.037][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.037][d][global] user path: '~~/menu.conf' -> 'menu.conf'
+[   0.037][v][cplayer] Set property: user-data/osc/margins={"l":0,"r":0,"t":0,"b":0} -> 1
+[   0.037][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.037][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.037][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.038][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.038][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.038][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.038][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.038][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.038][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.038][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.038][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.038][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.038][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.038][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.038][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.039][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.039][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.039][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.041][d][ao/wasapi] Hotplug init
+[   0.042][d][ao/wasapi] Monitoring for hotplug events
+[   0.068][d][osd/libass] ASS library version: 0x1705000 (runtime 0x1705000)
+[   0.068][d][osc] osc_init
+[   0.068][v][osd/libass] libass API version: 0x1705000
+[   0.068][v][osd/libass] libass source: meson, commit: 00fe2ec7ae677b7568fbbcbcbcb67d34bb4292a3
+[   0.069][v][osd/libass] Shaper: FriBidi 1.0.18 (SIMPLE) HarfBuzz-ng 13.0.1 (COMPLEX)
+[   0.069][v][osd/libass] Setting up fonts...
+[   0.069][v][osd/libass] Using font provider directwrite (with GDI)
+[   0.069][v][osd/libass] Done.
+[   0.070][d][osd/libass] ASS library version: 0x1705000 (runtime 0x1705000)
+[   0.070][v][osd/libass] libass API version: 0x1705000
+[   0.070][v][osd/libass] libass source: meson, commit: 00fe2ec7ae677b7568fbbcbcbcb67d34bb4292a3
+[   0.070][v][osd/libass] Shaper: FriBidi 1.0.18 (SIMPLE) HarfBuzz-ng 13.0.1 (COMPLEX)
+[   0.070][v][osd/libass] Setting up fonts...
+[   0.070][v][osd/libass] Using font provider directwrite (with GDI)
+[   0.070][v][osd/libass] Done.
+[   0.071][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.071][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.071][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.071][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.071][v][cplayer] Set property: user-data/osc/margins={"l":0,"r":0,"t":0,"b":0} -> 1
+[   0.073][d][osd/libass] ASS library version: 0x1705000 (runtime 0x1705000)
+[   0.073][v][osd/libass] libass API version: 0x1705000
+[   0.073][v][osd/libass] libass source: meson, commit: 00fe2ec7ae677b7568fbbcbcbcb67d34bb4292a3
+[   0.073][v][osd/libass] Shaper: FriBidi 1.0.18 (SIMPLE) HarfBuzz-ng 13.0.1 (COMPLEX)
+[   0.073][v][osd/libass] Setting up fonts...
+[   0.073][v][osd/libass] Using font provider directwrite (with GDI)
+[   0.073][v][osd/libass] Done.
+[   0.074][i][lumex_inspector_smoke] INSPECTOR_RENDER_OK
+[   0.105][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.105][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.105][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.230][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.230][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.230][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.330][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.330][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.330][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.445][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.445][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.445][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.546][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.546][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.546][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.647][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.647][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.647][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.679][v][cplayer] audio draining
+[   0.679][v][cplayer] audio EOF reached
+[   0.781][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.781][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.781][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.858][v][cplayer] Set property: cursor-autohide="always" -> 1
+[   0.867][v][ao/null] audio end or underrun
+[   0.880][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-volume"]
+[   0.880][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-window"]
+[   0.880][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-transport"]
+[   0.880][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-details"]
+[   0.880][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker"]
+[   0.880][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-picker-scroll"]
+[   0.880][d][cplayer] Run command: disable-section, flags=64, args=[name="lumex-audio-picker-keys"]
+[   0.930][v][cplayer] EOF code: 1  
+[   0.930][v][cplayer] Running hook: osc/on_unload
+[   0.930][d][ad] Uninit decoder.
+[   0.930][v][ao] dropping frame due to pin disconnect
+[   0.930][v][async_queue_in] dropping request due to pin disconnect
+[   0.930][d][vd] Uninit decoder.
+[   0.932][v][vf] dropping frame due to pin disconnect
+[   0.932][v][cplayer] finished playback, success (reason 0)
+[   0.932][v][cplayer] Running hook: ytdl_hook/on_after_end_file
+[   0.947][d][cplayer] Run command: del, flags=64, args=[name="user-data/mpv/ytdl/json-subprocess-result"]
+[   0.947][v][cplayer] Set property: cursor-autohide="always" -> 1
+[   0.947][d][osc] osc_init
+[   0.947][i][cplayer] Exiting... (End of file)
+[   0.947][d][dnd] Destroying client handle...
+[   0.947][d][cplayer] Run command: del, flags=64, args=[name="user-data/mpv/console"]
+[   0.948][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.948][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.948][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.948][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.948][v][cplayer] Set property: user-data/osc/margins={"l":0,"r":0,"t":0,"b":0} -> 1
+[   0.948][v][cplayer] Set property: sub-margin-y-offset=0 -> 1
+[   0.948][v][cplayer] Set property: osd-margin-y-offset=0 -> 1
+[   0.948][d][positioning] Destroying client handle...
+[   0.948][d][cplayer] Run command: del, flags=64, args=[name="user-data/osc"]
+[   0.948][d][commands] Destroying client handle...
+[   0.948][d][ytdl_hook] Destroying client handle...
+[   0.949][d][console] Destroying client handle...
+[   0.949][d][select] Destroying client handle...
+[   0.949][d][lumex_inspector_smoke] Destroying client handle...
+[   0.949][d][stats] Destroying client handle...
+[   0.949][d][osc] Destroying client handle...
+[   0.950][d][SystemMediaTransportControls] Destroying client handle...
+[   0.953][v][cplayer] draining left over audio
+[   1.017][v][ao/null] audio end or underrun
+[   1.017][d][ao/wasapi] Hotplug uninit

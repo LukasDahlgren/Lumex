@@ -8,20 +8,82 @@ export const REMUX_FORMATS = "matroska,webm,mov,avi,asf,mpegts";
 const PROBE_PREFIX_BYTES = 4 * 1024 * 1024;
 const MAX_PROBE_OUTPUT = 128 * 1024;
 const TEXT_CODECS = new Set(["subrip", "webvtt", "mov_text"]);
+export const ALLOWED_VIDEO_CODECS = new Set([
+  "h264", "hevc", "av1", "vp9", "vp8", "mpeg2video", "mpeg4", "vc1",
+]);
+export const ALLOWED_AUDIO_CODECS = new Set([
+  "aac", "ac3", "eac3", "dts", "truehd", "mlp", "flac", "opus", "vorbis",
+  "mp3", "mp2", "alac",
+  "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_s32be",
+  "pcm_f32le", "pcm_u8",
+]);
+export const MAX_TOTAL_STREAMS = 128;
+export const MAX_VIDEO_STREAMS = 4;
+export const MAX_AUDIO_STREAMS = 24;
+export const MAX_SUBTITLE_STREAMS = 32;
+export const MIN_VIDEO_DIMENSION = 16;
+export const MAX_VIDEO_WIDTH = 8192;
+export const MAX_VIDEO_HEIGHT = 4320;
+export const MAX_VIDEO_FPS = 240;
+export const MAX_AUDIO_CHANNELS = 16;
+export const REMUX_ALLOCATION_ARGS = ["-max_alloc", String(128 * 1024 * 1024)];
 
-interface SubtitleTrack {
+export interface RawProbeStream {
+  codec_type?: string;
+  codec_name?: string;
+  width?: number;
+  height?: number;
+  avg_frame_rate?: string;
+  pix_fmt?: string;
+  color_primaries?: string;
+  color_transfer?: string;
+  color_space?: string;
+  color_range?: string;
+  channels?: number;
+  disposition?: { attached_pic?: number };
+  tags?: { language?: string };
+}
+
+interface MediaTrack {
   ordinal: number;
+}
+
+interface VideoTrack extends MediaTrack {
+  is10Bit: boolean;
+  colorPrimaries?: string;
+  colorTransfer?: string;
+  colorSpace?: string;
+  colorRange?: string;
+}
+
+interface AudioTrack extends MediaTrack {
+  channels?: number;
+}
+
+interface SubtitleTrack extends MediaTrack {
   language?: string;
 }
 
+export interface ValidatedRemuxStreams {
+  video: VideoTrack[];
+  audio: AudioTrack[];
+  subtitles: SubtitleTrack[];
+}
+
 /** Reuse the read-only, network-isolated remux profile for both FFmpeg tools. */
-export function launchRemuxTool(bin: string, args: string[]) {
+export function launchRemuxTool(bin: string, args: string[], outputLimit?: number, cpuLimitSec = 1800) {
   if (process.platform === "win32") {
     const sandbox = prepareWindowsMediaSandbox(bin, args);
     return { ...sandbox, args: ["--remux", ...sandbox.args] };
   }
+  const sandbox = wrapMacSandbox(bin, args, buildFfprobeSandboxProfile({ ffprobeBin: bin }));
+  const wrapped = outputLimit === undefined ? sandbox : {
+    command: "/bin/sh",
+    args: ["-c", 'ulimit -f "$1" && ulimit -t "$2" && shift 2 && exec "$@"', "lumex-remux",
+      String(Math.ceil(outputLimit / 512)), String(cpuLimitSec), sandbox.command, ...sandbox.args],
+  };
   return {
-    ...wrapMacSandbox(bin, args, buildFfprobeSandboxProfile({ ffprobeBin: bin })),
+    ...wrapped,
     env: createSanitizedEnv(),
     cleanup() {},
   };
@@ -101,7 +163,7 @@ export async function openRemuxProbeFile(localPath: string, source: FileHandle):
         original.dev !== reopened.dev || original.ino !== reopened.ino ||
         original.size !== reopened.size || original.mtimeNs !== reopened.mtimeNs ||
         original.ctimeNs !== reopened.ctimeNs) {
-      throw new Error("The selected video changed before subtitle inspection.");
+      throw new Error("The selected video changed before stream inspection.");
     }
     return probe;
   } catch (error) {
@@ -110,17 +172,112 @@ export async function openRemuxProbeFile(localPath: string, source: FileHandle):
   }
 }
 
-export async function probeRemuxSubtitles(
+function parseFrameRate(rate: string | undefined): number | undefined {
+  if (!rate) return undefined;
+  const parts = rate.split("/");
+  if (parts.length === 1) {
+    const value = Number(parts[0]);
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+  if (parts.length === 2) {
+    const num = Number(parts[0]);
+    const den = Number(parts[1]);
+    if (den === 0 || num === 0) return undefined;
+    const value = num / den;
+    return Number.isFinite(value) && value > 0 ? value : NaN;
+  }
+  return NaN;
+}
+
+/** Validate probed streams against mainstream codec and sanity limits before remuxing. */
+export function validateRemuxStreams(rawStreams: unknown): ValidatedRemuxStreams {
+  if (!Array.isArray(rawStreams)) throw new Error("FFprobe did not return a stream list.");
+  if (rawStreams.length > MAX_TOTAL_STREAMS) throw new Error("Video blocked: too many streams.");
+
+  const video: VideoTrack[] = [];
+  const audio: AudioTrack[] = [];
+  const subtitles: SubtitleTrack[] = [];
+  let videoOrdinal = 0;
+  let audioOrdinal = 0;
+  let subtitleOrdinal = 0;
+
+  for (const item of rawStreams as RawProbeStream[]) {
+    if (!item || typeof item !== "object") continue;
+    const codec = typeof item.codec_name === "string" ? item.codec_name.toLowerCase() : "";
+
+    if (item.codec_type === "video") {
+      const ordinal = videoOrdinal++;
+      if (item.disposition?.attached_pic === 1) continue;
+      if (!ALLOWED_VIDEO_CODECS.has(codec)) {
+        throw new Error(`Video blocked: unsupported video codec "${codec || "unknown"}".`);
+      }
+      const { width, height } = item;
+      if (!Number.isInteger(width) || !Number.isInteger(height) ||
+          width! < MIN_VIDEO_DIMENSION || width! > MAX_VIDEO_WIDTH ||
+          height! < MIN_VIDEO_DIMENSION || height! > MAX_VIDEO_HEIGHT) {
+        throw new Error("Video blocked: unsupported video dimensions.");
+      }
+      const fps = parseFrameRate(item.avg_frame_rate);
+      if (fps !== undefined && (!Number.isFinite(fps) || fps > MAX_VIDEO_FPS)) {
+        throw new Error("Video blocked: unsupported video frame rate.");
+      }
+      const pixFmt = String(item.pix_fmt || "").toLowerCase();
+      const isHdr = item.color_transfer === "smpte2084" || item.color_transfer === "arib-std-b67";
+      const is10Bit = isHdr || pixFmt.includes("10") || pixFmt.includes("p010");
+      video.push({
+        ordinal,
+        is10Bit,
+        colorPrimaries: item.color_primaries,
+        colorTransfer: item.color_transfer,
+        colorSpace: item.color_space,
+        colorRange: item.color_range,
+      });
+      if (video.length > MAX_VIDEO_STREAMS) {
+        throw new Error("Video blocked: too many video tracks.");
+      }
+    } else if (item.codec_type === "audio") {
+      const ordinal = audioOrdinal++;
+      if (!ALLOWED_AUDIO_CODECS.has(codec)) {
+        throw new Error(`Video blocked: unsupported audio codec "${codec || "unknown"}".`);
+      }
+      if (item.channels !== undefined &&
+          (!Number.isInteger(item.channels) || item.channels < 1 || item.channels > MAX_AUDIO_CHANNELS)) {
+        throw new Error("Video blocked: unsupported audio channel layout.");
+      }
+      audio.push({ ordinal, channels: item.channels });
+      if (audio.length > MAX_AUDIO_STREAMS) {
+        throw new Error("Video blocked: too many audio tracks.");
+      }
+    } else if (item.codec_type === "subtitle") {
+      const ordinal = subtitleOrdinal++;
+      if (!TEXT_CODECS.has(codec) || subtitles.length >= MAX_SUBTITLE_STREAMS) continue;
+      const language = item.tags?.language;
+      subtitles.push({
+        ordinal,
+        language: language && /^[a-z]{3}$/i.test(language) ? language.toLowerCase() : undefined,
+      });
+    }
+  }
+
+  if (video.length === 0) {
+    throw new Error("Video blocked: no supported video track found.");
+  }
+  return { video, audio, subtitles };
+}
+
+export async function probeRemuxStreams(
   ffprobe: string,
   input: FileHandle | Buffer,
   signal: AbortSignal,
-): Promise<SubtitleTrack[]> {
+): Promise<ValidatedRemuxStreams> {
   const buffered = Buffer.isBuffer(input);
   const args = [
-    "-v", "error", "-protocol_whitelist", buffered ? "pipe" : "fd",
+    "-v", "error", ...REMUX_ALLOCATION_ARGS, "-protocol_whitelist", buffered ? "pipe" : "fd",
+    "-max_streams", String(MAX_TOTAL_STREAMS),
     "-format_whitelist", REMUX_FORMATS, "-probesize", String(PROBE_PREFIX_BYTES),
-    "-analyzeduration", "2000000", "-select_streams", "s",
-    "-show_entries", "stream=codec_name:stream_tags=language", "-of", "json",
+    "-analyzeduration", "2000000",
+    "-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate,pix_fmt,color_primaries,color_transfer,color_space,color_range,channels:stream_disposition=attached_pic:stream_tags=language",
+    "-of", "json",
     "-i", buffered ? "pipe:0" : "fd:",
   ];
   signal.throwIfAborted();
@@ -155,16 +312,9 @@ export async function probeRemuxSubtitles(
     }
     const code = await exited;
     signal.throwIfAborted();
-    if (failed || code !== 0) throw new Error("Could not inspect the video's subtitle tracks.");
-    const result = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-      streams?: Array<{ codec_name?: string; tags?: { language?: string } }>;
-    };
-    if (!Array.isArray(result.streams)) throw new Error("FFprobe did not return a subtitle track list.");
-    return result.streams.flatMap((stream, ordinal) => {
-      if (!stream.codec_name || !TEXT_CODECS.has(stream.codec_name)) return [];
-      const language = stream.tags?.language;
-      return [{ ordinal, language: language && /^[a-z]{3}$/i.test(language) ? language.toLowerCase() : undefined }];
-    });
+    if (failed || code !== 0) throw new Error("Could not inspect the video's media streams.");
+    const result = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { streams?: unknown };
+    return validateRemuxStreams(result.streams);
   } finally {
     launch.cleanup();
   }

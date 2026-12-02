@@ -1,7 +1,7 @@
 {
   "name": "lumex",
   "productName": "Lumex",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Private, single-user encrypted cloud video library & sandboxed streaming desktop app",
   "main": "dist/main/index.js",
   "license": "GPL-3.0-only",
@@ -12,7 +12,7 @@
     "build:ts": "tsc -p tsconfig.json",
     "build:renderer": "node scripts/copy-renderer.mjs",
     "build:win-sandbox": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-sandbox.ps1",
-    "build": "npm run build:ts && npm run build:renderer",
+    "build": "tsc -p tsconfig.json && node scripts/copy-renderer.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "fixture:video": "node scripts/generate-dev-video.mjs",
     "test:local": "npm run build:ts && node --test tests/local-library.cjs",
@@ -21,7 +21,7 @@
     "test:folders-ui": "node tests/run-folders-ui.mjs",
     "test:player": "node tests/run-player.mjs",
     "test:window-controls": "node tests/run-window-controls.mjs",
-    "test:safety": "npm run build:ts && node --test tests/clean-swap.cjs tests/media-safety.cjs tests/url-pipe.cjs tests/process-isolation.cjs tests/rclone-rc-auth.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs",
+    "test:safety": "npm run build:ts && npm run test:safety:built",
     "test:stream": "npm run build:ts && node --test tests/direct-stream.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs",
     "test:win-sandbox": "npm run build:win-sandbox -- -WithTest && npm run build:ts && node --test --test-name-pattern=Windows tests/process-isolation.cjs",
     "start": "electron .",
@@ -34,7 +34,9 @@
     "update:win": "node scripts/update-win.mjs",
     "update:mac": "node scripts/update-mac.mjs",
     "ship": "node scripts/ship.mjs",
-    "test:mac-player": "node scripts/run-native-mac-player.mjs"
+    "test:mac-player": "node scripts/run-native-mac-player.mjs",
+    "test:headless:built": "node --test tests/local-library.cjs tests/direct-stream.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/updater.cjs",
+    "test:safety:built": "node --test tests/clean-swap.cjs tests/media-safety.cjs tests/url-pipe.cjs tests/process-isolation.cjs tests/rclone-rc-auth.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11"
@@ -44,5 +46,10 @@
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
     "typescript": "^5.8.3"
+  },
+  "overrides": {
+    "tar@^7.5.0": "8.0.5",
+    "minimatch@^9.0.0": "11.0.10",
+    "minimatch@^10.0.0": "11.0.10"
   }
 }

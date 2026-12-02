@@ -102,6 +102,18 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring stagedDirectory = std::wstring(executable).substr(0,
         std::wstring(executable).find_last_of(L'\\'));
     BOOL inJob = FALSE;
+    constexpr SIZE_T MiB = 1024 * 1024;
+    const SIZE_T expectedMemory = (player ? 4096 : remux ? 2048 : 768) * MiB;
+    const DWORD expectedCpu = player ? 7500 : remux ? 5000 : 2500;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    const DWORD memoryFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY;
+    const bool memoryLimited = QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation,
+        &limits, sizeof(limits), nullptr) && (limits.BasicLimitInformation.LimitFlags & memoryFlags) == memoryFlags &&
+        limits.ProcessMemoryLimit == expectedMemory && limits.JobMemoryLimit == expectedMemory;
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION cpu{};
+    const DWORD cpuFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+    const bool cpuLimited = QueryInformationJobObject(nullptr, JobObjectCpuRateControlInformation,
+        &cpu, sizeof(cpu), nullptr) && (cpu.ControlFlags & cpuFlags) == cpuFlags && cpu.CpuRate == expectedCpu;
     WSADATA winsock{};
     const int startupError = WSAStartup(MAKEWORD(2, 2), &winsock);
     // LPAC can deny access to the Winsock provider before a socket can be opened.
@@ -109,6 +121,8 @@ int wmain(int argc, wchar_t** argv) {
     const struct { const char* name; bool passed; } checks[] = {
         {"AppContainer without capabilities", inAppContainerWithoutCapabilities()},
         {"job", IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) && inJob},
+        {"job memory limit", memoryLimited},
+        {"job CPU limit", cpuLimited},
         {"temporary write policy", temporaryPolicy},
         {"staged executable write", paths && fileDenied(executable, GENERIC_WRITE, OPEN_EXISTING)},
         {"workspace write", paths && fileDenied((stagedDirectory + L"\\blocked.txt").c_str(), GENERIC_WRITE, CREATE_NEW)},

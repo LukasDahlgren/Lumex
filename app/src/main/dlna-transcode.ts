@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import path from "node:path";
 import { promisify } from "node:util";
 import { diagnosticLog } from "./diagnostic-log";
 import { runFfprobe } from "./media";
-import { createSanitizedEnv, isLoopbackHttpUrl } from "./sandbox";
+import { launchRemuxTool, REMUX_FORMATS } from "./remux-input";
+import { isLoopbackHttpUrl } from "./sandbox";
 
 const execFileAsync = promisify(execFile);
 
@@ -19,6 +19,14 @@ export interface DlnaMediaProbe {
   bitrateMbps: number;
   videoCodec: string;
   is10Bit: boolean;
+  width: number;
+  height: number;
+  isHdr: boolean;
+  hasDynamicHdr: boolean;
+  colorPrimaries?: string;
+  colorTransfer?: string;
+  colorSpace?: string;
+  colorRange?: string;
   audioCodec: string;
   audioChannels: number;
 }
@@ -77,15 +85,9 @@ export function shouldTranscodeForBitrate(
   return probe.bitrateMbps > maxBitrateMbps * 1.05;
 }
 
-function ffmpegSanitizedEnv(ffmpegBin: string): NodeJS.ProcessEnv {
-  const binDir = path.isAbsolute(ffmpegBin) ? path.dirname(ffmpegBin) : undefined;
-  return createSanitizedEnv(binDir ? { extraPathDirs: [binDir] } : {});
-}
-
-function assertLoopbackUpstreamUrl(upstreamUrl: string): void {
-  if (!isLoopbackHttpUrl(upstreamUrl)) {
-    throw new Error("DLNA media upstream URL must be a loopback HTTP URL.");
-  }
+export function shouldScaleDlnaVideo(probe: DlnaMediaProbe, maxResolution: number): boolean {
+  const maxWidth = Math.round(maxResolution * 16 / 9);
+  return maxResolution > 0 && (probe.width > maxWidth || probe.height > maxResolution);
 }
 
 /**
@@ -111,6 +113,13 @@ export async function probeDlnaMedia(
         codec_type?: string;
         codec_name?: string;
         pix_fmt?: string;
+        width?: number;
+        height?: number;
+        color_primaries?: string;
+        color_transfer?: string;
+        color_space?: string;
+        color_range?: string;
+        side_data_list?: Array<{ side_data_type?: string }>;
         bits_per_raw_sample?: string;
         bit_rate?: string;
         channels?: number;
@@ -141,7 +150,12 @@ export async function probeDlnaMedia(
     }
 
     const pixFmt = String(video.pix_fmt || "").toLowerCase();
+    const isHdr = video.color_transfer === "smpte2084" || video.color_transfer === "arib-std-b67";
+    const hasDynamicHdr = video.side_data_list?.some((data) =>
+      /dovi|dolby vision|hdr10\+|dynamic hdr|2094/i.test(data.side_data_type ?? ""),
+    ) ?? false;
     const is10Bit =
+      isHdr ||
       pixFmt.includes("10") ||
       pixFmt.includes("p010") ||
       String(video.bits_per_raw_sample || "") === "10";
@@ -151,6 +165,14 @@ export async function probeDlnaMedia(
       bitrateMbps: bitrateBps > 0 ? bitrateBps / 1_000_000 : 0,
       videoCodec: String(video.codec_name || "").toLowerCase(),
       is10Bit,
+      isHdr,
+      hasDynamicHdr,
+      width: Number(video.width) || 0,
+      height: Number(video.height) || 0,
+      colorPrimaries: video.color_primaries,
+      colorTransfer: video.color_transfer,
+      colorSpace: video.color_space,
+      colorRange: video.color_range,
       audioCodec: String(audio?.codec_name || "").toLowerCase(),
       audioChannels: Number(audio?.channels) || 2,
     };
@@ -160,9 +182,25 @@ export async function probeDlnaMedia(
   }
 }
 
+async function runEncoderCheck(ffmpegBin: string, args: string[], timeout: number): Promise<string> {
+  const launch = launchRemuxTool(ffmpegBin, args);
+  try {
+    const { stdout } = await execFileAsync(launch.command, launch.args, {
+      timeout,
+      killSignal: "SIGKILL",
+      maxBuffer: 2 * 1024 * 1024,
+      windowsHide: true,
+      env: launch.env,
+    });
+    return stdout;
+  } finally {
+    launch.cleanup();
+  }
+}
+
 async function canRunEncoder(ffmpegBin: string, encoder: DlnaVideoEncoder): Promise<boolean> {
   try {
-    await execFileAsync(
+    await runEncoderCheck(
       ffmpegBin,
       [
         "-hide_banner",
@@ -174,11 +212,7 @@ async function canRunEncoder(ffmpegBin: string, encoder: DlnaVideoEncoder): Prom
         "-f", "null",
         "-",
       ],
-      {
-        timeout: 6_000,
-        windowsHide: true,
-        env: ffmpegSanitizedEnv(ffmpegBin),
-      },
+      6_000,
     );
     return true;
   } catch {
@@ -198,13 +232,7 @@ export async function detectDlnaVideoEncoder(ffmpegBin: string): Promise<DlnaVid
   const task = (async (): Promise<DlnaVideoEncoder> => {
     let available = "";
     try {
-      const { stdout } = await execFileAsync(ffmpegBin, ["-hide_banner", "-encoders"], {
-        timeout: 5_000,
-        maxBuffer: 2 * 1024 * 1024,
-        windowsHide: true,
-        env: ffmpegSanitizedEnv(ffmpegBin),
-      });
-      available = stdout || "";
+      available = await runEncoderCheck(ffmpegBin, ["-hide_banner", "-encoders"], 5_000);
     } catch {
       encoderCache.set(ffmpegBin, "libx265");
       return "libx265";
@@ -256,29 +284,17 @@ const DLNA_FMP4_OUTPUT_ARGS = [
   "pipe:1",
 ];
 
-/**
- * Build ffmpeg CLI arguments to transcode a high-bitrate video into a TV-friendly fragmented MP4 stream.
- */
-export function buildDlnaTranscodeArgs(opts: {
-  upstreamUrl: string;
-  maxBitrateMbps: number;
-  encoder: DlnaVideoEncoder;
-  probe: DlnaMediaProbe;
-  startSec?: number;
-}): string[] {
-  assertLoopbackUpstreamUrl(opts.upstreamUrl);
-  const maxMbps = Math.max(8, Math.min(200, Math.round(opts.maxBitrateMbps)));
-  const targetMbps = Math.max(6, Math.round(maxMbps * 0.8));
-  const bufMbps = maxMbps * 2;
-  const startSec = opts.startSec && opts.startSec > 0 ? opts.startSec : 0;
-
-  const args: string[] = [
+function dlnaPipeInputArgs(startSec: number): string[] {
+  return [
     "-hide_banner",
     "-nostdin",
     "-loglevel", "warning",
-    "-protocol_whitelist", "http,tcp,pipe",
-    ...(startSec > 0 ? ["-ss", startSec.toFixed(3)] : []),
-    "-i", opts.upstreamUrl,
+    "-protocol_whitelist", "pipe",
+    "-format_whitelist", REMUX_FORMATS,
+    "-i", "pipe:0",
+    // The broker streams from byte zero. Output seeking discards the prefix
+    // sequentially and stream copy starts video at the next keyframe.
+    ...(Number.isFinite(startSec) && startSec > 0 ? ["-ss", startSec.toFixed(3)] : []),
     "-map", "0:v:0",
     "-map", "0:a:0?",
     "-sn",
@@ -286,6 +302,42 @@ export function buildDlnaTranscodeArgs(opts: {
     "-map_metadata", "-1",
     "-map_chapters", "-1",
   ];
+}
+
+/**
+ * Build ffmpeg CLI arguments to transcode a high-bitrate video into a TV-friendly fragmented MP4 stream.
+ */
+export function buildDlnaTranscodeArgs(opts: {
+  maxBitrateMbps: number;
+  maxResolution?: number;
+  encoder: DlnaVideoEncoder;
+  probe: DlnaMediaProbe;
+  startSec?: number;
+}): string[] {
+  const maxMbps = Math.max(8, Math.min(200, Math.round(opts.maxBitrateMbps)));
+  const targetMbps = Math.max(6, Math.round(maxMbps * 0.8));
+  const bufMbps = maxMbps * 2;
+  const rateArgs = opts.maxBitrateMbps > 0
+    ? ["-b:v", `${targetMbps}M`, "-maxrate", `${maxMbps}M`, "-bufsize", `${bufMbps}M`]
+    : ["-crf", "23"];
+  const args = dlnaPipeInputArgs(opts.startSec ?? 0);
+
+  const maxResolution = opts.maxResolution ?? 0;
+  if (shouldScaleDlnaVideo(opts.probe, maxResolution)) {
+    const maxWidth = Math.round(maxResolution * 16 / 9);
+    const range = opts.probe.colorRange;
+    const rangeOptions = range === "pc" || range === "tv" ? `:in_range=${range}:out_range=${range}` : "";
+    args.push("-vf", `scale=w='min(iw,${maxWidth})':h='min(ih,${maxResolution})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos${rangeOptions}`);
+  }
+  const colorOptions = [
+    ["-color_primaries", opts.probe.colorPrimaries],
+    ["-color_trc", opts.probe.colorTransfer],
+    ["-colorspace", opts.probe.colorSpace],
+    ["-color_range", opts.probe.colorRange],
+  ] as const;
+  for (const [option, value] of colorOptions) {
+    if (value && value !== "unknown" && value !== "unspecified") args.push(option, value);
+  }
 
   if (opts.encoder === "hevc_nvenc") {
     args.push(
@@ -293,9 +345,7 @@ export function buildDlnaTranscodeArgs(opts: {
       "-preset", "p4",
       "-tune", "hq",
       "-rc", "vbr",
-      "-b:v", `${targetMbps}M`,
-      "-maxrate", `${maxMbps}M`,
-      "-bufsize", `${bufMbps}M`,
+      ...rateArgs,
       "-g", "48",
       ...(opts.probe.is10Bit
         ? ["-profile:v", "main10", "-pix_fmt", "p010le"]
@@ -304,18 +354,14 @@ export function buildDlnaTranscodeArgs(opts: {
   } else if (opts.encoder === "hevc_qsv" || opts.encoder === "hevc_amf" || opts.encoder === "hevc_videotoolbox") {
     args.push(
       "-c:v", opts.encoder,
-      "-b:v", `${targetMbps}M`,
-      "-maxrate", `${maxMbps}M`,
-      "-bufsize", `${bufMbps}M`,
+      ...rateArgs,
       "-g", "48",
     );
   } else {
     args.push(
       "-c:v", "libx265",
       "-preset", "veryfast",
-      "-b:v", `${targetMbps}M`,
-      "-maxrate", `${maxMbps}M`,
-      "-bufsize", `${bufMbps}M`,
+      ...rateArgs,
       "-g", "48",
       ...(opts.probe.is10Bit ? ["-pix_fmt", "yuv420p10le"] : ["-pix_fmt", "yuv420p"]),
     );
@@ -331,26 +377,10 @@ export function buildDlnaTranscodeArgs(opts: {
  * Build ffmpeg CLI arguments to remux (stream-copy) a video starting at a specific timepoint.
  */
 export function buildDlnaRemuxSeekArgs(opts: {
-  upstreamUrl: string;
   startSec: number;
   probe?: DlnaMediaProbe | null;
 }): string[] {
-  assertLoopbackUpstreamUrl(opts.upstreamUrl);
-  const startSec = opts.startSec > 0 ? opts.startSec : 0;
-  const args: string[] = [
-    "-hide_banner",
-    "-nostdin",
-    "-loglevel", "warning",
-    "-protocol_whitelist", "http,tcp,pipe",
-    ...(startSec > 0 ? ["-ss", startSec.toFixed(3)] : []),
-    "-i", opts.upstreamUrl,
-    "-map", "0:v:0",
-    "-map", "0:a:0?",
-    "-sn",
-    "-dn",
-    "-map_metadata", "-1",
-    "-map_chapters", "-1",
-  ];
+  const args = dlnaPipeInputArgs(opts.startSec);
   if (!opts.probe) {
     args.push("-c", "copy");
   } else {

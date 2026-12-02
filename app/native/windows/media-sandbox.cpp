@@ -226,16 +226,31 @@ int wmain(int argc, wchar_t** argv) {
         if (hasControls &&
             (!CopyFileW(argv[3], controls.c_str(), TRUE) || !protectPath(controls, identity, container, false)))
             return failure(L"stage mpv controls");
+        for (const auto staged : {L"\\sprite.bgra", L"\\lumex.ico"}) {
+            const std::wstring asset = workspace + staged;
+            const DWORD attrs = GetFileAttributesW(asset.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES && !protectPath(asset, identity, container, false))
+                return failure(L"protect staged player asset");
+        }
     }
 
     const HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (!job) return failure(L"create job");
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags =
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
+        JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY;
     limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    constexpr SIZE_T MiB = 1024 * 1024;
+    limits.ProcessMemoryLimit = (player ? 4096 : remux ? 2048 : 768) * MiB;
+    limits.JobMemoryLimit = limits.ProcessMemoryLimit;
     if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
         return failure(L"set job limits");
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION cpu{};
+    cpu.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+    cpu.CpuRate = player ? 7500 : remux ? 5000 : 2500;
+    if (!SetInformationJobObject(job, JobObjectCpuRateControlInformation, &cpu, sizeof(cpu)))
+        return failure(L"set job CPU limit");
     JOBOBJECT_BASIC_UI_RESTRICTIONS ui{};
     ui.UIRestrictionsClass = JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD |
         JOB_OBJECT_UILIMIT_WRITECLIPBOARD | JOB_OBJECT_UILIMIT_GLOBALATOMS |

@@ -17,17 +17,52 @@ export function launchWindowsPlayer(bin: string, args: string[], controls: strin
     throw new Error("The Windows player sandbox is missing. Build or reinstall Lumex.");
   }
   const sandbox = prepareWindowsMediaSandbox(bin, args);
+  const iconSrc = controls ? path.join(path.dirname(controls), "icon.ico") : "";
+  if (iconSrc && fs.existsSync(iconSrc)) {
+    const iconDst = path.join(sandbox.workspace, "lumex.ico");
+    try {
+      fs.copyFileSync(iconSrc, iconDst);
+      sandbox.env.LUMEX_WINDOW_ICON = iconDst;
+    } catch {
+      // Non-fatal: mpv falls back to its default executable icon.
+    }
+  }
+  const spriteDst = controls ? path.join(sandbox.workspace, "sprite.bgra") : "";
+  let hasInitialSprite = false;
   const sandboxedArgs = sandbox.args.map((arg) => {
     if (!arg.startsWith("--script-opts=lumex_sprite=")) return arg;
     const src = arg.slice("--script-opts=lumex_sprite=".length);
-    const dst = path.join(sandbox.workspace, "sprite.bgra");
+    if (!spriteDst) return arg;
     try {
-      fs.copyFileSync(src, dst);
-      return `--script-opts=lumex_sprite=${dst}`;
+      fs.copyFileSync(src, spriteDst);
+      hasInitialSprite = true;
+      return `--script-opts=lumex_sprite=${spriteDst}`;
     } catch {
       return arg;
     }
   });
+  if (spriteDst && !hasInitialSprite) {
+    // Pre-stage an empty sprite file so LumexMediaSandbox.exe grants the AppContainer
+    // read-only ACE up front, allowing in-place updates when the player is reused.
+    try {
+      fs.writeFileSync(spriteDst, Buffer.alloc(0));
+    } catch {
+      // Non-fatal: seekbar previews will remain disabled for this session.
+    }
+  }
+  const setSprite = (src: string | null): string => {
+    if (!spriteDst) return "";
+    try {
+      if (src) {
+        fs.writeFileSync(spriteDst, fs.readFileSync(src));
+        return spriteDst;
+      }
+      if (fs.existsSync(spriteDst)) fs.truncateSync(spriteDst, 0);
+      return "";
+    } catch {
+      return "";
+    }
+  };
   let proc: ChildProcess;
   try {
     proc = spawn(sandbox.command, ["--player-stream", plugin, controls, ...sandboxedArgs], {
@@ -90,5 +125,5 @@ export function launchWindowsPlayer(bin: string, args: string[], controls: strin
   });
   const ready = Promise.all([launcherReady, broker.ready]);
   void ready.catch(() => {});
-  return { proc, ipc, broker, ready, get pid() { return pid; } };
+  return { proc, ipc, broker, ready, setSprite, get pid() { return pid; } };
 }

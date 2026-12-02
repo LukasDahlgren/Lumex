@@ -1,3 +1,4 @@
+import { nativeImage } from "electron";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -177,6 +178,7 @@ export function updateDlnaSettings(patch: Partial<DlnaSettings>, onState?: (s: D
       requireApproval: updated.requireApproval,
       idleTimeoutMinutes: updated.idleTimeoutMinutes,
       maxBitrateMbps: updated.maxBitrateMbps,
+      maxResolution: updated.maxResolution,
       startAtSeconds: updated.startAtSeconds,
       resumeFromProgress: updated.resumeFromProgress,
     },
@@ -294,6 +296,7 @@ export function startDlnaServer(
         ? 0
         : Math.max(5, Math.min(240, Math.trunc(opts.idleTimeoutMinutes)))
       : settings.idleTimeoutMinutes;
+  const maxResolution = opts.maxResolution ?? settings.maxResolution ?? 0;
   const maxBitrateMbps =
     typeof opts.maxBitrateMbps === "number" && Number.isFinite(opts.maxBitrateMbps)
       ? opts.maxBitrateMbps <= 0
@@ -331,6 +334,7 @@ export function startDlnaServer(
   let singleMovieTitle: string | undefined;
   let allowedPaths: Set<string> | undefined;
   let filesFromList: string[] | undefined;
+  const cleanedOnly = settings.cleanedOnly || opts.cleanedOnly === true;
 
   if (typeof opts.singleMoviePath === "string" && opts.singleMoviePath.trim()) {
     const clean = sanitizeMediaRelPath(opts.singleMoviePath.trim());
@@ -371,24 +375,32 @@ export function startDlnaServer(
       }, onState);
       return;
     }
-    allowedPaths = new Set(selected);
     filesFromList = selected;
-  } else if (opts.cleanedOnly === true || (opts.cleanedOnly === undefined && settings.cleanedOnly)) {
-    mode = "cleaned-only";
-    const sanitized = getSanitizedDrivePaths();
-    if (sanitized.length === 0) {
+  }
+
+  if (cleanedOnly) {
+    if (mode === "all") mode = "cleaned-only";
+    const cleanedPaths = new Set(getSanitizedDrivePaths());
+    filesFromList = filesFromList
+      ? filesFromList.filter((moviePath) => cleanedPaths.has(moviePath))
+      : [...cleanedPaths].filter((moviePath) =>
+        sanitizeMediaRelPath(moviePath) === moviePath && VIDEO_EXTS.has(path.extname(moviePath).toLowerCase()));
+    if (filesFromList.length === 0) {
       publishState({
         status: "stopped",
         name,
         mode,
-        error: "No movies are marked as cleaned yet. Clean a movie first or disable 'Cleaned movies only'.",
+        error: mode === "single-movie"
+          ? "This movie must be cleaned before sharing it with 'Cleaned movies only' enabled."
+          : mode === "selected"
+            ? "None of the movies picked for TV Sharing are marked as cleaned."
+            : "No movies are marked as cleaned yet. Clean a movie first or disable 'Cleaned movies only'.",
         stopReason: "error",
       }, onState);
       return;
     }
-    allowedPaths = new Set(sanitized);
-    filesFromList = sanitized;
   }
+  if (filesFromList) allowedPaths = new Set(filesFromList);
 
   const bins = getResolvedBins(true);
   const rclone = bins.rclone;
@@ -433,6 +445,7 @@ export function startDlnaServer(
     requireApproval,
     idleTimeoutMinutes,
     maxBitrateMbps,
+    maxResolution,
     startAtSeconds,
     resumeFromProgress,
     targetIp,
@@ -482,7 +495,9 @@ export function startDlnaServer(
         proxyStarted = true;
         clearTimeout(startup);
         try {
+          const artwork = nativeImage.createFromPath(path.resolve(__dirname, "../../assets/icon.png"));
           const dlnaProxy = new DlnaProxy({
+            deviceIcon: artwork.isEmpty() ? undefined : artwork.resize({ width: 120, height: 120 }).toPNG(),
             bindHost: lanIp,
             preferredPort: DLNA_DEFAULT_PORT,
             upstreamHost: "127.0.0.1",
@@ -491,6 +506,7 @@ export function startDlnaServer(
             allowedPaths,
             deviceName: name,
             maxBitrateMbps,
+            maxResolution,
             startAtSeconds,
             ffmpegBin: findFfmpeg(),
             ffprobeBin: findFfprobe(),

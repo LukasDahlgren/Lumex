@@ -320,7 +320,9 @@ function buildApplicationMenu(): Menu {
               {
                 label: "Check for Updates...",
                 click: () => {
-                  showMainWindow();
+                  if (SMOKE_SCREENSHOT_PATH) {
+        showMainWindow();
+      }
                   void checkForUpdates(true);
                 },
               },
@@ -371,7 +373,9 @@ function buildApplicationMenu(): Menu {
               {
                 label: "Check for Updates...",
                 click: () => {
-                  showMainWindow();
+                  if (SMOKE_SCREENSHOT_PATH) {
+        showMainWindow();
+      }
                   void checkForUpdates(true);
                 },
               },
@@ -519,7 +523,7 @@ function trackTitlebarHover(win: BrowserWindow): void {
   win.webContents.on("did-finish-load", () => updateHover(true));
 }
 
-function createMainWindow(): BrowserWindow {
+function createMainWindow(initialHtml?: string): BrowserWindow {
   const state = loadWindowState();
   const isMac = process.platform === "darwin";
   const isWin = process.platform === "win32";
@@ -647,7 +651,7 @@ function createMainWindow(): BrowserWindow {
     win.maximize();
   }
   win.show();
-  void win.loadFile(rendererHtml).catch((err) => {
+  void win.loadFile(initialHtml ?? rendererHtml).catch((err) => {
     // Electron aborts this navigation if the window closes or the page is reloaded.
     if (win.isDestroyed() || err?.code === "ERR_ABORTED") return;
     console.error("[startup] Could not load the main window:", err);
@@ -673,73 +677,102 @@ if (!gotSingleInstanceLock) {
     app.setAppUserModelId("com.lukasdahlgren.lumex");
   }
 
+  let starting = true;
   app.on("second-instance", () => {
-    if (app.isReady()) showMainWindow();
+    if (app.isReady() && !starting) showMainWindow();
   });
 
-  app.whenReady().then(() => {
-    if (!SMOKE_SCREENSHOT_PATH) {
-      protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
-    }
+  app.whenReady().then(async () => {
+    let splashShownAt = 0;
+    const rendererHtml = path.join(__dirname, "..", "renderer", "index.html");
+    const startupHtml = path.join(__dirname, "..", "renderer", "startup.html");
     nativeTheme.themeSource = "dark";
-    loadAllCaches();
-    if (!SMOKE_SCREENSHOT_PATH) startCleanRecovery();
-    setPlaybackDiagnosticVersion(app.getVersion());
-    startCloudSync(() => {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state");
-    });
-    setPlaybackStreamErrorListener((relPath, message) => {
-      if (!stopFailedPlayback(relPath)) return; // Ignore metadata probes and duplicate failures.
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.show();
-        void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback unavailable", message, buttons: ["OK"] });
-      }
-    });
-    startStreamIdleWatchdog(hasActivePlayers);
-    driveReadTimer = setInterval(() => void sampleStreamDriveReads(), 2000);
-
-    setPlayerQuitHandler(requestQuit);
-    setPlayerWindowHandlers({
-      onPlaybackLoaded: hideMainWindowForPlayback,
-      onPlaybackClosed: restoreMainWindowAfterPlayback,
-    });
-    registerIpcHandlers(() => mainWindow, requestQuit);
-    showMainWindow();
-
-    const iconPath = resolveIconPath(false, process.platform === "darwin");
-    if (iconPath) {
-      app.setAboutPanelOptions({ iconPath });
-      if (process.platform === "darwin") {
-        app.dock?.setIcon(iconPath);
-      }
-    }
-    Menu.setApplicationMenu(buildApplicationMenu());
-
-    setJobsChangeListener((activeCount) => {
-      updateTrayTooltip(activeCount);
-    });
-
     if (!SMOKE_SCREENSHOT_PATH) {
-      createTray({
-        getMainWindow: () => mainWindow,
-        onToggleWindow: toggleMainWindow,
-        onMenuAction: sendMenuAction,
-        onQuit: requestQuit,
+      createMainWindow(startupHtml);
+      splashShownAt = Date.now();
+    }
+    try {
+      if (!SMOKE_SCREENSHOT_PATH) {
+        protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
+      }
+      loadAllCaches();
+      if (!SMOKE_SCREENSHOT_PATH) startCleanRecovery();
+      setPlaybackDiagnosticVersion(app.getVersion());
+      startCloudSync(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state");
       });
-      initAutoUpdater({
-        getMainWindow: () => mainWindow,
-        canInstall: async () => {
-          if (hasActiveJobs()) return false;
-          const jobs = await getMergedJobs();
-          return !hasActiveJobs() && !Object.values(jobs).some((job) =>
-            job.status === "running" || job.status === "queued" || job.status === "paused");
-        },
-        beforeInstall: () => {
-          if (hasActiveJobs()) throw new Error("Wait for active transfers before installing an update.");
-          isQuitting = true;
-          cleanupBeforeQuit();
-        },
+      setPlaybackStreamErrorListener((relPath, message) => {
+        if (!stopFailedPlayback(relPath)) return; // Ignore metadata probes and duplicate failures.
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.show();
+          void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback unavailable", message, buttons: ["OK"] });
+        }
       });
+      startStreamIdleWatchdog(hasActivePlayers);
+      driveReadTimer = setInterval(() => void sampleStreamDriveReads(), 2000);
+
+      setPlayerQuitHandler(requestQuit);
+      setPlayerWindowHandlers({
+        onPlaybackLoaded: hideMainWindowForPlayback,
+        onPlaybackClosed: restoreMainWindowAfterPlayback,
+      });
+      registerIpcHandlers(() => mainWindow, requestQuit);
+      if (SMOKE_SCREENSHOT_PATH) {
+        showMainWindow();
+      }
+      const iconPath = resolveIconPath(false, process.platform === "darwin");
+      if (iconPath) {
+        app.setAboutPanelOptions({ iconPath });
+        if (process.platform === "darwin") {
+          app.dock?.setIcon(iconPath);
+        }
+      }
+      Menu.setApplicationMenu(buildApplicationMenu());
+
+      setJobsChangeListener((activeCount) => {
+        updateTrayTooltip(activeCount);
+      });
+
+      if (!SMOKE_SCREENSHOT_PATH) {
+        createTray({
+          getMainWindow: () => mainWindow,
+          onToggleWindow: toggleMainWindow,
+          onMenuAction: sendMenuAction,
+          onQuit: requestQuit,
+        });
+        initAutoUpdater({
+          getMainWindow: () => mainWindow,
+          canInstall: async () => {
+            if (hasActiveJobs()) return false;
+            const jobs = await getMergedJobs();
+            return !hasActiveJobs() && !Object.values(jobs).some((job) =>
+              job.status === "running" || job.status === "queued" || job.status === "paused");
+          },
+          beforeInstall: () => {
+            if (hasActiveJobs()) throw new Error("Wait for active transfers before installing an update.");
+            isQuitting = true;
+            cleanupBeforeQuit();
+          },
+        });
+      }
+    } finally {
+      starting = false;
+      if (!SMOKE_SCREENSHOT_PATH && mainWindow && !mainWindow.isDestroyed()) {
+        const timeLeft = 500 - (Date.now() - splashShownAt);
+        if (timeLeft > 0) await new Promise((resolve) => setTimeout(resolve, timeLeft));
+        if (!mainWindow.isDestroyed()) {
+          void mainWindow.loadFile(rendererHtml).catch((err) => {
+            if (mainWindow?.isDestroyed() || err?.code === "ERR_ABORTED") return;
+            console.error("[startup] Could not load the main window:", err);
+            void dialog.showMessageBox(mainWindow!, {
+              type: "error",
+              title: "Lumex could not load",
+              message: "The Lumex interface could not be loaded.",
+              detail: err instanceof Error ? err.message : String(err),
+            });
+          });
+        }
+      }
     }
   }).catch((err) => {
     console.error("[startup] Could not initialize Lumex:", err);
@@ -748,10 +781,15 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on("activate", () => {
+    if (starting) return;
     if (mainWindow && !mainWindow.isDestroyed()) {
-      showMainWindow();
+      if (SMOKE_SCREENSHOT_PATH) {
+        showMainWindow();
+      }
     } else if (app.isReady()) {
-      showMainWindow();
+      if (SMOKE_SCREENSHOT_PATH) {
+        showMainWindow();
+      }
     }
   });
 

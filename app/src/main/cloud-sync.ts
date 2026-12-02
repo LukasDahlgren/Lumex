@@ -89,7 +89,7 @@ export function recordPlayback(relPath: string, title: string, positionSec = 0):
   const device = os.hostname();
   queueSync("/api/history/play", { path: relPath, title, device, positionSec, playedAt, sessionId });
   const old = progress[relPath];
-  progress[relPath] = { ...old, positionSec, watched: false, playCount: (old?.playCount || 0) + 1, lastPlayedAt: playedAt, device };
+  progress[relPath] = { ...old, positionSec, watched: Boolean(old?.watched), playCount: (old?.playCount || 0) + 1, lastPlayedAt: playedAt, device };
   history.unshift({ id: sessionId, path: relPath, title, device, positionSec, playedAt });
   history = history.slice(0, 200);
   saveHistory();
@@ -103,7 +103,7 @@ export function savePlaybackProgress(relPath: string, sessionId: string, positio
   if (!Number.isFinite(positionSec) || positionSec < 0) return;
   const old = progress[relPath];
   const duration = durationSec && Number.isFinite(durationSec) && durationSec > 0 ? durationSec : old?.durationSec;
-  const watched = Boolean(ended || (duration && positionSec / duration >= 0.95));
+  const watched = Boolean(old?.watched || ended || (duration && positionSec / duration >= 0.95));
   const payload = { path: relPath, sessionId, positionSec, durationSec: duration ?? null, watched, device: os.hostname(), updatedAt: new Date().toISOString() };
   queueSync("/api/progress", payload);
   progress[relPath] = { ...old, positionSec, durationSec: duration, watched, playCount: old?.playCount || 1 };

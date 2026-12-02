@@ -308,9 +308,12 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
           await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal);
           return { ok: true, pid: current.proc.pid };
         }
+        const spriteBgra = relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null;
         current.windows?.broker.releaseSource();
         await sendPlayerCommand(current, ["stop"]);
         await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded);
+        const nextSprite = current.windows ? current.windows.setSprite(spriteBgra) : (spriteBgra ?? "");
+        await sendPlayerCommand(current, ["script-message", "lumex-sprite", nextSprite]);
         await sendPlayerCommand(current, ["set_property", "options/start", String(start)]);
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(current, ["loadfile", current.windows?.broker.select(url) ?? url, "replace"]);
