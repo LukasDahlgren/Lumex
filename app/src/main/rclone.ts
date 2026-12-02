@@ -1,7 +1,7 @@
 import { diagnosticLog } from "./diagnostic-log";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
 import { recordDriveCounter } from "./drive-activity";
-import { StreamErrors } from "./stream-errors";
+import { MediaDenial, StreamErrors } from "./stream-errors";
 import { recordStreamFailure } from "./playback-diagnostics";
 import { tracePlayback } from "./playback-trace";
 import { spawn, ChildProcess } from "child_process";
@@ -11,6 +11,7 @@ import * as http from "http";
 import * as net from "net";
 import { queueSync } from "./sync-events";
 import { traceDrive, isDriveTraceEnabled } from "./drive-trace";
+import { createDriveRequestTrace, isDriveRequestTraceEnabled } from "./drive-request-trace";
 import {
   JobStats,
   LibraryCacheFile,
@@ -21,6 +22,7 @@ import {
   DRIVE_REMOTE,
   REMOTE,
   STREAM_IDLE_GRACE_MS,
+  buildVfsPlaybackArgs,
   createRcloneEnv,
   encodeRemotePath,
   findFreePort,
@@ -28,6 +30,7 @@ import {
   getResolvedBins,
   isDevPlayback,
   isDirectPlayback,
+  usesPlaybackDiskCache,
   utcNowIso,
 } from "./config";
 import {
@@ -58,8 +61,15 @@ let streamRcdAuthHeader: string | null = null;
 let streamDirty = false;
 let lastStreamActivityMs = 0;
 let streamIdleGraceMs = STREAM_IDLE_GRACE_MS;
-let activeProxyRequests = 0;
+const activeProxyRequests = new Map<http.ServerResponse, {
+  path: string;
+  backend: "vfs" | "direct";
+  method: string;
+  range: string;
+}>();
 let streamRequestId = 0;
+const MEDIA_DENIAL_BACKOFF_MS = 5 * 60 * 1000;
+let playbackBackoff: { until: number; reason: MediaDenial["reason"] } | null = null;
 
 interface PlaybackTarget {
   relPath: string;
@@ -303,6 +313,34 @@ function isAllowedLoopbackHostHeader(hostHeader: string | undefined, port: numbe
   return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}`;
 }
 
+function playbackBackoffError(): string | undefined {
+  const now = Date.now();
+  if (!playbackBackoff || now >= playbackBackoff.until) return undefined;
+  const reason = playbackBackoff.reason === "drive-quota"
+    ? "Google Drive refused a media download because its quota was exceeded."
+    : "Google Drive limited media requests.";
+  const minutes = Math.ceil((playbackBackoff.until - now) / 60_000);
+  return `${reason} Try playback again in ${minutes} minute${minutes === 1 ? "" : "s"}.`;
+}
+
+function pausePlaybackOnMediaDenial(denial: MediaDenial, backend: "vfs" | "direct"): void {
+  const requests = [...activeProxyRequests.values()];
+  const context = requests.find(request => request.path === denial.path && request.method === "GET");
+  if (!context && !pathToToken.has(denial.path)) return;
+  playbackBackoff = { until: Date.now() + MEDIA_DENIAL_BACKOFF_MS, reason: denial.reason };
+  stopStreamServer();
+  recordStreamFailure({
+    path: denial.path, backend, method: "GET", range: context?.range ?? "",
+    status: denial.status, reason: denial.reason,
+  });
+  const message = playbackBackoffError();
+  if (message) {
+    for (const path of new Set([denial.path, ...requests.map(request => request.path)])) {
+      playbackStreamError?.(path, message);
+    }
+  }
+}
+
 function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
   const boundPort = req.socket?.localPort || streamPort;
   if (!isAllowedLoopbackHostHeader(req.headers.host, boundPort)) {
@@ -362,7 +400,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
   }
 
   lastStreamActivityMs = Date.now();
-  activeProxyRequests += 1;
+  activeProxyRequests.set(res, failureContext);
   const traceEnabled = isDriveTraceEnabled();
   const requestId = traceEnabled ? ++streamRequestId : 0;
   const requestStarted = performance.now();
@@ -372,11 +410,8 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     ? `/${encodeRemotePath(target.relPath)}`
     : `/[${REMOTE}]/${encodeRemotePath(target.relPath)}`;
   let forwardedBytes = 0;
-  let released = false;
   const release = () => {
-    if (released) return;
-    released = true;
-    activeProxyRequests = Math.max(0, activeProxyRequests - 1);
+    if (!activeProxyRequests.delete(res)) return;
     lastStreamActivityMs = Date.now();
     if (traceEnabled) {
       const outcome = res.writableFinished ? "finished" : "closed";
@@ -414,6 +449,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
         const status = upstreamRes.statusCode || 502;
         // stderr and HTTP arrive on separate pipes; allow the error line to catch up.
         setTimeout(() => {
+          if (streamErrors === errorLog && playbackBackoffError()) return;
           recordStreamFailure({ ...failureContext, status, reason: errorLog.reason(target.relPath) });
           playbackStreamError?.(target.relPath, errorLog.message(target.relPath, status));
         }, 100).unref();
@@ -447,7 +483,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
   );
 
   upstreamReq.on("error", () => {
-    if (res.destroyed) return;
+    if (res.destroyed || (streamErrors === errorLog && playbackBackoffError())) return;
     recordStreamFailure({ ...failureContext, status: 502, reason: "backend-connection" });
     if (!res.headersSent) {
       res.writeHead(502, { "Content-Type": "text/plain" });
@@ -569,6 +605,8 @@ export async function ensureStreamServer(
   relPath = "",
   idleGraceSec = 60
 ): Promise<EnsureStreamResult> {
+  const backoffError = playbackBackoffError();
+  if (backoffError) return { ok: false, error: backoffError, port: 0, streamBase: "" };
   const requestedGraceMs = Math.max(1000, idleGraceSec * 1000);
   lastStreamActivityMs = Date.now();
 
@@ -577,6 +615,8 @@ export async function ensureStreamServer(
     if (streamDirty) {
       await forgetStreamCache();
       streamDirty = false;
+      const error = playbackBackoffError();
+      if (error) return { ok: false, error, port: 0, streamBase: "" };
     }
     const url = relPath ? registerPlaybackTarget(relPath) ?? undefined : undefined;
     return {
@@ -590,6 +630,8 @@ export async function ensureStreamServer(
   if (startingPromise) {
     const started = await startingPromise;
     if (!started.ok) return started;
+    const error = playbackBackoffError();
+    if (error) return { ok: false, error, port: 0, streamBase: "" };
     const url = relPath ? registerPlaybackTarget(relPath) ?? undefined : undefined;
     return {
       ...started,
@@ -611,10 +653,9 @@ export async function ensureStreamServer(
         };
       }
 
-      const cached = !isDirectPlayback();
-      let cacheDir = "";
-      if (cached) {
-        cacheDir = getPlaybackCacheDir();
+      const useVfs = !isDirectPlayback();
+      const cacheDir = useVfs && usesPlaybackDiskCache() ? getPlaybackCacheDir() : undefined;
+      if (cacheDir) {
         const usesCustomDevCacheDir = isDevPlayback() && Boolean(process.env.GWATCH_DEV_CACHE_DIR?.trim());
         if (process.platform !== "win32") {
           fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
@@ -627,7 +668,7 @@ export async function ensureStreamServer(
       const backendPort = await findFreePort(0);
       const backendAddr = `127.0.0.1:${backendPort}`;
       let rcdPort = backendPort;
-      if (cached) {
+      if (useVfs) {
         do {
           rcdPort = await findFreePort(0);
         } while (rcdPort === backendPort);
@@ -638,25 +679,28 @@ export async function ensureStreamServer(
       const rcPass = crypto.randomBytes(24).toString("hex");
       const rcAuthHeader = `Basic ${Buffer.from(`${rcUser}:${rcPass}`).toString("base64")}`;
 
-      streamErrors = new StreamErrors();
+      streamErrors = new StreamErrors(denial => {
+        if (streamProc === proc) pausePlaybackOnMediaDenial(denial, useVfs ? "vfs" : "direct");
+      });
       const backendErrors = streamErrors;
-      traceDrive(cached ? "rclone:vfs-start" : "rclone:rcd-start", backendAddr);
+      traceDrive(useVfs ? "rclone:vfs-start" : "rclone:rcd-start", backendAddr);
+      const requestTrace = isDriveRequestTraceEnabled()
+        ? createDriveRequestTrace(line => backendErrors.push(line))
+        : null;
 
       const proc = spawn(
         rcloneBin,
         [
-          ...(cached
+          ...(useVfs
             ? ["serve", "http", REMOTE, "--addr", backendAddr, "--rc", "--read-only",
                 "--dir-cache-time", "30m", "--poll-interval", "0",
-                "--buffer-size", "16M", "--vfs-read-ahead", "0",
-                "--vfs-read-chunk-size", "16M", "--vfs-read-chunk-size-limit", "128M",
-                "--vfs-read-chunk-streams", "0", "--vfs-cache-mode", "full",
-                "--cache-dir", cacheDir, "--vfs-cache-max-age", "24h",
-                "--vfs-cache-max-size", "10G"]
+                ...buildVfsPlaybackArgs(cacheDir)]
             : ["rcd", "--rc-serve", "--buffer-size", "16M"]),
           "--use-json-log",
           // Direct serving logs object-open failures at DEBUG before returning HTTP 404.
-          "--log-level", cached ? "INFO" : "DEBUG",
+          "--log-level", useVfs && !requestTrace ? "INFO" : "DEBUG",
+          ...(requestTrace ? ["--dump", "headers", "--dump-bodies=false", "--log-file", "",
+            "--syslog=false"] : []),
           "--rc-addr",
           rcdAddr,
         ],
@@ -666,8 +710,9 @@ export async function ensureStreamServer(
           env: safeRcloneEnv({
             RCLONE_RC_USER: rcUser,
             RCLONE_RC_PASS: rcPass,
+            ...(requestTrace ? { RCLONE_LOG_SYSTEMD: "false" } : {}),
             // rclone 1.70.3 ignores the newer option when supplied via the environment.
-            ...(cached ? { RCLONE_USER: rcUser, RCLONE_PASS: rcPass, RCLONE_VFS_HANDLE_CACHING: "0" } : {}),
+            ...(useVfs ? { RCLONE_USER: rcUser, RCLONE_PASS: rcPass, RCLONE_VFS_HANDLE_CACHING: "0" } : {}),
           }),
         }
       );
@@ -675,8 +720,12 @@ export async function ensureStreamServer(
 
       proc.stderr?.setEncoding("utf8");
       proc.stderr?.on("data", (chunk: string) => {
-        backendErrors.push(chunk);
-        if (isDriveTraceEnabled()) diagnosticLog("app-rclone", chunk);
+        if (requestTrace) {
+          requestTrace.push(chunk);
+        } else {
+          backendErrors.push(chunk);
+          if (isDriveTraceEnabled()) diagnosticLog("app-rclone", chunk);
+        }
       });
 
       const spawnState: { error: Error | null } = { error: null };
@@ -796,7 +845,7 @@ export async function hasActiveStreamConnections(): Promise<boolean> {
   if (!streamPort || !isStreamServerRunning()) {
     return false;
   }
-  if (activeProxyRequests > 0) {
+  if (activeProxyRequests.size > 0) {
     return true;
   }
 

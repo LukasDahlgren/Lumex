@@ -35,8 +35,10 @@ Write-Host "Keep this window open while watching. Press Ctrl + C to stop.`n" -Fo
     --name $serverName `
     --read-only `
     --buffer-size 128M `
-    --vfs-read-chunk-size 64M `
+    --vfs-cache-mode off `
+    --vfs-read-chunk-size 128M `
     --vfs-read-chunk-size-limit 2G `
+    --vfs-read-chunk-streams 0 `
     --dir-cache-time 24h `
     --poll-interval 0 `
     -v

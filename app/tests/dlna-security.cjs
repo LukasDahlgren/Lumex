@@ -342,6 +342,8 @@ test("buildRcloneDlnaArgs binds loopback only and applies media filters or files
   const allArgs = buildRcloneDlnaArgs({ internalPort: 45123, xmlName: "GWatch" });
   assert.ok(allArgs.includes("--addr=127.0.0.1:45123"), "rclone must bind loopback only");
   assert.ok(allArgs.includes("--read-only"));
+  assert.equal(allArgs[allArgs.indexOf("--vfs-cache-mode") + 1], "off");
+  assert.ok(!allArgs.includes("--cache-dir"));
   for (const flag of DLNA_MEDIA_FILTER_ARGS) {
     assert.ok(allArgs.includes(flag), `Missing filter arg ${flag}`);
   }
@@ -357,8 +359,9 @@ test("buildRcloneDlnaArgs binds loopback only and applies media filters or files
   assert.ok(scopedArgs.includes("/tmp/files-from.txt"));
   assert.ok(!scopedArgs.includes("--exclude"), "files-from-raw mode should not mix generic exclude *");
   assert.equal(scopedArgs[scopedArgs.indexOf("--buffer-size") + 1], "16M");
-  assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-read-chunk-size") + 1], "16M");
-  assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-read-chunk-size-limit") + 1], "128M");
+  assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-read-chunk-size") + 1], "128M");
+  assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-read-chunk-size-limit") + 1], "2G");
+  assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-read-chunk-streams") + 1], "0");
   assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-read-ahead") + 1], "0");
   assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-cache-mode") + 1], "full");
   assert.equal(scopedArgs[scopedArgs.indexOf("--cache-dir") + 1], "/tmp/dlna-cache");
@@ -472,8 +475,9 @@ test("real rclone resource URLs pass the proxy and retain single-movie isolation
   await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
   const port = listener.address().port;
   await new Promise((resolve) => listener.close(resolve));
-  const child = spawn(rclone, ["serve", "dlna", dir, "--config", path.join(dir, "empty.conf"),
-    `--addr=127.0.0.1:${port}`, "--read-only"], {
+  const args = buildRcloneDlnaArgs({ internalPort: port, xmlName: "GWatch" });
+  args[2] = dir;
+  const child = spawn(rclone, [...args, "--config", path.join(dir, "empty.conf")], {
     env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir },
     stdio: ["ignore", "ignore", "pipe"],
   });
@@ -513,10 +517,14 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
   const { PassThrough } = require("node:stream");
   const cfg = require(path.join(dist, "main/config.js"));
   const dlna = require(path.join(dist, "main/dlna.js"));
-  const originals = { spawn: cp.spawn, bins: cfg.getResolvedBins, interfaces: os.networkInterfaces };
-  let spawns = 0;
-  cp.spawn = () => {
-    spawns++;
+  const originals = {
+    spawn: cp.spawn, bins: cfg.getResolvedBins, cacheDir: cfg.getDlnaCacheDir, interfaces: os.networkInterfaces,
+  };
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-dlna-start-"));
+  const cacheDir = path.join(temp, "tv-cache");
+  const spawns = [];
+  cp.spawn = (_bin, args) => {
+    spawns.push(args);
     const child = new EventEmitter();
     child.stderr = new PassThrough();
     child.killed = false;
@@ -528,12 +536,15 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
     return child;
   };
   cfg.getResolvedBins = () => ({ rclone: "/test/rclone" });
+  cfg.getDlnaCacheDir = () => cacheDir;
   os.networkInterfaces = () => ({ en0: [{ address: "192.168.1.25", family: "IPv4", internal: false }] });
   t.after(() => {
     dlna.stopDlnaServer();
     cp.spawn = originals.spawn;
     cfg.getResolvedBins = originals.bins;
+    cfg.getDlnaCacheDir = originals.cacheDir;
     os.networkInterfaces = originals.interfaces;
+    fs.rmSync(temp, { recursive: true, force: true });
   });
   const opts = { cleanedOnly: false };
   dlna.startDlnaServer(opts, () => {});
@@ -542,7 +553,11 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
   dlna.startDlnaServer(opts, () => {});
   dlna.startDlnaServer(opts, () => {});
   await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(spawns, 1, "cancelled and duplicate starts must not spawn extra rclone processes");
+  assert.equal(spawns.length, 1, "cancelled and duplicate starts must not spawn extra rclone processes");
+  const [args] = spawns;
+  const usesCache = process.platform !== "darwin";
+  assert.equal(args[args.indexOf("--vfs-cache-mode") + 1], usesCache ? "full" : "off");
+  assert.equal(fs.existsSync(cacheDir), usesCache);
   dlna.stopDlnaServer();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(dlna.getDlnaState().status, "stopped");

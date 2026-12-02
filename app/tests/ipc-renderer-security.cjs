@@ -159,6 +159,7 @@ function createIpcFixture({ getMainWindow } = {}) {
       },
       syncLibraryFromDrive: async () => { calls.push(["syncLibraryFromDrive"]); return { files: [item], syncedAt: "now", space: null }; },
     },
+    "./drive-request-trace": { traceDrivePlayConfirmed: () => {} },
     "./store": {
       getCachedSpace: () => ({ free: 1000 }),
       getLibrarySnapshot: () => ({ files: [item], syncedAt: "now", space: null }),

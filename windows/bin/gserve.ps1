@@ -63,6 +63,10 @@ if ($openBrowser) {
 & rclone serve http $script:REMOTE `
     --addr "${bindHost}:$port" `
     --buffer-size 128M `
+    --vfs-cache-mode off `
+    --vfs-read-chunk-size 128M `
+    --vfs-read-chunk-size-limit 2G `
+    --vfs-read-chunk-streams 0 `
     --dir-cache-time 1h `
     --poll-interval 0 `
     --read-only

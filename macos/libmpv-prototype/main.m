@@ -644,6 +644,9 @@ static void redraw(void *context) {
     if (!self.fullscreenTransition && self.desiredFullscreen != !!(self.window.styleMask & NSWindowStyleMaskFullScreen))
         [self.window toggleFullScreen:nil];
 }
+- (void)quitGWatch:(id)sender {
+    [self sendNotification:@"event" params:@{ @"type": @"quit-requested" }];
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     NSArray *args = NSProcessInfo.processInfo.arguments;
     self.testing = [args containsObject:@"--self-test"];
@@ -673,6 +676,11 @@ static void redraw(void *context) {
         self.termSignalSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
         dispatch_source_set_event_handler(self.termSignalSource, ^{ [weakSelf finish]; });
         dispatch_resume(self.termSignalSource);
+        NSMenu *menu = [NSMenu new];
+        NSMenuItem *appItem = [menu addItemWithTitle:@"GWatch" action:nil keyEquivalent:@""];
+        appItem.submenu = [NSMenu new];
+        [appItem.submenu addItemWithTitle:@"Quit GWatch" action:@selector(quitGWatch:) keyEquivalent:@"q"].target = self;
+        NSApp.mainMenu = menu;
     } else {
         NSMenu *menu = [NSMenu new];
         NSMenuItem *appItem = [menu addItemWithTitle:@"Prototype" action:nil keyEquivalent:@""];
@@ -860,6 +868,12 @@ static void redraw(void *context) {
             if (self.hosted && message->num_args == 1 && !strcmp(message->args[0], "gwatch-host-focus"))
                 [self applicationShouldHandleReopen:NSApp hasVisibleWindows:self.window.visible];
             if (message->num_args == 1 && !strcmp(message->args[0], "gwatch-host-ready")) self.controlsReady = YES;
+            if (message->num_args == 2 && !strcmp(message->args[0], "gwatch-host-cursor")) {
+                NSPoint point = [self.video convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+                BOOL hide = !strcmp(message->args[1], "always") && self.window.isKeyWindow
+                    && NSPointInRect(point, self.video.bounds);
+                [NSCursor setHiddenUntilMouseMoves:hide];
+            }
             if (message->num_args == 2 && !strcmp(message->args[0], "gwatch-host-window")) {
                 if (!strcmp(message->args[1], "minimize")) [self.window miniaturize:nil];
                 else [self applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];

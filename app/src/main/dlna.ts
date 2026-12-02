@@ -13,7 +13,10 @@ import type {
   DlnaState,
   DlnaStopReason,
 } from "../shared/types";
-import { createRcloneEnv, findFfmpeg, findFfprobe, getDlnaCacheDir, getResolvedBins, REMOTE, utcNowIso, VIDEO_EXTS } from "./config";
+import {
+  buildVfsPlaybackArgs, createRcloneEnv, findFfmpeg, findFfprobe, getDlnaCacheDir, getResolvedBins,
+  REMOTE, usesPlaybackDiskCache, utcNowIso, VIDEO_EXTS,
+} from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
 import {
@@ -188,23 +191,11 @@ export function buildRcloneDlnaArgs(opts: {
     `--addr=127.0.0.1:${opts.internalPort}`,
     `--name=${opts.xmlName}`,
     "--read-only",
-    "--buffer-size", "16M",
-    "--vfs-read-ahead", "0",
-    "--vfs-read-chunk-size", "16M",
-    "--vfs-read-chunk-size-limit", "128M",
-    "--vfs-read-chunk-streams", "0",
+    ...buildVfsPlaybackArgs(opts.cacheDir),
     "--dir-cache-time", "24h",
     "--poll-interval", "0",
     "-v",
   ];
-  if (opts.cacheDir) {
-    args.push(
-      "--vfs-cache-mode", "full",
-      "--cache-dir", opts.cacheDir,
-      "--vfs-cache-max-age", "24h",
-      "--vfs-cache-max-size", "10G",
-    );
-  }
   if (opts.filesFromPath) {
     args.push("--files-from-raw", opts.filesFromPath);
   } else {
@@ -396,11 +387,11 @@ export function startDlnaServer(
         filesFromTempPath = writeFilesFromTemp(filesFromList);
       }
 
-      const dlnaCacheDir = getDlnaCacheDir();
-      if (process.platform !== "win32") {
+      const dlnaCacheDir = usesPlaybackDiskCache() ? getDlnaCacheDir() : undefined;
+      if (dlnaCacheDir && process.platform !== "win32") {
         fs.mkdirSync(dlnaCacheDir, { recursive: true, mode: 0o700 });
         fs.chmodSync(dlnaCacheDir, 0o700);
-      } else {
+      } else if (dlnaCacheDir) {
         fs.mkdirSync(dlnaCacheDir, { recursive: true });
         protectWindowsPrivatePath(dlnaCacheDir, "directory");
       }

@@ -2,6 +2,9 @@
 export class StreamErrors {
   private buffer = "";
   private errors: { text: string; at: number }[] = [];
+
+  constructor(private readonly onMediaDenial?: (denial: MediaDenial) => void) {}
+
   push(chunk: string): void {
     this.buffer = (this.buffer + chunk).slice(-65536);
     let newline: number;
@@ -10,6 +13,10 @@ export class StreamErrors {
       this.buffer = this.buffer.slice(newline + 1);
       this.errors.push({ text: line, at: Date.now() });
       this.errors = this.errors.slice(-32);
+      if (this.onMediaDenial) {
+        const denial = parseMediaDenial(line);
+        if (denial) this.onMediaDenial(denial);
+      }
     }
   }
   reason(relPath: string): StreamErrorReason {
@@ -37,3 +44,32 @@ export class StreamErrors {
 
 export type StreamErrorReason = "drive-quota" | "drive-rate-limit" | "drive-not-found" |
   "drive-access" | "object-not-found" | "open-failed" | "unknown";
+
+export interface MediaDenial {
+  path: string;
+  status: 403 | 429;
+  reason: "drive-quota" | "drive-rate-limit";
+}
+
+function parseMediaDenial(line: string): MediaDenial | null {
+  let event: { object?: unknown; msg?: unknown } | null;
+  try {
+    event = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (typeof event?.object !== "string" || typeof event.msg !== "string") return null;
+  // Drive's object Open wraps the provider error. Directory lookups and
+  // ordinary pacer errors can carry the same status and quota reasons.
+  const providerError = /\bopen file failed:\s+googleapi: Error (403|429):/i.exec(event.msg);
+  if (!providerError) return null;
+  const status = providerError[1] === "403" ? 403 : 429;
+  const description = event.msg.slice(providerError.index + providerError[0].length);
+  if (/\bdownloadQuotaExceeded\b|download quota.*exceeded/i.test(description)) {
+    return { path: event.object, status, reason: "drive-quota" };
+  }
+  if (status === 429 || /\b(?:userRateLimitExceeded|rateLimitExceeded)\b|rate limit.*exceeded/i.test(description)) {
+    return { path: event.object, status, reason: "drive-rate-limit" };
+  }
+  return null;
+}

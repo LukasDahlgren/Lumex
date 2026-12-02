@@ -24,7 +24,9 @@ gplay dune      # Instant search -> launches mpv directly
 **Manual `rclone` + `mpv` / VLC:**
 ```bash
 # Terminal 1 — start local HTTP decrypt server (keep open while watching)
-rclone serve http movies-crypt: --addr 127.0.0.1:8080 --buffer-size 128M --read-only
+rclone serve http movies-crypt: --addr 127.0.0.1:8080 --buffer-size 128M \
+  --vfs-cache-mode off --vfs-read-chunk-size 128M --vfs-read-chunk-size-limit 2G \
+  --vfs-read-chunk-streams 0 --read-only
 
 # Terminal 2 — play a copied link from http://127.0.0.1:8080
 mpv "http://127.0.0.1:8080/Movie.Name.mkv"
@@ -43,8 +45,10 @@ rclone serve dlna movies-crypt: \
   --name "My Movies" \
   --read-only \
   --buffer-size 128M \
-  --vfs-read-chunk-size 64M \
+  --vfs-cache-mode off \
+  --vfs-read-chunk-size 128M \
   --vfs-read-chunk-size-limit 2G \
+  --vfs-read-chunk-streams 0 \
   --dir-cache-time 24h \
   --poll-interval 15s \
   -v

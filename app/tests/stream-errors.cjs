@@ -23,3 +23,26 @@ test('rclone direct serving logs the cause of an HTTP 404 at debug level', () =>
   assert.equal(errors.reason('Movie.mkv'), 'drive-quota');
   assert.equal(errors.reason('Backup.mkv'), 'open-failed');
 });
+
+test('only structured provider media denials notify the playback circuit breaker', () => {
+  const denials = [];
+  const errors = new StreamErrors(denial => denials.push(denial));
+  const push = msg => errors.push(JSON.stringify({ level: 'error', object: 'Folder/Movie.mkv', msg }) + '\n');
+  push('vfs cache: failed to download: HTTP Error: 403 Forbidden');
+  push('vfs cache: failed to download: open file failed: googleapi: Error 403: insufficientFilePermissions');
+  push('Failed to find file: googleapi: Error 403: userRateLimitExceeded');
+  push('Failed to find file: googleapi: Error 429: Too Many Requests');
+  assert.deepEqual(denials, []);
+  const json = JSON.stringify({ level: 'error', object: 'Folder/Movie.mkv',
+    msg: 'vfs cache: failed to download: open file failed: googleapi: Error 403: Download quota exceeded, downloadQuotaExceeded' });
+  errors.push(json.slice(0, 60));
+  assert.deepEqual(denials, []);
+  errors.push(json.slice(60) + '\n');
+  push('Get request open error: open file failed: googleapi: Error 403: User Rate Limit Exceeded, userRateLimitExceeded');
+  push('vfs cache: failed to download: open file failed: googleapi: Error 429: Too Many Requests');
+  assert.deepEqual(denials, [
+    { path: 'Folder/Movie.mkv', status: 403, reason: 'drive-quota' },
+    { path: 'Folder/Movie.mkv', status: 403, reason: 'drive-rate-limit' },
+    { path: 'Folder/Movie.mkv', status: 429, reason: 'drive-rate-limit' },
+  ]);
+});

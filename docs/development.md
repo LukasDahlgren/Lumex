@@ -12,7 +12,7 @@ npm ci
 npm run dev
 ```
 
-Use a small local video for routine player and UI checks. Run `npm run test:stream` from `app/` to check authenticated streaming, byte ranges, and cache reuse against a local encrypted fixture. For a Drive smoke test, reuse the same small file and cache directory across restarts. [Development playback and cache settings](rclone-setup.md#development-playback).
+Use a small local video for routine player and UI checks. Run `npm run test:stream` from `app/` to check authenticated streaming, byte ranges, and cache behavior against a local encrypted fixture. For a Drive smoke test, reuse the same file. On Windows, reuse the same cache directory to test warm restarts. On macOS, repeated Drive starts can fetch the opening ranges again because playback uses no media disk cache. [Development playback and cache settings](rclone-setup.md#development-playback).
 
 ### Local development video
 

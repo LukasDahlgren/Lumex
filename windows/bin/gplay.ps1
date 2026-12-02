@@ -87,8 +87,14 @@ if ($env:GWATCH_TRACE_DRIVE -eq '1') {
 }
 
 Write-Host "Starting local decrypt stream for: $movie" -ForegroundColor Cyan
+$serveArgs = @(
+    "serve", "http", $script:REMOTE, "--addr", "127.0.0.1:$port",
+    "--buffer-size", "16M", "--vfs-cache-mode", "off",
+    "--vfs-read-chunk-size", "128M", "--vfs-read-chunk-size-limit", "2G", "--vfs-read-chunk-streams", "0",
+    "--dir-cache-time", "1h", "--poll-interval", "0", "--read-only"
+)
 $rcloneProc = Start-Process -FilePath "rclone" `
-    -ArgumentList (@("serve", "http", $script:REMOTE, "--addr", "127.0.0.1:$port", "--buffer-size", "16M", "--dir-cache-time", "1h", "--poll-interval", "0", "--read-only") + $diagnosticArgs) `
+    -ArgumentList ($serveArgs + $diagnosticArgs) `
     -PassThru -WindowStyle Hidden
 
 try {

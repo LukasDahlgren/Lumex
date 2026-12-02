@@ -1,5 +1,6 @@
 import { assertMediaSource } from "./media-safety";
 import { tracePlayback } from "./playback-trace";
+import { traceDrivePlayConfirmed } from "./drive-request-trace";
 import { showHdrPrompt } from "./hdr-prompt";
 import {
   getDlnaSettings,
@@ -577,6 +578,7 @@ export function registerIpcHandlers(
 
       const confirmedAt = performance.now();
       tracePlayback("final playback confirmation accepted");
+      traceDrivePlayConfirmed();
       _event.sender.send("gwatch:playback-opening", cleanPath);
       const serve = await ensureStreamServer(cleanPath, 60);
       timing("stream server preparation");

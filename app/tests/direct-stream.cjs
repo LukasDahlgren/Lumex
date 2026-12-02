@@ -4,6 +4,7 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
+const { once } = require("node:events");
 const { test } = require("node:test");
 
 function runAsync(bin, args, timeoutMs = 20_000) {
@@ -37,6 +38,78 @@ function runAsync(bin, args, timeoutMs = 20_000) {
 }
 
 const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+
+test("a provider media denial aborts an in-progress 206 and pauses playback across titles", { timeout: 15_000 }, async (t) => {
+  const config = require(path.join(dist, "main/config.js"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-media-denial-"));
+  t.mock.method(config, "getDataDir", () => tmp);
+  t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
+  t.mock.method(config, "isDirectPlayback", () => false);
+  t.mock.method(config, "usesPlaybackDiskCache", () => false);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let child;
+  const spawnMock = t.mock.method(require("node:child_process"), "spawn", (_bin, args) => {
+    const port = args[args.indexOf("--addr") + 1].split(":").at(-1);
+    child = spawn(process.execPath, ["-e", `
+      const { createServer } = require("node:http");
+      const log = (object, msg) => process.stderr.write(JSON.stringify({ level: "error", object, msg }) + "\\n");
+      process.on("message", () => {
+        log("Movie.mkv", "vfs cache: failed to download: open file failed: googleapi: Error 403: Download quota exceeded, downloadQuotaExceeded");
+      });
+      createServer((req, res) => {
+        if (req.url.endsWith("/Local.mkv")) {
+          log("Local.mkv", "Get request open error: HTTP Error: 403 Forbidden");
+          res.writeHead(403);
+          res.end();
+        } else if (req.url.endsWith("/Metadata.mkv")) {
+          log("Metadata.mkv", "Failed to find file: googleapi: Error 403: userRateLimitExceeded");
+          res.writeHead(403);
+          res.end();
+        } else {
+          res.writeHead(206, { "Content-Length": "256", "Content-Range": "bytes 0-255/256" });
+          res.write("a");
+        }
+      }).listen(${port}, "127.0.0.1");
+    `], { stdio: ["ignore", "ignore", "pipe", "ipc"], windowsHide: true });
+    return child;
+  });
+  const modulePath = path.join(dist, "main/rclone.js");
+  delete require.cache[require.resolve(modulePath)];
+  const rclone = require(modulePath);
+  t.after(() => {
+    rclone.stopStreamServer();
+    delete require.cache[require.resolve(modulePath)];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const start = async path => {
+    const stream = await rclone.ensureStreamServer(path);
+    assert.equal(stream.ok, true, stream.error);
+    return stream.url;
+  };
+  for (const path of ["Local.mkv", "Metadata.mkv"]) {
+    const response = await fetch(await start(path), { signal: AbortSignal.timeout(5000) });
+    assert.equal(response.status, 403);
+    await response.arrayBuffer();
+  }
+  const responses = await Promise.all(["Movie.mkv", "Other.mkv"].map(async path =>
+    fetch(await start(path), { headers: { Range: "bytes=0-255" }, signal: AbortSignal.timeout(5000) })
+  ));
+  for (const response of responses) assert.equal(response.status, 206);
+  const exit = once(child, "exit");
+  const interrupted = responses.map(response => assert.rejects(response.arrayBuffer(), TypeError));
+  child.send("quota");
+  await Promise.all([exit, ...interrupted]);
+  assert.equal(rclone.isStreamServerRunning(), false);
+  rclone.stopStreamServer();
+  const blocked = await rclone.ensureStreamServer("Yet Another.mkv");
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /quota was exceeded.*5 minutes/);
+  assert.equal(spawnMock.mock.callCount(), 1);
+  now += 5 * 60 * 1000;
+  await start("Yet Another.mkv");
+  assert.equal(spawnMock.mock.callCount(), 2);
+});
 
 function findRclone() {
   const probe = spawnSync("rclone", ["version"], { encoding: "utf8", windowsHide: true });
@@ -381,7 +454,10 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
   rcloneMod.markStreamDirty(targetRel);
   assert.equal((await fetch(ensured.url)).status, 404);
 
-  await t.test("default VFS playback reuses cached media ranges after rclone restarts", async () => {
+  const usesDiskCache = process.platform !== "darwin";
+  await t.test(usesDiskCache
+    ? "default VFS playback reuses cached media ranges after rclone restarts"
+    : "macOS VFS playback serves encrypted ranges without a media disk cache", async () => {
     async function restartBackend() {
       const pid = rcloneMod.getStreamPid();
       assert.ok(pid);
@@ -403,25 +479,24 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
     if (directIdx >= 0) process.argv.splice(directIdx, 1);
     const previousCacheDir = process.env.GWATCH_DEV_CACHE_DIR;
     const previousLocalAppData = process.env.LOCALAPPDATA;
+    const previousRcloneCacheMode = process.env.RCLONE_VFS_CACHE_MODE;
+    const previousRcloneCacheDir = process.env.RCLONE_CACHE_DIR;
     const useWindowsDefault = process.platform === "win32" &&
       fs.existsSync(path.resolve(__dirname, "../resources-bin/GWatchMediaSandbox.exe"));
-    const useDevOverride = process.platform === "win32" && !useWindowsDefault;
     const cacheDir = useWindowsDefault
       ? path.join(tmp, "GWatch", "playback-cache")
-      : useDevOverride
-        ? path.join(tmp, "vfs-cache")
-        : config.getPlaybackCacheDir();
+      : path.join(tmp, "vfs-cache");
     if (useWindowsDefault) {
       process.env.LOCALAPPDATA = tmp;
       delete process.env.GWATCH_DEV_CACHE_DIR;
-    } else if (useDevOverride) {
+    } else {
       process.env.GWATCH_DEV_CACHE_DIR = cacheDir;
       process.argv.push("--dev-playback");
-    } else {
-      process.env.GWATCH_DEV_CACHE_DIR = path.join(tmp, "vfs-cache");
-      process.argv.push("--dev-playback");
     }
-    const effectiveCacheDir = useWindowsDefault ? cacheDir : process.env.GWATCH_DEV_CACHE_DIR;
+    if (!usesDiskCache) {
+      process.env.RCLONE_VFS_CACHE_MODE = "full";
+      process.env.RCLONE_CACHE_DIR = cacheDir;
+    }
     try {
       const readRange = async () => {
         const stream = await rcloneMod.ensureStreamServer(targetRel);
@@ -438,8 +513,17 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
       const afterColdRead = activity.getDriveActivity().read24h;
       assert.ok(audit.requests.some(isMediaGet), "cold read should reach the media origin");
       assert.ok(afterColdRead > beforeColdRead, "cold VFS reads should count toward Drive activity");
+      if (!usesDiskCache) {
+        assert.equal(fs.existsSync(cacheDir), false, "macOS should not create a VFS disk cache");
+        await restartBackend();
+        audit.requests.length = 0;
+        await readRange();
+        assert.ok(audit.requests.some(isMediaGet), "macOS should reopen the origin after restart");
+        assert.equal(fs.existsSync(cacheDir), false);
+        return;
+      }
       // The response can arrive before rclone closes the file and saves its cached ranges.
-      const metaDir = path.join(effectiveCacheDir, "vfsMeta");
+      const metaDir = path.join(cacheDir, "vfsMeta");
       let savedRange = false;
       for (let attempt = 0; attempt < 100 && !savedRange; attempt += 1) {
         const files = fs.readdirSync(metaDir, { recursive: true, withFileTypes: true });
@@ -474,6 +558,10 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
       else process.env.GWATCH_DEV_CACHE_DIR = previousCacheDir;
       if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA;
       else process.env.LOCALAPPDATA = previousLocalAppData;
+      if (previousRcloneCacheMode === undefined) delete process.env.RCLONE_VFS_CACHE_MODE;
+      else process.env.RCLONE_VFS_CACHE_MODE = previousRcloneCacheMode;
+      if (previousRcloneCacheDir === undefined) delete process.env.RCLONE_CACHE_DIR;
+      else process.env.RCLONE_CACHE_DIR = previousRcloneCacheDir;
     }
   });
 });

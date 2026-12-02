@@ -104,6 +104,10 @@ info "Starting local decrypt stream for: ${MOVIE}"
 rclone serve http "$REMOTE" \
   --addr "127.0.0.1:${PORT}" \
   --buffer-size 16M \
+  --vfs-cache-mode off \
+  --vfs-read-chunk-size 128M \
+  --vfs-read-chunk-size-limit 2G \
+  --vfs-read-chunk-streams 0 \
   --dir-cache-time 1h \
   --poll-interval 0 \
   --read-only "${DIAGNOSTIC_ARGS[@]}" >/dev/null 2>&1 &

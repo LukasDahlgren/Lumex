@@ -5,6 +5,14 @@ local options = { controls = '' }
 script.read_options(options, 'gwatch-host')
 local get_number, get_bool, observe = mp.get_property_number, mp.get_property_bool, mp.observe_property
 local set_bool = mp.set_property_bool
+local set_property = mp.set_property
+mp.set_property = function(name, value)
+    if name == "cursor-autohide" then
+        mp.commandv("script-message", "gwatch-host-cursor", value)
+        return
+    end
+    return set_property(name, value)
+end
 mp.get_property_number = function(name, default)
     if name == 'display-hidpi-scale' then
         local value = get_number('user-data/gwatch-host/scale', default or 1)

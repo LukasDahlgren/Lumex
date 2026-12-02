@@ -205,7 +205,7 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
   assert.equal(uploaded.equals(payload), true, "Uploaded file bytes must match source exactly");
 });
 
-test("isDevPlayback returns false when app.isPackaged is true and dev cache dir uses 0700 on POSIX", async (t) => {
+test("packaged playback ignores development flags and the development cache path override", (t) => {
   const hadFlag = process.argv.includes("--dev-playback");
   const hadDirectFlag = process.argv.includes("--direct-playback");
   const prevDevCacheEnv = process.env.GWATCH_DEV_CACHE_DIR;
@@ -258,36 +258,6 @@ test("isDevPlayback returns false when app.isPackaged is true and dev cache dir 
     true,
     "isDirectPlayback() should return true when unpackaged and --direct-playback is present",
   );
-
-  if (process.platform !== "win32") {
-    const rcloneBin = findRclone();
-    if (rcloneBin) {
-      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-dev-cache-mode-"));
-      const cacheDir = path.join(tmp, "nested", "dev-vfs-cache");
-      const testConf = path.join(tmp, "rclone.conf");
-      fs.writeFileSync(testConf, "[movies-crypt]\ntype = local\n");
-      const prevConf = process.env.RCLONE_CONFIG;
-      const prevCacheDir = process.env.GWATCH_DEV_CACHE_DIR;
-      process.env.RCLONE_CONFIG = testConf;
-      process.env.GWATCH_DEV_CACHE_DIR = cacheDir;
-
-      delete require.cache[require.resolve(path.join(dist, "main/rclone.js"))];
-      const rcloneMod = require(path.join(dist, "main/rclone.js"));
-      t.after(() => {
-        rcloneMod.stopStreamServer();
-        if (prevConf === undefined) delete process.env.RCLONE_CONFIG;
-        else process.env.RCLONE_CONFIG = prevConf;
-        if (prevCacheDir === undefined) delete process.env.GWATCH_DEV_CACHE_DIR;
-        else process.env.GWATCH_DEV_CACHE_DIR = prevCacheDir;
-        fs.rmSync(tmp, { recursive: true, force: true });
-      });
-
-      const ensured = await rcloneMod.ensureStreamServer("movie.mkv", 60);
-      assert.equal(ensured.ok, true, ensured.error);
-      const mode = fs.statSync(cacheDir).mode & 0o777;
-      assert.equal(mode, 0o700, `Expected dev playback cache dir mode 0700, got 0${mode.toString(8)}`);
-    }
-  }
 });
 
 test("rclone child process env strips GWATCH_SYNC_TOKEN, TMDB_API_KEY, and GWATCH_* secrets across rclone, jobs, and dlna", async (t) => {

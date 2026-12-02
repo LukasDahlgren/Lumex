@@ -38,6 +38,25 @@ export function isDirectPlayback(): boolean {
   return process.argv.includes("--direct-playback");
 }
 
+export function usesPlaybackDiskCache(): boolean {
+  return process.platform !== "darwin";
+}
+
+export function buildVfsPlaybackArgs(cacheDir?: string): string[] {
+  const args = [
+    "--buffer-size", "16M",
+    "--vfs-read-ahead", "0",
+    "--vfs-read-chunk-size", "128M",
+    "--vfs-read-chunk-size-limit", "2G",
+    "--vfs-read-chunk-streams", "0",
+    "--vfs-cache-mode", cacheDir ? "full" : "off",
+  ];
+  if (cacheDir) {
+    args.push("--cache-dir", cacheDir, "--vfs-cache-max-age", "24h", "--vfs-cache-max-size", "10G");
+  }
+  return args;
+}
+
 const STRIPPED_RCLONE_ENV_KEYS = new Set([
   "GWATCH_SYNC_TOKEN",
   "GWATCH_GH_TOKEN",
