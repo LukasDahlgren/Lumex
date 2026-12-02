@@ -13,7 +13,7 @@ import type {
   DlnaState,
   DlnaStopReason,
 } from "../shared/types";
-import { createRcloneEnv, getDlnaCacheDir, getResolvedBins, REMOTE, utcNowIso, VIDEO_EXTS } from "./config";
+import { createRcloneEnv, findFfmpeg, findFfprobe, getDlnaCacheDir, getResolvedBins, REMOTE, utcNowIso, VIDEO_EXTS } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
 import {
@@ -168,6 +168,7 @@ export function updateDlnaSettings(patch: Partial<DlnaSettings>, onState?: (s: D
     {
       requireApproval: updated.requireApproval,
       idleTimeoutMinutes: updated.idleTimeoutMinutes,
+      maxBitrateMbps: updated.maxBitrateMbps,
     },
     onState,
   );
@@ -295,6 +296,12 @@ export function startDlnaServer(
         ? 0
         : Math.max(5, Math.min(240, Math.trunc(opts.idleTimeoutMinutes)))
       : settings.idleTimeoutMinutes;
+  const maxBitrateMbps =
+    typeof opts.maxBitrateMbps === "number" && Number.isFinite(opts.maxBitrateMbps)
+      ? opts.maxBitrateMbps <= 0
+        ? 0
+        : Math.max(8, Math.min(200, Math.trunc(opts.maxBitrateMbps)))
+      : (settings.maxBitrateMbps ?? 50);
 
   let mode: DlnaShareMode = "all";
   let singleMoviePath: string | undefined;
@@ -336,7 +343,8 @@ export function startDlnaServer(
     filesFromList = sanitized;
   }
 
-  const rclone = getResolvedBins(true).rclone;
+  const bins = getResolvedBins(true);
+  const rclone = bins.rclone;
   if (!rclone) {
     publishState({
       status: "stopped",
@@ -377,6 +385,7 @@ export function startDlnaServer(
     singleMovieTitle,
     requireApproval,
     idleTimeoutMinutes,
+    maxBitrateMbps,
   }, onState);
 
   void (async () => {
@@ -431,6 +440,9 @@ export function startDlnaServer(
             singleMoviePath,
             allowedPaths,
             deviceName: name,
+            maxBitrateMbps,
+            ffmpegBin: findFfmpeg(),
+            ffprobeBin: findFfprobe(),
             policy: {
               isRequireApproval: () => state.requireApproval ?? readStoreDlnaSettings().requireApproval,
               isAllowedIp: (ip) =>

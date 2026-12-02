@@ -547,3 +547,67 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(dlna.getDlnaState().status, "stopped");
 });
+
+test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and build NVENC/AC3 args", async () => {
+  const {
+    parseDlnaTimeSeekSeconds,
+    shouldTranscodeForBitrate,
+    buildDlnaTranscodeArgs,
+    detectDlnaVideoEncoder,
+  } = require(path.join(dist, "main/dlna-transcode.js"));
+  const cfg = require(path.join(dist, "main/config.js"));
+
+  assert.equal(parseDlnaTimeSeekSeconds(undefined), 0);
+  assert.equal(parseDlnaTimeSeekSeconds("npt=0-"), 0);
+  assert.equal(parseDlnaTimeSeekSeconds("npt=125.5-"), 125.5);
+  assert.equal(parseDlnaTimeSeekSeconds("npt=01:02:03.25-"), 3723.25);
+
+  const lowProbe = {
+    durationSec: 120,
+    bitrateMbps: 22,
+    videoCodec: "hevc",
+    is10Bit: true,
+    audioCodec: "ac3",
+    audioChannels: 6,
+  };
+  const highProbe = {
+    durationSec: 120,
+    bitrateMbps: 78,
+    videoCodec: "hevc",
+    is10Bit: true,
+    audioCodec: "truehd",
+    audioChannels: 8,
+  };
+
+  assert.equal(shouldTranscodeForBitrate(lowProbe, 50), false);
+  assert.equal(shouldTranscodeForBitrate(highProbe, 50), true);
+  assert.equal(shouldTranscodeForBitrate(highProbe, 0), false);
+
+  const nvencArgs = buildDlnaTranscodeArgs({
+    upstreamUrl: "http://127.0.0.1:9999/Movie.mkv",
+    maxBitrateMbps: 50,
+    encoder: "hevc_nvenc",
+    probe: highProbe,
+    startSec: 90,
+  });
+  assert.ok(nvencArgs.includes("-ss") && nvencArgs.includes("90.000"));
+  assert.ok(nvencArgs.includes("hevc_nvenc"));
+  assert.ok(nvencArgs.includes("main10") && nvencArgs.includes("p010le"));
+  assert.ok(nvencArgs.includes("50M") && nvencArgs.includes("100M"));
+  assert.ok(nvencArgs.includes("ac3") && nvencArgs.includes("640k"));
+
+  const copyAudioArgs = buildDlnaTranscodeArgs({
+    upstreamUrl: "http://127.0.0.1:9999/Movie.mkv",
+    maxBitrateMbps: 50,
+    encoder: "hevc_nvenc",
+    probe: lowProbe,
+    startSec: 0,
+  });
+  assert.ok(copyAudioArgs.includes("-c:a") && copyAudioArgs.includes("copy"));
+
+  const ffmpegBin = cfg.findFfmpeg();
+  if (ffmpegBin) {
+    const detected = await detectDlnaVideoEncoder(ffmpegBin);
+    assert.ok(["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_videotoolbox", "libx265"].includes(detected));
+  }
+});

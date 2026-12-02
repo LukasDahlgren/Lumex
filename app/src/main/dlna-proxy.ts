@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import dgram from "node:dgram";
 import http from "node:http";
@@ -6,6 +7,14 @@ import type { AddressInfo } from "node:net";
 import type { DlnaPendingDevice } from "../shared/types";
 import { VIDEO_EXTS, utcNowIso } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
+import {
+  buildDlnaTranscodeArgs,
+  detectDlnaVideoEncoder,
+  parseDlnaTimeSeekSeconds,
+  probeDlnaMedia,
+  shouldTranscodeForBitrate,
+  type DlnaMediaProbe,
+} from "./dlna-transcode";
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
 
 const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST", "SUBSCRIBE", "UNSUBSCRIBE"]);
@@ -180,6 +189,9 @@ export interface DlnaProxyOptions {
   policy: DlnaAccessPolicy;
   disableSsdp?: boolean;
   deviceName?: string;
+  maxBitrateMbps?: number;
+  ffmpegBin?: string | null;
+  ffprobeBin?: string | null;
 }
 
 export class DlnaProxy {
@@ -192,6 +204,9 @@ export class DlnaProxy {
   private readonly policy: DlnaAccessPolicy;
   private readonly disableSsdp: boolean;
   private readonly deviceName: string;
+  private readonly maxBitrateMbps: number;
+  private readonly ffmpegBin: string | null;
+  private readonly ffprobeBin: string | null;
 
   private server: http.Server | null = null;
   private ssdp: DlnaSsdpResponder | null = null;
@@ -200,6 +215,9 @@ export class DlnaProxy {
   private readonly pendingMap = new Map<string, DlnaPendingDevice>();
   private readonly verifiedMediaPaths = new Set<string>();
   private readonly inFlightPreflight = new Map<string, Promise<boolean>>();
+  private readonly probeCache = new Map<string, DlnaMediaProbe | null>();
+  private readonly inFlightProbes = new Map<string, Promise<DlnaMediaProbe | null>>();
+  private readonly activeTranscodes = new Set<ChildProcess>();
 
   constructor(opts: DlnaProxyOptions) {
     this.bindHost = opts.bindHost;
@@ -211,6 +229,12 @@ export class DlnaProxy {
     this.policy = opts.policy;
     this.disableSsdp = Boolean(opts.disableSsdp || process.env.GWATCH_DLNA_DISABLE_SSDP === "1");
     this.deviceName = opts.deviceName || "GWatch";
+    this.maxBitrateMbps =
+      typeof opts.maxBitrateMbps === "number" && Number.isFinite(opts.maxBitrateMbps) && opts.maxBitrateMbps > 0
+        ? opts.maxBitrateMbps
+        : 0;
+    this.ffmpegBin = opts.ffmpegBin || null;
+    this.ffprobeBin = opts.ffprobeBin || null;
   }
 
   getPort(): number {
@@ -289,6 +313,16 @@ export class DlnaProxy {
     this.boundPort = 0;
     this.verifiedMediaPaths.clear();
     this.inFlightPreflight.clear();
+    this.probeCache.clear();
+    this.inFlightProbes.clear();
+    for (const proc of this.activeTranscodes) {
+      try {
+        proc.kill();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    this.activeTranscodes.clear();
     this.pendingMap.clear();
     if (this.activeStreams !== 0) {
       this.activeStreams = 0;
@@ -506,10 +540,191 @@ export class DlnaProxy {
           return;
         }
       }
+
+      if (
+        (method === "GET" || method === "HEAD") &&
+        classified.isVideo &&
+        this.maxBitrateMbps > 0 &&
+        this.ffmpegBin &&
+        this.ffprobeBin
+      ) {
+        if (!this.verifiedMediaPaths.has(classified.relPath)) {
+          const ok = await this.verifyMediaHeaderPreflight(rawUrl, classified.relPath);
+          if (!ok) {
+            res.writeHead(403, { "Content-Type": "text/plain" });
+            res.end("Forbidden: invalid video container header");
+            return;
+          }
+        }
+        const probe = await this.getOrProbeMedia(rawUrl, classified.relPath);
+        if (probe && shouldTranscodeForBitrate(probe, this.maxBitrateMbps)) {
+          this.policy.onActivity?.();
+          await this.serveTranscodedMedia(req, res, rawUrl, classified.relPath, probe);
+          return;
+        }
+      }
     }
 
     this.policy.onActivity?.();
     this.forwardToUpstream(req, res, classified);
+  }
+
+  private getOrProbeMedia(rawUrl: string, relPath: string): Promise<DlnaMediaProbe | null> {
+    if (this.probeCache.has(relPath)) {
+      return Promise.resolve(this.probeCache.get(relPath) ?? null);
+    }
+    const existing = this.inFlightProbes.get(relPath);
+    if (existing) return existing;
+
+    const ffprobe = this.ffprobeBin;
+    if (!ffprobe) return Promise.resolve(null);
+
+    const upstreamUrl = `http://${this.upstreamHost}:${this.upstreamPort}${rawUrl}`;
+    const task = probeDlnaMedia(ffprobe, upstreamUrl)
+      .then((probe) => {
+        this.probeCache.set(relPath, probe);
+        return probe;
+      })
+      .finally(() => {
+        this.inFlightProbes.delete(relPath);
+      });
+    this.inFlightProbes.set(relPath, task);
+    return task;
+  }
+
+  private async serveTranscodedMedia(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    rawUrl: string,
+    relPath: string,
+    probe: DlnaMediaProbe,
+  ): Promise<void> {
+    const method = (req.method || "GET").toUpperCase();
+    const dlnaHeaders: http.OutgoingHttpHeaders = {
+      "Content-Type": "video/x-matroska",
+      "Accept-Ranges": "none",
+      "transferMode.dlna.org": "Streaming",
+      "contentFeatures.dlna.org": "DLNA.ORG_OP=10;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000",
+    };
+
+    if (method === "HEAD") {
+      res.writeHead(200, dlnaHeaders);
+      res.end();
+      return;
+    }
+
+    const ffmpeg = this.ffmpegBin;
+    if (!ffmpeg) {
+      res.writeHead(502, { "Content-Type": "text/plain" });
+      res.end("ffmpeg unavailable");
+      return;
+    }
+
+    const startSec = parseDlnaTimeSeekSeconds(req.headers["timeseekrange.dlna.org"]);
+    const encoder = await detectDlnaVideoEncoder(ffmpeg);
+    if (res.destroyed || res.writableEnded) return;
+
+    const upstreamUrl = `http://${this.upstreamHost}:${this.upstreamPort}${rawUrl}`;
+    const args = buildDlnaTranscodeArgs({
+      upstreamUrl,
+      maxBitrateMbps: this.maxBitrateMbps,
+      encoder,
+      probe,
+      startSec,
+    });
+
+    diagnosticLog(
+      "app",
+      `[DLNA] Transcoding ${relPath} (${probe.bitrateMbps.toFixed(1)} Mbps -> <=${this.maxBitrateMbps} Mbps via ${encoder}, start=${startSec.toFixed(1)}s)`,
+    );
+
+    const proc = spawn(ffmpeg, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    this.activeTranscodes.add(proc);
+
+    let streamTracked = false;
+    const markStart = () => {
+      if (streamTracked) return;
+      streamTracked = true;
+      this.activeStreams += 1;
+      this.policy.onActiveStreamsChange?.(this.activeStreams);
+    };
+    const markEnd = () => {
+      this.activeTranscodes.delete(proc);
+      if (!streamTracked) return;
+      streamTracked = false;
+      this.activeStreams = Math.max(0, this.activeStreams - 1);
+      this.policy.onActiveStreamsChange?.(this.activeStreams);
+    };
+
+    let stderrTail = "";
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-1024);
+    });
+
+    let headersSent = false;
+    const ensureHeaders = () => {
+      if (headersSent) return;
+      headersSent = true;
+      markStart();
+      if (!res.headersSent) {
+        res.writeHead(200, dlnaHeaders);
+      }
+    };
+
+    proc.stdout?.on("data", (chunk: Buffer) => {
+      ensureHeaders();
+      if (!res.writableEnded && !res.destroyed) {
+        const ok = res.write(chunk);
+        if (!ok) {
+          proc.stdout?.pause();
+          res.once("drain", () => proc.stdout?.resume());
+        }
+      }
+    });
+
+    proc.stdout?.on("end", () => {
+      if (headersSent && !res.writableEnded) {
+        res.end();
+      }
+    });
+
+    proc.once("error", (err) => {
+      diagnosticLog("app", `[DLNA] Transcode spawn error for ${relPath}: ${err.message}`);
+      markEnd();
+      if (!res.headersSent) {
+        res.writeHead(502, { "Content-Type": "text/plain" });
+        res.end("Transcode failed");
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
+    });
+
+    proc.once("close", (code) => {
+      markEnd();
+      if (code && code !== 0 && !res.destroyed) {
+        diagnosticLog("app", `[DLNA] Transcode exited with code ${code} for ${relPath}: ${stderrTail.trim()}`);
+      }
+      if (!headersSent && !res.headersSent) {
+        res.writeHead(502, { "Content-Type": "text/plain" });
+        res.end("Transcode failed");
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+
+    res.on("close", () => {
+      if (!proc.killed) {
+        try {
+          proc.kill();
+        } catch {
+          // Ignore kill errors
+        }
+      }
+      markEnd();
+    });
   }
 
   private forwardToUpstream(

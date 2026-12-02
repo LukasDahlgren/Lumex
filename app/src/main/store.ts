@@ -52,6 +52,7 @@ const DEFAULT_DLNA_SETTINGS: DlnaSettings = {
   requireApproval: true,
   cleanedOnly: false,
   idleTimeoutMinutes: 30,
+  maxBitrateMbps: 50,
   allowedIps: [],
   blockedIps: [],
 };
@@ -861,6 +862,14 @@ function sanitizeIdleTimeoutMinutes(raw: unknown): number {
   return Math.max(5, Math.min(240, n));
 }
 
+function sanitizeMaxBitrateMbps(raw: unknown): number {
+  if (raw === undefined || raw === null) return DEFAULT_DLNA_SETTINGS.maxBitrateMbps ?? 50;
+  const n = typeof raw === "number" ? Math.trunc(raw) : Number.parseInt(String(raw ?? ""), 10);
+  if (!Number.isFinite(n)) return DEFAULT_DLNA_SETTINGS.maxBitrateMbps ?? 50;
+  if (n <= 0) return 0;
+  return Math.max(8, Math.min(200, n));
+}
+
 function sanitizeAllowedDevices(raw: unknown): DlnaAllowedDevice[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -941,6 +950,7 @@ export function loadDlnaSettings(): void {
     requireApproval: typeof raw.requireApproval === "boolean" ? raw.requireApproval : DEFAULT_DLNA_SETTINGS.requireApproval,
     cleanedOnly: typeof raw.cleanedOnly === "boolean" ? raw.cleanedOnly : DEFAULT_DLNA_SETTINGS.cleanedOnly,
     idleTimeoutMinutes: sanitizeIdleTimeoutMinutes(raw.idleTimeoutMinutes),
+    maxBitrateMbps: sanitizeMaxBitrateMbps(raw.maxBitrateMbps),
     allowedIps: sanitizeAllowedDevices(raw.allowedIps),
     blockedIps: sanitizeBlockedDevices(raw.blockedIps),
   };
@@ -969,6 +979,9 @@ export function updateDlnaSettings(patch: Partial<DlnaSettings>): DlnaSettings {
     }
     if ("idleTimeoutMinutes" in patch && patch.idleTimeoutMinutes !== undefined) {
       dlnaSettings.idleTimeoutMinutes = sanitizeIdleTimeoutMinutes(patch.idleTimeoutMinutes);
+    }
+    if ("maxBitrateMbps" in patch && patch.maxBitrateMbps !== undefined) {
+      dlnaSettings.maxBitrateMbps = sanitizeMaxBitrateMbps(patch.maxBitrateMbps);
     }
     if ("allowedIps" in patch && patch.allowedIps !== undefined) {
       dlnaSettings.allowedIps = sanitizeAllowedDevices(patch.allowedIps);

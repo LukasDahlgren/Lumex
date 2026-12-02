@@ -3212,6 +3212,7 @@ const dlnaNameInput = $("dlnaNameInput");
 const dlnaRequireApprovalCheck = $("dlnaRequireApprovalCheck");
 const dlnaCleanedOnlyCheck = $("dlnaCleanedOnlyCheck");
 const dlnaIdleTimeoutSelect = $("dlnaIdleTimeoutSelect");
+const dlnaMaxBitrateSelect = $("dlnaMaxBitrateSelect");
 const dlnaAllowedList = $("dlnaAllowedList");
 const dlnaBlockedSection = $("dlnaBlockedSection");
 const dlnaBlockedList = $("dlnaBlockedList");
@@ -3226,6 +3227,7 @@ let dlnaSettings = {
   requireApproval: true,
   cleanedOnly: false,
   idleTimeoutMinutes: 30,
+  maxBitrateMbps: 50,
   allowedIps: [],
   blockedIps: [],
 };
@@ -3256,11 +3258,13 @@ function isPrivateIpv4(ip) {
 function normalizeDlnaSettings(raw) {
   const name = typeof raw?.name === "string" && raw.name.trim() ? raw.name.trim() : dlnaName;
   const idle = Number(raw?.idleTimeoutMinutes);
+  const maxBitrate = raw?.maxBitrateMbps === undefined || raw?.maxBitrateMbps === null ? 50 : Number(raw.maxBitrateMbps);
   return {
     name,
     requireApproval: raw?.requireApproval !== false,
     cleanedOnly: Boolean(raw?.cleanedOnly),
     idleTimeoutMinutes: Number.isFinite(idle) && idle >= 0 ? idle : 30,
+    maxBitrateMbps: Number.isFinite(maxBitrate) && maxBitrate >= 0 ? maxBitrate : 50,
     allowedIps: Array.isArray(raw?.allowedIps) ? raw.allowedIps : [],
     blockedIps: Array.isArray(raw?.blockedIps) ? raw.blockedIps : [],
   };
@@ -3548,6 +3552,10 @@ if (settingsDialog) {
       const val = String(settings.idleTimeoutMinutes);
       dlnaIdleTimeoutSelect.value = ["0", "15", "30", "60", "120"].includes(val) ? val : "30";
     }
+    if (dlnaMaxBitrateSelect) {
+      const val = String(settings.maxBitrateMbps ?? 50);
+      dlnaMaxBitrateSelect.value = ["0", "20", "35", "50"].includes(val) ? val : "50";
+    }
     if (dlnaAddIpInput) dlnaAddIpInput.value = "";
     if (dlnaAddLabelInput) dlnaAddLabelInput.value = "";
     if (dlnaDeviceError) dlnaDeviceError.textContent = "";
@@ -3619,6 +3627,7 @@ if (settingsDialog) {
       requireApproval: dlnaRequireApprovalCheck ? dlnaRequireApprovalCheck.checked : true,
       cleanedOnly: dlnaCleanedOnlyCheck ? dlnaCleanedOnlyCheck.checked : false,
       idleTimeoutMinutes: dlnaIdleTimeoutSelect ? Number(dlnaIdleTimeoutSelect.value) : 30,
+      maxBitrateMbps: dlnaMaxBitrateSelect ? Number(dlnaMaxBitrateSelect.value) : 50,
     };
     try {
       if (typeof gwatch.updateDlnaSettings === "function") {
@@ -3684,6 +3693,7 @@ if (dlnaBtn && gwatch.getDlnaState) {
           cleanedOnly: Boolean(dlnaSettings.cleanedOnly),
           idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,
           requireApproval: dlnaSettings.requireApproval,
+          maxBitrateMbps: dlnaSettings.maxBitrateMbps,
         });
       }
       renderDlnaState(await gwatch.getDlnaState());

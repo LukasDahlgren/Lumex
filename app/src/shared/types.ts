@@ -410,6 +410,7 @@ export interface DlnaSettings {
   requireApproval: boolean;
   cleanedOnly: boolean;
   idleTimeoutMinutes: number;
+  maxBitrateMbps?: number;
   allowedIps: DlnaAllowedDevice[];
   blockedIps: DlnaBlockedDevice[];
 }
@@ -421,6 +422,7 @@ export interface DlnaStartOptions {
   singleMovieTitle?: string;
   idleTimeoutMinutes?: number;
   requireApproval?: boolean;
+  maxBitrateMbps?: number;
 }
 
 export interface DlnaState {
@@ -438,6 +440,7 @@ export interface DlnaState {
   sessionAllowedIps?: string[];
   blockedIps?: DlnaBlockedDevice[];
   idleTimeoutMinutes?: number;
+  maxBitrateMbps?: number;
   activeStreams?: number;
   stopReason?: DlnaStopReason;
 }

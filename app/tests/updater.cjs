@@ -10,8 +10,9 @@ const source = fs.readFileSync(path.join(dist, "main/updater.js"), "utf8");
 
 const completeAssets = ["latest.yml", "GWatch-1.0.11-win-x64-setup.exe"];
 
-function fixture(t, { tag = "v1.0.10", assets = completeAssets, httpStatus = 200, checkError, normal = false } = {}) {
+function fixture(t, { tag = "v1.0.10", assets = completeAssets, httpStatus = 200, checkError, normal = false, windowsStore = false } = {}) {
   const states = [];
+  const openedUrls = [];
   const autoUpdater = new EventEmitter();
   let requests = 0;
   let updateChecks = 0;
@@ -31,11 +32,11 @@ function fixture(t, { tag = "v1.0.10", assets = completeAssets, httpStatus = 200
   };
   const module = { exports: {} };
   vm.runInNewContext(source, {
-    module, exports: module.exports, process: { platform: "win32", env: { GWATCH_GH_TOKEN: "fixture" } },
+    module, exports: module.exports, process: { platform: "win32", windowsStore, env: { GWATCH_GH_TOKEN: "fixture" } },
     require(name) {
       if (name === "electron") return {
         app: { getVersion: () => "1.0.10", isPackaged: true },
-        Notification: { isSupported: () => false }, shell: {},
+        Notification: { isSupported: () => false }, shell: { openExternal: async (url) => openedUrls.push(url) },
       };
       if (name === "electron-updater") return { autoUpdater };
       if (name === "./config") return {};
@@ -54,8 +55,18 @@ function fixture(t, { tag = "v1.0.10", assets = completeAssets, httpStatus = 200
     beforeInstall: () => { throw new Error("Must not install during a check"); },
   });
   t.after(() => updater.stopAutoUpdater());
-  return { updater, autoUpdater, states, requests: () => requests, updateChecks: () => updateChecks };
+  return { updater, autoUpdater, states, openedUrls, requests: () => requests, updateChecks: () => updateChecks };
 }
+
+test("Store builds leave updates to Microsoft Store", async (t) => {
+  const { updater, openedUrls, requests, updateChecks } = fixture(t, { windowsStore: true });
+  assert.equal((await updater.checkForUpdates()).canAutoInstall, false);
+  assert.deepEqual(openedUrls, []);
+  assert.equal((await updater.checkForUpdates(true)).message, "Updates are managed by Microsoft Store.");
+  assert.deepEqual(openedUrls, ["ms-windows-store://downloadsandupdates"]);
+  assert.equal(requests(), 0);
+  assert.equal(updateChecks(), 0);
+});
 
 test("the current release reports up to date before requesting update metadata", async (t) => {
   const { updater, states, requests, updateChecks } = fixture(t, { assets: [] });

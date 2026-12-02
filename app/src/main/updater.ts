@@ -13,6 +13,7 @@ const execFileAsync = promisify(execFile);
 const GITHUB_OWNER = "LukasDahlgren";
 const GITHUB_REPO = "GWatch";
 const RELEASES_LATEST_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
+const STORE_UPDATES_URL = "ms-windows-store://downloadsandupdates";
 const CHECK_DELAY_MS = 8_000;
 const CHECK_INTERVAL_MS = 10 * 60 * 1000;
 
@@ -130,7 +131,7 @@ function isPortableWindows(): boolean {
 }
 
 function canSelfInstall(): boolean {
-  if (!app.isPackaged) return false;
+  if (!app.isPackaged || process.windowsStore) return false;
   if (isPortableWindows()) return false;
   // Windows NSIS supports seamless in-place silent auto-update without code signing.
   // Unsigned macOS builds cannot use Squirrel/ShipIt in-place replacement cleanly,
@@ -257,6 +258,11 @@ export function initAutoUpdater(options: UpdaterOptions): void {
   if (initialized) return;
   initialized = true;
 
+  if (process.windowsStore) {
+    setState({ releaseUrl: STORE_UPDATES_URL, message: "Updates are managed by Microsoft Store." });
+    return;
+  }
+
   currentState = {
     ...currentState,
     currentVersion: app.getVersion(),
@@ -370,6 +376,10 @@ export function stopAutoUpdater(): void {
 }
 
 export async function checkForUpdates(manual = false): Promise<UpdateState> {
+  if (process.windowsStore) {
+    if (manual) await openReleasePage();
+    return getUpdateState();
+  }
   if (checkInFlight || currentState.status === "downloading" || currentState.status === "downloaded") {
     return getUpdateState();
   }
@@ -442,7 +452,7 @@ export async function installUpdate(): Promise<{ ok: boolean; error?: string }> 
 
 export async function openReleasePage(): Promise<{ ok: boolean }> {
   try {
-    await shell.openExternal(currentState.releaseUrl || RELEASES_LATEST_URL);
+    await shell.openExternal(process.windowsStore ? STORE_UPDATES_URL : currentState.releaseUrl || RELEASES_LATEST_URL);
     return { ok: true };
   } catch {
     return { ok: false };

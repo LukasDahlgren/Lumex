@@ -28,9 +28,25 @@ Run these commands from `app/`. Packaging cleans the previous build output in `a
 | --- | --- |
 | `npm run pack` | Unpacked app for the build platform |
 | `npm run dist:win` | Windows x64 installer and portable executable |
+| `npm run dist:store` | Windows x64 Microsoft Store MSIX under `app/release/store/` |
 | `npm run dist:mac` | macOS Apple silicon and Intel DMG and ZIP bundles |
 
 The release command `npm run ship -- patch` builds the app, bumps the version, commits release files, tags the commit, and pushes to GitHub. The [release workflow](../.github/workflows/release.yml) publishes the Windows and macOS assets. Verify the downloads and update feeds on the release after the workflow finishes.
+
+### Private Microsoft Store release
+
+Register as an individual through the [Microsoft Store developer portal](https://storedeveloper.microsoft.com/), reserve `GWatch` in Partner Center, and copy these fields from **Product identity**. Run the build on Windows from `app/` with the same C++ toolchain used for the Windows installer.
+
+```powershell
+$env:GWATCH_STORE_IDENTITY_NAME = '<Package/Identity/Name>'
+$env:GWATCH_STORE_PUBLISHER = '<Package/Identity/Publisher>'
+$env:GWATCH_STORE_PUBLISHER_DISPLAY_NAME = '<Publisher display name>'
+npm run dist:store
+```
+
+Upload the unsigned `.msix` in `app/release/store/` to the Partner Center submission. Microsoft signs the package after certification. Under **Pricing and availability → Visibility → Audience**, select **Private audience** on the first submission, then create a known user group containing the personal Microsoft accounts allowed to install the app. Leave scheduled public publication disabled while testing. [Microsoft Store visibility options](https://learn.microsoft.com/windows/apps/publish/publish-your-app/msix/visibility-options).
+
+Install the certified package through the Store with an invited account and keep Smart App Control enabled. Play and seek the local development fixture and check Windows Code Integrity events for mpv and the stream plugin if playback fails. The Windows playback sandbox stages these binaries in a temporary directory. Store package signing covers the package contents, so playback must be verified after Store installation. Then test the Drive route with the same small fixture and an existing rclone setup. The Store manages updates for this build.
 
 ### macOS signing
 

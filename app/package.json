@@ -27,6 +27,7 @@
     "dev": "npm run build && electron . --dev-playback",
     "pack": "npm run clean && npm run build && electron-builder --dir",
     "dist:win": "npm run clean && npm run build && electron-builder --win",
+    "dist:store": "powershell.exe -NoProfile -File scripts/build-store.ps1",
     "dist:mac": "npm run clean && npm run build && electron-builder --mac",
     "update": "node scripts/update.mjs",
     "update:win": "node scripts/update-win.mjs",
