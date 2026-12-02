@@ -6,49 +6,42 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
-      verify_windows_only:
-        description: Run Windows sandbox checks and package without publishing
-        type: boolean
-        default: false
+      target:
+        description: Build and verify installers without publishing
+        type: choice
+        default: all
+        options:
+          - all
+          - windows-only
+          - macos-only
 
 permissions:
   contents: write
 
 jobs:
-  create-release:
-    if: ${{ !inputs.verify_windows_only }}
-    name: Prepare GitHub Release
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Ensure release exists
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="v$(node -p "require('./app/package.json').version")"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "GWatch $TAG" --generate-notes
-          fi
-
   build:
-    name: Build (${{ matrix.os }})
-    needs: create-release
-    if: ${{ !cancelled() && (inputs.verify_windows_only || needs.create-release.result == 'success') }}
+    name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.verify_windows_only && '["windows-latest"]' || '["windows-latest","macos-latest"]') }}
+        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.target == 'windows-only') && '[{"os":"windows-latest","platform":"win-x64","artifact":"gwatch-win-x64"}]' || (github.event_name == 'workflow_dispatch' && inputs.target == 'macos-only') && '[{"os":"macos-latest","platform":"mac-arm64","artifact":"gwatch-mac-arm64"},{"os":"macos-15-intel","platform":"mac-x64","artifact":"gwatch-mac-x64"}]' || '[{"os":"windows-latest","platform":"win-x64","artifact":"gwatch-win-x64"},{"os":"macos-latest","platform":"mac-arm64","artifact":"gwatch-mac-arm64"},{"os":"macos-15-intel","platform":"mac-x64","artifact":"gwatch-mac-x64"}]') }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify release tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          node -e "const expected = 'v' + require('./app/package.json').version; if (process.env.GITHUB_REF_NAME !== expected) { console.error('Tag', process.env.GITHUB_REF_NAME, 'does not match', expected); process.exit(1); }"
+
       - name: Install native macOS player dependencies
         if: runner.os == 'macOS'
-        run: brew install mpv
+        run: |
+          brew install mpv
+          echo "MPV_PREFIX=$(brew --prefix)" >> "$GITHUB_ENV"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -66,6 +59,10 @@ jobs:
         run: |
           npm run typecheck
           npm run build
+
+      - name: Verify release and macOS signature hooks
+        working-directory: app
+        run: node --test tests/release-assets.cjs tests/mac-signature.cjs tests/ship.cjs
 
       - name: Verify Windows media sandbox
         if: runner.os == 'Windows'
@@ -100,26 +97,140 @@ jobs:
           Write-Host "Windows fixture owner is the runner user: $($identity.Owner -eq $identity.User)"
           npm run test:win-sandbox
 
-      - name: Package Windows without publishing
-        if: inputs.verify_windows_only
+      - name: Package Windows installers
+        if: matrix.platform == 'win-x64'
         working-directory: app
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: npx electron-builder --win --publish never
 
-      - name: Upload Windows verification builds
-        if: inputs.verify_windows_only
+      - name: Package macOS Apple Silicon installers
+        if: matrix.platform == 'mac-arm64'
+        working-directory: app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npx electron-builder --mac dmg zip --arm64 --publish never
+
+      - name: Package macOS Intel installers
+        if: matrix.platform == 'mac-x64'
+        working-directory: app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npx electron-builder --mac dmg zip --x64 --publish never
+
+      - name: Upload Windows build artifacts
+        if: matrix.platform == 'win-x64'
         uses: actions/upload-artifact@v4
         with:
-          name: gwatch-windows-verification
-          path: app/release/GWatch-*-win-x64-*.exe
+          name: ${{ matrix.artifact }}
+          path: |
+            app/release/GWatch-*-win-x64-setup.exe
+            app/release/GWatch-*-win-x64-setup.exe.blockmap
+            app/release/GWatch-*-win-x64-portable.exe
+            app/release/latest.yml
           if-no-files-found: error
           compression-level: 0
 
-      - name: Package and publish to GitHub Releases
-        if: ${{ !inputs.verify_windows_only }}
-        working-directory: app
+      - name: Upload macOS Apple Silicon artifacts
+        if: matrix.platform == 'mac-arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            app/release/GWatch-*-mac-arm64.dmg
+            app/release/GWatch-*-mac-arm64.dmg.blockmap
+            app/release/GWatch-*-mac-arm64.zip
+            app/release/GWatch-*-mac-arm64.zip.blockmap
+            app/release/latest-mac.yml
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload macOS Intel artifacts
+        if: matrix.platform == 'mac-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            app/release/GWatch-*-mac-x64.dmg
+            app/release/GWatch-*-mac-x64.dmg.blockmap
+            app/release/GWatch-*-mac-x64.zip
+            app/release/GWatch-*-mac-x64.zip.blockmap
+            app/release/latest-mac.yml
+          if-no-files-found: error
+          compression-level: 0
+
+  verify-staging:
+    name: Verify Release Staging
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'all'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: staging
+
+      - name: Verify staged assets and update manifests
+        run: |
+          VERSION="$(node -p "require('./app/package.json').version")"
+          node app/scripts/prepare-release-assets.mjs \
+            --version "$VERSION" \
+            --win-dir staging/gwatch-win-x64 \
+            --mac-arm64-dir staging/gwatch-mac-arm64 \
+            --mac-x64-dir staging/gwatch-mac-x64 \
+            --out-dir staging/release
+          cat staging/release/latest.yml
+          cat staging/release/latest-mac.yml
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: staging
+
+      - name: Prepare and verify release assets
+        run: |
+          VERSION="$(node -p "require('./app/package.json').version")"
+          node app/scripts/prepare-release-assets.mjs \
+            --version "$VERSION" \
+            --win-dir staging/gwatch-win-x64 \
+            --mac-arm64-dir staging/gwatch-mac-arm64 \
+            --mac-x64-dir staging/gwatch-mac-x64 \
+            --out-dir staging/release
+
+      - name: Create draft release, upload assets, and publish as Latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npx electron-builder ${{ runner.os == 'Windows' && '--win' || '--mac --arm64' }} --publish always
+        run: |
+          VERSION="$(node -p "require('./app/package.json').version")"
+          TAG="v$VERSION"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --title "GWatch $TAG" --generate-notes
+          else
+            gh release edit "$TAG" --draft=true
+          fi
+          gh release upload "$TAG" staging/release/* --clobber
+          gh release view "$TAG" --json assets --jq '[.assets[].name]' | \
+            node app/scripts/prepare-release-assets.mjs --version "$VERSION" --verify-github-assets -
+          gh release edit "$TAG" --draft=false --latest

@@ -10,10 +10,8 @@ export function buildMacPlayer() {
   if (!existsSync(path.join(prefix, 'lib/libmpv.dylib'))) throw new Error('libmpv is missing; set MPV_PREFIX to its installation prefix.');
   const output = path.join(appRoot, 'assets/mac-native');
   const libraries = path.join(output, 'lib');
+  rmSync(output, { recursive: true, force: true });
   mkdirSync(libraries, { recursive: true });
-  // Remove legacy in-process Node-API addon if present so Electron main never loads libmpv in-process.
-  const legacyAddon = path.join(output, 'gwatch-player.node');
-  if (existsSync(legacyAddon)) rmSync(legacyAddon, { force: true });
   const binary = path.join(output, 'GWatchPlayerHelper');
   const run = (command, args) => execFileSync(command, args, { stdio: 'pipe', encoding: 'utf8' });
   run('xcrun', ['clang', '-fobjc-arc', '-fblocks',

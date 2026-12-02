@@ -34,7 +34,7 @@ for (const resume of [false, true]) {
     const writePackage = () => fs.writeFileSync(path.join(app, "package.json"), JSON.stringify(pkg, null, 2));
     writePackage();
     fs.writeFileSync(path.join(repo, ".github/workflows/release.yml"), "fixture\n");
-    for (const icon of ["icon.ico", "icon.png"]) fs.writeFileSync(path.join(repo, "ui", icon), "fixture");
+    for (const icon of ["icon.ico", "icon.png", "icon-mac.png"]) fs.writeFileSync(path.join(repo, "ui", icon), "fixture");
     run("git", ["init", "--initial-branch=main", repo], root);
     run("git", ["init", "--bare", origin], root);
     run("git", ["config", "user.name", "Ship Test"], repo);
