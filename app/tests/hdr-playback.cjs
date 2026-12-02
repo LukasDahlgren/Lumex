@@ -5,7 +5,7 @@ const Module = require("node:module");
 const vm = require("node:vm");
 const { test } = require("node:test");
 
-const distRoot = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const distRoot = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const queries = [];
 const dialogs = [];
 const settings = [];
@@ -148,7 +148,7 @@ test("Drive playback checks HDR before starting a stream or player and respects 
     : request.startsWith(".") ? {} : require(request);
   instance._compile(fs.readFileSync(filename, "utf8"), filename);
   instance.exports.registerIpcHandlers(() => playbackWindow, () => {});
-  const play = handlers.get("gwatch:playMovie");
+  const play = handlers.get("lumex:playMovie");
   assert.equal((await play({ sender: { send: () => {} } }, item.Path)).cancelled, true);
   assert.deepEqual(events, ["hdr"]);
   assert.equal(onPlayerLoaded, undefined);
@@ -160,7 +160,7 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   assert.equal(blocked.ok, false);
   assert.match(blocked.error, /File blocked/);
   assert.deepEqual(events, ["hdr", "stream", "header"], "invalid files never reach the player");
-  assert.equal(onPlayerLoaded, undefined, "GWatch stays open when mpv loads");
+  assert.equal(onPlayerLoaded, undefined, "Lumex stays open when mpv loads");
 });
 
 function macFixture({ version = "24.0.0", failOpen = false, display = null } = {}) {

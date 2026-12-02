@@ -15,7 +15,7 @@ export function scrubDiagnosticText(text: string): string {
   return String(text).replace(/\/stream\/[A-Za-z0-9_-]+/g, "/stream/[REDACTED]");
 }
 
-/** Bounded, owner-only local logs inside GWatch data dir; logging failure must never interrupt playback. */
+/** Bounded, owner-only local logs inside Lumex data dir; logging failure must never interrupt playback. */
 export function diagnosticLog(name: (typeof logNames)[number], text: string): void {
   try {
     const dir = getDiagnosticDirectory();

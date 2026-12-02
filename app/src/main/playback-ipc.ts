@@ -45,7 +45,7 @@ export function observePlayback(socketPath: string, callbacks: {
       const reason = typeof event.reason === "string" ? ` (${event.reason})` : "";
       tracePlayback(`mpv ${event.event}${reason}`);
     }
-    if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 1 && event.args[0] === "gwatch-quit-app") callbacks.quitRequested?.();
+    if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 1 && event.args[0] === "lumex-quit-app") callbacks.quitRequested?.();
     if (event.event === "start-file") { started = true; ended = false; loaded = false; position = null; duration = null; notify(); }
     if (event.event === "file-loaded" && started) { markLoaded(); notify(); }
     if (event.event === "property-change") {

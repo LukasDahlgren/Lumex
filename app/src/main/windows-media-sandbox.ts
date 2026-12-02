@@ -11,13 +11,13 @@ export function windowsMediaBinaryPath(name: string): string {
 }
 
 export function windowsSandboxLauncherPath(): string {
-  return windowsMediaBinaryPath("GWatchMediaSandbox.exe");
+  return windowsMediaBinaryPath("LumexMediaSandbox.exe");
 }
 
 export function prepareWindowsMediaSandbox(tool: string, args: string[]) {
   const command = windowsSandboxLauncherPath();
   const executable = canonicalizePath(tool);
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-probe-"));
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-probe-"));
   return {
     command,
     args: [String(process.pid), workspace, executable, ...args],

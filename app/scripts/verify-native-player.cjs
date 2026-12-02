@@ -13,7 +13,7 @@ module.exports = async function verifyNativePlayer(context) {
   const architecture = { 1: 'x86_64', 3: 'arm64' }[context.arch];
   if (!architecture) throw new Error('Unsupported macOS player architecture');
   const nativeDir = path.join(context.packager.projectDir, 'assets/mac-native');
-  const binary = path.join(nativeDir, 'GWatchPlayerHelper');
+  const binary = path.join(nativeDir, 'LumexPlayerHelper');
   execFileSync('/usr/bin/lipo', [binary, '-verify_arch', architecture]);
   const libDir = path.join(nativeDir, 'lib');
   if (!fs.existsSync(libDir)) return;

@@ -37,11 +37,11 @@ function runAsync(bin, args, timeoutMs = 20_000) {
   });
 }
 
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 
 test("a provider media denial aborts an in-progress 206 and pauses playback across titles", { timeout: 15_000 }, async (t) => {
   const config = require(path.join(dist, "main/config.js"));
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-media-denial-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-media-denial-"));
   t.mock.method(config, "getDataDir", () => tmp);
   t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
   t.mock.method(config, "isDirectPlayback", () => false);
@@ -218,7 +218,7 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
   const rcloneBin = findRclone();
   if (!rcloneBin) return t.skip("rclone is not available");
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-direct-stream-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-direct-stream-"));
   const storeDir = path.join(tmp, "store");
   const srcDir = path.join(tmp, "src");
   fs.mkdirSync(storeDir, { recursive: true });
@@ -308,7 +308,7 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
     if (prevRcloneConfig === undefined) delete process.env.RCLONE_CONFIG;
     else process.env.RCLONE_CONFIG = prevRcloneConfig;
     assert.equal(path.dirname(tmp), path.resolve(os.tmpdir()));
-    assert.ok(path.basename(tmp).startsWith("gwatch-direct-stream-"));
+    assert.ok(path.basename(tmp).startsWith("lumex-direct-stream-"));
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
@@ -477,20 +477,20 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
     await restartBackend();
     const directIdx = process.argv.indexOf("--direct-playback");
     if (directIdx >= 0) process.argv.splice(directIdx, 1);
-    const previousCacheDir = process.env.GWATCH_DEV_CACHE_DIR;
+    const previousCacheDir = process.env.LUMEX_DEV_CACHE_DIR;
     const previousLocalAppData = process.env.LOCALAPPDATA;
     const previousRcloneCacheMode = process.env.RCLONE_VFS_CACHE_MODE;
     const previousRcloneCacheDir = process.env.RCLONE_CACHE_DIR;
     const useWindowsDefault = process.platform === "win32" &&
-      fs.existsSync(path.resolve(__dirname, "../resources-bin/GWatchMediaSandbox.exe"));
+      fs.existsSync(path.resolve(__dirname, "../resources-bin/LumexMediaSandbox.exe"));
     const cacheDir = useWindowsDefault
-      ? path.join(tmp, "GWatch", "playback-cache")
+      ? path.join(tmp, "Lumex", "playback-cache")
       : path.join(tmp, "vfs-cache");
     if (useWindowsDefault) {
       process.env.LOCALAPPDATA = tmp;
-      delete process.env.GWATCH_DEV_CACHE_DIR;
+      delete process.env.LUMEX_DEV_CACHE_DIR;
     } else {
-      process.env.GWATCH_DEV_CACHE_DIR = cacheDir;
+      process.env.LUMEX_DEV_CACHE_DIR = cacheDir;
       process.argv.push("--dev-playback");
     }
     if (!usesDiskCache) {
@@ -577,8 +577,8 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
         const devIdx = process.argv.indexOf("--dev-playback");
         if (devIdx >= 0) process.argv.splice(devIdx, 1);
       }
-      if (previousCacheDir === undefined) delete process.env.GWATCH_DEV_CACHE_DIR;
-      else process.env.GWATCH_DEV_CACHE_DIR = previousCacheDir;
+      if (previousCacheDir === undefined) delete process.env.LUMEX_DEV_CACHE_DIR;
+      else process.env.LUMEX_DEV_CACHE_DIR = previousCacheDir;
       if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA;
       else process.env.LOCALAPPDATA = previousLocalAppData;
       if (previousRcloneCacheMode === undefined) delete process.env.RCLONE_VFS_CACHE_MODE;

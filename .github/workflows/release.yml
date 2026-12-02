@@ -1,4 +1,4 @@
-name: Release GWatch Desktop
+name: Release Lumex Desktop
 
 on:
   push:
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.target == 'windows-only') && '[{"os":"windows-latest","platform":"win-x64","artifact":"gwatch-win-x64"}]' || (github.event_name == 'workflow_dispatch' && inputs.target == 'macos-only') && '[{"os":"macos-latest","platform":"mac-arm64","artifact":"gwatch-mac-arm64"},{"os":"macos-15-intel","platform":"mac-x64","artifact":"gwatch-mac-x64"}]' || '[{"os":"windows-latest","platform":"win-x64","artifact":"gwatch-win-x64"},{"os":"macos-latest","platform":"mac-arm64","artifact":"gwatch-mac-arm64"},{"os":"macos-15-intel","platform":"mac-x64","artifact":"gwatch-mac-x64"}]') }}
+        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.target == 'windows-only') && '[{"os":"windows-latest","platform":"win-x64","artifact":"lumex-win-x64"}]' || (github.event_name == 'workflow_dispatch' && inputs.target == 'macos-only') && '[{"os":"macos-latest","platform":"mac-arm64","artifact":"lumex-mac-arm64"},{"os":"macos-15-intel","platform":"mac-x64","artifact":"lumex-mac-x64"}]' || '[{"os":"windows-latest","platform":"win-x64","artifact":"lumex-win-x64"},{"os":"macos-latest","platform":"mac-arm64","artifact":"lumex-mac-arm64"},{"os":"macos-15-intel","platform":"mac-x64","artifact":"lumex-mac-x64"}]') }}
 
     steps:
       - name: Checkout repository
@@ -127,14 +127,14 @@ jobs:
             Expand-Archive -LiteralPath $archive -DestinationPath $player -Force
             $mpvExe = Get-ChildItem -LiteralPath $player -Filter 'mpv.exe' -Recurse | Select-Object -First 1
           }
-          $env:GWATCH_TEST_MPV = $mpvExe.FullName
-          if (!$env:GWATCH_TEST_MPV) { throw 'Windows mpv test binary is missing' }
+          $env:LUMEX_TEST_MPV = $mpvExe.FullName
+          if (!$env:LUMEX_TEST_MPV) { throw 'Windows mpv test binary is missing' }
 
           $tools = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2'
           $bin = Join-Path $tools 'ffmpeg-8.1.2-essentials_build/bin'
-          $env:GWATCH_TEST_FFPROBE = Join-Path $bin 'ffprobe.exe'
-          $env:GWATCH_TEST_FFMPEG = Join-Path $bin 'ffmpeg.exe'
-          if (!(Test-Path -LiteralPath $env:GWATCH_TEST_FFPROBE -PathType Leaf) -or !(Test-Path -LiteralPath $env:GWATCH_TEST_FFMPEG -PathType Leaf)) {
+          $env:LUMEX_TEST_FFPROBE = Join-Path $bin 'ffprobe.exe'
+          $env:LUMEX_TEST_FFMPEG = Join-Path $bin 'ffmpeg.exe'
+          if (!(Test-Path -LiteralPath $env:LUMEX_TEST_FFPROBE -PathType Leaf) -or !(Test-Path -LiteralPath $env:LUMEX_TEST_FFMPEG -PathType Leaf)) {
             $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2-essentials_build.zip'
             Invoke-WebRequest 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip' -OutFile $archive
             $expected = 'db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec'
@@ -143,12 +143,12 @@ jobs:
             }
             Expand-Archive -LiteralPath $archive -DestinationPath $tools -Force
           }
-          foreach ($binary in @($env:GWATCH_TEST_FFPROBE, $env:GWATCH_TEST_FFMPEG)) {
+          foreach ($binary in @($env:LUMEX_TEST_FFPROBE, $env:LUMEX_TEST_FFMPEG)) {
             if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Windows test binary is missing: $binary" }
           }
-          "GWATCH_TEST_MPV=$($env:GWATCH_TEST_MPV)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "GWATCH_TEST_FFPROBE=$($env:GWATCH_TEST_FFPROBE)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "GWATCH_TEST_FFMPEG=$($env:GWATCH_TEST_FFMPEG)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LUMEX_TEST_MPV=$($env:LUMEX_TEST_MPV)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LUMEX_TEST_FFPROBE=$($env:LUMEX_TEST_FFPROBE)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "LUMEX_TEST_FFMPEG=$($env:LUMEX_TEST_FFMPEG)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
           Write-Host "Windows fixture owner is the runner user: $($identity.Owner -eq $identity.User)"
           npm run test:win-sandbox
@@ -185,9 +185,9 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: |
-            app/release/GWatch-*-win-x64-setup.exe
-            app/release/GWatch-*-win-x64-setup.exe.blockmap
-            app/release/GWatch-*-win-x64-portable.exe
+            app/release/Lumex-*-win-x64-setup.exe
+            app/release/Lumex-*-win-x64-setup.exe.blockmap
+            app/release/Lumex-*-win-x64-portable.exe
             app/release/latest.yml
           if-no-files-found: error
           compression-level: 0
@@ -199,10 +199,10 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: |
-            app/release/GWatch-*-mac-arm64.dmg
-            app/release/GWatch-*-mac-arm64.dmg.blockmap
-            app/release/GWatch-*-mac-arm64.zip
-            app/release/GWatch-*-mac-arm64.zip.blockmap
+            app/release/Lumex-*-mac-arm64.dmg
+            app/release/Lumex-*-mac-arm64.dmg.blockmap
+            app/release/Lumex-*-mac-arm64.zip
+            app/release/Lumex-*-mac-arm64.zip.blockmap
             app/release/latest-mac.yml
           if-no-files-found: error
           compression-level: 0
@@ -214,10 +214,10 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: |
-            app/release/GWatch-*-mac-x64.dmg
-            app/release/GWatch-*-mac-x64.dmg.blockmap
-            app/release/GWatch-*-mac-x64.zip
-            app/release/GWatch-*-mac-x64.zip.blockmap
+            app/release/Lumex-*-mac-x64.dmg
+            app/release/Lumex-*-mac-x64.dmg.blockmap
+            app/release/Lumex-*-mac-x64.zip
+            app/release/Lumex-*-mac-x64.zip.blockmap
             app/release/latest-mac.yml
           if-no-files-found: error
           compression-level: 0
@@ -250,9 +250,9 @@ jobs:
           VERSION="$(node -p "require('./app/package.json').version")"
           node app/scripts/prepare-release-assets.mjs \
             --version "$VERSION" \
-            --win-dir staging/gwatch-win-x64 \
-            --mac-arm64-dir staging/gwatch-mac-arm64 \
-            --mac-x64-dir staging/gwatch-mac-x64 \
+            --win-dir staging/lumex-win-x64 \
+            --mac-arm64-dir staging/lumex-mac-arm64 \
+            --mac-x64-dir staging/lumex-mac-x64 \
             --out-dir staging/release
           cat staging/release/latest.yml
           cat staging/release/latest-mac.yml
@@ -265,7 +265,7 @@ jobs:
           VERSION="$(node -p "require('./app/package.json').version")"
           TAG="v$VERSION"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --title "GWatch $TAG" --generate-notes
+            gh release create "$TAG" --draft --title "Lumex $TAG" --generate-notes
           else
             gh release edit "$TAG" --draft=true
           fi

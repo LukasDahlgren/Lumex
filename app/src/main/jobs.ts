@@ -3,11 +3,12 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import { Notification } from "electron";
-import type { LibraryRawItem, CopyUrlRequest, TransferJob, UploadFilesRequest } from "../shared/types";
+import type { LibraryRawItem, CopyUrlRequest, ImportCloudRequest, TransferJob, UploadFilesRequest } from "../shared/types";
 import { createRcloneEnv, findFfmpeg, findFreePort, getDataDir, getResolvedBins, REMOTE, utcNowIso } from "./config";
-import { ensureStreamServer, fetchRcStats, getStreamPid, markStreamDirty, verifyRemoteFile } from "./rclone";
+import { ensureStreamServer, fetchRcStats, getStreamPid, markStreamDirty, normalizeSourceRemote, statSourceRemoteFile, verifyRemoteFile } from "./rclone";
 import { migrateMetaCachePath, renameLibraryItem, renameOverridePath, setMetaEntry, upsertLibraryItem } from "./store";
 import { parseFfprobeData, runFfprobe, scheduleProbe } from "./media";
 import { renamePlayback } from "./cloud-sync";
@@ -68,6 +69,15 @@ type QueueItem =
       move: boolean;
     }
   | {
+      kind: "import-cloud";
+      jobId: string;
+      sourceRemote: string;
+      sourcePath: string;
+      filename: string;
+      dest: string;
+      removeSource: boolean;
+    }
+  | {
       kind: "clean";
       jobId: string;
       relPath: string;
@@ -88,7 +98,7 @@ const publishingJobs = new Set<string>();
 const ingestPaths = new Set<string>();
 
 function createEphemeralRcAuth(): { rcUser: string; rcPass: string; rcAuthHeader: string } {
-  const rcUser = "gwatch";
+  const rcUser = "lumex";
   const rcPass = crypto.randomBytes(24).toString("hex");
   const rcAuthHeader = `Basic ${Buffer.from(`${rcUser}:${rcPass}`).toString("base64")}`;
   return { rcUser, rcPass, rcAuthHeader };
@@ -228,6 +238,49 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
   notifyJobsChanged();
   void drainQueue();
   return jobId;
+}
+
+export function enqueueImportCloudJobs(req: ImportCloudRequest): string[] {
+  const sourceRemote = normalizeSourceRemote(req.sourceRemote);
+  if (!sourceRemote) throw new Error("Invalid source cloud remote.");
+  const rawPaths = Array.isArray(req.paths) ? req.paths : [];
+  const dest = cleanSubdir(req.dest);
+  const removeSource = Boolean(req.removeSource);
+  const baseRemote = dest ? `${REMOTE}${dest}/` : REMOTE;
+  const jobIds: string[] = [];
+
+  for (const rawPath of rawPaths) {
+    const sourcePath = String(rawPath || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!sourcePath || sourcePath.includes("\0") || sourcePath.split("/").includes("..")) continue;
+    const filename = path.posix.basename(sourcePath);
+    if (!filename || filename.startsWith(".")) continue;
+    const jobId = crypto.randomBytes(4).toString("hex");
+    jobs.set(jobId, {
+      id: jobId,
+      url: `${sourceRemote}${sourcePath}`,
+      filename,
+      dest: baseRemote,
+      kind: "import-cloud",
+      status: "queued",
+      log: "Waiting in queue...",
+    });
+    jobQueue.push({
+      kind: "import-cloud",
+      jobId,
+      sourceRemote,
+      sourcePath,
+      filename,
+      dest,
+      removeSource,
+    });
+    jobIds.push(jobId);
+  }
+
+  if (jobIds.length > 0) {
+    notifyJobsChanged();
+    void drainQueue();
+  }
+  return jobIds;
 }
 
 export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
@@ -438,7 +491,7 @@ async function streamRemuxToStage(
   // A fast rclone failure can close stdin before the worker attaches its pipeline.
   proc.stdin?.on("error", () => {});
   const uploadController = new AbortController();
-  const uploadFailure = new Error("Drive rejected the staged upload.");
+  const uploadFailure = new Error("Cloud storage rejected the staged upload.");
   const exited = new Promise<number | null>((resolve) => {
     proc.on("error", () => uploadController.abort(uploadFailure));
     proc.once("close", (code) => {
@@ -486,7 +539,7 @@ async function cleanupStagedRemoteFile(rcloneBin: string | null | undefined, sta
 }
 
 function cleanJournalDir(): string {
-  return path.join(getDataDir(), ".gwatch-clean-recovery");
+  return path.join(getDataDir(), ".lumex-clean-recovery");
 }
 
 function writeCleanJournal(swap: CleanSwap): string {
@@ -503,7 +556,7 @@ async function recoverCleanSwap(journal: string, swap: CleanSwap, rclone: string
   const result = await finishCleanSwap(swap, {
     async stat(relPath) {
       const result = await verifyRemoteFile(relPath);
-      if (result.status === "error") throw new Error(result.error || "Could not check the movie on Drive.");
+      if (result.status === "error") throw new Error(result.error || "Could not check the movie in cloud storage.");
       return result.info;
     },
     async move(from, to) {
@@ -583,7 +636,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
 
     job.status = "running";
     job.startedAt = Date.now() / 1000;
-    job.log = "Checking movie on Drive...";
+    job.log = "Checking movie in cloud storage...";
     notifyJobsChanged();
 
     const fileName = path.posix.basename(relPath);
@@ -595,7 +648,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
 
     await cleanRecovery;
     if (pendingCleanPaths.has(relPath) || pendingCleanPaths.has(target)) {
-      throw new Error("This movie has an unfinished replacement. Restart GWatch to retry recovery.");
+      throw new Error("This movie has an unfinished replacement. Restart Lumex to retry recovery.");
     }
     if (ingestPaths.has(relPath) || ingestPaths.has(target)) {
       throw new Error("Another transfer is already using this movie.");
@@ -608,19 +661,18 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     }
 
     const original = await verifyRemoteFile(relPath);
-    if (original.status === "missing") throw new Error("Movie was not found on Drive.");
-    if (original.status !== "ok" || !original.info) throw new Error(original.error || "Could not check movie on Drive.");
-    if (!original.info.ID) throw new Error("Movie replacement requires a stable Drive file ID.");
+    if (original.status === "missing") throw new Error("Movie was not found in cloud storage.");
+    if (original.status !== "ok" || !original.info) throw new Error(original.error || "Could not check movie in cloud storage.");
     if (target !== relPath) {
       const existingTarget = await verifyRemoteFile(target);
-      if (existingTarget.status === "ok") throw new Error(`"${finalName}" already exists on Drive.`);
-      if (existingTarget.status !== "missing") throw new Error(existingTarget.error || "Could not check destination on Drive.");
+      if (existingTarget.status === "ok") throw new Error(`"${finalName}" already exists in cloud storage.`);
+      if (existingTarget.status !== "missing") throw new Error(existingTarget.error || "Could not check destination in cloud storage.");
     }
 
     signal.throwIfAborted();
-    job.log = "Connecting to Drive stream...";
+    job.log = "Connecting to cloud stream...";
     const stream = await ensureStreamServer(relPath);
-    if (!stream.ok || !stream.url) throw new Error(stream.error || "Could not start local Drive stream.");
+    if (!stream.ok || !stream.url) throw new Error(stream.error || "Could not start local cloud stream.");
     const response = await fetch(stream.url, {
       redirect: "error",
       headers: { "Accept-Encoding": "identity" },
@@ -628,7 +680,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     });
     if (!response.ok || !response.body) {
       void response.body?.cancel().catch(() => {});
-      throw new Error(`Could not read movie from Drive (HTTP ${response.status}).`);
+      throw new Error(`Could not read movie from cloud storage (HTTP ${response.status}).`);
     }
     const rawLen = response.headers.get("content-length");
     const contentLength = rawLen && /^\d+$/.test(rawLen) ? Number(rawLen) : original.info.Size;
@@ -639,15 +691,15 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     };
 
     const swapId = crypto.randomUUID();
-    const stage = `${prefix}.gwatch-clean-${swapId}.stage.mkv`;
+    const stage = `${prefix}.lumex-clean-${swapId}.stage.mkv`;
     stagedPath = stage;
     job.log = "Remuxing and uploading clean copy...";
     await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, original.info.Size);
 
-    job.log = "Verifying clean copy on Drive...";
+    job.log = "Verifying clean copy in cloud storage...";
     const staged = (await verifyRemoteFile(stage)).info;
     if (!staged?.Size || staged.Size <= 0 || !staged.ModTime) {
-      throw new Error("Could not verify the cleaned movie on Drive.");
+      throw new Error("Could not verify the cleaned movie in cloud storage.");
     }
     signal.throwIfAborted();
 
@@ -666,12 +718,12 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     signal.throwIfAborted();
 
     publishingJobs.add(jobId);
-    job.log = "Replacing original movie on Drive...";
-    if (!staged.ID) throw new Error("The staged movie has no stable Drive file ID.");
+    job.log = "Replacing original movie in cloud storage...";
     const swap: CleanSwap = {
-      original: relPath, target, stage, backup: `${prefix}.gwatch-clean-${swapId}.backup`,
-      originalId: original.info.ID, stagedId: staged.ID,
+      original: relPath, target, stage, backup: `${prefix}.lumex-clean-${swapId}.backup`,
+      originalId: original.info.ID || "", stagedId: staged.ID || "",
       originalSize: original.info.Size, originalModTime: original.info.ModTime,
+      stagedSize: staged.Size, stagedModTime: staged.ModTime,
       meta: { ...verifiedMeta, probedAt: Date.now(), sanitized: { version: 1, mode: "remux", cleanedAt: utcNowIso() } },
     };
     const journal = writeCleanJournal(swap);
@@ -691,7 +743,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     job.filename = finalName;
     job.status = "done";
     job.exitCode = 0;
-    job.log = "Cleaned movie ready on Drive.";
+    job.log = "Cleaned movie ready in cloud storage.";
     showDesktopNotification("Movie Cleaned", `${finalName} is now cleaned and ready for TV/DLNA.`);
   } catch (error) {
     if (!signal.aborted) {
@@ -725,6 +777,8 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
 
   let fileHandle: fs.promises.FileHandle | undefined;
   let localStat: fs.Stats | undefined;
+  let catProc: ChildProcess | undefined;
+  let sourceCloudStat: LibraryRawItem | undefined;
   let input: Parameters<typeof remuxToStaging>[0] | undefined;
   let ownedPath: string | undefined;
   let stagedPath: string | undefined;
@@ -734,7 +788,9 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
 
     job.status = "running";
     job.startedAt = Date.now() / 1000;
-    job.log = item.kind === "copyurl" ? "Connecting..." : "Checking local file...";
+    job.log = item.kind === "copyurl"
+      ? "Connecting..."
+      : (item.kind === "import-cloud" ? `Checking ${item.sourceRemote}...` : "Checking local file...");
     notifyJobsChanged();
 
     if (item.kind === "copyurl") {
@@ -742,6 +798,28 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
       signal.throwIfAborted();
       if (!opened) throw new Error("Download blocked. Use a direct video link with a verified filename and Content-Length.");
       input = opened;
+    } else if (item.kind === "import-cloud") {
+      const srcCheck = await statSourceRemoteFile(item.sourceRemote, item.sourcePath);
+      signal.throwIfAborted();
+      if (srcCheck.status === "missing") throw new Error(`Source file was not found in ${item.sourceRemote}.`);
+      if (srcCheck.status !== "ok" || !srcCheck.info || srcCheck.info.Size <= 0) {
+        throw new Error(srcCheck.error || `Could not inspect source file in ${item.sourceRemote}.`);
+      }
+      sourceCloudStat = srcCheck.info;
+      assertVideoFilename(item.filename);
+      const proc = spawn(rcloneBin, ["cat", `${item.sourceRemote}${item.sourcePath}`], {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        env: createRcloneEnv(),
+      });
+      catProc = proc;
+      proc.stderr?.on("data", () => {});
+      const webBody = Readable.toWeb(proc.stdout!) as unknown as ReadableStream<Uint8Array>;
+      input = {
+        filename: item.filename,
+        body: webBody,
+        contentLength: sourceCloudStat.Size,
+      };
     } else {
       fileHandle = await fs.promises.open(item.localPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
       localStat = await fileHandle.stat();
@@ -760,13 +838,13 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     ownedPath = target;
     job.filename = finalName;
     const existing = await verifyRemoteFile(target);
-    if (existing.status === "ok") throw new Error("A movie with this name already exists on Drive.");
+    if (existing.status === "ok") throw new Error("A movie with this name already exists in cloud storage.");
     if (existing.status !== "missing") throw new Error(existing.error || "Could not check the upload destination.");
 
-    job.log = "Remuxing and uploading to Drive...";
-    const stage = `${prefix}.gwatch-ingest-${crypto.randomUUID()}.partial`;
+    job.log = "Remuxing and uploading to cloud storage...";
+    const stage = `${prefix}.lumex-ingest-${crypto.randomUUID()}.partial`;
     stagedPath = stage;
-    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, localStat?.size);
+    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, localStat?.size ?? sourceCloudStat?.Size);
 
     if (fileHandle) {
       const afterRemux = await fileHandle.stat();
@@ -778,7 +856,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
       fileHandle = undefined;
     }
     const staged = (await verifyRemoteFile(stage)).info;
-    if (!staged?.Size || !staged.ModTime) throw new Error("Could not verify the staged movie on Drive.");
+    if (!staged?.Size || !staged.ModTime) throw new Error("Could not verify the staged movie in cloud storage.");
     signal.throwIfAborted();
     // Once the rename starts, the complete object can become visible even if the request times out.
     publishingJobs.add(jobId);
@@ -792,13 +870,13 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     }
     const remaining = await verifyRemoteFile(stage);
     if (remaining.status === "ok") {
-      throw publishError ?? new Error("A movie with this name already exists on Drive.");
+      throw publishError ?? new Error("A movie with this name already exists in cloud storage.");
     }
-    if (remaining.status !== "missing") throw new Error("Could not confirm Drive published the movie.");
+    if (remaining.status !== "missing") throw new Error("Could not confirm cloud storage published the movie.");
     stagedPath = undefined;
     const published = (await verifyRemoteFile(target)).info;
     if (!published || published.Size !== staged.Size || published.ModTime !== staged.ModTime) {
-      throw publishError ?? new Error("Could not verify the published movie on Drive.");
+      throw publishError ?? new Error("Could not verify the published movie in cloud storage.");
     }
 
     const file = upsertLibraryItem(target, { size: published.Size, modTime: published.ModTime, mimeType: published.MimeType });
@@ -809,10 +887,24 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
 
     if (item.kind === "upload" && item.move && localStat && isSameLocalFile(item.localPath, localStat)) {
       try { fs.unlinkSync(item.localPath); } catch { /* The published movie remains available. */ }
+    } else if (item.kind === "import-cloud" && item.removeSource && sourceCloudStat) {
+      const recheck = await statSourceRemoteFile(item.sourceRemote, item.sourcePath);
+      if (
+        recheck.status === "ok" &&
+        recheck.info &&
+        recheck.info.Size === sourceCloudStat.Size &&
+        recheck.info.ModTime === sourceCloudStat.ModTime
+      ) {
+        try {
+          await execFileAsync(rcloneBin, ["deletefile", `${item.sourceRemote}${item.sourcePath}`], rcloneOptions);
+        } catch {
+          diagnosticLog("app", `Published encrypted copy, but could not remove source ${item.sourceRemote}${item.sourcePath}`);
+        }
+      }
     }
     job.status = "done";
     job.exitCode = 0;
-    job.log = "Movie ready on Drive.";
+    job.log = "Movie ready in cloud storage.";
     showDesktopNotification("Transfer Complete", `${finalName} is now ready in ${REMOTE}`);
   } catch (error) {
     if (!signal.aborted) {
@@ -822,6 +914,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     }
   } finally {
     controller.abort();
+    if (catProc) terminateChildProcess(catProc);
     if (input && "body" in input && !input.body.locked) void input.body.cancel().catch(() => {});
     await fileHandle?.close().catch(() => {});
     await cleanupStagedRemoteFile(rcloneBin, stagedPath);
@@ -900,7 +993,7 @@ export async function cancelJob(
   }
 
   if (publishingJobs.has(cleanId)) {
-    return { ok: false, error: "The complete movie is being published to Drive." };
+    return { ok: false, error: "The complete movie is being published to cloud storage." };
   }
 
   const wasRunning = job.status !== "queued";

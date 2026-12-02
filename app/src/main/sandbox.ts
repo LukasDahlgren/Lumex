@@ -74,7 +74,7 @@ export function createShortSocketDir(prefix = "gw-"): string {
   return dir;
 }
 
-export function createSandboxTempDir(prefix = "gwatch-sandbox-"): string {
+export function createSandboxTempDir(prefix = "lumex-sandbox-"): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
   return dir;
@@ -87,7 +87,7 @@ export interface SanitizedEnvOptions {
 }
 
 /**
- * Build a minimal environment from scratch so parent secrets (GWATCH_SYNC_TOKEN,
+ * Build a minimal environment from scratch so parent secrets (LUMEX_SYNC_TOKEN,
  * RCLONE_*, AWS_*, TMDB_API_KEY, etc.) are never inherited by untrusted media children.
  */
 export function createSanitizedEnv(options: SanitizedEnvOptions = {}): NodeJS.ProcessEnv {

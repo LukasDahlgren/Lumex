@@ -16,13 +16,15 @@ import {
   JobStats,
   LibraryCacheFile,
   LibraryRawItem,
+  SourceRemoteFile,
   SpaceInfo,
 } from "../shared/types";
 import {
-  DEFAULT_PLAYBACK_CACHE_GIB,
   DRIVE_REMOTE,
   REMOTE,
+  REMOTE_NAME,
   STREAM_IDLE_GRACE_MS,
+  VIDEO_EXTS,
   buildVfsPlaybackArgs,
   createRcloneEnv,
   encodeRemotePath,
@@ -31,7 +33,6 @@ import {
   getResolvedBins,
   isDevPlayback,
   isDirectPlayback,
-  usesPlaybackDiskCache,
   utcNowIso,
 } from "./config";
 import {
@@ -107,11 +108,11 @@ function safeRcloneEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
     if (value === undefined) continue;
     const upper = key.toUpperCase();
     if (
-      upper === "GWATCH_SYNC_TOKEN" ||
-      upper === "GWATCH_GH_TOKEN" ||
+      upper === "LUMEX_SYNC_TOKEN" ||
+      upper === "LUMEX_GH_TOKEN" ||
       upper === "GH_TOKEN" ||
       upper === "TMDB_API_KEY" ||
-      upper.startsWith("GWATCH_")
+      upper.startsWith("LUMEX_")
     ) {
       continue;
     }
@@ -319,8 +320,8 @@ function playbackBackoffError(): string | undefined {
   const now = Date.now();
   if (!playbackBackoff || now >= playbackBackoff.until) return undefined;
   const reason = playbackBackoff.reason === "drive-quota"
-    ? "Google Drive refused a media download because its quota was exceeded."
-    : "Google Drive limited media requests.";
+    ? "Your cloud storage provider refused a media download because its quota was exceeded."
+    : "Your cloud storage provider limited media requests.";
   const minutes = Math.ceil((playbackBackoff.until - now) / 60_000);
   return `${reason} Try playback again in ${minutes} minute${minutes === 1 ? "" : "s"}.`;
 }
@@ -668,10 +669,10 @@ export async function ensureStreamServer(
       }
 
       const useVfs = !isDirectPlayback();
-      const cacheLimitGiB = useVfs && process.platform === "win32" ? getPlaybackCacheLimitGiB() : DEFAULT_PLAYBACK_CACHE_GIB;
-      const cacheDir = useVfs && usesPlaybackDiskCache() && cacheLimitGiB > 0 ? getPlaybackCacheDir() : undefined;
+      const cacheLimitGiB = useVfs ? getPlaybackCacheLimitGiB() : 0;
+      const cacheDir = cacheLimitGiB > 0 ? getPlaybackCacheDir() : undefined;
       if (cacheDir) {
-        const usesCustomDevCacheDir = isDevPlayback() && Boolean(process.env.GWATCH_DEV_CACHE_DIR?.trim());
+        const usesCustomDevCacheDir = isDevPlayback() && Boolean(process.env.LUMEX_DEV_CACHE_DIR?.trim());
         if (process.platform !== "win32") {
           fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
           fs.chmodSync(cacheDir, 0o700);
@@ -690,7 +691,7 @@ export async function ensureStreamServer(
       }
       startup.signal.throwIfAborted();
       const rcdAddr = `127.0.0.1:${rcdPort}`;
-      const rcUser = "gwatch";
+      const rcUser = "lumex";
       const rcPass = crypto.randomBytes(24).toString("hex");
       const rcAuthHeader = `Basic ${Buffer.from(`${rcUser}:${rcPass}`).toString("base64")}`;
 
@@ -948,14 +949,26 @@ export function stopStreamIdleWatchdog(): void {
   idleWatchdogTicking = false;
 }
 
+function getAboutRemote(): string {
+  return process.env.GMOVIE_DRIVE_REMOTE ? DRIVE_REMOTE : REMOTE;
+}
+
+function isAboutUnsupported(errText: string): boolean {
+  return /doesn't support about|does not support about|not implemented/i.test(errText);
+}
+
 export async function fetchDriveSpace(): Promise<SpaceInfo> {
   const rcloneBin = requireRcloneBin();
-  const res = await runProcess(rcloneBin, ["about", DRIVE_REMOTE, "--json"], 15_000);
+  const res = await runProcess(rcloneBin, ["about", getAboutRemote(), "--json"], 15_000);
   if (res.timedOut) {
-    throw new Error("Timed out fetching Google Drive storage usage");
+    throw new Error("Timed out fetching cloud storage usage");
   }
   if (res.code !== 0) {
     const errText = (res.stderr || res.stdout || "").trim();
+    if (isAboutUnsupported(errText)) {
+      setCachedSpace({});
+      return {};
+    }
     throw new Error(errText || `rclone about failed (exit code ${res.code})`);
   }
   const parsed = JSON.parse(res.stdout || "{}") as unknown;
@@ -984,7 +997,7 @@ async function readLibraryFromDrive(): Promise<LibraryCacheFile> {
     120_000
   );
   if (res.timedOut) {
-    throw new Error("Timed out syncing library from Google Drive");
+    throw new Error("Timed out syncing library from cloud storage");
   }
   if (res.code !== 0) {
     const errText = (res.stderr || res.stdout || "").trim();
@@ -1002,7 +1015,7 @@ async function readLibraryFromDrive(): Promise<LibraryCacheFile> {
 
   let space: SpaceInfo | null = null;
   try {
-    const spRes = await runProcess(rcloneBin, ["about", DRIVE_REMOTE, "--json"], 15_000);
+    const spRes = await runProcess(rcloneBin, ["about", getAboutRemote(), "--json"], 15_000);
     if (!spRes.timedOut && spRes.code === 0 && spRes.stdout.trim()) {
       const parsedSp = JSON.parse(spRes.stdout) as unknown;
       if (parsedSp && typeof parsedSp === "object" && !Array.isArray(parsedSp)) {
@@ -1037,7 +1050,7 @@ export async function verifyRemoteFile(relPath: string): Promise<VerifyRemoteFil
   }
 
   if (res.timedOut) {
-    return { status: "error", info: null, error: "Timed out checking Google Drive" };
+    return { status: "error", info: null, error: "Timed out checking cloud storage" };
   }
 
   if (res.code === 0 && res.stdout.trim()) {
@@ -1058,7 +1071,7 @@ export async function verifyRemoteFile(relPath: string): Promise<VerifyRemoteFil
       return {
         status: "missing",
         info: null,
-        error: "File not found on Google Drive â€” it may have been moved or deleted.",
+        error: "File not found in cloud storage — it may have been moved or deleted.",
       };
     } catch (err) {
       return {
@@ -1075,7 +1088,7 @@ export async function verifyRemoteFile(relPath: string): Promise<VerifyRemoteFil
     return {
       status: "missing",
       info: null,
-      error: "File not found on Google Drive â€” it may have been moved or deleted.",
+      error: "File not found in cloud storage — it may have been moved or deleted.",
     };
   }
 
@@ -1152,7 +1165,7 @@ export async function renameRemoteMovie(
   }
 
   if (res.timedOut) {
-    return { ok: false, error: "Timed out renaming file on Google Drive" };
+    return { ok: false, error: "Timed out renaming file in cloud storage" };
   }
   if (res.code !== 0) {
     const errMsg = (res.stderr || res.stdout || "rclone moveto failed").trim();
@@ -1200,7 +1213,7 @@ export async function deleteRemoteMovie(
   }
 
   if (res.timedOut) {
-    return { ok: false, alreadyMissing: false, error: "Timed out deleting file on Google Drive" };
+    return { ok: false, alreadyMissing: false, error: "Timed out deleting file from cloud storage" };
   }
 
   let alreadyMissing = false;
@@ -1337,4 +1350,153 @@ export async function fetchRcStats(
     elapsed,
     exact: true,
   };
+}
+
+export function normalizeSourceRemote(raw: string): string | null {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return null;
+  const withColon = trimmed.endsWith(":") ? trimmed : `${trimmed}:`;
+  if (!/^[A-Za-z0-9_.-]+:$/.test(withColon)) return null;
+  if (withColon.toLowerCase() === REMOTE.toLowerCase()) return null;
+  return withColon;
+}
+
+async function getCryptWrappedTarget(rcloneBin: string): Promise<{ remote: string; prefix: string } | null> {
+  try {
+    const res = await runProcess(rcloneBin, ["config", "show", REMOTE_NAME], 10_000);
+    if (res.timedOut || res.code !== 0) return null;
+    const match = /^\s*remote\s*=\s*(.+)$/m.exec(res.stdout);
+    if (!match) return null;
+    const raw = match[1].trim();
+    const colon = raw.indexOf(":");
+    if (colon <= 0) return null;
+    const remote = `${raw.slice(0, colon + 1)}`;
+    const prefix = raw.slice(colon + 1).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    return { remote: remote.toLowerCase(), prefix: prefix.toLowerCase() };
+  } catch {
+    return null;
+  }
+}
+
+export async function listSourceRemotes(): Promise<string[]> {
+  const rcloneBin = requireRcloneBin();
+  const res = await runProcess(rcloneBin, ["listremotes"], 15_000);
+  if (res.timedOut) throw new Error("Timed out listing rclone remotes");
+  if (res.code !== 0) {
+    const errText = (res.stderr || res.stdout || "").trim();
+    throw new Error(errText || `rclone listremotes failed (exit code ${res.code})`);
+  }
+  const remotes: string[] = [];
+  for (const line of (res.stdout || "").split(/\r?\n/)) {
+    const normalized = normalizeSourceRemote(line);
+    if (normalized) remotes.push(normalized);
+  }
+  return remotes;
+}
+
+export async function listSourceRemoteVideos(
+  sourceRemote: string,
+  subpath = ""
+): Promise<SourceRemoteFile[]> {
+  const remote = normalizeSourceRemote(sourceRemote);
+  if (!remote) throw new Error("Invalid source cloud remote");
+  const cleanSub = String(subpath || "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (cleanSub.includes("\0") || cleanSub.split("/").includes("..")) {
+    throw new Error("Invalid source folder path");
+  }
+  const rcloneBin = requireRcloneBin();
+  const target = cleanSub ? `${remote}${cleanSub}` : remote;
+  const [res, cryptTarget] = await Promise.all([
+    runProcess(rcloneBin, ["lsjson", "-R", "--files-only", "--fast-list", target], 120_000),
+    getCryptWrappedTarget(rcloneBin),
+  ]);
+  if (res.timedOut) throw new Error(`Timed out scanning ${target}`);
+  if (res.code !== 0) {
+    const errText = (res.stderr || res.stdout || "").trim();
+    throw new Error(errText || `rclone lsjson failed (exit code ${res.code})`);
+  }
+  const rawItems = JSON.parse(res.stdout || "[]") as unknown;
+  if (!Array.isArray(rawItems)) return [];
+
+  const skipPrefix =
+    cryptTarget && cryptTarget.remote === remote.toLowerCase() && cryptTarget.prefix
+      ? `${cryptTarget.prefix}/`
+      : null;
+
+  const files: SourceRemoteFile[] = [];
+  for (const raw of rawItems) {
+    const norm = normalizeLibraryItem(raw);
+    if (!norm || norm.Size <= 0) continue;
+    const fullPath = cleanSub ? `${cleanSub}/${norm.Path}` : norm.Path;
+    if (skipPrefix && (fullPath.toLowerCase() === cryptTarget!.prefix || fullPath.toLowerCase().startsWith(skipPrefix))) {
+      continue;
+    }
+    const base = fullPath.includes("/") ? fullPath.slice(fullPath.lastIndexOf("/") + 1) : fullPath;
+    if (base.startsWith(".")) continue;
+    const dot = base.lastIndexOf(".");
+    const ext = dot >= 0 ? base.slice(dot).toLowerCase() : "";
+    if (!VIDEO_EXTS.has(ext)) continue;
+    files.push({
+      path: fullPath,
+      name: base,
+      size: norm.Size,
+      modTime: norm.ModTime,
+    });
+  }
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  return files;
+}
+
+export async function statSourceRemoteFile(
+  sourceRemote: string,
+  relPath: string
+): Promise<VerifyRemoteFileResult> {
+  const remote = normalizeSourceRemote(sourceRemote);
+  if (!remote) return { status: "error", info: null, error: "Invalid source cloud remote" };
+  const cleanPath = String(relPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!cleanPath || cleanPath.includes("\0") || cleanPath.split("/").includes("..")) {
+    return { status: "error", info: null, error: "Invalid source file path" };
+  }
+  const rcloneBin = getResolvedBins().rclone;
+  if (!rcloneBin) return { status: "error", info: null, error: "rclone was not found" };
+
+  let res: ExecResult;
+  try {
+    res = await runProcess(rcloneBin, ["lsjson", "--stat", `${remote}${cleanPath}`], 25_000);
+  } catch (err) {
+    return { status: "error", info: null, error: err instanceof Error ? err.message : String(err) };
+  }
+  if (res.timedOut) return { status: "error", info: null, error: `Timed out checking ${remote}` };
+  if (res.code === 0 && res.stdout.trim()) {
+    try {
+      const info = JSON.parse(res.stdout) as Record<string, unknown>;
+      if (info && typeof info === "object" && !info.IsDir) {
+        const parsedSize = Number.parseInt(String(info.Size ?? 0), 10);
+        return {
+          status: "ok",
+          info: {
+            ...(typeof info.ID === "string" && info.ID ? { ID: info.ID } : {}),
+            Path: cleanPath,
+            Name: cleanPath.includes("/") ? cleanPath.slice(cleanPath.lastIndexOf("/") + 1) : cleanPath,
+            Size: Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0,
+            ModTime: String(info.ModTime ?? ""),
+            MimeType: String(info.MimeType ?? ""),
+          },
+          error: null,
+        };
+      }
+      return { status: "missing", info: null, error: "Source file was not found." };
+    } catch (err) {
+      return {
+        status: "error",
+        info: null,
+        error: `Unexpected rclone output: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+  const errText = (res.stderr || res.stdout || "").trim();
+  if (isNotFoundError(res.code, errText.toLowerCase())) {
+    return { status: "missing", info: null, error: "Source file was not found." };
+  }
+  return { status: "error", info: null, error: errText || `rclone check failed (exit code ${res.code})` };
 }

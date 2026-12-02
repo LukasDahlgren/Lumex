@@ -3,7 +3,7 @@ param([switch]$WithTest)
 $ErrorActionPreference = 'Stop'
 $appRoot = Split-Path -Parent $PSScriptRoot
 $resources = Join-Path $appRoot 'resources-bin'
-$output = Join-Path $resources 'GWatchMediaSandbox.exe'
+$output = Join-Path $resources 'LumexMediaSandbox.exe'
 New-Item -ItemType Directory -Force -Path $resources | Out-Null
 
 $compiler = Get-Command g++.exe -CommandType Application -All -ErrorAction SilentlyContinue |
@@ -35,7 +35,7 @@ function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [sw
             $env:Path = $originalPath
         }
     } else {
-        $obj = Join-Path $env:TEMP ('gwatch-sandbox-' + [Guid]::NewGuid() + '.obj')
+        $obj = Join-Path $env:TEMP ('lumex-sandbox-' + [Guid]::NewGuid() + '.obj')
         try {
             $linkArgs = ($Libraries | ForEach-Object { "$_.lib" }) -join ' '
             $kind = if ($Dll) { '/LD' } else { '' }
@@ -53,12 +53,12 @@ function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [sw
 }
 
 Build-NativeExecutable (Join-Path $appRoot 'native/windows/media-sandbox.cpp') $output @('userenv', 'advapi32')
-Build-NativeExecutable (Join-Path $appRoot 'native/windows/mpv-stream.cpp') (Join-Path $resources 'GWatchMpvStream.dll') @('shell32') -Dll
-if ((& $output --version) -ne 'GWatch media sandbox 1' -or $LASTEXITCODE -ne 0) {
+Build-NativeExecutable (Join-Path $appRoot 'native/windows/mpv-stream.cpp') (Join-Path $resources 'LumexMpvStream.dll') @('shell32') -Dll
+if ((& $output --version) -ne 'Lumex media sandbox 1' -or $LASTEXITCODE -ne 0) {
     throw 'Windows media sandbox verification failed.'
 }
 if ($WithTest) {
     $testDir = Join-Path $appRoot 'release-native'
     New-Item -ItemType Directory -Force -Path $testDir | Out-Null
-    Build-NativeExecutable (Join-Path $appRoot 'native/windows/sandbox-check.cpp') (Join-Path $testDir 'GWatchSandboxCheck.exe') @('ws2_32', 'advapi32')
+    Build-NativeExecutable (Join-Path $appRoot 'native/windows/sandbox-check.cpp') (Join-Path $testDir 'LumexSandboxCheck.exe') @('ws2_32', 'advapi32')
 }

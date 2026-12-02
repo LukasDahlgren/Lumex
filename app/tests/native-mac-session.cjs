@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const Module = require('node:module');
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, '../dist');
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, '../dist');
 
 function loadModule(overrides = {}) {
   const filename = path.join(dist, 'main/native-mac-player.js');
@@ -37,7 +37,7 @@ test('native is the Electron macOS default; Windows and explicit external mode s
       ...process,
       platform,
       versions: electron ? { electron: '35' } : {},
-      env: external ? { GWATCH_EXTERNAL_PLAYER: '1' } : {},
+      env: external ? { LUMEX_EXTERNAL_PLAYER: '1' } : {},
     },
   }).usesNativeMacPlayer();
   assert.equal(check('darwin'), true);
@@ -60,17 +60,17 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
   let clientSocket = null;
   let fakeProc = null;
 
-  const prevSecret = process.env.GWATCH_SYNC_TOKEN;
-  process.env.GWATCH_SYNC_TOKEN = 'super-secret-sync-token';
+  const prevSecret = process.env.LUMEX_SYNC_TOKEN;
+  process.env.LUMEX_SYNC_TOKEN = 'super-secret-sync-token';
   t.after(() => {
-    if (prevSecret === undefined) delete process.env.GWATCH_SYNC_TOKEN;
-    else process.env.GWATCH_SYNC_TOKEN = prevSecret;
+    if (prevSecret === undefined) delete process.env.LUMEX_SYNC_TOKEN;
+    else process.env.LUMEX_SYNC_TOKEN = prevSecret;
     clientSocket?.destroy();
   });
 
   const mod = loadModule({
-    dirname: '/Applications/GWatch.app/Contents/Resources/app.asar/dist/main',
-    filename: '/Applications/GWatch.app/Contents/Resources/app.asar/dist/main/native-mac-player.js',
+    dirname: '/Applications/Lumex.app/Contents/Resources/app.asar/dist/main',
+    filename: '/Applications/Lumex.app/Contents/Resources/app.asar/dist/main/native-mac-player.js',
     process: { ...process, platform: 'darwin', versions: { electron: '35' }, env: { ...process.env } },
     mocks: {
       './sandbox': require(path.join(dist, 'main/sandbox.js')),
@@ -118,7 +118,7 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
     },
   });
 
-  assert.equal(mod.nativeMacPlayerPath(), '/Applications/GWatch.app/Contents/Resources/app.asar.unpacked/assets/mac-native/GWatchPlayerHelper');
+  assert.equal(mod.nativeMacPlayerPath(), '/Applications/Lumex.app/Contents/Resources/app.asar.unpacked/assets/mac-native/LumexPlayerHelper');
   const session = new mod.NativePlayerSession(socketPath, 'http://127.0.0.1:41234/stream/tok/movie.mp4', 'Movie', 12.5);
   t.after(() => session.kill());
   await new Promise((resolve) => session.once('spawn', resolve));
@@ -131,9 +131,9 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
     assert.equal(spawned[0].args[0], '-p');
     assert.match(spawned[0].args[1], /\(deny default\)/);
     assert.match(spawned[0].args[1], /\(remote tcp "localhost:41234"\)/);
-    assert.equal(spawned[0].args[2], '/Applications/GWatch.app/Contents/Resources/app.asar.unpacked/assets/mac-native/GWatchPlayerHelper');
+    assert.equal(spawned[0].args[2], '/Applications/Lumex.app/Contents/Resources/app.asar.unpacked/assets/mac-native/LumexPlayerHelper');
   }
-  assert.equal(spawned[0].options.env.GWATCH_SYNC_TOKEN, undefined, 'parent secrets must be stripped');
+  assert.equal(spawned[0].options.env.LUMEX_SYNC_TOKEN, undefined, 'parent secrets must be stripped');
   assert.ok(!spawned[0].args.some((a) => a.includes('/stream/tok/')), 'stream token must not leak into argv');
 
   await session.focus();

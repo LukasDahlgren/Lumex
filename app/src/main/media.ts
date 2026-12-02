@@ -231,7 +231,7 @@ async function httpGetJson(
 ): Promise<Record<string, unknown>> {
   const resp = await fetch(url, {
     headers: {
-      "User-Agent": "Mozilla/5.0 (compatible; gwatch/1.0)",
+      "User-Agent": "Mozilla/5.0 (compatible; lumex/1.0)",
       Accept: "application/json",
       ...headers,
     },

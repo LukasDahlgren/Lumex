@@ -34,39 +34,39 @@ function run(cmd, cmdArgs, extraEnv = {}) {
   }
 }
 
-function isGWatchRunning() {
-  return spawnSync("pgrep", ["-x", "GWatch"], { stdio: "ignore" }).status === 0;
+function isLumexRunning() {
+  return spawnSync("pgrep", ["-x", "Lumex"], { stdio: "ignore" }).status === 0;
 }
 
 function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function stopRunningGWatch() {
-  if (!isGWatchRunning()) return;
-  console.log("[update:mac] Quitting running GWatch...");
-  spawnSync("osascript", ["-e", 'tell application "GWatch" to quit'], { stdio: "ignore" });
+function stopRunningLumex() {
+  if (!isLumexRunning()) return;
+  console.log("[update:mac] Quitting running Lumex...");
+  spawnSync("osascript", ["-e", 'tell application "Lumex" to quit'], { stdio: "ignore" });
 
   const gracefulDeadline = Date.now() + 3000;
   while (Date.now() < gracefulDeadline) {
-    if (!isGWatchRunning()) return;
+    if (!isLumexRunning()) return;
     sleepMs(150);
   }
 
-  spawnSync("pkill", ["-x", "GWatch"], { stdio: "ignore" });
+  spawnSync("pkill", ["-x", "Lumex"], { stdio: "ignore" });
   const termDeadline = Date.now() + 2000;
   while (Date.now() < termDeadline) {
-    if (!isGWatchRunning()) return;
+    if (!isLumexRunning()) return;
     sleepMs(150);
   }
 
-  if (isGWatchRunning()) {
-    spawnSync("pkill", ["-9", "-x", "GWatch"], { stdio: "ignore" });
+  if (isLumexRunning()) {
+    spawnSync("pkill", ["-9", "-x", "Lumex"], { stdio: "ignore" });
     sleepMs(300);
   }
 }
 
-console.log("[update:mac] Cleaning old builds, typechecking, and building GWatch.app...");
+console.log("[update:mac] Cleaning old builds, typechecking, and building Lumex.app...");
 run("npm", ["run", "clean"]);
 if (!skipTypecheck) {
   run("npm", ["run", "typecheck"]);
@@ -83,7 +83,7 @@ const macDirs = existsSync(releaseDir)
 
 let builtApp = null;
 for (const dir of macDirs) {
-  const candidate = path.join(releaseDir, dir, "GWatch.app");
+  const candidate = path.join(releaseDir, dir, "Lumex.app");
   if (existsSync(candidate)) {
     builtApp = candidate;
     break;
@@ -91,27 +91,27 @@ for (const dir of macDirs) {
 }
 
 if (!builtApp) {
-  console.error("[update:mac] Could not find GWatch.app in app/release/");
+  console.error("[update:mac] Could not find Lumex.app in app/release/");
   process.exit(1);
 }
 
-stopRunningGWatch();
+stopRunningLumex();
 
 const targetDir = existsSync("/Applications") ? "/Applications" : path.join(os.homedir(), "Applications");
-const targetApp = path.join(targetDir, "GWatch.app");
+const targetApp = path.join(targetDir, "Lumex.app");
 
 console.log(`[update:mac] Replacing ${targetApp}...`);
 run("rm", ["-rf", targetApp]);
 run("ditto", [builtApp, targetApp]);
 
-// Remove stale ~/Applications/GWatch.app wrapper if we installed into /Applications
-const homeApp = path.join(os.homedir(), "Applications", "GWatch.app");
+// Remove stale ~/Applications/Lumex.app wrapper if we installed into /Applications
+const homeApp = path.join(os.homedir(), "Applications", "Lumex.app");
 if (targetApp !== homeApp && existsSync(homeApp)) {
   spawnSync("rm", ["-rf", homeApp], { stdio: "ignore" });
 }
 
 if (!noLaunch) {
-  console.log("[update:mac] Launching GWatch...");
+  console.log("[update:mac] Launching Lumex...");
   spawnSync("open", [targetApp], { stdio: "ignore" });
 }
 

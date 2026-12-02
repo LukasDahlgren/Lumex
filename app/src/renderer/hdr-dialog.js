@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const bridge = window.gwatch;
+  const bridge = window.lumex;
   if (!bridge?.onHdrPrompt) return;
   const dialog = document.getElementById("hdrDialog");
   const actions = document.getElementById("hdrActions");

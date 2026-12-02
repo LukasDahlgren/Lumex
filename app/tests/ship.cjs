@@ -18,7 +18,7 @@ function run(command, args, cwd) {
 
 for (const resume of [false, true]) {
   test(resume ? "ship resumes a bumped version without bumping again" : "ship preserves commit and tag messages with spaces", (t) => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch ship test "));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex ship test "));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const repo = path.join(root, "repo with spaces");
     const app = path.join(repo, "app");
@@ -52,7 +52,7 @@ for (const resume of [false, true]) {
 
     assert.equal(JSON.parse(fs.readFileSync(path.join(app, "package.json"))).version, "1.0.3");
     assert.equal(run("git", ["log", "-1", "--format=%s"], repo), "chore: release v1.0.3");
-    assert.equal(run("git", ["for-each-ref", "--format=%(contents:subject)", "refs/tags/v1.0.3"], repo), "GWatch Desktop v1.0.3");
+    assert.equal(run("git", ["for-each-ref", "--format=%(contents:subject)", "refs/tags/v1.0.3"], repo), "Lumex Desktop v1.0.3");
     assert.equal(run("git", ["--git-dir", origin, "rev-parse", "refs/heads/main"], root), run("git", ["rev-parse", "HEAD"], repo));
     assert.equal(run("git", ["--git-dir", origin, "tag", "--list"], root), "v1.0.3");
   });

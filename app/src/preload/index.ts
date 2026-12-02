@@ -6,105 +6,110 @@ import type {
   DlnaSettings,
   DlnaStartOptions,
   DlnaState,
-  GWatchBridge,
+  ImportCloudRequest,
+  LumexBridge,
   HdrPrompt,
   RenameRequest,
   UpdateState,
   UploadFilesRequest,
 } from "../shared/types";
 
-const api: GWatchBridge = {
-  windowAction: (action) => ipcRenderer.invoke("gwatch:windowAction", action),
+const api: LumexBridge = {
+  windowAction: (action) => ipcRenderer.invoke("lumex:windowAction", action),
   onWindowFullscreen: (cb) => {
     const handler = (_event: IpcRendererEvent, fullscreen: boolean) => cb(fullscreen);
-    ipcRenderer.on("gwatch:window-fullscreen", handler);
-    return () => ipcRenderer.removeListener("gwatch:window-fullscreen", handler);
+    ipcRenderer.on("lumex:window-fullscreen", handler);
+    return () => ipcRenderer.removeListener("lumex:window-fullscreen", handler);
   },
-  getDlnaState: () => ipcRenderer.invoke("gwatch:getDlnaState"),
+  getDlnaState: () => ipcRenderer.invoke("lumex:getDlnaState"),
   setDlnaRunning: (running: boolean, options?: string | DlnaStartOptions) =>
-    ipcRenderer.invoke("gwatch:setDlnaRunning", running, options),
+    ipcRenderer.invoke("lumex:setDlnaRunning", running, options),
   onDlnaState: (cb) => {
     const handler = (_event: IpcRendererEvent, state: DlnaState) => cb(state);
-    ipcRenderer.on("gwatch:dlna-state", handler);
-    return () => ipcRenderer.removeListener("gwatch:dlna-state", handler);
+    ipcRenderer.on("lumex:dlna-state", handler);
+    return () => ipcRenderer.removeListener("lumex:dlna-state", handler);
   },
-  getDlnaSettings: () => ipcRenderer.invoke("gwatch:getDlnaSettings"),
-  getPlaybackCacheLimitGiB: () => ipcRenderer.invoke("gwatch:getPlaybackCacheLimitGiB"),
-  setPlaybackCacheLimitGiB: (limitGiB) => ipcRenderer.invoke("gwatch:setPlaybackCacheLimitGiB", limitGiB),
+  getDlnaSettings: () => ipcRenderer.invoke("lumex:getDlnaSettings"),
+  getPlaybackCacheLimitGiB: () => ipcRenderer.invoke("lumex:getPlaybackCacheLimitGiB"),
+  setPlaybackCacheLimitGiB: (limitGiB) => ipcRenderer.invoke("lumex:setPlaybackCacheLimitGiB", limitGiB),
   updateDlnaSettings: (patch: Partial<DlnaSettings>) =>
-    ipcRenderer.invoke("gwatch:updateDlnaSettings", patch),
+    ipcRenderer.invoke("lumex:updateDlnaSettings", patch),
   respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision, label?: string) =>
-    ipcRenderer.invoke("gwatch:respondDlnaDevice", ip, decision, label),
-  setMovieWatched: (path, watched) => ipcRenderer.invoke("gwatch:setMovieWatched", path, watched),
-  resetMovieProgress: (path) => ipcRenderer.invoke("gwatch:resetMovieProgress", path),
-  createFolder: (name) => ipcRenderer.invoke("gwatch:createFolder", name),
-  renameFolder: (id, name) => ipcRenderer.invoke("gwatch:renameFolder", id, name),
-  deleteFolder: (id) => ipcRenderer.invoke("gwatch:deleteFolder", id),
-  setFolderMembership: (id, path, included) => ipcRenderer.invoke("gwatch:setFolderMembership", id, path, included),
+    ipcRenderer.invoke("lumex:respondDlnaDevice", ip, decision, label),
+  setMovieWatched: (path, watched) => ipcRenderer.invoke("lumex:setMovieWatched", path, watched),
+  resetMovieProgress: (path) => ipcRenderer.invoke("lumex:resetMovieProgress", path),
+  createFolder: (name) => ipcRenderer.invoke("lumex:createFolder", name),
+  renameFolder: (id, name) => ipcRenderer.invoke("lumex:renameFolder", id, name),
+  deleteFolder: (id) => ipcRenderer.invoke("lumex:deleteFolder", id),
+  setFolderMembership: (id, path, included) => ipcRenderer.invoke("lumex:setFolderMembership", id, path, included),
   onHdrPrompt: (cb) => {
     const handler = (_event: IpcRendererEvent, prompt: HdrPrompt) => cb(prompt);
-    ipcRenderer.on("gwatch:hdr-prompt", handler);
-    return () => ipcRenderer.removeListener("gwatch:hdr-prompt", handler);
+    ipcRenderer.on("lumex:hdr-prompt", handler);
+    return () => ipcRenderer.removeListener("lumex:hdr-prompt", handler);
   },
-  respondHdrPrompt: (id, choice) => ipcRenderer.send("gwatch:hdr-prompt-response", id, choice),
-  getPreferences: () => ipcRenderer.invoke("gwatch:getPreferences"),
-  setPreferences: (patch, seed) => ipcRenderer.invoke("gwatch:setPreferences", patch, seed),
-  getCloudState: () => ipcRenderer.invoke("gwatch:getCloudState"),
-  syncNow: () => ipcRenderer.invoke("gwatch:syncNow"),
+  respondHdrPrompt: (id, choice) => ipcRenderer.send("lumex:hdr-prompt-response", id, choice),
+  getPreferences: () => ipcRenderer.invoke("lumex:getPreferences"),
+  setPreferences: (patch, seed) => ipcRenderer.invoke("lumex:setPreferences", patch, seed),
+  getCloudState: () => ipcRenderer.invoke("lumex:getCloudState"),
+  syncNow: () => ipcRenderer.invoke("lumex:syncNow"),
   onCloudState: (cb) => {
     const handler = () => cb();
-    ipcRenderer.on("gwatch:cloud-state", handler);
-    return () => ipcRenderer.removeListener("gwatch:cloud-state", handler);
+    ipcRenderer.on("lumex:cloud-state", handler);
+    return () => ipcRenderer.removeListener("lumex:cloud-state", handler);
   },
-  getAppInfo: () => ipcRenderer.invoke("gwatch:getAppInfo"),
+  getAppInfo: () => ipcRenderer.invoke("lumex:getAppInfo"),
   onTitlebarHover: (cb) => {
     const handler = (_event: IpcRendererEvent, hovered: boolean) => cb(hovered);
-    ipcRenderer.on("gwatch:titlebar-hover", handler);
-    return () => ipcRenderer.removeListener("gwatch:titlebar-hover", handler);
+    ipcRenderer.on("lumex:titlebar-hover", handler);
+    return () => ipcRenderer.removeListener("lumex:titlebar-hover", handler);
   },
-  getLibrary: () => ipcRenderer.invoke("gwatch:getLibrary"),
-  syncDrive: () => ipcRenderer.invoke("gwatch:syncDrive"),
-  getMeta: () => ipcRenderer.invoke("gwatch:getMeta"),
-  getPosters: () => ipcRenderer.invoke("gwatch:getPosters"),
+  getLibrary: () => ipcRenderer.invoke("lumex:getLibrary"),
+  syncDrive: () => ipcRenderer.invoke("lumex:syncDrive"),
+  getMeta: () => ipcRenderer.invoke("lumex:getMeta"),
+  getPosters: () => ipcRenderer.invoke("lumex:getPosters"),
   searchPosters: (query: string, year?: string) =>
-    ipcRenderer.invoke("gwatch:searchPosters", query, year),
-  getSpace: (refresh?: boolean) => ipcRenderer.invoke("gwatch:getSpace", Boolean(refresh)),
-  getJobs: () => ipcRenderer.invoke("gwatch:getJobs"),
-  getDriveActivity: () => ipcRenderer.invoke("gwatch:getDriveActivity"),
-  getActivePlayback: () => ipcRenderer.invoke("gwatch:getActivePlayback"),
-  controlPlayback: (id, action, positionSec) => ipcRenderer.invoke("gwatch:controlPlayback", id, action, positionSec),
+    ipcRenderer.invoke("lumex:searchPosters", query, year),
+  getSpace: (refresh?: boolean) => ipcRenderer.invoke("lumex:getSpace", Boolean(refresh)),
+  getJobs: () => ipcRenderer.invoke("lumex:getJobs"),
+  getDriveActivity: () => ipcRenderer.invoke("lumex:getDriveActivity"),
+  getActivePlayback: () => ipcRenderer.invoke("lumex:getActivePlayback"),
+  controlPlayback: (id, action, positionSec) => ipcRenderer.invoke("lumex:controlPlayback", id, action, positionSec),
   onPlaybackOpening: (cb: (path: string) => void) => {
     const handler = (_event: IpcRendererEvent, relPath: string) => cb(relPath);
-    ipcRenderer.on("gwatch:playback-opening", handler);
-    return () => ipcRenderer.removeListener("gwatch:playback-opening", handler);
+    ipcRenderer.on("lumex:playback-opening", handler);
+    return () => ipcRenderer.removeListener("lumex:playback-opening", handler);
   },
-  playMovie: (relPath: string) => ipcRenderer.invoke("gwatch:playMovie", relPath),
-  ensureStream: (relPath?: string) => ipcRenderer.invoke("gwatch:ensureStream", relPath),
-  removeFromCache: (relPath: string) => ipcRenderer.invoke("gwatch:removeFromCache", relPath),
+  playMovie: (relPath: string) => ipcRenderer.invoke("lumex:playMovie", relPath),
+  ensureStream: (relPath?: string) => ipcRenderer.invoke("lumex:ensureStream", relPath),
+  removeFromCache: (relPath: string) => ipcRenderer.invoke("lumex:removeFromCache", relPath),
   archiveMovie: (relPath: string, archived: boolean) =>
-    ipcRenderer.invoke("gwatch:archiveMovie", relPath, archived),
+    ipcRenderer.invoke("lumex:archiveMovie", relPath, archived),
   deleteMovie: (relPath: string, permanent?: boolean) =>
-    ipcRenderer.invoke("gwatch:deleteMovie", relPath, Boolean(permanent)),
-  cleanMovie: (relPath: string) => ipcRenderer.invoke("gwatch:cleanMovie", relPath),
-  copyUrl: (req: CopyUrlRequest) => ipcRenderer.invoke("gwatch:copyUrl", req),
-  uploadFiles: (req: UploadFilesRequest) => ipcRenderer.invoke("gwatch:uploadFiles", req),
-  pickFilesToUpload: () => ipcRenderer.invoke("gwatch:pickFilesToUpload"),
-  addLocalMovies: (req: AddLocalMoviesRequest) => ipcRenderer.invoke("gwatch:addLocalMovies", req),
-  pickLocalFiles: () => ipcRenderer.invoke("gwatch:pickLocalFiles"),
-  pickLocalFolder: () => ipcRenderer.invoke("gwatch:pickLocalFolder"),
-  showInFolder: (localPath: string) => ipcRenderer.invoke("gwatch:showInFolder", localPath),
-  cancelJob: (jobId: string) => ipcRenderer.invoke("gwatch:cancelJob", jobId),
-  setJobPaused: (jobId: string, paused: boolean) => ipcRenderer.invoke("gwatch:setJobPaused", jobId, paused),
-  dismissJob: (jobId: string) => ipcRenderer.invoke("gwatch:dismissJob", jobId),
-  renameMovie: (req: RenameRequest) => ipcRenderer.invoke("gwatch:renameMovie", req),
-  copyText: (text: string) => ipcRenderer.invoke("gwatch:copyText", text),
-  openDataDir: () => ipcRenderer.invoke("gwatch:openDataDir"),
-  quitApp: () => ipcRenderer.invoke("gwatch:quitApp"),
-  getUpdateState: () => ipcRenderer.invoke("gwatch:getUpdateState"),
-  checkForUpdates: () => ipcRenderer.invoke("gwatch:checkForUpdates"),
-  downloadUpdate: () => ipcRenderer.invoke("gwatch:downloadUpdate"),
-  installUpdate: () => ipcRenderer.invoke("gwatch:installUpdate"),
-  openReleasePage: () => ipcRenderer.invoke("gwatch:openReleasePage"),
+    ipcRenderer.invoke("lumex:deleteMovie", relPath, Boolean(permanent)),
+  cleanMovie: (relPath: string) => ipcRenderer.invoke("lumex:cleanMovie", relPath),
+  copyUrl: (req: CopyUrlRequest) => ipcRenderer.invoke("lumex:copyUrl", req),
+  uploadFiles: (req: UploadFilesRequest) => ipcRenderer.invoke("lumex:uploadFiles", req),
+  listSourceRemotes: () => ipcRenderer.invoke("lumex:listSourceRemotes"),
+  listSourceRemoteVideos: (sourceRemote: string, subpath?: string) =>
+    ipcRenderer.invoke("lumex:listSourceRemoteVideos", sourceRemote, subpath),
+  importFromCloud: (req: ImportCloudRequest) => ipcRenderer.invoke("lumex:importFromCloud", req),
+  pickFilesToUpload: () => ipcRenderer.invoke("lumex:pickFilesToUpload"),
+  addLocalMovies: (req: AddLocalMoviesRequest) => ipcRenderer.invoke("lumex:addLocalMovies", req),
+  pickLocalFiles: () => ipcRenderer.invoke("lumex:pickLocalFiles"),
+  pickLocalFolder: () => ipcRenderer.invoke("lumex:pickLocalFolder"),
+  showInFolder: (localPath: string) => ipcRenderer.invoke("lumex:showInFolder", localPath),
+  cancelJob: (jobId: string) => ipcRenderer.invoke("lumex:cancelJob", jobId),
+  setJobPaused: (jobId: string, paused: boolean) => ipcRenderer.invoke("lumex:setJobPaused", jobId, paused),
+  dismissJob: (jobId: string) => ipcRenderer.invoke("lumex:dismissJob", jobId),
+  renameMovie: (req: RenameRequest) => ipcRenderer.invoke("lumex:renameMovie", req),
+  copyText: (text: string) => ipcRenderer.invoke("lumex:copyText", text),
+  openDataDir: () => ipcRenderer.invoke("lumex:openDataDir"),
+  quitApp: () => ipcRenderer.invoke("lumex:quitApp"),
+  getUpdateState: () => ipcRenderer.invoke("lumex:getUpdateState"),
+  checkForUpdates: () => ipcRenderer.invoke("lumex:checkForUpdates"),
+  downloadUpdate: () => ipcRenderer.invoke("lumex:downloadUpdate"),
+  installUpdate: () => ipcRenderer.invoke("lumex:installUpdate"),
+  openReleasePage: () => ipcRenderer.invoke("lumex:openReleasePage"),
   onMenuAction: (cb: (action: string) => void) => {
     const handler = (_event: IpcRendererEvent, action: string) => {
       try {
@@ -113,9 +118,9 @@ const api: GWatchBridge = {
         // Ignore renderer callback errors
       }
     };
-    ipcRenderer.on("gwatch:menu-action", handler);
+    ipcRenderer.on("lumex:menu-action", handler);
     return () => {
-      ipcRenderer.removeListener("gwatch:menu-action", handler);
+      ipcRenderer.removeListener("lumex:menu-action", handler);
     };
   },
   onUpdateState: (cb: (state: UpdateState) => void) => {
@@ -126,9 +131,9 @@ const api: GWatchBridge = {
         // Ignore renderer callback errors
       }
     };
-    ipcRenderer.on("gwatch:update-state", handler);
+    ipcRenderer.on("lumex:update-state", handler);
     return () => {
-      ipcRenderer.removeListener("gwatch:update-state", handler);
+      ipcRenderer.removeListener("lumex:update-state", handler);
     };
   },
   getPathForFile: (file: File) => {
@@ -140,4 +145,4 @@ const api: GWatchBridge = {
   },
 };
 
-contextBridge.exposeInMainWorld("gwatch", api);
+contextBridge.exposeInMainWorld("lumex", api);

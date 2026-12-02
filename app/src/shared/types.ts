@@ -298,6 +298,20 @@ export interface UploadFilesRequest {
   move?: boolean;
 }
 
+export interface SourceRemoteFile {
+  path: string;
+  name: string;
+  size: number;
+  modTime: string;
+}
+
+export interface ImportCloudRequest {
+  sourceRemote: string;
+  paths: string[];
+  dest?: string;
+  removeSource?: boolean;
+}
+
 export interface RenameRequest {
   path: string;
   newName?: string;
@@ -465,7 +479,7 @@ export interface DriveActivity {
   upload24h: number;
 }
 
-export interface GWatchBridge {
+export interface LumexBridge {
   windowAction: (action: "close" | "minimize" | "fullscreen") => Promise<void>;
   onWindowFullscreen: (cb: (fullscreen: boolean) => void) => () => void;
   getDlnaState: () => Promise<DlnaState>;
@@ -510,6 +524,9 @@ export interface GWatchBridge {
   cleanMovie: (relPath: string) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
   copyUrl: (req: CopyUrlRequest) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
   uploadFiles: (req: UploadFilesRequest) => Promise<{ ok: boolean; jobIds?: string[]; error?: string }>;
+  listSourceRemotes: () => Promise<{ ok: boolean; remotes?: string[]; error?: string }>;
+  listSourceRemoteVideos: (sourceRemote: string, subpath?: string) => Promise<{ ok: boolean; files?: SourceRemoteFile[]; error?: string }>;
+  importFromCloud: (req: ImportCloudRequest) => Promise<{ ok: boolean; jobIds?: string[]; error?: string }>;
   pickFilesToUpload: () => Promise<string[]>;
   addLocalMovies: (req: AddLocalMoviesRequest) => Promise<AddLocalMoviesResponse>;
   pickLocalFiles: () => Promise<string[]>;

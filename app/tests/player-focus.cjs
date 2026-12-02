@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, '../dist');
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, '../dist');
 function fixture(platform) {
   const calls = [];
   const exports = {};

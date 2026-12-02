@@ -3,14 +3,14 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const config = require(path.join(dist, "main/config"));
 const folders = require(path.join(dist, "main/folders"));
 const events = require(path.join(dist, "main/sync-events"));
 const { SyncEngine } = require(path.join(dist, "main/sync-engine"));
 
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-folders-test-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-folders-test-"));
   config.getDataDir = () => root;
   folders.loadFolders();
   const sent = [];
@@ -18,7 +18,7 @@ function fixture(t) {
   t.after(() => {
     events.setSyncSink(null);
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
-    assert.ok(path.basename(root).startsWith("gwatch-folders-test-"));
+    assert.ok(path.basename(root).startsWith("lumex-folders-test-"));
     fs.rmSync(root, { recursive: true, force: true });
   });
   return { root, sent };

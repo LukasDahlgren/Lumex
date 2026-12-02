@@ -11,7 +11,7 @@ const maxOffset = BigInt(Number.MAX_SAFE_INTEGER);
 
 function openRange(url: string, offset: number, signal: AbortSignal): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
-    // The URL comes from GWatch's main process. The player supplies only offsets.
+    // The URL comes from Lumex's main process. The player supplies only offsets.
     const req = request(url, {
       headers: { Range: `bytes=${offset}-`, "Accept-Encoding": "identity" },
       signal,
@@ -140,10 +140,10 @@ export class WindowsMediaBroker {
       const parsed = new URL(url);
       if (parsed.hostname !== "127.0.0.1" || !parsed.port || parsed.username || parsed.password ||
           !/^\/stream\/[A-Za-z0-9_-]+\/.+/.test(parsed.pathname)) {
-        throw new Error("Windows remote playback requires a GWatch stream");
+        throw new Error("Windows remote playback requires a Lumex stream");
       }
     }
-    if (!remote && !/^[a-z]:[\\/]/i.test(url)) throw new Error("Windows playback requires a local file or a GWatch stream");
+    if (!remote && !/^[a-z]:[\\/]/i.test(url)) throw new Error("Windows playback requires a local file or a Lumex stream");
   }
 
   select(url: string): string {
@@ -153,7 +153,7 @@ export class WindowsMediaBroker {
     if (this.closed || id > 0xffffffff) throw new Error("The Windows media broker is unavailable");
     this.releaseSource();
     this.selected = { id, source: new MediaSource(remote ? url : path.resolve(url), remote) };
-    return `gwatch://${id}`;
+    return `lumex://${id}`;
   }
 
   releaseSource(): void {

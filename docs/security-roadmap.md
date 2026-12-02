@@ -1,4 +1,4 @@
-# GWatch Security Roadmap: Windows Parity, Sandboxed Remux & Per-Movie Cleaner
+# Lumex Security Roadmap: Windows Parity, Sandboxed Remux & Per-Movie Cleaner
 
 This document captures the planned next security milestones after `v1.0.20` (macOS Seatbelt isolation and cross-platform app hardening).
 
@@ -21,15 +21,15 @@ Already implemented cross-platform:
 - Per-job authenticated `rclone` RC credentials (no `--rc-no-auth`), scrubbed child environment variables, Electron IPC sender/frame validation, renderer XSS/cookie clearing, private RFC 1918 LAN binding for DLNA, and owner-only diagnostic logs with token redaction.
 
 Already implemented on macOS only:
-- Standalone out-of-process `GWatchPlayerHelper` over a `0700` Unix domain socket (JSON-RPC 2.0).
-- macOS Seatbelt (`sandbox-exec`) profiles in `app/src/main/sandbox.ts` for `GWatchPlayerHelper`, external `mpv`, and `ffprobe` (deny-default filesystem, exact loopback port pinning, narrowed `mach-lookup` allowlist, denied network for `ffprobe`, denied Keychain/Pasteboard/AppleEvents).
+- Standalone out-of-process `LumexPlayerHelper` over a `0700` Unix domain socket (JSON-RPC 2.0).
+- macOS Seatbelt (`sandbox-exec`) profiles in `app/src/main/sandbox.ts` for `LumexPlayerHelper`, external `mpv`, and `ffprobe` (deny-default filesystem, exact loopback port pinning, narrowed `mach-lookup` allowlist, denied network for `ffprobe`, denied Keychain/Pasteboard/AppleEvents).
 - Owner-only permissions (`chmod 600 ~/.config/rclone/rclone.conf`, `0700` socket/temp/diagnostic dirs).
 
 **Phase 1 in the Windows Electron app:**
 - Electron metadata probes now launch a static `ffprobe.exe` in a capability-free, less-privileged AppContainer with a one-process job, job UI limits, and handle and image-load mitigations. The launcher restricts its workspace and stages the executable there. Remote probes receive a pipe and local probes receive a seekable read-only stdin handle, so there is no ACL change to the selected media. Probe launch errors return no metadata.
 - For source builds, run `npm run build:win-sandbox` from `app/` with Visual Studio x64 C++ Build Tools or MSYS2 UCRT64 g++ on PATH. Windows packaging builds the launcher and stream plugin automatically. Playback requires standalone `mpv.exe` with C plugin and inherited IPC support, verified with v0.42.0. Local probes require a static ffprobe build with the `fd:` protocol.
-- GWatch applies current-user and SYSTEM DACLs to its packaged data directory, stored sync and updater credentials, diagnostics and the default development playback cache. Startup also protects the existing default `%APPDATA%\\rclone` directory and its config file. New files inherit access from the protected directories, including rclone config replacements. The source checkout and custom config and cache locations retain their existing ACLs.
-- Windows desktop playback uses a separate AppContainer and one-process job for `mpv.exe`. The app passes inherited control and media channels. For Drive playback the broker reads byte ranges from GWatch's existing loopback proxy. For local playback it reads from a read-only handle after validating the media header on that handle. The player receives an opaque source ID and the selected movie's bytes. Switching movies revokes the old source and reuses the process.
+- Lumex applies current-user and SYSTEM DACLs to its packaged data directory, stored sync and updater credentials, diagnostics and the default development playback cache. Startup also protects the existing default `%APPDATA%\\rclone` directory and its config file. New files inherit access from the protected directories, including rclone config replacements. The source checkout and custom config and cache locations retain their existing ACLs.
+- Windows desktop playback uses a separate AppContainer and one-process job for `mpv.exe`. The app passes inherited control and media channels. For Drive playback the broker reads byte ranges from Lumex's existing loopback proxy. For local playback it reads from a read-only handle after validating the media header on that handle. The player receives an opaque source ID and the selected movie's bytes. Switching movies revokes the old source and reuses the process.
 - `npm run test:win-sandbox` verifies both AppContainer profiles and tests local playback, HTTP range seeks, and movie switching when standalone mpv is available. The Windows release workflow verifies the test download's hash and runs those checks before packaging.
 
 ---
@@ -47,13 +47,13 @@ Build a small native Windows helper executable (C/C++ or Rust, compiled during W
     - For local files, grant read-only access only to the single selected file (or pass an inherited read-only file handle).
   - **`mpv.exe`:**
     - **No `internetClient` capability** (outbound internet exfiltration blocked by the Windows kernel).
-    - Allow loopback-only access to GWatch's local stream proxy (or stream over a dedicated named pipe / handle) so playback works without granting general LAN/internet access.
-    - Stage the trusted stream plugin and `gwatch-controls.lua` with read-only AppContainer ACLs. The broker supplies the selected video through inherited IPC without changing the video's ACL.
-    - Point `TEMP`/`APPDATA`/`LOCALAPPDATA` at the per-session workspace with a DACL scoped to GWatch and the player.
+    - Allow loopback-only access to Lumex's local stream proxy (or stream over a dedicated named pipe / handle) so playback works without granting general LAN/internet access.
+    - Stage the trusted stream plugin and `lumex-controls.lua` with read-only AppContainer ACLs. The broker supplies the selected video through inherited IPC without changing the video's ACL.
+    - Point `TEMP`/`APPDATA`/`LOCALAPPDATA` at the per-session workspace with a DACL scoped to Lumex and the player.
 - **Win32 Job Object:**
-  - `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (sandboxed child cannot survive GWatch exit).
+  - `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (sandboxed child cannot survive Lumex exit).
   - `JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 1` (blocks spawning child processes like `cmd.exe`, `powershell.exe`, `mshta.exe`).
-  - `JOB_OBJECT_UILIMIT_*` flags (blocks clipboard access, global atoms, desktop switching, and sending window messages to GWatch or other apps).
+  - `JOB_OBJECT_UILIMIT_*` flags (blocks clipboard access, global atoms, desktop switching, and sending window messages to Lumex or other apps).
 - **Process Mitigation Policies (`PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`):**
   - The job's one-process limit blocks child creation for both media tools. The separate Windows child-process restriction caused DLL initialization to fail in the tested ffprobe build.
   - Strict handle checks and DLL/image-load hardening compatible with `mpv.exe` and GPU drivers.
@@ -61,7 +61,7 @@ Build a small native Windows helper executable (C/C++ or Rust, compiled during W
 ### 2. Windows NTFS ACL Hardening (Windows equivalent of `chmod 600`/`0700`)
 On Windows, `fs.chmodSync(..., 0o700)` is skipped. Add owner-only NTFS DACLs (current user SID + `SYSTEM` only, inheritance disabled) for:
 - `%APPDATA%\rclone\rclone.conf` (and verify on startup or setup script).
-- GWatch data, diagnostics, dev-cache, and per-session sandbox temp directories.
+- Lumex data, diagnostics, dev-cache, and per-session sandbox temp directories.
 - Windows desktop playback passes connected pipe handles through the launcher's explicit handle list. There is no public mpv control listener to connect to.
 
 ### 3. Binary Hygiene & CI Verification
@@ -111,11 +111,11 @@ HTTPS Download (or Local Single-FD File)
   - For `.mp4`/`.mov` inputs, either remux to clean `.mkv` (simplest and supports streaming without a seekable output file) or use fragmented MP4 / seekable handling where required.
   - Handle subtitle tracks safely: keep plain text subtitles (`subrip`/`srt`, `webvtt`) and review whether to keep or strip styled `ass`/`ssa` and image subtitles (`hdmv_pgs_subtitle`, `dvd_subtitle`) — never keep font attachments (`-map -0:t`).
 - **Metadata tracking:**
-  - Record a `sanitized` field in GWatch cloud-sync metadata (`app/src/main/store.ts` / `cloud-sync.ts`), e.g.:
+  - Record a `sanitized` field in Lumex cloud-sync metadata (`app/src/main/store.ts` / `cloud-sync.ts`), e.g.:
     ```json
     { "version": 1, "mode": "remux", "cleanedAt": "2026-12-01T17:40:00Z" }
     ```
-  - Persist across devices so GWatch knows which Drive movies were already ingested through the strict remux pipeline.
+  - Persist across devices so Lumex knows which Drive movies were already ingested through the strict remux pipeline.
 - **Regression tests:**
   - Test that attachments, embedded fonts, unknown data streams, and trailing polyglot bytes are stripped.
   - Test that valid video/audio/subtitle playback, seeking, and HDR metadata remain intact after remux.
@@ -138,8 +138,8 @@ HTTPS Download (or Local Single-FD File)
   - Run as a normal tracked job in the existing Transfers/Jobs panel with live progress and a Cancel button.
 
 ### Safe Zero-Disk Execution Flow
-1. Stream the existing movie from `movies-crypt:` through GWatch's local authenticated rclone proxy into the **exact same Phase 2 sandboxed `ffmpeg` strict remux pipeline**.
-2. Upload the clean remuxed output via `rclone rcat` to a temporary sibling path on `movies-crypt:` (e.g., `<dir>/.gwatch-clean-<id>-<filename>`).
+1. Stream the existing movie from `movies-crypt:` through Lumex's local authenticated rclone proxy into the **exact same Phase 2 sandboxed `ffmpeg` strict remux pipeline**.
+2. Upload the clean remuxed output via `rclone rcat` to a temporary sibling path on `movies-crypt:` (e.g., `<dir>/.lumex-clean-<id>-<filename>`).
 3. **Verify before replacing:** Confirm the clean remote object exists, has a sane non-zero size, and passes header + sandboxed `ffprobe` sanity verification.
 4. **Recoverable swap:** Record the Drive file IDs before publishing. For a same-name replacement, park the original at a unique backup path and move the verified copy into place. For a new extension, verify the clean copy at the new path before retiring the original. Send the original to Drive Trash after verifying publication.
 5. **Update metadata:** Mark the movie as `sanitized` in cloud-sync metadata and refresh cached media metadata (`ffprobe` tracks/duration) so all synced devices see the cleaned status.
@@ -156,9 +156,9 @@ HTTPS Download (or Local Single-FD File)
 
 ## Phase 4: DLNA Hardening (Implemented)
 
-GWatch places a hardened Node HTTP reverse proxy and lightweight SSDP responder (`app/src/main/dlna-proxy.ts`, `app/src/main/dlna.ts`) in front of a loopback-only `rclone serve dlna` instance (`127.0.0.1:<ephemeralPort>`):
+Lumex places a hardened Node HTTP reverse proxy and lightweight SSDP responder (`app/src/main/dlna-proxy.ts`, `app/src/main/dlna.ts`) in front of a loopback-only `rclone serve dlna` instance (`127.0.0.1:<ephemeralPort>`):
 
-- **IP Allowlist & Device Approval ("Approve TV in GWatch"):** Default-deny (`403 Forbidden`) for unknown LAN IPs when `requireApproval` is enabled (default `true`). Normalizes IPv4-mapped IPv6 (`::ffff:192.168.x.x`), rejects non-RFC 1918 remote IPs, queues unknown LAN clients in a bounded `pendingDevices` list (max 20), and supports `allow-once` (session-only), `remember`, `block`, and `remove` decisions persisted locally in `dlna-settings.json` (`0600`, never cloud-synced).
+- **IP Allowlist & Device Approval ("Approve TV in Lumex"):** Default-deny (`403 Forbidden`) for unknown LAN IPs when `requireApproval` is enabled (default `true`). Normalizes IPv4-mapped IPv6 (`::ffff:192.168.x.x`), rejects non-RFC 1918 remote IPs, queues unknown LAN clients in a bounded `pendingDevices` list (max 20), and supports `allow-once` (session-only), `remember`, `block`, and `remove` decisions persisted locally in `dlna-settings.json` (`0600`, never cloud-synced).
 - **Scoped Sharing Modes:** Supports sharing all media (`all`), only movies marked `sanitized` (`cleaned-only`, failing closed if none are cleaned), or a single selected movie (`single-movie`), enforced both via `rclone --files-from-raw` (`0600` temp file cleaned on stop) and in the HTTP proxy.
 - **Auto-Stop Idle Timeout & Network Change Kill-Switch:** Configurable `idleTimeoutMinutes` (default `30`, paused while `activeStreams > 0`) auto-stops DLNA with `stopReason: "idle"`. A 5-second LAN interface check immediately stops DLNA with `stopReason: "network-changed"` if the bound private LAN IP disappears or changes.
 - **Strict File Filtering & 4 KiB Media Header Gate:** Enforces safe HTTP methods, `Host` header validation, dotfile/traversal/extension blocking (video extensions + `.srt` only), XML/SOAP host rewriting, and 4 KiB container header validation (`assertVideoHeader`) with clean byte replay on byte-0 requests and cached byte-0 preflight on mid-file Range seeks.

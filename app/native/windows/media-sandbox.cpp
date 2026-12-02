@@ -12,12 +12,12 @@
 #include <vector>
 
 namespace {
-constexpr wchar_t probeProfile[] = L"GWatch.MediaProbe.v1";
-constexpr wchar_t playerProfile[] = L"GWatch.MediaPlayer.v1";
-constexpr wchar_t remuxProfile[] = L"GWatch.MediaRemux.v1";
+constexpr wchar_t probeProfile[] = L"Lumex.MediaProbe.v1";
+constexpr wchar_t playerProfile[] = L"Lumex.MediaPlayer.v1";
+constexpr wchar_t remuxProfile[] = L"Lumex.MediaRemux.v1";
 
 int failure(const wchar_t* operation, DWORD error = GetLastError()) {
-    fwprintf(stderr, L"GWatch media sandbox: %ls failed (0x%08lx)\n", operation, error);
+    fwprintf(stderr, L"Lumex media sandbox: %ls failed (0x%08lx)\n", operation, error);
     return 125;
 }
 
@@ -159,7 +159,7 @@ bool protectPath(const std::wstring& target, const SecurityIdentity& identity,
 
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring(argv[1]) == L"--version") {
-        puts("GWatch media sandbox 1");
+        puts("Lumex media sandbox 1");
         return 0;
     }
     if (argc == 4 && std::wstring(argv[1]) == L"--protect-private") {
@@ -183,7 +183,7 @@ int wmain(int argc, wchar_t** argv) {
     SECURITY_CAPABILITIES capabilities{};
     const auto profileName = player ? playerProfile : remux ? remuxProfile : probeProfile;
     HRESULT hr = CreateAppContainerProfile(profileName, profileName,
-        L"Isolated media process for GWatch", nullptr, 0,
+        L"Isolated media process for Lumex", nullptr, 0,
         &capabilities.AppContainerSid);
     if (hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) {
         hr = DeriveAppContainerSidFromAppContainerName(profileName, &capabilities.AppContainerSid);
@@ -217,8 +217,8 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring executable = workspace + L"\\media-tool.exe";
     if (!CopyFileW(argv[first + 2], executable.c_str(), TRUE)) return failure(L"stage executable");
     if (!protectPath(executable, identity, container, false)) return failure(L"protect executable");
-    const std::wstring plugin = workspace + L"\\GWatchMpvStream.dll";
-    const std::wstring controls = workspace + L"\\gwatch-controls.lua";
+    const std::wstring plugin = workspace + L"\\LumexMpvStream.dll";
+    const std::wstring controls = workspace + L"\\lumex-controls.lua";
     const bool hasControls = player && *argv[3];
     if (player) {
         if (!CopyFileW(argv[2], plugin.c_str(), TRUE) || !protectPath(plugin, identity, container, false))
@@ -301,7 +301,7 @@ int wmain(int argc, wchar_t** argv) {
         commandLine += L" --input-ipc-client=handle://" +
             std::to_wstring(reinterpret_cast<UINT_PTR>(handles[3]));
         const auto endpoint = std::to_wstring(reinterpret_cast<UINT_PTR>(handles[4]));
-        if (!SetEnvironmentVariableW(L"GWATCH_MEDIA_PIPE_HANDLE", endpoint.c_str()))
+        if (!SetEnvironmentVariableW(L"LUMEX_MEDIA_PIPE_HANDLE", endpoint.c_str()))
             return failure(L"publish media handle");
         commandLine += L" " + quote(L"--script=" + plugin);
         if (hasControls) commandLine += L" " + quote(L"--script=" + controls);

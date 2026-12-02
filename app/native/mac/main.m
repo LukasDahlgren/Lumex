@@ -631,7 +631,7 @@ static void redraw(void *context) {
     };
     mpv_node_list map = { .num = 2, .keys = keys, .values = values };
     mpv_node state = { .format = MPV_FORMAT_NODE_MAP, .u.list = &map };
-    check(mpv_set_property_async(self.mpv, 0, "user-data/gwatch-host", MPV_FORMAT_NODE, &state), "publish host state");
+    check(mpv_set_property_async(self.mpv, 0, "user-data/lumex-host", MPV_FORMAT_NODE, &state), "publish host state");
 }
 - (void)windowDidBecomeKey:(NSNotification *)notification { [self updateHostState]; }
 - (void)windowDidResignKey:(NSNotification *)notification { [self updateHostState]; }
@@ -644,7 +644,7 @@ static void redraw(void *context) {
     if (!self.fullscreenTransition && self.desiredFullscreen != !!(self.window.styleMask & NSWindowStyleMaskFullScreen))
         [self.window toggleFullScreen:nil];
 }
-- (void)quitGWatch:(id)sender {
+- (void)quitLumex:(id)sender {
     [self sendNotification:@"event" params:@{ @"type": @"quit-requested" }];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -677,9 +677,9 @@ static void redraw(void *context) {
         dispatch_source_set_event_handler(self.termSignalSource, ^{ [weakSelf finish]; });
         dispatch_resume(self.termSignalSource);
         NSMenu *menu = [NSMenu new];
-        NSMenuItem *appItem = [menu addItemWithTitle:@"GWatch" action:nil keyEquivalent:@""];
+        NSMenuItem *appItem = [menu addItemWithTitle:@"Lumex" action:nil keyEquivalent:@""];
         appItem.submenu = [NSMenu new];
-        [appItem.submenu addItemWithTitle:@"Quit GWatch" action:@selector(quitGWatch:) keyEquivalent:@"q"].target = self;
+        [appItem.submenu addItemWithTitle:@"Quit Lumex" action:@selector(quitLumex:) keyEquivalent:@"q"].target = self;
         NSApp.mainMenu = menu;
     } else {
         NSMenu *menu = [NSMenu new];
@@ -697,7 +697,7 @@ static void redraw(void *context) {
     self.window = [[PlaybackWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 450)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO];
-    self.window.title = title ?: @"GWatch Playback";
+    self.window.title = title ?: @"Lumex Playback";
     self.window.delegate = self;
     self.window.releasedWhenClosed = NO;
     self.window.acceptsMouseMovedEvents = YES;
@@ -708,7 +708,7 @@ static void redraw(void *context) {
     self.window.titlebarAppearsTransparent = YES;
     self.window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
     // A native toolbar gives AppKit ownership of the window controls and glass.
-    self.window.toolbar = [[NSToolbar alloc] initWithIdentifier:@"GWatchPlaybackToolbar"];
+    self.window.toolbar = [[NSToolbar alloc] initWithIdentifier:@"LumexPlaybackToolbar"];
     self.window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
     self.window.hasShadow = YES;
     self.window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
@@ -754,9 +754,9 @@ static void redraw(void *context) {
     NSString *resources = self.resourcesPath ?: NSBundle.mainBundle.resourcePath;
     if (resources.length) {
         NSString *adapter = [resources stringByAppendingPathComponent:@"host-controls.lua"];
-        NSString *controls = [resources stringByAppendingPathComponent:@"gwatch-controls.lua"];
-        check(mpv_set_option_string(self.mpv, "scripts", adapter.UTF8String), "load GWatch controls adapter");
-        NSString *opts = [@"gwatch-host-controls=" stringByAppendingString:controls];
+        NSString *controls = [resources stringByAppendingPathComponent:@"lumex-controls.lua"];
+        check(mpv_set_option_string(self.mpv, "scripts", adapter.UTF8String), "load Lumex controls adapter");
+        NSString *opts = [@"lumex-host-controls=" stringByAppendingString:controls];
         check(mpv_set_option_string(self.mpv, "script-opts", opts.UTF8String), "production controls path");
     }
     check(mpv_set_option_string(self.mpv, "osc", "no"), "disable native OSC");
@@ -865,16 +865,16 @@ static void redraw(void *context) {
         if (event->event_id == MPV_EVENT_SHUTDOWN) { [self finish]; return; }
         if (event->event_id == MPV_EVENT_CLIENT_MESSAGE) {
             mpv_event_client_message *message = event->data;
-            if (self.hosted && message->num_args == 1 && !strcmp(message->args[0], "gwatch-host-focus"))
+            if (self.hosted && message->num_args == 1 && !strcmp(message->args[0], "lumex-host-focus"))
                 [self applicationShouldHandleReopen:NSApp hasVisibleWindows:self.window.visible];
-            if (message->num_args == 1 && !strcmp(message->args[0], "gwatch-host-ready")) self.controlsReady = YES;
-            if (message->num_args == 2 && !strcmp(message->args[0], "gwatch-host-cursor")) {
+            if (message->num_args == 1 && !strcmp(message->args[0], "lumex-host-ready")) self.controlsReady = YES;
+            if (message->num_args == 2 && !strcmp(message->args[0], "lumex-host-cursor")) {
                 NSPoint point = [self.video convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
                 BOOL hide = !strcmp(message->args[1], "always") && self.window.isKeyWindow
                     && NSPointInRect(point, self.video.bounds);
                 [NSCursor setHiddenUntilMouseMoves:hide];
             }
-            if (message->num_args == 2 && !strcmp(message->args[0], "gwatch-host-window")) {
+            if (message->num_args == 2 && !strcmp(message->args[0], "lumex-host-window")) {
                 if (!strcmp(message->args[1], "minimize")) [self.window miniaturize:nil];
                 else [self applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];
             }

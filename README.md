@@ -1,18 +1,29 @@
-# GWatch
+# Lumex
 
-<img src="app/build/icons/icon.png" width="96" alt="GWatch app icon">
+<img src="app/build/icons/icon.png" width="96" alt="Lumex app icon">
 
-**A lightweight personal movie library for Windows and macOS.**
+**Private, single-user encrypted video streaming for Windows and macOS.**
 
-Browse your own movies in a poster grid and play them with mpv. Keep files on your computer, stream from your encrypted Google Drive, or use both in one library. Start with GWatch and mpv for local playback. Google Drive and cross-device sync are optional.
+A strictly personal media library—no accounts, no remote sharing, and zero local storage required. Stream your own videos and movies directly from any `rclone`-encrypted cloud storage (Hetzner Storage Box/SFTP, Cloudflare R2, Backblaze B2, Dropbox, OneDrive, pCloud, Google Drive, S3, WebDAV, and more)—or play local files—with `mpv`. Files, filenames, and folder names are encrypted with your own keys before upload, decrypted locally on the fly, and handled inside OS-level sandboxes so untrusted media stays isolated.
 
-[Build GWatch](#build-and-run) · [Set up Google Drive](docs/rclone-setup.md) · [Sync across devices](docs/cloud-sync.md)
+[Build Lumex](#build-and-run) · [Adding & uploading videos](#adding-and-uploading-videos) · [Privacy & safe streaming](#privacy-and-safe-streaming) · [Set up cloud storage](docs/rclone-setup.md) · [Sync across devices](docs/cloud-sync.md)
 
-![GWatch movie library showing the poster grid, format filters, and resume times](docs/images/gwatch-library.png)
+> **Intended use:** Lumex is a personal media library and player for video files you own or are legally authorized to store and stream—such as home videos, personal recordings, DRM-free purchases, and public-domain or open-license films. Do not use Lumex to download, store, or stream copyrighted material without permission, and always follow applicable copyright laws and your cloud provider’s terms of service.
+
+## Privacy and safe streaming
+
+- **Single-user by design**: Built strictly for one owner—no user accounts, no multi-user sharing, and no public links. Decryption keys stay on the machine doing the streaming, encrypted cloud libraries stream on demand with zero local storage required (with optional playback disk caching on Windows and macOS), and TV Sharing is restricted to your local Wi-Fi/LAN.
+- **Client-side encryption (`rclone crypt`)**: Video files, filenames, and folder names are encrypted on your device before reaching your cloud provider. Encryption keys stay in your local `rclone.conf` (protected with owner-only permissions) and decryption happens locally during playback—your storage provider only sees encrypted blobs.
+- **OS-level media sandboxing**: `mpv`/`libmpv`, `ffprobe`, and `ffmpeg` run isolated from your files, credentials, and network using macOS Seatbelt (`sandbox-exec`) and Windows AppContainer + Job Objects.
+- **Lossless container sanitization on ingest**: Local uploads and HTTPS URL downloads are inspected (HTTPS-only with DNS/SSRF validation and 4 KiB header checks) and losslessly remuxed inside the sandbox into clean `.mkv` files—preserving 4K, HDR, Dolby Vision, and lossless audio while stripping attachments, embedded fonts, data streams, and untrusted metadata before bytes reach cloud storage. Existing cloud videos can be cleaned on demand from the UI.
+- **Hardened TV Sharing (DLNA)**: Local TV streaming runs behind a default-deny LAN approval proxy with scoped sharing (`cleaned-only`, single movie, or all), idle auto-stop, network-change kill-switch, and media header gating.
+- **Clear trust boundaries**: No sync server is needed to play local files or stream encrypted cloud videos—everything stays local as JSON files by default. If you opt into [cross-device sync](docs/cloud-sync.md) to share watch history and organization across multiple computers, your own self-hosted sync server (Docker/PostgreSQL on your own machine, VPS, or any PaaS) stores library metadata (paths, watch history, custom titles, diagnostics) over HTTPS with a bearer token—it is not client-side encrypted, and it never sees your video files or `rclone` keys.
+
+See [Media safety & sandboxing](docs/media-safety.md) for the full threat model and implementation details.
 
 ## Build and run
 
-Git clones the source, Node.js 22 builds it, and mpv plays your movies. Install any of these tools you’re missing.
+Git clones the source, Node.js 22 builds it, and `mpv` plays your videos. Install any of these tools you’re missing.
 
 **Windows with WinGet**
 
@@ -34,26 +45,46 @@ export PATH="$(brew --prefix node@22)/bin:$PATH"
 **Build and launch on either platform**
 
 ```bash
-git clone https://github.com/LukasDahlgren/GWatch.git
-cd GWatch/app
+git clone https://github.com/LukasDahlgren/Lumex.git
+cd Lumex/app
 npm ci
 npm run dev
 ```
 
-Once GWatch opens, choose **Add → Keep Local** to add a movie or folder. FFmpeg’s `ffprobe` is optional and adds detailed media format detection.
+Once Lumex opens, choose **Add → Keep Local** to add a video or folder. FFmpeg’s `ffprobe` is optional for local playback and adds detailed media format detection; FFmpeg is required for sanitized cloud uploads.
 
-## Connect Google Drive
+## Connect encrypted cloud storage
 
-Install rclone and configure an encrypted remote once per device, then choose **Library → Sync Library from Drive** to load or refresh the library. GWatch streams the original video without requiring a full local download. You can also upload local movies or add direct file URLs to your encrypted Drive library. [Google Drive setup](docs/rclone-setup.md).
+Install `rclone` and configure an encrypted `crypt` remote named `movies-crypt:` wrapping any `rclone`-supported storage backend (such as Hetzner Storage Box/SFTP, Cloudflare R2, Backblaze B2, Dropbox, OneDrive, pCloud, Google Drive, or S3), then choose **Library → Sync Library from Cloud** to load or refresh your library. Lumex streams the original video directly through local decryption without requiring a full local download or cloud transcoding. [Cloud storage setup](docs/rclone-setup.md).
+
+## Adding and uploading videos
+
+Click **Add** (or press `N`) to choose how a video enters your library. All cloud uploads require `rclone` and `ffmpeg`/`ffprobe`, can be paused, resumed, or canceled from the **Transfers** panel, and can continue in the system tray if you hide/close the window (quitting the app cancels active transfers).
+
+1. **Direct URL → Encrypted Cloud (`0 GB` local disk)** — **Add → Direct URL**
+   Paste a direct HTTPS video download link (optionally with a custom filename, cloud folder, or `Cookie` header). Lumex streams the file **straight through RAM**—never writing the video to your local drive—validates the HTTPS/DNS/container headers, losslessly remuxes it inside the OS sandbox into a clean `.mkv`, encrypts it on the fly with `rclone`, and publishes it directly to `movies-crypt:`.
+   - *Requirements:* Direct HTTPS file link with a valid `Content-Length` and a sequentially readable container (for MP4/MOV files with metadata at the end, save locally and use **Upload Local Files**).
+
+2. **Encrypt from Cloud (`0 GB` local disk)** — **Add → Encrypt from Cloud**
+   Migrate existing unencrypted videos already sitting on another `rclone` cloud remote. Pick a source remote and optional folder, click **Scan**, select the videos to migrate, and Lumex streams them through RAM—sanitizing, encrypting on the fly, and publishing into `movies-crypt:` (automatically skipping your existing encrypted folder). Enable **Remove unencrypted original** in **Options** to delete the source file automatically only after the encrypted copy is verified.
+
+3. **Upload local files → Encrypted Cloud** — **Add → Upload Local Files** *(or drag-and-drop while Upload is open)*
+   Select existing videos on your computer to sanitize, encrypt on the fly, and upload to `movies-crypt:`. You can optionally remove the local copy automatically once the uploaded cloud file is verified.
+
+4. **Keep local (no upload)** — **Add → Keep Local** *(or drag-and-drop onto the main window)*
+   Add local video files or folders to your library in place—no copying, no cloud account, and no upload.
 
 ## What you can do
 
-- Find movies by title, browse posters, and check available 4K, HDR, and Dolby Vision badges.
-- Resume playback where you left off and see what you’ve already watched.
-- Keep Drive uploads running in the background when you close the window.
-- Optionally share your Drive library index, watch history, playback position, and custom organization across computers through a Railway sync service you configure. [Cross-device sync](docs/cloud-sync.md).
+- Stream original 4K, HDR, and Dolby Vision videos from any `rclone`-encrypted cloud storage or local disk with `mpv`.
+- Browse posters, filter by format, resume playback where you left off, and track watched titles.
+- Upload local files or direct HTTPS links in the background—automatically sanitized and encrypted before reaching cloud storage.
+- Share videos to a smart TV over a hardened, approval-gated DLNA proxy on your local network.
+- Optionally sync your cloud library index, watch history, playback position, and virtual folders across computers using a self-hosted sync server (not required for streaming—single-device playback works without any server). [Cross-device sync](docs/cloud-sync.md).
 
 ## More guides
 
-- [rclone cheat sheet](docs/rclone-cheatsheet.md) for direct rclone commands.
+- [Cloud storage setup](docs/rclone-setup.md) for configuring `rclone crypt` with any cloud provider.
+- [Media safety & sandboxing](docs/media-safety.md) for isolation, ingest sanitization, and DLNA protections.
+- [rclone cheat sheet](docs/rclone-cheatsheet.md) for direct `rclone` commands.
 - [Development and releases](docs/development.md) for source builds, tests, and packaging.

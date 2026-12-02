@@ -8,7 +8,7 @@ export interface MacHdrDisplay {
   active: boolean;
 }
 
-// System frameworks need no compiler in packaged apps. Match the GWatch
+// System frameworks need no compiler in packaged apps. Match the Lumex
 // display ID rather than the helper process's main screen.
 const query = String.raw`
 ObjC.import("AppKit");

@@ -5,17 +5,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const output = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-sync-test-")));
+const output = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lumex-sync-test-")));
 try {
   execFileSync(process.execPath, [path.join(appRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json", "--outDir", output], { cwd: appRoot, stdio: "inherit" });
   const suites = ["local-library.cjs", "cloud-sync.cjs", "explicit-sync.cjs", "media-cache.cjs", "folders.cjs"]
     .map((name) => path.join("tests", name));
   execFileSync(process.execPath, ["--test", ...suites], {
-    cwd: appRoot, stdio: "inherit", env: { ...process.env, GWATCH_TEST_DIST: output, NODE_PATH: path.join(appRoot, "node_modules") },
+    cwd: appRoot, stdio: "inherit", env: { ...process.env, LUMEX_TEST_DIST: output, NODE_PATH: path.join(appRoot, "node_modules") },
   });
 } finally {
   // The path is created directly above by mkdtemp; no production files are removed.
-  if (path.dirname(path.resolve(output)) !== fs.realpathSync(os.tmpdir()) || !path.basename(output).startsWith("gwatch-sync-test-")) {
+  if (path.dirname(path.resolve(output)) !== fs.realpathSync(os.tmpdir()) || !path.basename(output).startsWith("lumex-sync-test-")) {
     throw new Error("Refusing cleanup outside the test directory");
   }
   fs.rmSync(output, { recursive: true, force: true });

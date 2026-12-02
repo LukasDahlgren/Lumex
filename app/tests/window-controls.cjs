@@ -2,7 +2,7 @@ const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const root = process.env.GWATCH_WINDOW_TEST_ROOT;
+const root = process.env.LUMEX_WINDOW_TEST_ROOT;
 assert(root);
 app.setPath('userData', root);
 app.disableHardwareAcceleration();

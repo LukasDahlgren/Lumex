@@ -5,10 +5,12 @@ export interface CleanSwap {
   target: string;
   stage: string;
   backup: string;
-  originalId: string;
-  stagedId: string;
+  originalId?: string;
+  stagedId?: string;
   originalSize: number;
   originalModTime: string;
+  stagedSize?: number;
+  stagedModTime?: string;
   meta: MediaMeta;
 }
 
@@ -22,39 +24,50 @@ interface SwapOperations {
 export async function finishCleanSwap(swap: CleanSwap, ops: SwapOperations, publish: boolean): Promise<boolean> {
   const { original, target, stage, backup, originalId, stagedId } = swap;
 
-  async function move(from: string, to: string, id: string): Promise<boolean> {
-    if ((await ops.stat(from))?.ID !== id || await ops.stat(to)) {
-      throw new Error("A Drive file changed during movie replacement.");
+  function isOriginal(file: LibraryRawItem | null): boolean {
+    if (!file) return false;
+    if (originalId && file.ID !== originalId) return false;
+    return file.Size === swap.originalSize && file.ModTime === swap.originalModTime;
+  }
+
+  function isStaged(file: LibraryRawItem | null): boolean {
+    if (!file) return false;
+    if (stagedId) return file.ID === stagedId;
+    if (swap.stagedSize !== undefined && swap.stagedModTime !== undefined) {
+      return file.Size === swap.stagedSize && file.ModTime === swap.stagedModTime;
+    }
+    return false;
+  }
+
+  async function move(from: string, to: string, matches: (file: LibraryRawItem | null) => boolean): Promise<boolean> {
+    if (!matches(await ops.stat(from)) || await ops.stat(to)) {
+      throw new Error("A remote file changed during movie replacement.");
     }
     try {
       await ops.move(from, to);
     } catch {
-      // A timeout can occur after Drive completed the rename.
+      // A timeout can occur after the remote completed the rename.
     }
     const [source, destination] = await Promise.all([ops.stat(from), ops.stat(to)]);
-    if (!source && destination?.ID === id) return true;
-    if (source?.ID === id && !destination) return false;
-    throw new Error("Could not confirm the Drive rename. Recovery files were kept.");
-  }
-
-  function isOriginal(file: LibraryRawItem | null): boolean {
-    return file?.ID === originalId && file.Size === swap.originalSize && file.ModTime === swap.originalModTime;
+    if (!source && matches(destination)) return true;
+    if (matches(source) && !destination) return false;
+    throw new Error("Could not confirm the remote rename. Recovery files were kept.");
   }
 
   let final = await ops.stat(target);
-  if (publish && final?.ID !== stagedId) {
+  if (publish && !isStaged(final)) {
     if (!isOriginal(await ops.stat(original))) throw new Error("The original movie changed during cleaning.");
-    if (original !== target || await move(original, backup, originalId)) {
-      if (await move(stage, target, stagedId)) final = await ops.stat(target);
+    if (original !== target || await move(original, backup, isOriginal)) {
+      if (await move(stage, target, isStaged)) final = await ops.stat(target);
       else final = null;
     }
   }
 
-  if (final?.ID === stagedId) {
+  if (isStaged(final)) {
     if (await ops.stat(stage)) throw new Error("The staged movie still exists. Recovery files were kept.");
-    ops.commit(final);
+    ops.commit(final!);
     if (original !== target && isOriginal(await ops.stat(original))) {
-      if (!await move(original, backup, originalId)) {
+      if (!await move(original, backup, isOriginal)) {
         throw new Error("The clean copy was published, but the original could not be retired.");
       }
     }
@@ -63,12 +76,12 @@ export async function finishCleanSwap(swap: CleanSwap, ops: SwapOperations, publ
   }
 
   const saved = await ops.stat(backup);
-  if (isOriginal(saved) && !await move(backup, original, originalId)) {
+  if (isOriginal(saved) && !await move(backup, original, isOriginal)) {
     throw new Error("Could not restore the original movie. Its backup was kept.");
   }
   if (!isOriginal(await ops.stat(original))) {
     throw new Error("Could not confirm the original movie. Recovery files were kept.");
   }
-  if ((await ops.stat(stage))?.ID === stagedId) await ops.trash(stage);
+  if (isStaged(await ops.stat(stage))) await ops.trash(stage);
   return false;
 }

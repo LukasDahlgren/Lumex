@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const appRoot = path.resolve(__dirname, "..");
 
 const {
@@ -31,7 +31,7 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
   skip: process.platform !== "win32" && "Windows production playback test",
   timeout: 25_000,
 }, async (t) => {
-  const tool = process.env.GWATCH_TEST_MPV || path.join(appRoot, "resources-bin", "mpv.exe");
+  const tool = process.env.LUMEX_TEST_MPV || path.join(appRoot, "resources-bin", "mpv.exe");
   if (!fs.existsSync(tool)) return t.skip("Requires a standard Windows mpv build");
   t.diagnostic(`mpv: ${fs.realpathSync(tool)}`);
   const windowsPlayer = require(path.join(dist, "main/windows-player.js"));
@@ -106,7 +106,7 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
   const [active] = player.getActivePlayback();
   assert.equal(active.path, "remote.mp4");
   const remoteSource = (await launches[0].ipc.command(["get_property", "path"])).data;
-  assert.match(remoteSource, /^gwatch:\/\/\d+$/);
+  assert.match(remoteSource, /^lumex:\/\/\d+$/);
   assert.equal((await player.controlPlayback(active.id, "seek", 42)).ok, true);
   await until(
     () => (player.getActivePlayback()[0]?.positionSec ?? 0) >= 41 && ranges.some((offset) => offset > 0),
@@ -138,17 +138,17 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
 test("Windows private ACLs replace explicit grants and protect replacement config files", {
   skip: process.platform !== "win32" && "Windows NTFS ACL test",
 }, (t) => {
-  const launcher = path.join(appRoot, "resources-bin", "GWatchMediaSandbox.exe");
+  const launcher = path.join(appRoot, "resources-bin", "LumexMediaSandbox.exe");
   if (!fs.existsSync(launcher) && !process.execArgv.includes("--test-name-pattern=Windows")) {
     return t.skip("Build the native launcher with npm run test:win-sandbox");
   }
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-acl-test-"));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-acl-test-"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const appData = path.join(temp, "app data");
-  const data = path.join(temp, "GWatch");
+  const data = path.join(temp, "Lumex");
   const configDir = path.join(appData, "rclone");
   const config = path.join(configDir, "rclone.conf");
-  const credentials = path.join(data, ".gwatch-sync.json");
+  const credentials = path.join(data, ".lumex-sync.json");
   fs.mkdirSync(configDir, { recursive: true });
   fs.mkdirSync(data);
   fs.writeFileSync(config, "test rclone configuration");
@@ -158,14 +158,14 @@ test("Windows private ACLs replace explicit grants and protect replacement confi
     const script = `$ErrorActionPreference = 'Stop'
       $ProgressPreference = 'SilentlyContinue'
       Import-Module Microsoft.PowerShell.Security
-      $targets = ConvertFrom-Json $env:GWATCH_TEST_ACL_TARGETS
+      $targets = ConvertFrom-Json $env:LUMEX_TEST_ACL_TARGETS
       ${body}`;
     const windowsPowerShell = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0");
     const env = Object.fromEntries(Object.entries(process.env)
       .filter(([name]) => name.toLowerCase() !== "psmodulepath"));
     return execFileSync(path.join(windowsPowerShell, "powershell.exe"), ["-NoProfile", "-NonInteractive", "-EncodedCommand",
       Buffer.from(script, "utf16le").toString("base64")], {
-      env: { ...env, PSModulePath: path.join(windowsPowerShell, "Modules"), GWATCH_TEST_ACL_TARGETS: JSON.stringify(targets) },
+      env: { ...env, PSModulePath: path.join(windowsPowerShell, "Modules"), LUMEX_TEST_ACL_TARGETS: JSON.stringify(targets) },
       windowsHide: true, encoding: "utf8", timeout: 15_000,
     });
   }
@@ -216,13 +216,13 @@ test("Windows private ACLs replace explicit grants and protect replacement confi
 test("Windows media AppContainers block private files, child processes, and network", {
   skip: process.platform !== "win32" && "Windows AppContainer isolation test",
 }, async (t) => {
-  const tool = path.join(appRoot, "release-native", "GWatchSandboxCheck.exe");
+  const tool = path.join(appRoot, "release-native", "LumexSandboxCheck.exe");
   if (!fs.existsSync(tool) && !process.execArgv.includes("--test-name-pattern=Windows")) {
     return t.skip("Build the native test with npm run test:win-sandbox");
   }
   assert.ok(fs.existsSync(tool), "Windows sandbox test native fixture must exist");
-  const userDir = fs.mkdtempSync(path.join(os.homedir(), "gwatch-isolation-test-"));
-  const configDir = fs.mkdtempSync(path.join(process.env.APPDATA, "gwatch-isolation-test-"));
+  const userDir = fs.mkdtempSync(path.join(os.homedir(), "lumex-isolation-test-"));
+  const configDir = fs.mkdtempSync(path.join(process.env.APPDATA, "lumex-isolation-test-"));
   t.after(() => {
     for (const dir of [userDir, configDir]) fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -246,7 +246,7 @@ test("Windows media AppContainers block private files, child processes, and netw
     t.after(sandbox.cleanup);
     const args = [...sandbox.args];
     if (mode === "player") {
-      args.unshift("--player-stream", path.join(appRoot, "resources-bin", "GWatchMpvStream.dll"), "");
+      args.unshift("--player-stream", path.join(appRoot, "resources-bin", "LumexMpvStream.dll"), "");
     }
     if (mode === "remux") args.unshift("--remux");
     const proc = spawn(sandbox.command, args, {
@@ -271,7 +271,7 @@ test("Windows media AppContainers block private files, child processes, and netw
 test("Windows sandboxed ffprobe reads a seekable local file and remote stdin", {
   skip: process.platform !== "win32" && "Windows AppContainer ffprobe test",
 }, async (t) => {
-  const ffprobe = process.env.GWATCH_TEST_FFPROBE || require(path.join(dist, "main/config.js")).findFfprobe();
+  const ffprobe = process.env.LUMEX_TEST_FFPROBE || require(path.join(dist, "main/config.js")).findFfprobe();
   const required = process.execArgv.includes("--test-name-pattern=Windows");
   if (!required && (!ffprobe || !fs.existsSync(windowsSandboxLauncherPath()))) {
     return t.skip("Requires the Windows sandbox launcher and a static ffprobe with fd: support");
@@ -302,13 +302,13 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
 }, async (t) => {
   const { Readable, Writable } = require("node:stream");
   const { remuxToStaging } = require(path.join(dist, "main/remux.js"));
-  const ffprobe = process.env.GWATCH_TEST_FFPROBE || require(path.join(dist, "main/config.js")).findFfprobe();
-  const ffmpeg = process.env.GWATCH_TEST_FFMPEG ||
+  const ffprobe = process.env.LUMEX_TEST_FFPROBE || require(path.join(dist, "main/config.js")).findFfprobe();
+  const ffmpeg = process.env.LUMEX_TEST_FFMPEG ||
     (ffprobe && path.join(path.dirname(fs.realpathSync(ffprobe)), "ffmpeg.exe"));
   if (!ffmpeg || !fs.existsSync(ffmpeg) || !fs.existsSync(windowsSandboxLauncherPath())) {
     return t.skip("Requires the Windows sandbox launcher and FFmpeg with libx265");
   }
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-remux-test-"));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-remux-test-"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const fixture = path.join(temp, "source.mkv");
   const subtitle = path.join(temp, "test.srt");
@@ -317,7 +317,7 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
   const remuxOptions = { ffmpegBin: ffmpeg, ffprobeBin: ffprobe };
   fs.writeFileSync(subtitle, "1\n00:00:00,000 --> 00:00:01,000\nA test subtitle\n");
   fs.writeFileSync(webvtt, "WEBVTT\n\n00:00:00.250 --> 00:00:01.250\nA WebVTT subtitle\n");
-  fs.writeFileSync(attachment, "GWatch font attachment fixture");
+  fs.writeFileSync(attachment, "Lumex font attachment fixture");
   execFileSync(ffmpeg, ["-nostdin", "-v", "error",
     "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=12",
     "-f", "lavfi", "-i", "sine=frequency=440",
@@ -326,9 +326,9 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
     "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast",
     "-x265-params", "log-level=error:pools=2:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
     "-c:a", "aac", "-c:s:0", "srt", "-c:s:1", "ass", "-c:s:2", "webvtt",
-    "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=GWatch source track title",
+    "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=Lumex source track title",
     "-metadata:s:s:2", "language=swe", "-attach", attachment,
-    "-metadata:s:t:0", "mimetype=application/x-truetype-font", "-metadata", "title=GWatch source title", fixture],
+    "-metadata:s:t:0", "mimetype=application/x-truetype-font", "-metadata", "title=Lumex source title", fixture],
   { windowsHide: true, timeout: 15_000 });
   const probe = (file) => JSON.parse(execFileSync(ffprobe, ["-v", "error", "-show_format",
     "-show_streams", "-show_packets", "-show_data_hash", "sha256", "-of", "json", file],
@@ -340,7 +340,7 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
   assert.deepEqual(original.streams.filter((stream) => stream.codec_type === "subtitle").map((stream) => stream.codec_name),
     ["subrip", "ass", "webvtt"]);
   assert.equal(original.streams.at(-1).codec_type, "attachment");
-  const trailer = Buffer.from("GWatch test trailing bytes");
+  const trailer = Buffer.from("Lumex test trailing bytes");
   fs.appendFileSync(fixture, trailer);
 
   for (const [mode, input] of Object.entries({
@@ -438,7 +438,7 @@ function findBin(name) {
   return null;
 }
 
-test("GWatchPlayerHelper runs as a separate PID and fails with EPERM reading rclone.conf and .gwatch-sync.json", {
+test("LumexPlayerHelper runs as a separate PID and fails with EPERM reading rclone.conf and .lumex-sync.json", {
   skip: process.platform !== "darwin" && "macOS Seatbelt isolation test",
 }, async (t) => {
   const helperBin = nativeMacPlayerPath();
@@ -450,7 +450,7 @@ test("GWatchPlayerHelper runs as a separate PID and fails with EPERM reading rcl
   fs.chmodSync(tempDir, 0o700);
   const decoyDir = fs.mkdtempSync(path.join("/tmp", "gw-iso-secret-"));
   const decoyRclone = path.join(decoyDir, "rclone.conf");
-  const decoySync = path.join(decoyDir, ".gwatch-sync.json");
+  const decoySync = path.join(decoyDir, ".lumex-sync.json");
   fs.writeFileSync(decoyRclone, "secret-rclone-config");
   fs.writeFileSync(decoySync, '{"token":"secret-sync-token"}');
   t.after(() => {
@@ -472,8 +472,8 @@ test("GWatchPlayerHelper runs as a separate PID and fails with EPERM reading rcl
     decoySync,
     ...[
       path.join(os.homedir(), ".config", "rclone", "rclone.conf"),
-      path.resolve(appRoot, "..", ".gwatch-sync.json"),
-      path.join(os.homedir(), "Library", "Application Support", "GWatch", ".gwatch-sync.json"),
+      path.resolve(appRoot, "..", ".lumex-sync.json"),
+      path.join(os.homedir(), "Library", "Application Support", "Lumex", ".lumex-sync.json"),
     ].filter((p) => fs.existsSync(p)),
   ];
 
@@ -494,7 +494,7 @@ test("GWatchPlayerHelper runs as a separate PID and fails with EPERM reading rcl
       proc.once("close", (code) => resolve({ code, pid: childPid, stdout: stdout.trim(), stderr: stderr.trim() }));
     });
     assert.equal(typeof result.pid, "number");
-    assert.notEqual(result.pid, process.pid, "GWatchPlayerHelper must run in a separate PID");
+    assert.notEqual(result.pid, process.pid, "LumexPlayerHelper must run in a separate PID");
     assert.equal(result.stdout, "EPERM", `Expected EPERM for ${target}, got stdout=${result.stdout} stderr=${result.stderr}`);
     assert.equal(result.code, 0);
   }
@@ -672,9 +672,9 @@ test("Loopback proxy rejects non-loopback Host headers with 403 (DNS-rebinding d
   assert.notEqual(await sendWithHost(`localhost:${port}`), 403);
 });
 
-test("Child process env strips GWATCH_SYNC_TOKEN and all parent secrets across helper, mpv, and ffprobe", async (t) => {
+test("Child process env strips LUMEX_SYNC_TOKEN and all parent secrets across helper, mpv, and ffprobe", async (t) => {
   const secretVars = {
-    GWATCH_SYNC_TOKEN: "secret-sync-token-123",
+    LUMEX_SYNC_TOKEN: "secret-sync-token-123",
     RCLONE_CONFIG_PASS: "secret-rclone-pass-456",
     RCLONE_RC_PASS: "secret-rc-pass-789",
     AWS_SECRET_ACCESS_KEY: "secret-aws-key",
@@ -929,10 +929,10 @@ test("Renderer URL allowlist, diagnostic log permissions, DLNA LAN selection, an
     "./updater": {},
     "./tray": {},
     "./dlna": {
-      getDlnaState: () => ({ status: "stopped", name: "GWatch" }),
-      getDlnaSettings: () => ({ name: "GWatch", requireApproval: true, cleanedOnly: false, idleTimeoutMinutes: 30, allowedIps: [], blockedIps: [] }),
-      updateDlnaSettings: () => ({ name: "GWatch", requireApproval: true, cleanedOnly: false, idleTimeoutMinutes: 30, allowedIps: [], blockedIps: [] }),
-      respondDlnaDevice: () => ({ status: "stopped", name: "GWatch" }),
+      getDlnaState: () => ({ status: "stopped", name: "Lumex" }),
+      getDlnaSettings: () => ({ name: "Lumex", requireApproval: true, cleanedOnly: false, idleTimeoutMinutes: 30, allowedIps: [], blockedIps: [] }),
+      updateDlnaSettings: () => ({ name: "Lumex", requireApproval: true, cleanedOnly: false, idleTimeoutMinutes: 30, allowedIps: [], blockedIps: [] }),
+      respondDlnaDevice: () => ({ status: "stopped", name: "Lumex" }),
       startDlnaServer() {},
       stopDlnaServer() {},
     },
@@ -958,7 +958,7 @@ test("Renderer URL allowlist, diagnostic log permissions, DLNA LAN selection, an
   const fakeMainFrame = { url: "file:///tmp/evil.html" };
   const fakeWebContents = { mainFrame: fakeMainFrame };
   registerIpcHandlers(() => ({ isDestroyed: () => false, webContents: fakeWebContents }), () => {});
-  const getAppInfo = registered.get("gwatch:getAppInfo");
+  const getAppInfo = registered.get("lumex:getAppInfo");
   await assert.rejects(
     () => getAppInfo({ sender: fakeWebContents, senderFrame: fakeMainFrame }),
     /Untrusted IPC sender/,

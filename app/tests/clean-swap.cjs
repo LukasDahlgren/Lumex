@@ -93,3 +93,16 @@ test("a replacement original is never trashed after an extension change", async 
   assert.equal(files.get(swap.original), changed);
   assert.equal(files.get(swap.target), clean);
 });
+
+test("backends without stable object IDs (S3, R2, B2, SFTP) publish and recover by size and modTime", async () => {
+  const { swap, ops, files, old, clean, commits } = fixture();
+  delete old.ID;
+  delete clean.ID;
+  swap.originalId = "";
+  swap.stagedId = "";
+  swap.stagedSize = clean.Size;
+  swap.stagedModTime = clean.ModTime;
+  assert.equal(await finishCleanSwap(swap, ops, true), true);
+  assert.deepEqual([...files], [[swap.target, clean]]);
+  assert.deepEqual(commits, [clean]);
+});

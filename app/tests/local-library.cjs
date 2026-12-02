@@ -5,10 +5,10 @@ const path = require("node:path");
 const Module = require("node:module");
 const { test } = require("node:test");
 const vm = require("node:vm");
-const distRoot = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const distRoot = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 
 test("local library lifecycle never uses Drive or upload jobs", async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-local-test-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-local-test-"));
   const dataDir = path.join(root, "data");
   const movieDir = path.join(root, "movies");
   fs.mkdirSync(dataDir);
@@ -71,7 +71,7 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
     store.loadAllCaches();
     require(path.join(distRoot, "main/ipc")).registerIpcHandlers(() => null, () => {});
     const event = { sender: { send: (...args) => playbackOpening.push(args) } };
-    const invoke = (name, ...args) => handlers.get(`gwatch:${name}`)(event, ...args);
+    const invoke = (name, ...args) => handlers.get(`lumex:${name}`)(event, ...args);
     let movie;
 
     await t.test("imports folders, deduplicates, and persists file references", async () => {
@@ -103,7 +103,7 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
       const playback = await invoke("playMovie", movie.path);
       assert.equal(playback.ok, true, playback.error);
       assert.deepEqual(played, [moviePath]);
-      assert.deepEqual(playbackOpening, [["gwatch:playback-opening", movie.path]]);
+      assert.deepEqual(playbackOpening, [["lumex:playback-opening", movie.path]]);
       assert.equal(hdrChecks.at(-1).name, movie.name);
       assert.equal(playback.file.source, "local");
       assert.equal((await invoke("ensureStream", movie.path)).ok, false);
@@ -211,7 +211,7 @@ test("renderer routes local actions separately from cloud uploads", async () => 
     },
     localStorage: { getItem: () => null, setItem() {} },
     setTimeout: () => 0, clearTimeout() {}, queueMicrotask, URL,
-    window: { gwatch: bridge, addEventListener: (name, handler) => events.set(name, handler) },
+    window: { lumex: bridge, addEventListener: (name, handler) => events.set(name, handler) },
   });
   const source = fs.readFileSync(path.join(__dirname, "../src/renderer/app.js"), "utf8");
   // Evaluate actual event wiring, replacing only the automatic startup calls.

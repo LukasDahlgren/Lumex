@@ -24,7 +24,7 @@ test("prepareReleaseAssets verifies binaries, merges latest-mac.yml, and rejects
   } = await import("../scripts/prepare-release-assets.mjs");
 
   const version = "1.0.24";
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-release-assets-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-release-assets-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
   const winDir = path.join(root, "win-x64");
@@ -33,9 +33,9 @@ test("prepareReleaseAssets verifies binaries, merges latest-mac.yml, and rejects
   const outDir = path.join(root, "release");
   for (const dir of [winDir, armDir, x64Dir]) fs.mkdirSync(dir, { recursive: true });
 
-  const winSetup = writeFixture(winDir, `GWatch-${version}-win-x64-setup.exe`, "win-setup");
-  writeFixture(winDir, `GWatch-${version}-win-x64-setup.exe.blockmap`, "win-blockmap");
-  writeFixture(winDir, `GWatch-${version}-win-x64-portable.exe`, "win-portable");
+  const winSetup = writeFixture(winDir, `Lumex-${version}-win-x64-setup.exe`, "win-setup");
+  writeFixture(winDir, `Lumex-${version}-win-x64-setup.exe.blockmap`, "win-blockmap");
+  writeFixture(winDir, `Lumex-${version}-win-x64-portable.exe`, "win-portable");
   fs.writeFileSync(path.join(winDir, "latest.yml"), [
     `version: ${version}`,
     "files:",
@@ -48,10 +48,10 @@ test("prepareReleaseAssets verifies binaries, merges latest-mac.yml, and rejects
     "",
   ].join("\n"));
 
-  const armZip = writeFixture(armDir, `GWatch-${version}-mac-arm64.zip`, "arm-zip");
-  const armDmg = writeFixture(armDir, `GWatch-${version}-mac-arm64.dmg`, "arm-dmg");
-  writeFixture(armDir, `GWatch-${version}-mac-arm64.zip.blockmap`, "arm-zip-bm");
-  writeFixture(armDir, `GWatch-${version}-mac-arm64.dmg.blockmap`, "arm-dmg-bm");
+  const armZip = writeFixture(armDir, `Lumex-${version}-mac-arm64.zip`, "arm-zip");
+  const armDmg = writeFixture(armDir, `Lumex-${version}-mac-arm64.dmg`, "arm-dmg");
+  writeFixture(armDir, `Lumex-${version}-mac-arm64.zip.blockmap`, "arm-zip-bm");
+  writeFixture(armDir, `Lumex-${version}-mac-arm64.dmg.blockmap`, "arm-dmg-bm");
   fs.writeFileSync(path.join(armDir, "latest-mac.yml"), [
     `version: ${version}`,
     "files:",
@@ -67,10 +67,10 @@ test("prepareReleaseAssets verifies binaries, merges latest-mac.yml, and rejects
     "",
   ].join("\n"));
 
-  const x64Zip = writeFixture(x64Dir, `GWatch-${version}-mac-x64.zip`, "x64-zip");
-  const x64Dmg = writeFixture(x64Dir, `GWatch-${version}-mac-x64.dmg`, "x64-dmg");
-  writeFixture(x64Dir, `GWatch-${version}-mac-x64.zip.blockmap`, "x64-zip-bm");
-  writeFixture(x64Dir, `GWatch-${version}-mac-x64.dmg.blockmap`, "x64-dmg-bm");
+  const x64Zip = writeFixture(x64Dir, `Lumex-${version}-mac-x64.zip`, "x64-zip");
+  const x64Dmg = writeFixture(x64Dir, `Lumex-${version}-mac-x64.dmg`, "x64-dmg");
+  writeFixture(x64Dir, `Lumex-${version}-mac-x64.zip.blockmap`, "x64-zip-bm");
+  writeFixture(x64Dir, `Lumex-${version}-mac-x64.dmg.blockmap`, "x64-dmg-bm");
   fs.writeFileSync(path.join(x64Dir, "latest-mac.yml"), [
     `version: ${version}`,
     "files:",

@@ -98,8 +98,8 @@ function createPlayer(
   const socketDir = ipc && process.platform !== "win32" ? createShortSocketDir("gw-") : null;
   const socketPath = socketDir
     ? path.join(socketDir, native ? "rpc.sock" : "mpv.sock")
-    : `\\\\.\\pipe\\gwatch-${randomUUID()}`;
-  const sandboxTempDir = native || usesWindowsPlayerSandbox() ? null : createSandboxTempDir("gwatch-mpv-home-");
+    : `\\\\.\\pipe\\lumex-${randomUUID()}`;
+  const sandboxTempDir = native || usesWindowsPlayerSandbox() ? null : createSandboxTempDir("lumex-mpv-home-");
   const sandboxScope = resolveSandboxScope(url);
   let proc: ChildProcess | NativePlayerSession;
   let windows: Player["windows"];
@@ -304,7 +304,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const appDir = path.resolve(__dirname, "../..");
     // mpv opens this file itself, so packaged launches must use the unpacked path.
     const assetRoot = path.basename(appDir) === "app.asar" ? `${appDir}.unpacked` : appDir;
-    const controls = path.join(assetRoot, "assets", "gwatch-controls.lua");
+    const controls = path.join(assetRoot, "assets", "lumex-controls.lua");
     const hasControls = !native && supportsIpc && fs.existsSync(controls);
     const controlsArgs = hasControls
       ? ["--osc=no", "--osd-bar=no", ...(windows ? [] : [`--script=${controls}`]), ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [])]
@@ -371,7 +371,7 @@ export function getActivePlayback(): ActivePlayback[] {
   return [...activePlayers].filter((player) => player.playback && !player.ended).map((player) => ({ ...player.playback! }));
 }
 
-/** Reopening GWatch also brings back its current movie, without starting playback. */
+/** Reopening Lumex also brings back its current movie, without starting playback. */
 export async function restoreActivePlayerWindows(): Promise<void> {
   await Promise.all(getActivePlayback().filter((playback) => playback.controllable)
     .map((playback) => controlPlayback(playback.id, "focus")));

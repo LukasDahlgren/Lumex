@@ -1,7 +1,7 @@
 (() => {
 "use strict";
 
-const gwatch = window.gwatch;
+const lumex = window.lumex;
 
 if (/Windows/i.test(navigator.userAgent)) {
   document.body.classList.add("platform-win32");
@@ -15,7 +15,7 @@ function updateTitlebarFade() {
 
 window.addEventListener("scroll", updateTitlebarFade, { passive: true });
 updateTitlebarFade();
-gwatch?.onTitlebarHover?.((hovered) => {
+lumex?.onTitlebarHover?.((hovered) => {
   document.body.classList.toggle("titlebar-hovered", hovered);
 });
 
@@ -63,7 +63,7 @@ let editingMovie = null;
 let editDisplayTouched = false;
 let editPosterTouched = false;
 let isQuitting = false;
-let viewMode = localStorage.getItem("gwatch.layout") === "list" ? "list" : "grid";
+let viewMode = localStorage.getItem("lumex.layout") === "list" ? "list" : "grid";
 let preferencesReady = false;
 let cloudRefreshTimer = null;
 let movieFolders = {};
@@ -82,16 +82,16 @@ let playbackSeeking = false;
 
 const $ = (id) => document.getElementById(id);
 
-const savedSort = localStorage.getItem("gwatch.sort");
+const savedSort = localStorage.getItem("lumex.sort");
 if (savedSort && ["title", "recent", "size", "duration", "watched"].includes(savedSort)) {
   $("sortSelect").value = savedSort;
 }
 
 function setViewMode(mode, rerender = true, persist = true) {
   viewMode = mode === "grid" ? "grid" : "list";
-  localStorage.setItem("gwatch.layout", viewMode);
-  if (preferencesReady && persist && gwatch.setPreferences) {
-    gwatch.setPreferences({ layout: viewMode }).catch(() => showToast("Could not save layout", "err"));
+  localStorage.setItem("lumex.layout", viewMode);
+  if (preferencesReady && persist && lumex.setPreferences) {
+    lumex.setPreferences({ layout: viewMode }).catch(() => showToast("Could not save layout", "err"));
   }
   document.querySelector(".container").classList.toggle("view-grid", viewMode === "grid");
   $("movieList").classList.toggle("is-grid", viewMode === "grid");
@@ -109,14 +109,14 @@ function applyPreferences(preferences) {
   if (preferences.layout) setViewMode(preferences.layout, false, false);
   if (preferences.sort && ["title", "recent", "size", "duration", "watched"].includes(preferences.sort)) {
     $("sortSelect").value = preferences.sort;
-    localStorage.setItem("gwatch.sort", preferences.sort);
+    localStorage.setItem("lumex.sort", preferences.sort);
   }
 }
 
 async function refreshCloudState(reload = false) {
-  if (!gwatch.getCloudState) return;
+  if (!lumex.getCloudState) return;
   try {
-    const state = await gwatch.getCloudState();
+    const state = await lumex.getCloudState();
     movieFolders = state.folders || {};
     applyPreferences(state.preferences);
     const status = $("cloudSyncStatus");
@@ -134,7 +134,7 @@ async function initPreferences() {
   await refreshCloudState();
 }
 
-if (gwatch.onCloudState) gwatch.onCloudState(() => {
+if (lumex.onCloudState) lumex.onCloudState(() => {
   clearTimeout(cloudRefreshTimer);
   cloudRefreshTimer = setTimeout(() => refreshCloudState(true), 250);
 });
@@ -161,12 +161,12 @@ function humanSize(bytes) {
 
 let driveActivityTimer;
 async function pollDriveActivity() {
-  if (!gwatch?.getDriveActivity || isQuitting) return;
+  if (!lumex?.getDriveActivity || isQuitting) return;
   try {
-    const activity = await gwatch.getDriveActivity();
+    const activity = await lumex.getDriveActivity();
     const meter = $("driveActivity");
     $("driveRate").textContent =
-      `Drive ↓ ${humanSize(Math.round(activity.readPerSecond))}/s  ↑ ${humanSize(Math.round(activity.uploadPerSecond))}/s`;
+      `Cloud ↓ ${humanSize(Math.round(activity.readPerSecond))}/s  ↑ ${humanSize(Math.round(activity.uploadPerSecond))}/s`;
     $("driveTotal").textContent =
       `24h ↓ ${humanSize(activity.read24h)}  ↑ ${humanSize(activity.upload24h)}`;
     meter.hidden = false;
@@ -290,7 +290,7 @@ function isMovieCleaned(m) {
 function renderBadges(m) {
   const badges = [];
   if (isMovieMissing(m)) {
-    badges.push({ text: isLocalMovie(m) ? "Missing on disk" : "Missing on Drive", cls: "missing" });
+    badges.push({ text: isLocalMovie(m) ? "Missing on disk" : "Missing in cloud", cls: "missing" });
   }
   if (m.archived) {
     badges.push({ text: "Archived", cls: "archived" });
@@ -447,8 +447,8 @@ $("folderEditorForm").addEventListener("submit", async (event) => {
   setFolderBusy($("folderEditor"), true);
   try {
     const name = $("folderNameInput").value.trim();
-    const result = acceptFolderResult(await (folderEditorMode === "create" ? gwatch.createFolder(name)
-      : folderEditorMode === "rename" ? gwatch.renameFolder(folderEditorId, name) : gwatch.deleteFolder(folderEditorId)));
+    const result = acceptFolderResult(await (folderEditorMode === "create" ? lumex.createFolder(name)
+      : folderEditorMode === "rename" ? lumex.renameFolder(folderEditorId, name) : lumex.deleteFolder(folderEditorId)));
     if (folderEditorMode === "create") { activeFolder = result.id; activeFilter = "all"; }
     refreshFolderLibrary();
     $("folderEditor").close();
@@ -466,7 +466,7 @@ $("folderPickerCreateBtn").addEventListener("click", async () => {
   if (folderDialogBusy) return;
   setFolderBusy($("folderPicker"), true);
   try {
-    const result = acceptFolderResult(await gwatch.createFolder($("folderPickerNewName").value.trim()));
+    const result = acceptFolderResult(await lumex.createFolder($("folderPickerNewName").value.trim()));
     if (!$("folderChoices").querySelector(".folder-choice")) $("folderChoices").innerHTML = "";
     $("folderChoices").insertAdjacentHTML("beforeend", pickerChoice(result.id, movieFolders[result.id].name, false));
     const addedInput = Array.from($("folderChoices").querySelectorAll("input[data-key]"))
@@ -488,7 +488,7 @@ $("folderPickerForm").addEventListener("submit", async (event) => {
     for (const input of $("folderChoices").querySelectorAll("input[data-key]")) {
       if (input.checked === (input.dataset.original === "true")) continue;
       const target = folderPickerTarget;
-      acceptFolderResult(await gwatch.setFolderMembership(target.movie ? input.dataset.key : target.id,
+      acceptFolderResult(await lumex.setFolderMembership(target.movie ? input.dataset.key : target.id,
         target.movie ? target.movie.path : input.dataset.key, input.checked));
       input.dataset.original = String(input.checked);
     }
@@ -573,7 +573,7 @@ function renderDriveMeter() {
   if (total > 0 && used != null) {
     const pct = Math.min(100, Math.max(0, (used / total) * 100));
     const tone = pct >= 92 ? "crit" : (pct >= 80 ? "warn" : "");
-    const title = `Google Drive: ${humanSize(used)} used of ${humanSize(total)} (${freeText} free${driveSpace.trashed ? ` · ${humanSize(driveSpace.trashed)} in Trash` : ""})`;
+    const title = `Cloud storage: ${humanSize(used)} used of ${humanSize(total)} (${freeText} free${driveSpace.trashed ? ` · ${humanSize(driveSpace.trashed)} in Trash` : ""})`;
     return `<span class="drive-meter" title="${escapeHtml(title)}">
       <span class="drive-meter-bar" aria-hidden="true"><span class="drive-meter-fill ${tone}" style="width:${pct.toFixed(1)}%"></span></span>
       <span><strong>${freeText}</strong> free</span>
@@ -742,7 +742,7 @@ function renderWatchedPosterBadge(m) {
 function renderCardPills(m) {
   const pills = [];
   if (isMovieMissing(m)) {
-    pills.push(`<span class="card-pill missing" title="${isLocalMovie(m) ? "Local file not found on disk" : "Not found on Google Drive"}">Missing</span>`);
+    pills.push(`<span class="card-pill missing" title="${isLocalMovie(m) ? "Local file not found on disk" : "Not found in cloud storage"}">Missing</span>`);
   }
   if (m.archived) {
     pills.push(`<span class="card-pill archived" title="Archived movie">Archived</span>`);
@@ -859,9 +859,9 @@ function openCleanConfirmModal(movie) {
   const sizeText = humanSize(movie.size || 0);
   dialog.innerHTML = `
     <div class="card-details-head"><h2 id="movie-clean-title">Clean movie (for TV/DLNA)</h2><button type="button" aria-label="Close" class="url-chip-btn">✕</button></div>
-    <p style="margin:0 0 12px;color:var(--muted);line-height:1.45;">Remux <strong>${escapeHtml(movie._parsed?.title || movie.title || movie.name)}</strong> into a clean Matroska container inside the sandbox, verify it, and replace the Drive file.</p>
+    <p style="margin:0 0 12px;color:var(--muted);line-height:1.45;">Remux <strong>${escapeHtml(movie._parsed?.title || movie.title || movie.name)}</strong> into a clean Matroska container inside the sandbox, verify it, and replace the cloud file.</p>
     <div class="card-details-field"><span class="details-k">File size</span><span class="details-v">${escapeHtml(sizeText)}</span></div>
-    <p style="margin:12px 0 16px;color:var(--muted);font-size:12.5px;line-height:1.45;">This will download and re-upload <strong>${escapeHtml(sizeText)}</strong> against your Google Drive upload quota (750 GB/day). Progress and Cancel appear in Transfers.</p>
+    <p style="margin:12px 0 16px;color:var(--muted);font-size:12.5px;line-height:1.45;">This will download and re-upload <strong>${escapeHtml(sizeText)}</strong> through your encrypted cloud remote. Progress and Cancel appear in Transfers.</p>
     <div style="display:flex;justify-content:flex-end;gap:8px;">
       <button type="button" class="btn" data-clean-cancel>Cancel</button>
       <button type="button" class="btn btn-primary" data-clean-confirm>Clean movie</button>
@@ -873,7 +873,7 @@ function openCleanConfirmModal(movie) {
     const confirmBtn = e.currentTarget;
     confirmBtn.disabled = true;
     try {
-      const result = await gwatch.cleanMovie(movie.path);
+      const result = await lumex.cleanMovie(movie.path);
       if (!result?.ok) throw new Error(result?.error || "Could not start cleaning job");
       close();
       showToast("Cleaning started in Transfers", "ok");
@@ -930,7 +930,7 @@ async function toggleMovieWatched(movie, btn) {
   if (btn) btn.disabled = true;
   const watched = !movie.progress?.watched;
   try {
-    const result = await gwatch.setMovieWatched(movie.path, watched);
+    const result = await lumex.setMovieWatched(movie.path, watched);
     if (!result.ok) throw new Error(result.error || "Could not save watched status");
     movie.progress = result.progress;
     const inContextMenu = Boolean(btn && movieContextMenu?.contains(btn));
@@ -951,7 +951,7 @@ async function toggleMovieWatched(movie, btn) {
 async function resetMovieTimestamp(movie, btn) {
   if (btn) btn.disabled = true;
   try {
-    const result = await gwatch.resetMovieProgress(movie.path);
+    const result = await lumex.resetMovieProgress(movie.path);
     if (!result.ok) throw new Error(result.error || "Could not reset timestamp");
     movie.progress = result.progress;
     renderFilters();
@@ -1005,7 +1005,7 @@ function openMovieContextMenu(item, x, y) {
     ["edit", ICONS.edit, "Edit movie"],
     ["details", ICONS.info, "File details"],
     ["archive", movie.archived ? ICONS.unarchive : ICONS.archive, movie.archived ? "Restore from archive" : "Archive"],
-    ["delete", ICONS.trash, local ? "Remove local movie" : "Delete from Google Drive"],
+    ["delete", ICONS.trash, local ? "Remove local movie" : "Delete from cloud storage"],
   ];
   if (isMovieMissing(movie)) actions.push(["remove-cache", ICONS.trash, "Remove missing entry"]);
   const menu = document.createElement("div");
@@ -1134,10 +1134,10 @@ function renderMovies(opts = {}) {
           : (allArchived
             ? "Switch to Archived to view or restore them to your library."
             : (needsFirstSync
-              ? "Add local movies with Add → Keep Local, or sync your Google Drive library."
+              ? "Add local movies with Add → Keep Local, or sync your encrypted cloud library."
               : "Click Add above or drop video files onto this window to keep them local."))}</span>
         ${allArchived ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="view-archived">View Archived (${archivedCount})</button></div>` : ""}
-        ${needsFirstSync && !activeFolder ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="sync-now">Sync from Google Drive</button></div>` : ""}
+        ${needsFirstSync && !activeFolder ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="sync-now">Sync from Cloud</button></div>` : ""}
       </div>`;
     return;
   }
@@ -1252,7 +1252,7 @@ function renderMovies(opts = {}) {
               <button class="btn btn-icon ${m.archived ? "is-active" : ""}" type="button" data-action="archive" data-idx="${idx}" title="${archiveTitle}" aria-label="${archiveTitle}">
                 ${m.archived ? ICONS.unarchive : ICONS.archive}
               </button>
-              <button class="btn btn-icon btn-icon-danger" type="button" data-action="delete" data-idx="${idx}" title="${isLocalMovie(m) ? "Remove local movie" : "Delete from Google Drive"}" aria-label="${isLocalMovie(m) ? "Remove local movie" : "Delete movie"}">
+              <button class="btn btn-icon btn-icon-danger" type="button" data-action="delete" data-idx="${idx}" title="${isLocalMovie(m) ? "Remove local movie" : "Delete from cloud storage"}" aria-label="${isLocalMovie(m) ? "Remove local movie" : "Delete movie"}">
                 ${ICONS.trash}
               </button>
               ${isMovieMissing(m) ? `<button class="btn-stop" type="button" data-action="remove-cache" data-idx="${idx}" title="Remove missing entry from library">Remove</button>` : ""}
@@ -1283,25 +1283,227 @@ function renderMovies(opts = {}) {
   }
 }
 
-/* Add Drawer: Direct URL, local library, and Drive uploads */
+/* Add Drawer: Direct URL, local library, local uploads, and cloud-to-cloud encryption */
+let cloudImportFiles = [];
+let cloudImportSelected = new Set();
+let cloudImportRemotesLoaded = false;
+
 function setAddMode(mode) {
-  addMode = ["url", "local", "upload"].includes(mode) ? mode : "url";
-  for (const [key, suffix] of [["url", "Url"], ["local", "Local"], ["upload", "Upload"]]) {
+  addMode = ["url", "local", "upload", "cloud"].includes(mode) ? mode : "url";
+  for (const [key, suffix] of [["url", "Url"], ["local", "Local"], ["upload", "Upload"], ["cloud", "Cloud"]]) {
     const active = key === addMode;
     $(`addPane${suffix}`).hidden = !active;
   }
-  $("addModeLabel").textContent = { url: "Direct URL", local: "Keep Local", upload: "Upload Local Files" }[addMode];
+  $("addModeLabel").textContent = {
+    url: "Direct URL",
+    local: "Keep Local",
+    upload: "Upload Local Files",
+    cloud: "Encrypt from Cloud",
+  }[addMode];
   $("addModeOptions").querySelectorAll("[data-add-mode]").forEach(button => button.setAttribute("aria-checked", String(button.dataset.addMode === addMode)));
   $("addPanelHeading").textContent = {
-    url: "Stream URL to Encrypted Drive",
+    url: "Stream URL to Encrypted Cloud",
     local: "Add Movies from This Computer",
-    upload: "Upload Local Files to Encrypted Drive",
+    upload: "Upload Local Files to Encrypted Cloud",
+    cloud: "Encrypt & Sanitize Existing Cloud Videos",
   }[addMode];
   $("addPanelSub").textContent = {
-    url: "Transfers directly through RAM via rclone copyurl — 0 GB local disk",
-    local: "Files stay in place and play directly from disk. No Drive upload or extra copy.",
+    url: "Remuxes and encrypts in RAM directly to your cloud remote — 0 GB local disk",
+    local: "Files stay in place and play directly from disk. No cloud upload or extra copy.",
     upload: `Encrypts on the fly and uploads straight to ${remoteName}`,
+    cloud: `Streams unencrypted videos from another rclone remote through RAM into ${remoteName} — 0 GB local disk`,
   }[addMode];
+  if (addMode === "cloud" && !cloudImportRemotesLoaded) {
+    void loadCloudImportRemotes();
+  }
+}
+
+async function loadCloudImportRemotes() {
+  const select = $("cloudImportRemote");
+  if (!select || !lumex?.listSourceRemotes) return;
+  select.disabled = true;
+  select.replaceChildren();
+  const loadingOpt = document.createElement("option");
+  loadingOpt.value = "";
+  loadingOpt.textContent = "Loading remotes…";
+  select.appendChild(loadingOpt);
+  try {
+    const res = await lumex.listSourceRemotes();
+    select.replaceChildren();
+    const remotes = res?.ok && Array.isArray(res.remotes) ? res.remotes : [];
+    if (!remotes.length) {
+      const emptyOpt = document.createElement("option");
+      emptyOpt.value = "";
+      emptyOpt.textContent = res?.error ? "Could not list remotes" : "No other remotes found";
+      select.appendChild(emptyOpt);
+      cloudImportRemotesLoaded = false;
+      return;
+    }
+    for (const r of remotes) {
+      const opt = document.createElement("option");
+      opt.value = r;
+      opt.textContent = r;
+      select.appendChild(opt);
+    }
+    cloudImportRemotesLoaded = true;
+  } catch {
+    select.replaceChildren();
+    const errOpt = document.createElement("option");
+    errOpt.value = "";
+    errOpt.textContent = "Could not list remotes";
+    select.appendChild(errOpt);
+  } finally {
+    select.disabled = false;
+  }
+}
+
+function updateCloudImportButton() {
+  const btn = $("startCloudImportBtn");
+  const label = $("startCloudImportBtnLabel");
+  const count = cloudImportSelected.size;
+  if (btn) btn.disabled = count === 0;
+  if (label) label.textContent = count > 0 ? `Encrypt & Import (${count})` : "Encrypt & Import";
+}
+
+function renderCloudImportList(statusMessage = "") {
+  const box = $("cloudImportList");
+  if (!box) return;
+  box.replaceChildren();
+  if (statusMessage) {
+    box.hidden = false;
+    const msg = document.createElement("div");
+    msg.style.padding = "8px 10px";
+    msg.style.color = "var(--muted)";
+    msg.style.fontSize = "12.5px";
+    msg.textContent = statusMessage;
+    box.appendChild(msg);
+    updateCloudImportButton();
+    return;
+  }
+  if (!cloudImportFiles.length) {
+    box.hidden = true;
+    updateCloudImportButton();
+    return;
+  }
+  box.hidden = false;
+  const header = document.createElement("div");
+  header.style.display = "flex";
+  header.style.justifyContent = "space-between";
+  header.style.alignItems = "center";
+  header.style.padding = "4px 6px 8px";
+  header.style.fontSize = "12px";
+  header.style.color = "var(--muted)";
+  const summary = document.createElement("span");
+  summary.textContent = `${cloudImportFiles.length} video ${cloudImportFiles.length === 1 ? "file" : "files"} found`;
+  const actions = document.createElement("span");
+  actions.style.display = "flex";
+  actions.style.gap = "8px";
+  const selectAllBtn = document.createElement("button");
+  selectAllBtn.type = "button";
+  selectAllBtn.className = "btn";
+  selectAllBtn.style.padding = "2px 8px";
+  selectAllBtn.style.fontSize = "11.5px";
+  selectAllBtn.textContent = cloudImportSelected.size === cloudImportFiles.length ? "Clear selection" : "Select all";
+  selectAllBtn.onclick = () => {
+    if (cloudImportSelected.size === cloudImportFiles.length) cloudImportSelected.clear();
+    else cloudImportFiles.forEach((f) => cloudImportSelected.add(f.path));
+    renderCloudImportList();
+  };
+  actions.appendChild(selectAllBtn);
+  header.append(summary, actions);
+  box.appendChild(header);
+
+  const listWrap = document.createElement("div");
+  listWrap.style.maxHeight = "200px";
+  listWrap.style.overflowY = "auto";
+  listWrap.style.display = "flex";
+  listWrap.style.flexDirection = "column";
+  listWrap.style.gap = "4px";
+  for (const file of cloudImportFiles) {
+    const row = document.createElement("label");
+    row.style.display = "flex";
+    row.style.alignItems = "center";
+    row.style.gap = "8px";
+    row.style.padding = "5px 8px";
+    row.style.borderRadius = "6px";
+    row.style.cursor = "pointer";
+    row.style.fontSize = "12.5px";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = cloudImportSelected.has(file.path);
+    cb.onchange = () => {
+      if (cb.checked) cloudImportSelected.add(file.path);
+      else cloudImportSelected.delete(file.path);
+      updateCloudImportButton();
+    };
+    const nameEl = document.createElement("span");
+    nameEl.style.flex = "1";
+    nameEl.style.overflow = "hidden";
+    nameEl.style.textOverflow = "ellipsis";
+    nameEl.style.whiteSpace = "nowrap";
+    nameEl.title = file.path;
+    nameEl.textContent = file.path;
+    const sizeEl = document.createElement("span");
+    sizeEl.style.color = "var(--muted)";
+    sizeEl.style.fontSize = "11.5px";
+    sizeEl.textContent = humanSize(file.size || 0);
+    row.append(cb, nameEl, sizeEl);
+    listWrap.appendChild(row);
+  }
+  box.appendChild(listWrap);
+  updateCloudImportButton();
+}
+
+async function scanCloudImportRemote() {
+  const remote = $("cloudImportRemote")?.value?.trim();
+  const subpath = $("cloudImportSubpath")?.value?.trim() || "";
+  if (!remote) {
+    showToast("Select a source cloud remote first", "err");
+    return;
+  }
+  const scanBtn = $("scanCloudRemoteBtn");
+  scanBtn.disabled = true;
+  cloudImportFiles = [];
+  cloudImportSelected.clear();
+  renderCloudImportList(`Scanning ${remote}${subpath}…`);
+  try {
+    const res = await lumex.listSourceRemoteVideos(remote, subpath);
+    if (!res?.ok) throw new Error(res?.error || `Could not scan ${remote}`);
+    cloudImportFiles = Array.isArray(res.files) ? res.files : [];
+    if (!cloudImportFiles.length) {
+      renderCloudImportList(`No unencrypted video files found in ${remote}${subpath}.`);
+    } else {
+      renderCloudImportList();
+    }
+  } catch (err) {
+    renderCloudImportList(err.message || `Could not scan ${remote}`);
+  } finally {
+    scanBtn.disabled = false;
+  }
+}
+
+async function startCloudImport() {
+  const sourceRemote = $("cloudImportRemote")?.value?.trim();
+  const paths = [...cloudImportSelected];
+  if (!sourceRemote || !paths.length) return false;
+  const dest = $("cloudImportDestInput")?.value?.trim() || "";
+  const removeSource = Boolean($("cloudImportRemoveCheck")?.checked);
+  const btn = $("startCloudImportBtn");
+  btn.disabled = true;
+  try {
+    const res = await lumex.importFromCloud({ sourceRemote, paths, dest, removeSource });
+    if (!res?.ok) throw new Error(res?.error || "Could not start cloud import");
+    showToast(`Queued ${paths.length} ${paths.length === 1 ? "video" : "videos"} to encrypt & sanitize into ${remoteName}`, "ok");
+    cloudImportFiles = cloudImportFiles.filter((f) => !cloudImportSelected.has(f.path));
+    cloudImportSelected.clear();
+    renderCloudImportList();
+    startJobsPolling();
+    return true;
+  } catch (err) {
+    showToast(err.message || "Could not start cloud import", "err");
+    updateCloudImportButton();
+    return false;
+  }
 }
 
 function setAddDrawer(open) {
@@ -1319,7 +1521,7 @@ function setAddDrawer(open) {
 async function addLocalMovies(paths) {
   if (!paths || !paths.length) return;
   try {
-    const data = await gwatch.addLocalMovies({ paths });
+    const data = await lumex.addLocalMovies({ paths });
     if (!data || !data.ok) throw new Error((data && data.error) || "Could not add local movies");
     await loadLibrary(false);
     const count = data.added || 0;
@@ -1337,7 +1539,7 @@ async function pickLocalMovies(folder = false) {
   const btn = $(folder ? "pickLocalFolderBtn" : "pickLocalFilesBtn");
   btn.disabled = true;
   try {
-    const paths = await (folder ? gwatch.pickLocalFolder() : gwatch.pickLocalFiles());
+    const paths = await (folder ? lumex.pickLocalFolder() : lumex.pickLocalFiles());
     await addLocalMovies(paths);
   } catch (err) {
     showToast(err.message || "Could not open file picker", "err");
@@ -1400,7 +1602,7 @@ function addPathsToUploadQueue(paths) {
 
 async function pickUploadFiles() {
   try {
-    const picked = await gwatch.pickFilesToUpload();
+    const picked = await lumex.pickFilesToUpload();
     if (Array.isArray(picked) && picked.length) {
       addPathsToUploadQueue(picked);
     }
@@ -1415,7 +1617,7 @@ async function startLocalUpload(paths, dest = "", move = false) {
     return false;
   }
   try {
-    const data = await gwatch.uploadFiles({ paths, dest, move });
+    const data = await lumex.uploadFiles({ paths, dest, move });
     if (!data || !data.ok) {
       throw new Error((data && data.error) || "Failed to start upload");
     }
@@ -1452,7 +1654,7 @@ function updateEditModalHints() {
   $("resetDisplayBtn").style.display = isCustom ? "" : "none";
   $("editDisplayHint").textContent = isCustom
     ? `Custom display override active (auto: ${auto.title}${auto.year ? " " + auto.year : ""})`
-    : "Auto-parsed from filename. Edit to customize how it appears in gwatch.";
+    : "Auto-parsed from filename. Edit to customize how it appears in lumex.";
 }
 
 function renderEditPosterPreview(url) {
@@ -1494,7 +1696,7 @@ async function searchPostersForModal() {
   grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">Searching TMDB, IMDb &amp; iTunes…</div>`;
   btn.disabled = true;
   try {
-    const data = await gwatch.searchPosters(title, year);
+    const data = await lumex.searchPosters(title, year);
     if (data && data.error) throw new Error(data.error);
     const items = ((data && data.results) || []).filter((item) => Boolean(safeImageUrl(item?.posterUrl || item?.url || "")));
     if (!items.length) {
@@ -1530,8 +1732,8 @@ function openEditModal(movie) {
   const filePath = (movie.localPath || movie.path).replace(/\\/g, "/");
   const folder = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/") + 1) : "";
   $("editFolderPrefix").textContent = folder;
-  document.querySelector('label[for="editRawInput"]').textContent = isLocalMovie(movie) ? "Local filename" : "Raw filename on Google Drive";
-  $("editRenameNotice").textContent = isLocalMovie(movie) ? "Renames local file" : "Renames on Drive";
+  document.querySelector('label[for="editRawInput"]').textContent = isLocalMovie(movie) ? "Local filename" : "Raw filename in cloud storage";
+  $("editRenameNotice").textContent = isLocalMovie(movie) ? "Renames local file" : "Renames in cloud";
   $("editFilenameHint").textContent = isLocalMovie(movie)
     ? "Renames the original file on this computer."
     : "Instant server-side rename via rclone moveto (0 bytes transferred).";
@@ -1602,10 +1804,10 @@ async function saveEditModal() {
   const prevText = saveBtn.textContent;
   saveBtn.disabled = true;
   const local = isLocalMovie(editingMovie);
-  saveBtn.textContent = rawChanged ? (local ? "Renaming local file…" : "Renaming on Drive…") : "Saving…";
+  saveBtn.textContent = rawChanged ? (local ? "Renaming local file…" : "Renaming in cloud…") : "Saving…";
 
   try {
-    const data = await gwatch.renameMovie(payload);
+    const data = await lumex.renameMovie(payload);
     if (!data || !data.ok) throw new Error((data && data.error) || "Failed to save changes");
 
     const oldPath = editingMovie.path;
@@ -1625,7 +1827,7 @@ async function saveEditModal() {
     if (data.posterPending) {
       setTimeout(pollPosters, 1000);
     }
-    showToast(rawChanged ? (local ? "Renamed local file" : "Renamed on Google Drive") : "Movie updated", "ok");
+    showToast(rawChanged ? (local ? "Renamed local file" : "Renamed in cloud storage") : "Movie updated", "ok");
   } catch (err) {
     showToast(err.message || "Failed to save changes", "err");
   } finally {
@@ -1639,7 +1841,7 @@ async function pollPosters() {
   clearTimeout(window._posterPollTimer);
   if (isQuitting) return;
   try {
-    const data = await gwatch.getPosters();
+    const data = await lumex.getPosters();
     const cache = (data && data.posters) || {};
     let changed = false;
     for (const m of allMovies) {
@@ -1668,7 +1870,7 @@ async function pollMeta() {
   clearTimeout(window._metaPollTimer);
   if (isQuitting) return;
   try {
-    const data = await gwatch.getMeta();
+    const data = await lumex.getMeta();
     const cache = (data && data.meta) || {};
     let changed = false;
     for (const m of allMovies) {
@@ -1696,7 +1898,7 @@ function updateEndpointFooter() {
 
 async function refreshCachedSpace(force = false) {
   try {
-    const space = await gwatch.getSpace(force);
+    const space = await lumex.getSpace(force);
     if (space && space.free != null) {
       driveSpace = space;
       updateStatsBar((window._renderedMovies || []).length);
@@ -1711,7 +1913,7 @@ async function loadLibrary(refresh = false, opts = {}) {
   if (!allMovies.length) renderSkeleton();
 
   try {
-    const data = refresh ? await gwatch.syncDrive() : await gwatch.getLibrary();
+    const data = refresh ? await lumex.syncDrive() : await lumex.getLibrary();
     if (!data || data.error) throw new Error((data && data.error) || "Failed to load library");
 
     allMovies = (data.files || []).map((m) => ({
@@ -1737,7 +1939,7 @@ async function loadLibrary(refresh = false, opts = {}) {
     const syncNote = lastSyncedAt
       ? `Last synced: ${formatDate(lastSyncedAt)}`
       : (seededFromMeta ? "Seeded from local cache — click Sync to refresh" : "Not synced yet");
-    refreshBtn.title = `Sync library from Google Drive • ${syncNote}`;
+    refreshBtn.title = `Sync library from cloud storage • ${syncNote}`;
     updateEndpointFooter();
 
     renderFilters();
@@ -1754,7 +1956,7 @@ async function loadLibrary(refresh = false, opts = {}) {
     }
     if (refresh) {
       const driveCount = allMovies.filter((m) => !isLocalMovie(m)).length;
-      showToast(`Synced ${driveCount} ${driveCount === 1 ? "file" : "files"} from Google Drive`, "ok");
+      showToast(`Synced ${driveCount} ${driveCount === 1 ? "file" : "files"} from cloud storage`, "ok");
     }
   } catch (err) {
     $("statsBar").textContent = "Failed to load";
@@ -1774,7 +1976,7 @@ async function removeFromCache(movie, btnEl) {
   if (!movie) return;
   if (btnEl) btnEl.disabled = true;
   try {
-    const data = await gwatch.removeFromCache(movie.path);
+    const data = await lumex.removeFromCache(movie.path);
     if (!data || !data.ok) throw new Error((data && data.error) || "Failed to remove from cache");
     allMovies = allMovies.filter((m) => m.path !== movie.path);
     totalBytes = allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
@@ -1794,7 +1996,7 @@ async function toggleArchiveMovie(movie, btnEl) {
   const label = movie._parsed ? movie._parsed.title : movie.name;
   if (btnEl) btnEl.disabled = true;
   try {
-    const data = await gwatch.archiveMovie(movie.path, nextArchived);
+    const data = await lumex.archiveMovie(movie.path, nextArchived);
     if (!data || !data.ok) throw new Error((data && data.error) || "Failed to update archive state");
     movie.archived = Boolean(data.archived);
     movie.override = data.override || null;
@@ -1818,16 +2020,16 @@ function updateDeleteModalUI() {
     $("deleteModalHeading").textContent = "Remove local movie?";
     $("deletePermanentLabel").textContent = "Also move the original local file to this computer’s Trash / Recycle Bin";
     $("deleteModalHint").textContent = permanent
-      ? "Removes the movie from GWatch and moves the original file to Trash / Recycle Bin."
-      : "Removes the movie from GWatch. The original file stays on this computer.";
+      ? "Removes the movie from Lumex and moves the original file to Trash / Recycle Bin."
+      : "Removes the movie from Lumex. The original file stays on this computer.";
     if (!deleteInFlight) $("confirmDeleteBtn").textContent = permanent ? "Move to Trash" : "Remove from library";
     return;
   }
-  $("deleteModalHeading").textContent = "Delete movie from Drive?";
-  $("deletePermanentLabel").textContent = "Permanently delete (skip Google Drive Trash & free space immediately)";
+  $("deleteModalHeading").textContent = "Delete movie from cloud storage?";
+  $("deletePermanentLabel").textContent = "Permanently delete (skip Trash where supported & free space immediately)";
   $("deleteModalHint").textContent = permanent
-    ? "Warning: Permanently deletes the encrypted file from Google Drive immediately. This cannot be undone."
-    : "By default, this moves the encrypted file to Google Drive Trash (recoverable for 30 days) and removes it from gwatch.";
+    ? "Warning: Permanently deletes the encrypted file from your cloud storage immediately. This cannot be undone."
+    : "Deletes the encrypted file from your cloud storage (moving it to Trash when supported by your provider) and removes it from Lumex.";
   if (!deleteInFlight) {
     $("confirmDeleteBtn").textContent = permanent ? "Delete permanently" : "Delete movie";
   }
@@ -1886,7 +2088,7 @@ async function confirmDeleteMovie() {
   confirmBtn.textContent = isLocalMovie(target) ? "Removing…" : (permanent ? "Deleting permanently…" : "Deleting…");
 
   try {
-    const data = await gwatch.deleteMovie(target.path, permanent);
+    const data = await lumex.deleteMovie(target.path, permanent);
     if (!data || !data.ok) throw new Error((data && data.error) || "Failed to delete movie");
 
     allMovies = allMovies.filter((m) => m.path !== target.path);
@@ -1899,11 +2101,11 @@ async function confirmDeleteMovie() {
     if (isLocalMovie(target)) {
       showToast(data.trashedLocal ? `Moved "${label}" to Trash / Recycle Bin` : `Removed "${label}" from library`, "ok");
     } else if (data.alreadyMissing) {
-      showToast(`Removed "${label}" (was already missing on Drive)`, "ok");
+      showToast(`Removed "${label}" (was already missing in cloud storage)`, "ok");
     } else if (permanent) {
       showToast(`Permanently deleted "${label}"`, "ok");
     } else {
-      showToast(`Moved "${label}" to Google Drive Trash`, "ok");
+      showToast(`Deleted "${label}" from cloud storage`, "ok");
     }
   } catch (err) {
     showToast(err.message || "Failed to delete movie", "err");
@@ -1977,11 +2179,11 @@ function renderMiniPlayer() {
 }
 
 async function refreshPlayback() {
-  if (!gwatch?.getActivePlayback || playbackPollInFlight || isQuitting) return;
+  if (!lumex?.getActivePlayback || playbackPollInFlight || isQuitting) return;
   playbackPollInFlight = true;
   clearTimeout(playbackPollTimer);
   try {
-    activePlayback = await gwatch.getActivePlayback();
+    activePlayback = await lumex.getActivePlayback();
     renderMiniPlayer();
     updatePlaybackIndicators();
   } catch { /* Retain the last known state during a transient IPC failure. */ }
@@ -1997,7 +2199,7 @@ async function sendPlaybackControl(action, positionSec) {
   playbackControlInFlight = true;
   renderMiniPlayer();
   try {
-    const result = await gwatch.controlPlayback(item.id, action, positionSec);
+    const result = await lumex.controlPlayback(item.id, action, positionSec);
     if (!result?.ok) throw new Error(result?.error || "Player control failed");
   } catch (err) { window.alert(err.message || "Player control failed"); }
   finally { playbackControlInFlight = false; await refreshPlayback(); }
@@ -2010,7 +2212,7 @@ $("miniPlayer").addEventListener("keydown", (event) => {
 
 let playbackLaunchInFlight = false;
 let launchingMoviePath = null;
-gwatch.onPlaybackOpening?.((path) => {
+lumex.onPlaybackOpening?.((path) => {
   launchingMoviePath = path;
   updatePlaybackIndicators();
 });
@@ -2018,7 +2220,7 @@ async function playMovie(movie, btnEl) {
   if (playbackLaunchInFlight) return;
   playbackLaunchInFlight = true;
   try {
-    const data = await gwatch.playMovie(movie.path);
+    const data = await lumex.playMovie(movie.path);
     if (data?.cancelled) return;
     if (!data || !data.ok) {
       if (data && data.missing) {
@@ -2061,7 +2263,7 @@ async function copyUrl(movie, btnEl) {
   let url = "";
   if (!local) {
     try {
-      const ensureData = await gwatch.ensureStream(movie.path);
+      const ensureData = await lumex.ensureStream(movie.path);
       if (!ensureData || !ensureData.ok) {
         throw new Error((ensureData && ensureData.error) || "Failed to start local stream");
       }
@@ -2079,8 +2281,8 @@ async function copyUrl(movie, btnEl) {
 
   if (!url) url = movieLocation(movie);
   try {
-    if (typeof gwatch.copyText === "function") {
-      await gwatch.copyText(url);
+    if (typeof lumex.copyText === "function") {
+      await lumex.copyText(url);
     } else {
       await navigator.clipboard.writeText(url);
     }
@@ -2165,7 +2367,7 @@ function renderTransferThumbnail(job) {
     transferPosterCache.set(key, "");
     (async () => {
       try {
-        const data = await gwatch.searchPosters(parsed.title, parsed.year);
+        const data = await lumex.searchPosters(parsed.title, parsed.year);
         const result = (data?.results || [])[0];
         transferPosterCache.set(key, safeImageUrl(result?.posterUrl || result?.url || ""));
       } catch { /* Keep the placeholder when artwork is unavailable. */ }
@@ -2222,7 +2424,7 @@ function renderJobBody(j) {
     }
 
     const subNote = !exact && j.external
-      ? `<div class="job-subnote">PID ${escapeHtml(j.pid ?? "")} · started without --rc (new GWatch transfers show exact % &amp; ETA)</div>`
+      ? `<div class="job-subnote">PID ${escapeHtml(j.pid ?? "")} · started without --rc (new Lumex transfers show exact % &amp; ETA)</div>`
       : (j.external ? `<div class="job-subnote">PID ${escapeHtml(j.pid ?? "")} · live rclone telemetry</div>` : "");
 
     return `
@@ -2240,7 +2442,7 @@ function renderJobBody(j) {
       <div class="job-metrics">
         <div class="job-metrics-group"><span>${escapeHtml(j.log || "")}</span></div>
       </div>
-      <div class="job-subnote">Started without --rc — transfers launched via GWatch show exact speed, % &amp; ETA</div>`;
+      <div class="job-subnote">Started without --rc — transfers launched via Lumex show exact speed, % &amp; ETA</div>`;
   }
   return `<pre class="job-log">${escapeHtml(j.log || (j.status === "queued" ? "Waiting in queue..." : "Starting transfer..."))}</pre>`;
 }
@@ -2263,7 +2465,7 @@ function updateTransferRates(activeEntries) {
   const parts = [];
   if (running.length > 1 && measured.length) {
     const speed = formatSpeed(measured.reduce((sum, job) => sum + job.stats.totalSpeed, 0)) || "0 B/s";
-    const label = running.every(toDrive) ? "To Drive total" : "Transfer total";
+    const label = running.every(toDrive) ? "To cloud total" : "Transfer total";
     parts.push(`<strong>${label} ${speed}</strong>`);
     if (measured.length < running.length) {
       parts.push(`<span>${measured.length} of ${running.length} rates available</span>`);
@@ -2430,7 +2632,7 @@ function closeStopConfirm() {
 async function cancelTransferJob(jobId, btnEl) {
   if (btnEl) btnEl.disabled = true;
   try {
-    const data = await gwatch.cancelJob(jobId);
+    const data = await lumex.cancelJob(jobId);
     if (!data || !data.ok) throw new Error((data && data.error) || "Failed to stop transfer");
     showToast("Transfer stopped", "info");
     pollJobs();
@@ -2452,7 +2654,7 @@ async function toggleTransferPause(job, button) {
   pendingTransferPause.add(job.id);
   button.disabled = true;
   try {
-    const result = await gwatch.setJobPaused(job.id, job.status !== "paused");
+    const result = await lumex.setJobPaused(job.id, job.status !== "paused");
     if (!result?.ok) showToast(result?.error || "Transfer action failed", "err");
   } catch {
     showToast("Transfer action failed", "err");
@@ -2480,7 +2682,7 @@ async function pollJobs() {
   clearTimeout(window._jobsPollTimer);
   if (isQuitting) return;
   try {
-    const jobs = (await gwatch.getJobs()) || {};
+    const jobs = (await lumex.getJobs()) || {};
     const entries = Object.values(jobs).reverse();
     const activeEntries = entries.filter(isPendingTransfer);
     const activeCount = activeEntries.length;
@@ -2542,7 +2744,7 @@ function renderJobList(list, entries) {
       ? `<button class="btn transfer-pause" type="button" data-job-action="pause" data-job-id="${escapeHtml(j.id)}" ${pendingTransferPause.has(j.id) ? "disabled" : ""}>${pauseLabel}</button>`
       : "";
     const kindBadge = j.external
-      ? `<span class="job-ext-pill" title="Detected running outside GWatch">CLI</span>`
+      ? `<span class="job-ext-pill" title="Detected running outside Lumex">CLI</span>`
       : j.kind === "clean"
         ? `<span class="job-ext-pill" title="Sandboxed container clean for TV/DLNA">Clean</span>`
         : ((j.kind === "upload" || j.localPath)
@@ -2632,14 +2834,14 @@ function showMissingToolBanner(info) {
 
   let hintHtml = "";
   if (isMac) {
-    hintHtml = `Install via Homebrew: <code>brew install ${missing.join(" ")}</code> (or install IINA for playback), then restart GWatch.`;
+    hintHtml = `Install via Homebrew: <code>brew install ${missing.join(" ")}</code> (or install IINA for playback), then restart Lumex.`;
   } else if (isWin) {
     const cmds = [];
     if (!info.rcloneBin) cmds.push("winget install Rclone.Rclone");
     if (!info.mpvBin) cmds.push("scoop install mpv");
-    hintHtml = `Install missing tools via <code>${cmds.join(" && ")}</code> (or place <code>mpv.exe</code> in your GWatch folder), then restart GWatch.`;
+    hintHtml = `Install missing tools via <code>${cmds.join(" && ")}</code> (or place <code>mpv.exe</code> in your Lumex folder), then restart Lumex.`;
   } else {
-    hintHtml = `Install <code>${missing.join(" ")}</code> with your package manager and ensure it is on <code>PATH</code>, then restart GWatch.`;
+    hintHtml = `Install <code>${missing.join(" ")}</code> with your package manager and ensure it is on <code>PATH</code>, then restart Lumex.`;
   }
 
   $("setupBannerText").innerHTML = hintHtml;
@@ -2648,7 +2850,7 @@ function showMissingToolBanner(info) {
 
 async function initAppInfo() {
   try {
-    const info = await gwatch.getAppInfo();
+    const info = await lumex.getAppInfo();
     if (!info) return;
     appInfo = info;
     document.body.classList.toggle("platform-darwin", info.platform === "darwin");
@@ -2679,7 +2881,7 @@ function hasFileDrag(e) {
 function setDropOverlay(visible) {
   const upload = $("addDrawer").classList.contains("open") && addMode === "upload";
   $("dropHeading").textContent = upload ? `Drop movies to encrypt & upload to ${remoteName}` : "Drop movies to add to your local library";
-  $("dropHint").textContent = upload ? "Encrypted on the fly via rclone directly to Google Drive" : "Files stay on this computer. No Drive upload.";
+  $("dropHint").textContent = upload ? "Encrypted on the fly via rclone directly to your cloud storage" : "Files stay on this computer. No cloud upload.";
   const el = $("dropOverlay");
   el.classList.toggle("visible", visible);
   el.setAttribute("aria-hidden", String(!visible));
@@ -2690,8 +2892,8 @@ function extractDroppedFilePaths(fileList) {
   for (const file of Array.from(fileList || [])) {
     let p = "";
     try {
-      if (gwatch && typeof gwatch.getPathForFile === "function") {
-        p = gwatch.getPathForFile(file) || "";
+      if (lumex && typeof lumex.getPathForFile === "function") {
+        p = lumex.getPathForFile(file) || "";
       }
     } catch {}
     if (!p && typeof file.path === "string") {
@@ -2770,11 +2972,11 @@ $("dismissSetupBannerBtn").addEventListener("click", () => {
 });
 
 $("setupOpenDataBtn").addEventListener("click", () => {
-  gwatch.openDataDir().catch(() => {});
+  lumex.openDataDir().catch(() => {});
 });
 
 $("openDataDirBtn").addEventListener("click", () => {
-  gwatch.openDataDir().catch(() => {});
+  lumex.openDataDir().catch(() => {});
 });
 
 $("liveBarToggleBtn").addEventListener("click", () => setTransfersExpanded(!transfersExpanded));
@@ -2838,7 +3040,7 @@ $("transfersBody").addEventListener("click", async (e) => {
   }
   btn.disabled = true;
   try {
-    const data = await gwatch.dismissJob(jobId);
+    const data = await lumex.dismissJob(jobId);
     if (!data || !data.ok) throw new Error((data && data.error) || "Action failed");
     pollJobs();
   } catch (err) {
@@ -2924,8 +3126,8 @@ $("clearSearchBtn").addEventListener("click", () => {
 });
 
 $("sortSelect").addEventListener("change", () => {
-  localStorage.setItem("gwatch.sort", $("sortSelect").value);
-  if (gwatch.setPreferences) gwatch.setPreferences({ sort: $("sortSelect").value }).catch(() => showToast("Could not save sort order", "err"));
+  localStorage.setItem("lumex.sort", $("sortSelect").value);
+  if (lumex.setPreferences) lumex.setPreferences({ sort: $("sortSelect").value }).catch(() => showToast("Could not save sort order", "err"));
   selectedIdx = -1;
   renderMovies();
 });
@@ -2973,6 +3175,19 @@ $("uploadOptionsToggle").addEventListener("click", () => {
   panel.hidden = !panel.hidden;
   $("uploadOptionsToggle").setAttribute("aria-expanded", String(!panel.hidden));
 });
+$("cloudImportOptionsToggle").addEventListener("click", () => {
+  const panel = $("cloudImportOptions");
+  panel.hidden = !panel.hidden;
+  $("cloudImportOptionsToggle").setAttribute("aria-expanded", String(!panel.hidden));
+});
+$("scanCloudRemoteBtn").addEventListener("click", () => { void scanCloudImportRemote(); });
+$("cloudImportSubpath").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    void scanCloudImportRemote();
+  }
+});
+$("startCloudImportBtn").addEventListener("click", () => { void startCloudImport(); });
 $("transferOptionsToggle").addEventListener("click", () => {
   const panel = $("transferOptions");
   panel.hidden = !panel.hidden;
@@ -3083,7 +3298,7 @@ $("startCopyBtn").addEventListener("click", async () => {
   };
   $("cookieInput").value = "";
   try {
-    const data = await gwatch.copyUrl(payload);
+    const data = await lumex.copyUrl(payload);
     if (!data || !data.ok) {
       showToast((data && data.error) || "Failed to start transfer", "err");
       return;
@@ -3236,9 +3451,9 @@ function renderUpdateAction() {
   progress.textContent = downloading ? `${state.percent ?? 0}%` : "";
 
   const version = state.latestVersion ? ` v${state.latestVersion}` : "";
-  let label = state.canAutoInstall ? `Download GWatch${version}` : `Open GWatch${version} release downloads`;
-  if (downloading) label = `Downloading GWatch${version} (${progress.textContent})`;
-  if (downloaded) label = updateActionPending ? "Restarting GWatch…" : `Restart to install GWatch${version}`;
+  let label = state.canAutoInstall ? `Download Lumex${version}` : `Open Lumex${version} release downloads`;
+  if (downloading) label = `Downloading Lumex${version} (${progress.textContent})`;
+  if (downloaded) label = updateActionPending ? "Restarting Lumex…" : `Restart to install Lumex${version}`;
   updateActionBtn.title = label;
   updateActionBtn.setAttribute("aria-label", label);
 }
@@ -3249,7 +3464,7 @@ function renderUpdateState(state) {
   renderUpdateAction();
 
   if (state.manual && state.status === "not-available") {
-    showToast(state.message || `GWatch v${state.currentVersion} is up to date.`, "ok");
+    showToast(state.message || `Lumex v${state.currentVersion} is up to date.`, "ok");
   } else if (state.manual && state.status === "error") {
     showToast(`Update check failed: ${state.message || "unknown error"}`, "err");
   }
@@ -3258,7 +3473,7 @@ function renderUpdateState(state) {
 if (updateActionBtn) {
   updateActionBtn.addEventListener("click", async () => {
     const state = latestUpdateState;
-    if (!state || !gwatch || updateActionPending) return;
+    if (!state || !lumex || updateActionPending) return;
     const restarting = state.status === "downloaded";
     if (!restarting && state.status !== "available") return;
 
@@ -3268,11 +3483,11 @@ if (updateActionBtn) {
     try {
       let result;
       if (restarting) {
-        result = await gwatch.installUpdate();
+        result = await lumex.installUpdate();
       } else if (state.canAutoInstall) {
-        result = await gwatch.downloadUpdate();
+        result = await lumex.downloadUpdate();
       } else {
-        result = await gwatch.openReleasePage();
+        result = await lumex.openReleasePage();
       }
       if (!result?.ok) throw new Error(result?.error || "Update action failed.");
       restartingSuccessfully = restarting;
@@ -3288,21 +3503,21 @@ if (updateActionBtn) {
 const versionBtn = $("versionBtn");
 if (versionBtn) {
   versionBtn.addEventListener("click", () => {
-    if (!gwatch || typeof gwatch.checkForUpdates !== "function") return;
+    if (!lumex || typeof lumex.checkForUpdates !== "function") return;
     showToast("Checking for updates...");
-    gwatch.checkForUpdates().then(renderUpdateState).catch(() => {});
+    lumex.checkForUpdates().then(renderUpdateState).catch(() => {});
   });
 }
 
-if (gwatch && typeof gwatch.onUpdateState === "function") {
-  gwatch.onUpdateState((state) => {
+if (lumex && typeof lumex.onUpdateState === "function") {
+  lumex.onUpdateState((state) => {
     renderUpdateState(state);
   });
 }
 
 /* Native App Menu & Tray Actions */
-if (gwatch && typeof gwatch.onMenuAction === "function") {
-  gwatch.onMenuAction((action) => {
+if (lumex && typeof lumex.onMenuAction === "function") {
+  lumex.onMenuAction((action) => {
     if ($("hdrDialog").open) return;
     if (action === "refresh") {
       loadLibrary(true);
@@ -3324,7 +3539,7 @@ if (gwatch && typeof gwatch.onMenuAction === "function") {
       setViewMode(viewMode === "grid" ? "list" : "grid");
     } else if (action === "check-updates") {
       showToast("Checking for updates...");
-      gwatch.checkForUpdates().then(renderUpdateState).catch(() => {});
+      lumex.checkForUpdates().then(renderUpdateState).catch(() => {});
     }
   });
 }
@@ -3362,8 +3577,8 @@ const dlnaAddIpInput = $("dlnaAddIpInput");
 const dlnaAddLabelInput = $("dlnaAddLabelInput");
 const dlnaAddDeviceBtn = $("dlnaAddDeviceBtn");
 const dlnaDeviceError = $("dlnaDeviceError");
-const dlnaNameKey = "gwatch.dlnaName";
-let dlnaName = localStorage.getItem(dlnaNameKey) || "GWatch";
+const dlnaNameKey = "lumex.dlnaName";
+let dlnaName = localStorage.getItem(dlnaNameKey) || "Lumex";
 let dlnaSettings = {
   name: dlnaName,
   requireApproval: true,
@@ -3487,9 +3702,9 @@ function normalizeDlnaSettings(raw) {
 }
 
 async function loadDlnaSettings() {
-  if (typeof gwatch.getDlnaSettings !== "function") return dlnaSettings;
+  if (typeof lumex.getDlnaSettings !== "function") return dlnaSettings;
   try {
-    const loaded = normalizeDlnaSettings(await gwatch.getDlnaSettings());
+    const loaded = normalizeDlnaSettings(await lumex.getDlnaSettings());
     dlnaSettings = loaded;
     dlnaName = loaded.name;
     localStorage.setItem(dlnaNameKey, dlnaName);
@@ -3539,10 +3754,10 @@ function renderDlnaPendingBanner(state) {
       btn.className = spec.cls;
       btn.textContent = spec.label;
       btn.addEventListener("click", async () => {
-        if (typeof gwatch.respondDlnaDevice !== "function") return;
+        if (typeof lumex.respondDlnaDevice !== "function") return;
         for (const b of buttons) b.disabled = true;
         try {
-          const nextState = await gwatch.respondDlnaDevice(dev.ip, spec.decision);
+          const nextState = await lumex.respondDlnaDevice(dev.ip, spec.decision);
           renderDlnaState(nextState);
           const verb = spec.decision === "allow-once"
             ? "Allowed once"
@@ -3596,10 +3811,10 @@ function renderDlnaDeviceLists(settings = dlnaSettings) {
         removeBtn.className = "btn";
         removeBtn.textContent = "Remove";
         removeBtn.addEventListener("click", async () => {
-          if (typeof gwatch.respondDlnaDevice !== "function") return;
+          if (typeof lumex.respondDlnaDevice !== "function") return;
           removeBtn.disabled = true;
           try {
-            const nextState = await gwatch.respondDlnaDevice(dev.ip, "remove");
+            const nextState = await lumex.respondDlnaDevice(dev.ip, "remove");
             renderDlnaState(nextState);
             await loadDlnaSettings();
             renderDlnaDeviceLists(dlnaSettings);
@@ -3642,10 +3857,10 @@ function renderDlnaDeviceLists(settings = dlnaSettings) {
       unblockBtn.className = "btn";
       unblockBtn.textContent = "Unblock";
       unblockBtn.addEventListener("click", async () => {
-        if (typeof gwatch.respondDlnaDevice !== "function") return;
+        if (typeof lumex.respondDlnaDevice !== "function") return;
         unblockBtn.disabled = true;
         try {
-          const nextState = await gwatch.respondDlnaDevice(dev.ip, "remove");
+          const nextState = await lumex.respondDlnaDevice(dev.ip, "remove");
           renderDlnaState(nextState);
           await loadDlnaSettings();
           renderDlnaDeviceLists(dlnaSettings);
@@ -3693,7 +3908,7 @@ function renderDlnaState(state = dlnaState) {
     }
     dlnaBtn.title = parts.join(" · ");
   } else {
-    dlnaBtn.title = "Share your Drive movies with TVs on your network";
+    dlnaBtn.title = "Share your cloud movies with TVs on your network";
   }
 
   if (dlnaStatusPill) {
@@ -3736,8 +3951,8 @@ async function toggleTvPickMovie(movie) {
   const exists = current.includes(movie.path);
   const nextPaths = exists ? current.filter((p) => p !== movie.path) : [...current, movie.path];
   try {
-    if (typeof gwatch.updateDlnaSettings === "function") {
-      dlnaSettings = normalizeDlnaSettings(await gwatch.updateDlnaSettings({ selectedPaths: nextPaths }));
+    if (typeof lumex.updateDlnaSettings === "function") {
+      dlnaSettings = normalizeDlnaSettings(await lumex.updateDlnaSettings({ selectedPaths: nextPaths }));
     } else {
       dlnaSettings = { ...dlnaSettings, selectedPaths: nextPaths };
     }
@@ -3770,7 +3985,7 @@ function renderDlnaPickedMoviesList() {
   if (driveVideos.length === 0) {
     const empty = document.createElement("p");
     empty.className = "folder-hint dlna-device-empty";
-    empty.textContent = "No Drive movies in your library yet.";
+    empty.textContent = "No cloud movies in your library yet.";
     dlnaSelectedMoviesList.appendChild(empty);
     return;
   }
@@ -3899,25 +4114,25 @@ function renderDlnaShareTargets(settings) {
 async function waitForDlnaStopped(timeoutMs = 4000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (typeof gwatch.getDlnaState !== "function") return;
-    const s = await gwatch.getDlnaState().catch(() => null);
+    if (typeof lumex.getDlnaState !== "function") return;
+    const s = await lumex.getDlnaState().catch(() => null);
     if (!s || s.status === "stopped") return;
     await new Promise((r) => setTimeout(r, 100));
   }
 }
 
 async function shareMovieToTv(movie, btn = null) {
-  if (!movie || isLocalMovie(movie) || typeof gwatch.setDlnaRunning !== "function") return;
+  if (!movie || isLocalMovie(movie) || typeof lumex.setDlnaRunning !== "function") return;
   const displayTitle = movie._parsed?.title || movie.name || movie.path;
   if (!dlnaShareDialog || !dlnaShareForm) {
     if (btn) btn.disabled = true;
     try {
       await loadDlnaSettings();
       if (dlnaState.status === "running" || dlnaState.status === "starting") {
-        await gwatch.setDlnaRunning(false);
+        await lumex.setDlnaRunning(false);
         await waitForDlnaStopped();
       }
-      await gwatch.setDlnaRunning(true, {
+      await lumex.setDlnaRunning(true, {
         name: dlnaSettings.name,
         singleMoviePath: movie.path,
         singleMovieTitle: displayTitle,
@@ -3927,8 +4142,8 @@ async function shareMovieToTv(movie, btn = null) {
         maxBitrateMbps: dlnaSettings.maxBitrateMbps,
         ...(dlnaSettings.startAtSeconds > 0 ? { startAtSeconds: dlnaSettings.startAtSeconds } : {}),
       });
-      if (typeof gwatch.getDlnaState === "function") {
-        renderDlnaState(await gwatch.getDlnaState());
+      if (typeof lumex.getDlnaState === "function") {
+        renderDlnaState(await lumex.getDlnaState());
       }
     } catch (err) {
       showToast(err?.message || "Could not share movie to TV", "err");
@@ -4036,7 +4251,7 @@ if (dlnaShareDialog && dlnaShareForm) {
   dlnaShareForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const movie = pendingShareMovie;
-    if (!movie || isLocalMovie(movie) || typeof gwatch.setDlnaRunning !== "function") return;
+    if (!movie || isLocalMovie(movie) || typeof lumex.setDlnaRunning !== "function") return;
 
     const name = dlnaShareNameInput ? dlnaShareNameInput.value.trim() : dlnaSettings.name;
     if (!name || /[\p{Cc}\p{Cs}\uFFFE\uFFFF]/u.test(name)) {
@@ -4089,11 +4304,11 @@ if (dlnaShareDialog && dlnaShareForm) {
 
     if (dlnaShareSubmitBtn) dlnaShareSubmitBtn.disabled = true;
     try {
-      if (rememberCustomIp && targetIp && typeof gwatch.respondDlnaDevice === "function") {
-        await gwatch.respondDlnaDevice(targetIp, "remember", customLabel || undefined);
+      if (rememberCustomIp && targetIp && typeof lumex.respondDlnaDevice === "function") {
+        await lumex.respondDlnaDevice(targetIp, "remember", customLabel || undefined);
       }
-      if (dlnaShareSaveDefaultsCheck?.checked && typeof gwatch.updateDlnaSettings === "function") {
-        dlnaSettings = normalizeDlnaSettings(await gwatch.updateDlnaSettings({
+      if (dlnaShareSaveDefaultsCheck?.checked && typeof lumex.updateDlnaSettings === "function") {
+        dlnaSettings = normalizeDlnaSettings(await lumex.updateDlnaSettings({
           name,
           maxBitrateMbps,
           idleTimeoutMinutes,
@@ -4102,10 +4317,10 @@ if (dlnaShareDialog && dlnaShareForm) {
         }));
       }
       if (dlnaState.status === "running" || dlnaState.status === "starting") {
-        await gwatch.setDlnaRunning(false);
+        await lumex.setDlnaRunning(false);
         await waitForDlnaStopped();
       }
-      await gwatch.setDlnaRunning(true, {
+      await lumex.setDlnaRunning(true, {
         name,
         singleMoviePath: movie.path,
         singleMovieTitle: displayTitle,
@@ -4116,8 +4331,8 @@ if (dlnaShareDialog && dlnaShareForm) {
         startAtSeconds,
         ...(targetIp ? { targetIp } : {}),
       });
-      if (typeof gwatch.getDlnaState === "function") {
-        renderDlnaState(await gwatch.getDlnaState());
+      if (typeof lumex.getDlnaState === "function") {
+        renderDlnaState(await lumex.getDlnaState());
       }
       dlnaShareDialog.close();
     } catch (err) {
@@ -4132,7 +4347,7 @@ if (settingsDialog) {
   $("settingsBtn").addEventListener("click", async () => {
     const [settings, cacheLimit] = await Promise.all([
       loadDlnaSettings(),
-      gwatch.getPlaybackCacheLimitGiB?.().catch(() => null) ?? null,
+      lumex.getPlaybackCacheLimitGiB?.().catch(() => null) ?? null,
     ]);
     playbackCacheLimitGiB = cacheLimit;
     playbackCacheSection.hidden = cacheLimit === null;
@@ -4191,7 +4406,7 @@ if (settingsDialog) {
   }
 
   const handleAddDlnaDevice = async () => {
-    if (!dlnaAddIpInput || typeof gwatch.respondDlnaDevice !== "function") return;
+    if (!dlnaAddIpInput || typeof lumex.respondDlnaDevice !== "function") return;
     const ip = dlnaAddIpInput.value.trim();
     const label = dlnaAddLabelInput ? dlnaAddLabelInput.value.trim() : "";
     if (dlnaDeviceError) dlnaDeviceError.textContent = "";
@@ -4204,7 +4419,7 @@ if (settingsDialog) {
     }
     if (dlnaAddDeviceBtn) dlnaAddDeviceBtn.disabled = true;
     try {
-      const nextState = await gwatch.respondDlnaDevice(ip, "remember", label || undefined);
+      const nextState = await lumex.respondDlnaDevice(ip, "remember", label || undefined);
       renderDlnaState(nextState);
       await loadDlnaSettings();
       renderDlnaDeviceLists(dlnaSettings);
@@ -4268,8 +4483,8 @@ if (settingsDialog) {
       resumeFromProgress: dlnaResumeProgressCheck ? dlnaResumeProgressCheck.checked : false,
     };
     try {
-      if (typeof gwatch.updateDlnaSettings === "function") {
-        dlnaSettings = normalizeDlnaSettings(await gwatch.updateDlnaSettings(patch));
+      if (typeof lumex.updateDlnaSettings === "function") {
+        dlnaSettings = normalizeDlnaSettings(await lumex.updateDlnaSettings(patch));
       } else {
         dlnaSettings = { ...dlnaSettings, ...patch };
       }
@@ -4277,7 +4492,7 @@ if (settingsDialog) {
       dlnaName = name;
       const cacheLimit = Number(playbackCacheLimitSelect.value);
       if (playbackCacheLimitGiB !== null && cacheLimit !== playbackCacheLimitGiB) {
-        playbackCacheLimitGiB = await gwatch.setPlaybackCacheLimitGiB(cacheLimit);
+        playbackCacheLimitGiB = await lumex.setPlaybackCacheLimitGiB(cacheLimit);
       }
       settingsDialog.close();
       showToast("Settings saved", "ok");
@@ -4287,9 +4502,9 @@ if (settingsDialog) {
   });
 }
 
-if (dlnaBtn && gwatch.getDlnaState) {
+if (dlnaBtn && lumex.getDlnaState) {
   loadDlnaSettings().catch(() => {});
-  gwatch.onDlnaState((state) => {
+  lumex.onDlnaState((state) => {
     const wasStatus = prevDlnaStatus;
     const wasStopReason = prevDlnaStopReason;
     const wasError = prevDlnaError;
@@ -4311,7 +4526,7 @@ if (dlnaBtn && gwatch.getDlnaState) {
       }
     }
   });
-  gwatch.getDlnaState().then((state) => {
+  lumex.getDlnaState().then((state) => {
     prevDlnaStatus = state.status;
     prevDlnaStopReason = state.stopReason || null;
     prevDlnaError = state.error || null;
@@ -4327,10 +4542,10 @@ if (dlnaBtn && gwatch.getDlnaState) {
     dlnaBtn.disabled = true;
     try {
       if (stopping) {
-        await gwatch.setDlnaRunning(false);
+        await lumex.setDlnaRunning(false);
       } else {
         await loadDlnaSettings();
-        await gwatch.setDlnaRunning(true, {
+        await lumex.setDlnaRunning(true, {
           name: dlnaSettings.name,
           cleanedOnly: Boolean(dlnaSettings.cleanedOnly),
           selectedOnly: Boolean(dlnaSettings.selectedOnly),
@@ -4342,7 +4557,7 @@ if (dlnaBtn && gwatch.getDlnaState) {
           resumeFromProgress: Boolean(dlnaSettings.resumeFromProgress),
         });
       }
-      renderDlnaState(await gwatch.getDlnaState());
+      renderDlnaState(await lumex.getDlnaState());
     } catch (err) {
       if (!stopping) dlnaBtn.disabled = false;
       showToast(err.message || "Could not change TV Sharing state", "err");
@@ -4357,15 +4572,15 @@ if (dlnaBtn && gwatch.getDlnaState) {
 }
 
 $("cloudSyncStatus").addEventListener("click", async () => {
-  if (gwatch.syncNow) await gwatch.syncNow();
+  if (lumex.syncNow) await lumex.syncNow();
   await refreshCloudState(true);
 });
 initPreferences();
 setAddMode("url");
 renderUploadQueue();
 initAppInfo();
-if (gwatch && typeof gwatch.getUpdateState === "function") {
-  gwatch.getUpdateState().then(renderUpdateState).catch(() => {});
+if (lumex && typeof lumex.getUpdateState === "function") {
+  lumex.getUpdateState().then(renderUpdateState).catch(() => {});
 }
 loadLibrary(false);
 pollJobs();

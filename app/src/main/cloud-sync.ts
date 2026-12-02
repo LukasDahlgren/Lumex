@@ -149,12 +149,26 @@ export function startCloudSync(changed: () => void): void {
   const saved = read<{ progress: Record<string, MovieProgress>; history: WatchHistoryItem[] }>(dataFile("watch-history.json"), { progress: {}, history: [] });
   progress = saved.progress || {}; history = saved.history || [];
   try {
-    // Never read .gwatch-sync.json from untrusted process.cwd(); use trusted app/data directories only.
-    const candidates = [path.dirname(process.execPath), process.env.PORTABLE_EXECUTABLE_DIR, REPO_ROOT, getDataDir()];
-    const config = Object.assign({}, ...candidates.filter((dir): dir is string => Boolean(dir)).map((dir) =>
-      read<{ url?: string; token?: string }>(path.join(dir, ".gwatch-sync.json"), {})));
-    const url = (process.env.GWATCH_SYNC_URL || config.url || "").trim().replace(/\/+$/, "");
-    const token = (process.env.GWATCH_SYNC_TOKEN || config.token || "").trim();
+    // Never read sync configs from untrusted process.cwd(); use trusted app/data directories only.
+    const legacyDataDir = path.join(path.dirname(getDataDir()), "GWatch");
+    const candidates = [
+      path.dirname(process.execPath),
+      process.env.PORTABLE_EXECUTABLE_DIR,
+      REPO_ROOT,
+      legacyDataDir,
+      getDataDir(),
+    ];
+    const config = Object.assign(
+      {},
+      ...candidates
+        .filter((dir): dir is string => Boolean(dir))
+        .flatMap((dir) => [
+          read<{ url?: string; token?: string }>(path.join(dir, ".gwatch-sync.json"), {}),
+          read<{ url?: string; token?: string }>(path.join(dir, ".lumex-sync.json"), {}),
+        ]),
+    );
+    const url = (process.env.LUMEX_SYNC_URL || process.env.GWATCH_SYNC_URL || config.url || "").trim().replace(/\/+$/, "");
+    const token = (process.env.LUMEX_SYNC_TOKEN || process.env.GWATCH_SYNC_TOKEN || config.token || "").trim();
     if (!url || !token) return;
     const parsed = new URL(url);
     if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname))) {

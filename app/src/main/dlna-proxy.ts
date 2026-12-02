@@ -364,8 +364,8 @@ export class DlnaProxy {
     this.singleMoviePath = opts.singleMoviePath;
     this.allowedPaths = opts.allowedPaths;
     this.policy = opts.policy;
-    this.disableSsdp = Boolean(opts.disableSsdp || process.env.GWATCH_DLNA_DISABLE_SSDP === "1");
-    this.deviceName = opts.deviceName || "GWatch";
+    this.disableSsdp = Boolean(opts.disableSsdp || process.env.LUMEX_DLNA_DISABLE_SSDP === "1");
+    this.deviceName = opts.deviceName || "Lumex";
     this.maxBitrateMbps =
       typeof opts.maxBitrateMbps === "number" && Number.isFinite(opts.maxBitrateMbps) && opts.maxBitrateMbps > 0
         ? opts.maxBitrateMbps
@@ -449,7 +449,7 @@ export class DlnaProxy {
         lanIp: this.bindHost,
         proxyPort: this.boundPort,
         uuid,
-        serverLabel: `GWatch/1.0 UPnP/1.0 ${this.deviceName}`,
+        serverLabel: `Lumex/1.0 UPnP/1.0 ${this.deviceName}`,
       });
       this.ssdp.start();
     }
@@ -670,7 +670,7 @@ export class DlnaProxy {
         const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined;
         this.recordPendingDevice(clientIp, ua);
         res.writeHead(403, { "Content-Type": "text/plain" });
-        res.end("Forbidden: device pending approval in GWatch");
+        res.end("Forbidden: device pending approval in Lumex");
         return;
       }
     }

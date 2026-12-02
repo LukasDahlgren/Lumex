@@ -59,6 +59,8 @@ export function buildVfsPlaybackArgs(cacheDir?: string, maxSizeGiB = DEFAULT_PLA
 }
 
 const STRIPPED_RCLONE_ENV_KEYS = new Set([
+  "LUMEX_SYNC_TOKEN",
+  "LUMEX_GH_TOKEN",
   "GWATCH_SYNC_TOKEN",
   "GWATCH_GH_TOKEN",
   "GH_TOKEN",
@@ -70,7 +72,7 @@ export function createRcloneEnv(extra?: Record<string, string>): NodeJS.ProcessE
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
     const upper = key.toUpperCase();
-    if (STRIPPED_RCLONE_ENV_KEYS.has(upper) || upper.startsWith("GWATCH_")) {
+    if (STRIPPED_RCLONE_ENV_KEYS.has(upper) || upper.startsWith("LUMEX_") || upper.startsWith("GWATCH_")) {
       continue;
     }
     env[key] = value;
@@ -89,20 +91,20 @@ function getCacheRoot(): string {
 }
 
 export function getDevPlaybackCacheDir(): string {
-  const override = process.env.GWATCH_DEV_CACHE_DIR?.trim();
+  const override = process.env.LUMEX_DEV_CACHE_DIR?.trim();
   if (override) return path.resolve(override);
-  return path.join(getCacheRoot(), "GWatch", "dev-playback");
+  return path.join(getCacheRoot(), "Lumex", "dev-playback");
 }
 
 export function getPlaybackCacheDir(): string {
   if (isDevPlayback()) {
     return getDevPlaybackCacheDir();
   }
-  return path.join(getCacheRoot(), "GWatch", "playback-cache");
+  return path.join(getCacheRoot(), "Lumex", "playback-cache");
 }
 
 export function getDlnaCacheDir(): string {
-  return path.join(getCacheRoot(), "GWatch", "dlna-cache");
+  return path.join(getCacheRoot(), "Lumex", "dlna-cache");
 }
 
 interface ElectronAppLike {
@@ -155,7 +157,7 @@ export function getDataDir(): string {
   } else if (electronApp?.getPath) {
     dir = electronApp.getPath("userData");
   } else {
-    dir = path.join(os.homedir(), ".gwatch");
+    dir = path.join(os.homedir(), ".lumex");
   }
 
   try {
@@ -272,7 +274,7 @@ function findInWingetPackages(pkgPrefix: string, exeName: string): string | null
 }
 
 export function findRclone(): string | null {
-  const envBin = (process.env.GWATCH_RCLONE_BIN || "").trim();
+  const envBin = (process.env.LUMEX_RCLONE_BIN || "").trim();
   if (envBin && isExecutableFile(envBin)) {
     return envBin;
   }
@@ -312,7 +314,7 @@ export function findRclone(): string | null {
 }
 
 export function findMpv(): string | null {
-  const envBin = (process.env.GWATCH_MPV_BIN || "").trim();
+  const envBin = (process.env.LUMEX_MPV_BIN || "").trim();
   if (envBin && isExecutableFile(envBin)) {
     return envBin;
   }
@@ -350,7 +352,7 @@ export function findMpv(): string | null {
     const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
     const home = os.homedir();
     const fallbacks = [
-      path.join(home, "GWatch", "mpv.exe"),
+      path.join(home, "Lumex", "mpv.exe"),
       path.join(home, "scoop", "shims", "mpv.exe"),
       path.join(home, "scoop", "apps", "mpv", "current", "mpv.exe"),
       path.join(localAppData, "Microsoft", "WinGet", "Links", "mpv.exe"),
@@ -383,7 +385,7 @@ export function findFfmpeg(): string | null {
 }
 
 function findFfmpegTool(tool: "ffprobe" | "ffmpeg"): string | null {
-  const envBin = (process.env[`GWATCH_${tool.toUpperCase()}_BIN`] || "").trim();
+  const envBin = (process.env[`LUMEX_${tool.toUpperCase()}_BIN`] || "").trim();
   if (envBin && isExecutableFile(envBin)) {
     return envBin;
   }

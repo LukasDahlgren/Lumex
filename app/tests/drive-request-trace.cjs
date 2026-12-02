@@ -17,15 +17,15 @@ const response = (pointer, message) => (
 );
 
 test("Drive request diagnostics require explicit opt-in", () => {
-  const prior = process.env.GWATCH_TRACE_DRIVE_REQUESTS;
+  const prior = process.env.LUMEX_TRACE_DRIVE_REQUESTS;
   try {
-    delete process.env.GWATCH_TRACE_DRIVE_REQUESTS;
+    delete process.env.LUMEX_TRACE_DRIVE_REQUESTS;
     assert.equal(isDriveRequestTraceEnabled(), false);
-    process.env.GWATCH_TRACE_DRIVE_REQUESTS = " YES ";
+    process.env.LUMEX_TRACE_DRIVE_REQUESTS = " YES ";
     assert.equal(isDriveRequestTraceEnabled(), true);
   } finally {
-    if (prior === undefined) delete process.env.GWATCH_TRACE_DRIVE_REQUESTS;
-    else process.env.GWATCH_TRACE_DRIVE_REQUESTS = prior;
+    if (prior === undefined) delete process.env.LUMEX_TRACE_DRIVE_REQUESTS;
+    else process.env.LUMEX_TRACE_DRIVE_REQUESTS = prior;
   }
 });
 

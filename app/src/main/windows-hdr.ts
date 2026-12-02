@@ -16,7 +16,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-public static class GWatchHdr {
+public static class LumexHdr {
   [StructLayout(LayoutKind.Sequential)] struct Luid { public uint Low; public int High; }
   [StructLayout(LayoutKind.Sequential)] struct Header { public uint Type, Size; public Luid Adapter; public uint Id; }
   [StructLayout(LayoutKind.Sequential)] struct Source { public Luid Adapter; public uint Id, Mode, Status; }
@@ -122,13 +122,13 @@ public static class GWatchHdr {
 }
 `;
 
-/** Query the display containing GWatch, or enable the previously selected target. */
+/** Query the display containing Lumex, or enable the previously selected target. */
 export function windowsHdr(handle: Buffer, enableTarget?: string): Promise<HdrDisplay | null> {
   if (process.platform !== "win32") return Promise.resolve(null);
   if (enableTarget !== undefined && !/^\d+:-?\d+:\d+$/.test(enableTarget)) return Promise.resolve(null);
   const hwnd = handle.length >= 8 ? handle.readBigUInt64LE().toString() : handle.readUInt32LE().toString();
   // Only numeric HWND/target values enter this script; movie names never do.
-  const script = `$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\nAdd-Type -TypeDefinition @'\n${nativeSource}\n'@\n[GWatchHdr]::Run(${hwnd}, '${enableTarget ?? ""}', $${enableTarget === undefined ? "false" : "true"}) | ConvertTo-Json -Compress`;
+  const script = `$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\nAdd-Type -TypeDefinition @'\n${nativeSource}\n'@\n[LumexHdr]::Run(${hwnd}, '${enableTarget ?? ""}', $${enableTarget === undefined ? "false" : "true"}) | ConvertTo-Json -Compress`;
   const executable = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   return new Promise((resolve) => {
     execFile(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],

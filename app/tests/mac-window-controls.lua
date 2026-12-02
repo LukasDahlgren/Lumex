@@ -34,20 +34,20 @@ local mp = setmetatable({
  add_periodic_timer = function(_, callback) periodic[#periodic+1]=callback; return {kill=noop,resume=noop} end,
 }, {__index=function() return noop end})
 package.loaded.mp=mp
-dofile('src/mpv/gwatch-controls.lua')
+dofile('src/mpv/lumex-controls.lua')
 assert(props['sub-hdr-peak']==1000, 'reserve HDR headroom for subtitles')
 assert(props['sub-color']=='#FF7C7C7C', '100% subtitles reach 203 nits despite old dim configuration')
 assert(props['image-subs-hdr-peak']==203)
 observers.fullscreen()
 assert(overlays[3].data=='', 'macOS captions are drawn by AppKit')
-assert(not enabled['gwatch-title-bar'], 'Lua must not intercept native caption clicks')
+assert(not enabled['lumex-title-bar'], 'Lua must not intercept native caption clicks')
 fullscreen=true; observers.fullscreen()
-assert(overlays[3].data=='' and not enabled['gwatch-video'])
-assert(not enabled['gwatch-window'], 'macOS fullscreen hides overlay window buttons')
+assert(overlays[3].data=='' and not enabled['lumex-video'])
+assert(not enabled['lumex-window'], 'macOS fullscreen hides overlay window buttons')
 fullscreen=false; observers.fullscreen()
-assert(overlays[3].data=='' and enabled['gwatch-video'])
+assert(overlays[3].data=='' and enabled['lumex-video'])
 idle=true; observers['idle-active']()
-assert(overlays[3].data=='' and not enabled['gwatch-video'])
+assert(overlays[3].data=='' and not enabled['lumex-video'])
 print('Native Mac window controls passed')
 
 -- Open the subtitle picker and operate its independent brightness/size buttons.
@@ -59,8 +59,8 @@ events['file-loaded']()
 assert(props["cursor-autohide"]=="no", "showing controls restores the cursor")
 local function ui_click(px, py)
  x,y=px,py
- bindings['gwatch-details'][1][3]()
- bindings['gwatch-details'][1][2]()
+ bindings['lumex-details'][1][3]()
+ bindings['lumex-details'][1][2]()
 end
 local scale=height/overlays[1].res_y
 local w,h=overlays[1].res_x,overlays[1].res_y
@@ -110,27 +110,27 @@ print('HDR brightness range passed')
 -- Drag-blocking remains active when controls hide and scales with DPI.
 props['display-hidpi-scale']=1
 observers['display-hidpi-scale']()
-assert(mouse_areas['gwatch-video'][2]==52)
-assert(mouse_areas['gwatch-video'][4]==height)
-assert(section_flags['gwatch-video']=='allow-hide-cursor')
-assert(not section_flags['gwatch-video']:find('allow-vo-dragging'))
+assert(mouse_areas['lumex-video'][2]==52)
+assert(mouse_areas['lumex-video'][4]==height)
+assert(section_flags['lumex-video']=='allow-hide-cursor')
+assert(not section_flags['lumex-video']:find('allow-vo-dragging'))
 local ordinary_scale=height/overlays[1].res_y
 assert(ordinary_scale>=1.25, 'readable minimum size at ordinary DPI')
 assert(overlays[3].data=='', 'no duplicate drawn captions')
 props['display-hidpi-scale']=2
 observers['display-hidpi-scale']()
 assert(height/overlays[1].res_y>ordinary_scale, 'controls grow for Retina')
-assert(mouse_areas['gwatch-video'][2]==104, 'drag strip scales with DPI')
-assert(not enabled['gwatch-title-bar'], 'native hit targets remain owned by AppKit at Retina DPI')
+assert(mouse_areas['lumex-video'][2]==104, 'drag strip scales with DPI')
+assert(not enabled['lumex-title-bar'], 'native hit targets remain owned by AppKit at Retina DPI')
 width,height=2560,1440
 observers['osd-dimensions']()
 assert(math.abs(height/overlays[1].res_y-2.5)<.01, 'Retina minimum uses logical pixels')
-assert(mouse_areas['gwatch-video'][3]==width and mouse_areas['gwatch-video'][4]==height)
+assert(mouse_areas['lumex-video'][3]==width and mouse_areas['lumex-video'][4]==height)
 events['end-file']()
 assert(props["cursor-autohide"]=="always", "hidden controls hide the cursor")
-assert(enabled['gwatch-video'], 'hiding controls keeps drag restriction')
+assert(enabled['lumex-video'], 'hiding controls keeps drag restriction')
 fullscreen=true; observers.fullscreen()
-assert(not enabled['gwatch-video'], 'fullscreen removes window drag section')
+assert(not enabled['lumex-video'], 'fullscreen removes window drag section')
 fullscreen=false; observers.fullscreen()
 width,height=640,360
 observers['osd-dimensions']()

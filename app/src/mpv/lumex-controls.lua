@@ -30,7 +30,7 @@ local hdr_ceiling, ui_white = 1000, 203
 local original_color = mp.get_property("sub-color", "#FFFFFFFF")
 local subtitle_brightness = 100
 local subtitle_size = mp.get_property_number("sub-scale", 1)
-local settings_path = mp.command_native({ "expand-path", "~~/gwatch-subtitles.json" })
+local settings_path = mp.command_native({ "expand-path", "~~/lumex-subtitles.json" })
 local utils = require "mp.utils"
 local function clamp(value, low, high) return math.max(low, math.min(high, value)) end
 if type(settings_path) == "string" then
@@ -599,8 +599,8 @@ local function render_title_bar(width, height, fullscreen, idle)
         if title_bar.data ~= "" or macos then
             title_bar:remove()
             title_bar.data = ""
-            mp.disable_key_bindings("gwatch-title-bar")
-            mp.disable_key_bindings("gwatch-video")
+            mp.disable_key_bindings("lumex-title-bar")
+            mp.disable_key_bindings("lumex-video")
             caption_pressed = nil
         end
         return
@@ -608,10 +608,10 @@ local function render_title_bar(width, height, fullscreen, idle)
     if macos then
         -- Keep the video drag restriction, but leave all captions to AppKit.
         title_bar.data = ""
-        mp.disable_key_bindings("gwatch-title-bar")
+        mp.disable_key_bindings("lumex-title-bar")
         local factor = caption_scale(width, height)
-        mp.set_mouse_area(0, 52 * factor, width, height, "gwatch-video")
-        mp.enable_key_bindings("gwatch-video", "allow-hide-cursor")
+        mp.set_mouse_area(0, 52 * factor, width, height, "lumex-video")
+        mp.enable_key_bindings("lumex-video", "allow-hide-cursor")
         return
     end
     local mouse = mp.get_property_native("mouse-pos", {})
@@ -654,11 +654,11 @@ local function render_title_bar(width, height, fullscreen, idle)
     if title_bar.res_x ~= width or title_bar.res_y ~= height or title_bar.data == "" then
         -- Leave the rest of the bar available for mpv's native window dragging.
         local buttons_left = math.max(0, width - #captions * caption_width)
-        mp.set_mouse_area(buttons_left, 0, width, title_height, "gwatch-title-bar")
-        mp.enable_key_bindings("gwatch-title-bar")
+        mp.set_mouse_area(buttons_left, 0, width, title_height, "lumex-title-bar")
+        mp.enable_key_bindings("lumex-title-bar")
         -- This section blocks native dragging without binding any mouse buttons.
-        mp.set_mouse_area(0, title_height, width, height, "gwatch-video")
-        mp.enable_key_bindings("gwatch-video", "allow-hide-cursor")
+        mp.set_mouse_area(0, title_height, width, height, "lumex-video")
+        mp.enable_key_bindings("lumex-video", "allow-hide-cursor")
     end
     if title_bar.data ~= data or title_bar.res_x ~= width or title_bar.res_y ~= height then
         title_bar.res_x, title_bar.res_y, title_bar.data = width, height, data
@@ -675,10 +675,10 @@ local function render()
         update_fade(0)
         if not layout then return end
         layout = nil
-        for _, name in ipairs(areas) do set_area("gwatch-" .. name) end
-        set_area("gwatch-picker")
-        set_area("gwatch-picker-scroll")
-        mp.disable_key_bindings("gwatch-audio-picker-keys")
+        for _, name in ipairs(areas) do set_area("lumex-" .. name) end
+        set_area("lumex-picker")
+        set_area("lumex-picker-scroll")
+        mp.disable_key_bindings("lumex-audio-picker-keys")
         return
     end
 
@@ -755,22 +755,22 @@ local function render()
     end
     draw_controls(eased_fade())
     if move_areas then
-        set_area("gwatch-volume", volume_panel)
-        set_area("gwatch-window", fullscreen and not macos and window or nil)
-        set_area("gwatch-transport", transport)
-        set_area("gwatch-details", details)
+        set_area("lumex-volume", volume_panel)
+        set_area("lumex-window", fullscreen and not macos and window or nil)
+        set_area("lumex-transport", transport)
+        set_area("lumex-details", details)
     end
     if picker then
-        set_area("gwatch-picker", rect(0, 0, w, h))
-        set_area("gwatch-picker-scroll", layout.picker_panel)
+        set_area("lumex-picker", rect(0, 0, w, h))
+        set_area("lumex-picker-scroll", layout.picker_panel)
     else
-        set_area("gwatch-picker")
-        set_area("gwatch-picker-scroll")
+        set_area("lumex-picker")
+        set_area("lumex-picker-scroll")
     end
     if picker == "audio" then
-        mp.enable_key_bindings("gwatch-audio-picker-keys")
+        mp.enable_key_bindings("lumex-audio-picker-keys")
     else
-        mp.disable_key_bindings("gwatch-audio-picker-keys")
+        mp.disable_key_bindings("lumex-audio-picker-keys")
     end
 end
 
@@ -935,17 +935,17 @@ mp.set_key_bindings({
         caption_pressed = hovered_caption()
     end },
     { "MBTN_LEFT_DBL", "ignore" },
-}, "gwatch-title-bar", "force")
-for _, name in ipairs(areas) do mp.set_key_bindings(clicks, "gwatch-" .. name, "force") end
+}, "lumex-title-bar", "force")
+for _, name in ipairs(areas) do mp.set_key_bindings(clicks, "lumex-" .. name, "force") end
 mp.set_key_bindings({
     clicks[1],
     clicks[2],
     { "ESC", function() picker, picker_focus = nil, nil; show() end },
-}, "gwatch-picker", "force")
+}, "lumex-picker", "force")
 mp.set_key_bindings({
     { "WHEEL_UP", function() picker_focus = nil; picker_offset = picker_offset - 1; render() end },
     { "WHEEL_DOWN", function() picker_focus = nil; picker_offset = picker_offset + 1; render() end },
-}, "gwatch-picker-scroll", "force")
+}, "lumex-picker-scroll", "force")
 mp.set_key_bindings({
     { "UP", function() focus_audio_track(-1) end },
     { "DOWN", function() focus_audio_track(1) end },
@@ -956,13 +956,13 @@ mp.set_key_bindings({
         picker, picker_focus = nil, nil
         show()
     end },
-}, "gwatch-audio-picker-keys", "force")
+}, "lumex-audio-picker-keys", "force")
 mp.set_key_bindings({
     { "MOUSE_MOVE", function() picker_focus = nil; show() end },
     { "MOUSE_LEAVE", hide },
-}, "gwatch-motion", "force")
-mp.set_key_bindings({}, "gwatch-video", "force")
-mp.enable_key_bindings("gwatch-motion", "allow-hide-cursor+allow-vo-dragging")
+}, "lumex-motion", "force")
+mp.set_key_bindings({}, "lumex-video", "force")
+mp.enable_key_bindings("lumex-motion", "allow-hide-cursor+allow-vo-dragging")
 
 for _, property in ipairs({ "osd-dimensions", "display-hidpi-scale", "focused", "fullscreen", "window-maximized", "pause", "mute", "volume",
     "duration", "seekable", "idle-active", "aid", "sid" }) do
@@ -999,7 +999,7 @@ end)
 
 -- Command-Q quits the host; caption close continues to close only playback.
 if macos then
-    mp.add_forced_key_binding("Meta+q", "gwatch-quit-app", function()
-        mp.commandv("script-message", "gwatch-quit-app")
+    mp.add_forced_key_binding("Meta+q", "lumex-quit-app", function()
+        mp.commandv("script-message", "lumex-quit-app")
     end)
 end

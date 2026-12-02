@@ -7,14 +7,14 @@ const Module = require("node:module");
 const { EventEmitter } = require("node:events");
 const { test } = require("node:test");
 const { randomUUID } = require("node:crypto");
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const { SyncEngine } = require(path.join(dist, "main/sync-engine"));
 
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-outbox-test-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-outbox-test-"));
   t.after(() => {
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
-    assert.ok(path.basename(root).startsWith("gwatch-outbox-test-"));
+    assert.ok(path.basename(root).startsWith("lumex-outbox-test-"));
     fs.rmSync(root, { recursive: true, force: true });
   });
   return root;
@@ -200,7 +200,7 @@ test("store sync excludes local paths and emits field patches without cloud echo
 
 test("mpv IPC handles partial messages, pause and EOF without resetting completion", { timeout: 10_000 }, async (t) => {
   const root = fixture(t);
-  const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\gwatch-test-${randomUUID()}` : path.join(root, "mpv.sock");
+  const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\lumex-test-${randomUUID()}` : path.join(root, "mpv.sock");
   let connection;
   const server = net.createServer((client) => {
     connection = client;

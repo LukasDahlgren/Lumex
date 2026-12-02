@@ -40,7 +40,7 @@ test('stream check preserves split headers and all payload bytes, and cancels re
 });
 
 test('local opens inspect actual bytes again after replacement', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gwatch-safety-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumex-safety-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'Movie.mp4');
   await fs.writeFile(file, mp4);
@@ -112,7 +112,7 @@ test('download redirects retain cookies only on the same origin and have a hop l
 test('metadata probing rejects disguised files before spawn and kills excessive output', async t => {
   const Module = require('node:module');
   const { EventEmitter } = require('node:events');
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gwatch-probe-safety-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumex-probe-safety-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'Movie.mp4');
   const spawns = [], kills = [];
@@ -146,7 +146,7 @@ test('metadata probing rejects disguised files before spawn and kills excessive 
   const windows = process.platform === 'win32';
   const firstArgs = process.platform === 'darwin' || windows ? spawns[0].args.slice(3) : spawns[0].args;
   if (windows) {
-    assert.equal(path.basename(spawns[0].bin), 'GWatchMediaSandbox.exe');
+    assert.equal(path.basename(spawns[0].bin), 'LumexMediaSandbox.exe');
     assert.equal(typeof spawns[0].opts.stdio[0], 'number');
     assert.equal(firstArgs.at(-1), 'fd:');
   }

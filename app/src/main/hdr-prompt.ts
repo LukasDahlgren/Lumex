@@ -13,7 +13,7 @@ export function showHdrPrompt(window: BrowserWindow | null, options: HdrPromptOp
   return new Promise((resolve) => {
     const id = randomUUID();
     const finish = (choice: number) => {
-      ipcMain.removeListener("gwatch:hdr-prompt-response", respond);
+      ipcMain.removeListener("lumex:hdr-prompt-response", respond);
       contents.removeListener("destroyed", cancel);
       contents.removeListener("render-process-gone", cancel);
       contents.removeListener("did-start-navigation", navigate);
@@ -30,11 +30,11 @@ export function showHdrPrompt(window: BrowserWindow | null, options: HdrPromptOp
       finish(choice);
     };
     pending.set(contents, cancel);
-    ipcMain.on("gwatch:hdr-prompt-response", respond);
+    ipcMain.on("lumex:hdr-prompt-response", respond);
     contents.once("destroyed", cancel);
     contents.once("render-process-gone", cancel);
     contents.on("did-start-navigation", navigate);
-    try { contents.send("gwatch:hdr-prompt", { ...options, id }); }
+    try { contents.send("lumex:hdr-prompt", { ...options, id }); }
     catch { cancel(); }
   });
 }

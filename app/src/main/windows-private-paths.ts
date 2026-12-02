@@ -34,10 +34,10 @@ export function protectWindowsStartupPaths(packagedDataDir: string | null, appDa
       return false;
     }
   };
-  if (packagedDataDir && protectExisting(packagedDataDir, "directory", "GWatch data directory")) {
-    protectExisting(path.join(packagedDataDir, ".gwatch-sync.json"), "file", "GWatch sync credentials");
-    protectExisting(path.join(packagedDataDir, "github-token"), "file", "GWatch updater credentials");
-    protectExisting(path.join(packagedDataDir, "dlna-settings.json"), "file", "GWatch DLNA settings");
+  if (packagedDataDir && protectExisting(packagedDataDir, "directory", "Lumex data directory")) {
+    protectExisting(path.join(packagedDataDir, ".lumex-sync.json"), "file", "Lumex sync credentials");
+    protectExisting(path.join(packagedDataDir, "github-token"), "file", "Lumex updater credentials");
+    protectExisting(path.join(packagedDataDir, "dlna-settings.json"), "file", "Lumex DLNA settings");
   }
   if (appData) {
     const configDir = path.join(appData, "rclone");

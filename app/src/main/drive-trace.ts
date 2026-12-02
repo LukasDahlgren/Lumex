@@ -2,7 +2,7 @@ import { diagnosticLog } from "./diagnostic-log";
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
 
 export function isDriveTraceEnabled(): boolean {
-  const envVal = (process.env.GWATCH_TRACE_DRIVE || "").trim().toLowerCase();
+  const envVal = (process.env.LUMEX_TRACE_DRIVE || "").trim().toLowerCase();
   return TRUE_VALUES.has(envVal) || process.argv.includes("--trace-drive");
 }
 

@@ -188,7 +188,7 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
 }
 
 export function usesNativeMacPlayer(): boolean {
-  return process.platform === "darwin" && Boolean(process.versions.electron) && process.env.GWATCH_EXTERNAL_PLAYER !== "1";
+  return process.platform === "darwin" && Boolean(process.versions.electron) && process.env.LUMEX_EXTERNAL_PLAYER !== "1";
 }
 
 export function nativeMacAssets(): string {
@@ -197,7 +197,7 @@ export function nativeMacAssets(): string {
 }
 
 export function nativeMacPlayerPath(): string {
-  return path.join(nativeMacAssets(), "mac-native", "GWatchPlayerHelper");
+  return path.join(nativeMacAssets(), "mac-native", "LumexPlayerHelper");
 }
 
 let activeSession: NativePlayerSession | null = null;
@@ -263,7 +263,7 @@ export class NativePlayerSession extends EventEmitter {
     super();
     this.socketPath = socketPath;
     this.initialLoad = { url, title, start };
-    this.sandboxTempDir = createSandboxTempDir("gwatch-player-home-");
+    this.sandboxTempDir = createSandboxTempDir("lumex-player-home-");
 
     const isLoopback = isLoopbackHttpUrl(url);
     const loopbackPort = extractLoopbackPort(url);
@@ -279,7 +279,7 @@ export class NativePlayerSession extends EventEmitter {
 
     const assetsDir = nativeMacAssets();
     const helperBin = nativeMacPlayerPath();
-    const snapshotPath = process.env.GWATCH_NATIVE_SMOKE_SNAPSHOT || "";
+    const snapshotPath = process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT || "";
 
     const profile = buildPlayerSandboxProfile({
       socketDir,
@@ -379,7 +379,7 @@ export class NativePlayerSession extends EventEmitter {
     if (this.cleanedUp) return Promise.reject(new Error("Native player session closed"));
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        reject(new Error("GWatchPlayerHelper did not become ready"));
+        reject(new Error("LumexPlayerHelper did not become ready"));
       }, timeoutMs);
       timer.unref();
       this.readyResolvers.push(() => {

@@ -189,12 +189,12 @@ function sendMenuAction(action: string): void {
   if (mainWindow.webContents.isLoadingMainFrame()) {
     mainWindow.webContents.once("did-finish-load", () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("gwatch:menu-action", action);
+        mainWindow.webContents.send("lumex:menu-action", action);
       }
     });
     return;
   }
-  mainWindow.webContents.send("gwatch:menu-action", action);
+  mainWindow.webContents.send("lumex:menu-action", action);
 }
 
 function requestQuit(): void {
@@ -208,9 +208,9 @@ async function confirmCloseDuringTransfers(windowToClose?: BrowserWindow): Promi
     const parent = windowToClose ?? mainWindow;
     const options: Electron.MessageBoxOptions = {
       type: "warning",
-      title: "GWatch transfers in progress",
-      message: "GWatch has active downloads or uploads.",
-      detail: "Quitting will cancel active and queued transfers managed by GWatch.",
+      title: "Lumex transfers in progress",
+      message: "Lumex has active downloads or uploads.",
+      detail: "Quitting will cancel active and queued transfers managed by Lumex.",
       buttons: windowToClose
         ? ["Keep Open", "Quit and Cancel Transfers", "Run in Background"]
         : ["Keep Running", "Quit and Cancel Transfers"],
@@ -301,7 +301,7 @@ function buildApplicationMenu(): Menu {
               { role: "unhide" as const },
               { type: "separator" as const },
               {
-                label: "Quit GWatch",
+                label: "Quit Lumex",
                 accelerator: "Command+Q",
                 click: () => requestQuit(),
               },
@@ -323,7 +323,7 @@ function buildApplicationMenu(): Menu {
           click: () => sendMenuAction("add-local"),
         },
         {
-          label: "Upload Local Files to Drive...",
+          label: "Upload Local Files to Cloud...",
           accelerator: "CmdOrCtrl+U",
           click: () => sendMenuAction("upload-files"),
         },
@@ -346,7 +346,7 @@ function buildApplicationMenu(): Menu {
               },
               { type: "separator" as const },
               {
-                label: "Quit GWatch",
+                label: "Quit Lumex",
                 accelerator: "CmdOrCtrl+Q",
                 click: () => requestQuit(),
               },
@@ -371,7 +371,7 @@ function buildApplicationMenu(): Menu {
       label: "Library",
       submenu: [
         {
-          label: "Sync Library from Drive",
+          label: "Sync Library from Cloud",
           click: () => sendMenuAction("refresh"),
         },
         {
@@ -471,7 +471,7 @@ function trackTitlebarHover(win: BrowserWindow): void {
       cursor.y >= y && cursor.y < y + headerHeight;
     if (force || next !== hovered) {
       hovered = next;
-      win.webContents.send("gwatch:titlebar-hover", hovered);
+      win.webContents.send("lumex:titlebar-hover", hovered);
     }
   };
 
@@ -503,7 +503,7 @@ function createMainWindow(): BrowserWindow {
     minHeight: MIN_HEIGHT,
     show: false,
     backgroundColor: "#000000",
-    title: "GWatch",
+    title: "Lumex",
     icon: iconPath ?? undefined,
     autoHideMenuBar: !isMac,
     ...(isMac
@@ -622,8 +622,8 @@ function createMainWindow(): BrowserWindow {
     console.error("[startup] Could not load the main window:", err);
     void dialog.showMessageBox(win, {
       type: "error",
-      title: "GWatch could not load",
-      message: "The GWatch interface could not be loaded.",
+      title: "Lumex could not load",
+      message: "The Lumex interface could not be loaded.",
       detail: err instanceof Error ? err.message : String(err),
     });
   });
@@ -637,9 +637,9 @@ const gotSingleInstanceLock = SMOKE_SCREENSHOT_PATH ? true : app.requestSingleIn
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.setName("GWatch");
+  app.setName("Lumex");
   if (process.platform === "win32") {
-    app.setAppUserModelId("com.lukasdahlgren.gwatch");
+    app.setAppUserModelId("com.lukasdahlgren.lumex");
   }
 
   app.on("second-instance", () => {
@@ -655,7 +655,7 @@ if (!gotSingleInstanceLock) {
     if (!SMOKE_SCREENSHOT_PATH) startCleanRecovery();
     setPlaybackDiagnosticVersion(app.getVersion());
     startCloudSync(() => {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("gwatch:cloud-state");
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state");
     });
     setPlaybackStreamErrorListener((relPath, message) => {
       if (!stopFailedPlayback(relPath)) return; // Ignore metadata probes and duplicate failures.
@@ -707,8 +707,8 @@ if (!gotSingleInstanceLock) {
       });
     }
   }).catch((err) => {
-    console.error("[startup] Could not initialize GWatch:", err);
-    dialog.showErrorBox("GWatch startup failed", err instanceof Error ? err.message : String(err));
+    console.error("[startup] Could not initialize Lumex:", err);
+    dialog.showErrorBox("Lumex startup failed", err instanceof Error ? err.message : String(err));
     if (!mainWindow || mainWindow.isDestroyed()) app.quit();
   });
 

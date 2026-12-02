@@ -65,14 +65,14 @@ function createIpcFixture({ getMainWindow } = {}) {
       TMDB_API_KEY: "",
       VIDEO_EXTS: new Set([".mkv", ".mp4"]),
       encodeRemotePath: (p) => p,
-      getDataDir: () => "/tmp/gwatch-test",
+      getDataDir: () => "/tmp/lumex-test",
       getResolvedBins: () => ({ rclone: "rclone", mpv: "mpv", ffprobe: null }),
     },
     "./dlna": {
-      getDlnaState: () => { calls.push(["getDlnaState"]); return { status: "stopped", name: "GWatch" }; },
-      getDlnaSettings: () => { calls.push(["getDlnaSettings"]); return { name: "GWatch", requireApproval: true, cleanedOnly: false, idleTimeoutMinutes: 30, allowedIps: [], blockedIps: [] }; },
-      updateDlnaSettings: (patch) => { calls.push(["updateDlnaSettings", patch]); return { name: "GWatch", requireApproval: true, cleanedOnly: false, idleTimeoutMinutes: 30, allowedIps: [], blockedIps: [], ...patch }; },
-      respondDlnaDevice: (ip, decision, label) => { calls.push(["respondDlnaDevice", ip, decision, label]); return { status: "stopped", name: "GWatch" }; },
+      getDlnaState: () => { calls.push(["getDlnaState"]); return { status: "stopped", name: "Lumex" }; },
+      getDlnaSettings: () => { calls.push(["getDlnaSettings"]); return { name: "Lumex", requireApproval: true, cleanedOnly: false, idleTimeoutMinutes: 30, allowedIps: [], blockedIps: [] }; },
+      updateDlnaSettings: (patch) => { calls.push(["updateDlnaSettings", patch]); return { name: "Lumex", requireApproval: true, cleanedOnly: false, idleTimeoutMinutes: 30, allowedIps: [], blockedIps: [], ...patch }; },
+      respondDlnaDevice: (ip, decision, label) => { calls.push(["respondDlnaDevice", ip, decision, label]); return { status: "stopped", name: "Lumex" }; },
       startDlnaServer: () => calls.push(["startDlnaServer"]),
       stopDlnaServer: () => calls.push(["stopDlnaServer"]),
     },
@@ -213,28 +213,28 @@ test("IPC handlers reject foreign event.sender and non-main senderFrame across a
 
   // Legitimate sender + mainFrame is allowed
   const trustedEvent = { sender: mainWebContents, senderFrame: mainFrame };
-  const library = await handlers.get("gwatch:getLibrary")(trustedEvent);
+  const library = await handlers.get("lumex:getLibrary")(trustedEvent);
   assert.equal(library.files.length, 1);
-  assert.deepEqual(await handlers.get("gwatch:getPreferences")(trustedEvent), { layout: "grid" });
+  assert.deepEqual(await handlers.get("lumex:getPreferences")(trustedEvent), { layout: "grid" });
 
   // Legitimate sender without senderFrame property is also allowed
   const senderOnlyEvent = { sender: mainWebContents };
-  assert.equal((await handlers.get("gwatch:getLibrary")(senderOnlyEvent)).files.length, 1);
+  assert.equal((await handlers.get("lumex:getLibrary")(senderOnlyEvent)).files.length, 1);
 });
 
 test("IPC handlers preserve test compatibility when mainWindow is null or lacks webContents", async () => {
   const nullWin = createIpcFixture({ getMainWindow: () => null });
-  assert.equal((await nullWin.handlers.get("gwatch:getLibrary")(null)).files.length, 1);
+  assert.equal((await nullWin.handlers.get("lumex:getLibrary")(null)).files.length, 1);
 
   const mockWin = createIpcFixture({ getMainWindow: () => ({ isDestroyed: () => false }) });
-  assert.equal((await mockWin.handlers.get("gwatch:getLibrary")({ sender: { send: () => {} } })).files.length, 1);
+  assert.equal((await mockWin.handlers.get("lumex:getLibrary")({ sender: { send: () => {} } })).files.length, 1);
 });
 
-test("gwatch:playMovie omits the opaque stream token URL from the IPC response while passing it to launchPlayer", async () => {
+test("lumex:playMovie omits the opaque stream token URL from the IPC response while passing it to launchPlayer", async () => {
   const { handlers, calls, mainWebContents, mainFrame, item } = createIpcFixture();
   const trustedEvent = { sender: mainWebContents, senderFrame: mainFrame };
 
-  const res = await handlers.get("gwatch:playMovie")(trustedEvent, item.Path);
+  const res = await handlers.get("lumex:playMovie")(trustedEvent, item.Path);
   assert.equal(res.ok, true);
   assert.equal(res.streamBase, "http://127.0.0.1:41234");
   assert.equal(res.url, undefined, "playMovie must not expose the live stream token URL to the renderer");
@@ -266,61 +266,61 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
   ];
 
   for (const bad of badPaths) {
-    assert.equal((await handlers.get("gwatch:playMovie")(trusted, bad)).ok, false, `playMovie should reject ${String(bad)}`);
-    assert.equal((await handlers.get("gwatch:cleanMovie")(trusted, bad)).ok, false, `cleanMovie should reject ${String(bad)}`);
-    assert.equal((await handlers.get("gwatch:deleteMovie")(trusted, bad)).ok, false, `deleteMovie should reject ${String(bad)}`);
-    assert.equal((await handlers.get("gwatch:archiveMovie")(trusted, bad, true)).ok, false, `archiveMovie should reject ${String(bad)}`);
-    assert.equal((await handlers.get("gwatch:removeFromCache")(trusted, bad)).ok, false, `removeFromCache should reject ${String(bad)}`);
-    assert.equal((await handlers.get("gwatch:renameMovie")(trusted, { path: bad, displayTitle: "X" })).ok, false, `renameMovie should reject ${String(bad)}`);
-    assert.equal((await handlers.get("gwatch:setMovieWatched")(trusted, bad, true)).ok, false, `setMovieWatched should reject ${String(bad)}`);
-    assert.equal((await handlers.get("gwatch:setFolderMembership")(trusted, "f1", bad, true)).ok, false, `setFolderMembership should reject ${String(bad)}`);
+    assert.equal((await handlers.get("lumex:playMovie")(trusted, bad)).ok, false, `playMovie should reject ${String(bad)}`);
+    assert.equal((await handlers.get("lumex:cleanMovie")(trusted, bad)).ok, false, `cleanMovie should reject ${String(bad)}`);
+    assert.equal((await handlers.get("lumex:deleteMovie")(trusted, bad)).ok, false, `deleteMovie should reject ${String(bad)}`);
+    assert.equal((await handlers.get("lumex:archiveMovie")(trusted, bad, true)).ok, false, `archiveMovie should reject ${String(bad)}`);
+    assert.equal((await handlers.get("lumex:removeFromCache")(trusted, bad)).ok, false, `removeFromCache should reject ${String(bad)}`);
+    assert.equal((await handlers.get("lumex:renameMovie")(trusted, { path: bad, displayTitle: "X" })).ok, false, `renameMovie should reject ${String(bad)}`);
+    assert.equal((await handlers.get("lumex:setMovieWatched")(trusted, bad, true)).ok, false, `setMovieWatched should reject ${String(bad)}`);
+    assert.equal((await handlers.get("lumex:setFolderMembership")(trusted, "f1", bad, true)).ok, false, `setFolderMembership should reject ${String(bad)}`);
   }
 
   // ensureStream allows undefined/null/empty, but rejects traversal, NUL, and non-string
   for (const bad of ["../escape.mkv", "a\0b.mkv", 42, {}, ["Film.mkv"]]) {
-    assert.equal((await handlers.get("gwatch:ensureStream")(trusted, bad)).ok, false, `ensureStream should reject ${String(bad)}`);
+    assert.equal((await handlers.get("lumex:ensureStream")(trusted, bad)).ok, false, `ensureStream should reject ${String(bad)}`);
   }
 
   // copyUrl dest / filename / url / cookie validation
   for (const badDest of ["../escape", "sub/../../x", "sub\0dir", 123, ["sub"], {}]) {
     assert.equal(
-      (await handlers.get("gwatch:copyUrl")(trusted, { url: "https://example.com/a.mkv", dest: badDest })).ok,
+      (await handlers.get("lumex:copyUrl")(trusted, { url: "https://example.com/a.mkv", dest: badDest })).ok,
       false,
       `copyUrl should reject dest ${String(badDest)}`,
     );
   }
   for (const badName of ["../evil.mkv", "a/b.mkv", "a\\b.mkv", "evil\0.mkv", "..", ".", 123, {}]) {
     assert.equal(
-      (await handlers.get("gwatch:copyUrl")(trusted, { url: "https://example.com/a.mkv", filename: badName })).ok,
+      (await handlers.get("lumex:copyUrl")(trusted, { url: "https://example.com/a.mkv", filename: badName })).ok,
       false,
       `copyUrl should reject filename ${String(badName)}`,
     );
   }
-  assert.equal((await handlers.get("gwatch:copyUrl")(trusted, { url: "javascript:alert(1)" })).ok, false);
-  assert.equal((await handlers.get("gwatch:copyUrl")(trusted, { url: "https://example.com/a.mkv", cookie: 123 })).ok, false);
+  assert.equal((await handlers.get("lumex:copyUrl")(trusted, { url: "javascript:alert(1)" })).ok, false);
+  assert.equal((await handlers.get("lumex:copyUrl")(trusted, { url: "https://example.com/a.mkv", cookie: 123 })).ok, false);
 
   // uploadFiles & addLocalMovies & showInFolder reject non-string and NUL bytes
-  assert.equal((await handlers.get("gwatch:uploadFiles")(trusted, { paths: ["valid.mkv", "bad\0.mkv"] })).ok, false);
-  assert.equal((await handlers.get("gwatch:uploadFiles")(trusted, { paths: [123] })).ok, false);
-  assert.equal((await handlers.get("gwatch:uploadFiles")(trusted, { paths: ["valid.mkv"], dest: "../escape" })).ok, false);
-  assert.equal((await handlers.get("gwatch:addLocalMovies")(trusted, { paths: ["bad\0.mkv"] })).ok, false);
-  assert.equal((await handlers.get("gwatch:addLocalMovies")(trusted, { paths: [{}] })).ok, false);
-  assert.equal((await handlers.get("gwatch:showInFolder")(trusted, "bad\0path")).ok, false);
-  assert.equal((await handlers.get("gwatch:showInFolder")(trusted, 123)).ok, false);
+  assert.equal((await handlers.get("lumex:uploadFiles")(trusted, { paths: ["valid.mkv", "bad\0.mkv"] })).ok, false);
+  assert.equal((await handlers.get("lumex:uploadFiles")(trusted, { paths: [123] })).ok, false);
+  assert.equal((await handlers.get("lumex:uploadFiles")(trusted, { paths: ["valid.mkv"], dest: "../escape" })).ok, false);
+  assert.equal((await handlers.get("lumex:addLocalMovies")(trusted, { paths: ["bad\0.mkv"] })).ok, false);
+  assert.equal((await handlers.get("lumex:addLocalMovies")(trusted, { paths: [{}] })).ok, false);
+  assert.equal((await handlers.get("lumex:showInFolder")(trusted, "bad\0path")).ok, false);
+  assert.equal((await handlers.get("lumex:showInFolder")(trusted, 123)).ok, false);
 
   // renameMovie rejects unsafe posterUrl schemes and non-string newName
   for (const badPoster of ["javascript:alert(1)", "data:text/html,<script>", "file:///etc/passwd", "https://example.com/\0a.jpg", 123]) {
     assert.equal(
-      (await handlers.get("gwatch:renameMovie")(trusted, { path: item.Path, posterUrl: badPoster })).ok,
+      (await handlers.get("lumex:renameMovie")(trusted, { path: item.Path, posterUrl: badPoster })).ok,
       false,
       `renameMovie should reject posterUrl ${String(badPoster)}`,
     );
   }
-  assert.equal((await handlers.get("gwatch:renameMovie")(trusted, { path: item.Path, newName: 123 })).ok, false);
-  assert.equal((await handlers.get("gwatch:renameMovie")(trusted, { path: item.Path, newName: "../evil.mkv" })).ok, false);
+  assert.equal((await handlers.get("lumex:renameMovie")(trusted, { path: item.Path, newName: 123 })).ok, false);
+  assert.equal((await handlers.get("lumex:renameMovie")(trusted, { path: item.Path, newName: "../evil.mkv" })).ok, false);
 
   // Valid copyUrl with clean optional subdir succeeds
-  const validCopy = await handlers.get("gwatch:copyUrl")(trusted, {
+  const validCopy = await handlers.get("lumex:copyUrl")(trusted, {
     url: "https://example.com/movie.mkv",
     filename: "Movie.mkv",
     dest: "4K/Sci-Fi",
@@ -432,7 +432,7 @@ function createRendererFixture(bridgeOverrides = {}) {
     queueMicrotask,
     URL,
     window: {
-      gwatch: bridge,
+      lumex: bridge,
       addEventListener() {},
       alert() {},
     },
@@ -708,18 +708,18 @@ test("renderer DLNA UI uses XSS-safe DOM APIs and exposes Phase 4 security contr
   assert.ok(dlnaBlock.includes("if (!movie || isLocalMovie(movie)"), "Share to TV must guard against local movies");
 });
 
-test("gwatch:cleanMovie validates Drive paths and renderer exposes Phase 3 cleaner controls", async () => {
+test("lumex:cleanMovie validates Drive paths and renderer exposes Phase 3 cleaner controls", async () => {
   const { handlers, calls, mainWebContents, mainFrame, item } = createIpcFixture();
   const trusted = { sender: mainWebContents, senderFrame: mainFrame };
 
-  const okRes = await handlers.get("gwatch:cleanMovie")(trusted, item.Path);
+  const okRes = await handlers.get("lumex:cleanMovie")(trusted, item.Path);
   assert.deepEqual(okRes, { ok: true, jobId: "clean-1" });
   assert.deepEqual(calls.find(([name]) => name === "enqueueCleanMovieJob"), ["enqueueCleanMovieJob", item.Path]);
 
   const localFixture = createIpcFixture();
   const localHandlers = localFixture.handlers;
   const localTrusted = { sender: localFixture.mainWebContents, senderFrame: localFixture.mainFrame };
-  const localRes = await localHandlers.get("gwatch:cleanMovie")(localTrusted, "Sci-Fi/Film.mkv");
+  const localRes = await localHandlers.get("lumex:cleanMovie")(localTrusted, "Sci-Fi/Film.mkv");
   assert.equal(localRes.ok, true);
 
   const js = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");
@@ -727,5 +727,5 @@ test("gwatch:cleanMovie validates Drive paths and renderer exposes Phase 3 clean
   assert.ok(js.includes('text: "Cleaned"'), "Renderer must show Cleaned badge");
   assert.ok(js.includes("Clean movie (for TV/DLNA)"), "Renderer must expose Clean movie (for TV/DLNA) action");
   assert.ok(js.includes("function openCleanConfirmModal("), "Renderer must confirm quota impact before cleaning");
-  assert.ok(js.includes("gwatch.cleanMovie(movie.path)"), "Renderer must invoke gwatch.cleanMovie");
+  assert.ok(js.includes("lumex.cleanMovie(movie.path)"), "Renderer must invoke lumex.cleanMovie");
 });

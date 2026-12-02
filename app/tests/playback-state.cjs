@@ -8,7 +8,7 @@ const { test } = require("node:test");
 const net = require("node:net");
 const os = require("node:os");
 const { randomUUID } = require("node:crypto");
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 
 function fixture(t) {
   const processes = [];
@@ -114,7 +114,7 @@ test("controls target the current movie after player reuse and reject stale or d
 });
 
 test("mpv property events report live pause, resume, EOF and disconnection", { timeout: 10000 }, async (t) => {
-  const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\gwatch-live-test-${randomUUID()}` : path.join(os.tmpdir(), `gwatch-live-${randomUUID()}.sock`);
+  const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\lumex-live-test-${randomUUID()}` : path.join(os.tmpdir(), `lumex-live-${randomUUID()}.sock`);
   let client;
   let accept;
   const connected = new Promise((resolve) => { accept = resolve; });

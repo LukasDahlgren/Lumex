@@ -50,7 +50,7 @@ let posterCache: Record<string, PosterCacheEntry> = {};
 let overrides: Record<string, MovieOverride> = {};
 
 const DEFAULT_DLNA_SETTINGS: DlnaSettings = {
-  name: "GWatch",
+  name: "Lumex",
   requireApproval: true,
   cleanedOnly: false,
   selectedOnly: false,
@@ -107,7 +107,8 @@ function playbackCacheSettingsPath(): string {
 
 export function getPlaybackCacheLimitGiB(): number {
   const saved = readJsonFile<{ limitGiB: number }>(playbackCacheSettingsPath())?.limitGiB;
-  return saved !== undefined && playbackCacheLimitsGiB.includes(saved) ? saved : DEFAULT_PLAYBACK_CACHE_GIB;
+  const defaultLimitGiB = process.platform === "darwin" ? 0 : DEFAULT_PLAYBACK_CACHE_GIB;
+  return saved !== undefined && playbackCacheLimitsGiB.includes(saved) ? saved : defaultLimitGiB;
 }
 
 export function setPlaybackCacheLimitGiB(limitGiB: number): number {
@@ -120,7 +121,7 @@ export function normalizeLibraryItem(item: unknown): LibraryRawItem | null {
   if (!item || typeof item !== "object") return null;
   const rec = item as Record<string, unknown>;
   const rawPath = String(rec.Path ?? rec.path ?? "").replace(/^\/+/, "");
-  if (!rawPath || /(?:^|\/)(?:\.gwatch-ingest-[0-9a-f-]{36}\.partial|\.gwatch-clean-[0-9a-f-]{36}\.(?:stage\.mkv|backup))$/i.test(rawPath)) return null;
+  if (!rawPath || /(?:^|\/)(?:\.lumex-ingest-[0-9a-f-]{36}\.partial|\.lumex-clean-[0-9a-f-]{36}\.(?:stage\.mkv|backup))$/i.test(rawPath)) return null;
 
   const fallbackName = rawPath.includes("/") ? rawPath.slice(rawPath.lastIndexOf("/") + 1) : rawPath;
   const name = String(rec.Name ?? rec.name ?? fallbackName);

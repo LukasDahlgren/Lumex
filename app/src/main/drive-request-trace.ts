@@ -15,7 +15,7 @@ let session: string | undefined;
 let nextAttempt = 0;
 
 export function isDriveRequestTraceEnabled(): boolean {
-  return TRUE_VALUES.has((process.env.GWATCH_TRACE_DRIVE_REQUESTS || "").trim().toLowerCase())
+  return TRUE_VALUES.has((process.env.LUMEX_TRACE_DRIVE_REQUESTS || "").trim().toLowerCase())
     || process.argv.includes("--trace-drive-requests");
 }
 

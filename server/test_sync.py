@@ -1,6 +1,6 @@
 """Integration tests against a disposable schema, never the live library tables.
 
-Set GWATCH_TEST_DATABASE_URL to a PostgreSQL connection string, then run:
+Set LUMEX_TEST_DATABASE_URL to a PostgreSQL connection string, then run:
     python -m unittest discover -s server -p test_sync.py -v
 """
 import os
@@ -170,10 +170,10 @@ class ConditionalReadTests(unittest.TestCase):
         backend._init_db()
         queries = [query for query, _ in self.db.queries]
         for table, domain in backend.REVISION_TABLES.items():
-            self.assertIn(f"CREATE TRIGGER gwatch_revision AFTER INSERT OR UPDATE OR DELETE ON {table} "
-                          f"FOR EACH ROW EXECUTE FUNCTION gwatch_bump_revision('{domain}')", queries)
-            self.assertIn(f"CREATE TRIGGER gwatch_revision_truncate AFTER TRUNCATE ON {table} "
-                          f"FOR EACH STATEMENT EXECUTE FUNCTION gwatch_bump_revision('{domain}')", queries)
+            self.assertIn(f"CREATE TRIGGER lumex_revision AFTER INSERT OR UPDATE OR DELETE ON {table} "
+                          f"FOR EACH ROW EXECUTE FUNCTION lumex_bump_revision('{domain}')", queries)
+            self.assertIn(f"CREATE TRIGGER lumex_revision_truncate AFTER TRUNCATE ON {table} "
+                          f"FOR EACH STATEMENT EXECUTE FUNCTION lumex_bump_revision('{domain}')", queries)
 
     def test_unchanged_library_upsert_has_sql_guard(self):
         backend.upsert_library_file({"Path": "Movie.mkv", "Size": 123, "ModTime": "date"})
@@ -183,12 +183,12 @@ class ConditionalReadTests(unittest.TestCase):
         self.assertEqual(params[:4], ("Movie.mkv", "Movie.mkv", 123, "date"))
 
 
-@unittest.skipUnless(os.environ.get("GWATCH_TEST_DATABASE_URL"), "GWATCH_TEST_DATABASE_URL is required")
+@unittest.skipUnless(os.environ.get("LUMEX_TEST_DATABASE_URL"), "LUMEX_TEST_DATABASE_URL is required")
 class SyncTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.url = os.environ["GWATCH_TEST_DATABASE_URL"]
-        cls.schema = "gwatch_test_" + uuid.uuid4().hex
+        cls.url = os.environ["LUMEX_TEST_DATABASE_URL"]
+        cls.schema = "lumex_test_" + uuid.uuid4().hex
         with psycopg.connect(cls.url, connect_timeout=10) as conn:
             conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema)))
         cls.addClassCleanup(cls.drop_schema)
@@ -207,7 +207,7 @@ class SyncTests(unittest.TestCase):
     @classmethod
     def drop_schema(cls):
         # Only this randomly named test schema can be dropped.
-        assert cls.schema.startswith("gwatch_test_") and len(cls.schema) == len("gwatch_test_") + 32
+        assert cls.schema.startswith("lumex_test_") and len(cls.schema) == len("lumex_test_") + 32
         with psycopg.connect(cls.url, connect_timeout=10) as conn:
             conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema)))
 

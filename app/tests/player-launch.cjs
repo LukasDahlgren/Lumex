@@ -6,7 +6,7 @@ const Module = require("node:module");
 const { EventEmitter } = require("node:events");
 const { test } = require("node:test");
 
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const turn = () => new Promise(setImmediate);
 async function until(predicate) {
   const deadline = Date.now() + 3000;
@@ -83,7 +83,7 @@ function fixture(t, options = {}) {
   instance.paths = Module._nodeModulePaths(path.dirname(filename));
   const mocks = {
     "./windows-player": { usesWindowsPlayerSandbox: () => false },
-    "node:fs": { ...fs, existsSync: (filename) => filename.endsWith("gwatch-controls.lua") ? !!options.customControls : fs.existsSync(filename) },
+    "node:fs": { ...fs, existsSync: (filename) => filename.endsWith("lumex-controls.lua") ? !!options.customControls : fs.existsSync(filename) },
     child_process: { spawn },
     "./config": { getResolvedBins: () => ({ mpv: bin }) },
     "./cloud-sync": {
@@ -135,7 +135,7 @@ test("custom controls disable mpv's native seek bar", async (t) => {
   assert.ok(args.includes("--osd-bar=no"));
   assert.ok(args.includes("--demuxer-mkv-subtitle-preroll=yes"));
   assert.ok(args.includes("--demuxer-mkv-subtitle-preroll-secs=10"));
-  assert.ok(args.some((arg) => arg.startsWith("--script=") && arg.endsWith("gwatch-controls.lua")));
+  assert.ok(args.some((arg) => arg.startsWith("--script=") && arg.endsWith("lumex-controls.lua")));
   if (process.platform === "darwin") {
     assert.ok(args.includes("--border=yes"));
     assert.ok(args.includes("--title-bar=yes"));
@@ -156,5 +156,5 @@ test("macOS player is an accessory without its own Dock icon", async (t) => {
   for (const option of ["config", "load-scripts", "ytdl", "access-references", "load-unsafe-playlists", "sub-auto", "audio-file-auto", "cover-art-auto"]) {
     assert.ok(args.includes(`--${option}=no`), option);
   }
-  assert.ok(args.some(arg => arg.startsWith("--script=") && arg.endsWith("gwatch-controls.lua")));
+  assert.ok(args.some(arg => arg.startsWith("--script=") && arg.endsWith("lumex-controls.lua")));
 });

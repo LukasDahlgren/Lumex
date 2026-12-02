@@ -5,14 +5,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const output = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-updater-test-"));
+const output = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-updater-test-"));
 try {
   execFileSync(process.execPath, [path.join(appRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json", "--outDir", output], { cwd: appRoot, stdio: "inherit" });
   execFileSync(process.execPath, ["--test", "tests/updater.cjs"], {
-    cwd: appRoot, stdio: "inherit", env: { ...process.env, GWATCH_TEST_DIST: output },
+    cwd: appRoot, stdio: "inherit", env: { ...process.env, LUMEX_TEST_DIST: output },
   });
 } finally {
-  if (path.dirname(path.resolve(output)) !== path.resolve(os.tmpdir()) || !path.basename(output).startsWith("gwatch-updater-test-")) {
+  if (path.dirname(path.resolve(output)) !== path.resolve(os.tmpdir()) || !path.basename(output).startsWith("lumex-updater-test-")) {
     throw new Error("Refusing cleanup outside the test directory");
   }
   fs.rmSync(output, { recursive: true, force: true });

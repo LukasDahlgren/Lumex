@@ -5,10 +5,10 @@ const vm = require("node:vm");
 const { EventEmitter } = require("node:events");
 const { test } = require("node:test");
 
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const source = fs.readFileSync(path.join(dist, "main/updater.js"), "utf8");
 
-const completeAssets = ["latest.yml", "GWatch-1.0.11-win-x64-setup.exe"];
+const completeAssets = ["latest.yml", "Lumex-1.0.11-win-x64-setup.exe"];
 
 function fixture(t, { tag = "v1.0.10", assets = completeAssets, httpStatus = 200, checkError, normal = false, windowsStore = false } = {}) {
   const states = [];
@@ -32,7 +32,7 @@ function fixture(t, { tag = "v1.0.10", assets = completeAssets, httpStatus = 200
   };
   const module = { exports: {} };
   vm.runInNewContext(source, {
-    module, exports: module.exports, process: { platform: "win32", windowsStore, env: { GWATCH_GH_TOKEN: "fixture" } },
+    module, exports: module.exports, process: { platform: "win32", windowsStore, env: { LUMEX_GH_TOKEN: "fixture" } },
     require(name) {
       if (name === "electron") return {
         app: { getVersion: () => "1.0.10", isPackaged: true },
@@ -72,7 +72,7 @@ test("the current release reports up to date before requesting update metadata",
   const { updater, states, requests, updateChecks } = fixture(t, { assets: [] });
   const state = await updater.checkForUpdates(true);
   assert.equal(state.status, "not-available");
-  assert.equal(state.message, "GWatch v1.0.10 is up to date.");
+  assert.equal(state.message, "Lumex v1.0.10 is up to date.");
   assert.equal(state.latestVersion, "1.0.10");
   assert.equal(state.manual, true);
   assert.equal(requests(), 1);
@@ -80,13 +80,13 @@ test("the current release reports up to date before requesting update metadata",
   assert.ok(states.every((state) => state.status !== "error"));
 });
 
-for (const assets of [[], ["latest-mac.yml", "GWatch-1.0.11-mac-arm64.dmg"], [completeAssets[0]], [completeAssets[1]]]) {
+for (const assets of [[], ["latest-mac.yml", "Lumex-1.0.11-mac-arm64.dmg"], [completeAssets[0]], [completeAssets[1]]]) {
   test(`an unfinished Windows release reports up to date: ${JSON.stringify(assets)}`, async (t) => {
     const { updater, states, updateChecks } = fixture(t, { tag: "v1.0.11", assets });
     const state = await updater.checkForUpdates(true);
     assert.equal(state.status, "not-available");
     assert.equal(state.latestVersion, "1.0.10");
-    assert.equal(state.message, "GWatch v1.0.10 is up to date.");
+    assert.equal(state.message, "Lumex v1.0.10 is up to date.");
     assert.equal(updateChecks(), 0);
     assert.ok(states.every((state) => state.status !== "error" && state.status !== "available"));
   });

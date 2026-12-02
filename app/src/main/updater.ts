@@ -11,7 +11,7 @@ import { resolveIconPath } from "./tray";
 const execFileAsync = promisify(execFile);
 
 const GITHUB_OWNER = "LukasDahlgren";
-const GITHUB_REPO = "GWatch";
+const GITHUB_REPO = "Lumex";
 const RELEASES_LATEST_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 const STORE_UPDATES_URL = "ms-windows-store://downloadsandupdates";
 const CHECK_DELAY_MS = 8_000;
@@ -38,7 +38,7 @@ async function resolveGithubToken(forceRefresh = false): Promise<string | null> 
     return cachedGhToken;
   }
 
-  const envToken = (process.env.GWATCH_GH_TOKEN || process.env.GH_TOKEN || "").trim();
+  const envToken = (process.env.LUMEX_GH_TOKEN || process.env.GH_TOKEN || "").trim();
   if (envToken) {
     cachedGhToken = envToken;
     return envToken;
@@ -156,7 +156,7 @@ function setState(patch: Partial<UpdateState>): UpdateState {
   };
   const win = updaterOpts?.getMainWindow() ?? null;
   if (win && !win.isDestroyed()) {
-    win.webContents.send("gwatch:update-state", currentState);
+    win.webContents.send("lumex:update-state", currentState);
   }
   return currentState;
 }
@@ -183,7 +183,7 @@ function upToDate(manual: boolean): UpdateState {
     latestVersion: app.getVersion(),
     percent: null,
     releaseUrl: releaseUrlForVersion(app.getVersion()),
-    message: `GWatch v${app.getVersion()} is up to date.`,
+    message: `Lumex v${app.getVersion()} is up to date.`,
     manual,
   });
 }
@@ -193,7 +193,7 @@ async function checkPublishedRelease(manual: boolean): Promise<UpdateState | nul
   const token = await resolveGithubToken(manual);
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
-    "User-Agent": `GWatch/${app.getVersion()}`,
+    "User-Agent": `Lumex/${app.getVersion()}`,
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
@@ -288,7 +288,7 @@ export function initAutoUpdater(options: UpdaterOptions): void {
         latestVersion: latest,
         percent: null,
         releaseUrl: releaseUrlForVersion(latest),
-        message: latest ? `GWatch v${latest} is available.` : "Update available.",
+        message: latest ? `Lumex v${latest} is available.` : "Update available.",
       });
     });
 
@@ -297,7 +297,7 @@ export function initAutoUpdater(options: UpdaterOptions): void {
         status: "not-available",
         latestVersion: info?.version || app.getVersion(),
         percent: null,
-        message: `GWatch v${app.getVersion()} is up to date.`,
+        message: `Lumex v${app.getVersion()} is up to date.`,
       });
     });
 
@@ -307,7 +307,7 @@ export function initAutoUpdater(options: UpdaterOptions): void {
         status: "downloading",
         percent: pct,
         message: currentState.latestVersion
-          ? `Downloading GWatch v${currentState.latestVersion} (${pct}%)...`
+          ? `Downloading Lumex v${currentState.latestVersion} (${pct}%)...`
           : `Downloading update (${pct}%)...`,
       });
     });
@@ -320,7 +320,7 @@ export function initAutoUpdater(options: UpdaterOptions): void {
         percent: 100,
         releaseUrl: releaseUrlForVersion(latest),
         message: latest
-          ? `GWatch v${latest} is ready to install.`
+          ? `Lumex v${latest} is ready to install.`
           : "Update is ready to install.",
       });
 
@@ -328,8 +328,8 @@ export function initAutoUpdater(options: UpdaterOptions): void {
         notifiedVersion = latest;
         try {
           new Notification({
-            title: "GWatch Update Ready",
-            body: `Version ${latest} has been downloaded. Restart GWatch to update.`,
+            title: "Lumex Update Ready",
+            body: `Version ${latest} has been downloaded. Restart Lumex to update.`,
             icon: resolveIconPath(false) ?? undefined,
           }).show();
         } catch {

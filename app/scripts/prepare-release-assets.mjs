@@ -8,18 +8,18 @@ import { fileURLToPath } from "node:url";
  */
 export function expectedReleaseAssets(version) {
   return [
-    `GWatch-${version}-win-x64-setup.exe`,
-    `GWatch-${version}-win-x64-setup.exe.blockmap`,
-    `GWatch-${version}-win-x64-portable.exe`,
+    `Lumex-${version}-win-x64-setup.exe`,
+    `Lumex-${version}-win-x64-setup.exe.blockmap`,
+    `Lumex-${version}-win-x64-portable.exe`,
     "latest.yml",
-    `GWatch-${version}-mac-arm64.dmg`,
-    `GWatch-${version}-mac-arm64.dmg.blockmap`,
-    `GWatch-${version}-mac-arm64.zip`,
-    `GWatch-${version}-mac-arm64.zip.blockmap`,
-    `GWatch-${version}-mac-x64.dmg`,
-    `GWatch-${version}-mac-x64.dmg.blockmap`,
-    `GWatch-${version}-mac-x64.zip`,
-    `GWatch-${version}-mac-x64.zip.blockmap`,
+    `Lumex-${version}-mac-arm64.dmg`,
+    `Lumex-${version}-mac-arm64.dmg.blockmap`,
+    `Lumex-${version}-mac-arm64.zip`,
+    `Lumex-${version}-mac-arm64.zip.blockmap`,
+    `Lumex-${version}-mac-x64.dmg`,
+    `Lumex-${version}-mac-x64.dmg.blockmap`,
+    `Lumex-${version}-mac-x64.zip`,
+    `Lumex-${version}-mac-x64.zip.blockmap`,
     "latest-mac.yml",
   ];
 }
@@ -175,8 +175,8 @@ export function mergeMacUpdateManifests(arm64Manifest, x64Manifest, expectedVers
     else others.push(entry);
   }
 
-  const x64Zip = `GWatch-${expectedVersion}-mac-x64.zip`;
-  const arm64Zip = `GWatch-${expectedVersion}-mac-arm64.zip`;
+  const x64Zip = `Lumex-${expectedVersion}-mac-x64.zip`;
+  const arm64Zip = `Lumex-${expectedVersion}-mac-arm64.zip`;
   for (const requiredZip of [x64Zip, arm64Zip]) {
     if (!seen.has(requiredZip)) {
       throw new Error(`Merged latest-mac.yml is missing required entry ${requiredZip}`);
@@ -210,22 +210,22 @@ export function prepareReleaseAssets({ version, winDir, macArm64Dir, macX64Dir, 
   fs.mkdirSync(outDir, { recursive: true });
 
   const winAssets = [
-    `GWatch-${version}-win-x64-setup.exe`,
-    `GWatch-${version}-win-x64-setup.exe.blockmap`,
-    `GWatch-${version}-win-x64-portable.exe`,
+    `Lumex-${version}-win-x64-setup.exe`,
+    `Lumex-${version}-win-x64-setup.exe.blockmap`,
+    `Lumex-${version}-win-x64-portable.exe`,
     "latest.yml",
   ];
   const macArm64Assets = [
-    `GWatch-${version}-mac-arm64.dmg`,
-    `GWatch-${version}-mac-arm64.dmg.blockmap`,
-    `GWatch-${version}-mac-arm64.zip`,
-    `GWatch-${version}-mac-arm64.zip.blockmap`,
+    `Lumex-${version}-mac-arm64.dmg`,
+    `Lumex-${version}-mac-arm64.dmg.blockmap`,
+    `Lumex-${version}-mac-arm64.zip`,
+    `Lumex-${version}-mac-arm64.zip.blockmap`,
   ];
   const macX64Assets = [
-    `GWatch-${version}-mac-x64.dmg`,
-    `GWatch-${version}-mac-x64.dmg.blockmap`,
-    `GWatch-${version}-mac-x64.zip`,
-    `GWatch-${version}-mac-x64.zip.blockmap`,
+    `Lumex-${version}-mac-x64.dmg`,
+    `Lumex-${version}-mac-x64.dmg.blockmap`,
+    `Lumex-${version}-mac-x64.zip`,
+    `Lumex-${version}-mac-x64.zip.blockmap`,
   ];
 
   const winManifest = parseUpdateManifest(fs.readFileSync(path.join(winDir, "latest.yml"), "utf8"));

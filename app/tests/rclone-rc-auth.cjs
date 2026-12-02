@@ -8,7 +8,7 @@ const path = require("node:path");
 const { Writable } = require("node:stream");
 const { test } = require("node:test");
 
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const MKV_HEADER = Buffer.from("1a45dfa38b4282886d6174726f736b61", "hex");
 
 function findRclone() {
@@ -33,7 +33,7 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
   const rcloneBin = findRclone();
   if (!rcloneBin) return t.skip("rclone is not available");
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-rc-auth-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-rc-auth-"));
   const destDir = path.join(tmp, "remote");
   fs.mkdirSync(destDir, { recursive: true });
 
@@ -53,10 +53,10 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
   );
 
   const prevConf = process.env.RCLONE_CONFIG;
-  const prevSyncToken = process.env.GWATCH_SYNC_TOKEN;
+  const prevSyncToken = process.env.LUMEX_SYNC_TOKEN;
   const prevTmdbKey = process.env.TMDB_API_KEY;
   process.env.RCLONE_CONFIG = rcloneConf;
-  process.env.GWATCH_SYNC_TOKEN = "super-secret-sync-token";
+  process.env.LUMEX_SYNC_TOKEN = "super-secret-sync-token";
   process.env.TMDB_API_KEY = "super-secret-tmdb-key";
 
   let spawnedArgs = null;
@@ -130,8 +130,8 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
     jobsMod.stopAllJobs();
     if (prevConf === undefined) delete process.env.RCLONE_CONFIG;
     else process.env.RCLONE_CONFIG = prevConf;
-    if (prevSyncToken === undefined) delete process.env.GWATCH_SYNC_TOKEN;
-    else process.env.GWATCH_SYNC_TOKEN = prevSyncToken;
+    if (prevSyncToken === undefined) delete process.env.LUMEX_SYNC_TOKEN;
+    else process.env.LUMEX_SYNC_TOKEN = prevSyncToken;
     if (prevTmdbKey === undefined) delete process.env.TMDB_API_KEY;
     else process.env.TMDB_API_KEY = prevTmdbKey;
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -147,9 +147,9 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
   assert.equal(spawnedArgs.includes("--rc-user"), false, "Must never pass --rc-user on CLI");
   assert.equal(spawnedArgs.includes("--rc-pass"), false, "Must never pass --rc-pass on CLI");
   assert.ok(rcAddr && rcAddr.startsWith("127.0.0.1:"), `Expected loopback --rc-addr, got ${rcAddr}`);
-  assert.equal(spawnedEnv.RCLONE_RC_USER, "gwatch");
+  assert.equal(spawnedEnv.RCLONE_RC_USER, "lumex");
   assert.match(spawnedEnv.RCLONE_RC_PASS, /^[0-9a-f]{48}$/);
-  assert.equal(spawnedEnv.GWATCH_SYNC_TOKEN, undefined);
+  assert.equal(spawnedEnv.LUMEX_SYNC_TOKEN, undefined);
   assert.equal(spawnedEnv.TMDB_API_KEY, undefined);
 
   // Wait for real rclone RC endpoint to accept connections
@@ -208,10 +208,10 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
 test("packaged playback ignores development flags and the development cache path override", (t) => {
   const hadFlag = process.argv.includes("--dev-playback");
   const hadDirectFlag = process.argv.includes("--direct-playback");
-  const prevDevCacheEnv = process.env.GWATCH_DEV_CACHE_DIR;
+  const prevDevCacheEnv = process.env.LUMEX_DEV_CACHE_DIR;
   if (!hadFlag) process.argv.push("--dev-playback");
   if (!hadDirectFlag) process.argv.push("--direct-playback");
-  process.env.GWATCH_DEV_CACHE_DIR = path.join(os.tmpdir(), "untrusted-env-cache");
+  process.env.LUMEX_DEV_CACHE_DIR = path.join(os.tmpdir(), "untrusted-env-cache");
   t.after(() => {
     if (!hadFlag) {
       const idx = process.argv.indexOf("--dev-playback");
@@ -221,8 +221,8 @@ test("packaged playback ignores development flags and the development cache path
       const idx = process.argv.indexOf("--direct-playback");
       if (idx >= 0) process.argv.splice(idx, 1);
     }
-    if (prevDevCacheEnv === undefined) delete process.env.GWATCH_DEV_CACHE_DIR;
-    else process.env.GWATCH_DEV_CACHE_DIR = prevDevCacheEnv;
+    if (prevDevCacheEnv === undefined) delete process.env.LUMEX_DEV_CACHE_DIR;
+    else process.env.LUMEX_DEV_CACHE_DIR = prevDevCacheEnv;
   });
 
   const configPath = path.join(dist, "main/config.js");
@@ -241,8 +241,8 @@ test("packaged playback ignores development flags and the development cache path
     "isDirectPlayback() must return false when app.isPackaged === true even with --direct-playback",
   );
   assert.ok(
-    packagedConfig.getPlaybackCacheDir().endsWith(path.join("GWatch", "playback-cache")),
-    "getPlaybackCacheDir() must ignore GWATCH_DEV_CACHE_DIR when packaged",
+    packagedConfig.getPlaybackCacheDir().endsWith(path.join("Lumex", "playback-cache")),
+    "getPlaybackCacheDir() must ignore LUMEX_DEV_CACHE_DIR when packaged",
   );
 
   const unpackagedConfig = loadIsolatedModule(configPath, {
@@ -260,13 +260,13 @@ test("packaged playback ignores development flags and the development cache path
   );
 });
 
-test("rclone child process env strips GWATCH_SYNC_TOKEN, TMDB_API_KEY, and GWATCH_* secrets across rclone, jobs, and dlna", async (t) => {
+test("rclone child process env strips LUMEX_SYNC_TOKEN, TMDB_API_KEY, and LUMEX_* secrets across rclone, jobs, and dlna", async (t) => {
   const secretVars = {
-    GWATCH_SYNC_TOKEN: "secret-sync-token-abc",
+    LUMEX_SYNC_TOKEN: "secret-sync-token-abc",
     TMDB_API_KEY: "secret-tmdb-key-def",
-    GWATCH_GH_TOKEN: "secret-gh-token-ghi",
+    LUMEX_GH_TOKEN: "secret-gh-token-ghi",
     GH_TOKEN: "secret-gh-token-jkl",
-    GWATCH_CUSTOM_SECRET: "secret-custom-mno",
+    LUMEX_CUSTOM_SECRET: "secret-custom-mno",
   };
   const saved = {};
   for (const [k, v] of Object.entries(secretVars)) {
@@ -342,7 +342,7 @@ test("rclone child process env strips GWATCH_SYNC_TOKEN, TMDB_API_KEY, and GWATC
   await rcloneMod.ensureStreamServer("Movie.mkv", 60);
   assert.equal(rcloneStreamEnvs.length, 1);
   assertScrubbedEnv(rcloneStreamEnvs[0], "rclone.ts ensureStreamServer");
-  assert.equal(rcloneStreamEnvs[0].RCLONE_RC_USER, "gwatch");
+  assert.equal(rcloneStreamEnvs[0].RCLONE_RC_USER, "lumex");
   assert.match(rcloneStreamEnvs[0].RCLONE_RC_PASS, /^[0-9a-f]{48}$/);
 
   // 3. dlna.ts startDlnaServer
@@ -372,7 +372,7 @@ test("rclone child process env strips GWATCH_SYNC_TOKEN, TMDB_API_KEY, and GWATC
     },
     "./diagnostic-log": { diagnosticLog() {} },
   });
-  dlnaMod.startDlnaServer("GWatch", () => {});
+  dlnaMod.startDlnaServer("Lumex", () => {});
   await new Promise((resolve) => setTimeout(resolve, 40));
   dlnaMod.stopDlnaServer();
   assert.equal(dlnaEnvs.length, 1);
@@ -453,13 +453,13 @@ test("rclone child process env strips GWATCH_SYNC_TOKEN, TMDB_API_KEY, and GWATC
 
   assert.equal(copyUrlCalls.length, 1);
   assert.equal(copyUrlCalls[0].args.includes("--rc-no-auth"), false, "URL rcat must not use --rc-no-auth");
-  assert.equal(copyUrlCalls[0].env.RCLONE_RC_USER, "gwatch");
+  assert.equal(copyUrlCalls[0].env.RCLONE_RC_USER, "lumex");
   assert.match(copyUrlCalls[0].env.RCLONE_RC_PASS, /^[0-9a-f]{48}$/);
   assertScrubbedEnv(copyUrlCalls[0].env, "jobs.ts runCopyUrlJob");
 });
 
 test("local upload TOCTOU: swapping file on disk after FD open uploads original validated bytes and never unlinks swapped file on move", async (t) => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-upload-toctou-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-upload-toctou-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
   const originalPayload = Buffer.concat([
@@ -579,7 +579,7 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
   const swappedCopy = await runScenario({ move: false, swapAfterOpen: true });
   assert.equal(swappedCopy.job.status, "done", swappedCopy.job.log);
   assert.equal(swappedCopy.spawnArgs[0], "rcat");
-  assert.match(swappedCopy.spawnArgs[1], /\.gwatch-ingest-[0-9a-f-]+\.partial$/);
+  assert.match(swappedCopy.spawnArgs[1], /\.lumex-ingest-[0-9a-f-]+\.partial$/);
   assert.equal(swappedCopy.spawnArgs.includes("--size"), false, "Remux output size is not the source size");
   assert.equal(swappedCopy.uploaded.equals(originalPayload), true, "Must upload original validated bytes from FD");
   assert.equal(swappedCopy.uploaded.includes("MZ_MALICIOUS"), false, "Must never upload swapped payload");
@@ -609,7 +609,7 @@ test("Windows ingest publishes only verified remux output on an encrypted remote
   if (process.platform !== "win32" || !rcloneBin || !ffmpegBin || !ffprobeBin || !fs.existsSync(windowsSandboxLauncherPath())) {
     return t.skip("Requires Windows, FFmpeg, rclone, and the media sandbox launcher");
   }
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-ingest-test-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-ingest-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const encrypted = path.join(root, "encrypted");
   fs.mkdirSync(encrypted);

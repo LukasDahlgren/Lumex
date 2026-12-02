@@ -1,14 +1,14 @@
 # rclone cheat sheet
 
-Use these commands to work with your encrypted Google Drive library from a terminal. [Drive setup](rclone-setup.md)
+Use these commands to work with your encrypted cloud library from a terminal. [Cloud storage setup](rclone-setup.md)
 
-- **Encrypted remote:** `movies-crypt:` (stored encrypted in `gdrive:EncryptedMovies`)
-- **Raw Google Drive remote:** `gdrive:`
+- **Encrypted remote:** `movies-crypt:` (wrapping your underlying cloud remote, e.g. `cloud:EncryptedMedia`)
+- **Underlying cloud remote:** `cloud:` (or whatever name you gave your provider in `rclone config`)
 - **Config file:**
   - **macOS:** `~/.config/rclone/rclone.conf`
   - **Windows:** `%APPDATA%\rclone\rclone.conf`
 
-> **Rule of thumb:** Always use `movies-crypt:` (never `gdrive:`) so filenames, folder names, and video contents are encrypted before leaving your machine.
+> **Rule of thumb:** Always use `movies-crypt:` (never your raw cloud remote) so filenames, folder names, and video contents are encrypted before leaving your machine.
 
 ---
 
@@ -47,7 +47,7 @@ rclone serve dlna movies-crypt: \
 
 ---
 
-## 3. Stream a Direct Download Link Straight to Encrypted Drive (`copyurl`)
+## 3. Stream a Direct Download Link Straight to Encrypted Cloud (`copyurl`)
 
 rclone reads the file from its URL, encrypts it, and uploads it directly to `movies-crypt:` without staging a local copy.
 
@@ -89,7 +89,7 @@ rclone copy "./MoviesFolder" movies-crypt: --include "*.mkv" -P --drive-chunk-si
 **Raw commands:**
 ```bash
 rclone ls movies-crypt:
-rclone about gdrive:
+rclone about movies-crypt:
 ```
 
 ---

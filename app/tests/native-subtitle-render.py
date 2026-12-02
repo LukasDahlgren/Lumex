@@ -7,7 +7,7 @@ import tempfile
 import time
 
 app = Path(__file__).resolve().parents[1]
-with tempfile.TemporaryDirectory(prefix="gwatch-subtitle-render-") as temporary:
+with tempfile.TemporaryDirectory(prefix="lumex-subtitle-render-") as temporary:
     root = Path(temporary)
     subtitle = root / "fixture.srt"
     subtitle.write_text("1\n00:00:00,000 --> 00:00:15,000\nSUBTITLE RENDER CHECK\n")
@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix="gwatch-subtitle-render-") as temporary:
         "mpv", "--config-dir=" + temporary, "--vo=null", "--ao=null", "--pause=yes",
         "--start=6", "--idle=yes", "--sid=no", "--sub-visibility=no",
         "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=10",
-        "--input-ipc-server=" + ipc, "--script=" + str(app / "src/mpv/gwatch-controls.lua"), str(media),
+        "--input-ipc-server=" + ipc, "--script=" + str(app / "src/mpv/lumex-controls.lua"), str(media),
     ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
         deadline = time.monotonic() + 5

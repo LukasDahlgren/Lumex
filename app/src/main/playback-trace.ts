@@ -2,7 +2,7 @@ import { diagnosticLog } from "./diagnostic-log";
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
 
 export function isPlaybackTraceEnabled(): boolean {
-  return TRUE_VALUES.has((process.env.GWATCH_TRACE_PLAYBACK || "").trim().toLowerCase())
+  return TRUE_VALUES.has((process.env.LUMEX_TRACE_PLAYBACK || "").trim().toLowerCase())
     || process.argv.includes("--trace-playback");
 }
 

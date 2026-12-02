@@ -1,65 +1,88 @@
 # Cross-device sync
 
-Use an optional Railway service backed by PostgreSQL to share the Drive library index, archive status, watch history, playback position, layout, sort order, virtual folders, and custom titles and posters. Each device streams video directly from Drive through its own rclone setup. Local-only movies, credentials, window placement, and transfer jobs stay on their device.
+Cross-device sync is **completely optional and not needed to stream movies**—either locally or from encrypted cloud storage. On a single computer, Lumex streams directly from local disk or `rclone` and keeps your library cache, watch history, resume positions, virtual folders, custom titles/posters, and preferences locally as JSON files in its data folder.
+
+Only set this up if you want to share that library metadata across multiple computers. You can run the included [`server/`](../server/) service (Python + PostgreSQL, packaged as a standard Dockerfile) anywhere you like—on a home server/NAS, VPS, Fly.io, Render, Coolify, or Railway. Each device still streams and decrypts video directly from your cloud storage provider through its own `rclone` setup.
+
+**Privacy boundary:** Local-only movies, `rclone` encryption keys, credentials, DLNA device approvals, window placement, and transfer jobs never leave your device. The synced library metadata and playback error diagnostics listed above are transmitted over HTTPS with a bearer token and stored in your PostgreSQL database—they are not client-side encrypted.
 
 ## Connect a device
 
-1. Set up the same encrypted remote on each computer. [Google Drive setup](rclone-setup.md).
-2. In the desktop app, open **Data folder** and save a file named `.gwatch-sync.json` there. Use the same URL and token on each device.
+1. Set up the same encrypted remote on each computer. [Cloud storage setup](rclone-setup.md).
+2. In the desktop app, open **Data folder** and save a file named `.lumex-sync.json` there. Use the same URL and token on each device.
 
    ```json
    {
-     "url": "https://<your-service>.up.railway.app",
-     "token": "<your-GWATCH_SYNC_TOKEN>"
+     "url": "https://<your-sync-server>",
+     "token": "<your-LUMEX_SYNC_TOKEN>"
    }
    ```
 
-3. Relaunch GWatch. The footer shows sync status and pending changes. Click it to sync now.
+   *(Remote sync URLs require HTTPS; `http://localhost` / `http://127.0.0.1` is also allowed for local testing.)*
 
-Keep the token private. You can also set `GWATCH_SYNC_URL` and `GWATCH_SYNC_TOKEN`, which override the file. Development builds and the browser UI also read the repository-root configuration.
+3. Relaunch Lumex. The footer shows sync status and pending changes. Click it to sync now.
+
+Keep the token private. You can also set `LUMEX_SYNC_URL` and `LUMEX_SYNC_TOKEN`, which override the file. Development builds and the browser UI also read the repository-root configuration.
 
 ## Library and playback behavior
 
-- Use **Library → Sync Library from Drive** or a CLI `--refresh` to discover Drive changes. Background sync exchanges library and app state with Railway on its own schedule. It reuses cached state and fetches updated sections.
-- Railway is the source of shared state. Local JSON caches support startup and offline use. Keep `sync-outbox-*.json` until pending changes have synced. The first upgraded connection can import missing data from an existing cache. Additional devices adopt shared cloud state.
-- Use **New folder** and **Add / remove movies** to organize Drive titles. A movie can appear in several folders. Folder edits change library organization while keeping the files in their existing Drive locations. After sync is configured, edits made offline retry on reconnect.
-- mpv saves position during playback and when paused or closed. Finishing a movie marks it watched. IINA can record plays, while resume tracking uses mpv's JSON IPC.
-- Drive media details are cached by path, size, and modification time. GWatch checks Railway for cached details before probing an uncached movie. Replacing the file can require a new probe.
+- Use **Library → Sync Library from Cloud** or a CLI `--refresh` to discover remote changes. Background sync exchanges library and app state with your sync server on its own schedule. It reuses cached state and fetches updated sections.
+- Your sync server is the source of shared state. Local JSON caches support startup and offline use. Keep `sync-outbox-*.json` until pending changes have synced. The first upgraded connection can import missing data from an existing cache. Additional devices adopt shared state.
+- Use **New folder** and **Add / remove movies** to organize cloud titles. A movie can appear in several folders. Folder edits change library organization while keeping the files in their existing cloud locations. After sync is configured, edits made offline retry on reconnect.
+- `mpv` saves position during playback and when paused or closed. Finishing a movie marks it watched. IINA can record plays, while resume tracking uses `mpv`'s JSON IPC.
+- Cloud media details are cached by path, size, and modification time. Lumex checks your sync server for cached details before probing an uncached video. Replacing the file can require a new probe.
 
 ## Read playback errors
 
-The desktop app always records failed Drive stream requests in `gwatch-diagnostics/playback-errors.log` under the system temp directory. With cloud sync configured, it sends those records to Railway and retries queued uploads when the service is unreachable. Records contain the movie's Drive path, device hostname, app version, time, backend, HTTP status, byte range, and a classified reason when available. Railway keeps the latest 1,000 records.
+The desktop app always records failed cloud stream requests in `lumex-diagnostics/playback-errors.log` under the system temp directory. With cloud sync configured, it sends those records to your sync server and retries queued uploads when the service is unreachable. Records contain the video's remote path, device hostname, app version, time, backend, HTTP status, byte range, and a classified reason when available. The server keeps the latest 1,000 records.
 
-On Windows, read recent errors using the configuration in GWatch's data folder.
+On Windows, read recent errors using the configuration in Lumex's data folder.
 
 ```powershell
-$sync = Get-Content "$env:APPDATA\GWatch\.gwatch-sync.json" -Raw | ConvertFrom-Json
+$sync = Get-Content "$env:APPDATA\Lumex\.lumex-sync.json" -Raw | ConvertFrom-Json
 $endpoint = $sync.url.TrimEnd('/') + '/api/diagnostics/playback?limit=20'
 (Invoke-RestMethod $endpoint -Headers @{ Authorization = "Bearer $($sync.token)" }).events
 ```
 
-## Deploy a sync service
+## Deploy a sync server
 
-Install and sign in to the [Railway CLI](https://docs.railway.com/cli). Run these commands from the repository root in Bash to create a project. Set a private bearer token and use it on each device.
+The sync server in [`server/`](../server/) has no vendor lock-in. It only needs a PostgreSQL database (`DATABASE_URL`), a random bearer token (`LUMEX_SYNC_TOKEN`), and HTTPS in front of port `8080` (or `PORT`).
+
+### Option A: Self-host with Docker (NAS, VPS, or any Docker host)
+
+Build and run [`server/Dockerfile`](../server/Dockerfile) next to any PostgreSQL instance, and terminate HTTPS with Caddy, Nginx, Tailscale, or a reverse proxy:
 
 ```bash
-railway init --name gwatch-sync
-railway add --database postgres
-railway add --service gwatch-sync
-
-# Link Postgres and set a random bearer token
-railway variable set 'DATABASE_URL=${{Postgres.DATABASE_URL}}' --service gwatch-sync --skip-deploys
-railway variable set GWATCH_SYNC_TOKEN --stdin --service gwatch-sync --skip-deploys <<< "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-
-# Generate a public HTTPS domain and deploy ./server
-railway domain --service gwatch-sync --port 8080
-railway up ./server --path-as-root --service gwatch-sync
+docker build -t lumex-sync ./server
+docker run -d --name lumex-sync \
+  -p 127.0.0.1:8080:8080 \
+  -e DATABASE_URL="postgresql://user:pass@host:5432/lumex" \
+  -e LUMEX_SYNC_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+  lumex-sync
 ```
 
-For an existing project, run `railway link` and select the intended project and environment. Confirm the link with `railway status`. Deploy the `server/` directory to the existing service from the repository root.
+### Option B: Example deployment on Railway
+
+You can deploy the same container on any PaaS (Fly.io, Render, Coolify, Railway, etc.). As one example, using the [Railway CLI](https://docs.railway.com/cli) from the repository root in Bash:
 
 ```bash
-railway up ./server --path-as-root --service gwatch-sync
+railway init --name lumex-sync
+railway add --database postgres
+railway add --service lumex-sync
+
+# Link Postgres and set a random bearer token
+railway variable set 'DATABASE_URL=${{Postgres.DATABASE_URL}}' --service lumex-sync --skip-deploys
+railway variable set LUMEX_SYNC_TOKEN --stdin --service lumex-sync --skip-deploys <<< "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+
+# Generate a public HTTPS domain and deploy ./server
+railway domain --service lumex-sync --port 8080
+railway up ./server --path-as-root --service lumex-sync
+```
+
+For an existing Railway project, run `railway link` and select the intended project and environment. Confirm the link with `railway status`. Deploy the `server/` directory to the existing service from the repository root.
+
+```bash
+railway up ./server --path-as-root --service lumex-sync
 ```
 
 Deploy backend changes before enabling desktop features that depend on new sync endpoints. The backend applies additive schema changes at startup and keeps legacy browser API routes available.

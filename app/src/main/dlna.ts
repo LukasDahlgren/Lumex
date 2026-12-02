@@ -55,7 +55,7 @@ export const DLNA_MEDIA_FILTER_ARGS = [
   "--exclude", "*",
 ];
 
-let state: DlnaState = { status: "stopped", name: "GWatch" };
+let state: DlnaState = { status: "stopped", name: "Lumex" };
 let server: ChildProcess | null = null;
 let proxy: DlnaProxy | null = null;
 let filesFromTempPath: string | null = null;
@@ -105,7 +105,7 @@ function getEphemeralLoopbackPort(): Promise<number> {
 }
 
 function writeFilesFromTemp(paths: string[]): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-dlna-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-dlna-"));
   if (process.platform === "win32") {
     try { protectWindowsPrivatePath(dir, "directory"); } catch { /* best-effort */ }
   } else {
@@ -281,7 +281,7 @@ export function startDlnaServer(
         ? (requestedOptions as DlnaStartOptions)
         : {};
 
-  const name = typeof opts.name === "string" ? opts.name.trim() || settings.name || "GWatch" : settings.name || "GWatch";
+  const name = typeof opts.name === "string" ? opts.name.trim() || settings.name || "Lumex" : settings.name || "Lumex";
   if (name.length > 64 || /[\p{Cc}\p{Cs}\uFFFE\uFFFF]/u.test(name)) {
     throw new Error("Enter a name of up to 64 characters without control characters.");
   }

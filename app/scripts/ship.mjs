@@ -75,10 +75,10 @@ run(
   repoRoot,
 );
 run("git", ["commit", "-m", `chore: release ${tag}`], repoRoot);
-run("git", ["tag", "-a", tag, "-m", `GWatch Desktop ${tag}`], repoRoot);
+run("git", ["tag", "-a", tag, "-m", `Lumex Desktop ${tag}`], repoRoot);
 run("git", ["push", "origin", "main", "--follow-tags"], repoRoot);
 
-let repoUrl = "https://github.com/LukasDahlgren/GWatch";
+let repoUrl = "https://github.com/LukasDahlgren/Lumex";
 try {
   const remote = execFileSync("git", ["remote", "get-url", "origin"], {
     cwd: repoRoot,
@@ -94,4 +94,4 @@ try {
 console.log(`\n[ship] Shipped ${tag}!`);
 console.log(`  Actions  : ${repoUrl}/actions`);
 console.log(`  Releases : ${repoUrl}/releases`);
-console.log("  Open GWatch in ~4 min and click the version pill to auto-update.");
+console.log("  Open Lumex in ~4 min and click the version pill to auto-update.");

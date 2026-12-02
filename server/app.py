@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-gwatch-sync — Lightweight FastAPI + PostgreSQL sync backend for gwatch.
+lumex-sync — Lightweight FastAPI + PostgreSQL sync backend for lumex.
 Syncs movie overrides, archive state, watch history, playback progress,
 ffprobe metadata cache, poster cache, and library index across devices.
 """
@@ -22,7 +22,7 @@ from psycopg_pool import ConnectionPool
 from pydantic import AwareDatetime, BaseModel, Field
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
-SYNC_TOKEN = os.environ.get("GWATCH_SYNC_TOKEN", "").strip()
+SYNC_TOKEN = (os.environ.get("LUMEX_SYNC_TOKEN") or os.environ.get("GWATCH_SYNC_TOKEN") or "").strip()
 
 pool: ConnectionPool | None = None
 transaction_connection = ContextVar("sync_transaction", default=None)
@@ -141,14 +141,14 @@ CREATE TABLE IF NOT EXISTS sync_revisions (
     domain TEXT PRIMARY KEY,
     revision BIGINT NOT NULL DEFAULT 0
 );
-CREATE OR REPLACE FUNCTION gwatch_bump_revision() RETURNS trigger AS $$
+CREATE OR REPLACE FUNCTION lumex_bump_revision() RETURNS trigger AS $$
 BEGIN
     INSERT INTO sync_revisions (domain, revision) VALUES (TG_ARGV[0], 1)
     ON CONFLICT (domain) DO UPDATE SET revision = sync_revisions.revision + 1;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
-CREATE OR REPLACE FUNCTION gwatch_bump_kv_revision() RETURNS trigger AS $$
+CREATE OR REPLACE FUNCTION lumex_bump_kv_revision() RETURNS trigger AS $$
 DECLARE changed_key TEXT;
 BEGIN
     IF TG_OP = 'DELETE' THEN changed_key := OLD.key; ELSE changed_key := NEW.key; END IF;
@@ -176,19 +176,19 @@ def _init_db():
             cur.execute(SCHEMA_SQL)
             # Names below are code-owned constants, never request parameters.
             for table, domain in REVISION_TABLES.items():
-                cur.execute(f"DROP TRIGGER IF EXISTS gwatch_revision ON {table}")
-                cur.execute(f"CREATE TRIGGER gwatch_revision AFTER INSERT OR UPDATE OR DELETE ON {table} "
-                            f"FOR EACH ROW EXECUTE FUNCTION gwatch_bump_revision('{domain}')")
-                cur.execute(f"DROP TRIGGER IF EXISTS gwatch_revision_truncate ON {table}")
-                cur.execute(f"CREATE TRIGGER gwatch_revision_truncate AFTER TRUNCATE ON {table} "
-                            f"FOR EACH STATEMENT EXECUTE FUNCTION gwatch_bump_revision('{domain}')")
-            cur.execute("DROP TRIGGER IF EXISTS gwatch_revision ON kv_state")
-            cur.execute("CREATE TRIGGER gwatch_revision AFTER INSERT OR UPDATE OR DELETE ON kv_state "
-                        "FOR EACH ROW EXECUTE FUNCTION gwatch_bump_kv_revision()")
+                cur.execute(f"DROP TRIGGER IF EXISTS lumex_revision ON {table}")
+                cur.execute(f"CREATE TRIGGER lumex_revision AFTER INSERT OR UPDATE OR DELETE ON {table} "
+                            f"FOR EACH ROW EXECUTE FUNCTION lumex_bump_revision('{domain}')")
+                cur.execute(f"DROP TRIGGER IF EXISTS lumex_revision_truncate ON {table}")
+                cur.execute(f"CREATE TRIGGER lumex_revision_truncate AFTER TRUNCATE ON {table} "
+                            f"FOR EACH STATEMENT EXECUTE FUNCTION lumex_bump_revision('{domain}')")
+            cur.execute("DROP TRIGGER IF EXISTS lumex_revision ON kv_state")
+            cur.execute("CREATE TRIGGER lumex_revision AFTER INSERT OR UPDATE OR DELETE ON kv_state "
+                        "FOR EACH ROW EXECUTE FUNCTION lumex_bump_kv_revision()")
             for domain in ("library", "preferences"):
-                cur.execute(f"DROP TRIGGER IF EXISTS gwatch_revision_truncate_{domain} ON kv_state")
-                cur.execute(f"CREATE TRIGGER gwatch_revision_truncate_{domain} AFTER TRUNCATE ON kv_state "
-                            f"FOR EACH STATEMENT EXECUTE FUNCTION gwatch_bump_revision('{domain}')")
+                cur.execute(f"DROP TRIGGER IF EXISTS lumex_revision_truncate_{domain} ON kv_state")
+                cur.execute(f"CREATE TRIGGER lumex_revision_truncate_{domain} AFTER TRUNCATE ON kv_state "
+                            f"FOR EACH STATEMENT EXECUTE FUNCTION lumex_bump_revision('{domain}')")
 
 
 @asynccontextmanager
@@ -211,7 +211,7 @@ async def lifespan(_app: FastAPI):
             pool = None
 
 
-app = FastAPI(title="gwatch-sync", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="lumex-sync", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -223,7 +223,7 @@ app.add_middleware(
 
 def require_auth(authorization: str | None = Header(default=None)):
     if not SYNC_TOKEN:
-        raise HTTPException(status_code=503, detail="GWATCH_SYNC_TOKEN is not configured")
+        raise HTTPException(status_code=503, detail="LUMEX_SYNC_TOKEN is not configured")
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing Bearer token")
     token = authorization[7:].strip()

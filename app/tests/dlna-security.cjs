@@ -7,7 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 
 const {
   DlnaProxy,
@@ -161,14 +161,14 @@ test("classifyDlnaRequest and sanitizeMediaRelPath enforce strict file filtering
 
   // Dotfiles, traversal, control chars, and non-media extensions must be rejected
   for (const bad of [
-    "/res?path=.gwatch-sync.json",
+    "/res?path=.lumex-sync.json",
     "/res?path=Movies/.hidden.mkv",
     "/res?path=../secret.mkv",
     "/res?path=Movies/../../etc/passwd",
     "/res?path=Movies/readme.txt",
     "/res?path=Movies/payload.exe",
     "/res?path=Movies/config.json",
-    "/.gwatch-sync.json",
+    "/.lumex-sync.json",
     "/../secret.mkv",
   ]) {
     const res = classifyDlnaRequest(bad);
@@ -177,7 +177,7 @@ test("classifyDlnaRequest and sanitizeMediaRelPath enforce strict file filtering
 
   assert.equal(sanitizeMediaRelPath("Movies/Film.mkv"), "Movies/Film.mkv");
   assert.equal(sanitizeMediaRelPath("Movies/Film\0.mkv"), null);
-  assert.equal(sanitizeMediaRelPath(".gwatch-sync.json"), null);
+  assert.equal(sanitizeMediaRelPath(".lumex-sync.json"), null);
 });
 
 test("DlnaProxy enforces Host header, HTTP methods, XML rewriting, and 4 KiB header gate", async (t) => {
@@ -191,7 +191,7 @@ test("DlnaProxy enforces Host header, HTTP methods, XML rewriting, and 4 KiB hea
     "Movies/Good.mp4": validMp4,
     "Movies/Evil.mkv": fakeMkv,
     "Movies/Good.srt": validSrt,
-    ".gwatch-sync.json": Buffer.from('{"secret":true}'),
+    ".lumex-sync.json": Buffer.from('{"secret":true}'),
   });
   t.after(() => {
     upstream.server.closeAllConnections?.();
@@ -234,7 +234,7 @@ test("DlnaProxy enforces Host header, HTTP methods, XML rewriting, and 4 KiB hea
   assert.ok(!descText.includes(`127.0.0.1:${upstream.port}`), "XML must not leak internal upstream port");
 
   // 4. Dotfile / non-media blocked before reaching upstream
-  const dotRes = await sendHttp({ port: proxyPort, reqPath: "/res?path=.gwatch-sync.json" });
+  const dotRes = await sendHttp({ port: proxyPort, reqPath: "/res?path=.lumex-sync.json" });
   assert.equal(dotRes.status, 403);
 
   // 5. Valid MKV passes 4 KiB header gate and replays full 8192 bytes cleanly without double-fetching
@@ -340,7 +340,7 @@ test("DlnaProxy enforces singleMoviePath and cleaned-only allowedPaths scoping",
 });
 
 test("buildRcloneDlnaArgs binds loopback only and applies media filters or files-from-raw", () => {
-  const allArgs = buildRcloneDlnaArgs({ internalPort: 45123, xmlName: "GWatch" });
+  const allArgs = buildRcloneDlnaArgs({ internalPort: 45123, xmlName: "Lumex" });
   assert.ok(allArgs.includes("--addr=127.0.0.1:45123"), "rclone must bind loopback only");
   assert.ok(allArgs.includes("--read-only"));
   assert.equal(allArgs[allArgs.indexOf("--vfs-cache-mode") + 1], "off");
@@ -351,7 +351,7 @@ test("buildRcloneDlnaArgs binds loopback only and applies media filters or files
 
   const scopedArgs = buildRcloneDlnaArgs({
     internalPort: 45124,
-    xmlName: "GWatch",
+    xmlName: "Lumex",
     filesFromPath: "/tmp/files-from.txt",
     cacheDir: "/tmp/dlna-cache",
   });
@@ -450,7 +450,7 @@ test("Local DlnaSettings persistence is isolated from cloud sync and tracks sani
   assert.deepEqual(store.getSharedState().meta[cacheKey], { vcodec: "HEVC", sanitized });
   assert.deepEqual(store.getSanitizedDrivePaths(), ["Movies/Clean.mkv"]);
   assert.equal(store.normalizeLibraryItem({
-    Path: "Movies/.gwatch-ingest-45ac6a52-86ff-4c28-9ce3-de32b703f592.partial",
+    Path: "Movies/.lumex-ingest-45ac6a52-86ff-4c28-9ce3-de32b703f592.partial",
     Size: 100_000_000,
   }), null);
 });
@@ -473,12 +473,12 @@ test("selectPrivateLanAddress prefers physical LAN and excludes VPN/public inter
 
 
 test("real rclone resource URLs pass the proxy and retain single-movie isolation", async (t) => {
-  const rclone = process.env.GWATCH_TEST_RCLONE || "rclone";
+  const rclone = process.env.LUMEX_TEST_RCLONE || "rclone";
   if (spawnSync(rclone, ["version"], { stdio: "ignore" }).error?.code === "ENOENT") {
     t.skip("rclone is not installed");
     return;
   }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-dlna-real-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-dlna-real-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const movie = "Movie & space.mkv";
   const bytes = makeValidMkvBuffer();
@@ -488,7 +488,7 @@ test("real rclone resource URLs pass the proxy and retain single-movie isolation
   await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
   const port = listener.address().port;
   await new Promise((resolve) => listener.close(resolve));
-  const args = buildRcloneDlnaArgs({ internalPort: port, xmlName: "GWatch" });
+  const args = buildRcloneDlnaArgs({ internalPort: port, xmlName: "Lumex" });
   args[2] = dir;
   const child = spawn(rclone, [...args, "--config", path.join(dir, "empty.conf")], {
     env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir },
@@ -533,7 +533,7 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
   const originals = {
     spawn: cp.spawn, bins: cfg.getResolvedBins, cacheDir: cfg.getDlnaCacheDir, interfaces: os.networkInterfaces,
   };
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-dlna-start-"));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-dlna-start-"));
   const cacheDir = path.join(temp, "tv-cache");
   const spawns = [];
   cp.spawn = (_bin, args) => {
@@ -859,9 +859,9 @@ test("DLNA transcode enforces protocol whitelist, loopback URLs, stripped env, c
   const { EventEmitter } = require("node:events");
   const { PassThrough } = require("node:stream");
   const origSpawn = cp.spawn;
-  const origToken = process.env.GWATCH_SYNC_TOKEN;
+  const origToken = process.env.LUMEX_SYNC_TOKEN;
   const origTmdb = process.env.TMDB_API_KEY;
-  process.env.GWATCH_SYNC_TOKEN = "super-secret-sync-token";
+  process.env.LUMEX_SYNC_TOKEN = "super-secret-sync-token";
   process.env.TMDB_API_KEY = "super-secret-tmdb-key";
 
   const spawnedEnvs = [];
@@ -889,8 +889,8 @@ test("DLNA transcode enforces protocol whitelist, loopback URLs, stripped env, c
 
   t.after(() => {
     cp.spawn = origSpawn;
-    if (origToken === undefined) delete process.env.GWATCH_SYNC_TOKEN;
-    else process.env.GWATCH_SYNC_TOKEN = origToken;
+    if (origToken === undefined) delete process.env.LUMEX_SYNC_TOKEN;
+    else process.env.LUMEX_SYNC_TOKEN = origToken;
     if (origTmdb === undefined) delete process.env.TMDB_API_KEY;
     else process.env.TMDB_API_KEY = origTmdb;
     for (const c of liveChildren) c.kill();
@@ -935,7 +935,7 @@ test("DLNA transcode enforces protocol whitelist, loopback URLs, stripped env, c
   assert.equal(s2.res.statusCode, 200);
   assert.equal(spawnedEnvs.length, 2);
   for (const env of spawnedEnvs) {
-    assert.equal(env.GWATCH_SYNC_TOKEN, undefined, "GWATCH_SYNC_TOKEN must be stripped from ffmpeg env");
+    assert.equal(env.LUMEX_SYNC_TOKEN, undefined, "LUMEX_SYNC_TOKEN must be stripped from ffmpeg env");
     assert.equal(env.TMDB_API_KEY, undefined, "TMDB_API_KEY must be stripped from ffmpeg env");
   }
 

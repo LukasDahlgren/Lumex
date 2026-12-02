@@ -7,7 +7,7 @@ const { createRequire } = require("node:module");
 const { EventEmitter } = require("node:events");
 const { spawnSync } = require("node:child_process");
 const { test } = require("node:test");
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const repo = path.resolve(__dirname, "../..");
 
 function loadModule(filename, mocks) {
@@ -35,11 +35,11 @@ test("library reads cannot request a Drive scan through a legacy refresh flag", 
   });
   ipc.registerIpcHandlers(() => null, () => {});
   for (const argument of [undefined, false, true, "true", {}]) {
-    const response = await handlers.get("gwatch:getLibrary")(null, argument);
+    const response = await handlers.get("lumex:getLibrary")(null, argument);
     assert.equal(response.fromCache, true);
   }
   assert.equal(scans, 0);
-  assert.equal((await handlers.get("gwatch:syncDrive")(null)).fromCache, false);
+  assert.equal((await handlers.get("lumex:syncDrive")(null)).fromCache, false);
   assert.equal(scans, 1);
 });
 

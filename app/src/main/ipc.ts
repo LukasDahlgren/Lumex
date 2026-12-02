@@ -25,6 +25,7 @@ import type {
   DlnaDeviceDecision,
   DlnaSettings,
   DlnaStartOptions,
+  ImportCloudRequest,
   LibraryFilePayload,
   LibraryResponse,
   MetaResponse,
@@ -34,6 +35,7 @@ import type {
   PostersResponse,
   RenameRequest,
   RenameResponse,
+  SourceRemoteFile,
   SpaceInfo,
   StreamEnsureResponse,
   TransferJob,
@@ -63,6 +65,7 @@ import {
   dismissJob,
   enqueueCleanMovieJob,
   enqueueCopyUrlJob,
+  enqueueImportCloudJobs,
   enqueueUploadFilesJobs,
   getMergedJobs,
   setJobPaused,
@@ -90,6 +93,9 @@ import {
   fetchDriveSpace,
   getStreamPort,
   isStreamServerRunning,
+  listSourceRemotes,
+  listSourceRemoteVideos,
+  normalizeSourceRemote,
   renameRemoteMovie,
   syncLibraryFromDrive,
 } from "./rclone";
@@ -274,7 +280,7 @@ export function registerIpcHandlers(
     });
   };
 
-  handleTrusted("gwatch:windowAction", (event, action: unknown) => {
+  handleTrusted("lumex:windowAction", (event, action: unknown) => {
     const win = getMainWindow();
     if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
     if (action === "close") win.close();
@@ -283,10 +289,10 @@ export function registerIpcHandlers(
   });
   const publishDlnaState = (dlnaState: ReturnType<typeof getDlnaState>) => {
     const win = getMainWindow();
-    if (win && !win.isDestroyed()) win.webContents.send("gwatch:dlna-state", dlnaState);
+    if (win && !win.isDestroyed()) win.webContents.send("lumex:dlna-state", dlnaState);
   };
-  handleTrusted("gwatch:getDlnaState", () => getDlnaState());
-  handleTrusted("gwatch:setDlnaRunning", async (_event, running: boolean, options?: string | DlnaStartOptions) => {
+  handleTrusted("lumex:getDlnaState", () => getDlnaState());
+  handleTrusted("lumex:setDlnaRunning", async (_event, running: boolean, options?: string | DlnaStartOptions) => {
     if (running === true) {
       let resolvedOptions = options;
       if (
@@ -306,28 +312,27 @@ export function registerIpcHandlers(
     }
     if (running === false) stopDlnaServer(publishDlnaState);
   });
-  handleTrusted("gwatch:getDlnaSettings", () => getDlnaSettings());
-  handleTrusted("gwatch:getPlaybackCacheLimitGiB", () => process.platform === "win32" ? getPlaybackCacheLimitGiB() : null);
-  handleTrusted("gwatch:setPlaybackCacheLimitGiB", (_event, limitGiB: number) => {
-    if (process.platform !== "win32") throw new Error("This setting is available on Windows.");
+  handleTrusted("lumex:getDlnaSettings", () => getDlnaSettings());
+  handleTrusted("lumex:getPlaybackCacheLimitGiB", () => getPlaybackCacheLimitGiB());
+  handleTrusted("lumex:setPlaybackCacheLimitGiB", (_event, limitGiB: number) => {
     return setPlaybackCacheLimitGiB(limitGiB);
   });
-  handleTrusted("gwatch:updateDlnaSettings", (_event, patch: Partial<DlnaSettings>) =>
+  handleTrusted("lumex:updateDlnaSettings", (_event, patch: Partial<DlnaSettings>) =>
     updateDlnaSettings(patch, publishDlnaState),
   );
-  handleTrusted("gwatch:respondDlnaDevice", (_event, ip: string, decision: DlnaDeviceDecision, label?: string) =>
+  handleTrusted("lumex:respondDlnaDevice", (_event, ip: string, decision: DlnaDeviceDecision, label?: string) =>
     respondDlnaDevice(ip, decision, label, publishDlnaState),
   );
-  handleTrusted("gwatch:getPreferences", () => getPreferences());
-  handleTrusted("gwatch:setPreferences", (_event, patch: Preferences, seed = false) => {
+  handleTrusted("lumex:getPreferences", () => getPreferences());
+  handleTrusted("lumex:setPreferences", (_event, patch: Preferences, seed = false) => {
     const next = setPreferences(patch, Boolean(seed));
     triggerJobQueue();
     return next;
   });
-  handleTrusted("gwatch:getCloudState", () => ({ preferences: getPreferences(), folders: getFolders(),
+  handleTrusted("lumex:getCloudState", () => ({ preferences: getPreferences(), folders: getFolders(),
     progress: Object.fromEntries(getLibrarySnapshot().files.map((file) => [file.Path, getProgress(file.Path)]).filter(([, value]) => value)),
     history: getHistory(), sync: getSyncStatus() }));
-  handleTrusted("gwatch:setMovieWatched", (_event, moviePath: string, watched: boolean) => {
+  handleTrusted("lumex:setMovieWatched", (_event, moviePath: string, watched: boolean) => {
     try {
       const clean = sanitizeRelPath(moviePath);
       if (!clean || typeof watched !== "boolean" || (!getLocalLibraryEntry(clean) && !getLibrarySnapshot().files.some((file) => file.Path === clean))) {
@@ -336,7 +341,7 @@ export function registerIpcHandlers(
       return { ok: true, progress: setMovieWatched(clean, watched) };
     } catch (err) { return { ok: false, error: errorMessage(err) }; }
   });
-  handleTrusted("gwatch:resetMovieProgress", (_event, moviePath: string) => {
+  handleTrusted("lumex:resetMovieProgress", (_event, moviePath: string) => {
     try {
       const clean = sanitizeRelPath(moviePath);
       if (!clean || (!getLocalLibraryEntry(clean) && !getLibrarySnapshot().files.some((file) => file.Path === clean))) {
@@ -345,22 +350,22 @@ export function registerIpcHandlers(
       return { ok: true, progress: resetMovieProgress(clean) };
     } catch (err) { return { ok: false, error: errorMessage(err) }; }
   });
-  handleTrusted("gwatch:syncNow", () => syncNow());
+  handleTrusted("lumex:syncNow", () => syncNow());
   const folderAction = (action: () => string | void) => {
     try { const id = action(); return { ok: true, id, folders: getFolders() }; }
     catch (err) { return { ok: false, error: errorMessage(err) }; }
   };
-  handleTrusted("gwatch:createFolder", (_event, name: string) => folderAction(() => createFolder(name)));
-  handleTrusted("gwatch:renameFolder", (_event, id: string, name: string) => folderAction(() => renameFolder(id, name)));
-  handleTrusted("gwatch:deleteFolder", (_event, id: string) => folderAction(() => deleteFolder(id)));
-  handleTrusted("gwatch:setFolderMembership", (_event, id: string, moviePath: string, included: boolean) => folderAction(() => {
+  handleTrusted("lumex:createFolder", (_event, name: string) => folderAction(() => createFolder(name)));
+  handleTrusted("lumex:renameFolder", (_event, id: string, name: string) => folderAction(() => renameFolder(id, name)));
+  handleTrusted("lumex:deleteFolder", (_event, id: string) => folderAction(() => deleteFolder(id)));
+  handleTrusted("lumex:setFolderMembership", (_event, id: string, moviePath: string, included: boolean) => folderAction(() => {
     const clean = sanitizeRelPath(moviePath);
     if (!clean || (typeof included !== "boolean") || (!getLocalLibraryEntry(clean) && !getLibrarySnapshot().files.some((file) => file.Path === clean))) {
       throw new Error("Movie is no longer in your library.");
     }
     setFolderMembership(id, clean, included);
   }));
-  handleTrusted("gwatch:getAppInfo", async (): Promise<AppInfo> => {
+  handleTrusted("lumex:getAppInfo", async (): Promise<AppInfo> => {
     const bins = getResolvedBins();
     return {
       version: app.getVersion(),
@@ -446,17 +451,17 @@ export function registerIpcHandlers(
     };
   };
   // Cache reads cannot become a Drive scan through a stale or accidental refresh argument.
-  handleTrusted("gwatch:getLibrary", () => readLibrary());
-  handleTrusted("gwatch:syncDrive", () => readLibrary(true));
+  handleTrusted("lumex:getLibrary", () => readLibrary());
+  handleTrusted("lumex:syncDrive", () => readLibrary(true));
 
-  handleTrusted("gwatch:getMeta", async (): Promise<MetaResponse> => {
+  handleTrusted("lumex:getMeta", async (): Promise<MetaResponse> => {
     return {
       meta: { ...getMetaCache() },
       pending: getPendingProbeCount(),
     };
   });
 
-  handleTrusted("gwatch:getPosters", async (): Promise<PostersResponse> => {
+  handleTrusted("lumex:getPosters", async (): Promise<PostersResponse> => {
     return {
       posters: { ...getPosterCache() },
       pending: getPendingPosterCount(),
@@ -464,7 +469,7 @@ export function registerIpcHandlers(
   });
 
   handleTrusted(
-    "gwatch:searchPosters",
+    "lumex:searchPosters",
     async (
       _event,
       query: string,
@@ -484,7 +489,7 @@ export function registerIpcHandlers(
     },
   );
 
-  handleTrusted("gwatch:getSpace", async (_event, refresh = false): Promise<SpaceInfo> => {
+  handleTrusted("lumex:getSpace", async (_event, refresh = false): Promise<SpaceInfo> => {
     try {
       if (!refresh) {
         return getCachedSpace() ?? {};
@@ -495,8 +500,8 @@ export function registerIpcHandlers(
     }
   });
 
-  handleTrusted("gwatch:getDriveActivity", () => getDriveActivity());
-  handleTrusted("gwatch:getJobs", async (): Promise<Record<string, TransferJob>> => {
+  handleTrusted("lumex:getDriveActivity", () => getDriveActivity());
+  handleTrusted("lumex:getJobs", async (): Promise<Record<string, TransferJob>> => {
     try {
       return await getMergedJobs();
     } catch {
@@ -504,10 +509,10 @@ export function registerIpcHandlers(
     }
   });
 
-  handleTrusted("gwatch:getActivePlayback", () => getActivePlayback());
-  handleTrusted("gwatch:controlPlayback", (_event, id: string, action: "toggle-pause" | "stop" | "seek" | "focus", positionSec?: number) => controlPlayback(id, action, positionSec));
+  handleTrusted("lumex:getActivePlayback", () => getActivePlayback());
+  handleTrusted("lumex:controlPlayback", (_event, id: string, action: "toggle-pause" | "stop" | "seek" | "focus", positionSec?: number) => controlPlayback(id, action, positionSec));
 
-  handleTrusted("gwatch:playMovie", async (_event, relPath: string): Promise<PlayResponse> => {
+  handleTrusted("lumex:playMovie", async (_event, relPath: string): Promise<PlayResponse> => {
     const started = performance.now();
     tracePlayback("Play requested");
     let lastStage = started;
@@ -574,7 +579,7 @@ export function registerIpcHandlers(
         const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow(), usesNativeMacPlayer() ? "sdr" : "hdr-capable");
         timing("HDR preparation (including any user prompt)");
         if (!ready) return { ok: false, cancelled: true };
-        _event.sender.send("gwatch:playback-opening", cleanPath);
+        _event.sender.send("lumex:playback-opening", cleanPath);
         const launched = await launchPlayer(current.localPath, cleanPath, title, undefined, start);
         timing("player launch");
         if (!launched.ok) {
@@ -611,7 +616,7 @@ export function registerIpcHandlers(
       const confirmedAt = performance.now();
       tracePlayback("final playback confirmation accepted");
       traceDrivePlayConfirmed();
-      _event.sender.send("gwatch:playback-opening", cleanPath);
+      _event.sender.send("lumex:playback-opening", cleanPath);
       const serve = await ensureStreamServer(cleanPath, 60);
       timing("stream server preparation");
       if (!serve.ok || !serve.url) {
@@ -652,7 +657,7 @@ export function registerIpcHandlers(
   });
 
   handleTrusted(
-    "gwatch:ensureStream",
+    "lumex:ensureStream",
     async (_event, relPath?: string): Promise<StreamEnsureResponse> => {
       try {
         let cleanPath: string | undefined;
@@ -691,7 +696,7 @@ export function registerIpcHandlers(
   );
 
   handleTrusted(
-    "gwatch:removeFromCache",
+    "lumex:removeFromCache",
     async (_event, relPath: string): Promise<CacheRemoveResponse> => {
       try {
         const cleanPath = sanitizeRelPath(relPath);
@@ -715,7 +720,7 @@ export function registerIpcHandlers(
   );
 
   handleTrusted(
-    "gwatch:archiveMovie",
+    "lumex:archiveMovie",
     async (_event, relPath: string, archived: boolean): Promise<ArchiveResponse> => {
       try {
         const cleanPath = sanitizeRelPath(relPath);
@@ -737,7 +742,7 @@ export function registerIpcHandlers(
   );
 
   handleTrusted(
-    "gwatch:deleteMovie",
+    "lumex:deleteMovie",
     async (_event, relPath: string, permanent = false): Promise<DeleteResponse> => {
       try {
         const cleanPath = sanitizeRelPath(relPath);
@@ -789,7 +794,7 @@ export function registerIpcHandlers(
   );
 
   handleTrusted(
-    "gwatch:copyUrl",
+    "lumex:copyUrl",
     async (
       _event,
       req: CopyUrlRequest,
@@ -826,7 +831,7 @@ export function registerIpcHandlers(
   );
 
   handleTrusted(
-    "gwatch:cleanMovie",
+    "lumex:cleanMovie",
     async (_event, relPath: string): Promise<{ ok: boolean; jobId?: string; error?: string }> => {
       try {
         const cleanPath = sanitizeRelPath(relPath);
@@ -834,7 +839,7 @@ export function registerIpcHandlers(
           return { ok: false, error: "Invalid movie path" };
         }
         if (getLocalLibraryEntry(cleanPath)) {
-          return { ok: false, error: "Local files do not need Drive cleaning" };
+          return { ok: false, error: "Local files do not need cloud cleaning" };
         }
         const jobId = enqueueCleanMovieJob(cleanPath);
         return { ok: true, jobId };
@@ -845,7 +850,7 @@ export function registerIpcHandlers(
   );
 
   handleTrusted(
-    "gwatch:uploadFiles",
+    "lumex:uploadFiles",
     async (
       _event,
       req: UploadFilesRequest,
@@ -877,7 +882,75 @@ export function registerIpcHandlers(
     },
   );
 
-  handleTrusted("gwatch:pickFilesToUpload", async (): Promise<string[]> => {
+  handleTrusted(
+    "lumex:listSourceRemotes",
+    async (): Promise<{ ok: boolean; remotes?: string[]; error?: string }> => {
+      try {
+        const remotes = await listSourceRemotes();
+        return { ok: true, remotes };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  handleTrusted(
+    "lumex:listSourceRemoteVideos",
+    async (
+      _event,
+      sourceRemote: string,
+      subpath?: string,
+    ): Promise<{ ok: boolean; files?: SourceRemoteFile[]; error?: string }> => {
+      try {
+        const remote = normalizeSourceRemote(sourceRemote);
+        if (!remote) return { ok: false, error: "Invalid source cloud remote" };
+        const cleanSub = sanitizeOptionalSubdir(subpath);
+        if (cleanSub === null) return { ok: false, error: "Invalid source folder path" };
+        const files = await listSourceRemoteVideos(remote, cleanSub);
+        return { ok: true, files };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  handleTrusted(
+    "lumex:importFromCloud",
+    async (
+      _event,
+      req: ImportCloudRequest,
+    ): Promise<{ ok: boolean; jobIds?: string[]; error?: string }> => {
+      try {
+        const remote = normalizeSourceRemote(req?.sourceRemote);
+        if (!remote) return { ok: false, error: "Invalid source cloud remote" };
+        const rawPaths = Array.isArray(req?.paths) ? req.paths : [];
+        if (rawPaths.length === 0) {
+          return { ok: false, error: "No cloud files selected to import" };
+        }
+        if (rawPaths.some((p) => typeof p !== "string" || !sanitizeRelPath(p))) {
+          return { ok: false, error: "Invalid source file path" };
+        }
+        const dest = sanitizeOptionalSubdir(req?.dest);
+        if (dest === null) {
+          return { ok: false, error: "Invalid destination folder" };
+        }
+        const jobIds = enqueueImportCloudJobs({
+          sourceRemote: remote,
+          paths: rawPaths,
+          dest,
+          removeSource: Boolean(req?.removeSource),
+        });
+        if (jobIds.length === 0) {
+          return { ok: false, error: "No valid cloud files found to import" };
+        }
+        return { ok: true, jobIds };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  handleTrusted("lumex:pickFilesToUpload", async (): Promise<string[]> => {
     try {
       const win = getMainWindow();
       const options: Electron.OpenDialogOptions = {
@@ -902,11 +975,11 @@ export function registerIpcHandlers(
     }
   });
 
-  handleTrusted("gwatch:pickLocalFiles", async (): Promise<string[]> => {
+  handleTrusted("lumex:pickLocalFiles", async (): Promise<string[]> => {
     try {
       const win = getMainWindow();
       const options: Electron.OpenDialogOptions = {
-        title: "Add Local Movie Files (No Drive Upload)",
+        title: "Add Local Movie Files (No Cloud Upload)",
         properties: ["openFile", "multiSelections"],
         filters: [
           {
@@ -927,11 +1000,11 @@ export function registerIpcHandlers(
     }
   });
 
-  handleTrusted("gwatch:pickLocalFolder", async (): Promise<string[]> => {
+  handleTrusted("lumex:pickLocalFolder", async (): Promise<string[]> => {
     try {
       const win = getMainWindow();
       const options: Electron.OpenDialogOptions = {
-        title: "Add Local Movie Folder (No Drive Upload)",
+        title: "Add Local Movie Folder (No Cloud Upload)",
         properties: ["openDirectory", "multiSelections"],
       };
       const result =
@@ -946,7 +1019,7 @@ export function registerIpcHandlers(
   });
 
   handleTrusted(
-    "gwatch:addLocalMovies",
+    "lumex:addLocalMovies",
     async (_event, req: AddLocalMoviesRequest): Promise<AddLocalMoviesResponse> => {
       try {
         const rawPaths = Array.isArray(req?.paths) ? req.paths : [];
@@ -1011,7 +1084,7 @@ export function registerIpcHandlers(
   );
 
   handleTrusted(
-    "gwatch:showInFolder",
+    "lumex:showInFolder",
     async (_event, localPath: string): Promise<{ ok: boolean; error?: string }> => {
       try {
         if (typeof localPath !== "string" || localPath.includes("\0")) {
@@ -1032,7 +1105,7 @@ export function registerIpcHandlers(
   );
 
   handleTrusted(
-    "gwatch:cancelJob",
+    "lumex:cancelJob",
     async (
       _event,
       jobId: string,
@@ -1049,7 +1122,7 @@ export function registerIpcHandlers(
   );
 
   handleTrusted(
-    "gwatch:setJobPaused",
+    "lumex:setJobPaused",
     async (_event, jobId: string, paused: boolean) => {
       if (typeof jobId !== "string" || typeof paused !== "boolean") {
         return { ok: false, error: "Invalid transfer action." };
@@ -1063,7 +1136,7 @@ export function registerIpcHandlers(
   );
 
   handleTrusted(
-    "gwatch:dismissJob",
+    "lumex:dismissJob",
     async (_event, jobId: string): Promise<{ ok: boolean; error?: string }> => {
       try {
         if (typeof jobId !== "string" || !jobId || jobId.includes("\0")) {
@@ -1077,7 +1150,7 @@ export function registerIpcHandlers(
   );
 
   handleTrusted(
-    "gwatch:renameMovie",
+    "lumex:renameMovie",
     async (_event, req: RenameRequest): Promise<RenameResponse> => {
       try {
         const oldPath = sanitizeRelPath(req?.path);
@@ -1204,7 +1277,7 @@ export function registerIpcHandlers(
     },
   );
 
-  handleTrusted("gwatch:copyText", async (_event, text: string): Promise<{ ok: boolean }> => {
+  handleTrusted("lumex:copyText", async (_event, text: string): Promise<{ ok: boolean }> => {
     try {
       if (typeof text !== "string") return { ok: false };
       clipboard.writeText(text);
@@ -1214,7 +1287,7 @@ export function registerIpcHandlers(
     }
   });
 
-  handleTrusted("gwatch:openDataDir", async (): Promise<{ ok: boolean }> => {
+  handleTrusted("lumex:openDataDir", async (): Promise<{ ok: boolean }> => {
     try {
       const err = await shell.openPath(getDataDir());
       return { ok: !err };
@@ -1223,30 +1296,30 @@ export function registerIpcHandlers(
     }
   });
 
-  handleTrusted("gwatch:quitApp", async (): Promise<{ ok: boolean }> => {
+  handleTrusted("lumex:quitApp", async (): Promise<{ ok: boolean }> => {
     setTimeout(() => {
       requestQuit();
     }, 50);
     return { ok: true };
   });
 
-  handleTrusted("gwatch:getUpdateState", async (): Promise<UpdateState> => {
+  handleTrusted("lumex:getUpdateState", async (): Promise<UpdateState> => {
     return getUpdateState();
   });
 
-  handleTrusted("gwatch:checkForUpdates", async (): Promise<UpdateState> => {
+  handleTrusted("lumex:checkForUpdates", async (): Promise<UpdateState> => {
     return checkForUpdates(true);
   });
 
-  handleTrusted("gwatch:downloadUpdate", async (): Promise<{ ok: boolean; error?: string }> => {
+  handleTrusted("lumex:downloadUpdate", async (): Promise<{ ok: boolean; error?: string }> => {
     return downloadUpdate();
   });
 
-  handleTrusted("gwatch:installUpdate", async (): Promise<{ ok: boolean; error?: string }> => {
+  handleTrusted("lumex:installUpdate", async (): Promise<{ ok: boolean; error?: string }> => {
     return installUpdate();
   });
 
-  handleTrusted("gwatch:openReleasePage", async (): Promise<{ ok: boolean }> => {
+  handleTrusted("lumex:openReleasePage", async (): Promise<{ ok: boolean }> => {
     return openReleasePage();
   });
 }

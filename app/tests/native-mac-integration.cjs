@@ -1,4 +1,4 @@
-// Run with Electron: exercises the actual out-of-process sandboxed macOS GWatchPlayerHelper.
+// Run with Electron: exercises the actual out-of-process sandboxed macOS LumexPlayerHelper.
 const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -7,9 +7,9 @@ const os = require('node:os');
 const Module = require('node:module');
 const http = require('node:http');
 const root = path.resolve(__dirname, '..');
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'gwatch-native-integration-'));
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumex-native-integration-'));
 app.setPath('userData', temp);
-process.env.GWATCH_NATIVE_SMOKE_SNAPSHOT = path.join(temp, 'frame.png');
+process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT = path.join(temp, 'frame.png');
 const fixture = path.join(root, 'fixtures/development-60s.mp4');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(condition, message) {
@@ -47,11 +47,11 @@ app.whenReady().then(async () => {
 
     const initial = await player.launchPlayer(fixture, 'fixture.mp4', 'Native integration');
     assert.equal(initial.ok, true, initial.error);
-    assert.equal(typeof initial.pid, 'number', 'GWatchPlayerHelper must report a child PID');
-    assert.notEqual(initial.pid, process.pid, 'GWatchPlayerHelper must run as a separate PID from Electron Main');
+    assert.equal(typeof initial.pid, 'number', 'LumexPlayerHelper must report a child PID');
+    assert.notEqual(initial.pid, process.pid, 'LumexPlayerHelper must run as a separate PID from Electron Main');
 
     await until(() => player.getActivePlayback()[0]?.controllable, 'Native IPC did not become ready');
-    await until(() => fs.existsSync(process.env.GWATCH_NATIVE_SMOKE_SNAPSHOT), 'No video pixels rendered in GWatchPlayerHelper');
+    await until(() => fs.existsSync(process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT), 'No video pixels rendered in LumexPlayerHelper');
     assert.ok(player.getActivePlayback()[0].positionSec >= 12, 'resume position was lost');
     await until(async () => { const s = await windowState(); return Boolean(s?.fullscreen && !s.transitioning); }, 'Movie did not start fullscreen');
     const fsState = await windowState();
@@ -117,13 +117,13 @@ app.whenReady().then(async () => {
     assert.equal((await player.controlPlayback(first.id, 'stop')).ok, false);
     assert.equal((await player.controlPlayback(second.id, 'stop')).ok, true);
     await until(() => !player.hasActivePlayers(), 'Native window did not close');
-    assert.equal(library.isDestroyed(), false, 'Closing playback destroyed GWatch');
+    assert.equal(library.isDestroyed(), false, 'Closing playback destroyed Lumex');
     assert.ok(saved.length > 0, 'Progress was not saved');
 
-    const failed = await player.launchPlayer('/gwatch-missing-fixture.mp4', 'missing.mp4', 'Missing fixture', undefined, 0);
+    const failed = await player.launchPlayer('/lumex-missing-fixture.mp4', 'missing.mp4', 'Missing fixture', undefined, 0);
     assert.equal(failed.ok, true, 'initialization should succeed before the asynchronous file error');
     await until(() => !player.hasActivePlayers(), 'Failed playback leaked its window/core');
-    assert.equal(library.isDestroyed(), false, 'A failed movie closed GWatch');
+    assert.equal(library.isDestroyed(), false, 'A failed movie closed Lumex');
 
     const recovered = await player.launchPlayer(fixture, 'recovered.mp4', 'Recovered', undefined, 0);
     assert.equal(recovered.ok, true, recovered.error);
@@ -132,8 +132,8 @@ app.whenReady().then(async () => {
     assert.equal(player.hasActivePlayers(), false);
     const output = path.join(root, 'release-native/electron-frame.png');
     fs.mkdirSync(path.dirname(output), { recursive: true });
-    fs.copyFileSync(process.env.GWATCH_NATIVE_SMOKE_SNAPSHOT, output);
-    console.log('PASS: out-of-process sandboxed GWatchPlayerHelper separate PID, fullscreen, visible pixels, resume, pause, seek, restore, HTTP loopback sandbox & reuse, stale IDs, progress, and recovery.');
+    fs.copyFileSync(process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT, output);
+    console.log('PASS: out-of-process sandboxed LumexPlayerHelper separate PID, fullscreen, visible pixels, resume, pause, seek, restore, HTTP loopback sandbox & reuse, stale IDs, progress, and recovery.');
   } catch (error) {
     console.error(error);
     player?.stopAllPlayers();

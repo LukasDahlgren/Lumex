@@ -33,12 +33,12 @@ export class StreamErrors {
   message(relPath: string, status: number): string {
     const reason = this.reason(relPath);
     if (reason === "drive-quota") {
-      return "Google Drive has temporarily blocked downloads of this movie because its download quota was exceeded. Try again later. This error does not indicate an account suspension.";
+      return "Your cloud storage provider has temporarily blocked downloads of this movie because its download quota was exceeded. Try again later. This error does not indicate an account suspension.";
     }
     if (reason === "drive-rate-limit") {
-      return "Google Drive is limiting requests. Wait before trying playback again.";
+      return "Your cloud storage provider is limiting requests. Wait before trying playback again.";
     }
-    return `The movie stream failed (HTTP ${status}). The file may be unavailable or Drive may have refused the download. Try again later.`;
+    return `The movie stream failed (HTTP ${status}). The file may be unavailable or your cloud storage provider may have refused the download. Try again later.`;
   }
 }
 

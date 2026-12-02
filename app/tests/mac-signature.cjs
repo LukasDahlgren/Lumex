@@ -13,7 +13,7 @@ test("signature hook ignores other platforms", async () => {
 test("signature hook accepts a sealed app and rejects modified resources", {
   skip: process.platform !== "darwin",
 }, async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-signature-test-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-signature-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const appPath = path.join(root, "Fixture.app");
   const contents = path.join(appPath, "Contents");
@@ -23,7 +23,7 @@ test("signature hook accepts a sealed app and rejects modified resources", {
   fs.writeFileSync(path.join(contents, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>Fixture</string>
-<key>CFBundleIdentifier</key><string>com.gwatch.signature-test</string>
+<key>CFBundleIdentifier</key><string>com.lumex.signature-test</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>`);
   const resource = path.join(contents, "Resources", "fixture.txt");

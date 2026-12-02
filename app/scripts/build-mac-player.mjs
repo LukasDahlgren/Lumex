@@ -12,7 +12,7 @@ export function buildMacPlayer() {
   const libraries = path.join(output, 'lib');
   rmSync(output, { recursive: true, force: true });
   mkdirSync(libraries, { recursive: true });
-  const binary = path.join(output, 'GWatchPlayerHelper');
+  const binary = path.join(output, 'LumexPlayerHelper');
   const run = (command, args) => execFileSync(command, args, { stdio: 'pipe', encoding: 'utf8' });
   run('xcrun', ['clang', '-fobjc-arc', '-fblocks',
     '-Wall', '-Wextra', '-Wno-unused-parameter', '-framework', 'Cocoa', '-framework', 'OpenGL',
@@ -63,6 +63,6 @@ export function buildMacPlayer() {
   }
   run('/usr/bin/codesign', ['--force', '--sign', '-', binary]);
   cpSync(path.join(appRoot, 'native/mac/host-controls.lua'), path.join(appRoot, 'assets/host-controls.lua'));
-  console.log(`[native-player] Built ${process.arch} GWatchPlayerHelper with ${seen.size} bundled libraries.`);
+  console.log(`[native-player] Built ${process.arch} LumexPlayerHelper with ${seen.size} bundled libraries.`);
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) buildMacPlayer();

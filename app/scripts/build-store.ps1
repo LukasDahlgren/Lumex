@@ -1,20 +1,20 @@
 $ErrorActionPreference = 'Stop'
 
-$identity = $env:GWATCH_STORE_IDENTITY_NAME
-$publisher = $env:GWATCH_STORE_PUBLISHER
-$publisherDisplayName = $env:GWATCH_STORE_PUBLISHER_DISPLAY_NAME
+$identity = $env:LUMEX_STORE_IDENTITY_NAME
+$publisher = $env:LUMEX_STORE_PUBLISHER
+$publisherDisplayName = $env:LUMEX_STORE_PUBLISHER_DISPLAY_NAME
 if (!$identity -or !$publisher -or !$publisherDisplayName) {
-    throw 'Set GWATCH_STORE_IDENTITY_NAME, GWATCH_STORE_PUBLISHER, and GWATCH_STORE_PUBLISHER_DISPLAY_NAME from Partner Center > Product identity.'
+    throw 'Set LUMEX_STORE_IDENTITY_NAME, LUMEX_STORE_PUBLISHER, and LUMEX_STORE_PUBLISHER_DISPLAY_NAME from Partner Center > Product identity.'
 }
 
 $appRoot = Split-Path -Parent $PSScriptRoot
 $tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
-$stage = Join-Path $tempRoot "gwatch-store-$([guid]::NewGuid())"
+$stage = Join-Path $tempRoot "lumex-store-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $stage | Out-Null
 Push-Location $appRoot
 try {
     & npm.cmd run build
-    if ($LASTEXITCODE -ne 0) { throw "GWatch build failed with exit code $LASTEXITCODE." }
+    if ($LASTEXITCODE -ne 0) { throw "Lumex build failed with exit code $LASTEXITCODE." }
 
     $archive = Join-Path $stage 'mpv.zip'
     $mpvUrl = 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-w64-mingw32-full.zip'
@@ -33,12 +33,12 @@ try {
         publish = $null
         win = @{
             extraResources = @(
-                @{ from = 'resources-bin'; to = 'bin'; filter = @('GWatchMediaSandbox.exe', 'GWatchMpvStream.dll') }
+                @{ from = 'resources-bin'; to = 'bin'; filter = @('LumexMediaSandbox.exe', 'LumexMpvStream.dll') }
                 @{ from = $mpv; to = 'bin'; filter = @('mpv.exe', 'LICENSE.GPL', 'libbluray*.jar') }
             )
         }
         appx = @{
-            applicationId = 'GWatch'
+            applicationId = 'Lumex'
             identityName = $identity
             publisher = $publisher
             publisherDisplayName = $publisherDisplayName
@@ -53,7 +53,7 @@ try {
 } finally {
     Pop-Location
     $resolvedStage = (Resolve-Path -LiteralPath $stage).ProviderPath
-    if ((Split-Path -Parent $resolvedStage) -eq $tempRoot -and (Split-Path -Leaf $resolvedStage) -like 'gwatch-store-*') {
+    if ((Split-Path -Parent $resolvedStage) -eq $tempRoot -and (Split-Path -Leaf $resolvedStage) -like 'lumex-store-*') {
         Remove-Item -LiteralPath $resolvedStage -Recurse -Force
     }
 }

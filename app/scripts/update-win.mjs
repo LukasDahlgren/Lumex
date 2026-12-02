@@ -34,34 +34,34 @@ function runTool(tool, toolArgs, extraEnv = {}) {
   }
 }
 
-function isGWatchRunning() {
+function isLumexRunning() {
   const res = spawnSync(
     "tasklist",
-    ["/FI", "IMAGENAME eq GWatch.exe", "/FO", "CSV", "/NH"],
+    ["/FI", "IMAGENAME eq Lumex.exe", "/FO", "CSV", "/NH"],
     { encoding: "utf8", windowsHide: true },
   );
-  return res.status === 0 && /"GWatch\.exe"/i.test(res.stdout || "");
+  return res.status === 0 && /"Lumex\.exe"/i.test(res.stdout || "");
 }
 
-function stopRunningGWatch() {
-  if (!isGWatchRunning()) return;
-  console.log("[update:win] Closing running GWatch.exe before installing...");
-  spawnSync("taskkill", ["/IM", "GWatch.exe"], { stdio: "ignore", windowsHide: true });
+function stopRunningLumex() {
+  if (!isLumexRunning()) return;
+  console.log("[update:win] Closing running Lumex.exe before installing...");
+  spawnSync("taskkill", ["/IM", "Lumex.exe"], { stdio: "ignore", windowsHide: true });
 
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
-    if (!isGWatchRunning()) return;
+    if (!isLumexRunning()) return;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
   }
 
-  if (isGWatchRunning()) {
-    console.log("[update:win] Force-closing GWatch.exe...");
-    spawnSync("taskkill", ["/F", "/T", "/IM", "GWatch.exe"], {
+  if (isLumexRunning()) {
+    console.log("[update:win] Force-closing Lumex.exe...");
+    spawnSync("taskkill", ["/F", "/T", "/IM", "Lumex.exe"], {
       stdio: "ignore",
       windowsHide: true,
     });
     const forceDeadline = Date.now() + 3000;
-    while (Date.now() < forceDeadline && isGWatchRunning()) {
+    while (Date.now() < forceDeadline && isLumexRunning()) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
     }
   }
@@ -87,7 +87,7 @@ if (!setupFile) {
   process.exit(1);
 }
 
-stopRunningGWatch();
+stopRunningLumex();
 
 const setupPath = path.join(releaseDir, setupFile);
 console.log(`[update:win] Silently installing ${setupFile} in place...`);
@@ -97,11 +97,11 @@ if (!noLaunch) {
   const installedExe = path.join(
     process.env.LOCALAPPDATA || "",
     "Programs",
-    "GWatch",
-    "GWatch.exe",
+    "Lumex",
+    "Lumex.exe",
   );
   if (existsSync(installedExe)) {
-    console.log("[update:win] Relaunching GWatch...");
+    console.log("[update:win] Relaunching Lumex...");
     const launchEnv = { ...process.env };
     delete launchEnv.ELECTRON_RUN_AS_NODE;
     const child = spawn(installedExe, [], {
@@ -115,4 +115,4 @@ if (!noLaunch) {
   }
 }
 
-console.log("[update:win] Done! Installed GWatch updated in place.");
+console.log("[update:win] Done! Installed Lumex updated in place.");

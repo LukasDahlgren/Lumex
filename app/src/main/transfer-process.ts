@@ -24,20 +24,20 @@ public static class TransferProcess {
 }
 '@
 
-$handle = [TransferProcess]::OpenProcess(0x0800, $false, $env:GWATCH_TRANSFER_PID)
+$handle = [TransferProcess]::OpenProcess(0x0800, $false, $env:LUMEX_TRANSFER_PID)
 try {
     if ($handle.IsInvalid) { throw 'Could not open transfer process.' }
 
     # Keep the handle open while verifying the process and changing its state.
-    $transfer = Get-CimInstance Win32_Process -Filter "ProcessId = $env:GWATCH_TRANSFER_PID"
-    $address = [regex]::Escape($env:GWATCH_TRANSFER_RC_ADDR)
+    $transfer = Get-CimInstance Win32_Process -Filter "ProcessId = $env:LUMEX_TRANSFER_PID"
+    $address = [regex]::Escape($env:LUMEX_TRANSFER_RC_ADDR)
     $addressArg = '(?:^|\s)--rc-addr\s+"?' + $address + '"?(?:\s|$)'
-    if (!$transfer -or $transfer.ParentProcessId -ne $env:GWATCH_TRANSFER_PARENT_PID -or
+    if (!$transfer -or $transfer.ParentProcessId -ne $env:LUMEX_TRANSFER_PARENT_PID -or
         $transfer.CommandLine -notmatch $addressArg) {
         throw 'Transfer process is no longer running.'
     }
 
-    if ($env:GWATCH_TRANSFER_PAUSE -eq '1') {
+    if ($env:LUMEX_TRANSFER_PAUSE -eq '1') {
         $status = [TransferProcess]::NtSuspendProcess($handle)
     } else {
         $status = [TransferProcess]::NtResumeProcess($handle)
@@ -69,10 +69,10 @@ export async function setTransferProcessPaused(
     windowsHide: true,
     env: {
       ...process.env,
-      GWATCH_TRANSFER_PID: String(proc.pid),
-      GWATCH_TRANSFER_PARENT_PID: String(process.pid),
-      GWATCH_TRANSFER_RC_ADDR: rcAddr,
-      GWATCH_TRANSFER_PAUSE: paused ? "1" : "0",
+      LUMEX_TRANSFER_PID: String(proc.pid),
+      LUMEX_TRANSFER_PARENT_PID: String(process.pid),
+      LUMEX_TRANSFER_RC_ADDR: rcAddr,
+      LUMEX_TRANSFER_PAUSE: paused ? "1" : "0",
     },
   });
 }

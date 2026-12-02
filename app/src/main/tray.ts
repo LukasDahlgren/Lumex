@@ -83,14 +83,14 @@ function buildContextMenu(): Menu {
 
   return Menu.buildFromTemplate([
     {
-      label: isVisible ? "Hide GWatch" : "Show GWatch",
+      label: isVisible ? "Hide Lumex" : "Show Lumex",
       click: () => {
         cbs?.onToggleWindow();
       },
     },
     { type: "separator" },
     {
-      label: "Sync Library from Drive",
+      label: "Sync Library from Cloud",
       click: () => {
         cbs?.onMenuAction("refresh");
       },
@@ -116,7 +116,7 @@ function buildContextMenu(): Menu {
     },
     { type: "separator" },
     {
-      label: "Quit GWatch",
+      label: "Quit Lumex",
       click: () => {
         cbs?.onQuit();
       },
@@ -134,9 +134,9 @@ export function updateTrayTooltip(activeJobCount: number): void {
   if (!trayInstance || trayInstance.isDestroyed()) return;
   if (lastActiveJobCount > 0) {
     const noun = lastActiveJobCount === 1 ? "active transfer" : "active transfers";
-    trayInstance.setToolTip(`GWatch — ${lastActiveJobCount} ${noun}`);
+    trayInstance.setToolTip(`Lumex — ${lastActiveJobCount} ${noun}`);
   } else {
-    trayInstance.setToolTip("GWatch");
+    trayInstance.setToolTip("Lumex");
   }
 }
 

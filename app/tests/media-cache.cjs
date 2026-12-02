@@ -7,7 +7,7 @@ const Module = require("node:module");
 const { EventEmitter } = require("node:events");
 const { Writable } = require("node:stream");
 const { test } = require("node:test");
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 
 test("metadata reuses Railway and persists exact-version results without cloud media reads", { timeout: 10000 }, async (t) => {
   const mkvHeader = Buffer.from("1a45dfa38b4282886d6174726f736b61", "hex");
@@ -18,7 +18,7 @@ test("metadata reuses Railway and persists exact-version results without cloud m
   await new Promise((resolve) => mockStreamServer.listen(0, "127.0.0.1", resolve));
   const mockStreamPort = mockStreamServer.address().port;
 
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-meta-test-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-meta-test-"));
   const config = require(path.join(dist, "main/config"));
   config.getDataDir = () => root;
   for (const [getter, filename] of [
@@ -76,7 +76,7 @@ test("metadata reuses Railway and persists exact-version results without cloud m
     Module._load = originalLoad;
     events.setSyncSink(null);
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
-    assert.ok(path.basename(root).startsWith("gwatch-meta-test-"));
+    assert.ok(path.basename(root).startsWith("lumex-meta-test-"));
     fs.rmSync(root, { recursive: true, force: true });
   });
   async function settled() {
@@ -255,15 +255,15 @@ test("metadata reuses Railway and persists exact-version results without cloud m
 });
 
 test("metadata lookup distinguishes missing records from unavailable and older servers", async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-meta-http-test-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-meta-http-test-"));
   const config = require(path.join(dist, "main/config"));
   config.getDataDir = () => root;
-  const oldUrl = process.env.GWATCH_SYNC_URL;
-  const oldToken = process.env.GWATCH_SYNC_TOKEN;
+  const oldUrl = process.env.LUMEX_SYNC_URL;
+  const oldToken = process.env.LUMEX_SYNC_TOKEN;
   const oldFetch = global.fetch;
   const originalLoad = Module._load;
-  process.env.GWATCH_SYNC_URL = "http://127.0.0.1:1";
-  process.env.GWATCH_SYNC_TOKEN = "fixture";
+  process.env.LUMEX_SYNC_URL = "http://127.0.0.1:1";
+  process.env.LUMEX_SYNC_TOKEN = "fixture";
   Module._load = function (request, parent, isMain) {
     if (parent?.filename === path.join(dist, "main/cloud-sync.js") && request === "./sync-engine") {
       return { SyncEngine: class { start() {} stop() {} enqueue() {} } };
@@ -277,10 +277,10 @@ test("metadata lookup distinguishes missing records from unavailable and older s
     cloud.stopCloudSync();
     Module._load = originalLoad;
     global.fetch = oldFetch;
-    if (oldUrl === undefined) delete process.env.GWATCH_SYNC_URL; else process.env.GWATCH_SYNC_URL = oldUrl;
-    if (oldToken === undefined) delete process.env.GWATCH_SYNC_TOKEN; else process.env.GWATCH_SYNC_TOKEN = oldToken;
+    if (oldUrl === undefined) delete process.env.LUMEX_SYNC_URL; else process.env.LUMEX_SYNC_URL = oldUrl;
+    if (oldToken === undefined) delete process.env.LUMEX_SYNC_TOKEN; else process.env.LUMEX_SYNC_TOKEN = oldToken;
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
-    assert.ok(path.basename(root).startsWith("gwatch-meta-http-test-"));
+    assert.ok(path.basename(root).startsWith("lumex-meta-http-test-"));
     fs.rmSync(root, { recursive: true, force: true });
   });
   let response = { ok: true, json: async () => ({ meta: null }) };

@@ -1,6 +1,6 @@
 # Development and releases
 
-The desktop app lives in [`app/`](../app/), with test suites and their runners in [`app/tests/`](../app/tests/), and the Railway sync backend is in [`server/`](../server/). Playback proposals live under [`docs/design/`](design/).
+The desktop app lives in [`app/`](../app/), with test suites and their runners in [`app/tests/`](../app/tests/), and the optional self-hosted sync backend is in [`server/`](../server/). Playback proposals live under [`docs/design/`](design/).
 
 ## Run from source
 
@@ -12,7 +12,7 @@ npm ci
 npm run dev
 ```
 
-Use a small local video for routine player and UI checks. Run `npm run test:stream` from `app/` to check authenticated streaming, byte ranges, and cache behavior against a local encrypted fixture. For a Drive smoke test, reuse the same file. On Windows, reuse the same cache directory to test warm restarts. On macOS, repeated Drive starts can fetch the opening ranges again because playback uses no media disk cache. [Development playback and cache settings](rclone-setup.md#development-playback).
+Use a small local video for routine player and UI checks. Run `npm run test:stream` from `app/` to check authenticated streaming, byte ranges, and cache behavior against a local encrypted fixture. For a Drive smoke test, reuse the same file. For warm restarts, enable playback disk caching and reuse the same cache directory. With caching disabled, repeated Drive starts can fetch the opening ranges again. [Development playback and cache settings](rclone-setup.md#development-playback).
 
 ### Local development video
 
@@ -35,12 +35,12 @@ The release command `npm run ship -- patch` builds the app, bumps the version, c
 
 ### Private Microsoft Store release
 
-Register as an individual through the [Microsoft Store developer portal](https://storedeveloper.microsoft.com/), reserve `GWatch` in Partner Center, and copy these fields from **Product identity**. Run the build on Windows from `app/` with the same C++ toolchain used for the Windows installer.
+Register as an individual through the [Microsoft Store developer portal](https://storedeveloper.microsoft.com/), reserve `Lumex` in Partner Center, and copy these fields from **Product identity**. Run the build on Windows from `app/` with the same C++ toolchain used for the Windows installer.
 
 ```powershell
-$env:GWATCH_STORE_IDENTITY_NAME = '<Package/Identity/Name>'
-$env:GWATCH_STORE_PUBLISHER = '<Package/Identity/Publisher>'
-$env:GWATCH_STORE_PUBLISHER_DISPLAY_NAME = '<Publisher display name>'
+$env:LUMEX_STORE_IDENTITY_NAME = '<Package/Identity/Name>'
+$env:LUMEX_STORE_PUBLISHER = '<Package/Identity/Publisher>'
+$env:LUMEX_STORE_PUBLISHER_DISPLAY_NAME = '<Publisher display name>'
 npm run dist:store
 ```
 
@@ -58,28 +58,28 @@ These builds are not Apple-notarized. macOS can still block a fresh browser down
 
 ## Test sync
 
-From the repository root, run `npm --prefix app run test:sync` for desktop sync tests. To run the backend integration suite, install `server/requirements.txt`, set `GWATCH_TEST_DATABASE_URL` to a test PostgreSQL database, and run `python -m unittest discover -s server -p test_sync.py -v`. The suite creates a disposable schema.
+From the repository root, run `npm --prefix app run test:sync` for desktop sync tests. To run the backend integration suite, install `server/requirements.txt`, set `LUMEX_TEST_DATABASE_URL` to a test PostgreSQL database, and run `python -m unittest discover -s server -p test_sync.py -v`. The suite creates a disposable schema.
 
 ## Playback startup diagnostics
 
 Playback timing logs are off by default. In PowerShell, start Electron with:
 
 ```powershell
-$env:GWATCH_TRACE_PLAYBACK = "1"
+$env:LUMEX_TRACE_PLAYBACK = "1"
 npm --prefix app run build
 npm --prefix app start
 ```
 
-You can also pass `--trace-playback` when launching a development instance. Keep installed instances and active transfers running during source verification. Look for UTC timestamps under `[playback-trace]` in the launching terminal. They cover the Play action, confirmation, the first stream bytes, handoff to mpv, file load, and playback restart. Disable tracing for future launches with `Remove-Item Env:GWATCH_TRACE_PLAYBACK`.
+You can also pass `--trace-playback` when launching a development instance. Keep installed instances and active transfers running during source verification. Look for UTC timestamps under `[playback-trace]` in the launching terminal. They cover the Play action, confirmation, the first stream bytes, handoff to mpv, file load, and playback restart. Disable tracing for future launches with `Remove-Item Env:LUMEX_TRACE_PLAYBACK`.
 
 ### Default macOS playback
 
-macOS Electron launches now use the native libmpv window in GWatch's main process. The library and video share the same application identity and Dock icon. The existing Lua controls, resume history, JSON IPC observation, local/HTTP playback and playback card are reused. Windows and Linux retain their external-player route.
+macOS Electron launches now use the native libmpv window in Lumex's main process. The library and video share the same application identity and Dock icon. The existing Lua controls, resume history, JSON IPC observation, local/HTTP playback and playback card are reused. Windows and Linux retain their external-player route.
 
 `npm run build` compiles the Node-API host and bundles its non-system libraries into unpacked `assets/mac-native/`; normal launches need neither Homebrew nor the mpv executable. Building requires Apple command-line tools, Node-API headers and libmpv headers/libraries (`MPV_PREFIX` and `NODE_INCLUDE_DIR` can override discovery). macOS packaging checks that the native module matches the requested architecture; build x64 releases with x64 dependencies on an appropriate machine.
 
 Run `npm run test:mac-player` to exercise the real native host inside an isolated Electron process using the reusable local fixture. It checks rendered pixels, resume, pause, seek, restoring paused playback, local-to-HTTP core reuse, stale session IDs, progress persistence and closing playback without closing the library. It does not restart installed apps or scan Drive. Run `npm run test:player` and `npm run test:stream` for the surrounding regression coverage.
 
-The native render surface currently outputs SDR. HDR files are tone-mapped rather than output as native HDR/EDR, so this route skips prompts to enable display HDR. `GWATCH_EXTERNAL_PLAYER=1` explicitly selects the previous external mpv route when native HDR output or troubleshooting requires it. This is a startup override, not an automatic fallback that conceals a native-player failure.
+The native render surface currently outputs SDR. HDR files are tone-mapped rather than output as native HDR/EDR, so this route skips prompts to enable display HDR. `LUMEX_EXTERNAL_PLAYER=1` explicitly selects the previous external mpv route when native HDR output or troubleshooting requires it. This is a startup override, not an automatic fallback that conceals a native-player failure.
 
 The native Mac player enters fullscreen when each movie loads, including when reusing the core for another title. Exiting fullscreen restores a centered 16:9 window fitted within 75% of the current display’s usable width and height; moving the window to another display recalculates that size. The native integration test checks fullscreen startup, restored bounds and fullscreen on title changes.

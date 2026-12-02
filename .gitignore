@@ -3,7 +3,8 @@ mpv.exe
 rclone.conf
 *.conf
 
-# Local GWatch data
+# Local Lumex data
+.lumex-sync.json
 .gwatch-sync.json
 github-token
 .env
@@ -54,4 +55,4 @@ __pycache__/
 Thumbs.db
 desktop.ini
 app/release-native/
-/.gwatch-clean-recovery/
+/.lumex-clean-recovery/

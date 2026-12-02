@@ -6,8 +6,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 
-const root = process.env.GWATCH_FOLDER_TEST_ROOT;
-assert.ok(root && path.dirname(root) === path.resolve(os.tmpdir()) && path.basename(root).startsWith("gwatch-folder-ui-test-"));
+const root = process.env.LUMEX_FOLDER_TEST_ROOT;
+assert.ok(root && path.dirname(root) === path.resolve(os.tmpdir()) && path.basename(root).startsWith("lumex-folder-ui-test-"));
 process.on("uncaughtException", (error) => { console.error(error); app.exit(1); });
 app.setPath("userData", root);
 app.disableHardwareAcceleration();
@@ -47,7 +47,7 @@ const methods = {
 };
 const preload = path.join(root, "preload.cjs");
 fs.writeFileSync(preload, `const { contextBridge, ipcRenderer } = require('electron');
-contextBridge.exposeInMainWorld('gwatch', Object.fromEntries(${JSON.stringify(Object.keys(methods))}.map(name =>
+contextBridge.exposeInMainWorld('lumex', Object.fromEntries(${JSON.stringify(Object.keys(methods))}.map(name =>
   [name, (...args) => ipcRenderer.invoke('test:call', name, args)])));`, "utf8");
 ipcMain.handle("test:call", (_event, name, args) => {
   assert.ok(Object.hasOwn(methods, name), `Forbidden operation: ${name}`);
@@ -245,9 +245,9 @@ app.whenReady().then(async () => {
     await submit("folderPickerForm");
     await until("!document.getElementById('folderPicker').open");
     assert.deepEqual(folders[id].paths, ["Arrival.2016.mkv"]);
-    if (process.env.GWATCH_FOLDER_SCREENSHOT) {
+    if (process.env.LUMEX_FOLDER_SCREENSHOT) {
       await run("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
-      fs.writeFileSync(process.env.GWATCH_FOLDER_SCREENSHOT, (await win.webContents.capturePage()).toPNG());
+      fs.writeFileSync(process.env.LUMEX_FOLDER_SCREENSHOT, (await win.webContents.capturePage()).toPNG());
     }
 
     await click("#folderDeleteBtn");

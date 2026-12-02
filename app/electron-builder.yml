@@ -1,5 +1,5 @@
-appId: com.lukasdahlgren.gwatch
-productName: GWatch
+appId: com.lukasdahlgren.lumex
+productName: Lumex
 beforePack: scripts/verify-native-player.cjs
 afterSign: scripts/verify-mac-signature.cjs
 directories:
@@ -14,7 +14,7 @@ asarUnpack:
 publish:
   - provider: github
     owner: LukasDahlgren
-    repo: GWatch
+    repo: Lumex
     releaseType: release
 win:
   target:

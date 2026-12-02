@@ -90,7 +90,7 @@ int64_t sizeStream(void* cookie) { return static_cast<Stream*>(cookie)->size; }
 void closeStream(void* cookie) { delete static_cast<Stream*>(cookie); }
 
 int openStream(void*, char* uri, StreamCallbacks* callbacks) {
-    constexpr char prefix[] = "gwatch://";
+    constexpr char prefix[] = "lumex://";
     if (std::strncmp(uri, prefix, sizeof(prefix) - 1) != 0) return loadingFailed;
     const char* number = uri + sizeof(prefix) - 1;
     if (*number < '1' || *number > '9') return loadingFailed;
@@ -117,10 +117,10 @@ Function findApi(const char* name) {
 }
 
 extern "C" __declspec(dllexport) int mpv_open_cplugin(MpvHandle* mpv) {
-    // Group mpv's playback window under GWatch's Windows taskbar button.
-    SetCurrentProcessExplicitAppUserModelID(L"com.lukasdahlgren.gwatch");
+    // Group mpv's playback window under Lumex's Windows taskbar button.
+    SetCurrentProcessExplicitAppUserModelID(L"com.lukasdahlgren.lumex");
     wchar_t handleText[24]{};
-    DWORD length = GetEnvironmentVariableW(L"GWATCH_MEDIA_PIPE_HANDLE", handleText, 24);
+    DWORD length = GetEnvironmentVariableW(L"LUMEX_MEDIA_PIPE_HANDLE", handleText, 24);
     if (!length || length >= 24) return -1;
     HANDLE endpoint = reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(std::wcstoull(handleText, nullptr, 10)));
     if (GetFileType(endpoint) != FILE_TYPE_PIPE) return -1;
@@ -131,7 +131,7 @@ extern "C" __declspec(dllexport) int mpv_open_cplugin(MpvHandle* mpv) {
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&pipe), &pin)) return -1;
     pipe = endpoint;
-    if (addStream(mpv, "gwatch", nullptr, openStream) < 0 || request({0, 0, 0}) != 0) return -1;
+    if (addStream(mpv, "lumex", nullptr, openStream) < 0 || request({0, 0, 0}) != 0) return -1;
     while (wait(mpv, -1.0)->id != shutdownEvent) {}
     return 0;
 }

@@ -23,7 +23,7 @@ function mainFixture() {
   });
   return { ipcMain, contents, window, sent, ask: () => exports.showHdrPrompt(window, options),
     reply: (id, choice, event = { sender: contents, senderFrame: contents.mainFrame }) =>
-      ipcMain.emit("gwatch:hdr-prompt-response", event, id, choice) };
+      ipcMain.emit("lumex:hdr-prompt-response", event, id, choice) };
 }
 
 test("custom HDR prompt accepts only a matching response from the window's main frame", async () => {
@@ -31,7 +31,7 @@ test("custom HDR prompt accepts only a matching response from the window's main 
   let settled = false;
   const result = fixture.ask().then((value) => { settled = true; return value; });
   const { channel, prompt } = fixture.sent[0];
-  assert.equal(channel, "gwatch:hdr-prompt");
+  assert.equal(channel, "lumex:hdr-prompt");
   fixture.reply("other-request", 0);
   fixture.reply(prompt.id, -1);
   fixture.reply(prompt.id, 999);
@@ -42,7 +42,7 @@ test("custom HDR prompt accepts only a matching response from the window's main 
   assert.equal(settled, false);
   fixture.reply(prompt.id, 1);
   assert.equal(await result, 1);
-  assert.equal(fixture.ipcMain.listenerCount("gwatch:hdr-prompt-response"), 0);
+  assert.equal(fixture.ipcMain.listenerCount("lumex:hdr-prompt-response"), 0);
   assert.equal(fixture.contents.eventNames().length, 0);
 });
 
@@ -52,7 +52,7 @@ test("closing, crashing or reloading cancels the pending HDR prompt and removes 
     const result = fixture.ask();
     fixture.contents.emit(event, {}, "file:///app.html", false, true);
     assert.equal(await result, options.cancelId);
-    assert.equal(fixture.ipcMain.listenerCount("gwatch:hdr-prompt-response"), 0);
+    assert.equal(fixture.ipcMain.listenerCount("lumex:hdr-prompt-response"), 0);
     assert.equal(fixture.contents.eventNames().length, 0);
   }
 });
@@ -63,7 +63,7 @@ test("a replacement HDR prompt cancels the previous request without confusing re
   const second = fixture.ask();
   assert.equal(await first, options.cancelId);
   fixture.reply(fixture.sent[0].prompt.id, 0);
-  assert.equal(fixture.ipcMain.listenerCount("gwatch:hdr-prompt-response"), 1);
+  assert.equal(fixture.ipcMain.listenerCount("lumex:hdr-prompt-response"), 1);
   fixture.reply(fixture.sent[1].prompt.id, 0);
   assert.equal(await second, 0);
 });
@@ -87,7 +87,7 @@ function rendererFixture() {
   dialog.showModal = () => { dialog.open = true; };
   dialog.close = () => { dialog.open = false; dialog.emit("close"); };
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, "../src/renderer/hdr-dialog.js"), "utf8"), {
-    document, window: { gwatch: {
+    document, window: { lumex: {
       onHdrPrompt: (callback) => { receive = callback; },
       respondHdrPrompt: (...args) => responses.push(args),
     } },

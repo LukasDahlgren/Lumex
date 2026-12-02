@@ -6,13 +6,13 @@ const Module = require("node:module");
 const { spawn } = require("node:child_process");
 const { test } = require("node:test");
 
-const dist = process.env.GWATCH_TEST_DIST || path.resolve(__dirname, "../dist");
-const mpv = process.env.GWATCH_TEST_MPV;
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
+const mpv = process.env.LUMEX_TEST_MPV;
 
 test("native mpv starts on demand, resumes and reports EOF", {
-  skip: !mpv && "Set GWATCH_TEST_MPV to run against a native mpv binary", timeout: 15000,
+  skip: !mpv && "Set LUMEX_TEST_MPV to run against a native mpv binary", timeout: 15000,
 }, async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwatch-native-player-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-native-player-"));
   const wavPath = path.join(root, "silence.wav");
   const samples = 90 * 8000;
   const wav = Buffer.alloc(44 + samples * 2);
@@ -61,7 +61,7 @@ test("native mpv starts on demand, resumes and reports EOF", {
     await Promise.all(processes.map(({ proc }) => proc.exitCode !== null || proc.signalCode !== null
       ? Promise.resolve() : new Promise((resolve) => proc.once("exit", resolve))));
     const resolved = path.resolve(root);
-    if (path.dirname(resolved) !== path.resolve(os.tmpdir()) || !path.basename(resolved).startsWith("gwatch-native-player-")) {
+    if (path.dirname(resolved) !== path.resolve(os.tmpdir()) || !path.basename(resolved).startsWith("lumex-native-player-")) {
       throw new Error("Refusing cleanup outside native test directory");
     }
     fs.rmSync(resolved, { recursive: true, force: true });

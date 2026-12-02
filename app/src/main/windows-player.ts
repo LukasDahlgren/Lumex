@@ -11,9 +11,9 @@ export function usesWindowsPlayerSandbox(): boolean {
 }
 
 export function launchWindowsPlayer(bin: string, args: string[], controls: string) {
-  const plugin = windowsMediaBinaryPath("GWatchMpvStream.dll");
+  const plugin = windowsMediaBinaryPath("LumexMpvStream.dll");
   if (!fs.existsSync(plugin) || !fs.existsSync(windowsSandboxLauncherPath())) {
-    throw new Error("The Windows player sandbox is missing. Build or reinstall GWatch.");
+    throw new Error("The Windows player sandbox is missing. Build or reinstall Lumex.");
   }
   const sandbox = prepareWindowsMediaSandbox(bin, args);
   let proc: ChildProcess;

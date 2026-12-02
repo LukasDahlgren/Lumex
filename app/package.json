@@ -1,8 +1,8 @@
 {
-  "name": "gwatch",
-  "productName": "GWatch",
+  "name": "lumex",
+  "productName": "Lumex",
   "version": "1.0.25",
-  "description": "Zero-disk encrypted Google Drive movie library & streaming desktop app",
+  "description": "Private, single-user encrypted cloud video library & sandboxed streaming desktop app",
   "main": "dist/main/index.js",
   "private": true,
   "author": "Lukas Dahlgren",
