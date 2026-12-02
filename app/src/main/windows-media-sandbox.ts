@@ -20,6 +20,7 @@ export function prepareWindowsMediaSandbox(tool: string, args: string[]) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-probe-"));
   return {
     command,
+    workspace,
     args: [String(process.pid), workspace, executable, ...args],
     env: createSanitizedEnv({ homeDir: path.join(workspace, "tmp"), tmpDir: path.join(workspace, "tmp") }),
     cleanup: () => {

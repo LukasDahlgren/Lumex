@@ -2,7 +2,6 @@ import { assertVideoFilename } from "./media-safety";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
@@ -12,11 +11,13 @@ import { createRcloneEnv, findFfmpeg, findFreePort, getDataDir, getResolvedBins,
 import { ensureStreamServer, fetchRcStats, getStreamPid, markStreamDirty, normalizeSourceRemote, statSourceRemoteFile, verifyRemoteFile } from "./rclone";
 import { migrateMetaCachePath, renameLibraryItem, renameOverridePath, setMetaEntry, upsertLibraryItem } from "./store";
 import { parseFfprobeData, runFfprobe, scheduleProbe } from "./media";
+import { generateSpriteSheet, uploadSpriteSheet } from "./sprites";
 import { renamePlayback } from "./cloud-sync";
 import { renameActivePlayback } from "./player";
 import { resolveIconPath } from "./tray";
 import { openUrlForRamPipe } from "./url-pipe";
 import { remuxToStaging } from "./remux";
+import { MAX_TRANSFER_WORKERS } from "./remux-resources";
 import { createSandboxTempDir } from "./sandbox";
 import { diagnosticLog } from "./diagnostic-log";
 import { setTransferProcessPaused } from "./transfer-process";
@@ -61,6 +62,7 @@ type QueueItem =
       filename: string;
       dest: string;
       cookie: string;
+      deepClean?: boolean;
     }
   | {
       kind: "upload";
@@ -69,6 +71,7 @@ type QueueItem =
       filename: string;
       dest: string;
       move: boolean;
+      deepClean?: boolean;
     }
   | {
       kind: "import-cloud";
@@ -78,6 +81,7 @@ type QueueItem =
       filename: string;
       dest: string;
       removeSource: boolean;
+      deepClean?: boolean;
     }
   | {
       kind: "clean";
@@ -121,10 +125,6 @@ const pausedSources = new Map<string, { wait: Promise<void>; resume: () => void 
 const jobQueue: QueueItem[] = [];
 let activeWorkers = 0;
 let jobsChangeListener: ((activeCount: number) => void) | null = null;
-
-function getMaxConcurrentTransfers(): number {
-  return Number.POSITIVE_INFINITY;
-}
 
 const extProcCache = new Map<number, { cmdline: string; startedAt: number | null }>();
 let extScanTs = 0;
@@ -214,6 +214,7 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
   const filename = String(req.filename || "").trim();
   const dest = cleanSubdir(req.dest);
   const cookie = String(req.cookie || "").trim();
+  const deepClean = Boolean(req.deepClean);
 
   const jobId = crypto.randomBytes(4).toString("hex");
   const baseRemote = dest ? `${REMOTE}${dest}/` : REMOTE;
@@ -235,6 +236,7 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
     filename,
     dest,
     cookie,
+    deepClean,
   });
 
   notifyJobsChanged();
@@ -248,6 +250,7 @@ export function enqueueImportCloudJobs(req: ImportCloudRequest): string[] {
   const rawPaths = Array.isArray(req.paths) ? req.paths : [];
   const dest = cleanSubdir(req.dest);
   const removeSource = Boolean(req.removeSource);
+  const deepClean = Boolean(req.deepClean);
   const baseRemote = dest ? `${REMOTE}${dest}/` : REMOTE;
   const jobIds: string[] = [];
 
@@ -274,6 +277,7 @@ export function enqueueImportCloudJobs(req: ImportCloudRequest): string[] {
       filename,
       dest,
       removeSource,
+      deepClean,
     });
     jobIds.push(jobId);
   }
@@ -289,6 +293,7 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
   const rawPaths = Array.isArray(req.paths) ? req.paths : [];
   const dest = cleanSubdir(req.dest);
   const move = Boolean(req.move);
+  const deepClean = Boolean(req.deepClean);
   const baseRemote = dest ? `${REMOTE}${dest}/` : REMOTE;
   const jobIds: string[] = [];
 
@@ -324,6 +329,7 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
       filename,
       dest,
       move,
+      deepClean,
     });
     jobIds.push(jobId);
   }
@@ -368,8 +374,7 @@ export function triggerJobQueue(): void {
 }
 
 function drainQueue(): void {
-  const limit = getMaxConcurrentTransfers();
-  while (activeWorkers < limit && jobQueue.length > 0) {
+  while (activeWorkers < MAX_TRANSFER_WORKERS && jobQueue.length > 0) {
     const item = jobQueue.shift();
     if (!item) continue;
     const job = jobs.get(item.jobId);
@@ -469,31 +474,16 @@ async function streamRemuxToStage(
   input: Parameters<typeof remuxToStaging>[0],
   stage: string,
   signal: AbortSignal,
-  expectedBytes?: number,
+  deepClean = false,
 ): Promise<void> {
-  const resolvedExpectedBytes = expectedBytes ?? ("contentLength" in input ? input.contentLength : undefined);
-  if (resolvedExpectedBytes && Number.isFinite(resolvedExpectedBytes) && resolvedExpectedBytes > 0) {
-    const headroom = 256 * 1024 * 1024;
-    try {
-      const fsStats = await fs.promises.statfs(os.tmpdir());
-      const available = Number(fsStats.bavail) * Number(fsStats.bsize);
-      if (Number.isFinite(available) && available < resolvedExpectedBytes + headroom) {
-        const needGb = ((resolvedExpectedBytes + headroom) / (1024 ** 3)).toFixed(1);
-        const availGb = (available / (1024 ** 3)).toFixed(1);
-        throw new Error(`Not enough free disk space in temp folder to remux this movie (need ~${needGb} GB, ${availGb} GB available).`);
-      }
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith("Not enough free disk space")) throw error;
-    }
-  }
-
   const stageDir = createSandboxTempDir("lumex-remux-");
   const localStagePath = path.join(stageDir, "staged.mkv");
   try {
-    job.log = "Remuxing clean copy locally...";
+    job.log = deepClean ? "Deep-cleaning (re-encoding) copy locally..." : "Remuxing clean copy locally...";
     await remuxToStaging(input, localStagePath, {
       ffmpegBin, ffprobeBin,
       signal,
+      deepClean,
       sourceOptions: {
         waitWhilePaused: () => pausedSources.get(jobId)?.wait,
         onSample: (sample) => { if (job.status === "running") job.sourceStats = sample; },
@@ -710,18 +700,22 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
       throw new Error(`Could not read movie from cloud storage (HTTP ${response.status}).`);
     }
     const rawLen = response.headers.get("content-length");
-    const contentLength = rawLen && /^\d+$/.test(rawLen) ? Number(rawLen) : original.info.Size;
+    const headerLength = rawLen && /^\d+$/.test(rawLen) ? Number(rawLen) : undefined;
+    if (headerLength !== undefined && headerLength !== original.info.Size) {
+      void response.body.cancel().catch(() => {});
+      throw new Error("Movie size changed before remuxing.");
+    }
     input = {
       filename: fileName,
       body: response.body,
-      contentLength: Number.isSafeInteger(contentLength) && contentLength > 0 ? contentLength : undefined,
+      contentLength: original.info.Size,
     };
 
     const swapId = crypto.randomUUID();
     const stage = `${prefix}.lumex-clean-${swapId}.stage.mkv`;
     stagedPath = stage;
     job.log = "Remuxing and uploading clean copy...";
-    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, original.info.Size);
+    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal);
 
     job.log = "Verifying clean copy in cloud storage...";
     const staged = (await verifyRemoteFile(stage)).info;
@@ -871,10 +865,12 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     if (existing.status === "ok") throw new Error("A movie with this name already exists in cloud storage.");
     if (existing.status !== "missing") throw new Error(existing.error || "Could not check the upload destination.");
 
-    job.log = "Remuxing and uploading to cloud storage...";
+    job.log = item.deepClean
+      ? "Deep-cleaning (re-encoding) and uploading to cloud storage..."
+      : "Remuxing and uploading to cloud storage...";
     const stage = `${prefix}.lumex-ingest-${crypto.randomUUID()}.partial`;
     stagedPath = stage;
-    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, localStat?.size ?? sourceCloudStat?.Size);
+    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, Boolean(item.deepClean));
 
     if (fileHandle) {
       const afterRemux = await fileHandle.stat();
@@ -911,9 +907,16 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
 
     const file = upsertLibraryItem(target, { size: published.Size, modTime: published.ModTime, mimeType: published.MimeType });
     const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
-    setMetaEntry(cacheKey, { sanitized: { version: 1, mode: "remux", cleanedAt: utcNowIso() } });
+    setMetaEntry(cacheKey, { sanitized: { version: 1, mode: item.deepClean ? "reencode" : "remux", cleanedAt: utcNowIso() } });
     markStreamDirty(target);
     scheduleProbe(cacheKey, target);
+
+    if (item.kind === "upload") {
+      void generateSpriteSheet(item.localPath, target).then((jpgPath) => {
+        if (jpgPath) return uploadSpriteSheet(jpgPath, target);
+        return false;
+      });
+    }
 
     if (item.kind === "upload" && item.move && localStat && isSameLocalFile(item.localPath, localStat)) {
       try { fs.unlinkSync(item.localPath); } catch { /* The published movie remains available. */ }

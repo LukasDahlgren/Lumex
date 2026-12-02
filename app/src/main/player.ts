@@ -1,4 +1,5 @@
 import { MPV_SAFETY_ARGS } from "./media-safety";
+import { ensureLocalSpriteBgra } from "./sprites";
 import { diagnosticLog } from "./diagnostic-log";
 import { tracePlayback } from "./playback-trace";
 import { spawn, ChildProcess } from "child_process";
@@ -322,8 +323,10 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const assetRoot = path.basename(appDir) === "app.asar" ? `${appDir}.unpacked` : appDir;
     const controls = path.join(assetRoot, "assets", "lumex-controls.lua");
     const hasControls = !native && supportsIpc && fs.existsSync(controls);
+    const spriteBgra = hasControls && relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null;
+    const spriteArgs = spriteBgra ? [`--script-opts=lumex_sprite=${spriteBgra}`] : [];
     const controlsArgs = hasControls
-      ? ["--osc=no", "--osd-bar=no", ...(windows ? [] : [`--script=${controls}`]), ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [])]
+      ? ["--osc=no", "--osd-bar=no", ...spriteArgs, ...(windows ? [] : [`--script=${controls}`]), ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [])]
       : [];
     const titleArgs = title ? [`--force-media-title=${title}`] : [];
     // Never expose loopback stream bearer tokens in external mpv process argv; send via IPC once ready.

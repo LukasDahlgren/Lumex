@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import { Duplex } from "node:stream";
 import { diagnosticLog, scrubDiagnosticText } from "./diagnostic-log";
 import { MpvInheritedIpc } from "./mpv-inherited-ipc";
@@ -16,9 +17,20 @@ export function launchWindowsPlayer(bin: string, args: string[], controls: strin
     throw new Error("The Windows player sandbox is missing. Build or reinstall Lumex.");
   }
   const sandbox = prepareWindowsMediaSandbox(bin, args);
+  const sandboxedArgs = sandbox.args.map((arg) => {
+    if (!arg.startsWith("--script-opts=lumex_sprite=")) return arg;
+    const src = arg.slice("--script-opts=lumex_sprite=".length);
+    const dst = path.join(sandbox.workspace, "sprite.bgra");
+    try {
+      fs.copyFileSync(src, dst);
+      return `--script-opts=lumex_sprite=${dst}`;
+    } catch {
+      return arg;
+    }
+  });
   let proc: ChildProcess;
   try {
-    proc = spawn(sandbox.command, ["--player-stream", plugin, controls, ...sandbox.args], {
+    proc = spawn(sandbox.command, ["--player-stream", plugin, controls, ...sandboxedArgs], {
       stdio: ["ignore", "pipe", "pipe", "overlapped", "pipe"],
       env: sandbox.env,
       windowsHide: true,
