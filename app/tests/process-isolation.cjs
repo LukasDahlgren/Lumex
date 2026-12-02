@@ -383,9 +383,19 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
   assert.deepEqual(probe(mp4Output).streams.map((stream) => stream.codec_name), ["h264", "subrip"]);
 
   let cancelled = false;
+  let stallDeadline;
+  t.after(() => clearTimeout(stallDeadline));
   const stalled = new ReadableStream({
-    start(controller) { controller.enqueue(fs.readFileSync(fixture).subarray(0, 4096)); },
-    cancel() { cancelled = true; },
+    start(controller) {
+      controller.enqueue(fs.readFileSync(fixture).subarray(0, 4096));
+      // Real HTTP input has an open socket. Keep this in-memory fixture alive
+      // until the remux timeout, which uses Node's unref'ed AbortSignal timer.
+      stallDeadline = setTimeout(() => controller.error(new Error("Stall fixture was not cancelled")), 5_000);
+    },
+    cancel() {
+      cancelled = true;
+      clearTimeout(stallDeadline);
+    },
   });
   await assert.rejects(remuxToStaging({ body: stalled, filename: "source.mkv" },
     discard(), { ...remuxOptions, timeoutMs: 500 }), { name: "TimeoutError" });
