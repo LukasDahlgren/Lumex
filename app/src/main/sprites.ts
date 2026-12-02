@@ -145,7 +145,7 @@ export async function ensureLocalSpriteBgra(relPath: string): Promise<string | n
     const { stdout } = await execFileAsync(
       ffmpegBin,
       ["-y", "-i", jpgPath, "-vf", `scale=${gridW}:${gridH}`, "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"],
-      { windowsHide: true, timeout: 30_000, encoding: "buffer", maxBuffer: 64 * 1024 * 1024 }
+      { windowsHide: true, timeout: 30_000, encoding: "buffer", maxBuffer: 256 * 1024 * 1024 }
     );
     const gridStride = gridW * 4;
     const tileStride = SPRITE_TILE_W * 4;
