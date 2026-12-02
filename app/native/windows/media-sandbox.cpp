@@ -45,15 +45,30 @@ std::wstring sidString(PSID sid) {
     return result;
 }
 
-std::wstring currentUserSid() {
+struct SecurityIdentity {
+    std::wstring user;
+    std::wstring defaultOwner;
+};
+
+std::vector<BYTE> tokenInfo(HANDLE token, TOKEN_INFORMATION_CLASS type) {
+    DWORD size = 0;
+    GetTokenInformation(token, type, nullptr, 0, &size);
+    if (!size) return {};
+    std::vector<BYTE> buffer(size);
+    if (!GetTokenInformation(token, type, buffer.data(), size, &size)) return {};
+    return buffer;
+}
+
+SecurityIdentity currentIdentity() {
     HANDLE token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return {};
-    DWORD size = 0;
-    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
-    std::vector<BYTE> buffer(size);
-    BOOL ok = GetTokenInformation(token, TokenUser, buffer.data(), size, &size);
+    const auto user = tokenInfo(token, TokenUser);
+    const auto owner = tokenInfo(token, TokenOwner);
     CloseHandle(token);
-    return ok ? sidString(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid) : L"";
+    return {
+        user.empty() ? L"" : sidString(reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid),
+        owner.empty() ? L"" : sidString(reinterpret_cast<const TOKEN_OWNER*>(owner.data())->Owner),
+    };
 }
 
 bool sameAcl(PACL current, PACL desired) {
@@ -69,11 +84,11 @@ bool sameAcl(PACL current, PACL desired) {
     return true;
 }
 
-bool protectPath(const std::wstring& target, const std::wstring& user,
+bool protectPath(const std::wstring& target, const SecurityIdentity& identity,
                  const std::wstring& container, bool directory, bool writable = false) {
     const std::wstring inherit = directory ? L"OICI" : L"";
     std::wstring sddl = L"D:P(A;" + inherit + L";FA;;;SY)(A;" + inherit +
-        L";FA;;;" + user + L")";
+        L";FA;;;" + identity.user + L")";
     if (!container.empty()) sddl += L"(A;" + (writable ? inherit : L"") +
         (writable ? L";GRGWGX;;;" : L";GRGX;;;") + container + L")";
     if (writable) sddl += L"S:(ML;OICI;NW;;;LW)";
@@ -101,7 +116,10 @@ bool protectPath(const std::wstring& target, const std::wstring& user,
             &owner, nullptr, &currentAcl, nullptr, &existing);
         if (error == ERROR_SUCCESS) {
             std::wstring ownerSid = owner ? sidString(owner) : L"";
-            if (ownerSid != user && ownerSid != L"S-1-5-18") error = ERROR_ACCESS_DENIED;
+            // Windows can give a new file the token's default owner, for example
+            // Administrators for an elevated process. Keep ACL grants scoped to the user.
+            if (ownerSid.empty() || (ownerSid != identity.user && ownerSid != identity.defaultOwner &&
+                                     ownerSid != L"S-1-5-18")) error = ERROR_ACCESS_DENIED;
         }
     }
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -147,9 +165,9 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 4 && std::wstring(argv[1]) == L"--protect-private") {
         const std::wstring type = argv[2];
         if (type != L"directory" && type != L"file") return failure(L"path type", ERROR_INVALID_PARAMETER);
-        const std::wstring user = currentUserSid();
-        if (user.empty()) return failure(L"resolve current user");
-        return protectPath(argv[3], user, L"", type == L"directory")
+        const auto identity = currentIdentity();
+        if (identity.user.empty()) return failure(L"resolve current user");
+        return protectPath(argv[3], identity, L"", type == L"directory")
             ? 0 : failure(L"protect private path");
     }
     const bool player = argc > 1 && std::wstring(argv[1]) == L"--player-stream";
@@ -172,15 +190,15 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (FAILED(hr)) return failure(L"create AppContainer profile", hr);
 
-    const std::wstring user = currentUserSid();
+    const auto identity = currentIdentity();
     const std::wstring container = sidString(capabilities.AppContainerSid);
-    if (user.empty() || container.empty()) return failure(L"resolve security identifiers");
+    if (identity.user.empty() || container.empty()) return failure(L"resolve security identifiers");
     const std::wstring workspace = argv[first + 1];
-    if (!protectPath(workspace, user, container, true)) return failure(L"protect workspace");
+    if (!protectPath(workspace, identity, container, true)) return failure(L"protect workspace");
     const std::wstring temporary = workspace + L"\\tmp";
     if (!CreateDirectoryW(temporary.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
         return failure(L"create temporary directory");
-    if (!protectPath(temporary, user, container, true, !remux)) return failure(L"protect temporary directory");
+    if (!protectPath(temporary, identity, container, true, !remux)) return failure(L"protect temporary directory");
     // AppContainer initialization derives TEMP from LOCALAPPDATA, even when TEMP was supplied.
     // Precreate that private hierarchy; all descendants inherit only our scoped writable ACL.
     std::wstring packageTemporary = temporary;
@@ -189,7 +207,7 @@ int wmain(int argc, wchar_t** argv) {
         packageTemporary += part;
         if (!CreateDirectoryW(packageTemporary.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
             return failure(L"create AppContainer temporary directory");
-        if (!protectPath(packageTemporary, user, container, true, !remux))
+        if (!protectPath(packageTemporary, identity, container, true, !remux))
             return failure(L"protect AppContainer temporary directory");
     }
     for (const auto name : {L"TEMP", L"TMP", L"APPDATA", L"LOCALAPPDATA", L"USERPROFILE"}) {
@@ -198,15 +216,15 @@ int wmain(int argc, wchar_t** argv) {
     // Stage only the trusted executable. Media arrives through a read-only inherited handle.
     const std::wstring executable = workspace + L"\\media-tool.exe";
     if (!CopyFileW(argv[first + 2], executable.c_str(), TRUE)) return failure(L"stage executable");
-    if (!protectPath(executable, user, container, false)) return failure(L"protect executable");
+    if (!protectPath(executable, identity, container, false)) return failure(L"protect executable");
     const std::wstring plugin = workspace + L"\\GWatchMpvStream.dll";
     const std::wstring controls = workspace + L"\\gwatch-controls.lua";
     const bool hasControls = player && *argv[3];
     if (player) {
-        if (!CopyFileW(argv[2], plugin.c_str(), TRUE) || !protectPath(plugin, user, container, false))
+        if (!CopyFileW(argv[2], plugin.c_str(), TRUE) || !protectPath(plugin, identity, container, false))
             return failure(L"stage mpv stream plugin");
         if (hasControls &&
-            (!CopyFileW(argv[3], controls.c_str(), TRUE) || !protectPath(controls, user, container, false)))
+            (!CopyFileW(argv[3], controls.c_str(), TRUE) || !protectPath(controls, identity, container, false)))
             return failure(L"stage mpv controls");
     }
 

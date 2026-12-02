@@ -5,12 +5,18 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      verify_windows_only:
+        description: Run Windows sandbox checks and package without publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   create-release:
+    if: ${{ !inputs.verify_windows_only }}
     name: Prepare GitHub Release
     runs-on: ubuntu-latest
     steps:
@@ -29,15 +35,12 @@ jobs:
   build:
     name: Build (${{ matrix.os }})
     needs: create-release
+    if: ${{ !cancelled() && (inputs.verify_windows_only || needs.create-release.result == 'success') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            platform_flag: --win
-          - os: macos-latest
-            platform_flag: --mac --arm64
+        os: ${{ fromJSON(inputs.verify_windows_only && '["windows-latest"]' || '["windows-latest","macos-latest"]') }}
 
     steps:
       - name: Checkout repository
@@ -78,11 +81,36 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $player
           $env:GWATCH_TEST_MPV = (Get-ChildItem -LiteralPath $player -Filter 'mpv.exe' -Recurse | Select-Object -First 1).FullName
           if (!$env:GWATCH_TEST_MPV) { throw 'Windows mpv test binary is missing' }
+
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2-essentials_build.zip'
+          $tools = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2'
+          Invoke-WebRequest 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip' -OutFile $archive
+          $expected = 'db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Windows FFmpeg test archive failed SHA-256 verification'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $tools
+          $bin = Join-Path $tools 'ffmpeg-8.1.2-essentials_build/bin'
+          $env:GWATCH_TEST_FFPROBE = Join-Path $bin 'ffprobe.exe'
+          $env:GWATCH_TEST_FFMPEG = Join-Path $bin 'ffmpeg.exe'
+          foreach ($binary in @($env:GWATCH_TEST_FFPROBE, $env:GWATCH_TEST_FFMPEG)) {
+            if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Windows test binary is missing: $binary" }
+          }
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          Write-Host "Windows fixture owner is the runner user: $($identity.Owner -eq $identity.User)"
           npm run test:win-sandbox
 
+      - name: Package Windows without publishing
+        if: inputs.verify_windows_only
+        working-directory: app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npx electron-builder --win --publish never
+
       - name: Package and publish to GitHub Releases
+        if: ${{ !inputs.verify_windows_only }}
         working-directory: app
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npx electron-builder ${{ matrix.platform_flag }} --publish always
+        run: npx electron-builder ${{ runner.os == 'Windows' && '--win' || '--mac --arm64' }} --publish always
