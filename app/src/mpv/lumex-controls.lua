@@ -778,6 +778,7 @@ local function render()
                 h = th,
                 stride = tw * 4
             })
+            mp.osd_message(string.format("sprite %d @ %d,%d ok=%s", idx, ox, oy, tostring(ok)), 1)
             if not ok then
                 mp.osd_message("overlay-add err: " .. tostring(err), 3)
             end
