@@ -56,3 +56,7 @@ Thumbs.db
 desktop.ini
 app/release-native/
 /.lumex-clean-recovery/
+
+# Internal development docs (kept local only)
+docs/security-roadmap.md
+docs/design/
