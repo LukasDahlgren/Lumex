@@ -757,13 +757,20 @@ local function render()
     button(layout.subtitles, "subtitles")
     slider(layout.seek, fraction, seekable, seek_style)
     local sprite_path = mp.get_opt("lumex_sprite")
-    if sprite_path and sprite_path ~= "" and seekable and x >= layout.seek.x and x <= layout.seek.x + layout.seek.w and y >= layout.seek.y and y <= layout.seek.y + layout.seek.h then
-        local hover_frac = slider_fraction(layout.seek, x)
-        local idx = math.min(199, math.max(0, math.floor(hover_frac * 200)))
-        local tw, th = 160, 90
-        local ox = math.floor(math.max(8, math.min(width * scale - tw - 8, mouse_x - tw / 2)))
-        local oy = math.floor(math.max(8, layout.seek.y * scale - th - 12))
-        mp.commandv("overlay-add", "1", tostring(ox), tostring(oy), sprite_path, string.format("%d", idx * tw * th * 4), "bgra", tostring(tw), tostring(th), tostring(tw * 4))
+    if seekable and x >= layout.seek.x and x <= layout.seek.x + layout.seek.w and y >= layout.seek.y and y <= layout.seek.y + layout.seek.h then
+        if not sprite_path or sprite_path == "" then
+            mp.osd_message("no lumex_sprite", 2)
+        else
+            local hover_frac = slider_fraction(layout.seek, x)
+            local idx = math.min(199, math.max(0, math.floor(hover_frac * 200)))
+            local tw, th = 160, 90
+            local ox = math.floor(math.max(8, math.min(width * scale - tw - 8, mouse_x - tw / 2)))
+            local oy = math.floor(math.max(8, layout.seek.y * scale - th - 12))
+            local ok, err = mp.commandv("overlay-add", "1", tostring(ox), tostring(oy), sprite_path, string.format("%d", idx * tw * th * 4), "bgra", tostring(tw), tostring(th), tostring(tw * 4))
+            if not ok then
+                mp.osd_message("overlay-add err: " .. tostring(err), 3)
+            end
+        end
     else
         mp.commandv("overlay-remove", "1")
     end
