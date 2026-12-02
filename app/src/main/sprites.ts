@@ -12,8 +12,8 @@ const execFileAsync = promisify(execFile);
 export const SPRITE_COUNT = 200;
 export const SPRITE_COLS = 20;
 export const SPRITE_ROWS = 10;
-export const SPRITE_TILE_W = 320;
-export const SPRITE_TILE_H = 180;
+export const SPRITE_TILE_W = 480;
+export const SPRITE_TILE_H = 270;
 export const SPRITE_FRAME_BYTES = SPRITE_TILE_W * SPRITE_TILE_H * 4;
 
 const SPRITE_REMOTE_DIR = ".lumex-sprites";
@@ -66,11 +66,11 @@ export async function generateSpriteSheet(localVideoPath: string, relPath: strin
     const outPath = getLocalSpriteJpgPath(relPath);
     const tmpPath = `${outPath}.tmp.${crypto.randomUUID()}.jpg`;
     const fps = (SPRITE_COUNT / duration).toFixed(6);
-    const vf = `fps=${fps},scale=${SPRITE_TILE_W}:${SPRITE_TILE_H}:force_original_aspect_ratio=decrease,pad=${SPRITE_TILE_W}:${SPRITE_TILE_H}:(ow-iw)/2:(oh-ih)/2,tile=${SPRITE_COLS}x${SPRITE_ROWS}`;
+    const vf = `fps=${fps},scale=${SPRITE_TILE_W}:${SPRITE_TILE_H}:flags=lanczos:force_original_aspect_ratio=decrease,pad=${SPRITE_TILE_W}:${SPRITE_TILE_H}:(ow-iw)/2:(oh-ih)/2,tile=${SPRITE_COLS}x${SPRITE_ROWS}`;
 
     await execFileAsync(
       ffmpegBin,
-      ["-y", "-i", localVideoPath, "-vf", vf, "-frames:v", "1", "-q:v", "3", tmpPath],
+      ["-y", "-i", localVideoPath, "-vf", vf, "-frames:v", "1", "-q:v", "2", tmpPath],
       { windowsHide: true, timeout: 120_000 }
     );
 
@@ -140,18 +140,20 @@ export async function ensureLocalSpriteBgra(relPath: string): Promise<string | n
   if (!ffmpegBin) return null;
 
   try {
+    const gridW = SPRITE_COLS * SPRITE_TILE_W;
+    const gridH = SPRITE_ROWS * SPRITE_TILE_H;
     const { stdout } = await execFileAsync(
       ffmpegBin,
-      ["-y", "-i", jpgPath, "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"],
-      { windowsHide: true, timeout: 30_000, encoding: "buffer", maxBuffer: 32 * 1024 * 1024 }
+      ["-y", "-i", jpgPath, "-vf", `scale=${gridW}:${gridH}`, "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"],
+      { windowsHide: true, timeout: 30_000, encoding: "buffer", maxBuffer: 64 * 1024 * 1024 }
     );
-    const gridStride = SPRITE_COLS * SPRITE_TILE_W * 4;
+    const gridStride = gridW * 4;
     const tileStride = SPRITE_TILE_W * 4;
-    const expectedGridBytes = SPRITE_ROWS * SPRITE_TILE_H * gridStride;
+    const expectedGridBytes = gridH * gridStride;
     if (stdout.length < expectedGridBytes) return null;
 
     const outBuf = Buffer.allocUnsafe(SPRITE_COUNT * SPRITE_FRAME_BYTES);
-    const cornerRadius = 5;
+    const cornerRadius = 10;
     for (let i = 0; i < SPRITE_COUNT; i++) {
       const col = i % SPRITE_COLS;
       const row = Math.floor(i / SPRITE_COLS);

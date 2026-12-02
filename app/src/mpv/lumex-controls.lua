@@ -119,10 +119,12 @@ local function set_area(name, box)
     mp.enable_key_bindings(name)
 end
 
-local function path(x, y, color, drawing, alpha)
+local function path(x, y, color, drawing, alpha, scale_pct)
+    local sc = scale_pct and math.abs(scale_pct - 100) > 0.05
+        and string.format("\\fscx%.2f\\fscy%.2f", scale_pct, scale_pct) or ""
     frame[#frame + 1] = string.format(
-        "{\\an7\\pos(%.2f,%.2f)\\bord0\\shad0\\1c&H%s&%s\\p1}%s",
-        x, y, color, alpha and string.format("\\1a&H%02X&", alpha) or "", drawing)
+        "{\\an7\\pos(%.2f,%.2f)\\bord0\\shad0\\1c&H%s&%s%s\\p1}%s",
+        x, y, color, alpha and string.format("\\1a&H%02X&", alpha) or "", sc, drawing)
 end
 
 local function draw_controls(amount)
@@ -210,7 +212,7 @@ local function update_fade(target, w, h)
     fade_timer:resume()
 end
 
-local function fill(box, color, radius)
+local function fill(box, color, radius, alpha)
     if box.w <= 0 or box.h <= 0 then return end
     if radius then
         local w, h = box.w, box.h
@@ -222,11 +224,63 @@ local function fill(box, color, radius)
             .. " b %.2f %.2f 0 %.2f 0 %.2f l 0 %.2f b 0 %.2f %.2f 0 %.2f 0",
             r, w-r, w-r+c, w, r-c, w, r, w, h-r,
             w, h-r+c, w-r+c, h, w-r, h, r, h,
-            r-c, h, h-r+c, h-r, r, r-c, r-c, r))
+            r-c, h, h-r+c, h-r, r, r-c, r-c, r), alpha)
         return
     end
     path(box.x, box.y, color, string.format("m 0 0 l %.2f 0 %.2f %.2f 0 %.2f",
-        box.w, box.w, box.h, box.h))
+        box.w, box.w, box.h, box.h), alpha)
+end
+
+-- Fluid spring animation engine (runs at 60fps only while values are in motion).
+local anim_states = {}
+local anim_tick = 0
+local anim_active = false
+local anim_timer
+local picker_shown = nil
+
+local function get_spring(key, init)
+    local s = anim_states[key]
+    if not s then
+        s = { val = init or 0, vel = 0 }
+        anim_states[key] = s
+    end
+    return s
+end
+
+local function set_spring(key, val)
+    local s = get_spring(key, val)
+    s.val = val
+    s.vel = 0
+end
+
+local function step_spring(key, target, stiffness, damping, dt, init)
+    local s = get_spring(key, init ~= nil and init or target)
+    if dt > 0 then
+        local accel = (target - s.val) * stiffness - s.vel * damping
+        s.vel = s.vel + accel * dt
+        s.val = s.val + s.vel * dt
+    end
+    if math.abs(target - s.val) < 0.0015 and math.abs(s.vel) < 0.004 then
+        s.val = target
+        s.vel = 0
+        return s.val, false
+    end
+    return s.val, true
+end
+
+local function wake_anim()
+    if anim_timer and not anim_active then
+        anim_active = true
+        anim_tick = mp.get_time()
+        anim_timer:resume()
+    end
+end
+
+local function reset_animations()
+    anim_states = {}
+    picker_shown = nil
+    anim_active = false
+    if anim_timer then anim_timer:kill() end
 end
 
 local function label(x, y, align, value, size, style)
@@ -278,27 +332,33 @@ local icons = {
         .. " m 13.88 2.88 b 14.7 2.06 15.94 3.3 15.12 4.12 l 4.12 15.12 b 3.3 15.94 2.06 14.7 2.88 13.88",
 }
 
-local function button(box, icon)
-    local icon_x = box.x + (box.w - 18) / 2
-    local icon_y = box.y + (box.h - 18) / 2
+local function button(box, icon, btn_scale)
+    local s = btn_scale or 1
+    local cx, cy = box.x + box.w / 2, box.y + box.h / 2
+    local icon_x = cx - 9 * s
+    local icon_y = cy - 9 * s
+    local pct = s * 100
     if icon == "mute" then
-        path(icon_x, icon_y, "F3F3F3", icons.speaker)
+        path(icon_x, icon_y, "F3F3F3", icons.speaker, nil, pct)
     end
-    path(icon_x, icon_y, "F3F3F3", icons[icon])
+    path(icon_x, icon_y, "F3F3F3", icons[icon], nil, pct)
 end
 
-local function volume_button(box, muted, fraction)
+local function volume_button(box, muted, fraction, btn_scale)
     if muted then
-        button(box, "mute")
+        button(box, "mute", btn_scale)
         return
     end
-    local icon_x = box.x + (box.w - 22) / 2
-    local icon_y = box.y + (box.h - 18) / 2
-    path(icon_x, icon_y, "F3F3F3", icons.speaker)
+    local s = btn_scale or 1
+    local cx, cy = box.x + box.w / 2, box.y + box.h / 2
+    local icon_x = cx - 11 * s
+    local icon_y = cy - 9 * s
+    local pct = s * 100
+    path(icon_x, icon_y, "F3F3F3", icons.speaker, nil, pct)
     local thresholds = { 0, 1 / 3, 2 / 3 }
     for i, wave in ipairs(icons.sound_waves) do
         local color = fraction > thresholds[i] and "F3F3F3" or "626262"
-        path(icon_x, icon_y, color, wave)
+        path(icon_x, icon_y, color, wave, nil, pct)
     end
 end
 
@@ -310,26 +370,46 @@ local function clock(seconds)
     return string.format("%d:%02d", math.floor(s / 60), s % 60)
 end
 
-local function transport_icon(box, icon)
+local function transport_icon(box, icon, btn_scale)
+    local s = btn_scale or 1
     local skip = icon == "back" or icon == "forward"
     local size = skip and 24 or 36
     local cx, cy = box.x + box.w / 2, box.y + box.h / 2
-    path(cx - size / 2, cy - size / 2, "F3F3F3", icons[icon])
-    if skip then label(cx, cy + 1, 5, "10", 11, "\\b1") end
+    local pct = s * 100
+    path(cx - (size * s) / 2, cy - (size * s) / 2, "F3F3F3", icons[icon], nil, pct)
+    if skip then
+        local sc = math.abs(pct - 100) > 0.05 and string.format("\\fscx%.2f\\fscy%.2f", pct, pct) or ""
+        label(cx, cy + s, 5, "10", 11, "\\b1" .. sc)
+    end
 end
 
-local seek_style = { thickness = 3, track = "858585", played = "DADADA", knob = "EDEDED" }
-local volume_style = { thickness = 4, track = "626262", played = "EDEDED", knob = "FFFFFF" }
+local seek_style = {
+    thickness = 3, hover_thickness = 5.5, drag_thickness = 6.2,
+    knob = 7, hover_knob = 12.5, drag_knob = 14.5,
+    track = "858585", played = "DADADA", knob_color = "EDEDED",
+}
+local volume_style = {
+    thickness = 4, hover_thickness = 5.8, drag_thickness = 6.4,
+    knob = 8, hover_knob = 12.5, drag_knob = 14.5,
+    track = "626262", played = "EDEDED", knob_color = "FFFFFF",
+}
 
-local function slider(box, fraction, enabled, style)
+local function slider(box, fraction, enabled, style, hover_t, drag_t)
+    local ht = hover_t or 0
+    local dt = drag_t or 0
+    local thickness = math.max(1.5, style.thickness
+        + (style.hover_thickness - style.thickness) * ht
+        + (style.drag_thickness - style.hover_thickness) * dt)
     local y = box.y + box.h / 2
-    local progress = box.w * fraction
-    local radius = style.thickness / 2
-    fill(rect(box.x, y - radius, box.w, style.thickness), style.track, radius)
-    fill(rect(box.x, y - radius, progress, style.thickness), style.played, radius)
+    local progress = box.w * clamp(fraction, 0, 1)
+    local radius = thickness / 2
+    fill(rect(box.x, y - radius, box.w, thickness), style.track, radius)
+    fill(rect(box.x, y - radius, progress, thickness), style.played, radius)
     if enabled then
-        local knob = style.thickness + 4
-        fill(rect(box.x + progress - knob / 2, y - knob / 2, knob, knob), style.knob, knob / 2)
+        local knob = math.max(3, style.knob
+            + (style.hover_knob - style.knob) * ht
+            + (style.drag_knob - style.hover_knob) * dt)
+        fill(rect(box.x + progress - knob / 2, y - knob / 2, knob, knob), style.knob_color, knob / 2)
     end
 end
 
@@ -484,9 +564,26 @@ local function fit_label(value, width, size)
     return value, #value
 end
 
-local function draw_picker(x, y, viewport_width)
-    if not picker then return end
-    local subtitles = picker == "subtitles"
+local function draw_picker(x, y, viewport_width, dt)
+    if picker then
+        if picker_shown ~= picker then
+            picker_shown = picker
+            set_spring("picker", 0)
+        end
+    end
+    local p_target = picker and 1 or 0
+    local p_stiff = picker and 340 or 440
+    local p_damp = picker and 22 or 34
+    local p_t, p_anim = step_spring("picker", p_target, p_stiff, p_damp, dt, 0)
+    if not picker and p_t <= 0.01 then
+        picker_shown = nil
+        set_spring("picker", 0)
+        return false
+    end
+    if not picker_shown then return false end
+
+    local active_picker = picker_shown
+    local subtitles = active_picker == "subtitles"
     local property = subtitles and "sid" or "aid"
     local selected = mp.get_property_number(property)
     local items
@@ -522,7 +619,7 @@ local function draw_picker(x, y, viewport_width)
     local count = math.min(#items, 6)
     layout.picker_max_offset = #items - count
     picker_offset = math.max(0, math.min(picker_offset, layout.picker_max_offset))
-    local anchor = layout[picker]
+    local anchor = layout[active_picker]
     local width, row_height = 220, 28
     if not subtitles then
         width, row_height = math.min(280, math.max(220, math.floor(viewport_width / 3.5))), 38
@@ -530,57 +627,113 @@ local function draw_picker(x, y, viewport_width)
     local height = 35 + count * row_height + (subtitles and 66 or 0)
     local left = math.max(5, math.min(viewport_width - width - 5, anchor.x + (anchor.w - width) / 2))
     local panel = rect(left, anchor.y - height - 5, width, height)
-    layout.picker_panel = panel
-    layout.picker_rows = {}
-    layout.picker_items = items
-    layout.subtitle_adjustments = {}
+    if picker then
+        layout.picker_panel = panel
+        layout.picker_rows = {}
+        layout.picker_items = items
+        layout.subtitle_adjustments = {}
+    end
+
+    -- Apple-like popover growth anchored at the trigger button's center-top.
+    local origin_x = anchor.x + anchor.w / 2
+    local origin_y = anchor.y
+    local p_scale = math.max(0.05, 0.22 + 0.78 * p_t)
+    local p_opacity = clamp(p_t * 1.45, 0, 1)
+    local p_alpha = p_opacity < 0.995 and math.floor(255 * (1 - p_opacity) + 0.5) or nil
+    local p_alpha_tag = p_alpha and string.format("\\alpha&H%02X&", p_alpha) or ""
+    local p_pct = p_scale * 100
+    local p_scale_tag = math.abs(p_pct - 100) > 0.05
+        and string.format("\\fscx%.2f\\fscy%.2f", p_pct, p_pct) or ""
+
+    local function tbox(b, extra_scale)
+        local sx = origin_x + (b.x - origin_x) * p_scale
+        local sy = origin_y + (b.y - origin_y) * p_scale
+        local sw, sh = b.w * p_scale, b.h * p_scale
+        if extra_scale and math.abs(extra_scale - 1) > 0.002 then
+            local cx, cy = sx + sw / 2, sy + sh / 2
+            sw, sh = sw * extra_scale, sh * extra_scale
+            sx, sy = cx - sw / 2, cy - sh / 2
+        end
+        return rect(sx, sy, sw, sh)
+    end
+    local function tpt(px, py)
+        return origin_x + (px - origin_x) * p_scale, origin_y + (py - origin_y) * p_scale
+    end
+    local function tlabel(lx, ly, align, value, size, style, clip_box, extra_scale)
+        local tx, ty = tpt(lx, ly)
+        local s_tag = p_scale_tag
+        if extra_scale and math.abs(extra_scale - 1) > 0.002 then
+            local ep = p_pct * extra_scale
+            s_tag = string.format("\\fscx%.2f\\fscy%.2f", ep, ep)
+        end
+        local c_tag = ""
+        if clip_box then
+            local cb = tbox(clip_box)
+            c_tag = string.format("\\clip(%d,%d,%d,%d)",
+                math.floor(cb.x), math.floor(cb.y),
+                math.ceil(cb.x + cb.w), math.ceil(cb.y + cb.h))
+        end
+        label(tx, ty, align, value, size, (style or "") .. c_tag .. s_tag .. p_alpha_tag)
+    end
+
     local tooltip
-    fill(panel, "414141", 5)
-    fill(rect(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2), "141414", 4)
-    label(panel.x + 10, panel.y + 16, 4, subtitles and "Subtitles" or "Audio tracks", 14, "\\b1")
+    fill(tbox(panel), "414141", 5 * p_scale, p_alpha)
+    fill(tbox(rect(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2)), "141414", 4 * p_scale, p_alpha)
+    tlabel(panel.x + 10, panel.y + 16, 4, subtitles and "Subtitles" or "Audio tracks", 14, "\\b1")
     if layout.picker_max_offset > 0 then
         local range = string.format("%d–%d / %d", picker_offset + 1, picker_offset + count, #items)
-        label(panel.x + panel.w - 10, panel.y + 16, 6, range, 11, "\\1c&HA8A8A8&")
+        tlabel(panel.x + panel.w - 10, panel.y + 16, 6, range, 11, "\\1c&HA8A8A8&")
     end
     for index = 1, count do
         local item = items[picker_offset + index]
         local is_selected = item.id ~= nil and (item.id == selected or (item.id == "no" and not selected))
         local row = rect(panel.x + 5, panel.y + 30 + (index - 1) * row_height, panel.w - 10, row_height - 1)
-        layout.picker_rows[index] = { box = row, item = item, property = property }
-        local focused = item.id and (picker_focus == picker_offset + index
+        if picker then
+            layout.picker_rows[index] = { box = row, item = item, property = property }
+        end
+        local focused = picker and item.id and (picker_focus == picker_offset + index
             or (not picker_focus and hit(row, x, y)))
         if focused then tooltip = item.original end
         if is_selected or focused then
-            fill(row, is_selected and "202020" or "1A1A1A", 3)
+            fill(tbox(row), is_selected and "202020" or "1A1A1A", 3 * p_scale, p_alpha)
         end
-        local clip = string.format("\\clip(%d,%d,%d,%d)", row.x + 8, row.y, row.x + row.w - 23, row.y + row.h)
+        local clip_box = rect(row.x + 8, row.y, row.w - 31, row.h)
         local name = item.title
         if not subtitles then name = fit_label(name, row.w - 31, 13) end
         local center = row.y + row.h / 2
-        label(row.x + 8, item.details and center - 7 or center, 4, escape_label(name), 13, clip)
+        tlabel(row.x + 8, item.details and center - 7 or center, 4, escape_label(name), 13, nil, clip_box)
         if item.details then
             local details = fit_label(item.details, row.w - 31, 11)
-            label(row.x + 8, center + 8, 4, escape_label(details), 11, clip .. "\\1c&HBEBEBE&")
+            tlabel(row.x + 8, center + 8, 4, escape_label(details), 11, "\\1c&HBEBEBE&", clip_box)
         end
-        if is_selected then label(row.x + row.w - 8, row.y + row.h / 2, 6, "✓", 13) end
+        if is_selected then tlabel(row.x + row.w - 8, row.y + row.h / 2, 6, "✓", 13) end
     end
     if subtitles then
         local row_y = panel.y + 33 + count * row_height
+        local adj_idx = 0
         for index, setting in ipairs({
             { key = "brightness", text = string.format("Brightness %d%%", subtitle_brightness) },
             { key = "size", text = string.format("Size %d%%", math.floor(subtitle_size * 100 + 0.5)) },
         }) do
             local cy = row_y + (index - 1) * 30
-            label(panel.x + 10, cy + 12, 4, setting.text, 13)
+            tlabel(panel.x + 10, cy + 12, 4, setting.text, 13)
             for i, delta in ipairs({ -1, 1 }) do
+                adj_idx = adj_idx + 1
                 local box = rect(panel.x + panel.w - 56 + (i - 1) * 26, cy, 24, 24)
-                fill(box, hit(box, x, y) and "505050" or "303030", 3)
-                label(box.x + 12, box.y + 12, 5, delta < 0 and "−" or "+", 15)
-                layout.subtitle_adjustments[#layout.subtitle_adjustments + 1] = { box = box, key = setting.key, delta = delta }
+                local hovered = picker and hit(box, x, y)
+                local is_pressed = pressed == ("subtitle-adjust-" .. adj_idx)
+                local b_target = is_pressed and 0.84 or (hovered and 1.07 or 1.0)
+                local b_scale, b_anim = step_spring("sub_adj_" .. adj_idx, b_target, is_pressed and 520 or 420, is_pressed and 32 or 18, dt, 1)
+                if b_anim then p_anim = true end
+                fill(tbox(box, b_scale), hovered and "505050" or "303030", 3 * p_scale * b_scale, p_alpha)
+                tlabel(box.x + 12, box.y + 12, 5, delta < 0 and "−" or "+", 15, nil, nil, b_scale)
+                if picker then
+                    layout.subtitle_adjustments[adj_idx] = { box = box, key = setting.key, delta = delta }
+                end
             end
         end
     end
-    if tooltip then
+    if tooltip and p_opacity > 0.9 then
         local lines = {}
         local tooltip_width = math.min(390, viewport_width - 10)
         while tooltip ~= "" and #lines < math.floor((panel.y - 16) / 13) do
@@ -600,6 +753,7 @@ local function draw_picker(x, y, viewport_width)
         fill(rect(box.x + 1, box.y + 1, box.w - 2, box.h - 2), "141414", 4)
         for i, line in ipairs(lines) do label(box.x + 8, box.y + 13 * i - 1, 4, line, 11) end
     end
+    return p_anim
 end
 
 local function display_scale()
@@ -759,18 +913,50 @@ local function render()
         position = duration * fraction
     end
 
+    local now = mp.get_time()
+    local dt = anim_tick > 0 and math.min(now - anim_tick, 0.05) or 0
+    anim_tick = now
+    local any_anim = false
+
+    local function btn_scale(name, allow_with_picker)
+        local box = layout[name]
+        if not box then return 1 end
+        local is_pressed = pressed == name
+        local is_hovered = (allow_with_picker or not picker) and not dragging and hit(box, x, y)
+        local target = is_pressed and 0.84 or (is_hovered and 1.07 or 1.0)
+        local s, active = step_spring("btn_" .. name, target, is_pressed and 520 or 400, is_pressed and 32 or 17, dt, 1)
+        if active then any_anim = true end
+        return s
+    end
+
+    local seek_hovered = seekable and not picker and ((dragging and pressed == "seek") or hit(layout.seek, x, y))
+    local seek_dragging = dragging and pressed == "seek" and seekable
+    local seek_hover_t, a1 = step_spring("seek_hover", seek_hovered and 1 or 0, 340, 24, dt, 0)
+    local seek_drag_t, a2 = step_spring("seek_drag", seek_dragging and 1 or 0, 420, 24, dt, 0)
+    if a1 or a2 then any_anim = true end
+
+    local muted = mp.get_property_bool("mute")
+    local volume = mp.get_property_number("volume", 0)
+    local volume_fraction = 1 - math.sqrt(1 - math.min(1, volume / volume_limit()))
+    local vol_target = muted and 0 or volume_fraction
+    local vol_hovered = not picker and ((dragging and pressed == "volume") or hit(layout.volume, x, y))
+    local vol_dragging = dragging and pressed == "volume"
+    local vol_hover_t, a4 = step_spring("vol_hover", vol_hovered and 1 or 0, 340, 24, dt, 0)
+    local vol_drag_t, a5 = step_spring("vol_drag", vol_dragging and 1 or 0, 420, 24, dt, 0)
+    if a4 or a5 then any_anim = true end
+
     update_fade(1, width, height)
     frame = {}
     local title_clip = string.format("\\b1\\clip(%d,%d,%d,%d)",
         details.x + 14, details.y + 26, layout.audio.x - 8, details.y + 60)
     label(details.x + 14, layout.audio.y + layout.audio.h / 2, 4, title, 23, title_clip)
-    button(layout.audio, "audio")
-    button(layout.subtitles, "subtitles")
-    slider(layout.seek, fraction, seekable, seek_style)
+    button(layout.audio, "audio", btn_scale("audio", true))
+    button(layout.subtitles, "subtitles", btn_scale("subtitles", true))
+    slider(layout.seek, fraction, seekable, seek_style, seek_hover_t, seek_drag_t)
     if sprite_path ~= "" and seekable and x >= layout.seek.x and x <= layout.seek.x + layout.seek.w and y >= layout.seek.y and y <= layout.seek.y + layout.seek.h then
         local hover_frac = slider_fraction(layout.seek, x)
         local idx = math.min(199, math.max(0, math.floor(hover_frac * 200)))
-        local tw, th = 320, 180
+        local tw, th = 480, 270
         local dw = math.floor(170 * scale + 0.5)
         local dh = math.floor(96 * scale + 0.5)
         local ox = math.floor(math.max(8, math.min(width - dw - 8, mouse_x - dw / 2)))
@@ -805,21 +991,25 @@ local function render()
     label(layout.seek.x, details.y + 81, 4, clock(position), 12)
     label(layout.seek.x + layout.seek.w, details.y + 81, 6, duration > 0 and ("-" .. clock(remaining)) or "--:--", 12)
 
-    transport_icon(layout.back, "back")
-    transport_icon(layout.play, mp.get_property_bool("pause") and "play" or "pause")
-    transport_icon(layout.forward, "forward")
+    transport_icon(layout.back, "back", btn_scale("back"))
+    transport_icon(layout.play, mp.get_property_bool("pause") and "play" or "pause", btn_scale("play"))
+    transport_icon(layout.forward, "forward", btn_scale("forward"))
 
-    local muted = mp.get_property_bool("mute")
-    local volume = mp.get_property_number("volume", 0)
-    local volume_fraction = 1 - math.sqrt(1 - math.min(1, volume / volume_limit()))
-    volume_button(layout.mute, muted, volume_fraction)
-    slider(layout.volume, muted and 0 or volume_fraction, true, volume_style)
+    volume_button(layout.mute, muted, volume_fraction, btn_scale("mute"))
+    slider(layout.volume, vol_target, true, volume_style, vol_hover_t, vol_drag_t)
 
     if layout.fullscreen then
-        button(layout.fullscreen, "restore")
-        button(layout.close, "close")
+        button(layout.fullscreen, "restore", btn_scale("fullscreen"))
+        button(layout.close, "close", btn_scale("close"))
     end
-    draw_picker(x, y, w)
+    if draw_picker(x, y, w, dt) then any_anim = true end
+
+    if any_anim then
+        wake_anim()
+    elseif anim_active then
+        anim_active = false
+        if anim_timer then anim_timer:kill() end
+    end
 
     controls_data = table.concat(frame, "\n")
     if overlay.res_x ~= w or overlay.res_y ~= h then
@@ -847,6 +1037,16 @@ local function render()
     end
 end
 
+anim_timer = mp.add_periodic_timer(1 / 60, function()
+    if not visible then
+        anim_active = false
+        anim_timer:kill()
+        return
+    end
+    render()
+end)
+anim_timer:kill()
+
 local function hide()
     mp.set_property("cursor-autohide", "always")
     visible = false
@@ -854,6 +1054,7 @@ local function hide()
     pressed = nil
     picker = nil
     picker_focus = nil
+    reset_animations()
     render()
 end
 
