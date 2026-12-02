@@ -757,7 +757,7 @@ local function render()
     button(layout.subtitles, "subtitles")
     slider(layout.seek, fraction, seekable, seek_style)
     local sprite_path = mp.get_opt("lumex_sprite")
-    if sprite_path and sprite_path ~= "" and seekable and hit_test(layout.seek, x, y) then
+    if sprite_path and sprite_path ~= "" and seekable and x >= layout.seek.x and x <= layout.seek.x + layout.seek.w and y >= layout.seek.y and y <= layout.seek.y + layout.seek.h then
         local hover_frac = slider_fraction(layout.seek, x)
         local idx = math.min(199, math.max(0, math.floor(hover_frac * 200)))
         local tw, th = 160, 90
