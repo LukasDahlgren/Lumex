@@ -66,7 +66,7 @@ export async function generateSpriteSheet(localVideoPath: string, relPath: strin
     const outPath = getLocalSpriteJpgPath(relPath);
     const tmpPath = `${outPath}.tmp.${crypto.randomUUID()}.jpg`;
     const fps = (SPRITE_COUNT / duration).toFixed(6);
-    const vf = `fps=${fps},scale=${SPRITE_TILE_W}:${SPRITE_TILE_H}:flags=lanczos:force_original_aspect_ratio=decrease,pad=${SPRITE_TILE_W}:${SPRITE_TILE_H}:(ow-iw)/2:(oh-ih)/2,eq=saturation=1.2:contrast=1.05,tile=${SPRITE_COLS}x${SPRITE_ROWS}`;
+    const vf = `fps=${fps},scale=${SPRITE_TILE_W}:${SPRITE_TILE_H}:flags=lanczos:force_original_aspect_ratio=decrease,pad=${SPRITE_TILE_W}:${SPRITE_TILE_H}:(ow-iw)/2:(oh-ih)/2,eq=saturation=1.5:contrast=1.15,tile=${SPRITE_COLS}x${SPRITE_ROWS}`;
 
     await execFileAsync(
       ffmpegBin,
