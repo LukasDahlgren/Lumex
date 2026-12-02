@@ -19,7 +19,7 @@ cpSync(path.join(appRoot, "src", "mpv", "gwatch-controls.lua"), path.join(assets
 // The Mac app variant adds system-icon padding to the canonical artwork.
 // Missing icons must fail the build instead of leaving stale copies in place.
 for (const name of ["icon.png", "icon.ico", "icon-mac.png"]) {
-  const source = path.resolve(appRoot, "..", "ui", name);
+  const source = path.resolve(appRoot, "build", "icons", name);
   cpSync(source, path.join(assetsDir, name));
   cpSync(source, path.join(distRenderer, name));
 }

@@ -17,7 +17,7 @@ export function buildMacPlayer() {
   run('xcrun', ['clang', '-fobjc-arc', '-fblocks',
     '-Wall', '-Wextra', '-Wno-unused-parameter', '-framework', 'Cocoa', '-framework', 'OpenGL',
     `-I${prefix}/include`, `-L${prefix}/lib`, '-lmpv',
-    path.join(appRoot, '../macos/libmpv-prototype/main.m'), '-o', binary]);
+    path.join(appRoot, 'native/mac/main.m'), '-o', binary]);
   // Bundle the complete non-system dependency graph, so normal app launches do
   // not depend on Homebrew paths or an installed mpv executable.
   const seen = new Map();
@@ -62,7 +62,7 @@ export function buildMacPlayer() {
     run('/usr/bin/install_name_tool', ['-change', dependency, `@executable_path/lib/${path.basename(dependency)}`, binary]);
   }
   run('/usr/bin/codesign', ['--force', '--sign', '-', binary]);
-  cpSync(path.join(appRoot, '../macos/libmpv-prototype/host-controls.lua'), path.join(appRoot, 'assets/host-controls.lua'));
+  cpSync(path.join(appRoot, 'native/mac/host-controls.lua'), path.join(appRoot, 'assets/host-controls.lua'));
   console.log(`[native-player] Built ${process.arch} GWatchPlayerHelper with ${seen.size} bundled libraries.`);
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) buildMacPlayer();

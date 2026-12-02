@@ -1,6 +1,6 @@
 # GWatch
 
-<img src="ui/icon.png" width="96" alt="GWatch app icon">
+<img src="app/build/icons/icon.png" width="96" alt="GWatch app icon">
 
 **A lightweight personal movie library for Windows and macOS.**
 
@@ -55,6 +55,5 @@ Install rclone and configure an encrypted remote once per device, then choose **
 
 ## More guides
 
-- [Command-line tools and browser UI](docs/command-line.md) for terminal playback, file transfers, and DLNA.
 - [rclone cheat sheet](docs/rclone-cheatsheet.md) for direct rclone commands.
 - [Development and releases](docs/development.md) for source builds, tests, and packaging.

@@ -220,13 +220,13 @@ test("Mac SDR bypasses the reminder; Play and Cancel do not open settings", asyn
   assert.deepEqual(fixture.links, []);
 });
 
-test("Mac supports older Displays preferences and cancellation after opening settings", async () => {
-  const fixture = macFixture({ version: "21.6.0" });
+test("Mac supports cancellation after opening Displays settings", async () => {
+  const fixture = macFixture();
   const result = fixture.prepare("Film.DV.mkv", null, window);
   await new Promise(setImmediate);
   fixture.answer(0);
   await new Promise(setImmediate);
-  assert.deepEqual(fixture.links, ["x-apple.systempreferences:com.apple.preference.displays"]);
+  assert.deepEqual(fixture.links, ["x-apple.systempreferences:com.apple.Displays-Settings.extension"]);
   fixture.answer(1);
   assert.equal(await result, false);
 });

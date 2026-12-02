@@ -1,6 +1,6 @@
 # rclone cheat sheet
 
-Use these commands to work with your encrypted Google Drive library from a terminal. [Drive setup](rclone-setup.md) · [GWatch command-line tools](command-line.md)
+Use these commands to work with your encrypted Google Drive library from a terminal. [Drive setup](rclone-setup.md)
 
 - **Encrypted remote:** `movies-crypt:` (stored encrypted in `gdrive:EncryptedMovies`)
 - **Raw Google Drive remote:** `gdrive:`
@@ -13,13 +13,6 @@ Use these commands to work with your encrypted Google Drive library from a termi
 ---
 
 ## 1. Stream a movie
-
-**Easiest (no URL copying):**
-```bash
-gwatch          # Custom Web UI -> click "Play in mpv"
-gplay           # Terminal picker -> launches mpv directly
-gplay dune      # Instant search -> launches mpv directly
-```
 
 **Manual `rclone` + `mpv` / VLC:**
 ```bash
@@ -36,8 +29,6 @@ mpv "http://127.0.0.1:8080/Movie.Name.mkv"
 ---
 
 ## 2. Stream to a smart TV over DLNA
-
-**Shortcut:** `gtv`
 
 **Raw command:**
 ```bash
@@ -60,8 +51,6 @@ rclone serve dlna movies-crypt: \
 
 rclone reads the file from its URL, encrypts it, and uploads it directly to `movies-crypt:` without staging a local copy.
 
-**Shortcut:** `gmovie "https://example.com/movie.mkv" ["Optional.Name.mkv"]`
-
 **Raw commands:**
 ```bash
 # Auto-detect filename (-a)
@@ -75,13 +64,11 @@ rclone copyurl "https://example.com/dl?id=123" "movies-crypt:Movie.Name.mkv" -P 
 ```
 
 - **Must be a direct file link:** If the URL points to an HTML landing/countdown page, `copyurl` will save the HTML instead of the movie.
-- **Verify:** Run `gls` (or `rclone ls movies-crypt:`) to confirm the file size is in GBs, not KBs.
+- **Verify:** Run `rclone ls movies-crypt:` to confirm the file size is in GBs, not KBs.
 
 ---
 
 ## 4. Upload Local Movies (Encrypt on the Fly)
-
-**Shortcut:** `gupload ./Movie.mkv` (add `--move` to delete local copy after upload)
 
 **Raw commands:**
 ```bash
@@ -99,8 +86,6 @@ rclone copy "./MoviesFolder" movies-crypt: --include "*.mkv" -P --drive-chunk-si
 
 ## 5. List Library & Check Storage
 
-**Shortcut:** `gls --space` shows your cached library and Drive usage. Add `--refresh` to scan Drive.
-
 **Raw commands:**
 ```bash
 rclone ls movies-crypt:
@@ -110,8 +95,6 @@ rclone about gdrive:
 ---
 
 ## 6. Download & Decrypt Locally
-
-**Shortcut:** `gdownload [name] [dest]` or `gdownload --all [dest]`
 
 **Raw commands:**
 ```bash
@@ -125,8 +108,6 @@ rclone copy movies-crypt: "./downloads" -P --multi-thread-streams 8
 ---
 
 ## 7. Encrypt Existing Unencrypted Google Drive Files (via RAM)
-
-**Shortcut:** `gencrypt "Folder/Movie.mkv"`
 
 **Raw commands:**
 ```bash
@@ -143,8 +124,6 @@ rclone move "gdrive:folder" movies-crypt: --exclude "*Trailer*" -P --drive-chunk
 ---
 
 ## 8. Delete Files & Empty Trash
-
-**Shortcut:** `grm "Movie.Name.mkv"` and `grm --cleanup`
 
 **Raw commands:**
 ```bash

@@ -77,7 +77,7 @@ app.whenReady().then(async () => {
   try {
     const rendererDir = path.join(root, "renderer");
     fs.cpSync(path.resolve(__dirname, "../src/renderer"), rendererDir, { recursive: true });
-    fs.copyFileSync(path.resolve(__dirname, "../../ui/icon.png"), path.join(rendererDir, "icon.png"));
+    fs.copyFileSync(path.resolve(__dirname, "../build/icons/icon.png"), path.join(rendererDir, "icon.png"));
     await win.loadFile(path.join(rendererDir, "index.html"));
     await until("document.querySelectorAll('.movie-card').length === 3");
     await until("!document.getElementById('driveActivity').hidden");

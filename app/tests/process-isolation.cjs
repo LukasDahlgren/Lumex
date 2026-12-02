@@ -913,7 +913,7 @@ test("External mpv keeps loopback stream tokens out of process argv and loads vi
   assert.deepEqual(sentCommands[0], ["loadfile", tokenUrl, "replace"]);
 });
 
-test("Renderer URL allowlist, diagnostic log permissions, DLNA LAN selection, sync sanitization, and gplay CLI flags", async (t) => {
+test("Renderer URL allowlist, diagnostic log permissions, DLNA LAN selection, and sync sanitization", async (t) => {
   // 1. Arbitrary file:// navigation / frame URL rejection
   const ipcFile = path.join(dist, "main/ipc.js");
   const ipcMod = new Module(ipcFile, module);
@@ -1016,19 +1016,4 @@ test("Renderer URL allowlist, diagnostic log permissions, DLNA LAN selection, sy
   assert.equal(({}).polluted, undefined);
   assert.equal(store.getOverride("Movie.mkv")?.poster, undefined);
   assert.equal(store.getPosterEntry("movie|2024")?.posterUrl, null);
-
-  // 5. CLI gplay scripts enforce all 8 MPV_SAFETY_ARGS
-  const requiredFlags = [
-    "--config=no", "--load-scripts=no", "--ytdl=no", "--access-references=no",
-    "--load-unsafe-playlists=no", "--sub-auto=no", "--audio-file-auto=no", "--cover-art-auto=no",
-  ];
-  for (const scriptPath of [
-    path.resolve(appRoot, "../macos/bin/gplay"),
-    path.resolve(appRoot, "../windows/bin/gplay.ps1"),
-  ]) {
-    const content = fs.readFileSync(scriptPath, "utf8");
-    for (const flag of requiredFlags) {
-      assert.ok(content.includes(flag), `${path.basename(scriptPath)} missing ${flag}`);
-    }
-  }
 });

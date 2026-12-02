@@ -4,7 +4,7 @@ The installed native player remains on its working SDR path. These experiments d
 
 ## What currently limits output
 
-`macos/libmpv-prototype/main.m`, also compiled into the Electron native addon, currently creates a 24-bit RGB OpenGL surface and renders with `GL_RGBA8`. Hosted playback explicitly targets sRGB/BT.709. HDR files can decode, but their output is SDR tone-mapped. A display-HDR setting cannot remove those renderer limits.
+`app/native/mac/main.m`, compiled into the Electron native helper, currently creates a 24-bit RGB OpenGL surface and renders with `GL_RGBA8`. Hosted playback explicitly targets sRGB/BT.709. HDR files can decode, but their output is SDR tone-mapped. A display-HDR setting cannot remove those renderer limits.
 
 The first candidate is a floating-point OpenGL presentation layer using Apple's public EDR APIs. Apple exposes both `NSView.wantsExtendedDynamicRangeOpenGLSurface` and `CAOpenGLLayer.wantsExtendedDynamicRangeContent`, plus a layer color-space property. These APIs are deprecated with OpenGL, but can provide a smaller experiment with the current libmpv backend than a Metal presentation rewrite. IINA is a reference demonstrating the combination of a floating-point OpenGL layer, PQ output and a matching PQ color space. Its implementation was inspected as evidence; no IINA source was copied into GWatch.
 

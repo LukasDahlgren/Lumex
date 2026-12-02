@@ -25,7 +25,6 @@ for (const resume of [false, true]) {
     const origin = path.join(root, "origin.git");
     fs.mkdirSync(path.join(app, "scripts"), { recursive: true });
     fs.mkdirSync(path.join(repo, ".github", "workflows"), { recursive: true });
-    fs.mkdirSync(path.join(repo, "ui"));
     fs.copyFileSync(path.join(__dirname, "../scripts/ship.mjs"), path.join(app, "scripts/ship.mjs"));
     const pkg = {
       name: "ship-test", version: "1.0.2", private: true,
@@ -34,7 +33,6 @@ for (const resume of [false, true]) {
     const writePackage = () => fs.writeFileSync(path.join(app, "package.json"), JSON.stringify(pkg, null, 2));
     writePackage();
     fs.writeFileSync(path.join(repo, ".github/workflows/release.yml"), "fixture\n");
-    for (const icon of ["icon.ico", "icon.png", "icon-mac.png"]) fs.writeFileSync(path.join(repo, "ui", icon), "fixture");
     run("git", ["init", "--initial-branch=main", repo], root);
     run("git", ["init", "--bare", origin], root);
     run("git", ["config", "user.name", "Ship Test"], repo);

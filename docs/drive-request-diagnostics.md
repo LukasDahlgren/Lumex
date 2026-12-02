@@ -1,6 +1,6 @@
 # Count Drive requests for one playback start
 
-1. Close the source app and launch it from `app/` with `npm run dev -- --trace-drive-requests`. On Windows you can also build from `app/` with `npm run build` and run `windows/diagnose-streaming.ps1 -Mode App -TraceDriveRequests` from the repository root.
+1. Close the source app and launch it from `app/` with `npm run dev -- --trace-drive-requests`.
 2. Use the existing library snapshot and choose one small Drive fixture. Play it once from the beginning. Keep other playback closed and leave seeking and library sync off during the sample.
 3. At a fixed time such as 10 seconds after the first frame, stop playback and close the source app. Repeat with the same movie, cutoff, and dev setup when comparing builds. For a Windows cold-cache comparison, use a fresh `GWATCH_DEV_CACHE_DIR` per run. For a Windows warm-cache comparison, reuse the same cache directory.
 4. From the repository root, count request records after the last confirmed playback start. This command works in PowerShell and macOS shells.

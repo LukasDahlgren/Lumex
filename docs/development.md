@@ -1,6 +1,6 @@
 # Development and releases
 
-The desktop app lives in [`app/`](../app/), with test suites and their runners in [`app/tests/`](../app/tests/). The optional browser UI is in [`ui/`](../ui/), its command-line tools are in [`macos/`](../macos/) and [`windows/`](../windows/), and the Railway sync backend is in [`server/`](../server/). Playback proposals live under [`docs/design/`](design/).
+The desktop app lives in [`app/`](../app/), with test suites and their runners in [`app/tests/`](../app/tests/), and the Railway sync backend is in [`server/`](../server/). Playback proposals live under [`docs/design/`](design/).
 
 ## Run from source
 
@@ -58,7 +58,7 @@ These builds are not Apple-notarized. macOS can still block a fresh browser down
 
 ## Test sync
 
-From the repository root, run `npm --prefix app run test:sync` for desktop sync tests and `python -B -m unittest discover -s ui -p test_cloud_reads.py -v` for browser read-policy tests. To run the backend integration suite, install `server/requirements.txt`, set `GWATCH_TEST_DATABASE_URL` to a test PostgreSQL database, and run `python -m unittest discover -s server -p test_sync.py -v`. The suite creates a disposable schema.
+From the repository root, run `npm --prefix app run test:sync` for desktop sync tests. To run the backend integration suite, install `server/requirements.txt`, set `GWATCH_TEST_DATABASE_URL` to a test PostgreSQL database, and run `python -m unittest discover -s server -p test_sync.py -v`. The suite creates a disposable schema.
 
 ## Playback startup diagnostics
 

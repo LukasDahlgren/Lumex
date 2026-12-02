@@ -1,5 +1,4 @@
 import { shell, type BrowserWindow } from "electron";
-import { release } from "node:os";
 import type { HdrPromptOptions, MediaMeta } from "../shared/types";
 import { macHdr } from "./mac-hdr";
 import { windowsHdr } from "./windows-hdr";
@@ -30,11 +29,8 @@ export async function prepareHdrPlayback(name: string, meta: MediaMeta | null | 
     });
     if (choice === 2) return false;
     if (choice === 1) return true;
-    // Ventura introduced System Settings; Monterey uses the legacy pane ID.
-    const pane = Number.parseInt(release(), 10) >= 22
-      ? "com.apple.Displays-Settings.extension" : "com.apple.preference.displays";
     let opened = true;
-    try { await shell.openExternal(`x-apple.systempreferences:${pane}`); }
+    try { await shell.openExternal("x-apple.systempreferences:com.apple.Displays-Settings.extension"); }
     catch { opened = false; }
     return (await ask({
       type: "info", title: "HDR movie", message: "Ready to play?",

@@ -130,7 +130,7 @@ app.whenReady().then(async () => {
     await until(() => player.getActivePlayback()[0]?.controllable, 'Playback could not recover after a file error');
     player.stopAllPlayers();
     assert.equal(player.hasActivePlayers(), false);
-    const output = path.join(root, '../macos/libmpv-prototype/build/electron-frame.png');
+    const output = path.join(root, 'release-native/electron-frame.png');
     fs.mkdirSync(path.dirname(output), { recursive: true });
     fs.copyFileSync(process.env.GWATCH_NATIVE_SMOKE_SNAPSHOT, output);
     console.log('PASS: out-of-process sandboxed GWatchPlayerHelper separate PID, fullscreen, visible pixels, resume, pause, seek, restore, HTTP loopback sandbox & reuse, stale IDs, progress, and recovery.');

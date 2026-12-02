@@ -129,14 +129,6 @@ async function refreshCloudState(reload = false) {
 }
 
 async function initPreferences() {
-  if (!gwatch.setPreferences) return;
-  try {
-    const legacy = {
-      layout: viewMode,
-      sort: $("sortSelect").value,
-    };
-    applyPreferences(await gwatch.setPreferences(legacy, true));
-  } catch { showToast("Could not migrate display preferences", "err"); }
   preferencesReady = true;
   await refreshCloudState();
 }
@@ -2198,7 +2190,7 @@ function renderJobBody(j) {
     }
 
     const subNote = !exact && j.external
-      ? `<div class="job-subnote">PID ${escapeHtml(j.pid ?? "")} · started without --rc (new gmovie or GWatch transfers show exact % &amp; ETA)</div>`
+      ? `<div class="job-subnote">PID ${escapeHtml(j.pid ?? "")} · started without --rc (new GWatch transfers show exact % &amp; ETA)</div>`
       : (j.external ? `<div class="job-subnote">PID ${escapeHtml(j.pid ?? "")} · live rclone telemetry</div>` : "");
 
     return `
@@ -2216,7 +2208,7 @@ function renderJobBody(j) {
       <div class="job-metrics">
         <div class="job-metrics-group"><span>${escapeHtml(j.log || "")}</span></div>
       </div>
-      <div class="job-subnote">Started without --rc — transfers launched via gmovie, gupload, or GWatch show exact speed, % &amp; ETA</div>`;
+      <div class="job-subnote">Started without --rc — transfers launched via GWatch show exact speed, % &amp; ETA</div>`;
   }
   return `<pre class="job-log">${escapeHtml(j.log || (j.status === "queued" ? "Waiting in queue..." : "Starting transfer..."))}</pre>`;
 }

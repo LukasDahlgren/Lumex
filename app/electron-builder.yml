@@ -24,13 +24,13 @@ win:
     - target: portable
       arch:
         - x64
-  icon: ../ui/icon.ico
+  icon: build/icons/icon.ico
   extraResources:
     - from: resources-bin
       to: bin
 nsis:
-  installerIcon: ../ui/icon.ico
-  uninstallerIcon: ../ui/icon.ico
+  installerIcon: build/icons/icon.ico
+  uninstallerIcon: build/icons/icon.ico
   artifactName: "${productName}-${version}-win-${arch}-setup.${ext}"
   oneClick: true
   perMachine: false
@@ -44,7 +44,7 @@ mac:
   identity: "-"
   notarize: false
   category: public.app-category.video
-  icon: ../ui/icon-mac.png
+  icon: build/icons/icon-mac.png
   target:
     - target: dmg
       arch:
@@ -57,6 +57,6 @@ mac:
   artifactName: "${productName}-${version}-mac-${arch}.${ext}"
 linux:
   category: Video
-  icon: ../ui/icon.png
+  icon: build/icons/icon.png
   target:
     - AppImage

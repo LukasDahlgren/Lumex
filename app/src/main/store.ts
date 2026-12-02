@@ -1,6 +1,5 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import { isSharedPath, queueSync } from "./sync-events";
 import { loadFolders, removeFolderMovie, renameFolderMovie } from "./folders";
@@ -179,20 +178,7 @@ function loadMetaCache(): void {
     metaCache = parsed;
     return;
   }
-
-  // Migrate from legacy OS cache dir if present (matches gwatch.py)
-  const legacyBase =
-    process.platform === "win32"
-      ? process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local")
-      : process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
-  const legacyPath = path.join(legacyBase, "gwatch", "media-cache.json");
-  const legacyParsed = readJsonFile<Record<string, MediaMeta>>(legacyPath);
-  if (legacyParsed && typeof legacyParsed === "object" && !Array.isArray(legacyParsed)) {
-    metaCache = legacyParsed;
-    saveMetaCache();
-  } else {
-    metaCache = {};
-  }
+  metaCache = {};
 }
 
 function loadLibraryCache(): void {
