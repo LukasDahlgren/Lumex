@@ -7,6 +7,7 @@ import { applySharedState, getSharedState } from "./store";
 import { isSharedPath, queueSync, setSyncSink } from "./sync-events";
 import { SyncEngine, SyncStatus, writeAtomic } from "./sync-engine";
 import { applyFolders } from "./folders";
+import { startDriveActivitySync, stopDriveActivitySync, syncDriveActivityNow } from "./drive-activity";
 import { startPlaybackDiagnosticUpload } from "./playback-diagnostics";
 import type { MediaMeta, MovieProgress, Preferences, WatchHistoryItem } from "../shared/types";
 
@@ -32,7 +33,9 @@ export function getHistory(): WatchHistoryItem[] { return history.map((item) => 
 export function getSyncStatus(): SyncStatus {
   return engine?.getStatus() || { enabled: false, connected: false, pending: 0, lastSyncAt: null, error: disabledError };
 }
-export function syncNow(): Promise<void> { return engine?.flush() || Promise.resolve(); }
+export function syncNow(): Promise<void> {
+  return Promise.all([engine?.flush() || Promise.resolve(), syncDriveActivityNow()]).then(() => undefined);
+}
 
 export type CloudMetaLookup =
   | { status: "found"; meta: MediaMeta }
@@ -194,6 +197,7 @@ export function startCloudSync(changed: () => void): void {
     });
     cloudConnection = { url, token };
     startPlaybackDiagnosticUpload({ url, token, filename: dataFile(`playback-outbox-${scope}.json`) });
+    startDriveActivitySync({ url, token, filename: dataFile(`drive-activity-outbox-${scope}.json`) });
     setSyncSink((endpoint, payload) => engine!.enqueue(endpoint, payload));
     engine.start();
   } catch (err) {
@@ -203,4 +207,7 @@ export function startCloudSync(changed: () => void): void {
   }
 }
 
-export function stopCloudSync(): void { engine?.stop(); }
+export function stopCloudSync(): void {
+  stopDriveActivitySync();
+  engine?.stop();
+}

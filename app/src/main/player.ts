@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { getProgress, recordPlayback, savePlaybackProgress } from "./cloud-sync";
+import { readPlaybackVolume, savePlaybackVolume } from "./playback-volume";
 import { observePlayback } from "./playback-ipc";
 import { sendMpvCommand } from "./mpv-command";
 import { launchWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
@@ -46,9 +47,18 @@ interface Player {
 
 const activePlayers = new Set<Player>();
 let quitApp = () => {};
+let windowHandlers: { onPlaybackLoaded?: () => void; onPlaybackClosed?: () => void } = {};
+let activeLaunches = 0;
 
 export function setPlayerQuitHandler(handler: () => void): void {
   quitApp = handler;
+}
+
+export function setPlayerWindowHandlers(handlers: {
+  onPlaybackLoaded?: () => void;
+  onPlaybackClosed?: () => void;
+}): void {
+  windowHandlers = handlers;
 }
 
 function isAlive(player: Player): boolean {
@@ -159,13 +169,16 @@ function createPlayer(
       player.stopObserving?.();
       windows?.ipc.close();
       windows?.broker.close();
-      activePlayers.delete(player);
+      const wasActive = activePlayers.delete(player);
       if (socketDir) {
         try { fs.unlinkSync(socketPath); } catch { /* mpv may already have removed the socket. */ }
         try { fs.rmdirSync(socketDir); } catch { /* Best effort. */ }
       }
       if (sandboxTempDir) {
         try { fs.rmSync(sandboxTempDir, { recursive: true, force: true }); } catch { /* Best effort. */ }
+      }
+      if (wasActive && activePlayers.size === 0 && activeLaunches === 0) {
+        try { windowHandlers.onPlaybackClosed?.(); } catch { /* Window changes must not interrupt cleanup. */ }
       }
     },
   };
@@ -228,6 +241,7 @@ function trackPlayback(
     const timer = setTimeout(() => reject(new Error("mpv observer timed out")), timeoutMs);
     timer.unref();
     const callbacks = {
+      volume: savePlaybackVolume,
       quitRequested: () => quitApp(),
       ready: () => { clearTimeout(timer); resolve(); },
       loaded: () => {
@@ -273,7 +287,9 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     if (notifiedLoaded) return;
     notifiedLoaded = true;
     try { onLoaded?.(); } catch { /* Window changes must not interrupt playback. */ }
+    try { windowHandlers.onPlaybackLoaded?.(); } catch { /* Window changes must not interrupt playback. */ }
   };
+  activeLaunches += 1;
   try {
     const previous = relPath ? getProgress(relPath) : null;
     const start = startOverride ?? (previous && !previous.watched && previous.positionSec > 5 ? previous.positionSec : 0);
@@ -313,10 +329,12 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     // Never expose loopback stream bearer tokens in external mpv process argv; send via IPC once ready.
     const loadViaIpc = !native && supportsIpc &&
       (windows || (isLoopbackHttpUrl(url) && /\/stream\/[A-Za-z0-9_-]+/.test(url)));
+    const volume = readPlaybackVolume();
+    const volumeArgs = volume === undefined ? [] : [`--volume=${volume}`];
     const player = createPlayer(
       mpvBin,
       supportsIpc
-        ? [...MPV_SAFETY_ARGS, "--idle=yes", "--fullscreen", "--ontop=no", "--autofit-larger=70%x70%", ...controlsArgs, ...(process.platform === "darwin" ? ["--macos-app-activation-policy=accessory"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=10", ...(loadViaIpc ? [] : ["--", url])]
+        ? [...MPV_SAFETY_ARGS, ...volumeArgs, "--hwdec=auto-safe", "--cache=yes", "--demuxer-max-bytes=256MiB", "--demuxer-readahead-secs=20", "--idle=yes", "--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%", ...controlsArgs, ...(process.platform === "darwin" ? ["--macos-app-activation-policy=accessory"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=10", ...(loadViaIpc ? [] : ["--", url])]
         : [url],
       supportsIpc,
       url,
@@ -358,6 +376,11 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const message = err instanceof Error ? err.message : String(err);
     diagnosticLog("app", `[playback] ${new Date().toISOString()} launchPlayer failed: ${message}`);
     return { ok: false, error: message };
+  } finally {
+    activeLaunches -= 1;
+    if (activeLaunches === 0 && activePlayers.size === 0) {
+      try { windowHandlers.onPlaybackClosed?.(); } catch { /* Window changes must not interrupt cleanup. */ }
+    }
   }
 }
 

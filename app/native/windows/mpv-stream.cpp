@@ -3,6 +3,8 @@
 #include <shobjidl.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -20,10 +22,26 @@ struct StreamCallbacks {
     int64_t (*size)(void*);
     void (*close)(void*);
 };
-struct Event { int id; };
+struct Event {
+    int id;
+    int error;
+    uint64_t replyUserdata;
+    void* data;
+};
+struct EventProperty {
+    const char* name;
+    int format;
+    void* data;
+};
 using AddStream = int (*)(MpvHandle*, const char*, void*, int (*)(void*, char*, StreamCallbacks*));
 using WaitEvent = Event* (*)(MpvHandle*, double);
+using ObserveProperty = int (*)(MpvHandle*, uint64_t, const char*, int);
 constexpr int shutdownEvent = 1;
+constexpr int propertyChangeEvent = 22;
+constexpr int formatInt64 = 4;
+constexpr int formatDouble = 5;
+constexpr uint64_t windowIdReply = 1;
+constexpr uint64_t aspectReply = 2;
 constexpr int loadingFailed = -13;
 constexpr DWORD maxRead = 256 * 1024;
 struct Request {
@@ -39,6 +57,123 @@ struct Stream {
 };
 HANDLE pipe = INVALID_HANDLE_VALUE;
 SRWLOCK transportLock = SRWLOCK_INIT;
+HWND hookedWindow = nullptr;
+WNDPROC originalWndProc = nullptr;
+std::atomic<double> videoAspect{0.0};
+LONG dragMidX = 0;
+LONG dragMidY = 0;
+bool inSizeMove = false;
+
+constexpr LONG minClientWidthDip = 480;
+constexpr LONG minClientHeightDip = 270;
+
+void getMinClientSize(HWND hwnd, double aspect, LONG& minW, LONG& minH) {
+    UINT dpi = 96;
+    if (const auto user32 = GetModuleHandleW(L"user32.dll")) {
+        using GetDpiForWindowFn = UINT (WINAPI*)(HWND);
+        if (const auto address = GetProcAddress(user32, "GetDpiForWindow")) {
+            GetDpiForWindowFn fn = nullptr;
+            std::memcpy(&fn, &address, sizeof(fn));
+            const UINT value = fn(hwnd);
+            if (value >= 96) dpi = value;
+        }
+    }
+    minW = MulDiv(minClientWidthDip, static_cast<int>(dpi), 96);
+    minH = MulDiv(minClientHeightDip, static_cast<int>(dpi), 96);
+    if (aspect > 0.0) {
+        minW = std::max<LONG>(minW, static_cast<LONG>(std::lround(minH * aspect)));
+        minH = std::max<LONG>(minH, static_cast<LONG>(std::lround(minW / aspect)));
+    }
+}
+
+LRESULT CALLBACK aspectWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_GETMINMAXINFO) {
+        const LRESULT res = CallWindowProcW(originalWndProc, hwnd, msg, wParam, lParam);
+        auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
+        RECT win{}, client{};
+        if (info && GetWindowRect(hwnd, &win) && GetClientRect(hwnd, &client)) {
+            const LONG frameW = (win.right - win.left) - (client.right - client.left);
+            const LONG frameH = (win.bottom - win.top) - (client.bottom - client.top);
+            LONG minW = 0, minH = 0;
+            getMinClientSize(hwnd, videoAspect.load(std::memory_order_relaxed), minW, minH);
+            info->ptMinTrackSize.x = std::max<LONG>(info->ptMinTrackSize.x, minW + frameW);
+            info->ptMinTrackSize.y = std::max<LONG>(info->ptMinTrackSize.y, minH + frameH);
+        }
+        return res;
+    }
+    if (msg == WM_ENTERSIZEMOVE) {
+        RECT win{};
+        if (GetWindowRect(hwnd, &win)) {
+            dragMidX = (win.left + win.right) / 2;
+            dragMidY = (win.top + win.bottom) / 2;
+            inSizeMove = true;
+        }
+    } else if (msg == WM_EXITSIZEMOVE) {
+        inSizeMove = false;
+    } else if (msg == WM_SIZING) {
+        const double aspect = videoAspect.load(std::memory_order_relaxed);
+        if (aspect > 0.0) {
+            auto* rc = reinterpret_cast<RECT*>(lParam);
+            RECT win{}, client{};
+            if (rc && GetWindowRect(hwnd, &win) && GetClientRect(hwnd, &client)) {
+                const LONG frameW = (win.right - win.left) - (client.right - client.left);
+                const LONG frameH = (win.bottom - win.top) - (client.bottom - client.top);
+                LONG minW = 0, minH = 0;
+                getMinClientSize(hwnd, aspect, minW, minH);
+                const LONG midX = inSizeMove ? dragMidX : (win.left + win.right) / 2;
+                const LONG midY = inSizeMove ? dragMidY : (win.top + win.bottom) / 2;
+                if (wParam == WMSZ_LEFT || wParam == WMSZ_RIGHT) {
+                    const LONG clientW = std::max<LONG>(minW, (rc->right - rc->left) - frameW);
+                    const LONG targetW = clientW + frameW;
+                    const LONG targetH = static_cast<LONG>(std::lround(clientW / aspect)) + frameH;
+                    if (wParam == WMSZ_LEFT) rc->left = rc->right - targetW;
+                    else rc->right = rc->left + targetW;
+                    rc->top = midY - targetH / 2;
+                    rc->bottom = rc->top + targetH;
+                    return TRUE;
+                }
+                if (wParam == WMSZ_TOP || wParam == WMSZ_BOTTOM) {
+                    const LONG clientH = std::max<LONG>(minH, (rc->bottom - rc->top) - frameH);
+                    const LONG targetH = clientH + frameH;
+                    const LONG targetW = static_cast<LONG>(std::lround(clientH * aspect)) + frameW;
+                    if (wParam == WMSZ_TOP) rc->top = rc->bottom - targetH;
+                    else rc->bottom = rc->top + targetH;
+                    rc->left = midX - targetW / 2;
+                    rc->right = rc->left + targetW;
+                    return TRUE;
+                }
+                if (wParam == WMSZ_TOPLEFT || wParam == WMSZ_TOPRIGHT ||
+                    wParam == WMSZ_BOTTOMLEFT || wParam == WMSZ_BOTTOMRIGHT) {
+                    const LONG clientW = std::max<LONG>(minW, (rc->right - rc->left) - frameW);
+                    const LONG targetW = clientW + frameW;
+                    const LONG targetH = static_cast<LONG>(std::lround(clientW / aspect)) + frameH;
+                    if (wParam == WMSZ_TOPLEFT || wParam == WMSZ_BOTTOMLEFT) rc->left = rc->right - targetW;
+                    else rc->right = rc->left + targetW;
+                    if (wParam == WMSZ_TOPLEFT || wParam == WMSZ_TOPRIGHT) {
+                        rc->top = rc->bottom - targetH;
+                    } else {
+                        rc->bottom = rc->top + targetH;
+                    }
+                    return TRUE;
+                }
+            }
+        }
+    }
+    return CallWindowProcW(originalWndProc, hwnd, msg, wParam, lParam);
+}
+
+void installWindowHook(HWND hwnd) {
+    if (!hwnd || hwnd == hookedWindow || !IsWindow(hwnd)) return;
+    if (hookedWindow && originalWndProc && IsWindow(hookedWindow)) {
+        SetWindowLongPtrW(hookedWindow, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(originalWndProc));
+    }
+    auto* prev = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&aspectWndProc)));
+    if (prev && prev != &aspectWndProc) {
+        hookedWindow = hwnd;
+        originalWndProc = prev;
+    }
+}
 
 bool readExact(void* data, DWORD size) {
     auto* out = static_cast<char*>(data);
@@ -126,12 +261,29 @@ extern "C" __declspec(dllexport) int mpv_open_cplugin(MpvHandle* mpv) {
     if (GetFileType(endpoint) != FILE_TYPE_PIPE) return -1;
     const auto addStream = findApi<AddStream>("mpv_stream_cb_add_ro");
     const auto wait = findApi<WaitEvent>("mpv_wait_event");
+    const auto observe = findApi<ObserveProperty>("mpv_observe_property");
     HMODULE pin = nullptr;
     if (!addStream || !wait || !GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&pipe), &pin)) return -1;
     pipe = endpoint;
     if (addStream(mpv, "lumex", nullptr, openStream) < 0 || request({0, 0, 0}) != 0) return -1;
-    while (wait(mpv, -1.0)->id != shutdownEvent) {}
+    if (observe) {
+        observe(mpv, windowIdReply, "window-id", formatInt64);
+        observe(mpv, aspectReply, "video-params/aspect", formatDouble);
+    }
+    for (;;) {
+        const Event* event = wait(mpv, -1.0);
+        if (!event || event->id == shutdownEvent) break;
+        if (event->id == propertyChangeEvent && event->data) {
+            const auto* prop = static_cast<const EventProperty*>(event->data);
+            if (event->replyUserdata == windowIdReply && prop->format == formatInt64 && prop->data) {
+                const auto wid = *static_cast<const int64_t*>(prop->data);
+                if (wid > 0) installWindowHook(reinterpret_cast<HWND>(static_cast<INT_PTR>(wid)));
+            } else if (event->replyUserdata == aspectReply && prop->format == formatDouble && prop->data) {
+                videoAspect.store(*static_cast<const double*>(prop->data), std::memory_order_relaxed);
+            }
+        }
+    }
     return 0;
 }

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
-import { Readable, type Writable } from "node:stream";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { assertVideoHeader, HEADER_BYTES, inspectVideoStream } from "./media-safety";
@@ -26,10 +26,10 @@ interface RemuxOptions {
 
 const DEFAULT_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 
-/** Output can be partial before this resolves. Use a disposable staging destination. */
+/** Output can be partial before this resolves. Use a disposable local staging file so Matroska can write Duration and Cues. */
 export async function remuxToStaging(
   input: RemuxInput,
-  staging: Writable,
+  outputPath: string,
   options: RemuxOptions,
 ): Promise<void> {
   const windows = process.platform === "win32";
@@ -39,6 +39,7 @@ export async function remuxToStaging(
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   const probeSignal = () => AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   let local: FileHandle | undefined;
+  let outputHandle: FileHandle | undefined;
   let source: Readable | undefined;
   let replay: ReadableStream<Uint8Array> | undefined;
   let download: { body: ReadableStream<Uint8Array>; contentLength: number } | undefined;
@@ -70,23 +71,27 @@ export async function remuxToStaging(
     }
     signal.throwIfAborted();
 
+    outputHandle = await open(outputPath, constants.O_RDWR | constants.O_CREAT | constants.O_TRUNC, 0o600);
+
     // Restrict the mapping to subtitle streams and encode them as SubRip even if stream discovery differs.
     const mappings = subtitles.flatMap(({ ordinal }) => ["-map", `0:s:${ordinal}`]);
     const languages = subtitles.flatMap(({ language }, index) =>
       language ? [`-metadata:s:s:${index}`, `language=${language}`] : []);
+    // Write Matroska to an inherited seekable file descriptor (fd 1) so FFmpeg writes
+    // Segment size, Duration, and the Cues seek index without needing filesystem access.
     const args = [
       "-hide_banner", "-nostdin", "-loglevel", "error", "-xerror",
-      "-protocol_whitelist", local ? "fd" : "pipe",
+      "-protocol_whitelist", local ? "fd" : "pipe,fd",
       "-format_whitelist", REMUX_FORMATS,
       "-i", local ? "fd:" : "pipe:0",
       "-map", "0:V", "-map", "0:a?", ...mappings, "-c", "copy", "-c:s", "srt",
       "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...languages,
       "-abort_on", "empty_output+empty_output_stream",
-      "-f", "matroska", "pipe:1",
+      "-fd", "1", "-f", "matroska", "fd:",
     ];
     launch = launchRemuxTool(ffmpeg, args);
     const proc = spawn(launch.command, launch.args, {
-      stdio: [local?.fd ?? "pipe", "pipe", "pipe"],
+      stdio: [local?.fd ?? "pipe", outputHandle.fd, "pipe"],
       env: launch.env,
       windowsHide: true,
       signal,
@@ -106,9 +111,8 @@ export async function remuxToStaging(
         throw error;
       }
     };
-    const [exit, output, pipedInput] = await Promise.allSettled([
+    const [exit, pipedInput] = await Promise.allSettled([
       exited,
-      stopOnFailure(pipeline(proc.stdout!, staging, { signal })),
       download
         ? stopOnFailure(pumpStreamWithRamBuffer(download.body, proc.stdin!, download.contentLength, {
           ...options.sourceOptions, signal,
@@ -117,16 +121,19 @@ export async function remuxToStaging(
     ]);
     signal.throwIfAborted();
     if (spawnError) throw new Error("Could not start the sandboxed remux worker.", { cause: spawnError });
-    if (output.status === "rejected") throw output.reason;
     if (exit.status !== "fulfilled" || exit.value !== 0) throw new Error("Sandboxed FFmpeg could not remux this video.");
     if (pipedInput.status === "rejected") throw pipedInput.reason;
   } finally {
     source?.destroy();
     if (replay && !replay.locked) void replay.cancel().catch(() => {});
     try {
-      if ("localPath" in input && !input.fileHandle) await local?.close();
+      await outputHandle?.close();
     } finally {
-      launch?.cleanup();
+      try {
+        if ("localPath" in input && !input.fileHandle) await local?.close();
+      } finally {
+        launch?.cleanup();
+      }
     }
   }
 }

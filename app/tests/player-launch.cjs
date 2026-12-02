@@ -133,6 +133,10 @@ test("custom controls disable mpv's native seek bar", async (t) => {
   const args = f.processes[0].args;
   assert.ok(args.includes("--osc=no"));
   assert.ok(args.includes("--osd-bar=no"));
+  assert.ok(args.includes("--hwdec=auto-safe"));
+  assert.ok(args.includes("--cache=yes"));
+  assert.ok(args.includes("--demuxer-max-bytes=256MiB"));
+  assert.ok(args.includes("--demuxer-readahead-secs=20"));
   assert.ok(args.includes("--demuxer-mkv-subtitle-preroll=yes"));
   assert.ok(args.includes("--demuxer-mkv-subtitle-preroll-secs=10"));
   assert.ok(args.some((arg) => arg.startsWith("--script=") && arg.endsWith("lumex-controls.lua")));

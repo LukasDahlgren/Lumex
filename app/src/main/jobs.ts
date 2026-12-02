@@ -2,6 +2,7 @@ import { assertVideoFilename } from "./media-safety";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
@@ -16,6 +17,7 @@ import { renameActivePlayback } from "./player";
 import { resolveIconPath } from "./tray";
 import { openUrlForRamPipe } from "./url-pipe";
 import { remuxToStaging } from "./remux";
+import { createSandboxTempDir } from "./sandbox";
 import { diagnosticLog } from "./diagnostic-log";
 import { setTransferProcessPaused } from "./transfer-process";
 import { recordDriveCounter } from "./drive-activity";
@@ -469,59 +471,84 @@ async function streamRemuxToStage(
   signal: AbortSignal,
   expectedBytes?: number,
 ): Promise<void> {
-  const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
-  signal.throwIfAborted();
-  const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
-  const proc = spawn(rcloneBin, [
-    "rcat", REMOTE + stage, "--drive-chunk-size", "128M",
-    "--use-json-log", "--stats", "2s", "--rc", "--rc-addr", rcAddr, "-v",
-  ], {
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-    env: createRcloneEnv({ RCLONE_RC_USER: rcUser, RCLONE_RC_PASS: rcPass }),
-  });
-  jobProcs.set(jobId, proc);
-  jobRcAddrs.set(jobId, rcAddr);
-  jobRcAuths.set(jobId, rcAuthHeader);
   const resolvedExpectedBytes = expectedBytes ?? ("contentLength" in input ? input.contentLength : undefined);
   if (resolvedExpectedBytes && Number.isFinite(resolvedExpectedBytes) && resolvedExpectedBytes > 0) {
-    jobExpectedBytes.set(jobId, Math.trunc(resolvedExpectedBytes));
+    const headroom = 256 * 1024 * 1024;
+    try {
+      const fsStats = await fs.promises.statfs(os.tmpdir());
+      const available = Number(fsStats.bavail) * Number(fsStats.bsize);
+      if (Number.isFinite(available) && available < resolvedExpectedBytes + headroom) {
+        const needGb = ((resolvedExpectedBytes + headroom) / (1024 ** 3)).toFixed(1);
+        const availGb = (available / (1024 ** 3)).toFixed(1);
+        throw new Error(`Not enough free disk space in temp folder to remux this movie (need ~${needGb} GB, ${availGb} GB available).`);
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Not enough free disk space")) throw error;
+    }
   }
-  attachRcloneOutput(proc, jobId);
-  // A fast rclone failure can close stdin before the worker attaches its pipeline.
-  proc.stdin?.on("error", () => {});
-  const uploadController = new AbortController();
-  const uploadFailure = new Error("Cloud storage rejected the staged upload.");
-  const exited = new Promise<number | null>((resolve) => {
-    proc.on("error", () => uploadController.abort(uploadFailure));
-    proc.once("close", (code) => {
-      if (code !== 0) uploadController.abort(uploadFailure);
-      resumeSource(jobId);
-      resolve(code);
-    });
-  });
-  let remuxError: unknown;
+
+  const stageDir = createSandboxTempDir("lumex-remux-");
+  const localStagePath = path.join(stageDir, "staged.mkv");
   try {
-    await remuxToStaging(input, proc.stdin!, {
+    job.log = "Remuxing clean copy locally...";
+    await remuxToStaging(input, localStagePath, {
       ffmpegBin, ffprobeBin,
-      signal: AbortSignal.any([signal, uploadController.signal]),
+      signal,
       sourceOptions: {
         waitWhilePaused: () => pausedSources.get(jobId)?.wait,
         onSample: (sample) => { if (job.status === "running") job.sourceStats = sample; },
       },
     });
-  } catch (error) {
-    remuxError = error;
-    terminateChildProcess(proc, jobs.get(jobId)?.status === "paused" || changingPause.has(jobId));
+    signal.throwIfAborted();
+
+    const stagedStat = await fs.promises.stat(localStagePath);
+    if (!stagedStat.isFile() || stagedStat.size <= 0) {
+      throw new Error("Sandboxed FFmpeg produced an empty remuxed movie.");
+    }
+    job.sourceStats = undefined;
+
+    const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
+    signal.throwIfAborted();
+    const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
+    job.log = "Uploading clean copy to cloud storage...";
+    const proc = spawn(rcloneBin, [
+      "copyto", localStagePath, REMOTE + stage, "--drive-chunk-size", "128M",
+      "--use-json-log", "--stats", "2s", "--rc", "--rc-addr", rcAddr, "-v",
+    ], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      env: createRcloneEnv({ RCLONE_RC_USER: rcUser, RCLONE_RC_PASS: rcPass }),
+    });
+    jobProcs.set(jobId, proc);
+    jobRcAddrs.set(jobId, rcAddr);
+    jobRcAuths.set(jobId, rcAuthHeader);
+    jobExpectedBytes.set(jobId, stagedStat.size);
+    attachRcloneOutput(proc, jobId);
+
+    const onAbort = () => {
+      terminateChildProcess(proc, jobs.get(jobId)?.status === "paused" || changingPause.has(jobId));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    let spawnError: Error | undefined;
+    const exitCode = await new Promise<number | null>((resolve) => {
+      proc.on("error", (error) => { spawnError = error; });
+      proc.once("close", (code) => {
+        resumeSource(jobId);
+        resolve(code);
+      });
+    });
+    signal.removeEventListener("abort", onAbort);
+    jobProcs.delete(jobId);
+    jobRcAddrs.delete(jobId);
+    jobRcAuths.delete(jobId);
+    jobExpectedBytes.delete(jobId);
+    signal.throwIfAborted();
+    if (spawnError || exitCode !== 0) {
+      throw new Error("Cloud storage rejected the staged upload.");
+    }
+  } finally {
+    await fs.promises.rm(stageDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
-  const exitCode = await exited;
-  jobProcs.delete(jobId);
-  jobRcAddrs.delete(jobId);
-  jobRcAuths.delete(jobId);
-  jobExpectedBytes.delete(jobId);
-  signal.throwIfAborted();
-  if (remuxError) throw remuxError;
-  if (exitCode !== 0) throw uploadFailure;
 }
 
 async function cleanupStagedRemoteFile(rcloneBin: string | null | undefined, stagedPath: string | undefined): Promise<void> {
@@ -715,6 +742,9 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
       throw new Error("Cleaned movie has no readable media streams.");
     }
     const verifiedMeta = parseFfprobeData(parsedProbe);
+    if (typeof verifiedMeta.duration !== "number" || !Number.isFinite(verifiedMeta.duration) || verifiedMeta.duration <= 0) {
+      throw new Error("Cleaned movie is missing valid duration metadata.");
+    }
     signal.throwIfAborted();
 
     publishingJobs.add(jobId);

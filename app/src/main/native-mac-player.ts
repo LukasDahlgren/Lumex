@@ -1,3 +1,4 @@
+import { isPlaybackVolume, readPlaybackVolume } from "./playback-volume";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -25,6 +26,7 @@ export interface HelperStatus {
   positionSec?: number;
   durationSec?: number;
   paused?: boolean;
+  volume?: number;
   fullscreen?: boolean;
   audioTrack?: string;
   subtitleTrack?: string;
@@ -37,6 +39,7 @@ export type ValidatedHelperMessage =
   | { kind: "status"; status: HelperStatus };
 
 export interface NativeObserveCallbacks {
+  volume?: (value: number) => void;
   ready?: () => void;
   loaded: () => void;
   progress: (position: number, duration: number | null, ended: boolean) => void;
@@ -99,6 +102,7 @@ function sanitizeStatus(raw: unknown): HelperStatus | null {
   if (typeof raw.durationSec === "number" && Number.isFinite(raw.durationSec) && raw.durationSec > 0 && raw.durationSec <= 1e9) {
     status.durationSec = raw.durationSec;
   }
+  if (isPlaybackVolume(raw.volume)) status.volume = raw.volume;
   if (typeof raw.paused === "boolean") {
     status.paused = raw.paused;
   }
@@ -300,10 +304,13 @@ export class NativePlayerSession extends EventEmitter {
     ];
 
     const wrapped = wrapMacSandbox(helperBin, helperArgs, profile);
+    const volume = readPlaybackVolume();
     const env = createSanitizedEnv({
       homeDir: this.sandboxTempDir,
       tmpDir: this.sandboxTempDir,
     });
+
+    if (volume !== undefined) env.GW_PLAYBACK_VOLUME = String(volume);
 
     this.server = net.createServer((socket) => {
       if (this.client || this.cleanedUp) {
@@ -469,6 +476,7 @@ export class NativePlayerSession extends EventEmitter {
       if (s.durationSec !== undefined) {
         this.duration = s.durationSec;
       }
+      if (s.volume !== undefined) this.observer?.volume?.(s.volume);
       if (s.paused !== undefined) {
         this.paused = s.paused;
         if (this.paused) this.saveObserverProgress(true, false);

@@ -62,7 +62,6 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
   let spawnedArgs = null;
   let spawnedEnv = null;
   let rcAddr = null;
-  let releaseStdinEnd = null;
   let rcStartedResolve = null;
   const rcStarted = new Promise((resolve) => {
     rcStartedResolve = resolve;
@@ -100,7 +99,9 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
       scheduleProbe() {},
     },
     "./remux": {
-      async remuxToStaging({ fileHandle }, output) { output.end(await fileHandle.readFile()); },
+      async remuxToStaging({ fileHandle }, outputPath) {
+        await fs.promises.writeFile(outputPath, await fileHandle.readFile());
+      },
     },
     "node:child_process": {
       ...childProcess,
@@ -110,15 +111,8 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
         const addrIdx = args.indexOf("--rc-addr");
         if (addrIdx >= 0) rcAddr = args[addrIdx + 1];
 
-        const proc = childProcess.spawn(bin, args, opts);
-        const origEnd = proc.stdin.end.bind(proc.stdin);
-        const holdPromise = new Promise((resolve) => {
-          releaseStdinEnd = resolve;
-        });
-        proc.stdin.end = (...endArgs) => {
-          holdPromise.then(() => origEnd(...endArgs));
-          return proc.stdin;
-        };
+        // Throttle the local-to-local test copy slightly so the RC endpoint stays live long enough to probe.
+        const proc = childProcess.spawn(bin, [...args, "--bwlimit", "4K"], opts);
         rcStartedResolve();
         return proc;
       },
@@ -126,7 +120,6 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
   });
 
   t.after(() => {
-    if (releaseStdinEnd) releaseStdinEnd();
     jobsMod.stopAllJobs();
     if (prevConf === undefined) delete process.env.RCLONE_CONFIG;
     else process.env.RCLONE_CONFIG = prevConf;
@@ -189,14 +182,15 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
   assert.ok(merged[jobId]?.stats, "getMergedJobs should populate authenticated RC stats");
   assert.equal(merged[jobId].stats.exact, true);
 
-  // Release stdin EOF and wait for upload to complete
+  // Wait for throttled copyto upload to complete
   const donePromise = new Promise((resolve) => {
     jobsMod.setJobsChangeListener((active) => {
       if (active === 0) resolve();
     });
   });
-  releaseStdinEnd();
-  await donePromise;
+  if ((await jobsMod.getMergedJobs())[jobId]?.status !== "done") {
+    await donePromise;
+  }
   jobsMod.setJobsChangeListener(null);
 
   const finalJobs = await jobsMod.getMergedJobs();
@@ -406,7 +400,7 @@ test("rclone child process env strips LUMEX_SYNC_TOKEN, TMDB_API_KEY, and LUMEX_
       }),
     },
     "./media": { probeUploadSource: async () => null, scheduleProbe() {} },
-    "./remux": { async remuxToStaging(_input, output) { output.end(MKV_HEADER); } },
+    "./remux": { async remuxToStaging(_input, outputPath) { await fs.promises.writeFile(outputPath, MKV_HEADER); } },
     "./diagnostic-log": { diagnosticLog() {} },
     "./url-pipe": {
       openUrlForRamPipe: async () => ({
@@ -428,16 +422,10 @@ test("rclone child process env strips LUMEX_SYNC_TOKEN, TMDB_API_KEY, and LUMEX_
       spawn(_bin, args, opts) {
         copyUrlCalls.push({ args: [...args], env: opts?.env ? { ...opts.env } : null });
         const proc = new EventEmitter();
-        proc.stdin = new Writable({
-          write(_chunk, _enc, cb) { cb(); },
-          final(cb) {
-            cb();
-            queueMicrotask(() => proc.emit("close", 0));
-          },
-        });
         proc.stdout = new EventEmitter();
         proc.stderr = new EventEmitter();
         proc.kill = () => true;
+        queueMicrotask(() => proc.emit("close", 0));
         return proc;
       },
     },
@@ -527,7 +515,9 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
       },
       "./media": { scheduleProbe() {} },
       "./remux": {
-        async remuxToStaging({ fileHandle }, output) { output.end(await fileHandle.readFile()); },
+        async remuxToStaging({ fileHandle }, outputPath) {
+          await fs.promises.writeFile(outputPath, await fileHandle.readFile());
+        },
       },
       "node:child_process": {
         ...childProcess,
@@ -538,19 +528,11 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
         spawn(_bin, args) {
           spawnArgs = [...args];
           const proc = new EventEmitter();
-          proc.stdin = new Writable({
-            write(chunk, _enc, cb) {
-              uploadedChunks.push(Buffer.from(chunk));
-              cb();
-            },
-            final(cb) {
-              cb();
-              queueMicrotask(() => proc.emit("close", 0));
-            },
-          });
+          uploadedChunks.push(fs.readFileSync(args[1]));
           proc.stdout = new EventEmitter();
           proc.stderr = new EventEmitter();
           proc.kill = () => true;
+          queueMicrotask(() => proc.emit("close", 0));
           return proc;
         },
       },
@@ -578,8 +560,8 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
   // 1. Copy with disk swap after FD open: the remux receives the original FD.
   const swappedCopy = await runScenario({ move: false, swapAfterOpen: true });
   assert.equal(swappedCopy.job.status, "done", swappedCopy.job.log);
-  assert.equal(swappedCopy.spawnArgs[0], "rcat");
-  assert.match(swappedCopy.spawnArgs[1], /\.lumex-ingest-[0-9a-f-]+\.partial$/);
+  assert.equal(swappedCopy.spawnArgs[0], "copyto");
+  assert.match(swappedCopy.spawnArgs[2], /\.lumex-ingest-[0-9a-f-]+\.partial$/);
   assert.equal(swappedCopy.spawnArgs.includes("--size"), false, "Remux output size is not the source size");
   assert.equal(swappedCopy.uploaded.equals(originalPayload), true, "Must upload original validated bytes from FD");
   assert.equal(swappedCopy.uploaded.includes("MZ_MALICIOUS"), false, "Must never upload swapped payload");

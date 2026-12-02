@@ -300,7 +300,7 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
   skip: process.platform !== "win32" && "Windows AppContainer remux test",
   timeout: 45_000,
 }, async (t) => {
-  const { Readable, Writable } = require("node:stream");
+  const { Readable } = require("node:stream");
   const { remuxToStaging } = require(path.join(dist, "main/remux.js"));
   const ffprobe = process.env.LUMEX_TEST_FFPROBE || require(path.join(dist, "main/config.js")).findFfprobe();
   const ffmpeg = process.env.LUMEX_TEST_FFMPEG ||
@@ -348,8 +348,11 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
     streamed: { body: Readable.toWeb(fs.createReadStream(fixture)), contentLength: fs.statSync(fixture).size },
   })) {
     const staged = path.join(temp, `${mode}.mkv`);
-    await remuxToStaging({ ...input, filename: "source.mkv" }, fs.createWriteStream(staged), remuxOptions);
+    await remuxToStaging({ ...input, filename: "source.mkv" }, staged, remuxOptions);
     const result = probe(staged);
+    assert.ok(Number(result.format.duration) > 1.5 && Number(result.format.duration) < 2.5,
+      `Expected seekable Matroska duration (~2s), got ${result.format.duration}`);
+    assert.ok(Number(result.format.bit_rate) > 0, `Expected Matroska bit_rate, got ${result.format.bit_rate}`);
     assert.deepEqual(result.streams.map((stream) => stream.codec_type), ["video", "audio", "subtitle", "subtitle"]);
     assert.deepEqual(result.streams.slice(2).map((stream) => stream.codec_name), ["subrip", "subrip"]);
     assert.deepEqual(result.streams.slice(2).map((stream) => stream.tags?.language), ["eng", "swe"]);
@@ -368,9 +371,8 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
 
   const invalid = path.join(temp, "invalid.mkv");
   fs.writeFileSync(invalid, fs.readFileSync(fixture).subarray(0, 64));
-  const discard = () => new Writable({ write(_chunk, _encoding, done) { done(); } });
   await assert.rejects(remuxToStaging({ localPath: invalid, filename: "invalid.mkv" },
-    discard(), remuxOptions),
+    path.join(temp, "invalid-out.mkv"), remuxOptions),
   /Could not inspect the video's subtitle tracks/);
 
   const mp4 = path.join(temp, "trailing-moov.mp4");
@@ -379,8 +381,11 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
     "-c:v", "libx264", "-c:s", "mov_text", mp4], { windowsHide: true, timeout: 15_000 });
   const mp4Output = path.join(temp, "from-mp4.mkv");
   await remuxToStaging({ localPath: mp4, filename: "trailing-moov.mp4" },
-    fs.createWriteStream(mp4Output), remuxOptions);
-  assert.deepEqual(probe(mp4Output).streams.map((stream) => stream.codec_name), ["h264", "subrip"]);
+    mp4Output, remuxOptions);
+  const mp4Probe = probe(mp4Output);
+  assert.deepEqual(mp4Probe.streams.map((stream) => stream.codec_name), ["h264", "subrip"]);
+  assert.ok(Number(mp4Probe.format.duration) > 0.5 && Number(mp4Probe.format.duration) < 1.5,
+    `Expected seekable Matroska duration (~1s) for MP4 remux, got ${mp4Probe.format.duration}`);
 
   let cancelled = false;
   let stallDeadline;
@@ -398,7 +403,7 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
     },
   });
   await assert.rejects(remuxToStaging({ body: stalled, filename: "source.mkv" },
-    discard(), { ...remuxOptions, timeoutMs: 500 }), { name: "TimeoutError" });
+    path.join(temp, "stalled-out.mkv"), { ...remuxOptions, timeoutMs: 500 }), { name: "TimeoutError" });
   assert.equal(cancelled, true);
 });
 

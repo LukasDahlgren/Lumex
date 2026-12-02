@@ -15,7 +15,12 @@ function openRange(url: string, offset: number, signal: AbortSignal): Promise<In
     const req = request(url, {
       headers: { Range: `bytes=${offset}-`, "Accept-Encoding": "identity" },
       signal,
-    }, resolve);
+    }, (res) => {
+      // Clear the socket idle timeout once headers arrive so pausing does not kill the stream.
+      req.setTimeout(0);
+      res.socket?.setTimeout(0);
+      resolve(res);
+    });
     req.once("error", reject);
     req.setTimeout(20_000, () => req.destroy(new Error("Playback media read timed out")));
     req.end();
@@ -94,9 +99,21 @@ class MediaSource {
 
     if (!length) return this.size ?? this.openRemote(0);
     if (this.size !== undefined && offset >= this.size) return Buffer.alloc(0);
-    if (!this.reader || offset !== this.position || offset >= this.responseEnd) await this.openRemote(offset);
+    const reused = Boolean(this.reader) && offset === this.position && offset < this.responseEnd;
+    if (!reused) await this.openRemote(offset);
     if (!this.tail.length) {
-      const next = await this.reader!.next();
+      let next: IteratorResult<Buffer>;
+      try {
+        next = await this.reader!.next();
+      } catch (error) {
+        if (!reused || this.abort.signal.aborted) throw error;
+        await this.openRemote(offset);
+        next = await this.reader!.next();
+      }
+      if (next.done && reused && !this.abort.signal.aborted) {
+        await this.openRemote(offset);
+        next = await this.reader!.next();
+      }
       if (next.done || next.value.length > this.responseEnd - offset) {
         throw new Error("Playback proxy returned an incomplete or oversized media range");
       }

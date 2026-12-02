@@ -326,3 +326,70 @@ test("resetMovieProgress clears saved timestamp, resists active session, and que
   cloud.resetMovieProgress("@local/device/Local.mkv");
   assert.equal(sent.length, count, "local movies stay on device");
 });
+
+test("drive activity syncs to Railway idempotently and restores 24h totals after a fresh rebuild", async (t) => {
+  const firstRoot = fixture(t);
+  const rebuildRoot = fixture(t);
+  const activity = require(path.join(dist, "main/drive-activity"));
+  t.after(() => activity.stopDriveActivitySync());
+
+  const receipts = new Set();
+  const cloudBuckets = new Map();
+  let dropNextResponse = false;
+
+  const mockServer = async (url, options) => {
+    assert.equal(url, "http://localhost/api/drive-activity/sync");
+    assert.equal(options.headers.Authorization, "Bearer fixture");
+    const body = JSON.parse(options.body);
+    const acknowledged = [];
+    for (const event of body.events) {
+      if (!receipts.has(event.id)) {
+        receipts.add(event.id);
+        for (const bucket of event.buckets) {
+          const existing = cloudBuckets.get(bucket.minute) || { minute: bucket.minute, read: 0, upload: 0 };
+          existing.read += bucket.read;
+          existing.upload += bucket.upload;
+          cloudBuckets.set(bucket.minute, existing);
+        }
+      }
+      acknowledged.push(event.id);
+    }
+    if (dropNextResponse) {
+      dropNextResponse = false;
+      throw new Error("connection lost after commit");
+    }
+    return { ok: true, json: async () => ({ acknowledged, buckets: [...cloudBuckets.values()] }) };
+  };
+
+  const outboxPath = path.join(firstRoot, "drive-activity-outbox.json");
+  const historyPath = path.join(firstRoot, "drive-activity.json");
+  activity.startDriveActivitySync({ url: "http://localhost", token: "fixture", filename: outboxPath, historyFilename: historyPath, request: mockServer });
+  await activity.syncDriveActivityNow();
+
+  const reader = {};
+  const uploader = {};
+  activity.recordDriveCounter("read", reader, 4096);
+  activity.recordDriveCounter("upload", uploader, 8192);
+  assert.equal(activity.getDriveActivity().read24h, 4096);
+  assert.equal(activity.getDriveActivity().upload24h, 8192);
+
+  // Drop the first response after the server commits; retry must keep the same ID and not double-count.
+  dropNextResponse = true;
+  await activity.syncDriveActivityNow();
+  const queued = JSON.parse(fs.readFileSync(outboxPath, "utf8"));
+  assert.equal(queued.length, 1);
+
+  await activity.syncDriveActivityNow();
+  assert.deepEqual(JSON.parse(fs.readFileSync(outboxPath, "utf8")), []);
+  assert.equal(activity.getDriveActivity().read24h, 4096);
+  assert.equal(activity.getDriveActivity().upload24h, 8192);
+
+  // Simulate a clean rebuild / different data folder with no local drive-activity.json.
+  activity.stopDriveActivitySync();
+  const rebuildOutbox = path.join(rebuildRoot, "drive-activity-outbox.json");
+  const rebuildHistory = path.join(rebuildRoot, "drive-activity.json");
+  activity.startDriveActivitySync({ url: "http://localhost", token: "fixture", filename: rebuildOutbox, historyFilename: rebuildHistory, request: mockServer });
+  await activity.syncDriveActivityNow();
+  assert.equal(activity.getDriveActivity().read24h, 4096);
+  assert.equal(activity.getDriveActivity().upload24h, 8192);
+});

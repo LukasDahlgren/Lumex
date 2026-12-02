@@ -1,10 +1,12 @@
 import { diagnosticLog } from "./diagnostic-log";
 import { tracePlayback } from "./playback-trace";
+import { isPlaybackVolume } from "./playback-volume";
 import net from "node:net";
 import type { MpvInheritedIpc } from "./mpv-inherited-ipc";
 
 /** Observe playback over mpv's local socket. */
 export function observePlayback(socketPath: string, callbacks: {
+  volume?: (value: number) => void;
   ready?: () => void;
   quitRequested?: () => void;
   loaded: () => void;
@@ -39,7 +41,7 @@ export function observePlayback(socketPath: string, callbacks: {
     loaded = true;
     try { callbacks.loaded(); } catch { /* Keep playback running if persistence fails. */ }
   };
-  const observers = [[1, "playback-time"], [2, "duration"], [3, "pause"]] as const;
+  const observers = [[1, "playback-time"], [2, "duration"], [3, "pause"], [4, "volume"]] as const;
   const handleEvent = (event: Record<string, unknown>) => {
     if (typeof event.event === "string" && ["start-file", "file-loaded", "playback-restart", "video-reconfig", "end-file"].includes(event.event)) {
       const reason = typeof event.reason === "string" ? ` (${event.reason})` : "";
@@ -49,6 +51,7 @@ export function observePlayback(socketPath: string, callbacks: {
     if (event.event === "start-file") { started = true; ended = false; loaded = false; position = null; duration = null; notify(); }
     if (event.event === "file-loaded" && started) { markLoaded(); notify(); }
     if (event.event === "property-change") {
+      if (event.name === "volume" && isPlaybackVolume(event.data)) callbacks.volume?.(event.data);
       if (started && event.name === "playback-time" && typeof event.data === "number" && Number.isFinite(event.data) && event.data >= 0) {
         position = event.data;
         if (!inherited) markLoaded();

@@ -6,6 +6,7 @@
 #import <fcntl.h>
 #import <math.h>
 #import <signal.h>
+#import <stdlib.h>
 #import <string.h>
 #import <sys/socket.h>
 #import <sys/un.h>
@@ -208,6 +209,7 @@ static void redraw(void *context) {
 @property BOOL hasDuration;
 @property double pausePosition;
 @property BOOL paused;
+@property double volume;
 @property NSString *audioTrack;
 @property NSString *subtitleTrack;
 @property NSUInteger checkpointFrames;
@@ -287,6 +289,7 @@ static void redraw(void *context) {
 - (NSDictionary *)currentStatusDictionary {
     NSMutableDictionary *status = [NSMutableDictionary dictionary];
     status[@"pid"] = @(getpid());
+    status[@"volume"] = @(self.volume);
     status[@"paused"] = self.paused ? @YES : @NO;
     status[@"fullscreen"] = (self.window.styleMask & NSWindowStyleMaskFullScreen) ? @YES : @NO;
     if (self.hasPosition && isfinite(self.position) && self.position >= 0) {
@@ -750,7 +753,10 @@ static void redraw(void *context) {
     check(mpv_set_option_string(self.mpv, "vo", "libmpv"), "select render API");
     check(mpv_set_option_string(self.mpv, "hwdec", "auto-safe"), "hardware decoder");
     check(mpv_set_option_string(self.mpv, "keep-open", "yes"), "keep the last frame visible");
-    check(mpv_set_option_string(self.mpv, "volume", self.testing ? "3" : "15"), "volume");
+    const char *savedVolume = self.hosted ? getenv("GW_PLAYBACK_VOLUME") : NULL;
+    const char *volume = self.testing ? "3" : (savedVolume ?: "15");
+    self.volume = strtod(volume, NULL);
+    check(mpv_set_option_string(self.mpv, "volume", volume), "volume");
     NSString *resources = self.resourcesPath ?: NSBundle.mainBundle.resourcePath;
     if (resources.length) {
         NSString *adapter = [resources stringByAppendingPathComponent:@"host-controls.lua"];
@@ -794,6 +800,7 @@ static void redraw(void *context) {
     if (self.hosted) {
         check(mpv_observe_property(self.mpv, 6, "duration", MPV_FORMAT_DOUBLE), "observe duration");
         check(mpv_observe_property(self.mpv, 7, "aid", MPV_FORMAT_STRING), "observe audio track");
+        check(mpv_observe_property(self.mpv, 9, "volume", MPV_FORMAT_DOUBLE), "observe volume");
         check(mpv_observe_property(self.mpv, 8, "sid", MPV_FORMAT_STRING), "observe subtitle track");
     }
     [self updateHostState];
@@ -903,6 +910,10 @@ static void redraw(void *context) {
             }
             if (event->reply_userdata == 7 && property->format == MPV_FORMAT_STRING && *(char **)property->data) {
                 self.audioTrack = [NSString stringWithUTF8String:*(char **)property->data];
+                [self sendStatusForce:YES];
+            }
+            if (event->reply_userdata == 9 && property->format == MPV_FORMAT_DOUBLE) {
+                self.volume = *(double *)property->data;
                 [self sendStatusForce:YES];
             }
             if (event->reply_userdata == 8 && property->format == MPV_FORMAT_STRING && *(char **)property->data) {

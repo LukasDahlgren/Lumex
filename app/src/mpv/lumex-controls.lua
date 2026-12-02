@@ -69,9 +69,17 @@ local function scale_color(rgb, multiplier)
     end))
 end
 local function ui_colors(data)
-    if not hdr_video() then return data end
+    local multiplier = hdr_video() and ui_white / hdr_ceiling or 1
+    if windows then
+        local gamma = mp.get_property("video-target-params/gamma", "")
+        -- The output transfer function can differ from the source after tone mapping.
+        if gamma == "srgb" or gamma == "bt.1886" or gamma:match("^gamma%d") then
+            multiplier = 1.5
+        end
+    end
+    if multiplier == 1 then return data end
     return (data:gsub("(\\[1234]?c&H)(%x+)&", function(tag, rgb)
-        return tag .. scale_color(rgb, ui_white / hdr_ceiling) .. "&"
+        return tag .. scale_color(rgb, multiplier) .. "&"
     end))
 end
 local function apply_subtitle_settings()
@@ -247,8 +255,11 @@ local icons = {
         .. " b 19.4 17.1 16.1 20.4 12 20.4 b 7.9 20.4 4.6 17.1 4.6 13 b 4.6 8.9 7.9 5.6 12 5.6"
         .. " l 12 8.2 16.6 4.55 12 0.9",
     speaker = "m 2 6 l 5 6 9 3 b 10 2 11 3 11 4 l 11 14 b 11 15 10 16 9 15 l 5 12 2 12 b 1 12 1 11 1 10 l 1 8 b 1 7 1 6 2 6",
-    sound = "m 13 6 b 15 7 15 11 13 12 l 12 11 b 14 10 14 8 12 7"
-        .. " m 15 4 b 19 6 19 12 15 14 l 14 13 b 17 11 17 7 14 5",
+    sound_waves = {
+        "m 13 6.2 b 15 7.2 15 10.8 13 11.8 l 12.1 10.9 b 13.7 10.1 13.7 7.9 12.1 7.1",
+        "m 15.2 4.1 b 18.6 5.9 18.6 12.1 15.2 13.9 l 14.3 13 b 17.1 11.4 17.1 6.6 14.3 5",
+        "m 17.4 2 b 22.2 4.6 22.2 13.4 17.4 16 l 16.5 15.1 b 20.6 12.8 20.6 5.2 16.5 2.9",
+    },
     mute = "m 12 6 l 17 11 16 12 11 7 m 16 6 l 17 7 12 12 11 11",
     audio = "m 2 10 b 2 0 16 0 16 10 l 14.5 10 b 14.5 2 3.5 2 3.5 10"
         .. " m 4 9 b 6 9 6 10 6 12 l 6 14 b 6 17 2 17 2 14 l 2 12 b 2 10 2 9 4 9"
@@ -270,10 +281,25 @@ local icons = {
 local function button(box, icon)
     local icon_x = box.x + (box.w - 18) / 2
     local icon_y = box.y + (box.h - 18) / 2
-    if icon == "sound" or icon == "mute" then
+    if icon == "mute" then
         path(icon_x, icon_y, "F3F3F3", icons.speaker)
     end
     path(icon_x, icon_y, "F3F3F3", icons[icon])
+end
+
+local function volume_button(box, muted, fraction)
+    if muted then
+        button(box, "mute")
+        return
+    end
+    local icon_x = box.x + (box.w - 22) / 2
+    local icon_y = box.y + (box.h - 18) / 2
+    path(icon_x, icon_y, "F3F3F3", icons.speaker)
+    local thresholds = { 0, 1 / 3, 2 / 3 }
+    for i, wave in ipairs(icons.sound_waves) do
+        local color = fraction > thresholds[i] and "F3F3F3" or "626262"
+        path(icon_x, icon_y, color, wave)
+    end
 end
 
 local function clock(seconds)
@@ -316,7 +342,8 @@ local function volume_limit()
 end
 
 local function set_volume(x)
-    mp.set_property_number("volume", slider_fraction(layout.volume, x) * volume_limit())
+    local fraction = slider_fraction(layout.volume, x)
+    mp.set_property_number("volume", fraction * (2 - fraction) * volume_limit())
     if mp.get_property_bool("mute") then mp.set_property_bool("mute", false) end
 end
 
@@ -581,10 +608,8 @@ end
 local function caption_scale(width, height)
     return math.min(display_scale(), width / 160, height / 104)
 end
-local function controls_scale(width, height)
-    -- Logical-pixel minimum for readability; grow with larger windows, and
-    -- shrink only when needed to keep the controls inside a small window.
-    return math.min(math.max(1.25 * display_scale(), height / 810), width / 729, height / 450)
+local function controls_scale()
+    return 1.25 * display_scale()
 end
 
 local function caption_target(width, x, y)
@@ -682,16 +707,19 @@ local function render()
         return
     end
 
-    scale = controls_scale(width, height)
+    scale = controls_scale()
     local w, h = math.floor(width / scale), math.floor(height / scale)
-    local inset = math.floor(w / 6)
-    local details = rect(inset, h - 114, w - 2 * inset, 94)
+    local min_inset = 24
+    local max_ui_width = 960
+    local ui_width = math.min(max_ui_width, math.max(0, w - 2 * min_inset))
+    local inset = math.floor((w - ui_width) / 2)
+    local details = rect(inset, h - 114, ui_width, 94)
     local transport = rect((w - 162) / 2, h / 2 - 25, 162, 50)
     local top = 4 + (windows and not fullscreen and math.ceil(title_height / scale) or 0)
     if macos and not fullscreen then top = top + math.ceil(52 * caption_scale(width, height) / scale) end
     local volume_panel = rect(inset, top + 5, 148, 36)
     local window_width = 80
-    local window = rect(w - inset - window_width, top, window_width, 36)
+    local window = rect(inset + ui_width - window_width, top, window_width, 36)
     local move_areas = not layout or layout.width ~= width or layout.height ~= height
         or layout.fullscreen_mode ~= fullscreen or layout.ui_scale ~= scale
     layout = {
@@ -739,8 +767,9 @@ local function render()
 
     local muted = mp.get_property_bool("mute")
     local volume = mp.get_property_number("volume", 0)
-    button(layout.mute, (muted or volume == 0) and "mute" or "sound")
-    slider(layout.volume, muted and 0 or math.min(1, volume / volume_limit()), true, volume_style)
+    local volume_fraction = 1 - math.sqrt(1 - math.min(1, volume / volume_limit()))
+    volume_button(layout.mute, muted, volume_fraction)
+    slider(layout.volume, muted and 0 or volume_fraction, true, volume_style)
 
     if layout.fullscreen then
         button(layout.fullscreen, "restore")
@@ -782,6 +811,14 @@ local function hide()
     picker = nil
     picker_focus = nil
     render()
+end
+
+local function hide_immediately()
+    fade_timer:kill()
+    fade_amount, fade_target = 0, 0
+    draw_fade(0, 0, 0)
+    draw_controls(0)
+    hide()
 end
 
 local hide_timer = mp.add_timeout(0.83, function()
@@ -964,10 +1001,20 @@ mp.set_key_bindings({
 mp.set_key_bindings({}, "lumex-video", "force")
 mp.enable_key_bindings("lumex-motion", "allow-hide-cursor+allow-vo-dragging")
 
-for _, property in ipairs({ "osd-dimensions", "display-hidpi-scale", "focused", "fullscreen", "window-maximized", "pause", "mute", "volume",
+for _, property in ipairs({ "display-hidpi-scale", "focused", "fullscreen", "window-maximized", "pause", "mute", "volume",
     "duration", "seekable", "idle-active", "aid", "sid" }) do
     mp.observe_property(property, "native", render)
 end
+local last_osd_width, last_osd_height = 0, 0
+mp.observe_property("osd-dimensions", "native", function(_, dims)
+    local w = dims and dims.w or 0
+    local h = dims and dims.h or 0
+    if last_osd_width > 0 and last_osd_height > 0 and (w ~= last_osd_width or h ~= last_osd_height) then
+        hide_immediately()
+    end
+    last_osd_width, last_osd_height = w, h
+    render()
+end)
 mp.observe_property("track-list", "native", function()
     audio_items = nil
     render()
@@ -996,6 +1043,10 @@ mp.observe_property("video-params/gamma", "string", function()
     overlay.data = ""
     render()
 end)
+
+if windows then
+    mp.observe_property("video-target-params/gamma", "string", render)
+end
 
 -- Command-Q quits the host; caption close continues to close only playback.
 if macos then

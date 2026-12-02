@@ -15,7 +15,14 @@ import { isAllowedRendererUrl, registerIpcHandlers } from "./ipc";
 import { stopDlnaServer } from "./dlna";
 import { flushDriveActivity } from "./drive-activity";
 import { getMergedJobs, hasActiveJobs, setJobsChangeListener, startCleanRecovery, stopAllJobs } from "./jobs";
-import { setPlayerQuitHandler, hasActivePlayers, stopAllPlayers, stopFailedPlayback, restoreActivePlayerWindows } from "./player";
+import {
+  setPlayerQuitHandler,
+  setPlayerWindowHandlers,
+  hasActivePlayers,
+  stopAllPlayers,
+  stopFailedPlayback,
+  restoreActivePlayerWindows,
+} from "./player";
 import { sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener } from "./rclone";
 import { loadAllCaches } from "./store";
 import { startCloudSync, stopCloudSync } from "./cloud-sync";
@@ -42,6 +49,7 @@ let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
 let cleanedUp = false;
 let transferClosePromptOpen = false;
+let hiddenForPlayback = false;
 let saveBoundsTimer: NodeJS.Timeout | null = null;
 
 function parseSmokeScreenshotArg(argv: string[]): string | null {
@@ -154,6 +162,7 @@ function scheduleSaveWindowState(win: BrowserWindow): void {
 }
 
 function showMainWindow(): void {
+  hiddenForPlayback = false;
   if (!mainWindow || mainWindow.isDestroyed()) {
     createMainWindow();
     void restoreActivePlayerWindows();
@@ -167,6 +176,28 @@ function showMainWindow(): void {
   }
   mainWindow.focus();
   void restoreActivePlayerWindows();
+  refreshTrayMenu();
+}
+
+function hideMainWindowForPlayback(): void {
+  if (process.platform !== "win32" || isQuitting) return;
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
+  hiddenForPlayback = true;
+  mainWindow.hide();
+  refreshTrayMenu();
+}
+
+function restoreMainWindowAfterPlayback(): void {
+  if (!hiddenForPlayback) return;
+  hiddenForPlayback = false;
+  if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  if (!mainWindow.isVisible()) {
+    mainWindow.show();
+  }
+  mainWindow.focus();
   refreshTrayMenu();
 }
 
@@ -668,6 +699,10 @@ if (!gotSingleInstanceLock) {
     driveReadTimer = setInterval(() => void sampleStreamDriveReads(), 2000);
 
     setPlayerQuitHandler(requestQuit);
+    setPlayerWindowHandlers({
+      onPlaybackLoaded: hideMainWindowForPlayback,
+      onPlaybackClosed: restoreMainWindowAfterPlayback,
+    });
     registerIpcHandlers(() => mainWindow, requestQuit);
     showMainWindow();
 
