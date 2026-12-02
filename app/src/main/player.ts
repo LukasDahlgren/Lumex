@@ -1,4 +1,5 @@
 import { MPV_SAFETY_ARGS } from "./media-safety";
+import { diagnosticLog } from "./diagnostic-log";
 import { tracePlayback } from "./playback-trace";
 import { spawn, ChildProcess } from "child_process";
 import { getResolvedBins } from "./config";
@@ -168,10 +169,21 @@ function createPlayer(
       }
     },
   };
-  proc.once("exit", player.dispose);
-  proc.once("error", player.dispose);
+  proc.once("exit", (code: number | null, signal: NodeJS.Signals | null) => {
+    if ((code !== null && code !== 0) || signal) {
+      diagnosticLog("app", `[playback] ${new Date().toISOString()} player exited code=${code ?? "null"} signal=${signal ?? "null"}`);
+    }
+    player.dispose();
+  });
+  proc.once("error", (err: Error) => {
+    diagnosticLog("app", `[playback] ${new Date().toISOString()} player process error: ${err.message}`);
+    player.dispose();
+  });
   windows?.ipc.once("disconnect", () => {
-    if (!player.disposed) discardPlayer(player);
+    if (!player.disposed) {
+      diagnosticLog("app", `[playback] ${new Date().toISOString()} windows player ipc disconnected`);
+      discardPlayer(player);
+    }
   });
   proc.unref();
   return player;
@@ -304,7 +316,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const player = createPlayer(
       mpvBin,
       supportsIpc
-        ? [...MPV_SAFETY_ARGS, "--idle=yes", "--fullscreen", "--ontop=no", ...controlsArgs, ...(process.platform === "darwin" ? ["--autofit-larger=70%x70%", "--macos-app-activation-policy=accessory"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=10", ...(loadViaIpc ? [] : ["--", url])]
+        ? [...MPV_SAFETY_ARGS, "--idle=yes", "--fullscreen", "--ontop=no", "--autofit-larger=70%x70%", ...controlsArgs, ...(process.platform === "darwin" ? ["--macos-app-activation-policy=accessory"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=10", ...(loadViaIpc ? [] : ["--", url])]
         : [url],
       supportsIpc,
       url,
@@ -343,7 +355,9 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     tracePlayback(`cold mpv launch in ${Math.round(performance.now() - started)}ms`);
     return { ok: true, pid: playerPid(player) };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    const message = err instanceof Error ? err.message : String(err);
+    diagnosticLog("app", `[playback] ${new Date().toISOString()} launchPlayer failed: ${message}`);
+    return { ok: false, error: message };
   }
 }
 

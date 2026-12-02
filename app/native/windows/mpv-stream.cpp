@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shobjidl.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -116,6 +117,8 @@ Function findApi(const char* name) {
 }
 
 extern "C" __declspec(dllexport) int mpv_open_cplugin(MpvHandle* mpv) {
+    // Group mpv's playback window under GWatch's Windows taskbar button.
+    SetCurrentProcessExplicitAppUserModelID(L"com.lukasdahlgren.gwatch");
     wchar_t handleText[24]{};
     DWORD length = GetEnvironmentVariableW(L"GWATCH_MEDIA_PIPE_HANDLE", handleText, 24);
     if (!length || length >= 24) return -1;

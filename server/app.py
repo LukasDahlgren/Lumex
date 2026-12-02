@@ -1056,6 +1056,22 @@ def _sync_watched(payload):
         )
 
 
+def _sync_reset_progress(payload):
+    rel = _clean_path(payload.get("path"))
+    event = _event_time(payload.get("updatedAt"))
+    with db_connection() as conn:
+        if not conn.execute("SELECT 1 FROM library_files WHERE path = %s", (rel,)).fetchone():
+            return
+        conn.execute(
+            """INSERT INTO movie_progress (path, position_sec, watched, device, event_at)
+               VALUES (%s, 0, FALSE, %s, %s)
+               ON CONFLICT (path) DO UPDATE SET position_sec = 0, watched = FALSE,
+                 session_id = NULL, device = EXCLUDED.device, event_at = EXCLUDED.event_at, updated_at = NOW()
+               WHERE movie_progress.event_at <= EXCLUDED.event_at""",
+            (rel, payload.get("device"), event),
+        )
+
+
 def _migrate_desktop(payload):
     with db_connection() as conn:
         if conn.execute("SELECT 1 FROM kv_state WHERE key = 'desktopMigrationV1'").fetchone():
@@ -1192,6 +1208,7 @@ def exchange(payload: dict[str, Any]):
         "/api/movies/rename": rename_movie, "/api/movies/delete": delete_movie,
         "/api/history/play": _sync_play, "/api/progress": _sync_progress,
         "/api/progress/watched": _sync_watched,
+        "/api/progress/reset": _sync_reset_progress,
         "/api/folders/create": create_folder, "/api/folders/rename": rename_folder,
         "/api/folders/delete": delete_folder, "/api/folders/member": folder_member,
     }

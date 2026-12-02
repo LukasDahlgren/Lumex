@@ -25,7 +25,7 @@ if (-not $useGcc) {
 
 function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [switch]$Dll) {
     if ($useGcc) {
-        $linkArgs = $Libraries | ForEach-Object { "-l$_" }
+        [string[]]$linkArgs = @($Libraries | ForEach-Object { "-l$_" })
         $kind = if ($Dll) { '-shared' } else { '-municode' }
         $originalPath = $env:Path
         try {
@@ -53,7 +53,7 @@ function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [sw
 }
 
 Build-NativeExecutable (Join-Path $appRoot 'native/windows/media-sandbox.cpp') $output @('userenv', 'advapi32')
-Build-NativeExecutable (Join-Path $appRoot 'native/windows/mpv-stream.cpp') (Join-Path $resources 'GWatchMpvStream.dll') @() -Dll
+Build-NativeExecutable (Join-Path $appRoot 'native/windows/mpv-stream.cpp') (Join-Path $resources 'GWatchMpvStream.dll') @('shell32') -Dll
 if ((& $output --version) -ne 'GWatch media sandbox 1' -or $LASTEXITCODE -ne 0) {
     throw 'Windows media sandbox verification failed.'
 }

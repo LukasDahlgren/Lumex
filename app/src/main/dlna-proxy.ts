@@ -8,6 +8,7 @@ import type { DlnaPendingDevice } from "../shared/types";
 import { VIDEO_EXTS, utcNowIso } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import {
+  buildDlnaRemuxSeekArgs,
   buildDlnaTranscodeArgs,
   detectDlnaVideoEncoder,
   parseDlnaTimeSeekSeconds,
@@ -106,6 +107,7 @@ function isUpnpControlPath(pathname: string): boolean {
  */
 export function classifyDlnaRequest(rawUrl: string):
   | { kind: "control" }
+  | { kind: "poster"; relPath: string }
   | { kind: "media"; relPath: string; isVideo: boolean; isSubtitle: boolean }
   | { kind: "invalid"; reason: string } {
   if (typeof rawUrl !== "string" || !rawUrl) {
@@ -136,6 +138,18 @@ export function classifyDlnaRequest(rawUrl: string):
 
   if (isUpnpControlPath(decodedPathname)) {
     return { kind: "control" };
+  }
+
+  if (decodedPathname === "/dlna-poster") {
+    const qPath = parsed.searchParams.get("path");
+    if (!qPath) return { kind: "invalid", reason: "Missing poster path parameter" };
+    const clean = sanitizeMediaRelPath(qPath);
+    if (!clean) return { kind: "invalid", reason: "Disallowed or hidden poster path" };
+    const check = isAllowedDlnaMediaPath(clean);
+    if (!check.allowed || !check.isVideo) {
+      return { kind: "invalid", reason: "Disallowed poster target" };
+    }
+    return { kind: "poster", relPath: clean };
   }
 
   // rclone serves media at /r/<escaped path>. Keep legacy /res forms supported.
@@ -179,6 +193,86 @@ export interface DlnaAccessPolicy {
   onActiveStreamsChange?: (count: number) => void;
 }
 
+export interface DlnaMediaDisplay {
+  title: string;
+  posterUrl?: string | null;
+}
+
+const MAX_POSTER_CACHE_ENTRIES = 256;
+const MAX_POSTER_BYTES = 5 * 1024 * 1024;
+
+function escapeXmlText(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
+function unescapeXmlText(value: string): string {
+  return value
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&apos;", "'")
+    .replaceAll("&#39;", "'")
+    .replaceAll("&amp;", "&");
+}
+
+function extractVideoRelPathFromRes(itemXml: string): string | null {
+  const resRegex = /<res\b[^>]*>([\s\S]*?)<\/res>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = resRegex.exec(itemXml)) !== null) {
+    const rawHref = unescapeXmlText(match[1].trim());
+    if (!rawHref) continue;
+    try {
+      const u = new URL(rawHref, "http://localhost");
+      const classified = classifyDlnaRequest(`${u.pathname}${u.search}`);
+      if (classified.kind === "media" && classified.isVideo) {
+        return classified.relPath;
+      }
+    } catch {
+      // Ignore malformed <res> URL
+    }
+  }
+  return null;
+}
+
+export function rewriteDidlLiteXml(
+  didlXml: string,
+  baseUrl: string,
+  resolveMediaDisplay?: (relPath: string) => DlnaMediaDisplay | null,
+): string {
+  if (!resolveMediaDisplay) return didlXml;
+  return didlXml.replace(/<item\b[^>]*>[\s\S]*?<\/item>/gi, (itemXml) => {
+    const relPath = extractVideoRelPathFromRes(itemXml);
+    if (!relPath) return itemXml;
+    const display = resolveMediaDisplay(relPath);
+    if (!display) return itemXml;
+
+    let updated = itemXml;
+    if (display.title) {
+      const escapedTitle = escapeXmlText(display.title);
+      if (/<dc:title\b[^>]*>[\s\S]*?<\/dc:title>/i.test(updated)) {
+        updated = updated.replace(
+          /<dc:title\b[^>]*>[\s\S]*?<\/dc:title>/i,
+          `<dc:title>${escapedTitle}</dc:title>`,
+        );
+      }
+    }
+
+    if (display.posterUrl && /^https:\/\//i.test(display.posterUrl.trim())) {
+      const posterProxyUrl = `${baseUrl}/dlna-poster?path=${encodeURIComponent(relPath)}`;
+      const artTag = `<upnp:albumArtURI>${escapeXmlText(posterProxyUrl)}</upnp:albumArtURI>`;
+      updated = updated.replace(/<upnp:albumArtURI\b[^>]*>[\s\S]*?<\/upnp:albumArtURI>/gi, "");
+      updated = updated.replace(/<\/item>$/i, `${artTag}</item>`);
+    }
+
+    return updated;
+  });
+}
+
 export interface DlnaProxyOptions {
   bindHost: string;
   preferredPort: number;
@@ -190,8 +284,11 @@ export interface DlnaProxyOptions {
   disableSsdp?: boolean;
   deviceName?: string;
   maxBitrateMbps?: number;
+  startAtSeconds?: number;
   ffmpegBin?: string | null;
   ffprobeBin?: string | null;
+  resolveMediaDisplay?: (relPath: string) => DlnaMediaDisplay | null;
+  resolveMediaStartSeconds?: (relPath: string) => number;
 }
 
 export class DlnaProxy {
@@ -205,8 +302,11 @@ export class DlnaProxy {
   private readonly disableSsdp: boolean;
   private readonly deviceName: string;
   private readonly maxBitrateMbps: number;
+  private startAtSeconds: number;
   private readonly ffmpegBin: string | null;
   private readonly ffprobeBin: string | null;
+  private readonly resolveMediaDisplay?: (relPath: string) => DlnaMediaDisplay | null;
+  private readonly resolveMediaStartSeconds?: (relPath: string) => number;
 
   private server: http.Server | null = null;
   private ssdp: DlnaSsdpResponder | null = null;
@@ -217,6 +317,7 @@ export class DlnaProxy {
   private readonly inFlightPreflight = new Map<string, Promise<boolean>>();
   private readonly probeCache = new Map<string, DlnaMediaProbe | null>();
   private readonly inFlightProbes = new Map<string, Promise<DlnaMediaProbe | null>>();
+  private readonly posterCache = new Map<string, { contentType: string; data: Buffer }>();
   private readonly activeTranscodes = new Set<ChildProcess>();
 
   constructor(opts: DlnaProxyOptions) {
@@ -233,8 +334,25 @@ export class DlnaProxy {
       typeof opts.maxBitrateMbps === "number" && Number.isFinite(opts.maxBitrateMbps) && opts.maxBitrateMbps > 0
         ? opts.maxBitrateMbps
         : 0;
+    this.startAtSeconds =
+      typeof opts.startAtSeconds === "number" && Number.isFinite(opts.startAtSeconds) && opts.startAtSeconds > 0
+        ? opts.startAtSeconds
+        : 0;
     this.ffmpegBin = opts.ffmpegBin || null;
     this.ffprobeBin = opts.ffprobeBin || null;
+    this.resolveMediaDisplay = opts.resolveMediaDisplay;
+    this.resolveMediaStartSeconds = opts.resolveMediaStartSeconds;
+  }
+
+  private getEffectiveStartSeconds(relPath: string): number {
+    if (this.startAtSeconds > 0) return this.startAtSeconds;
+    const resolved = this.resolveMediaStartSeconds?.(relPath) ?? 0;
+    return typeof resolved === "number" && Number.isFinite(resolved) && resolved > 0 ? resolved : 0;
+  }
+
+  setStartAtSeconds(seconds: number): void {
+    this.startAtSeconds =
+      typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
   }
 
   getPort(): number {
@@ -519,17 +637,15 @@ export class DlnaProxy {
       return;
     }
 
+    if (classified.kind === "poster") {
+      if (!this.checkMediaPathScope(classified.relPath, res)) return;
+      this.policy.onActivity?.();
+      await this.servePosterImage(req, res, classified.relPath);
+      return;
+    }
+
     if (classified.kind === "media") {
-      if (this.singleMoviePath && classified.relPath !== this.singleMoviePath) {
-        res.writeHead(403, { "Content-Type": "text/plain" });
-        res.end("Forbidden: only the selected movie is shared");
-        return;
-      }
-      if (this.allowedPaths && !this.allowedPaths.has(classified.relPath)) {
-        res.writeHead(403, { "Content-Type": "text/plain" });
-        res.end("Forbidden: movie is not in the shared set");
-        return;
-      }
+      if (!this.checkMediaPathScope(classified.relPath, res)) return;
 
       // For mid-file Range seeks on video files, ensure byte-0 header is verified first.
       if (method === "GET" && classified.isVideo && !isRangeStartingAtZero(req.headers.range)) {
@@ -541,12 +657,12 @@ export class DlnaProxy {
         }
       }
 
+      const effectiveStartSec = this.getEffectiveStartSeconds(classified.relPath);
       if (
         (method === "GET" || method === "HEAD") &&
         classified.isVideo &&
-        this.maxBitrateMbps > 0 &&
         this.ffmpegBin &&
-        this.ffprobeBin
+        (effectiveStartSec > 0 || (this.maxBitrateMbps > 0 && this.ffprobeBin))
       ) {
         if (!this.verifiedMediaPaths.has(classified.relPath)) {
           const ok = await this.verifyMediaHeaderPreflight(rawUrl, classified.relPath);
@@ -556,10 +672,18 @@ export class DlnaProxy {
             return;
           }
         }
-        const probe = await this.getOrProbeMedia(rawUrl, classified.relPath);
+        const probe =
+          this.maxBitrateMbps > 0 && this.ffprobeBin
+            ? await this.getOrProbeMedia(rawUrl, classified.relPath)
+            : null;
         if (probe && shouldTranscodeForBitrate(probe, this.maxBitrateMbps)) {
           this.policy.onActivity?.();
-          await this.serveTranscodedMedia(req, res, rawUrl, classified.relPath, probe);
+          await this.serveFfmpegMedia(req, res, rawUrl, classified.relPath, { kind: "transcode", probe });
+          return;
+        }
+        if (effectiveStartSec > 0) {
+          this.policy.onActivity?.();
+          await this.serveFfmpegMedia(req, res, rawUrl, classified.relPath, { kind: "remux" });
           return;
         }
       }
@@ -567,6 +691,85 @@ export class DlnaProxy {
 
     this.policy.onActivity?.();
     this.forwardToUpstream(req, res, classified);
+  }
+
+  private checkMediaPathScope(relPath: string, res: http.ServerResponse): boolean {
+    if (this.singleMoviePath && relPath !== this.singleMoviePath) {
+      res.writeHead(403, { "Content-Type": "text/plain" });
+      res.end("Forbidden: only the selected movie is shared");
+      return false;
+    }
+    if (this.allowedPaths && !this.allowedPaths.has(relPath)) {
+      res.writeHead(403, { "Content-Type": "text/plain" });
+      res.end("Forbidden: movie is not in the shared set");
+      return false;
+    }
+    return true;
+  }
+
+  private async servePosterImage(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    relPath: string,
+  ): Promise<void> {
+    const method = (req.method || "GET").toUpperCase();
+    const display = this.resolveMediaDisplay?.(relPath);
+    const posterUrl = display?.posterUrl?.trim() || "";
+    if (!posterUrl || !/^https:\/\//i.test(posterUrl)) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Poster not found");
+      return;
+    }
+
+    let cached = this.posterCache.get(posterUrl);
+    if (!cached) {
+      try {
+        const upstream = await fetch(posterUrl, {
+          signal: AbortSignal.timeout(6_000),
+          headers: { Accept: "image/*" },
+        });
+        if (!upstream.ok) {
+          res.writeHead(404, { "Content-Type": "text/plain" });
+          res.end("Poster unavailable");
+          return;
+        }
+        const rawType = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+        if (!rawType.startsWith("image/")) {
+          res.writeHead(404, { "Content-Type": "text/plain" });
+          res.end("Invalid poster content type");
+          return;
+        }
+        const arr = await upstream.arrayBuffer();
+        if (arr.byteLength === 0 || arr.byteLength > MAX_POSTER_BYTES) {
+          res.writeHead(404, { "Content-Type": "text/plain" });
+          res.end("Poster size out of bounds");
+          return;
+        }
+        cached = { contentType: rawType, data: Buffer.from(arr) };
+        if (this.posterCache.size >= MAX_POSTER_CACHE_ENTRIES) {
+          const oldest = this.posterCache.keys().next().value;
+          if (oldest) this.posterCache.delete(oldest);
+        }
+        this.posterCache.set(posterUrl, cached);
+      } catch {
+        res.writeHead(502, { "Content-Type": "text/plain" });
+        res.end("Poster fetch failed");
+        return;
+      }
+    }
+
+    const headers: http.OutgoingHttpHeaders = {
+      "Content-Type": cached.contentType,
+      "Content-Length": String(cached.data.length),
+      "Cache-Control": "public, max-age=3600",
+    };
+    if (method === "HEAD") {
+      res.writeHead(200, headers);
+      res.end();
+      return;
+    }
+    res.writeHead(200, headers);
+    res.end(cached.data);
   }
 
   private getOrProbeMedia(rawUrl: string, relPath: string): Promise<DlnaMediaProbe | null> {
@@ -592,12 +795,12 @@ export class DlnaProxy {
     return task;
   }
 
-  private async serveTranscodedMedia(
+  private async serveFfmpegMedia(
     req: http.IncomingMessage,
     res: http.ServerResponse,
     rawUrl: string,
     relPath: string,
-    probe: DlnaMediaProbe,
+    mode: { kind: "transcode"; probe: DlnaMediaProbe } | { kind: "remux" },
   ): Promise<void> {
     const method = (req.method || "GET").toUpperCase();
     const dlnaHeaders: http.OutgoingHttpHeaders = {
@@ -620,23 +823,32 @@ export class DlnaProxy {
       return;
     }
 
-    const startSec = parseDlnaTimeSeekSeconds(req.headers["timeseekrange.dlna.org"]);
-    const encoder = await detectDlnaVideoEncoder(ffmpeg);
-    if (res.destroyed || res.writableEnded) return;
-
+    const headerStartSec = parseDlnaTimeSeekSeconds(req.headers["timeseekrange.dlna.org"]);
+    const startSec = headerStartSec > 0 ? headerStartSec : this.getEffectiveStartSeconds(relPath);
     const upstreamUrl = `http://${this.upstreamHost}:${this.upstreamPort}${rawUrl}`;
-    const args = buildDlnaTranscodeArgs({
-      upstreamUrl,
-      maxBitrateMbps: this.maxBitrateMbps,
-      encoder,
-      probe,
-      startSec,
-    });
 
-    diagnosticLog(
-      "app",
-      `[DLNA] Transcoding ${relPath} (${probe.bitrateMbps.toFixed(1)} Mbps -> <=${this.maxBitrateMbps} Mbps via ${encoder}, start=${startSec.toFixed(1)}s)`,
-    );
+    let args: string[];
+    if (mode.kind === "transcode") {
+      const encoder = await detectDlnaVideoEncoder(ffmpeg);
+      if (res.destroyed || res.writableEnded) return;
+      args = buildDlnaTranscodeArgs({
+        upstreamUrl,
+        maxBitrateMbps: this.maxBitrateMbps,
+        encoder,
+        probe: mode.probe,
+        startSec,
+      });
+      diagnosticLog(
+        "app",
+        `[DLNA] Transcoding ${relPath} (${mode.probe.bitrateMbps.toFixed(1)} Mbps -> <=${this.maxBitrateMbps} Mbps via ${encoder}, start=${startSec.toFixed(1)}s)`,
+      );
+    } else {
+      args = buildDlnaRemuxSeekArgs({ upstreamUrl, startSec });
+      diagnosticLog(
+        "app",
+        `[DLNA] Remuxing ${relPath} from timepoint start=${startSec.toFixed(1)}s`,
+      );
+    }
 
     const proc = spawn(ffmpeg, args, {
       stdio: ["ignore", "pipe", "pipe"],
@@ -787,10 +999,18 @@ export class DlnaProxy {
           });
           upstreamRes.on("end", () => {
             const rawBody = Buffer.concat(chunks).toString("utf8");
-            const rewritten = rawBody
+            let rewritten = rawBody
               .replaceAll(`${this.upstreamHost}:${this.upstreamPort}`, `${this.bindHost}:${this.boundPort}`)
               .replaceAll(`127.0.0.1:${this.upstreamPort}`, `${this.bindHost}:${this.boundPort}`)
               .replaceAll(`localhost:${this.upstreamPort}`, `${this.bindHost}:${this.boundPort}`);
+            if (this.resolveMediaDisplay && rewritten.includes("&lt;DIDL-Lite")) {
+              const baseUrl = `http://${this.bindHost}:${this.boundPort}`;
+              rewritten = rewritten.replace(/<Result>([\s\S]*?)<\/Result>/gi, (_m, inner: string) => {
+                const unescaped = unescapeXmlText(inner);
+                const updatedDidl = rewriteDidlLiteXml(unescaped, baseUrl, this.resolveMediaDisplay);
+                return `<Result>${escapeXmlText(updatedDidl)}</Result>`;
+              });
+            }
             const outBuf = Buffer.from(rewritten, "utf8");
             const outHeaders: http.OutgoingHttpHeaders = { ...upstreamRes.headers };
             delete outHeaders["transfer-encoding"];

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,20 +10,24 @@ const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
 
 const args = process.argv.slice(2);
 const resume = args.includes("--resume");
-const bumps = args.filter((arg) => arg !== "--resume");
+const skipTests = args.includes("--skip-tests");
+const bumps = args.filter((arg) => arg !== "--resume" && arg !== "--skip-tests");
 const bump = (bumps[0] || "patch").trim();
 if (bumps.length > 1 || !["patch", "minor", "major"].includes(bump) || (resume && bumps.length)) {
-  console.error("Use: npm run ship -- [patch | minor | major | --resume]");
+  console.error("Use: npm run ship -- [patch | minor | major | --resume] [--skip-tests]");
   process.exit(1);
 }
 
-function run(cmd, args, cwd = appRoot) {
-  const res = spawnSync(cmd, args, {
+function run(cmd, cmdArgs, cwd = appRoot) {
+  let executable = cmd;
+  let finalArgs = cmdArgs;
+  if (process.platform === "win32" && cmd === npmCmd) {
+    executable = process.env.ComSpec || "cmd.exe";
+    finalArgs = ["/d", "/c", "npm", ...cmdArgs];
+  }
+  const res = spawnSync(executable, finalArgs, {
     cwd,
     stdio: "inherit",
-    // npm.cmd needs a shell on Windows. Git must receive its arguments directly
-    // so commit/tag messages containing spaces stay a single argument.
-    shell: process.platform === "win32" && cmd === npmCmd,
   });
   if (res.error) console.error(`[ship] ${res.error.message}`);
   if (res.status !== 0) {
@@ -34,6 +38,25 @@ function run(cmd, args, cwd = appRoot) {
 console.log("[ship] Running typecheck & build...");
 run(npmCmd, ["run", "typecheck"], appRoot);
 run(npmCmd, ["run", "build"], appRoot);
+
+const initialPkg = JSON.parse(readFileSync(path.join(appRoot, "package.json"), "utf-8"));
+if (!skipTests) {
+  const preflightScripts = ["test:local", "test:stream", "test:updater"].filter(
+    (name) => Boolean(initialPkg.scripts?.[name]),
+  );
+  for (const scriptName of preflightScripts) {
+    console.log(`[ship] Running ${scriptName}...`);
+    run(npmCmd, ["run", scriptName], appRoot);
+  }
+
+  const releaseTests = ["release-assets.cjs", "mac-signature.cjs"]
+    .map((file) => path.join("tests", file))
+    .filter((rel) => existsSync(path.join(appRoot, rel)));
+  if (releaseTests.length > 0) {
+    console.log(`[ship] Running ${releaseTests.join(", ")}...`);
+    run(process.execPath, ["--test", ...releaseTests], appRoot);
+  }
+}
 
 if (resume) {
   console.log("[ship] Resuming with the current package version (no version bump)...");

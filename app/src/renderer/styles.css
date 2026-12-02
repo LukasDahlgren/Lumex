@@ -699,6 +699,58 @@ header {
   gap: 6px;
 }
 
+.dlna-picked-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.dlna-picked-section[hidden] {
+  display: none;
+}
+
+.dlna-picked-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.dlna-picked-head .btn {
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+
+.dlna-picked-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.dlna-picked-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.dlna-picked-row span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .dlna-device-empty {
   margin: 0;
 }
@@ -2060,6 +2112,18 @@ header {
 
 .chip.active .chip-count { color: var(--text-2); }
 
+.filter-expand-btn {
+  padding: 4px 6px;
+}
+
+.filter-expand-btn svg {
+  transition: transform 0.16s ease;
+}
+
+.filter-expand-btn.expanded svg {
+  transform: rotate(180deg);
+}
+
 .chip-divider {
   width: 1px;
   height: 14px;
@@ -2381,6 +2445,46 @@ body:has(.movie-context-menu) #movieList .movie-card * {
   pointer-events: auto;
 }
 
+.card-cleaned-mark {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 78, 59, 0.92);
+  border: 1px solid rgba(52, 211, 153, 0.72);
+  color: #a7f3d0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  z-index: 4;
+  pointer-events: auto;
+}
+
+.card-watched-mark {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.6);
+  color: #e2e8f0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  z-index: 4;
+  pointer-events: auto;
+}
+
 .card-pill.uhd {
   background: rgba(8, 47, 73, 0.94);
   border-color: rgba(56, 189, 248, 0.72);
@@ -2589,6 +2693,33 @@ body:has(.movie-context-menu) #movieList .movie-card * {
   align-items: center;
   flex: 0 0 auto;
   color: var(--muted);
+}
+
+.card-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.card-reset-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.card-reset-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .card-sub > .storage-icon {
@@ -2854,6 +2985,35 @@ body:has(.movie-context-menu) #movieList .movie-card * {
   background: rgba(16, 185, 129, 0.14);
   border-color: rgba(52, 211, 153, 0.34);
   color: #a7f3d0;
+}
+
+.badge-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6.5px;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.badge-reset-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.badge-reset-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .pulse-dot {

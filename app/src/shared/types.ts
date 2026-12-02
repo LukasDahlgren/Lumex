@@ -381,7 +381,7 @@ export interface ActivePlayback {
 
 export type PlaybackAction = "toggle-pause" | "stop" | "seek" | "focus";
 
-export type DlnaShareMode = "all" | "cleaned-only" | "single-movie";
+export type DlnaShareMode = "all" | "cleaned-only" | "selected" | "single-movie";
 export type DlnaStopReason = "user" | "idle" | "network-changed" | "error";
 export type DlnaDeviceDecision = "allow-once" | "remember" | "block" | "remove";
 
@@ -410,8 +410,12 @@ export interface DlnaSettings {
   name: string;
   requireApproval: boolean;
   cleanedOnly: boolean;
+  selectedOnly?: boolean;
+  selectedPaths?: string[];
   idleTimeoutMinutes: number;
   maxBitrateMbps?: number;
+  startAtSeconds?: number;
+  resumeFromProgress?: boolean;
   allowedIps: DlnaAllowedDevice[];
   blockedIps: DlnaBlockedDevice[];
 }
@@ -419,11 +423,15 @@ export interface DlnaSettings {
 export interface DlnaStartOptions {
   name?: string;
   cleanedOnly?: boolean;
+  selectedOnly?: boolean;
+  selectedPaths?: string[];
   singleMoviePath?: string;
   singleMovieTitle?: string;
   idleTimeoutMinutes?: number;
   requireApproval?: boolean;
   maxBitrateMbps?: number;
+  startAtSeconds?: number;
+  resumeFromProgress?: boolean;
 }
 
 export interface DlnaState {
@@ -442,6 +450,8 @@ export interface DlnaState {
   blockedIps?: DlnaBlockedDevice[];
   idleTimeoutMinutes?: number;
   maxBitrateMbps?: number;
+  startAtSeconds?: number;
+  resumeFromProgress?: boolean;
   activeStreams?: number;
   stopReason?: DlnaStopReason;
 }
@@ -477,6 +487,7 @@ export interface GWatchBridge {
   setPreferences: (patch: Preferences, seed?: boolean) => Promise<Preferences>;
   getCloudState: () => Promise<{ preferences: Preferences; folders: MovieFolders; progress: Record<string, MovieProgress>; history: WatchHistoryItem[]; sync: SyncStatus }>;
   setMovieWatched: (path: string, watched: boolean) => Promise<{ ok: boolean; progress?: MovieProgress; error?: string }>;
+  resetMovieProgress: (path: string) => Promise<{ ok: boolean; progress?: MovieProgress; error?: string }>;
   syncNow: () => Promise<void>;
   onCloudState: (cb: () => void) => () => void;
   getAppInfo: () => Promise<AppInfo>;

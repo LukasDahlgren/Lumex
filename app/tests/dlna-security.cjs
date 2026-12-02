@@ -13,6 +13,7 @@ const {
   DlnaProxy,
   classifyDlnaRequest,
   normalizeClientIp,
+  rewriteDidlLiteXml,
   sanitizeMediaRelPath,
 } = require(path.join(dist, "main/dlna-proxy.js"));
 const {
@@ -389,7 +390,11 @@ test("Local DlnaSettings persistence is isolated from cloud sync and tracks sani
   const defaults = store.getDlnaSettings();
   assert.equal(defaults.requireApproval, true);
   assert.equal(defaults.cleanedOnly, false);
+  assert.equal(defaults.selectedOnly, false);
+  assert.deepEqual(defaults.selectedPaths, []);
   assert.equal(defaults.idleTimeoutMinutes, 30);
+  assert.equal(defaults.startAtSeconds, 0);
+  assert.equal(defaults.resumeFromProgress, false);
   assert.deepEqual(defaults.allowedIps, []);
   assert.deepEqual(defaults.blockedIps, []);
 
@@ -397,6 +402,10 @@ test("Local DlnaSettings persistence is isolated from cloud sync and tracks sani
     name: "Living Room",
     idleTimeoutMinutes: 45,
     cleanedOnly: true,
+    selectedOnly: true,
+    selectedPaths: ["Movies/Pick1.mkv", "../escape.mkv", "Movies/Pick1.mkv", "Movies/Pick2.mp4"],
+    startAtSeconds: 125.5,
+    resumeFromProgress: true,
     allowedIps: [
       { ip: "192.168.1.99", label: "LG OLED", addedAt: "2026-12-01T00:00:00Z" },
       { ip: "8.8.8.8", label: "Public IP should be stripped", addedAt: "2026-12-01T00:00:00Z" },
@@ -405,6 +414,10 @@ test("Local DlnaSettings persistence is isolated from cloud sync and tracks sani
   assert.equal(updated.name, "Living Room");
   assert.equal(updated.idleTimeoutMinutes, 45);
   assert.equal(updated.cleanedOnly, true);
+  assert.equal(updated.selectedOnly, true);
+  assert.deepEqual(updated.selectedPaths, ["Movies/Pick1.mkv", "Movies/Pick2.mp4"]);
+  assert.equal(updated.startAtSeconds, 125.5);
+  assert.equal(updated.resumeFromProgress, true);
   assert.equal(updated.allowedIps.length, 1);
   assert.equal(updated.allowedIps[0].ip, "192.168.1.99");
 
@@ -568,6 +581,7 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
     parseDlnaTimeSeekSeconds,
     shouldTranscodeForBitrate,
     buildDlnaTranscodeArgs,
+    buildDlnaRemuxSeekArgs,
     detectDlnaVideoEncoder,
   } = require(path.join(dist, "main/dlna-transcode.js"));
   const cfg = require(path.join(dist, "main/config.js"));
@@ -620,9 +634,98 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
   });
   assert.ok(copyAudioArgs.includes("-c:a") && copyAudioArgs.includes("copy"));
 
+  const remuxArgs = buildDlnaRemuxSeekArgs({
+    upstreamUrl: "http://127.0.0.1:9999/Movie.mkv",
+    startSec: 3661.5,
+  });
+  assert.ok(remuxArgs.includes("-ss") && remuxArgs.includes("3661.500"));
+  assert.ok(remuxArgs.includes("-c") && remuxArgs.includes("copy"));
+  assert.ok(remuxArgs.includes("-f") && remuxArgs.includes("matroska"));
+
   const ffmpegBin = cfg.findFfmpeg();
   if (ffmpegBin) {
     const detected = await detectDlnaVideoEncoder(ffmpegBin);
     assert.ok(["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_videotoolbox", "libx265"].includes(detected));
   }
+});
+
+test("DlnaProxy rewrites DIDL-Lite titles and injects /dlna-poster albumArtURI with path scoping", async (t) => {
+  assert.deepEqual(classifyDlnaRequest("/dlna-poster?path=Movies/Test.2024.2160p.mkv"), {
+    kind: "poster",
+    relPath: "Movies/Test.2024.2160p.mkv",
+  });
+  assert.equal(classifyDlnaRequest("/dlna-poster?path=../secret.mkv").kind, "invalid");
+  assert.equal(classifyDlnaRequest("/dlna-poster?path=Movies/Subs.srt").kind, "invalid");
+
+  const didl = [
+    '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">',
+    '<item id="1" parentID="0" restricted="1">',
+    "<dc:title>Test.Movie.2024.2160p.WEB-DL.mkv</dc:title>",
+    '<res protocolInfo="http-get:*:video/x-matroska:*">http://192.168.1.10:7879/r/Movies/Test.Movie.2024.2160p.WEB-DL.mkv</res>',
+    "</item>",
+    "</DIDL-Lite>",
+  ].join("");
+
+  const rewrittenDidl = rewriteDidlLiteXml(didl, "http://192.168.1.10:7879", (relPath) =>
+    relPath === "Movies/Test.Movie.2024.2160p.WEB-DL.mkv"
+      ? { title: "Test Movie (2024)", posterUrl: "https://image.tmdb.org/t/p/w342/abc.jpg" }
+      : null,
+  );
+  assert.ok(rewrittenDidl.includes("<dc:title>Test Movie (2024)</dc:title>"));
+  assert.ok(
+    rewrittenDidl.includes(
+      "<upnp:albumArtURI>http://192.168.1.10:7879/dlna-poster?path=Movies%2FTest.Movie.2024.2160p.WEB-DL.mkv</upnp:albumArtURI>",
+    ),
+  );
+
+  // End-to-end Browse SOAP response rewriting & /dlna-poster scope enforcement
+  const escapedDidl = didl
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+  const soapBody = `<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:BrowseResponse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1"><Result>${escapedDidl}</Result></u:BrowseResponse></s:Body></s:Envelope>`;
+
+  const upstream = http.createServer((req, res) => {
+    if (req.url === "/ctl") {
+      res.writeHead(200, { "Content-Type": "text/xml; charset=utf-8" });
+      res.end(soapBody);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const upstreamPort = upstream.address().port;
+  t.after(() => upstream.close());
+
+  const proxy = new DlnaProxy({
+    bindHost: "127.0.0.1",
+    preferredPort: 0,
+    upstreamPort,
+    singleMoviePath: "Movies/Test.Movie.2024.2160p.WEB-DL.mkv",
+    disableSsdp: true,
+    resolveMediaDisplay: () => ({ title: "Test Movie (2024)", posterUrl: null }),
+    policy: {
+      isRequireApproval: () => false,
+      isAllowedIp: () => true,
+      isBlockedIp: () => false,
+      onPendingDevice: () => {},
+    },
+  });
+  const proxyPort = await proxy.start();
+  t.after(() => proxy.stop());
+
+  const ctlRes = await sendHttp({ port: proxyPort, method: "POST", reqPath: "/ctl", body: "<Browse/>" });
+  assert.equal(ctlRes.status, 200);
+  const ctlText = ctlRes.body.toString("utf8");
+  assert.ok(ctlText.includes("&lt;dc:title&gt;Test Movie (2024)&lt;/dc:title&gt;"));
+
+  const blockedPoster = await sendHttp({ port: proxyPort, reqPath: "/dlna-poster?path=Movies/Other.mkv" });
+  assert.equal(blockedPoster.status, 403);
+
+  const missingPoster = await sendHttp({
+    port: proxyPort,
+    reqPath: "/dlna-poster?path=Movies/Test.Movie.2024.2160p.WEB-DL.mkv",
+  });
+  assert.equal(missingPoster.status, 404);
 });

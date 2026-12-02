@@ -287,3 +287,26 @@ export function buildDlnaTranscodeArgs(opts: {
   args.push("-f", "matroska", "pipe:1");
   return args;
 }
+
+/**
+ * Build ffmpeg CLI arguments to remux (stream-copy) a video starting at a specific timepoint.
+ */
+export function buildDlnaRemuxSeekArgs(opts: {
+  upstreamUrl: string;
+  startSec: number;
+}): string[] {
+  const startSec = opts.startSec > 0 ? opts.startSec : 0;
+  return [
+    "-hide_banner",
+    "-nostdin",
+    "-loglevel", "warning",
+    ...(startSec > 0 ? ["-ss", startSec.toFixed(3)] : []),
+    "-i", opts.upstreamUrl,
+    "-map", "0:v:0",
+    "-map", "0:a:0?",
+    "-sn",
+    "-c", "copy",
+    "-f", "matroska",
+    "pipe:1",
+  ];
+}

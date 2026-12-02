@@ -122,6 +122,17 @@ export function setMovieWatched(relPath: string, watched: boolean): MovieProgres
   return { ...progress[relPath] };
 }
 
+/** Reset saved resume timestamp while keeping play history. */
+export function resetMovieProgress(relPath: string): MovieProgress {
+  const old = progress[relPath];
+  queueSync("/api/progress/reset", { path: relPath, updatedAt: new Date().toISOString(), device: os.hostname() });
+  latestSessions.delete(relPath);
+  progress[relPath] = { ...old, positionSec: 0, watched: false, playCount: old?.playCount || 0 };
+  saveHistory();
+  notify?.();
+  return { ...progress[relPath] };
+}
+
 export function renamePlayback(oldPath: string, newPath: string): void {
   for (const [session, relPath] of sessionPaths) if (relPath === oldPath) sessionPaths.set(session, newPath);
   const active = latestSessions.get(oldPath);

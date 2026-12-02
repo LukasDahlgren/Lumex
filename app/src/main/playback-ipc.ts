@@ -1,3 +1,4 @@
+import { diagnosticLog } from "./diagnostic-log";
 import { tracePlayback } from "./playback-trace";
 import net from "node:net";
 import type { MpvInheritedIpc } from "./mpv-inherited-ipc";
@@ -57,9 +58,23 @@ export function observePlayback(socketPath: string, callbacks: {
       if (event.name === "pause" && typeof event.data === "boolean") { paused = event.data; if (paused) save(true); }
       notify();
     }
-    if (event.event === "end-file" && started) { ended = true; save(true, event.reason === "eof"); notify(); }
+    if (event.event === "end-file" && started) {
+      ended = true;
+      const reason = typeof event.reason === "string" ? event.reason : "unknown";
+      const fileError = typeof event.file_error === "string" && event.file_error ? ` error=${event.file_error}` : "";
+      const pos = position !== null ? position.toFixed(1) : "?";
+      const dur = duration !== null ? duration.toFixed(1) : "?";
+      diagnosticLog("app", `[playback] ${new Date().toISOString()} mpv end-file reason=${reason}${fileError} pos=${pos}/${dur}`);
+      save(true, event.reason === "eof");
+      notify();
+    }
   };
   const disconnected = () => {
+    if (started && !stopped && !ended) {
+      const pos = position !== null ? position.toFixed(1) : "?";
+      const dur = duration !== null ? duration.toFixed(1) : "?";
+      diagnosticLog("app", `[playback] ${new Date().toISOString()} mpv ipc disconnected pos=${pos}/${dur}`);
+    }
     connected = false;
     notify();
     save(true);

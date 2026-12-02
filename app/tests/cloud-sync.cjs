@@ -295,3 +295,34 @@ test("manual watched choices persist without inventing playback and resist curre
   assert.throws(() => cloud.setMovieWatched("Manual.mkv", true), /queue failure/);
   assert.equal(cloud.getProgress("Manual.mkv").watched, false);
 });
+
+test("resetMovieProgress clears saved timestamp, resists active session, and queues sync", (t) => {
+  const root = fixture(t);
+  require(path.join(dist, "main/config")).getDataDir = () => root;
+  const events = require(path.join(dist, "main/sync-events"));
+  const cloud = require(path.join(dist, "main/cloud-sync"));
+  const sent = [];
+  events.setSyncSink((endpoint, payload) => sent.push({ endpoint, payload }));
+  t.after(() => events.setSyncSink(null));
+
+  const session = cloud.recordPlayback("Resume.mkv", "Resume Movie");
+  cloud.savePlaybackProgress("Resume.mkv", session, 11, 1000);
+  assert.equal(cloud.getProgress("Resume.mkv").positionSec, 11);
+
+  const reset = cloud.resetMovieProgress("Resume.mkv");
+  assert.equal(reset.positionSec, 0);
+  assert.equal(reset.watched, false);
+  assert.equal(reset.playCount, 1);
+  assert.ok(reset.lastPlayedAt);
+  assert.equal(sent.at(-1).endpoint, "/api/progress/reset");
+  assert.equal(sent.at(-1).payload.path, "Resume.mkv");
+
+  // Active session updates after reset must not restore the old timestamp.
+  cloud.savePlaybackProgress("Resume.mkv", session, 25, 1000);
+  assert.equal(cloud.getProgress("Resume.mkv").positionSec, 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, "watch-history.json"))).progress["Resume.mkv"].positionSec, 0);
+
+  const count = sent.length;
+  cloud.resetMovieProgress("@local/device/Local.mkv");
+  assert.equal(sent.length, count, "local movies stay on device");
+});

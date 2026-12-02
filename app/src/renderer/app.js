@@ -34,7 +34,9 @@ const ICONS = {
   film: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/></svg>`,
   tv: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>`,
   shield: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
-  closeSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`
+  reset: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
+  closeSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+  chevronRight: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`
 };
 
 const VIDEO_EXT_RE = /\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv|mpg|mpeg|flv|iso)$/i;
@@ -50,6 +52,7 @@ let hasMpv = true;
 let driveSpace = null;
 let totalBytes = 0;
 let activeFilter = "all";
+let filtersExpanded = false;
 let selectedIdx = -1;
 let expandedPath = null;
 let pendingUrl = "";
@@ -517,28 +520,45 @@ function renderFilters() {
     archived: archivedMovies.length,
   };
 
-  const mainDefs = [
+  const primaryDefs = [
     { id: "all", label: "All", count: counts.all },
     { id: "unwatched", label: "Not watched", count: activeMovies.filter((m) => !m.progress?.watched).length },
     { id: "watched", label: "Watched", count: activeMovies.filter((m) => m.progress?.watched).length },
+  ];
+
+  const extraDefs = [
     { id: "history", label: "History", count: activeMovies.filter((m) => m.progress && m.progress.lastPlayedAt).length },
     { id: "uhd", label: "4K", count: counts.uhd },
     { id: "dv", label: "Dolby Vision", count: counts.dv },
     { id: "hdr", label: "HDR", count: counts.hdr },
     { id: "imax", label: "IMAX", count: counts.imax },
     { id: "hd", label: "1080p", count: counts.hd },
-  ].filter((d) => ["all", "unwatched", "watched"].includes(d.id) || d.count > 0);
+  ].filter((d) => d.count > 0);
 
-  const validIds = mainDefs.map((d) => d.id);
+  const validIds = [...primaryDefs.map((d) => d.id), ...extraDefs.map((d) => d.id)];
   if (counts.archived > 0) validIds.push("archived");
   if (!validIds.includes(activeFilter)) activeFilter = "all";
 
-  const mainHtml = mainDefs.map((d) => `
+  const renderChip = (d) => `
     <button class="chip ${activeFilter === d.id ? "active" : ""}" type="button" data-filter="${d.id}">
       <span>${d.label}</span>
       <span class="chip-count">${d.count}</span>
     </button>
-  `).join("");
+  `;
+
+  const primaryHtml = primaryDefs.map(renderChip).join("");
+  const hasActiveExtra = extraDefs.some((d) => d.id === activeFilter);
+  const expandToggleHtml = extraDefs.length > 0 ? `
+    <button
+      class="chip filter-expand-btn ${filtersExpanded ? "expanded" : ""} ${!filtersExpanded && hasActiveExtra ? "active" : ""}"
+      type="button"
+      data-toggle-filters="true"
+      aria-expanded="${filtersExpanded}"
+      aria-label="${filtersExpanded ? "Hide extra filters" : "Show extra filters"}"
+      title="${filtersExpanded ? "Hide extra filters" : "More filters"}"
+    >${ICONS.chevronRight}</button>
+  ` : "";
+  const extraHtml = filtersExpanded && extraDefs.length > 0 ? extraDefs.map(renderChip).join("") : "";
 
   const archivedHtml = counts.archived > 0 ? `
     <span class="chip-divider" aria-hidden="true"></span>
@@ -549,7 +569,7 @@ function renderFilters() {
     </button>
   ` : "";
 
-  $("filterPills").innerHTML = mainHtml + archivedHtml;
+  $("filterPills").innerHTML = primaryHtml + expandToggleHtml + extraHtml + archivedHtml;
 }
 
 function renderDriveMeter() {
@@ -716,6 +736,16 @@ function movieLocation(movie) {
   return streamBase ? `${streamBase}/${movie.path.split("/").map(encodeURIComponent).join("/")}` : "(starts on demand)";
 }
 
+function renderCleanedPosterBadge(m) {
+  if (!isMovieCleaned(m)) return "";
+  return `<span class="card-cleaned-mark" title="Cleaned for TV/DLNA" aria-label="Cleaned for TV/DLNA"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg></span>`;
+}
+
+function renderWatchedPosterBadge(m) {
+  if (!m.progress?.watched) return "";
+  return `<span class="card-watched-mark" title="Watched" aria-label="Watched"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></span>`;
+}
+
 function renderCardPills(m) {
   const pills = [];
   if (isMovieMissing(m)) {
@@ -799,6 +829,11 @@ function getActiveUrl() {
   return ($("urlFieldBox").classList.contains("has-chip") ? pendingUrl : $("urlInput").value).trim();
 }
 
+function hasResumeTimestamp(movie) {
+  const progress = movie?.progress;
+  return Boolean(progress && !progress.watched && progress.positionSec > 5 && progress.lastPlayedAt);
+}
+
 function playbackLabel(movie) {
   const progress = movie.progress;
   if (progress?.watched) return "Watched";
@@ -876,8 +911,15 @@ function openMovieDetails(movie) {
     <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(movie.modTime))}</span></div>
     ${movie.progress?.lastPlayedAt ? `<div class="card-details-field"><span class="details-k">Last played</span><span class="details-v">${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</span></div>` : ""}
     <div class="card-details-field"><span class="details-k">Stream / location</span><span class="details-v">${escapeHtml(url)}</span></div>
-    ${canClean ? `<div style="display:flex;justify-content:flex-end;margin-top:14px;"><button type="button" class="btn" data-detail-clean>${ICONS.shield}<span>Clean movie (for TV/DLNA)</span></button></div>` : ""}`;
+    ${(canClean || hasResumeTimestamp(movie)) ? `<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">${hasResumeTimestamp(movie) ? `<button type="button" class="btn" data-detail-reset>${ICONS.reset}<span>Reset timestamp</span></button>` : ""}${canClean ? `<button type="button" class="btn" data-detail-clean>${ICONS.shield}<span>Clean movie (for TV/DLNA)</span></button>` : ""}</div>` : ""}`;
   dialog.querySelector("button").onclick = () => dialog.close();
+  const resetBtn = dialog.querySelector("[data-detail-reset]");
+  if (resetBtn) {
+    resetBtn.onclick = async () => {
+      await resetMovieTimestamp(movie, resetBtn);
+      dialog.close();
+    };
+  }
   const cleanBtn = dialog.querySelector("[data-detail-clean]");
   if (cleanBtn) {
     cleanBtn.onclick = () => {
@@ -905,13 +947,28 @@ async function toggleMovieWatched(movie, btn) {
   finally { if (btn) btn.disabled = false; }
 }
 
+async function resetMovieTimestamp(movie, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const result = await gwatch.resetMovieProgress(movie.path);
+    if (!result.ok) throw new Error(result.error || "Could not reset timestamp");
+    movie.progress = result.progress;
+    renderFilters();
+    renderMovies();
+    showToast("Timestamp reset", "ok");
+  } catch (err) { showToast(err.message || "Could not reset timestamp", "err"); }
+  finally { if (btn) btn.disabled = false; }
+}
+
 function runMovieAction(action, movie, btn = null) {
   if (action === "play") playMovie(movie, btn);
   else if (action === "share-tv") shareMovieToTv(movie, btn);
+  else if (action === "toggle-tv-pick") toggleTvPickMovie(movie);
   else if (action === "clean") openCleanConfirmModal(movie);
   else if (action === "copy") copyUrl(movie, btn);
   else if (action === "edit") openEditModal(movie);
   else if (action === "watched") toggleMovieWatched(movie, btn);
+  else if (action === "reset-progress") resetMovieTimestamp(movie, btn);
   else if (action === "folders") openFolderPicker({ movie });
   else if (action === "archive") toggleArchiveMovie(movie, btn);
   else if (action === "delete") openDeleteModal(movie);
@@ -932,10 +989,15 @@ function openMovieContextMenu(item, x, y) {
   });
   movieContextTarget = item;
   const local = isLocalMovie(movie);
+  const isTvPicked = !local && Array.isArray(dlnaSettings.selectedPaths) && dlnaSettings.selectedPaths.includes(movie.path);
   const actions = [
     ["folders", ICONS.folder, "Manage folders"],
     ["watched", ICONS.check, movie.progress?.watched ? "Mark as not watched" : "Mark as watched"],
-    ...(!local ? [["share-tv", ICONS.tv, "Share to TV"]] : []),
+    ...(hasResumeTimestamp(movie) ? [["reset-progress", ICONS.reset, "Reset timestamp"]] : []),
+    ...(!local ? [
+      ["share-tv", ICONS.tv, "Share to TV"],
+      ["toggle-tv-pick", ICONS.tv, isTvPicked ? "Remove from TV picks" : "Add to TV picks"],
+    ] : []),
     ...(!local && !isMovieMissing(movie) && !isMovieCleaned(movie) ? [["clean", ICONS.shield, "Clean movie (for TV/DLNA)"]] : []),
     ["edit", ICONS.edit, "Edit movie"],
     ["copy", ICONS.copy, local ? "Copy local file path" : "Copy stream URL"],
@@ -1071,11 +1133,8 @@ function renderMovies() {
       const isSelected = selectedIdx === idx;
       const streamUrl = movieLocation(m);
       const playTitle = playbackLabel(m).startsWith("Resume") ? `${playbackLabel(m)} in mpv` : (hasMpv ? "Play in mpv" : "Play");
-      const subParts = [year, dur, playbackLabel(m)].filter(Boolean);
-      const resText = m.meta && !m.meta.error && m.meta.resolution ? m.meta.resolution : "";
-      const resPillHtml = resText
-        ? `<span class="card-res-pill ${resText === "4K" ? "uhd" : ""}">${escapeHtml(resText)}</span>`
-        : "";
+      const gridPlayback = hasResumeTimestamp(m) ? playbackLabel(m) : "";
+      const subParts = [year, dur, gridPlayback].filter(Boolean);
       const posterUrl = safeImageUrl(m.poster);
       const posterHtml = posterUrl
         ? `<img src="${escapeHtml(posterUrl)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
@@ -1103,12 +1162,14 @@ function renderMovies() {
           <div class="card-poster ${!posterUrl && m.posterPending ? "is-loading" : ""}">
             ${posterHtml}
             <div class="card-badges">${renderCardPills(m)}</div>
+            ${renderCleanedPosterBadge(m)}
+            ${renderWatchedPosterBadge(m)}
             <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
             ${detailsOverlay}
           </div>
           <div class="card-meta">
             <div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
-            <div class="card-sub">${resPillHtml}<span class="card-sub-text">${escapeHtml(subParts.join(" · "))}</span>${renderStorageIcon(m)}</div>
+            <div class="card-sub"><span class="card-sub-text">${escapeHtml(subParts.join(" · "))}</span>${hasResumeTimestamp(m) ? `<button class="card-reset-btn" type="button" data-action="reset-progress" data-idx="${idx}" title="Reset resume timestamp" aria-label="Reset resume timestamp">${ICONS.reset}</button>` : ""}${renderStorageIcon(m)}</div>
           </div>
         </div>`;
     }).join("");
@@ -1149,6 +1210,7 @@ function renderMovies() {
               ${badges}
               <span class="movie-inline-stats">${dur ? `${dur} · ` : ""}${sizeText}</span>
               ${playbackLabel(m) ? `<span class="badge">${escapeHtml(playbackLabel(m))}</span>` : ""}
+              ${hasResumeTimestamp(m) ? `<button class="badge-reset-btn" type="button" data-action="reset-progress" data-idx="${idx}" title="Reset resume timestamp" aria-label="Reset resume timestamp">${ICONS.reset}<span>Reset</span></button>` : ""}
               ${renderStorageIcon(m)}
               ${isMovieMissing(m) ? `<span class="card-pill missing">Missing</span>` : ""}
             </div>
@@ -2093,13 +2155,12 @@ function renderJobBody(j) {
     const movie = transferMovie(j);
     const title = transferTitle(j);
     const metadata = [movie?._parsed?.year, movie?.meta?.duration ? formatDuration(movie.meta.duration) : "", movie?.size ? humanSize(movie.size) : ""].filter(Boolean);
-    const resolution = movie?.meta?.resolution;
     const posterUrl = safeImageUrl(movie?.poster || "");
     return `<button class="transfer-poster card-poster" type="button" data-job-action="play" data-job-id="${escapeHtml(j.id)}" aria-label="Play ${escapeHtml(title)}" ${movie ? "" : "disabled"}>
       ${posterUrl ? `<img src="${escapeHtml(posterUrl)}" alt="${escapeHtml(title)}" referrerpolicy="no-referrer">` : `<span class="transfer-poster-placeholder">${ICONS.film}</span>`}
-      ${movie ? `<div class="card-badges">${renderCardPills(movie)}</div>` : ""}
+      ${movie ? `<div class="card-badges">${renderCardPills(movie)}</div>${renderCleanedPosterBadge(movie)}${renderWatchedPosterBadge(movie)}` : ""}
       <span class="transfer-poster-play">▶</span>
-    </button><div class="card-meta"><div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div><div class="card-sub">${resolution ? `<span class="card-res-pill ${resolution === "4K" ? "uhd" : ""}">${escapeHtml(resolution)}</span>` : ""}<span class="card-sub-text">${escapeHtml(metadata.join(" · "))}</span>${movie ? renderStorageIcon(movie) : ""}</div></div>`;
+    </button><div class="card-meta"><div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div><div class="card-sub"><span class="card-sub-text">${escapeHtml(metadata.join(" · "))}</span>${movie ? renderStorageIcon(movie) : ""}</div></div>`;
   }
   const st = j.stats;
   const paused = j.status === "paused";
@@ -2207,6 +2268,44 @@ function setTransfersExpanded(expanded) {
   pauseBtn.disabled = pendingTransferPause.has(liveBarPrimaryJob?.id);
 }
 
+function getJobCategory(job) {
+  if (!job) return "unknown";
+  if (job.external) return "external";
+  if (job.kind === "clean") return "clean";
+  if (job.kind === "upload" || job.localPath) return "upload";
+  if (job.kind === "copyurl") return "copyurl";
+  return "unknown";
+}
+
+function formatLiveBarTitle(runningEntries, pausedEntries) {
+  const count = runningEntries.length;
+  const pausedCount = pausedEntries.length;
+  const targetEntries = count > 0 ? runningEntries : pausedEntries;
+  const categories = new Set(targetEntries.map(getJobCategory));
+  const category = categories.size === 1 ? getJobCategory(targetEntries[0]) : "mixed";
+
+  if (count > 0) {
+    const noun = count === 1 ? "movie" : "movies";
+    const suffix = pausedCount ? ` · ${pausedCount} paused` : "";
+    if (category === "clean") return `${count} ${noun} cleaning${suffix}`;
+    if (category === "upload") return `${count} ${noun} uploading${suffix}`;
+    if (category === "copyurl") return `${count} ${noun} transferring${suffix}`;
+    if (category === "external") return `${count} CLI ${count === 1 ? "transfer" : "transfers"} in progress${suffix}`;
+    return `${count} ${count === 1 ? "job" : "jobs"} in progress${suffix}`;
+  }
+
+  if (pausedCount > 0) {
+    const noun = pausedCount === 1 ? "movie" : "movies";
+    if (category === "clean") return `${pausedCount} ${noun} cleaning paused`;
+    if (category === "upload") return `${pausedCount} ${noun} uploading paused`;
+    if (category === "copyurl") return `${pausedCount} ${noun} transferring paused`;
+    if (category === "external") return `${pausedCount} CLI ${pausedCount === 1 ? "transfer" : "transfers"} paused`;
+    return `${pausedCount} ${pausedCount === 1 ? "job" : "jobs"} paused`;
+  }
+
+  return "0 jobs in progress";
+}
+
 function updateLiveBar(allEntries, activeEntries) {
   const box = $("transfersBox");
   updateTransferRates(activeEntries);
@@ -2218,15 +2317,13 @@ function updateLiveBar(allEntries, activeEntries) {
   }
 
   const runningEntries = activeEntries.filter((j) => j.status === "running");
+  const pausedEntries = activeEntries.filter((j) => j.status === "paused");
   const primary = runningEntries[0] || activeEntries[0] || allEntries[0];
   const isActive = isPendingTransfer(primary);
   liveBarPrimaryJob = isActive ? primary : null;
 
   const count = runningEntries.length;
-  const pausedCount = activeEntries.filter((j) => j.status === "paused").length;
-  const label = count || !pausedCount
-    ? `${count} ${count === 1 ? "movie" : "movies"} in progress${pausedCount ? ` · ${pausedCount} paused` : ""}`
-    : `${pausedCount} ${pausedCount === 1 ? "movie" : "movies"} paused`;
+  const label = formatLiveBarTitle(runningEntries, pausedEntries);
 
   const subParts = [];
   const st = primary.stats;
@@ -2448,7 +2545,7 @@ function renderJobList(list, entries) {
           <strong title="${escapeHtml(j.filename || j.localPath || j.url || "")}">${escapeHtml(jobLabel)}</strong>
         </div>
         <div class="job-head-right">
-          <span class="job-status ${statusClass}">${j.status === "running" ? `<span class="upload-label">${j.kind === "clean" ? "Cleaning" : "Uploading"}</span><span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>` : escapeHtml(j.status)}</span>
+          <span class="job-status ${statusClass}">${j.status === "running" ? `<span class="upload-label">${j.kind === "clean" ? "Cleaning" : (j.kind === "upload" || j.localPath) ? "Uploading" : "Transferring"}</span><span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>` : escapeHtml(j.status)}</span>
           ${pauseBtn}${actionBtn}
         </div>
       </div>
@@ -2733,6 +2830,12 @@ function updateSearchControls() {
 }
 
 $("filterPills").addEventListener("click", (e) => {
+  const toggleBtn = e.target.closest("button[data-toggle-filters]");
+  if (toggleBtn) {
+    filtersExpanded = !filtersExpanded;
+    renderFilters();
+    return;
+  }
   const chip = e.target.closest("button[data-filter]");
   if (!chip) return;
   activeFilter = chip.dataset.filter;
@@ -3214,8 +3317,15 @@ let playbackCacheLimitGiB = null;
 const dlnaNameInput = $("dlnaNameInput");
 const dlnaRequireApprovalCheck = $("dlnaRequireApprovalCheck");
 const dlnaCleanedOnlyCheck = $("dlnaCleanedOnlyCheck");
+const dlnaSelectedOnlyCheck = $("dlnaSelectedOnlyCheck");
+const dlnaSelectedSection = $("dlnaSelectedSection");
+const dlnaSelectedMoviesList = $("dlnaSelectedMoviesList");
+const dlnaPickedCount = $("dlnaPickedCount");
+const dlnaClearPickedBtn = $("dlnaClearPickedBtn");
 const dlnaIdleTimeoutSelect = $("dlnaIdleTimeoutSelect");
 const dlnaMaxBitrateSelect = $("dlnaMaxBitrateSelect");
+const dlnaStartTimeInput = $("dlnaStartTimeInput");
+const dlnaResumeProgressCheck = $("dlnaResumeProgressCheck");
 const dlnaAllowedList = $("dlnaAllowedList");
 const dlnaBlockedSection = $("dlnaBlockedSection");
 const dlnaBlockedList = $("dlnaBlockedList");
@@ -3229,8 +3339,12 @@ let dlnaSettings = {
   name: dlnaName,
   requireApproval: true,
   cleanedOnly: false,
+  selectedOnly: false,
+  selectedPaths: [],
   idleTimeoutMinutes: 30,
   maxBitrateMbps: 50,
+  startAtSeconds: 0,
+  resumeFromProgress: false,
   allowedIps: [],
   blockedIps: [],
 };
@@ -3258,16 +3372,54 @@ function isPrivateIpv4(ip) {
   return false;
 }
 
+function parseDlnaStartTimeInput(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return 0;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    return Number.isFinite(secs) && secs >= 0 ? Math.min(86_400, Math.round(secs * 1000) / 1000) : null;
+  }
+  const hms = trimmed.match(/^(\d+):([0-5]?\d):([0-5]?\d(?:\.\d+)?)$/);
+  if (hms) {
+    const secs = Number(hms[1]) * 3600 + Number(hms[2]) * 60 + Number(hms[3]);
+    return Number.isFinite(secs) && secs >= 0 ? Math.min(86_400, Math.round(secs * 1000) / 1000) : null;
+  }
+  const ms = trimmed.match(/^(\d+):([0-5]?\d(?:\.\d+)?)$/);
+  if (ms) {
+    const secs = Number(ms[1]) * 60 + Number(ms[2]);
+    return Number.isFinite(secs) && secs >= 0 ? Math.min(86_400, Math.round(secs * 1000) / 1000) : null;
+  }
+  return null;
+}
+
+function formatDlnaStartTimeInput(seconds) {
+  const secs = Number(seconds);
+  if (!Number.isFinite(secs) || secs <= 0) return "";
+  const whole = Math.floor(secs);
+  const frac = Math.round((secs - whole) * 1000) / 1000;
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  const secPart = frac > 0 ? `${pad(s)}.${String(frac).slice(2)}` : pad(s);
+  return `${pad(h)}:${pad(m)}:${secPart}`;
+}
+
 function normalizeDlnaSettings(raw) {
   const name = typeof raw?.name === "string" && raw.name.trim() ? raw.name.trim() : dlnaName;
   const idle = Number(raw?.idleTimeoutMinutes);
   const maxBitrate = raw?.maxBitrateMbps === undefined || raw?.maxBitrateMbps === null ? 50 : Number(raw.maxBitrateMbps);
+  const startAt = Number(raw?.startAtSeconds);
   return {
     name,
     requireApproval: raw?.requireApproval !== false,
     cleanedOnly: Boolean(raw?.cleanedOnly),
+    selectedOnly: Boolean(raw?.selectedOnly),
+    selectedPaths: Array.isArray(raw?.selectedPaths) ? raw.selectedPaths.filter((p) => typeof p === "string") : [],
     idleTimeoutMinutes: Number.isFinite(idle) && idle >= 0 ? idle : 30,
     maxBitrateMbps: Number.isFinite(maxBitrate) && maxBitrate >= 0 ? maxBitrate : 50,
+    startAtSeconds: Number.isFinite(startAt) && startAt > 0 ? Math.min(86_400, startAt) : 0,
+    resumeFromProgress: Boolean(raw?.resumeFromProgress),
     allowedIps: Array.isArray(raw?.allowedIps) ? raw.allowedIps : [],
     blockedIps: Array.isArray(raw?.blockedIps) ? raw.blockedIps : [],
   };
@@ -3517,6 +3669,69 @@ function renderDlnaState(state = dlnaState) {
   }
 }
 
+async function toggleTvPickMovie(movie) {
+  if (!movie || isLocalMovie(movie)) return;
+  const current = Array.isArray(dlnaSettings.selectedPaths) ? dlnaSettings.selectedPaths : [];
+  const exists = current.includes(movie.path);
+  const nextPaths = exists ? current.filter((p) => p !== movie.path) : [...current, movie.path];
+  try {
+    if (typeof gwatch.updateDlnaSettings === "function") {
+      dlnaSettings = normalizeDlnaSettings(await gwatch.updateDlnaSettings({ selectedPaths: nextPaths }));
+    } else {
+      dlnaSettings = { ...dlnaSettings, selectedPaths: nextPaths };
+    }
+    const title = movie._parsed?.title || movie.name || movie.path;
+    if (exists) {
+      showToast(`Removed "${title}" from TV picks (${nextPaths.length})`, "ok");
+    } else if (dlnaSettings.selectedOnly) {
+      showToast(`Added "${title}" to TV picks (${nextPaths.length})`, "ok");
+    } else {
+      showToast(`Added "${title}" to TV picks (${nextPaths.length}). Enable "Only share picked movies" in Settings.`, "ok");
+    }
+  } catch (err) {
+    showToast(err?.message || "Could not update TV picks", "err");
+  }
+}
+
+let draftSelectedPaths = new Set();
+
+function renderDlnaPickedMoviesList() {
+  if (!dlnaSelectedMoviesList || !dlnaSelectedSection) return;
+  const showSection = Boolean(dlnaSelectedOnlyCheck?.checked);
+  dlnaSelectedSection.hidden = !showSection;
+  if (dlnaPickedCount) {
+    dlnaPickedCount.textContent = `${draftSelectedPaths.size} picked`;
+  }
+  dlnaSelectedMoviesList.replaceChildren();
+  const driveVideos = allMovies
+    .filter((m) => !isLocalMovie(m) && m.isVideo)
+    .sort((a, b) => (a._parsed?.title || a.name || "").localeCompare(b._parsed?.title || b.name || ""));
+  if (driveVideos.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "folder-hint dlna-device-empty";
+    empty.textContent = "No Drive movies in your library yet.";
+    dlnaSelectedMoviesList.appendChild(empty);
+    return;
+  }
+  for (const movie of driveVideos) {
+    const label = document.createElement("label");
+    label.className = "dlna-picked-row";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = draftSelectedPaths.has(movie.path);
+    cb.addEventListener("change", () => {
+      if (cb.checked) draftSelectedPaths.add(movie.path);
+      else draftSelectedPaths.delete(movie.path);
+      if (dlnaPickedCount) dlnaPickedCount.textContent = `${draftSelectedPaths.size} picked`;
+    });
+    const text = document.createElement("span");
+    const t = movie._parsed?.title || movie.name || movie.path;
+    text.textContent = movie._parsed?.year ? `${t} (${movie._parsed.year})` : t;
+    label.append(cb, text);
+    dlnaSelectedMoviesList.appendChild(label);
+  }
+}
+
 async function shareMovieToTv(movie, btn = null) {
   if (!movie || isLocalMovie(movie) || typeof gwatch.setDlnaRunning !== "function") return;
   const displayTitle = movie._parsed?.title || movie.name || movie.path;
@@ -3533,6 +3748,8 @@ async function shareMovieToTv(movie, btn = null) {
       cleanedOnly: false,
       idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,
       requireApproval: dlnaSettings.requireApproval,
+      maxBitrateMbps: dlnaSettings.maxBitrateMbps,
+      ...(dlnaSettings.startAtSeconds > 0 ? { startAtSeconds: dlnaSettings.startAtSeconds } : {}),
     });
     if (typeof gwatch.getDlnaState === "function") {
       renderDlnaState(await gwatch.getDlnaState());
@@ -3556,7 +3773,10 @@ if (settingsDialog) {
     dlnaNameInput.value = settings.name;
     dlnaNameInput.setCustomValidity("");
     if (dlnaRequireApprovalCheck) dlnaRequireApprovalCheck.checked = settings.requireApproval !== false;
-    if (dlnaCleanedOnlyCheck) dlnaCleanedOnlyCheck.checked = Boolean(settings.cleanedOnly);
+    if (dlnaCleanedOnlyCheck) dlnaCleanedOnlyCheck.checked = Boolean(settings.cleanedOnly) && !settings.selectedOnly;
+    if (dlnaSelectedOnlyCheck) dlnaSelectedOnlyCheck.checked = Boolean(settings.selectedOnly);
+    draftSelectedPaths = new Set(Array.isArray(settings.selectedPaths) ? settings.selectedPaths : []);
+    renderDlnaPickedMoviesList();
     if (dlnaIdleTimeoutSelect) {
       const val = String(settings.idleTimeoutMinutes);
       dlnaIdleTimeoutSelect.value = ["0", "15", "30", "60", "120"].includes(val) ? val : "30";
@@ -3564,6 +3784,13 @@ if (settingsDialog) {
     if (dlnaMaxBitrateSelect) {
       const val = String(settings.maxBitrateMbps ?? 50);
       dlnaMaxBitrateSelect.value = ["0", "20", "35", "50"].includes(val) ? val : "50";
+    }
+    if (dlnaStartTimeInput) {
+      dlnaStartTimeInput.value = formatDlnaStartTimeInput(settings.startAtSeconds);
+      dlnaStartTimeInput.setCustomValidity("");
+    }
+    if (dlnaResumeProgressCheck) {
+      dlnaResumeProgressCheck.checked = Boolean(settings.resumeFromProgress);
     }
     if (dlnaAddIpInput) dlnaAddIpInput.value = "";
     if (dlnaAddLabelInput) dlnaAddLabelInput.value = "";
@@ -3574,6 +3801,25 @@ if (settingsDialog) {
   });
   $("settingsCancelBtn").addEventListener("click", () => settingsDialog.close());
   dlnaNameInput.addEventListener("input", () => dlnaNameInput.setCustomValidity(""));
+  if (dlnaCleanedOnlyCheck && dlnaSelectedOnlyCheck) {
+    dlnaCleanedOnlyCheck.addEventListener("change", () => {
+      if (dlnaCleanedOnlyCheck.checked) dlnaSelectedOnlyCheck.checked = false;
+      renderDlnaPickedMoviesList();
+    });
+    dlnaSelectedOnlyCheck.addEventListener("change", () => {
+      if (dlnaSelectedOnlyCheck.checked) dlnaCleanedOnlyCheck.checked = false;
+      renderDlnaPickedMoviesList();
+    });
+  }
+  if (dlnaClearPickedBtn) {
+    dlnaClearPickedBtn.addEventListener("click", () => {
+      draftSelectedPaths.clear();
+      renderDlnaPickedMoviesList();
+    });
+  }
+  if (dlnaStartTimeInput) {
+    dlnaStartTimeInput.addEventListener("input", () => dlnaStartTimeInput.setCustomValidity(""));
+  }
 
   const handleAddDlnaDevice = async () => {
     if (!dlnaAddIpInput || typeof gwatch.respondDlnaDevice !== "function") return;
@@ -3631,12 +3877,26 @@ if (settingsDialog) {
       dlnaNameInput.reportValidity();
       return;
     }
+    let startAtSeconds = 0;
+    if (dlnaStartTimeInput) {
+      const parsedStart = parseDlnaStartTimeInput(dlnaStartTimeInput.value);
+      if (parsedStart === null) {
+        dlnaStartTimeInput.setCustomValidity("Enter seconds (e.g. 90) or HH:MM:SS (e.g. 01:23:45).");
+        dlnaStartTimeInput.reportValidity();
+        return;
+      }
+      startAtSeconds = parsedStart;
+    }
     const patch = {
       name,
       requireApproval: dlnaRequireApprovalCheck ? dlnaRequireApprovalCheck.checked : true,
       cleanedOnly: dlnaCleanedOnlyCheck ? dlnaCleanedOnlyCheck.checked : false,
+      selectedOnly: dlnaSelectedOnlyCheck ? dlnaSelectedOnlyCheck.checked : false,
+      selectedPaths: Array.from(draftSelectedPaths),
       idleTimeoutMinutes: dlnaIdleTimeoutSelect ? Number(dlnaIdleTimeoutSelect.value) : 30,
       maxBitrateMbps: dlnaMaxBitrateSelect ? Number(dlnaMaxBitrateSelect.value) : 50,
+      startAtSeconds,
+      resumeFromProgress: dlnaResumeProgressCheck ? dlnaResumeProgressCheck.checked : false,
     };
     try {
       if (typeof gwatch.updateDlnaSettings === "function") {
@@ -3704,9 +3964,13 @@ if (dlnaBtn && gwatch.getDlnaState) {
         await gwatch.setDlnaRunning(true, {
           name: dlnaSettings.name,
           cleanedOnly: Boolean(dlnaSettings.cleanedOnly),
+          selectedOnly: Boolean(dlnaSettings.selectedOnly),
+          selectedPaths: dlnaSettings.selectedPaths,
           idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,
           requireApproval: dlnaSettings.requireApproval,
           maxBitrateMbps: dlnaSettings.maxBitrateMbps,
+          startAtSeconds: dlnaSettings.startAtSeconds,
+          resumeFromProgress: Boolean(dlnaSettings.resumeFromProgress),
         });
       }
       renderDlnaState(await gwatch.getDlnaState());

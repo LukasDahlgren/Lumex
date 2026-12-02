@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, "..");
-const releaseDir = path.join(appRoot, "release");
 
-rmSync(releaseDir, { recursive: true, force: true });
+for (const dir of ["release", "dist"]) {
+  rmSync(path.join(appRoot, dir), { recursive: true, force: true });
+}

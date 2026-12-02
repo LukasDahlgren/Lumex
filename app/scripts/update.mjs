@@ -15,5 +15,7 @@ if (!script) {
   process.exit(1);
 }
 
-const res = spawnSync(process.execPath, [script], { stdio: "inherit" });
+const res = spawnSync(process.execPath, [script, ...process.argv.slice(2)], {
+  stdio: "inherit",
+});
 process.exit(res.status ?? 0);

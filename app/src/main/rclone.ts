@@ -443,9 +443,17 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
       headers: upstreamHeaders,
     },
     (upstreamRes) => {
-      tracePlayback(`stream ${method}${rangeHeader ? ` ${rangeHeader}` : ""} response: ${Math.round(performance.now() - requestStarted)}ms (HTTP ${upstreamRes.statusCode})`);
+      const responseMs = Math.round(performance.now() - requestStarted);
+      tracePlayback(`stream ${method}${rangeHeader ? ` ${rangeHeader}` : ""} response: ${responseMs}ms (HTTP ${upstreamRes.statusCode})`);
+      if (responseMs >= 3000) {
+        diagnosticLog("app", `[playback] ${new Date().toISOString()} slow stream response (${responseMs}ms, HTTP ${upstreamRes.statusCode}): ${requestDetail}`);
+      }
       if (method === "GET") upstreamRes.once("data", () => {
-        tracePlayback(`stream first bytes: ${Math.round(performance.now() - requestStarted)}ms`);
+        const firstByteMs = Math.round(performance.now() - requestStarted);
+        tracePlayback(`stream first bytes: ${firstByteMs}ms`);
+        if (firstByteMs >= 3000 && firstByteMs - responseMs >= 1000) {
+          diagnosticLog("app", `[playback] ${new Date().toISOString()} slow stream first bytes (${firstByteMs}ms): ${requestDetail}`);
+        }
       });
       if ((upstreamRes.statusCode || 502) >= 400) {
         const status = upstreamRes.statusCode || 502;
@@ -478,14 +486,18 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
         res.end();
       } else {
         if (traceEnabled) upstreamRes.on("data", (chunk: Buffer) => { forwardedBytes += chunk.length; });
-        upstreamRes.once("aborted", () => res.destroy());
+        upstreamRes.once("aborted", () => {
+          diagnosticLog("app", `[playback] ${new Date().toISOString()} upstream stream aborted: ${requestDetail}`);
+          res.destroy();
+        });
         upstreamRes.pipe(res);
       }
     }
   );
 
-  upstreamReq.on("error", () => {
+  upstreamReq.on("error", (err) => {
     if (res.destroyed || (streamErrors === errorLog && playbackBackoffError())) return;
+    diagnosticLog("app", `[playback] ${new Date().toISOString()} upstream stream error (${err.message}): ${requestDetail}`);
     recordStreamFailure({ ...failureContext, status: 502, reason: "backend-connection" });
     if (!res.headersSent) {
       res.writeHead(502, { "Content-Type": "text/plain" });
@@ -736,16 +748,26 @@ export async function ensureStreamServer(
           requestTrace.push(chunk);
         } else {
           backendErrors.push(chunk);
-          if (isDriveTraceEnabled()) diagnosticLog("app-rclone", chunk);
+          if (isDriveTraceEnabled()) {
+            diagnosticLog("app-rclone", chunk);
+          } else {
+            for (const line of chunk.split(/\r?\n/)) {
+              if (/"level":"(?:error|critical)"/i.test(line) || /\b(?:ERROR|CRITICAL)\s*:/.test(line)) {
+                diagnosticLog("app", `[rclone] ${line.slice(0, 512)}`);
+              }
+            }
+          }
         }
       });
 
       const spawnState: { error: Error | null } = { error: null };
       proc.once("error", (err) => {
         spawnState.error = err;
+        diagnosticLog("app", `[playback] ${new Date().toISOString()} rclone stream error: ${err.message}`);
       });
-      proc.once("exit", () => {
+      proc.once("exit", (code, signal) => {
         if (streamProc === proc) {
+          diagnosticLog("app", `[playback] ${new Date().toISOString()} rclone stream exited unexpectedly code=${code ?? "null"} signal=${signal ?? "null"}`);
           const proxy = streamProxyServer;
           streamProc = null;
           streamProxyServer = null;
@@ -1239,7 +1261,11 @@ export async function sampleStreamDriveReads(): Promise<void> {
   }
 }
 
-export async function fetchRcStats(rcAddr: string, authorization?: string): Promise<JobStats | null> {
+export async function fetchRcStats(
+  rcAddr: string,
+  authorization?: string,
+  expectedTotalBytes?: number,
+): Promise<JobStats | null> {
   const data = await fetchRcCounters(rcAddr, authorization);
   if (!data) return null;
 
@@ -1252,7 +1278,11 @@ export async function fetchRcStats(rcAddr: string, authorization?: string): Prom
 
   const rawName = String(active.name ?? "").trim();
   const totalBytesNum = Number(active.size ?? data.totalBytes ?? 0);
-  const totalBytes = Number.isFinite(totalBytesNum) && totalBytesNum > 0 ? Math.trunc(totalBytesNum) : 0;
+  const reportedTotal = Number.isFinite(totalBytesNum) && totalBytesNum > 0 ? Math.trunc(totalBytesNum) : 0;
+  const fallbackTotal = reportedTotal === 0 && expectedTotalBytes && Number.isFinite(expectedTotalBytes) && expectedTotalBytes > 0
+    ? Math.trunc(expectedTotalBytes)
+    : 0;
+  const totalBytes = reportedTotal > 0 ? reportedTotal : fallbackTotal;
 
   const doneBytesRaw = hasActive ? active.bytes ?? 0 : data.bytes ?? 0;
   const doneBytesNum = Number(doneBytesRaw);
@@ -1270,6 +1300,9 @@ export async function fetchRcStats(rcAddr: string, authorization?: string): Prom
     if (Number.isFinite(etaNum) && etaNum >= 0) {
       eta = Math.trunc(etaNum);
     }
+  }
+  if (eta === null && totalBytes > 0 && speed > 0) {
+    eta = Math.max(0, Math.trunc((totalBytes - doneBytes) / speed));
   }
 
   let pct: number | null = null;

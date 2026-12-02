@@ -25,6 +25,8 @@ import {
   normalizeClientIp,
   sanitizeMediaRelPath,
 } from "./dlna-proxy";
+import { resolveDisplay, resolveMoviePoster } from "./media";
+import { getProgress } from "./cloud-sync";
 import {
   getDlnaSettings as readStoreDlnaSettings,
   getSanitizedDrivePaths,
@@ -167,11 +169,16 @@ export function getDlnaSettings(): DlnaSettings {
 
 export function updateDlnaSettings(patch: Partial<DlnaSettings>, onState?: (s: DlnaState) => void): DlnaSettings {
   const updated = writeStoreDlnaSettings(patch);
+  if ("startAtSeconds" in patch) {
+    proxy?.setStartAtSeconds(updated.startAtSeconds ?? 0);
+  }
   publishState(
     {
       requireApproval: updated.requireApproval,
       idleTimeoutMinutes: updated.idleTimeoutMinutes,
       maxBitrateMbps: updated.maxBitrateMbps,
+      startAtSeconds: updated.startAtSeconds,
+      resumeFromProgress: updated.resumeFromProgress,
     },
     onState,
   );
@@ -293,6 +300,16 @@ export function startDlnaServer(
         ? 0
         : Math.max(8, Math.min(200, Math.trunc(opts.maxBitrateMbps)))
       : (settings.maxBitrateMbps ?? 50);
+  const startAtSeconds =
+    typeof opts.startAtSeconds === "number" && Number.isFinite(opts.startAtSeconds) && opts.startAtSeconds > 0
+      ? Math.min(86_400, Math.round(opts.startAtSeconds * 1000) / 1000)
+      : opts.startAtSeconds === 0
+        ? 0
+        : (settings.startAtSeconds ?? 0);
+  const resumeFromProgress =
+    typeof opts.resumeFromProgress === "boolean"
+      ? opts.resumeFromProgress
+      : Boolean(settings.resumeFromProgress);
 
   let mode: DlnaShareMode = "all";
   let singleMoviePath: string | undefined;
@@ -317,6 +334,30 @@ export function startDlnaServer(
       ? opts.singleMovieTitle.trim().slice(0, 120)
       : path.basename(clean);
     filesFromList = [clean];
+  } else if (opts.selectedOnly === true || (opts.selectedOnly === undefined && settings.selectedOnly)) {
+    mode = "selected";
+    const rawSelected = Array.isArray(opts.selectedPaths) ? opts.selectedPaths : (settings.selectedPaths ?? []);
+    const selected: string[] = [];
+    const seen = new Set<string>();
+    for (const item of rawSelected) {
+      if (typeof item !== "string") continue;
+      const clean = sanitizeMediaRelPath(item.trim());
+      if (!clean || !VIDEO_EXTS.has(path.extname(clean).toLowerCase()) || seen.has(clean)) continue;
+      seen.add(clean);
+      selected.push(clean);
+    }
+    if (selected.length === 0) {
+      publishState({
+        status: "stopped",
+        name,
+        mode,
+        error: "No movies are picked for TV Sharing yet. Right-click a movie or pick movies in Settings.",
+        stopReason: "error",
+      }, onState);
+      return;
+    }
+    allowedPaths = new Set(selected);
+    filesFromList = selected;
   } else if (opts.cleanedOnly === true || (opts.cleanedOnly === undefined && settings.cleanedOnly)) {
     mode = "cleaned-only";
     const sanitized = getSanitizedDrivePaths();
@@ -377,6 +418,8 @@ export function startDlnaServer(
     requireApproval,
     idleTimeoutMinutes,
     maxBitrateMbps,
+    startAtSeconds,
+    resumeFromProgress,
   }, onState);
 
   void (async () => {
@@ -432,8 +475,23 @@ export function startDlnaServer(
             allowedPaths,
             deviceName: name,
             maxBitrateMbps,
+            startAtSeconds,
             ffmpegBin: findFfmpeg(),
             ffprobeBin: findFfprobe(),
+            resolveMediaDisplay: (relPath) => {
+              const fileName = path.posix.basename(relPath);
+              const { title, year } = resolveDisplay(relPath, fileName);
+              const displayTitle = year ? `${title} (${year})` : title;
+              const { poster } = resolveMoviePoster(relPath, fileName, true);
+              return { title: displayTitle, posterUrl: poster };
+            },
+            resolveMediaStartSeconds: (relPath) => {
+              const enabled = state.resumeFromProgress ?? readStoreDlnaSettings().resumeFromProgress;
+              if (!enabled) return 0;
+              const prev = getProgress(relPath);
+              if (!prev || prev.watched || prev.positionSec <= 5) return 0;
+              return prev.positionSec;
+            },
             policy: {
               isRequireApproval: () => state.requireApproval ?? readStoreDlnaSettings().requireApproval,
               isAllowedIp: (ip) =>

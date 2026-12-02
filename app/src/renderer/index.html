@@ -361,6 +361,22 @@
           </span>
         </label>
 
+        <label class="settings-check-row">
+          <input id="dlnaSelectedOnlyCheck" type="checkbox" />
+          <span class="settings-check-text">
+            <strong>Only share picked movies</strong>
+            <span class="folder-hint">Restricts TV Sharing to movies you pick below or via right-click.</span>
+          </span>
+        </label>
+
+        <div class="dlna-picked-section" id="dlnaSelectedSection" hidden>
+          <div class="dlna-picked-head">
+            <span id="dlnaPickedCount">0 picked</span>
+            <button class="btn" id="dlnaClearPickedBtn" type="button">Clear</button>
+          </div>
+          <div class="dlna-picked-list" id="dlnaSelectedMoviesList"></div>
+        </div>
+
         <label class="field settings-select-field">
           <span>Auto-stop after idle</span>
           <select id="dlnaIdleTimeoutSelect" class="settings-select">
@@ -380,6 +396,20 @@
             <option value="20">20 Mbps (Low bandwidth)</option>
             <option value="0">Original quality (Direct Play)</option>
           </select>
+        </label>
+
+        <label class="field">
+          <span>Start stream at timepoint (optional)</span>
+          <input id="dlnaStartTimeInput" type="text" placeholder="00:00:00 (e.g. 01:23:45 or 90)" autocomplete="off" aria-describedby="dlnaStartTimeHint" />
+        </label>
+        <p class="folder-hint" id="dlnaStartTimeHint">Starts the next TV stream from this timestamp (remuxes or transcodes via ffmpeg). Leave blank for the beginning.</p>
+
+        <label class="settings-check-row">
+          <input id="dlnaResumeProgressCheck" type="checkbox" />
+          <span class="settings-check-text">
+            <strong>Resume movies from saved progress</strong>
+            <span class="folder-hint">When no manual timepoint is set, movies picked on the TV start from their saved resume position.</span>
+          </span>
         </label>
       </div>
 

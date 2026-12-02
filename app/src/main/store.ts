@@ -54,8 +54,12 @@ const DEFAULT_DLNA_SETTINGS: DlnaSettings = {
   name: "GWatch",
   requireApproval: true,
   cleanedOnly: false,
+  selectedOnly: false,
+  selectedPaths: [],
   idleTimeoutMinutes: 30,
   maxBitrateMbps: 50,
+  startAtSeconds: 0,
+  resumeFromProgress: false,
   allowedIps: [],
   blockedIps: [],
 };
@@ -890,6 +894,30 @@ function sanitizeMaxBitrateMbps(raw: unknown): number {
   return Math.max(8, Math.min(200, n));
 }
 
+function sanitizeStartAtSeconds(raw: unknown): number {
+  if (raw === undefined || raw === null) return 0;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(86_400, Math.round(n * 1000) / 1000);
+}
+
+function sanitizeSelectedPaths(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!clean || clean.includes("\0")) continue;
+    const segs = clean.split("/");
+    if (segs.some((s) => !s || s === "." || s === ".." || s.startsWith("."))) continue;
+    if (seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
 function sanitizeAllowedDevices(raw: unknown): DlnaAllowedDevice[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -969,8 +997,12 @@ export function loadDlnaSettings(): void {
     name: sanitizeDlnaName(raw.name),
     requireApproval: typeof raw.requireApproval === "boolean" ? raw.requireApproval : DEFAULT_DLNA_SETTINGS.requireApproval,
     cleanedOnly: typeof raw.cleanedOnly === "boolean" ? raw.cleanedOnly : DEFAULT_DLNA_SETTINGS.cleanedOnly,
+    selectedOnly: typeof raw.selectedOnly === "boolean" ? raw.selectedOnly : DEFAULT_DLNA_SETTINGS.selectedOnly,
+    selectedPaths: sanitizeSelectedPaths(raw.selectedPaths),
     idleTimeoutMinutes: sanitizeIdleTimeoutMinutes(raw.idleTimeoutMinutes),
     maxBitrateMbps: sanitizeMaxBitrateMbps(raw.maxBitrateMbps),
+    startAtSeconds: sanitizeStartAtSeconds(raw.startAtSeconds),
+    resumeFromProgress: typeof raw.resumeFromProgress === "boolean" ? raw.resumeFromProgress : DEFAULT_DLNA_SETTINGS.resumeFromProgress,
     allowedIps: sanitizeAllowedDevices(raw.allowedIps),
     blockedIps: sanitizeBlockedDevices(raw.blockedIps),
   };
@@ -980,6 +1012,7 @@ export function getDlnaSettings(): DlnaSettings {
   if (!dlnaSettingsLoaded) loadDlnaSettings();
   return {
     ...dlnaSettings,
+    selectedPaths: [...(dlnaSettings.selectedPaths ?? [])],
     allowedIps: dlnaSettings.allowedIps.map((d) => ({ ...d })),
     blockedIps: dlnaSettings.blockedIps.map((d) => ({ ...d })),
   };
@@ -997,11 +1030,23 @@ export function updateDlnaSettings(patch: Partial<DlnaSettings>): DlnaSettings {
     if ("cleanedOnly" in patch && typeof patch.cleanedOnly === "boolean") {
       dlnaSettings.cleanedOnly = patch.cleanedOnly;
     }
+    if ("selectedOnly" in patch && typeof patch.selectedOnly === "boolean") {
+      dlnaSettings.selectedOnly = patch.selectedOnly;
+    }
+    if ("selectedPaths" in patch && patch.selectedPaths !== undefined) {
+      dlnaSettings.selectedPaths = sanitizeSelectedPaths(patch.selectedPaths);
+    }
     if ("idleTimeoutMinutes" in patch && patch.idleTimeoutMinutes !== undefined) {
       dlnaSettings.idleTimeoutMinutes = sanitizeIdleTimeoutMinutes(patch.idleTimeoutMinutes);
     }
     if ("maxBitrateMbps" in patch && patch.maxBitrateMbps !== undefined) {
       dlnaSettings.maxBitrateMbps = sanitizeMaxBitrateMbps(patch.maxBitrateMbps);
+    }
+    if ("startAtSeconds" in patch && patch.startAtSeconds !== undefined) {
+      dlnaSettings.startAtSeconds = sanitizeStartAtSeconds(patch.startAtSeconds);
+    }
+    if ("resumeFromProgress" in patch && typeof patch.resumeFromProgress === "boolean") {
+      dlnaSettings.resumeFromProgress = patch.resumeFromProgress;
     }
     if ("allowedIps" in patch && patch.allowedIps !== undefined) {
       dlnaSettings.allowedIps = sanitizeAllowedDevices(patch.allowedIps);

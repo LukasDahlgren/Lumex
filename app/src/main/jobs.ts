@@ -82,6 +82,7 @@ const jobProcs = new Map<string, ChildProcess>();
 const jobAborts = new Map<string, () => void>();
 const jobRcAddrs = new Map<string, string>();
 const jobRcAuths = new Map<string, string>();
+const jobExpectedBytes = new Map<string, number>();
 const changingPause = new Set<string>();
 const publishingJobs = new Set<string>();
 const ingestPaths = new Set<string>();
@@ -413,6 +414,7 @@ async function streamRemuxToStage(
   input: Parameters<typeof remuxToStaging>[0],
   stage: string,
   signal: AbortSignal,
+  expectedBytes?: number,
 ): Promise<void> {
   const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
   signal.throwIfAborted();
@@ -428,6 +430,10 @@ async function streamRemuxToStage(
   jobProcs.set(jobId, proc);
   jobRcAddrs.set(jobId, rcAddr);
   jobRcAuths.set(jobId, rcAuthHeader);
+  const resolvedExpectedBytes = expectedBytes ?? ("contentLength" in input ? input.contentLength : undefined);
+  if (resolvedExpectedBytes && Number.isFinite(resolvedExpectedBytes) && resolvedExpectedBytes > 0) {
+    jobExpectedBytes.set(jobId, Math.trunc(resolvedExpectedBytes));
+  }
   attachRcloneOutput(proc, jobId);
   // A fast rclone failure can close stdin before the worker attaches its pipeline.
   proc.stdin?.on("error", () => {});
@@ -459,6 +465,7 @@ async function streamRemuxToStage(
   jobProcs.delete(jobId);
   jobRcAddrs.delete(jobId);
   jobRcAuths.delete(jobId);
+  jobExpectedBytes.delete(jobId);
   signal.throwIfAborted();
   if (remuxError) throw remuxError;
   if (exitCode !== 0) throw uploadFailure;
@@ -635,7 +642,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     const stage = `${prefix}.gwatch-clean-${swapId}.stage.mkv`;
     stagedPath = stage;
     job.log = "Remuxing and uploading clean copy...";
-    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal);
+    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, original.info.Size);
 
     job.log = "Verifying clean copy on Drive...";
     const staged = (await verifyRemoteFile(stage)).info;
@@ -702,6 +709,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     jobProcs.delete(jobId);
     jobRcAddrs.delete(jobId);
     jobRcAuths.delete(jobId);
+    jobExpectedBytes.delete(jobId);
   }
 }
 
@@ -758,7 +766,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     job.log = "Remuxing and uploading to Drive...";
     const stage = `${prefix}.gwatch-ingest-${crypto.randomUUID()}.partial`;
     stagedPath = stage;
-    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal);
+    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, localStat?.size);
 
     if (fileHandle) {
       const afterRemux = await fileHandle.stat();
@@ -823,6 +831,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     jobProcs.delete(jobId);
     jobRcAddrs.delete(jobId);
     jobRcAuths.delete(jobId);
+    jobExpectedBytes.delete(jobId);
   }
 }
 
@@ -1390,7 +1399,7 @@ export async function getMergedJobs(): Promise<Record<string, TransferJob>> {
         const copy: TransferJob = { ...job, url: redactJobUrlForUi(job.url) };
         const rcAddr = jobRcAddrs.get(jid);
         if (copy.status === "running" && rcAddr && !changingPause.has(jid)) {
-          const stats = await fetchRcStats(rcAddr, jobRcAuths.get(jid));
+          const stats = await fetchRcStats(rcAddr, jobRcAuths.get(jid), jobExpectedBytes.get(jid));
           if (stats) {
             if (stats.name && !copy.filename) {
               copy.filename = stats.name;

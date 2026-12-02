@@ -36,6 +36,7 @@ const api: GWatchBridge = {
   respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision, label?: string) =>
     ipcRenderer.invoke("gwatch:respondDlnaDevice", ip, decision, label),
   setMovieWatched: (path, watched) => ipcRenderer.invoke("gwatch:setMovieWatched", path, watched),
+  resetMovieProgress: (path) => ipcRenderer.invoke("gwatch:resetMovieProgress", path),
   createFolder: (name) => ipcRenderer.invoke("gwatch:createFolder", name),
   renameFolder: (id, name) => ipcRenderer.invoke("gwatch:renameFolder", id, name),
   deleteFolder: (id) => ipcRenderer.invoke("gwatch:deleteFolder", id),

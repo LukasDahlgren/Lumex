@@ -15,13 +15,18 @@ on:
           - windows-only
           - macos-only
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -39,9 +44,34 @@ jobs:
 
       - name: Install native macOS player dependencies
         if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
           brew install mpv
           echo "MPV_PREFIX=$(brew --prefix)" >> "$GITHUB_ENV"
+
+      - name: Cache Electron & electron-builder (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: |
+            %LOCALAPPDATA%\electron\Cache
+            %LOCALAPPDATA%\electron-builder\Cache
+          key: ${{ runner.os }}-electron-${{ hashFiles('app/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-electron-
+
+      - name: Cache Electron & electron-builder (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: ${{ runner.os }}-electron-${{ hashFiles('app/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-electron-
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -64,38 +94,69 @@ jobs:
         working-directory: app
         run: node --test tests/release-assets.cjs tests/mac-signature.cjs tests/ship.cjs
 
+      - name: Run headless test suites
+        working-directory: app
+        run: |
+          npm run test:local
+          npm run test:updater
+          npm run test:stream
+
+      - name: Cache Windows media sandbox tools
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}\mpv-v0.42.0-test
+            ${{ runner.temp }}\ffmpeg-8.1.2
+          key: win-media-sandbox-c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd-db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec
+
       - name: Verify Windows media sandbox
         if: runner.os == 'Windows'
         working-directory: app
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'mpv-v0.42.0-test.zip'
+          $ProgressPreference = 'SilentlyContinue'
           $player = Join-Path $env:RUNNER_TEMP 'mpv-v0.42.0-test'
-          Invoke-WebRequest 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-w64-mingw32-full.zip' -OutFile $archive
-          $expected = 'c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd'
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
-            throw 'Windows mpv test archive failed SHA-256 verification'
+          $mpvExe = Get-ChildItem -LiteralPath $player -Filter 'mpv.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (!$mpvExe) {
+            $archive = Join-Path $env:RUNNER_TEMP 'mpv-v0.42.0-test.zip'
+            Invoke-WebRequest 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-w64-mingw32-full.zip' -OutFile $archive
+            $expected = 'c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd'
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+              throw 'Windows mpv test archive failed SHA-256 verification'
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $player -Force
+            $mpvExe = Get-ChildItem -LiteralPath $player -Filter 'mpv.exe' -Recurse | Select-Object -First 1
           }
-          Expand-Archive -LiteralPath $archive -DestinationPath $player
-          $env:GWATCH_TEST_MPV = (Get-ChildItem -LiteralPath $player -Filter 'mpv.exe' -Recurse | Select-Object -First 1).FullName
+          $env:GWATCH_TEST_MPV = $mpvExe.FullName
           if (!$env:GWATCH_TEST_MPV) { throw 'Windows mpv test binary is missing' }
 
-          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2-essentials_build.zip'
           $tools = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2'
-          Invoke-WebRequest 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip' -OutFile $archive
-          $expected = 'db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec'
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
-            throw 'Windows FFmpeg test archive failed SHA-256 verification'
-          }
-          Expand-Archive -LiteralPath $archive -DestinationPath $tools
           $bin = Join-Path $tools 'ffmpeg-8.1.2-essentials_build/bin'
           $env:GWATCH_TEST_FFPROBE = Join-Path $bin 'ffprobe.exe'
           $env:GWATCH_TEST_FFMPEG = Join-Path $bin 'ffmpeg.exe'
+          if (!(Test-Path -LiteralPath $env:GWATCH_TEST_FFPROBE -PathType Leaf) -or !(Test-Path -LiteralPath $env:GWATCH_TEST_FFMPEG -PathType Leaf)) {
+            $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2-essentials_build.zip'
+            Invoke-WebRequest 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip' -OutFile $archive
+            $expected = 'db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec'
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+              throw 'Windows FFmpeg test archive failed SHA-256 verification'
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $tools -Force
+          }
           foreach ($binary in @($env:GWATCH_TEST_FFPROBE, $env:GWATCH_TEST_FFMPEG)) {
             if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Windows test binary is missing: $binary" }
           }
+          "GWATCH_TEST_MPV=$($env:GWATCH_TEST_MPV)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "GWATCH_TEST_FFPROBE=$($env:GWATCH_TEST_FFPROBE)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "GWATCH_TEST_FFMPEG=$($env:GWATCH_TEST_FFMPEG)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
           Write-Host "Windows fixture owner is the runner user: $($identity.Owner -eq $identity.User)"
           npm run test:win-sandbox
+
+      - name: Run safety test suite
+        if: runner.os == 'Windows'
+        working-directory: app
+        run: npm run test:safety
 
       - name: Package Windows installers
         if: matrix.platform == 'win-x64'
@@ -130,6 +191,7 @@ jobs:
             app/release/latest.yml
           if-no-files-found: error
           compression-level: 0
+          retention-days: 1
 
       - name: Upload macOS Apple Silicon artifacts
         if: matrix.platform == 'mac-arm64'
@@ -144,6 +206,7 @@ jobs:
             app/release/latest-mac.yml
           if-no-files-found: error
           compression-level: 0
+          retention-days: 1
 
       - name: Upload macOS Intel artifacts
         if: matrix.platform == 'mac-x64'
@@ -158,43 +221,16 @@ jobs:
             app/release/latest-mac.yml
           if-no-files-found: error
           compression-level: 0
+          retention-days: 1
 
-  verify-staging:
-    name: Verify Release Staging
+  stage-and-publish:
+    name: Stage & Publish Release
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.target == 'all'
+    if: (github.event_name == 'workflow_dispatch' && inputs.target == 'all') || startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Download platform artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: staging
-
-      - name: Verify staged assets and update manifests
-        run: |
-          VERSION="$(node -p "require('./app/package.json').version")"
-          node app/scripts/prepare-release-assets.mjs \
-            --version "$VERSION" \
-            --win-dir staging/gwatch-win-x64 \
-            --mac-arm64-dir staging/gwatch-mac-arm64 \
-            --mac-x64-dir staging/gwatch-mac-x64 \
-            --out-dir staging/release
-          cat staging/release/latest.yml
-          cat staging/release/latest-mac.yml
-
-  publish:
-    name: Publish GitHub Release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -218,8 +254,11 @@ jobs:
             --mac-arm64-dir staging/gwatch-mac-arm64 \
             --mac-x64-dir staging/gwatch-mac-x64 \
             --out-dir staging/release
+          cat staging/release/latest.yml
+          cat staging/release/latest-mac.yml
 
       - name: Create draft release, upload assets, and publish as Latest
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

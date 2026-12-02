@@ -81,7 +81,7 @@ import {
 import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback } from "./player";
 import { usesNativeMacPlayer } from "./native-mac-player";
 import { prepareHdrPlayback } from "./hdr";
-import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
+import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, resetMovieProgress, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
 import type { Preferences } from "../shared/types";
 import { createFolder, deleteFolder, getFolders, renameFolder, setFolderMembership } from "./folders";
 import {
@@ -286,8 +286,24 @@ export function registerIpcHandlers(
     if (win && !win.isDestroyed()) win.webContents.send("gwatch:dlna-state", dlnaState);
   };
   handleTrusted("gwatch:getDlnaState", () => getDlnaState());
-  handleTrusted("gwatch:setDlnaRunning", (_event, running: boolean, options?: string | DlnaStartOptions) => {
-    if (running === true) startDlnaServer(options, publishDlnaState);
+  handleTrusted("gwatch:setDlnaRunning", async (_event, running: boolean, options?: string | DlnaStartOptions) => {
+    if (running === true) {
+      let resolvedOptions = options;
+      if (
+        options &&
+        typeof options === "object" &&
+        typeof options.singleMoviePath === "string" &&
+        options.singleMoviePath.trim() &&
+        options.startAtSeconds === undefined
+      ) {
+        const cleanRelPath = options.singleMoviePath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+        const title = options.singleMovieTitle?.trim() || path.basename(cleanRelPath);
+        const startSec = await choosePlaybackStart(getMainWindow(), cleanRelPath, title);
+        if (startSec === null) return;
+        resolvedOptions = { ...options, startAtSeconds: startSec };
+      }
+      startDlnaServer(resolvedOptions, publishDlnaState);
+    }
     if (running === false) stopDlnaServer(publishDlnaState);
   });
   handleTrusted("gwatch:getDlnaSettings", () => getDlnaSettings());
@@ -318,6 +334,15 @@ export function registerIpcHandlers(
         throw new Error("Movie is no longer in your library.");
       }
       return { ok: true, progress: setMovieWatched(clean, watched) };
+    } catch (err) { return { ok: false, error: errorMessage(err) }; }
+  });
+  handleTrusted("gwatch:resetMovieProgress", (_event, moviePath: string) => {
+    try {
+      const clean = sanitizeRelPath(moviePath);
+      if (!clean || (!getLocalLibraryEntry(clean) && !getLibrarySnapshot().files.some((file) => file.Path === clean))) {
+        throw new Error("Movie is no longer in your library.");
+      }
+      return { ok: true, progress: resetMovieProgress(clean) };
     } catch (err) { return { ok: false, error: errorMessage(err) }; }
   });
   handleTrusted("gwatch:syncNow", () => syncNow());
