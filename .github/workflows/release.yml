@@ -94,13 +94,6 @@ jobs:
         working-directory: app
         run: node --test tests/release-assets.cjs tests/mac-signature.cjs tests/ship.cjs
 
-      - name: Run headless test suites
-        working-directory: app
-        run: |
-          npm run test:local
-          npm run test:updater
-          npm run test:stream
-
       - name: Cache Windows media sandbox tools
         if: runner.os == 'Windows'
         uses: actions/cache@v4
@@ -152,6 +145,13 @@ jobs:
           $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
           Write-Host "Windows fixture owner is the runner user: $($identity.Owner -eq $identity.User)"
           npm run test:win-sandbox
+
+      - name: Run headless test suites
+        working-directory: app
+        run: |
+          npm run test:local
+          npm run test:updater
+          npm run test:stream
 
       - name: Run safety test suite
         if: runner.os == 'Windows'
