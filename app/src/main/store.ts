@@ -4,6 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import { isSharedPath, queueSync } from "./sync-events";
 import { loadFolders, removeFolderMovie, renameFolderMovie } from "./folders";
+import { writeAtomic } from "./sync-engine";
 import {
   DlnaAllowedDevice,
   DlnaBlockedDevice,
@@ -18,8 +19,10 @@ import {
   SpaceInfo,
 } from "../shared/types";
 import {
+  DEFAULT_PLAYBACK_CACHE_GIB,
   REMOTE,
   VIDEO_EXTS,
+  getDataDir,
   getDlnaSettingsPath,
   getLibraryCachePath,
   getLocalLibraryPath,
@@ -91,6 +94,23 @@ export function readJsonFile<T>(filePath: string): T | null {
   } catch {
     return null;
   }
+}
+
+const playbackCacheLimitsGiB = [0, DEFAULT_PLAYBACK_CACHE_GIB, 25, 50, 100];
+
+function playbackCacheSettingsPath(): string {
+  return path.join(getDataDir(), "playback-cache-settings.json");
+}
+
+export function getPlaybackCacheLimitGiB(): number {
+  const saved = readJsonFile<{ limitGiB: number }>(playbackCacheSettingsPath())?.limitGiB;
+  return saved !== undefined && playbackCacheLimitsGiB.includes(saved) ? saved : DEFAULT_PLAYBACK_CACHE_GIB;
+}
+
+export function setPlaybackCacheLimitGiB(limitGiB: number): number {
+  if (!playbackCacheLimitsGiB.includes(limitGiB)) throw new Error("Choose a supported playback cache size.");
+  writeAtomic(playbackCacheSettingsPath(), { limitGiB });
+  return limitGiB;
 }
 
 export function normalizeLibraryItem(item: unknown): LibraryRawItem | null {

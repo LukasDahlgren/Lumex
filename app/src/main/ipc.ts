@@ -99,6 +99,7 @@ import {
   getLocalLibraryEntry,
   getLocalLibraryItemsWithStatus,
   getMetaCache,
+  getPlaybackCacheLimitGiB,
   getPosterCache,
   migrateMetaCachePath,
   removeLibraryItem,
@@ -108,6 +109,7 @@ import {
   renameLocalLibraryItem,
   renameOverridePath,
   setMovieArchived,
+  setPlaybackCacheLimitGiB,
   updateOverride,
   upsertLocalLibraryItem,
 } from "./store";
@@ -289,6 +291,11 @@ export function registerIpcHandlers(
     if (running === false) stopDlnaServer(publishDlnaState);
   });
   handleTrusted("gwatch:getDlnaSettings", () => getDlnaSettings());
+  handleTrusted("gwatch:getPlaybackCacheLimitGiB", () => process.platform === "win32" ? getPlaybackCacheLimitGiB() : null);
+  handleTrusted("gwatch:setPlaybackCacheLimitGiB", (_event, limitGiB: number) => {
+    if (process.platform !== "win32") throw new Error("This setting is available on Windows.");
+    return setPlaybackCacheLimitGiB(limitGiB);
+  });
   handleTrusted("gwatch:updateDlnaSettings", (_event, patch: Partial<DlnaSettings>) =>
     updateDlnaSettings(patch, publishDlnaState),
   );

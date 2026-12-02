@@ -19,6 +19,7 @@ import {
   SpaceInfo,
 } from "../shared/types";
 import {
+  DEFAULT_PLAYBACK_CACHE_GIB,
   DRIVE_REMOTE,
   REMOTE,
   STREAM_IDLE_GRACE_MS,
@@ -35,6 +36,7 @@ import {
 } from "./config";
 import {
   getLibrarySnapshot,
+  getPlaybackCacheLimitGiB,
   migrateMetaCachePath,
   normalizeLibraryItem,
   removeLibraryItem,
@@ -654,7 +656,8 @@ export async function ensureStreamServer(
       }
 
       const useVfs = !isDirectPlayback();
-      const cacheDir = useVfs && usesPlaybackDiskCache() ? getPlaybackCacheDir() : undefined;
+      const cacheLimitGiB = useVfs && process.platform === "win32" ? getPlaybackCacheLimitGiB() : DEFAULT_PLAYBACK_CACHE_GIB;
+      const cacheDir = useVfs && usesPlaybackDiskCache() && cacheLimitGiB > 0 ? getPlaybackCacheDir() : undefined;
       if (cacheDir) {
         const usesCustomDevCacheDir = isDevPlayback() && Boolean(process.env.GWATCH_DEV_CACHE_DIR?.trim());
         if (process.platform !== "win32") {
@@ -688,13 +691,28 @@ export async function ensureStreamServer(
         ? createDriveRequestTrace(line => backendErrors.push(line))
         : null;
 
+      const env = safeRcloneEnv({
+        RCLONE_RC_USER: rcUser,
+        RCLONE_RC_PASS: rcPass,
+        ...(requestTrace ? { RCLONE_LOG_SYSTEMD: "false" } : {}),
+        // rclone 1.70.3 ignores the newer option when supplied via the environment.
+        ...(useVfs ? { RCLONE_USER: rcUser, RCLONE_PASS: rcPass, RCLONE_VFS_HANDLE_CACHING: "0" } : {}),
+      });
+      if (useVfs) {
+        // Playback flags own these values. In particular rclone can reuse the
+        // environment's cache mode when the flag is set to its default, "off".
+        for (const key of Object.keys(env)) {
+          if (/^RCLONE_VFS_CACHE_(MODE|MAX_SIZE|MAX_AGE)$/i.test(key)) delete env[key];
+        }
+      }
+
       const proc = spawn(
         rcloneBin,
         [
           ...(useVfs
             ? ["serve", "http", REMOTE, "--addr", backendAddr, "--rc", "--read-only",
                 "--dir-cache-time", "30m", "--poll-interval", "0",
-                ...buildVfsPlaybackArgs(cacheDir)]
+                ...buildVfsPlaybackArgs(cacheDir, cacheLimitGiB)]
             : ["rcd", "--rc-serve", "--buffer-size", "16M"]),
           "--use-json-log",
           // Direct serving logs object-open failures at DEBUG before returning HTTP 404.
@@ -707,13 +725,7 @@ export async function ensureStreamServer(
         {
           stdio: ["ignore", "ignore", "pipe"],
           windowsHide: true,
-          env: safeRcloneEnv({
-            RCLONE_RC_USER: rcUser,
-            RCLONE_RC_PASS: rcPass,
-            ...(requestTrace ? { RCLONE_LOG_SYSTEMD: "false" } : {}),
-            // rclone 1.70.3 ignores the newer option when supplied via the environment.
-            ...(useVfs ? { RCLONE_USER: rcUser, RCLONE_PASS: rcPass, RCLONE_VFS_HANDLE_CACHING: "0" } : {}),
-          }),
+          env,
         }
       );
       streamProc = proc;

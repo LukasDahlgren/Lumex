@@ -19,6 +19,7 @@ movie-folders.json
 watch-history.json
 window-state.json
 preferences.json
+playback-cache-settings.json
 dlna-settings.json
 sync-outbox-*.json
 /diagnostics/

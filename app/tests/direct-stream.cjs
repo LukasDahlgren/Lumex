@@ -548,6 +548,29 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
       activity.flushDriveActivity();
       delete require.cache[require.resolve(activityPath)];
       assert.equal(require(activityPath).getDriveActivity().read24h, afterColdRead, "totals should survive restart");
+      if (process.platform === "win32") {
+        const store = require(path.join(dist, "main/store.js"));
+        assert.equal(store.getPlaybackCacheLimitGiB(), 10);
+        assert.equal(store.setPlaybackCacheLimitGiB(50), 50);
+        assert.equal(store.getPlaybackCacheLimitGiB(), 50);
+        assert.ok(config.buildVfsPlaybackArgs(cacheDir, store.getPlaybackCacheLimitGiB()).includes("50G"));
+        assert.throws(() => store.setPlaybackCacheLimitGiB(-1), /supported playback cache size/);
+        store.setPlaybackCacheLimitGiB(0);
+        assert.equal(store.getPlaybackCacheLimitGiB(), 0);
+        await restartBackend();
+        const disabledCache = path.join(tmp, "disabled-cache");
+        process.env.RCLONE_VFS_CACHE_MODE = "full";
+        process.env.RCLONE_CACHE_DIR = disabledCache;
+        audit.requests.length = 0;
+        await readRange();
+        assert.ok(audit.requests.some(isMediaGet), "disabling the cache should reopen the origin");
+        const files = fs.existsSync(disabledCache)
+          ? fs.readdirSync(disabledCache, { recursive: true, withFileTypes: true })
+          : [];
+        assert.deepEqual(files.filter(entry => entry.isFile()).map(entry => path.relative(disabledCache, path.join(entry.parentPath, entry.name))),
+          [], "disabling the cache should write no cache files");
+        assert.ok(fs.existsSync(metaDir), "disabling the cache should preserve existing ranges");
+      }
     } finally {
       if (rcloneMod.getStreamPid()) await restartBackend();
       if (!useWindowsDefault) {

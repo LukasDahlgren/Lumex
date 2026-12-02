@@ -23,6 +23,7 @@ export const VIDEO_EXTS: Set<string> = new Set([
 ]);
 
 export const STREAM_IDLE_GRACE_MS = 60_000;
+export const DEFAULT_PLAYBACK_CACHE_GIB = 10;
 
 export function isDevPlayback(): boolean {
   if (getElectronApp()?.isPackaged === true) {
@@ -42,7 +43,7 @@ export function usesPlaybackDiskCache(): boolean {
   return process.platform !== "darwin";
 }
 
-export function buildVfsPlaybackArgs(cacheDir?: string): string[] {
+export function buildVfsPlaybackArgs(cacheDir?: string, maxSizeGiB = DEFAULT_PLAYBACK_CACHE_GIB): string[] {
   const args = [
     "--buffer-size", "16M",
     "--vfs-read-ahead", "0",
@@ -52,7 +53,7 @@ export function buildVfsPlaybackArgs(cacheDir?: string): string[] {
     "--vfs-cache-mode", cacheDir ? "full" : "off",
   ];
   if (cacheDir) {
-    args.push("--cache-dir", cacheDir, "--vfs-cache-max-age", "24h", "--vfs-cache-max-size", "10G");
+    args.push("--cache-dir", cacheDir, "--vfs-cache-max-age", "24h", "--vfs-cache-max-size", `${maxSizeGiB}G`);
   }
   return args;
 }

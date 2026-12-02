@@ -460,6 +460,8 @@ export interface GWatchBridge {
   setDlnaRunning: (running: boolean, options?: string | DlnaStartOptions) => Promise<void>;
   onDlnaState: (cb: (state: DlnaState) => void) => () => void;
   getDlnaSettings: () => Promise<DlnaSettings>;
+  getPlaybackCacheLimitGiB: () => Promise<number | null>;
+  setPlaybackCacheLimitGiB: (limitGiB: number) => Promise<number>;
   updateDlnaSettings: (patch: Partial<DlnaSettings>) => Promise<DlnaSettings>;
   respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision, label?: string) => Promise<DlnaState>;
   onPlaybackOpening: (cb: (path: string) => void) => () => void;

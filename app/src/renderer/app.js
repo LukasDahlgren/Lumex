@@ -3208,6 +3208,9 @@ const dlnaStatusPill = $("dlnaStatusPill");
 const dlnaApprovalBanner = $("dlnaApprovalBanner");
 const dlnaPendingList = $("dlnaPendingList");
 const settingsDialog = $("settingsDialog");
+const playbackCacheSection = $("playbackCacheSection");
+const playbackCacheLimitSelect = $("playbackCacheLimitSelect");
+let playbackCacheLimitGiB = null;
 const dlnaNameInput = $("dlnaNameInput");
 const dlnaRequireApprovalCheck = $("dlnaRequireApprovalCheck");
 const dlnaCleanedOnlyCheck = $("dlnaCleanedOnlyCheck");
@@ -3543,7 +3546,13 @@ async function shareMovieToTv(movie, btn = null) {
 
 if (settingsDialog) {
   $("settingsBtn").addEventListener("click", async () => {
-    const settings = await loadDlnaSettings();
+    const [settings, cacheLimit] = await Promise.all([
+      loadDlnaSettings(),
+      gwatch.getPlaybackCacheLimitGiB?.().catch(() => null) ?? null,
+    ]);
+    playbackCacheLimitGiB = cacheLimit;
+    playbackCacheSection.hidden = cacheLimit === null;
+    if (cacheLimit !== null) playbackCacheLimitSelect.value = String(cacheLimit);
     dlnaNameInput.value = settings.name;
     dlnaNameInput.setCustomValidity("");
     if (dlnaRequireApprovalCheck) dlnaRequireApprovalCheck.checked = settings.requireApproval !== false;
@@ -3637,10 +3646,14 @@ if (settingsDialog) {
       }
       localStorage.setItem(dlnaNameKey, name);
       dlnaName = name;
+      const cacheLimit = Number(playbackCacheLimitSelect.value);
+      if (playbackCacheLimitGiB !== null && cacheLimit !== playbackCacheLimitGiB) {
+        playbackCacheLimitGiB = await gwatch.setPlaybackCacheLimitGiB(cacheLimit);
+      }
       settingsDialog.close();
-      showToast("TV Sharing settings saved", "ok");
+      showToast("Settings saved", "ok");
     } catch (err) {
-      showToast(err?.message || "Could not save TV Sharing settings", "err");
+      showToast(err?.message || "Could not save settings", "err");
     }
   });
 }

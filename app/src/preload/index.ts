@@ -29,6 +29,8 @@ const api: GWatchBridge = {
     return () => ipcRenderer.removeListener("gwatch:dlna-state", handler);
   },
   getDlnaSettings: () => ipcRenderer.invoke("gwatch:getDlnaSettings"),
+  getPlaybackCacheLimitGiB: () => ipcRenderer.invoke("gwatch:getPlaybackCacheLimitGiB"),
+  setPlaybackCacheLimitGiB: (limitGiB) => ipcRenderer.invoke("gwatch:setPlaybackCacheLimitGiB", limitGiB),
   updateDlnaSettings: (patch: Partial<DlnaSettings>) =>
     ipcRenderer.invoke("gwatch:updateDlnaSettings", patch),
   respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision, label?: string) =>

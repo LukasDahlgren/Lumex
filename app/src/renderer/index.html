@@ -322,8 +322,22 @@
 
 <dialog class="folder-dialog settings-dialog" id="settingsDialog" aria-labelledby="settingsHeading">
   <form id="settingsForm">
-    <div class="modal-head"><h3 id="settingsHeading">TV Sharing Settings</h3></div>
+    <div class="modal-head"><h3 id="settingsHeading">Settings</h3></div>
     <div class="modal-body settings-body">
+      <div class="settings-section" id="playbackCacheSection" hidden>
+        <label class="field settings-select-field">
+          <span>Playback disk cache</span>
+          <select id="playbackCacheLimitSelect" class="settings-select" aria-describedby="playbackCacheHint">
+            <option value="0">0 GiB (off)</option>
+            <option value="10">10 GiB (default)</option>
+            <option value="25">25 GiB</option>
+            <option value="50">50 GiB</option>
+            <option value="100">100 GiB</option>
+          </select>
+        </label>
+        <p class="folder-hint" id="playbackCacheHint">Applies when the playback server next starts. Choose 0 GiB to stop saving new video data. Previously cached files still use disk space.</p>
+      </div>
+      <div class="settings-section-head"><h4>TV Sharing</h4></div>
       <label class="field">
         <span>Name shown on your TV</span>
         <input id="dlnaNameInput" maxlength="64" required autocomplete="off" aria-describedby="dlnaNameHint" />
