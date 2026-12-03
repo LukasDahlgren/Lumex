@@ -12,12 +12,15 @@ import { bufferRemuxPrefix, launchRemuxTool, openRemuxProbeFile, probeRemuxStrea
 import { remuxDeadlineMs, remuxOutputLimit, REMUX_STALL_MS, reserveRemuxSpace, UNKNOWN_REMUX_INPUT_BYTES } from "./remux-resources";
 import { pumpStreamWithRamBuffer } from "./url-pipe";
 
-type RemuxInput = {
-  filename: string;
-} & ({ localPath: string; fileHandle?: FileHandle } | {
+type LocalRemuxInput = { localPath: string; fileHandle?: FileHandle };
+type StreamRemuxInput = {
   body: ReadableStream<Uint8Array>;
   contentLength?: number;
-});
+  reopen?: (signal: AbortSignal) => Promise<ReadableStream<Uint8Array>>;
+};
+type RemuxInput = {
+  filename: string;
+} & (LocalRemuxInput | StreamRemuxInput);
 
 interface RemuxOptions {
   ffmpegBin: string;
@@ -39,7 +42,7 @@ export function buildRemuxArgs(opts: {
 }): string[] {
   const { streams, localInput, toolLimit, deepClean = false, encoder } = opts;
   const mappings = [
-    ...streams.video.flatMap(({ ordinal }) => ["-map", `0:v:${ordinal}`]),
+    ...(deepClean ? streams.video.slice(0, 1) : streams.video).flatMap(({ ordinal }) => ["-map", `0:v:${ordinal}`]),
     ...streams.audio.flatMap(({ ordinal }) => ["-map", `0:a:${ordinal}`]),
     ...streams.subtitles.flatMap(({ ordinal }) => ["-map", `0:s:${ordinal}`]),
   ];
@@ -72,9 +75,14 @@ export function buildRemuxArgs(opts: {
     } else if (encoder === "hevc_videotoolbox") {
       codecArgs.push("-c:v", "hevc_videotoolbox", "-q:v", "65");
     } else if (is10Bit) {
-      codecArgs.push("-c:v", "libx265", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p10le");
+      codecArgs.push("-c:v", "libx265", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p10le",
+        "-x265-params", "pools=none");
     } else {
       codecArgs.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p");
+    }
+    if (!isHardwareEncoder(encoder)) {
+      codecArgs.push("-threads:v", "4", "-filter_threads", "1",
+        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2");
     }
 
     if (streams.audio.length > 0) {
@@ -101,12 +109,53 @@ export function buildRemuxArgs(opts: {
   ];
 }
 
+function isHardwareEncoder(encoder?: DlnaVideoEncoder): boolean {
+  return encoder !== undefined && encoder !== "libx265";
+}
+
 /** Use a new disposable staging file so Matroska can write Duration and Cues. */
 export async function remuxToStaging(
   input: RemuxInput,
   outputPath: string,
   options: RemuxOptions,
 ): Promise<void> {
+  if ("localPath" in input) {
+    options.signal?.throwIfAborted();
+    const original = input.fileHandle ?? await open(input.localPath, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const retrySignal = await remuxAttempt({ ...input, fileHandle: original }, outputPath, options);
+      if (!retrySignal) return;
+      retrySignal.throwIfAborted();
+      const rewound = await openRemuxProbeFile(input.localPath, original);
+      try {
+        await remuxAttempt({ ...input, fileHandle: rewound }, outputPath,
+          { ...options, signal: retrySignal, timeoutMs: undefined }, true);
+      } finally {
+        await rewound.close();
+      }
+    } finally {
+      if (!input.fileHandle) await original.close();
+    }
+    return;
+  }
+
+  const retrySignal = await remuxAttempt(input, outputPath, options);
+  if (!retrySignal || !input.reopen) return;
+  retrySignal.throwIfAborted();
+  const body = await input.reopen(retrySignal);
+  try {
+    await remuxAttempt({ ...input, body }, outputPath, { ...options, signal: retrySignal, timeoutMs: undefined }, true);
+  } finally {
+    if (!body.locked) void body.cancel().catch(() => {});
+  }
+}
+
+async function remuxAttempt(
+  input: { filename: string } & (Required<LocalRemuxInput> | StreamRemuxInput),
+  outputPath: string,
+  options: RemuxOptions,
+  forceSoftware = false,
+): Promise<AbortSignal | undefined> {
   const windows = process.platform === "win32";
   if (!windows && process.platform !== "darwin") throw new Error("Media remux requires an OS sandbox.");
 
@@ -132,7 +181,7 @@ export async function remuxToStaging(
     let streams;
     let inputBytes: number | undefined;
     if ("localPath" in input) {
-      local = input.fileHandle ?? await open(input.localPath, constants.O_RDONLY | constants.O_NONBLOCK);
+      local = input.fileHandle;
       const localStat = await local.stat();
       if (!localStat.isFile()) throw new Error("Invalid local video.");
       inputBytes = localStat.size;
@@ -184,7 +233,8 @@ export async function remuxToStaging(
     // FFmpeg can report a successful exit at its file-size cutoff. Keep that
     // cutoff above the stricter acceptance limit checked on the actual file.
     const toolLimit = outputLimit + 1024 * 1024;
-    const encoder = options.deepClean ? await detectDlnaVideoEncoder(ffmpeg) : undefined;
+    const encoder = options.deepClean && !forceSoftware ? await detectDlnaVideoEncoder(ffmpeg) : undefined;
+    const canRetry = isHardwareEncoder(encoder) && ("localPath" in input || Boolean(input.reopen));
     signal.throwIfAborted();
     const args = buildRemuxArgs({
       streams,
@@ -202,11 +252,19 @@ export async function remuxToStaging(
       killSignal: "SIGKILL",
     });
 
+    const pipeAbort = new AbortController();
+    const pipeSignal = AbortSignal.any([signal, pipeAbort.signal]);
     let spawnError: Error | undefined;
-    proc.on("error", (error) => { spawnError = error; });
+    proc.on("error", (error) => {
+      spawnError = error;
+      pipeAbort.abort();
+    });
     // Drain diagnostics to avoid blocking the child. Parser messages can contain source metadata.
     proc.stderr?.resume();
     const exited = new Promise<number | null>((resolve) => proc.once("close", resolve));
+    proc.once("exit", (code) => {
+      if (code !== 0) pipeAbort.abort();
+    });
     let lastSize = 0n;
     let lastProgress = performance.now();
     monitor = setInterval(() => {
@@ -225,7 +283,16 @@ export async function remuxToStaging(
       try {
         await operation;
       } catch (error) {
-        if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+        if (proc.exitCode === null && proc.signalCode === null) {
+          // A failing encoder can close stdin before the launcher reports its exit code.
+          if (canRetry) {
+            const kill = setTimeout(() => proc.kill("SIGKILL"), 250);
+            await exited;
+            clearTimeout(kill);
+          } else {
+            proc.kill("SIGKILL");
+          }
+        }
         throw error;
       }
     };
@@ -233,9 +300,9 @@ export async function remuxToStaging(
       exited,
       download
         ? stopOnFailure(pumpStreamWithRamBuffer(download.body, proc.stdin!, download.contentLength, {
-          ...options.sourceOptions, signal,
+          ...options.sourceOptions, signal: pipeSignal,
         }))
-        : source && stopOnFailure(pipeline(source, proc.stdin!, { signal })),
+        : source && stopOnFailure(pipeline(source, proc.stdin!, { signal: pipeSignal })),
     ]);
     clearInterval(monitor);
     await checking;
@@ -244,10 +311,17 @@ export async function remuxToStaging(
     await space.check(size);
     signal.throwIfAborted();
     if (spawnError) throw new Error("Could not start the sandboxed remux worker.", { cause: spawnError });
-    if (exit.status !== "fulfilled" || exit.value !== 0) throw new Error("Sandboxed FFmpeg could not remux this video.");
+    if (exit.status !== "fulfilled" || exit.value !== 0) {
+      // The Windows launcher reserves 125 for its own failures. FFmpeg can
+      // return an AVERROR code, which need not fit in the POSIX exit-code range.
+      if (canRetry && exit.status === "fulfilled" && exit.value !== null &&
+          exit.value !== 0 && (!windows || exit.value !== 125)) return signal;
+      throw new Error("Sandboxed FFmpeg could not remux this video.");
+    }
     if (pipedInput.status === "rejected") throw pipedInput.reason;
     if (!size) throw new Error("Sandboxed FFmpeg produced an empty remuxed movie.");
     complete = true;
+    return undefined;
   } finally {
     clearInterval(monitor);
     await checking;
@@ -261,11 +335,7 @@ export async function remuxToStaging(
         reservation?.release();
       }
     } finally {
-      try {
-        if ("localPath" in input && !input.fileHandle) await local?.close();
-      } finally {
-        launch?.cleanup();
-      }
+      launch?.cleanup();
     }
   }
 }

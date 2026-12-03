@@ -287,6 +287,11 @@ function isMovieCleaned(m) {
   return Boolean(m?.meta?.sanitized?.cleanedAt);
 }
 
+function canCleanCloudMovie(movie) {
+  return !isLocalMovie(movie) && !isMovieMissing(movie) &&
+    !(isMovieCleaned(movie) && movie.meta.sanitized.mode === "reencode");
+}
+
 function renderBadges(m) {
   const badges = [];
   if (isMovieMissing(m)) {
@@ -860,29 +865,37 @@ function openCleanConfirmModal(movie) {
   dialog.className = "movie-details-dialog movie-clean-dialog";
   dialog.setAttribute("aria-labelledby", "movie-clean-title");
   const sizeText = humanSize(movie.size || 0);
+  const alreadyRemuxed = isMovieCleaned(movie);
   dialog.innerHTML = `
     <div class="card-details-head"><h2 id="movie-clean-title">Clean movie (for TV/DLNA)</h2><button type="button" aria-label="Close" class="url-chip-btn">✕</button></div>
-    <p style="margin:0 0 12px;color:var(--muted);line-height:1.45;">Remux <strong>${escapeHtml(movie._parsed?.title || movie.title || movie.name)}</strong> into a clean Matroska container inside the sandbox, verify it, and replace the cloud file.</p>
+    <p style="margin:0 0 12px;color:var(--muted);line-height:1.45;">Clean <strong>${escapeHtml(movie._parsed?.title || movie.title || movie.name)}</strong> inside the sandbox, verify the result, and replace the cloud file. Standard cleaning rebuilds the container and preserves the encoded video and audio.</p>
     <div class="card-details-field"><span class="details-k">File size</span><span class="details-v">${escapeHtml(sizeText)}</span></div>
-    <p style="margin:12px 0 16px;color:var(--muted);font-size:12.5px;line-height:1.45;">This will download and re-upload <strong>${escapeHtml(sizeText)}</strong> through your encrypted cloud remote. Progress and Cancel appear in Transfers.</p>
+    <p style="margin:12px 0 16px;color:var(--muted);font-size:12.5px;line-height:1.45;">This will download <strong>${escapeHtml(sizeText)}</strong> and upload the cleaned copy through your encrypted cloud remote. Both count toward Drive quota. Progress and Cancel appear in Transfers.</p>
+    <label class="confirm-check upload-move-check deep-clean-check" style="margin-bottom:16px;">
+      <input type="checkbox" data-clean-deep ${alreadyRemuxed ? "checked disabled" : ""} />
+      <span>Deep clean (re-encode). Takes longer and may drop Dolby Vision or Atmos.</span>
+    </label>
     <div style="display:flex;justify-content:flex-end;gap:8px;">
       <button type="button" class="btn" data-clean-cancel>Cancel</button>
       <button type="button" class="btn btn-primary" data-clean-confirm>Clean movie</button>
     </div>`;
   const close = () => dialog.close();
+  const deepCleanCheck = dialog.querySelector("[data-clean-deep]");
   dialog.querySelector(".url-chip-btn").onclick = close;
   dialog.querySelector("[data-clean-cancel]").onclick = close;
   dialog.querySelector("[data-clean-confirm]").onclick = async (e) => {
     const confirmBtn = e.currentTarget;
     confirmBtn.disabled = true;
+    deepCleanCheck.disabled = true;
     try {
-      const result = await lumex.cleanMovie(movie.path);
+      const result = await lumex.cleanMovie(movie.path, deepCleanCheck.checked);
       if (!result?.ok) throw new Error(result?.error || "Could not start cleaning job");
       close();
       showToast("Cleaning started in Transfers", "ok");
       void pollJobs();
     } catch (err) {
       confirmBtn.disabled = false;
+      deepCleanCheck.disabled = alreadyRemuxed;
       showToast(err.message || "Could not start cleaning job", "err");
     }
   };
@@ -898,7 +911,7 @@ function openMovieDetails(movie) {
   dialog.className = "movie-details-dialog";
   dialog.setAttribute("aria-labelledby", "movie-details-title");
   const url = isLocalMovie(movie) ? movie.localPath : `${streamBase}/${movie.path.split("/").map(encodeURIComponent).join("/")}`;
-  const canClean = !isLocalMovie(movie) && !isMovieMissing(movie) && !isMovieCleaned(movie);
+  const canClean = canCleanCloudMovie(movie);
   dialog.innerHTML = `
     <div class="card-details-head"><h2 id="movie-details-title">${escapeHtml(movie.title || movie.path)}</h2><button type="button" aria-label="Close details" class="url-chip-btn">✕</button></div>
     <div class="movie-specs">${isImax(movie) || isMovieCleaned(movie) || (movie.meta && !movie.meta.error) ? renderBadges(movie) : ""}</div>
@@ -1004,7 +1017,7 @@ function openMovieContextMenu(item, x, y) {
   ];
   const actions = [
     ...(hasResumeTimestamp(movie) ? [["reset-progress", ICONS.reset, "Reset timestamp"]] : []),
-    ...(!local && !isMovieMissing(movie) && !isMovieCleaned(movie) ? [["clean", ICONS.shield, "Clean movie (for TV/DLNA)"]] : []),
+    ...(canCleanCloudMovie(movie) ? [["clean", ICONS.shield, "Clean movie (for TV/DLNA)"]] : []),
     ["edit", ICONS.edit, "Edit movie"],
     ["details", ICONS.info, "File details"],
     ["archive", movie.archived ? ICONS.unarchive : ICONS.archive, movie.archived ? "Restore from archive" : "Archive"],

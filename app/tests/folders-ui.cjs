@@ -15,9 +15,12 @@ const folders = {};
 const movies = ["Arrival.2016.mkv", "Dune.2021.mkv", "Interstellar.2014.mkv"].map((name) => ({
   path: name, name, size: 123456789, isVideo: true, source: "drive", posterPending: false, meta: { resolution: "4K", hdr: "HDR10" },
 }));
+movies[1].meta.sanitized = { version: 1, mode: "remux", cleanedAt: "2026-11-29T00:00:00Z" };
+movies[2].meta.sanitized = { version: 1, mode: "reencode", cleanedAt: "2026-11-29T00:00:00Z" };
 const folderResult = (id) => ({ ok: true, id, folders });
 let copiedText = "";
 let playbackRequests = 0;
+const cleanRequests = [];
 const methods = {
   getLibrary: () => ({ files: movies, hasMpv: true, syncedAt: "2026-11-29T00:00:00Z" }),
   getJobs: () => ({}), getActivePlayback: () => [], getSpace: () => ({}),
@@ -26,6 +29,7 @@ const methods = {
   setPreferences: (patch) => patch,
   ensureStream: (moviePath) => ({ ok: true, url: `http://fixture/${moviePath}` }),
   copyText: (value) => { copiedText = value; },
+  cleanMovie: (...args) => { cleanRequests.push(args); return { ok: true }; },
   playMovie: () => { playbackRequests += 1; return { ok: true }; },
   archiveMovie: (moviePath, archived) => {
     movies.find((movie) => movie.path === moviePath).archived = archived;
@@ -161,6 +165,28 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelector('.movie-details-dialog')?.open"), true);
     await click('.movie-details-dialog [aria-label="Close details"]');
     await until("!document.querySelector('.movie-details-dialog')");
+    await context();
+    await click('[data-context-action="clean"]');
+    assert.equal(await run("document.querySelector('[data-clean-deep]').checked"), false);
+    await click("[data-clean-cancel]");
+    await until("!document.querySelector('.movie-clean-dialog')");
+    assert.deepEqual(cleanRequests, []);
+    await context();
+    await click('[data-context-action="clean"]');
+    await click("[data-clean-deep]");
+    await click("[data-clean-confirm]");
+    await until("!document.querySelector('.movie-clean-dialog')");
+    assert.deepEqual(cleanRequests, [["Arrival.2016.mkv", true]]);
+    await context(".movie-card[data-idx='1']");
+    await click('[data-context-action="details"]');
+    await click("[data-detail-clean]");
+    assert.equal(await run("document.querySelector('[data-clean-deep]:checked:disabled') !== null"), true);
+    await click("[data-clean-confirm]");
+    await until("!document.querySelector('.movie-clean-dialog')");
+    assert.deepEqual(cleanRequests.at(-1), ["Dune.2021.mkv", true]);
+    await context(".movie-card[data-idx='2']");
+    assert.equal(await run("document.querySelector('[data-context-action=clean]')"), null);
+    await key("Escape");
     await context();
     await click('[data-context-action="edit"]');
     assert.equal(await run("document.getElementById('editModalBackdrop').classList.contains('open')"), true);

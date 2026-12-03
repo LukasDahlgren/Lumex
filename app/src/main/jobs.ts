@@ -87,6 +87,7 @@ type QueueItem =
       kind: "clean";
       jobId: string;
       relPath: string;
+      deepClean?: boolean;
     };
 
 interface ExternalRawJob extends TransferJob {
@@ -341,7 +342,7 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
   return jobIds;
 }
 
-export function enqueueCleanMovieJob(relPath: string): string {
+export function enqueueCleanMovieJob(relPath: string, deepClean = false): string {
   const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
   if (!cleanPath) throw new Error("Invalid movie path.");
   assertVideoFilename(path.posix.basename(cleanPath));
@@ -363,7 +364,7 @@ export function enqueueCleanMovieJob(relPath: string): string {
     status: "queued",
     log: "Waiting in queue...",
   });
-  jobQueue.push({ kind: "clean", jobId, relPath: cleanPath });
+  jobQueue.push({ kind: "clean", jobId, relPath: cleanPath, deepClean });
   notifyJobsChanged();
   void drainQueue();
   return jobId;
@@ -634,7 +635,7 @@ export function startCleanRecovery(): void {
 }
 
 async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise<void> {
-  const { jobId, relPath } = item;
+  const { jobId, relPath, deepClean = false } = item;
   const job = jobs.get(jobId);
   if (!job || job.status !== "queued") return;
 
@@ -680,6 +681,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     const original = await verifyRemoteFile(relPath);
     if (original.status === "missing") throw new Error("Movie was not found in cloud storage.");
     if (original.status !== "ok" || !original.info) throw new Error(original.error || "Could not check movie in cloud storage.");
+    const originalInfo = original.info;
     if (target !== relPath) {
       const existingTarget = await verifyRemoteFile(target);
       if (existingTarget.status === "ok") throw new Error(`"${finalName}" already exists in cloud storage.`);
@@ -688,34 +690,46 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
 
     signal.throwIfAborted();
     job.log = "Connecting to cloud stream...";
-    const stream = await ensureStreamServer(relPath);
-    if (!stream.ok || !stream.url) throw new Error(stream.error || "Could not start local cloud stream.");
-    const response = await fetch(stream.url, {
-      redirect: "error",
-      headers: { "Accept-Encoding": "identity" },
-      signal,
-    });
-    if (!response.ok || !response.body) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Could not read movie from cloud storage (HTTP ${response.status}).`);
-    }
-    const rawLen = response.headers.get("content-length");
-    const headerLength = rawLen && /^\d+$/.test(rawLen) ? Number(rawLen) : undefined;
-    if (headerLength !== undefined && headerLength !== original.info.Size) {
-      void response.body.cancel().catch(() => {});
-      throw new Error("Movie size changed before remuxing.");
-    }
+    const openMovieBody = async (readSignal: AbortSignal) => {
+      readSignal.throwIfAborted();
+      const stream = await ensureStreamServer(relPath);
+      if (!stream.ok || !stream.url) throw new Error(stream.error || "Could not start local cloud stream.");
+      const response = await fetch(stream.url, {
+        redirect: "error",
+        headers: { "Accept-Encoding": "identity" },
+        signal: readSignal,
+      });
+      if (!response.ok || !response.body) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error(`Could not read movie from cloud storage (HTTP ${response.status}).`);
+      }
+      const rawLen = response.headers.get("content-length");
+      const headerLength = rawLen && /^\d+$/.test(rawLen) ? Number(rawLen) : undefined;
+      if (headerLength !== undefined && headerLength !== originalInfo.Size) {
+        void response.body.cancel().catch(() => {});
+        throw new Error("Movie size changed before cleaning.");
+      }
+      return response.body;
+    };
     input = {
       filename: fileName,
-      body: response.body,
-      contentLength: original.info.Size,
+      body: await openMovieBody(signal),
+      contentLength: originalInfo.Size,
+      async reopen(retrySignal) {
+        const current = await verifyRemoteFile(relPath);
+        retrySignal.throwIfAborted();
+        if (current.status !== "ok" || !current.info || current.info.ID !== originalInfo.ID ||
+            current.info.Size !== originalInfo.Size || current.info.ModTime !== originalInfo.ModTime) {
+          throw new Error("The cloud video changed before Deep Clean could retry.");
+        }
+        return openMovieBody(retrySignal);
+      },
     };
 
     const swapId = crypto.randomUUID();
     const stage = `${prefix}.lumex-clean-${swapId}.stage.mkv`;
     stagedPath = stage;
-    job.log = "Remuxing and uploading clean copy...";
-    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal);
+    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, deepClean);
 
     job.log = "Verifying clean copy in cloud storage...";
     const staged = (await verifyRemoteFile(stage)).info;
@@ -748,7 +762,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
       originalId: original.info.ID || "", stagedId: staged.ID || "",
       originalSize: original.info.Size, originalModTime: original.info.ModTime,
       stagedSize: staged.Size, stagedModTime: staged.ModTime,
-      meta: { ...verifiedMeta, probedAt: Date.now(), sanitized: { version: 1, mode: "remux", cleanedAt: utcNowIso() } },
+      meta: { ...verifiedMeta, probedAt: Date.now(), sanitized: { version: 1, mode: deepClean ? "reencode" : "remux", cleanedAt: utcNowIso() } },
     };
     const journal = writeCleanJournal(swap);
     pendingCleanPaths.add(relPath);
@@ -821,7 +835,17 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
       const opened = await openUrlForRamPipe(item.url, item.filename, item.cookie, signal);
       signal.throwIfAborted();
       if (!opened) throw new Error("Download blocked. Use a direct video link with a verified filename and Content-Length.");
-      input = opened;
+      input = {
+        ...opened,
+        async reopen(retrySignal) {
+          const reopened = await openUrlForRamPipe(item.url, item.filename, item.cookie, retrySignal);
+          if (!reopened || reopened.filename !== opened.filename || reopened.contentLength !== opened.contentLength) {
+            if (reopened) void reopened.body.cancel().catch(() => {});
+            throw new Error("The video download changed before Deep Clean could retry.");
+          }
+          return reopened.body;
+        },
+      };
     } else if (item.kind === "import-cloud") {
       const srcCheck = await statSourceRemoteFile(item.sourceRemote, item.sourcePath);
       signal.throwIfAborted();
@@ -831,18 +855,34 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
       }
       sourceCloudStat = srcCheck.info;
       assertVideoFilename(item.filename);
-      const proc = spawn(rcloneBin, ["cat", `${item.sourceRemote}${item.sourcePath}`], {
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-        env: createRcloneEnv(),
-      });
-      catProc = proc;
-      proc.stderr?.on("data", () => {});
-      const webBody = Readable.toWeb(proc.stdout!) as unknown as ReadableStream<Uint8Array>;
+      const sourceInfo = sourceCloudStat;
+      const openCloudBody = (readSignal: AbortSignal) => {
+        readSignal.throwIfAborted();
+        const proc = spawn(rcloneBin, ["cat", `${item.sourceRemote}${item.sourcePath}`], {
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+          env: createRcloneEnv(),
+          signal: readSignal,
+        });
+        catProc = proc;
+        proc.on("error", (error) => proc.stdout?.destroy(error));
+        proc.stderr?.resume();
+        return Readable.toWeb(proc.stdout!) as unknown as ReadableStream<Uint8Array>;
+      };
       input = {
         filename: item.filename,
-        body: webBody,
-        contentLength: sourceCloudStat.Size,
+        body: openCloudBody(signal),
+        contentLength: sourceInfo.Size,
+        async reopen(retrySignal) {
+          if (catProc) terminateChildProcess(catProc);
+          const current = await statSourceRemoteFile(item.sourceRemote, item.sourcePath);
+          retrySignal.throwIfAborted();
+          if (current.status !== "ok" || current.info?.Size !== sourceInfo.Size ||
+              current.info.ModTime !== sourceInfo.ModTime) {
+            throw new Error("The cloud video changed before Deep Clean could retry.");
+          }
+          return openCloudBody(retrySignal);
+        },
       };
     } else {
       fileHandle = await fs.promises.open(item.localPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);

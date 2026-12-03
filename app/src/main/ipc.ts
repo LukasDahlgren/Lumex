@@ -832,7 +832,7 @@ export function registerIpcHandlers(
 
   handleTrusted(
     "lumex:cleanMovie",
-    async (_event, relPath: string): Promise<{ ok: boolean; jobId?: string; error?: string }> => {
+    async (_event, relPath: string, deepClean?: boolean): Promise<{ ok: boolean; jobId?: string; error?: string }> => {
       try {
         const cleanPath = sanitizeRelPath(relPath);
         if (!cleanPath) {
@@ -841,7 +841,7 @@ export function registerIpcHandlers(
         if (getLocalLibraryEntry(cleanPath)) {
           return { ok: false, error: "Local files do not need cloud cleaning" };
         }
-        const jobId = enqueueCleanMovieJob(cleanPath);
+        const jobId = enqueueCleanMovieJob(cleanPath, deepClean === true);
         return { ok: true, jobId };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };

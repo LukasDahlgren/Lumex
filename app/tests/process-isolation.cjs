@@ -617,7 +617,7 @@ test("buildRemuxArgs supports lossless container remux and deep-clean re-encodin
       colorTransfer: "smpte2084",
       colorSpace: "bt2020nc",
       colorRange: "tv",
-    }],
+    }, { ordinal: 1, is10Bit: false }],
     audio: [{ ordinal: 0, channels: 8 }],
     subtitles: [{ ordinal: 1, language: "eng" }],
   };
@@ -631,6 +631,7 @@ test("buildRemuxArgs supports lossless container remux and deep-clean re-encodin
   const copyArgs = buildRemuxArgs({ streams: hdrStreams, localInput: true, toolLimit: 100_000 });
   assert.ok(copyArgs.includes("-c") && copyArgs[copyArgs.indexOf("-c") + 1] === "copy");
   assert.ok(copyArgs.includes("0:v:0") && copyArgs.includes("0:a:0") && copyArgs.includes("0:s:1"));
+  assert.ok(copyArgs.includes("0:v:1"));
   assert.equal(copyArgs[copyArgs.indexOf("-threads") + 1], "2");
 
   // Deep clean with NVENC on 10-bit HDR preserves HDR10 metadata, uses main10, and re-encodes audio to AAC 512k.
@@ -642,6 +643,8 @@ test("buildRemuxArgs supports lossless container remux and deep-clean re-encodin
     encoder: "hevc_nvenc",
   });
   assert.equal(nvencArgs.includes("copy"), false);
+  assert.ok(nvencArgs.includes("0:v:0"));
+  assert.equal(nvencArgs.includes("0:v:1"), false);
   assert.equal(nvencArgs[nvencArgs.indexOf("-c:v") + 1], "hevc_nvenc");
   assert.equal(nvencArgs[nvencArgs.indexOf("-profile:v") + 1], "main10");
   assert.equal(nvencArgs[nvencArgs.indexOf("-color_trc") + 1], "smpte2084");
@@ -659,6 +662,7 @@ test("buildRemuxArgs supports lossless container remux and deep-clean re-encodin
     encoder: "libx265",
   });
   assert.equal(swSdr[swSdr.indexOf("-c:v") + 1], "libx264");
+  assert.equal(swSdr[swSdr.indexOf("-threads:v") + 1], "4");
   assert.equal(swSdr[swSdr.indexOf("-b:a") + 1], "192k");
 
   const swHdr = buildRemuxArgs({
@@ -670,6 +674,131 @@ test("buildRemuxArgs supports lossless container remux and deep-clean re-encodin
   });
   assert.equal(swHdr[swHdr.indexOf("-c:v") + 1], "libx265");
   assert.equal(swHdr[swHdr.indexOf("-pix_fmt") + 1], "yuv420p10le");
+});
+
+test("Deep Clean retries from byte zero with fresh staging after a hardware failure", {
+  skip: !["win32", "darwin"].includes(process.platform),
+  timeout: 15_000,
+}, async () => {
+  const filename = path.join(dist, "main/remux.js");
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "lumex-deep-clean-"));
+  const localPath = path.join(dir, "source.mp4");
+  const output = path.join(dir, "output.mkv");
+  const bytes = Buffer.from("000000106674797069736f6d00000000", "hex");
+  const attempts = [];
+  const mocks = {
+    "./dlna-transcode": { detectDlnaVideoEncoder: async () => "hevc_nvenc" },
+    "./remux-input": {
+      ...require(path.join(dist, "main/remux-input.js")),
+      probeRemuxStreams: async () => ({ video: [{ ordinal: 0, is10Bit: false }], audio: [], subtitles: [] }),
+      launchRemuxTool(_bin, args) {
+        const encoder = args[args.indexOf("-c:v") + 1];
+        attempts.push(encoder);
+        const worker = encoder === "hevc_nvenc"
+          ? 'require("node:fs").writeFileSync(1, Buffer.alloc(128)); process.exitCode = -22;'
+          : 'require("node:fs").writeFileSync(1, data);';
+        return {
+          command: process.execPath,
+          args: ["-e", `const data = require("node:fs").readFileSync(0); ${worker}`],
+          cleanup() {},
+        };
+      },
+    },
+  };
+  instance.require = (id) => id in mocks ? mocks[id] : Module.prototype.require.call(instance, id);
+  instance._compile(fs.readFileSync(filename, "utf8"), filename);
+  const { remuxToStaging } = instance.exports;
+  const options = { ffmpegBin: process.execPath, ffprobeBin: process.execPath, deepClean: true };
+  const body = () => new Blob([bytes]).stream();
+  let reopens = 0;
+  const streamInput = {
+    filename: "source.mp4",
+    body: body(),
+    contentLength: bytes.length,
+    async reopen() { reopens++; return body(); },
+  };
+  try {
+    await fs.promises.writeFile(localPath, bytes);
+    for (const input of [{ filename: "source.mp4", localPath }, streamInput]) {
+      attempts.length = 0;
+      await remuxToStaging(input, output, options);
+      assert.deepEqual(attempts, ["hevc_nvenc", "libx264"]);
+      assert.deepEqual(await fs.promises.readFile(output), bytes);
+      await fs.promises.unlink(output);
+    }
+    assert.equal(reopens, 1);
+    attempts.length = 0;
+    await assert.rejects(remuxToStaging({ ...streamInput, body: body() }, output,
+      { ...options, maxOutputBytes: 64 }), /size limit/);
+    assert.deepEqual(attempts, ["hevc_nvenc"]);
+    assert.equal(reopens, 1);
+    assert.equal(fs.existsSync(output), false);
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Deep Clean falls back inside the native FFmpeg sandbox", {
+  skip: !["win32", "darwin"].includes(process.platform),
+  timeout: 45_000,
+}, async (t) => {
+  const { findFfmpeg, findFfprobe } = require(path.join(dist, "main/config.js"));
+  const ffmpeg = process.env.LUMEX_TEST_FFMPEG || findFfmpeg();
+  const ffprobe = process.env.LUMEX_TEST_FFPROBE || findFfprobe();
+  const hasSandbox = process.platform === "win32" ? fs.existsSync(windowsSandboxLauncherPath()) : fs.existsSync(SANDBOX_EXEC_BIN);
+  if (!ffmpeg || !ffprobe || !hasSandbox) {
+    const reason = "Requires FFmpeg, ffprobe, and the native media sandbox";
+    if (process.env.LUMEX_REQUIRE_NATIVE_DEEP_CLEAN === "1") assert.fail(reason);
+    return t.skip(reason);
+  }
+
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "lumex-deep-clean-native-"));
+  const source = path.join(dir, "source.mkv");
+  const output = path.join(dir, "output.mkv");
+  const filename = path.join(dist, "main/remux.js");
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  const remuxInput = require(path.join(dist, "main/remux-input.js"));
+  const hardware = process.platform === "win32" ? "hevc_nvenc" : "hevc_videotoolbox";
+  const encoders = [];
+  const mocks = {
+    "./dlna-transcode": { detectDlnaVideoEncoder: async () => hardware },
+    "./remux-input": {
+      ...remuxInput,
+      launchRemuxTool(bin, args, ...limits) {
+        const index = args.indexOf("-c:v") + 1;
+        const encoder = args[index];
+        encoders.push(encoder);
+        // Make the real sandboxed process fail independently of the runner's GPU.
+        if (encoder === hardware) {
+          args = [...args];
+          args[index] = "lumex_test_missing_encoder";
+        }
+        return remuxInput.launchRemuxTool(bin, args, ...limits);
+      },
+    },
+  };
+  instance.require = (id) => id in mocks ? mocks[id] : Module.prototype.require.call(instance, id);
+  instance._compile(fs.readFileSync(filename, "utf8"), filename);
+
+  try {
+    execFileSync(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=255x253:rate=5:duration=1",
+      "-map", "0:v", "-map", "0:v", "-c:v", "libx264", "-pix_fmt", "yuv444p", source],
+    { windowsHide: true, timeout: 15_000 });
+    await instance.exports.remuxToStaging({ filename: "source.mkv", localPath: source }, output,
+      { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, timeoutMs: 20_000 });
+    const { streams } = JSON.parse(execFileSync(ffprobe, ["-v", "error", "-show_streams", "-of", "json", output],
+      { windowsHide: true, timeout: 5_000 }));
+    assert.deepEqual(encoders, [hardware, "libx264"]);
+    assert.deepEqual(streams.map(({ codec_name, width, height }) => [codec_name, width, height]),
+      [["h264", 256, 254]]);
+  } finally {
+    await fs.promises.rm(source, { force: true });
+    await fs.promises.rm(output, { force: true });
+    await fs.promises.rmdir(dir);
+  }
 });
 
 function findBin(name) {

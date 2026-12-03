@@ -527,7 +527,7 @@ export interface LumexBridge {
   removeFromCache: (relPath: string) => Promise<CacheRemoveResponse>;
   archiveMovie: (relPath: string, archived: boolean) => Promise<ArchiveResponse>;
   deleteMovie: (relPath: string, permanent?: boolean) => Promise<DeleteResponse>;
-  cleanMovie: (relPath: string) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
+  cleanMovie: (relPath: string, deepClean?: boolean) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
   copyUrl: (req: CopyUrlRequest) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
   uploadFiles: (req: UploadFilesRequest) => Promise<{ ok: boolean; jobIds?: string[]; error?: string }>;
   listSourceRemotes: () => Promise<{ ok: boolean; remotes?: string[]; error?: string }>;

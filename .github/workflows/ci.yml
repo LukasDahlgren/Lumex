@@ -30,20 +30,73 @@ jobs:
           cache-dependency-path: app/package-lock.json
 
       - name: Install dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         working-directory: app
-        run: npm ci
+        run: npm ci --no-audit --no-fund
 
       - name: Typecheck & build
         working-directory: app
-        run: |
-          npm run typecheck
-          npm run build
+        run: npm run build
 
       - name: Run headless test suites
         working-directory: app
         run: |
-          npm run test:local
-          npm run test:stream
-          npm run test:updater
+          npm run test:headless:built
           node --test tests/release-assets.cjs tests/mac-signature.cjs tests/ship.cjs
           node --test tests/clean-swap.cjs tests/media-safety.cjs tests/url-pipe.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs
+
+  native:
+    name: Native smoke tests (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, macos-latest, macos-15-intel]
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies and compile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:ts
+
+      - name: Set up Windows media tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2-essentials_build.zip'
+          Invoke-WebRequest 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip' -OutFile $archive
+          $expected = 'db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Windows FFmpeg test archive failed SHA-256 verification'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2-essentials_build/bin'
+          "LUMEX_TEST_FFMPEG=$(Join-Path $bin 'ffmpeg.exe')" >> $env:GITHUB_ENV
+          "LUMEX_TEST_FFPROBE=$(Join-Path $bin 'ffprobe.exe')" >> $env:GITHUB_ENV
+          npm run build:win-sandbox
+
+      - name: Set up macOS media tools
+        if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg
+          bin="$(brew --prefix ffmpeg)/bin"
+          echo "LUMEX_TEST_FFMPEG=$bin/ffmpeg" >> "$GITHUB_ENV"
+          echo "LUMEX_TEST_FFPROBE=$bin/ffprobe" >> "$GITHUB_ENV"
+
+      - name: Verify native Deep Clean
+        env:
+          LUMEX_REQUIRE_NATIVE_DEEP_CLEAN: "1"
+        run: node --test --test-name-pattern="Deep Clean|buildRemuxArgs" tests/process-isolation.cjs

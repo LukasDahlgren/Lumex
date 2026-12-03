@@ -582,7 +582,7 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
   assert.equal(fs.existsSync(cleanMove.localPath), false, "Clean move must unlink the uploaded file");
 });
 
-test("Windows ingest publishes only verified remux output on an encrypted remote", { timeout: 45_000 }, async (t) => {
+test("Windows ingest and on-demand Deep Clean publish verified output on an encrypted remote", { timeout: 90_000 }, async (t) => {
   const config = require(path.join(dist, "main/config.js"));
   const rcloneBin = config.findRclone();
   const ffmpegBin = config.findFfmpeg();
@@ -592,7 +592,6 @@ test("Windows ingest publishes only verified remux output on an encrypted remote
     return t.skip("Requires Windows, FFmpeg, rclone, and the media sandbox launcher");
   }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-ingest-test-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const encrypted = path.join(root, "encrypted");
   fs.mkdirSync(encrypted);
   const conf = path.join(root, "rclone.conf");
@@ -601,10 +600,21 @@ test("Windows ingest publishes only verified remux output on an encrypted remote
   const scopedConfig = {
     ...config,
     REMOTE: "movies-crypt:",
+    getDataDir: () => root,
+    isDirectPlayback: () => false,
     getResolvedBins: () => ({ rclone: rcloneBin, mpv: null, ffprobe: ffprobeBin }),
     createRcloneEnv: (extra) => config.createRcloneEnv({ ...extra, RCLONE_CONFIG: conf }),
   };
-  const rclone = loadIsolatedModule(path.join(dist, "main/rclone.js"), { "./config": scopedConfig });
+  const rclone = loadIsolatedModule(path.join(dist, "main/rclone.js"), {
+    "./config": scopedConfig,
+    "./store": { getPlaybackCacheLimitGiB: () => 0 },
+  });
+  t.after(() => {
+    rclone.stopStreamServer();
+    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(root).startsWith("lumex-ingest-test-"));
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   const markers = new Map();
   let urlBytes;
   let onStageVerified;
@@ -614,7 +624,6 @@ test("Windows ingest publishes only verified remux output on an encrypted remote
     "./config": scopedConfig,
     "./rclone": {
       ...rclone,
-      markStreamDirty() {},
       async verifyRemoteFile(relPath) {
         const result = await rclone.verifyRemoteFile(relPath);
         if (relPath.endsWith(".partial") && result.status === "ok") await onStageVerified?.();
@@ -625,7 +634,7 @@ test("Windows ingest publishes only verified remux output on an encrypted remote
       setMetaEntry: (key, meta) => markers.set(key, meta),
       upsertLibraryItem: (Path, { size, modTime }) => ({ Path, Size: size, ModTime: modTime }),
     },
-    "./media": { scheduleProbe() {} },
+    "./media": { ...require(path.join(dist, "main/media.js")), scheduleProbe() {} },
     "./url-pipe": {
       openUrlForRamPipe: async () => ({
         filename: "From URL.mkv",
@@ -646,7 +655,10 @@ test("Windows ingest publishes only verified remux output on an encrypted remote
     { encoding: "utf8" }).trim().split(/\r?\n/).sort();
 
   const source = path.join(root, "Local source.mp4");
-  fs.copyFileSync(path.resolve(__dirname, "../fixtures/development-60s.mp4"), source);
+  childProcess.execFileSync(ffmpegBin, [
+    "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24",
+    "-t", "2", "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", source,
+  ], { windowsHide: true, timeout: 10_000 });
   const uploaded = await runLocal(source);
   assert.equal(uploaded.status, "done", uploaded.log);
   const published = await rclone.verifyRemoteFile("Test/Local source.mkv");
@@ -689,5 +701,11 @@ test("Windows ingest publishes only verified remux output on an encrypted remote
   jobs.setJobsChangeListener(null);
   assert.equal(fs.existsSync(cancelledSource), true);
   assert.equal(markers.size, 2);
+  assert.deepEqual(list(), ["Test/From URL.mkv", "Test/Local source.mkv"]);
+
+  const deepCleaned = await waitForJob(jobs.enqueueCleanMovieJob(Path, true));
+  assert.equal(deepCleaned.status, "done", deepCleaned.log);
+  const replacement = (await rclone.verifyRemoteFile(Path)).info;
+  assert.equal(markers.get(`${Path}|${replacement.Size}|${replacement.ModTime}`).sanitized.mode, "reencode");
   assert.deepEqual(list(), ["Test/From URL.mkv", "Test/Local source.mkv"]);
 });

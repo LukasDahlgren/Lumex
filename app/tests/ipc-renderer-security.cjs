@@ -90,7 +90,7 @@ function createIpcFixture({ getMainWindow } = {}) {
       cancelJob: async (id) => { calls.push(["cancelJob", id]); return { ok: true }; },
       dismissJob: (id) => { calls.push(["dismissJob", id]); return { ok: true }; },
       enqueueCopyUrlJob: (req) => { calls.push(["enqueueCopyUrlJob", req]); return "job-1"; },
-      enqueueCleanMovieJob: (relPath) => { calls.push(["enqueueCleanMovieJob", relPath]); return "clean-1"; },
+      enqueueCleanMovieJob: (relPath, deepClean) => { calls.push(["enqueueCleanMovieJob", relPath, deepClean]); return "clean-1"; },
       enqueueUploadFilesJobs: (req) => { calls.push(["enqueueUploadFilesJobs", req]); return ["job-2"]; },
       getMergedJobs: async () => { calls.push(["getMergedJobs"]); return {}; },
       setJobPaused: async (id, paused) => { calls.push(["setJobPaused", id, paused]); return { ok: true }; },
@@ -758,7 +758,9 @@ test("lumex:cleanMovie validates Drive paths and renderer exposes Phase 3 cleane
 
   const okRes = await handlers.get("lumex:cleanMovie")(trusted, item.Path);
   assert.deepEqual(okRes, { ok: true, jobId: "clean-1" });
-  assert.deepEqual(calls.find(([name]) => name === "enqueueCleanMovieJob"), ["enqueueCleanMovieJob", item.Path]);
+  assert.deepEqual(calls.find(([name]) => name === "enqueueCleanMovieJob"), ["enqueueCleanMovieJob", item.Path, false]);
+  assert.deepEqual(await handlers.get("lumex:cleanMovie")(trusted, item.Path, true), okRes);
+  assert.deepEqual(calls.filter(([name]) => name === "enqueueCleanMovieJob").at(-1), ["enqueueCleanMovieJob", item.Path, true]);
 
   const localFixture = createIpcFixture();
   const localHandlers = localFixture.handlers;
@@ -771,5 +773,5 @@ test("lumex:cleanMovie validates Drive paths and renderer exposes Phase 3 cleane
   assert.ok(js.includes('text: "Cleaned"'), "Renderer must show Cleaned badge");
   assert.ok(js.includes("Clean movie (for TV/DLNA)"), "Renderer must expose Clean movie (for TV/DLNA) action");
   assert.ok(js.includes("function openCleanConfirmModal("), "Renderer must confirm quota impact before cleaning");
-  assert.ok(js.includes("lumex.cleanMovie(movie.path)"), "Renderer must invoke lumex.cleanMovie");
+  assert.ok(js.includes("lumex.cleanMovie(movie.path, deepCleanCheck.checked)"), "Renderer must pass the selected cleaning mode");
 });
