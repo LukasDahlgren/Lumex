@@ -51,6 +51,16 @@ CREATE TABLE IF NOT EXISTS playback_diagnostics (
     event JSONB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS playback_diagnostics_received_idx ON playback_diagnostics (received_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS drive_activity (
+    minute_ms BIGINT PRIMARY KEY,
+    read_bytes BIGINT NOT NULL DEFAULT 0,
+    upload_bytes BIGINT NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS drive_activity_receipts (
+    event_id UUID PRIMARY KEY,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS drive_activity_receipts_received_idx ON drive_activity_receipts (received_at);
 CREATE TABLE IF NOT EXISTS sync_receipts (
     mutation_id UUID PRIMARY KEY,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -264,6 +274,94 @@ def list_playback_diagnostics(limit: int = Query(default=50, ge=1, le=200)):
         rows = conn.execute("""SELECT received_at, event FROM playback_diagnostics
                                ORDER BY received_at DESC, id DESC LIMIT %s""", (limit,)).fetchall()
     return {"events": [{**row["event"], "receivedAt": _iso(row["received_at"])} for row in rows]}
+
+
+DRIVE_ACTIVITY_MINUTE_MS = 60_000
+DRIVE_ACTIVITY_DAY_MS = 24 * 60 * DRIVE_ACTIVITY_MINUTE_MS
+DRIVE_ACTIVITY_FUTURE_TOLERANCE_MS = 5 * DRIVE_ACTIVITY_MINUTE_MS
+
+
+class DriveActivityBucket(BaseModel):
+    minute: int = Field(ge=0)
+    read: int = Field(default=0, ge=0, le=10**15)
+    upload: int = Field(default=0, ge=0, le=10**15)
+
+
+class DriveActivityEvent(BaseModel):
+    id: uuid.UUID
+    buckets: list[DriveActivityBucket] = Field(min_length=1, max_length=1500)
+
+
+class DriveActivitySyncRequest(BaseModel):
+    events: list[DriveActivityEvent] = Field(default_factory=list, max_length=100)
+
+
+def _read_drive_activity_buckets(conn, cutoff_ms: int, max_minute_ms: int) -> list[dict[str, int]]:
+    rows = conn.execute(
+        """SELECT minute_ms, read_bytes, upload_bytes
+           FROM drive_activity
+           WHERE minute_ms + %s > %s AND minute_ms <= %s
+           ORDER BY minute_ms ASC""",
+        (DRIVE_ACTIVITY_MINUTE_MS, cutoff_ms, max_minute_ms),
+    ).fetchall()
+    return [
+        {"minute": int(row["minute_ms"]), "read": int(row["read_bytes"]), "upload": int(row["upload_bytes"])}
+        for row in rows
+    ]
+
+
+@app.post("/api/drive-activity/sync", dependencies=[Depends(require_auth)])
+def sync_drive_activity(payload: DriveActivitySyncRequest):
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    cutoff_ms = now_ms - DRIVE_ACTIVITY_DAY_MS
+    max_minute_ms = now_ms + DRIVE_ACTIVITY_FUTURE_TOLERANCE_MS
+    acknowledged: list[str] = []
+    with db_connection() as conn:
+        for event in payload.events:
+            inserted = conn.execute(
+                "INSERT INTO drive_activity_receipts (event_id) VALUES (%s) ON CONFLICT (event_id) DO NOTHING RETURNING event_id",
+                (event.id,),
+            ).fetchone()
+            if inserted:
+                merged: dict[int, list[int]] = {}
+                for bucket in event.buckets:
+                    minute_ms = (bucket.minute // DRIVE_ACTIVITY_MINUTE_MS) * DRIVE_ACTIVITY_MINUTE_MS
+                    if minute_ms + DRIVE_ACTIVITY_MINUTE_MS <= cutoff_ms or minute_ms > max_minute_ms:
+                        continue
+                    if bucket.read == 0 and bucket.upload == 0:
+                        continue
+                    totals = merged.setdefault(minute_ms, [0, 0])
+                    totals[0] += bucket.read
+                    totals[1] += bucket.upload
+                if merged:
+                    with conn.cursor() as cur:
+                        cur.executemany(
+                            """INSERT INTO drive_activity (minute_ms, read_bytes, upload_bytes)
+                               VALUES (%s, %s, %s)
+                               ON CONFLICT (minute_ms) DO UPDATE
+                               SET read_bytes = drive_activity.read_bytes + EXCLUDED.read_bytes,
+                                   upload_bytes = drive_activity.upload_bytes + EXCLUDED.upload_bytes""",
+                            [(minute_ms, totals[0], totals[1]) for minute_ms, totals in merged.items()],
+                        )
+            acknowledged.append(str(event.id))
+        conn.execute("DELETE FROM drive_activity WHERE minute_ms + %s <= %s", (DRIVE_ACTIVITY_MINUTE_MS, cutoff_ms))
+        conn.execute("DELETE FROM drive_activity_receipts WHERE received_at < NOW() - INTERVAL '48 hours'")
+        buckets = _read_drive_activity_buckets(conn, cutoff_ms, max_minute_ms)
+    return {"acknowledged": acknowledged, "buckets": buckets}
+
+
+@app.get("/api/drive-activity", dependencies=[Depends(require_auth)])
+def get_drive_activity():
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    cutoff_ms = now_ms - DRIVE_ACTIVITY_DAY_MS
+    max_minute_ms = now_ms + DRIVE_ACTIVITY_FUTURE_TOLERANCE_MS
+    with db_connection() as conn:
+        buckets = _read_drive_activity_buckets(conn, cutoff_ms, max_minute_ms)
+    return {
+        "buckets": buckets,
+        "read24h": sum(b["read"] for b in buckets),
+        "upload24h": sum(b["upload"] for b in buckets),
+    }
 
 
 def _clean_path(raw: Any) -> str:

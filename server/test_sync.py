@@ -71,8 +71,15 @@ class ReadSpy:
             self.rows = [{"meta": self.metadata[params[0]]}] if params[0] in self.metadata else []
         elif "INSERT INTO sync_receipts" in query:
             self.rows = [{"mutation_id": params[0]}]
+        elif "INSERT INTO drive_activity_receipts" in query:
+            self.rows = [{"event_id": params[0]}]
         else:
             self.rows = []
+        return self
+
+    def executemany(self, query, params_seq=None):
+        self.queries.append((query, list(params_seq or [])))
+        self.rows = []
         return self
 
     def fetchall(self): return self.rows
@@ -102,6 +109,24 @@ class ConditionalReadTests(unittest.TestCase):
         self.assertEqual(self.client.post(endpoint, json=[]).status_code, 401)
         self.assertEqual(self.client.post(endpoint, headers=self.headers, json=[{}]).status_code, 422)
         self.assertEqual(self.db.queries, [])
+
+    def test_drive_activity_requires_auth_and_validates_payload(self):
+        self.assertEqual(self.client.get("/api/drive-activity").status_code, 401)
+        self.assertEqual(self.client.post("/api/drive-activity/sync", json={"events": []}).status_code, 401)
+        bad = {"events": [{"id": "not-a-uuid", "buckets": [{"minute": 60000, "read": -1, "upload": 0}]}]}
+        self.assertEqual(self.client.post("/api/drive-activity/sync", headers=self.headers, json=bad).status_code, 422)
+        self.assertEqual(self.db.queries, [])
+
+        event_id = str(uuid.uuid4())
+        minute_ms = (int(datetime.now(timezone.utc).timestamp() * 1000) // 60_000) * 60_000
+        response = self.client.post(
+            "/api/drive-activity/sync",
+            headers=self.headers,
+            json={"events": [{"id": event_id, "buckets": [{"minute": minute_ms, "read": 1024, "upload": 2048}]}]},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["acknowledged"], [event_id])
+        self.assertTrue(any("INSERT INTO drive_activity " in query for query, _ in self.db.queries))
 
     def test_idle_exchange_reads_only_revision_rows(self):
         response = self.request(self.db.revisions.copy())
@@ -451,6 +476,37 @@ class SyncTests(unittest.TestCase):
         response = self.client.post("/api/sync/exchange", headers=self.headers,
                                     json={"operations": [], "revisions": first["revisions"]}).json()
         self.assertEqual(response["state"], {})
+
+    def test_drive_activity_sync_round_trip_idempotency_and_pruning(self):
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        minute_ms = (now_ms // 60_000) * 60_000
+        expired_ms = minute_ms - 25 * 60 * 60_000
+        first_id, second_id = str(uuid.uuid4()), str(uuid.uuid4())
+        payload = {"events": [{"id": first_id, "buckets": [
+            {"minute": minute_ms, "read": 500, "upload": 1000},
+            {"minute": expired_ms, "read": 9999, "upload": 9999},
+        ]}]}
+        first = self.client.post("/api/drive-activity/sync", headers=self.headers, json=payload)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json()["acknowledged"], [first_id])
+        self.assertEqual(first.json()["buckets"], [{"minute": minute_ms, "read": 500, "upload": 1000}])
+
+        # Replaying the exact same event ID must not double-count.
+        replay = self.client.post("/api/drive-activity/sync", headers=self.headers, json=payload)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual(replay.json()["buckets"], [{"minute": minute_ms, "read": 500, "upload": 1000}])
+
+        # A second device/build adds to the same minute bucket.
+        second = self.client.post("/api/drive-activity/sync", headers=self.headers, json={"events": [
+            {"id": second_id, "buckets": [{"minute": minute_ms, "read": 250, "upload": 500}]}
+        ]})
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(second.json()["buckets"], [{"minute": minute_ms, "read": 750, "upload": 1500}])
+
+        summary = self.client.get("/api/drive-activity", headers=self.headers)
+        self.assertEqual(summary.status_code, 200, summary.text)
+        self.assertEqual(summary.json()["read24h"], 750)
+        self.assertEqual(summary.json()["upload24h"], 1500)
 
 
 if __name__ == "__main__":
