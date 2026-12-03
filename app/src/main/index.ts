@@ -182,7 +182,8 @@ function showMainWindow(): void {
 }
 
 function hideMainWindowForPlayback(): void {
-  if (process.platform !== "win32" || isQuitting) return;
+  // Keep the library out of the accessory player's menu-bar activation path on macOS.
+  if ((process.platform !== "win32" && process.platform !== "darwin") || isQuitting) return;
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
   hiddenForPlayback = true;
   mainWindow.hide();

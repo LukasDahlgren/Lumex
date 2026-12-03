@@ -27,6 +27,7 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 ## Typography and shape
 
 - Use the existing system stack: `-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif`.
+- Text subtitles use bundled Inter Regular for a clean, consistent appearance on macOS and Windows. Preserve subtitle size and brightness controls and authored ASS styling; bitmap subtitles retain their original lettering.
 - Keep typography compact: most controls and body copy are around 12–13px, metadata around 11–12px, and section headings around 14–15px. The wordmark is 17px with weight 600 and slightly tight tracking. Larger dialog headings are used selectively.
 - Establish hierarchy with size, weight, and the three text tones. Keep labels short and supporting explanations readable; allow long paths and messages to wrap where needed.
 - Reuse `--radius-sm` (7px), `--radius-md` (10px), and `--radius-lg` (14px). Pills are appropriate for small badges and status labels.
@@ -53,3 +54,15 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 ## Reviewing UI changes
 
 Check consistency with adjacent controls, text contrast, keyboard focus, long titles, empty/loading/error states, and narrow window layouts. For visual implementation changes, inspect the rendered UI using a local media fixture and follow the playback verification instructions in [AGENTS.md](AGENTS.md). Leave installed app instances and active transfers running. Update this guide when an intentional theme change establishes a new convention.
+
+## Native macOS playback controls
+
+The helper owns a transparent AppKit HUD above its Metal video surface. Following the Apple TV scale reference, circular transport targets sit at the center with generous spacing, volume sits at the top right, and the movie title and track icons sit above a nearly full-width bottom scrubber. HUD dimensions scale with the viewport within a 0.75–1.25 range; screen margins are 12 times that scale. Elapsed and remaining timestamps sit at opposite ends. A black bottom fade supports legibility, while volume, timeline, and track controls use clear native Liquid Glass for greater translucency and less frosting on macOS 26+. Transport uses clear native glass surfaces hosting borderless buttons, with 16pt of scaled overflow space and unclipped bounds for press animation. Older macOS uses AppKit visual-effect materials and native buttons. Glass surfaces use their documented content views so controls remain interactive. Sliders use gray tracks and visible neutral knobs; transient popovers retain dark surfaces. System symbols carry accessible action names. Track choices use transient native popovers with clear Liquid Glass cards. The open Audio/Subtitles trigger gets a separate circular native glass highlight that fades over 160ms starting at menu dismissal, respecting Reduce Motion; clicking it again closes the menu. Controls wake on pointer activity and hide after 2.5 seconds away from controls.
+
+Native track popovers cap their height at 420pt and shrink with the player window. Track choices scroll independently above persistent subtitle settings. Subtitle size and HDR brightness use the same native glass pill surfaces and neutral slider cells as volume, retaining AppKit keyboard access. Each setting keeps its label above the glass surface.
+
+Track popover content has explicit 12pt outer insets. Single-line track names truncate at the tail, reserve room for the scroll indicator, and expose the full name through a tooltip and accessibility label. Subtitle glass sliders have 16pt horizontal and 4pt vertical internal padding.
+
+The native macOS player uses edge-to-edge video with transparent titlebar chrome and no toolbar strip. Native traffic-light buttons overlay the video; the top region remains draggable.
+
+Audio/Subtitles triggers use square 30pt bounds and fixed circular selection geometry. Only selection opacity animates; the enclosing glass pill has native press expansion disabled so repeated toggles cannot compound sizing.

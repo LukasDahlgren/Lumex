@@ -420,7 +420,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const player = createPlayer(
       mpvBin,
       supportsIpc
-        ? [...MPV_SAFETY_ARGS, ...volumeArgs, "--hwdec=auto-safe", "--cache=yes", "--demuxer-max-bytes=256MiB", "--demuxer-max-back-bytes=128MiB", "--demuxer-readahead-secs=20", "--idle=yes", "--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%", ...controlsArgs, ...(process.platform === "darwin" ? ["--macos-app-activation-policy=accessory"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
+        ? [...MPV_SAFETY_ARGS, "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", "--cache=yes", "--demuxer-max-bytes=256MiB", "--demuxer-max-back-bytes=128MiB", "--demuxer-readahead-secs=20", "--idle=yes", "--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%", ...controlsArgs, ...(process.platform === "darwin" ? ["--macos-app-activation-policy=accessory"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
         : [url],
       supportsIpc,
       url,

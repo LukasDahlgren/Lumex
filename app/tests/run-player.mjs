@@ -10,7 +10,7 @@ try {
   execFileSync(process.execPath, [path.join(appRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json", "--outDir", output], { cwd: appRoot, stdio: "inherit" });
   const windowsMpv = [path.join(appRoot, "resources-bin", "mpv.exe"), path.join(appRoot, "..", "mpv.exe")];
   const nativeMpv = process.env.LUMEX_TEST_MPV || (process.platform === "win32" ? windowsMpv.find(fs.existsSync) || "" : "");
-  execFileSync(process.execPath, ["--test", "tests/native-mac-session.cjs", "tests/player-focus.cjs", "tests/player-launch.cjs", "tests/player-native.cjs", "tests/playback-state.cjs", "tests/mini-player.cjs", "tests/hdr-playback.cjs", "tests/windows-media-broker.cjs"], {
+  execFileSync(process.execPath, ["--test", "tests/native-mac-session.cjs", "tests/player-focus.cjs", "tests/playback-library-window.cjs", "tests/player-launch.cjs", "tests/player-native.cjs", "tests/playback-state.cjs", "tests/mini-player.cjs", "tests/hdr-playback.cjs", "tests/windows-media-broker.cjs"], {
     cwd: appRoot, stdio: "inherit", env: { ...process.env, LUMEX_TEST_DIST: output, LUMEX_TEST_MPV: nativeMpv, NODE_PATH: path.join(appRoot, "node_modules") },
   });
 } finally {

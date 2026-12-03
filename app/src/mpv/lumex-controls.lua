@@ -47,23 +47,43 @@ local function scale_color(rgb, multiplier)
         return string.format("%02X", math.floor(clamp(encode_srgb(linear * multiplier), 0, 1) * 255 + 0.5))
     end))
 end
+local gpu_overlay = mp.get_opt("lumex_overlay") == "1"
 local function apply_subtitle_settings()
-    local nits = math.min(hdr_ceiling, ui_white * subtitle_brightness / 100)
-    local multiplier = hdr_video() and nits / hdr_ceiling or subtitle_brightness / 100
-    local hex = original_color:match("^#(%x+)$")
-    local alpha, rgb = "FF", "FFFFFF"
-    if hex and #hex == 8 then alpha, rgb = hex:sub(1, 2), hex:sub(3)
-    elseif hex and #hex == 6 then rgb = hex end
-    -- Normalize the configured hue, so gray cannot silently cap the maximum.
-    local maximum = 0
-    for component in rgb:gmatch("%x%x") do maximum = math.max(maximum, decode_srgb(tonumber(component, 16) / 255)) end
-    if maximum > 0 then multiplier = multiplier / maximum else rgb = "FFFFFF" end
-    mp.set_property("sub-color", "#" .. alpha .. scale_color(rgb, multiplier))
-    mp.set_property_number("image-subs-hdr-peak", nits)
+    local nits = clamp(ui_white * subtitle_brightness / 100, 10, hdr_ceiling)
+    if gpu_overlay then
+        -- When the GPU overlay is active, ASS OSD is not used for UI, so we can
+        -- drive sub-hdr-peak and image-subs-hdr-peak directly for PGS/ASS/SRT HDR brightness.
+        mp.set_property_number("sub-hdr-peak", nits)
+        mp.set_property_number("image-subs-hdr-peak", nits)
+        if not hdr_video() then
+            local multiplier = clamp(subtitle_brightness / 100, 0.1, 1)
+            local hex = original_color:match("^#(%x+)$")
+            local alpha, rgb = "FF", "FFFFFF"
+            if hex and #hex == 8 then alpha, rgb = hex:sub(1, 2), hex:sub(3)
+            elseif hex and #hex == 6 then rgb = hex end
+            mp.set_property("sub-color", "#" .. alpha .. scale_color(rgb, multiplier))
+        else
+            mp.set_property("sub-color", original_color)
+        end
+    else
+        local multiplier = hdr_video() and nits / hdr_ceiling or subtitle_brightness / 100
+        local hex = original_color:match("^#(%x+)$")
+        local alpha, rgb = "FF", "FFFFFF"
+        if hex and #hex == 8 then alpha, rgb = hex:sub(1, 2), hex:sub(3)
+        elseif hex and #hex == 6 then rgb = hex end
+        -- Normalize the configured hue, so gray cannot silently cap the maximum.
+        local maximum = 0
+        for component in rgb:gmatch("%x%x") do maximum = math.max(maximum, decode_srgb(tonumber(component, 16) / 255)) end
+        if maximum > 0 then multiplier = multiplier / maximum else rgb = "FFFFFF" end
+        mp.set_property("sub-color", "#" .. alpha .. scale_color(rgb, multiplier))
+        mp.set_property_number("image-subs-hdr-peak", nits)
+    end
     mp.set_property_number("sub-scale", subtitle_size)
     mp.set_property_number("user-data/lumex-sub-brightness", subtitle_brightness)
 end
-mp.set_property_number("sub-hdr-peak", hdr_ceiling)
+if not gpu_overlay then
+    mp.set_property_number("sub-hdr-peak", hdr_ceiling)
+end
 apply_subtitle_settings()
 
 local save_sub_timer
@@ -95,6 +115,7 @@ end)
 -- keep only HDR subtitle headroom/brightness hooks and host key forwarding.
 if mp.get_opt("lumex_overlay") == "1" then
     mp.observe_property("video-params/gamma", "string", apply_subtitle_settings)
+    mp.observe_property("sid", "string", apply_subtitle_settings)
     mp.add_forced_key_binding("I", "lumex-playback-info", function()
         mp.commandv("script-message", "lumex-toggle-stats")
     end)

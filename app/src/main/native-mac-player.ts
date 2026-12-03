@@ -50,6 +50,7 @@ export interface HelperWindowState {
   fullscreen: boolean;
   borderlessFullscreen: boolean;
   transitioning: boolean;
+  moving?: boolean;
   boundsX: number;
   boundsY: number;
   boundsWidth: number;
@@ -193,6 +194,7 @@ function sanitizeWindowState(raw: unknown): HelperWindowState | null {
     fullscreen: Boolean(raw.fullscreen),
     borderlessFullscreen: Boolean(raw.borderlessFullscreen),
     transitioning: Boolean(raw.transitioning),
+    moving: Boolean(raw.moving),
     boundsX: Math.round(raw.boundsX),
     boundsY: Math.round(raw.boundsY),
     boundsWidth: Math.max(0, Math.round(raw.boundsWidth)),
@@ -421,6 +423,7 @@ export class NativePlayerSession extends EventEmitter {
     env.LUMEX_SHADER_CACHE_DIR = path.join(canonCacheDir, "shaders");
 
     if (volume !== undefined) env.GW_PLAYBACK_VOLUME = String(volume);
+    if (process.env.LUMEX_ELECTRON_OVERLAY === "1") env.LUMEX_ELECTRON_OVERLAY = "1";
     if (process.env.LUMEX_LEGACY_OSD === "1") env.LUMEX_LEGACY_OSD = "1";
 
     this.server = net.createServer((socket) => {

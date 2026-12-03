@@ -1,0 +1,182 @@
+// Exercise actual AppKit target/action dispatch; replacing a cell clears both.
+#define main lumexHelperMain
+#import "../native/mac/main.m"
+#undef main
+
+@interface RecordingPlayer : Prototype
+@property NSArray<NSString *> *lastCommand;
+@property NSMutableArray<NSArray<NSString *> *> *commands;
+@end
+@implementation RecordingPlayer
+- (void)command:(NSArray<NSString *> *)arguments { self.lastCommand = arguments; if (!self.commands) self.commands = [NSMutableArray new]; [self.commands addObject:arguments]; }
+@end
+
+static void require(BOOL condition, NSString *message) {
+    if (!condition) { fprintf(stderr, "%s\n", message.UTF8String); exit(1); }
+}
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        RecordingPlayer *player = [RecordingPlayer new];
+        player.duration = 100; player.position = 10; player.volume = 10;
+        player.mediaTitle = @"Dune Part Two"; player.mpvFullscreen = YES;
+        NativeHUD *hud = [[NativeHUD alloc] initWithFrame:NSMakeRect(0,0,960,540)];
+        hud.player = player;
+        // Drag values must remain accepted after reaching the minimum.
+        NSSlider *brightnessSlider = [NSSlider sliderWithValue:100 minValue:10 maxValue:500 target:hud action:@selector(brightness:)];
+        for (NSNumber *nits in @[@203.37, @10, @349.72]) {
+            brightnessSlider.doubleValue = nits.doubleValue;
+            [brightnessSlider sendAction:brightnessSlider.action to:brightnessSlider.target];
+            NSString *expected = [NSString stringWithFormat:@"%.0f", round(nits.doubleValue)];
+            require([player.commands[player.commands.count-2] isEqual:@[@"set", @"sub-hdr-peak", expected]], @"Text brightness must use integer nits");
+            require([player.lastCommand isEqual:@[@"set", @"image-subs-hdr-peak", expected]], @"Bitmap brightness must recover after minimum");
+            require(player.subBrightness == round(nits.doubleValue), @"Brightness state must match integer nits");
+        }
+
+        hud.scrub.doubleValue = 0.7;
+        require([hud.scrub sendAction:hud.scrub.action to:hud.scrub.target], @"Seek action disconnected");
+        require([player.lastCommand[0] isEqual:@"seek"] && fabs([player.lastCommand[1] doubleValue]-70)<0.001, @"Seek did not dispatch requested position");
+        hud.volumeSlider.doubleValue = 0.5;
+        require([hud.volumeSlider sendAction:hud.volumeSlider.action to:hud.volumeSlider.target], @"Volume action disconnected");
+        require([player.lastCommand[1] isEqual:@"volume"] && fabs([player.lastCommand[2] doubleValue]-75)<0.001, @"Volume did not dispatch requested level");
+        // Stale observer values must not overwrite freshly committed input.
+        [hud refresh];
+        require(fabs(hud.scrub.doubleValue-0.7)<0.001 && fabs(hud.volumeSlider.doubleValue-0.5)<0.001, @"Sliders snapped back before command feedback");
+        hud.scrub.feedbackAfter = 0; hud.volumeSlider.feedbackAfter = 0;
+        hud.scrub.userTracking = YES; hud.volumeSlider.userTracking = YES;
+        [hud refresh];
+        require(fabs(hud.scrub.doubleValue-0.7)<0.001 && fabs(hud.volumeSlider.doubleValue-0.5)<0.001, @"Playback feedback overwrote active drag");
+        hud.scrub.userTracking = NO; hud.volumeSlider.userTracking = NO;
+        player.position = 70; player.volume = 75;
+        [hud refresh];
+        require(fabs(hud.scrub.doubleValue-0.7)<0.001 && fabs(hud.volumeSlider.doubleValue-0.5)<0.001, @"Sliders failed to accept confirmed playback state");
+        for (NSView *panel in hud.subviews) for (NSView *view in panel.subviews)
+            if ([view isKindOfClass:NSButton.class]) require(![((NSButton *)view).toolTip isEqual:@"Fullscreen"], @"Fullscreen HUD button still present");
+        // Check edge layout at both a narrow window and the reference viewport.
+        for (NSValue *size in @[[NSValue valueWithSize:NSMakeSize(640,360)], [NSValue valueWithSize:NSMakeSize(1600,900)]]) {
+            [hud setFrameSize:size.sizeValue]; [hud layout];
+            for (CinemaMaterialPanel *surface in hud.transportSurfaces) {
+                require(NSContainsRect(hud.transport.bounds,NSInsetRect(surface.frame,-6,-6)), @"Transport must allow press animation overflow");
+                require(!surface.clipsToBounds && !hud.transport.clipsToBounds, @"Transport must not clip glass animation");
+            }
+            require(NSMaxX(hud.bottom.frame) <= hud.bounds.size.width && hud.bottom.frame.origin.x < 20, @"Timeline must stay edge aligned");
+            require(hud.scrub.frame.size.width > hud.bounds.size.width*0.8, @"Timeline must span most of the window");
+            require(NSMaxX(hud.volumePanel.frame) <= hud.bounds.size.width && hud.volumePanel.frame.origin.x > hud.bounds.size.width/2, @"Volume must stay in the top-right corner");
+            require(NSMaxX(hud.clock.frame) <= NSMinX(hud.scrub.frame) && NSMinX(hud.remaining.frame) >= NSMaxX(hud.scrub.frame), @"Timestamp labels overlap the scrubber");
+        }
+        if (@available(macOS 26.0, *)) {
+            for (CinemaMaterialPanel *panel in @[hud.volumePanel,hud.seekPanel,hud.trackPanel]) {
+                require([panel.material isKindOfClass:NSGlassEffectView.class], @"HUD surface must use native Liquid Glass");
+                require(((NSGlassEffectView *)panel.material).contentView == panel.content, @"Controls must be inside glass content view");
+            }
+            for (CinemaMaterialPanel *surface in hud.transportSurfaces)
+                require([surface.material isKindOfClass:NSGlassEffectView.class] && ((NSGlassEffectView *)surface.material).style == NSGlassEffectViewStyleClear, @"Transport must use clear native glass");
+        }
+        require(hud.scrub.superview == hud.seekPanel.content && hud.volumeSlider.superview == hud.volumePanel.content, @"Sliders must remain inside glass content");
+        NSPoint transportPoint = NSMakePoint(NSMidX(hud.transport.frame), NSMidY(hud.transport.frame));
+        [hud wake];
+        [hud updateVisibilityAtPoint:transportPoint now:hud.activity+2.6];
+        require(hud.transport.hidden && hud.bottom.hidden && hud.volumePanel.hidden && hud.fade.hidden, @"Untouched startup must hide all HUD surfaces even beneath the pointer");
+        hud.pointerActivity = YES; [hud wake];
+        [hud updateVisibilityAtPoint:transportPoint now:hud.activity+2.6];
+        require(!hud.transport.hidden, @"Actual pointer interaction must preserve control hover");
+        [hud updateVisibilityAtPoint:NSMakePoint(-1,-1) now:hud.activity+2.6];
+        require(hud.transport.hidden, @"Leaving controls must allow idle hiding");
+        [hud updateVisibilityAtPoint:transportPoint now:hud.activity+2.7];
+        require(hud.transport.hidden, @"Hidden controls must not capture hover");
+        [hud wake];
+        require(!hud.transport.hidden && !hud.bottom.hidden, @"Activity must restore hidden controls");
+        const char *snapshot = getenv("LUMEX_HUD_TEST_SNAPSHOT");
+        if (snapshot) {
+            [hud wake]; [hud display];
+            NSBitmapImageRep *bitmap = [hud bitmapImageRepForCachingDisplayInRect:hud.bounds];
+            [hud cacheDisplayInRect:hud.bounds toBitmapImageRep:bitmap];
+            [[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithUTF8String:snapshot] atomically:YES];
+        }
+        CinemaSlider *subtitle = [hud subtitleSlider:1 min:0.25 max:4 label:@"Subtitle size" action:@selector(scale:)];
+        require([subtitle.cell isKindOfClass:CinemaSliderCell.class], @"Subtitle slider uses native appearance");
+        subtitle.doubleValue = 2;
+        require([subtitle sendAction:subtitle.action to:subtitle.target], @"Subtitle slider action disconnected");
+        require([player.lastCommand[1] isEqual:@"sub-scale"] && [player.lastCommand[2] doubleValue] == 2, @"Subtitle scale dispatch failed");
+        NSWindow *window = [[NSWindow alloc] initWithContentRect:hud.bounds styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+        window.contentView = hud; [window makeKeyAndOrderFront:nil];
+        NSVisualEffectView *sentinel = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,0,20,20)];
+        [hud addSubview:sentinel];
+        [player hideTitlebarBackdropIn:window.contentView.superview];
+        require(!sentinel.hidden && sentinel.alphaValue == 1 && sentinel.frame.size.width == 20, @"Titlebar cleanup damaged playback material");
+        [sentinel removeFromSuperview];
+        NSButton *anchor = [NSButton new]; anchor.frame = NSMakeRect(600,40,30,30); [hud addSubview:anchor];
+        for (NSString *type in @[@"sub", @"audio"]) {
+            NSMutableArray *tracks = [NSMutableArray new];
+            for (int i=0; i<40; i++) [tracks addObject:@{@"id":@(i), @"title":@"Original extended audio commentary / a very long track name that must fit inside the menu", @"type":type}];
+            player.trackList = tracks; anchor.tag = [type isEqual:@"sub"] ? 2 : 1;
+            [hud tracks:anchor];
+            require(hud.activeTrackButton == anchor && anchor.state == NSControlStateValueOn && !anchor.isBordered, @"Open track picker must highlight its trigger");
+            CinemaMaterialPanel *card = (CinemaMaterialPanel *)hud.popover.contentViewController.view;
+            require([card isKindOfClass:CinemaMaterialPanel.class], @"Popover must have a native material card");
+            if (@available(macOS 26.0, *)) require(((NSGlassEffectView *)card.material).style == NSGlassEffectViewStyleClear, @"Popover must use clear translucent glass");
+            NSStackView *menu = (NSStackView *)card.content.subviews.firstObject;
+            [menu layoutSubtreeIfNeeded];
+            require(hud.popover.contentSize.height <= 420, @"Track menu exceeds height cap");
+            NSScrollView *list = nil;
+            for (NSView *view in menu.arrangedSubviews) if ([view isKindOfClass:NSScrollView.class]) list = (NSScrollView *)view;
+            require(list && list.documentView.frame.size.height > list.contentSize.height, @"Long track list does not scroll");
+            NSButton *row = (NSButton *)((NSStackView *)list.documentView).arrangedSubviews.lastObject;
+            require(row.frame.size.width <= 236 && row.lineBreakMode == NSLineBreakByTruncatingTail && [row.toolTip isEqual:row.title], @"Long track names must truncate with full tooltip");
+            require(menu.frame.origin.x >= 12, @"Menu content missing horizontal padding");
+            if ([type isEqual:@"sub"]) {
+                NSUInteger count = 0;
+                for (NSView *view in menu.arrangedSubviews) {
+                    if (![view isKindOfClass:CinemaMaterialPanel.class]) continue;
+                    CinemaMaterialPanel *panel = (CinemaMaterialPanel *)view;
+                    if (@available(macOS 26.0, *)) require([panel.material isKindOfClass:NSGlassEffectView.class], @"Subtitle setting must use native glass");
+                    CinemaSlider *setting = (CinemaSlider *)panel.content.subviews.firstObject;
+                    require([setting isKindOfClass:CinemaSlider.class], @"Subtitle slider missing from glass content");
+                    require(setting.frame.origin.x >= 16 && setting.frame.origin.y >= 4, @"Slider missing padding");
+                    BOOL brightness = setting.action == @selector(brightness:);
+                    setting.doubleValue = brightness ? 200 : 1.5;
+                    require([setting sendAction:setting.action to:setting.target], @"Glass subtitle slider action disconnected");
+                    if (brightness) {
+                        require([player.commands containsObject:@[@"set",@"sub-hdr-peak",@"200"]], @"Text subtitle brightness dispatch failed");
+                        require([player.commands containsObject:@[@"set",@"image-subs-hdr-peak",@"200"]], @"Image subtitle brightness dispatch failed");
+                    } else require([player.lastCommand[1] isEqual:@"sub-scale"] && [player.lastCommand[2] doubleValue] == 1.5, @"Glass subtitle size dispatch failed");
+                    count++;
+                }
+                require(count == 2, @"Both subtitle sliders must have glass surfaces");
+            }
+            NSPopover *closed = hud.popover;
+            [hud popoverWillClose:[NSNotification notificationWithName:NSPopoverWillCloseNotification object:closed]];
+            require(!hud.activeTrackButton && anchor.state == NSControlStateValueOff, @"Highlight must clear at the start of dismissal");
+            require([hud.trackHighlight hitTest:NSMakePoint(1,1)] == nil, @"Selection glass must not intercept clicks");
+            [closed close];
+            [hud popoverDidClose:[NSNotification notificationWithName:NSPopoverDidCloseNotification object:closed]];
+            require(!hud.activeTrackButton && anchor.state == NSControlStateValueOff && !anchor.isBordered, @"Closed picker must clear its trigger highlight");
+        }
+        [hud tracks:anchor]; NSPopover *toggled = hud.popover;
+        [hud tracks:anchor];
+        // AppKit may still report shown during its closing animation.
+        require(hud.popover == toggled && !hud.activeTrackButton && anchor.state == NSControlStateValueOff, @"Clicking the active picker trigger must dismiss rather than reopen it");
+        NSButton *other = [NSButton new]; other.frame = NSMakeRect(640,40,30,30); other.tag = 2; [hud addSubview:other];
+        [hud tracks:anchor]; NSPopover *previous = hud.popover; [hud tracks:other];
+        [hud popoverDidClose:[NSNotification notificationWithName:NSPopoverDidCloseNotification object:previous]];
+        require(hud.activeTrackButton == other && other.state == NSControlStateValueOn && anchor.state == NSControlStateValueOff, @"Switching pickers must highlight only the new trigger");
+        [hud.popover close];
+        [hud.popover close];
+        NSButton *realTrigger = nil;
+        for (NSView *view in hud.trackPanel.content.subviews)
+            if (view.tag == 2) realTrigger = (NSButton *)view;
+        require(realTrigger != nil, @"Subtitle trigger missing");
+        [hud layout];
+        NSRect original = realTrigger.frame;
+        require(fabs(original.size.width-original.size.height)<0.001, @"Track trigger must be square");
+        for (int i=0; i<20; i++) {
+            [hud selectTrackButton:realTrigger];
+            require(NSEqualRects(hud.trackHighlight.frame,original), @"Repeated selection changed circle bounds");
+            [hud selectTrackButton:nil];
+            require(NSEqualRects(hud.trackHighlight.frame,original), @"Dismissal changed circle bounds");
+        }
+        if (@available(macOS 27.0, *)) require(!((NSGlassEffectView *)hud.trackPanel.material).effectIsInteractive, @"Track pill must not expand on press");
+        puts("PASS: native HUD seek/volume dispatch, drag feedback protection and fullscreen button removal");
+    }
+    return 0;
+}

@@ -60,7 +60,7 @@
   const statsStreamRows = $("statsStreamRows");
   const statsHealthRows = $("statsHealthRows");
 
-  const HIDE_DELAY_MS = 1500;
+  const HIDE_DELAY_MS = 2500;
 
   let state = {
     platform: "darwin",

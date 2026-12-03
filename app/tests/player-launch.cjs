@@ -138,7 +138,9 @@ test("custom controls disable mpv's native seek bar", async (t) => {
   assert.ok(args.includes("--demuxer-max-bytes=256MiB"));
   assert.ok(args.includes("--demuxer-readahead-secs=20"));
   assert.ok(args.includes("--demuxer-mkv-subtitle-preroll=yes"));
-  assert.ok(args.includes("--demuxer-mkv-subtitle-preroll-secs=10"));
+  assert.ok(args.includes("--demuxer-mkv-subtitle-preroll-secs=4"));
+  assert.ok(args.includes("--sub-font=Inter"));
+  assert.ok(args.some(arg => arg.startsWith("--sub-fonts-dir=") && arg.endsWith(path.join("assets", "fonts"))));
   assert.ok(args.some((arg) => arg.startsWith("--script=") && arg.endsWith("lumex-controls.lua")));
   if (process.platform === "darwin") {
     assert.ok(args.includes("--border=yes"));

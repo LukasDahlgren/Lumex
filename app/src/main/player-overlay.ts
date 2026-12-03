@@ -21,7 +21,8 @@ import type {
 const MAX_SPRITE_BYTES = 12 * 1024 * 1024;
 
 export function usesGpuPlayerOverlay(): boolean {
-  return Boolean(process.versions.electron) && process.env.LUMEX_LEGACY_OSD !== "1";
+  return Boolean(process.versions.electron) && process.env.LUMEX_LEGACY_OSD !== "1"
+    && (process.platform !== "darwin" || process.env.LUMEX_ELECTRON_OVERLAY === "1");
 }
 
 function getElectron(): typeof import("electron") | null {
@@ -514,9 +515,9 @@ class PlayerOverlayManager {
       this.state.fullscreen = ws.fullscreen;
       this.state.focused = ws.focused;
 
-      if (!ws.fullscreen && boundsChanged && !fsChanged && !visChanged) {
-        // Hide overlay during live window move/resize to avoid cross-process trailing,
-        // flicker, and GPU contention with MoltenVK; snap once the drag settles.
+      if (!ws.fullscreen && (ws.moving || boundsChanged) && !fsChanged && !visChanged) {
+        // Hide overlay immediately when a window move/resize begins or updates,
+        // and snap cleanly once the drag settles.
         if (this.win && !this.win.isDestroyed() && this.win.isVisible()) {
           this.setInteractive(false);
           this.win.hide();
@@ -525,7 +526,7 @@ class PlayerOverlayManager {
         this.boundsSettleTimer = setTimeout(() => {
           this.boundsSettleTimer = null;
           this.syncVisibilityAndZOrder();
-        }, 140);
+        }, 160);
         this.boundsSettleTimer.unref();
         return;
       }
