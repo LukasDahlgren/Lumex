@@ -72,6 +72,7 @@ let preferencesReady = false;
 let cloudRefreshTimer = null;
 let movieFolders = {};
 let activeFolder = null;
+let sidebarMoreExpanded = false;
 let folderEditorMode = "create";
 let folderEditorId = null;
 let folderPickerTarget = null;
@@ -368,7 +369,6 @@ function renderFolders() {
   const activeAll = allMovies.filter((m) => !m.archived);
   const archivedCount = allMovies.filter((m) => m.archived).length;
   const continueCount = activeAll.filter((m) => hasResumeTimestamp(m)).length;
-  const cloudCount = activeAll.filter((m) => !isLocalMovie(m)).length;
   const localCount = activeAll.filter((m) => isLocalMovie(m)).length;
   const unwatchedCount = activeAll.filter((m) => !m.progress?.watched).length;
   const localLabel = appInfo?.platform === "darwin" ? "On This Mac" : appInfo?.platform === "win32" ? "On This PC" : "Local Files";
@@ -393,10 +393,8 @@ function renderFolders() {
 
   const libraryItems = [
     { id: "recent", label: "Recently Added", icon: ICONS.clock, count: activeAll.length },
-    { id: "cloud", label: "Cloud", icon: ICONS.cloud, count: cloudCount },
     { id: "local", label: localLabel, icon: ICONS.local, count: localCount },
     { id: "unwatched", label: "Unwatched", icon: ICONS.eye, count: unwatchedCount },
-    { id: "archived", label: "Archived", icon: ICONS.archive, count: archivedCount },
   ].filter((item) => item.count > 0);
 
   const libraryHtml = libraryItems.length > 0 ? `
@@ -437,6 +435,29 @@ function renderFolders() {
   `;
 
   $("folderNav").innerHTML = topHtml + libraryHtml + foldersHtml;
+  const moreWrap = $("sidebarMore");
+  const moreItems = $("sidebarMoreItems");
+  const moreToggle = $("sidebarMoreToggle");
+  if (archivedCount > 0) {
+    const isArchivedActive = !activeFolder && activeFilter === "archived";
+    if (isArchivedActive) sidebarMoreExpanded = true;
+    moreItems.innerHTML = `
+      <button class="sidebar-item ${isArchivedActive ? "active" : ""}" type="button" data-sidebar-filter="archived" aria-pressed="${isArchivedActive}">
+        ${ICONS.archive}
+        <span class="sidebar-item-label">Archived</span>
+        <span class="chip-count">${archivedCount}</span>
+      </button>
+    `;
+    moreWrap.hidden = false;
+    moreItems.hidden = !sidebarMoreExpanded;
+    moreToggle.setAttribute("aria-expanded", String(sidebarMoreExpanded));
+  } else {
+    sidebarMoreExpanded = false;
+    moreWrap.hidden = true;
+    moreItems.hidden = true;
+    moreItems.innerHTML = "";
+    moreToggle.setAttribute("aria-expanded", "false");
+  }
   $("folderToolbar").hidden = !activeFolder;
   $("activeFolderName").textContent = activeFolder ? movieFolders[activeFolder].name : "";
 }
@@ -504,6 +525,22 @@ function setFolderBusy(dialog, busy) {
   folderDialogBusy = busy;
   dialog.querySelectorAll("button, input").forEach((el) => { el.disabled = busy; });
 }
+
+$("sidebarMoreToggle").addEventListener("click", () => {
+  sidebarMoreExpanded = !sidebarMoreExpanded;
+  $("sidebarMoreItems").hidden = !sidebarMoreExpanded;
+  $("sidebarMoreToggle").setAttribute("aria-expanded", String(sidebarMoreExpanded));
+});
+
+$("sidebarMoreItems").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-sidebar-filter]");
+  if (!button) return;
+  activeFolder = null;
+  activeFilter = button.dataset.sidebarFilter;
+  $("searchInput").value = "";
+  updateSearchControls();
+  refreshFolderLibrary();
+});
 
 $("folderNav").addEventListener("click", (event) => {
   const button = event.target.closest("button");
@@ -628,7 +665,6 @@ function renderFilters() {
   if (!activeFolder) {
     if (activeMovies.some((m) => hasResumeTimestamp(m))) validIds.push("continue");
     if (activeMovies.length > 0) validIds.push("recent");
-    if (activeMovies.some((m) => !isLocalMovie(m))) validIds.push("cloud");
     if (activeMovies.some((m) => isLocalMovie(m))) validIds.push("local");
     if (activeMovies.some((m) => !m.progress?.watched)) validIds.push("unwatched");
     if (counts.archived > 0) validIds.push("archived");

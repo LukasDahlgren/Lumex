@@ -214,6 +214,9 @@ app.whenReady().then(async () => {
     await context();
     await click('[data-context-action="archive"]');
     await until("document.querySelectorAll('.movie-card').length === 2");
+    assert.equal(await run("document.getElementById('sidebarMoreItems').hidden"), true, "Archived section should be collapsed by default");
+    await click("#sidebarMoreToggle");
+    assert.equal(await run("document.getElementById('sidebarMoreItems').hidden"), false);
     await click('[data-sidebar-filter="archived"]');
     await context();
     assert.equal(await run("document.querySelector('[data-context-action=archive]').textContent.trim()"), "Restore from archive");
