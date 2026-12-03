@@ -1,5 +1,4 @@
 import { diagnosticLog } from "./diagnostic-log";
-import { prewarmNativePlayer } from "./player";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
 import { recordDriveCounter } from "./drive-activity";
 import { MediaDenial, StreamErrors } from "./stream-errors";
@@ -30,7 +29,6 @@ import {
   createRcloneEnv,
   encodeRemotePath,
   findFreePort,
-  getPlaybackCacheDir,
   getResolvedBins,
   isDevPlayback,
   isDirectPlayback,
@@ -38,7 +36,6 @@ import {
 } from "./config";
 import {
   getLibrarySnapshot,
-  getPlaybackCacheLimitGiB,
   migrateMetaCachePath,
   normalizeLibraryItem,
   removeLibraryItem,
@@ -54,6 +51,10 @@ let streamErrors = new StreamErrors();
 let playbackStreamError: ((relPath: string, message: string) => void) | null = null;
 export function setPlaybackStreamErrorListener(listener: (relPath: string, message: string) => void): void {
   playbackStreamError = listener;
+}
+let streamServerStartedListener: ((port: number) => void) | null = null;
+export function setStreamServerStartedListener(listener: (port: number) => void): void {
+  streamServerStartedListener = listener;
 }
 let streamPort = 0;
 let streamProxyServer: http.Server | null = null;
@@ -670,18 +671,6 @@ export async function ensureStreamServer(
       }
 
       const useVfs = !isDirectPlayback();
-      const cacheLimitGiB = useVfs ? getPlaybackCacheLimitGiB() : 0;
-      const cacheDir = cacheLimitGiB > 0 ? getPlaybackCacheDir() : undefined;
-      if (cacheDir) {
-        const usesCustomDevCacheDir = isDevPlayback() && Boolean(process.env.LUMEX_DEV_CACHE_DIR?.trim());
-        if (process.platform !== "win32") {
-          fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-          fs.chmodSync(cacheDir, 0o700);
-        } else {
-          fs.mkdirSync(cacheDir, { recursive: true });
-          if (!usesCustomDevCacheDir) protectWindowsPrivatePath(cacheDir, "directory");
-        }
-      }
       const backendPort = await findFreePort(0);
       const backendAddr = `127.0.0.1:${backendPort}`;
       let rcdPort = backendPort;
@@ -726,7 +715,7 @@ export async function ensureStreamServer(
           ...(useVfs
             ? ["serve", "http", REMOTE, "--addr", backendAddr, "--rc", "--read-only",
                 "--dir-cache-time", "30m", "--poll-interval", "0",
-                ...buildVfsPlaybackArgs(cacheDir, cacheLimitGiB)]
+                ...buildVfsPlaybackArgs()]
             : ["rcd", "--rc-serve", "--buffer-size", "16M"]),
           "--use-json-log",
           // Direct serving logs object-open failures at DEBUG before returning HTTP 404.
@@ -843,7 +832,7 @@ export async function ensureStreamServer(
       }
 
       streamPort = proxyInfo.port;
-      prewarmNativePlayer(streamPort);
+      streamServerStartedListener?.(streamPort);
       streamProxyServer = proxyInfo.server;
       streamProc = proc;
       streamPid = proc.pid ?? null;

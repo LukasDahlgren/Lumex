@@ -125,7 +125,7 @@ body.platform-win32:not(.is-fullscreen) .stats-card {
   position: fixed;
   top: 50%;
   left: 50%;
-  transform: translate(-50%, calc(-50% - 76px));
+  transform: translate(-50%, -50%);
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -171,7 +171,8 @@ body.platform-win32:not(.is-fullscreen) .stats-card {
   will-change: opacity, transform;
 }
 
-body.controls-hidden .center-transport {
+body.controls-hidden .center-transport,
+body.is-buffering .center-transport {
   opacity: 0;
   transform: translate(-50%, -50%) scale(0.94);
   pointer-events: none;

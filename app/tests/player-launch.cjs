@@ -135,23 +135,18 @@ test("custom controls disable mpv's native seek bar", async (t) => {
   assert.ok(args.includes("--osd-bar=no"));
   assert.ok(args.includes("--hwdec=auto-safe"));
   assert.ok(args.includes("--cache=yes"));
-  assert.ok(args.includes("--demuxer-max-bytes=256MiB"));
-  assert.ok(args.includes("--demuxer-readahead-secs=20"));
+  assert.ok(args.includes("--cache-on-disk=yes"));
+  assert.ok(args.includes("--demuxer-max-bytes=1GiB"));
+  assert.ok(args.includes("--demuxer-max-back-bytes=512MiB"));
+  assert.ok(args.includes("--demuxer-readahead-secs=120"));
   assert.ok(args.includes("--demuxer-mkv-subtitle-preroll=yes"));
-  assert.ok(args.includes("--demuxer-mkv-subtitle-preroll-secs=10"));
+  assert.ok(args.includes("--demuxer-mkv-subtitle-preroll-secs=4"));
+  assert.ok(args.includes("--sub-font=Inter"));
+  assert.ok(args.some(arg => arg.startsWith("--sub-fonts-dir=") && arg.endsWith(path.join("assets", "fonts"))));
   assert.ok(args.some((arg) => arg.startsWith("--script=") && arg.endsWith("lumex-controls.lua")));
-  if (process.platform === "darwin") {
-    assert.ok(args.includes("--border=yes"));
-    assert.ok(args.includes("--title-bar=yes"));
-    assert.ok(!args.includes("--border=no"));
-  }
+
 });
 
-test("macOS player is an accessory without its own Dock icon", async (t) => {
-  const f = fixture(t);
-  await f.player.launchPlayer("http://fixture/movie");
-  assert.equal(f.processes[0].args.includes("--macos-app-activation-policy=accessory"), process.platform === "darwin");
-});
 
  test("external player restricts untrusted media while retaining bundled controls", async (t) => {
   const f = fixture(t, { customControls: true });

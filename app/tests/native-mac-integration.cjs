@@ -48,6 +48,7 @@ app.whenReady().then(async () => {
     instance._compile(fs.readFileSync(file, 'utf8'), file);
     player = instance.exports;
 
+    const initialStarted = Date.now();
     const initial = await player.launchPlayer(fixture, 'fixture.mp4', 'Native integration');
     assert.equal(initial.ok, true, initial.error);
     assert.equal(typeof initial.pid, 'number', 'LumexPlayerHelper must report a child PID');
@@ -55,11 +56,20 @@ app.whenReady().then(async () => {
 
     await until(() => player.getActivePlayback()[0]?.controllable, 'Native IPC did not become ready');
     await until(() => fs.existsSync(process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT), 'No video pixels rendered in LumexPlayerHelper');
+    await until(() => player.getActivePlayback()[0]?.status === 'playing', 'Startup buffer did not release');
+    assert.ok(Date.now() - initialStarted >= 2000, 'Initial loading phase was shorter than two seconds');
     assert.ok(player.getActivePlayback()[0].positionSec >= 12, 'resume position was lost');
     await until(async () => { const s = await windowState(); return Boolean(s?.fullscreen && !s.transitioning); }, 'Movie did not start fullscreen');
+    await until(async () => { const s = await windowState(); return s?.keyWindow && s.applicationActive; }, 'Playback never acquired focus without a click');
     const fsState = await windowState();
+    assert.equal(fsState.nativeHUD, true, 'HUD must belong to the helper window');
+    assert.equal(fsState.keyWindow, true, 'Playback must become key without clicking the movie');
+    assert.equal(fsState.applicationActive, true, 'Native helper must activate at startup');
+    assert.equal(fsState.nativeHUDMatchesContent, true, 'HUD must match the video bounds');
     assert.equal(fsState.fullscreenToolbarAutoHides, true, 'Fullscreen toolbar must auto-hide');
     assert.ok(Math.abs(fsState.contentTopInset) < 1, 'Fullscreen toolbar reserves space above the movie');
+
+    await until(async () => { const s = await windowState(); return s?.hudHidden && s.cursorHiddenByHUD; }, 'Untouched focused playback did not hide HUD and cursor');
 
     const first = player.getActivePlayback()[0];
     assert.equal((await player.controlPlayback(first.id, 'toggle-pause')).ok, true);
@@ -70,10 +80,10 @@ app.whenReady().then(async () => {
     await until(async () => { const s = await windowState(); return Boolean(s && !s.fullscreen && !s.transitioning); }, 'Exit from fullscreen did not finish');
     const frame = await windowState();
     assert.equal(frame.nativeWindowButtons, true, 'Native macOS caption buttons are hidden');
-    assert.equal(frame.nativeToolbar, true, 'Native titlebar toolbar is missing');
+    assert.equal(frame.nativeToolbar, false, 'Windowed playback must not restore the top toolbar');
     assert.ok(frame.contentTopInset > 0, 'Windowed titlebar layout was not restored');
     const expectedWidth = Math.round(Math.min(frame.screenWidth * 0.75, frame.screenHeight * 0.75 * 16 / 9));
-    assert.ok(Math.abs(frame.width - expectedWidth) <= 1, 'Window did not restore to screen-relative width');
+    assert.ok(Math.abs(frame.width - expectedWidth) <= 1, `Window did not restore to screen-relative width: ${JSON.stringify(frame)}, expected ${expectedWidth}`);
     assert.ok(Math.abs(frame.height - expectedWidth * 9 / 16) <= 1, 'Window did not restore to 16:9 size');
     assert.ok(frame.x >= frame.screenX && frame.y >= frame.screenY && frame.x + frame.width <= frame.screenX + frame.screenWidth && frame.y + frame.height <= frame.screenY + frame.screenHeight, 'Window extends outside the usable screen');
 
@@ -106,10 +116,12 @@ app.whenReady().then(async () => {
     assert.notEqual(http1.pid, initial.pid, 'Switching from local file to loopback stream must respawn under loopback sandbox');
     await until(() => player.getActivePlayback()[0]?.controllable && player.getActivePlayback()[0].status === 'playing', 'HTTP playback 1 failed');
 
+    const reusedStarted = Date.now();
     const http2 = await player.launchPlayer(`http://127.0.0.1:${server.address().port}/fixture-2.mp4`, 'stream2.mp4', 'HTTP stream 2', undefined, 5);
     assert.equal(http2.ok, true, http2.error);
     assert.equal(http2.pid, http1.pid, 'Switching between loopback streams should reuse the same sandboxed helper');
     await until(() => player.getActivePlayback()[0]?.controllable && player.getActivePlayback()[0].status === 'playing', 'HTTP playback after core reuse failed');
+    assert.ok(Date.now() - reusedStarted >= 2000, 'Reused core skipped the loading phase');
     await until(async () => { const s = await windowState(); return Boolean(s?.fullscreen && !s.transitioning); }, 'Switching movies did not reenter fullscreen');
     const fsState2 = await windowState();
     assert.equal(fsState2.fullscreenToolbarAutoHides, true, 'Toolbar must auto-hide after switching movies');

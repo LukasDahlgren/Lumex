@@ -31,7 +31,7 @@ function loadModule(overrides = {}) {
   return instance.exports;
 }
 
-test('native is the Electron macOS default; Windows and explicit external mode stay external', () => {
+test('macOS always uses native playback; Windows and Linux stay external', () => {
   const check = (platform, electron = true, external = false) => loadModule({
     process: {
       ...process,
@@ -44,7 +44,7 @@ test('native is the Electron macOS default; Windows and explicit external mode s
   assert.equal(check('win32'), false);
   assert.equal(check('linux'), false);
   assert.equal(check('darwin', false), false);
-  assert.equal(check('darwin', true, true), false);
+  assert.equal(check('darwin', true, true), true);
 });
 
 test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-RPC over 0700 socket', {
@@ -190,4 +190,25 @@ test('helper quit request is distinct from playback ending', () => {
   session.on('quit-requested', () => requests++);
   session.dispatchValidatedMessage(message);
   assert.equal(requests, 1);
+});
+
+test('opening playback hands focus from the library to the ready fullscreen helper once', () => {
+  const activations = [];
+  const { NativePlayerSession } = loadModule({ mocks: {
+    './player-focus': { focusPlayerWindow: pid => activations.push(pid) },
+  } });
+  const session = Object.create(NativePlayerSession.prototype);
+  EventEmitter.call(session);
+  session.pid = 123;
+  session.openingFocusPending = true;
+  let focusRequests = 0;
+  session.focus = async () => { focusRequests++; };
+  const send = patch => session.dispatchValidatedMessage({ kind: 'window-state', state: {
+    visible: true, fullscreen: true, transitioning: false, ...patch,
+  } });
+  send({ visible: false }); send({ fullscreen: false }); send({ transitioning: true });
+  assert.deepEqual(activations, []);
+  send({}); send({});
+  assert.deepEqual(activations, [123]);
+  assert.equal(focusRequests, 1);
 });

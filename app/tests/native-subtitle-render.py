@@ -22,6 +22,7 @@ with tempfile.TemporaryDirectory(prefix="lumex-subtitle-render-") as temporary:
     player = subprocess.Popen([
         "mpv", "--config-dir=" + temporary, "--vo=null", "--ao=null", "--pause=yes",
         "--start=6", "--idle=yes", "--sid=no", "--sub-visibility=no",
+        "--sub-font=Inter", "--sub-fonts-dir=" + str(app / "fonts"), "--msg-level=sub/ass=trace",
         "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=10",
         "--input-ipc-server=" + ipc, "--script=" + str(app / "src/mpv/lumex-controls.lua"), str(media),
     ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -71,4 +72,5 @@ with tempfile.TemporaryDirectory(prefix="lumex-subtitle-render-") as temporary:
         if player.poll() is None:
             player.terminate()
         output = player.communicate(timeout=5)[0]
+        assert b"Inter-Regular" in output, output.decode()
         assert b"Lua error" not in output and b"stack traceback" not in output, output.decode()

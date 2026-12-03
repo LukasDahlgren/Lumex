@@ -37,7 +37,11 @@ const ICONS = {
   shield: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
   reset: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
   closeSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
-  chevronRight: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`
+  chevronRight: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`,
+  home: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`,
+  playCircle: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/></svg>`,
+  clock: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
+  plus: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`
 };
 
 const VIDEO_EXT_RE = /\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv|mpg|mpeg|flv|iso)$/i;
@@ -68,6 +72,7 @@ let preferencesReady = false;
 let cloudRefreshTimer = null;
 let movieFolders = {};
 let activeFolder = null;
+let sidebarMoreExpanded = false;
 let folderEditorMode = "create";
 let folderEditorId = null;
 let folderPickerTarget = null;
@@ -160,6 +165,16 @@ function humanSize(bytes) {
 }
 
 let driveActivityTimer;
+$("driveActivityToggle").addEventListener("click", () => {
+  const details = $("driveActivityDetails");
+  const expanded = details.hidden;
+  details.hidden = !expanded;
+  const toggle = $("driveActivityToggle");
+  toggle.setAttribute("aria-expanded", String(expanded));
+  toggle.setAttribute("aria-label", expanded ? "Hide cloud activity" : "Show cloud activity");
+  toggle.title = expanded ? "Hide cloud activity" : "Show cloud activity";
+});
+
 async function pollDriveActivity() {
   if (!lumex?.getDriveActivity || isQuitting) return;
   try {
@@ -351,10 +366,98 @@ function folderMovies() {
 function renderFolders() {
   folderMovies();
   const knownPaths = new Set(allMovies.map((movie) => movie.path));
-  const chip = (id, name, count) => `<button class="chip ${activeFolder === id ? "active" : ""}" type="button" data-folder-id="${escapeHtml(id || "")}" aria-pressed="${activeFolder === id}" title="${escapeHtml(name)}">${id ? ICONS.folder : ICONS.film}<span class="folder-chip-name">${escapeHtml(name)}</span><span class="chip-count">${count}</span></button>`;
-  $("folderNav").innerHTML = chip(null, "All movies", allMovies.length) + sortedFolders().map(([id, folder]) =>
-    chip(id, folder.name, folder.paths.filter((p) => knownPaths.has(p)).length)).join("") +
-    `<button class="chip folder-new-btn" type="button" data-new-folder>+ New folder</button>`;
+  const activeAll = allMovies.filter((m) => !m.archived);
+  const archivedCount = allMovies.filter((m) => m.archived).length;
+  const continueCount = activeAll.filter((m) => hasResumeTimestamp(m)).length;
+  const localCount = activeAll.filter((m) => isLocalMovie(m)).length;
+  const unwatchedCount = activeAll.filter((m) => !m.progress?.watched).length;
+  const localLabel = appInfo?.platform === "darwin" ? "On This Mac" : appInfo?.platform === "win32" ? "On This PC" : "Local Files";
+
+  const isHomeActive = !activeFolder && activeFilter === "all";
+  const isContinueActive = !activeFolder && activeFilter === "continue";
+  const continueHtml = continueCount > 0 ? `
+      <button class="sidebar-item ${isContinueActive ? "active" : ""}" type="button" data-sidebar-filter="continue" aria-pressed="${isContinueActive}" title="Movies with saved resume progress">
+        ${ICONS.playCircle}
+        <span class="sidebar-item-label">Continue Watching</span>
+        <span class="chip-count">${continueCount}</span>
+      </button>` : "";
+  const topHtml = `
+    <div class="sidebar-group">
+      <button class="sidebar-item ${isHomeActive ? "active" : ""}" type="button" data-folder-id="" aria-pressed="${isHomeActive}" title="All movies">
+        ${ICONS.home}
+        <span class="sidebar-item-label">All Movies</span>
+        <span class="chip-count">${activeAll.length}</span>
+      </button>${continueHtml}
+    </div>
+  `;
+
+  const libraryItems = [
+    { id: "recent", label: "Recently Added", icon: ICONS.clock, count: activeAll.length },
+    { id: "local", label: localLabel, icon: ICONS.local, count: localCount },
+    { id: "unwatched", label: "Unwatched", icon: ICONS.eye, count: unwatchedCount },
+  ].filter((item) => item.count > 0);
+
+  const libraryHtml = libraryItems.length > 0 ? `
+    <div class="sidebar-section">
+      <div class="sidebar-section-head"><span>Library</span></div>
+      ${libraryItems.map((item) => {
+        const active = !activeFolder && activeFilter === item.id;
+        return `<button class="sidebar-item ${active ? "active" : ""}" type="button" data-sidebar-filter="${item.id}" aria-pressed="${active}">
+          ${item.icon}
+          <span class="sidebar-item-label">${item.label}</span>
+          <span class="chip-count">${item.count}</span>
+        </button>`;
+      }).join("")}
+    </div>
+  ` : "";
+
+  const folders = sortedFolders();
+  const folderRowsHtml = folders.map(([id, folder]) => {
+    const active = activeFolder === id;
+    const count = folder.paths.filter((p) => knownPaths.has(p)).length;
+    return `<button class="sidebar-item ${active ? "active" : ""}" type="button" data-folder-id="${escapeHtml(id)}" aria-pressed="${active}" title="${escapeHtml(folder.name)}">
+      ${ICONS.folder}
+      <span class="sidebar-item-label">${escapeHtml(folder.name)}</span>
+      <span class="chip-count">${count}</span>
+    </button>`;
+  }).join("");
+
+  const foldersHtml = `
+    <div class="sidebar-section">
+      <div class="sidebar-section-head">
+        <span>Folders</span>
+        <button class="sidebar-add-btn" type="button" data-new-folder title="New folder" aria-label="New folder">
+          ${ICONS.plus}
+        </button>
+      </div>
+      ${folderRowsHtml || `<div class="sidebar-empty">No folders yet</div>`}
+    </div>
+  `;
+
+  $("folderNav").innerHTML = topHtml + libraryHtml + foldersHtml;
+  const moreWrap = $("sidebarMore");
+  const moreItems = $("sidebarMoreItems");
+  const moreToggle = $("sidebarMoreToggle");
+  if (archivedCount > 0) {
+    const isArchivedActive = !activeFolder && activeFilter === "archived";
+    if (isArchivedActive) sidebarMoreExpanded = true;
+    moreItems.innerHTML = `
+      <button class="sidebar-item ${isArchivedActive ? "active" : ""}" type="button" data-sidebar-filter="archived" aria-pressed="${isArchivedActive}">
+        ${ICONS.archive}
+        <span class="sidebar-item-label">Archived</span>
+        <span class="chip-count">${archivedCount}</span>
+      </button>
+    `;
+    moreWrap.hidden = false;
+    moreItems.hidden = !sidebarMoreExpanded;
+    moreToggle.setAttribute("aria-expanded", String(sidebarMoreExpanded));
+  } else {
+    sidebarMoreExpanded = false;
+    moreWrap.hidden = true;
+    moreItems.hidden = true;
+    moreItems.innerHTML = "";
+    moreToggle.setAttribute("aria-expanded", "false");
+  }
   $("folderToolbar").hidden = !activeFolder;
   $("activeFolderName").textContent = activeFolder ? movieFolders[activeFolder].name : "";
 }
@@ -423,10 +526,34 @@ function setFolderBusy(dialog, busy) {
   dialog.querySelectorAll("button, input").forEach((el) => { el.disabled = busy; });
 }
 
+$("sidebarMoreToggle").addEventListener("click", () => {
+  sidebarMoreExpanded = !sidebarMoreExpanded;
+  $("sidebarMoreItems").hidden = !sidebarMoreExpanded;
+  $("sidebarMoreToggle").setAttribute("aria-expanded", String(sidebarMoreExpanded));
+});
+
+$("sidebarMoreItems").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-sidebar-filter]");
+  if (!button) return;
+  activeFolder = null;
+  activeFilter = button.dataset.sidebarFilter;
+  $("searchInput").value = "";
+  updateSearchControls();
+  refreshFolderLibrary();
+});
+
 $("folderNav").addEventListener("click", (event) => {
   const button = event.target.closest("button");
   if (!button) return;
   if (button.hasAttribute("data-new-folder")) return openFolderEditor();
+  if (button.dataset.sidebarFilter) {
+    activeFolder = null;
+    activeFilter = button.dataset.sidebarFilter;
+    $("searchInput").value = "";
+    updateSearchControls();
+    refreshFolderLibrary();
+    return;
+  }
   activeFolder = button.dataset.folderId || null;
   activeFilter = "all";
   $("searchInput").value = "";
@@ -521,14 +648,7 @@ function renderFilters() {
     archived: archivedMovies.length,
   };
 
-  const primaryDefs = [
-    { id: "all", label: "All", count: counts.all },
-    { id: "unwatched", label: "Not watched", count: activeMovies.filter((m) => !m.progress?.watched).length },
-    { id: "watched", label: "Watched", count: activeMovies.filter((m) => m.progress?.watched).length },
-  ];
-
-  const extraDefs = [
-    { id: "history", label: "History", count: activeMovies.filter((m) => m.progress && m.progress.lastPlayedAt).length },
+  const formatDefs = [
     { id: "uhd", label: "4K", count: counts.uhd },
     { id: "dv", label: "Dolby Vision", count: counts.dv },
     { id: "hdr", label: "HDR", count: counts.hdr },
@@ -536,8 +656,19 @@ function renderFilters() {
     { id: "hd", label: "1080p", count: counts.hd },
   ].filter((d) => d.count > 0);
 
-  const validIds = [...primaryDefs.map((d) => d.id), ...extraDefs.map((d) => d.id)];
-  if (counts.archived > 0) validIds.push("archived");
+  const chipDefs = [
+    { id: "all", label: "All", count: counts.all },
+    ...formatDefs,
+  ];
+
+  const validIds = ["all", ...formatDefs.map((d) => d.id)];
+  if (!activeFolder) {
+    if (activeMovies.some((m) => hasResumeTimestamp(m))) validIds.push("continue");
+    if (activeMovies.length > 0) validIds.push("recent");
+    if (activeMovies.some((m) => isLocalMovie(m))) validIds.push("local");
+    if (activeMovies.some((m) => !m.progress?.watched)) validIds.push("unwatched");
+    if (counts.archived > 0) validIds.push("archived");
+  }
   if (!validIds.includes(activeFilter)) activeFilter = "all";
 
   const renderChip = (d) => `
@@ -547,30 +678,7 @@ function renderFilters() {
     </button>
   `;
 
-  const primaryHtml = primaryDefs.map(renderChip).join("");
-  const hasActiveExtra = extraDefs.some((d) => d.id === activeFilter);
-  const expandToggleHtml = extraDefs.length > 0 ? `
-    <button
-      class="chip filter-expand-btn ${filtersExpanded ? "expanded" : ""} ${!filtersExpanded && hasActiveExtra ? "active" : ""}"
-      type="button"
-      data-toggle-filters="true"
-      aria-expanded="${filtersExpanded}"
-      aria-label="${filtersExpanded ? "Hide extra filters" : "Show extra filters"}"
-      title="${filtersExpanded ? "Hide extra filters" : "More filters"}"
-    >${ICONS.chevronRight}</button>
-  ` : "";
-  const extraHtml = filtersExpanded && extraDefs.length > 0 ? extraDefs.map(renderChip).join("") : "";
-
-  const archivedHtml = counts.archived > 0 ? `
-    <span class="chip-divider" aria-hidden="true"></span>
-    <button class="chip ${activeFilter === "archived" ? "active" : ""}" type="button" data-filter="archived">
-      ${ICONS.archive}
-      <span>Archived</span>
-      <span class="chip-count">${counts.archived}</span>
-    </button>
-  ` : "";
-
-  $("filterPills").innerHTML = primaryHtml + expandToggleHtml + extraHtml + archivedHtml;
+  $("filterPills").innerHTML = chipDefs.map(renderChip).join("");
 }
 
 function renderDriveMeter() {
@@ -617,6 +725,9 @@ function getFilteredMovies() {
       if (!m.archived) return false;
     } else {
       if (m.archived) return false;
+      if (activeFilter === "continue" && !hasResumeTimestamp(m)) return false;
+      if (activeFilter === "cloud" && isLocalMovie(m)) return false;
+      if (activeFilter === "local" && !isLocalMovie(m)) return false;
       if (activeFilter === "unwatched" && m.progress?.watched) return false;
       if (activeFilter === "watched" && !m.progress?.watched) return false;
       if (activeFilter === "history" && !(m.progress && m.progress.lastPlayedAt)) return false;
@@ -639,10 +750,10 @@ function getFilteredMovies() {
 
   filtered.sort((a, b) => {
     if (a.isVideo !== b.isVideo) return a.isVideo ? -1 : 1;
-    if (sortBy === "watched" || activeFilter === "history") {
+    if (sortBy === "watched" || activeFilter === "history" || activeFilter === "continue") {
       return ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || "");
     }
-    if (sortBy === "recent") {
+    if (sortBy === "recent" || activeFilter === "recent") {
       return (b.modTime || "").localeCompare(a.modTime || "");
     }
     if (sortBy === "size") {
@@ -3579,9 +3690,6 @@ const dlnaStatusPill = $("dlnaStatusPill");
 const dlnaApprovalBanner = $("dlnaApprovalBanner");
 const dlnaPendingList = $("dlnaPendingList");
 const settingsDialog = $("settingsDialog");
-const playbackCacheSection = $("playbackCacheSection");
-const playbackCacheLimitSelect = $("playbackCacheLimitSelect");
-let playbackCacheLimitGiB = null;
 const dlnaNameInput = $("dlnaNameInput");
 const dlnaRequireApprovalCheck = $("dlnaRequireApprovalCheck");
 const dlnaDeepCleanedOnlyCheck = $("dlnaDeepCleanedOnlyCheck");
@@ -4379,13 +4487,7 @@ if (dlnaShareDialog && dlnaShareForm) {
 
 if (settingsDialog) {
   $("settingsBtn").addEventListener("click", async () => {
-    const [settings, cacheLimit] = await Promise.all([
-      loadDlnaSettings(),
-      lumex.getPlaybackCacheLimitGiB?.().catch(() => null) ?? null,
-    ]);
-    playbackCacheLimitGiB = cacheLimit;
-    playbackCacheSection.hidden = cacheLimit === null;
-    if (cacheLimit !== null) playbackCacheLimitSelect.value = String(cacheLimit);
+    const settings = await loadDlnaSettings();
     dlnaNameInput.value = settings.name;
     dlnaNameInput.setCustomValidity("");
     if (dlnaRequireApprovalCheck) dlnaRequireApprovalCheck.checked = settings.requireApproval !== false;
@@ -4519,10 +4621,6 @@ if (settingsDialog) {
       }
       localStorage.setItem(dlnaNameKey, name);
       dlnaName = name;
-      const cacheLimit = Number(playbackCacheLimitSelect.value);
-      if (playbackCacheLimitGiB !== null && cacheLimit !== playbackCacheLimitGiB) {
-        playbackCacheLimitGiB = await lumex.setPlaybackCacheLimitGiB(cacheLimit);
-      }
       settingsDialog.close();
       showToast("Settings saved", "ok");
     } catch (err) {

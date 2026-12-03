@@ -25,7 +25,7 @@ import {
   restoreActivePlayerWindows,
 } from "./player";
 import { playerOverlay } from "./player-overlay";
-import { getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener } from "./rclone";
+import { getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener } from "./rclone";
 import { loadAllCaches } from "./store";
 import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync";
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
@@ -182,7 +182,8 @@ function showMainWindow(): void {
 }
 
 function hideMainWindowForPlayback(): void {
-  if (process.platform !== "win32" || isQuitting) return;
+  // Keep the library out of the accessory player's menu-bar activation path on macOS.
+  if ((process.platform !== "win32" && process.platform !== "darwin") || isQuitting) return;
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
   hiddenForPlayback = true;
   mainWindow.hide();
@@ -713,6 +714,9 @@ if (!gotSingleInstanceLock) {
           mainWindow.show();
           void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback unavailable", message, buttons: ["OK"] });
         }
+      });
+      setStreamServerStartedListener((port) => {
+        if (port > 0 && !isQuitting) prewarmNativePlayer(port);
       });
       startStreamIdleWatchdog(hasActivePlayers);
       driveReadTimer = setInterval(() => void sampleStreamDriveReads(), 2000);

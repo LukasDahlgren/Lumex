@@ -58,7 +58,7 @@
   const statsStreamRows = $("statsStreamRows");
   const statsHealthRows = $("statsHealthRows");
 
-  const HIDE_DELAY_MS = 1500;
+  const HIDE_DELAY_MS = 2500;
 
   let state = {
     platform: "darwin",
@@ -373,6 +373,7 @@
     scrubberThumb.style.left = `${pct.toFixed(3)}%`;
     scrubber.setAttribute("aria-valuenow", String(Math.round(pct)));
 
+    document.body.classList.toggle("is-buffering", Boolean(state.buffering));
     bufferingPill.hidden = !state.buffering;
     if (state.buffering) {
       bufferingText.textContent = typeof state.bufferPercent === "number"

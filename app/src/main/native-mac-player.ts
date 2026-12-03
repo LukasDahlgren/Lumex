@@ -15,6 +15,7 @@ import {
   isLoopbackHttpUrl,
   wrapMacSandbox,
 } from "./sandbox";
+import { focusPlayerWindow } from "./player-focus";
 import { tracePlayback } from "./playback-trace";
 import type { OverlayStats, OverlayTrack } from "../shared/types";
 
@@ -50,6 +51,7 @@ export interface HelperWindowState {
   fullscreen: boolean;
   borderlessFullscreen: boolean;
   transitioning: boolean;
+  moving?: boolean;
   boundsX: number;
   boundsY: number;
   boundsWidth: number;
@@ -64,6 +66,7 @@ export type ValidatedHelperMessage =
   | { kind: "window-state"; state: HelperWindowState };
 
 export interface NativeObserveCallbacks {
+  settings?: (status: HelperStatus) => void;
   volume?: (value: number) => void;
   ready?: () => void;
   loaded: () => void;
@@ -193,6 +196,7 @@ function sanitizeWindowState(raw: unknown): HelperWindowState | null {
     fullscreen: Boolean(raw.fullscreen),
     borderlessFullscreen: Boolean(raw.borderlessFullscreen),
     transitioning: Boolean(raw.transitioning),
+    moving: Boolean(raw.moving),
     boundsX: Math.round(raw.boundsX),
     boundsY: Math.round(raw.boundsY),
     boundsWidth: Math.max(0, Math.round(raw.boundsWidth)),
@@ -282,7 +286,7 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
 }
 
 export function usesNativeMacPlayer(): boolean {
-  return process.platform === "darwin" && Boolean(process.versions.electron) && process.env.LUMEX_EXTERNAL_PLAYER !== "1";
+  return process.platform === "darwin" && Boolean(process.versions.electron);
 }
 
 export function nativeMacAssets(): string {
@@ -340,6 +344,7 @@ export class NativePlayerSession extends EventEmitter {
   private nextRequestId = 1;
   private readonly pending = new Map<number, PendingRpc>();
   private ready = false;
+  private openingFocusPending = false;
   private readyResolvers: Array<() => void> = [];
   private readyRejectors: Array<(err: Error) => void> = [];
   private cleanedUp = false;
@@ -421,7 +426,6 @@ export class NativePlayerSession extends EventEmitter {
     env.LUMEX_SHADER_CACHE_DIR = path.join(canonCacheDir, "shaders");
 
     if (volume !== undefined) env.GW_PLAYBACK_VOLUME = String(volume);
-    if (process.env.LUMEX_LEGACY_OSD === "1") env.LUMEX_LEGACY_OSD = "1";
 
     this.server = net.createServer((socket) => {
       if (this.client || this.cleanedUp) {
@@ -545,6 +549,7 @@ export class NativePlayerSession extends EventEmitter {
         this.ready = true;
         // Dispatch the initial load before waking queued RPC callers so load always goes first.
         if (!this.prewarmOnly) {
+          this.openingFocusPending = true;
           void this.sendRpcDirect("load", this.initialLoad, 5000).catch(() => {
             if (!this.cleanedUp) this.kill();
           });
@@ -585,6 +590,12 @@ export class NativePlayerSession extends EventEmitter {
     }
 
     if (msg.kind === "window-state") {
+      if (this.openingFocusPending && msg.state.visible && msg.state.fullscreen && !msg.state.transitioning) {
+        this.openingFocusPending = false;
+        // Activation must originate in the foreground library, outside Seatbelt.
+        focusPlayerWindow(this.pid);
+        void this.focus().catch(() => {});
+      }
       this.emit("window-state", msg.state);
       return;
     }
@@ -604,6 +615,7 @@ export class NativePlayerSession extends EventEmitter {
         this.paused = s.paused;
         if (this.paused) this.saveObserverProgress(true, false);
       }
+      this.observer?.settings?.(s);
       this.emit("status", s);
       this.notifyObserverState();
     }
@@ -739,6 +751,7 @@ export class NativePlayerSession extends EventEmitter {
   }
 
   async load(url: string, title: string, start: number, signal?: AbortSignal): Promise<void> {
+    this.openingFocusPending = true;
     this.loaded = false;
     this.ended = false;
     this.finished = false;

@@ -38,6 +38,7 @@ function parseMpvTrackList(raw: unknown): OverlayTrack[] {
 
 /** Observe playback over mpv's local socket. */
 export function observePlayback(socketPath: string, callbacks: {
+  settings?: (status: Partial<HelperStatus>) => void;
   volume?: (value: number) => void;
   ready?: () => void;
   quitRequested?: () => void;
@@ -76,7 +77,7 @@ export function observePlayback(socketPath: string, callbacks: {
     try { callbacks.loaded(); } catch { /* Keep playback running if persistence fails. */ }
   };
   const baseObservers: ReadonlyArray<readonly [number, string]> = [[1, "playback-time"], [2, "duration"], [3, "pause"], [4, "volume"]];
-  const overlayObservers: ReadonlyArray<readonly [number, string]> = callbacks.overlay
+  const overlayObservers: ReadonlyArray<readonly [number, string]> = (callbacks.overlay || callbacks.settings)
     ? [
         [5, "mute"],
         [6, "fullscreen"],
@@ -89,9 +90,10 @@ export function observePlayback(socketPath: string, callbacks: {
         [13, "paused-for-cache"],
         [14, "media-title"],
         [15, "seekable"],
+        [16, "user-data/lumex-sub-brightness"],
         ...(process.platform === "win32" ? [
-          [16, "user-data/lumex-client-window"] as const,
-          [17, "window-maximized"] as const,
+          [17, "user-data/lumex-client-window"] as const,
+          [18, "window-maximized"] as const,
         ] : []),
       ]
     : [];
@@ -188,6 +190,8 @@ export function observePlayback(socketPath: string, callbacks: {
         patch.seekable = event.data;
         hasOverlayPatch = true;
       }
+      if (event.name === "user-data/lumex-sub-brightness" && typeof event.data === "number") patch.subBrightness = event.data;
+      if (started && loaded && !ended) callbacks.settings?.(patch);
       if (hasOverlayPatch) callbacks.overlay?.(patch);
       notify();
     }

@@ -8,6 +8,8 @@ export function buildMacPlayer() {
   if (process.platform !== 'darwin') return;
   const prefix = process.env.MPV_PREFIX || (existsSync('/opt/homebrew/include/mpv/client.h') ? '/opt/homebrew' : '/usr/local');
   if (!existsSync(path.join(prefix, 'lib/libmpv.dylib'))) throw new Error('libmpv is missing; set MPV_PREFIX to its installation prefix.');
+  // Remove the retired Lua adapter left by earlier source builds.
+  rmSync(path.join(appRoot, 'assets/host-controls.lua'), { force: true });
   const output = path.join(appRoot, 'assets/mac-native');
   const libraries = path.join(output, 'lib');
   rmSync(output, { recursive: true, force: true });
@@ -73,7 +75,6 @@ export function buildMacPlayer() {
     },
   }, null, 2) + '\n');
   run('/usr/bin/codesign', ['--force', '--sign', '-', binary]);
-  cpSync(path.join(appRoot, 'native/mac/host-controls.lua'), path.join(appRoot, 'assets/host-controls.lua'));
   console.log(`[native-player] Built ${process.arch} LumexPlayerHelper with ${seen.size} bundled libraries.`);
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) buildMacPlayer();

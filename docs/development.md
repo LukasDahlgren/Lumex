@@ -74,12 +74,12 @@ You can also pass `--trace-playback` when launching a development instance. Keep
 
 ### Default macOS playback
 
-macOS Electron launches now use the native libmpv window in Lumex's main process. The library and video share the same application identity and Dock icon. The existing Lua controls, resume history, JSON IPC observation, local/HTTP playback and playback card are reused. Windows and Linux retain their external-player route.
+macOS uses an out-of-process native libmpv helper with AppKit controls and a Vulkan/Metal video surface. Resume history, playback observation, local/HTTP playback and the playback card are preserved. Windows and Linux retain their external-player route.
 
-`npm run build` compiles the Node-API host and bundles its non-system libraries into unpacked `assets/mac-native/`; normal launches need neither Homebrew nor the mpv executable. Building requires Apple command-line tools, Node-API headers and libmpv headers/libraries (`MPV_PREFIX` and `NODE_INCLUDE_DIR` can override discovery). macOS packaging checks that the native module matches the requested architecture; Intel macOS builds are unsupported. Use native arm64 Node.js and dependencies on Apple Silicon.
+`npm run build` compiles the native helper and bundles its non-system libraries into unpacked `assets/mac-native/`; normal launches need neither Homebrew nor the mpv executable. Building requires Apple command-line tools and libmpv headers/libraries (`MPV_PREFIX` can override discovery). macOS packaging checks that the native helper matches the requested architecture; Intel macOS builds are unsupported. Use native arm64 Node.js and dependencies on Apple Silicon.
 
 Run `npm run test:mac-player` to exercise the real native host inside an isolated Electron process using the reusable local fixture. It checks rendered pixels, resume, pause, seek, restoring paused playback, local-to-HTTP core reuse, stale session IDs, progress persistence and closing playback without closing the library. It does not restart installed apps or scan Drive. Run `npm run test:player` and `npm run test:stream` for the surrounding regression coverage.
 
-The native render surface currently outputs SDR. HDR files are tone-mapped rather than output as native HDR/EDR, so this route skips prompts to enable display HDR. `LUMEX_EXTERNAL_PLAYER=1` explicitly selects the previous external mpv route when native HDR output or troubleshooting requires it. This is a startup override, not an automatic fallback that conceals a native-player failure.
+The native helper owns HDR output and its AppKit HUD. macOS no longer supports external mpv, Electron overlay, or Lua control overrides; a native-player startup failure is reported directly.
 
 The native Mac player enters fullscreen when each movie loads, including when reusing the core for another title. Exiting fullscreen restores a centered 16:9 window fitted within 75% of the current display’s usable width and height; moving the window to another display recalculates that size. The native integration test checks fullscreen startup, restored bounds and fullscreen on title changes.
