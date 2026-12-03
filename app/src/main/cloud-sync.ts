@@ -104,9 +104,11 @@ export function savePlaybackProgress(relPath: string, sessionId: string, positio
   const old = progress[relPath];
   const duration = durationSec && Number.isFinite(durationSec) && durationSec > 0 ? durationSec : old?.durationSec;
   const watched = Boolean(old?.watched || ended || (duration && positionSec / duration >= 0.95));
-  const payload = { path: relPath, sessionId, positionSec, durationSec: duration ?? null, watched, device: os.hostname(), updatedAt: new Date().toISOString() };
+  const resumePosition = ended ? 0 : positionSec;
+  const payload = { path: relPath, sessionId, positionSec: resumePosition, durationSec: duration ?? null, watched, device: os.hostname(), updatedAt: new Date().toISOString(),
+    ...(ended ? { historyPositionSec: positionSec } : {}) };
   queueSync("/api/progress", payload);
-  progress[relPath] = { ...old, positionSec, durationSec: duration, watched, playCount: old?.playCount || 1 };
+  progress[relPath] = { ...old, positionSec: resumePosition, durationSec: duration, watched, playCount: old?.playCount || 1 };
   const item = history.find((entry) => entry.id === sessionId);
   if (item) { item.positionSec = positionSec; item.durationSec = duration; }
   saveHistory();
@@ -130,7 +132,7 @@ export function resetMovieProgress(relPath: string): MovieProgress {
   const old = progress[relPath];
   queueSync("/api/progress/reset", { path: relPath, updatedAt: new Date().toISOString(), device: os.hostname() });
   latestSessions.delete(relPath);
-  progress[relPath] = { ...old, positionSec: 0, watched: false, playCount: old?.playCount || 0 };
+  progress[relPath] = { ...old, positionSec: 0, watched: Boolean(old?.watched), playCount: old?.playCount || 0 };
   saveHistory();
   notify?.();
   return { ...progress[relPath] };

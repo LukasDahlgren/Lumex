@@ -45,6 +45,7 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 - Reuse `.btn`, `.btn-icon`, existing fields, badges, panels, and modal patterns. Primary actions use the light neutral accent with dark text; secondary controls use dark surfaces and subtle borders.
 - Use the established small SVG line icons with `currentColor`, consistent stroke widths, and rounded caps where applicable. Give icon-only buttons accessible names.
 - Distinguish hover, active, selected, disabled, loading, and error states. Preserve visible keyboard focus; the standard button focus treatment is a 2px accent outline with a 2px offset.
+- Show the Watched indicator alongside the Resume timestamp when a rewatch is in progress.
 - Keep transitions short and subtle. Honor reduced-motion preferences when adding animation.
 - Use color alongside text or icons to convey status. Keep progress and errors understandable, and avoid using muted text for essential actions.
 - Preserve keyboard access, semantic controls, dialog labels, and status announcements. Hidden scrollbars must not prevent scrolling or access to content.

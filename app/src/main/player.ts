@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { getProgress, recordPlayback, savePlaybackProgress } from "./cloud-sync";
+import { getResumePosition } from "./resume-position";
 import { readPlaybackVolume, savePlaybackVolume } from "./playback-volume";
 import { observePlayback } from "./playback-ipc";
 import { sendMpvCommand } from "./mpv-command";
@@ -298,8 +299,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     if (process.env.LUMEX_STRICT_LOCAL_STREAMS === "1" && path.isAbsolute(url)) {
       await validateLocalPlaybackStreams(url);
     }
-    const previous = relPath ? getProgress(relPath) : null;
-    const start = startOverride ?? (previous && !previous.watched && previous.positionSec > 5 ? previous.positionSec : 0);
+    const start = startOverride ?? (relPath ? getResumePosition(getProgress(relPath)) : 0);
     const supportsIpc = windows || !path.basename(mpvBin).toLowerCase().includes("iina");
     const nextScope = resolveSandboxScope(url);
     const current = [...activePlayers].find(isAlive);

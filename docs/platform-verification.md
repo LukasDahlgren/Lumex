@@ -6,15 +6,23 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 
 | Check | Windows x64 | macOS arm64 |
 | --- | --- | --- |
-| Automated build, streaming, and native media tests | Passed with the test fixes below. Build and streaming passed in the supplied run (10 streaming tests, no skips). Windows sandbox rerun passed all 6 checks. The combined native media and upload/recovery rerun passed 31 checks with 8 macOS skips. | Pending against this baseline. |
-| Packaged cold start and local fixture | Pending | Pending |
-| Real Drive playback and repeated seeks | Pending | Pending |
+| Automated build, streaming, and native media tests | Passed with the test fixes below. Build and streaming passed in the supplied run (10 streaming tests, no skips). Windows sandbox rerun passed all 6 checks. The combined native media and upload/recovery rerun passed 31 checks with 8 macOS skips. | Passed in the supplied Lumex 2.0.2 run. Streaming passed 11 checks with no skips. The combined native media and upload/recovery run passed 33 checks with 5 Windows-only skips and the opt-in VideoToolbox skip. The app build and native player smoke passed with the arm64 helper. The transcript does not identify the commit SHA or macOS version. |
+| Packaged cold start and local fixture | Passed on Windows 11 Pro build 26300 on 2026-12-03. The freshly built `app/release/win-unpacked/Lumex.exe` opened a visible library window, and the user confirmed the library stayed open after closing local fixture playback. | Passed in the user-reported Mac smoke on 2026-12-03. Keep Local playback worked. Seeker thumbnails were absent, consistent with the native Mac player difference below. |
+| Real Drive playback, seeking, and resume | User reported playback and seeking worked. Reopening failed to resume. See the fix and retest below. | User reported playback and seeking worked in `npm run dev`. Reopening failed to resume. Seeker thumbnails were absent, consistent with the native Mac player difference below. |
 
 ### Windows test follow-up (2026-12-03)
 
 The original Windows run failed two test cases. The compressed MKV fixture used MJPEG, which the remux allowlist rejects before the output limit is reached. The upload fixture now renames the open original before replacing it and stubs background sprite generation, which could hold the test files open on Windows. The revised tests pass individually on Windows 11 Pro build 26300 with Node 24.14.1 and FFmpeg 9.1. The checks still cover file and pipe remux limits, staging cleanup, and preserving the replacement through a move.
 
 On macOS arm64, rerun `node --test --test-name-pattern="local upload TOCTOU" tests/rclone-rc-auth.cjs` from `app/` after building TypeScript. Confirm both copy and move read the original opened file and leave the replacement in place. The compressed-MKV test remains Windows-only.
+
+The Windows source updater also built an NSIS installer and relaunched Lumex from its per-user install location on 2026-12-03. The user confirmed normal playback in the updated app. The published in-app update check remains pending.
+
+### Resume regression (2026-12-03)
+
+Lumex 2.0.2 could save a position during a rewatch while the Watched flag suppressed the Resume prompt. Resume eligibility now uses the saved position and duration. Desktop and server updates preserve Watched during a rewatch and when resetting a timestamp. Playback can set Watched at 95% or EOF. Use **Mark as not watched** to clear it explicitly. Windows 11 Pro build 26300 passed the streaming, cloud-sync client, IPC, and Electron library checks. The PostgreSQL-backed cases require a disposable test database, so those cases were skipped locally.
+
+With the updated sync server, open a Drive movie marked Watched in `npm run dev` on Windows and macOS arm64. Seek more than five seconds in and below 95% of the duration, then close playback. Confirm the library still shows Watched, the Resume prompt offers the new timestamp, and choosing Resume starts there. Also confirm that resetting the timestamp leaves Watched set. These manual checks remain pending on both platforms.
 
 | Change | Windows | macOS | Pending check |
 | --- | --- | --- | --- |

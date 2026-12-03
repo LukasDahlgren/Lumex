@@ -830,18 +830,27 @@ function getActiveUrl() {
   return ($("urlFieldBox").classList.contains("has-chip") ? pendingUrl : $("urlInput").value).trim();
 }
 
+function resumePosition(progress) {
+  if (!progress || !Number.isFinite(progress.positionSec) || progress.positionSec <= 5) return 0;
+  const { positionSec, durationSec } = progress;
+  if (durationSec && positionSec / durationSec >= 0.95) return 0;
+  return positionSec;
+}
+
 function hasResumeTimestamp(movie) {
-  const progress = movie?.progress;
-  return Boolean(progress && !progress.watched && progress.positionSec > 5 && progress.lastPlayedAt);
+  return resumePosition(movie?.progress) > 0;
 }
 
 function playbackLabel(movie) {
   const progress = movie.progress;
+  const resume = resumePosition(progress);
+  if (resume) {
+    const minutes = Math.floor(resume / 60);
+    const seconds = Math.floor(resume % 60).toString().padStart(2, "0");
+    return `Resume ${minutes}:${seconds}`;
+  }
   if (progress?.watched) return "Watched";
-  if (!progress?.lastPlayedAt) return "";
-  const minutes = Math.floor(progress.positionSec / 60);
-  const seconds = Math.floor(progress.positionSec % 60).toString().padStart(2, "0");
-  return progress.positionSec > 5 ? `Resume ${minutes}:${seconds}` : `Played ${formatDate(progress.lastPlayedAt)}`;
+  return progress?.lastPlayedAt ? `Played ${formatDate(progress.lastPlayedAt)}` : "";
 }
 
 let movieContextMenu = null;
@@ -1242,6 +1251,7 @@ function renderMovies(opts = {}) {
             <div class="movie-specs">
               ${badges}
               <span class="movie-inline-stats">${dur ? `${dur} · ` : ""}${sizeText}</span>
+              ${m.progress?.watched && hasResumeTimestamp(m) ? '<span class="badge">Watched</span>' : ""}
               ${playbackLabel(m) ? `<span class="badge">${escapeHtml(playbackLabel(m))}</span>` : ""}
               ${hasResumeTimestamp(m) ? `<button class="badge-reset-btn" type="button" data-action="reset-progress" data-idx="${idx}" title="Reset resume timestamp" aria-label="Reset resume timestamp">${ICONS.reset}<span>Reset</span></button>` : ""}
               ${renderStorageIcon(m)}
@@ -4184,9 +4194,7 @@ async function shareMovieToTv(movie, btn = null) {
     pendingShareMovie = movie;
     const yearLabel = movie._parsed?.year ? ` (${movie._parsed.year})` : "";
     if (dlnaShareMovieTitle) dlnaShareMovieTitle.textContent = `${displayTitle}${yearLabel}`;
-    const resumeSec = movie.progress && !movie.progress.watched && movie.progress.positionSec > 5
-      ? Math.floor(movie.progress.positionSec)
-      : 0;
+    const resumeSec = Math.floor(resumePosition(movie.progress));
     if (dlnaShareMovieBadge) {
       if (isMovieCleaned(movie)) {
         dlnaShareMovieBadge.textContent = "Cleaned";
@@ -4289,8 +4297,7 @@ if (dlnaShareDialog && dlnaShareForm) {
     const startMode = getSelectedRadioValue(dlnaShareForm, "dlnaShareStartMode", "beginning");
     let startAtSeconds = 0;
     if (startMode === "resume") {
-      const pos = movie.progress && !movie.progress.watched ? Math.floor(movie.progress.positionSec) : 0;
-      startAtSeconds = pos > 5 ? pos : 0;
+      startAtSeconds = Math.floor(resumePosition(movie.progress));
     } else if (startMode === "custom") {
       const parsedStart = parseDlnaStartTimeInput(dlnaShareStartTimeInput?.value ?? "");
       if (parsedStart === null) {

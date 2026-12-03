@@ -22,6 +22,7 @@ let testDlnaSettings = { name: "Fixture TV", deepCleanedOnly: false };
 let testCacheLimit = process.platform === "darwin" ? 0 : 10;
 let copiedText = "";
 let playbackRequests = 0;
+let watchedFixturePosition = 0;
 const cleanRequests = [];
 const methods = {
   getLibrary: () => ({ files: movies, hasMpv: true, syncedAt: "2026-11-29T00:00:00Z" }),
@@ -44,7 +45,7 @@ const methods = {
   },
   setMovieWatched: (moviePath, watched) => {
     const movie = movies.find((movie) => movie.path === moviePath);
-    movie.progress = { positionSec: 0, playCount: 0, watched };
+    movie.progress = { positionSec: watchedFixturePosition, durationSec: 1000, playCount: 0, watched };
     return { ok: true, progress: movie.progress };
   },
   getCloudState: () => ({ folders, preferences: {}, sync: { enabled: true, connected: true, pending: 0 } }),
@@ -236,6 +237,7 @@ app.whenReady().then(async () => {
 
     await click('[data-filter="unwatched"]');
     await context();
+    watchedFixturePosition = 120;
     await click('[data-context-action="watched"]');
     await until("document.querySelectorAll('.movie-card').length === 1");
     await key("Escape");
@@ -244,6 +246,7 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 1);
     await click("#viewListBtn");
     assert.match(await run("document.querySelector('.movie-row').textContent"), /Watched/);
+    assert.match(await run("document.querySelector('.movie-row').textContent"), /Resume 2:00/);
     await context(".movie-row");
     await click('[data-context-action="watched"]');
     await until("document.querySelectorAll('.movie-row').length === 0");

@@ -1004,12 +1004,12 @@ def update_progress(payload: dict[str, Any]):
                 ON CONFLICT (path) DO UPDATE SET
                     position_sec = EXCLUDED.position_sec,
                     duration_sec = COALESCE(EXCLUDED.duration_sec, movie_progress.duration_sec),
-                    watched = COALESCE(%s, movie_progress.watched),
+                    watched = movie_progress.watched OR EXCLUDED.watched,
                     device = CASE WHEN EXCLUDED.device <> '' THEN EXCLUDED.device ELSE movie_progress.device END,
                     updated_at = NOW()
                 RETURNING path, position_sec, duration_sec, watched, play_count, last_played_at, device
                 """,
-                (rel, pos, dur, watched, device, watched),
+                (rel, pos, dur, watched, device),
             )
             prow = cur.fetchone()
 
@@ -1111,7 +1111,6 @@ def _sync_play(payload):
                  play_count = movie_progress.play_count + 1,
                  last_played_at = GREATEST(movie_progress.last_played_at, EXCLUDED.last_played_at),
                  position_sec = CASE WHEN EXCLUDED.event_at >= movie_progress.event_at THEN EXCLUDED.position_sec ELSE movie_progress.position_sec END,
-                 watched = CASE WHEN EXCLUDED.event_at >= movie_progress.event_at THEN FALSE ELSE movie_progress.watched END,
                  device = CASE WHEN EXCLUDED.event_at >= movie_progress.event_at THEN EXCLUDED.device ELSE movie_progress.device END,
                  session_id = CASE WHEN EXCLUDED.event_at >= movie_progress.event_at THEN EXCLUDED.session_id ELSE movie_progress.session_id END,
                  event_at = GREATEST(movie_progress.event_at, EXCLUDED.event_at), updated_at = NOW()""",
@@ -1124,15 +1123,16 @@ def _sync_progress(payload):
     event = _event_time(payload.get("updatedAt"))
     session = str(uuid.UUID(str(payload.get("sessionId"))))
     pos = max(0, float(payload.get("positionSec") or 0))
+    history_pos = max(0, float(payload.get("historyPositionSec", pos)))
     duration = payload.get("durationSec")
     with db_connection() as conn:
         conn.execute(
             """UPDATE movie_progress SET position_sec = %s, duration_sec = COALESCE(%s, duration_sec),
-               watched = %s, device = %s, event_at = %s, updated_at = NOW()
+               watched = watched OR %s, device = %s, event_at = %s, updated_at = NOW()
                WHERE path = %s AND session_id = %s AND event_at <= %s""",
             (pos, duration, bool(payload.get("watched")), payload.get("device"), event, rel, session, event),
         )
-        conn.execute("UPDATE watch_history SET position_sec = %s, duration_sec = COALESCE(%s, duration_sec) WHERE session_id = %s", (pos, duration, session))
+        conn.execute("UPDATE watch_history SET position_sec = %s, duration_sec = COALESCE(%s, duration_sec) WHERE session_id = %s", (history_pos, duration, session))
 
 
 def _sync_watched(payload):
@@ -1163,7 +1163,7 @@ def _sync_reset_progress(payload):
         conn.execute(
             """INSERT INTO movie_progress (path, position_sec, watched, device, event_at)
                VALUES (%s, 0, FALSE, %s, %s)
-               ON CONFLICT (path) DO UPDATE SET position_sec = 0, watched = FALSE,
+               ON CONFLICT (path) DO UPDATE SET position_sec = 0,
                  session_id = NULL, device = EXCLUDED.device, event_at = EXCLUDED.event_at, updated_at = NOW()
                WHERE movie_progress.event_at <= EXCLUDED.event_at""",
             (rel, payload.get("device"), event),

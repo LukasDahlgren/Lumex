@@ -106,6 +106,8 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   let allowPlayback = false;
   let safeMedia = true;
   let onPlayerLoaded;
+  let progress = null;
+  let startPosition;
   let destroyed = false;
   const playbackWindow = { ...window, isDestroyed: () => destroyed, minimize: () => events.push("minimize") };
   const item = { Path: "Film.mkv", Name: "Film.mkv", Size: 100, ModTime: "v1" };
@@ -120,7 +122,13 @@ test("Drive playback checks HDR before starting a stream or player and respects 
     } },
     "./playback-trace": { tracePlayback: () => {} },
     "./drive-request-trace": { traceDrivePlayConfirmed: () => {} },
-    "./cloud-sync": { getProgress: () => null },
+    "./cloud-sync": { getProgress: () => progress },
+    "./resume-position": require(path.join(distRoot, "main/resume-position.js")),
+    "./hdr-prompt": { showHdrPrompt: async (_window, options) => {
+      events.push("resume");
+      assert.match(options.detail, /0:02:00/);
+      return 0;
+    } },
     electron: { ipcMain: { handle: (name, handler) => handlers.set(name, handler) } },
     "./config": { getResolvedBins: () => ({ mpv: "fixture-player" }) },
     "./store": { getLibrarySnapshot: () => ({ files: [item] }), getLocalLibraryEntry: () => null, upsertLibraryItem: () => item, getOverride: () => null },
@@ -139,7 +147,13 @@ test("Drive playback checks HDR before starting a stream or player and respects 
     "./hdr": { prepareHdrPlayback: async (name, meta) => {
       events.push("hdr"); assert.equal(name, item.Name); assert.equal(meta.hdr, "HDR10"); return allowPlayback;
     } },
-    "./player": { launchPlayer: async (_url, _path, title, onLoaded) => { assert.equal(title, "Film"); onPlayerLoaded = onLoaded; events.push("player"); return { ok: true }; } },
+    "./player": { launchPlayer: async (_url, _path, title, onLoaded, start) => {
+      assert.equal(title, "Film");
+      onPlayerLoaded = onLoaded;
+      startPosition = start;
+      events.push("player");
+      return { ok: true };
+    } },
   };
   const filename = path.join(distRoot, "main/ipc.js");
   const instance = new Module(filename, module);
@@ -161,6 +175,11 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   assert.match(blocked.error, /File blocked/);
   assert.deepEqual(events, ["hdr", "stream", "header"], "invalid files never reach the player");
   assert.equal(onPlayerLoaded, undefined, "Lumex stays open when mpv loads");
+  events.length = 0; safeMedia = true;
+  progress = { positionSec: 120, durationSec: 1000, watched: true };
+  assert.equal((await play({ sender: { send: () => {} } }, item.Path)).ok, true);
+  assert.deepEqual(events, ["resume", "hdr", "stream", "header", "player"]);
+  assert.equal(startPosition, 120);
 });
 
 function macFixture({ version = "24.0.0", failOpen = false, display = null } = {}) {

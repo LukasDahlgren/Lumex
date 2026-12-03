@@ -296,6 +296,41 @@ test("manual watched choices persist without inventing playback and resist curre
   assert.equal(cloud.getProgress("Manual.mkv").watched, false);
 });
 
+test("rewatching a completed movie keeps Watched and saves a resumable position", (t) => {
+  const root = fixture(t);
+  require(path.join(dist, "main/config")).getDataDir = () => root;
+  const events = require(path.join(dist, "main/sync-events"));
+  const cloud = require(path.join(dist, "main/cloud-sync"));
+  const { getResumePosition } = require(path.join(dist, "main/resume-position"));
+  const sent = [];
+  events.setSyncSink((endpoint, payload) => sent.push({ endpoint, payload }));
+  t.after(() => events.setSyncSink(null));
+
+  const movie = "Rewatch.mkv";
+  const first = cloud.recordPlayback(movie, "Rewatch");
+  cloud.savePlaybackProgress(movie, first, 950, 1000);
+  assert.equal(cloud.getProgress(movie).watched, true);
+  assert.equal(getResumePosition(cloud.getProgress(movie)), 0);
+
+  const second = cloud.recordPlayback(movie, "Rewatch");
+  assert.equal(cloud.getProgress(movie).watched, true);
+  cloud.savePlaybackProgress(movie, second, 120, 1000);
+  cloud.savePlaybackProgress(movie, first, 1000, 1000, true);
+
+  const saved = JSON.parse(fs.readFileSync(path.join(root, "watch-history.json"), "utf8")).progress[movie];
+  assert.equal(saved.positionSec, 120);
+  assert.equal(saved.watched, true);
+  assert.equal(getResumePosition(saved), 120);
+  assert.equal(saved.playCount, 2);
+  assert.equal(sent.at(-1).endpoint, "/api/progress");
+  assert.equal(sent.at(-1).payload.watched, true);
+
+  cloud.savePlaybackProgress(movie, second, 900, 1000, true);
+  assert.equal(getResumePosition(cloud.getProgress(movie)), 0);
+  assert.equal(cloud.getHistory().find((item) => item.id === second).positionSec, 900);
+  assert.equal(sent.at(-1).payload.historyPositionSec, 900);
+});
+
 test("resetMovieProgress clears saved timestamp, resists active session, and queues sync", (t) => {
   const root = fixture(t);
   require(path.join(dist, "main/config")).getDataDir = () => root;
@@ -305,13 +340,14 @@ test("resetMovieProgress clears saved timestamp, resists active session, and que
   events.setSyncSink((endpoint, payload) => sent.push({ endpoint, payload }));
   t.after(() => events.setSyncSink(null));
 
+  cloud.setMovieWatched("Resume.mkv", true);
   const session = cloud.recordPlayback("Resume.mkv", "Resume Movie");
   cloud.savePlaybackProgress("Resume.mkv", session, 11, 1000);
   assert.equal(cloud.getProgress("Resume.mkv").positionSec, 11);
 
   const reset = cloud.resetMovieProgress("Resume.mkv");
   assert.equal(reset.positionSec, 0);
-  assert.equal(reset.watched, false);
+  assert.equal(reset.watched, true);
   assert.equal(reset.playCount, 1);
   assert.ok(reset.lastPlayedAt);
   assert.equal(sent.at(-1).endpoint, "/api/progress/reset");

@@ -82,6 +82,7 @@ import {
   searchPosters,
 } from "./media";
 import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback } from "./player";
+import { getResumePosition } from "./resume-position";
 import { usesNativeMacPlayer } from "./native-mac-player";
 import { prepareHdrPlayback } from "./hdr";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, resetMovieProgress, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
@@ -1327,14 +1328,14 @@ export function registerIpcHandlers(
 }
 
 async function choosePlaybackStart(window: import("electron").BrowserWindow | null, relPath: string, title: string): Promise<number | null> {
-  const previous = getProgress(relPath);
-  if (!previous || previous.watched || previous.positionSec <= 5) return 0;
-  const seconds = Math.floor(previous.positionSec);
+  const resume = getResumePosition(getProgress(relPath));
+  if (!resume) return 0;
+  const seconds = Math.floor(resume);
   const timestamp = `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
   const choice = await showHdrPrompt(window, {
     type: "info", title: "Resume movie", message: "Continue watching?",
     detail: `${title}\nResume from ${timestamp}, or start from the beginning.`,
     format: "CONTINUE WATCHING", buttons: ["Resume", "Start from beginning", "Cancel"], defaultId: 0, cancelId: 2,
   });
-  return choice === 0 ? previous.positionSec : choice === 1 ? 0 : null;
+  return choice === 0 ? resume : choice === 1 ? 0 : null;
 }

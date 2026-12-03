@@ -402,6 +402,32 @@ class SyncTests(unittest.TestCase):
         self.assertFalse(state["progress"]["Movie.mkv"]["watched"])
         self.assertEqual(len(state["history"]), 1)
 
+    def test_rewatch_and_resume_reset_preserve_watched(self):
+        self.seed()
+        now = datetime.now(timezone.utc)
+        movie = "Movie.mkv"
+        session = str(uuid.uuid4())
+        state = self.exchange(
+            self.op("/api/progress/watched", {"path": movie, "watched": True, "updatedAt": now.isoformat()}),
+            self.op("/api/history/play", {"path": movie, "sessionId": session,
+                "playedAt": (now + timedelta(seconds=1)).isoformat()}),
+        )["state"]
+        self.assertTrue(state["progress"][movie]["watched"])
+        state = self.exchange(self.op("/api/progress", {"path": movie, "sessionId": session,
+            "positionSec": 120, "durationSec": 1000, "watched": False,
+            "updatedAt": (now + timedelta(seconds=2)).isoformat()}))["state"]
+        self.assertTrue(state["progress"][movie]["watched"])
+        self.assertEqual(state["progress"][movie]["positionSec"], 120)
+        state = self.exchange(self.op("/api/progress", {"path": movie, "sessionId": session,
+            "positionSec": 0, "historyPositionSec": 1000, "watched": True,
+            "updatedAt": (now + timedelta(seconds=3)).isoformat()}))["state"]
+        self.assertEqual(state["progress"][movie]["positionSec"], 0)
+        self.assertEqual(state["history"][0]["positionSec"], 1000)
+        state = self.exchange(self.op("/api/progress/reset", {"path": movie,
+            "updatedAt": (now + timedelta(seconds=4)).isoformat()}))["state"]
+        self.assertTrue(state["progress"][movie]["watched"])
+        self.assertEqual(state["progress"][movie]["positionSec"], 0)
+
     def test_old_session_cannot_overwrite_newer_device_resume_position(self):
         self.seed()
         now = datetime.now(timezone.utc)

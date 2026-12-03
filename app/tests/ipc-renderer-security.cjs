@@ -111,6 +111,7 @@ function createIpcFixture({ getMainWindow } = {}) {
     },
     "./playback-trace": { tracePlayback: () => {} },
     "./hdr-prompt": { showHdrPrompt: async () => 0 },
+    "./resume-position": { getResumePosition: () => 0 },
     "./hdr": { prepareHdrPlayback: async () => true },
     "./native-mac-player": { usesNativeMacPlayer: () => false },
     "./player": {
