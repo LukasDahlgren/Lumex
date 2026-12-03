@@ -53,6 +53,7 @@ const DEFAULT_DLNA_SETTINGS: DlnaSettings = {
   name: "Lumex",
   requireApproval: true,
   cleanedOnly: false,
+  deepCleanedOnly: false,
   selectedOnly: false,
   selectedPaths: [],
   idleTimeoutMinutes: 30,
@@ -988,6 +989,7 @@ export function loadDlnaSettings(): void {
     name: sanitizeDlnaName(raw.name),
     requireApproval: typeof raw.requireApproval === "boolean" ? raw.requireApproval : DEFAULT_DLNA_SETTINGS.requireApproval,
     cleanedOnly: typeof raw.cleanedOnly === "boolean" ? raw.cleanedOnly : DEFAULT_DLNA_SETTINGS.cleanedOnly,
+    deepCleanedOnly: typeof raw.deepCleanedOnly === "boolean" ? raw.deepCleanedOnly : DEFAULT_DLNA_SETTINGS.deepCleanedOnly,
     selectedOnly: typeof raw.selectedOnly === "boolean" ? raw.selectedOnly : DEFAULT_DLNA_SETTINGS.selectedOnly,
     selectedPaths: sanitizeSelectedPaths(raw.selectedPaths),
     idleTimeoutMinutes: sanitizeIdleTimeoutMinutes(raw.idleTimeoutMinutes),
@@ -1018,6 +1020,9 @@ export function updateDlnaSettings(patch: Partial<DlnaSettings>): DlnaSettings {
     }
     if ("requireApproval" in patch && typeof patch.requireApproval === "boolean") {
       dlnaSettings.requireApproval = patch.requireApproval;
+    }
+    if ("deepCleanedOnly" in patch && typeof patch.deepCleanedOnly === "boolean") {
+      dlnaSettings.deepCleanedOnly = patch.deepCleanedOnly;
     }
     if ("cleanedOnly" in patch && typeof patch.cleanedOnly === "boolean") {
       dlnaSettings.cleanedOnly = patch.cleanedOnly;
@@ -1055,13 +1060,13 @@ export function updateDlnaSettings(patch: Partial<DlnaSettings>): DlnaSettings {
 }
 
 /** Return Drive movie relative paths whose current MediaMeta is marked sanitized. */
-export function getSanitizedDrivePaths(): string[] {
+export function getSanitizedDrivePaths(deepCleanedOnly = false): string[] {
   const out: string[] = [];
   for (const item of libraryCache.files) {
     if (!item.Path || item.Path.startsWith("@local/")) continue;
     const cacheKey = `${item.Path}|${item.Size}|${item.ModTime}`;
     const meta = metaCache[cacheKey];
-    if (meta?.sanitized && typeof meta.sanitized.cleanedAt === "string") {
+    if (meta?.sanitized && typeof meta.sanitized.cleanedAt === "string" && (!deepCleanedOnly || meta.sanitized.mode === "reencode")) {
       out.push(item.Path);
     }
   }

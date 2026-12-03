@@ -3574,6 +3574,7 @@ const playbackCacheLimitSelect = $("playbackCacheLimitSelect");
 let playbackCacheLimitGiB = null;
 const dlnaNameInput = $("dlnaNameInput");
 const dlnaRequireApprovalCheck = $("dlnaRequireApprovalCheck");
+const dlnaDeepCleanedOnlyCheck = $("dlnaDeepCleanedOnlyCheck");
 const dlnaCleanedOnlyCheck = $("dlnaCleanedOnlyCheck");
 const dlnaSelectedOnlyCheck = $("dlnaSelectedOnlyCheck");
 const dlnaSelectedSection = $("dlnaSelectedSection");
@@ -3603,6 +3604,7 @@ let dlnaSettings = {
   name: dlnaName,
   requireApproval: true,
   cleanedOnly: false,
+  deepCleanedOnly: false,
   selectedOnly: false,
   selectedPaths: [],
   idleTimeoutMinutes: 30,
@@ -3710,6 +3712,7 @@ function normalizeDlnaSettings(raw) {
     name,
     requireApproval: raw?.requireApproval !== false,
     cleanedOnly: Boolean(raw?.cleanedOnly),
+    deepCleanedOnly: Boolean(raw?.deepCleanedOnly),
     selectedOnly: Boolean(raw?.selectedOnly),
     selectedPaths: Array.isArray(raw?.selectedPaths) ? raw.selectedPaths.filter((p) => typeof p === "string") : [],
     idleTimeoutMinutes: Number.isFinite(idle) && idle >= 0 ? idle : 30,
@@ -3921,8 +3924,8 @@ function renderDlnaState(state = dlnaState) {
     if (state.lanIp && state.port) parts.push(`${state.lanIp}:${state.port}`);
     if (state.mode === "single-movie") {
       parts.push(`Single movie: ${state.singleMovieTitle || state.singleMoviePath || ""}`);
-    } else if (state.mode === "cleaned-only") {
-      parts.push("Cleaned only");
+    } else if (["cleaned-only", "deep-cleaned-only"].includes(state.mode)) {
+      parts.push(state.mode === "deep-cleaned-only" ? "Deep Cleaned only" : "Cleaned only");
     }
     if (pendingCount > 0) {
       parts.push(`${pendingCount} pending ${pendingCount === 1 ? "device" : "devices"}`);
@@ -3937,8 +3940,8 @@ function renderDlnaState(state = dlnaState) {
       const pillParts = [];
       if (state.mode === "single-movie") {
         pillParts.push(`Single movie: ${state.singleMovieTitle || state.singleMoviePath || ""}`);
-      } else if (state.mode === "cleaned-only") {
-        pillParts.push("Cleaned only");
+      } else if (["cleaned-only", "deep-cleaned-only"].includes(state.mode)) {
+        pillParts.push(state.mode === "deep-cleaned-only" ? "Deep Cleaned only" : "Cleaned only");
       } else if (state.lanIp && state.port) {
         pillParts.push(`${state.lanIp}:${state.port}`);
       }
@@ -4380,6 +4383,7 @@ if (settingsDialog) {
     dlnaNameInput.setCustomValidity("");
     if (dlnaRequireApprovalCheck) dlnaRequireApprovalCheck.checked = settings.requireApproval !== false;
     if (dlnaCleanedOnlyCheck) dlnaCleanedOnlyCheck.checked = Boolean(settings.cleanedOnly);
+    if (dlnaDeepCleanedOnlyCheck) dlnaDeepCleanedOnlyCheck.checked = Boolean(settings.deepCleanedOnly);
     if (dlnaSelectedOnlyCheck) dlnaSelectedOnlyCheck.checked = Boolean(settings.selectedOnly);
     draftSelectedPaths = new Set(Array.isArray(settings.selectedPaths) ? settings.selectedPaths : []);
     renderDlnaPickedMoviesList();
@@ -4491,6 +4495,7 @@ if (settingsDialog) {
       name,
       requireApproval: dlnaRequireApprovalCheck ? dlnaRequireApprovalCheck.checked : true,
       cleanedOnly: dlnaCleanedOnlyCheck ? dlnaCleanedOnlyCheck.checked : false,
+      deepCleanedOnly: dlnaDeepCleanedOnlyCheck ? dlnaDeepCleanedOnlyCheck.checked : false,
       selectedOnly: dlnaSelectedOnlyCheck ? dlnaSelectedOnlyCheck.checked : false,
       selectedPaths: Array.from(draftSelectedPaths),
       idleTimeoutMinutes: dlnaIdleTimeoutSelect ? Number(dlnaIdleTimeoutSelect.value) : 30,
@@ -4565,6 +4570,7 @@ if (dlnaBtn && lumex.getDlnaState) {
         await lumex.setDlnaRunning(true, {
           name: dlnaSettings.name,
           cleanedOnly: Boolean(dlnaSettings.cleanedOnly),
+          deepCleanedOnly: Boolean(dlnaSettings.deepCleanedOnly),
           selectedOnly: Boolean(dlnaSettings.selectedOnly),
           selectedPaths: dlnaSettings.selectedPaths,
           idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,

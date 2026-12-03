@@ -398,7 +398,7 @@ export interface ActivePlayback {
 
 export type PlaybackAction = "toggle-pause" | "stop" | "seek" | "focus";
 
-export type DlnaShareMode = "all" | "cleaned-only" | "selected" | "single-movie";
+export type DlnaShareMode = "all" | "deep-cleaned-only" | "cleaned-only" | "selected" | "single-movie";
 export type DlnaStopReason = "user" | "idle" | "network-changed" | "error";
 export type DlnaDeviceDecision = "allow-once" | "remember" | "block" | "remove";
 
@@ -427,6 +427,7 @@ export interface DlnaSettings {
   name: string;
   requireApproval: boolean;
   cleanedOnly: boolean;
+  deepCleanedOnly: boolean;
   selectedOnly?: boolean;
   selectedPaths?: string[];
   idleTimeoutMinutes: number;
@@ -441,6 +442,7 @@ export interface DlnaSettings {
 export interface DlnaStartOptions {
   name?: string;
   cleanedOnly?: boolean;
+  deepCleanedOnly?: boolean;
   selectedOnly?: boolean;
   selectedPaths?: string[];
   singleMoviePath?: string;

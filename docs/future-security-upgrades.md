@@ -20,12 +20,10 @@ All items below assume no unknown zero-day vulnerabilities in upstream dependenc
 - Deep Clean uses the existing sandboxed encode and software retry, then verifies and publishes the staged replacement through the existing recovery journal. Successful publication records `sanitized.mode = "reencode"`.
 
 ### 3. DLNA "Deep Cleaned Only" Mode
-- **Files:** `app/src/shared/types.ts`, `app/src/main/store.ts`, `app/src/main/dlna.ts`, `app/src/renderer/app.js`, `app/src/renderer/index.html`
-- **Current gap:**
-  - TV Sharing's `cleanedOnly` restriction allows any movie with `meta.sanitized.cleanedAt` (both `mode: "remux"` and `mode: "reencode"`). Because smart TVs lack Lumex's desktop sandbox, users who want TVs to receive only fully re-encoded bitstreams cannot enforce that policy.
-- **Upgrade:**
-  - Extend `cleanedOnly` (or add a `deepCleanedOnly` setting) so TV Sharing can optionally restrict playback to movies with `sanitized.mode === "reencode"`, enforced across library sharing, selected-movie sharing, and single-movie sharing.
-  - Consider bumping `sanitized.version` (e.g., `version: 2`) when policy requirements tighten, so older pre-allowlist remuxes can be distinguished if desired.
+- **Implemented.** TV Sharing Settings offers **Deep Cleaned only**, persisted locally and enforced alongside library, picked-movie, and single-movie scopes.
+- Only current Drive metadata with a cleaning timestamp and `sanitized.mode === "reencode"` qualifies. Remuxed movies remain available under the existing cleaned-only option.
+- The stricter filter takes precedence when both options are enabled. Empty selections stop sharing with an explanation; per-start options cannot weaken the saved restriction.
+- See [platform verification](platform-verification.md) for verification status.
 
 ### 4. macOS Worker Memory & CPU-Rate Containment
 - **Files:** `app/src/main/remux-input.ts`, `app/src/main/sandbox.ts`, `app/src/main/media.ts`

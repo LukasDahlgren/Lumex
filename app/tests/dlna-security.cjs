@@ -390,6 +390,7 @@ test("Local DlnaSettings persistence is isolated from cloud sync and tracks sani
   const defaults = store.getDlnaSettings();
   assert.equal(defaults.requireApproval, true);
   assert.equal(defaults.cleanedOnly, false);
+  assert.equal(defaults.deepCleanedOnly, false);
   assert.equal(defaults.selectedOnly, false);
   assert.deepEqual(defaults.selectedPaths, []);
   assert.equal(defaults.idleTimeoutMinutes, 30);
@@ -401,6 +402,7 @@ test("Local DlnaSettings persistence is isolated from cloud sync and tracks sani
   const updated = store.updateDlnaSettings({
     name: "Living Room",
     idleTimeoutMinutes: 45,
+    deepCleanedOnly: true,
     cleanedOnly: true,
     selectedOnly: true,
     selectedPaths: ["Movies/Pick1.mkv", "../escape.mkv", "Movies/Pick1.mkv", "Movies/Pick2.mp4"],
@@ -414,6 +416,7 @@ test("Local DlnaSettings persistence is isolated from cloud sync and tracks sani
   assert.equal(updated.name, "Living Room");
   assert.equal(updated.idleTimeoutMinutes, 45);
   assert.equal(updated.cleanedOnly, true);
+  assert.equal(updated.deepCleanedOnly, true);
   assert.equal(updated.selectedOnly, true);
   assert.deepEqual(updated.selectedPaths, ["Movies/Pick1.mkv", "Movies/Pick2.mp4"]);
   assert.equal(updated.startAtSeconds, 125.5);
@@ -446,6 +449,7 @@ test("Local DlnaSettings persistence is isolated from cloud sync and tracks sani
   store.setMetaEntry(cacheKey, { sanitized }, true, false);
   assert.equal(store.lookupMetaCached(cacheKey), null, "A marker alone should still permit a metadata probe");
   assert.deepEqual(store.getSanitizedDrivePaths(), ["Movies/Clean.mkv"]);
+  assert.deepEqual(store.getSanitizedDrivePaths(true), []);
   store.setMetaEntry(cacheKey, { vcodec: "HEVC" }, true, false);
   assert.deepEqual(store.getSharedState().meta[cacheKey], { vcodec: "HEVC", sanitized });
   assert.deepEqual(store.getSanitizedDrivePaths(), ["Movies/Clean.mkv"]);
@@ -453,6 +457,9 @@ test("Local DlnaSettings persistence is isolated from cloud sync and tracks sani
     Path: "Movies/.lumex-ingest-45ac6a52-86ff-4c28-9ce3-de32b703f592.partial",
     Size: 100_000_000,
   }), null);
+  store.setMetaEntry(cacheKey, { sanitized: { ...sanitized, mode: "reencode" } }, true, false);
+  assert.deepEqual(store.getSanitizedDrivePaths(true), ["Movies/Clean.mkv"]);
+
 });
 
 test("selectPrivateLanAddress prefers physical LAN and excludes VPN/public interfaces", () => {
@@ -558,6 +565,7 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
   os.networkInterfaces = () => ({ en0: [{ address: "192.168.1.25", family: "IPv4", internal: false }] });
   store.getDlnaSettings = () => ({
     ...originals.settings(),
+    deepCleanedOnly: false,
     cleanedOnly: true,
     selectedOnly: true,
     selectedPaths: ["Picked/Clean.mkv", "Picked/Raw.mkv"],
@@ -573,6 +581,15 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
     store.getSanitizedDrivePaths = originals.cleanedPaths;
     fs.rmSync(temp, { recursive: true, force: true });
   });
+  const normalPaths = store.getSanitizedDrivePaths;
+  store.getSanitizedDrivePaths = (deep) => deep ? [] : normalPaths();
+  for (const scope of [{ selectedOnly: false }, { selectedPaths: ["Picked/Clean.mkv"] }, { singleMoviePath: "Picked/Clean.mkv" }]) {
+    dlna.startDlnaServer({ ...scope, deepCleanedOnly: true }, () => {});
+    assert.equal(dlna.getDlnaState().status, "stopped");
+    assert.match(dlna.getDlnaState().error, /No Deep Cleaned movies/);
+  }
+  assert.equal(spawns.length, 0);
+  store.getSanitizedDrivePaths = normalPaths;
   const opts = { cleanedOnly: false };
   dlna.startDlnaServer({ ...opts, singleMoviePath: "Picked/Raw.mkv" }, () => {});
   assert.equal(dlna.getDlnaState().status, "stopped");
@@ -600,6 +617,19 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(dlna.getDlnaState().mode, "single-movie");
   assert.deepEqual(listedMovies[1], ["Unpicked/Clean.mkv"]);
+  dlna.stopDlnaServer();
+  await new Promise((resolve) => setImmediate(resolve));
+  const normalSettings = store.getDlnaSettings;
+  store.getDlnaSettings = () => ({ ...normalSettings(), deepCleanedOnly: true });
+  store.getSanitizedDrivePaths = (deep) => deep ? ["Picked/Clean.mkv"] : normalPaths();
+  for (const scope of [{ selectedOnly: false }, {}, { singleMoviePath: "Picked/Clean.mkv" }]) {
+    dlna.startDlnaServer({ ...scope, deepCleanedOnly: false }, () => {});
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.deepEqual(listedMovies.at(-1), ["Picked/Clean.mkv"]);
+    dlna.stopDlnaServer();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
 });
 
 test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and build NVENC/AC3 args", async () => {

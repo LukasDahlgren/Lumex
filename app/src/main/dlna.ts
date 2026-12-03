@@ -334,6 +334,7 @@ export function startDlnaServer(
   let singleMovieTitle: string | undefined;
   let allowedPaths: Set<string> | undefined;
   let filesFromList: string[] | undefined;
+  const deepCleanedOnly = settings.deepCleanedOnly || opts.deepCleanedOnly === true;
   const cleanedOnly = settings.cleanedOnly || opts.cleanedOnly === true;
 
   if (typeof opts.singleMoviePath === "string" && opts.singleMoviePath.trim()) {
@@ -378,9 +379,9 @@ export function startDlnaServer(
     filesFromList = selected;
   }
 
-  if (cleanedOnly) {
-    if (mode === "all") mode = "cleaned-only";
-    const cleanedPaths = new Set(getSanitizedDrivePaths());
+  if (cleanedOnly || deepCleanedOnly) {
+    if (mode === "all") mode = deepCleanedOnly ? "deep-cleaned-only" : "cleaned-only";
+    const cleanedPaths = new Set(getSanitizedDrivePaths(deepCleanedOnly));
     filesFromList = filesFromList
       ? filesFromList.filter((moviePath) => cleanedPaths.has(moviePath))
       : [...cleanedPaths].filter((moviePath) =>
@@ -390,7 +391,9 @@ export function startDlnaServer(
         status: "stopped",
         name,
         mode,
-        error: mode === "single-movie"
+        error: deepCleanedOnly
+          ? "No Deep Cleaned movies are available in this sharing selection. Deep Clean (re-encode) a movie first or disable Deep Cleaned only in Settings."
+          : mode === "single-movie"
           ? "This movie must be cleaned before sharing it with 'Cleaned movies only' enabled."
           : mode === "selected"
             ? "None of the movies picked for TV Sharing are marked as cleaned."
