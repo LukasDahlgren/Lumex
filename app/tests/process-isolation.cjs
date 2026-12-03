@@ -513,9 +513,12 @@ test("Windows strict remux rejects compressed MKV expansion with its default bud
   }
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-expansion-test-"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const jpeg = path.join(temp, "frame.jpg");
-  execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=black:s=16x16",
-    "-frames:v", "1", jpeg], { timeout: 10_000, windowsHide: true, stdio: "pipe" });
+  const ivf = execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=black:s=16x16",
+    "-frames:v", "1", "-c:v", "libvpx", "-f", "ivf", "pipe:1"],
+    { timeout: 10_000, windowsHide: true, stdio: "pipe" });
+  // IVF has a 32-byte file header followed by a 12-byte frame header.
+  const frame = ivf.subarray(44);
+  assert.equal(frame.length, ivf.readUInt32LE(32));
   const vint = (n) => {
     for (let width = 1; width <= 6; width++) {
       if (n >= 2 ** (7 * width) - 1) continue;
@@ -534,12 +537,12 @@ test("Windows strict remux rejects compressed MKV expansion with its default bud
   const text = (id, value) => element(id, Buffer.from(value));
   const master = (id, ...children) => element(id, Buffer.concat(children));
   // Ordinary Matroska zlib compression; total expanded payload stays near 1 MiB.
-  const compressed = deflateSync(Buffer.concat([fs.readFileSync(jpeg), Buffer.alloc(64 * 1024)]));
+  const compressed = deflateSync(Buffer.concat([frame, Buffer.alloc(64 * 1024)]));
   const header = master("1a45dfa3", uint("4286", 1), uint("42f7", 1), uint("42f2", 4),
     uint("42f3", 8), text("4282", "matroska"), uint("4287", 4), uint("4285", 2));
   const info = master("1549a966", uint("2ad7b1", 1_000_000), text("4d80", "bounded test"), text("5741", "bounded test"));
   const tracks = master("1654ae6b", master("ae", uint("d7", 1), uint("73c5", 1), uint("83", 1),
-    text("86", "V_MJPEG"), uint("23e383", 40_000_000), master("e0", uint("b0", 16), uint("ba", 16)),
+    text("86", "V_VP8"), uint("23e383", 40_000_000), master("e0", uint("b0", 16), uint("ba", 16)),
     master("6d80", master("6240", uint("5032", 1), uint("5033", 0), master("5034", uint("4254", 0))))));
   const blocks = Array.from({ length: 16 }, (_, index) => {
     const blockHeader = Buffer.from([0x81, 0, 0, 0x80]);

@@ -474,8 +474,15 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
         async open(targetPath, flags, mode) {
           const handle = await fs.promises.open(targetPath, flags, mode);
           if (swapAfterOpen && path.resolve(String(targetPath)) === path.resolve(localPath)) {
-            fs.unlinkSync(localPath);
-            fs.writeFileSync(localPath, maliciousPayload);
+            try {
+              // Keep the open original under a different name so Windows can
+              // create the replacement without waiting for the handle to close.
+              fs.renameSync(localPath, `${localPath}.original`);
+              fs.writeFileSync(localPath, maliciousPayload);
+            } catch (error) {
+              await handle.close();
+              throw error;
+            }
           }
           return handle;
         },
@@ -520,6 +527,7 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
           await fs.promises.writeFile(outputPath, await fileHandle.readFile());
         },
       },
+      "./sprites": { generateSpriteSheet: async () => null },
       "node:child_process": {
         ...childProcess,
         execFile(_bin, args, _options, callback) {
@@ -571,10 +579,8 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
   const swappedMove = await runScenario({ move: true, swapAfterOpen: true });
   assert.equal(swappedMove.job.status, "done", swappedMove.job.log);
   assert.equal(swappedMove.uploaded.equals(originalPayload), true, "Must upload original validated bytes from FD");
-  if (process.platform !== "win32") {
-    assert.equal(fs.existsSync(swappedMove.localPath), true, "Move must NOT unlink a file replaced with a different inode");
-    assert.equal(fs.readFileSync(swappedMove.localPath).equals(maliciousPayload), true);
-  }
+  assert.equal(fs.existsSync(swappedMove.localPath), true, "Move must NOT unlink a file replaced with a different inode");
+  assert.equal(fs.readFileSync(swappedMove.localPath).equals(maliciousPayload), true);
 
   // 3. Clean move without swap: uploads original bytes AND unlinks the exact uploaded file
   const cleanMove = await runScenario({ move: true, swapAfterOpen: false });

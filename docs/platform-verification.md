@@ -2,6 +2,20 @@
 
 Use this page to hand off platform checks for Windows-first and macOS-first work, including small desktop changes. Record the affected behavior, the evidence available, and the smallest check that can close the gap. macOS support is Apple Silicon (arm64) only; Intel Macs are unsupported. Historical Intel evidence below does not imply current support.
 
+## Baseline at `528a9b0`
+
+| Check | Windows x64 | macOS arm64 |
+| --- | --- | --- |
+| Automated build, streaming, and native media tests | Passed with the test fixes below. Build and streaming passed in the supplied run (10 streaming tests, no skips). Windows sandbox rerun passed all 6 checks. The combined native media and upload/recovery rerun passed 31 checks with 8 macOS skips. | Pending against this baseline. |
+| Packaged cold start and local fixture | Pending | Pending |
+| Real Drive playback and repeated seeks | Pending | Pending |
+
+### Windows test follow-up (2026-12-03)
+
+The original Windows run failed two test cases. The compressed MKV fixture used MJPEG, which the remux allowlist rejects before the output limit is reached. The upload fixture now renames the open original before replacing it and stubs background sprite generation, which could hold the test files open on Windows. The revised tests pass individually on Windows 11 Pro build 26300 with Node 24.14.1 and FFmpeg 9.1. The checks still cover file and pipe remux limits, staging cleanup, and preserving the replacement through a move.
+
+On macOS arm64, rerun `node --test --test-name-pattern="local upload TOCTOU" tests/rclone-rc-auth.cjs` from `app/` after building TypeScript. Confirm both copy and move read the original opened file and leave the replacement in place. The compressed-MKV test remains Windows-only.
+
 | Change | Windows | macOS | Pending check |
 | --- | --- | --- | --- |
 | DLNA Deep Cleaned only | Windows build and DLNA regression tests cover persisted policy, remux exclusion, and library/picked/single scopes. | Automated local policy/renderer checks passed on MacBook-Air.local (arm64), 2026-12-03. User also confirmed the manual cloud-fixture filtering checks; see manual follow-up below. | Closed for the reported macOS library and single-movie checks. Manual picked-movie scope remains unverified; automated policy tests cover it. |
