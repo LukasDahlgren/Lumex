@@ -34,7 +34,8 @@ try {
         win = @{
             extraResources = @(
                 @{ from = 'resources-bin'; to = 'bin'; filter = @('LumexMediaSandbox.exe', 'LumexMpvStream.dll') }
-                @{ from = $mpv; to = 'bin'; filter = @('mpv.exe', 'LICENSE.GPL', 'libbluray*.jar') }
+                @{ from = 'release-native'; to = 'bin'; filter = @('LumexPlayerPrototype.exe') }
+                @{ from = 'resources-libmpv'; to = 'bin'; filter = @('libmpv-2.dll') }
             )
         }
         appx = @{

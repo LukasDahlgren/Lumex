@@ -152,7 +152,7 @@ function createPlayer(
       proc = new NativePlayerSession(socketPath, native.url, native.title, native.start, native.sprite, { prewarm: native.prewarm });
       proc.on("quit-requested", () => quitApp());
     } else if (usesWindowsPlayerSandbox()) {
-      windows = launchWindowsPlayer(bin, args, windowsControls, windowsLibrary);
+      windows = launchWindowsPlayer(bin, args, windowsLibrary!, path.join(assetRoot, "assets"));
       proc = windows.proc;
     } else {
       const mpvArgs = [...(ipc ? [`--input-ipc-server=${socketPath}`] : []), ...args];
@@ -430,13 +430,12 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
           await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal);
           return { ok: true, pid: current.proc.pid };
         }
-        const spriteBgra = !windowsNative && relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null;
         current.windows?.broker.releaseSource();
         await sendPlayerCommand(current, ["stop"]);
         await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded);
         if (!windowsNative) {
-          const nextSprite = current.windows ? current.windows.setSprite(spriteBgra) : (spriteBgra ?? "");
-          await sendPlayerCommand(current, ["script-message", "lumex-sprite", nextSprite]);
+          const spriteBgra = relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null;
+          await sendPlayerCommand(current, ["script-message", "lumex-sprite", spriteBgra ?? ""]);
         }
         await sendPlayerCommand(current, ["set_property", "options/start", String(start)]);
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
