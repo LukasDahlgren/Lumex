@@ -1,3 +1,4 @@
+import { validateRemuxStreams } from "./remux-input";
 import { assertMediaSource, assertVideoHeader, HEADER_BYTES, assertVideoFilename, inspectVideoStream, probeSafetyArgs } from "./media-safety";
 import {
   buildFfprobeSandboxProfile,
@@ -1114,4 +1115,17 @@ export function buildLibraryFilePayload(
     },
     posterPending,
   };
+}
+
+/** Opt-in local playback policy; always probe afresh so replaced files are checked. */
+export async function validateLocalPlaybackStreams(localPath: string): Promise<void> {
+  const ffprobe = getResolvedBins().ffprobe;
+  if (!ffprobe) throw new Error("Strict local playback requires ffprobe. Configure ffprobe before playing this movie.");
+  const stdout = await runFfprobe(ffprobe, localPath, 20_000);
+  if (!stdout) throw new Error("Strict local playback could not inspect this movie's streams.");
+  try {
+    validateRemuxStreams(JSON.parse(stdout).streams);
+  } catch (error) {
+    throw new Error(`Strict local playback blocked this movie: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }

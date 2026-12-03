@@ -1,3 +1,4 @@
+import { validateLocalPlaybackStreams } from "./media";
 import { MPV_SAFETY_ARGS } from "./media-safety";
 import { ensureLocalSpriteBgra } from "./sprites";
 import { diagnosticLog } from "./diagnostic-log";
@@ -292,6 +293,9 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
   };
   activeLaunches += 1;
   try {
+    if (process.env.LUMEX_STRICT_LOCAL_STREAMS === "1" && path.isAbsolute(url)) {
+      await validateLocalPlaybackStreams(url);
+    }
     const previous = relPath ? getProgress(relPath) : null;
     const start = startOverride ?? (previous && !previous.watched && previous.positionSec > 5 ? previous.positionSec : 0);
     const supportsIpc = windows || !path.basename(mpvBin).toLowerCase().includes("iina");

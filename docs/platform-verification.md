@@ -26,3 +26,6 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 ## Running the Deep Clean check
 
 The [native PR checks](../.github/workflows/ci.yml) run the same Deep Clean fixture through AppContainer and Seatbelt. For local verification, build TypeScript from `app/` and run `node --test --test-name-pattern="Deep Clean|buildRemuxArgs" tests/process-isolation.cjs`. Install FFmpeg and ffprobe on the test machine. On Windows, build the launcher with `npm run build:win-sandbox`. The test forces an FFmpeg failure to exercise the retry consistently on hosted runners.
+
+## Strict local stream allowlist
+Windows: TypeScript build and all 10 streaming regression tests passed. Native strict-mode playback smoke is pending. On Windows and macOS, launch with LUMEX_STRICT_LOCAL_STREAMS=1 and play a small H.264 fixture, then an unsupported-codec fixture; verify the latter is blocked before an existing player switches sources. Also verify missing ffprobe blocks playback and unsetting the variable restores default behavior.

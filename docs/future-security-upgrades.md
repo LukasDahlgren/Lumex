@@ -36,11 +36,9 @@ All items below assume no unknown zero-day vulnerabilities in upstream dependenc
   - Add a lightweight RSS watchdog in the parent Node process (sampling child RSS periodically via `ps` / native helper) that kills sandboxed `ffprobe` / `ffmpeg` / `LumexPlayerHelper` children if they exceed the platform memory budgets, and/or apply `setrlimit` / `jetsam` memory limits in the native macOS helper.
 
 ### 5. Optional Stream Allowlist Check for Local-Only Library Movies
-- **Files:** `app/src/main/player.ts`, `app/src/main/media.ts`, `app/src/main/remux-input.ts`
-- **Current gap:**
-  - Movies added via **Local** ("never uploaded") play directly from disk through the OS-sandboxed player without passing through `validateRemuxStreams`. While sandboxed against host compromise, exotic codecs or malformed track layouts can still cause player stalls or crashes.
-- **Upgrade:**
-  - Optionally run `validateRemuxStreams` during local library probing and surface a warning badge (or block playback behind an opt-in strict mode) for local files that fail mainstream codec/dimension/frame-rate checks.
+- **Implemented:** opt-in strict playback using `LUMEX_STRICT_LOCAL_STREAMS=1` in the environment that launches Lumex (PowerShell: `$env:LUMEX_STRICT_LOCAL_STREAMS = "1"`). Unset it to restore default playback.
+- Before opening or switching to a local file, Lumex runs its sandboxed, bounded ffprobe and applies `validateRemuxStreams`. Unsupported streams, failed probes, and missing ffprobe block playback with an error. Each launch probes afresh, including files with cached library metadata. Cloud playback is unchanged.
+- This check restricts stream metadata; it does not validate encoded packets or replace player sandboxing.
 
 ---
 
