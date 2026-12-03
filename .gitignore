@@ -19,11 +19,15 @@ local-library.json
 movie-folders.json
 watch-history.json
 window-state.json
+playback-volume.json
+playback-volume.json.tmp
 preferences.json
 playback-cache-settings.json
 dlna-settings.json
 sync-outbox-*.json
+drive-activity-outbox-*.json
 /diagnostics/
+/sprites/
 
 # Media & subtitles
 *.mkv

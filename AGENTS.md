@@ -1,6 +1,15 @@
+# UI design
+
+- Read [design.md](design.md) before changing UI, styling, layout, or branding. Follow its theme, tokens, and component guidance, and update it when intentional design changes introduce new conventions.
+
 # Playback development
 
 - Run `npm run test:stream` from `app/` for streaming, range, and cache regression tests. Use a local media fixture for routine player and UI smoke tests.
 - Use `npm run dev` for a Drive smoke test. It skips remote ffprobe on metadata misses. Reuse the same small fixture across restarts and keep Drive library scans explicit. The playback VFS disk cache defaults to 10 GiB on Windows and 0 GiB on macOS. Both platforms can change it in Settings.
 - Use `npm run build` followed by `npm start -- --direct-playback` when specifically validating the uncached direct-object route (`rcd --rc-serve`). Packaged playback uses `rclone serve http`.
 - Leave installed app instances and active transfers running during source verification. See [development playback](docs/rclone-setup.md#development-playback) for cache settings, traces, and OAuth setup.
+
+# Windows and macOS verification
+
+- For desktop changes of any size, check whether paths, permissions, native UI, media, subprocesses, or packaging can behave differently on Windows and macOS.
+- When a platform-sensitive change can only be verified on one OS, add or update an entry in [platform verification](docs/platform-verification.md) before handing it back. Record the platform tested and one concrete check for the other platform. If the check passes later, record the result and link the CI run or name the machine tested.
