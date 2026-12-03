@@ -107,7 +107,7 @@ function createPlayer(
   url: string,
   assetRoot: string,
   windowsControls: string,
-  native?: { url: string; title: string; start: number }
+  native?: { url: string; title: string; start: number; sprite: string | null }
 ): Player {
   const socketDir = ipc && process.platform !== "win32" ? createShortSocketDir("gw-") : null;
   const socketPath = socketDir
@@ -119,7 +119,7 @@ function createPlayer(
   let windows: Player["windows"];
   try {
     if (native) {
-      proc = new NativePlayerSession(socketPath, native.url, native.title, native.start);
+      proc = new NativePlayerSession(socketPath, native.url, native.title, native.start, native.sprite);
       proc.on("quit-requested", () => quitApp());
     } else if (usesWindowsPlayerSandbox()) {
       windows = launchWindowsPlayer(bin, args, windowsControls);
@@ -311,6 +311,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         if (current.proc instanceof NativePlayerSession) {
           await current.proc.stop(current.abort.signal);
           await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded);
+          current.proc.stageSprite(relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null);
           await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal);
           return { ok: true, pid: current.proc.pid };
         }
@@ -332,7 +333,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const assetRoot = path.basename(appDir) === "app.asar" ? `${appDir}.unpacked` : appDir;
     const controls = path.join(assetRoot, "assets", "lumex-controls.lua");
     const hasControls = !native && supportsIpc && fs.existsSync(controls);
-    const spriteBgra = hasControls && relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null;
+    const spriteBgra = (hasControls || native) && relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null;
     const spriteArgs = spriteBgra ? [`--script-opts=lumex_sprite=${spriteBgra}`] : [];
     const controlsArgs = hasControls
       ? ["--osc=no", "--osd-bar=no", ...spriteArgs, ...(windows ? [] : [`--script=${controls}`]), ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [])]
@@ -355,7 +356,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       url,
       path.join(assetRoot, "assets"),
       windows && hasControls ? controls : "",
-      native ? { url, title: title || relPath || "Movie", start } : undefined
+      native ? { url, title: title || relPath || "Movie", start, sprite: spriteBgra } : undefined
     );
     if (!await player.spawned || !isAlive(player)) return { ok: false, error: "Failed to launch media player" };
     activePlayers.add(player);
