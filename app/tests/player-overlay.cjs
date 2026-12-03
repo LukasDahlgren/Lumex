@@ -97,3 +97,16 @@ test("overlay renderer uses strict CSP, XSS-safe DOM APIs, and Lua honors lumex_
   assert.ok(lua.includes('mp.register_script_message("lumex-sub-brightness"'), "lumex-controls.lua must handle HDR subtitle brightness messages");
   assert.ok(lua.includes('mp.register_script_message("lumex-sub-scale"'), "lumex-controls.lua must handle subtitle scale messages");
 });
+
+ test("macOS cannot enable the retired Electron overlay", () => {
+  const { spawnSync } = require("node:child_process");
+  for (const [platform, expected] of [["darwin", false], ["win32", true], ["linux", true]]) {
+    const result = spawnSync(process.execPath, ["-e", `
+      Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });
+      process.versions.electron = "45";
+      const { usesGpuPlayerOverlay } = require(${JSON.stringify(path.join(dist, "main/player-overlay.js"))});
+      require("node:assert/strict").equal(usesGpuPlayerOverlay(), ${expected});
+    `], { env: { ...process.env, LUMEX_ELECTRON_OVERLAY: "1", LUMEX_LEGACY_OSD: "0" }, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  }
+});

@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { getProgress, recordPlayback, savePlaybackProgress } from "./cloud-sync";
+import { readMoviePlaybackSettings, saveMoviePlaybackSettings, MoviePlaybackSettings } from "./movie-playback-settings";
 import { getResumePosition } from "./resume-position";
 import { readPlaybackVolume, savePlaybackVolume } from "./playback-volume";
 import { observePlayback } from "./playback-ipc";
@@ -261,6 +262,37 @@ function trackPlayback(
   player.stopObserving?.();
   player.ended = false;
   let session: string | null = null;
+  let settingsReady = false;
+  let observing = true;
+  const savedSettings = relPath ? readMoviePlaybackSettings(relPath) : {};
+  const restoreSettings = async () => {
+    const settings = { audioTrack: "auto", subtitleTrack: "auto", subScale: 1, subBrightness: 100, ...savedSettings };
+    try {
+      if (player.proc instanceof NativePlayerSession) {
+        const track = (id: string): number | "auto" | "no" => id === "auto" || id === "no" ? id : Number(id);
+        if (!observing) return;
+        await player.proc.setAudioTrack(track(settings.audioTrack));
+        if (!observing) return;
+        await player.proc.setSubtitleTrack(track(settings.subtitleTrack));
+        if (!observing) return;
+        await player.proc.setSubScale(settings.subScale);
+        if (!observing) return;
+        await player.proc.setSubBrightness(settings.subBrightness);
+      } else {
+        if (!observing) return;
+        await sendPlayerCommand(player, ["set_property", "aid", settings.audioTrack]);
+        if (!observing) return;
+        await sendPlayerCommand(player, ["set_property", "sid", settings.subtitleTrack]);
+        if (!observing) return;
+        await sendPlayerCommand(player, ["script-message", "lumex-sub-scale", String(settings.subScale)]);
+        if (!observing) return;
+        await sendPlayerCommand(player, ["set_property", "sub-scale", settings.subScale]);
+        if (!observing) return;
+        await sendPlayerCommand(player, ["script-message", "lumex-sub-brightness", String(settings.subBrightness)]);
+      }
+      settingsReady = observing;
+    } catch { /* Leave saved preferences intact if restoration fails. */ }
+  };
   player.playback = {
     id: randomUUID(),
     path: relPath || "",
@@ -292,10 +324,14 @@ function trackPlayback(
     timer.unref();
     const callbacks = {
       volume: savePlaybackVolume,
+      settings: (patch: MoviePlaybackSettings) => {
+        if (settingsReady && observing && relPath && !player.ended) saveMoviePlaybackSettings(player.playback?.path || relPath, patch);
+      },
       quitRequested: () => quitApp(),
       ready: () => { clearTimeout(timer); resolve(); },
       loaded: () => {
         tracePlayback(`mpv ${mode} file loaded in ${Math.round(performance.now() - started)}ms`);
+        void restoreSettings();
         onLoaded();
         if (player.proc instanceof NativePlayerSession) void player.proc.focus().catch(() => {});
         else focusPlayerWindow(playerPid(player));
@@ -322,6 +358,8 @@ function trackPlayback(
       ? player.proc.observe(callbacks)
       : observePlayback(player.socketPath, callbacks, undefined, player.windows?.ipc);
     player.stopObserving = () => {
+      observing = false;
+      settingsReady = false;
       stopBase();
       externalOverlay?.detach();
     };
@@ -406,7 +444,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const spriteArgs = spriteBgra ? [`--script-opts=lumex_sprite=${spriteBgra}`] : [];
     const overlayOptArgs = usesGpuPlayerOverlay() ? ["--script-opts-append=lumex_overlay=1"] : [];
     const controlsArgs = hasControls
-      ? ["--osc=no", "--osd-bar=no", ...spriteArgs, ...overlayOptArgs, ...(windows ? [] : [`--script=${controls}`]), ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [])]
+      ? ["--osc=no", "--osd-bar=no", ...spriteArgs, ...overlayOptArgs, ...(windows ? [] : [`--script=${controls}`]), ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : [])]
       : [];
     const titleArgs = [
       ...(title ? [`--force-media-title=${title}`] : []),
@@ -420,7 +458,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const player = createPlayer(
       mpvBin,
       supportsIpc
-        ? [...MPV_SAFETY_ARGS, "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", "--cache=yes", "--demuxer-max-bytes=256MiB", "--demuxer-max-back-bytes=128MiB", "--demuxer-readahead-secs=20", "--idle=yes", "--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%", ...controlsArgs, ...(process.platform === "darwin" ? ["--macos-app-activation-policy=accessory"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
+        ? [...MPV_SAFETY_ARGS, "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", "--cache=yes", "--demuxer-max-bytes=256MiB", "--demuxer-max-back-bytes=128MiB", "--demuxer-readahead-secs=20", "--idle=yes", "--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%", ...controlsArgs, ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
         : [url],
       supportsIpc,
       url,

@@ -13,6 +13,9 @@ if (!existsSync(path.join(root, 'fixtures/development-60s.mp4')))
 const hudTest = mkdtempSync(path.join(os.tmpdir(), 'lumex-hud-test-'));
 try {
   const prefix = process.env.MPV_PREFIX || (existsSync('/opt/homebrew/include/mpv/client.h') ? '/opt/homebrew' : '/usr/local');
+  const bufferTest = path.join(hudTest, 'buffer-test');
+  execFileSync('xcrun', ['clang', '-Wall', '-Wextra', '-Werror', path.join(root, 'tests/startup-buffer.c'), '-o', bufferTest], { stdio: 'inherit' });
+  execFileSync(bufferTest, [], { stdio: 'inherit' });
   const binary = path.join(hudTest, 'hud-test');
   execFileSync('xcrun', ['clang', '-fobjc-arc', '-fblocks', '-Wno-deprecated-declarations',
     '-framework', 'Cocoa', '-framework', 'QuartzCore', `-I${prefix}/include`, `-L${prefix}/lib`, '-lmpv',

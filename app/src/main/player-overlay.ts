@@ -22,7 +22,7 @@ const MAX_SPRITE_BYTES = 12 * 1024 * 1024;
 
 export function usesGpuPlayerOverlay(): boolean {
   return Boolean(process.versions.electron) && process.env.LUMEX_LEGACY_OSD !== "1"
-    && (process.platform !== "darwin" || process.env.LUMEX_ELECTRON_OVERLAY === "1");
+    && process.platform !== "darwin";
 }
 
 function getElectron(): typeof import("electron") | null {
@@ -251,15 +251,14 @@ class PlayerOverlayManager {
       frame: false,
       hasShadow: false,
       skipTaskbar: true,
-      // Keep resizable: true so setBounds() can shrink/grow between fullscreen and windowed on macOS.
+      // Allow setBounds() to follow fullscreen and windowed playback.
       resizable: true,
       enableLargerThanScreen: true,
       movable: false,
       minimizable: false,
       maximizable: false,
       fullscreenable: false,
-      focusable: process.platform !== "darwin",
-      ...(process.platform === "darwin" ? { type: "panel" } : {}),
+      focusable: true,
       backgroundColor: "#00000000",
       webPreferences: {
         preload: preloadPath,
@@ -397,9 +396,6 @@ class PlayerOverlayManager {
 
     if (active) {
       win.setAlwaysOnTop(true, ws.fullscreen ? "screen-saver" : "floating", 1);
-      if (process.platform === "darwin") {
-        win.setVisibleOnAllWorkspaces(false);
-      }
       const current = win.getBounds();
       if (
         current.x !== targetBounds.x ||

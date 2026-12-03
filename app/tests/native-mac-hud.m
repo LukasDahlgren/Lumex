@@ -18,6 +18,18 @@ int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         RecordingPlayer *player = [RecordingPlayer new];
+        NSWindow *chromeWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,640,360)
+            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
+        NSVisualEffectView *mpvTitlebar = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,332,640,28)];
+        [chromeWindow.contentView addSubview:mpvTitlebar];
+        [player styleWindow:chromeWindow];
+        require(mpvTitlebar.superview == nil, @"mpv content titlebar remains visible");
+        require(chromeWindow.toolbar == nil, @"Native toolbar returned");
+        // mpv can reveal its titlebar again on pointer activity.
+        mpvTitlebar.hidden = NO; mpvTitlebar.alphaValue = 1;
+        [player styleWindow:chromeWindow];
+        require(mpvTitlebar.superview == nil, @"mpv titlebar reappeared after activity");
+
         player.duration = 100; player.position = 10; player.volume = 10;
         player.mediaTitle = @"Dune Part Two"; player.mpvFullscreen = YES;
         NativeHUD *hud = [[NativeHUD alloc] initWithFrame:NSMakeRect(0,0,960,540)];
@@ -52,6 +64,10 @@ int main(void) {
         require(fabs(hud.scrub.doubleValue-0.7)<0.001 && fabs(hud.volumeSlider.doubleValue-0.5)<0.001, @"Sliders failed to accept confirmed playback state");
         for (NSView *panel in hud.subviews) for (NSView *view in panel.subviews)
             if ([view isKindOfClass:NSButton.class]) require(![((NSButton *)view).toolTip isEqual:@"Fullscreen"], @"Fullscreen HUD button still present");
+        player.startupTransition = YES;
+        [hud updateVisibilityAtPoint:NSZeroPoint now:NSProcessInfo.processInfo.systemUptime + 10];
+        require(!hud.transport.hidden, @"Startup loading spinner must remain visible after idle timeout");
+        player.startupTransition = NO;
         // Check edge layout at both a narrow window and the reference viewport.
         for (NSValue *size in @[[NSValue valueWithSize:NSMakeSize(640,360)], [NSValue valueWithSize:NSMakeSize(1600,900)]]) {
             [hud setFrameSize:size.sizeValue]; [hud layout];
@@ -75,6 +91,9 @@ int main(void) {
         require(hud.scrub.superview == hud.seekPanel.content && hud.volumeSlider.superview == hud.volumePanel.content, @"Sliders must remain inside glass content");
         NSPoint transportPoint = NSMakePoint(NSMidX(hud.transport.frame), NSMidY(hud.transport.frame));
         [hud wake];
+        [hud updateVisibilityAtPoint:transportPoint now:hud.activity+2.375];
+        if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion)
+            require(fabs(hud.bottom.alphaValue-0.5)<0.01 && fabs(hud.fade.opacity-0.5)<0.01, @"HUD surfaces must fade together smoothly");
         [hud updateVisibilityAtPoint:transportPoint now:hud.activity+2.6];
         require(hud.transport.hidden && hud.bottom.hidden && hud.volumePanel.hidden && hud.fade.hidden, @"Untouched startup must hide all HUD surfaces even beneath the pointer");
         hud.pointerActivity = YES; [hud wake];
@@ -85,6 +104,7 @@ int main(void) {
         [hud updateVisibilityAtPoint:transportPoint now:hud.activity+2.7];
         require(hud.transport.hidden, @"Hidden controls must not capture hover");
         [hud wake];
+        require(hud.bottom.alphaValue == 1 && !hud.ownsHiddenCursor, @"Wake must restore opacity and balance cursor hiding");
         require(!hud.transport.hidden && !hud.bottom.hidden, @"Activity must restore hidden controls");
         const char *snapshot = getenv("LUMEX_HUD_TEST_SNAPSHOT");
         if (snapshot) {
@@ -108,7 +128,7 @@ int main(void) {
         NSButton *anchor = [NSButton new]; anchor.frame = NSMakeRect(600,40,30,30); [hud addSubview:anchor];
         for (NSString *type in @[@"sub", @"audio"]) {
             NSMutableArray *tracks = [NSMutableArray new];
-            for (int i=0; i<40; i++) [tracks addObject:@{@"id":@(i), @"title":@"Original extended audio commentary / a very long track name that must fit inside the menu", @"type":type}];
+            for (int i=0; i<40; i++) [tracks addObject:@{@"id":@(i), @"title":@"Original extended audio commentary / a very long track name that must fit inside the menu", @"type":type, @"default":@(i == 20)}];
             player.trackList = tracks; anchor.tag = [type isEqual:@"sub"] ? 2 : 1;
             [hud tracks:anchor];
             require(hud.activeTrackButton == anchor && anchor.state == NSControlStateValueOn && !anchor.isBordered, @"Open track picker must highlight its trigger");
@@ -121,8 +141,12 @@ int main(void) {
             NSScrollView *list = nil;
             for (NSView *view in menu.arrangedSubviews) if ([view isKindOfClass:NSScrollView.class]) list = (NSScrollView *)view;
             require(list && list.documentView.frame.size.height > list.contentSize.height, @"Long track list does not scroll");
+            NSArray *rows = ((NSStackView *)list.documentView).arrangedSubviews;
+            require([((NSButton *)rows[0]).identifier isEqual:[type isEqual:@"sub"] ? @"sid:no" : @"aid:no"], @"Off must stay first");
+            require([((NSButton *)rows[1]).identifier isEqual:[type isEqual:@"sub"] ? @"sid:20" : @"aid:0"], @"Default subtitle must lead; audio order must stay unchanged");
+            if ([type isEqual:@"sub"]) require([((NSButton *)rows[2]).identifier isEqual:@"sid:0"], @"Remaining subtitles must retain their order");
             NSButton *row = (NSButton *)((NSStackView *)list.documentView).arrangedSubviews.lastObject;
-            require(row.frame.size.width <= 236 && row.lineBreakMode == NSLineBreakByTruncatingTail && [row.toolTip isEqual:row.title], @"Long track names must truncate with full tooltip");
+            require(row.frame.size.width <= 236 && row.lineBreakMode == NSLineBreakByTruncatingTail && [row.title isEqual:TrackLabel(tracks.lastObject)] && [row.toolTip containsString:tracks.lastObject[@"title"]], @"Long track names must truncate with full tooltip");
             require(menu.frame.origin.x >= 12, @"Menu content missing horizontal padding");
             if ([type isEqual:@"sub"]) {
                 NSUInteger count = 0;

@@ -1,7 +1,7 @@
 {
   "name": "lumex",
   "productName": "Lumex",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "Private, single-user encrypted cloud video library & sandboxed streaming desktop app",
   "main": "dist/main/index.js",
   "license": "GPL-3.0-only",
@@ -34,6 +34,7 @@
     "update:win": "node scripts/update-win.mjs",
     "update:mac": "node scripts/update-mac.mjs",
     "ship": "node scripts/ship.mjs",
+    "test:track-labels": "clang -fobjc-arc -fblocks -framework Foundation tests/native-track-labels.m -o /tmp/gwatch-track-label-tests && /tmp/gwatch-track-label-tests",
     "test:mac-player": "node scripts/run-native-mac-player.mjs",
     "test:headless:built": "node --test tests/local-library.cjs tests/direct-stream.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/updater.cjs",
     "test:safety:built": "node --test tests/clean-swap.cjs tests/media-safety.cjs tests/url-pipe.cjs tests/process-isolation.cjs tests/rclone-rc-auth.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs"

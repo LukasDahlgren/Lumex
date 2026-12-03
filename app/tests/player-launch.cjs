@@ -142,18 +142,9 @@ test("custom controls disable mpv's native seek bar", async (t) => {
   assert.ok(args.includes("--sub-font=Inter"));
   assert.ok(args.some(arg => arg.startsWith("--sub-fonts-dir=") && arg.endsWith(path.join("assets", "fonts"))));
   assert.ok(args.some((arg) => arg.startsWith("--script=") && arg.endsWith("lumex-controls.lua")));
-  if (process.platform === "darwin") {
-    assert.ok(args.includes("--border=yes"));
-    assert.ok(args.includes("--title-bar=yes"));
-    assert.ok(!args.includes("--border=no"));
-  }
+
 });
 
-test("macOS player is an accessory without its own Dock icon", async (t) => {
-  const f = fixture(t);
-  await f.player.launchPlayer("http://fixture/movie");
-  assert.equal(f.processes[0].args.includes("--macos-app-activation-policy=accessory"), process.platform === "darwin");
-});
 
  test("external player restricts untrusted media while retaining bundled controls", async (t) => {
   const f = fixture(t, { customControls: true });

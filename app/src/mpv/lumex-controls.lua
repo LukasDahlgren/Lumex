@@ -1,7 +1,6 @@
 local mp = require "mp"
 
 local windows = package.config:sub(1, 1) == "\\"
-local macos = not windows and mp.get_property("platform") == "darwin"
 
 -- Reserve HDR headroom for subtitles; compensate custom UI colors to keep
 -- their white at 203 nits independently of the subtitle brightness setting.
@@ -119,11 +118,6 @@ if mp.get_opt("lumex_overlay") == "1" then
     mp.add_forced_key_binding("I", "lumex-playback-info", function()
         mp.commandv("script-message", "lumex-toggle-stats")
     end)
-    if macos then
-        mp.add_forced_key_binding("Meta+q", "lumex-quit-app", function()
-            mp.commandv("script-message", "lumex-quit-app")
-        end)
-    end
     return
 end
 
@@ -133,7 +127,7 @@ local title_bar = mp.create_osd_overlay("ass-events")
 overlay.z = 1
 title_bar.z = 2
 local title_height, caption_width = 56, 64
-local captions = macos and { "close", "minimize", "maximize" } or { "minimize", "maximize", "close" }
+local captions = { "minimize", "maximize", "close" }
 local caption_pressed
 local visible = false
 local dragging = false
@@ -822,10 +816,6 @@ end
 
 local function display_scale()
     local s = mp.get_property_number("display-hidpi-scale", 1)
-    if macos and s <= 1 then
-        local w = mp.get_osd_size()
-        if w and w >= 2560 then s = 2 end
-    end
     return math.max(1, s)
 end
 local function caption_scale(width, height)
@@ -836,30 +826,20 @@ local function controls_scale()
 end
 
 local function caption_target(width, x, y)
-    if macos then return end -- AppKit owns the caption hit targets.
     if y < 0 or y >= title_height or x < 0 or x >= width then return end
     return captions[math.floor((x - width) / caption_width) + #captions + 1]
 end
 
 local function render_title_bar(width, height, fullscreen, idle)
-    if not windows and not macos then return end
+    if not windows then return end
     if fullscreen or idle or width <= 0 or height <= 0 then
-        if title_bar.data ~= "" or macos then
+        if title_bar.data ~= "" then
             title_bar:remove()
             title_bar.data = ""
             mp.disable_key_bindings("lumex-title-bar")
             mp.disable_key_bindings("lumex-video")
             caption_pressed = nil
         end
-        return
-    end
-    if macos then
-        -- Keep the video drag restriction, but leave all captions to AppKit.
-        title_bar.data = ""
-        mp.disable_key_bindings("lumex-title-bar")
-        local factor = caption_scale(width, height)
-        mp.set_mouse_area(0, 52 * factor, width, height, "lumex-video")
-        mp.enable_key_bindings("lumex-video", "allow-hide-cursor")
         return
     end
     local mouse = mp.get_property_native("mouse-pos", {})
@@ -948,7 +928,6 @@ local function render()
     local details = rect(inset, h - 114, ui_width, 94)
     local transport = rect((w - 162) / 2, h / 2 - 25, 162, 50)
     local top = 4 + (windows and not fullscreen and math.ceil(title_height / scale) or 0)
-    if macos and not fullscreen then top = top + math.ceil(52 * caption_scale(width, height) / scale) end
     local volume_panel = rect(inset, top + 5, 148, 36)
     local window_width = 80
     local window = rect(inset + ui_width - window_width, top, window_width, 36)
@@ -967,8 +946,8 @@ local function render()
         forward = rect(transport.x + 113, transport.y + 5, 44, 40),
         volume = rect(volume_panel.x + 46, volume_panel.y + 5, 90, 26),
         mute = rect(volume_panel.x + 4, volume_panel.y + 4, 36, 28),
-        fullscreen = fullscreen and not macos and rect(window.x + 2, window.y + 3, 36, 30) or nil,
-        close = fullscreen and not macos and rect(window.x + 42, window.y + 3, 36, 30) or nil,
+        fullscreen = fullscreen and rect(window.x + 2, window.y + 3, 36, 30) or nil,
+        close = fullscreen and rect(window.x + 42, window.y + 3, 36, 30) or nil,
     }
 
     local mouse_x, mouse_y = mp.get_mouse_pos()
@@ -1088,7 +1067,7 @@ local function render()
     draw_controls(eased_fade())
     if move_areas then
         set_area("lumex-volume", volume_panel)
-        set_area("lumex-window", fullscreen and not macos and window or nil)
+        set_area("lumex-window", fullscreen and window or nil)
         set_area("lumex-transport", transport)
         set_area("lumex-details", details)
     end
@@ -1278,7 +1257,7 @@ mp.set_key_bindings({
         if name == "minimize" then
             mp.set_property_bool("window-minimized", true)
         elseif name == "maximize" then
-            mp.commandv("cycle", macos and "fullscreen" or "window-maximized")
+            mp.commandv("cycle", "window-maximized")
         else
             mp.commandv(unpack_args(actions[name]))
         end
@@ -1365,13 +1344,6 @@ end)
 
 if windows then
     mp.observe_property("video-target-params/gamma", "string", render)
-end
-
--- Command-Q quits the host; caption close continues to close only playback.
-if macos then
-    mp.add_forced_key_binding("Meta+q", "lumex-quit-app", function()
-        mp.commandv("script-message", "lumex-quit-app")
-    end)
 end
 
 -- Shift+I toggles a readable live playback inspector.

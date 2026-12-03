@@ -1,5 +1,4 @@
 import { diagnosticLog } from "./diagnostic-log";
-import { prewarmNativePlayer } from "./player";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
 import { recordDriveCounter } from "./drive-activity";
 import { MediaDenial, StreamErrors } from "./stream-errors";
@@ -54,6 +53,10 @@ let streamErrors = new StreamErrors();
 let playbackStreamError: ((relPath: string, message: string) => void) | null = null;
 export function setPlaybackStreamErrorListener(listener: (relPath: string, message: string) => void): void {
   playbackStreamError = listener;
+}
+let streamServerStartedListener: ((port: number) => void) | null = null;
+export function setStreamServerStartedListener(listener: (port: number) => void): void {
+  streamServerStartedListener = listener;
 }
 let streamPort = 0;
 let streamProxyServer: http.Server | null = null;
@@ -843,7 +846,7 @@ export async function ensureStreamServer(
       }
 
       streamPort = proxyInfo.port;
-      prewarmNativePlayer(streamPort);
+      streamServerStartedListener?.(streamPort);
       streamProxyServer = proxyInfo.server;
       streamProc = proc;
       streamPid = proc.pid ?? null;
