@@ -140,6 +140,7 @@ export interface PlayerSandboxOptions {
   socketDir?: string;
   tempDir?: string;
   readOnlyDirs?: string[];
+  readOnlyFiles?: string[];
   localFilePath?: string;
   allowLoopbackTcp: boolean;
   loopbackPort?: number;
@@ -170,6 +171,7 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
   ]);
 
   const readLiterals = [
+    ...uniqueCanonicalPaths(options.readOnlyFiles || []),
     "/",
     "/private/etc/ssl/openssl.cnf",
     "/dev/null",

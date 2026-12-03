@@ -215,6 +215,7 @@ static void redraw(void *context) {
 @property NSUInteger checkpointFrames;
 @property BOOL testReady;
 @property BOOL controlsReady;
+@property NSString *spritePath;
 @property BOOL stopping;
 @property BOOL fullscreenTransition;
 @property BOOL desiredFullscreen;
@@ -447,6 +448,9 @@ static void redraw(void *context) {
             double candidate = [params[@"start"] doubleValue];
             if (isfinite(candidate) && candidate >= 0) start = candidate;
         }
+        BOOL hasSprite = [[[NSFileManager defaultManager] attributesOfItemAtPath:(self.spritePath ?: @"") error:nil] fileSize] > 0;
+        const char *spriteArgs[] = { "script-message", "lumex-sprite", hasSprite ? self.spritePath.UTF8String : "", NULL };
+        mpv_command(self.mpv, spriteArgs);
         self.window.title = title;
         self.hasPosition = NO;
         self.hasDuration = NO;
@@ -657,6 +661,7 @@ static void redraw(void *context) {
     NSString *media = nil, *snapshot = nil, *title = nil, *startArg = nil;
     for (NSUInteger i = 1; i < args.count; i++) {
         if ([args[i] isEqual:@"--report"] && i+1 < args.count) self.reportPath = args[++i];
+        else if ([args[i] isEqual:@"--sprite"] && i+1 < args.count) self.spritePath = args[++i];
         else if ([args[i] isEqual:@"--snapshot"] && i+1 < args.count) snapshot = args[++i];
         else if ([args[i] isEqual:@"--ipc-socket"] && i+1 < args.count) self.ipcSocketPath = args[++i];
         else if ([args[i] isEqual:@"--resources"] && i+1 < args.count) self.resourcesPath = args[++i];
@@ -763,6 +768,8 @@ static void redraw(void *context) {
         NSString *controls = [resources stringByAppendingPathComponent:@"lumex-controls.lua"];
         check(mpv_set_option_string(self.mpv, "scripts", adapter.UTF8String), "load Lumex controls adapter");
         NSString *opts = [@"lumex-host-controls=" stringByAppendingString:controls];
+        if (self.spritePath.length && [[[NSFileManager defaultManager] attributesOfItemAtPath:self.spritePath error:nil] fileSize] > 0)
+            opts = [opts stringByAppendingFormat:@",lumex_sprite=%@", self.spritePath];
         check(mpv_set_option_string(self.mpv, "script-opts", opts.UTF8String), "production controls path");
     }
     check(mpv_set_option_string(self.mpv, "osc", "no"), "disable native OSC");

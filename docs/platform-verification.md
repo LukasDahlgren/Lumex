@@ -167,3 +167,13 @@ node --test tests/clean-swap.cjs
 ```
 
 Windows next check: build the sandbox launcher, set `$env:LUMEX_REQUIRE_NATIVE_REMUX = "1"`, then run the same Node commands. The native file-size/CPU-time test is macOS-only; Windows keeps its existing AppContainer/Job Object checks. Compressed-MKV default-budget expansion remains covered only by the existing Windows-only test, not this new Mac fixture run. Real Drive replacement recovery, streamed MP4 edge cases, and packaged-app behavior remain outside this result.
+
+## Native macOS seek previews (2026-12-03)
+
+Native macOS playback now stages the prepared BGRA preview in a private session directory and grants the helper read-only access to that exact file. The cache path and surrounding directory are not granted. The fixed path is passed at startup, refreshed on movie load/reuse, cleared when no preview exists, and removed on session cleanup. Windows preview staging is unchanged.
+
+Verified on the local Apple Silicon Mac: `npm run build`, `npm run test:player` (33 passed, one optional external-mpv test skipped), `npm run test:stream` (11 passed), and `npm run test:mac-player` passed. The native integration uses a synthetic local BGRA preview and the existing local video fixture, exercising playback and player reuse without Drive sprite downloads. Session tests cover staging, replacement, clearing, and actual Seatbelt enforcement: exact-file reads succeed; original-cache reads, preview writes, and sibling creation fail.
+
+The user confirmed seek-bar hover previews work on the local Mac after this fix. This confirms visible hover rendering; switching to another movie and one without a sprite still needs a manual check for correct replacement and no stale image. Automated integration verifies native playback with staged previews, not visible hover-image rendering. Installed/packaged apps were not updated.
+
+Windows next check: on a Windows machine, run `npm run test:player` and `npm run test:win-sandbox`, then hover a sprite-enabled movie and switch titles in the same player; confirm existing AppContainer previews still work. Windows execution was not performed in this session.
