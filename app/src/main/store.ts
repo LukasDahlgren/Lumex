@@ -18,7 +18,6 @@ import {
   SpaceInfo,
 } from "../shared/types";
 import {
-  DEFAULT_PLAYBACK_CACHE_GIB,
   REMOTE,
   VIDEO_EXTS,
   getDataDir,
@@ -98,24 +97,6 @@ export function readJsonFile<T>(filePath: string): T | null {
   } catch {
     return null;
   }
-}
-
-const playbackCacheLimitsGiB = [0, DEFAULT_PLAYBACK_CACHE_GIB, 25, 50, 100];
-
-function playbackCacheSettingsPath(): string {
-  return path.join(getDataDir(), "playback-cache-settings.json");
-}
-
-export function getPlaybackCacheLimitGiB(): number {
-  const saved = readJsonFile<{ limitGiB: number }>(playbackCacheSettingsPath())?.limitGiB;
-  const defaultLimitGiB = process.platform === "darwin" ? 0 : DEFAULT_PLAYBACK_CACHE_GIB;
-  return saved !== undefined && playbackCacheLimitsGiB.includes(saved) ? saved : defaultLimitGiB;
-}
-
-export function setPlaybackCacheLimitGiB(limitGiB: number): number {
-  if (!playbackCacheLimitsGiB.includes(limitGiB)) throw new Error("Choose a supported playback cache size.");
-  writeAtomic(playbackCacheSettingsPath(), { limitGiB });
-  return limitGiB;
 }
 
 export function normalizeLibraryItem(item: unknown): LibraryRawItem | null {

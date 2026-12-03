@@ -36,8 +36,9 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 ## Layout and branding
 
 - Preserve the poster-led, multi-column library as the default view. Artwork should dominate the library; titles, format badges, and actions support browsing without overwhelming posters.
-- The main container is centered with 20px horizontal padding, a 960px normal maximum width, and a 1440px grid maximum width. Adapt columns and control groups to available space using the existing responsive rules.
-- Keep the header small and integrated into the black canvas. Reuse the current Lumex icon assets and wordmark treatment; do not substitute a new symbol or emoji.
+- Navigation lives in a fixed 220px left sidebar (`--surface` `#0e0e0e`, separated from `--bg` `#000000` by a 1px `--border` divider) with a top drag region for native window controls, primary actions (`Search`, `All Movies`), a `Library` section (`Not Watched`, `Watched`, `Recently Played`, `Archived`), a `Folders` section with a `+` create trigger, and `Settings` pinned to the sidebar footer. Active sidebar rows use a subtle translucent pill (`rgba(255, 255, 255, 0.11)`).
+- The main container sits to the right of the sidebar with 20px horizontal padding, a 960px normal maximum width, and a 1440px grid maximum width. Adapt columns and control groups to available space using the existing responsive rules.
+- Keep the header compact and integrated into the black canvas, pairing the Lumex wordmark and activity meter on the left with primary actions (`TV Sharing`, `Sync`, `Add`) on the right. Reuse the current Lumex icon assets and wordmark treatment; do not substitute a new symbol or emoji.
 - Respect platform-specific titlebar spacing, native window controls, and draggable regions. Interactive controls inside a draggable header must remain `no-drag`.
 - Keep transfer information, settings, drawers, and dialogs visually subordinate to the library. Group related actions and progressively reveal detailed information.
 
@@ -65,4 +66,12 @@ Track popover content has explicit 12pt outer insets. Single-line track names tr
 
 The native macOS player uses edge-to-edge video with transparent titlebar chrome and no toolbar strip. Native traffic-light buttons overlay the video; the top region remains draggable.
 
-Audio/Subtitles triggers use square 30pt bounds and fixed circular selection geometry. Only selection opacity animates; the enclosing glass pill has native press expansion disabled so repeated toggles cannot compound sizing.
+Audio/Subtitles/Info triggers use square 30pt bounds and fixed circular selection geometry. Both the enclosing glass pill and the circular selection glass enable native interactive Liquid Glass hover/press animation with unclipped bounds.
+
+The native HUD fades all controls and its bottom gradient together over 250ms at the end of the idle timeout, using smooth easing and an immediate hide with Reduce Motion. Cursor visibility follows the idle HUD only while playback has focus.
+
+Native audio/subtitle choices lead with the language, then recognized role flags and codec/channel metadata. Release filenames are not menu labels; retain the original title in the tooltip. Unknown languages retain their track ID, and tracks are never merged by label.
+
+In the native subtitle picker, Off stays first, followed by container-default tracks, then the remaining tracks in source order. Ordering does not change the selected subtitle.
+
+Pressing `Shift+I` toggles a non-interactive two-column playback inspector card anchored below the top-right volume pill. An `info.circle` trigger sits to the right of the Subtitles button in the same glass pill and opens the inspector as a transient native popover with the same circular glass highlight and opening animation as Audio and Subtitles. It uses a dark-tinted clear native glass surface (or HUD visual-effect material on older macOS) with tabular numerals for live video, HDR/output, audio, streaming, and playback-health stats, and the `Shift+I` overlay remains visible independently of the auto-hiding transport HUD.

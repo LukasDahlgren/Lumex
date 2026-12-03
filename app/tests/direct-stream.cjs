@@ -475,32 +475,16 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
       }
 
       if (rcloneMod.getStreamPid()) await restartBackend();
-      const store = require(path.join(dist, "main/store.js"));
-      const previousLimit = store.getPlaybackCacheLimitGiB();
-      assert.equal(previousLimit, process.platform === "darwin" ? 0 : 10);
-      if (usesDiskCache) store.setPlaybackCacheLimitGiB(10);
       const directIdx = process.argv.indexOf("--direct-playback");
       if (directIdx >= 0) process.argv.splice(directIdx, 1);
       const previousCacheDir = process.env.LUMEX_DEV_CACHE_DIR;
       const previousLocalAppData = process.env.LOCALAPPDATA;
       const previousRcloneCacheMode = process.env.RCLONE_VFS_CACHE_MODE;
       const previousRcloneCacheDir = process.env.RCLONE_CACHE_DIR;
-      const useWindowsDefault = process.platform === "win32" &&
-        fs.existsSync(path.resolve(__dirname, "../resources-bin/LumexMediaSandbox.exe"));
-      const cacheDir = useWindowsDefault
-        ? path.join(tmp, "Lumex", "playback-cache")
-        : path.join(tmp, "vfs-cache");
-      if (useWindowsDefault) {
-        process.env.LOCALAPPDATA = tmp;
-        delete process.env.LUMEX_DEV_CACHE_DIR;
-      } else {
-        process.env.LUMEX_DEV_CACHE_DIR = cacheDir;
-        process.argv.push("--dev-playback");
-      }
-      if (!usesDiskCache) {
-        process.env.RCLONE_VFS_CACHE_MODE = "full";
-        process.env.RCLONE_CACHE_DIR = cacheDir;
-      }
+      const cacheDir = path.join(tmp, "vfs-cache");
+      process.env.LUMEX_DEV_CACHE_DIR = cacheDir;
+      process.env.RCLONE_VFS_CACHE_MODE = "full";
+      process.env.RCLONE_CACHE_DIR = cacheDir;
       try {
         const readRange = async () => {
           const stream = await rcloneMod.ensureStreamServer(targetRel);
@@ -517,68 +501,14 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
         const afterColdRead = activity.getDriveActivity().read24h;
         assert.ok(audit.requests.some(isMediaGet), "cold read should reach the media origin");
         assert.ok(afterColdRead > beforeColdRead, "cold VFS reads should count toward Drive activity");
-        if (!usesDiskCache) {
-          assert.equal(fs.existsSync(cacheDir), false, "macOS should not create a VFS disk cache");
-          await restartBackend();
-          audit.requests.length = 0;
-          await readRange();
-          assert.ok(audit.requests.some(isMediaGet), "macOS should reopen the origin after restart");
-          assert.equal(fs.existsSync(cacheDir), false);
-          return;
-        }
-        // The response can arrive before rclone closes the file and saves its cached ranges.
-        const metaDir = path.join(cacheDir, "vfsMeta");
-        let savedRange = false;
-        for (let attempt = 0; attempt < 100 && !savedRange; attempt += 1) {
-          const files = fs.readdirSync(metaDir, { recursive: true, withFileTypes: true });
-          for (const file of files) {
-            if (!file.isFile()) continue;
-            try {
-              const metadata = JSON.parse(fs.readFileSync(path.join(file.parentPath, file.name), "utf8"));
-              savedRange ||= metadata.Rs?.some(({ Pos, Size }) => Pos <= 120000 && Pos + Size >= 124096);
-            } catch (error) {
-              if (!(error instanceof SyntaxError)) throw error;
-            }
-          }
-          if (!savedRange) await new Promise((resolve) => setTimeout(resolve, 25));
-        }
-        assert.ok(savedRange, "rclone should persist the requested range before restart");
+        assert.equal(fs.existsSync(cacheDir), false, "desktop playback should not create a VFS disk cache");
         await restartBackend();
         audit.requests.length = 0;
         await readRange();
-        await rcloneMod.sampleStreamDriveReads();
-        assert.deepEqual(audit.requests.filter(isMediaGet), [], "warm read should come from the VFS cache");
-        assert.equal(activity.getDriveActivity().read24h, afterColdRead, "cache hits should not count toward Drive activity");
-        activity.flushDriveActivity();
-        delete require.cache[require.resolve(activityPath)];
-        assert.equal(require(activityPath).getDriveActivity().read24h, afterColdRead, "totals should survive restart");
-        assert.equal(store.getPlaybackCacheLimitGiB(), 10);
-        assert.equal(store.setPlaybackCacheLimitGiB(50), 50);
-        assert.equal(store.getPlaybackCacheLimitGiB(), 50);
-        assert.ok(config.buildVfsPlaybackArgs(cacheDir, store.getPlaybackCacheLimitGiB()).includes("50G"));
-        assert.throws(() => store.setPlaybackCacheLimitGiB(-1), /supported playback cache size/);
-        store.setPlaybackCacheLimitGiB(0);
-        assert.equal(store.getPlaybackCacheLimitGiB(), 0);
-        await restartBackend();
-        const disabledCache = path.join(tmp, "disabled-cache");
-        process.env.RCLONE_VFS_CACHE_MODE = "full";
-        process.env.RCLONE_CACHE_DIR = disabledCache;
-        audit.requests.length = 0;
-        await readRange();
-        assert.ok(audit.requests.some(isMediaGet), "disabling the cache should reopen the origin");
-        const files = fs.existsSync(disabledCache)
-          ? fs.readdirSync(disabledCache, { recursive: true, withFileTypes: true })
-          : [];
-        assert.deepEqual(files.filter(entry => entry.isFile()).map(entry => path.relative(disabledCache, path.join(entry.parentPath, entry.name))),
-          [], "disabling the cache should write no cache files");
-        assert.ok(fs.existsSync(metaDir), "disabling the cache should preserve existing ranges");
+        assert.ok(audit.requests.some(isMediaGet), "playback should reopen the origin after restart");
+        assert.equal(fs.existsSync(cacheDir), false);
       } finally {
         if (rcloneMod.getStreamPid()) await restartBackend();
-        store.setPlaybackCacheLimitGiB(previousLimit);
-        if (!useWindowsDefault) {
-          const devIdx = process.argv.indexOf("--dev-playback");
-          if (devIdx >= 0) process.argv.splice(devIdx, 1);
-        }
         if (previousCacheDir === undefined) delete process.env.LUMEX_DEV_CACHE_DIR;
         else process.env.LUMEX_DEV_CACHE_DIR = previousCacheDir;
         if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA;

@@ -301,6 +301,234 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 - (NSView *)hitTest:(NSPoint)point { return nil; }
 @end
 
+// Native Shift+I playback inspector card: clear glass with a dark legibility tint.
+@interface PlaybackInspectorView : CinemaMaterialPanel
+@property NSMutableDictionary<NSString *, NSTextField *> *valueLabels;
+- (void)updateWithStats:(NSDictionary *)stats;
+@end
+@implementation PlaybackInspectorView
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (NSTextField *)makeLabel:(NSString *)text font:(NSFont *)font color:(NSColor *)color {
+    NSTextField *label = [NSTextField labelWithString:text];
+    label.font = font;
+    label.textColor = color;
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    label.maximumNumberOfLines = 1;
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    return label;
+}
+- (NSView *)makeDividerHorizontal:(BOOL)horizontal {
+    NSView *line = [NSView new];
+    line.wantsLayer = YES;
+    line.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.09].CGColor;
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    if (horizontal) [line.heightAnchor constraintEqualToConstant:1].active = YES;
+    else [line.widthAnchor constraintEqualToConstant:1].active = YES;
+    return line;
+}
+- (NSView *)makeSectionHeader:(NSString *)title {
+    NSTextField *header = [self makeLabel:title.uppercaseString
+        font:[NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold]
+        color:[NSColor colorWithWhite:0.58 alpha:1]];
+    return header;
+}
+- (NSView *)makeRow:(NSString *)labelText key:(NSString *)key {
+    NSStackView *row = [NSStackView new];
+    row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    row.alignment = NSLayoutAttributeFirstBaseline;
+    row.distribution = NSStackViewDistributionFill;
+    row.spacing = 8;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    NSTextField *name = [self makeLabel:labelText
+        font:[NSFont systemFontOfSize:12 weight:NSFontWeightRegular]
+        color:[NSColor colorWithWhite:0.72 alpha:1]];
+    [name setContentHuggingPriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [name setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSTextField *value = [self makeLabel:@"—"
+        font:[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium]
+        color:[NSColor colorWithWhite:0.96 alpha:1]];
+    value.alignment = NSTextAlignmentRight;
+    [value setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [value setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    self.valueLabels[key] = value;
+    [row addArrangedSubview:name];
+    [row addArrangedSubview:value];
+    return row;
+}
+- (NSStackView *)makeColumn:(NSArray<NSArray<NSString *> *> *)sections {
+    NSStackView *column = [NSStackView new];
+    column.orientation = NSUserInterfaceLayoutOrientationVertical;
+    column.alignment = NSLayoutAttributeLeading;
+    column.spacing = 4;
+    column.translatesAutoresizingMaskIntoConstraints = NO;
+    for (NSUInteger i = 0; i < sections.count; i++) {
+        if (i > 0) {
+            NSView *divider = [self makeDividerHorizontal:YES];
+            [column addArrangedSubview:divider];
+            [divider.widthAnchor constraintEqualToAnchor:column.widthAnchor].active = YES;
+            [column setCustomSpacing:8 afterView:column.arrangedSubviews[column.arrangedSubviews.count - 2]];
+            [column setCustomSpacing:8 afterView:divider];
+        }
+        NSArray<NSString *> *items = sections[i];
+        NSView *header = [self makeSectionHeader:items[0]];
+        [column addArrangedSubview:header];
+        [column setCustomSpacing:5 afterView:header];
+        for (NSUInteger j = 1; j + 1 < items.count; j += 2) {
+            NSView *row = [self makeRow:items[j] key:items[j + 1]];
+            [column addArrangedSubview:row];
+            [row.widthAnchor constraintEqualToAnchor:column.widthAnchor].active = YES;
+        }
+    }
+    return column;
+}
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.valueLabels = [NSMutableDictionary dictionary];
+        self.cornerRadius = 14;
+        setGlassEffectInteractive(self.material, NO);
+        if (@available(macOS 26.0, *)) {
+            NSGlassEffectView *glass = (NSGlassEffectView *)self.material;
+            glass.tintColor = [NSColor colorWithWhite:0.05 alpha:0.68];
+        } else {
+            self.content.wantsLayer = YES;
+            self.content.layer.backgroundColor = [NSColor colorWithWhite:0.05 alpha:0.55].CGColor;
+            self.material.layer.borderWidth = 1;
+            self.material.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.10].CGColor;
+        }
+        // Header: title.
+        NSTextField *title = [self makeLabel:@"Playback info"
+            font:[NSFont systemFontOfSize:15 weight:NSFontWeightSemibold]
+            color:[NSColor colorWithWhite:0.96 alpha:1]];
+
+        NSStackView *leftCol = [self makeColumn:@[
+            @[@"Video",
+              @"Codec", @"video-codec",
+              @"Resolution", @"video-resolution",
+              @"Frame rate", @"video-fps",
+              @"Video bitrate", @"video-bitrate",
+              @"Pixel format / depth", @"video-pixfmt",
+              @"Hardware decoder", @"video-hwdec"],
+            @[@"HDR & output",
+              @"Source format", @"hdr-source-format",
+              @"Source primaries", @"hdr-source-primaries",
+              @"Source transfer", @"hdr-source-transfer",
+              @"Output primaries", @"hdr-output-primaries",
+              @"Output transfer", @"hdr-output-transfer",
+              @"Tone-map setting", @"hdr-tone-map",
+              @"Source MaxCLL", @"hdr-max-cll",
+              @"Source MaxFALL", @"hdr-max-fall",
+              @"Output peak", @"hdr-output-peak"]
+        ]];
+        NSStackView *rightCol = [self makeColumn:@[
+            @[@"Audio",
+              @"Codec", @"audio-codec",
+              @"Channels", @"audio-channels",
+              @"Sample rate", @"audio-samplerate",
+              @"Audio bitrate", @"audio-bitrate",
+              @"Language", @"audio-lang",
+              @"Output channels", @"audio-out-channels"],
+            @[@"Streaming",
+              @"Player buffer", @"stream-buffer",
+              @"Player cached data", @"stream-cached",
+              @"Player read speed", @"stream-rate",
+              @"Buffering", @"stream-buffering"],
+            @[@"Playback health",
+              @"Dropped frames", @"health-dropped",
+              @"Decoder drops", @"health-decoder-drops",
+              @"A/V sync", @"health-avsync",
+              @"Display refresh", @"health-display-fps"]
+        ]];
+        NSView *vDivider = [self makeDividerHorizontal:NO];
+        NSStackView *columns = [NSStackView stackViewWithViews:@[leftCol, vDivider, rightCol]];
+        columns.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+        columns.alignment = NSLayoutAttributeTop;
+        columns.distribution = NSStackViewDistributionFill;
+        columns.spacing = 16;
+        columns.translatesAutoresizingMaskIntoConstraints = NO;
+
+        NSStackView *root = [NSStackView stackViewWithViews:@[title, columns]];
+        root.orientation = NSUserInterfaceLayoutOrientationVertical;
+        root.alignment = NSLayoutAttributeLeading;
+        root.spacing = 12;
+        root.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.content addSubview:root];
+        [NSLayoutConstraint activateConstraints:@[
+            [root.leadingAnchor constraintEqualToAnchor:self.content.leadingAnchor constant:16],
+            [root.trailingAnchor constraintEqualToAnchor:self.content.trailingAnchor constant:-16],
+            [root.topAnchor constraintEqualToAnchor:self.content.topAnchor constant:14],
+            [root.bottomAnchor constraintLessThanOrEqualToAnchor:self.content.bottomAnchor constant:-14],
+            [columns.widthAnchor constraintEqualToAnchor:root.widthAnchor],
+            [leftCol.widthAnchor constraintEqualToAnchor:rightCol.widthAnchor],
+            [vDivider.heightAnchor constraintEqualToAnchor:columns.heightAnchor]
+        ]];
+    }
+    return self;
+}
+- (void)updateWithStats:(NSDictionary *)stats {
+    NSString *(^strVal)(NSString *) = ^NSString *(NSString *key) {
+        id v = stats[key];
+        if ([v isKindOfClass:NSString.class] && ((NSString *)v).length > 0) return (NSString *)v;
+        return @"—";
+    };
+    NSString *(^numVal)(NSString *, int, NSString *) = ^NSString *(NSString *key, int decimals, NSString *suffix) {
+        id v = stats[key];
+        if (![v isKindOfClass:NSNumber.class]) return @"—";
+        return [NSString stringWithFormat:@"%.*f%@", decimals, ((NSNumber *)v).doubleValue, suffix ?: @""];
+    };
+    NSString *(^scaledVal)(NSString *, double, int, NSString *) = ^NSString *(NSString *key, double divisor, int decimals, NSString *suffix) {
+        id v = stats[key];
+        if (![v isKindOfClass:NSNumber.class]) return @"—";
+        return [NSString stringWithFormat:@"%.*f%@", decimals, ((NSNumber *)v).doubleValue / divisor, suffix ?: @""];
+    };
+    NSNumber *vw = [stats[@"video-params/w"] isKindOfClass:NSNumber.class] ? stats[@"video-params/w"] : nil;
+    NSNumber *vh = [stats[@"video-params/h"] isKindOfClass:NSNumber.class] ? stats[@"video-params/h"] : nil;
+    NSString *resolution = (vw && vh) ? [NSString stringWithFormat:@"%.0f × %.0f", vw.doubleValue, vh.doubleValue] : @"—";
+
+    NSNumber *dv = [stats[@"current-tracks/video/dolby-vision-profile"] isKindOfClass:NSNumber.class] ? stats[@"current-tracks/video/dolby-vision-profile"] : nil;
+    NSString *gamma = [stats[@"video-params/gamma"] isKindOfClass:NSString.class] ? stats[@"video-params/gamma"] : nil;
+    NSString *sourceFormat = @"—";
+    if (dv && dv.doubleValue > 0) sourceFormat = [NSString stringWithFormat:@"Dolby Vision P%.0f", dv.doubleValue];
+    else if ([gamma isEqualToString:@"pq"]) sourceFormat = @"HDR (PQ)";
+    else if ([gamma isEqualToString:@"hlg"]) sourceFormat = @"HLG";
+    else if (gamma.length > 0) sourceFormat = @"SDR";
+
+    NSDictionary<NSString *, NSString *> *values = @{
+        @"video-codec": strVal(@"video-format"),
+        @"video-resolution": resolution,
+        @"video-fps": numVal(@"container-fps", 2, @" fps"),
+        @"video-bitrate": scaledVal(@"video-bitrate", 1000000.0, 1, @" Mbps"),
+        @"video-pixfmt": strVal(@"video-params/pixelformat"),
+        @"video-hwdec": strVal(@"hwdec-current"),
+        @"hdr-source-format": sourceFormat,
+        @"hdr-source-primaries": strVal(@"video-params/primaries"),
+        @"hdr-source-transfer": strVal(@"video-params/gamma"),
+        @"hdr-output-primaries": strVal(@"video-target-params/primaries"),
+        @"hdr-output-transfer": strVal(@"video-target-params/gamma"),
+        @"hdr-tone-map": strVal(@"tone-mapping"),
+        @"hdr-max-cll": numVal(@"video-params/max-cll", 0, @" nits"),
+        @"hdr-max-fall": numVal(@"video-params/max-fall", 0, @" nits"),
+        @"hdr-output-peak": numVal(@"video-target-params/max-luma", 0, @" nits"),
+        @"audio-codec": strVal(@"audio-codec-name"),
+        @"audio-channels": strVal(@"audio-params/hr-channels"),
+        @"audio-samplerate": numVal(@"audio-params/samplerate", 0, @" Hz"),
+        @"audio-bitrate": scaledVal(@"audio-bitrate", 1000.0, 0, @" kbps"),
+        @"audio-lang": strVal(@"current-tracks/audio/lang"),
+        @"audio-out-channels": strVal(@"audio-out-params/hr-channels"),
+        @"stream-buffer": numVal(@"demuxer-cache-duration", 1, @" s"),
+        @"stream-cached": scaledVal(@"demuxer-cache-state/total-bytes", 1048576.0, 1, @" MiB"),
+        @"stream-rate": scaledVal(@"demuxer-cache-state/raw-input-rate", 1048576.0, 1, @" MiB/s"),
+        @"stream-buffering": strVal(@"paused-for-cache"),
+        @"health-dropped": numVal(@"frame-drop-count", 0, @""),
+        @"health-decoder-drops": numVal(@"decoder-frame-drop-count", 0, @""),
+        @"health-avsync": numVal(@"avsync", 3, @" s"),
+        @"health-display-fps": numVal(@"display-fps", 2, @" Hz"),
+    };
+    for (NSString *key in values) {
+        self.valueLabels[key].stringValue = values[key];
+    }
+}
+@end
+
 // Native controls are siblings of mpv's Metal surface in the same window.
 @interface NativeHUD : NSView <NSPopoverDelegate>
 @property (weak) Prototype *player;
@@ -320,7 +548,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 @property CinemaSlider *scrub;
 @property CinemaSlider *volumeSlider;
 @property NSTextField *clock;
-@property NSTextField *info;
+@property PlaybackInspectorView *inspector;
+@property PlaybackInspectorView *popoverInspector;
+@property NSButton *infoButton;
 @property NSProgressIndicator *spinner;
 @property CALayer *preview;
 @property NSData *sprite;
@@ -334,6 +564,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 @property CADisplayLink *displayLink API_AVAILABLE(macos(14.0));
 - (void)wake;
 - (void)refresh;
+- (void)toggleInspector;
 @end
 
 @implementation NativeHUD
@@ -371,15 +602,15 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.volumePanel = [CinemaMaterialPanel new]; [self addSubview:self.volumePanel];
         self.seekPanel = [CinemaMaterialPanel new]; [self.bottom addSubview:self.seekPanel];
         self.trackPanel = [CinemaMaterialPanel new]; [self.bottom addSubview:self.trackPanel];
-        // Track triggers have a separate selection surface; the enclosing pill must
-        // not run an additional native press expansion around that surface.
-        setGlassEffectInteractive(self.trackPanel.material, NO);
+        self.trackPanel.clipsToBounds = NO; self.trackPanel.material.clipsToBounds = NO; self.trackPanel.content.clipsToBounds = NO;
+        setGlassEffectInteractive(self.trackPanel.material, YES);
         self.trackHighlight = [CinemaSelectionGlass new];
+        self.trackHighlight.clipsToBounds = NO; self.trackHighlight.material.clipsToBounds = NO; self.trackHighlight.content.clipsToBounds = NO;
         self.trackHighlight.alphaValue = 0;
         if (@available(macOS 26.0, *)) {
             NSGlassEffectView *glass = (NSGlassEffectView *)self.trackHighlight.material;
             glass.tintColor = [NSColor colorWithWhite:1 alpha:0.12];
-            setGlassEffectInteractive(glass, NO);
+            setGlassEffectInteractive(glass, YES);
         }
         [self.trackPanel.content addSubview:self.trackHighlight];
         [self button:@"Back 10 seconds" symbol:@"gobackward.10" action:@selector(back:) in:self.transport].frame = NSMakeRect(5, 5, 44, 40);
@@ -413,8 +644,11 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.remaining = [NSTextField labelWithString:@"--:--"]; self.remaining.font = self.clock.font; self.remaining.alignment = NSTextAlignmentRight; [self.seekPanel.content addSubview:self.remaining];
         [self button:@"Audio" symbol:@"waveform" action:@selector(tracks:) in:self.trackPanel.content].tag = 1;
         [self button:@"Subtitles" symbol:@"captions.bubble" action:@selector(tracks:) in:self.trackPanel.content].tag = 2;
-        self.info = [NSTextField wrappingLabelWithString:@""]; self.info.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
-        self.info.drawsBackground = YES; self.info.backgroundColor = [NSColor colorWithWhite:0.055 alpha:0.94]; self.info.hidden = YES; [self addSubview:self.info];
+        self.infoButton = [self button:@"Playback info" symbol:@"info.circle" action:@selector(showInspectorPopover:) in:self.trackPanel.content];
+        self.infoButton.tag = 3;
+        self.inspector = [[PlaybackInspectorView alloc] initWithFrame:NSZeroRect];
+        self.inspector.hidden = YES;
+        [self addSubview:self.inspector];
         self.spinner = [NSProgressIndicator new]; self.spinner.style = NSProgressIndicatorStyleSpinning; self.spinner.displayedWhenStopped = NO; [self addSubview:self.spinner];
         self.preview = [CALayer layer]; self.preview.hidden = YES; self.preview.cornerRadius = 7; self.preview.masksToBounds = YES; [self.layer addSublayer:self.preview];
         [self wake];
@@ -468,16 +702,16 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     self.scrub.frame = NSMakeRect(64*scale,2*scale,MAX(0,b-128*scale),24*scale);
     ((CinemaSliderCell *)self.scrub.cell).visualScale = scale;
     ((CinemaSliderCell *)self.volumeSlider.cell).visualScale = scale;
-    self.mediaLabel.frame = NSMakeRect(0,38*scale,MAX(0,b-84*scale),32*scale);
+    self.mediaLabel.frame = NSMakeRect(0,38*scale,MAX(0,b-116*scale),32*scale);
     self.mediaLabel.font = [NSFont systemFontOfSize:20*scale weight:NSFontWeightSemibold];
     self.clock.frame = NSMakeRect(8*scale,8*scale,52*scale,12*scale);
     self.remaining.frame = NSMakeRect(MAX(0,b-60*scale),8*scale,52*scale,12*scale);
     self.clock.font = self.remaining.font = [NSFont monospacedDigitSystemFontOfSize:9*scale weight:NSFontWeightMedium];
     self.clock.textColor = self.remaining.textColor = [NSColor colorWithWhite:0.66 alpha:1];
-    self.trackPanel.frame = NSMakeRect(MAX(0,b-68*scale),38*scale,68*scale,30*scale);
+    self.trackPanel.frame = NSMakeRect(MAX(0,b-100*scale),38*scale,100*scale,30*scale);
     self.trackPanel.cornerRadius = 15*scale;
-    for (NSView *v in self.trackPanel.content.subviews) if (v.tag == 1 || v.tag == 2) {
-        v.frame = NSMakeRect((v.tag==1 ? 3 : 35)*scale,0,30*scale,30*scale);
+    for (NSView *v in self.trackPanel.content.subviews) if (v.tag >= 1 && v.tag <= 3) {
+        v.frame = NSMakeRect((3 + (v.tag - 1) * 32)*scale,0,30*scale,30*scale);
         ((NSButton *)v).symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:18*scale weight:NSFontWeightRegular];
     }
     if (self.activeTrackButton) {
@@ -490,7 +724,10 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     self.volumeSlider.frame = NSMakeRect(10*scale,2*scale,96*scale,24*scale);
     self.muteButton.frame = NSMakeRect(110*scale,0,28*scale,28*scale);
     self.muteButton.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:16*scale weight:NSFontWeightRegular];
-    self.info.frame = NSMakeRect(24, MAX(120,h-350), MIN(480,w-48), 280);
+    CGFloat cardW = MIN(620, MAX(0, w - 2*inset));
+    CGFloat maxCardH = MAX(0, h - titleInset - 2*inset - 28*scale - 12);
+    CGFloat cardH = MIN(406, maxCardH);
+    self.inspector.frame = NSMakeRect(MAX(inset, w - inset - cardW), MAX(inset, h - titleInset - inset - 28*scale - 10 - cardH), cardW, cardH);
     self.spinner.frame = NSMakeRect(w/2-16,h/2+45,32,32);
     [CATransaction commit];
 }
@@ -539,7 +776,13 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     self.scrub.needsDisplay = YES; self.volumeSlider.needsDisplay = YES;
     self.play.image = [NSImage imageWithSystemSymbolName:p.paused ? @"play.fill" : @"pause.fill" accessibilityDescription:p.paused ? @"Play" : @"Pause"];
     if (p.buffering || p.startupTransition || p.fullscreenTransition) [self.spinner startAnimation:nil]; else [self.spinner stopAnimation:nil];
-    if (!self.info.hidden && NSProcessInfo.processInfo.systemUptime-self.statsUpdated > 0.5) { self.statsUpdated = NSProcessInfo.processInfo.systemUptime; self.info.stringValue = [NSString stringWithFormat:@"%@\n%@",p.mediaTitle ?: @"Playback",[p currentStatsDictionary]]; }
+    BOOL liveInspector = !self.inspector.hidden || (self.popover.shown && self.popoverInspector != nil);
+    if (liveInspector && NSProcessInfo.processInfo.systemUptime - self.statsUpdated > 0.5) {
+        self.statsUpdated = NSProcessInfo.processInfo.systemUptime;
+        NSDictionary *stats = [p currentStatsDictionary];
+        if (!self.inspector.hidden) [self.inspector updateWithStats:stats];
+        if (self.popover.shown && self.popoverInspector) [self.popoverInspector updateWithStats:stats];
+    }
     self.preview.hidden = YES;
     NSPoint local = [self.scrub convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     if (!self.bottom.hidden && NSPointInRect(local,self.scrub.bounds) && p.duration > 0) {
@@ -559,6 +802,41 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             [CATransaction commit]; CGImageRelease(image); CGColorSpaceRelease(space); CGDataProviderRelease(provider);
         }
     }
+}
+- (void)toggleInspector {
+    if (self.popover.shown && self.popoverInspector) {
+        [self.popover close];
+        return;
+    }
+    self.inspector.hidden = !self.inspector.hidden;
+    if (!self.inspector.hidden) {
+        self.statsUpdated = NSProcessInfo.processInfo.systemUptime;
+        [self.inspector updateWithStats:[self.player currentStatsDictionary]];
+    }
+}
+- (void)showInspectorPopover:(NSButton *)sender {
+    [self wake];
+    BOOL closeOnly = self.activeTrackButton == sender;
+    [self.popover close];
+    if (self.activeTrackButton) [self selectTrackButton:nil];
+    if (closeOnly) return;
+    self.inspector.hidden = YES;
+    NSViewController *vc = [NSViewController new];
+    CGFloat cardW = MIN(620, MAX(320, self.bounds.size.width - 48));
+    CGFloat cardH = MIN(406, MAX(220, self.bounds.size.height - 100));
+    PlaybackInspectorView *view = [[PlaybackInspectorView alloc] initWithFrame:NSMakeRect(0, 0, cardW, cardH)];
+    view.appearance = self.appearance;
+    [view updateWithStats:[self.player currentStatsDictionary]];
+    self.popoverInspector = view;
+    self.statsUpdated = NSProcessInfo.processInfo.systemUptime;
+    vc.view = view;
+    self.popover = [NSPopover new];
+    self.popover.behavior = NSPopoverBehaviorTransient;
+    self.popover.contentViewController = vc;
+    self.popover.delegate = self;
+    self.popover.contentSize = NSMakeSize(cardW, cardH);
+    [self selectTrackButton:sender];
+    [self.popover showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSMaxYEdge];
 }
 - (void)pause:(id)s { [self wake]; [self.player pause:s]; }
 - (void)back:(id)s { [self.player command:@[@"seek",@"-10",@"relative"]]; }
@@ -626,6 +904,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 }
 - (void)popoverDidClose:(NSNotification *)notification {
     if (notification.object != self.popover) return;
+    self.popoverInspector = nil;
     // Fallback only: don't restart the fade after the native closing animation.
     if (self.activeTrackButton) [self selectTrackButton:nil];
     [self wake];
@@ -1566,7 +1845,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         NSDictionary *keys = @{@123:@"LEFT", @124:@"RIGHT", @125:@"DOWN", @126:@"UP", @53:@"ESC", @36:@"ENTER", @49:@"SPACE"};
         NSString *key = keys[@(event.keyCode)] ?: event.characters;
         if (weakKeySelf.hosted && [key isEqualToString:@"I"]) {
-            weakKeySelf.hud.info.hidden = !weakKeySelf.hud.info.hidden; [weakKeySelf.hud wake];
+            [weakKeySelf.hud toggleInspector];
             return nil;
         }
         if (key.length) {
@@ -1602,10 +1881,11 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     check(mpv_set_option_string(self.mpv, "osd-bar", "no"), "disable native bars");
     check(mpv_set_option_string(self.mpv, "video-osd", "yes"), "enable video OSD");
     check(mpv_set_option_string(self.mpv, "input-default-bindings", "yes"), "keyboard bindings");
-    check(mpv_set_option_string(self.mpv, "demuxer-max-bytes", "256MiB"), "demuxer forward buffer");
-    check(mpv_set_option_string(self.mpv, "demuxer-max-back-bytes", "128MiB"), "demuxer back buffer");
-    check(mpv_set_option_string(self.mpv, "demuxer-readahead-secs", "20"), "demuxer readahead");
-    check(mpv_set_option_string(self.mpv, "cache", "yes"), "enable RAM buffering for local and remote media");
+    check(mpv_set_option_string(self.mpv, "demuxer-max-bytes", "1GiB"), "demuxer forward buffer");
+    check(mpv_set_option_string(self.mpv, "demuxer-max-back-bytes", "512MiB"), "demuxer back buffer");
+    check(mpv_set_option_string(self.mpv, "demuxer-readahead-secs", "120"), "demuxer readahead");
+    check(mpv_set_option_string(self.mpv, "cache", "yes"), "enable buffering for local and remote media");
+    check(mpv_set_option_string(self.mpv, "cache-on-disk", "yes"), "store sliding demuxer buffer on disk");
     if (self.hosted) check(mpv_set_option_string(self.mpv, "pause", "yes"), "hold initial load");
     check(mpv_set_option_string(self.mpv, "cache-pause-initial", "yes"), "wait for initial buffer before starting");
     check(mpv_set_option_string(self.mpv, "cache-pause-wait", "3"), "initial buffer wait seconds");

@@ -26,6 +26,7 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 | `LUMEX_STRICT_LOCAL_STREAMS=1` | Build and streaming tests pass; manual strict-mode smoke pending on both OSes. | Launch with `LUMEX_STRICT_LOCAL_STREAMS=1` and confirm a small H.264 fixture plays while an unsupported-codec fixture or missing `ffprobe` is blocked before switching sources. |
 | Streamed MP4 / DLNA edge cases | MKV remux, Deep Clean, and DLNA conversion are verified on both OSes. | Verify streamed MP4 with end-of-file metadata on macOS, DLNA stop-sharing terminating an active conversion worker, and manual picked-movie DLNA scope. |
 | GPU-composited player overlay (`player-overlay.ts`) | Verified on macOS arm64 (`build`, `test:mac-player`, `test:player`, `hdr-playback`, `native-mac-session`, `ipc-renderer-security`). | On Windows 11 x64 with HDR enabled, play a local HDR fixture in `mpv.exe` (AppContainer) and verify: (1) DWM composites the transparent Electron overlay cleanly above HDR borderless fullscreen without SDR clipping or exclusive-FS flicker, (2) click-through and hover/scrub/popover/Shift+I stats work without stealing AppContainer isolation, and (3) `LUMEX_LEGACY_OSD=1` cleanly falls back to the Lua ASS OSD. |
+| `mpv` on-disk sliding demuxer cache (`--cache-on-disk=yes`) | Verified on macOS arm64 (`npm run build`, `node tests/player-launch.cjs`). | On Windows 11 x64, play a video in sandboxed `mpv.exe` (AppContainer) and confirm playback buffers cleanly into the sandbox `tmp` directory (`--demuxer-readahead-secs=120`, `1GiB` forward / `512MiB` back) and removes the cache file on exit. |
 
 ## Running native checks locally
 
@@ -50,7 +51,7 @@ The helper now attaches AppKit controls to the video window's content view, with
 
 macOS source build and sandboxed local-fixture integration exercise HUD attachment and matching content bounds, fullscreen, pause, seek, reuse, and loopback playback. Manual checks remain: HDR display at 144 Hz, live resize/move, titlebar dragging, cursor wake/2.5-second hiding, popover track selection, preview orientation, and VoiceOver/keyboard navigation.
 
-Windows check pending: launch a local fixture on Windows and confirm Electron transport, seek previews, Audio/Subtitles panels and fullscreen still work. The native HUD is macOS-only; Windows overlay selection is unchanged. `LUMEX_ELECTRON_OVERLAY=1` opts macOS back into Electron; `LUMEX_LEGACY_OSD=1` retains Lua controls.
+Windows check pending: launch a local fixture on Windows and confirm Electron transport, seek previews, Audio/Subtitles panels and fullscreen still work. The native HUD is macOS-only; Windows overlay selection is unchanged. The macOS Electron/Lua overrides were subsequently removed; Windows retains its existing overlay and Lua fallback.
 
 Native HUD Lua styling follow-up: floating center transport (36pt play, 24pt skip), top-left volume, bottom title/track icons, edge-aligned elapsed/remaining timestamps, neutral thin sliders and a bottom cinema fade now follow `lumex-controls.lua`. Windows files are untouched by this styling pass. Manual Windows check: play the fixture and confirm its existing overlay still appears. Manual macOS checks: narrow-window title truncation, seek thumbnail position, and popover anchoring over HDR playback.
 
@@ -90,3 +91,57 @@ Track trigger geometry follow-up (2026-12-03): square 30pt Audio/Subtitles targe
 - Windows uses the existing Lua/Electron route, unchanged. Concrete pending check: play the local HDR subtitle fixture on Windows and drag brightness to minimum and back up, confirming brightness recovers.
 - Actual HDR display appearance remains a manual check; command acceptance alone does not verify luminance.
 - Verification: native AppKit HUD regression passed and helper rebuilt. Full native integration failed the pause-position assertion at `native-mac-integration.cjs:85`, also seen before this fix. Streaming suite reported two direct-stream failures and then stalled; stopped the test runner. Visible HDR recovery still needs playback verification.
+
+### Bundled Inter subtitle font — 2026-12-03
+
+- External mpv and the native macOS helper now select Inter and load bundled fonts from unpacked app assets. Font and OFL license are copied during builds; existing size/brightness and authored ASS styling remain intact.
+- macOS arm64: app/helper build and five player-launch tests passed. Local MKV/SRT render regression passed with libass trace confirming Inter-Regular selection and visible subtitle pixels; inspected the rendered fixture. Installed app and hosted native helper appearance were not tested.
+- Windows pending: build/package, play the local SRT fixture with no Inter installed, and confirm bundled Inter renders through the sandbox; check size and brightness controls still work. Bitmap subtitles retain their original lettering.
+
+### Retired macOS playback implementations — 2026-12-03
+
+- macOS now always selects the native helper. Removed external-player and Electron-overlay overrides, the Lua host adapter, and macOS-only Lua controls/tests. Windows/Linux retain shared external playback and controls.
+- macOS arm64: native helper build, AppKit HUD regression, and sandboxed local-fixture integration passed (pixels, fullscreen, pause, seek, resume, loopback HTTP, reuse, and recovery).
+- Windows pending: play the local fixture and verify Electron transport, fullscreen, Audio/Subtitles and seek; repeat with `LUMEX_LEGACY_OSD=1` to exercise the retained Lua fallback.
+- Regression checks: `test:player` passed (41 passed, one native external-mpv test skipped); Lua bytecode compilation and diff checks passed. `test:stream` reported failures in provider-media-denial and rclone direct-stream tests, then stalled; stopped its test processes. Streaming verification remains unresolved.
+
+Native topbar correction (2026-12-03): toolbar removal remained present in e21bc26; mpv also owns a direct `NSVisualEffectView` titlebar inside contentView, which the previous cleanup skipped. Detach that view without descending into HUD glass controls. macOS arm64 `npm run test:mac-player` passed (AppKit titlebar regression and sandboxed local-fixture playback/fullscreen/restore). Manual appearance check pending after restarting playback. Windows check pending: play a local fixture and exercise fullscreen/window controls; Windows implementation is unchanged.
+
+Native HUD fade/cursor follow-up (2026-12-03): synchronized 250ms smooth opacity fade (Reduce Motion respected); replaced `setHiddenUntilMouseMoves` with owned, balanced `NSCursor hide`/`unhide`, restored on activity, focus loss, pointer exit, or HUD detachment. Opening playback requests a one-time activation/key-window handoff after its fullscreen transition; subsequent fullscreen toggles only restore key status if the helper is active. Window-state diagnostics now distinguish key window/application activation and report HUD cursor ownership. macOS arm64 build and AppKit startup/opacity regression passed. The first fixture integration attempt passed no-click startup focus assertions but failed the existing paused-position tolerance check after window restoration; a subsequent run exposed missing key-window focus at fullscreen completion, prompting the one-time handoff fix. Installed-app poster-only cursor/fade appearance remains a manual check. Windows check pending: open a local fixture without further input and verify existing overlay/cursor timeout; implementation changes are confined to AppKit.
+
+### Native track labels — 2026-12-03
+
+- macOS arm64: language-first audio/subtitle labels, bounded title-token fallbacks, codec/channels, Forced/SDH/commentary/audio-description flags, and original-title tooltips. Native label tests and actual AppKit audio/subtitle popover regression passed. The screenshot movie and installed application have not been retested.
+- Windows pending: use a local multitrack fixture with release filenames as titles; check audio/subtitle selection and existing menu labels. This change is confined to the native macOS helper; Windows formatting remains unchanged.
+- `npm run test:stream` again failed provider-media-denial and rclone direct-stream checks (also recorded above); streaming verification remains unresolved.
+
+Default subtitle ordering (2026-12-03): native macOS picker places container-default subtitles directly below Off, preserving the remaining order and audio ordering. AppKit regression covers these positions. Windows pending: open a local multitrack fixture and verify existing subtitle selection/order; Windows implementation is unchanged.
+
+Native no-click focus follow-up (2026-12-03): opening fullscreen now triggers a single PID-targeted activation from the library process, using the existing macOS focus helper outside Seatbelt, followed by the native focus RPC. Initial loads and reused-session loads both arm this handoff; hidden/windowed/transitioning states do not trigger it. Removed the ineffective handoff in the unused native window-delegate path (libmpv owns the playback window). Targeted session/focus tests passed (6/6), including one-shot focus gating, and a sandboxed fixture integration run confirmed active/key startup without a movie click. Earlier focus runs failed; installed-app cursor appearance still needs manual confirmation. Windows check pending: launch a fixture and confirm normal focus and idle cursor hiding; native-session handoff is macOS-only and the shared Windows focus implementation is unchanged.
+Final untouched-fixture rerun passed, including explicit waits for key/active playback and then both `hudHidden` and `cursorHiddenByHUD` before any playback control input. This verifies helper cursor-hide ownership, not a visual observation of the system pointer.
+
+## Initial playback buffer gate (2026-12-03)
+
+- macOS helper now holds each movie paused before load, keeps its existing spinner visible, and requires at least 4 seconds after file-loaded plus 3 seconds of buffered media and ready fullscreen video output. Reader EOF allows short clips/resumes near the end. Missing cache telemetry no longer releases playback. A 30-second startup-buffer timeout reports failure instead of forcing playback; end-file cancels the gate.
+- Verified on this Apple Silicon Mac: build, compiled startup-buffer boundary checks, AppKit HUD check (including spinner visibility after idle), and `npm run test:player` (42 passed, 1 optional external-mpv skip).
+- Full native integration is not green: runs intermittently timed out waiting for loaded/controllable playback; traced runs played the local fixture but failed the same-helper HTTP movie-switch assertion after a load timeout. Do not treat smooth cold Drive playback, throttled streaming, or movie reuse as verified.
+- `npm run test:stream` encountered `Cannot access 'activeProbesChecker' before initialization` in the rclone/media/player import cycle; the hanging run was interrupted after reporting two failures. This change does not touch those modules.
+- Windows continues to use its existing external mpv startup path; this native Mac gate does not apply there. Concrete Windows check: open the same cold local/loopback fixture, switch titles, and verify pause/resume and first-frame behavior. A matching Windows loading gate remains follow-up work.
+
+- Minimum loading time increased to 5 seconds at user request; tests were not run for this adjustment.
+
+- Minimum loading time increased from 5 to 10 seconds at user request after stutter was reported immediately after the pause; tests were not run for this adjustment.
+
+- Minimum loading time reduced from 10 to 4 seconds at user request; tests were not run for this adjustment.
+
+## Per-movie playback preferences (2026-12-03)
+
+- Audio/subtitle track (including Off), subtitle scale and brightness are stored in `movie-playback-settings.json`, keyed by library path. Volume stays global. Defaults are restored for a movie with no saved settings so reused players do not inherit another movie's choices.
+- macOS source verification: TypeScript build, movie settings persistence/isolation test and player-launch tests passed. Live native playback restoration has not been verified.
+- Windows follow-up: with a local multi-track fixture, select a different audio/subtitle track and subtitle size/brightness, close and reopen the app, and verify restoration. Open a second movie and verify defaults and independent saved choices. Repeat on native macOS playback.
+
+## Left navigation sidebar (2026-12-03)
+
+- Added a fixed 220px left sidebar (`Search`, `All Movies`, `Library` quick filters, `Folders` list with `+` create trigger, and `Settings` footer) and moved header actions (`TV Sharing`, `Sync`, `Add`) into `<header>`. Updated `.window-titlebar` to offset by `--sidebar-width` and moved `platform-win32` `header` back into normal flow below the 36px `titleBarOverlay`.
+- Verified on macOS arm64: `npm run build`, `npm run test:folders-ui`, `npm run test:window-controls`, and visual screenshot inspection of the rendered Electron window.
+- Windows check pending: launch the app on Windows 11 at minimum width (`860px`) and verify the 36px `titleBarOverlay` caption buttons do not overlap `<header>` actions, dragging works from both `.sidebar-titlebar` and `.window-titlebar`, and sidebar scrolling/focus states behave normally.

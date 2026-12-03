@@ -377,6 +377,7 @@
     scrubberThumb.style.left = `${pct.toFixed(3)}%`;
     scrubber.setAttribute("aria-valuenow", String(Math.round(pct)));
 
+    document.body.classList.toggle("is-buffering", Boolean(state.buffering));
     bufferingPill.hidden = !state.buffering;
     if (state.buffering) {
       bufferingText.textContent = typeof state.bufferPercent === "number"

@@ -30,8 +30,6 @@ const api: LumexBridge = {
     return () => ipcRenderer.removeListener("lumex:dlna-state", handler);
   },
   getDlnaSettings: () => ipcRenderer.invoke("lumex:getDlnaSettings"),
-  getPlaybackCacheLimitGiB: () => ipcRenderer.invoke("lumex:getPlaybackCacheLimitGiB"),
-  setPlaybackCacheLimitGiB: (limitGiB) => ipcRenderer.invoke("lumex:setPlaybackCacheLimitGiB", limitGiB),
   updateDlnaSettings: (patch: Partial<DlnaSettings>) =>
     ipcRenderer.invoke("lumex:updateDlnaSettings", patch),
   respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision, label?: string) =>

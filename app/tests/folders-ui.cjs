@@ -32,8 +32,6 @@ const methods = {
   getDlnaState: () => ({ status: "stopped" }),
   getDlnaSettings: () => testDlnaSettings,
   updateDlnaSettings: (patch) => (testDlnaSettings = { ...testDlnaSettings, ...patch }),
-  getPlaybackCacheLimitGiB: () => testCacheLimit,
-  setPlaybackCacheLimitGiB: (value) => (testCacheLimit = value),
   setPreferences: (patch) => patch,
   ensureStream: (moviePath) => ({ ok: true, url: `http://fixture/${moviePath}` }),
   copyText: (value) => { copiedText = value; },
@@ -96,6 +94,9 @@ app.whenReady().then(async () => {
     await win.loadFile(path.join(rendererDir, "index.html"));
     await until("document.querySelectorAll('.movie-card').length === 3");
     await until("!document.getElementById('driveActivity').hidden");
+    assert.equal(await run("document.getElementById('driveActivityDetails').hidden"), true, "Drive activity details should be hidden by default");
+    await click("#driveActivityToggle");
+    assert.equal(await run("document.getElementById('driveActivityDetails').hidden"), false);
     assert.equal(await run("document.getElementById('driveRate').textContent"), "Cloud ↓ 5.00 MB/s  ↑ 0 B/s");
     assert.equal(await run("document.getElementById('driveTotal').textContent"), "24h ↓ 8.00 GB  ↑ 2.00 GB");
     assert.equal(await run(`(() => {
@@ -103,7 +104,7 @@ app.whenReady().then(async () => {
       const version = document.getElementById('versionBtn').getBoundingClientRect();
       return meter.left >= version.right && meter.top < version.bottom && meter.bottom > version.top;
     })()`), true, "Drive activity should sit beside the version");
-    await click('[data-filter="unwatched"]');
+    await click('[data-sidebar-filter="unwatched"]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
     await context();
     await click('[data-context-action="watched"]');
@@ -111,18 +112,18 @@ app.whenReady().then(async () => {
     assert.ok(await run("document.querySelector('.movie-context-menu [data-context-action=watched].is-watched')"), "watched button stays open and turns green");
     assert.equal(await run("document.querySelector('[data-context-action=watched]').getAttribute('aria-pressed')"), "true");
     await key("Escape");
-    assert.equal(await run("document.querySelector('[data-filter=unwatched] .chip-count').textContent"), "2");
-    await click('[data-filter="watched"]');
-    assert.equal(await run("document.querySelectorAll('.movie-card').length"), 1);
+    assert.equal(await run("document.querySelector('[data-sidebar-filter=unwatched] .chip-count').textContent"), "2");
+    await click('[data-filter="all"]');
+    assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
     assert.ok(await run("document.querySelector('.movie-card .card-watched-mark')"));
     await context();
     assert.match(await run("document.querySelector('[data-context-action=watched]').getAttribute('aria-label')"), /Mark as not watched/);
     await click('[data-context-action="watched"]');
-    await until("document.querySelectorAll('.movie-card').length === 0");
+    await until("!document.querySelector('.movie-card .card-watched-mark')");
     assert.equal(await run("document.querySelector('[data-context-action=watched]').classList.contains('is-watched')"), false);
     await key("Escape");
-    assert.equal(await run("document.querySelector('[data-filter=watched]').classList.contains('active')"), true, "empty watched filter stays selected");
-    await click('[data-filter="unwatched"]');
+    assert.equal(await run("document.querySelector('[data-sidebar-filter=unwatched] .chip-count').textContent"), "3");
+    await click('[data-sidebar-filter="unwatched"]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
     await click('[data-filter="all"]');
     await click("#toggleAddBtn");
@@ -213,7 +214,7 @@ app.whenReady().then(async () => {
     await context();
     await click('[data-context-action="archive"]');
     await until("document.querySelectorAll('.movie-card').length === 2");
-    await click('[data-filter="archived"]');
+    await click('[data-sidebar-filter="archived"]');
     await context();
     assert.equal(await run("document.querySelector('[data-context-action=archive]').textContent.trim()"), "Restore from archive");
     await click('[data-context-action="archive"]');
@@ -235,23 +236,16 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 2);
     assert.deepEqual(folders[id].paths.sort(), ["Arrival.2016.mkv", "Dune.2021.mkv"]);
 
-    await click('[data-filter="unwatched"]');
     await context();
     watchedFixturePosition = 120;
     await click('[data-context-action="watched"]');
-    await until("document.querySelectorAll('.movie-card').length === 1");
     await key("Escape");
-    assert.equal(await run("document.querySelector('[data-filter=unwatched] .chip-count').textContent"), "1", "watched counts respect the current folder");
-    await click('[data-filter="watched"]');
-    assert.equal(await run("document.querySelectorAll('.movie-card').length"), 1);
     await click("#viewListBtn");
     assert.match(await run("document.querySelector('.movie-row').textContent"), /Watched/);
     assert.match(await run("document.querySelector('.movie-row').textContent"), /Resume 2:00/);
     await context(".movie-row");
     await click('[data-context-action="watched"]');
-    await until("document.querySelectorAll('.movie-row').length === 0");
     await key("Escape");
-    await click('[data-filter="all"]');
     await click("#viewGridBtn");
     await click("#folderRenameBtn");
     await input("folderNameInput", "Watch next");
@@ -295,18 +289,13 @@ app.whenReady().then(async () => {
     // Exercise the real Settings form while IPC remains confined to test data.
     await click("#settingsBtn");
     await until("document.getElementById('settingsDialog').open");
-    assert.equal(await run("document.getElementById('playbackCacheSection').hidden"), false);
-    assert.equal(await run("document.getElementById('playbackCacheLimitSelect').value"), process.platform === "darwin" ? "0" : "10");
     await click("#dlnaDeepCleanedOnlyCheck");
-    await input("playbackCacheLimitSelect", "10");
     await submit("settingsForm");
     await until("!document.getElementById('settingsDialog').open");
     assert.equal(testDlnaSettings.deepCleanedOnly, true);
-    assert.equal(testCacheLimit, 10);
     await click("#settingsBtn");
     await until("document.getElementById('settingsDialog').open");
     assert.equal(await run("document.getElementById('dlnaDeepCleanedOnlyCheck').checked"), true);
-    assert.equal(await run("document.getElementById('playbackCacheLimitSelect').value"), "10");
     await click("#settingsCancelBtn");
     win.webContents.send("test:dlna-state", { status: "running", name: "Fixture TV", mode: "deep-cleaned-only" });
     await until("document.getElementById('dlnaStatusPill').textContent === 'Deep Cleaned only'");

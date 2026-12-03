@@ -106,7 +106,6 @@ import {
   getLocalLibraryEntry,
   getLocalLibraryItemsWithStatus,
   getMetaCache,
-  getPlaybackCacheLimitGiB,
   getPosterCache,
   migrateMetaCachePath,
   removeLibraryItem,
@@ -116,7 +115,6 @@ import {
   renameLocalLibraryItem,
   renameOverridePath,
   setMovieArchived,
-  setPlaybackCacheLimitGiB,
   updateOverride,
   upsertLocalLibraryItem,
 } from "./store";
@@ -314,10 +312,6 @@ export function registerIpcHandlers(
     if (running === false) stopDlnaServer(publishDlnaState);
   });
   handleTrusted("lumex:getDlnaSettings", () => getDlnaSettings());
-  handleTrusted("lumex:getPlaybackCacheLimitGiB", () => getPlaybackCacheLimitGiB());
-  handleTrusted("lumex:setPlaybackCacheLimitGiB", (_event, limitGiB: number) => {
-    return setPlaybackCacheLimitGiB(limitGiB);
-  });
   handleTrusted("lumex:updateDlnaSettings", (_event, patch: Partial<DlnaSettings>) =>
     updateDlnaSettings(patch, publishDlnaState),
   );

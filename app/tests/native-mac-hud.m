@@ -6,9 +6,11 @@
 @interface RecordingPlayer : Prototype
 @property NSArray<NSString *> *lastCommand;
 @property NSMutableArray<NSArray<NSString *> *> *commands;
+@property NSDictionary *mockStats;
 @end
 @implementation RecordingPlayer
 - (void)command:(NSArray<NSString *> *)arguments { self.lastCommand = arguments; if (!self.commands) self.commands = [NSMutableArray new]; [self.commands addObject:arguments]; }
+- (NSDictionary *)currentStatsDictionary { return self.mockStats ?: @{}; }
 @end
 
 static void require(BOOL condition, NSString *message) {
@@ -201,9 +203,48 @@ int main(void) {
         }
         if (@available(macOS 27.0, *)) {
             if ([hud.trackPanel.material respondsToSelector:NSSelectorFromString(@"setEffectIsInteractive:")]) {
-                require(![[hud.trackPanel.material valueForKey:@"effectIsInteractive"] boolValue], @"Track pill must not expand on press");
+                require([[hud.trackPanel.material valueForKey:@"effectIsInteractive"] boolValue], @"Track pill must have interactive glass animation");
+                require([[hud.trackHighlight.material valueForKey:@"effectIsInteractive"] boolValue], @"Track selection circle must have interactive glass animation");
             }
         }
+        // Shift+I playback inspector: starts hidden, formats stats, passes hits through, and stays visible when HUD hides.
+        require(hud.inspector.hidden, @"Playback inspector must start hidden");
+        player.mockStats = @{
+            @"video-format": @"hevc",
+            @"video-params/w": @3840,
+            @"video-params/h": @2160,
+            @"container-fps": @23.976,
+            @"video-bitrate": @24500000,
+            @"video-params/gamma": @"pq",
+            @"audio-codec-name": @"eac3",
+            @"audio-bitrate": @768000,
+            @"demuxer-cache-duration": @12.4,
+            @"frame-drop-count": @0,
+        };
+        [hud toggleInspector];
+        require(!hud.inspector.hidden, @"toggleInspector must show the inspector");
+        require([hud.inspector.valueLabels[@"video-codec"].stringValue isEqualToString:@"hevc"], @"Inspector must show video codec");
+        require([hud.inspector.valueLabels[@"video-resolution"].stringValue isEqualToString:@"3840 × 2160"], @"Inspector must format resolution");
+        require([hud.inspector.valueLabels[@"video-bitrate"].stringValue isEqualToString:@"24.5 Mbps"], @"Inspector must format video bitrate");
+        require([hud.inspector.valueLabels[@"hdr-source-format"].stringValue isEqualToString:@"HDR (PQ)"], @"Inspector must derive HDR (PQ) format");
+        require([hud.inspector.valueLabels[@"audio-bitrate"].stringValue isEqualToString:@"768 kbps"], @"Inspector must format audio bitrate");
+        require([hud.inspector.valueLabels[@"stream-buffer"].stringValue isEqualToString:@"12.4 s"], @"Inspector must format buffer duration");
+        require([hud.inspector.valueLabels[@"video-hwdec"].stringValue isEqualToString:@"—"], @"Missing stats must display em dash");
+        require([hud.inspector hitTest:NSMakePoint(10, 10)] == nil, @"Inspector must not intercept pointer events");
+        hud.popover = nil;
+        [hud updateVisibilityAtPoint:NSMakePoint(-1, -1) now:hud.activity + 10];
+        require(hud.bottom.hidden && !hud.inspector.hidden, @"Inspector must stay visible after HUD idle hide");
+        [hud toggleInspector];
+        require(hud.inspector.hidden, @"Second toggleInspector must hide the inspector");
+        // Info button sits to the right of Subtitles and opens the same transient native popover.
+        require(hud.infoButton != nil && hud.infoButton.superview == hud.trackPanel.content, @"Info button missing from track pill");
+        require(NSMinX(hud.infoButton.frame) > NSMaxX(realTrigger.frame), @"Info button must sit to the right of Subtitles");
+        require(fabs(hud.infoButton.frame.size.width - hud.infoButton.frame.size.height) < 0.001, @"Info button must be square");
+        [hud showInspectorPopover:hud.infoButton];
+        require(hud.activeTrackButton == hud.infoButton && hud.popoverInspector != nil, @"Info button must open inspector popover and highlight trigger");
+        require([hud.popoverInspector.valueLabels[@"video-codec"].stringValue isEqualToString:@"hevc"], @"Popover inspector must populate live stats");
+        [hud showInspectorPopover:hud.infoButton];
+        require(hud.activeTrackButton == nil, @"Second click on info button must dismiss popover");
         puts("PASS: native HUD seek/volume dispatch, drag feedback protection and fullscreen button removal");
     }
     return 0;
