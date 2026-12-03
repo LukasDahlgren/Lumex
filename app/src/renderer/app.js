@@ -41,6 +41,7 @@ const ICONS = {
   home: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`,
   playCircle: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/></svg>`,
   clock: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
+  star: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.5 6.3-.9Z"/></svg>`,
   plus: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`
 };
 
@@ -86,6 +87,25 @@ let playbackPollInFlight = false;
 let playbackSeeking = false;
 
 const $ = (id) => document.getElementById(id);
+
+let favoritePaths = new Set();
+try {
+  const saved = JSON.parse(localStorage.getItem("lumex.favorites"));
+  if (Array.isArray(saved)) favoritePaths = new Set(saved.filter((path) => typeof path === "string"));
+} catch {
+  // An unreadable preference should not prevent the library from opening.
+}
+
+function saveFavorites(paths) {
+  try {
+    localStorage.setItem("lumex.favorites", JSON.stringify([...paths]));
+    favoritePaths = paths;
+    return true;
+  } catch {
+    showToast("Could not save favorites", "err");
+    return false;
+  }
+}
 
 const savedSort = localStorage.getItem("lumex.sort");
 if (savedSort && ["title", "recent", "size", "duration", "watched"].includes(savedSort)) {
@@ -363,7 +383,14 @@ function folderMovies() {
   return allMovies.filter((movie) => paths.has(movie.path));
 }
 
-function renderFolders() {
+const RECENT_MOVIE_DAYS = 5;
+
+function isRecentMovie(movie, now) {
+  const fileTime = Date.parse(movie.modTime);
+  return fileTime >= now - RECENT_MOVIE_DAYS * 24 * 60 * 60 * 1000 && fileTime <= now;
+}
+
+function renderFolders(now) {
   folderMovies();
   const knownPaths = new Set(allMovies.map((movie) => movie.path));
   const activeAll = allMovies.filter((m) => !m.archived);
@@ -392,17 +419,21 @@ function renderFolders() {
   `;
 
   const libraryItems = [
-    { id: "recent", label: "Recently Added", icon: ICONS.clock, count: activeAll.length },
+    { id: "favorites", label: "Favorites", icon: ICONS.star,
+      count: activeAll.filter((m) => favoritePaths.has(m.path)).length },
+    { id: "recent", label: "Recently Added", icon: ICONS.clock,
+      count: activeAll.filter((m) => isRecentMovie(m, now)).length,
+      title: `Movies with file dates in the past ${RECENT_MOVIE_DAYS} days` },
     { id: "local", label: localLabel, icon: ICONS.local, count: localCount },
     { id: "unwatched", label: "Unwatched", icon: ICONS.eye, count: unwatchedCount },
-  ].filter((item) => item.count > 0);
+  ].filter((item) => item.id === "favorites" || item.count > 0 || (item.id === "recent" && !activeFolder && activeFilter === item.id));
 
   const libraryHtml = libraryItems.length > 0 ? `
     <div class="sidebar-section">
       <div class="sidebar-section-head"><span>Library</span></div>
       ${libraryItems.map((item) => {
         const active = !activeFolder && activeFilter === item.id;
-        return `<button class="sidebar-item ${active ? "active" : ""}" type="button" data-sidebar-filter="${item.id}" aria-pressed="${active}">
+        return `<button class="sidebar-item ${active ? "active" : ""}" type="button" data-sidebar-filter="${item.id}" aria-pressed="${active}"${item.title ? ` title="${escapeHtml(item.title)}"` : ""}>
           ${item.icon}
           <span class="sidebar-item-label">${item.label}</span>
           <span class="chip-count">${item.count}</span>
@@ -664,7 +695,7 @@ function renderFilters() {
   const validIds = ["all", ...formatDefs.map((d) => d.id)];
   if (!activeFolder) {
     if (activeMovies.some((m) => hasResumeTimestamp(m))) validIds.push("continue");
-    if (activeMovies.length > 0) validIds.push("recent");
+    validIds.push("recent", "favorites");
     if (activeMovies.some((m) => isLocalMovie(m))) validIds.push("local");
     if (activeMovies.some((m) => !m.progress?.watched)) validIds.push("unwatched");
     if (counts.archived > 0) validIds.push("archived");
@@ -716,7 +747,7 @@ function updateStatsBar(shownCount) {
   $("statsBar").innerHTML = parts.join(`<span class="sep">·</span>`);
 }
 
-function getFilteredMovies() {
+function getFilteredMovies(now) {
   const q = $("searchInput").value.trim().toLowerCase();
   const sortBy = $("sortSelect").value;
 
@@ -725,6 +756,8 @@ function getFilteredMovies() {
       if (!m.archived) return false;
     } else {
       if (m.archived) return false;
+      if (activeFilter === "recent" && !isRecentMovie(m, now)) return false;
+      if (activeFilter === "favorites" && !favoritePaths.has(m.path)) return false;
       if (activeFilter === "continue" && !hasResumeTimestamp(m)) return false;
       if (activeFilter === "cloud" && isLocalMovie(m)) return false;
       if (activeFilter === "local" && !isLocalMovie(m)) return false;
@@ -750,10 +783,13 @@ function getFilteredMovies() {
 
   filtered.sort((a, b) => {
     if (a.isVideo !== b.isVideo) return a.isVideo ? -1 : 1;
+    if (activeFilter === "recent") {
+      return Date.parse(b.modTime) - Date.parse(a.modTime);
+    }
     if (sortBy === "watched" || activeFilter === "history" || activeFilter === "continue") {
       return ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || "");
     }
-    if (sortBy === "recent" || activeFilter === "recent") {
+    if (sortBy === "recent") {
       return (b.modTime || "").localeCompare(a.modTime || "");
     }
     if (sortBy === "size") {
@@ -856,6 +892,12 @@ function renderCleanedPosterBadge(m) {
 function renderWatchedPosterBadge(m) {
   if (!m.progress?.watched) return "";
   return `<span class="card-watched-mark" title="Watched" aria-label="Watched"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></span>`;
+}
+
+function renderFavoritePosterBadge(movie) {
+  return favoritePaths.has(movie.path)
+    ? `<span class="card-favorite-mark" title="Favorite" aria-label="Favorite">${ICONS.star}</span>`
+    : "";
 }
 
 function renderCardPills(m) {
@@ -1032,6 +1074,7 @@ function openMovieDetails(movie) {
   dialog.setAttribute("aria-labelledby", "movie-details-title");
   const url = isLocalMovie(movie) ? movie.localPath : `${streamBase}/${movie.path.split("/").map(encodeURIComponent).join("/")}`;
   const canClean = canCleanCloudMovie(movie);
+  const canReprobe = Boolean(movie.isVideo && !isMovieMissing(movie));
   dialog.innerHTML = `
     <div class="card-details-head"><h2 id="movie-details-title">${escapeHtml(movie.title || movie.path)}</h2><button type="button" aria-label="Close details" class="url-chip-btn">✕</button></div>
     <div class="movie-specs">${isImax(movie) || isMovieCleaned(movie) || (movie.meta && !movie.meta.error) ? renderBadges(movie) : ""}</div>
@@ -1040,8 +1083,15 @@ function openMovieDetails(movie) {
     <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(movie.modTime))}</span></div>
     ${movie.progress?.lastPlayedAt ? `<div class="card-details-field"><span class="details-k">Last played</span><span class="details-v">${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</span></div>` : ""}
     <div class="card-details-field"><span class="details-k">Stream / location</span><span class="details-v">${escapeHtml(url)}</span></div>
-    ${(canClean || hasResumeTimestamp(movie)) ? `<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">${hasResumeTimestamp(movie) ? `<button type="button" class="btn" data-detail-reset>${ICONS.reset}<span>Reset timestamp</span></button>` : ""}${canClean ? `<button type="button" class="btn" data-detail-clean>${ICONS.shield}<span>Clean movie (for TV/DLNA)</span></button>` : ""}</div>` : ""}`;
+    ${(canReprobe || canClean || hasResumeTimestamp(movie)) ? `<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">${canReprobe ? `<button type="button" class="btn" data-detail-reprobe>${ICONS.reset}<span>Reprobe</span></button>` : ""}${hasResumeTimestamp(movie) ? `<button type="button" class="btn" data-detail-reset>${ICONS.reset}<span>Reset timestamp</span></button>` : ""}${canClean ? `<button type="button" class="btn" data-detail-clean>${ICONS.shield}<span>Clean movie (for TV/DLNA)</span></button>` : ""}</div>` : ""}`;
   dialog.querySelector("button").onclick = () => dialog.close();
+  const reprobeBtn = dialog.querySelector("[data-detail-reprobe]");
+  if (reprobeBtn) {
+    reprobeBtn.onclick = async () => {
+      await reprobeMovie(movie, reprobeBtn);
+      dialog.close();
+    };
+  }
   const resetBtn = dialog.querySelector("[data-detail-reset]");
   if (resetBtn) {
     resetBtn.onclick = async () => {
@@ -1097,6 +1147,37 @@ async function resetMovieTimestamp(movie, btn) {
   finally { if (btn) btn.disabled = false; }
 }
 
+async function reprobeMovie(movie, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const result = await lumex.reprobeMovie(movie.path);
+    if (!result || !result.ok) throw new Error((result && result.error) || "Could not probe movie");
+    movie.meta = null;
+    movie.probing = true;
+    renderFilters();
+    renderMovies();
+    clearTimeout(window._metaPollTimer);
+    window._metaPollTimer = setTimeout(pollMeta, 800);
+    showToast("Probing media labels…", "ok");
+  } catch (err) { showToast(err.message || "Could not probe movie", "err"); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+function toggleMovieFavorite(movie) {
+  const paths = new Set(favoritePaths);
+  if (!paths.delete(movie.path)) paths.add(movie.path);
+  if (!saveFavorites(paths)) return;
+  const keyboardFocus = document.activeElement?.matches(".movie-card, .movie-row");
+  renderMovies();
+  if (keyboardFocus) {
+    const index = window._renderedMovies.findIndex((entry) => entry.path === movie.path);
+    const focusTarget = index >= 0
+      ? $("movieList").querySelector(`:is(.movie-card, .movie-row)[data-idx="${index}"]`)
+      : $("folderNav").querySelector('[data-sidebar-filter="favorites"]');
+    focusTarget?.focus({ preventScroll: true });
+  }
+}
+
 function runMovieAction(action, movie, btn = null) {
   if (action === "play") playMovie(movie, btn);
   else if (action === "share-tv") shareMovieToTv(movie, btn);
@@ -1105,7 +1186,9 @@ function runMovieAction(action, movie, btn = null) {
   else if (action === "copy") copyUrl(movie, btn);
   else if (action === "edit") openEditModal(movie);
   else if (action === "watched") toggleMovieWatched(movie, btn);
+  else if (action === "favorite") toggleMovieFavorite(movie);
   else if (action === "reset-progress") resetMovieTimestamp(movie, btn);
+  else if (action === "reprobe") reprobeMovie(movie, btn);
   else if (action === "folders") openFolderPicker({ movie });
   else if (action === "archive") toggleArchiveMovie(movie, btn);
   else if (action === "delete") openDeleteModal(movie);
@@ -1129,14 +1212,17 @@ function openMovieContextMenu(item, x, y) {
   const local = isLocalMovie(movie);
   const isWatched = Boolean(movie.progress?.watched);
   const watchedLabel = isWatched ? "Mark as not watched" : "Mark as watched";
+  const isFavorite = favoritePaths.has(moviePath);
   const quickActions = [
     ["folders", ICONS.folder, "Manage folders"],
     ["watched", ICONS.eye, watchedLabel],
+    ["favorite", ICONS.star, isFavorite ? "Remove from Favorites" : "Add to Favorites"],
     ...(!local ? [["share-tv", ICONS.tv, "Share to TV"]] : []),
     ["copy", ICONS.copy, local ? "Copy local file path" : "Copy stream URL"],
   ];
   const actions = [
     ...(hasResumeTimestamp(movie) ? [["reset-progress", ICONS.reset, "Reset timestamp"]] : []),
+    ...(movie.isVideo && !isMovieMissing(movie) ? [["reprobe", ICONS.reset, "Reprobe labels"]] : []),
     ...(canCleanCloudMovie(movie) ? [["clean", ICONS.shield, "Clean movie (for TV/DLNA)"]] : []),
     ["edit", ICONS.edit, "Edit movie"],
     ["details", ICONS.info, "File details"],
@@ -1150,9 +1236,10 @@ function openMovieContextMenu(item, x, y) {
   menu.setAttribute("aria-label", `Actions for ${movie._parsed.title}`);
   menu.innerHTML = `
     <div class="movie-menu-quick" role="group" aria-label="Quick actions">
-      ${quickActions.map(([action, icon, label]) => `
-        <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-quick-btn${action === "watched" && isWatched ? " is-watched" : ""}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"${action === "watched" ? ` aria-pressed="${isWatched}"` : ""}>${icon}</button>
-      `).join("")}
+      ${quickActions.map(([action, icon, label]) => {
+        const pressed = { watched: isWatched, favorite: isFavorite }[action];
+        return `<button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-quick-btn${pressed ? ` is-${action}` : ""}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"${pressed === undefined ? "" : ` aria-pressed="${pressed}"`}>${icon}</button>`;
+      }).join("")}
     </div>
     <div class="movie-menu-divider" role="separator"></div>
     ${actions.map(([action, icon, label]) => `
@@ -1242,10 +1329,11 @@ document.addEventListener("keydown", (e) => {
 function renderMovies(opts = {}) {
   const keepContextMenu = Boolean(opts.keepContextMenu && movieContextMenu);
   if (!keepContextMenu) closeMovieContextMenu();
-  renderFolders();
+  const now = Date.now();
+  renderFolders(now);
   queueMicrotask(updatePlaybackIndicators);
   const list = $("movieList");
-  const filtered = getFilteredMovies();
+  const filtered = getFilteredMovies(now);
   window._renderedMovies = filtered;
   updateStatsBar(filtered.length);
 
@@ -1254,6 +1342,10 @@ function renderMovies(opts = {}) {
   if (!filtered.length) {
     if (keepContextMenu) movieContextTarget = null;
     const hasSearch = Boolean($("searchInput").value.trim());
+    if (activeFilter === "favorites" && !hasSearch) {
+      list.innerHTML = `<div class="empty"><div class="empty-icon">${ICONS.star}</div><strong>No favorites yet</strong><span>Right-click a movie and choose the star to add it to Favorites.</span></div>`;
+      return;
+    }
     const isFiltered = hasSearch || activeFilter !== "all";
     const scoped = folderMovies();
     const archivedCount = scoped.filter((m) => m.archived).length;
@@ -1317,6 +1409,7 @@ function renderMovies(opts = {}) {
             <div class="card-badges">${renderCardPills(m)}</div>
             ${renderCleanedPosterBadge(m)}
             ${renderWatchedPosterBadge(m)}
+            ${renderFavoritePosterBadge(m)}
             <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
             ${detailsOverlay}
           </div>
@@ -1950,6 +2043,12 @@ async function saveEditModal() {
 
     const oldPath = editingMovie.path;
     if (data.path) editingMovie.path = data.path;
+    if (editingMovie.path !== oldPath && favoritePaths.has(oldPath)) {
+      const paths = new Set(favoritePaths);
+      paths.delete(oldPath);
+      paths.add(editingMovie.path);
+      saveFavorites(paths);
+    }
     if (data.name) editingMovie.name = data.name;
     if (data.localPath) editingMovie.localPath = data.localPath;
     editingMovie.override = data.override || null;
@@ -2012,8 +2111,12 @@ async function pollMeta() {
     const cache = (data && data.meta) || {};
     let changed = false;
     for (const m of allMovies) {
-      if (cache[m.cacheKey] && !m.meta) {
-        m.meta = cache[m.cacheKey];
+      const nextMeta = cache[m.cacheKey];
+      if (nextMeta && (!m.meta || m.probing)) {
+        m.meta = nextMeta;
+        m.probing = false;
+        changed = true;
+      } else if (m.probing && data && data.pending === 0) {
         m.probing = false;
         changed = true;
       }
@@ -2229,6 +2332,11 @@ async function confirmDeleteMovie() {
     const data = await lumex.deleteMovie(target.path, permanent);
     if (!data || !data.ok) throw new Error((data && data.error) || "Failed to delete movie");
 
+    if (favoritePaths.has(target.path)) {
+      const paths = new Set(favoritePaths);
+      paths.delete(target.path);
+      saveFavorites(paths);
+    }
     allMovies = allMovies.filter((m) => m.path !== target.path);
     totalBytes = allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
     if (expandedPath === target.path) expandedPath = null;

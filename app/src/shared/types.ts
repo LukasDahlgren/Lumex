@@ -517,6 +517,7 @@ export interface LumexBridge {
   getLibrary: () => Promise<LibraryResponse>;
   syncDrive: () => Promise<LibraryResponse>;
   getMeta: () => Promise<MetaResponse>;
+  reprobeMovie: (relPath: string) => Promise<{ ok: boolean; probing?: boolean; error?: string }>;
   getPosters: () => Promise<PostersResponse>;
   searchPosters: (query: string, year?: string) => Promise<{ results: PosterSearchResult[]; error?: string }>;
   getSpace: (refresh?: boolean) => Promise<SpaceInfo>;

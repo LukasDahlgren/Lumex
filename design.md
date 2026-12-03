@@ -27,6 +27,7 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 ## Typography and shape
 
 - Use the existing system stack: `-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif`.
+- The main window defaults to 108% app zoom on Windows, using Task Manager’s navigation density as a reference. macOS defaults to 92%. App zoom applies on top of the OS display scale, and View → Actual Size restores the platform default.
 - Text subtitles use bundled Inter Regular for a clean, consistent appearance on macOS and Windows. Preserve subtitle size and brightness controls and authored ASS styling; bitmap subtitles retain their original lettering.
 - Keep typography compact: most controls and body copy are around 12–13px, metadata around 11–12px, and section headings around 14–15px. The wordmark is 17px with weight 600 and slightly tight tracking. Larger dialog headings are used selectively.
 - Establish hierarchy with size, weight, and the three text tones. Keep labels short and supporting explanations readable; allow long paths and messages to wrap where needed.
@@ -49,6 +50,7 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 - Use the established small SVG line icons with `currentColor`, consistent stroke widths, and rounded caps where applicable. Give icon-only buttons accessible names.
 - Distinguish hover, active, selected, disabled, loading, and error states. Preserve visible keyboard focus; the standard button focus treatment is a 2px accent outline with a 2px offset.
 - Show the Watched indicator alongside the Resume timestamp when a rewatch is in progress.
+- Show Favorites in the Library sidebar. Use an outline star in the movie context menu and a filled amber star for favorited movies. Place the poster's star in the lower-left corner.
 - Keep transitions short and subtle. Honor reduced-motion preferences when adding animation.
 - Use color alongside text or icons to convey status. Keep progress and errors understandable, and avoid using muted text for essential actions.
 - Preserve keyboard access, semantic controls, dialog labels, and status announcements. Hidden scrollbars must not prevent scrolling or access to content.
@@ -81,12 +83,16 @@ Pressing `Shift+I` toggles a non-interactive two-column playback inspector card 
 
 New player windows open in borderless fullscreen over the open library. The player window stays out of the Windows taskbar and Alt+Tab. Selecting Lumex from the taskbar or tray brings the current movie forward. Clicking directly in the library gives the library focus.
 
-The first exit from fullscreen restores a 1920 × 1200 window centered in the display's usable area. On smaller displays, the window scales down proportionally to fit. Later fullscreen toggles preserve the user's window size and position.
+The first exit from fullscreen fits the movie's aspect ratio within a 1920 × 1200 area centered on the display. On smaller displays, the window scales down proportionally to fit. Later fullscreen toggles preserve the window's size and position. The restored window uses Windows' standard rounded corners. Fullscreen uses square corners.
+
+Dragging a window edge preserves the video's display aspect ratio and anchors the middle of the opposite edge. Corner drags anchor the opposite corner. The minimum size is 480 × 270 device-independent pixels for landscape video, reversed for portrait video and adjusted to preserve the aspect ratio. The playback controls, caption, and inspector hide during the resize.
+
+In windowed playback, the top edge of the video doubles as a drag region. While the transport is visible, the movie title uses Segoe UI Semibold and sits with the window buttons over a dark gradient that fades into the picture. Match Lumex's caption controls with thin white symbols, rounded maximize and restore corners, and no dark stroke around the glyphs. When the transport hides, only the minimize, maximize or restore, and close icons remain. Moving the pointer out of the window hides the transport and the title gradient immediately.
 
 While a movie opens, the player shows a black canvas with a small centered loading indicator until playback starts. The indicator stays still if Windows animations are off.
 
-The transport and cursor hide after 1.5 seconds of inactivity. Pointer or keyboard activity wakes them. The transport stays up during buffering after playback has started, an active scrub, or a hover that began with pointer activity. The cursor hides only over the active player, and the inspector has its own visibility.
+The transport and its bottom gradient hide with the cursor after 1.5 seconds of inactivity. Pointer or keyboard activity wakes them. The transport stays up during buffering after playback has started, an active scrub, or a hover that began with pointer activity. The cursor hides only over the active player, and the inspector has its own visibility.
 
 `Shift+I` toggles a dark, two-column inspector above the video with live video, HDR/output, audio, player buffer, and playback-health values. The card stays above the transport, leaves focus with playback, and uses an em dash for unavailable values. Escape closes the inspector first, then exits fullscreen.
 
-Space toggles pause and F or F11 toggles fullscreen from the video or a focused control. Left and Right seek five seconds and Up and Down seek one minute. With the seek bar focused, Left and Right keep their half-second adjustment. Tab moves focus through the native controls.
+Space toggles pause and F or F11 toggles fullscreen from the video or a focused control. The window's maximize button enters that same fullscreen mode. Left and Right seek five seconds and Up and Down seek one minute. With the seek bar focused, Left and Right keep their half-second adjustment. Tab moves focus through the native controls.

@@ -12,8 +12,11 @@ process.on("uncaughtException", (error) => { console.error(error); app.exit(1); 
 app.setPath("userData", root);
 app.disableHardwareAcceleration();
 const folders = {};
-const movies = ["Arrival.2016.mkv", "Dune.2021.mkv", "Interstellar.2014.mkv"].map((name) => ({
+const dayMs = 24 * 60 * 60 * 1000;
+const fixtureNow = Date.now();
+const movies = ["Arrival.2016.mkv", "Dune.2021.mkv", "Interstellar.2014.mkv"].map((name, index) => ({
   path: name, name, size: 123456789, isVideo: true, source: "drive", posterPending: false, meta: { resolution: "4K", hdr: "HDR10" },
+  modTime: new Date(fixtureNow - [4, 6, 1][index] * dayMs).toISOString(),
 }));
 movies[1].meta.sanitized = { version: 1, mode: "remux", cleanedAt: "2026-11-29T00:00:00Z" };
 movies[2].meta.sanitized = { version: 1, mode: "reencode", cleanedAt: "2026-11-29T00:00:00Z" };
@@ -93,6 +96,25 @@ app.whenReady().then(async () => {
     fs.copyFileSync(path.resolve(__dirname, "../build/icons/icon.png"), path.join(rendererDir, "icon.png"));
     await win.loadFile(path.join(rendererDir, "index.html"));
     await until("document.querySelectorAll('.movie-card').length === 3");
+    assert.equal(await run("document.querySelector('[data-sidebar-filter=recent] .chip-count').textContent"), "2");
+    await click('[data-sidebar-filter="recent"]');
+    assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[2].path, movies[0].path]);
+    await click('[data-folder-id=""]');
+    assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
+    await click('[data-sidebar-filter="favorites"]');
+    assert.match(await run("document.getElementById('movieList').textContent"), /No favorites yet/);
+    await click('[data-folder-id=""]');
+    await context();
+    await click('[data-context-action="favorite"]');
+    assert.ok(await run("document.querySelector('.movie-card .card-favorite-mark')"));
+    assert.equal(await run("document.querySelector('[data-sidebar-filter=favorites] .chip-count').textContent"), "1");
+    await click('[data-sidebar-filter="favorites"]');
+    assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[0].path]);
+    await context();
+    assert.equal(await run("document.querySelector('[data-context-action=favorite]').getAttribute('aria-label')"), "Remove from Favorites");
+    await click('[data-context-action="favorite"]');
+    assert.match(await run("document.getElementById('movieList').textContent"), /No favorites yet/);
+    await click('[data-folder-id=""]');
     await until("!document.getElementById('driveActivity').hidden");
     assert.equal(await run("document.getElementById('driveActivityDetails').hidden"), true, "Drive activity details should be hidden by default");
     await click("#driveActivityToggle");
@@ -140,7 +162,7 @@ app.whenReady().then(async () => {
     await click("#closeAddBtn");
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
-    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "share-tv", "copy", "clean", "edit", "details", "archive", "delete"]);
+    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "favorite", "share-tv", "copy", "clean", "edit", "details", "archive", "delete"]);
     assert.equal(await run("getComputedStyle(document.querySelector('.movie-card')).cursor"), "default");
     const bounds = await run(`(() => {
       const { left, top, right, bottom } = document.querySelector('.movie-context-menu').getBoundingClientRect();
@@ -231,6 +253,11 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.getElementById('activeFolderName').textContent"), "Weekend");
     assert.match(await run("document.getElementById('movieList').textContent"), /This folder is empty/);
     const id = Object.keys(folders)[0];
+    assert.ok(await run(`(() => {
+      const plus = document.querySelector('[data-new-folder] svg').getBoundingClientRect();
+      const count = document.querySelector('[data-folder-id="${id}"] .chip-count').getBoundingClientRect();
+      return Math.abs(plus.left + plus.width / 2 - count.left - count.width / 2) <= 1;
+    })()`), "Folders plus icon should align with the single-digit folder counts");
     await click("#folderAddMoviesBtn");
     await click('#folderChoices input[data-key="Arrival.2016.mkv"]');
     await click('#folderChoices input[data-key="Dune.2021.mkv"]');
@@ -315,7 +342,13 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
     assert.deepEqual(folders[secondId].paths, ["Arrival.2016.mkv"]);
     assert.equal(movies.length, 3);
+    await context();
+    await click('[data-context-action="favorite"]');
+    await win.loadFile(path.join(rendererDir, "index.html"));
+    await until("document.querySelectorAll('.movie-card .card-favorite-mark').length === 1");
+    await click('[data-sidebar-filter="favorites"]');
+    assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[0].path]);
     assert.deepEqual(errors, []);
-    console.log("Poster context menu and folder UI passed: action routing, archive/restore, delete confirmation, keyboard, dismissal, viewport edges, folders, watched filters and marking, search, list/grid, and safe deletion.");
+    console.log("Poster context menu and folder UI passed: action routing, archive/restore, delete confirmation, keyboard, dismissal, viewport edges, folders, watched filters and marking, favorites, search, list/grid, and safe deletion.");
   } finally { win.destroy(); }
 }).then(() => app.exit(0)).catch((error) => { console.error(error); app.exit(1); });

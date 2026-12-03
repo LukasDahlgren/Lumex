@@ -46,7 +46,7 @@ const DEFAULT_WIDTH = 1380;
 const DEFAULT_HEIGHT = 920;
 const MIN_WIDTH = 860;
 const MIN_HEIGHT = 600;
-const DEFAULT_ZOOM_FACTOR = 0.92;
+const DEFAULT_ZOOM_FACTOR = process.platform === "win32" ? 1.08 : 0.92;
 
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;

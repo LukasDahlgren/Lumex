@@ -457,6 +457,36 @@ export function registerIpcHandlers(
     };
   });
 
+  handleTrusted("lumex:reprobeMovie", async (_event, rawPath: unknown): Promise<{ ok: boolean; probing?: boolean; error?: string }> => {
+    const cleanPath = String(rawPath || "").replace(/^\/+/, "");
+    if (!cleanPath) return { ok: false, error: "Movie path is required" };
+    const bins = getResolvedBins();
+    if (!bins.ffprobe) {
+      return { ok: false, error: "ffprobe was not found. Install or configure ffprobe first." };
+    }
+    const localEntry = getLocalLibraryEntry(cleanPath);
+    if (localEntry) {
+      const refreshed = upsertLocalLibraryItem(localEntry.localPath);
+      const current = refreshed ? refreshed.item : localEntry;
+      if (!fs.existsSync(current.localPath)) {
+        return { ok: false, error: `Local file not found on disk: ${current.localPath}` };
+      }
+      const { file } = buildLibraryFilePayload(
+        { Path: current.path, Name: current.name, Size: current.size, ModTime: current.modTime, MimeType: current.mimeType },
+        { source: "local", localPath: current.localPath },
+      );
+      if (!file.isVideo) return { ok: false, error: "Only video files can be probed" };
+      scheduleLocalProbe(file.cacheKey, current.localPath, true);
+      return { ok: true, probing: true };
+    }
+    const item = getLibrarySnapshot().files.find((entry) => entry.Path === cleanPath);
+    if (!item) return { ok: false, error: "Movie not found in library" };
+    const { file } = buildLibraryFilePayload(item);
+    if (!file.isVideo) return { ok: false, error: "Only video files can be probed" };
+    scheduleProbe(file.cacheKey, cleanPath, { force: true });
+    return { ok: true, probing: true };
+  });
+
   handleTrusted("lumex:getPosters", async (): Promise<PostersResponse> => {
     return {
       posters: { ...getPosterCache() },

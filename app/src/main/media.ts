@@ -964,11 +964,17 @@ export async function runFfprobe(
   });
 }
 
-export function scheduleProbe(cacheKey: string, relPath: string): void {
+function hasValidCachedMeta(cacheKey: string): boolean {
+  const cached = lookupMetaCached(cacheKey);
+  return Boolean(cached && !cached.error);
+}
+
+export function scheduleProbe(cacheKey: string, relPath: string, opts?: { force?: boolean }): void {
   const ffprobeBin = getResolvedBins().ffprobe;
   if (!ffprobeBin) return;
 
-  if (lookupMetaCached(cacheKey)) {
+  const force = Boolean(opts?.force);
+  if (!force && lookupMetaCached(cacheKey)) {
     traceDrive("probe:cache-hit", relPath);
     return;
   }
@@ -980,52 +986,58 @@ export function scheduleProbe(cacheKey: string, relPath: string): void {
   void (async () => {
     try {
       await probeSem.run(async () => {
-        // Another request or a shared-state pull may fill the cache while queued.
-        if (lookupMetaCached(cacheKey)) {
-          traceDrive("probe:cache-hit", relPath);
-          return;
+        if (!force) {
+          // Another request or a shared-state pull may fill the cache while queued.
+          if (lookupMetaCached(cacheKey)) {
+            traceDrive("probe:cache-hit", relPath);
+            return;
+          }
+          const shared = await lookupCloudMeta(cacheKey);
+          if (lookupMetaCached(cacheKey)) {
+            traceDrive("probe:cache-hit", relPath);
+            return;
+          }
+          if (shared.status === "found") {
+            traceDrive("probe:cloud-hit", relPath);
+            setMetaEntry(cacheKey, shared.meta, true, false);
+            if (lookupMetaCached(cacheKey)) return;
+          }
+          if (isDevPlayback()) {
+            traceDrive("probe:dev-skip", relPath);
+            return;
+          }
+          if (shared.status === "unavailable") {
+            traceDrive("probe:cloud-unavailable", relPath);
+            setMetaEntry(cacheKey, { error: "cloud-unavailable", probedAt: Date.now() });
+            return;
+          }
         }
-        const shared = await lookupCloudMeta(cacheKey);
-        if (lookupMetaCached(cacheKey)) {
-          traceDrive("probe:cache-hit", relPath);
-          return;
-        }
-        if (shared.status === "found") {
-          traceDrive("probe:cloud-hit", relPath);
-          setMetaEntry(cacheKey, shared.meta, true, false);
-          if (lookupMetaCached(cacheKey)) return;
-        }
-        if (isDevPlayback()) {
-          traceDrive("probe:dev-skip", relPath);
-          return;
-        }
-        if (shared.status === "unavailable") {
-          traceDrive("probe:cloud-unavailable", relPath);
-          setMetaEntry(cacheKey, { error: "cloud-unavailable", probedAt: Date.now() });
-          return;
-        }
-        // Only an explicit miss (or no configured Railway service) permits a probe.
+        // Only an explicit miss (or a forced reprobe) permits a probe.
         const ensured = await ensureStreamServer(relPath, 60);
-        if (lookupMetaCached(cacheKey)) return;
+        if (!force && lookupMetaCached(cacheKey)) return;
         if (!ensured.ok) {
-          setMetaEntry(cacheKey, { error: true, probedAt: Date.now() });
+          if (!force || !hasValidCachedMeta(cacheKey)) {
+            setMetaEntry(cacheKey, { error: true, probedAt: Date.now() });
+          }
           return;
         }
         const port = ensured.port || getStreamPort();
         const url = ensured.url || `http://127.0.0.1:${port}/${encodeRemotePath(relPath)}`;
         traceDrive("probe:ffprobe", relPath);
         const stdout = await runFfprobe(ffprobeBin, url, 30_000, relPath);
-        if (lookupMetaCached(cacheKey)) return;
+        if (!force && lookupMetaCached(cacheKey)) return;
         if (stdout) {
           const parsed = JSON.parse(stdout) as FfprobeOutput;
           const meta = parseFfprobeData(parsed);
           setMetaEntry(cacheKey, { ...meta, probedAt: Date.now() }, true);
-        } else {
+        } else if (!force || !hasValidCachedMeta(cacheKey)) {
           setMetaEntry(cacheKey, { error: true, probedAt: Date.now() }, true);
         }
       });
     } catch {
-      if (!lookupMetaCached(cacheKey)) setMetaEntry(cacheKey, { error: true, probedAt: Date.now() });
+      if (!lookupMetaCached(cacheKey) || (force && !hasValidCachedMeta(cacheKey))) {
+        setMetaEntry(cacheKey, { error: true, probedAt: Date.now() });
+      }
     } finally {
       probeInflight.delete(cacheKey);
     }
@@ -1042,11 +1054,11 @@ async function readLocalMediaMetadata(ffprobeBin: string, localPath: string): Pr
   }
 }
 
-export function scheduleLocalProbe(cacheKey: string, localPath: string): void {
+export function scheduleLocalProbe(cacheKey: string, localPath: string, force = false): void {
   const ffprobeBin = getResolvedBins().ffprobe;
   if (!ffprobeBin || !localPath) return;
 
-  if (lookupMetaCached(cacheKey) || probeInflight.has(cacheKey)) {
+  if ((!force && lookupMetaCached(cacheKey)) || probeInflight.has(cacheKey)) {
     return;
   }
 
@@ -1054,13 +1066,19 @@ export function scheduleLocalProbe(cacheKey: string, localPath: string): void {
   void (async () => {
     try {
       await probeSem.run(async () => {
-        if (lookupMetaCached(cacheKey)) return;
+        if (!force && lookupMetaCached(cacheKey)) return;
         const meta = await readLocalMediaMetadata(ffprobeBin, localPath);
-        if (lookupMetaCached(cacheKey)) return;
-        setMetaEntry(cacheKey, meta ?? { error: true, probedAt: Date.now() });
+        if (!force && lookupMetaCached(cacheKey)) return;
+        if (meta) {
+          setMetaEntry(cacheKey, meta);
+        } else if (!force || !hasValidCachedMeta(cacheKey)) {
+          setMetaEntry(cacheKey, { error: true, probedAt: Date.now() });
+        }
       });
     } catch {
-      if (!lookupMetaCached(cacheKey)) setMetaEntry(cacheKey, { error: true, probedAt: Date.now() });
+      if (!lookupMetaCached(cacheKey) || (force && !hasValidCachedMeta(cacheKey))) {
+        setMetaEntry(cacheKey, { error: true, probedAt: Date.now() });
+      }
     } finally {
       probeInflight.delete(cacheKey);
     }

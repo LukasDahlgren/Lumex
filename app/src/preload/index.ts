@@ -64,6 +64,7 @@ const api: LumexBridge = {
   getLibrary: () => ipcRenderer.invoke("lumex:getLibrary"),
   syncDrive: () => ipcRenderer.invoke("lumex:syncDrive"),
   getMeta: () => ipcRenderer.invoke("lumex:getMeta"),
+  reprobeMovie: (relPath: string) => ipcRenderer.invoke("lumex:reprobeMovie", relPath),
   getPosters: () => ipcRenderer.invoke("lumex:getPosters"),
   searchPosters: (query: string, year?: string) =>
     ipcRenderer.invoke("lumex:searchPosters", query, year),

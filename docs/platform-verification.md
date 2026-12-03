@@ -21,7 +21,11 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 
 | Area | Status | Next check |
 | --- | --- | --- |
+| Recently Added sidebar | Windows Electron fixture passed `npm run test:folders-ui`. The sidebar count matched the movies dated within five days, newest first. | On macOS arm64, run `npm run test:folders-ui` from `app/` and confirm the Recently Added count and order checks pass. |
+| Folders plus button | Windows Electron fixture passed `npm run test:folders-ui`, including alignment with a single-digit folder count and folder creation. | On macOS arm64 at the default app zoom, confirm the plus icon lines up with the single-digit folder counts below it. |
+| Favorites | Windows Electron fixture passed `npm run test:folders-ui`. The context-menu star, poster marker, sidebar count, removal, and persistence across a renderer reload passed. | On macOS arm64, right-click a poster and star it. Confirm the marker and sidebar count appear, then quit and reopen Lumex and remove the favorite. |
 | macOS HDR display prompt & playback | Windows BT.2020/PQ playback observed previously; Mac HDR display not yet checked. | On an HDR-capable Mac display, verify the Displays settings prompt, cancel/continue flow, HDR output, and subtitle readability. |
+| Main-window scale | Windows 11 at 150% display scaling passed an isolated Electron smoke check. The window opened at 108% app zoom, View → Actual Size restored 108%, and the library fit at 860 and 1380 DIP widths with the Add button below the native caption area. | On macOS arm64, open the library, zoom in, then press Cmd+0. Verify the 92% default returns and the traffic lights sit clear of the sidebar controls. |
 | Packaged DMG install & in-app auto-update | Release assets and updater logic are tested; live published update flow not yet observed end-to-end. | On the next published release, install the arm64 DMG in a fresh Mac account and verify in-app auto-update on both Windows and macOS. |
 | `LUMEX_STRICT_LOCAL_STREAMS=1` | Build and streaming tests pass; manual strict-mode smoke pending on both OSes. | Launch with `LUMEX_STRICT_LOCAL_STREAMS=1` and confirm a small H.264 fixture plays while an unsupported-codec fixture or missing `ffprobe` is blocked before switching sources. |
 | Streamed MP4 / DLNA edge cases | MKV remux, Deep Clean, and DLNA conversion are verified on both OSes. | Verify streamed MP4 with end-of-file metadata on macOS, DLNA stop-sharing terminating an active conversion worker, and manual picked-movie DLNA scope. |
@@ -50,6 +54,18 @@ Library and taskbar follow-up. On Windows 11 x64, verified the library stays sho
 Loading screen follow-up. On Windows 11 x64 at 150% scaling, delayed a local HTTP fixture in AppContainer playback and verified black desktop pixels outside the spinner, animation at the center, and video visible after the loading screen dismissed. Passed for both the initial fullscreen launch and a second movie in the same window. On macOS arm64, start and switch the local fixture to check that the existing loading spinner clears when playback begins.
 
 Windowed placement follow-up. On Windows 11 x64, verified fullscreen launch on a 3840 × 2160 display at 150% scaling, a 1920 × 1200 window centered in the work area after pressing F, and preservation of a manually changed size and position across another fullscreen round trip. A smaller work area still needs a desktop check. On macOS arm64, play the local fixture and check that exiting and re-entering fullscreen preserves the existing AppKit window placement.
+
+Windowed caption follow-up. On Windows 11 x64 at 150% scaling, compared desktop captures with the transport shown and hidden. Verified that the gradient blends with the SDR fixture, only the caption icons remain after pointer exit, and dragging, edge resizing, minimize, maximize, restore, close, and fullscreen transitions work. On macOS arm64, exit fullscreen and check the existing titlebar drag region and traffic-light controls with the same fixture.
+
+Caption glyph follow-up. On Windows 11 x64 at 150% scaling, compared the rendered player glyphs with the supplied Lumex crop. The buttons use 15-pixel symbols at this scale, with a white stroke, rounded maximize and restore corners, and no outline. Rechecked the rendered states over black and bright video as well as button actions, dragging, and edge resizing. The AppKit traffic-light appearance check above still needs a macOS run.
+
+Window corner follow-up. The Windows build requests the standard rounded corner radius in windowed mode and square corners in fullscreen. Visual checks are pending. On macOS arm64, verify the existing AppKit corners after exiting fullscreen with the local fixture.
+
+Controls gradient follow-up. The Windows build strengthens both gradients, extends the bottom gradient behind the transport, and uses Segoe UI Semibold for the title. Visual checks are pending. On macOS arm64, verify the existing bottom gradient follows the transport with the local fixture.
+
+Aspect-ratio resize follow-up. The Windows build fits the window to the video's aspect ratio on the first fullscreen exit, constrains resizing to that ratio, anchors edge drags at the opposite edge's center, and hides the UI during resize. Visual checks are pending. On macOS arm64, resize the existing player with a non-16:9 local fixture and check the AppKit window's behavior.
+
+Maximize follow-up. The Windows build routes Maximize through the F fullscreen action. Visual checks are pending. On macOS arm64, use the existing window fullscreen control with the local fixture and confirm that it enters and exits fullscreen.
 
 ## Running native checks locally
 

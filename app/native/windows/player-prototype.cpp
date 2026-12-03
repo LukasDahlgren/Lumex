@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include "../../resources-libmpv/include/mpv/client.h"
+#include "player-caption.h"
 
 namespace {
 constexpr UINT mpvReady = WM_APP + 1;
@@ -107,20 +108,21 @@ std::wstring wideString(const char* text) {
     return result;
 }
 
-void centerWindowedPlayer(HWND window) {
+bool centerWindowedPlayer(HWND window, double aspect = static_cast<double>(defaultWindowWidth) / defaultWindowHeight) {
     MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
-    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
     const auto& work = monitor.rcWork;
     const int workWidth = work.right - work.left;
     const int workHeight = work.bottom - work.top;
     const int margin = MulDiv(12, GetDpiForWindow(window), 96);
-    const double scale = std::min({1.0, (workWidth - 2.0 * margin) / defaultWindowWidth,
-        (workHeight - 2.0 * margin) / defaultWindowHeight});
-    if (scale <= 0) return;
-    const int width = static_cast<int>(std::lround(defaultWindowWidth * scale));
-    const int height = static_cast<int>(std::lround(defaultWindowHeight * scale));
-    SetWindowPos(window, nullptr, work.left + (workWidth - width) / 2,
-        work.top + (workHeight - height) / 2, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    const int maxWidth = std::min(defaultWindowWidth, workWidth - 2 * margin);
+    const int maxHeight = std::min(defaultWindowHeight, workHeight - 2 * margin);
+    if (maxWidth <= 0 || maxHeight <= 0) return false;
+    const double fittedWidth = std::min<double>(maxWidth, maxHeight * aspect);
+    const int width = std::max(1, static_cast<int>(std::lround(fittedWidth)));
+    const int height = std::max(1, static_cast<int>(std::lround(fittedWidth / aspect)));
+    return SetWindowPos(window, nullptr, work.left + (workWidth - width) / 2,
+        work.top + (workHeight - height) / 2, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
 struct Mpv {
@@ -157,6 +159,7 @@ struct Mpv {
 
 struct Player {
     Mpv mpv;
+    PlayerCaption caption;
     mpv_handle* handle = nullptr;
     HWND window = nullptr;
     HWND video = nullptr;
@@ -178,6 +181,11 @@ struct Player {
     int dragOffset = 0;
     bool loaded = false;
     bool buffering = false;
+    bool resizing = false;
+    bool useDefaultWindowSize = true;
+    bool restoreInspector = false;
+    RECT resizeStart{};
+    double videoAspect = 0;
     bool startupLoading = true;
     BOOL animateSpinner = TRUE;
     unsigned spinnerStep = 0;
@@ -185,6 +193,7 @@ struct Player {
     bool cursorHidden = false;
     bool pointerActivity = false;
     bool pointerDown = false;
+    bool pointerInPlayer = false;
     POINT lastPointer{};
     ULONGLONG lastActivity = 0;
     int displayedSecond = -1;
@@ -202,7 +211,7 @@ struct Player {
         DeleteObject(panelBrush);
     }
 
-    void layout() const {
+    void layout() {
         RECT area{};
         GetClientRect(window, &area);
         const int dpi = GetDpiForWindow(window);
@@ -221,6 +230,7 @@ struct Player {
         SetWindowPos(inspector, HWND_TOP, area.right - infoWidth - px(12), px(12), infoWidth,
             std::max(0, infoHeight), SWP_NOACTIVATE);
         SetWindowPos(loadingScreen, HWND_TOP, 0, 0, area.right, area.bottom, SWP_NOACTIVATE);
+        caption.layout(full || resizing);
     }
 
     bool isOverVideo(POINT pointer, HWND target) const {
@@ -241,9 +251,22 @@ struct Player {
     }
 
     void wakeControls() {
+        if (resizing) return;
         lastActivity = GetTickCount64();
         setCursorHidden(false);
-        if (!startupLoading && !IsWindowVisible(panel)) ShowWindow(panel, SW_SHOWNOACTIVATE);
+        if (!startupLoading) {
+            if (!IsWindowVisible(panel)) ShowWindow(panel, SW_SHOWNOACTIVATE);
+            caption.setHudVisible(true);
+        }
+    }
+
+    void hideControls() {
+        if (IsWindowVisible(panel)) {
+            const HWND focused = GetFocus();
+            if (focused && IsChild(panel, focused)) SetFocus(window);
+            ShowWindow(panel, SW_HIDE);
+        }
+        caption.setHudVisible(false);
     }
 
     void showLoadingScreen(bool show) {
@@ -252,7 +275,8 @@ struct Player {
             spinnerStep = 0;
             SetWindowPos(loadingScreen, HWND_TOP, 0, 0, 0, 0,
                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-            ShowWindow(panel, SW_HIDE);
+            hideControls();
+            caption.layout(full);
             if (animateSpinner) SetTimer(window, spinnerTimer, 75, nullptr);
         } else {
             KillTimer(window, spinnerTimer);
@@ -272,7 +296,7 @@ struct Player {
     }
 
     void updateControls() {
-        if (closing) return;
+        if (closing || resizing) return;
         if (startupLoading) return;
         POINT pointer{};
         if (!GetCursorPos(&pointer)) return;
@@ -281,6 +305,8 @@ struct Player {
         const bool active = GetForegroundWindow() == window;
         const HWND target = active ? WindowFromPoint(pointer) : nullptr;
         const bool inPlayer = target && (target == window || IsChild(window, target));
+        const bool leftPlayer = pointerInPlayer && !inPlayer;
+        pointerInPlayer = inPlayer;
         const bool pressed = inPlayer && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         const bool clicked = pressed && !pointerDown;
         pointerDown = pressed;
@@ -288,18 +314,19 @@ struct Player {
             pointerActivity = true;
             wakeControls();
         }
+        if (leftPlayer && !dragging) {
+            hideControls();
+            setCursorHidden(false);
+            return;
+        }
         if (!loaded || buffering || dragging) {
-            wakeControls();
+            if (inPlayer || dragging) wakeControls();
             return;
         }
         const bool hover = pointerActivity && IsWindowVisible(panel) &&
-            (target == panel || (target && IsChild(panel, target)));
+            (target == panel || (target && IsChild(panel, target)) || caption.contains(target));
         const bool idle = !hover && GetTickCount64() - lastActivity >= controlsIdleMs;
-        if (idle && IsWindowVisible(panel)) {
-            const HWND focused = GetFocus();
-            if (focused && IsChild(panel, focused)) SetFocus(window);
-            ShowWindow(panel, SW_HIDE);
-        }
+        if (idle) hideControls();
         const HWND cursorTarget = idle && active ? WindowFromPoint(pointer) : nullptr;
         setCursorHidden(isOverVideo(pointer, cursorTarget));
     }
@@ -314,6 +341,7 @@ struct Player {
     }
 
     void toggleInspector() {
+        if (resizing) return;
         if (IsWindowVisible(inspector)) {
             ShowWindow(inspector, SW_HIDE);
             KillTimer(window, inspectorTimer);
@@ -363,14 +391,22 @@ struct Player {
         return false;
     }
 
+    bool fitDefaultWindow() {
+        if (!useDefaultWindowSize || videoAspect <= 0 || !centerWindowedPlayer(window, videoAspect)) return false;
+        useDefaultWindowSize = false;
+        return true;
+    }
+
     void toggleFullscreen() {
         const auto style = GetWindowLongPtrW(window, GWL_STYLE);
         const auto visible = style & WS_VISIBLE;
         if (full) {
             SetWindowLongPtrW(window, GWL_STYLE, (savedStyle & ~static_cast<LONG_PTR>(WS_VISIBLE)) | visible);
-            SetWindowPlacement(window, &savedPlacement);
-            SetWindowPos(window, nullptr, 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            if (!fitDefaultWindow()) {
+                SetWindowPlacement(window, &savedPlacement);
+                SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            }
         } else {
             MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
             if (!GetWindowPlacement(window, &savedPlacement) ||
@@ -383,6 +419,9 @@ struct Player {
                 bounds.bottom - bounds.top, SWP_FRAMECHANGED);
         }
         full = !full;
+        const auto corners = full ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
+        DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+        caption.layout(full);
         SetWindowTextW(fullscreen, full ? L"Windowed" : L"Fullscreen");
     }
 
@@ -488,12 +527,23 @@ struct Player {
                 case 3: position = *static_cast<const double*>(change->data); break;
                 case 4: {
                     const auto title = wideString(*static_cast<char* const*>(change->data));
-                    if (!title.empty()) SetWindowTextW(window, title.c_str());
+                    if (!title.empty()) {
+                        SetWindowTextW(window, title.c_str());
+                        caption.setTitle(title);
+                    }
                     break;
                 }
                 case 5:
                     buffering = *static_cast<const int*>(change->data) != 0;
                     break;
+                case 6: {
+                    const double aspect = *static_cast<const double*>(change->data);
+                    if (std::isfinite(aspect) && aspect > 0) {
+                        videoAspect = aspect;
+                        if (!full) fitDefaultWindow();
+                    }
+                    break;
+                }
                 }
             } else if (event->event_id == MPV_EVENT_SEEK && loaded) {
                 wakeControls();
@@ -505,6 +555,7 @@ struct Player {
             } else if (event->event_id == MPV_EVENT_END_FILE) {
                 const auto* end = static_cast<const mpv_event_end_file*>(event->data);
                 loaded = false;
+                videoAspect = 0;
                 EnableWindow(play, FALSE);
                 EnableWindow(seek, FALSE);
                 seekPending = false;
@@ -519,6 +570,55 @@ struct Player {
             }
         }
         refresh();
+    }
+
+    SIZE minimumWindowSize(HWND hwnd) const {
+        const auto dpi = std::max<UINT>(96, GetDpiForWindow(hwnd));
+        const bool portrait = videoAspect > 0 && videoAspect < 1;
+        const LONG width = MulDiv(portrait ? 270 : 480, dpi, 96);
+        const LONG height = MulDiv(portrait ? 480 : 270, dpi, 96);
+        if (videoAspect <= 0) return {width, height};
+        const auto minHeight = std::max(height, static_cast<LONG>(std::ceil(width / videoAspect)));
+        return {static_cast<LONG>(std::lround(minHeight * videoAspect)), minHeight};
+    }
+
+    void constrainResize(WPARAM edge, RECT& bounds) {
+        if (!resizing) {
+            resizing = true;
+            restoreInspector = IsWindowVisible(inspector);
+            hideControls();
+            ShowWindow(inspector, SW_HIDE);
+            caption.layout(true);
+        }
+        if (videoAspect <= 0) return;
+        const auto minimum = minimumWindowSize(window);
+        const bool left = edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT;
+        const bool top = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT;
+        const bool horizontal = edge == WMSZ_LEFT || edge == WMSZ_RIGHT;
+        const bool vertical = edge == WMSZ_TOP || edge == WMSZ_BOTTOM;
+        const double requestedWidth = bounds.right - bounds.left;
+        const double requestedHeight = bounds.bottom - bounds.top;
+        // Project a corner drag onto the aspect line so both axes drive the size.
+        const double projectedWidth = (requestedWidth + requestedHeight / videoAspect)
+            / (1 + 1 / (videoAspect * videoAspect));
+        const LONG width = std::max(minimum.cx, static_cast<LONG>(std::lround(
+            horizontal ? requestedWidth : vertical ? requestedHeight * videoAspect : projectedWidth)));
+        const LONG height = std::max(minimum.cy, static_cast<LONG>(std::lround(width / videoAspect)));
+        bounds.left = vertical ? (resizeStart.left + resizeStart.right - width) / 2
+            : left ? resizeStart.right - width : resizeStart.left;
+        bounds.top = horizontal ? (resizeStart.top + resizeStart.bottom - height) / 2
+            : top ? resizeStart.bottom - height : resizeStart.top;
+        bounds.right = bounds.left + width;
+        bounds.bottom = bounds.top + height;
+    }
+
+    void finishResize() {
+        if (!resizing) return;
+        resizing = false;
+        GetCursorPos(&lastPointer);
+        if (restoreInspector) ShowWindow(inspector, SW_SHOWNOACTIVATE);
+        caption.layout(full);
+        wakeControls();
     }
 
     void close() {
@@ -712,6 +812,12 @@ LRESULT CALLBACK loadingProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam
     return 0;
 }
 
+LRESULT CALLBACK videoProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_NCHITTEST && SendMessageW(GetParent(window), msg, wParam, lParam) != HTCLIENT)
+        return HTTRANSPARENT;
+    return DefWindowProcW(window, msg, wParam, lParam);
+}
+
 LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_NCCREATE) {
         const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
@@ -720,6 +826,29 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
     auto* player = reinterpret_cast<Player*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (!player) return DefWindowProcW(window, msg, wParam, lParam);
     switch (msg) {
+    case WM_NCCALCSIZE:
+        if (wParam && IsZoomed(window) && !(GetWindowLongPtrW(window, GWL_STYLE) & WS_POPUP)) {
+            MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
+            if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor))
+                reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam)->rgrc[0] = monitor.rcWork;
+        }
+        return 0;
+    case WM_NCHITTEST:
+        if (!player->full && !IsZoomed(window)) {
+            RECT area{};
+            GetWindowRect(window, &area);
+            const auto dpi = GetDpiForWindow(window);
+            const int edge = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            const int x = GET_X_LPARAM(lParam);
+            const int y = GET_Y_LPARAM(lParam);
+            const bool left = x < area.left + edge;
+            const bool right = x >= area.right - edge;
+            if (y < area.top + edge) return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
+            if (y >= area.bottom - edge) return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+        }
+        return HTCLIENT;
     case WM_SIZE: if (player->panel) player->layout(); return 0;
     case WM_DPICHANGED: {
         const auto& area = *reinterpret_cast<const RECT*>(lParam);
@@ -730,10 +859,26 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
     }
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-        const auto dpi = GetDpiForWindow(window);
-        info->ptMinTrackSize = {MulDiv(440, dpi, 96), MulDiv(260, dpi, 96)};
+        const auto minimum = player->minimumWindowSize(window);
+        info->ptMinTrackSize = {minimum.cx, minimum.cy};
         return 0;
     }
+    case WM_ENTERSIZEMOVE:
+        player->useDefaultWindowSize = false;
+        GetWindowRect(window, &player->resizeStart);
+        return 0;
+    case WM_SIZING:
+        player->constrainResize(wParam, *reinterpret_cast<RECT*>(lParam));
+        return TRUE;
+    case WM_EXITSIZEMOVE:
+        player->finishResize();
+        return 0;
+    case WM_SYSCOMMAND:
+        if ((wParam & 0xFFF0) == SC_MAXIMIZE) {
+            if (!player->full) player->toggleFullscreen();
+            return 0;
+        }
+        break;
     case WM_COMMAND:
         if (LOWORD(wParam) == fullscreenButton) player->toggleFullscreen();
         if (LOWORD(wParam) == playButton && player->loaded) {
@@ -834,7 +979,7 @@ int wmain(int argc, wchar_t** argv) {
     inspectorClass.lpfnWndProc = inspectorProc;
     inspectorClass.lpszClassName = L"LumexPlayerInspector";
     WNDCLASSW videoClass = mainClass;
-    videoClass.lpfnWndProc = DefWindowProcW;
+    videoClass.lpfnWndProc = videoProc;
     videoClass.lpszClassName = L"LumexPlayerVideo";
     WNDCLASSW loadingClass = mainClass;
     loadingClass.lpfnWndProc = loadingProc;
@@ -844,7 +989,7 @@ int wmain(int argc, wchar_t** argv) {
         return fail("Could not register player window classes.");
 
     player.window = CreateWindowExW(WS_EX_TOOLWINDOW, mainClass.lpszClassName, L"Lumex - Windows Player Prototype",
-        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, defaultWindowWidth,
+        (WS_OVERLAPPEDWINDOW & ~WS_CAPTION) | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, defaultWindowWidth,
         defaultWindowHeight, nullptr, nullptr, instance, &player);
     if (!player.window) return fail("Could not create the player window.");
     centerWindowedPlayer(player.window);
@@ -868,6 +1013,7 @@ int wmain(int argc, wchar_t** argv) {
     player.loadingScreen = child(player.window, loadingClass.lpszClassName, L"Loading movie", WS_CLIPSIBLINGS);
     if (!player.play || !player.seek || !player.time || !player.fullscreen || !player.inspector || !player.loadingScreen)
         return fail("Could not create playback controls.");
+    if (!player.caption.create(player.window, player.panel, instance)) return fail("Could not create the window caption.");
     SendMessageW(player.seek, TBM_SETRANGEMAX, TRUE, seekScale);
     if (!SetWindowSubclass(player.seek, seekProc, 1, reinterpret_cast<DWORD_PTR>(&player)))
         return fail("Could not configure the seek control.");
@@ -894,6 +1040,7 @@ int wmain(int argc, wchar_t** argv) {
     player.mpv.observe(player.handle, 3, "time-pos", MPV_FORMAT_DOUBLE);
     player.mpv.observe(player.handle, 4, "media-title", MPV_FORMAT_STRING);
     player.mpv.observe(player.handle, 5, "paused-for-cache", MPV_FORMAT_FLAG);
+    player.mpv.observe(player.handle, 6, "video-params/aspect", MPV_FORMAT_DOUBLE);
     player.toggleFullscreen();
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &player.animateSpinner, 0);
     player.showLoadingScreen(true);

@@ -22,16 +22,27 @@ if (-not $useGcc) {
     if (-not $vcvars) { throw 'Visual Studio x64 C++ build tools were not found.' }
 }
 
-function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [switch]$Dll) {
+function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [switch]$Dll, [string]$Manifest) {
     if ($useGcc) {
         [string[]]$linkArgs = @($Libraries | ForEach-Object { "-l$_" })
         $kind = if ($Dll) { '-shared' } else { '-municode' }
         $originalPath = $env:Path
+        $resourceArgs = @()
         try {
             $env:Path = "$(Split-Path -Parent $compiler);$originalPath"
-            & $compiler -std=c++17 -Wall -Wextra -Werror $kind -static $Source -o $Destination @linkArgs
+            if ($Manifest) {
+                $resourceBase = Join-Path $env:TEMP ('lumex-manifest-' + [Guid]::NewGuid())
+                "1 24 `"$($Manifest.Replace('\', '/'))`"" | Set-Content -LiteralPath "$resourceBase.rc" -Encoding ASCII
+                & (Join-Path (Split-Path -Parent $compiler) 'windres.exe') "$resourceBase.rc" "$resourceBase.o"
+                if ($LASTEXITCODE -ne 0) { throw 'Windows manifest compilation failed.' }
+                $resourceArgs = @("$resourceBase.o")
+            }
+            & $compiler -std=c++17 -Wall -Wextra -Werror $kind -static $Source @resourceArgs -o $Destination @linkArgs
         } finally {
             $env:Path = $originalPath
+            if ($resourceBase) {
+                Remove-Item -LiteralPath "$resourceBase.rc", "$resourceBase.o" -ErrorAction SilentlyContinue
+            }
         }
     } else {
         $obj = Join-Path $env:TEMP ('lumex-sandbox-' + [Guid]::NewGuid() + '.obj')
@@ -40,6 +51,7 @@ function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [sw
             $kind = if ($Dll) { '/LD' } else { '' }
             $command = 'call "{0}" && cl.exe /nologo /std:c++17 /EHsc /O2 /MT /W4 {5} /Fo"{1}" /Fe"{2}" "{3}" {4}' -f $vcvars, $obj, $Destination, $Source, $linkArgs, $kind
             if ($Dll) { $command += ' /link /IMPLIB:"' + $obj + '.lib"' }
+            if ($Manifest) { $command += ' /link /MANIFEST:EMBED /MANIFESTINPUT:"' + $Manifest + '"' }
             & $env:ComSpec /d /c $command
         } finally {
             if (Test-Path -LiteralPath $obj) { Remove-Item -LiteralPath $obj }
@@ -65,7 +77,7 @@ if ($PlayerPrototype) {
     }
     $prototypeDir = Join-Path $appRoot 'release-native'
     New-Item -ItemType Directory -Force -Path $prototypeDir | Out-Null
-    Build-NativeExecutable (Join-Path $appRoot 'native/windows/player-prototype.cpp') (Join-Path $prototypeDir 'LumexPlayerPrototype.exe') @('user32', 'gdi32', 'comctl32', 'dwmapi')
+    Build-NativeExecutable (Join-Path $appRoot 'native/windows/player-prototype.cpp') (Join-Path $prototypeDir 'LumexPlayerPrototype.exe') @('user32', 'gdi32', 'comctl32', 'dwmapi', 'gdiplus') -Manifest (Join-Path $appRoot 'native/windows/player-prototype.manifest')
 }
 if ($WithTest) {
     $testDir = Join-Path $appRoot 'release-native'

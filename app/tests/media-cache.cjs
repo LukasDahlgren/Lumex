@@ -279,6 +279,52 @@ test("metadata reuses Railway and persists exact-version results without cloud m
     assert.equal(store.lookupMetaCached(key).width, 3840);
     assert.ok(writes.some(({ endpoint, payload }) => endpoint === "/api/meta" && payload.cacheKey === key));
   });
+
+  await t.test("forced reprobe runs ffprobe even in dev/cached mode and preserves valid meta on failure", async () => {
+    const key = "Reprobe.mkv|700|v1";
+    store.setLibrarySnapshot([{ Path: "Reprobe.mkv", Name: "Reprobe.mkv", Size: 700, ModTime: "v1", MimeType: "" }], null, "2026-01-01T00:00:00Z");
+    store.setMetaEntry(key, { hdr: "SDR", resolution: "1080p", probedAt: 1000 }, true, false);
+    devPlayback = true;
+    const beforeProbes = probes;
+    probeSucceeds = true;
+    media.scheduleProbe(key, "Reprobe.mkv", { force: true });
+    await settled();
+    assert.equal(probes, beforeProbes + 1);
+    assert.equal(store.lookupMetaCached(key).hdr, "HDR10");
+    assert.equal(store.lookupMetaCached(key).resolution, "4K");
+
+    // Failed forced reprobe must not erase existing valid labels
+    probeSucceeds = false;
+    media.scheduleProbe(key, "Reprobe.mkv", { force: true });
+    await settled();
+    assert.equal(probes, beforeProbes + 2);
+    assert.equal(store.lookupMetaCached(key).hdr, "HDR10");
+    assert.equal(store.lookupMetaCached(key).resolution, "4K");
+    devPlayback = false;
+    probeSucceeds = true;
+  });
+
+  await t.test("applySharedState does not overwrite newer or valid local probes with older, error, or sanitized-only remote entries", () => {
+    const key = "Protect.mkv|800|v1";
+    store.setLibrarySnapshot([{ Path: "Protect.mkv", Name: "Protect.mkv", Size: 800, ModTime: "v1", MimeType: "" }], null, "2026-01-01T00:00:00Z");
+    store.setMetaEntry(key, { resolution: "4K", hdr: "Dolby Vision", probedAt: 5000 }, true, false);
+
+    // Older remote probedAt should not overwrite
+    store.applySharedState({ meta: { [key]: { resolution: "1080p", hdr: "SDR", probedAt: 1000 } } });
+    assert.equal(store.lookupMetaCached(key).resolution, "4K");
+    assert.equal(store.lookupMetaCached(key).hdr, "Dolby Vision");
+
+    // Remote error should not overwrite
+    store.applySharedState({ meta: { [key]: { error: true, probedAt: 9000 } } });
+    assert.equal(store.lookupMetaCached(key).resolution, "4K");
+    assert.equal(store.lookupMetaCached(key).hdr, "Dolby Vision");
+
+    // Remote sanitized-only entry should merge sanitized without dropping video labels
+    store.applySharedState({ meta: { [key]: { sanitized: { version: 1, mode: "remux", cleanedAt: "2026-01-01T00:00:00Z" } } } });
+    assert.equal(store.lookupMetaCached(key).resolution, "4K");
+    assert.equal(store.lookupMetaCached(key).hdr, "Dolby Vision");
+    assert.equal(store.lookupMetaCached(key).sanitized?.mode, "remux");
+  });
 });
 
 test("metadata lookup distinguishes missing records from unavailable and older servers", async (t) => {

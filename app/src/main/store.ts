@@ -665,6 +665,34 @@ function sanitizeSharedPosters(raw: unknown): Record<string, PosterCacheEntry> {
   return out;
 }
 
+function isMediaMetaPopulated(meta: MediaMeta | undefined): meta is MediaMeta {
+  return Boolean(meta && !meta.error && !(meta.sanitized && Object.keys(meta).length === 1));
+}
+
+function mergeSharedMetaEntry(localMeta: MediaMeta | undefined, remoteMeta: MediaMeta): MediaMeta {
+  if (!localMeta) return remoteMeta;
+  // Never let a remote error or sanitized-only/older snapshot overwrite a valid local probe.
+  if (remoteMeta.error && !localMeta.error) return localMeta;
+  if (isMediaMetaPopulated(localMeta)) {
+    const remoteIsSanitizedOnly = Boolean(remoteMeta.sanitized && Object.keys(remoteMeta).length === 1);
+    if (remoteIsSanitizedOnly) {
+      return { ...localMeta, sanitized: remoteMeta.sanitized };
+    }
+    if (!remoteMeta.error) {
+      const localProbedAt = typeof localMeta.probedAt === "number" ? localMeta.probedAt : 0;
+      const remoteProbedAt = typeof remoteMeta.probedAt === "number" ? remoteMeta.probedAt : 0;
+      if (localProbedAt >= remoteProbedAt) {
+        return remoteMeta.sanitized && !localMeta.sanitized
+          ? { ...localMeta, sanitized: remoteMeta.sanitized }
+          : localMeta;
+      }
+    }
+  }
+  return localMeta.sanitized && !remoteMeta.sanitized
+    ? { ...remoteMeta, sanitized: localMeta.sanitized }
+    : remoteMeta;
+}
+
 export function applySharedState(state: Record<string, unknown>): void {
   const before = [libraryCache, overrides, metaCache, posterCache].map((value) => JSON.stringify(value));
   const remote = state.library as LibraryCacheFile;
@@ -676,12 +704,19 @@ export function applySharedState(state: Record<string, unknown>): void {
     ...sanitizeSharedOverrides(state.overrides) };
   if (state.meta) {
     const libraryKeys = new Set(libraryCache.files.map((item) => `${item.Path}|${item.Size}|${item.ModTime}`));
-    metaCache = { ...Object.fromEntries(Object.entries(metaCache).filter(([key]) => {
+    const merged: Record<string, MediaMeta> = {};
+    for (const [key, value] of Object.entries(metaCache)) {
       const relPath = key.split("|").slice(0, -2).join("|");
       // Preserve device-local cooldowns and a targeted result arriving during an older
       // snapshot request. A removed/replaced library file must not retain its result.
-      return !isSharedPath(relPath) || libraryKeys.has(key);
-    })), ...sanitizeSharedMeta(state.meta) };
+      if (!isSharedPath(relPath) || libraryKeys.has(key)) {
+        merged[key] = value;
+      }
+    }
+    for (const [key, remoteMeta] of Object.entries(sanitizeSharedMeta(state.meta))) {
+      merged[key] = mergeSharedMetaEntry(merged[key], remoteMeta);
+    }
+    metaCache = merged;
   }
   if (state.posters) posterCache = sanitizeSharedPosters(state.posters);
   const after = [libraryCache, overrides, metaCache, posterCache];
