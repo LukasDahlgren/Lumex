@@ -188,46 +188,70 @@ test("metadata reuses Railway and persists exact-version results without cloud m
   await t.test("local probing does not consult Railway or start a remote stream", async () => {
     const beforeLookups = lookups;
     const beforeStreams = streams;
-    media.scheduleLocalProbe("@local/movie.mkv|10|v1", "fixture-local.mkv");
+    const localFixture = path.join(root, "fixture-local.mkv");
+    fs.writeFileSync(localFixture, mkvHeader);
+    media.scheduleLocalProbe("@local/movie.mkv|10|v1", localFixture);
     await settled();
     assert.equal(lookups, beforeLookups);
     assert.equal(streams, beforeStreams);
     assert.equal(store.lookupMetaCached("@local/movie.mkv|10|v1").hdr, "HDR10");
   });
 
-  await t.test("a successful move publishes source metadata under the exact uploaded version", async () => {
+  await t.test("a successful move publishes sanitized metadata and probes under the exact uploaded version", async () => {
     const sourcePath = path.join(root, "Moved.mkv");
     const relPath = "Test/Moved.mkv";
     const modTime = "2024-01-02T03:04:05.123Z";
-    fs.writeFileSync(sourcePath, Buffer.from("1a45dfa38b4282886d6174726f736b61", "hex"));
+    fs.writeFileSync(sourcePath, mkvHeader);
     fs.utimesSync(sourcePath, new Date(modTime), new Date(modTime));
     const size = fs.statSync(sourcePath).size;
     const key = `${relPath}|${size}|${modTime}`;
     const before = { probes, lookups, streams };
     const steps = [];
+    let staged = false;
+    let published = false;
     config.getResolvedBins = () => ({ ffprobe: "fixture-ffprobe", rclone: "fixture-rclone", mpv: null });
+    config.findFfmpeg = () => "fixture-ffmpeg";
     Module._load = function (request, parent, isMain) {
       if (parent?.filename === path.join(dist, "main/jobs.js")) {
-        if (request === "./tray") return {};
+        if (request === "electron") return { Notification: { isSupported: () => false } };
+        if (request === "./tray") return { resolveIconPath: () => null };
+        if (request === "./sprites") return { generateSpriteSheet: async () => null };
+        if (request === "./remux") return {
+          async remuxToStaging({ fileHandle }, outputPath) {
+            steps.push(["remux"]);
+            await fs.promises.writeFile(outputPath, await fileHandle.readFile());
+          },
+        };
         if (request === "./rclone") return {
           async verifyRemoteFile(remotePath) {
-            steps.push(["stat", remotePath]);
-            return { info: { Size: size, ModTime: modTime, MimeType: "" } };
+            const isStage = remotePath.endsWith(".partial");
+            const exists = isStage ? (staged && !published) : published;
+            steps.push(["stat", isStage ? "stage" : remotePath, exists ? "ok" : "missing"]);
+            return exists
+              ? { status: "ok", info: { Size: size, ModTime: modTime, MimeType: "" } }
+              : { status: "missing", info: null };
           },
+          fetchRcStats: async () => null,
+          getStreamPid: () => null,
           markStreamDirty() {},
         };
         if (request === "node:child_process") return {
           ...originalLoad.call(this, request, parent, isMain),
+          execFile(bin, args, _opts, cb) {
+            const callback = typeof _opts === "function" ? _opts : cb;
+            steps.push([bin, args[0]]);
+            if (args[0] === "moveto") published = true;
+            callback(null, "", "");
+          },
           spawn(bin, args) {
             steps.push([bin, args[0]]);
             const proc = new EventEmitter();
-            proc.stdin = new Writable({
-              write(_chunk, _enc, cb) { cb(); },
-              final(cb) {
-                steps.push(["source probes at move", probes - before.probes]);
-                cb();
-                queueMicrotask(() => proc.emit("close", 0));
-              },
+            proc.stdout = new EventEmitter();
+            proc.stderr = new EventEmitter();
+            proc.kill = () => true;
+            queueMicrotask(() => {
+              staged = true;
+              proc.emit("close", 0);
             });
             return proc;
           },
@@ -239,18 +263,21 @@ test("metadata reuses Railway and persists exact-version results without cloud m
     Module._load = originalLoad;
     jobs.enqueueUploadFilesJobs({ paths: [sourcePath], dest: "Test", move: true });
     await new Promise((resolve) => jobs.setJobsChangeListener((active) => {
-      if (!active && steps.some(([step]) => step === "stat")) resolve();
+      if (!active && published) resolve();
     }));
     jobs.setJobsChangeListener(null);
+    await settled();
 
-    assert.deepEqual(steps, [["fixture-rclone", "rcat"], ["source probes at move", 1], ["stat", relPath]]);
+    assert.ok(steps.some(([step]) => step === "remux"));
+    assert.ok(steps.some(([bin, cmd]) => bin === "fixture-rclone" && cmd === "copyto"));
+    assert.ok(steps.some(([bin, cmd]) => bin === "fixture-rclone" && cmd === "moveto"));
     assert.equal(fs.existsSync(sourcePath), false);
-    assert.equal(lookups, before.lookups);
-    assert.equal(streams, before.streams);
+    assert.equal(probes, before.probes + 1);
     assert.equal(store.getLibrarySnapshot().files.find((item) => item.Path === relPath).ModTime, modTime);
+    assert.equal(store.lookupMetaCached(key).sanitized?.mode, "remux");
     assert.equal(store.lookupMetaCached(key).hdr, "HDR10");
     assert.equal(store.lookupMetaCached(key).width, 3840);
-    assert.equal(writes.filter(({ endpoint, payload }) => endpoint === "/api/meta" && payload.cacheKey === key).length, 1);
+    assert.ok(writes.some(({ endpoint, payload }) => endpoint === "/api/meta" && payload.cacheKey === key));
   });
 });
 

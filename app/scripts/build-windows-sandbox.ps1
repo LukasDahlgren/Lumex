@@ -53,7 +53,7 @@ function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [sw
 }
 
 Build-NativeExecutable (Join-Path $appRoot 'native/windows/media-sandbox.cpp') $output @('userenv', 'advapi32')
-Build-NativeExecutable (Join-Path $appRoot 'native/windows/mpv-stream.cpp') (Join-Path $resources 'LumexMpvStream.dll') @('shell32') -Dll
+Build-NativeExecutable (Join-Path $appRoot 'native/windows/mpv-stream.cpp') (Join-Path $resources 'LumexMpvStream.dll') @('shell32', 'user32') -Dll
 if ((& $output --version) -ne 'Lumex media sandbox 1' -or $LASTEXITCODE -ne 0) {
     throw 'Windows media sandbox verification failed.'
 }
