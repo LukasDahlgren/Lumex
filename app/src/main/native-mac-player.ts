@@ -43,7 +43,7 @@ export interface NativeObserveCallbacks {
   volume?: (value: number) => void;
   ready?: () => void;
   loaded: () => void;
-  progress: (position: number, duration: number | null, ended: boolean) => void;
+  progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
   state?: (state: {
     positionSec: number;
     durationSec: number | null;
@@ -327,7 +327,7 @@ export class NativePlayerSession extends EventEmitter {
       socket.on("error", () => { /* Handled via close/exit. */ });
       socket.on("close", () => {
         this.connected = false;
-        this.saveObserverProgress(true, false);
+        if (!this.ended) this.saveObserverProgress(true, false, true);
         this.notifyObserverState();
         this.rejectAllPending(new Error("Helper IPC disconnected"));
       });
@@ -462,7 +462,7 @@ export class NativePlayerSession extends EventEmitter {
         this.notifyObserverState();
       } else if (msg.type === "end-file") {
         this.ended = true;
-        this.saveObserverProgress(true, msg.reason === "eof");
+        this.saveObserverProgress(true, msg.reason === "eof", true);
         this.notifyObserverState();
       }
       return;
@@ -497,12 +497,12 @@ export class NativePlayerSession extends EventEmitter {
     }
   }
 
-  private saveObserverProgress(force: boolean, isEof: boolean): void {
+  private saveObserverProgress(force: boolean, isEof: boolean, final = false): void {
     if (this.position === null || (!force && Date.now() - this.lastSave < 10_000)) return;
     this.lastSave = Date.now();
     this.finished ||= isEof;
     try {
-      this.observer?.progress(this.position, this.duration, this.finished);
+      this.observer?.progress(this.position, this.duration, this.finished, final);
     } catch {
       /* A disk error must not stop playback. */
     }
@@ -539,7 +539,7 @@ export class NativePlayerSession extends EventEmitter {
     }
     return () => {
       if (this.observer === callbacks) {
-        this.saveObserverProgress(true, false);
+        if (!this.ended) this.saveObserverProgress(true, false, true);
         this.observer = null;
       }
     };

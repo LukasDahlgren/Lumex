@@ -10,7 +10,7 @@ export function observePlayback(socketPath: string, callbacks: {
   ready?: () => void;
   quitRequested?: () => void;
   loaded: () => void;
-  progress: (position: number, duration: number | null, ended: boolean) => void;
+  progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
   state?: (state: { positionSec: number; durationSec: number | null; paused: boolean; connected: boolean; loaded: boolean; ended: boolean }) => void;
 }, retryMs = 100, inherited?: MpvInheritedIpc): () => void {
   let socket: net.Socket | null = null;
@@ -30,11 +30,11 @@ export function observePlayback(socketPath: string, callbacks: {
     try { callbacks.state?.({ positionSec: position ?? 0, durationSec: duration, paused, connected, loaded, ended }); } catch { /* UI must not interrupt playback. */ }
   };
   const deadline = Date.now() + 15_000;
-  const save = (force = false, ended = false) => {
+  const save = (force = false, ended = false, final = false) => {
     if (position === null || (!force && Date.now() - lastSave < 10_000)) return;
     lastSave = Date.now();
     finished ||= ended;
-    try { callbacks.progress(position, duration, finished); } catch { /* A disk error must not stop playback. */ }
+    try { callbacks.progress(position, duration, finished, final); } catch { /* A disk error must not stop playback. */ }
   };
   const markLoaded = () => {
     if (loaded) return;
@@ -68,7 +68,7 @@ export function observePlayback(socketPath: string, callbacks: {
       const pos = position !== null ? position.toFixed(1) : "?";
       const dur = duration !== null ? duration.toFixed(1) : "?";
       diagnosticLog("app", `[playback] ${new Date().toISOString()} mpv end-file reason=${reason}${fileError} pos=${pos}/${dur}`);
-      save(true, event.reason === "eof");
+      save(true, event.reason === "eof", true);
       notify();
     }
   };
@@ -80,7 +80,7 @@ export function observePlayback(socketPath: string, callbacks: {
     }
     connected = false;
     notify();
-    save(true);
+    if (!ended && !stopped) save(true, false, true);
   };
   if (inherited) {
     inherited.on("event", handleEvent);
@@ -96,7 +96,7 @@ export function observePlayback(socketPath: string, callbacks: {
       stopped = true;
       inherited.off("event", handleEvent);
       inherited.off("disconnect", disconnected);
-      save(true);
+      if (!ended) save(true, false, true);
       for (const [id] of observers) void inherited.command(["unobserve_property", id]).catch(() => {});
     };
   }
@@ -140,5 +140,5 @@ export function observePlayback(socketPath: string, callbacks: {
     });
   };
   connect();
-  return () => { stopped = true; if (retry) clearTimeout(retry); save(true); socket?.destroy(); };
+  return () => { stopped = true; if (retry) clearTimeout(retry); if (!ended) save(true, false, true); socket?.destroy(); };
 }

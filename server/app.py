@@ -1289,8 +1289,13 @@ def exchange(payload: dict[str, Any]):
         raise HTTPException(400, "operations must be a list of at most 100 items")
     conditional = "revisions" in payload
     known = payload.get("revisions", {})
+    progress_only = payload.get("progressOnly") is True
+    if progress_only and (operations or not conditional):
+        raise HTTPException(400, "Progress polls require revisions and no operations")
     # Older desktop clients reject unknown snapshot sections. Folders are opt-in.
     domains = SYNC_DOMAINS if payload.get("includeFolders") is True or (isinstance(known, dict) and "folders" in known) else LEGACY_SYNC_DOMAINS
+    if progress_only:
+        domains = ("progress",)
     if conditional and (not isinstance(known, dict) or any(
         key not in SYNC_DOMAINS or not isinstance(value, str) or not value.isascii() or not value.isdigit()
         for key, value in known.items()
@@ -1331,7 +1336,7 @@ def exchange(payload: dict[str, Any]):
                         raise HTTPException(400, "Invalid sync data")
                 acknowledged.append(op["id"])
             if conditional:
-                rows = conn.execute("SELECT domain, revision FROM sync_revisions").fetchall()
+                rows = conn.execute("SELECT domain, revision FROM sync_revisions WHERE domain = ANY(%s)", (list(domains),)).fetchall()
                 revisions = {domain: "0" for domain in domains}
                 revisions.update({r["domain"]: str(r["revision"]) for r in rows if r["domain"] in revisions})
                 changed = {domain for domain in domains if known.get(domain) != revisions[domain]}
@@ -1340,7 +1345,7 @@ def exchange(payload: dict[str, Any]):
                 state = _read_state(set(domains))
         finally:
             transaction_connection.reset(context)
-    result = {"acknowledged": acknowledged, "state": state}
+    result = {"acknowledged": acknowledged, "state": state, "progressPolling": True}
     if conditional:
         result.update(partial=True, revisions=revisions)
     return result

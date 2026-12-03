@@ -67,6 +67,9 @@ class ReadSpy:
         self.queries.append((query, params))
         if query == "SELECT domain, revision FROM sync_revisions":
             self.rows = [{"domain": key, "revision": value} for key, value in self.revisions.items()]
+        elif query == "SELECT domain, revision FROM sync_revisions WHERE domain = ANY(%s)":
+            allowed = set(params[0]) if params else set()
+            self.rows = [{"domain": key, "revision": value} for key, value in self.revisions.items() if key in allowed]
         elif query == "SELECT meta FROM media_meta WHERE cache_key = %s":
             self.rows = [{"meta": self.metadata[params[0]]}] if params[0] in self.metadata else []
         elif "INSERT INTO sync_receipts" in query:
@@ -133,7 +136,10 @@ class ConditionalReadTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["state"], {})
         self.assertTrue(response.json()["partial"])
-        self.assertEqual(self.db.queries, [("SELECT domain, revision FROM sync_revisions", None)])
+        self.assertEqual(
+            self.db.queries,
+            [("SELECT domain, revision FROM sync_revisions WHERE domain = ANY(%s)", (list(backend.SYNC_DOMAINS),))],
+        )
 
     def test_transfer_limit_preferences_sync_and_seed(self):
         for endpoint in ("/api/preferences", "/api/preferences/seed"):
@@ -468,6 +474,27 @@ class SyncTests(unittest.TestCase):
     def test_local_paths_are_rejected_without_committing_receipts(self):
         self.exchange(self.op("/api/overrides", {"path": "@local/computer/Movie.mkv", "archived": True}), status=400)
         self.assertEqual(self.exchange()["state"]["overrides"], {})
+
+    def test_progress_poll_returns_only_changed_progress(self):
+        self.seed()
+
+        def poll(revisions):
+            response = self.client.post("/api/sync/exchange", headers=self.headers,
+                json={"operations": [], "progressOnly": True, "revisions": revisions})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        first = poll({})
+        self.assertTrue(first["progressPolling"])
+        self.assertEqual(set(first["state"]), {"progress"})
+        self.assertEqual(set(first["revisions"]), {"progress"})
+        self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "title": "Changed title"}))
+        self.assertEqual(poll(first["revisions"])["state"], {})
+        self.exchange(self.op("/api/progress/watched", {"path": "Movie.mkv", "watched": True,
+            "updatedAt": datetime.now(timezone.utc).isoformat()}))
+        changed = poll(first["revisions"])
+        self.assertEqual(set(changed["state"]), {"progress"})
+        self.assertTrue(changed["state"]["progress"]["Movie.mkv"]["watched"])
 
     def test_conditional_exchange_skips_idle_and_unchanged_library_then_tracks_legacy_writes(self):
         self.seed()

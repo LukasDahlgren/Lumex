@@ -8,7 +8,7 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 | --- | --- | --- |
 | Automated build, streaming, and native media tests | Passed with the test fixes below. Build and streaming passed in the supplied run (10 streaming tests, no skips). Windows sandbox rerun passed all 6 checks. The combined native media and upload/recovery rerun passed 31 checks with 8 macOS skips. | Passed in the supplied Lumex 2.0.2 run. Streaming passed 11 checks with no skips. The combined native media and upload/recovery run passed 33 checks with 5 Windows-only skips and the opt-in VideoToolbox skip. The app build and native player smoke passed with the arm64 helper. The transcript does not identify the commit SHA or macOS version. |
 | Packaged cold start and local fixture | Passed on Windows 11 Pro build 26300 on 2026-12-03. The freshly built `app/release/win-unpacked/Lumex.exe` opened a visible library window, and the user confirmed the library stayed open after closing local fixture playback. | Passed in the user-reported Mac smoke on 2026-12-03. Keep Local playback worked. Seeker thumbnails were absent, consistent with the native Mac player difference below. |
-| Real Drive playback, seeking, and resume | User reported playback and seeking worked. Reopening failed to resume. See the fix and retest below. | User reported playback and seeking worked in `npm run dev`. Reopening failed to resume. Seeker thumbnails were absent, consistent with the native Mac player difference below. |
+| Real Drive playback, seeking, and resume | Passed in user-reported checks after the resume fix. | Passed in user-reported checks after the resume fix. Seeker thumbnails remain absent, consistent with the native Mac player difference below. |
 
 ### Windows test follow-up (2026-12-03)
 
@@ -22,7 +22,11 @@ The Windows source updater also built an NSIS installer and relaunched Lumex fro
 
 Lumex 2.0.2 could save a position during a rewatch while the Watched flag suppressed the Resume prompt. Resume eligibility now uses the saved position and duration. Desktop and server updates preserve Watched during a rewatch and when resetting a timestamp. Playback can set Watched at 95% or EOF. Use **Mark as not watched** to clear it explicitly. Windows 11 Pro build 26300 passed the streaming, cloud-sync client, IPC, and Electron library checks. The PostgreSQL-backed cases require a disposable test database, so those cases were skipped locally.
 
-With the updated sync server, open a Drive movie marked Watched in `npm run dev` on Windows and macOS arm64. Seek more than five seconds in and below 95% of the duration, then close playback. Confirm the library still shows Watched, the Resume prompt offers the new timestamp, and choosing Resume starts there. Also confirm that resetting the timestamp leaves Watched set. These manual checks remain pending on both platforms.
+The user confirmed resume works on Windows and macOS after the fix was pushed in `9343da2`. The specific server revision and a manual timestamp reset were not reported. The automated checks cover preserving Watched when resetting the timestamp.
+
+### Cross-device resume timing
+
+The Windows history and Railway agreed on the latest saved Drive position, with an empty Windows outbox. The desktop now sends queued edits ahead of the idle sync timer and refreshes cloud state when the library gets focus. The Windows cloud-sync regression test covers both timer changes. To verify the handoff on macOS, pause or close Drive playback on Windows, wait for the sync footer to show no pending changes, then bring the Mac library into focus and reopen the same movie. Confirm the latest timestamp is offered without waiting for the next idle poll. A live handoff with the changed builds remains pending.
 
 | Change | Windows | macOS | Pending check |
 | --- | --- | --- | --- |

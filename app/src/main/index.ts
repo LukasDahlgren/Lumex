@@ -25,7 +25,7 @@ import {
 } from "./player";
 import { sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener } from "./rclone";
 import { loadAllCaches } from "./store";
-import { startCloudSync, stopCloudSync } from "./cloud-sync";
+import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync";
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayTooltip } from "./tray";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
@@ -572,6 +572,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
 
   mainWindow = win;
 
+  win.on("focus", refreshCloudOnFocus);
   win.on("show", () => refreshTrayMenu());
   win.on("hide", () => refreshTrayMenu());
   win.on("minimize", () => refreshTrayMenu());

@@ -256,8 +256,8 @@ function trackPlayback(
         else focusPlayerWindow(playerPid(player));
         if (relPath) session = recordPlayback(relPath, title || relPath, start);
       },
-      progress: (position: number, duration: number | null, ended: boolean) => {
-        if (relPath && session) savePlaybackProgress(relPath, session, position, duration, ended);
+      progress: (position: number, duration: number | null, ended: boolean, final: boolean) => {
+        if (relPath && session) savePlaybackProgress(relPath, session, position, duration, ended, final);
       },
       state: (state: { positionSec: number; durationSec: number | null; paused: boolean; connected: boolean; loaded: boolean; ended: boolean }) => {
         if (!player.playback) return;

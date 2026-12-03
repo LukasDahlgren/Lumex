@@ -37,6 +37,8 @@ export function syncNow(): Promise<void> {
   return Promise.all([engine?.flush() || Promise.resolve(), syncDriveActivityNow()]).then(() => undefined);
 }
 
+export function refreshCloudOnFocus(): void { engine?.refreshOnFocus(); }
+
 export type CloudMetaLookup =
   | { status: "found"; meta: MediaMeta }
   | { status: "missing" | "unavailable" | "disabled" };
@@ -97,7 +99,7 @@ export function recordPlayback(relPath: string, title: string, positionSec = 0):
   return sessionId;
 }
 
-export function savePlaybackProgress(relPath: string, sessionId: string, positionSec: number, durationSec: number | null, ended = false): void {
+export function savePlaybackProgress(relPath: string, sessionId: string, positionSec: number, durationSec: number | null, ended = false, final = false): void {
   relPath = sessionPaths.get(sessionId) || relPath;
   if (latestSessions.get(relPath) !== sessionId) return;
   if (!Number.isFinite(positionSec) || positionSec < 0) return;
@@ -107,7 +109,7 @@ export function savePlaybackProgress(relPath: string, sessionId: string, positio
   const resumePosition = ended ? 0 : positionSec;
   const payload = { path: relPath, sessionId, positionSec: resumePosition, durationSec: duration ?? null, watched, device: os.hostname(), updatedAt: new Date().toISOString(),
     ...(ended ? { historyPositionSec: positionSec } : {}) };
-  queueSync("/api/progress", payload);
+  queueSync("/api/progress", payload, final);
   progress[relPath] = { ...old, positionSec: resumePosition, durationSec: duration, watched, playCount: old?.playCount || 1 };
   const item = history.find((entry) => entry.id === sessionId);
   if (item) { item.positionSec = positionSec; item.durationSec = duration; }
@@ -200,7 +202,7 @@ export function startCloudSync(changed: () => void): void {
     cloudConnection = { url, token };
     startPlaybackDiagnosticUpload({ url, token, filename: dataFile(`playback-outbox-${scope}.json`) });
     startDriveActivitySync({ url, token, filename: dataFile(`drive-activity-outbox-${scope}.json`) });
-    setSyncSink((endpoint, payload) => engine!.enqueue(endpoint, payload));
+    setSyncSink((endpoint, payload, immediate) => engine!.enqueue(endpoint, payload, immediate));
     engine.start();
   } catch (err) {
     disabledError = err instanceof Error ? err.message : "Could not initialize cloud sync";

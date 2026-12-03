@@ -30,6 +30,7 @@ Keep the token private. You can also set `LUMEX_SYNC_URL` and `LUMEX_SYNC_TOKEN`
 - Your sync server is the source of shared state. Local JSON caches support startup and offline use. Keep `sync-outbox-*.json` until pending changes have synced. The first upgraded connection can import missing data from an existing cache. Additional devices adopt shared state.
 - Use **New folder** and **Add / remove movies** to organize cloud titles. A movie can appear in several folders. Folder edits change library organization while keeping the files in their existing cloud locations. After sync is configured, edits made offline retry on reconnect.
 - `mpv` saves position during playback and when paused or closed. Finishing a movie marks it watched. IINA can record plays, while resume tracking uses `mpv`'s JSON IPC.
+- Position updates queue for sync within about a second of being saved when connected. Bringing the library into focus refreshes cloud state if it has been more than a second since the last exchange. A device left open polls about every 15 seconds. For an immediate handoff, click the sync status in the footer on the sending device, then on the receiving device.
 - Cloud media details are cached by path, size, and modification time. Lumex checks your sync server for cached details before probing an uncached video. Replacing the file can require a new probe.
 
 ## Read playback errors

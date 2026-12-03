@@ -12,6 +12,8 @@ export interface SyncOperation {
 
 const LEGACY_SYNC_DOMAINS = ["library", "overrides", "meta", "posters", "preferences", "progress", "history"] as const;
 const SYNC_DOMAINS = [...LEGACY_SYNC_DOMAINS, "folders"] as const;
+const FULL_SYNC_INTERVAL = 15_000;
+const PROGRESS_POLL_INTERVAL = 2_000;
 type SyncDomain = typeof SYNC_DOMAINS[number];
 type Revisions = Partial<Record<SyncDomain, string>>;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -43,7 +45,12 @@ export class SyncEngine {
   private pending: SyncOperation[];
   private migrated: boolean;
   private flight: Promise<void> | null = null;
+  private progressFlight = false;
+  private progressPolling = false;
+  private nextFullSyncAt = 0;
+  private immediatePending = false;
   private timer: NodeJS.Timeout | null = null;
+  private timerDue = 0;
   private stopped = false;
   private status: SyncStatus;
   // Tokens are kept with their un-applied patches in memory. A restart requests
@@ -81,58 +88,106 @@ export class SyncEngine {
     writeAtomic(this.options.filename, { version: 1, migrated: this.migrated, pending: this.pending });
   }
 
-  enqueue(endpoint: string, payload: Record<string, unknown>): void {
+  enqueue(endpoint: string, payload: Record<string, unknown>, immediate = false): void {
     const op = { id: randomUUID(), endpoint, payload: structuredClone(payload) };
     this.pending.push(op);
     try { this.persist(); } catch (err) { this.pending.pop(); throw err; }
     this.options.changed?.();
-    this.schedule(750);
+    // Keep an offline retry's backoff, but send new edits ahead of an idle poll.
+    this.immediatePending ||= immediate;
+    if (this.status.connected || !this.timer) this.schedule(this.immediatePending ? 0 : 750);
   }
 
   start(): void { this.stopped = false; this.schedule(0); }
   stop(): void {
     this.stopped = true;
+    this.clearTimer();
+  }
+
+  refreshOnFocus(): void {
+    const lastSyncAt = this.status.lastSyncAt;
+    if (this.status.connected && lastSyncAt && Date.now() - Date.parse(lastSyncAt) >= 1000) {
+      this.schedule(0);
+    }
+  }
+
+  private clearTimer(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
 
   private schedule(ms: number): void {
-    if (this.stopped || this.timer) return;
-    this.timer = setTimeout(() => { this.timer = null; void this.flush(); }, ms);
+    if (this.stopped || this.flight) return;
+    const due = Date.now() + ms;
+    if (this.timer && this.timerDue <= due) return;
+    this.clearTimer();
+    this.timerDue = due;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      const progressOnly = this.progressPolling && this.status.connected && !this.pending.length &&
+        Date.now() < this.nextFullSyncAt;
+      void this.runExchange(progressOnly);
+    }, ms);
     this.timer.unref();
   }
 
   flush(): Promise<void> {
+    if (this.flight && this.progressFlight) return this.flight.then(() => this.flush());
+    return this.runExchange(false);
+  }
+
+  private runExchange(progressOnly: boolean): Promise<void> {
     if (this.flight) return this.flight;
-    this.flight = this.exchange().finally(() => {
+    this.clearTimer();
+    this.progressFlight = progressOnly;
+    if (!progressOnly) this.immediatePending = false;
+    this.flight = this.exchange(progressOnly).finally(() => {
       this.flight = null;
-      this.schedule(this.status.connected && this.pending.length ? 750 : 15_000);
+      if (!progressOnly) this.nextFullSyncAt = Date.now() + FULL_SYNC_INTERVAL;
+      if (this.status.connected && this.pending.length) {
+        this.schedule(this.immediatePending ? 0 : 750);
+      } else if (this.status.connected && this.progressPolling) {
+        this.schedule(Math.min(PROGRESS_POLL_INTERVAL, Math.max(0, this.nextFullSyncAt - Date.now())));
+      } else {
+        this.schedule(FULL_SYNC_INTERVAL);
+      }
     });
     return this.flight;
   }
 
-  private async exchange(): Promise<void> {
+  private async exchange(progressOnly: boolean): Promise<void> {
+    let notify = !progressOnly;
     try {
-      const batch = this.pending.slice(0, 100);
+      const batch = progressOnly ? [] : this.pending.slice(0, 100);
+      const revisions = progressOnly ? { progress: this.revisions.progress } : this.revisions;
       const response = await (this.options.request || fetch)(`${this.options.url}/api/sync/exchange`, {
         method: "POST",
         headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ operations: batch, revisions: this.revisions, includeFolders: true }),
+        body: JSON.stringify(progressOnly
+          ? { operations: batch, revisions, progressOnly: true }
+          : { operations: batch, revisions, includeFolders: true }),
         signal: AbortSignal.timeout(15_000),
       });
       if (!response.ok) throw new Error(`Cloud sync returned HTTP ${response.status}${response.status === 400 && batch.some((op) => op.endpoint.startsWith("/api/folders/")) ? "; Railway may need the folder update" : ""}`);
       const result = await response.json() as {
         acknowledged?: string[]; state?: Record<string, unknown>; partial?: boolean; revisions?: Revisions;
+        progressPolling?: boolean;
       };
+      if (progressOnly && result.progressPolling !== true) {
+        this.progressPolling = false;
+        return;
+      }
       const partial = result.partial === true;
       // Keep existing library sync working until an older Railway server is updated.
       const hasFolders = (isRecord(result.state) && "folders" in result.state) || (isRecord(result.revisions) && "folders" in result.revisions);
-      const domains = hasFolders ? SYNC_DOMAINS : LEGACY_SYNC_DOMAINS;
+      const domains: readonly SyncDomain[] = progressOnly ? ["progress"] : hasFolders ? SYNC_DOMAINS : LEGACY_SYNC_DOMAINS;
       const validRevisions = isRecord(result.revisions) && domains.every((domain) =>
         typeof result.revisions![domain] === "string" && /^\d+$/.test(result.revisions![domain]!));
       const required = partial && validRevisions
-        ? domains.filter((domain) => this.revisions[domain] !== result.revisions![domain]) : domains;
+        ? domains.filter((domain) => revisions[domain] !== result.revisions![domain]) : domains;
       if (!Array.isArray(result.acknowledged) || (partial && !validRevisions) || !validState(result.state, required)
+        || (progressOnly && (!partial || Object.keys(result.state).some((key) => key !== "progress")
+          || Object.keys(result.revisions!).some((key) => key !== "progress")))
         || batch.some((op) => !result.acknowledged!.includes(op.id))) {
         throw new Error("Invalid cloud sync response; queued changes were retained.");
       }
@@ -149,12 +204,15 @@ export class SyncEngine {
       if (this.pending.length === 0 && Object.keys(this.deferredState).length) {
         this.options.apply(this.deferredState);
         this.deferredState = {};
+        notify = true;
       }
-      this.revisions = partial ? { ...result.revisions } : {};
+      this.revisions = partial ? { ...(progressOnly ? this.revisions : {}), ...result.revisions } : {};
+      this.progressPolling = partial && result.progressPolling === true;
       this.status = { ...this.status, connected: true, error: null, lastSyncAt: new Date().toISOString() };
     } catch (err) {
       this.status = { ...this.status, connected: false, error: err instanceof Error ? err.message : "Cloud sync failed" };
+      notify = true;
     }
-    this.options.changed?.();
+    if (notify) this.options.changed?.();
   }
 }

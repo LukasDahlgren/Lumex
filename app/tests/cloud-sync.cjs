@@ -62,6 +62,65 @@ test("playback exchanges apply only changed domains and preserve other caches", 
   assert.equal(item.getStatus().pending, 0);
 });
 
+test("progress edits and returning to the library advance the idle sync timer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const root = fixture(t);
+  const batches = [];
+  const item = engine(t, root, async (_url, options) => {
+    const batch = JSON.parse(options.body);
+    batches.push(batch.operations);
+    return answer(batch);
+  });
+  await item.flush();
+
+  item.enqueue("/api/progress", { path: "Movie.mkv", positionSec: 120 });
+  t.mock.timers.tick(749);
+  assert.equal(batches.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(batches[1][0].payload.positionSec, 120);
+  await item.flush();
+
+  item.refreshOnFocus();
+  t.mock.timers.tick(1000);
+  assert.equal(batches.length, 2, "recent syncs are reused when focus bounces");
+  item.refreshOnFocus();
+  t.mock.timers.tick(1);
+  assert.deepEqual(batches[2], [], "returning to the library pulls without waiting for the idle poll");
+  await item.flush();
+});
+
+test("idle progress polls preserve other revisions and final saves send after an in-flight poll", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const root = fixture(t);
+  const requests = [];
+  const applied = [];
+  let releasePoll;
+  const item = engine(t, root, async (_url, options) => {
+    const request = JSON.parse(options.body);
+    requests.push(request);
+    const call = requests.length;
+    if (call === 2) await new Promise((resolve) => { releasePoll = resolve; });
+    const snapshot = call === 1 ? state() : { progress: { "Movie.mkv": { positionSec: call === 2 ? 80 : 120 } } };
+    const revisions = call === 2 ? { progress: "1" } : revisionMap({ progress: call === 1 ? "0" : "2" });
+    return { ok: true, json: async () => ({ progressPolling: true, partial: true,
+      acknowledged: request.operations.map((entry) => entry.id), state: snapshot, revisions }) };
+  }, (patch) => applied.push(patch));
+  await item.flush();
+  t.mock.timers.tick(2000);
+  assert.deepEqual(requests[1], { operations: [], revisions: { progress: "0" }, progressOnly: true });
+
+  item.enqueue("/api/progress", { path: "Movie.mkv", positionSec: 120 }, true);
+  releasePoll();
+  await new Promise(setImmediate);
+  assert.equal(applied.length, 1, "an older poll must not overwrite progress recorded while it was in flight");
+
+  t.mock.timers.tick(1);
+  assert.equal(requests[2].operations[0].payload.positionSec, 120);
+  assert.deepEqual(requests[2].revisions, revisionMap({ progress: "1" }));
+  await item.flush();
+  assert.equal(applied.at(-1).progress["Movie.mkv"].positionSec, 120);
+});
+
 test("partial patches wait for in-flight local edits without losing earlier domains", async (t) => {
   const root = fixture(t); const applied = []; let release; let calls = 0;
   const item = engine(t, root, async (_url, options) => {
@@ -215,11 +274,12 @@ test("mpv IPC handles partial messages, pause and EOF without resetting completi
   const { observePlayback } = require(path.join(dist, "main/playback-ipc"));
   let end;
   const ended = new Promise((resolve) => { end = resolve; });
-  const stop = observePlayback(endpoint, { loaded: () => loaded++, progress: (position, duration, eof) => { saves.push({ position, duration, eof }); if (eof) end(); } });
+  const stop = observePlayback(endpoint, { loaded: () => loaded++, progress: (position, duration, eof, final) => { saves.push({ position, duration, eof, final }); if (eof) end(); } });
   t.after(async () => { stop(); connection?.destroy(); await new Promise((resolve) => server.close(resolve)); });
   await ended; stop();
   assert.equal(loaded, 1); assert.equal(saves.at(-1).position, 50); assert.equal(saves.at(-1).duration, 100);
   assert.equal(saves.at(-1).eof, true);
+  assert.equal(saves.at(-1).final, true);
 });
 
 test("playback follows a rename and older players cannot overwrite a newer session", (t) => {
