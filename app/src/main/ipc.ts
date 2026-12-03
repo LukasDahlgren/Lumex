@@ -577,7 +577,7 @@ export function registerIpcHandlers(
         const { title } = resolveDisplay(cleanPath, file.name);
         const start = await choosePlaybackStart(getMainWindow(), cleanPath, title);
         if (start === null) return { ok: false, cancelled: true };
-        const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow(), usesNativeMacPlayer() ? "sdr" : "hdr-capable");
+        const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow(), "hdr-capable");
         timing("HDR preparation (including any user prompt)");
         if (!ready) return { ok: false, cancelled: true };
         _event.sender.send("lumex:playback-opening", cleanPath);
@@ -610,7 +610,7 @@ export function registerIpcHandlers(
       const { title } = resolveDisplay(cleanPath, file.name);
       const start = await choosePlaybackStart(getMainWindow(), cleanPath, title);
       if (start === null) { return { ok: false, cancelled: true }; }
-      const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), usesNativeMacPlayer() ? "sdr" : "hdr-capable");
+      const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), "hdr-capable");
       timing("HDR preparation (including any user prompt)");
       if (!ready) { return { ok: false, cancelled: true }; }
 

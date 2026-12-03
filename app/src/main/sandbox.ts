@@ -139,6 +139,7 @@ export function createSanitizedEnv(options: SanitizedEnvOptions = {}): NodeJS.Pr
 export interface PlayerSandboxOptions {
   socketDir?: string;
   tempDir?: string;
+  cacheDir?: string;
   readOnlyDirs?: string[];
   readOnlyFiles?: string[];
   localFilePath?: string;
@@ -185,6 +186,7 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
   const rwSubpaths = uniqueCanonicalPaths([
     options.socketDir,
     options.tempDir,
+    options.cacheDir,
     options.snapshotPath ? path.dirname(options.snapshotPath) : undefined,
   ]);
 

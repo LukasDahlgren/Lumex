@@ -1,6 +1,5 @@
-#define GL_SILENCE_DEPRECATION
 #import <Cocoa/Cocoa.h>
-#import <OpenGL/gl3.h>
+#import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 #import <errno.h>
 #import <fcntl.h>
@@ -12,7 +11,6 @@
 #import <sys/un.h>
 #import <unistd.h>
 #import <mpv/client.h>
-#import <mpv/render_gl.h>
 
 static int exitStatus = 0;
 static const NSUInteger kMaxRpcBufferBytes = 256 * 1024;
@@ -44,35 +42,40 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 - (void)playbackFailed:(NSString *)message;
 @end
 
-@interface VideoView : NSOpenGLView
-@property mpv_render_context *renderer;
+@interface VideoView : NSView
 @property (weak) id<PlaybackInput> input;
 @property NSTrackingArea *tracking;
 @property BOOL titleDragging;
 @property BOOL syntheticInputOnly;
 @property NSUInteger frames;
 @property NSUInteger colorfulFrames;
-@property uint64_t firstHash;
 @property BOOL moving;
 @property NSString *snapshotPath;
 @property BOOL captured;
 @end
 
-static void *resolveGL(void *context, const char *name) {
-    static void *framework;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ framework = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_NOW); });
-    return framework ? dlsym(framework, name) : NULL;
-}
-static void redraw(void *context) {
-    // mpv calls this on its own thread; AppKit and the GL context stay on main.
-    VideoView *view = (__bridge VideoView *)context;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (view.renderer) [view setNeedsDisplay:YES];
-    });
-}
-
 @implementation VideoView
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.wantsLayer = YES;
+        self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
+    }
+    return self;
+}
+- (CALayer *)makeBackingLayer {
+    CAMetalLayer *metal = [CAMetalLayer layer];
+    metal.wantsExtendedDynamicRangeContent = YES;
+    return metal;
+}
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    if (self.window) self.layer.contentsScale = self.window.backingScaleFactor;
+}
+- (void)setFrameSize:(NSSize)newSize {
+    [super setFrameSize:newSize];
+    if (self.window) self.layer.contentsScale = self.window.backingScaleFactor;
+}
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)updateTrackingAreas {
@@ -121,62 +124,6 @@ static void redraw(void *context) {
     NSString *key = keys[@(event.keyCode)] ?: event.charactersIgnoringModifiers;
     if (key.length) [self.input command:@[@"keypress", key]];
 }
-- (void)reshape {
-    [super reshape];
-    [self.openGLContext update];
-    [self setNeedsDisplay:YES];
-}
-- (void)drawRect:(NSRect)dirty {
-    if (!self.renderer) return;
-    [self.openGLContext makeCurrentContext];
-    NSRect pixels = [self convertRectToBacking:self.bounds];
-    int width = (int)pixels.size.width, height = (int)pixels.size.height;
-    if (width <= 0 || height <= 0) return;
-    mpv_render_context_update(self.renderer);
-    mpv_opengl_fbo fbo = { .fbo = 0, .w = width, .h = height, .internal_format = GL_RGBA8 };
-    int flip = 1;
-    mpv_render_param params[] = {
-        { MPV_RENDER_PARAM_OPENGL_FBO, &fbo },
-        { MPV_RENDER_PARAM_FLIP_Y, &flip }, { 0 }
-    };
-    int result = mpv_render_context_render(self.renderer, params);
-    if (result < 0) { [self.input playbackFailed:[NSString stringWithUTF8String:mpv_error_string(result)]]; return; }
-    self.frames++;
-    // Only the explicit test reads pixels; normal playback avoids GPU readbacks.
-    if (self.snapshotPath.length) {
-        size_t length = (size_t)width * height * 4;
-        unsigned char *data = malloc(length);
-        glReadBuffer(GL_BACK);
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, data);
-        NSUInteger colorful = 0;
-        uint64_t hash = 1469598103934665603ULL;
-        for (size_t i = 0; i < length; i += 4 * 31) {
-            int low = MIN(data[i], MIN(data[i+1], data[i+2]));
-            int high = MAX(data[i], MAX(data[i+1], data[i+2]));
-            if (high - low > 50 && high > 90) colorful++;
-            hash = (hash ^ data[i]) * 1099511628211ULL;
-        }
-        if (colorful > 100) {
-            self.colorfulFrames++;
-            if (!self.firstHash) self.firstHash = hash;
-            else if (hash != self.firstHash) self.moving = YES;
-            if (!self.captured && self.colorfulFrames > 20) {
-                NSBitmapImageRep *image = [[NSBitmapImageRep alloc]
-                    initWithBitmapDataPlanes:NULL pixelsWide:width pixelsHigh:height
-                    bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
-                    colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:width*4 bitsPerPixel:32];
-                for (int y = 0; y < height; y++)
-                    memcpy(image.bitmapData + (size_t)y*width*4, data + (size_t)(height-1-y)*width*4, width*4);
-                NSData *png = [image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-                self.captured = [png writeToFile:self.snapshotPath atomically:NO];
-            }
-        }
-        free(data);
-    }
-    [self.openGLContext flushBuffer];
-    mpv_render_context_report_swap(self.renderer);
-}
 @end
 
 @interface Prototype : NSObject <NSApplicationDelegate, NSWindowDelegate, PlaybackInput>
@@ -190,6 +137,7 @@ static void redraw(void *context) {
 @property NSMutableData *rpcReadBuffer;
 @property NSTimeInterval lastStatusSentAt;
 @property NSWindow *window;
+@property (weak) NSWindow *styledWindow;
 @property NSView *surface;
 @property VideoView *video;
 @property mpv_handle *mpv;
@@ -219,6 +167,18 @@ static void redraw(void *context) {
 @property BOOL stopping;
 @property BOOL fullscreenTransition;
 @property BOOL desiredFullscreen;
+@property BOOL legacyOsd;
+@property BOOL mpvFullscreen;
+@property BOOL muted;
+@property BOOL seekable;
+@property BOOL buffering;
+@property NSInteger bufferPercent;
+@property double subScale;
+@property double subBrightness;
+@property NSString *mediaTitle;
+@property NSArray<NSDictionary *> *trackList;
+@property NSTimeInterval lastWindowStateSentAt;
+@property (weak) NSWindow *observedWindow;
 @end
 
 @implementation Prototype
@@ -227,6 +187,11 @@ static void redraw(void *context) {
     if (self) {
         _rpcFd = -1;
         _rpcReadBuffer = [NSMutableData data];
+        _subScale = 1.0;
+        _subBrightness = 100.0;
+        _seekable = YES;
+        _bufferPercent = -1;
+        _trackList = @[];
     }
     return self;
 }
@@ -287,12 +252,25 @@ static void redraw(void *context) {
     }];
 }
 
+- (BOOL)isWindowFullscreen:(NSWindow *)win {
+    if (self.mpvFullscreen) return YES;
+    return win ? !!(win.styleMask & NSWindowStyleMaskFullScreen) : NO;
+}
+
 - (NSDictionary *)currentStatusDictionary {
+    NSWindow *win = [self activeWindow];
     NSMutableDictionary *status = [NSMutableDictionary dictionary];
     status[@"pid"] = @(getpid());
     status[@"volume"] = @(self.volume);
+    status[@"mute"] = self.muted ? @YES : @NO;
     status[@"paused"] = self.paused ? @YES : @NO;
-    status[@"fullscreen"] = (self.window.styleMask & NSWindowStyleMaskFullScreen) ? @YES : @NO;
+    status[@"seekable"] = self.seekable ? @YES : @NO;
+    status[@"fullscreen"] = [self isWindowFullscreen:win] ? @YES : @NO;
+    status[@"buffering"] = self.buffering ? @YES : @NO;
+    if (self.bufferPercent >= 0) status[@"bufferPercent"] = @(self.bufferPercent);
+    if (isfinite(self.subScale) && self.subScale > 0) status[@"subScale"] = @(self.subScale);
+    if (isfinite(self.subBrightness) && self.subBrightness > 0) status[@"subBrightness"] = @(self.subBrightness);
+    if (self.mediaTitle.length) status[@"mediaTitle"] = self.mediaTitle;
     if (self.hasPosition && isfinite(self.position) && self.position >= 0) {
         status[@"positionSec"] = @(self.position);
     }
@@ -301,33 +279,200 @@ static void redraw(void *context) {
     }
     if (self.audioTrack.length) status[@"audioTrack"] = self.audioTrack;
     if (self.subtitleTrack.length) status[@"subtitleTrack"] = self.subtitleTrack;
+    if (self.trackList.count > 0) status[@"tracks"] = self.trackList;
     return status;
 }
 
 - (void)sendStatusForce:(BOOL)force {
     if (!self.hosted || self.rpcFd < 0) return;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (!force && (now - self.lastStatusSentAt) < 0.1) return;
+    if (!force && (now - self.lastStatusSentAt) < 0.06) return;
     self.lastStatusSentAt = now;
     [self sendNotification:@"status" params:[self currentStatusDictionary]];
 }
 
+- (NSWindow *)activeWindow {
+    return self.window ?: NSApp.keyWindow ?: NSApp.mainWindow ?: NSApp.windows.firstObject;
+}
+
 - (NSDictionary *)currentWindowStateDictionary {
-    NSRect frame = self.window.frame;
-    NSRect available = (self.window.screen ?: NSScreen.mainScreen).visibleFrame;
+    NSWindow *win = [self activeWindow];
+    BOOL fullscreen = [self isWindowFullscreen:win];
+    if (win && !fullscreen && (win.styleMask & NSWindowStyleMaskTitled) && !win.toolbar) {
+        [self styleWindow:win];
+    }
+    NSRect frame = win ? win.frame : NSZeroRect;
+    NSScreen *screen = win.screen ?: NSScreen.mainScreen;
+    NSRect available = screen ? screen.visibleFrame : NSZeroRect;
+    NSScreen *primary = NSScreen.screens.firstObject ?: screen;
+    CGFloat primaryHeight = primary ? primary.frame.size.height : available.size.height;
+    CGFloat boundsX = round(frame.origin.x);
+    CGFloat boundsY = round(primaryHeight - (frame.origin.y + frame.size.height));
+    BOOL nativeFs = win ? !!(win.styleMask & NSWindowStyleMaskFullScreen) : NO;
+    BOOL visible = win ? (win.isVisible && !win.isMiniaturized) : NO;
+    BOOL miniaturized = win ? win.isMiniaturized : NO;
+    BOOL focused = win ? (win.isKeyWindow || NSApp.isActive) : NO;
+    NSButton *closeBtn = win ? [win standardWindowButton:NSWindowCloseButton] : nil;
     return @{
-        @"nativeWindowButtons": (![self.window standardWindowButton:NSWindowCloseButton].hidden &&
-            ![self.window standardWindowButton:NSWindowCloseButton].superview.hidden) ? @YES : @NO,
-        @"nativeToolbar": self.window.toolbar ? @YES : @NO,
-        @"fullscreenToolbarAutoHides": (NSApp.currentSystemPresentationOptions & NSApplicationPresentationAutoHideToolbar) ? @YES : @NO,
-        @"contentTopInset": @(NSMaxY(self.window.contentView.frame) - NSMaxY(self.window.contentLayoutRect)),
-        @"fullscreen": (self.window.styleMask & NSWindowStyleMaskFullScreen) ? @YES : @NO,
+        @"nativeWindowButtons": (closeBtn && !closeBtn.hidden && !closeBtn.superview.hidden) ? @YES : @NO,
+        @"nativeToolbar": win.toolbar ? @YES : @NO,
+        @"fullscreenToolbarAutoHides": (fullscreen || (NSApp.currentSystemPresentationOptions & NSApplicationPresentationAutoHideToolbar)) ? @YES : @NO,
+        @"contentTopInset": win ? @(NSMaxY(win.contentView.frame) - NSMaxY(win.contentLayoutRect)) : @0,
+        @"fullscreen": fullscreen ? @YES : @NO,
+        @"borderlessFullscreen": (fullscreen && !nativeFs) ? @YES : @NO,
         @"transitioning": self.fullscreenTransition ? @YES : @NO,
+        @"visible": visible ? @YES : @NO,
+        @"miniaturized": miniaturized ? @YES : @NO,
+        @"focused": focused ? @YES : @NO,
+        @"boundsX": @(boundsX), @"boundsY": @(boundsY),
+        @"boundsWidth": @(round(frame.size.width)), @"boundsHeight": @(round(frame.size.height)),
         @"x": @(frame.origin.x), @"y": @(frame.origin.y),
         @"width": @(frame.size.width), @"height": @(frame.size.height),
         @"screenX": @(available.origin.x), @"screenY": @(available.origin.y),
         @"screenWidth": @(available.size.width), @"screenHeight": @(available.size.height)
     };
+}
+
+- (void)sendWindowStateForce:(BOOL)force {
+    if (!self.hosted || self.rpcFd < 0) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!force && (now - self.lastWindowStateSentAt) < 0.016) return;
+    self.lastWindowStateSentAt = now;
+    [self sendNotification:@"window-state" params:[self currentWindowStateDictionary]];
+}
+
+- (void)onObservedWindowChanged:(NSNotification *)notification {
+    NSWindow *win = [self activeWindow];
+    if (win && ![self isWindowFullscreen:win] && (win.styleMask & NSWindowStyleMaskTitled) && !win.toolbar) {
+        [self styleWindow:win];
+    }
+    BOOL force = ![notification.name isEqualToString:NSWindowDidMoveNotification] &&
+                 ![notification.name isEqualToString:NSWindowDidResizeNotification];
+    [self sendWindowStateForce:force];
+}
+
+- (void)attachWindowObservers:(NSWindow *)win {
+    if (!self.hosted || !win || win == self.observedWindow) return;
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    if (self.observedWindow) {
+        [nc removeObserver:self name:nil object:self.observedWindow];
+    }
+    self.observedWindow = win;
+    for (NSNotificationName name in @[
+        NSWindowDidMoveNotification,
+        NSWindowDidResizeNotification,
+        NSWindowDidMiniaturizeNotification,
+        NSWindowDidDeminiaturizeNotification,
+        NSWindowDidBecomeKeyNotification,
+        NSWindowDidResignKeyNotification,
+        NSWindowDidChangeScreenNotification,
+        NSWindowWillCloseNotification,
+    ]) {
+        [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:name object:win];
+    }
+    [self sendWindowStateForce:YES];
+}
+
+- (NSArray<NSDictionary *> *)parseTrackListNode:(const mpv_node *)node {
+    if (!node || node->format != MPV_FORMAT_NODE_ARRAY || !node->u.list) return @[];
+    NSMutableArray<NSDictionary *> *tracks = [NSMutableArray array];
+    int count = node->u.list->num;
+    if (count > 128) count = 128;
+    for (int i = 0; i < count; i++) {
+        const mpv_node *item = &node->u.list->values[i];
+        if (item->format != MPV_FORMAT_NODE_MAP || !item->u.list) continue;
+        NSString *type = nil, *title = nil, *lang = nil, *codec = nil, *channels = nil;
+        int64_t trackId = -1;
+        BOOL selected = NO, isDefault = NO, forced = NO;
+        for (int j = 0; j < item->u.list->num; j++) {
+            const char *k = item->u.list->keys[j];
+            const mpv_node *v = &item->u.list->values[j];
+            if (!k) continue;
+            if (!strcmp(k, "type") && v->format == MPV_FORMAT_STRING && v->u.string)
+                type = [NSString stringWithUTF8String:v->u.string];
+            else if (!strcmp(k, "id") && v->format == MPV_FORMAT_INT64)
+                trackId = v->u.int64;
+            else if (!strcmp(k, "title") && v->format == MPV_FORMAT_STRING && v->u.string)
+                title = [NSString stringWithUTF8String:v->u.string];
+            else if (!strcmp(k, "lang") && v->format == MPV_FORMAT_STRING && v->u.string)
+                lang = [NSString stringWithUTF8String:v->u.string];
+            else if (!strcmp(k, "codec") && v->format == MPV_FORMAT_STRING && v->u.string)
+                codec = [NSString stringWithUTF8String:v->u.string];
+            else if (!strcmp(k, "demux-channels") && v->format == MPV_FORMAT_STRING && v->u.string)
+                channels = [NSString stringWithUTF8String:v->u.string];
+            else if (!strcmp(k, "selected") && v->format == MPV_FORMAT_FLAG)
+                selected = v->u.flag != 0;
+            else if (!strcmp(k, "default") && v->format == MPV_FORMAT_FLAG)
+                isDefault = v->u.flag != 0;
+            else if (!strcmp(k, "forced") && v->format == MPV_FORMAT_FLAG)
+                forced = v->u.flag != 0;
+        }
+        if (trackId < 0 || (![type isEqualToString:@"audio"] && ![type isEqualToString:@"sub"])) continue;
+        NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+        entry[@"id"] = @(trackId);
+        entry[@"type"] = type;
+        entry[@"selected"] = @(selected);
+        entry[@"default"] = @(isDefault);
+        entry[@"forced"] = @(forced);
+        if (title.length) entry[@"title"] = title.length > 160 ? [title substringToIndex:160] : title;
+        if (lang.length) entry[@"lang"] = lang.length > 32 ? [lang substringToIndex:32] : lang;
+        if (codec.length) entry[@"codec"] = codec.length > 48 ? [codec substringToIndex:48] : codec;
+        if (channels.length) entry[@"channels"] = channels.length > 32 ? [channels substringToIndex:32] : channels;
+        [tracks addObject:entry];
+    }
+    return tracks;
+}
+
+- (NSString *)mpvStringProperty:(const char *)name {
+    if (!self.mpv) return nil;
+    char *val = mpv_get_property_string(self.mpv, name);
+    if (!val) return nil;
+    NSString *str = [NSString stringWithUTF8String:val];
+    mpv_free(val);
+    return str.length ? str : nil;
+}
+
+- (NSNumber *)mpvDoubleProperty:(const char *)name {
+    if (!self.mpv) return nil;
+    double val = 0;
+    if (mpv_get_property(self.mpv, name, MPV_FORMAT_DOUBLE, &val) < 0 || !isfinite(val)) return nil;
+    return @(val);
+}
+
+- (NSNumber *)mpvIntProperty:(const char *)name {
+    if (!self.mpv) return nil;
+    int64_t val = 0;
+    if (mpv_get_property(self.mpv, name, MPV_FORMAT_INT64, &val) < 0) return nil;
+    return @(val);
+}
+
+- (NSDictionary *)currentStatsDictionary {
+    NSMutableDictionary *stats = [NSMutableDictionary dictionary];
+    NSArray<NSString *> *strProps = @[
+        @"video-format", @"video-params/pixelformat", @"hwdec-current",
+        @"video-params/gamma", @"video-params/primaries",
+        @"video-target-params/primaries", @"video-target-params/gamma",
+        @"tone-mapping", @"audio-codec-name", @"audio-params/hr-channels",
+        @"current-tracks/audio/lang", @"audio-out-params/hr-channels",
+        @"paused-for-cache",
+    ];
+    for (NSString *prop in strProps) {
+        NSString *v = [self mpvStringProperty:prop.UTF8String];
+        if (v) stats[prop] = v;
+    }
+    NSArray<NSString *> *numProps = @[
+        @"video-params/w", @"video-params/h", @"container-fps", @"video-bitrate",
+        @"current-tracks/video/dolby-vision-profile", @"video-params/max-cll",
+        @"video-params/max-fall", @"video-target-params/max-luma",
+        @"audio-params/samplerate", @"audio-bitrate", @"demuxer-cache-duration",
+        @"demuxer-cache-state/total-bytes", @"demuxer-cache-state/raw-input-rate",
+        @"frame-drop-count", @"decoder-frame-drop-count", @"avsync", @"display-fps",
+    ];
+    for (NSString *prop in numProps) {
+        NSNumber *v = [self mpvDoubleProperty:prop.UTF8String];
+        if (v) stats[prop] = v;
+    }
+    return stats;
 }
 
 - (BOOL)connectRpcSocket:(NSString *)socketPath {
@@ -468,7 +613,7 @@ static void redraw(void *context) {
         int flag = 0;
         mpv_set_property(self.mpv, "pause", MPV_FORMAT_FLAG, &flag);
         [self.window deminiaturize:nil];
-        [self.window makeKeyAndOrderFront:nil];
+        [[self activeWindow] makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -553,14 +698,154 @@ static void redraw(void *context) {
             return;
         }
         int flag = [params[@"fullscreen"] boolValue] ? 1 : 0;
+        if (self.hosted && !self.legacyOsd) self.fullscreenTransition = YES;
         int res = mpv_set_property(self.mpv, "fullscreen", MPV_FORMAT_FLAG, &flag);
+        if (res < 0) {
+            self.fullscreenTransition = NO;
+            [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+        } else {
+            [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        }
+        return;
+    }
+
+    if ([method isEqualToString:@"setVolume"]) {
+        if (![params[@"volume"] isKindOfClass:NSNumber.class]) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid volume"];
+            return;
+        }
+        double v = [params[@"volume"] doubleValue];
+        if (!isfinite(v) || v < 0 || v > 150) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid volume"];
+            return;
+        }
+        int res = mpv_set_property(self.mpv, "volume", MPV_FORMAT_DOUBLE, &v);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
 
+    if ([method isEqualToString:@"setMute"]) {
+        if (![params[@"mute"] isKindOfClass:NSNumber.class]) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid mute"];
+            return;
+        }
+        int flag = [params[@"mute"] boolValue] ? 1 : 0;
+        int res = mpv_set_property(self.mpv, "mute", MPV_FORMAT_FLAG, &flag);
+        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"toggleMute"]) {
+        const char *args[] = { "cycle", "mute", NULL };
+        int res = mpv_command(self.mpv, args);
+        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"seekRelative"]) {
+        if (![params[@"deltaSec"] isKindOfClass:NSNumber.class]) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid deltaSec"];
+            return;
+        }
+        double delta = [params[@"deltaSec"] doubleValue];
+        if (!isfinite(delta) || fabs(delta) > 86400) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid deltaSec"];
+            return;
+        }
+        NSString *deltaStr = [NSString stringWithFormat:@"%g", delta];
+        const char *args[] = { "seek", deltaStr.UTF8String, "relative", NULL };
+        int res = mpv_command(self.mpv, args);
+        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"setSubScale"]) {
+        if (![params[@"scale"] isKindOfClass:NSNumber.class]) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid scale"];
+            return;
+        }
+        double scale = [params[@"scale"] doubleValue];
+        if (!isfinite(scale) || scale < 0.25 || scale > 4.0) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid scale"];
+            return;
+        }
+        NSString *valStr = [NSString stringWithFormat:@"%.2f", scale];
+        const char *args[] = { "script-message", "lumex-sub-scale", valStr.UTF8String, NULL };
+        int res = mpv_command_async(self.mpv, 0, args);
+        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"setSubBrightness"]) {
+        if (![params[@"brightness"] isKindOfClass:NSNumber.class]) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid brightness"];
+            return;
+        }
+        double brightness = [params[@"brightness"] doubleValue];
+        if (!isfinite(brightness) || brightness < 10 || brightness > 500) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid brightness"];
+            return;
+        }
+        self.subBrightness = brightness;
+        NSString *valStr = [NSString stringWithFormat:@"%.0f", brightness];
+        const char *args[] = { "script-message", "lumex-sub-brightness", valStr.UTF8String, NULL };
+        int res = mpv_command_async(self.mpv, 0, args);
+        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"getStats"]) {
+        [self sendRpcResult:requestId result:[self currentStatsDictionary]];
+        return;
+    }
+
+    if ([method isEqualToString:@"setCursorHidden"]) {
+        BOOL hidden = [params[@"hidden"] isKindOfClass:NSNumber.class] && [params[@"hidden"] boolValue];
+        NSWindow *win = [self activeWindow];
+        NSView *content = win.contentView;
+        NSPoint point = content ? [content convertPoint:win.mouseLocationOutsideOfEventStream fromView:nil] : NSZeroPoint;
+        BOOL shouldHide = hidden && win && win.isVisible && !win.isMiniaturized
+            && content && NSPointInRect(point, content.bounds);
+        [NSCursor setHiddenUntilMouseMoves:shouldHide];
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"minimize"]) {
+        [[self activeWindow] miniaturize:nil];
+        [self sendWindowStateForce:YES];
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"moveWindow"]) {
+        NSWindow *win = [self activeWindow];
+        if (win && ![self isWindowFullscreen:win] &&
+            [params[@"dx"] isKindOfClass:NSNumber.class] &&
+            [params[@"dy"] isKindOfClass:NSNumber.class]) {
+            double dx = [params[@"dx"] doubleValue];
+            double dy = [params[@"dy"] doubleValue];
+            if (isfinite(dx) && isfinite(dy) && fabs(dx) <= 4000 && fabs(dy) <= 4000) {
+                NSRect frame = win.frame;
+                frame.origin.x += dx;
+                frame.origin.y -= dy;
+                [win setFrameOrigin:frame.origin];
+                [self sendWindowStateForce:NO];
+            }
+        }
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
     if ([method isEqualToString:@"focus"]) {
-        [self applicationShouldHandleReopen:NSApp hasVisibleWindows:self.window.visible];
+        [self applicationShouldHandleReopen:NSApp hasVisibleWindows:[self activeWindow].visible];
+        [self sendWindowStateForce:YES];
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
@@ -671,6 +956,8 @@ static void redraw(void *context) {
         else if (![args[i] hasPrefix:@"-"]) media = args[i];
     }
     self.hosted = self.ipcSocketPath.length > 0;
+    const char *legacyEnv = getenv("LUMEX_LEGACY_OSD");
+    self.legacyOsd = (legacyEnv && strcmp(legacyEnv, "1") == 0);
     if (!self.hosted && !media) media = [NSBundle.mainBundle pathForResource:@"sdr-fixture" ofType:@"mp4"];
 
     if (self.hosted) {
@@ -701,53 +988,8 @@ static void redraw(void *context) {
         NSApp.mainMenu = menu;
     }
 
-    NSScreen *launchScreen = NSApp.keyWindow.screen ?: NSScreen.mainScreen;
-    self.window = [[PlaybackWindow alloc] initWithContentRect:NSMakeRect(0, 0, 800, 450)
-        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
-        backing:NSBackingStoreBuffered defer:NO];
-    self.window.title = title ?: @"Lumex Playback";
-    self.window.delegate = self;
-    self.window.releasedWhenClosed = NO;
-    self.window.acceptsMouseMovedEvents = YES;
-    self.window.minSize = NSMakeSize(400, 250);
-    self.window.opaque = NO;
-    self.window.backgroundColor = NSColor.clearColor;
-    self.window.titleVisibility = NSWindowTitleHidden;
-    self.window.titlebarAppearsTransparent = YES;
-    self.window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
-    // A native toolbar gives AppKit ownership of the window controls and glass.
-    self.window.toolbar = [[NSToolbar alloc] initWithIdentifier:@"LumexPlaybackToolbar"];
-    self.window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
-    self.window.hasShadow = YES;
-    self.window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
-    NSOpenGLPixelFormatAttribute attributes[] = {
-        NSOpenGLPFAOpenGLProfile, NSOpenGLProfileVersion3_2Core,
-        NSOpenGLPFADoubleBuffer, NSOpenGLPFAAccelerated, NSOpenGLPFAColorSize, 24, 0
-    };
-    NSOpenGLPixelFormat *format = [[NSOpenGLPixelFormat alloc] initWithAttributes:attributes];
-    if (!format) { fprintf(stderr, "No native OpenGL pixel format\n"); exit(1); }
-    self.video = [[VideoView alloc] initWithFrame:NSMakeRect(0, 0, 800, 450) pixelFormat:format];
-    self.video.wantsBestResolutionOpenGLSurface = YES;
-    self.video.input = self;
-    self.video.syntheticInputOnly = self.testing;
+    self.video = [[VideoView alloc] initWithFrame:NSZeroRect];
     self.video.snapshotPath = snapshot;
-    self.surface = [[NSView alloc] initWithFrame:self.video.frame];
-    self.surface.wantsLayer = YES;
-    self.surface.layer.backgroundColor = NSColor.blackColor.CGColor;
-    self.surface.layer.cornerRadius = 0;
-    self.surface.layer.masksToBounds = NO;
-    self.video.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    [self.surface addSubview:self.video];
-    self.window.contentView = self.surface;
-    [self.window makeFirstResponder:self.video];
-    if (self.hosted) [self.window setFrame:windowedPlaybackFrame(launchScreen) display:NO];
-    else [self.window center];
-    [self.window makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
-    [self.video.openGLContext makeCurrentContext];
-    GLint vsync = 1;
-    [self.video.openGLContext setValues:&vsync forParameter:NSOpenGLContextParameterSwapInterval];
-
     self.mpv = mpv_create();
     if (!self.mpv) { fprintf(stderr, "Could not create libmpv\n"); exit(1); }
     check(mpv_set_option_string(self.mpv, "config", "no"), "disable user config");
@@ -755,8 +997,41 @@ static void redraw(void *context) {
     for (NSString *option in @[@"load-scripts", @"ytdl", @"access-references", @"load-unsafe-playlists", @"sub-auto", @"audio-file-auto", @"cover-art-auto"]) {
         check(mpv_set_option_string(self.mpv, option.UTF8String, "no"), "restrict media loading");
     }
-    check(mpv_set_option_string(self.mpv, "vo", "libmpv"), "select render API");
+    check(mpv_set_option_string(self.mpv, "vo", "gpu-next"), "select gpu-next VO");
+    check(mpv_set_option_string(self.mpv, "gpu-api", "vulkan"), "select Vulkan API");
+    check(mpv_set_option_string(self.mpv, "gpu-context", "macvk"), "select macvk context");
+    check(mpv_set_option_string(self.mpv, "target-colorspace-hint", "yes"), "enable HDR colorspace hint");
+    check(mpv_set_option_string(self.mpv, "swapchain-depth", "3"), "set swapchain depth");
+    check(mpv_set_option_string(self.mpv, "gpu-shader-cache", "yes"), "enable GPU shader cache");
+    const char *shaderCache = getenv("LUMEX_SHADER_CACHE_DIR");
+    if (shaderCache && shaderCache[0]) {
+        check(mpv_set_option_string(self.mpv, "gpu-shader-cache-dir", shaderCache), "set GPU shader cache dir");
+    }
+    check(mpv_set_option_string(self.mpv, "macos-app-activation-policy", "accessory"), "keep accessory policy");
+    if (self.hosted && !self.legacyOsd) {
+        // Borderless fullscreen keeps the video on the current macOS Space so
+        // the GPU-composited Electron overlay stays locked cleanly above HDR.
+        check(mpv_set_option_string(self.mpv, "native-fs", "no"), "enable borderless fullscreen");
+    }
+    check(mpv_set_option_string(self.mpv, "cursor-autohide", "1500"), "auto-hide cursor");
+    check(mpv_set_option_string(self.mpv, "input-vo-keyboard", "yes"), "enable VO keyboard input");
+    check(mpv_set_option_string(self.mpv, "title", " "), "blank window title");
     check(mpv_set_option_string(self.mpv, "hwdec", "auto-safe"), "hardware decoder");
+    __weak typeof(self) weakKeySelf = self;
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) return event;
+        NSDictionary *keys = @{@123:@"LEFT", @124:@"RIGHT", @125:@"DOWN", @126:@"UP", @53:@"ESC", @36:@"ENTER", @49:@"SPACE"};
+        NSString *key = keys[@(event.keyCode)] ?: event.characters;
+        if (weakKeySelf.hosted && !weakKeySelf.legacyOsd && [key isEqualToString:@"I"]) {
+            [weakKeySelf sendNotification:@"event" params:@{ @"type": @"toggle-stats" }];
+            return nil;
+        }
+        if (key.length) {
+            [weakKeySelf command:@[@"keypress", key]];
+            return nil;
+        }
+        return event;
+    }];
     check(mpv_set_option_string(self.mpv, "keep-open", "yes"), "keep the last frame visible");
     const char *savedVolume = self.hosted ? getenv("GW_PLAYBACK_VOLUME") : NULL;
     const char *volume = self.testing ? "3" : (savedVolume ?: "15");
@@ -768,6 +1043,8 @@ static void redraw(void *context) {
         NSString *controls = [resources stringByAppendingPathComponent:@"lumex-controls.lua"];
         check(mpv_set_option_string(self.mpv, "scripts", adapter.UTF8String), "load Lumex controls adapter");
         NSString *opts = [@"lumex-host-controls=" stringByAppendingString:controls];
+        if (self.hosted && !self.legacyOsd)
+            opts = [opts stringByAppendingString:@",lumex_overlay=1"];
         if (self.spritePath.length && [[[NSFileManager defaultManager] attributesOfItemAtPath:self.spritePath error:nil] fileSize] > 0)
             opts = [opts stringByAppendingFormat:@",lumex_sprite=%@", self.spritePath];
         check(mpv_set_option_string(self.mpv, "script-opts", opts.UTF8String), "production controls path");
@@ -776,28 +1053,19 @@ static void redraw(void *context) {
     check(mpv_set_option_string(self.mpv, "osd-bar", "no"), "disable native bars");
     check(mpv_set_option_string(self.mpv, "video-osd", "yes"), "enable Lua overlays");
     check(mpv_set_option_string(self.mpv, "input-default-bindings", "yes"), "keyboard bindings");
+    check(mpv_set_option_string(self.mpv, "demuxer-max-bytes", "256MiB"), "demuxer forward buffer");
+    check(mpv_set_option_string(self.mpv, "demuxer-max-back-bytes", "128MiB"), "demuxer back buffer");
+    check(mpv_set_option_string(self.mpv, "demuxer-readahead-secs", "20"), "demuxer readahead");
     check(mpv_set_option_string(self.mpv, "demuxer-mkv-subtitle-preroll", "yes"), "subtitle preroll");
-    check(mpv_set_option_string(self.mpv, "demuxer-mkv-subtitle-preroll-secs", "10"), "subtitle preroll secs");
+    check(mpv_set_option_string(self.mpv, "demuxer-mkv-subtitle-preroll-secs", "4"), "subtitle preroll secs");
     if (self.hosted) {
         check(mpv_set_option_string(self.mpv, "idle", "yes"), "reuse core");
         check(mpv_set_option_string(self.mpv, "keep-open", "no"), "report EOF");
         if (startArg.length) check(mpv_set_option_string(self.mpv, "start", startArg.UTF8String), "resume time");
         if (title.length) check(mpv_set_option_string(self.mpv, "force-media-title", title.UTF8String), "movie title");
-        // The current native GL surface is SDR. Do not tag it as HDR output.
-        check(mpv_set_option_string(self.mpv, "target-trc", "srgb"), "SDR transfer");
-        check(mpv_set_option_string(self.mpv, "target-prim", "bt.709"), "SDR primaries");
     }
     check(mpv_initialize(self.mpv), "initialize libmpv");
     mpv_request_log_messages(self.mpv, "warn");
-    mpv_opengl_init_params gl = { .get_proc_address = resolveGL };
-    mpv_render_param params[] = {
-        { MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_OPENGL },
-        { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl }, { 0 }
-    };
-    mpv_render_context *renderer = NULL;
-    check(mpv_render_context_create(&renderer, self.mpv, params), "create GL renderer");
-    self.video.renderer = renderer;
-    mpv_render_context_set_update_callback(renderer, redraw, (__bridge void *)self.video);
     // Observe asynchronously: no blocking core API calls on the render thread.
     check(mpv_observe_property(self.mpv, 1, self.hosted ? "playback-time" : "time-pos", MPV_FORMAT_DOUBLE), "observe time");
     check(mpv_observe_property(self.mpv, 2, "audio-out-params", MPV_FORMAT_NODE), "observe audio");
@@ -809,6 +1077,17 @@ static void redraw(void *context) {
         check(mpv_observe_property(self.mpv, 7, "aid", MPV_FORMAT_STRING), "observe audio track");
         check(mpv_observe_property(self.mpv, 9, "volume", MPV_FORMAT_DOUBLE), "observe volume");
         check(mpv_observe_property(self.mpv, 8, "sid", MPV_FORMAT_STRING), "observe subtitle track");
+        check(mpv_observe_property(self.mpv, 10, "mute", MPV_FORMAT_FLAG), "observe mute");
+        check(mpv_observe_property(self.mpv, 11, "seekable", MPV_FORMAT_FLAG), "observe seekable");
+        check(mpv_observe_property(self.mpv, 12, "media-title", MPV_FORMAT_STRING), "observe media title");
+        check(mpv_observe_property(self.mpv, 13, "sub-scale", MPV_FORMAT_DOUBLE), "observe sub scale");
+        check(mpv_observe_property(self.mpv, 14, "track-list", MPV_FORMAT_NODE), "observe track list");
+        check(mpv_observe_property(self.mpv, 15, "paused-for-cache", MPV_FORMAT_FLAG), "observe buffering");
+        check(mpv_observe_property(self.mpv, 16, "cache-buffering-state", MPV_FORMAT_INT64), "observe buffer percent");
+        check(mpv_observe_property(self.mpv, 17, "user-data/lumex-sub-brightness", MPV_FORMAT_DOUBLE), "observe sub brightness");
+        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+        [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:NSApplicationDidBecomeActiveNotification object:NSApp];
+        [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:NSApplicationDidResignActiveNotification object:NSApp];
     }
     [self updateHostState];
     self.started = NSDate.date;
@@ -820,9 +1099,47 @@ static void redraw(void *context) {
     if (media) [self command:@[@"loadfile", media]];
     else if (!self.hosted) [self openFile:nil];
 }
+- (void)hideTitlebarBackdropIn:(NSView *)root {
+    for (NSView *sub in root.subviews) {
+        if ([sub isKindOfClass:NSVisualEffectView.class]) {
+            sub.hidden = YES;
+            sub.alphaValue = 0;
+            sub.frame = NSZeroRect;
+        } else {
+            [self hideTitlebarBackdropIn:sub];
+        }
+    }
+}
+
+- (void)styleWindow:(NSWindow *)win {
+    if (!win) return;
+    BOOL fullscreen = [self isWindowFullscreen:win];
+    if (!fullscreen) {
+        NSWindowStyleMask needed = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+            NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
+        if ((win.styleMask & needed) != needed) win.styleMask |= needed;
+    }
+    if (win.titleVisibility != NSWindowTitleHidden) win.titleVisibility = NSWindowTitleHidden;
+    if (!win.titlebarAppearsTransparent) win.titlebarAppearsTransparent = YES;
+    if (!(win.styleMask & NSWindowStyleMaskFullSizeContentView)) win.styleMask |= NSWindowStyleMaskFullSizeContentView;
+    if (win.titlebarSeparatorStyle != NSTitlebarSeparatorStyleNone) win.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    if (fullscreen) {
+        if (win.toolbar) win.toolbar = nil;
+    } else if (!win.toolbar) {
+        NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"LumexPlaybackToolbar"];
+        toolbar.showsBaselineSeparator = NO;
+        win.toolbar = toolbar;
+        win.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
+    }
+    win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    if (win.contentView.superview) [self hideTitlebarBackdropIn:win.contentView.superview];
+}
+
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
-    [self.window deminiaturize:nil];
-    [self.window makeKeyAndOrderFront:nil];
+    NSWindow *win = [self activeWindow];
+    [self styleWindow:win];
+    [win deminiaturize:nil];
+    [win makeKeyAndOrderFront:nil];
     [app activateIgnoringOtherApps:YES];
     return NO;
 }
@@ -872,9 +1189,13 @@ static void redraw(void *context) {
             [self sendNotification:@"event" params:@{ @"type": @"start-file" }];
         }
         if (self.hosted && event->event_id == MPV_EVENT_FILE_LOADED) {
+            [self applicationShouldHandleReopen:NSApp hasVisibleWindows:YES];
+            self.desiredFullscreen = YES;
+            [self applyFullscreen];
             [self command:@[@"set", @"fullscreen", @"yes"]];
             [self sendNotification:@"event" params:@{ @"type": @"file-loaded" }];
             [self sendStatusForce:YES];
+            [self sendWindowStateForce:YES];
         }
         if (event->event_id == MPV_EVENT_SHUTDOWN) { [self finish]; return; }
         if (event->event_id == MPV_EVENT_CLIENT_MESSAGE) {
@@ -883,9 +1204,11 @@ static void redraw(void *context) {
                 [self applicationShouldHandleReopen:NSApp hasVisibleWindows:self.window.visible];
             if (message->num_args == 1 && !strcmp(message->args[0], "lumex-host-ready")) self.controlsReady = YES;
             if (message->num_args == 2 && !strcmp(message->args[0], "lumex-host-cursor")) {
-                NSPoint point = [self.video convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
-                BOOL hide = !strcmp(message->args[1], "always") && self.window.isKeyWindow
-                    && NSPointInRect(point, self.video.bounds);
+                NSWindow *win = [self activeWindow];
+                NSView *content = win.contentView;
+                NSPoint point = content ? [content convertPoint:win.mouseLocationOutsideOfEventStream fromView:nil] : NSZeroPoint;
+                BOOL hide = !strcmp(message->args[1], "always") && win.isKeyWindow
+                    && content && NSPointInRect(point, content.bounds);
                 [NSCursor setHiddenUntilMouseMoves:hide];
             }
             if (message->num_args == 2 && !strcmp(message->args[0], "lumex-host-window")) {
@@ -907,8 +1230,39 @@ static void redraw(void *context) {
                 [self sendStatusForce:YES];
             }
             if (event->reply_userdata == 5 && property->format == MPV_FORMAT_FLAG) {
-                self.desiredFullscreen = *(int *)property->data;
+                BOOL wasFs = self.mpvFullscreen;
+                BOOL nextFs = (*(int *)property->data) != 0;
+                self.mpvFullscreen = nextFs;
+                self.desiredFullscreen = nextFs;
                 [self applyFullscreen];
+                NSWindow *win = [self activeWindow];
+                if (self.hosted && !self.legacyOsd && wasFs && !nextFs) {
+                    self.fullscreenTransition = YES;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        NSWindow *w = [self activeWindow];
+                        if (w && !self.mpvFullscreen) {
+                            [self styleWindow:w];
+                            NSRect target = windowedPlaybackFrame(w.screen ?: NSScreen.mainScreen);
+                            NSRect cur = w.frame;
+                            if (fabs(cur.size.width - target.size.width) > 1.0 ||
+                                fabs(cur.size.height - target.size.height) > 1.0) {
+                                [w setFrame:target display:YES];
+                            }
+                        }
+                        self.fullscreenTransition = NO;
+                        [self sendWindowStateForce:YES];
+                    });
+                } else if (self.hosted) {
+                    if (win) [self styleWindow:win];
+                    self.fullscreenTransition = NO;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
+                        dispatch_get_main_queue(), ^{
+                        NSWindow *w = [self activeWindow];
+                        if (w) [self styleWindow:w];
+                        [self sendWindowStateForce:YES];
+                    });
+                }
+                [self sendStatusForce:YES];
             }
             if (event->reply_userdata == 6 && property->format == MPV_FORMAT_DOUBLE) {
                 self.duration = *(double *)property->data;
@@ -926,6 +1280,38 @@ static void redraw(void *context) {
             if (event->reply_userdata == 8 && property->format == MPV_FORMAT_STRING && *(char **)property->data) {
                 self.subtitleTrack = [NSString stringWithUTF8String:*(char **)property->data];
                 [self sendStatusForce:YES];
+            }
+            if (event->reply_userdata == 10 && property->format == MPV_FORMAT_FLAG) {
+                self.muted = (*(int *)property->data) != 0;
+                [self sendStatusForce:YES];
+            }
+            if (event->reply_userdata == 11 && property->format == MPV_FORMAT_FLAG) {
+                self.seekable = (*(int *)property->data) != 0;
+                [self sendStatusForce:YES];
+            }
+            if (event->reply_userdata == 12 && property->format == MPV_FORMAT_STRING && *(char **)property->data) {
+                self.mediaTitle = [NSString stringWithUTF8String:*(char **)property->data];
+                [self sendStatusForce:YES];
+            }
+            if (event->reply_userdata == 13 && property->format == MPV_FORMAT_DOUBLE) {
+                self.subScale = *(double *)property->data;
+                [self sendStatusForce:NO];
+            }
+            if (event->reply_userdata == 14 && property->format == MPV_FORMAT_NODE) {
+                self.trackList = [self parseTrackListNode:(const mpv_node *)property->data];
+                [self sendStatusForce:YES];
+            }
+            if (event->reply_userdata == 15 && property->format == MPV_FORMAT_FLAG) {
+                self.buffering = (*(int *)property->data) != 0;
+                [self sendStatusForce:YES];
+            }
+            if (event->reply_userdata == 16 && property->format == MPV_FORMAT_INT64) {
+                self.bufferPercent = (NSInteger)(*(int64_t *)property->data);
+                [self sendStatusForce:NO];
+            }
+            if (event->reply_userdata == 17 && property->format == MPV_FORMAT_DOUBLE) {
+                self.subBrightness = *(double *)property->data;
+                [self sendStatusForce:NO];
             }
         }
         if (event->event_id == MPV_EVENT_END_FILE) {
@@ -946,14 +1332,40 @@ static void redraw(void *context) {
                 }
                 [self sendNotification:@"event" params:payload];
             }
-            if (self.hosted && end->reason == MPV_END_FILE_REASON_EOF)
-                [self.window orderOut:nil];
+            if (self.hosted && end->reason == MPV_END_FILE_REASON_EOF) {
+                [[self activeWindow] orderOut:nil];
+                [self sendWindowStateForce:YES];
+            }
             if (end->error < 0) {
                 fprintf(stderr, "Playback failed: %s\n", mpv_error_string(end->error));
                 exitStatus = 1;
                 self.failureCode = 1;
                 [self finish];
                 return;
+            }
+        }
+    }
+    if (self.mpv && self.videoReady) {
+        NSWindow *win = [self activeWindow];
+        if (win && win != self.styledWindow) {
+            [self styleWindow:win];
+            self.styledWindow = win;
+            [self attachWindowObservers:win];
+        }
+        if (self.testing || self.video.snapshotPath.length) {
+            int64_t frameNo = 0;
+            if (mpv_get_property(self.mpv, "estimated-frame-number", MPV_FORMAT_INT64, &frameNo) >= 0 && frameNo > 0) {
+                if ((NSUInteger)frameNo > self.video.colorfulFrames) {
+                    if (self.video.colorfulFrames > 0) self.video.moving = YES;
+                    self.video.colorfulFrames = (NSUInteger)frameNo;
+                    self.video.frames = (NSUInteger)frameNo;
+                }
+            }
+            if (self.video.snapshotPath.length && !self.video.captured && self.video.colorfulFrames > 2) {
+                const char *cmd[] = { "screenshot-to-file", self.video.snapshotPath.UTF8String, "video", NULL };
+                if (mpv_command(self.mpv, cmd) >= 0 && [[NSFileManager defaultManager] fileExistsAtPath:self.video.snapshotPath]) {
+                    self.video.captured = YES;
+                }
             }
         }
     }
@@ -1046,6 +1458,8 @@ static void redraw(void *context) {
 - (void)shutdown {
     if (self.stopping) return;
     self.stopping = YES;
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    self.observedWindow = nil;
     [self.timer invalidate];
     self.timer = nil;
     if (self.termSignalSource) {
@@ -1060,16 +1474,21 @@ static void redraw(void *context) {
         close(self.rpcFd);
         self.rpcFd = -1;
     }
-    if (self.video.renderer) {
-        [self.video.openGLContext makeCurrentContext];
-        mpv_render_context_set_update_callback(self.video.renderer, NULL, NULL);
-        mpv_render_context_free(self.video.renderer);
-        self.video.renderer = NULL;
-    }
-    if (self.mpv) { mpv_terminate_destroy(self.mpv); self.mpv = NULL; }
     if (self.window) {
         self.window.delegate = nil;
         [self.window close];
+    }
+    if (self.mpv) {
+        mpv_handle *mpv = self.mpv;
+        self.mpv = NULL;
+        // macvk/MoltenVK may dispatch layer teardown to the main queue during
+        // mpv_terminate_destroy; run it off the main thread to avoid deadlocking.
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+            mpv_terminate_destroy(mpv);
+            _exit(exitStatus);
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+            dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ _exit(exitStatus); });
     }
 }
 @end

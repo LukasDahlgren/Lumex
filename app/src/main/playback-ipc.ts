@@ -3,6 +3,29 @@ import { tracePlayback } from "./playback-trace";
 import { isPlaybackVolume } from "./playback-volume";
 import net from "node:net";
 import type { MpvInheritedIpc } from "./mpv-inherited-ipc";
+import type { HelperStatus } from "./native-mac-player";
+import type { OverlayTrack } from "../shared/types";
+
+function parseMpvTrackList(raw: unknown): OverlayTrack[] {
+  if (!Array.isArray(raw)) return [];
+  const out: OverlayTrack[] = [];
+  for (const item of raw.slice(0, 128)) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id !== "number" || !Number.isSafeInteger(rec.id) || rec.id < 0) continue;
+    if (rec.type !== "audio" && rec.type !== "sub") continue;
+    const track: OverlayTrack = { id: rec.id, type: rec.type };
+    if (typeof rec.title === "string" && rec.title.trim()) track.title = rec.title.slice(0, 160);
+    if (typeof rec.lang === "string" && rec.lang.trim()) track.lang = rec.lang.slice(0, 32);
+    if (typeof rec.codec === "string" && rec.codec.trim()) track.codec = rec.codec.slice(0, 48);
+    if (typeof rec["demux-channels"] === "string" && rec["demux-channels"].trim()) track.channels = rec["demux-channels"].slice(0, 32);
+    if (typeof rec.selected === "boolean") track.selected = rec.selected;
+    if (typeof rec.default === "boolean") track.default = rec.default;
+    if (typeof rec.forced === "boolean") track.forced = rec.forced;
+    out.push(track);
+  }
+  return out;
+}
 
 /** Observe playback over mpv's local socket. */
 export function observePlayback(socketPath: string, callbacks: {
@@ -12,6 +35,8 @@ export function observePlayback(socketPath: string, callbacks: {
   loaded: () => void;
   progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
   state?: (state: { positionSec: number; durationSec: number | null; paused: boolean; connected: boolean; loaded: boolean; ended: boolean }) => void;
+  overlay?: (patch: Partial<HelperStatus> & { visible?: boolean; miniaturized?: boolean; focused?: boolean }) => void;
+  toggleStats?: () => void;
 }, retryMs = 100, inherited?: MpvInheritedIpc): () => void {
   let socket: net.Socket | null = null;
   let retry: NodeJS.Timeout | null = null;
@@ -41,24 +66,101 @@ export function observePlayback(socketPath: string, callbacks: {
     loaded = true;
     try { callbacks.loaded(); } catch { /* Keep playback running if persistence fails. */ }
   };
-  const observers = [[1, "playback-time"], [2, "duration"], [3, "pause"], [4, "volume"]] as const;
+  const baseObservers: ReadonlyArray<readonly [number, string]> = [[1, "playback-time"], [2, "duration"], [3, "pause"], [4, "volume"]];
+  const overlayObservers: ReadonlyArray<readonly [number, string]> = callbacks.overlay
+    ? [
+        [5, "mute"],
+        [6, "fullscreen"],
+        [7, "window-minimized"],
+        [8, "focused"],
+        [9, "aid"],
+        [10, "sid"],
+        [11, "sub-scale"],
+        [12, "track-list"],
+        [13, "paused-for-cache"],
+        [14, "media-title"],
+        [15, "seekable"],
+      ]
+    : [];
+  const observers = [...baseObservers, ...overlayObservers];
   const handleEvent = (event: Record<string, unknown>) => {
     if (typeof event.event === "string" && ["start-file", "file-loaded", "playback-restart", "video-reconfig", "end-file"].includes(event.event)) {
       const reason = typeof event.reason === "string" ? ` (${event.reason})` : "";
       tracePlayback(`mpv ${event.event}${reason}`);
     }
-    if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 1 && event.args[0] === "lumex-quit-app") callbacks.quitRequested?.();
+    if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 1) {
+      if (event.args[0] === "lumex-quit-app") callbacks.quitRequested?.();
+      if (event.args[0] === "lumex-toggle-stats") callbacks.toggleStats?.();
+    }
     if (event.event === "start-file") { started = true; ended = false; loaded = false; position = null; duration = null; notify(); }
-    if (event.event === "file-loaded" && started) { markLoaded(); notify(); }
+    if (event.event === "file-loaded" && started) {
+      markLoaded();
+      callbacks.overlay?.({ visible: true, miniaturized: false });
+      notify();
+    }
     if (event.event === "property-change") {
-      if (event.name === "volume" && isPlaybackVolume(event.data)) callbacks.volume?.(event.data);
+      const patch: Partial<HelperStatus> & { visible?: boolean; miniaturized?: boolean; focused?: boolean } = {};
+      let hasOverlayPatch = false;
+      if (event.name === "volume" && isPlaybackVolume(event.data)) {
+        callbacks.volume?.(event.data);
+        patch.volume = event.data;
+        hasOverlayPatch = true;
+      }
       if (started && event.name === "playback-time" && typeof event.data === "number" && Number.isFinite(event.data) && event.data >= 0) {
         position = event.data;
+        patch.positionSec = event.data;
+        hasOverlayPatch = true;
         if (!inherited) markLoaded();
         if (loaded) save();
       }
-      if (started && event.name === "duration" && typeof event.data === "number" && Number.isFinite(event.data) && event.data > 0) duration = event.data;
-      if (event.name === "pause" && typeof event.data === "boolean") { paused = event.data; if (paused) save(true); }
+      if (started && event.name === "duration" && typeof event.data === "number" && Number.isFinite(event.data) && event.data > 0) {
+        duration = event.data;
+        patch.durationSec = event.data;
+        hasOverlayPatch = true;
+      }
+      if (event.name === "pause" && typeof event.data === "boolean") {
+        paused = event.data;
+        patch.paused = event.data;
+        hasOverlayPatch = true;
+        if (paused) save(true);
+      }
+      if (event.name === "mute" && typeof event.data === "boolean") { patch.mute = event.data; hasOverlayPatch = true; }
+      if (event.name === "fullscreen" && typeof event.data === "boolean") { patch.fullscreen = event.data; hasOverlayPatch = true; }
+      if (event.name === "window-minimized" && typeof event.data === "boolean") {
+        patch.miniaturized = event.data;
+        patch.visible = !event.data;
+        hasOverlayPatch = true;
+      }
+      if (event.name === "focused" && typeof event.data === "boolean") { patch.focused = event.data; hasOverlayPatch = true; }
+      if (event.name === "aid" && (typeof event.data === "string" || typeof event.data === "number" || typeof event.data === "boolean")) {
+        patch.audioTrack = event.data === false ? "no" : String(event.data);
+        hasOverlayPatch = true;
+      }
+      if (event.name === "sid" && (typeof event.data === "string" || typeof event.data === "number" || typeof event.data === "boolean")) {
+        patch.subtitleTrack = event.data === false ? "no" : String(event.data);
+        hasOverlayPatch = true;
+      }
+      if (event.name === "sub-scale" && typeof event.data === "number" && Number.isFinite(event.data)) {
+        patch.subScale = event.data;
+        hasOverlayPatch = true;
+      }
+      if (event.name === "track-list") {
+        patch.tracks = parseMpvTrackList(event.data);
+        hasOverlayPatch = true;
+      }
+      if (event.name === "paused-for-cache" && typeof event.data === "boolean") {
+        patch.buffering = event.data;
+        hasOverlayPatch = true;
+      }
+      if (event.name === "media-title" && typeof event.data === "string") {
+        patch.mediaTitle = event.data;
+        hasOverlayPatch = true;
+      }
+      if (event.name === "seekable" && typeof event.data === "boolean") {
+        patch.seekable = event.data;
+        hasOverlayPatch = true;
+      }
+      if (hasOverlayPatch) callbacks.overlay?.(patch);
       notify();
     }
     if (event.event === "end-file" && started) {

@@ -1,4 +1,5 @@
 import { diagnosticLog } from "./diagnostic-log";
+import { prewarmNativePlayer } from "./player";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
 import { recordDriveCounter } from "./drive-activity";
 import { MediaDenial, StreamErrors } from "./stream-errors";
@@ -842,6 +843,7 @@ export async function ensureStreamServer(
       }
 
       streamPort = proxyInfo.port;
+      prewarmNativePlayer(streamPort);
       streamProxyServer = proxyInfo.server;
       streamProc = proc;
       streamPid = proc.pid ?? null;

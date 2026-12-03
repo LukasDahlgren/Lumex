@@ -1,28 +1,7 @@
 local mp = require "mp"
 
-local overlay = mp.create_osd_overlay("ass-events")
-local fade = mp.create_osd_overlay("ass-events")
-local title_bar = mp.create_osd_overlay("ass-events")
-overlay.z = 1
-title_bar.z = 2
 local windows = package.config:sub(1, 1) == "\\"
 local macos = not windows and mp.get_property("platform") == "darwin"
-local title_height, caption_width = 56, 64
-local captions = macos and { "close", "minimize", "maximize" } or { "minimize", "maximize", "close" }
-local caption_pressed
-local visible = false
-local dragging = false
-local pressed
-local layout
-local scale = 1
-local frame
-local title = ""
-local picker
-local picker_offset = 0
-local picker_focus
-local audio_items
-local controls_data = ""
-local areas = { "volume", "window", "transport", "details" }
 
 -- Reserve HDR headroom for subtitles; compensate custom UI colors to keep
 -- their white at 203 nits independently of the subtitle brightness setting.
@@ -68,20 +47,6 @@ local function scale_color(rgb, multiplier)
         return string.format("%02X", math.floor(clamp(encode_srgb(linear * multiplier), 0, 1) * 255 + 0.5))
     end))
 end
-local function ui_colors(data)
-    local multiplier = hdr_video() and ui_white / hdr_ceiling or 1
-    if windows then
-        local gamma = mp.get_property("video-target-params/gamma", "")
-        -- The output transfer function can differ from the source after tone mapping.
-        if gamma == "srgb" or gamma == "bt.1886" or gamma:match("^gamma%d") then
-            multiplier = 1.5
-        end
-    end
-    if multiplier == 1 then return data end
-    return (data:gsub("(\\[1234]?c&H)(%x+)&", function(tag, rgb)
-        return tag .. scale_color(rgb, multiplier) .. "&"
-    end))
-end
 local function apply_subtitle_settings()
     local nits = math.min(hdr_ceiling, ui_white * subtitle_brightness / 100)
     local multiplier = hdr_video() and nits / hdr_ceiling or subtitle_brightness / 100
@@ -96,9 +61,87 @@ local function apply_subtitle_settings()
     mp.set_property("sub-color", "#" .. alpha .. scale_color(rgb, multiplier))
     mp.set_property_number("image-subs-hdr-peak", nits)
     mp.set_property_number("sub-scale", subtitle_size)
+    mp.set_property_number("user-data/lumex-sub-brightness", subtitle_brightness)
 end
 mp.set_property_number("sub-hdr-peak", hdr_ceiling)
 apply_subtitle_settings()
+
+local save_sub_timer
+local function schedule_save_subtitle_settings()
+    if save_sub_timer then save_sub_timer:kill() end
+    save_sub_timer = mp.add_timeout(0.3, function()
+        save_sub_timer = nil
+        save_subtitle_settings()
+    end)
+end
+
+mp.register_script_message("lumex-sub-scale", function(val)
+    local n = tonumber(val)
+    if not n then return end
+    subtitle_size = clamp(n, 0.5, 2)
+    apply_subtitle_settings()
+    schedule_save_subtitle_settings()
+end)
+
+mp.register_script_message("lumex-sub-brightness", function(val)
+    local n = tonumber(val)
+    if not n then return end
+    subtitle_brightness = clamp(n, 10, 500)
+    apply_subtitle_settings()
+    schedule_save_subtitle_settings()
+end)
+
+-- When the GPU-composited Electron overlay is active (default unless LUMEX_LEGACY_OSD=1),
+-- keep only HDR subtitle headroom/brightness hooks and host key forwarding.
+if mp.get_opt("lumex_overlay") == "1" then
+    mp.observe_property("video-params/gamma", "string", apply_subtitle_settings)
+    mp.add_forced_key_binding("I", "lumex-playback-info", function()
+        mp.commandv("script-message", "lumex-toggle-stats")
+    end)
+    if macos then
+        mp.add_forced_key_binding("Meta+q", "lumex-quit-app", function()
+            mp.commandv("script-message", "lumex-quit-app")
+        end)
+    end
+    return
+end
+
+local overlay = mp.create_osd_overlay("ass-events")
+local fade = mp.create_osd_overlay("ass-events")
+local title_bar = mp.create_osd_overlay("ass-events")
+overlay.z = 1
+title_bar.z = 2
+local title_height, caption_width = 56, 64
+local captions = macos and { "close", "minimize", "maximize" } or { "minimize", "maximize", "close" }
+local caption_pressed
+local visible = false
+local dragging = false
+local pressed
+local layout
+local scale = 1
+local frame
+local title = ""
+local picker
+local picker_offset = 0
+local picker_focus
+local audio_items
+local controls_data = ""
+local areas = { "volume", "window", "transport", "details" }
+
+local function ui_colors(data)
+    local multiplier = hdr_video() and ui_white / hdr_ceiling or 1
+    if windows then
+        local gamma = mp.get_property("video-target-params/gamma", "")
+        -- The output transfer function can differ from the source after tone mapping.
+        if gamma == "srgb" or gamma == "bt.1886" or gamma:match("^gamma%d") then
+            multiplier = 1.5
+        end
+    end
+    if multiplier == 1 then return data end
+    return (data:gsub("(\\[1234]?c&H)(%x+)&", function(tag, rgb)
+        return tag .. scale_color(rgb, multiplier) .. "&"
+    end))
+end
 
 local function rect(x, y, w, h)
     return { x = x, y = y, w = w, h = h }
@@ -757,7 +800,12 @@ local function draw_picker(x, y, viewport_width, dt)
 end
 
 local function display_scale()
-    return math.max(1, mp.get_property_number("display-hidpi-scale", 1))
+    local s = mp.get_property_number("display-hidpi-scale", 1)
+    if macos and s <= 1 then
+        local w = mp.get_osd_size()
+        if w and w >= 2560 then s = 2 end
+    end
+    return math.max(1, s)
 end
 local function caption_scale(width, height)
     return math.min(display_scale(), width / 160, height / 104)

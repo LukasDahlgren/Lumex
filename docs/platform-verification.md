@@ -25,6 +25,7 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 | Packaged DMG install & in-app auto-update | Release assets and updater logic are tested; live published update flow not yet observed end-to-end. | On the next published release, install the arm64 DMG in a fresh Mac account and verify in-app auto-update on both Windows and macOS. |
 | `LUMEX_STRICT_LOCAL_STREAMS=1` | Build and streaming tests pass; manual strict-mode smoke pending on both OSes. | Launch with `LUMEX_STRICT_LOCAL_STREAMS=1` and confirm a small H.264 fixture plays while an unsupported-codec fixture or missing `ffprobe` is blocked before switching sources. |
 | Streamed MP4 / DLNA edge cases | MKV remux, Deep Clean, and DLNA conversion are verified on both OSes. | Verify streamed MP4 with end-of-file metadata on macOS, DLNA stop-sharing terminating an active conversion worker, and manual picked-movie DLNA scope. |
+| GPU-composited player overlay (`player-overlay.ts`) | Verified on macOS arm64 (`build`, `test:mac-player`, `test:player`, `hdr-playback`, `native-mac-session`, `ipc-renderer-security`). | On Windows 11 x64 with HDR enabled, play a local HDR fixture in `mpv.exe` (AppContainer) and verify: (1) DWM composites the transparent Electron overlay cleanly above HDR borderless fullscreen without SDR clipping or exclusive-FS flicker, (2) click-through and hover/scrub/popover/Shift+I stats work without stealing AppContainer isolation, and (3) `LUMEX_LEGACY_OSD=1` cleanly falls back to the Lua ASS OSD. |
 
 ## Running native checks locally
 

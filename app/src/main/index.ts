@@ -21,9 +21,11 @@ import {
   hasActivePlayers,
   stopAllPlayers,
   stopFailedPlayback,
+  prewarmNativePlayer,
   restoreActivePlayerWindows,
 } from "./player";
-import { sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener } from "./rclone";
+import { playerOverlay } from "./player-overlay";
+import { getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener } from "./rclone";
 import { loadAllCaches } from "./store";
 import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync";
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
@@ -188,6 +190,8 @@ function hideMainWindowForPlayback(): void {
 }
 
 function restoreMainWindowAfterPlayback(): void {
+  const port = getStreamPort();
+  if (port > 0 && !isQuitting) prewarmNativePlayer(port);
   if (!hiddenForPlayback) return;
   hiddenForPlayback = false;
   if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
@@ -274,6 +278,7 @@ function cleanupBeforeQuit(): void {
   clearInterval(driveReadTimer);
   flushDriveActivity();
   stopAllPlayers();
+  playerOverlay.destroy();
   stopCloudSync();
   if (saveBoundsTimer) {
     clearTimeout(saveBoundsTimer);
@@ -783,6 +788,10 @@ if (!gotSingleInstanceLock) {
 
   app.on("activate", () => {
     if (starting) return;
+    if (hasActivePlayers()) {
+      void restoreActivePlayerWindows();
+      return;
+    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (SMOKE_SCREENSHOT_PATH) {
         showMainWindow();

@@ -16,6 +16,7 @@ import { observePlayback } from "./playback-ipc";
 import { sendMpvCommand } from "./mpv-command";
 import { launchWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
 import { focusPlayerWindow } from "./player-focus";
+import { playerOverlay, usesGpuPlayerOverlay } from "./player-overlay";
 import { NativePlayerSession, usesNativeMacPlayer, nativeMacPlayerPath } from "./native-mac-player";
 import {
   buildPlayerSandboxProfile,
@@ -50,9 +51,36 @@ interface Player {
 }
 
 const activePlayers = new Set<Player>();
+let prewarmedPlayer: Player | null = null;
 let quitApp = () => {};
 let windowHandlers: { onPlaybackLoaded?: () => void; onPlaybackClosed?: () => void } = {};
 let activeLaunches = 0;
+
+/** Pre-spawn an idle sandboxed macOS player scoped to the loopback stream port. */
+export function prewarmNativePlayer(port: number): void {
+  if (!usesNativeMacPlayer() || !Number.isInteger(port) || port <= 0) return;
+  if (prewarmedPlayer && isAlive(prewarmedPlayer)) {
+    if (prewarmedPlayer.sandboxScope.kind === "loopback" && prewarmedPlayer.sandboxScope.port === port) return;
+    discardPlayer(prewarmedPlayer);
+    prewarmedPlayer = null;
+  }
+  const mpvBin = nativeMacPlayerPath();
+  if (!mpvBin || !fs.existsSync(mpvBin)) return;
+  try {
+    const url = `http://127.0.0.1:${port}/`;
+    const assetRoot = path.resolve(__dirname, "../../assets");
+    const player = createPlayer(mpvBin, [], true, url, assetRoot, "", { url, title: "Lumex", start: 0, sprite: null, prewarm: true });
+    prewarmedPlayer = player;
+    player.proc.once("exit", () => {
+      if (prewarmedPlayer === player) prewarmedPlayer = null;
+      player.dispose();
+    });
+    player.proc.once("error", () => {
+      if (prewarmedPlayer === player) prewarmedPlayer = null;
+      player.dispose();
+    });
+  } catch { /* Best effort prewarm. */ }
+}
 
 export function setPlayerQuitHandler(handler: () => void): void {
   quitApp = handler;
@@ -107,7 +135,7 @@ function createPlayer(
   url: string,
   assetRoot: string,
   windowsControls: string,
-  native?: { url: string; title: string; start: number; sprite: string | null }
+  native?: { url: string; title: string; start: number; sprite: string | null; prewarm?: boolean }
 ): Player {
   const socketDir = ipc && process.platform !== "win32" ? createShortSocketDir("gw-") : null;
   const socketPath = socketDir
@@ -119,7 +147,7 @@ function createPlayer(
   let windows: Player["windows"];
   try {
     if (native) {
-      proc = new NativePlayerSession(socketPath, native.url, native.title, native.start, native.sprite);
+      proc = new NativePlayerSession(socketPath, native.url, native.title, native.start, native.sprite, { prewarm: native.prewarm });
       proc.on("quit-requested", () => quitApp());
     } else if (usesWindowsPlayerSandbox()) {
       windows = launchWindowsPlayer(bin, args, windowsControls);
@@ -183,6 +211,7 @@ function createPlayer(
         try { fs.rmSync(sandboxTempDir, { recursive: true, force: true }); } catch { /* Best effort. */ }
       }
       if (wasActive && activePlayers.size === 0 && activeLaunches === 0) {
+        playerOverlay.detach();
         try { windowHandlers.onPlaybackClosed?.(); } catch { /* Window changes must not interrupt cleanup. */ }
       }
     },
@@ -241,6 +270,22 @@ function trackPlayback(
     durationSec: null,
     controllable: false,
   };
+  const externalOverlay = !(player.proc instanceof NativePlayerSession) && usesGpuPlayerOverlay()
+    ? playerOverlay.attachExternalMpv(
+        {
+          sendMpvCommand: (command) => sendPlayerCommand(player, command),
+          getMpvProperty: player.windows
+            ? (name) => player.windows!.ipc.command(["get_property", name], 2000, player.abort.signal).then((r) => (r as { data?: unknown })?.data)
+            : undefined,
+          quitApp: () => quitApp(),
+          closePlayer: () => discardPlayer(player),
+        },
+        { relPath, title }
+      )
+    : null;
+  if (player.proc instanceof NativePlayerSession) {
+    playerOverlay.attachNativeSession(player.proc, { relPath, title, quitApp: () => quitApp() });
+  }
   return new Promise((resolve, reject) => {
     const timeoutMs = player.proc instanceof NativePlayerSession || mode === "cold" ? 5000 : 750;
     const timer = setTimeout(() => reject(new Error("mpv observer timed out")), timeoutMs);
@@ -268,10 +313,18 @@ function trackPlayback(
         player.ended = state.ended;
         if (state.ended) player.windows?.broker.releaseSource();
       },
+      ...(externalOverlay ? {
+        overlay: externalOverlay.updateState,
+        toggleStats: externalOverlay.toggleStats,
+      } : {}),
     };
-    player.stopObserving = player.proc instanceof NativePlayerSession
+    const stopBase = player.proc instanceof NativePlayerSession
       ? player.proc.observe(callbacks)
       : observePlayback(player.socketPath, callbacks, undefined, player.windows?.ipc);
+    player.stopObserving = () => {
+      stopBase();
+      externalOverlay?.detach();
+    };
   });
 }
 
@@ -302,6 +355,22 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const start = startOverride ?? (relPath ? getResumePosition(getProgress(relPath)) : 0);
     const supportsIpc = windows || !path.basename(mpvBin).toLowerCase().includes("iina");
     const nextScope = resolveSandboxScope(url);
+    if (native && prewarmedPlayer && isAlive(prewarmedPlayer) && prewarmedPlayer.bin === mpvBin &&
+        canReuseSandboxScope(prewarmedPlayer.sandboxScope, nextScope) &&
+        prewarmedPlayer.proc instanceof NativePlayerSession) {
+      const warm = prewarmedPlayer;
+      const warmProc = warm.proc as NativePlayerSession;
+      prewarmedPlayer = null;
+      activePlayers.add(warm);
+      try {
+        await trackPlayback(warm, relPath, title, start, started, "reused", notifyLoaded);
+        warmProc.stageSprite(relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null);
+        await warmProc.load(url, title || relPath || "Movie", start, warm.abort.signal);
+        return { ok: true, pid: warmProc.pid ?? undefined };
+      } catch {
+        discardPlayer(warm);
+      }
+    }
     const current = [...activePlayers].find(isAlive);
     if (current && supportsIpc && current.bin === mpvBin &&
         (current.windows || canReuseSandboxScope(current.sandboxScope, nextScope))) {
@@ -335,8 +404,9 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const hasControls = !native && supportsIpc && fs.existsSync(controls);
     const spriteBgra = (hasControls || native) && relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null;
     const spriteArgs = spriteBgra ? [`--script-opts=lumex_sprite=${spriteBgra}`] : [];
+    const overlayOptArgs = usesGpuPlayerOverlay() ? ["--script-opts-append=lumex_overlay=1"] : [];
     const controlsArgs = hasControls
-      ? ["--osc=no", "--osd-bar=no", ...spriteArgs, ...(windows ? [] : [`--script=${controls}`]), ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [])]
+      ? ["--osc=no", "--osd-bar=no", ...spriteArgs, ...overlayOptArgs, ...(windows ? [] : [`--script=${controls}`]), ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [])]
       : [];
     const titleArgs = [
       ...(title ? [`--force-media-title=${title}`] : []),
@@ -350,7 +420,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const player = createPlayer(
       mpvBin,
       supportsIpc
-        ? [...MPV_SAFETY_ARGS, ...volumeArgs, "--hwdec=auto-safe", "--cache=yes", "--demuxer-max-bytes=256MiB", "--demuxer-readahead-secs=20", "--idle=yes", "--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%", ...controlsArgs, ...(process.platform === "darwin" ? ["--macos-app-activation-policy=accessory"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=10", ...(loadViaIpc ? [] : ["--", url])]
+        ? [...MPV_SAFETY_ARGS, ...volumeArgs, "--hwdec=auto-safe", "--cache=yes", "--demuxer-max-bytes=256MiB", "--demuxer-max-back-bytes=128MiB", "--demuxer-readahead-secs=20", "--idle=yes", "--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%", ...controlsArgs, ...(process.platform === "darwin" ? ["--macos-app-activation-policy=accessory"] : []), ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
         : [url],
       supportsIpc,
       url,
@@ -473,7 +543,13 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
 }
 
 export function stopAllPlayers(): void {
+  playerOverlay.detach();
   for (const player of activePlayers) discardPlayer(player);
+  if (prewarmedPlayer) {
+    const warm = prewarmedPlayer;
+    prewarmedPlayer = null;
+    discardPlayer(warm);
+  }
 }
 
 /** Stop only the player affected by a failed stream, including one still opening. */

@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import {
   buildPlayerSandboxProfile,
@@ -15,11 +16,12 @@ import {
   wrapMacSandbox,
 } from "./sandbox";
 import { tracePlayback } from "./playback-trace";
+import type { OverlayStats, OverlayTrack } from "../shared/types";
 
 const MAX_RPC_BUFFER_BYTES = 256 * 1024;
 const MAX_STRING_BYTES = 512;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested"]);
+const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "user-activity"]);
 const ALLOWED_END_REASONS = new Set(["eof", "stop", "quit", "error", "redirect", "unknown"]);
 
 export interface HelperStatus {
@@ -28,16 +30,38 @@ export interface HelperStatus {
   durationSec?: number;
   paused?: boolean;
   volume?: number;
+  mute?: boolean;
+  seekable?: boolean;
   fullscreen?: boolean;
+  mediaTitle?: string;
+  subScale?: number;
+  subBrightness?: number;
+  buffering?: boolean;
+  bufferPercent?: number;
   audioTrack?: string;
   subtitleTrack?: string;
+  tracks?: OverlayTrack[];
+}
+
+export interface HelperWindowState {
+  visible: boolean;
+  miniaturized: boolean;
+  focused: boolean;
+  fullscreen: boolean;
+  borderlessFullscreen: boolean;
+  transitioning: boolean;
+  boundsX: number;
+  boundsY: number;
+  boundsWidth: number;
+  boundsHeight: number;
 }
 
 export type ValidatedHelperMessage =
   | { kind: "response"; id: number; result?: Record<string, unknown>; error?: { code: number; message: string } }
   | { kind: "ready"; pid: number }
-  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file" | "quit-requested"; reason?: string; error?: string }
-  | { kind: "status"; status: HelperStatus };
+  | { kind: "event"; type: "start-file" | "file-loaded" | "end-file" | "quit-requested" | "toggle-stats" | "user-activity"; reason?: string; error?: string }
+  | { kind: "status"; status: HelperStatus }
+  | { kind: "window-state"; state: HelperWindowState };
 
 export interface NativeObserveCallbacks {
   volume?: (value: number) => void;
@@ -91,6 +115,26 @@ function sanitizeTrackValue(value: unknown): string | undefined {
   return undefined;
 }
 
+function sanitizeTracks(raw: unknown): OverlayTrack[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: OverlayTrack[] = [];
+  for (const item of raw.slice(0, 128)) {
+    if (!isPlainObject(item)) continue;
+    if (typeof item.id !== "number" || !Number.isSafeInteger(item.id) || item.id < 0) continue;
+    if (item.type !== "audio" && item.type !== "sub") continue;
+    const track: OverlayTrack = { id: item.id, type: item.type };
+    if (typeof item.title === "string" && item.title.trim()) track.title = item.title.slice(0, 160);
+    if (typeof item.lang === "string" && item.lang.trim()) track.lang = item.lang.slice(0, 32);
+    if (typeof item.codec === "string" && item.codec.trim()) track.codec = item.codec.slice(0, 48);
+    if (typeof item.channels === "string" && item.channels.trim()) track.channels = item.channels.slice(0, 32);
+    if (typeof item.selected === "boolean") track.selected = item.selected;
+    if (typeof item.default === "boolean") track.default = item.default;
+    if (typeof item.forced === "boolean") track.forced = item.forced;
+    out.push(track);
+  }
+  return out;
+}
+
 function sanitizeStatus(raw: unknown): HelperStatus | null {
   if (!isPlainObject(raw)) return null;
   const status: HelperStatus = {};
@@ -104,17 +148,56 @@ function sanitizeStatus(raw: unknown): HelperStatus | null {
     status.durationSec = raw.durationSec;
   }
   if (isPlaybackVolume(raw.volume)) status.volume = raw.volume;
+  if (typeof raw.mute === "boolean") status.mute = raw.mute;
+  if (typeof raw.seekable === "boolean") status.seekable = raw.seekable;
   if (typeof raw.paused === "boolean") {
     status.paused = raw.paused;
   }
   if (typeof raw.fullscreen === "boolean") {
     status.fullscreen = raw.fullscreen;
   }
+  if (typeof raw.mediaTitle === "string") status.mediaTitle = raw.mediaTitle.slice(0, MAX_STRING_BYTES);
+  if (typeof raw.subScale === "number" && Number.isFinite(raw.subScale) && raw.subScale >= 0.25 && raw.subScale <= 4) {
+    status.subScale = raw.subScale;
+  }
+  if (typeof raw.subBrightness === "number" && Number.isFinite(raw.subBrightness) && raw.subBrightness >= 10 && raw.subBrightness <= 500) {
+    status.subBrightness = raw.subBrightness;
+  }
+  if (typeof raw.buffering === "boolean") status.buffering = raw.buffering;
+  if (typeof raw.bufferPercent === "number" && Number.isFinite(raw.bufferPercent) && raw.bufferPercent >= 0 && raw.bufferPercent <= 100) {
+    status.bufferPercent = Math.round(raw.bufferPercent);
+  }
   const audioTrack = sanitizeTrackValue(raw.audioTrack);
   if (audioTrack !== undefined) status.audioTrack = audioTrack;
   const subtitleTrack = sanitizeTrackValue(raw.subtitleTrack);
   if (subtitleTrack !== undefined) status.subtitleTrack = subtitleTrack;
+  const tracks = sanitizeTracks(raw.tracks);
+  if (tracks !== undefined) status.tracks = tracks;
   return status;
+}
+
+function sanitizeWindowState(raw: unknown): HelperWindowState | null {
+  if (!isPlainObject(raw)) return null;
+  if (
+    typeof raw.boundsX !== "number" || !Number.isFinite(raw.boundsX) ||
+    typeof raw.boundsY !== "number" || !Number.isFinite(raw.boundsY) ||
+    typeof raw.boundsWidth !== "number" || !Number.isFinite(raw.boundsWidth) ||
+    typeof raw.boundsHeight !== "number" || !Number.isFinite(raw.boundsHeight)
+  ) {
+    return null;
+  }
+  return {
+    visible: Boolean(raw.visible),
+    miniaturized: Boolean(raw.miniaturized),
+    focused: Boolean(raw.focused),
+    fullscreen: Boolean(raw.fullscreen),
+    borderlessFullscreen: Boolean(raw.borderlessFullscreen),
+    transitioning: Boolean(raw.transitioning),
+    boundsX: Math.round(raw.boundsX),
+    boundsY: Math.round(raw.boundsY),
+    boundsWidth: Math.max(0, Math.round(raw.boundsWidth)),
+    boundsHeight: Math.max(0, Math.round(raw.boundsHeight)),
+  };
 }
 
 function sanitizePlainResult(raw: Record<string, unknown>): Record<string, unknown> {
@@ -180,13 +263,19 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
       const err = typeof params.error === "string" ? params.error.slice(0, MAX_STRING_BYTES) : undefined;
       return { kind: "event", type: "end-file", reason, ...(err ? { error: err } : {}) };
     }
-    return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" };
+    return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" | "toggle-stats" | "user-activity" };
   }
 
   if (method === "status") {
     const status = sanitizeStatus(params);
     if (!status) return null;
     return { kind: "status", status };
+  }
+
+  if (method === "window-state") {
+    const state = sanitizeWindowState(params);
+    if (!state) return null;
+    return { kind: "window-state", state };
   }
 
   return null;
@@ -240,6 +329,7 @@ export class NativePlayerSession extends EventEmitter {
 
   private readonly socketPath: string;
   private readonly initialLoad: { url: string; title: string; start: number };
+  private readonly prewarmOnly: boolean;
   private readonly sandboxTempDir: string;
   private readonly spriteDir: string;
   private readonly spritePath: string;
@@ -266,10 +356,11 @@ export class NativePlayerSession extends EventEmitter {
   private lastSave = 0;
   private observer: NativeObserveCallbacks | null = null;
 
-  constructor(socketPath: string, url: string, title: string, start: number, sprite: string | null = null) {
+  constructor(socketPath: string, url: string, title: string, start: number, sprite: string | null = null, options?: { prewarm?: boolean }) {
     super();
     this.socketPath = socketPath;
     this.initialLoad = { url, title, start };
+    this.prewarmOnly = Boolean(options?.prewarm);
     this.sandboxTempDir = createSandboxTempDir("lumex-player-home-");
 
     this.spriteDir = createSandboxTempDir("lumex-player-preview-");
@@ -290,10 +381,15 @@ export class NativePlayerSession extends EventEmitter {
     const assetsDir = nativeMacAssets();
     const helperBin = nativeMacPlayerPath();
     const snapshotPath = process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT || "";
+    const cacheDir = path.join(os.homedir(), "Library", "Caches", "Lumex", "player-cache");
+    const shaderCacheDir = path.join(cacheDir, "shaders");
+    try { fs.mkdirSync(shaderCacheDir, { recursive: true, mode: 0o700 }); } catch { /* Best effort. */ }
+    const canonCacheDir = canonicalizePath(cacheDir);
 
     const profile = buildPlayerSandboxProfile({
       socketDir,
       tempDir: this.sandboxTempDir,
+      cacheDir: canonCacheDir,
       readOnlyDirs: [assetsDir],
       readOnlyFiles: [this.spritePath],
       localFilePath,
@@ -318,7 +414,14 @@ export class NativePlayerSession extends EventEmitter {
       tmpDir: this.sandboxTempDir,
     });
 
+    const icdPath = canonicalizePath(path.join(assetsDir, "mac-native", "MoltenVK_icd.json"));
+    env.VK_DRIVER_FILES = icdPath;
+    env.VK_ICD_FILENAMES = icdPath;
+    env.XDG_CACHE_HOME = canonCacheDir;
+    env.LUMEX_SHADER_CACHE_DIR = path.join(canonCacheDir, "shaders");
+
     if (volume !== undefined) env.GW_PLAYBACK_VOLUME = String(volume);
+    if (process.env.LUMEX_LEGACY_OSD === "1") env.LUMEX_LEGACY_OSD = "1";
 
     this.server = net.createServer((socket) => {
       if (this.client || this.cleanedUp) {
@@ -441,9 +544,11 @@ export class NativePlayerSession extends EventEmitter {
       if (!this.ready) {
         this.ready = true;
         // Dispatch the initial load before waking queued RPC callers so load always goes first.
-        void this.sendRpcDirect("load", this.initialLoad, 5000).catch(() => {
-          if (!this.cleanedUp) this.kill();
-        });
+        if (!this.prewarmOnly) {
+          void this.sendRpcDirect("load", this.initialLoad, 5000).catch(() => {
+            if (!this.cleanedUp) this.kill();
+          });
+        }
         const resolvers = this.readyResolvers.splice(0);
         this.readyRejectors.length = 0;
         for (const fn of resolvers) fn();
@@ -457,6 +562,10 @@ export class NativePlayerSession extends EventEmitter {
       tracePlayback(`helper ${msg.type}${msg.reason ? ` (${msg.reason})` : ""}`);
       if (msg.type === "quit-requested") {
         this.emit("quit-requested");
+      } else if (msg.type === "toggle-stats") {
+        this.emit("toggle-stats");
+      } else if (msg.type === "user-activity") {
+        this.emit("user-activity");
       } else if (msg.type === "start-file") {
         this.ended = false;
         this.loaded = false;
@@ -475,6 +584,11 @@ export class NativePlayerSession extends EventEmitter {
       return;
     }
 
+    if (msg.kind === "window-state") {
+      this.emit("window-state", msg.state);
+      return;
+    }
+
     if (msg.kind === "status") {
       const s = msg.status;
       if (s.positionSec !== undefined) {
@@ -490,6 +604,7 @@ export class NativePlayerSession extends EventEmitter {
         this.paused = s.paused;
         if (this.paused) this.saveObserverProgress(true, false);
       }
+      this.emit("status", s);
       this.notifyObserverState();
     }
   }
@@ -646,6 +761,47 @@ export class NativePlayerSession extends EventEmitter {
 
   async seek(positionSec: number, signal?: AbortSignal): Promise<void> {
     await this.callRpc("seek", { positionSec }, 3000, signal);
+  }
+
+  async seekRelative(deltaSec: number, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("seekRelative", { deltaSec }, 3000, signal);
+  }
+
+  async setVolume(volume: number, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setVolume", { volume }, 3000, signal);
+  }
+
+  async setMute(mute: boolean, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setMute", { mute }, 3000, signal);
+  }
+
+  async toggleMute(signal?: AbortSignal): Promise<void> {
+    await this.callRpc("toggleMute", {}, 3000, signal);
+  }
+
+  async setSubScale(scale: number, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setSubScale", { scale }, 3000, signal);
+  }
+
+  async setSubBrightness(brightness: number, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setSubBrightness", { brightness }, 3000, signal);
+  }
+
+  async setCursorHidden(hidden: boolean, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setCursorHidden", { hidden }, 1500, signal);
+  }
+
+  async getStats(signal?: AbortSignal): Promise<OverlayStats | null> {
+    const res = await this.callRpc("getStats", {}, 3000, signal);
+    return res as OverlayStats;
+  }
+
+  async minimize(signal?: AbortSignal): Promise<void> {
+    await this.callRpc("minimize", {}, 3000, signal);
+  }
+
+  async moveWindow(dx: number, dy: number, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("moveWindow", { dx, dy }, 1000, signal);
   }
 
   async setAudioTrack(trackId: number | "no" | "auto", signal?: AbortSignal): Promise<void> {

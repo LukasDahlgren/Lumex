@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -15,7 +15,7 @@ export function buildMacPlayer() {
   const binary = path.join(output, 'LumexPlayerHelper');
   const run = (command, args) => execFileSync(command, args, { stdio: 'pipe', encoding: 'utf8' });
   run('xcrun', ['clang', '-fobjc-arc', '-fblocks',
-    '-Wall', '-Wextra', '-Wno-unused-parameter', '-framework', 'Cocoa', '-framework', 'OpenGL',
+    '-Wall', '-Wextra', '-Wno-unused-parameter', '-framework', 'Cocoa', '-framework', 'QuartzCore',
     `-I${prefix}/include`, `-L${prefix}/lib`, '-lmpv',
     path.join(appRoot, 'native/mac/main.m'), '-o', binary]);
   // Bundle the complete non-system dependency graph, so normal app launches do
@@ -61,6 +61,17 @@ export function buildMacPlayer() {
     bundle(dependency);
     run('/usr/bin/install_name_tool', ['-change', dependency, `@executable_path/lib/${path.basename(dependency)}`, binary]);
   }
+  const moltenVk = path.join(prefix, 'lib/libMoltenVK.dylib');
+  if (!existsSync(moltenVk)) throw new Error('libMoltenVK.dylib is missing; install molten-vk or set MPV_PREFIX.');
+  bundle(moltenVk);
+  writeFileSync(path.join(output, 'MoltenVK_icd.json'), JSON.stringify({
+    file_format_version: '1.0.0',
+    ICD: {
+      library_path: './lib/libMoltenVK.dylib',
+      api_version: '1.2.0',
+      is_portability_driver: true,
+    },
+  }, null, 2) + '\n');
   run('/usr/bin/codesign', ['--force', '--sign', '-', binary]);
   cpSync(path.join(appRoot, 'native/mac/host-controls.lua'), path.join(appRoot, 'assets/host-controls.lua'));
   console.log(`[native-player] Built ${process.arch} LumexPlayerHelper with ${seen.size} bundled libraries.`);
