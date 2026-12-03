@@ -1,3 +1,4 @@
+import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB } from "./mac-worker-limits";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { open, rm, type FileHandle } from "node:fs/promises";
@@ -9,7 +10,7 @@ import { assertVideoHeader, HEADER_BYTES, inspectVideoStream } from "./media-saf
 import { canonicalizePath } from "./sandbox";
 import { detectDlnaVideoEncoder, type DlnaVideoEncoder } from "./dlna-transcode";
 import { bufferRemuxPrefix, launchRemuxTool, openRemuxProbeFile, probeRemuxStreams, REMUX_ALLOCATION_ARGS, REMUX_FORMATS, type ValidatedRemuxStreams } from "./remux-input";
-import { remuxDeadlineMs, remuxOutputLimit, REMUX_STALL_MS, reserveRemuxSpace, UNKNOWN_REMUX_INPUT_BYTES } from "./remux-resources";
+import { deepCleanOutputLimit, remuxDeadlineMs, remuxOutputLimit, REMUX_STALL_MS, reserveRemuxSpace, UNKNOWN_REMUX_INPUT_BYTES } from "./remux-resources";
 import { pumpStreamWithRamBuffer } from "./url-pipe";
 
 type LocalRemuxInput = { localPath: string; fileHandle?: FileHandle };
@@ -80,10 +81,10 @@ export function buildRemuxArgs(opts: {
     } else {
       codecArgs.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p");
     }
-    if (!isHardwareEncoder(encoder)) {
-      codecArgs.push("-threads:v", "4", "-filter_threads", "1",
-        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2");
-    }
+    // Hardware encoders also require even dimensions; VideoToolbox otherwise
+    // rounds odd sizes down and loses the last row/column.
+    codecArgs.push("-filter_threads", "1", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2");
+    if (!isHardwareEncoder(encoder)) codecArgs.push("-threads:v", "4");
 
     if (streams.audio.length > 0) {
       const maxChannels = streams.audio.reduce((max, track) => Math.max(max, track.channels ?? 2), 2);
@@ -219,7 +220,10 @@ async function remuxAttempt(
       AbortSignal.any([initialSignal, AbortSignal.timeout(remuxDeadlineMs(inputBytes))]) : initialSignal;
     signal.throwIfAborted();
 
-    const outputLimit = Math.min(remuxOutputLimit(inputBytes), options.maxOutputBytes ?? Infinity);
+    const outputLimit = Math.min(
+      options.deepClean ? deepCleanOutputLimit(inputBytes) : remuxOutputLimit(inputBytes),
+      options.maxOutputBytes ?? Infinity,
+    );
     if (!Number.isSafeInteger(outputLimit) || outputLimit <= 0) throw new Error("Invalid remux output size limit.");
     const staged = await open(outputPath, "wx+", 0o600);
     outputHandle = staged;
@@ -252,6 +256,7 @@ async function remuxAttempt(
       killSignal: "SIGKILL",
     });
 
+    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.remux);
     const pipeAbort = new AbortController();
     const pipeSignal = AbortSignal.any([signal, pipeAbort.signal]);
     let spawnError: Error | undefined;

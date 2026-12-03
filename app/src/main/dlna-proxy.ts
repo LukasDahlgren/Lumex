@@ -1,3 +1,4 @@
+import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB } from "./mac-worker-limits";
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import dgram from "node:dgram";
@@ -958,6 +959,7 @@ export class DlnaProxy {
             windowsHide: true,
             env: launch.env,
           });
+          watchMacWorkerMemory(child, MAC_WORKER_MEMORY_MIB.remux);
           child.once("close", launch.cleanup);
           return child;
         } catch (error) {

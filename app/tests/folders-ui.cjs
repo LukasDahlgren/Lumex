@@ -18,6 +18,8 @@ const movies = ["Arrival.2016.mkv", "Dune.2021.mkv", "Interstellar.2014.mkv"].ma
 movies[1].meta.sanitized = { version: 1, mode: "remux", cleanedAt: "2026-11-29T00:00:00Z" };
 movies[2].meta.sanitized = { version: 1, mode: "reencode", cleanedAt: "2026-11-29T00:00:00Z" };
 const folderResult = (id) => ({ ok: true, id, folders });
+let testDlnaSettings = { name: "Fixture TV", deepCleanedOnly: false };
+let testCacheLimit = process.platform === "darwin" ? 0 : 10;
 let copiedText = "";
 let playbackRequests = 0;
 const cleanRequests = [];
@@ -25,7 +27,12 @@ const methods = {
   getLibrary: () => ({ files: movies, hasMpv: true, syncedAt: "2026-11-29T00:00:00Z" }),
   getJobs: () => ({}), getActivePlayback: () => [], getSpace: () => ({}),
   getDriveActivity: () => ({ readPerSecond: 5 * 1024 ** 2, uploadPerSecond: 0, read24h: 8 * 1024 ** 3, upload24h: 2 * 1024 ** 3 }),
-  getAppInfo: () => ({ version: "test", platform: "win32", rcloneBin: "fixture", mpvBin: "fixture" }),
+  getAppInfo: () => ({ version: "test", platform: process.platform, rcloneBin: "fixture", mpvBin: "fixture" }),
+  getDlnaState: () => ({ status: "stopped" }),
+  getDlnaSettings: () => testDlnaSettings,
+  updateDlnaSettings: (patch) => (testDlnaSettings = { ...testDlnaSettings, ...patch }),
+  getPlaybackCacheLimitGiB: () => testCacheLimit,
+  setPlaybackCacheLimitGiB: (value) => (testCacheLimit = value),
   setPreferences: (patch) => patch,
   ensureStream: (moviePath) => ({ ok: true, url: `http://fixture/${moviePath}` }),
   copyText: (value) => { copiedText = value; },
@@ -51,8 +58,11 @@ const methods = {
 };
 const preload = path.join(root, "preload.cjs");
 fs.writeFileSync(preload, `const { contextBridge, ipcRenderer } = require('electron');
-contextBridge.exposeInMainWorld('lumex', Object.fromEntries(${JSON.stringify(Object.keys(methods))}.map(name =>
-  [name, (...args) => ipcRenderer.invoke('test:call', name, args)])));`, "utf8");
+contextBridge.exposeInMainWorld('lumex', {
+  ...Object.fromEntries(${JSON.stringify(Object.keys(methods))}.map(name =>
+    [name, (...args) => ipcRenderer.invoke('test:call', name, args)])),
+  onDlnaState: (callback) => ipcRenderer.on('test:dlna-state', (_event, state) => callback(state)),
+});`, "utf8");
 ipcMain.handle("test:call", (_event, name, args) => {
   assert.ok(Object.hasOwn(methods, name), `Forbidden operation: ${name}`);
   return methods[name](...args);
@@ -186,6 +196,9 @@ app.whenReady().then(async () => {
     assert.deepEqual(cleanRequests.at(-1), ["Dune.2021.mkv", true]);
     await context(".movie-card[data-idx='2']");
     assert.equal(await run("document.querySelector('[data-context-action=clean]')"), null);
+    await click('[data-context-action="details"]');
+    assert.match(await run("document.querySelector('.movie-details-dialog .movie-specs').textContent"), /Deep Cleaned/);
+    await click('.movie-details-dialog button[aria-label="Close details"]');
     await key("Escape");
     await context();
     await click('[data-context-action="edit"]');
@@ -275,6 +288,29 @@ app.whenReady().then(async () => {
       await run("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
       fs.writeFileSync(process.env.LUMEX_FOLDER_SCREENSHOT, (await win.webContents.capturePage()).toPNG());
     }
+
+    // Exercise the real Settings form while IPC remains confined to test data.
+    await click("#settingsBtn");
+    await until("document.getElementById('settingsDialog').open");
+    assert.equal(await run("document.getElementById('playbackCacheSection').hidden"), false);
+    assert.equal(await run("document.getElementById('playbackCacheLimitSelect').value"), process.platform === "darwin" ? "0" : "10");
+    await click("#dlnaDeepCleanedOnlyCheck");
+    await input("playbackCacheLimitSelect", "10");
+    await submit("settingsForm");
+    await until("!document.getElementById('settingsDialog').open");
+    assert.equal(testDlnaSettings.deepCleanedOnly, true);
+    assert.equal(testCacheLimit, 10);
+    await click("#settingsBtn");
+    await until("document.getElementById('settingsDialog').open");
+    assert.equal(await run("document.getElementById('dlnaDeepCleanedOnlyCheck').checked"), true);
+    assert.equal(await run("document.getElementById('playbackCacheLimitSelect').value"), "10");
+    await click("#settingsCancelBtn");
+    win.webContents.send("test:dlna-state", { status: "running", name: "Fixture TV", mode: "deep-cleaned-only" });
+    await until("document.getElementById('dlnaStatusPill').textContent === 'Deep Cleaned only'");
+    assert.equal(await run("document.getElementById('dlnaStatusPill').hidden"), false);
+    assert.equal(await run("document.getElementById('dlnaStatusPill').textContent"), "Deep Cleaned only");
+    win.webContents.send("test:dlna-state", { status: "stopped" });
+    await until("document.getElementById('dlnaStatusPill').hidden");
 
     await click("#folderDeleteBtn");
     assert.equal(await run("document.getElementById('folderNameField').hidden"), true);

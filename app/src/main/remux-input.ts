@@ -1,3 +1,4 @@
+import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB } from "./mac-worker-limits";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
@@ -76,11 +77,15 @@ export function launchRemuxTool(bin: string, args: string[], outputLimit?: numbe
     const sandbox = prepareWindowsMediaSandbox(bin, args);
     return { ...sandbox, args: ["--remux", ...sandbox.args] };
   }
-  const sandbox = wrapMacSandbox(bin, args, buildFfprobeSandboxProfile({ ffprobeBin: bin }));
+  const sandbox = wrapMacSandbox(bin, args, buildFfprobeSandboxProfile({
+    ffprobeBin: bin,
+    allowVideoEncoding: args.some((arg, i) => arg === "-c:v" && args[i + 1] === "hevc_videotoolbox"),
+  }));
   const wrapped = outputLimit === undefined ? sandbox : {
     command: "/bin/sh",
     args: ["-c", 'ulimit -f "$1" && ulimit -t "$2" && shift 2 && exec "$@"', "lumex-remux",
-      String(Math.ceil(outputLimit / 512)), String(cpuLimitSec), sandbox.command, ...sandbox.args],
+      // macOS /bin/sh's ulimit -f uses 1024-byte blocks.
+      String(Math.ceil(outputLimit / 1024)), String(cpuLimitSec), sandbox.command, ...sandbox.args],
   };
   return {
     ...wrapped,
@@ -290,6 +295,7 @@ export async function probeRemuxStreams(
       signal,
       killSignal: "SIGKILL",
     });
+    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.probe);
     const chunks: Buffer[] = [];
     let length = 0;
     let failed = false;

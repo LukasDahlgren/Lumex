@@ -297,17 +297,19 @@ test("Windows sandboxed ffprobe reads a seekable local file and remote stdin", {
   assert.equal(requests, 1);
 });
 
-test("Windows strict remux retains HDR video, audio, and plain-text subtitles from file and pipe inputs", {
-  skip: process.platform !== "win32" && "Windows AppContainer remux test",
+test("Windows/macOS strict remux retains HDR video, audio, and plain-text subtitles from file and pipe inputs", {
+  skip: !["win32", "darwin"].includes(process.platform) && "Native sandbox remux test",
   timeout: 45_000,
 }, async (t) => {
   const { Readable } = require("node:stream");
   const { remuxToStaging } = require(path.join(dist, "main/remux.js"));
-  const ffprobe = process.env.LUMEX_TEST_FFPROBE || require(path.join(dist, "main/config.js")).findFfprobe();
-  const ffmpeg = process.env.LUMEX_TEST_FFMPEG ||
-    (ffprobe && path.join(path.dirname(fs.realpathSync(ffprobe)), "ffmpeg.exe"));
-  if (!ffmpeg || !fs.existsSync(ffmpeg) || !fs.existsSync(windowsSandboxLauncherPath())) {
-    return t.skip("Requires the Windows sandbox launcher and FFmpeg with libx265");
+  const config = require(path.join(dist, "main/config.js"));
+  const ffprobe = process.env.LUMEX_TEST_FFPROBE || config.findFfprobe();
+  const ffmpeg = process.env.LUMEX_TEST_FFMPEG || config.findFfmpeg();
+  const sandbox = process.platform === "win32" ? windowsSandboxLauncherPath() : SANDBOX_EXEC_BIN;
+  if (!ffmpeg || !ffprobe || !fs.existsSync(sandbox)) {
+    if (process.env.LUMEX_REQUIRE_NATIVE_REMUX === "1") assert.fail("Native remux tools required");
+    return t.skip("Requires FFmpeg with libx265, ffprobe, and the native media sandbox");
   }
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-remux-test-"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -335,8 +337,8 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
     "-show_streams", "-show_packets", "-show_data_hash", "sha256", "-of", "json", file],
   { encoding: "utf8", windowsHide: true, timeout: 10_000 }));
   const original = probe(fixture);
-  const videoHashes = ({ packets }) => packets
-    .filter((packet) => packet.codec_type === "video")
+  const packetHashes = ({ packets }, type) => packets
+    .filter((packet) => packet.codec_type === type)
     .map((packet) => packet.data_hash);
   assert.deepEqual(original.streams.filter((stream) => stream.codec_type === "subtitle").map((stream) => stream.codec_name),
     ["subrip", "ass", "webvtt"]);
@@ -368,10 +370,18 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
       const cues = execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-i", staged, "-map", `0:s:${ordinal}`, "-f", "srt", "pipe:1"],
         { windowsHide: true, timeout: 10_000, encoding: "utf8" });
       assert.ok(cues.includes(text));
+      const sourceCues = execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-i", fixture,
+        "-map", `0:s:${ordinal === 0 ? 0 : 2}`, "-f", "srt", "pipe:1"],
+      { windowsHide: true, timeout: 10_000, encoding: "utf8" });
+      assert.equal(cues, sourceCues, "Subtitle timing and text must survive remuxing");
     }
     assert.equal(result.streams[0].color_transfer, "smpte2084");
     assert.equal(result.streams[0].color_primaries, "bt2020");
-    assert.deepEqual(videoHashes(result), videoHashes(original));
+    for (const type of ["video", "audio"]) {
+      assert.deepEqual(packetHashes(result, type), packetHashes(original, type));
+    }
+    execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-xerror", "-ss", "1", "-i", staged,
+      "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"], { windowsHide: true, timeout: 10_000 });
     assert.equal(result.format.tags?.title, undefined);
     assert.equal(fs.readFileSync(staged).includes(trailer), false);
   }
@@ -412,6 +422,80 @@ test("Windows strict remux retains HDR video, audio, and plain-text subtitles fr
   await assert.rejects(remuxToStaging({ body: stalled, filename: "source.mkv" },
     path.join(temp, "stalled-out.mkv"), { ...remuxOptions, timeoutMs: 500 }), { name: "TimeoutError" });
   assert.equal(cancelled, true);
+  assert.equal(fs.existsSync(path.join(temp, "stalled-out.mkv")), false);
+
+  // Abort at the production launch boundary, after staging and probing. Keep
+  // real sandbox execution; only schedule cancellation deterministically.
+  const remuxFile = path.join(dist, "main/remux.js");
+  const instance = new Module(remuxFile, module);
+  instance.filename = remuxFile;
+  const remuxInput = require(path.join(dist, "main/remux-input.js"));
+  const controller = new AbortController();
+  let launched = false;
+  instance.require = (id) => id === "./remux-input" ? {
+    ...remuxInput,
+    launchRemuxTool(...args) {
+      const launch = remuxInput.launchRemuxTool(...args);
+      if (args[2] !== undefined) {
+        launched = true;
+        assert.equal(fs.existsSync(path.join(temp, "cancelled.mkv")), true);
+        setImmediate(() => controller.abort(new Error("Fixture cancellation")));
+      }
+      return launch;
+    },
+  } : Module.prototype.require.call(instance, id);
+  instance._compile(fs.readFileSync(remuxFile, "utf8"), remuxFile);
+  await assert.rejects(instance.exports.remuxToStaging({ localPath: fixture, filename: "source.mkv" },
+    path.join(temp, "cancelled.mkv"), { ...remuxOptions, signal: controller.signal }), /Fixture cancellation/);
+  assert.equal(launched, true);
+  assert.equal(fs.existsSync(path.join(temp, "cancelled.mkv")), false);
+
+});
+
+test("macOS remux worker enforces native file-size and CPU-time limits", {
+  skip: process.platform !== "darwin",
+  timeout: 25_000,
+}, async (t) => {
+  const { findFfmpeg } = require(path.join(dist, "main/config.js"));
+  const ffmpeg = process.env.LUMEX_TEST_FFMPEG || findFfmpeg();
+  if (!ffmpeg || !fs.existsSync(SANDBOX_EXEC_BIN)) {
+    if (process.env.LUMEX_REQUIRE_NATIVE_REMUX === "1") assert.fail("Native remux tools required");
+    return t.skip("Requires FFmpeg and Seatbelt");
+  }
+  const { launchRemuxTool } = require(path.join(dist, "main/remux-input.js"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-remux-rlimit-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const kind of ["file", "cpu"]) {
+    const output = path.join(dir, kind);
+    const fd = fs.openSync(output, "wx", 0o600);
+    const limit = kind === "file" ? 64 * 1024 : 64 * 1024 * 1024;
+    const args = ["-nostdin", "-nostats", "-v", "info", "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=30",
+      "-threads", "1", "-c:v", kind === "file" ? "rawvideo" : "libx264",
+      "-f", kind === "file" ? "matroska" : "null", "pipe:1"];
+    const launch = launchRemuxTool(ffmpeg, args, limit, kind === "cpu" ? 1 : 10);
+    try {
+      const proc = spawn(launch.command, launch.args, {
+        stdio: ["ignore", fd, "pipe"], env: launch.env,
+        signal: AbortSignal.timeout(10_000), killSignal: "SIGKILL",
+      });
+      let diagnostics = "";
+      proc.stderr.on("data", (chunk) => { diagnostics = (diagnostics + chunk.toString()).slice(-8192); });
+      const [code, signal] = await once(proc, "close");
+      assert.notEqual(code, 0, `${kind}: unbounded worker must be terminated`);
+      if (kind === "file") {
+        assert.equal(signal, "SIGXFSZ");
+        assert.ok(fs.statSync(output).size <= limit, "Kernel must cap the actual file size");
+      } else {
+        // FFmpeg can catch SIGXCPU and report it via a nonzero normal exit.
+        assert.ok(["SIGXCPU", "SIGKILL"].includes(signal) ||
+          (code === 255 && diagnostics.includes(`received signal ${os.constants.signals.SIGXCPU}`)),
+        `Expected CPU limit termination, got code=${code} signal=${signal}: ${diagnostics}`);
+      }
+    } finally {
+      fs.closeSync(fd);
+      launch.cleanup();
+    }
+  }
 });
 
 test("Windows strict remux rejects compressed MKV expansion with its default budget", {
@@ -487,10 +571,16 @@ test("Remux reservations share disk headroom and enforce a ceiling while writing
   mod.require = (id) => id === "node:fs/promises" ?
     { statfs: async () => ({ bavail: free, bsize: 1024n }) } : Module.prototype.require.call(mod, id);
   mod._compile(fs.readFileSync(file, "utf8"), file);
-  const { reserveRemuxSpace, remuxOutputLimit } = mod.exports;
+  const { reserveRemuxSpace, remuxOutputLimit, deepCleanOutputLimit } = mod.exports;
   assert.equal(remuxOutputLimit(4 * 1024), 516 * 1024);
   assert.equal(remuxOutputLimit(96 * 1024 ** 3), 120 * 1024 ** 3);
   assert.throws(() => remuxOutputLimit(Infinity), /input size/);
+  assert.equal(deepCleanOutputLimit(3 * MiB), 64 * MiB);
+  assert.equal(deepCleanOutputLimit(100 * MiB), 400 * MiB);
+  assert.equal(deepCleanOutputLimit(256 * 1024 ** 3), 320 * 1024 ** 3);
+  for (const invalid of [0, -1, Infinity, NaN, 1.5, 257 * 1024 ** 3]) {
+    assert.throws(() => deepCleanOutputLimit(invalid), /input size/);
+  }
   const [first, second] = await Promise.allSettled([
     reserveRemuxSpace("test-volume", 1, 100 * MiB),
     reserveRemuxSpace("test-volume", 1, 100 * MiB),
@@ -645,6 +735,7 @@ test("buildRemuxArgs supports lossless container remux and deep-clean re-encodin
   assert.equal(nvencArgs.includes("copy"), false);
   assert.ok(nvencArgs.includes("0:v:0"));
   assert.equal(nvencArgs.includes("0:v:1"), false);
+  assert.equal(nvencArgs[nvencArgs.indexOf("-vf") + 1], "pad=ceil(iw/2)*2:ceil(ih/2)*2");
   assert.equal(nvencArgs[nvencArgs.indexOf("-c:v") + 1], "hevc_nvenc");
   assert.equal(nvencArgs[nvencArgs.indexOf("-profile:v") + 1], "main10");
   assert.equal(nvencArgs[nvencArgs.indexOf("-color_trc") + 1], "smpte2084");
@@ -798,6 +889,88 @@ test("Deep Clean falls back inside the native FFmpeg sandbox", {
     await fs.promises.rm(source, { force: true });
     await fs.promises.rm(output, { force: true });
     await fs.promises.rmdir(dir);
+  }
+});
+
+test("Deep Clean accepts fixture expansion and still enforces an explicit output limit", {
+  skip: !["win32", "darwin"].includes(process.platform),
+  timeout: 120_000,
+}, async (t) => {
+  const { findFfmpeg, findFfprobe } = require(path.join(dist, "main/config.js"));
+  const ffmpeg = process.env.LUMEX_TEST_FFMPEG || findFfmpeg();
+  const ffprobe = process.env.LUMEX_TEST_FFPROBE || findFfprobe();
+  const sandbox = process.platform === "win32" ? windowsSandboxLauncherPath() : SANDBOX_EXEC_BIN;
+  if (!ffmpeg || !ffprobe || !fs.existsSync(sandbox)) {
+    if (process.env.LUMEX_REQUIRE_NATIVE_DEEP_CLEAN === "1") assert.fail("Native media tools required");
+    return t.skip("Requires FFmpeg, ffprobe, and the native media sandbox");
+  }
+  const { remuxToStaging } = require(path.join(dist, "main/remux.js"));
+  const { remuxOutputLimit } = require(path.join(dist, "main/remux-resources.js"));
+  const source = path.resolve(__dirname, "../fixtures/development-60s.mp4");
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "lumex-deep-clean-size-"));
+  const output = path.join(dir, "output.mkv");
+  const options = { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, timeoutMs: 50_000 };
+  try {
+    await remuxToStaging({ filename: "fixture.mp4", localPath: source }, output, options);
+    assert.ok(fs.statSync(output).size > remuxOutputLimit(fs.statSync(source).size),
+      "Fixture must exceed the old remux-only output budget");
+    const probe = JSON.parse(execFileSync(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", output],
+      { windowsHide: true, timeout: 10_000 }));
+    assert.ok(Number(probe.format.duration) >= 59, "Output must contain the complete clip");
+    assert.equal(probe.streams.filter((s) => s.codec_type === "video").length, 1);
+    assert.equal(probe.streams.filter((s) => s.codec_type === "audio").length, 1);
+    execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", output, "-f", "null", "-"],
+      { windowsHide: true, timeout: 20_000 });
+    await fs.promises.unlink(output);
+    await assert.rejects(remuxToStaging({ filename: "fixture.mp4", localPath: source }, output,
+      { ...options, maxOutputBytes: 1024 * 1024 }), /output reached its size limit/);
+    assert.equal(fs.existsSync(output), false, "Rejected output must be cleaned up");
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Deep Clean uses VideoToolbox for one playable primary video track", {
+  skip: process.platform !== "darwin" || process.env.LUMEX_TEST_VIDEOTOOLBOX !== "1",
+  timeout: 45_000,
+}, async () => {
+  const { findFfmpeg, findFfprobe } = require(path.join(dist, "main/config.js"));
+  const ffmpeg = process.env.LUMEX_TEST_FFMPEG || findFfmpeg();
+  const ffprobe = process.env.LUMEX_TEST_FFPROBE || findFfprobe();
+  assert.ok(ffmpeg && ffprobe && fs.existsSync(SANDBOX_EXEC_BIN));
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "lumex-videotoolbox-"));
+  const source = path.join(dir, "source.mkv");
+  const output = path.join(dir, "output.mkv");
+  const filename = path.join(dist, "main/remux.js");
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  const remuxInput = require(path.join(dist, "main/remux-input.js"));
+  const encoders = [];
+  instance.require = (id) => {
+    if (id === "./remux-input") return {
+      ...remuxInput,
+      launchRemuxTool(bin, args, ...limits) {
+        encoders.push(args[args.indexOf("-c:v") + 1]);
+        return remuxInput.launchRemuxTool(bin, args, ...limits);
+      },
+    };
+    return Module.prototype.require.call(instance, id);
+  };
+  instance._compile(fs.readFileSync(filename, "utf8"), filename);
+  try {
+    execFileSync(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=255x253:rate=5:duration=1",
+      "-map", "0:v", "-map", "0:v", "-c:v", "libx264", "-pix_fmt", "yuv444p", source],
+    { timeout: 15_000 });
+    await instance.exports.remuxToStaging({ filename: "source.mkv", localPath: source }, output,
+      { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, timeoutMs: 20_000 });
+    assert.deepEqual(encoders, ["hevc_videotoolbox"], "Hardware encoding must succeed without software retry");
+    const { streams } = JSON.parse(execFileSync(ffprobe, ["-v", "error", "-show_streams", "-of", "json", output],
+      { timeout: 5_000 }));
+    assert.deepEqual(streams.map(({ codec_name, width, height }) => [codec_name, width, height]),
+      [["hevc", 256, 254]]);
+    execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", output, "-f", "null", "-"], { timeout: 10_000 });
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -984,18 +1157,22 @@ test("Sandboxed ffprobe blocks external network connections and reads outside th
       console.log(JSON.stringify(out));
     });
   `;
-  const checkRes = spawnSync(SANDBOX_EXEC_BIN, ["-p", profile, process.execPath, "-e", probeCheck], {
-    encoding: "utf8",
-    env,
-    timeout: 10_000,
-  });
-  assert.equal(checkRes.status, 0, checkRes.stderr);
-  const parsed = JSON.parse(checkRes.stdout.trim());
-  assert.equal(parsed.target, "ALLOWED", "Exact canonicalized target file must be readable");
-  assert.equal(parsed.sibling, "EPERM", "Sibling file outside target literal must fail with EPERM");
-  assert.equal(parsed.rcloneConf, "EPERM", "Home directory rclone.conf must fail with EPERM");
-  assert.equal(parsed.net["1.1.1.1"], "EPERM", "External network must fail with EPERM");
-  assert.equal(parsed.net["127.0.0.1"], "EPERM", "Even loopback network must fail with EPERM inside ffprobe sandbox");
+  for (const checkedProfile of [profile, buildFfprobeSandboxProfile({
+    ffprobeBin, localFilePath: targetFile, allowVideoEncoding: true,
+  })]) {
+    const checkRes = spawnSync(SANDBOX_EXEC_BIN, ["-p", checkedProfile, process.execPath, "-e", probeCheck], {
+      encoding: "utf8",
+      env,
+      timeout: 10_000,
+    });
+    assert.equal(checkRes.status, 0, checkRes.stderr);
+    const parsed = JSON.parse(checkRes.stdout.trim());
+    assert.equal(parsed.target, "ALLOWED", "Exact canonicalized target file must be readable");
+    assert.equal(parsed.sibling, "EPERM", "Sibling file outside target literal must fail with EPERM");
+    assert.equal(parsed.rcloneConf, "EPERM", "Home directory rclone.conf must fail with EPERM");
+    assert.equal(parsed.net["1.1.1.1"], "EPERM", "External network must fail with EPERM");
+    assert.equal(parsed.net["127.0.0.1"], "EPERM", "Even loopback network must fail with EPERM inside ffprobe sandbox");
+  }
 });
 
 test("Loopback proxy rejects non-loopback Host headers with 403 (DNS-rebinding defense)", async (t) => {
@@ -1393,4 +1570,66 @@ test("Renderer URL allowlist, diagnostic log permissions, DLNA LAN selection, an
   assert.equal(({}).polluted, undefined);
   assert.equal(store.getOverride("Movie.mkv")?.poster, undefined);
   assert.equal(store.getPosterEntry("movie|2024")?.posterUrl, null);
+});
+
+
+test("macOS worker RSS watchdog kills over-budget workers and leaves peers alive", {
+  skip: process.platform !== "darwin", timeout: 10000,
+}, async (t) => {
+  const { watchMacWorkerMemory } = require(path.join(dist, "main/mac-worker-limits.js"));
+  const peer = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  const worker = spawn(process.execPath, ["-e", "global.data = Buffer.alloc(128 * 1024 * 1024, 1); setInterval(() => {}, 1000)"]);
+  t.after(() => { peer.kill("SIGKILL"); worker.kill("SIGKILL"); });
+  watchMacWorkerMemory(peer, 768);
+  watchMacWorkerMemory(worker, 64);
+  const [code, signal] = await once(worker, "exit");
+  assert.equal(code, null);
+  assert.equal(signal, "SIGKILL");
+  assert.equal(peer.exitCode, null);
+  assert.equal(peer.signalCode, null);
+  const dispose = watchMacWorkerMemory(peer, 768);
+  dispose(); dispose();
+  peer.kill("SIGTERM");
+  await once(peer, "exit");
+});
+
+test("macOS worker RSS watchdog handles spawn failure", {
+  skip: process.platform !== "darwin", timeout: 10000,
+}, async () => {
+  const { watchMacWorkerMemory } = require(path.join(dist, "main/mac-worker-limits.js"));
+  const missing = spawn("/nonexistent-lumex-worker");
+  watchMacWorkerMemory(missing, 768);
+  await new Promise(resolve => missing.once("error", resolve));
+});
+
+test("macOS worker RSS watchdog fails closed after repeated sampling errors", {
+  skip: process.platform !== "darwin", timeout: 5000,
+}, async () => {
+  const filename = path.join(dist, "main/mac-worker-limits.js");
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  instance.paths = Module._nodeModulePaths(path.dirname(filename));
+  let samples = 0;
+  instance.require = req => req === "node:child_process" ? {
+    execFile(_bin, _args, _options, callback) {
+      samples++;
+      setImmediate(() => callback(new Error("ps unavailable"), ""));
+      return { unref() {}, kill() {} };
+    },
+  } : Module.prototype.require.call(instance, req);
+  instance._compile(fs.readFileSync(filename, "utf8"), filename);
+  const child = new EventEmitter();
+  child.pid = 123;
+  child.exitCode = null;
+  child.signalCode = null;
+  const killed = new Promise(resolve => {
+    child.kill = signal => { resolve(signal); return true; };
+  });
+  instance.exports.watchMacWorkerMemory(child, 768);
+  // The production watcher is deliberately unref'd; keep this test alive.
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    assert.equal(await killed, "SIGKILL");
+    assert.equal(samples, 3);
+  } finally { clearInterval(keepAlive); }
 });

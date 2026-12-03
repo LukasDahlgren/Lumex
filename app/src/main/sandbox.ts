@@ -275,6 +275,7 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
 }
 
 export interface FfprobeSandboxOptions {
+  allowVideoEncoding?: boolean;
   ffprobeBin?: string;
   localFilePath?: string;
 }
@@ -315,6 +316,13 @@ export function buildFfprobeSandboxProfile(options: FfprobeSandboxOptions): stri
     ...readLiterals.map((p) => `  (literal ${sbplQuote(p)})`),
     ")",
     '(allow file-write* (literal "/dev/null"))',
+    // VideoToolbox validates its codec through trustd, then connects to the
+    // encoder service and allocates IOSurface pixel buffers. Keep these grants
+    // out of ordinary probes and software remux workers.
+    ...(options.allowVideoEncoding ? [
+      '(allow mach-lookup (global-name "com.apple.trustd.agent") (global-name "com.apple.coremedia.videoencoder"))',
+      '(allow iokit-open (iokit-user-client-class "IOSurfaceRootUserClient"))',
+    ] : []),
     "(deny network*)",
   ].join("\n");
 }

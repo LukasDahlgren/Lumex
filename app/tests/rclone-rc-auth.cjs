@@ -111,8 +111,9 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
         const addrIdx = args.indexOf("--rc-addr");
         if (addrIdx >= 0) rcAddr = args[addrIdx + 1];
 
-        // Throttle the local-to-local test copy slightly so the RC endpoint stays live long enough to probe.
-        const proc = childProcess.spawn(bin, [...args, "--bwlimit", "4K"], opts);
+        // Disable server-side copies (including APFS clones) so the bandwidth
+        // limit keeps this fixture alive long enough to probe its RC endpoint.
+        const proc = childProcess.spawn(bin, [...args, "--disable", "Copy", "--bwlimit", "4K"], opts);
         rcStartedResolve();
         return proc;
       },
@@ -582,14 +583,18 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
   assert.equal(fs.existsSync(cleanMove.localPath), false, "Clean move must unlink the uploaded file");
 });
 
-test("Windows ingest and on-demand Deep Clean publish verified output on an encrypted remote", { timeout: 90_000 }, async (t) => {
+test("Native ingest and on-demand Deep Clean publish verified output on an encrypted remote", { timeout: 90_000 }, async (t) => {
   const config = require(path.join(dist, "main/config.js"));
   const rcloneBin = config.findRclone();
   const ffmpegBin = config.findFfmpeg();
   const ffprobeBin = config.findFfprobe();
   const { windowsSandboxLauncherPath } = require(path.join(dist, "main/windows-media-sandbox.js"));
-  if (process.platform !== "win32" || !rcloneBin || !ffmpegBin || !ffprobeBin || !fs.existsSync(windowsSandboxLauncherPath())) {
-    return t.skip("Requires Windows, FFmpeg, rclone, and the media sandbox launcher");
+  const hasSandbox = process.platform === "win32"
+    ? fs.existsSync(windowsSandboxLauncherPath())
+    : process.platform === "darwin" && fs.existsSync("/usr/bin/sandbox-exec");
+  if (!rcloneBin || !ffmpegBin || !ffprobeBin || !hasSandbox) {
+    if (process.env.LUMEX_REQUIRE_NATIVE_REMUX === "1") assert.fail("Native ingest tools required");
+    return t.skip("Requires Windows or macOS, FFmpeg, rclone, and the native media sandbox");
   }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-ingest-test-"));
   const encrypted = path.join(root, "encrypted");
@@ -707,5 +712,77 @@ test("Windows ingest and on-demand Deep Clean publish verified output on an encr
   assert.equal(deepCleaned.status, "done", deepCleaned.log);
   const replacement = (await rclone.verifyRemoteFile(Path)).info;
   assert.equal(markers.get(`${Path}|${replacement.Size}|${replacement.ModTime}`).sanitized.mode, "reencode");
+  // Decode the replacement through the same VFS HTTP route used for playback.
+  const replacementStream = await rclone.ensureStreamServer(Path);
+  assert.equal(replacementStream.ok, true, replacementStream.error);
+  await require("node:util").promisify(childProcess.execFile)(ffmpegBin, [
+    "-hide_banner", "-loglevel", "error", "-i", replacementStream.url,
+    "-map", "0:v:0", "-f", "null", "-",
+  ], { windowsHide: true, timeout: 15_000 });
   assert.deepEqual(list(), ["Test/From URL.mkv", "Test/Local source.mkv"]);
+  const rawPath = "Test/Uncleaned.mkv";
+  const rawSource = path.join(root, "Uncleaned.mkv");
+  childProcess.execFileSync(ffmpegBin, ["-hide_banner", "-loglevel", "error", "-i", source, "-c", "copy", rawSource]);
+  childProcess.execFileSync(rcloneBin, ["--config", conf, "copyto", rawSource, "movies-crypt:" + rawPath]);
+  rclone.markStreamDirty(rawPath);
+  const rawCleaned = await waitForJob(jobs.enqueueCleanMovieJob(rawPath, true));
+  assert.equal(rawCleaned.status, "done", rawCleaned.log);
+  const cleanedRawPath = "Test/Uncleaned.mkv";
+  const rawReplacement = (await rclone.verifyRemoteFile(cleanedRawPath)).info;
+  assert.equal(markers.get(`${cleanedRawPath}|${rawReplacement.Size}|${rawReplacement.ModTime}`).sanitized.mode, "reencode");
+  const rawStream = await rclone.ensureStreamServer(cleanedRawPath);
+  assert.equal(rawStream.ok, true, rawStream.error);
+  await require("node:util").promisify(childProcess.execFile)(ffmpegBin, [
+    "-hide_banner", "-loglevel", "error", "-i", rawStream.url,
+    "-map", "0:v:0", "-f", "null", "-",
+  ], { windowsHide: true, timeout: 15_000 });
+  assert.deepEqual(list(), ["Test/From URL.mkv", "Test/Local source.mkv", cleanedRawPath]);
+
+  // Recreate durable on-disk crash states using real encrypted remote moves,
+  // then invoke the production startup recovery entry point.
+  const runRemote = (...args) => childProcess.execFileSync(rcloneBin, ["--config", conf, ...args],
+    { windowsHide: true, timeout: 10_000, maxBuffer: 8 * 1024 * 1024 });
+  const originalBytes = fs.readFileSync(rawSource);
+  const cleanBytes = runRemote("cat", "movies-crypt:" + cleanedRawPath);
+  const cleanLocal = path.join(root, "recovery-clean.mkv");
+  fs.writeFileSync(cleanLocal, cleanBytes);
+  const journalDir = path.join(root, ".lumex-clean-recovery");
+  fs.mkdirSync(journalDir, { recursive: true });
+  for (const publishedBeforeCrash of [false, true]) {
+    const id = require("node:crypto").randomUUID();
+    const original = "Recovery/Movie.mkv";
+    const stage = `Recovery/.lumex-clean-${id}.stage.mkv`;
+    const backup = `Recovery/.lumex-clean-${id}.backup`;
+    runRemote("copyto", rawSource, "movies-crypt:" + original);
+    runRemote("copyto", cleanLocal, "movies-crypt:" + stage);
+    const old = (await rclone.verifyRemoteFile(original)).info;
+    const staged = (await rclone.verifyRemoteFile(stage)).info;
+    assert.ok(old && staged);
+    const swap = {
+      original, target: original, stage, backup,
+      originalId: old.ID, stagedId: staged.ID,
+      originalSize: old.Size, originalModTime: old.ModTime,
+      stagedSize: staged.Size, stagedModTime: staged.ModTime,
+      meta: { sanitized: { version: 1, mode: "reencode", cleanedAt: new Date().toISOString() } },
+    };
+    runRemote("moveto", "movies-crypt:" + original, "movies-crypt:" + backup);
+    if (publishedBeforeCrash) runRemote("moveto", "movies-crypt:" + stage, "movies-crypt:" + original);
+    const journal = path.join(journalDir, `${id}.json`);
+    fs.writeFileSync(journal, JSON.stringify(swap));
+    jobs.startCleanRecovery();
+    const deadline = Date.now() + 10_000;
+    while (fs.existsSync(journal) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(fs.existsSync(journal), false, "Startup recovery must finish and retire its journal");
+    assert.deepEqual(runRemote("cat", "movies-crypt:" + original),
+      publishedBeforeCrash ? cleanBytes : originalBytes, "Recovery must preserve the correct complete movie");
+    assert.deepEqual(list().filter((name) => name.startsWith("Recovery/")), [original]);
+    if (publishedBeforeCrash) {
+      const info = (await rclone.verifyRemoteFile(original)).info;
+      assert.equal(markers.get(`${original}|${info.Size}|${info.ModTime}`).sanitized.mode, "reencode");
+    }
+    runRemote("deletefile", "movies-crypt:" + original);
+  }
+
 });

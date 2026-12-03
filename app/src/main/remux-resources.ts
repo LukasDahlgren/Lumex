@@ -15,6 +15,14 @@ export function remuxOutputLimit(inputBytes = UNKNOWN_REMUX_INPUT_BYTES): number
   return inputBytes + Math.max(512 * 1024, Math.ceil(inputBytes / 4));
 }
 
+export function deepCleanOutputLimit(inputBytes = UNKNOWN_REMUX_INPUT_BYTES): number {
+  // Validate input size as for remuxing, but allow quality-based encoders to
+  // expand an already highly compressed source. Keep a finite reservation and
+  // the same absolute ceiling as the largest supported remux output (320 GiB).
+  remuxOutputLimit(inputBytes);
+  return Math.min(320 * GiB, Math.max(64 * MiB, inputBytes * 4));
+}
+
 export function remuxDeadlineMs(inputBytes = UNKNOWN_REMUX_INPUT_BYTES): number {
   return Math.min(12 * 60 * 60_000, 30 * 60_000 + Math.ceil(inputBytes / (8 * MiB) * 1000));
 }

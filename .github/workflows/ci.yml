@@ -100,3 +100,8 @@ jobs:
         env:
           LUMEX_REQUIRE_NATIVE_DEEP_CLEAN: "1"
         run: node --test --test-name-pattern="Deep Clean|buildRemuxArgs" tests/process-isolation.cjs
+
+      - name: Verify native strict remux and macOS resource limits
+        env:
+          LUMEX_REQUIRE_NATIVE_REMUX: "1"
+        run: node --test --test-name-pattern="strict remux retains|macOS remux worker" tests/process-isolation.cjs

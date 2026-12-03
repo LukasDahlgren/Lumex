@@ -26,17 +26,23 @@ All items below assume no unknown zero-day vulnerabilities in upstream dependenc
 - See [platform verification](platform-verification.md) for verification status.
 
 ### 4. macOS Worker Memory & CPU-Rate Containment
-- **Files:** `app/src/main/remux-input.ts`, `app/src/main/sandbox.ts`, `app/src/main/media.ts`
-- **Current gap:**
-  - Windows enforces hard Win32 Job Object memory caps (768 MiB probe / 2 GiB remux / 4 GiB player) and CPU hard caps (25% / 50% / 75%).
-  - macOS currently relies on Seatbelt (`sandbox-exec`) plus `ulimit -f` (output file size) and `ulimit -t` (total CPU time), with no hard RSS memory cap or instantaneous CPU-rate throttle. A crafted MKV on macOS can still spike host RAM until macOS intervenes.
-- **Upgrade:**
-  - Add a lightweight RSS watchdog in the parent Node process (sampling child RSS periodically via `ps` / native helper) that kills sandboxed `ffprobe` / `ffmpeg` / `LumexPlayerHelper` children if they exceed the platform memory budgets, and/or apply `setrlimit` / `jetsam` memory limits in the native macOS helper.
+- **Platform scope:** this upgrade is macOS-only. Windows already implements kernel-enforced Job Object memory limits and CPU-rate caps; no equivalent Windows implementation remains to be added.
+- **RSS watchdog implemented** in `app/src/main/mac-worker-limits.ts`, attached to metadata/remux probes, remux/Deep Clean workers, DLNA conversion workers, external mpv, and the native player helper.
+- The parent samples each worker PID with `/bin/ps` every 500 ms and sends `SIGKILL` above 768 MiB for probes, 2 GiB for remux/encode/DLNA, or 4 GiB for playback. Three consecutive failed samples also terminate the worker. Sampling is bounded, non-overlapping, and stops on child exit/error.
+- **Remaining boundary:** sampled RSS is not a hard allocation cap; memory can spike between samples or while the parent event loop is delayed. macOS still has no instantaneous CPU-rate throttle. Existing output-size and total CPU-time limits remain in place for bounded remux/encode jobs. Windows retains its Job Object memory and CPU hard caps (25% / 50% / 75%).
+- See [platform verification](platform-verification.md) for native test evidence and remaining checks.
 
 ### 5. Optional Stream Allowlist Check for Local-Only Library Movies
 - **Implemented:** opt-in strict playback using `LUMEX_STRICT_LOCAL_STREAMS=1` in the environment that launches Lumex (PowerShell: `$env:LUMEX_STRICT_LOCAL_STREAMS = "1"`). Unset it to restore default playback.
 - Before opening or switching to a local file, Lumex runs its sandboxed, bounded ffprobe and applies `validateRemuxStreams`. Unsupported streams, failed probes, and missing ffprobe block playback with an error. Each launch probes afresh, including files with cached library metadata. Cloud playback is unchanged.
 - This check restricts stream metadata; it does not validate encoded packets or replace player sandboxing.
+
+### 6. Cleaning Verification with Purpose-Built Media Fixtures
+- **Planned.** Generate small, disposable fixtures with known extra video tracks, attached artwork, subtitles, metadata, and attachments. Use local or disposable encrypted remotes so verification does not require replacing large personal movies.
+- Define expected output for standard remux and Deep Clean separately, based on the cleaning policy: explicitly list what must be removed, preserved, or re-encoded. Do not assume every subtitle or extra stream should disappear.
+- Inspect outputs with ffprobe and decode them with FFmpeg. For standard remux, verify preservation of intended encoded video/audio packets and subtitle cues; for Deep Clean, verify one validated primary video track, exclusion of artwork/additional video tracks, the expected codec and dimensions, and successful decoding. Check metadata and attachment handling against the declared policy.
+- Exercise the production sandboxed file and streamed-input paths on Windows and Apple Silicon macOS, including MP4 with end-of-file metadata and MKV. Record fixture characteristics, commands, results, and remaining gaps in [platform verification](platform-verification.md).
+- Keep cleaning-content verification separate from the **Deep Cleaned only** sharing filter: a `sanitized.mode = "reencode"` marker establishes eligibility, not that unwanted content was removed or that a file is free of exploits.
 
 ---
 
