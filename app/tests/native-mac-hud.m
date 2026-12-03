@@ -199,7 +199,11 @@ int main(void) {
             [hud selectTrackButton:nil];
             require(NSEqualRects(hud.trackHighlight.frame,original), @"Dismissal changed circle bounds");
         }
-        if (@available(macOS 27.0, *)) require(!((NSGlassEffectView *)hud.trackPanel.material).effectIsInteractive, @"Track pill must not expand on press");
+        if (@available(macOS 27.0, *)) {
+            if ([hud.trackPanel.material respondsToSelector:NSSelectorFromString(@"setEffectIsInteractive:")]) {
+                require(![[hud.trackPanel.material valueForKey:@"effectIsInteractive"] boolValue], @"Track pill must not expand on press");
+            }
+        }
         puts("PASS: native HUD seek/volume dispatch, drag feedback protection and fullscreen button removal");
     }
     return 0;

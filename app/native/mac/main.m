@@ -242,6 +242,14 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 
 // Host controls in the material's documented content view so AppKit can composite
 // real glass above the Metal surface, without covering controls or intercepting input.
+static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
+    if (@available(macOS 27.0, *)) {
+        if (view && [view respondsToSelector:NSSelectorFromString(@"setEffectIsInteractive:")]) {
+            [view setValue:@(interactive) forKey:@"effectIsInteractive"];
+        }
+    }
+}
+
 @interface CinemaMaterialPanel : NSView
 @property NSView *content;
 @property NSView *material;
@@ -255,7 +263,7 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
         if (@available(macOS 26.0, *)) {
             NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:self.bounds];
             glass.style = NSGlassEffectViewStyleClear;
-            if (@available(macOS 27.0, *)) glass.effectIsInteractive = YES;
+            setGlassEffectInteractive(glass, YES);
             glass.contentView = self.content;
             // Keep controls pinned to material bounds across window/fullscreen resizes.
             self.content.translatesAutoresizingMaskIntoConstraints = NO;
@@ -365,13 +373,13 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
         self.trackPanel = [CinemaMaterialPanel new]; [self.bottom addSubview:self.trackPanel];
         // Track triggers have a separate selection surface; the enclosing pill must
         // not run an additional native press expansion around that surface.
-        if (@available(macOS 27.0, *)) ((NSGlassEffectView *)self.trackPanel.material).effectIsInteractive = NO;
+        setGlassEffectInteractive(self.trackPanel.material, NO);
         self.trackHighlight = [CinemaSelectionGlass new];
         self.trackHighlight.alphaValue = 0;
         if (@available(macOS 26.0, *)) {
             NSGlassEffectView *glass = (NSGlassEffectView *)self.trackHighlight.material;
             glass.tintColor = [NSColor colorWithWhite:1 alpha:0.12];
-            if (@available(macOS 27.0, *)) glass.effectIsInteractive = NO;
+            setGlassEffectInteractive(glass, NO);
         }
         [self.trackPanel.content addSubview:self.trackHighlight];
         [self button:@"Back 10 seconds" symbol:@"gobackward.10" action:@selector(back:) in:self.transport].frame = NSMakeRect(5, 5, 44, 40);
