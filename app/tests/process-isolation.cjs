@@ -1636,3 +1636,59 @@ test("macOS worker RSS watchdog fails closed after repeated sampling errors", {
     assert.equal(samples, 3);
   } finally { clearInterval(keepAlive); }
 });
+
+test("macOS ps CPU time parser handles BSD ps formats", () => {
+  const { parsePsCpuTimeMs } = require(path.join(dist, "main/mac-worker-limits.js"));
+  assert.equal(parsePsCpuTimeMs("0:00.05"), 50);
+  assert.equal(parsePsCpuTimeMs("1:02.50"), 62_500);
+  assert.equal(parsePsCpuTimeMs("01:02:03"), 3_723_000);
+  assert.equal(parsePsCpuTimeMs("01:02:03.45"), 3_723_450);
+  assert.equal(parsePsCpuTimeMs("2-01:02:03"), (2 * 86_400 + 3_723) * 1000);
+  assert.equal(Number.isNaN(parsePsCpuTimeMs("")), true);
+  assert.equal(Number.isNaN(parsePsCpuTimeMs("not-a-time")), true);
+});
+
+test("macOS worker CPU-rate throttle pauses over-budget workers with SIGSTOP/SIGCONT", {
+  skip: process.platform !== "darwin", timeout: 5000,
+}, async () => {
+  const filename = path.join(dist, "main/mac-worker-limits.js");
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  instance.paths = Module._nodeModulePaths(path.dirname(filename));
+  let sampleIndex = 0;
+  // Report 0:00.00 on first sample, then 0:05.00 (5000 ms CPU in ~500 ms wall) on second sample.
+  const outputs = ["1024 0:00.00\n", "1024 0:05.00\n", "1024 0:05.00\n"];
+  instance.require = req => req === "node:child_process" ? {
+    execFile(_bin, _args, _options, callback) {
+      const out = outputs[Math.min(sampleIndex++, outputs.length - 1)];
+      setImmediate(() => callback(null, out));
+      return { unref() {}, kill() {} };
+    },
+  } : req === "node:os" ? {
+    cpus: () => [{}, {}],
+  } : Module.prototype.require.call(instance, req);
+  instance._compile(fs.readFileSync(filename, "utf8"), filename);
+  const child = new EventEmitter();
+  child.pid = 456;
+  child.exitCode = null;
+  child.signalCode = null;
+  const signals = [];
+  let resolveStop;
+  const stopped = new Promise(resolve => { resolveStop = resolve; });
+  child.kill = signal => {
+    signals.push(signal);
+    if (signal === "SIGSTOP") resolveStop();
+    return true;
+  };
+  const dispose = instance.exports.watchMacWorkerMemory(child, 768, 25);
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    await stopped;
+    assert.deepEqual(signals, ["SIGSTOP"]);
+    // Disposing while paused must resume the child so it is never left stopped.
+    dispose();
+    assert.deepEqual(signals, ["SIGSTOP", "SIGCONT"]);
+  } finally {
+    clearInterval(keepAlive);
+  }
+});

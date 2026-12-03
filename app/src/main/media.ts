@@ -1,4 +1,4 @@
-import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB } from "./mac-worker-limits";
+import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
 import { validateRemuxStreams } from "./remux-input";
 import { assertMediaSource, assertVideoHeader, HEADER_BYTES, assertVideoFilename, inspectVideoStream, probeSafetyArgs } from "./media-safety";
 import {
@@ -860,7 +860,7 @@ export async function runFfprobe(
       if (localInput !== undefined) closeSync(localInput);
     }
 
-    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.probe);
+    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.probe, MAC_WORKER_CPU_PERCENT.probe);
     let stderr = Buffer.alloc(0);
     proc.stderr?.on("data", (chunk: Buffer) => {
       if (stderr.length < 4096) stderr = Buffer.concat([stderr, chunk.subarray(0, 4096 - stderr.length)]);

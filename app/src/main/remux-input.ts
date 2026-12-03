@@ -1,4 +1,4 @@
-import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB } from "./mac-worker-limits";
+import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
@@ -295,7 +295,7 @@ export async function probeRemuxStreams(
       signal,
       killSignal: "SIGKILL",
     });
-    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.probe);
+    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.probe, MAC_WORKER_CPU_PERCENT.probe);
     const chunks: Buffer[] = [];
     let length = 0;
     let failed = false;

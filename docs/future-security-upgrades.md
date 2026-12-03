@@ -9,8 +9,8 @@ All items below assume no unknown zero-day vulnerabilities in upstream dependenc
 ## Remaining Upgrades
 
 ### 1. macOS Worker Memory & CPU-Rate Containment
-- **Current state:** `app/src/main/mac-worker-limits.ts` attaches a parent RSS watchdog (`/bin/ps` sampled every 500 ms, `SIGKILL` above 768 MiB for probes, 2 GiB for remux/encode/DLNA, 4 GiB for playback, or after 3 consecutive failed samples). Bounded remux/encode workers also enforce `ulimit` file-size and total CPU-time limits. Windows already has kernel-enforced Job Object memory and CPU-rate caps (25% / 50% / 75%).
-- **Remaining gap:** Sampled RSS is not a hard allocation cap (memory can spike between samples), and macOS still has no instantaneous CPU-rate throttle.
+- **Current state:** `app/src/main/mac-worker-limits.ts` attaches a parent RSS and CPU-rate watchdog (`/bin/ps -o rss=,time=` sampled every 500 ms): `SIGKILL` above 768 MiB for probes, 2 GiB for remux/encode/DLNA, 4 GiB for playback, or after 3 consecutive failed samples, plus reactive `SIGSTOP`/`SIGCONT` duty-cycling when instantaneous CPU usage exceeds 25% (probe), 50% (remux/encode/DLNA), or 75% (playback) of total system CPU. Bounded remux/encode workers also enforce `ulimit` file-size and total CPU-time limits. Windows already has kernel-enforced Job Object memory and CPU-rate caps (25% / 50% / 75%).
+- **Remaining gap:** Both RSS enforcement and CPU-rate duty-cycling are sampled in userspace rather than kernel-enforced (memory or CPU can spike briefly between 500 ms samples).
 
 ### 2. Streamed MP4 & Extended Cleaning Fixture Coverage
 - **Current state:** Local and streamed HDR MKV strict remux, Deep Clean (multi-track odd-dimension software retry + VideoToolbox), and encrypted-remote replacement recovery are covered by native tests and CI on both Windows and macOS.

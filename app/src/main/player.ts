@@ -1,4 +1,4 @@
-import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB } from "./mac-worker-limits";
+import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
 import { validateLocalPlaybackStreams } from "./media";
 import { MPV_SAFETY_ARGS } from "./media-safety";
 import { ensureLocalSpriteBgra } from "./sprites";
@@ -150,7 +150,7 @@ function createPlayer(
         windowsHide: true,
         env,
       });
-      watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.player);
+      watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.player, MAC_WORKER_CPU_PERCENT.player);
     }
   } catch (error) {
     if (socketDir) {

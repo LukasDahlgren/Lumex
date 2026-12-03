@@ -1,4 +1,4 @@
-import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB } from "./mac-worker-limits";
+import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
 import { isPlaybackVolume, readPlaybackVolume } from "./playback-volume";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -363,7 +363,7 @@ export class NativePlayerSession extends EventEmitter {
         this.emit("error", err);
         return;
       }
-      watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.player);
+      watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.player, MAC_WORKER_CPU_PERCENT.player);
       this.child = proc;
       this.pid = proc.pid;
       activeSession = this;

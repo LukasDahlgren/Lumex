@@ -1,4 +1,4 @@
-import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB } from "./mac-worker-limits";
+import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { open, rm, type FileHandle } from "node:fs/promises";
@@ -256,7 +256,7 @@ async function remuxAttempt(
       killSignal: "SIGKILL",
     });
 
-    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.remux);
+    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.remux, MAC_WORKER_CPU_PERCENT.remux);
     const pipeAbort = new AbortController();
     const pipeSignal = AbortSignal.any([signal, pipeAbort.signal]);
     let spawnError: Error | undefined;

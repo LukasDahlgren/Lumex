@@ -14,7 +14,7 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 ## Confirmed platform differences
 
 - **Player architecture.** Windows uses external `mpv.exe` in AppContainer; macOS uses the bundled native `LumexPlayerHelper` (`libmpv`) in Seatbelt.
-- **Worker containment.** Windows uses Job Objects (kernel-enforced memory and CPU-rate caps). macOS uses Seatbelt, a parent RSS watchdog (768 MiB / 2 GiB / 4 GiB), and `ulimit` file-size/CPU-time limits for bounded remuxes; RSS is sampled rather than kernel-enforced, and CPU-rate throttling remains unavailable. See [future security upgrades](future-security-upgrades.md#1-macos-worker-memory--cpu-rate-containment).
+- **Worker containment.** Windows uses Job Objects (kernel-enforced memory and CPU-rate caps). macOS uses Seatbelt, a parent RSS and reactive `SIGSTOP`/`SIGCONT` CPU-rate watchdog (768 MiB / 25% probe, 2 GiB / 50% remux, 4 GiB / 75% player), and `ulimit` file-size/CPU-time limits for bounded remuxes; RSS and CPU-rate limits are sampled in userspace rather than kernel-enforced. See [future security upgrades](future-security-upgrades.md#1-macos-worker-memory--cpu-rate-containment).
 - **Playback VFS disk cache default.** Defaults to 10 GiB on Windows and 0 GiB on macOS; both platforms can change and persist the setting in Settings.
 
 ## Remaining optional checks
@@ -24,6 +24,7 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 | macOS HDR display prompt & playback | Windows BT.2020/PQ playback observed previously; Mac HDR display not yet checked. | On an HDR-capable Mac display, verify the Displays settings prompt, cancel/continue flow, HDR output, and subtitle readability. |
 | Packaged DMG install & in-app auto-update | Release assets and updater logic are tested; live published update flow not yet observed end-to-end. | On the next published release, install the arm64 DMG in a fresh Mac account and verify in-app auto-update on both Windows and macOS. |
 | `LUMEX_STRICT_LOCAL_STREAMS=1` | Build and streaming tests pass; manual strict-mode smoke pending on both OSes. | Launch with `LUMEX_STRICT_LOCAL_STREAMS=1` and confirm a small H.264 fixture plays while an unsupported-codec fixture or missing `ffprobe` is blocked before switching sources. |
+| macOS worker CPU-rate throttle | Typecheck, build, and `parsePsCpuTimeMs` unit tests verified on Windows; `SIGSTOP`/`SIGCONT` duty-cycling test is macOS-only. | On macOS arm64 (or `macos-latest` CI), run `node --test --test-name-pattern="macOS" tests/process-isolation.cjs` from `app/` and confirm the CPU-rate throttle test passes. |
 | Streamed MP4 / DLNA edge cases | MKV remux, Deep Clean, and DLNA conversion are verified on both OSes. | Verify streamed MP4 with end-of-file metadata on macOS, DLNA stop-sharing terminating an active conversion worker, and manual picked-movie DLNA scope. |
 
 ## Running native checks locally
