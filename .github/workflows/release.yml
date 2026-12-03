@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.target == 'windows-only') && '[{"os":"windows-latest","platform":"win-x64","artifact":"lumex-win-x64"}]' || (github.event_name == 'workflow_dispatch' && inputs.target == 'macos-only') && '[{"os":"macos-latest","platform":"mac-arm64","artifact":"lumex-mac-arm64"},{"os":"macos-15-intel","platform":"mac-x64","artifact":"lumex-mac-x64"}]' || '[{"os":"windows-latest","platform":"win-x64","artifact":"lumex-win-x64"},{"os":"macos-latest","platform":"mac-arm64","artifact":"lumex-mac-arm64"},{"os":"macos-15-intel","platform":"mac-x64","artifact":"lumex-mac-x64"}]') }}
+        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.target == 'windows-only') && '[{"os":"windows-latest","platform":"win-x64","artifact":"lumex-win-x64"}]' || (github.event_name == 'workflow_dispatch' && inputs.target == 'macos-only') && '[{"os":"macos-latest","platform":"mac-arm64","artifact":"lumex-mac-arm64"}]' || '[{"os":"windows-latest","platform":"win-x64","artifact":"lumex-win-x64"},{"os":"macos-latest","platform":"mac-arm64","artifact":"lumex-mac-arm64"}]') }}
 
     steps:
       - name: Checkout repository
@@ -170,13 +170,6 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: npx electron-builder --mac dmg zip --arm64 --publish never
 
-      - name: Package macOS Intel installers
-        if: matrix.platform == 'mac-x64'
-        working-directory: app
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npx electron-builder --mac dmg zip --x64 --publish never
-
       - name: Upload Windows build artifacts
         if: matrix.platform == 'win-x64'
         uses: actions/upload-artifact@v4
@@ -201,21 +194,6 @@ jobs:
             app/release/Lumex-*-mac-arm64.dmg.blockmap
             app/release/Lumex-*-mac-arm64.zip
             app/release/Lumex-*-mac-arm64.zip.blockmap
-            app/release/latest-mac.yml
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-
-      - name: Upload macOS Intel artifacts
-        if: matrix.platform == 'mac-x64'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: |
-            app/release/Lumex-*-mac-x64.dmg
-            app/release/Lumex-*-mac-x64.dmg.blockmap
-            app/release/Lumex-*-mac-x64.zip
-            app/release/Lumex-*-mac-x64.zip.blockmap
             app/release/latest-mac.yml
           if-no-files-found: error
           compression-level: 0
@@ -250,7 +228,6 @@ jobs:
             --version "$VERSION" \
             --win-dir staging/lumex-win-x64 \
             --mac-arm64-dir staging/lumex-mac-arm64 \
-            --mac-x64-dir staging/lumex-mac-x64 \
             --out-dir staging/release
           cat staging/release/latest.yml
           cat staging/release/latest-mac.yml

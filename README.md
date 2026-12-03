@@ -35,7 +35,7 @@ winget install --id shinchiro.mpv -e
 
 Open a new PowerShell window after installing the tools.
 
-**macOS with Homebrew**
+**macOS (Apple Silicon only) with Homebrew**
 
 ```bash
 brew install git node@22 mpv

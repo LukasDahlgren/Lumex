@@ -48,6 +48,7 @@ app/dist/
 app/release/
 app/assets/
 app/resources-bin/
+/macos/libmpv-prototype/build/
 
 # Python cache & temp files
 __pycache__/

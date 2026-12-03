@@ -16,10 +16,6 @@ export function expectedReleaseAssets(version) {
     `Lumex-${version}-mac-arm64.dmg.blockmap`,
     `Lumex-${version}-mac-arm64.zip`,
     `Lumex-${version}-mac-arm64.zip.blockmap`,
-    `Lumex-${version}-mac-x64.dmg`,
-    `Lumex-${version}-mac-x64.dmg.blockmap`,
-    `Lumex-${version}-mac-x64.zip`,
-    `Lumex-${version}-mac-x64.zip.blockmap`,
     "latest-mac.yml",
   ];
 }
@@ -157,43 +153,6 @@ function verifyManifestAgainstDir(manifest, dir, expectedVersion, label) {
   }
 }
 
-/**
- * Merge macOS arm64 and x64 update manifests into a single latest-mac.yml payload.
- */
-export function mergeMacUpdateManifests(arm64Manifest, x64Manifest, expectedVersion) {
-  if (String(arm64Manifest.version) !== expectedVersion || String(x64Manifest.version) !== expectedVersion) {
-    throw new Error(`Manifest version mismatch for ${expectedVersion}`);
-  }
-
-  const seen = new Set();
-  const zips = [];
-  const others = [];
-  for (const entry of [...x64Manifest.files, ...arm64Manifest.files]) {
-    if (!entry.url || seen.has(entry.url)) continue;
-    seen.add(entry.url);
-    if (entry.url.endsWith(".zip")) zips.push(entry);
-    else others.push(entry);
-  }
-
-  const x64Zip = `Lumex-${expectedVersion}-mac-x64.zip`;
-  const arm64Zip = `Lumex-${expectedVersion}-mac-arm64.zip`;
-  for (const requiredZip of [x64Zip, arm64Zip]) {
-    if (!seen.has(requiredZip)) {
-      throw new Error(`Merged latest-mac.yml is missing required entry ${requiredZip}`);
-    }
-  }
-
-  const primary = zips.find((entry) => entry.url === x64Zip) || zips[0];
-  const dates = [x64Manifest.releaseDate, arm64Manifest.releaseDate].filter(Boolean).sort();
-  return {
-    version: expectedVersion,
-    files: [...zips, ...others],
-    path: primary.url,
-    sha512: primary.sha512,
-    releaseDate: dates[dates.length - 1] || new Date().toISOString(),
-  };
-}
-
 function copyNonEmpty(srcDir, fileNames, outDir) {
   for (const name of fileNames) {
     const src = path.join(srcDir, name);
@@ -204,9 +163,9 @@ function copyNonEmpty(srcDir, fileNames, outDir) {
 }
 
 /**
- * Verify all platform artifacts, merge latest-mac.yml, and stage the final release files.
+ * Verify all platform artifacts, preserve latest-mac.yml, and stage the final release files.
  */
-export function prepareReleaseAssets({ version, winDir, macArm64Dir, macX64Dir, outDir }) {
+export function prepareReleaseAssets({ version, winDir, macArm64Dir, outDir }) {
   fs.mkdirSync(outDir, { recursive: true });
 
   const winAssets = [
@@ -221,26 +180,17 @@ export function prepareReleaseAssets({ version, winDir, macArm64Dir, macX64Dir, 
     `Lumex-${version}-mac-arm64.zip`,
     `Lumex-${version}-mac-arm64.zip.blockmap`,
   ];
-  const macX64Assets = [
-    `Lumex-${version}-mac-x64.dmg`,
-    `Lumex-${version}-mac-x64.dmg.blockmap`,
-    `Lumex-${version}-mac-x64.zip`,
-    `Lumex-${version}-mac-x64.zip.blockmap`,
-  ];
 
   const winManifest = parseUpdateManifest(fs.readFileSync(path.join(winDir, "latest.yml"), "utf8"));
   const arm64Manifest = parseUpdateManifest(fs.readFileSync(path.join(macArm64Dir, "latest-mac.yml"), "utf8"));
-  const x64Manifest = parseUpdateManifest(fs.readFileSync(path.join(macX64Dir, "latest-mac.yml"), "utf8"));
 
   verifyManifestAgainstDir(winManifest, winDir, version, "latest.yml");
   verifyManifestAgainstDir(arm64Manifest, macArm64Dir, version, "arm64 latest-mac.yml");
-  verifyManifestAgainstDir(x64Manifest, macX64Dir, version, "x64 latest-mac.yml");
 
   copyNonEmpty(winDir, winAssets, outDir);
   copyNonEmpty(macArm64Dir, macArm64Assets, outDir);
-  copyNonEmpty(macX64Dir, macX64Assets, outDir);
 
-  const mergedMac = mergeMacUpdateManifests(arm64Manifest, x64Manifest, version);
+  const mergedMac = arm64Manifest;
   const mergedPath = path.join(outDir, "latest-mac.yml");
   fs.writeFileSync(mergedPath, formatUpdateManifest(mergedMac), "utf8");
   verifyManifestAgainstDir(mergedMac, outDir, version, "merged latest-mac.yml");
@@ -294,7 +244,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       version: args.version,
       winDir: args["win-dir"],
       macArm64Dir: args["mac-arm64-dir"],
-      macX64Dir: args["mac-x64-dir"],
       outDir: args["out-dir"],
     });
     console.log(`[release] Prepared and verified ${prepared.length} release assets for v${args.version}.`);

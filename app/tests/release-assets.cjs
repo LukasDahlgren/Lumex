@@ -15,7 +15,7 @@ function writeFixture(dir, name, content) {
   return { url: name, sha512: sha512(buf), size: buf.length };
 }
 
-test("prepareReleaseAssets verifies binaries, merges latest-mac.yml, and rejects missing or tampered files", async (t) => {
+test("prepareReleaseAssets verifies binaries, stages the Apple Silicon latest-mac.yml, and rejects missing or tampered files", async (t) => {
   const {
     expectedReleaseAssets,
     parseUpdateManifest,
@@ -29,9 +29,8 @@ test("prepareReleaseAssets verifies binaries, merges latest-mac.yml, and rejects
 
   const winDir = path.join(root, "win-x64");
   const armDir = path.join(root, "mac-arm64");
-  const x64Dir = path.join(root, "mac-x64");
   const outDir = path.join(root, "release");
-  for (const dir of [winDir, armDir, x64Dir]) fs.mkdirSync(dir, { recursive: true });
+  for (const dir of [winDir, armDir]) fs.mkdirSync(dir, { recursive: true });
 
   const winSetup = writeFixture(winDir, `Lumex-${version}-win-x64-setup.exe`, "win-setup");
   writeFixture(winDir, `Lumex-${version}-win-x64-setup.exe.blockmap`, "win-blockmap");
@@ -67,37 +66,19 @@ test("prepareReleaseAssets verifies binaries, merges latest-mac.yml, and rejects
     "",
   ].join("\n"));
 
-  const x64Zip = writeFixture(x64Dir, `Lumex-${version}-mac-x64.zip`, "x64-zip");
-  const x64Dmg = writeFixture(x64Dir, `Lumex-${version}-mac-x64.dmg`, "x64-dmg");
-  writeFixture(x64Dir, `Lumex-${version}-mac-x64.zip.blockmap`, "x64-zip-bm");
-  writeFixture(x64Dir, `Lumex-${version}-mac-x64.dmg.blockmap`, "x64-dmg-bm");
-  fs.writeFileSync(path.join(x64Dir, "latest-mac.yml"), [
-    `version: ${version}`,
-    "files:",
-    `  - url: ${x64Zip.url}`,
-    `    sha512: ${x64Zip.sha512}`,
-    `    size: ${x64Zip.size}`,
-    `  - url: ${x64Dmg.url}`,
-    `    sha512: ${x64Dmg.sha512}`,
-    `    size: ${x64Dmg.size}`,
-    `path: ${x64Zip.url}`,
-    `sha512: ${x64Zip.sha512}`,
-    "releaseDate: '2026-12-02T10:02:00.000Z'",
-    "",
-  ].join("\n"));
-
-  const prepared = prepareReleaseAssets({ version, winDir, macArm64Dir: armDir, macX64Dir: x64Dir, outDir });
-  assert.equal(prepared.length, 13);
+  const prepared = prepareReleaseAssets({ version, winDir, macArm64Dir: armDir, outDir });
+  assert.equal(prepared.length, 9);
   assert.deepEqual(prepared, expectedReleaseAssets(version));
   verifyUploadedAssetNames(prepared, version);
+  assert.ok(prepared.every((name) => !name.includes("mac-x64")));
 
   const mergedMac = parseUpdateManifest(fs.readFileSync(path.join(outDir, "latest-mac.yml"), "utf8"));
   assert.equal(mergedMac.version, version);
-  assert.equal(mergedMac.path, x64Zip.url);
-  assert.equal(mergedMac.releaseDate, "2026-12-02T10:02:00.000Z");
+  assert.equal(mergedMac.path, armZip.url);
+  assert.equal(mergedMac.releaseDate, "2026-12-02T10:01:00.000Z");
   assert.deepEqual(
     mergedMac.files.map((entry) => entry.url),
-    [x64Zip.url, armZip.url, x64Dmg.url, armDmg.url],
+    [armZip.url, armDmg.url],
   );
 
   assert.throws(
@@ -105,9 +86,21 @@ test("prepareReleaseAssets verifies binaries, merges latest-mac.yml, and rejects
     /missing expected assets: latest-mac\.yml/,
   );
 
-  fs.writeFileSync(path.join(x64Dir, x64Zip.url), "tampered");
+  fs.writeFileSync(path.join(armDir, armZip.url), "tampered");
   assert.throws(
-    () => prepareReleaseAssets({ version, winDir, macArm64Dir: armDir, macX64Dir: x64Dir, outDir }),
+    () => prepareReleaseAssets({ version, winDir, macArm64Dir: armDir, outDir }),
     /size mismatch|sha512 mismatch/,
   );
+});
+
+test("macOS packaging rejects Intel targets and verifies the native arm64 helper", async () => {
+  const verifyNativePlayer = require("../scripts/verify-native-player.cjs");
+  await assert.rejects(verifyNativePlayer({ electronPlatformName: "darwin", arch: 1 }), /Apple Silicon/);
+  await assert.rejects(verifyNativePlayer({ electronPlatformName: "darwin", arch: 4 }), /Apple Silicon/);
+  if (process.platform === "darwin" && process.arch === "arm64") {
+    await verifyNativePlayer({
+      electronPlatformName: "darwin", arch: 3,
+      packager: { projectDir: path.resolve(__dirname, "..") },
+    });
+  }
 });

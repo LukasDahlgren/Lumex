@@ -12,6 +12,11 @@ if (process.platform !== "darwin") {
   process.exit(1);
 }
 
+if (process.arch !== "arm64") {
+  console.error("macOS builds support Apple Silicon (arm64) only. Use native arm64 Node.js.");
+  process.exit(1);
+}
+
 const args = new Set(process.argv.slice(2));
 const noLaunch = args.has("--no-launch");
 // Keep accepting the legacy flag. The emitting build already checks types.

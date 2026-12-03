@@ -29,7 +29,7 @@ Run these commands from `app/`. Packaging cleans the previous build output in `a
 | `npm run pack` | Unpacked app for the build platform |
 | `npm run dist:win` | Windows x64 installer and portable executable |
 | `npm run dist:store` | Windows x64 Microsoft Store MSIX under `app/release/store/` |
-| `npm run dist:mac` | macOS Apple silicon and Intel DMG and ZIP bundles |
+| `npm run dist:mac` | macOS Apple Silicon (arm64) DMG and ZIP bundles |
 
 The release command `npm run ship -- patch` builds the app, bumps the version, commits release files, tags the commit, and pushes to GitHub. The [release workflow](../.github/workflows/release.yml) publishes the Windows and macOS assets. Verify the downloads and update feeds on the release after the workflow finishes.
 
@@ -76,7 +76,7 @@ You can also pass `--trace-playback` when launching a development instance. Keep
 
 macOS Electron launches now use the native libmpv window in Lumex's main process. The library and video share the same application identity and Dock icon. The existing Lua controls, resume history, JSON IPC observation, local/HTTP playback and playback card are reused. Windows and Linux retain their external-player route.
 
-`npm run build` compiles the Node-API host and bundles its non-system libraries into unpacked `assets/mac-native/`; normal launches need neither Homebrew nor the mpv executable. Building requires Apple command-line tools, Node-API headers and libmpv headers/libraries (`MPV_PREFIX` and `NODE_INCLUDE_DIR` can override discovery). macOS packaging checks that the native module matches the requested architecture; build x64 releases with x64 dependencies on an appropriate machine.
+`npm run build` compiles the Node-API host and bundles its non-system libraries into unpacked `assets/mac-native/`; normal launches need neither Homebrew nor the mpv executable. Building requires Apple command-line tools, Node-API headers and libmpv headers/libraries (`MPV_PREFIX` and `NODE_INCLUDE_DIR` can override discovery). macOS packaging checks that the native module matches the requested architecture; Intel macOS builds are unsupported. Use native arm64 Node.js and dependencies on Apple Silicon.
 
 Run `npm run test:mac-player` to exercise the real native host inside an isolated Electron process using the reusable local fixture. It checks rendered pixels, resume, pause, seek, restoring paused playback, local-to-HTTP core reuse, stale session IDs, progress persistence and closing playback without closing the library. It does not restart installed apps or scan Drive. Run `npm run test:player` and `npm run test:stream` for the surrounding regression coverage.
 
