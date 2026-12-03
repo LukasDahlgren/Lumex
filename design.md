@@ -76,3 +76,17 @@ Native audio/subtitle choices lead with the language, then recognized role flags
 In the native subtitle picker, Off stays first, followed by container-default tracks, then the remaining tracks in source order. Ordering does not change the selected subtitle.
 
 Pressing `Shift+I` toggles a non-interactive two-column playback inspector card anchored below the top-right volume pill. An `info.circle` trigger sits to the right of the Subtitles button in the same glass pill and opens the inspector as a transient native popover with the same circular glass highlight and opening animation as Audio and Subtitles. It uses a dark-tinted clear native glass surface (or HUD visual-effect material on older macOS) with tabular numerals for live video, HDR/output, audio, streaming, and playback-health stats, and the `Shift+I` overlay remains visible independently of the auto-hiding transport HUD.
+
+## Native Windows playback controls
+
+New player windows open in borderless fullscreen over the open library. The player window stays out of the Windows taskbar and Alt+Tab. Selecting Lumex from the taskbar or tray brings the current movie forward. Clicking directly in the library gives the library focus.
+
+The first exit from fullscreen restores a 1920 × 1200 window centered in the display's usable area. On smaller displays, the window scales down proportionally to fit. Later fullscreen toggles preserve the user's window size and position.
+
+While a movie opens, the player shows a black canvas with a small centered loading indicator until playback starts. The indicator stays still if Windows animations are off.
+
+The transport and cursor hide after 1.5 seconds of inactivity. Pointer or keyboard activity wakes them. The transport stays up during buffering after playback has started, an active scrub, or a hover that began with pointer activity. The cursor hides only over the active player, and the inspector has its own visibility.
+
+`Shift+I` toggles a dark, two-column inspector above the video with live video, HDR/output, audio, player buffer, and playback-health values. The card stays above the transport, leaves focus with playback, and uses an em dash for unavailable values. Escape closes the inspector first, then exits fullscreen.
+
+Space toggles pause and F or F11 toggles fullscreen from the video or a focused control. Left and Right seek five seconds and Up and Down seek one minute. With the seek bar focused, Left and Right keep their half-second adjustment. Tab moves focus through the native controls.

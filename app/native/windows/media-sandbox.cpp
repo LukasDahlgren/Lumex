@@ -170,7 +170,8 @@ int wmain(int argc, wchar_t** argv) {
         return protectPath(argv[3], identity, L"", type == L"directory")
             ? 0 : failure(L"protect private path");
     }
-    const bool player = argc > 1 && std::wstring(argv[1]) == L"--player-stream";
+    const bool nativePlayer = argc > 1 && std::wstring(argv[1]) == L"--native-player-stream";
+    const bool player = nativePlayer || (argc > 1 && std::wstring(argv[1]) == L"--player-stream");
     const bool remux = argc > 1 && std::wstring(argv[1]) == L"--remux";
     const int first = player ? 4 : remux ? 2 : 1;
     if (argc < first + 3) return failure(L"arguments", ERROR_INVALID_PARAMETER);
@@ -219,10 +220,15 @@ int wmain(int argc, wchar_t** argv) {
     if (!protectPath(executable, identity, container, false)) return failure(L"protect executable");
     const std::wstring plugin = workspace + L"\\LumexMpvStream.dll";
     const std::wstring controls = workspace + L"\\lumex-controls.lua";
-    const bool hasControls = player && *argv[3];
+    const bool hasControls = player && !nativePlayer && *argv[3];
     if (player) {
         if (!CopyFileW(argv[2], plugin.c_str(), TRUE) || !protectPath(plugin, identity, container, false))
             return failure(L"stage mpv stream plugin");
+        if (nativePlayer) {
+            const std::wstring libmpv = workspace + L"\\libmpv-2.dll";
+            if (!CopyFileW(argv[3], libmpv.c_str(), TRUE) || !protectPath(libmpv, identity, container, false))
+                return failure(L"stage libmpv runtime");
+        }
         if (hasControls &&
             (!CopyFileW(argv[3], controls.c_str(), TRUE) || !protectPath(controls, identity, container, false)))
             return failure(L"stage mpv controls");
@@ -313,12 +319,13 @@ int wmain(int argc, wchar_t** argv) {
 
     std::wstring commandLine = quote(executable);
     if (player) {
+        if (nativePlayer) commandLine += L" --sandbox";
         commandLine += L" --input-ipc-client=handle://" +
             std::to_wstring(reinterpret_cast<UINT_PTR>(handles[3]));
         const auto endpoint = std::to_wstring(reinterpret_cast<UINT_PTR>(handles[4]));
         if (!SetEnvironmentVariableW(L"LUMEX_MEDIA_PIPE_HANDLE", endpoint.c_str()))
             return failure(L"publish media handle");
-        commandLine += L" " + quote(L"--script=" + plugin);
+        commandLine += L" " + quote((nativePlayer ? L"--scripts=" : L"--script=") + plugin);
         if (hasControls) commandLine += L" " + quote(L"--script=" + controls);
     }
     for (int i = first + 3; i < argc; ++i) commandLine += L" " + quote(argv[i]);

@@ -84,6 +84,7 @@ import {
 import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback } from "./player";
 import { getResumePosition } from "./resume-position";
 import { usesNativeMacPlayer } from "./native-mac-player";
+import { nativeWindowsPlayer } from "./windows-player";
 import { prepareHdrPlayback } from "./hdr";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, resetMovieProgress, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
 import type { Preferences } from "../shared/types";
@@ -370,7 +371,7 @@ export function registerIpcHandlers(
       remote: REMOTE,
       driveRemote: DRIVE_REMOTE,
       rcloneBin: bins.rclone,
-      mpvBin: bins.mpv,
+      mpvBin: nativeWindowsPlayer()?.executable ?? bins.mpv,
       ffprobeBin: bins.ffprobe,
       hasTmdbKey: Boolean(TMDB_API_KEY),
     };
@@ -432,7 +433,7 @@ export function registerIpcHandlers(
       remote: REMOTE,
       streamBase: port ? `http://127.0.0.1:${port}` : "",
       streamRunning: isStreamServerRunning(),
-      hasMpv: bins.mpv !== null,
+      hasMpv: Boolean(nativeWindowsPlayer() || bins.mpv),
       hasFfprobe: bins.ffprobe !== null,
       hasRclone: bins.rclone !== null,
       pendingProbes: getPendingProbeCount(),
@@ -524,7 +525,7 @@ export function registerIpcHandlers(
 
 
       const bins = getResolvedBins();
-      if (!bins.mpv && !usesNativeMacPlayer()) {
+      if (!bins.mpv && !usesNativeMacPlayer() && !nativeWindowsPlayer()) {
         return {
           ok: false,
           error: "mpv was not found. Install mpv or place mpv.exe in the repo root.",

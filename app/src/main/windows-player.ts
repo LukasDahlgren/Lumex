@@ -11,7 +11,15 @@ export function usesWindowsPlayerSandbox(): boolean {
   return process.platform === "win32";
 }
 
-export function launchWindowsPlayer(bin: string, args: string[], controls: string) {
+export function nativeWindowsPlayer() {
+  if (!usesWindowsPlayerSandbox() || process.env.LUMEX_NATIVE_WINDOWS_PLAYER !== "1" || process.resourcesPath && path.basename(path.resolve(__dirname, "../..")) === "app.asar") return null;
+  return {
+    executable: path.resolve(__dirname, "../../release-native/LumexPlayerPrototype.exe"),
+    library: path.resolve(__dirname, "../../resources-libmpv/libmpv-2.dll"),
+  };
+}
+
+export function launchWindowsPlayer(bin: string, args: string[], controls: string, nativeLibrary?: string) {
   const plugin = windowsMediaBinaryPath("LumexMpvStream.dll");
   if (!fs.existsSync(plugin) || !fs.existsSync(windowsSandboxLauncherPath())) {
     throw new Error("The Windows player sandbox is missing. Build or reinstall Lumex.");
@@ -68,7 +76,10 @@ export function launchWindowsPlayer(bin: string, args: string[], controls: strin
   };
   let proc: ChildProcess;
   try {
-    proc = spawn(sandbox.command, ["--player-stream", plugin, controls, ...sandboxedArgs], {
+    proc = spawn(sandbox.command, [
+      nativeLibrary ? "--native-player-stream" : "--player-stream",
+      plugin, nativeLibrary ?? controls, ...sandboxedArgs,
+    ], {
       stdio: ["ignore", "pipe", "pipe", "overlapped", "pipe"],
       env: sandbox.env,
       windowsHide: true,
@@ -112,7 +123,7 @@ export function launchWindowsPlayer(bin: string, args: string[], controls: strin
     };
     const failed = () => finished(new Error("Could not start the Windows player sandbox"));
     const exited = (code: number | null) =>
-      finished(new Error(`The Windows player sandbox exited during startup (${code ?? "terminated"})${failureText() ? `: ${failureText().slice(0, 240)}` : ""}. Use a current standalone mpv.exe.`));
+      finished(new Error(`The Windows player sandbox exited during startup (${code ?? "terminated"})${failureText() ? `: ${failureText().slice(0, 240)}` : ""}.${nativeLibrary ? "" : " Use a current standalone mpv.exe."}`));
     const received = (chunk: string) => {
       response += chunk;
       if (response.length > 32) { failed(); return; }
@@ -128,5 +139,5 @@ export function launchWindowsPlayer(bin: string, args: string[], controls: strin
   });
   const ready = Promise.all([launcherReady, broker.ready]);
   void ready.catch(() => {});
-  return { proc, ipc, broker, ready, setSprite, get pid() { return pid; } };
+  return { proc, ipc, broker, ready, setSprite, native: Boolean(nativeLibrary), get pid() { return pid; } };
 }

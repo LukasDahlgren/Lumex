@@ -260,6 +260,10 @@ int openStream(void*, char* uri, StreamCallbacks* callbacks) {
 template<typename Function>
 Function findApi(const char* name) {
     auto address = GetProcAddress(GetModuleHandleW(nullptr), name);
+    if (!address) {
+        if (const auto libmpv = GetModuleHandleW(L"libmpv-2.dll"))
+            address = GetProcAddress(libmpv, name);
+    }
     static_assert(sizeof(address) == sizeof(Function));
     Function function;
     std::memcpy(&function, &address, sizeof(function));
@@ -277,7 +281,9 @@ extern "C" __declspec(dllexport) int mpv_open_cplugin(MpvHandle* mpv) {
     if (GetFileType(endpoint) != FILE_TYPE_PIPE) return -1;
     const auto addStream = findApi<AddStream>("mpv_stream_cb_add_ro");
     const auto wait = findApi<WaitEvent>("mpv_wait_event");
-    const auto observe = findApi<ObserveProperty>("mpv_observe_property");
+    // The native helper owns its window and does not use the external mpv hook.
+    const bool nativePlayer = GetModuleHandleW(L"libmpv-2.dll") != nullptr;
+    const auto observe = nativePlayer ? nullptr : findApi<ObserveProperty>("mpv_observe_property");
     const auto setProperty = GetEnvironmentVariableW(L"LUMEX_GPU_OVERLAY", nullptr, 0)
         ? findApi<SetProperty>("mpv_set_property") : nullptr;
     HMODULE pin = nullptr;

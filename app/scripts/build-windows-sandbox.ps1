@@ -1,10 +1,9 @@
-param([switch]$WithTest)
+param([switch]$WithTest, [switch]$PlayerPrototype)
 
 $ErrorActionPreference = 'Stop'
 $appRoot = Split-Path -Parent $PSScriptRoot
 $resources = Join-Path $appRoot 'resources-bin'
 $output = Join-Path $resources 'LumexMediaSandbox.exe'
-New-Item -ItemType Directory -Force -Path $resources | Out-Null
 
 $compiler = Get-Command g++.exe -CommandType Application -All -ErrorAction SilentlyContinue |
     Where-Object { $_.Source -match '\\ucrt64\\bin\\' } |
@@ -52,10 +51,21 @@ function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [sw
     if ($LASTEXITCODE -ne 0) { throw "Windows native compilation failed ($LASTEXITCODE)." }
 }
 
+New-Item -ItemType Directory -Force -Path $resources | Out-Null
 Build-NativeExecutable (Join-Path $appRoot 'native/windows/media-sandbox.cpp') $output @('userenv', 'advapi32')
 Build-NativeExecutable (Join-Path $appRoot 'native/windows/mpv-stream.cpp') (Join-Path $resources 'LumexMpvStream.dll') @('shell32', 'user32') -Dll
 if ((& $output --version) -ne 'Lumex media sandbox 1' -or $LASTEXITCODE -ne 0) {
     throw 'Windows media sandbox verification failed.'
+}
+if ($PlayerPrototype) {
+    $runtime = Join-Path $appRoot 'resources-libmpv'
+    if (-not (Test-Path -LiteralPath (Join-Path $runtime 'libmpv-2.dll')) -or
+        -not (Test-Path -LiteralPath (Join-Path $runtime 'include/mpv/client.h'))) {
+        throw 'Extract an x64 Windows mpv development archive to app/resources-libmpv (libmpv-2.dll and include/mpv/client.h).'
+    }
+    $prototypeDir = Join-Path $appRoot 'release-native'
+    New-Item -ItemType Directory -Force -Path $prototypeDir | Out-Null
+    Build-NativeExecutable (Join-Path $appRoot 'native/windows/player-prototype.cpp') (Join-Path $prototypeDir 'LumexPlayerPrototype.exe') @('user32', 'gdi32', 'comctl32', 'dwmapi')
 }
 if ($WithTest) {
     $testDir = Join-Path $appRoot 'release-native'

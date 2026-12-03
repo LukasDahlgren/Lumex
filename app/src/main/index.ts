@@ -32,6 +32,7 @@ import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayTooltip } from "./tray";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
 import { protectWindowsStartupPaths } from "./windows-private-paths";
+import { nativeWindowsPlayer } from "./windows-player";
 
 interface WindowState {
   x?: number;
@@ -184,6 +185,7 @@ function showMainWindow(): void {
 function hideMainWindowForPlayback(): void {
   // Keep the library out of the accessory player's menu-bar activation path on macOS.
   if ((process.platform !== "win32" && process.platform !== "darwin") || isQuitting) return;
+  if (process.platform === "win32" && nativeWindowsPlayer()) return;
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
   hiddenForPlayback = true;
   mainWindow.hide();
@@ -529,6 +531,19 @@ function trackTitlebarHover(win: BrowserWindow): void {
   win.webContents.on("did-finish-load", () => updateHover(true));
 }
 
+function trackNativeWindowsPlayerActivation(win: BrowserWindow): void {
+  const WM_ACTIVATE = 0x0006;
+  const WA_ACTIVE = 1;
+  win.hookWindowMessage(WM_ACTIVATE, (wParam) => {
+    // Shell activation uses WA_ACTIVE. Clicking directly in the library uses WA_CLICKACTIVE.
+    if (wParam.readUInt16LE(0) !== WA_ACTIVE) return;
+    setImmediate(() => {
+      if (isQuitting || win.isDestroyed() || win.isMinimized() || !win.isFocused()) return;
+      void restoreActivePlayerWindows();
+    });
+  });
+}
+
 function createMainWindow(initialHtml?: string): BrowserWindow {
   const state = loadWindowState();
   const isMac = process.platform === "darwin";
@@ -586,6 +601,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
 
   if (isWin) {
     trackTitlebarHover(win);
+    if (nativeWindowsPlayer()) trackNativeWindowsPlayerActivation(win);
     const setOverlaySymbolColor = (symbolColor: string): void => {
       if (win.isDestroyed()) return;
       try {

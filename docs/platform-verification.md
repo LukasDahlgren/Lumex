@@ -13,7 +13,7 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 
 ## Confirmed platform differences
 
-- **Player architecture.** Windows uses external `mpv.exe` in AppContainer; macOS uses the bundled native `LumexPlayerHelper` (`libmpv`) in Seatbelt.
+- **Player architecture.** Windows ships with external `mpv.exe` in AppContainer and has an opt-in Win32 development player using `libmpv` in the same AppContainer. macOS uses the bundled native `LumexPlayerHelper` (`libmpv`) in Seatbelt.
 - **Worker containment.** Windows uses Job Objects (kernel-enforced memory and CPU-rate caps). macOS uses Seatbelt, a parent RSS and reactive `SIGSTOP`/`SIGCONT` CPU-rate watchdog (768 MiB / 25% probe, 2 GiB / 50% remux, 4 GiB / 75% player), and `ulimit` file-size/CPU-time limits for bounded remuxes; RSS and CPU-rate limits are sampled in userspace rather than kernel-enforced. See [future security upgrades](future-security-upgrades.md#1-macos-worker-memory--cpu-rate-containment).
 - **Playback VFS disk cache default.** Defaults to 10 GiB on Windows and 0 GiB on macOS; both platforms can change and persist the setting in Settings.
 
@@ -28,6 +28,28 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 | GPU-composited player overlay (`player-overlay.ts`) | Verified on macOS arm64 (`build`, `test:mac-player`, `test:player`, `hdr-playback`, `native-mac-session`, `ipc-renderer-security`). | On Windows 11 x64 with HDR enabled, play a local HDR fixture in `mpv.exe` (AppContainer) and verify: (1) DWM composites the transparent Electron overlay cleanly above HDR borderless fullscreen without SDR clipping or exclusive-FS flicker, (2) click-through and hover/scrub/popover/Shift+I stats work without stealing AppContainer isolation, and (3) `LUMEX_LEGACY_OSD=1` cleanly falls back to the Lua ASS OSD. |
 | Windows in-video window controls and overlay bounds | Windows 11 x64 at 150% scaling passed with a local SDR fixture through AppContainer mpv. Verified title-bar-free playback, fullscreen exit and reentry, overlay alignment on resize, and the minimize, maximize, restore, and close actions. | On macOS arm64, play a local fixture and exit and reenter borderless fullscreen. Verify the native traffic lights in windowed mode and that the playback controls follow the video. |
 | `mpv` on-disk sliding demuxer cache (`--cache-on-disk=yes`) | Verified on macOS arm64 (`npm run build`, `node tests/player-launch.cjs`). | On Windows 11 x64, play a video in sandboxed `mpv.exe` (AppContainer) and confirm playback buffers cleanly into the sandbox `tmp` directory (`--demuxer-readahead-secs=120`, `1GiB` forward / `512MiB` back) and removes the cache file on exit. |
+
+## Windows player prototype
+
+From `app/`, run `npm run dev:win-player` with the x64 Windows mpv development runtime in `resources-libmpv/` (`libmpv-2.dll` and `include/mpv/client.h`). This builds and opens Lumex with the native player for the normal **Play** action on local and Drive movies. It uses the existing AppContainer and read-only media broker. Use `npm run dev` for the external mpv player. The native controls cover playback, seeking and fullscreen.
+
+Windows 11 x64 at 150% scaling passed sandboxed play, pause, seek while paused, resume, tab order, fullscreen and restore. Desktop captures verified visible SDR fixture pixels at 960×600 windowed, 3840×2160 fullscreen, and 960×600 after restoring. The playback integration test passed local-to-HTTP-to-local switching in one AppContainer process, a nonzero HTTP range seek, revocation of the previous source, and shutdown. It passed with both player variants. Live Drive playback and HDR output for the native helper remain unverified.
+
+macOS counterpart check pending. On macOS arm64, play the same local fixture in the native helper, pause and seek, and verify that the video remains visible entering and exiting borderless fullscreen.
+
+Seek precision follow-up. On Windows 11 x64 at 150% scaling, verified that a track click moved to the selected point, the thumb followed a drag and kept its release position, the right arrow advanced 0.5 seconds, and playback resumed from the selected position. On macOS arm64, check a track click and a short thumb drag while paused with the same fixture, then resume playback from the selected timestamp. Switch to a second local movie and confirm the macOS helper reuses its window and updates the controls.
+
+Keyboard and inspector follow-up. On Windows 11 x64 at 150% scaling, tested Space and F with the Fullscreen or Play button focused, all four arrows for seeking, and Shift+I toggle over a sandboxed synthetic fixture. Also sent input directly to the embedded mpv window to check the video path and inspected the rendered SDR overlay for live values. On macOS arm64, verify F, Space, arrows, and Shift+I from the existing AppKit player with the local fixture.
+
+Fullscreen launch and taskbar follow-up. On Windows 11 x64 at 150% scaling, verified video pixels on the first fullscreen presentation without a click, F restoring windowed mode and re-entering fullscreen, taskbar-excluded window style in both modes, and the same PID activation call used when Lumex brings the movie forward. On macOS arm64, play the local fixture and confirm startup is fullscreen and the helper has no separate Dock icon.
+
+Controls and cursor autohide follow-up. On Windows 11 x64 at 150% scaling, verified the 1.5-second idle hide with the sandboxed fixture, a stationary pointer over the transport at startup, hover and drag retention, keyboard and pointer wake, the inspector remaining open, and cursor restoration when leaving the window. Verified the hide in fullscreen and windowed mode. On macOS arm64, play the same local fixture and check the existing idle fade, pointer wake, and cursor restoration when switching away.
+
+Library and taskbar follow-up. On Windows 11 x64, verified the library stays shown and unminimized through a fullscreen fixture launch, and a real Windows taskbar click foregrounds the existing player. Automated window lifecycle checks cover direct library clicks and the existing external-player and macOS hide/restore paths. On macOS arm64, play the local fixture and confirm that the library hides during playback, a Dock click activates the movie, and closing the player restores the library.
+
+Loading screen follow-up. On Windows 11 x64 at 150% scaling, delayed a local HTTP fixture in AppContainer playback and verified black desktop pixels outside the spinner, animation at the center, and video visible after the loading screen dismissed. Passed for both the initial fullscreen launch and a second movie in the same window. On macOS arm64, start and switch the local fixture to check that the existing loading spinner clears when playback begins.
+
+Windowed placement follow-up. On Windows 11 x64, verified fullscreen launch on a 3840 × 2160 display at 150% scaling, a 1920 × 1200 window centered in the work area after pressing F, and preservation of a manually changed size and position across another fullscreen round trip. A smaller work area still needs a desktop check. On macOS arm64, play the local fixture and check that exiting and re-entering fullscreen preserves the existing AppKit window placement.
 
 ## Running native checks locally
 

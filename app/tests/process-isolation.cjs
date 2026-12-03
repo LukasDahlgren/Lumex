@@ -32,9 +32,10 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
   timeout: 25_000,
 }, async (t) => {
   const tool = process.env.LUMEX_TEST_MPV || path.join(appRoot, "resources-bin", "mpv.exe");
-  if (!fs.existsSync(tool)) return t.skip("Requires a standard Windows mpv build");
-  t.diagnostic(`mpv: ${fs.realpathSync(tool)}`);
   const windowsPlayer = require(path.join(dist, "main/windows-player.js"));
+  const native = windowsPlayer.nativeWindowsPlayer();
+  if (!native && !fs.existsSync(tool)) return t.skip("Requires a standard Windows mpv build");
+  t.diagnostic(`mpv: ${fs.realpathSync(native?.executable ?? tool)}`);
   const fixture = path.join(appRoot, "fixtures", "development-60s.mp4");
   const size = fs.statSync(fixture).size;
   const launches = [];
@@ -46,11 +47,11 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
   const mocks = {
     "./windows-player": {
       ...windowsPlayer,
-      launchWindowsPlayer(bin, args, controls) {
+      launchWindowsPlayer(bin, args, controls, nativeLibrary) {
         playerArgs = args;
         // Apply test options last so production read-ahead cannot buffer the seek target.
         const session = windowsPlayer.launchWindowsPlayer(bin,
-          [...args, "--vo=null", "--ao=null", "--cache=no", "--demuxer-max-back-bytes=0", "--demuxer-readahead-secs=0", "--stream-buffer-size=64KiB"], controls);
+          [...args, ...(nativeLibrary ? [] : ["--vo=null"]), "--ao=null", "--cache=no", "--demuxer-max-back-bytes=0", "--demuxer-readahead-secs=0", "--stream-buffer-size=64KiB"], controls, nativeLibrary);
         launches.push(session);
         return session;
       },
@@ -96,7 +97,12 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
   assert.equal(local.ok, true, local.error);
   assert.ok(local.pid > 0);
   assert.notEqual(local.pid, launches[0].proc.pid);
+  assert.equal(launches[0].native, Boolean(native));
   await until(() => player.getActivePlayback()[0]?.controllable, "Local source did not load");
+  if (native) {
+    await until(async () => (await launches[0].ipc.command(["get_property", "current-vo"])).data === "gpu-next",
+      "The native player did not initialize GPU video output");
+  }
   assert.deepEqual(ranges, []);
   assert.ok(!playerArgs.includes(fixture));
   const remote = await player.launchPlayer(url, "remote.mp4", "Remote");
