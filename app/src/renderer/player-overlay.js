@@ -3,12 +3,10 @@
   if (!api) return;
 
   const $ = (id) => document.getElementById(id);
-
-  const dragRegion = $("dragRegion");
-  const winCaptions = $("winCaptions");
-  const winMinBtn = $("winMinBtn");
-  const winMaxBtn = $("winMaxBtn");
-  const winCloseBtn = $("winCloseBtn");
+  const windowControls = $("windowControls");
+  const maximizeWindow = $("maximizeWindow");
+  const maximizeIcon = $("maximizeIcon");
+  const restoreIcon = $("restoreIcon");
 
   const bufferingPill = $("bufferingPill");
   const bufferingText = $("bufferingText");
@@ -99,9 +97,6 @@
   let statsTimer = null;
   let scrubbing = false;
   let scrubFraction = 0;
-  let draggingWindow = false;
-  let dragLastX = 0;
-  let dragLastY = 0;
   let spriteUrl = null;
   let spriteFetchStarted = false;
   let lastAudioTracksKey = "";
@@ -128,13 +123,13 @@
   }
 
   function isPointInteractive(clientX, clientY) {
-    if (scrubbing || draggingWindow || openPopover) return true;
+    if (scrubbing || openPopover) return true;
     const el = document.elementFromPoint(clientX, clientY);
     if (!el) return false;
     const hit = el.closest("[data-interactive='true']");
     if (!hit) return false;
     if (hit.hidden) return false;
-    if (!controlsVisible && hit !== statsCard && !statsCard.contains(hit)) return false;
+    if (!controlsVisible && hit !== statsCard && !statsCard.contains(hit) && !windowControls.contains(hit)) return false;
     return true;
   }
 
@@ -147,10 +142,10 @@
 
   function scheduleHide() {
     clearHideTimer();
-    if (hoveringUi || openPopover || scrubbing || draggingWindow) return;
+    if (hoveringUi || openPopover || scrubbing) return;
     hideTimer = setTimeout(() => {
       hideTimer = null;
-      if (hoveringUi || openPopover || scrubbing || draggingWindow) return;
+      if (hoveringUi || openPopover || scrubbing) return;
       setControlsVisible(false);
     }, HIDE_DELAY_MS);
   }
@@ -346,11 +341,12 @@
     document.body.classList.toggle("platform-darwin", state.platform === "darwin");
     document.body.classList.toggle("platform-win32", state.platform === "win32");
     document.body.classList.toggle("is-fullscreen", Boolean(state.fullscreen));
-    const winWindowed = state.platform === "win32" && !state.fullscreen;
-    winCaptions.hidden = !winWindowed;
-    if (winWindowed) dragRegion.dataset.interactive = "true";
-    else delete dragRegion.dataset.interactive;
-
+    windowControls.hidden = state.platform !== "win32" || state.fullscreen;
+    if (!windowControls.hidden) {
+      maximizeWindow.setAttribute("aria-label", state.maximized ? "Restore window" : "Maximize");
+      maximizeIcon.toggleAttribute("hidden", Boolean(state.maximized));
+      restoreIcon.toggleAttribute("hidden", !state.maximized);
+    }
     const isPaused = Boolean(state.paused);
     centerPlayIcon.toggleAttribute("hidden", !isPaused);
     centerPauseIcon.toggleAttribute("hidden", isPaused);
@@ -520,20 +516,6 @@
 
   // Pointer tracking & click-through
   document.addEventListener("mousemove", (e) => {
-    if (draggingWindow) {
-      if ((e.buttons & 1) === 0) {
-        draggingWindow = false;
-        scheduleHide();
-        setInteractive(isPointInteractive(e.clientX, e.clientY));
-        return;
-      }
-      const dx = e.screenX - dragLastX;
-      const dy = e.screenY - dragLastY;
-      dragLastX = e.screenX;
-      dragLastY = e.screenY;
-      if (dx !== 0 || dy !== 0) api.dragWindow(dx, dy);
-      return;
-    }
     if (scrubbing) {
       if ((e.buttons & 1) === 0) {
         scrubbing = false;
@@ -566,7 +548,6 @@
 
   window.addEventListener("blur", () => {
     hoveringUi = false;
-    if (draggingWindow) draggingWindow = false;
     if (scrubbing) {
       scrubbing = false;
       scrubber.classList.remove("is-dragging");
@@ -576,17 +557,13 @@
 
   document.addEventListener("mouseleave", () => {
     hoveringUi = false;
-    if (!scrubbing && !draggingWindow && !openPopover) {
+    if (!scrubbing && !openPopover) {
       setInteractive(false);
       scheduleHide();
     }
   });
 
   document.addEventListener("mouseup", () => {
-    if (draggingWindow) {
-      draggingWindow = false;
-      scheduleHide();
-    }
     if (scrubbing) {
       scrubbing = false;
       scrubber.classList.remove("is-dragging");
@@ -604,25 +581,11 @@
     }
   });
 
-  // Top drag region (Windows windowed mode only) & Windows captions
-  dragRegion.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || state.fullscreen || state.platform !== "win32") return;
-    draggingWindow = true;
-    dragLastX = e.screenX;
-    dragLastY = e.screenY;
-    setInteractive(true);
-    clearHideTimer();
-  });
-
-  dragRegion.addEventListener("dblclick", () => {
-    sendCommand({ type: "toggle-fullscreen" });
-  });
-
-  winMinBtn.addEventListener("click", () => sendCommand({ type: "minimize" }));
-  winMaxBtn.addEventListener("click", () => sendCommand({ type: "maximize" }));
-  winCloseBtn.addEventListener("click", () => sendCommand({ type: "close" }));
-
   // Transport buttons
+  $("minimizeWindow").addEventListener("click", () => sendCommand({ type: "minimize" }));
+  maximizeWindow.addEventListener("click", () => sendCommand({ type: "maximize" }));
+  $("closeWindow").addEventListener("click", () => sendCommand({ type: "close" }));
+
   back10Btn.addEventListener("click", () => sendCommand({ type: "seek-relative", deltaSec: -10 }));
   fwd10Btn.addEventListener("click", () => sendCommand({ type: "seek-relative", deltaSec: 10 }));
   centerPlayBtn.addEventListener("click", () => sendCommand({ type: "toggle-pause" }));

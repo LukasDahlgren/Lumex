@@ -38,6 +38,7 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 - The main container is centered with 20px horizontal padding, a 960px normal maximum width, and a 1440px grid maximum width. Adapt columns and control groups to available space using the existing responsive rules.
 - Keep the header small and integrated into the black canvas. Reuse the current Lumex icon assets and wordmark treatment; do not substitute a new symbol or emoji.
 - Respect platform-specific titlebar spacing, native window controls, and draggable regions. Interactive controls inside a draggable header must remain `no-drag`.
+- On Windows, place the minimize, maximize/restore, and close buttons at the top-right of the video in windowed playback. Keep the rest of the top edge clear and use mpv's resize frame. The playback overlay uses compact spacing at narrow window widths.
 - Keep transfer information, settings, drawers, and dialogs visually subordinate to the library. Group related actions and progressively reveal detailed information.
 
 ## Components and interaction

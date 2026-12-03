@@ -9,27 +9,18 @@
 </head>
 <body class="controls-hidden">
   <div id="overlayRoot" class="overlay-root">
-    <!-- Top floating drag strip & Windows captions (windowed mode only) -->
-    <header id="topBar" class="top-bar" aria-label="Window controls">
-      <div id="dragRegion" class="drag-region" title="Drag window"></div>
-      <div id="winCaptions" class="win-captions" data-interactive="true" hidden>
-        <button id="winMinBtn" class="caption-btn" type="button" aria-label="Minimize window">
-          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-            <path d="M3 8h10"/>
-          </svg>
-        </button>
-        <button id="winMaxBtn" class="caption-btn" type="button" aria-label="Maximize window">
-          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">
-            <rect x="3.2" y="3.2" width="9.6" height="9.6" rx="1.2"/>
-          </svg>
-        </button>
-        <button id="winCloseBtn" class="caption-btn caption-close" type="button" aria-label="Close playback">
-          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-            <path d="M4 4l8 8M12 4l-8 8"/>
-          </svg>
-        </button>
-      </div>
-    </header>
+    <div id="windowControls" class="caption-controls" role="group" aria-label="Window controls" hidden>
+      <button id="minimizeWindow" type="button" aria-label="Minimize" data-interactive="true">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true"><path d="M1 6h10"/></svg>
+      </button>
+      <button id="maximizeWindow" type="button" aria-label="Maximize" data-interactive="true">
+        <svg id="maximizeIcon" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9"/></svg>
+        <svg id="restoreIcon" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true" hidden><path d="M4.5 4.5v-3h6v6h-3"/><rect x="1.5" y="4.5" width="6" height="6"/></svg>
+      </button>
+      <button id="closeWindow" type="button" aria-label="Close playback" data-interactive="true">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true"><path d="m1.5 1.5 9 9m0-9-9 9"/></svg>
+      </button>
+    </div>
 
     <!-- Buffering pill -->
     <div id="bufferingPill" class="buffering-pill" hidden role="status" aria-live="polite">

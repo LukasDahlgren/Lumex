@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
@@ -36,8 +37,10 @@ struct EventProperty {
 using AddStream = int (*)(MpvHandle*, const char*, void*, int (*)(void*, char*, StreamCallbacks*));
 using WaitEvent = Event* (*)(MpvHandle*, double);
 using ObserveProperty = int (*)(MpvHandle*, uint64_t, const char*, int);
+using SetProperty = int (*)(MpvHandle*, const char*, int, void*);
 constexpr int shutdownEvent = 1;
 constexpr int propertyChangeEvent = 22;
+constexpr int formatString = 1;
 constexpr int formatInt64 = 4;
 constexpr int formatDouble = 5;
 constexpr uint64_t windowIdReply = 1;
@@ -275,6 +278,8 @@ extern "C" __declspec(dllexport) int mpv_open_cplugin(MpvHandle* mpv) {
     const auto addStream = findApi<AddStream>("mpv_stream_cb_add_ro");
     const auto wait = findApi<WaitEvent>("mpv_wait_event");
     const auto observe = findApi<ObserveProperty>("mpv_observe_property");
+    const auto setProperty = GetEnvironmentVariableW(L"LUMEX_GPU_OVERLAY", nullptr, 0)
+        ? findApi<SetProperty>("mpv_set_property") : nullptr;
     HMODULE pin = nullptr;
     if (!addStream || !wait || !GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
@@ -285,16 +290,41 @@ extern "C" __declspec(dllexport) int mpv_open_cplugin(MpvHandle* mpv) {
         observe(mpv, windowIdReply, "window-id", formatInt64);
         observe(mpv, aspectReply, "video-params/aspect", formatDouble);
     }
+    HWND playerWindow = nullptr;
+    ULONGLONG nextBoundsSample = 0;
+    char publishedBounds[64]{};
     for (;;) {
-        const Event* event = wait(mpv, -1.0);
+        const Event* event = wait(mpv, setProperty && playerWindow ? 0.033 : -1.0);
         if (!event || event->id == shutdownEvent) break;
         if (event->id == propertyChangeEvent && event->data) {
             const auto* prop = static_cast<const EventProperty*>(event->data);
             if (event->replyUserdata == windowIdReply && prop->format == formatInt64 && prop->data) {
                 const auto wid = *static_cast<const int64_t*>(prop->data);
-                if (wid > 0) installWindowHook(reinterpret_cast<HWND>(static_cast<INT_PTR>(wid)));
+                playerWindow = wid > 0 ? reinterpret_cast<HWND>(static_cast<INT_PTR>(wid)) : nullptr;
+                if (playerWindow) installWindowHook(playerWindow);
+            } else if (event->replyUserdata == windowIdReply) {
+                playerWindow = nullptr;
             } else if (event->replyUserdata == aspectReply && prop->format == formatDouble && prop->data) {
                 videoAspect.store(*static_cast<const double*>(prop->data), std::memory_order_relaxed);
+            }
+        }
+        const auto now = GetTickCount64();
+        if (setProperty && (!playerWindow || now >= nextBoundsSample)) {
+            nextBoundsSample = now + 33;
+            // Sample physical client bounds and foreground state together, including while paused.
+            char bounds[64]{};
+            RECT client{};
+            POINT origin{};
+            if (playerWindow && IsWindowVisible(playerWindow) && !IsIconic(playerWindow)
+                    && GetClientRect(playerWindow, &client) && ClientToScreen(playerWindow, &origin)) {
+                std::snprintf(bounds, sizeof(bounds), "%ld,%ld,%ld,%ld,%d",
+                    origin.x, origin.y, client.right, client.bottom, GetForegroundWindow() == playerWindow);
+            }
+            if (std::strcmp(bounds, publishedBounds) != 0) {
+                char* value = bounds;
+                if (setProperty(mpv, "user-data/lumex-client-window", formatString, &value) >= 0) {
+                    std::memcpy(publishedBounds, bounds, sizeof(bounds));
+                }
             }
         }
     }

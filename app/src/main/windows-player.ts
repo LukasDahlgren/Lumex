@@ -17,6 +17,9 @@ export function launchWindowsPlayer(bin: string, args: string[], controls: strin
     throw new Error("The Windows player sandbox is missing. Build or reinstall Lumex.");
   }
   const sandbox = prepareWindowsMediaSandbox(bin, args);
+  if (args.includes("--script-opts-append=lumex_overlay=1")) {
+    sandbox.env.LUMEX_GPU_OVERLAY = "1";
+  }
   const iconSrc = controls ? path.join(path.dirname(controls), "icon.ico") : "";
   if (iconSrc && fs.existsSync(iconSrc)) {
     const iconDst = path.join(sandbox.workspace, "lumex.ico");

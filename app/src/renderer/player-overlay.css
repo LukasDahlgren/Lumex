@@ -77,80 +77,47 @@ input:focus-visible,
   outline-offset: 2px;
 }
 
-/* Top bar (windowed mode only: transparent drag region + Windows captions) */
-.top-bar {
+.caption-controls {
   position: fixed;
   top: 0;
-  left: 0;
   right: 0;
-  height: 44px;
   display: flex;
-  align-items: flex-start;
-  justify-content: flex-end;
-  z-index: 20;
-  opacity: 1;
-  transition: opacity 220ms var(--ease-out);
-  will-change: opacity;
+  z-index: 45;
+  background: rgba(0, 0, 0, 0.58);
+  border-bottom-left-radius: var(--radius-sm);
 }
 
-body.is-fullscreen .top-bar,
-body.platform-darwin .top-bar {
-  display: none;
-}
-
-body.controls-hidden .top-bar {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.drag-region {
-  flex: 1;
-  height: 44px;
-  cursor: grab;
-}
-
-body.platform-darwin .drag-region {
-  /* Leave macOS traffic-light corner click-through to the native player window */
-  margin-left: 84px;
-}
-
-.drag-region:active {
-  cursor: grabbing;
-}
-
-.win-captions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 6px 8px 0 0;
-}
-
-.win-captions[hidden] {
-  display: none;
-}
-
-.caption-btn {
-  width: 34px;
-  height: 28px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: rgba(14, 14, 14, 0.55);
-  color: var(--text);
+.caption-controls button {
   display: grid;
   place-items: center;
-  cursor: pointer;
-  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+  width: 46px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: default;
 }
 
-.caption-btn:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
+.caption-controls button:first-child {
+  border-bottom-left-radius: var(--radius-sm);
 }
 
-.caption-close:hover {
-  background: rgba(248, 113, 113, 0.22);
-  border-color: rgba(248, 113, 113, 0.45);
-  color: #fff;
+.caption-controls button:hover {
+  background: var(--surface-active);
+}
+
+.caption-controls button:last-child:hover {
+  background: #c42b1c;
+}
+
+.caption-controls button:focus-visible {
+  outline-offset: -3px;
+}
+
+body.platform-win32:not(.is-fullscreen) .stats-card {
+  top: 44px;
 }
 
 /* Buffering indicator */
@@ -737,5 +704,26 @@ body.controls-hidden .bottom-controls {
   *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+}
+
+/* Keep playback controls within mpv's minimum windowed width on Windows. */
+@media (max-width: 560px) {
+  body.platform-win32 .bottom-scrim {
+    padding-inline: 12px;
+  }
+
+  body.platform-win32 .control-row,
+  body.platform-win32 .control-group,
+  body.platform-win32 .volume-cluster {
+    gap: 4px;
+  }
+
+  body.platform-win32 .control-group .icon-btn {
+    width: 30px;
+  }
+
+  body.platform-win32 .volume-slider {
+    width: 48px;
   }
 }

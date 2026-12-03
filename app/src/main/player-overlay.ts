@@ -10,6 +10,7 @@ import {
   getLocalSpriteJpgPath,
 } from "./sprites";
 import type { HelperStatus, HelperWindowState, NativePlayerSession } from "./native-mac-player";
+import type { ExternalOverlayPatch } from "./playback-ipc";
 import type {
   OverlayCommand,
   OverlayPlaybackState,
@@ -377,7 +378,18 @@ class PlayerOverlayManager {
       width: ws.boundsWidth,
       height: ws.boundsHeight,
     };
-    if (ws.fullscreen && electron) {
+    if (ws.fullscreen && electron && process.platform === "win32") {
+      // A maximized mpv window can extend beyond the monitor when it enters fullscreen.
+      const display = electron.screen.getDisplayMatching(targetBounds).bounds;
+      const x = Math.max(targetBounds.x, display.x);
+      const y = Math.max(targetBounds.y, display.y);
+      targetBounds = {
+        x,
+        y,
+        width: Math.min(targetBounds.x + targetBounds.width, display.x + display.width) - x,
+        height: Math.min(targetBounds.y + targetBounds.height, display.y + display.height) - y,
+      };
+    } else if (ws.fullscreen && electron) {
       const display = electron.screen.getDisplayMatching({
         x: ws.boundsX,
         y: ws.boundsY,
@@ -400,11 +412,13 @@ class PlayerOverlayManager {
         win.setVisibleOnAllWorkspaces(false);
       }
       const current = win.getBounds();
+      // Fractional Windows scaling can round a setBounds/getBounds round trip by one DIP.
+      const tolerance = process.platform === "win32" ? 1 : 0;
       if (
-        current.x !== targetBounds.x ||
-        current.y !== targetBounds.y ||
-        current.width !== targetBounds.width ||
-        current.height !== targetBounds.height
+        Math.abs(current.x - targetBounds.x) > tolerance ||
+        Math.abs(current.y - targetBounds.y) > tolerance ||
+        Math.abs(current.width - targetBounds.width) > tolerance ||
+        Math.abs(current.height - targetBounds.height) > tolerance
       ) {
         win.setBounds(targetBounds, false);
       }
@@ -653,7 +667,7 @@ class PlayerOverlayManager {
     adapter: ExternalMpvOverlayAdapter,
     opts: { relPath?: string; title?: string }
   ): {
-    updateState: (patch: Partial<HelperStatus> & { visible?: boolean; miniaturized?: boolean; focused?: boolean }) => void;
+    updateState: (patch: ExternalOverlayPatch) => void;
     toggleStats: () => void;
     detach: () => void;
   } {
@@ -669,20 +683,22 @@ class PlayerOverlayManager {
     this.state = createInitialState(opts.title || "");
     this.state.hasSprite = Boolean(opts.relPath && fs.existsSync(getLocalSpriteJpgPath(opts.relPath)));
 
-    const updateBoundsFromDisplay = (visible: boolean, miniaturized: boolean, focused: boolean, fullscreen: boolean) => {
-      const display = electron?.screen.getPrimaryDisplay();
-      const bounds = display?.bounds ?? { x: 0, y: 0, width: 1280, height: 720 };
+    let clientWindow: ExternalOverlayPatch["clientWindow"] = null;
+    const updateWindowBounds = (visible: boolean, miniaturized: boolean, focused: boolean, fullscreen: boolean) => {
+      const bounds = process.platform === "win32"
+        ? clientWindow && electron?.screen.screenToDipRect(null, clientWindow.bounds)
+        : electron?.screen.getPrimaryDisplay().bounds ?? { x: 0, y: 0, width: 1280, height: 720 };
       this.lastWindowState = {
-        visible,
+        visible: visible && Boolean(bounds),
         miniaturized,
         focused,
         fullscreen,
         borderlessFullscreen: fullscreen,
         transitioning: false,
-        boundsX: bounds.x,
-        boundsY: bounds.y,
-        boundsWidth: bounds.width,
-        boundsHeight: bounds.height,
+        boundsX: bounds?.x ?? 0,
+        boundsY: bounds?.y ?? 0,
+        boundsWidth: bounds?.width ?? 0,
+        boundsHeight: bounds?.height ?? 0,
       };
       this.syncVisibilityAndZOrder();
     };
@@ -786,11 +802,14 @@ class PlayerOverlayManager {
       updateState: (patch) => {
         if (this.target?.cleanup !== cleanup) return;
         this.state.loaded = true;
+        if (patch.maximized !== undefined) this.state.maximized = patch.maximized;
         this.applyStatus(patch);
         if (patch.visible !== undefined) lastVisible = patch.visible;
         if (patch.miniaturized !== undefined) lastMiniaturized = patch.miniaturized;
         if (patch.focused !== undefined) lastFocused = patch.focused;
-        updateBoundsFromDisplay(lastVisible, lastMiniaturized, lastFocused, this.state.fullscreen);
+        if (patch.clientWindow !== undefined) clientWindow = patch.clientWindow;
+        const focused = process.platform === "win32" ? Boolean(clientWindow?.focused) : lastFocused;
+        updateWindowBounds(lastVisible, lastMiniaturized, focused, this.state.fullscreen);
       },
       toggleStats: () => {
         if (this.target?.cleanup === cleanup) this.pushEvent({ type: "toggle-stats" });

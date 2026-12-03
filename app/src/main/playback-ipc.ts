@@ -5,6 +5,15 @@ import net from "node:net";
 import type { MpvInheritedIpc } from "./mpv-inherited-ipc";
 import type { HelperStatus } from "./native-mac-player";
 import type { OverlayTrack } from "../shared/types";
+import type { Rectangle } from "electron";
+
+export type ExternalOverlayPatch = Partial<HelperStatus> & {
+  visible?: boolean;
+  miniaturized?: boolean;
+  focused?: boolean;
+  clientWindow?: { bounds: Rectangle; focused: boolean } | null;
+  maximized?: boolean;
+};
 
 function parseMpvTrackList(raw: unknown): OverlayTrack[] {
   if (!Array.isArray(raw)) return [];
@@ -35,7 +44,7 @@ export function observePlayback(socketPath: string, callbacks: {
   loaded: () => void;
   progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
   state?: (state: { positionSec: number; durationSec: number | null; paused: boolean; connected: boolean; loaded: boolean; ended: boolean }) => void;
-  overlay?: (patch: Partial<HelperStatus> & { visible?: boolean; miniaturized?: boolean; focused?: boolean }) => void;
+  overlay?: (patch: ExternalOverlayPatch) => void;
   toggleStats?: () => void;
 }, retryMs = 100, inherited?: MpvInheritedIpc): () => void {
   let socket: net.Socket | null = null;
@@ -80,6 +89,10 @@ export function observePlayback(socketPath: string, callbacks: {
         [13, "paused-for-cache"],
         [14, "media-title"],
         [15, "seekable"],
+        ...(process.platform === "win32" ? [
+          [16, "user-data/lumex-client-window"] as const,
+          [17, "window-maximized"] as const,
+        ] : []),
       ]
     : [];
   const observers = [...baseObservers, ...overlayObservers];
@@ -99,7 +112,7 @@ export function observePlayback(socketPath: string, callbacks: {
       notify();
     }
     if (event.event === "property-change") {
-      const patch: Partial<HelperStatus> & { visible?: boolean; miniaturized?: boolean; focused?: boolean } = {};
+      const patch: ExternalOverlayPatch = {};
       let hasOverlayPatch = false;
       if (event.name === "volume" && isPlaybackVolume(event.data)) {
         callbacks.volume?.(event.data);
@@ -132,6 +145,21 @@ export function observePlayback(socketPath: string, callbacks: {
         hasOverlayPatch = true;
       }
       if (event.name === "focused" && typeof event.data === "boolean") { patch.focused = event.data; hasOverlayPatch = true; }
+      if (process.platform === "win32" && event.name === "window-maximized" && typeof event.data === "boolean") {
+        patch.maximized = event.data;
+        hasOverlayPatch = true;
+      }
+      if (process.platform === "win32" && event.name === "user-data/lumex-client-window") {
+        const bounds = typeof event.data === "string" && /^-?\d{1,10},-?\d{1,10},\d{1,10},\d{1,10},[01]$/.test(event.data)
+          ? event.data.split(",").map(Number)
+          : [];
+        const [x, y, width, height, focused] = bounds;
+        callbacks.overlay?.({
+          clientWindow: width > 0 && height > 0 && bounds.every((value) => Math.abs(value) <= 0x7fffffff)
+            ? { bounds: { x, y, width, height }, focused: focused === 1 } : null,
+        });
+        return;
+      }
       if (event.name === "aid" && (typeof event.data === "string" || typeof event.data === "number" || typeof event.data === "boolean")) {
         patch.audioTrack = event.data === false ? "no" : String(event.data);
         hasOverlayPatch = true;

@@ -404,9 +404,13 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const hasControls = !native && supportsIpc && fs.existsSync(controls);
     const spriteBgra = (hasControls || native) && relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null;
     const spriteArgs = spriteBgra ? [`--script-opts=lumex_sprite=${spriteBgra}`] : [];
-    const overlayOptArgs = usesGpuPlayerOverlay() ? ["--script-opts-append=lumex_overlay=1"] : [];
+    const gpuOverlay = usesGpuPlayerOverlay();
+    const overlayOptArgs = gpuOverlay ? ["--script-opts-append=lumex_overlay=1"] : [];
+    const windowArgs = windows
+      ? ["--title-bar=no", "--window-dragging=yes"]
+      : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [];
     const controlsArgs = hasControls
-      ? ["--osc=no", "--osd-bar=no", ...spriteArgs, ...overlayOptArgs, ...(windows ? [] : [`--script=${controls}`]), ...(process.platform === "win32" ? ["--title-bar=no", "--window-dragging=yes"] : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [])]
+      ? ["--osc=no", "--osd-bar=no", ...spriteArgs, ...overlayOptArgs, ...(windows ? [] : [`--script=${controls}`]), ...windowArgs]
       : [];
     const titleArgs = [
       ...(title ? [`--force-media-title=${title}`] : []),

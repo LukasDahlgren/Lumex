@@ -570,6 +570,7 @@ export interface OverlayTrack {
 }
 
 export interface OverlayPlaybackState {
+  maximized?: boolean;
   platform: NodeJS.Platform;
   positionSec: number;
   durationSec: number | null;
