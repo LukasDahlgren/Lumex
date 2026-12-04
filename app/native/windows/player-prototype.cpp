@@ -3,6 +3,7 @@
 #include <windowsx.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <shobjidl.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -180,6 +181,7 @@ struct Player {
     bool seekPending = false;
     int dragOffset = 0;
     bool loaded = false;
+    bool minimized = false;
     bool buffering = false;
     bool resizing = false;
     bool useDefaultWindowSize = true;
@@ -492,6 +494,12 @@ struct Player {
                 const char* action = message->args[0];
                 if (std::strcmp(action, "lumex-native-restore") == 0) {
                     if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+                    if (!SetForegroundWindow(window)) {
+                        SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                        SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                        SetForegroundWindow(window);
+                    }
+                    wakeControls();
                     continue;
                 }
                 wakeControls();
@@ -849,7 +857,18 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
             if (right) return HTRIGHT;
         }
         return HTCLIENT;
-    case WM_SIZE: if (player->panel) player->layout(); return 0;
+    case WM_SIZE:
+        if (wParam == SIZE_MINIMIZED) {
+            player->minimized = true;
+        } else if (player->minimized && (wParam == SIZE_RESTORED || wParam == SIZE_MAXIMIZED)) {
+            player->minimized = false;
+            if (player->handle) {
+                const char* args[] = {"script-message", "lumex-player-restored", nullptr};
+                player->mpv.command(player->handle, 0, args);
+            }
+        }
+        if (player->panel) player->layout();
+        return 0;
     case WM_DPICHANGED: {
         const auto& area = *reinterpret_cast<const RECT*>(lParam);
         if (!player->full) SetWindowPos(window, nullptr, area.left, area.top, area.right - area.left,
@@ -943,11 +962,24 @@ bool applySandboxOptions(Player& player, int argc, wchar_t** argv) {
     }
     return true;
 }
+
+void applyWindowIcon(HWND hwnd) {
+    wchar_t iconPath[MAX_PATH]{};
+    const DWORD length = GetEnvironmentVariableW(L"LUMEX_WINDOW_ICON", iconPath, MAX_PATH);
+    if (!length || length >= MAX_PATH) return;
+    const HICON bigIcon = static_cast<HICON>(LoadImageW(
+        nullptr, iconPath, IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_LOADFROMFILE));
+    const HICON smallIcon = static_cast<HICON>(LoadImageW(
+        nullptr, iconPath, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE));
+    if (bigIcon) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
+    if (smallIcon) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2 || std::wcscmp(argv[1], L"--sandbox") != 0)
         return fail("Use npm run dev:win-player to launch from Lumex.");
+    SetCurrentProcessExplicitAppUserModelID(L"com.lukasdahlgren.lumex");
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     INITCOMMONCONTROLSEX common{sizeof(common), ICC_BAR_CLASSES};
     if (!InitCommonControlsEx(&common)) return fail("Could not initialize Windows controls.");
@@ -988,10 +1020,11 @@ int wmain(int argc, wchar_t** argv) {
         !RegisterClassW(&videoClass) || !RegisterClassW(&loadingClass))
         return fail("Could not register player window classes.");
 
-    player.window = CreateWindowExW(WS_EX_TOOLWINDOW, mainClass.lpszClassName, L"Lumex - Windows Player Prototype",
+    player.window = CreateWindowExW(0, mainClass.lpszClassName, L"Lumex",
         (WS_OVERLAPPEDWINDOW & ~WS_CAPTION) | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, defaultWindowWidth,
         defaultWindowHeight, nullptr, nullptr, instance, &player);
     if (!player.window) return fail("Could not create the player window.");
+    applyWindowIcon(player.window);
     centerWindowedPlayer(player.window);
     const BOOL dark = TRUE;
     DwmSetWindowAttribute(player.window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));

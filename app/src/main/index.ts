@@ -32,7 +32,6 @@ import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayTooltip } from "./tray";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
 import { protectWindowsStartupPaths } from "./windows-private-paths";
-import { nativeWindowsPlayer } from "./windows-player";
 
 interface WindowState {
   x?: number;
@@ -171,6 +170,9 @@ function showMainWindow(): void {
     void restoreActivePlayerWindows();
     return;
   }
+  if (process.platform === "win32") {
+    mainWindow.setSkipTaskbar(false);
+  }
   if (mainWindow.isMinimized()) {
     mainWindow.restore();
   }
@@ -183,12 +185,16 @@ function showMainWindow(): void {
 }
 
 function hideMainWindowForPlayback(): void {
-  // Keep the library out of the accessory player's menu-bar activation path on macOS.
+  // Keep the library out of the accessory player's menu-bar activation path on macOS,
+  // and out of the Windows taskbar/Alt-Tab switcher while remaining open behind the player.
   if ((process.platform !== "win32" && process.platform !== "darwin") || isQuitting) return;
-  if (process.platform === "win32" && nativeWindowsPlayer()) return;
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
   hiddenForPlayback = true;
-  mainWindow.hide();
+  if (process.platform === "win32") {
+    mainWindow.setSkipTaskbar(true);
+  } else {
+    mainWindow.hide();
+  }
   refreshTrayMenu();
 }
 
@@ -198,14 +204,32 @@ function restoreMainWindowAfterPlayback(): void {
   if (!hiddenForPlayback) return;
   hiddenForPlayback = false;
   if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+  if (process.platform === "win32") {
+    mainWindow.setSkipTaskbar(false);
+  }
   if (mainWindow.isMinimized()) {
     mainWindow.restore();
   }
   if (!mainWindow.isVisible()) {
     mainWindow.show();
   }
-  mainWindow.focus();
+  if (process.platform === "win32") {
+    // Bypass Windows' foreground lock after an external/sandboxed player process exits.
+    mainWindow.setAlwaysOnTop(true);
+    mainWindow.moveTop();
+    mainWindow.focus();
+    mainWindow.setAlwaysOnTop(false);
+  } else {
+    mainWindow.focus();
+  }
   refreshTrayMenu();
+}
+
+function restoreMinimizedMainWindowForPlayback(): void {
+  if (process.platform !== "win32" || isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow.isMinimized()) return;
+  mainWindow.restore();
+  void restoreActivePlayerWindows();
 }
 
 function toggleMainWindow(): void {
@@ -531,19 +555,6 @@ function trackTitlebarHover(win: BrowserWindow): void {
   win.webContents.on("did-finish-load", () => updateHover(true));
 }
 
-function trackNativeWindowsPlayerActivation(win: BrowserWindow): void {
-  const WM_ACTIVATE = 0x0006;
-  const WA_ACTIVE = 1;
-  win.hookWindowMessage(WM_ACTIVATE, (wParam) => {
-    // Shell activation uses WA_ACTIVE. Clicking directly in the library uses WA_CLICKACTIVE.
-    if (wParam.readUInt16LE(0) !== WA_ACTIVE) return;
-    setImmediate(() => {
-      if (isQuitting || win.isDestroyed() || win.isMinimized() || !win.isFocused()) return;
-      void restoreActivePlayerWindows();
-    });
-  });
-}
-
 function createMainWindow(initialHtml?: string): BrowserWindow {
   const state = loadWindowState();
   const isMac = process.platform === "darwin";
@@ -601,7 +612,6 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
 
   if (isWin) {
     trackTitlebarHover(win);
-    if (nativeWindowsPlayer()) trackNativeWindowsPlayerActivation(win);
     const setOverlaySymbolColor = (symbolColor: string): void => {
       if (win.isDestroyed()) return;
       try {
@@ -741,6 +751,7 @@ if (!gotSingleInstanceLock) {
       setPlayerWindowHandlers({
         onPlaybackLoaded: hideMainWindowForPlayback,
         onPlaybackClosed: restoreMainWindowAfterPlayback,
+        onPlayerRestored: restoreMinimizedMainWindowForPlayback,
       });
       registerIpcHandlers(() => mainWindow, requestQuit);
       if (SMOKE_SCREENSHOT_PATH) {

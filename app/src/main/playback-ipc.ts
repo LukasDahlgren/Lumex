@@ -42,6 +42,7 @@ export function observePlayback(socketPath: string, callbacks: {
   volume?: (value: number) => void;
   ready?: () => void;
   quitRequested?: () => void;
+  playerRestored?: () => void;
   loaded: () => void;
   progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
   state?: (state: { positionSec: number; durationSec: number | null; paused: boolean; connected: boolean; loaded: boolean; ended: boolean }) => void;
@@ -106,6 +107,7 @@ export function observePlayback(socketPath: string, callbacks: {
     if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 1) {
       if (event.args[0] === "lumex-quit-app") callbacks.quitRequested?.();
       if (event.args[0] === "lumex-toggle-stats") callbacks.toggleStats?.();
+      if (event.args[0] === "lumex-player-restored") callbacks.playerRestored?.();
     }
     if (event.event === "start-file") { started = true; ended = false; loaded = false; position = null; duration = null; notify(); }
     if (event.event === "file-loaded" && started) {

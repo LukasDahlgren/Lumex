@@ -54,7 +54,7 @@ interface Player {
 const activePlayers = new Set<Player>();
 let prewarmedPlayer: Player | null = null;
 let quitApp = () => {};
-let windowHandlers: { onPlaybackLoaded?: () => void; onPlaybackClosed?: () => void } = {};
+let windowHandlers: { onPlaybackLoaded?: () => void; onPlaybackClosed?: () => void; onPlayerRestored?: () => void } = {};
 let activeLaunches = 0;
 
 /** Pre-spawn an idle sandboxed macOS player scoped to the loopback stream port. */
@@ -90,6 +90,7 @@ export function setPlayerQuitHandler(handler: () => void): void {
 export function setPlayerWindowHandlers(handlers: {
   onPlaybackLoaded?: () => void;
   onPlaybackClosed?: () => void;
+  onPlayerRestored?: () => void;
 }): void {
   windowHandlers = handlers;
 }
@@ -152,7 +153,7 @@ function createPlayer(
       proc = new NativePlayerSession(socketPath, native.url, native.title, native.start, native.sprite, { prewarm: native.prewarm });
       proc.on("quit-requested", () => quitApp());
     } else if (usesWindowsPlayerSandbox()) {
-      windows = launchWindowsPlayer(bin, args, windowsLibrary!, path.join(assetRoot, "assets"));
+      windows = launchWindowsPlayer(bin, args, windowsLibrary!, assetRoot);
       proc = windows.proc;
     } else {
       const mpvArgs = [...(ipc ? [`--input-ipc-server=${socketPath}`] : []), ...args];
@@ -332,6 +333,9 @@ function trackPlayback(
         if (settingsReady && observing && relPath && !player.ended) saveMoviePlaybackSettings(player.playback?.path || relPath, patch);
       },
       quitRequested: () => quitApp(),
+      playerRestored: () => {
+        try { windowHandlers.onPlayerRestored?.(); } catch { /* Window changes must not interrupt playback. */ }
+      },
       ready: () => { clearTimeout(timer); resolve(); },
       loaded: () => {
         tracePlayback(`mpv ${mode} file loaded in ${Math.round(performance.now() - started)}ms`);

@@ -77,7 +77,7 @@ if ($PlayerPrototype) {
     }
     $prototypeDir = Join-Path $appRoot 'release-native'
     New-Item -ItemType Directory -Force -Path $prototypeDir | Out-Null
-    Build-NativeExecutable (Join-Path $appRoot 'native/windows/player-prototype.cpp') (Join-Path $prototypeDir 'LumexPlayerPrototype.exe') @('user32', 'gdi32', 'comctl32', 'dwmapi', 'gdiplus') -Manifest (Join-Path $appRoot 'native/windows/player-prototype.manifest')
+    Build-NativeExecutable (Join-Path $appRoot 'native/windows/player-prototype.cpp') (Join-Path $prototypeDir 'LumexPlayerPrototype.exe') @('user32', 'gdi32', 'comctl32', 'dwmapi', 'gdiplus', 'shell32') -Manifest (Join-Path $appRoot 'native/windows/player-prototype.manifest')
 }
 if ($WithTest) {
     $testDir = Join-Path $appRoot 'release-native'
