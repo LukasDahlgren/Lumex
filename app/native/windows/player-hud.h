@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <vector>
@@ -256,8 +258,10 @@ public:
     void setLoaded(bool value) {
         if (loaded == value) return;
         loaded = value;
+        spriteFrame = -1;
         dirty = true;
     }
+    void setSpritePath(const std::wstring& path) { spritePath = path; }
     void setTime(double pos, double dur) {
         const int oldSec = static_cast<int>(position);
         const int newSec = static_cast<int>(pos);
@@ -366,6 +370,40 @@ public:
     }
 
 private:
+    static constexpr int spriteWidth = 480;
+    static constexpr int spriteHeight = 270;
+    static constexpr int spriteCount = 200;
+    std::filesystem::path spritePath;
+    int previewX = 0;
+    mutable int spriteFrame = -1;
+    mutable std::vector<BYTE> spritePixels;
+
+    void paintSeekPreview(Gdiplus::Graphics& graphics) const {
+        if (!loaded || duration <= 0 || popup != PopupKind::None ||
+            (hovered != ControlId::SeekSlider && activeDrag != ControlId::SeekSlider)) return;
+        const auto fraction = sliderFractionAt(seekSliderRect, previewX);
+        const int frame = std::min(spriteCount - 1, static_cast<int>(fraction * spriteCount));
+        if (spriteFrame != frame) {
+            std::ifstream input(spritePath, std::ios::binary | std::ios::ate);
+            constexpr auto frameBytes = spriteWidth * spriteHeight * 4;
+            spritePixels.clear();
+            if (input && input.tellg() == frameBytes * spriteCount) {
+                spritePixels.resize(frameBytes);
+                input.seekg(frame * frameBytes);
+                if (!input.read(reinterpret_cast<char*>(spritePixels.data()), frameBytes)) spritePixels.clear();
+            }
+            spriteFrame = frame;
+        }
+        if (spritePixels.empty()) return;
+        const int topSpace = seekSliderRect.top - isp(8);
+        const int previewWidth = std::min({isp(192), width, topSpace * 16 / 9});
+        if (previewWidth < 16) return;
+        const int previewHeight = previewWidth * 9 / 16;
+        const int left = std::clamp(previewX - previewWidth / 2, 0, width - previewWidth);
+        Gdiplus::Bitmap image(spriteWidth, spriteHeight, spriteWidth * 4,
+            PixelFormat32bppARGB, spritePixels.data());
+        graphics.DrawImage(&image, left, topSpace - previewHeight, previewWidth, previewHeight);
+    }
     HWND owner = nullptr;
     HWND window = nullptr;
     UINT dpi = 96;
@@ -968,6 +1006,7 @@ private:
 
             const double seekFrac = (loaded && duration > 0) ? (position / duration) : 0.0;
             drawSlider(g, seekSliderRect, seekFrac, hovered == ControlId::SeekSlider, activeDrag == ControlId::SeekSlider, a);
+            paintSeekPreview(g);
         }
 
         paintPopup(g);
@@ -1110,12 +1149,15 @@ private:
             TrackMouseEvent(&tme);
             const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             if (hud->activeDrag != ControlId::None) {
+                hud->previewX = pt.x;
                 hud->applyDrag(pt.x);
                 return 0;
             }
             int trackIdx = -1;
             const auto hit = hud->hitTestControl(pt, &trackIdx);
-            if (hit != hud->hovered || trackIdx != hud->hoveredTrackIdx) {
+            if (hit != hud->hovered || trackIdx != hud->hoveredTrackIdx ||
+                (hit == ControlId::SeekSlider && pt.x != hud->previewX)) {
+                hud->previewX = pt.x;
                 hud->hovered = hit;
                 hud->hoveredTrackIdx = trackIdx;
                 hud->repaint();

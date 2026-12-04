@@ -437,7 +437,9 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         current.windows?.broker.releaseSource();
         await sendPlayerCommand(current, ["stop"]);
         await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded);
-        if (!windowsNative) {
+        if (current.windows) {
+          await current.windows.stageSprite(relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null);
+        } else if (!windowsNative) {
           const spriteBgra = relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null;
           await sendPlayerCommand(current, ["script-message", "lumex-sprite", spriteBgra ?? ""]);
         }
@@ -489,6 +491,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     if (player.windows) {
       try {
         await player.windows.ready;
+        await player.windows.stageSprite(relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null);
         await trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded);
         const source = player.windows.broker.select(url);
         await sendPlayerCommand(player, ["loadfile", source, "replace"]);

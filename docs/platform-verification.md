@@ -259,3 +259,7 @@ macOS English/Swedish track filtering (2026-12-04). Implemented in the native Ap
 ### Edit movie overview
 - Windows: source build and Electron fixture passed. The fixture checks that clicking the poster, title, and year directly focuses the corresponding editor. It also checks draft and reset states, narrow-window scrolling with reachable save controls, and Clean routing. The fixture uses mocked movie data and operations.
 - macOS pending: open Edit movie at 92% app zoom with a local fixture, click the poster, title, and year to check editor focus, then save a title change using the visible footer in a short window.
+### Windows native seeker thumbnails
+
+- Windows verified with the rebuilt native helper, the sandboxed local/HTTP playback integration, and the streaming suite. A native HUD check read and drew the midpoint and final frames from the existing Dune Part Two cache. Installed playback with Drive and pointer interaction remains to be checked.
+- macOS pending. Open Dune Part Two in the native player, scrub across the timeline, then switch to another title and confirm the preview follows the new movie.

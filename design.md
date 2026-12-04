@@ -86,6 +86,8 @@ Pressing `Shift+I` toggles a non-interactive two-column playback inspector card 
 
 ## Native Windows playback controls
 
+When a movie has cached seeker thumbnails, hovering or dragging the seek bar shows a rounded 16:9 preview above the pointer, clamped within the player window.
+
 New player windows open in borderless fullscreen over the open library. The player window stays out of the Windows taskbar and Alt+Tab. Selecting Lumex from the taskbar or tray brings the current movie forward. Clicking directly in the library gives the library focus.
 
 The first exit from fullscreen fits the movie's aspect ratio within a 1920 × 1200 area centered on the display. On smaller displays, the window scales down proportionally to fit. Later fullscreen toggles preserve the window's size and position. The restored window uses Windows' standard rounded corners. Fullscreen uses square corners.

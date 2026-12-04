@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { Duplex } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { diagnosticLog, scrubDiagnosticText } from "./diagnostic-log";
 import { MpvInheritedIpc } from "./mpv-inherited-ipc";
 import { WindowsMediaBroker } from "./windows-media-broker";
@@ -29,6 +30,8 @@ export function launchWindowsPlayer(bin: string, args: string[], nativeLibrary: 
     throw new Error("The Windows player sandbox is missing. Build or reinstall Lumex.");
   }
   const sandbox = prepareWindowsMediaSandbox(bin, args);
+  const spritePath = path.join(sandbox.workspace, "sprite.bgra");
+  fs.writeFileSync(spritePath, "");
   const iconSrc = iconDir ? path.join(iconDir, "icon.ico") : "";
   if (iconSrc && fs.existsSync(iconSrc)) {
     const iconDst = path.join(sandbox.workspace, "lumex.ico");
@@ -104,5 +107,14 @@ export function launchWindowsPlayer(bin: string, args: string[], nativeLibrary: 
   });
   const ready = Promise.all([launcherReady, broker.ready]);
   void ready.catch(() => {});
-  return { proc, ipc, broker, ready, native: true, get pid() { return pid; } };
+  async function stageSprite(source: string | null): Promise<void> {
+    try {
+      if (source) await pipeline(fs.createReadStream(source), fs.createWriteStream(spritePath));
+      else await fs.promises.truncate(spritePath, 0);
+    } catch (error) {
+      await fs.promises.truncate(spritePath, 0).catch(() => {});
+      diagnosticLog("app", `Windows seeker preview staging failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { proc, ipc, broker, ready, stageSprite, native: true, get pid() { return pid; } };
 }
