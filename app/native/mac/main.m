@@ -557,6 +557,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 @property NSString *loadedSprite;
 @property NSPopover *popover;
 @property (weak) NSButton *activeTrackButton;
+@property BOOL showAllAudioTracks;
+@property BOOL showAllSubtitleTracks;
 @property NSTimeInterval activity;
 @property BOOL pointerActivity;
 @property BOOL ownsHiddenCursor;
@@ -915,7 +917,20 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     [self.popover close];
     if (self.activeTrackButton) [self selectTrackButton:nil];
     if (closeOnly) return;
+    [self rebuildTrackMenu:sender];
+}
+- (void)toggleTrackLanguages:(NSButton *)sender {
     BOOL sub = sender.tag == 2;
+    if (sub) self.showAllSubtitleTracks = !self.showAllSubtitleTracks;
+    else self.showAllAudioTracks = !self.showAllAudioTracks;
+    [self wake];
+    [self rebuildTrackMenu:self.activeTrackButton];
+}
+- (void)rebuildTrackMenu:(NSButton *)sender {
+    if (!sender) return;
+    BOOL updating = self.popover.shown && self.activeTrackButton == sender;
+    BOOL sub = sender.tag == 2;
+    BOOL showAll = sub ? self.showAllSubtitleTracks : self.showAllAudioTracks;
     NSViewController *vc = [NSViewController new];
     NSStackView *stack = [NSStackView new]; stack.orientation = NSUserInterfaceLayoutOrientationVertical; stack.alignment = NSLayoutAttributeLeading; stack.spacing = 10;
     CinemaMaterialPanel *container = [CinemaMaterialPanel new];
@@ -943,8 +958,12 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     } else {
         [tracks addObjectsFromArray:self.player.trackList];
     }
+    BOOL hasOtherLanguages = NO;
     for (NSDictionary *t in tracks) {
         if (![t[@"type"] isEqual:sub ? @"sub" : @"audio"]) continue;
+        BOOL preferred = TrackHasPreferredLanguage(t);
+        if (!preferred) hasOtherLanguages = YES;
+        if (!showAll && !preferred) continue;
         NSButton *b = [NSButton buttonWithTitle:TrackLabel(t) target:self action:@selector(track:)];
         NSString *selected = sub ? self.player.subtitleTrack : self.player.audioTrack;
         b.bordered = NO; b.alignment = NSTextAlignmentLeft; b.font = [NSFont systemFontOfSize:13];
@@ -958,6 +977,17 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         }
         [b.widthAnchor constraintEqualToConstant:236].active = YES;
         b.identifier = [NSString stringWithFormat:@"%@:%@",sub ? @"sid" : @"aid",t[@"id"]]; [choices addArrangedSubview:b];
+    }
+    if (hasOtherLanguages) {
+        NSButton *toggle = [NSButton buttonWithTitle:showAll ? @"Show English / Swedish" : @"Show all tracks"
+            target:self action:@selector(toggleTrackLanguages:)];
+        toggle.tag = sender.tag;
+        toggle.bordered = NO; toggle.alignment = NSTextAlignmentLeft;
+        toggle.font = [NSFont systemFontOfSize:13];
+        toggle.lineBreakMode = NSLineBreakByTruncatingTail;
+        [toggle setAccessibilityLabel:toggle.title];
+        [toggle.widthAnchor constraintEqualToConstant:236].active = YES;
+        [choices addArrangedSubview:toggle];
     }
     CGFloat listHeight = choices.fittingSize.height;
     CGFloat budget = MIN(420, MAX(180, self.bounds.size.height - 100));
@@ -975,9 +1005,15 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         [stack addArrangedSubview:[NSTextField labelWithString:@"HDR brightness (nits)"]];
         [stack addArrangedSubview:[self subtitleSliderPanel:self.player.subBrightness min:10 max:500 label:@"HDR brightness (nits)" action:@selector(brightness:)]];
     }
-    self.popover = [NSPopover new]; self.popover.behavior = NSPopoverBehaviorTransient; self.popover.contentViewController = vc;
-    self.popover.delegate = self;
+    // Replace the content in place when toggling; retain native popover and highlight.
+    if (!updating) {
+        self.popover = [NSPopover new];
+        self.popover.behavior = NSPopoverBehaviorTransient;
+        self.popover.delegate = self;
+    }
+    self.popover.contentViewController = vc;
     self.popover.contentSize = NSMakeSize(280,MAX(100,stack.fittingSize.height + 24));
+    if (updating) return;
     [self selectTrackButton:sender];
     [self.popover showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSMaxYEdge];
 }

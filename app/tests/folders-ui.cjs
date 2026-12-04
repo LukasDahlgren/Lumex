@@ -93,9 +93,18 @@ app.whenReady().then(async () => {
   try {
     const rendererDir = path.join(root, "renderer");
     fs.cpSync(path.resolve(__dirname, "../src/renderer"), rendererDir, { recursive: true });
+    const rendererScript = path.join(rendererDir, "app.js");
+    fs.writeFileSync(rendererScript, fs.readFileSync(rendererScript, "utf8").replace(/\}\)\(\);\s*$/, "window.testRenderJobBody = renderJobBody;\n})();\n"));
     fs.copyFileSync(path.resolve(__dirname, "../build/icons/icon.png"), path.join(rendererDir, "icon.png"));
     await win.loadFile(path.join(rendererDir, "index.html"));
     await until("document.querySelectorAll('.movie-card').length === 3");
+    const sourceSizeJob = { status: "running", sourceBytes: 64 * 1024 ** 3, log: "Remuxing and uploading..." };
+    assert.match(await run(`window.testRenderJobBody(${JSON.stringify(sourceSizeJob)})`), /Source size: 64/);
+    const streamingSizeJob = { ...sourceSizeJob, stats: { bytes: 1024 ** 2, totalBytes: null, percentage: null, speed: 1024 ** 2, eta: null } };
+    const streamingSizeHtml = await run(`window.testRenderJobBody(${JSON.stringify(streamingSizeJob)})`);
+    assert.match(streamingSizeHtml, /Source size: 64/);
+    assert.match(streamingSizeHtml, /streamed/);
+    assert.doesNotMatch(streamingSizeHtml, /job-pct/);
     assert.equal(await run("document.querySelector('[data-sidebar-filter=recent] .chip-count').textContent"), "2");
     await click('[data-sidebar-filter="recent"]');
     assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[2].path, movies[0].path]);
@@ -159,10 +168,25 @@ app.whenReady().then(async () => {
     })`), ["url", "local", "upload", "cloud"], "All add modes should be clickable when Keep Local is selected");
     await click('[data-add-mode="upload"]');
     assert.equal(await run("document.getElementById('addPaneUpload').hidden"), false);
+    for (const prefix of ["url", "upload", "cloudImport"]) {
+      assert.deepEqual(await run(`[document.getElementById('${prefix}RemuxCheck').checked, document.getElementById('${prefix}SpritesCheck').checked]`), [false, false]);
+      await click(`#${prefix}DeepCleanCheck`);
+      assert.deepEqual(await run(`[document.getElementById('${prefix}RemuxCheck').checked, document.getElementById('${prefix}RemuxCheck').disabled]`), [true, true]);
+      await click(`#${prefix}DeepCleanCheck`);
+      await click(`#${prefix}RemuxCheck`);
+    }
+    await click("#uploadOptionsToggle");
+    if (process.env.LUMEX_UI_SNAPSHOT) {
+      win.showInactive();
+      await new Promise(resolve => setTimeout(resolve, 500));
+      fs.writeFileSync(process.env.LUMEX_UI_SNAPSHOT, (await win.webContents.capturePage()).toPNG());
+      win.hide();
+    }
+
     await click("#closeAddBtn");
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
-    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "favorite", "share-tv", "copy", "clean", "edit", "details", "archive", "delete"]);
+    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "favorite", "share-tv", "copy", "reprobe", "clean", "edit", "details", "archive", "delete"]);
     assert.equal(await run("getComputedStyle(document.querySelector('.movie-card')).cursor"), "default");
     const bounds = await run(`(() => {
       const { left, top, right, bottom } = document.querySelector('.movie-context-menu').getBoundingClientRect();

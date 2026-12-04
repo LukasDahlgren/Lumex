@@ -28,6 +28,15 @@ win:
   extraResources:
     - from: resources-bin
       to: bin
+    # The native Windows player is the only Windows playback path; ship it with its libmpv runtime.
+    - from: release-native
+      to: bin
+      filter:
+        - LumexPlayerPrototype.exe
+    - from: resources-libmpv
+      to: bin
+      filter:
+        - libmpv-2.dll
 nsis:
   installerIcon: build/icons/icon.ico
   uninstallerIcon: build/icons/icon.ico

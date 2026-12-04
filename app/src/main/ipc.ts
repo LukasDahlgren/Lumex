@@ -848,7 +848,7 @@ export function registerIpcHandlers(
           return { ok: false, error: "Invalid cookie" };
         }
         const cookie = typeof req.cookie === "string" ? req.cookie.trim() : "";
-        const jobId = enqueueCopyUrlJob({ url, filename, dest, cookie, deepClean: Boolean(req.deepClean) });
+        const jobId = enqueueCopyUrlJob({ url, filename, dest, cookie, deepClean: Boolean(req.deepClean), remux: req.remux === true, generateSprites: req.generateSprites === true });
         return { ok: true, jobId };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };
@@ -898,6 +898,8 @@ export function registerIpcHandlers(
           dest,
           move: Boolean(req?.move),
           deepClean: Boolean(req?.deepClean),
+          remux: req?.remux === true,
+          generateSprites: req?.generateSprites === true,
         });
         if (jobIds.length === 0) {
           return { ok: false, error: "No valid local files found to upload" };
@@ -967,6 +969,8 @@ export function registerIpcHandlers(
           dest,
           removeSource: Boolean(req?.removeSource),
           deepClean: Boolean(req?.deepClean),
+          remux: req?.remux === true,
+          generateSprites: req?.generateSprites === true,
         });
         if (jobIds.length === 0) {
           return { ok: false, error: "No valid cloud files found to import" };

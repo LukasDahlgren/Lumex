@@ -30,6 +30,14 @@ static NSString *TrackLanguage(NSDictionary *track) {
     NSString *name = TrackMatch(title, @"(?<![\\p{L}\\p{N}])(?:English|Swedish|Hindi|French|German|Spanish|Italian|Japanese|Korean|Chinese|Dutch|Danish|Norwegian|Finnish|Portuguese|Russian|Arabic|Polish|Tamil|Telugu)(?![\\p{L}\\p{N}])");
     return name ? name.capitalizedString : @"Unknown language";
 }
+// Match the Windows menu filter without changing labels or playback selection.
+static BOOL TrackHasPreferredLanguage(NSDictionary *track) {
+    if ([[track[@"id"] description] isEqual:@"no"]) return YES;
+    NSString *tag = [track[@"lang"] lowercaseString] ?: @"";
+    NSString *base = [[tag componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-_"]] firstObject];
+    return [@[@"", @"und", @"mul", @"zxx", @"en", @"eng", @"english", @"sv", @"swe", @"swedish"] containsObject:base];
+}
+
 static NSString *TrackLabel(NSDictionary *track) {
     if ([[track[@"id"] description] isEqual:@"no"]) return @"Off";
     BOOL sub = [track[@"type"] isEqual:@"sub"];

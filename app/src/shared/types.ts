@@ -222,6 +222,7 @@ export interface TransferJob {
   exitCode?: number;
   stats?: JobStats;
   sourceStats?: SourceTransferStats;
+  sourceBytes?: number;
   external?: boolean;
   pid?: number;
   kind?: string;
@@ -291,6 +292,8 @@ export interface CopyUrlRequest {
   dest?: string;
   cookie?: string;
   deepClean?: boolean;
+  remux?: boolean;
+  generateSprites?: boolean;
 }
 
 export interface UploadFilesRequest {
@@ -298,6 +301,8 @@ export interface UploadFilesRequest {
   dest?: string;
   move?: boolean;
   deepClean?: boolean;
+  remux?: boolean;
+  generateSprites?: boolean;
 }
 
 export interface SourceRemoteFile {
@@ -313,6 +318,8 @@ export interface ImportCloudRequest {
   dest?: string;
   removeSource?: boolean;
   deepClean?: boolean;
+  remux?: boolean;
+  generateSprites?: boolean;
 }
 
 export interface RenameRequest {

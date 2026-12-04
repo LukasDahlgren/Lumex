@@ -42,6 +42,8 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 - Keep the header compact and integrated into the black canvas, pairing the Lumex wordmark and activity meter on the left with primary actions (`TV Sharing`, `Sync`, `Add`) on the right. Reuse the current Lumex icon assets and wordmark treatment; do not substitute a new symbol or emoji.
 - Respect platform-specific titlebar spacing, native window controls, and draggable regions. Interactive controls inside a draggable header must remain `no-drag`.
 - On Windows, place the minimize, maximize/restore, and close buttons at the top-right of the video in windowed playback. Keep the rest of the top edge clear and use mpv's resize frame. The playback overlay uses compact spacing at narrow window widths.
+- Transfer Options expose independent, unchecked **Clean container** and **Generate preview thumbnails** checkboxes. **Deep clean** selects and locks container cleaning while enabled. Original encrypted upload is the default; retain the existing compact checkbox and options-grid styling.
+- Streaming transfer cards keep the known **Source size** visible when the processed output total is unknown. Do not use the source byte count as an exact remux/re-encode upload total or percentage.
 - Keep transfer information, settings, drawers, and dialogs visually subordinate to the library. Group related actions and progressively reveal detailed information.
 
 ## Components and interaction
@@ -77,6 +79,8 @@ Native audio/subtitle choices lead with the language, then recognized role flags
 
 In the native subtitle picker, Off stays first, followed by container-default tracks, then the remaining tracks in source order. Ordering does not change the selected subtitle.
 
+macOS audio and subtitle popovers show English, Swedish, unknown-language tracks, and Off by default. When other languages exist, a borderless Show all tracks row uses the existing track typography and spacing; Show English / Swedish restores the filter. Each menu remembers its own toggle for the player session. Toggle updates stay inside the existing native popover and preserve subtitle settings, glass surfaces, and the active playback selection.
+
 Pressing `Shift+I` toggles a non-interactive two-column playback inspector card anchored below the top-right volume pill. An `info.circle` trigger sits to the right of the Subtitles button in the same glass pill and opens the inspector as a transient native popover with the same circular glass highlight and opening animation as Audio and Subtitles. It uses a dark-tinted clear native glass surface (or HUD visual-effect material on older macOS) with tabular numerals for live video, HDR/output, audio, streaming, and playback-health stats, and the `Shift+I` overlay remains visible independently of the auto-hiding transport HUD.
 
 ## Native Windows playback controls
@@ -96,3 +100,5 @@ The transport and its bottom gradient hide with the cursor after 1.5 seconds of 
 `Shift+I` toggles a dark, two-column inspector above the video with live video, HDR/output, audio, player buffer, and playback-health values. The card stays above the transport, leaves focus with playback, and uses an em dash for unavailable values. Escape closes the inspector first, then exits fullscreen.
 
 Space toggles pause and F or F11 toggles fullscreen from the video or a focused control. The window's maximize button enters that same fullscreen mode. Left and Right seek five seconds and Up and Down seek one minute. With the seek bar focused, Left and Right keep their half-second adjustment. Tab moves focus through the native controls.
+
+Windows audio and subtitle menus show English, Swedish, unknown-language tracks, and Off by default. When other languages exist, a Show all tracks row reveals them; Show English / Swedish restores the filter. Each menu keeps its own toggle for the player session. Filtering never changes the selected track or the source file.

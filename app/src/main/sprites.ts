@@ -2,7 +2,13 @@ import crypto from "crypto";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { execFile } from "child_process";
+import { execFile, spawn } from "child_process";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { bufferRemuxPrefix, launchRemuxTool, probeRemuxStreams, REMUX_FORMATS } from "./remux-input";
+import { inspectVideoStream } from "./media-safety";
+import { isLoopbackHttpUrl } from "./sandbox";
+import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
 import { promisify } from "util";
 import { createRcloneEnv, findFfmpeg, findFfprobe, getDataDir, getResolvedBins, REMOTE } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
@@ -40,49 +46,66 @@ export function getRemoteSpritePath(relPath: string): string {
   return `${SPRITE_REMOTE_DIR}/${spriteKey(relPath)}.jpg`;
 }
 
-async function probeDurationSeconds(ffprobeBin: string, inputPath: string): Promise<number> {
-  const { stdout } = await execFileAsync(
-    ffprobeBin,
-    ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", inputPath],
-    { windowsHide: true, timeout: 30_000 }
-  );
-  const dur = Number.parseFloat(stdout.trim());
-  return Number.isFinite(dur) && dur > 0 ? dur : 0;
-}
-
-/**
- * Generates a 10x10 (100-frame) 160x90 JPEG sprite sheet from a local video file.
- * Returns the local JPEG path, or null if generation fails.
- */
-export async function generateSpriteSheet(localVideoPath: string, relPath: string): Promise<string | null> {
+/** Sample a published movie in one low-thread-count, network-isolated background worker. */
+export async function generateSpriteSheet(streamUrl: string, relPath: string, callerSignal?: AbortSignal): Promise<string | null> {
   const ffmpegBin = findFfmpeg();
   const ffprobeBin = findFfprobe();
   if (!ffmpegBin || !ffprobeBin) return null;
-
+  const guard = new AbortController();
+  const signal = AbortSignal.any([guard.signal, AbortSignal.timeout(10 * 60_000), ...(callerSignal ? [callerSignal] : [])]);
+  let launch: ReturnType<typeof launchRemuxTool> | undefined;
+  let replay: ReadableStream<Uint8Array> | undefined;
+  let tmpPath: string | undefined;
   try {
-    const duration = await probeDurationSeconds(ffprobeBin, localVideoPath);
-    if (duration <= 0) return null;
-
+    if (!isLoopbackHttpUrl(streamUrl)) throw new Error("Preview generation requires an internal movie stream.");
+    const response = await fetch(streamUrl, { signal, redirect: "error" });
+    if (!response.ok || !response.body) throw new Error("Could not read the movie for previews.");
+    const checked = await inspectVideoStream(response.body, path.basename(relPath), signal);
+    const buffered = await bufferRemuxPrefix(checked, signal);
+    replay = buffered.replay;
+    const streams = await probeRemuxStreams(ffprobeBin, buffered.bytes, signal);
+    if (!streams.duration) throw new Error("Could not determine preview duration.");
+    const fps = (SPRITE_COUNT / streams.duration).toFixed(9);
+    const vf = `fps=${fps},scale=${SPRITE_TILE_W}:${SPRITE_TILE_H}:flags=bilinear:force_original_aspect_ratio=decrease,pad=${SPRITE_TILE_W}:${SPRITE_TILE_H}:(ow-iw)/2:(oh-ih)/2,eq=saturation=1.4:contrast=1.05,tile=${SPRITE_COLS}x${SPRITE_ROWS}`;
+    launch = launchRemuxTool(ffmpegBin, [
+      "-nostdin", "-v", "error", "-max_alloc", "268435456", "-threads", "1", "-filter_threads", "1",
+      "-max_streams", "128", "-protocol_whitelist", "pipe", "-format_whitelist", REMUX_FORMATS, "-i", "pipe:0",
+      "-map", `0:v:${streams.video[0].ordinal}`, "-an", "-sn", "-map_metadata", "-1", "-vf", vf, "-frames:v", "1", "-threads:v", "1",
+      "-pix_fmt", "yuvj420p", "-q:v", "2", "-f", "image2pipe", "pipe:1",
+    ]);
+    const proc = spawn(launch.command, launch.args, { stdio: ["pipe", "pipe", "pipe"], env: launch.env, windowsHide: true, signal, killSignal: "SIGKILL" });
+    watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.remux, MAC_WORKER_CPU_PERCENT.probe);
+    let spawnError: Error | undefined;
+    proc.on("error", (error) => { spawnError = error; guard.abort(error); });
+    proc.stderr.resume();
+    const exited = new Promise((resolve) => proc.once("close", resolve));
+    const chunks: Buffer[] = [];
+    let size = 0;
+    proc.stdout.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 32 * 1024 * 1024) guard.abort(new Error("Preview image exceeded its size limit."));
+      else chunks.push(chunk);
+    });
+    const piped = pipeline(Readable.fromWeb(replay as import("node:stream/web").ReadableStream<Uint8Array>), proc.stdin, { signal });
+    // FFmpeg can finish its one image before consuming the final input packets.
+    const [exit, input] = await Promise.allSettled([exited, piped]);
+    signal.throwIfAborted();
+    if (spawnError || exit.status !== "fulfilled" || exit.value !== 0 || !size) throw new Error("Preview worker failed.");
+    if (input.status === "rejected" && (input.reason as NodeJS.ErrnoException)?.code !== "EPIPE" &&
+        (input.reason as NodeJS.ErrnoException)?.code !== "ERR_STREAM_PREMATURE_CLOSE") throw input.reason;
     const outPath = getLocalSpriteJpgPath(relPath);
-    const tmpPath = `${outPath}.tmp.${crypto.randomUUID()}.jpg`;
-    const fps = (SPRITE_COUNT / duration).toFixed(6);
-    const vf = `fps=${fps},scale=${SPRITE_TILE_W}:${SPRITE_TILE_H}:flags=lanczos:force_original_aspect_ratio=decrease,pad=${SPRITE_TILE_W}:${SPRITE_TILE_H}:(ow-iw)/2:(oh-ih)/2,eq=saturation=1.4:contrast=1.05,tile=${SPRITE_COLS}x${SPRITE_ROWS}`;
-
-    await execFileAsync(
-      ffmpegBin,
-      ["-y", "-i", localVideoPath, "-vf", vf, "-frames:v", "1", "-q:v", "2", tmpPath],
-      { windowsHide: true, timeout: 120_000 }
-    );
-
-    if (!fs.existsSync(tmpPath) || fs.statSync(tmpPath).size === 0) {
-      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
-      return null;
-    }
-    fs.renameSync(tmpPath, outPath);
+    tmpPath = `${outPath}.tmp.${crypto.randomUUID()}.jpg`;
+    await fs.promises.writeFile(tmpPath, Buffer.concat(chunks));
+    await fs.promises.rename(tmpPath, outPath);
     return outPath;
   } catch (error) {
     diagnosticLog("app", `Sprite sheet generation failed for ${relPath}: ${error instanceof Error ? error.message : String(error)}`);
     return null;
+  } finally {
+    guard.abort();
+    if (replay && !replay.locked) await replay.cancel().catch(() => {});
+    launch?.cleanup();
+    if (tmpPath) await fs.promises.rm(tmpPath, { force: true }).catch(() => {});
   }
 }
 
@@ -90,7 +113,7 @@ export async function generateSpriteSheet(localVideoPath: string, relPath: strin
  * Uploads a generated sprite sheet JPEG to Drive under .lumex-sprites/<hash>.jpg.
  * Non-fatal: logs and returns false on failure.
  */
-export async function uploadSpriteSheet(localJpgPath: string, relPath: string): Promise<boolean> {
+export async function uploadSpriteSheet(localJpgPath: string, relPath: string, signal?: AbortSignal): Promise<boolean> {
   try {
     const rcloneBin = getResolvedBins().rclone;
     if (!rcloneBin) return false;
@@ -98,7 +121,8 @@ export async function uploadSpriteSheet(localJpgPath: string, relPath: string): 
     await execFileAsync(rcloneBin, ["copyto", localJpgPath, remotePath], {
       windowsHide: true,
       env: createRcloneEnv(),
-      timeout: 60_000
+      timeout: 60_000,
+      signal,
     });
     return true;
   } catch (error) {

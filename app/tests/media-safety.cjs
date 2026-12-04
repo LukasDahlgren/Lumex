@@ -5,7 +5,7 @@ const publicDownload = require('./helpers/public-download.cjs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { assertVideoHeader, assertVideoFilename, assertMediaSource, inspectVideoStream, probeSafetyArgs } = require('../dist/main/media-safety');
+const { assertVideoHeader, assertVideoFilename, assertMediaSource, inspectVideoStream, probeSafetyArgs, ENCODED_HEADER_TIMEOUT_MS } = require('../dist/main/media-safety');
 const { openUrlForRamPipe } = require('../dist/main/url-pipe');
 const mkv = Buffer.from('1a45dfa38b4282886d6174726f736b61', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000000069736f6d6d703432', 'hex');
@@ -84,6 +84,43 @@ test('stalled header checks time out and cancel the source', async t => {
   t.mock.timers.tick(15000);
   await assert.rejects(checking, /timed out/);
   assert.equal(cancelled, true);
+});
+
+test('encoded output can start after 15 seconds and still validates and replays every byte', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let source;
+  const body = new ReadableStream({ start(controller) { source = controller; } });
+  const checking = inspectVideoStream(body, 'clean.mkv', undefined,
+    { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: 'Deep Clean output' });
+  t.mock.timers.tick(30_000);
+  const payload = Buffer.concat([mkv, Buffer.alloc(8192, 7)]);
+  source.enqueue(payload);
+  source.close();
+  const checked = await checking;
+  assert.deepEqual(Buffer.from(await new Response(checked).arrayBuffer()), payload);
+});
+
+test('encoded output still times out and cancels with a stage-specific error', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let cancelled = false;
+  const body = new ReadableStream({ cancel() { cancelled = true; } });
+  const checking = inspectVideoStream(body, 'clean.mkv', undefined,
+    { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: 'GPU Deep Clean output' });
+  t.mock.timers.tick(ENCODED_HEADER_TIMEOUT_MS);
+  await assert.rejects(checking, /GPU Deep Clean output header check timed out/);
+  assert.equal(cancelled, true);
+});
+
+test('a longer encoder startup allowance does not accept invalid headers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let source;
+  const body = new ReadableStream({ start(controller) { source = controller; } });
+  const checking = inspectVideoStream(body, 'clean.mkv', undefined,
+    { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: 'Deep Clean output' });
+  t.mock.timers.tick(30_000);
+  source.enqueue(Buffer.from('<html>not an encoded movie</html>'));
+  source.close();
+  await assert.rejects(checking, /blocked/);
 });
 
 test('download redirects retain cookies only on the same origin and have a hop limit', async t => {

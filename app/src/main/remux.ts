@@ -6,12 +6,13 @@ import { dirname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import { assertVideoHeader, HEADER_BYTES, inspectVideoStream } from "./media-safety";
+import { assertVideoHeader, HEADER_BYTES, inspectVideoStream, ENCODED_HEADER_TIMEOUT_MS } from "./media-safety";
 import { canonicalizePath } from "./sandbox";
 import { detectDlnaVideoEncoder, type DlnaVideoEncoder } from "./dlna-transcode";
 import { bufferRemuxPrefix, launchRemuxTool, openRemuxProbeFile, probeRemuxStreams, REMUX_ALLOCATION_ARGS, REMUX_FORMATS, type ValidatedRemuxStreams } from "./remux-input";
 import { deepCleanOutputLimit, remuxDeadlineMs, remuxOutputLimit, REMUX_STALL_MS, reserveRemuxSpace, UNKNOWN_REMUX_INPUT_BYTES } from "./remux-resources";
 import { pumpStreamWithRamBuffer } from "./url-pipe";
+import { canEncodeRawNvenc, encodeWithGpu, gpuVideoGeometry, GpuEncodeError } from "./gpu-encode";
 
 type LocalRemuxInput = { localPath: string; fileHandle?: FileHandle };
 type StreamRemuxInput = {
@@ -30,8 +31,11 @@ interface RemuxOptions {
   timeoutMs?: number;
   maxOutputBytes?: number;
   deepClean?: boolean;
+  onEncoder?: (encoder: string) => void;
   sourceOptions?: Pick<NonNullable<Parameters<typeof pumpStreamWithRamBuffer>[3]>, "waitWhilePaused" | "onSample">;
 }
+
+export type RemuxStreamConsumer = (body: ReadableStream<Uint8Array>, signal: AbortSignal) => Promise<void>;
 
 /** Build sandboxed FFmpeg arguments for either lossless container remux or deep-clean re-encode. */
 export function buildRemuxArgs(opts: {
@@ -40,6 +44,7 @@ export function buildRemuxArgs(opts: {
   toolLimit: number;
   deepClean?: boolean;
   encoder?: DlnaVideoEncoder;
+  streamOutput?: boolean;
 }): string[] {
   const { streams, localInput, toolLimit, deepClean = false, encoder } = opts;
   const mappings = [
@@ -69,6 +74,8 @@ export function buildRemuxArgs(opts: {
     if (encoder === "hevc_nvenc") {
       codecArgs.push(
         "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", "-cq", "22", "-b:v", "0",
+        // Bound the NVIDIA frame pool within the Windows worker's 2 GiB budget.
+        ...(process.platform === "win32" ? ["-surfaces", "8", "-rc-lookahead", "0", "-bf", "0"] : []),
         ...(is10Bit ? ["-profile:v", "main10", "-pix_fmt", "p010le"] : ["-profile:v", "main", "-pix_fmt", "yuv420p"]),
       );
     } else if (encoder === "hevc_qsv" || encoder === "hevc_amf") {
@@ -77,14 +84,16 @@ export function buildRemuxArgs(opts: {
       codecArgs.push("-c:v", "hevc_videotoolbox", "-q:v", "65");
     } else if (is10Bit) {
       codecArgs.push("-c:v", "libx265", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p10le",
-        "-x265-params", "pools=none");
+        "-x265-params", process.platform === "win32"
+          ? "pools=none:frame-threads=1:lookahead-threads=1:rc-lookahead=5:bframes=2:ref=2"
+          : "pools=none");
     } else {
       codecArgs.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p");
     }
     // Hardware encoders also require even dimensions; VideoToolbox otherwise
     // rounds odd sizes down and loses the last row/column.
     codecArgs.push("-filter_threads", "1", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2");
-    if (!isHardwareEncoder(encoder)) codecArgs.push("-threads:v", "4");
+    if (!isHardwareEncoder(encoder)) codecArgs.push("-threads:v", process.platform === "win32" && is10Bit ? "1" : "4");
 
     if (streams.audio.length > 0) {
       const maxChannels = streams.audio.reduce((max, track) => Math.max(max, track.channels ?? 2), 2);
@@ -98,15 +107,19 @@ export function buildRemuxArgs(opts: {
   return [
     "-hide_banner", "-nostdin", "-loglevel", "error", "-xerror",
     ...REMUX_ALLOCATION_ARGS, "-max_streams", "128", "-threads", deepClean ? "4" : "2",
-    "-protocol_whitelist", localInput ? "fd" : "pipe,fd",
+    "-protocol_whitelist", localInput && !opts.streamOutput ? "fd" : "pipe,fd",
     "-format_whitelist", REMUX_FORMATS,
     "-i", localInput ? "fd:" : "pipe:0",
     ...mappings, ...codecArgs,
     "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...languages,
+    // The Matroska muxer consumes this numeric hint to write Duration even on a pipe.
+    ...(opts.streamOutput && streams.duration ? ["-metadata", `DURATION=${streams.duration.toFixed(9)}`] : []),
     "-abort_on", "empty_output+empty_output_stream",
     "-max_muxing_queue_size", "512", "-muxing_queue_data_threshold", String(16 * 1024 * 1024),
     "-fs", String(toolLimit),
-    "-fd", "1", "-f", "matroska", "fd:",
+    ...(opts.streamOutput
+      ? ["-cluster_time_limit", "1000", "-flush_packets", "1", "-f", "matroska", "pipe:1"]
+      : ["-fd", "1", "-f", "matroska", "fd:"]),
   ];
 }
 
@@ -118,6 +131,23 @@ function isHardwareEncoder(encoder?: DlnaVideoEncoder): boolean {
 export async function remuxToStaging(
   input: RemuxInput,
   outputPath: string,
+  options: RemuxOptions,
+): Promise<void> {
+  return remuxToOutput(input, outputPath, options);
+}
+
+/** Deliver cleaned Matroska through a bounded pipe, restarting the consumer on encoder fallback. */
+export async function remuxToStream(
+  input: RemuxInput,
+  consume: RemuxStreamConsumer,
+  options: RemuxOptions,
+): Promise<void> {
+  return remuxToOutput(input, consume, options);
+}
+
+async function remuxToOutput(
+  input: RemuxInput,
+  outputPath: string | RemuxStreamConsumer,
   options: RemuxOptions,
 ): Promise<void> {
   if ("localPath" in input) {
@@ -153,7 +183,7 @@ export async function remuxToStaging(
 
 async function remuxAttempt(
   input: { filename: string } & (Required<LocalRemuxInput> | StreamRemuxInput),
-  outputPath: string,
+  outputPath: string | RemuxStreamConsumer,
   options: RemuxOptions,
   forceSoftware = false,
 ): Promise<AbortSignal | undefined> {
@@ -175,6 +205,7 @@ async function remuxAttempt(
   let monitor: ReturnType<typeof setInterval> | undefined;
   let checking: Promise<void> | undefined;
   let complete = false;
+  let streamedBytes = 0;
   try {
     initialSignal.throwIfAborted();
     const ffmpeg = canonicalizePath(options.ffmpegBin);
@@ -219,25 +250,55 @@ async function remuxAttempt(
     const signal = options.timeoutMs === undefined ?
       AbortSignal.any([initialSignal, AbortSignal.timeout(remuxDeadlineMs(inputBytes))]) : initialSignal;
     signal.throwIfAborted();
+    if (typeof outputPath === "function" && !streams.duration) {
+      throw new Error("Could not determine video duration for streaming remux. Try uploading a local copy.");
+    }
 
     const outputLimit = Math.min(
       options.deepClean ? deepCleanOutputLimit(inputBytes) : remuxOutputLimit(inputBytes),
       options.maxOutputBytes ?? Infinity,
     );
     if (!Number.isSafeInteger(outputLimit) || outputLimit <= 0) throw new Error("Invalid remux output size limit.");
-    const staged = await open(outputPath, "wx+", 0o600);
+    const staged = typeof outputPath === "string" ? await open(outputPath, "wx+", 0o600) : undefined;
     outputHandle = staged;
-    const directory = dirname(outputPath);
-    const space = await reserveRemuxSpace(directory, (await staged.stat()).dev, outputLimit);
+    const space = staged && typeof outputPath === "string"
+      ? await reserveRemuxSpace(dirname(outputPath), (await staged.stat()).dev, outputLimit) : undefined;
     reservation = space;
     signal.throwIfAborted();
 
-    // Write Matroska to an inherited seekable file descriptor (fd 1) so FFmpeg writes
-    // Segment size, Duration, and the Cues seek index without needing filesystem access.
+    if (windows && options.deepClean && !forceSoftware && gpuVideoGeometry(streams) && await canEncodeRawNvenc(ffmpeg)) {
+      try {
+        options.onEncoder?.("hevc_nvenc");
+        streamedBytes = await encodeWithGpu({
+          bin: ffmpeg, streams, local, body: download?.body ?? (source ? Readable.toWeb(source) as ReadableStream<Uint8Array> : undefined),
+          inputBytes, outputLimit, signal, sourceOptions: options.sourceOptions,
+          consume: typeof outputPath === "function" ? outputPath : async (body) => {
+            for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
+              let offset = 0;
+              while (offset < chunk.byteLength) {
+                const written = await staged!.write(chunk, offset, chunk.byteLength - offset, null);
+                offset += written.bytesWritten;
+              }
+            }
+          },
+        });
+        if (staged) await space!.check((await staged.stat({ bigint: true })).size);
+        signal.throwIfAborted();
+        complete = true;
+        return;
+      } catch (error) {
+        if (error instanceof GpuEncodeError && ("localPath" in input || input.reopen)) return signal;
+        throw error;
+      }
+    }
+
+    // File consumers retain a seekable descriptor for final Duration/Cues updates.
+    // Upload consumers use stdout and a validated duration hint instead.
     // FFmpeg can report a successful exit at its file-size cutoff. Keep that
     // cutoff above the stricter acceptance limit checked on the actual file.
     const toolLimit = outputLimit + 1024 * 1024;
     const encoder = options.deepClean && !forceSoftware ? await detectDlnaVideoEncoder(ffmpeg) : undefined;
+    if (options.deepClean) options.onEncoder?.(encoder && encoder !== "libx265" ? encoder : streams.video[0].is10Bit ? "libx265" : "libx264");
     const canRetry = isHardwareEncoder(encoder) && ("localPath" in input || Boolean(input.reopen));
     signal.throwIfAborted();
     const args = buildRemuxArgs({
@@ -246,10 +307,11 @@ async function remuxAttempt(
       toolLimit,
       deepClean: options.deepClean,
       encoder,
+      streamOutput: typeof outputPath === "function",
     });
     launch = launchRemuxTool(ffmpeg, args, toolLimit, options.deepClean ? 21_600 : 1800);
     const proc = spawn(launch.command, launch.args, {
-      stdio: [local?.fd ?? "pipe", outputHandle.fd, "pipe"],
+      stdio: [local?.fd ?? "pipe", outputHandle?.fd ?? "pipe", "pipe"],
       env: launch.env,
       windowsHide: true,
       signal,
@@ -275,8 +337,8 @@ async function remuxAttempt(
     monitor = setInterval(() => {
       if (checking || signal.aborted) return;
       checking = (async () => {
-        const { size } = await staged.stat({ bigint: true });
-        await space.check(size);
+        const size = staged ? (await staged.stat({ bigint: true })).size : BigInt(streamedBytes);
+        await space?.check(size);
         const now = performance.now();
         if (size > lastSize || options.sourceOptions?.waitWhilePaused?.()) lastProgress = now;
         lastSize = size;
@@ -301,21 +363,46 @@ async function remuxAttempt(
         throw error;
       }
     };
-    const [exit, pipedInput] = await Promise.allSettled([
+    let outputFailure: unknown;
+    const streamedOutput = typeof outputPath === "function" ? stopOnFailure((async () => {
+      const body = await inspectVideoStream(Readable.toWeb(proc.stdout!) as ReadableStream<Uint8Array>, "clean.mkv", pipeSignal,
+        { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: options.deepClean ? "Deep Clean output" : "Remux output" });
+      let drained = false;
+      const bounded = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          streamedBytes += chunk.byteLength;
+          if (streamedBytes >= outputLimit) throw new Error("Remux output reached its size limit.");
+          controller.enqueue(chunk);
+        },
+        flush() { drained = true; },
+      }), { signal: pipeSignal });
+      try {
+        await outputPath(bounded, pipeSignal);
+        if (!drained) throw new Error("Streaming upload did not consume the complete remux output.");
+        if (!bounded.locked) await bounded.cancel();
+      } catch (error) {
+        if (!pipeSignal.aborted) outputFailure = error;
+        if (!bounded.locked) await bounded.cancel(error).catch(() => {});
+        throw error;
+      }
+    })()) : undefined;
+    const [exit, pipedInput, pipedOutput] = await Promise.allSettled([
       exited,
       download
         ? stopOnFailure(pumpStreamWithRamBuffer(download.body, proc.stdin!, download.contentLength, {
           ...options.sourceOptions, signal: pipeSignal,
         }))
         : source && stopOnFailure(pipeline(source, proc.stdin!, { signal: pipeSignal })),
+      streamedOutput,
     ]);
     clearInterval(monitor);
     await checking;
     signal.throwIfAborted();
-    const { size } = await staged.stat({ bigint: true });
-    await space.check(size);
+    const size = staged ? (await staged.stat({ bigint: true })).size : BigInt(streamedBytes);
+    await space?.check(size);
     signal.throwIfAborted();
     if (spawnError) throw new Error("Could not start the sandboxed remux worker.", { cause: spawnError });
+    if (outputFailure) throw outputFailure;
     if (exit.status !== "fulfilled" || exit.value !== 0) {
       // The Windows launcher reserves 125 for its own failures. FFmpeg can
       // return an AVERROR code, which need not fit in the POSIX exit-code range.
@@ -323,6 +410,7 @@ async function remuxAttempt(
           exit.value !== 0 && (!windows || exit.value !== 125)) return signal;
       throw new Error("Sandboxed FFmpeg could not remux this video.");
     }
+    if (pipedOutput.status === "rejected") throw pipedOutput.reason;
     if (pipedInput.status === "rejected") throw pipedInput.reason;
     if (!size) throw new Error("Sandboxed FFmpeg produced an empty remuxed movie.");
     complete = true;
@@ -336,7 +424,7 @@ async function remuxAttempt(
       try {
         await outputHandle?.close();
       } finally {
-        if (outputHandle && !complete) await rm(outputPath, { force: true }).catch(() => {});
+        if (outputHandle && !complete && typeof outputPath === "string") await rm(outputPath, { force: true }).catch(() => {});
         reservation?.release();
       }
     } finally {

@@ -35,6 +35,7 @@ export interface RawProbeStream {
   width?: number;
   height?: number;
   avg_frame_rate?: string;
+  sample_aspect_ratio?: string;
   pix_fmt?: string;
   color_primaries?: string;
   color_transfer?: string;
@@ -51,6 +52,10 @@ interface MediaTrack {
 
 interface VideoTrack extends MediaTrack {
   is10Bit: boolean;
+  width?: number;
+  height?: number;
+  frameRate?: number;
+  sampleAspectRatio?: number;
   colorPrimaries?: string;
   colorTransfer?: string;
   colorSpace?: string;
@@ -66,6 +71,7 @@ interface SubtitleTrack extends MediaTrack {
 }
 
 export interface ValidatedRemuxStreams {
+  duration?: number;
   video: VideoTrack[];
   audio: AudioTrack[];
   subtitles: SubtitleTrack[];
@@ -232,6 +238,10 @@ export function validateRemuxStreams(rawStreams: unknown): ValidatedRemuxStreams
       video.push({
         ordinal,
         is10Bit,
+        width,
+        height,
+        frameRate: fps,
+        sampleAspectRatio: item.sample_aspect_ratio ? parseFrameRate(item.sample_aspect_ratio.replace(":", "/")) : undefined,
         colorPrimaries: item.color_primaries,
         colorTransfer: item.color_transfer,
         colorSpace: item.color_space,
@@ -281,7 +291,7 @@ export async function probeRemuxStreams(
     "-max_streams", String(MAX_TOTAL_STREAMS),
     "-format_whitelist", REMUX_FORMATS, "-probesize", String(PROBE_PREFIX_BYTES),
     "-analyzeduration", "2000000",
-    "-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate,pix_fmt,color_primaries,color_transfer,color_space,color_range,channels:stream_disposition=attached_pic:stream_tags=language",
+    "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_aspect_ratio,pix_fmt,color_primaries,color_transfer,color_space,color_range,channels:stream_disposition=attached_pic:stream_tags=language",
     "-of", "json",
     "-i", buffered ? "pipe:0" : "fd:",
   ];
@@ -319,8 +329,11 @@ export async function probeRemuxStreams(
     const code = await exited;
     signal.throwIfAborted();
     if (failed || code !== 0) throw new Error("Could not inspect the video's media streams.");
-    const result = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { streams?: unknown };
-    return validateRemuxStreams(result.streams);
+    const result = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { streams?: unknown; format?: { duration?: string } };
+    const streams = validateRemuxStreams(result.streams);
+    const duration = Number(result.format?.duration);
+    if (Number.isFinite(duration) && duration > 0 && duration <= 365 * 24 * 3600) streams.duration = duration;
+    return streams;
   } finally {
     launch.cleanup();
   }

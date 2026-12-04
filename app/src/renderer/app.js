@@ -1535,10 +1535,10 @@ function setAddMode(mode) {
     url: "Stream URL to Encrypted Cloud",
     local: "Add Movies from This Computer",
     upload: "Upload Local Files to Encrypted Cloud",
-    cloud: "Encrypt & Sanitize Existing Cloud Videos",
+    cloud: "Encrypt Existing Cloud Videos",
   }[addMode];
   $("addPanelSub").textContent = {
-    url: "Remuxes and encrypts in RAM directly to your cloud remote — 0 GB local disk",
+    url: "Encrypts the original through RAM directly to your cloud remote — 0 GB local disk",
     local: "Files stay in place and play directly from disk. No cloud upload or extra copy.",
     upload: `Encrypts on the fly and uploads straight to ${remoteName}`,
     cloud: `Streams unencrypted videos from another rclone remote through RAM into ${remoteName} — 0 GB local disk`,
@@ -1722,9 +1722,9 @@ async function startCloudImport() {
   const btn = $("startCloudImportBtn");
   btn.disabled = true;
   try {
-    const res = await lumex.importFromCloud({ sourceRemote, paths, dest, removeSource, deepClean });
+    const res = await lumex.importFromCloud({ sourceRemote, paths, dest, removeSource, deepClean, remux: Boolean($("cloudImportRemuxCheck")?.checked), generateSprites: Boolean($("cloudImportSpritesCheck")?.checked) });
     if (!res?.ok) throw new Error(res?.error || "Could not start cloud import");
-    showToast(`Queued ${paths.length} ${paths.length === 1 ? "video" : "videos"} to encrypt & sanitize into ${remoteName}`, "ok");
+    showToast(`Queued ${paths.length} ${paths.length === 1 ? "video" : "videos"} to encrypt into ${remoteName}`, "ok");
     cloudImportFiles = cloudImportFiles.filter((f) => !cloudImportSelected.has(f.path));
     cloudImportSelected.clear();
     renderCloudImportList();
@@ -1842,13 +1842,13 @@ async function pickUploadFiles() {
   }
 }
 
-async function startLocalUpload(paths, dest = "", move = false, deepClean = false) {
+async function startLocalUpload(paths, dest = "", move = false, deepClean = false, remux = false, generateSprites = false) {
   if (!paths || !paths.length) {
     showToast("Select at least one video file first", "err");
     return false;
   }
   try {
-    const data = await lumex.uploadFiles({ paths, dest, move, deepClean });
+    const data = await lumex.uploadFiles({ paths, dest, move, deepClean, remux, generateSprites });
     if (!data || !data.ok) {
       throw new Error((data && data.error) || "Failed to start upload");
     }
@@ -2635,6 +2635,8 @@ function renderJobBody(j) {
     </button><div class="card-meta"><div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div><div class="card-sub"><span class="card-sub-text">${escapeHtml(metadata.join(" · "))}</span>${movie ? renderStorageIcon(movie) : ""}</div></div>`;
   }
   const st = j.stats;
+  const sourceSize = Number.isSafeInteger(j.sourceBytes) && j.sourceBytes > 0
+    ? `<div class="job-subnote">Source size: ${humanSize(j.sourceBytes)}</div>` : "";
   const paused = j.status === "paused";
   if ((j.status === "running" || paused) && st) {
     const exact = getJobExact(st);
@@ -2679,7 +2681,7 @@ function renderJobBody(j) {
         <div class="job-metrics-group">${leftParts.join('<span class="sep">·</span>')}</div>
         <div class="job-metrics-group">${rightParts.join('<span class="sep">·</span>')}</div>
       </div>
-      ${subNote}`;
+      ${subNote}${st.totalBytes ? "" : sourceSize}`;
   }
   if (paused) return "";
   if (j.status === "running" && j.external && !st) {
@@ -2690,7 +2692,7 @@ function renderJobBody(j) {
       </div>
       <div class="job-subnote">Started without --rc — transfers launched via Lumex show exact speed, % &amp; ETA</div>`;
   }
-  return `<pre class="job-log">${escapeHtml(j.log || (j.status === "queued" ? "Waiting in queue..." : "Starting transfer..."))}</pre>`;
+  return `<pre class="job-log">${escapeHtml(j.log || (j.status === "queued" ? "Waiting in queue..." : "Starting transfer..."))}</pre>${sourceSize}`;
 }
 
 function describeSourceTransfer(source) {
@@ -3459,6 +3461,15 @@ $("uploadFileQueue").addEventListener("click", (e) => {
   }
 });
 
+for (const prefix of ["url", "upload", "cloudImport"]) {
+  const deep = $(`${prefix}DeepCleanCheck`);
+  const remux = $(`${prefix}RemuxCheck`);
+  deep.addEventListener("change", () => {
+    if (deep.checked) remux.checked = true;
+    remux.disabled = deep.checked;
+  });
+}
+
 $("startUploadBtn").addEventListener("click", async () => {
   const dest = $("uploadDestInput").value.trim();
   const move = $("uploadMoveCheck").checked;
@@ -3466,7 +3477,7 @@ $("startUploadBtn").addEventListener("click", async () => {
   const btn = $("startUploadBtn");
   btn.disabled = true;
   try {
-    const ok = await startLocalUpload([...queuedUploadPaths], dest, move, deepClean);
+    const ok = await startLocalUpload([...queuedUploadPaths], dest, move, deepClean, Boolean($("uploadRemuxCheck")?.checked), Boolean($("uploadSpritesCheck")?.checked));
     if (ok) {
       queuedUploadPaths = [];
       renderUploadQueue();
@@ -3543,6 +3554,8 @@ $("startCopyBtn").addEventListener("click", async () => {
     dest: $("destInput").value.trim(),
     cookie: $("cookieInput").value.trim(),
     deepClean: Boolean($("urlDeepCleanCheck")?.checked),
+    remux: Boolean($("urlRemuxCheck")?.checked),
+    generateSprites: Boolean($("urlSpritesCheck")?.checked),
   };
   $("cookieInput").value = "";
   try {

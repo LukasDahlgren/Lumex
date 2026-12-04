@@ -16,6 +16,14 @@
 static void require(BOOL condition, NSString *message) {
     if (!condition) { fprintf(stderr, "%s\n", message.UTF8String); exit(1); }
 }
+static NSArray<NSButton *> *trackRows(NativeHUD *hud) {
+    CinemaMaterialPanel *card = (CinemaMaterialPanel *)hud.popover.contentViewController.view;
+    NSStackView *menu = (NSStackView *)card.content.subviews.firstObject;
+    for (NSView *view in menu.arrangedSubviews)
+        if ([view isKindOfClass:NSScrollView.class])
+            return ((NSStackView *)((NSScrollView *)view).documentView).arrangedSubviews;
+    return @[];
+}
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -128,6 +136,39 @@ int main(void) {
         require(!sentinel.hidden && sentinel.alphaValue == 1 && sentinel.frame.size.width == 20, @"Titlebar cleanup damaged playback material");
         [sentinel removeFromSuperview];
         NSButton *anchor = [NSButton new]; anchor.frame = NSMakeRect(600,40,30,30); [hud addSubview:anchor];
+        for (NSString *type in @[@"audio", @"sub"]) {
+            BOOL sub = [type isEqual:@"sub"];
+            anchor.tag = sub ? 2 : 1;
+            player.trackList = @[
+                @{@"id":@1, @"type":type, @"lang":@"eng"},
+                @{@"id":@2, @"type":type, @"lang":@"sv-SE", @"default":@YES},
+                @{@"id":@3, @"type":type, @"lang":@"fra"},
+                @{@"id":@4, @"type":type, @"lang":@"und"}
+            ];
+            player.audioTrack = @"3"; player.subtitleTrack = @"3";
+            [hud tracks:anchor];
+            NSArray<NSButton *> *rows = trackRows(hud);
+            require(rows.count == 5 && [rows.lastObject.title isEqual:@"Show all tracks"], @"Default menu must filter other languages and expose toggle");
+            require([rows[1].identifier isEqual:sub ? @"sid:2" : @"aid:1"], @"Filtering must preserve default subtitle and audio order");
+            require([rows[3].identifier isEqual:sub ? @"sid:4" : @"aid:4"], @"Unknown languages must stay visible");
+            NSPopover *originalPopover = hud.popover;
+            NSUInteger commandCount = player.commands.count;
+            [rows.lastObject performClick:nil];
+            rows = trackRows(hud);
+            require(hud.popover == originalPopover && hud.activeTrackButton == anchor, @"Language toggle must retain native popover and trigger highlight");
+            require(rows.count == 6 && [rows.lastObject.title isEqual:@"Show English / Swedish"], @"Show all must reveal other languages");
+            require(sub ? !hud.showAllAudioTracks : !hud.showAllSubtitleTracks, @"Audio and subtitle language toggles must be independent");
+            require(player.commands.count == commandCount && [player.audioTrack isEqual:@"3"] && [player.subtitleTrack isEqual:@"3"], @"Filtering must not change playback selection");
+            [rows.lastObject performClick:nil];
+            rows = trackRows(hud);
+            require(rows.count == 5, @"Restoring filter must hide other languages");
+            NSButton *choice = rows[1];
+            NSString *expectedId = sub ? @"2" : @"1";
+            [choice performClick:nil];
+            require([player.lastCommand isEqual:@[@"set", sub ? @"sid" : @"aid", expectedId]], @"Filtered row must select its original track ID");
+            [hud popoverWillClose:[NSNotification notificationWithName:NSPopoverWillCloseNotification object:originalPopover]];
+            [hud popoverDidClose:[NSNotification notificationWithName:NSPopoverDidCloseNotification object:originalPopover]];
+        }
         for (NSString *type in @[@"sub", @"audio"]) {
             NSMutableArray *tracks = [NSMutableArray new];
             for (int i=0; i<40; i++) [tracks addObject:@{@"id":@(i), @"title":@"Original extended audio commentary / a very long track name that must fit inside the menu", @"type":type, @"default":@(i == 20)}];

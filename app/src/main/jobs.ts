@@ -1,9 +1,11 @@
-import { assertVideoFilename } from "./media-safety";
+import { assertVideoFilename, inspectVideoStream } from "./media-safety";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { promisify } from "node:util";
 import { Notification } from "electron";
 import type { LibraryRawItem, CopyUrlRequest, ImportCloudRequest, TransferJob, UploadFilesRequest } from "../shared/types";
@@ -16,9 +18,8 @@ import { renamePlayback } from "./cloud-sync";
 import { renameActivePlayback } from "./player";
 import { resolveIconPath } from "./tray";
 import { openUrlForRamPipe } from "./url-pipe";
-import { remuxToStaging } from "./remux";
+import { remuxToStream, type RemuxStreamConsumer } from "./remux";
 import { MAX_TRANSFER_WORKERS } from "./remux-resources";
-import { createSandboxTempDir } from "./sandbox";
 import { diagnosticLog } from "./diagnostic-log";
 import { setTransferProcessPaused } from "./transfer-process";
 import { recordDriveCounter } from "./drive-activity";
@@ -63,6 +64,8 @@ type QueueItem =
       dest: string;
       cookie: string;
       deepClean?: boolean;
+      remux?: boolean;
+      generateSprites?: boolean;
     }
   | {
       kind: "upload";
@@ -72,6 +75,8 @@ type QueueItem =
       dest: string;
       move: boolean;
       deepClean?: boolean;
+      remux?: boolean;
+      generateSprites?: boolean;
     }
   | {
       kind: "import-cloud";
@@ -82,6 +87,8 @@ type QueueItem =
       dest: string;
       removeSource: boolean;
       deepClean?: boolean;
+      remux?: boolean;
+      generateSprites?: boolean;
     }
   | {
       kind: "clean";
@@ -238,6 +245,8 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
     dest,
     cookie,
     deepClean,
+    remux: req.remux === true,
+    generateSprites: req.generateSprites === true,
   });
 
   notifyJobsChanged();
@@ -279,6 +288,8 @@ export function enqueueImportCloudJobs(req: ImportCloudRequest): string[] {
       dest,
       removeSource,
       deepClean,
+      remux: req.remux === true,
+      generateSprites: req.generateSprites === true,
     });
     jobIds.push(jobId);
   }
@@ -331,6 +342,8 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
       dest,
       move,
       deepClean,
+      remux: req.remux === true,
+      generateSprites: req.generateSprites === true,
     });
     jobIds.push(jobId);
   }
@@ -374,6 +387,30 @@ export function triggerJobQueue(): void {
   drainQueue();
 }
 
+const pendingSprites: string[] = [];
+let spriteWorkerRunning = false;
+let spriteAbort: AbortController | undefined;
+function queueSpriteGeneration(relPath: string): void {
+  pendingSprites.push(relPath);
+}
+function drainSprites(): void {
+  if (spriteWorkerRunning || activeWorkers || jobQueue.length || !pendingSprites.length) return;
+  const relPath = pendingSprites.shift()!;
+  spriteWorkerRunning = true;
+  const controller = new AbortController();
+  spriteAbort = controller;
+  void (async () => {
+    const stream = await ensureStreamServer(relPath);
+    if (!stream.ok || !stream.url) return;
+    const jpg = await generateSpriteSheet(stream.url, relPath, controller.signal);
+    if (jpg) await uploadSpriteSheet(jpg, relPath, controller.signal);
+  })().catch((error) => diagnosticLog("app", `Preview generation failed: ${String(error)}`)).finally(() => {
+    spriteWorkerRunning = false;
+    spriteAbort = undefined;
+    drainSprites();
+  });
+}
+
 function drainQueue(): void {
   while (activeWorkers < MAX_TRANSFER_WORKERS && jobQueue.length > 0) {
     const item = jobQueue.shift();
@@ -388,6 +425,7 @@ function drainQueue(): void {
       activeWorkers -= 1;
       notifyJobsChanged();
       drainQueue();
+      drainSprites();
     });
   }
 }
@@ -470,76 +508,108 @@ async function streamRemuxToStage(
   jobId: string,
   job: TransferJob,
   rcloneBin: string,
-  ffmpegBin: string,
-  ffprobeBin: string,
-  input: Parameters<typeof remuxToStaging>[0],
+  ffmpegBin: string | null,
+  ffprobeBin: string | null,
+  input: Parameters<typeof remuxToStream>[0],
   stage: string,
   signal: AbortSignal,
   deepClean = false,
-): Promise<void> {
-  const stageDir = createSandboxTempDir("lumex-remux-");
-  const localStagePath = path.join(stageDir, "staged.mkv");
-  try {
-    job.log = deepClean ? "Deep-cleaning (re-encoding) copy locally..." : "Remuxing clean copy locally...";
-    await remuxToStaging(input, localStagePath, {
-      ffmpegBin, ffprobeBin,
-      signal,
-      deepClean,
-      sourceOptions: {
-        waitWhilePaused: () => pausedSources.get(jobId)?.wait,
-        onSample: (sample) => { if (job.status === "running") job.sourceStats = sample; },
-      },
-    });
-    signal.throwIfAborted();
-
-    const stagedStat = await fs.promises.stat(localStagePath);
-    if (!stagedStat.isFile() || stagedStat.size <= 0) {
-      throw new Error("Sandboxed FFmpeg produced an empty remuxed movie.");
-    }
+  remux = true,
+): Promise<number> {
+  job.sourceBytes = "fileHandle" in input && input.fileHandle
+    ? (await input.fileHandle.stat()).size : ("contentLength" in input ? input.contentLength : undefined);
+  job.log = deepClean ? "Deep-cleaning and uploading..." : remux ? "Remuxing and uploading..." : "Encrypting and uploading original...";
+  let outputBytes = 0;
+  const consume: RemuxStreamConsumer = async (body, attemptSignal) => {
+    // Each encoder attempt gets a fresh upload. A failed hardware attempt is
+    // stopped completely before the software attempt overwrites the hidden stage.
+    outputBytes = 0;
+    job.stats = undefined;
     job.sourceStats = undefined;
-
     const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
-    signal.throwIfAborted();
+    attemptSignal.throwIfAborted();
     const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
-    job.log = "Uploading clean copy to cloud storage...";
     const proc = spawn(rcloneBin, [
-      "copyto", localStagePath, REMOTE + stage, "--drive-chunk-size", "128M",
+      "rcat", REMOTE + stage, "--drive-chunk-size", "16M", "--streaming-upload-cutoff", "0",
       "--use-json-log", "--stats", "2s", "--rc", "--rc-addr", rcAddr, "-v",
     ], {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       env: createRcloneEnv({ RCLONE_RC_USER: rcUser, RCLONE_RC_PASS: rcPass }),
     });
     jobProcs.set(jobId, proc);
     jobRcAddrs.set(jobId, rcAddr);
     jobRcAuths.set(jobId, rcAuthHeader);
-    jobExpectedBytes.set(jobId, stagedStat.size);
     attachRcloneOutput(proc, jobId);
-
-    const onAbort = () => {
-      terminateChildProcess(proc, jobs.get(jobId)?.status === "paused" || changingPause.has(jobId));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
     let spawnError: Error | undefined;
-    const exitCode = await new Promise<number | null>((resolve) => {
-      proc.on("error", (error) => { spawnError = error; });
-      proc.once("close", (code) => {
-        resumeSource(jobId);
-        resolve(code);
-      });
+    proc.on("error", (error) => { spawnError = error; });
+    const exited = new Promise<number | null>((resolve) => proc.once("close", resolve));
+    const uploadGuard = new AbortController();
+    const uploadSignal = AbortSignal.any([attemptSignal, uploadGuard.signal]);
+    const onAbort = () => {
+      resumeSource(jobId);
+      terminateChildProcess(proc, job.status === "paused" || changingPause.has(jobId));
+    };
+    uploadSignal.addEventListener("abort", onAbort, { once: true });
+    proc.once("exit", (code) => {
+      if (code !== 0) uploadGuard.abort(new Error("Cloud storage rejected the streaming upload."));
     });
-    signal.removeEventListener("abort", onAbort);
-    jobProcs.delete(jobId);
-    jobRcAddrs.delete(jobId);
-    jobRcAuths.delete(jobId);
-    jobExpectedBytes.delete(jobId);
-    signal.throwIfAborted();
-    if (spawnError || exitCode !== 0) {
-      throw new Error("Cloud storage rejected the staged upload.");
+    const counted = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        outputBytes += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    }), { signal: uploadSignal });
+    try {
+      const piped = pipeline(Readable.fromWeb(counted as NodeReadableStream<Uint8Array>), proc.stdin!, { signal: uploadSignal });
+      const [copied, exit] = await Promise.allSettled([
+        piped.catch((error) => { uploadGuard.abort(error); throw error; }), exited,
+      ]);
+      attemptSignal.throwIfAborted();
+      if (spawnError) throw new Error("Could not start the streaming upload.", { cause: spawnError });
+      if (copied.status === "rejected") throw copied.reason;
+      if (exit.status !== "fulfilled" || exit.value !== 0) throw new Error("Cloud storage rejected the streaming upload.");
+    } finally {
+      uploadSignal.removeEventListener("abort", onAbort);
+      jobProcs.delete(jobId);
+      jobRcAddrs.delete(jobId);
+      jobRcAuths.delete(jobId);
+      jobExpectedBytes.delete(jobId);
+      resumeSource(jobId);
     }
-  } finally {
-    await fs.promises.rm(stageDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  };
+  if (remux || deepClean) {
+    if (!ffmpegBin || !ffprobeBin) throw new Error("Install FFmpeg and ffprobe to clean movies.");
+    await remuxToStream(input, consume, {
+      ffmpegBin, ffprobeBin, signal, deepClean,
+      onEncoder: encoder => { job.log = `Deep-cleaning with ${encoder.startsWith("hevc_") ? "GPU" : "CPU"} and uploading...`; },
+      sourceOptions: {
+        waitWhilePaused: () => pausedSources.get(jobId)?.wait,
+        onSample: (sample) => { if (job.status === "running") job.sourceStats = sample; },
+      },
+    });
+  } else {
+    const expected = "fileHandle" in input && input.fileHandle
+      ? (await input.fileHandle.stat()).size : ("contentLength" in input ? input.contentLength : undefined);
+    if (!expected || expected <= 0) throw new Error("Original upload requires a known source size.");
+    const raw = "body" in input ? input.body : Readable.toWeb(input.fileHandle!.createReadStream({ start: 0, autoClose: false })) as ReadableStream<Uint8Array>;
+    const checked = await inspectVideoStream(raw, input.filename, signal);
+    let received = 0;
+    const bounded = checked.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        received += chunk.byteLength;
+        if (received > expected) throw new Error("Original download exceeded its expected size.");
+        controller.enqueue(chunk);
+      },
+      flush() { if (received !== expected) throw new Error("Original download ended before its expected size."); },
+    }), { signal });
+    jobExpectedBytes.set(jobId, expected);
+    try { await consume(bounded, signal); }
+    finally { if (!bounded.locked) await bounded.cancel().catch(() => {}); }
   }
+  signal.throwIfAborted();
+  job.sourceStats = undefined;
+  return outputBytes;
 }
 
 async function cleanupStagedRemoteFile(rcloneBin: string | null | undefined, stagedPath: string | undefined): Promise<void> {
@@ -645,7 +715,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
   const { signal } = controller;
   jobAborts.set(jobId, () => controller.abort());
 
-  let input: Parameters<typeof remuxToStaging>[0] | undefined;
+  let input: Parameters<typeof remuxToStream>[0] | undefined;
   let stagedPath: string | undefined;
   const ownedPaths: string[] = [];
   try {
@@ -729,11 +799,11 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     const swapId = crypto.randomUUID();
     const stage = `${prefix}.lumex-clean-${swapId}.stage.mkv`;
     stagedPath = stage;
-    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, deepClean);
+    const outputBytes = await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, deepClean);
 
     job.log = "Verifying clean copy in cloud storage...";
     const staged = (await verifyRemoteFile(stage)).info;
-    if (!staged?.Size || staged.Size <= 0 || !staged.ModTime) {
+    if (!staged?.Size || staged.Size !== outputBytes || !staged.ModTime) {
       throw new Error("Could not verify the cleaned movie in cloud storage.");
     }
     signal.throwIfAborted();
@@ -805,6 +875,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
 
 async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promise<void> {
   const { jobId, dest } = item;
+  const clean = item.remux === true || item.deepClean === true;
   const job = jobs.get(jobId);
   if (!job || job.status !== "queued") return;
   const { rclone: rcloneBin, ffprobe: ffprobeBin } = getResolvedBins();
@@ -817,12 +888,12 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
   let localStat: fs.Stats | undefined;
   let catProc: ChildProcess | undefined;
   let sourceCloudStat: LibraryRawItem | undefined;
-  let input: Parameters<typeof remuxToStaging>[0] | undefined;
+  let input: Parameters<typeof remuxToStream>[0] | undefined;
   let ownedPath: string | undefined;
   let stagedPath: string | undefined;
   try {
     if (!rcloneBin) throw new Error("rclone was not found. Install rclone and configure movies-crypt:.");
-    if (!ffmpegBin || !ffprobeBin) throw new Error("Install FFmpeg and ffprobe to upload movies.");
+    if (clean && (!ffmpegBin || !ffprobeBin)) throw new Error("Install FFmpeg and ffprobe to clean movies.");
 
     job.status = "running";
     job.startedAt = Date.now() / 1000;
@@ -892,7 +963,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     }
 
     assertVideoFilename(input.filename);
-    const finalName = path.parse(input.filename).name + ".mkv";
+    const finalName = clean ? path.parse(input.filename).name + ".mkv" : input.filename;
     const prefix = dest ? dest + "/" : "";
     const target = prefix + finalName;
     await cleanRecovery;
@@ -910,19 +981,19 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
       : "Remuxing and uploading to cloud storage...";
     const stage = `${prefix}.lumex-ingest-${crypto.randomUUID()}.partial`;
     stagedPath = stage;
-    await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, Boolean(item.deepClean));
+    const outputBytes = await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, Boolean(item.deepClean), clean);
 
     if (fileHandle) {
       const afterRemux = await fileHandle.stat();
       if (afterRemux.size !== localStat?.size || afterRemux.mtimeMs !== localStat.mtimeMs ||
           afterRemux.ctimeMs !== localStat.ctimeMs) {
-        throw new Error("The local video changed during remuxing.");
+        throw new Error("The local video changed during upload.");
       }
       await fileHandle.close();
       fileHandle = undefined;
     }
     const staged = (await verifyRemoteFile(stage)).info;
-    if (!staged?.Size || !staged.ModTime) throw new Error("Could not verify the staged movie in cloud storage.");
+    if (!staged?.Size || staged.Size !== outputBytes || !staged.ModTime) throw new Error("Could not verify the staged movie in cloud storage.");
     signal.throwIfAborted();
     // Once the rename starts, the complete object can become visible even if the request times out.
     publishingJobs.add(jobId);
@@ -947,16 +1018,11 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
 
     const file = upsertLibraryItem(target, { size: published.Size, modTime: published.ModTime, mimeType: published.MimeType });
     const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
-    setMetaEntry(cacheKey, { sanitized: { version: 1, mode: item.deepClean ? "reencode" : "remux", cleanedAt: utcNowIso() } });
+    if (clean) setMetaEntry(cacheKey, { sanitized: { version: 1, mode: item.deepClean ? "reencode" : "remux", cleanedAt: utcNowIso() } });
     markStreamDirty(target);
     scheduleProbe(cacheKey, target);
 
-    if (item.kind === "upload") {
-      void generateSpriteSheet(item.localPath, target).then((jpgPath) => {
-        if (jpgPath) return uploadSpriteSheet(jpgPath, target);
-        return false;
-      });
-    }
+    if (item.generateSprites === true) queueSpriteGeneration(target);
 
     if (item.kind === "upload" && item.move && localStat && isSameLocalFile(item.localPath, localStat)) {
       try { fs.unlinkSync(item.localPath); } catch { /* The published movie remains available. */ }
@@ -1097,6 +1163,8 @@ export function dismissJob(jobId: string): { ok: boolean; error?: string } {
 }
 
 export function stopAllJobs(): void {
+  pendingSprites.length = 0;
+  spriteAbort?.abort();
   jobQueue.length = 0;
   const aborts = Array.from(jobAborts.values());
   for (const [jobId, proc] of jobProcs) {

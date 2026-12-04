@@ -217,9 +217,9 @@ test("metadata reuses Railway and persists exact-version results without cloud m
         if (request === "./tray") return { resolveIconPath: () => null };
         if (request === "./sprites") return { generateSpriteSheet: async () => null };
         if (request === "./remux") return {
-          async remuxToStaging({ fileHandle }, outputPath) {
+          async remuxToStream({ fileHandle }, consume, options) {
             steps.push(["remux"]);
-            await fs.promises.writeFile(outputPath, await fileHandle.readFile());
+            await consume(new Blob([await fileHandle.readFile()]).stream(), options.signal);
           },
         };
         if (request === "./rclone") return {
@@ -249,7 +249,8 @@ test("metadata reuses Railway and persists exact-version results without cloud m
             proc.stdout = new EventEmitter();
             proc.stderr = new EventEmitter();
             proc.kill = () => true;
-            queueMicrotask(() => {
+            proc.stdin = new (require("node:stream").Writable)({ write(_chunk, _encoding, callback) { callback(); } });
+            proc.stdin.on("finish", () => {
               staged = true;
               proc.emit("close", 0);
             });
@@ -261,7 +262,7 @@ test("metadata reuses Railway and persists exact-version results without cloud m
     };
     const jobs = require(path.join(dist, "main/jobs"));
     Module._load = originalLoad;
-    jobs.enqueueUploadFilesJobs({ paths: [sourcePath], dest: "Test", move: true });
+    jobs.enqueueUploadFilesJobs({ paths: [sourcePath], dest: "Test", move: true, remux: true });
     await new Promise((resolve) => jobs.setJobsChangeListener((active) => {
       if (!active && published) resolve();
     }));
@@ -269,7 +270,7 @@ test("metadata reuses Railway and persists exact-version results without cloud m
     await settled();
 
     assert.ok(steps.some(([step]) => step === "remux"));
-    assert.ok(steps.some(([bin, cmd]) => bin === "fixture-rclone" && cmd === "copyto"));
+    assert.ok(steps.some(([bin, cmd]) => bin === "fixture-rclone" && cmd === "rcat"));
     assert.ok(steps.some(([bin, cmd]) => bin === "fixture-rclone" && cmd === "moveto"));
     assert.equal(fs.existsSync(sourcePath), false);
     assert.equal(probes, before.probes + 1);

@@ -3,6 +3,7 @@ import { open } from "node:fs/promises";
 
 // Passive checks only: no media decoder, external program or downloaded code runs here.
 export const HEADER_BYTES = 4096;
+export const ENCODED_HEADER_TIMEOUT_MS = 120_000;
 const EXTENSIONS = new Set([".mkv", ".webm", ".mp4", ".mov", ".m4v", ".avi", ".wmv", ".ts", ".m2ts"]);
 const BLOCKED = "File blocked: its contents do not match a supported video container.";
 
@@ -39,32 +40,48 @@ export function assertVideoHeader(header: Uint8Array, filename: string): void {
   if (!valid) throw new Error(BLOCKED);
 }
 
+/** Download names are hints; accept only containers identified from their bytes. */
+export function resolveVideoFilenameFromHeader(header: Uint8Array, filename: string): string {
+  const name = filename || "download";
+  const ext = path.extname(name).toLowerCase();
+  if (EXTENSIONS.has(ext)) {
+    try { assertVideoHeader(header, name); return name; } catch { /* Detect the actual container below. */ }
+  }
+  for (const detected of [".mkv", ".webm", ".mp4", ".avi", ".wmv", ".ts", ".m2ts"]) {
+    const corrected = (EXTENSIONS.has(ext) ? name.slice(0, -ext.length) : name) + detected;
+    try { assertVideoHeader(header, corrected); return corrected; } catch { /* Try the next supported container. */ }
+  }
+  throw new Error(BLOCKED);
+}
+
 /** Inspect a bounded prefix, then replay every byte from the SAME response for upload. */
 export async function inspectVideoStream(
   body: ReadableStream<Uint8Array>,
-  filename: string,
+  filename: string | ((header: Uint8Array) => string),
   signal?: AbortSignal,
+  options: { timeoutMs?: number; stage?: string } = {},
 ): Promise<ReadableStream<Uint8Array>> {
+  const timeoutMessage = `${options.stage || "Video"} header check timed out.`;
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;
   let ended = false;
   let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; void reader.cancel(new Error("Video header check timed out.")).catch(() => {}); }, 15_000);
+  const timer = setTimeout(() => { timedOut = true; void reader.cancel(new Error(timeoutMessage)).catch(() => {}); }, options.timeoutMs ?? 15_000);
   const abort = () => { void reader.cancel(signal?.reason).catch(() => {}); };
   signal?.addEventListener("abort", abort, { once: true });
   try {
     signal?.throwIfAborted();
-    assertVideoFilename(filename);
+    if (typeof filename === "string") assertVideoFilename(filename);
     while (length < HEADER_BYTES) {
       const { done, value } = await reader.read();
       if (done) { ended = true; break; }
       if (value?.length) { chunks.push(value); length += value.length; }
     }
     signal?.throwIfAborted();
-    if (timedOut) throw new Error("Video header check timed out.");
+    if (timedOut) throw new Error(timeoutMessage);
     const prefix = Buffer.concat(chunks.map((c) => Buffer.from(c).subarray(0, HEADER_BYTES)), Math.min(length, HEADER_BYTES));
-    assertVideoHeader(prefix, filename);
+    assertVideoHeader(prefix, typeof filename === "function" ? filename(prefix) : filename);
   } catch (error) {
     void reader.cancel(error).catch(() => {});
     throw error;

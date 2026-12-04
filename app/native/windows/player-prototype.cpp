@@ -14,6 +14,7 @@
 #include <thread>
 #include "../../resources-libmpv/include/mpv/client.h"
 #include "player-caption.h"
+#include "player-hud.h"
 
 namespace {
 constexpr UINT mpvReady = WM_APP + 1;
@@ -161,19 +162,23 @@ struct Mpv {
 struct Player {
     Mpv mpv;
     PlayerCaption caption;
+    PlayerHud hud;
     mpv_handle* handle = nullptr;
     HWND window = nullptr;
     HWND video = nullptr;
-    HWND panel = nullptr;
-    HWND play = nullptr;
-    HWND seek = nullptr;
-    HWND time = nullptr;
-    HWND fullscreen = nullptr;
     HWND inspector = nullptr;
     HWND loadingScreen = nullptr;
     HCURSOR hiddenCursor = nullptr;
     std::array<std::wstring, std::size(infoRows)> infoValues;
-    HBRUSH panelBrush = CreateSolidBrush(RGB(20, 20, 20));
+    std::vector<TrackItem> audioTracks;
+    std::vector<TrackItem> subTracks;
+    std::string currentAid = "no";
+    std::string currentSid = "no";
+    double volume = 100.0;
+    bool muted = false;
+    double subScale = 1.0;
+    double subBrightness = 200.0;
+    ULONGLONG lastTick = 0;
     WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
     LONG_PTR savedStyle = 0;
     bool full = false;
@@ -210,7 +215,15 @@ struct Player {
         }
         if (window) DestroyWindow(window);
         if (hiddenCursor) DestroyCursor(hiddenCursor);
-        DeleteObject(panelBrush);
+    }
+
+    void syncHudInspector() {
+        std::vector<PlayerHud::InspectorEntry> rows;
+        rows.reserve(std::size(infoRows));
+        for (size_t i = 0; i < std::size(infoRows); ++i) {
+            rows.push_back({infoRows[i].label, infoRows[i].property == nullptr, infoValues[i]});
+        }
+        hud.setInspectorRows(std::move(rows));
     }
 
     void layout() {
@@ -218,18 +231,12 @@ struct Player {
         GetClientRect(window, &area);
         const int dpi = GetDpiForWindow(window);
         const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
-        const int panelWidth = std::min(static_cast<int>(area.right) - px(24), px(860));
-        const int panelHeight = px(42);
         MoveWindow(video, 0, 0, area.right, area.bottom, TRUE);
-        SetWindowPos(panel, HWND_TOP, (area.right - panelWidth) / 2,
-            area.bottom - panelHeight - px(12), panelWidth, panelHeight, SWP_NOACTIVATE);
-        MoveWindow(play, px(8), px(7), px(60), px(28), TRUE);
-        MoveWindow(seek, px(76), px(9), std::max(0, panelWidth - px(268)), px(26), TRUE);
-        MoveWindow(time, panelWidth - px(185), px(13), px(96), px(20), TRUE);
-        MoveWindow(fullscreen, panelWidth - px(86), px(7), px(78), px(28), TRUE);
-        const int infoWidth = std::min(static_cast<int>(area.right) - px(24), px(680));
-        const int infoHeight = std::min(static_cast<int>(area.bottom) - panelHeight - px(34), px(405));
-        SetWindowPos(inspector, HWND_TOP, area.right - infoWidth - px(12), px(12), infoWidth,
+        hud.layout(full, resizing);
+        const int topOffset = full ? px(56) : px(84);
+        const int infoWidth = std::min(static_cast<int>(area.right) - px(24), px(620));
+        const int infoHeight = std::min(static_cast<int>(area.bottom) - topOffset - px(120), px(406));
+        SetWindowPos(inspector, HWND_TOP, area.right - infoWidth - px(16), topOffset, infoWidth,
             std::max(0, infoHeight), SWP_NOACTIVATE);
         SetWindowPos(loadingScreen, HWND_TOP, 0, 0, area.right, area.bottom, SWP_NOACTIVATE);
         caption.layout(full || resizing);
@@ -257,17 +264,13 @@ struct Player {
         lastActivity = GetTickCount64();
         setCursorHidden(false);
         if (!startupLoading) {
-            if (!IsWindowVisible(panel)) ShowWindow(panel, SW_SHOWNOACTIVATE);
+            hud.setHudTargetVisible(true);
             caption.setHudVisible(true);
         }
     }
 
     void hideControls() {
-        if (IsWindowVisible(panel)) {
-            const HWND focused = GetFocus();
-            if (focused && IsChild(panel, focused)) SetFocus(window);
-            ShowWindow(panel, SW_HIDE);
-        }
+        hud.setHudTargetVisible(false);
         caption.setHudVisible(false);
     }
 
@@ -299,6 +302,10 @@ struct Player {
 
     void updateControls() {
         if (closing || resizing) return;
+        const ULONGLONG now = GetTickCount64();
+        const float dt = lastTick ? std::min(0.1f, (now - lastTick) / 1000.0f) : 0.016f;
+        lastTick = now;
+        hud.tick(dt);
         if (startupLoading) return;
         POINT pointer{};
         if (!GetCursorPos(&pointer)) return;
@@ -316,18 +323,21 @@ struct Player {
             pointerActivity = true;
             wakeControls();
         }
-        if (leftPlayer && !dragging) {
+        if (leftPlayer && !hud.isDragging() && !hud.isPopupOpen()) {
             hideControls();
             setCursorHidden(false);
             return;
         }
-        if (!loaded || buffering || dragging) {
-            if (inPlayer || dragging) wakeControls();
+        if (!loaded || buffering || hud.isDragging() || hud.isPopupOpen()) {
+            if (inPlayer || hud.isDragging() || hud.isPopupOpen()) wakeControls();
             return;
         }
-        const bool hover = pointerActivity && IsWindowVisible(panel) &&
-            (target == panel || (target && IsChild(panel, target)) || caption.contains(target));
-        const bool idle = !hover && GetTickCount64() - lastActivity >= controlsIdleMs;
+        const bool hover = pointerActivity && (hud.containsPoint(pointer) || caption.contains(target));
+        // wakeControls() above may have stamped lastActivity after `now` was read. An unsigned
+        // subtraction would then wrap to a huge value and hide the controls for a tick, which
+        // flickers the HUD and caption while the pointer moves over the video.
+        const ULONGLONG current = GetTickCount64();
+        const bool idle = !hover && current >= lastActivity && current - lastActivity >= controlsIdleMs;
         if (idle) hideControls();
         const HWND cursorTarget = idle && active ? WindowFromPoint(pointer) : nullptr;
         setCursorHidden(isOverVideo(pointer, cursorTarget));
@@ -344,6 +354,10 @@ struct Player {
 
     void toggleInspector() {
         if (resizing) return;
+        if (hud.activePopup() == PlayerHud::PopupKind::Info) {
+            hud.closePopup();
+            return;
+        }
         if (IsWindowVisible(inspector)) {
             ShowWindow(inspector, SW_HIDE);
             KillTimer(window, inspectorTimer);
@@ -355,7 +369,8 @@ struct Player {
     }
 
     void updateInfo(const mpv_event& event) {
-        if (!IsWindowVisible(inspector) || !loaded) return;
+        const bool infoVisible = IsWindowVisible(inspector) || hud.activePopup() == PlayerHud::PopupKind::Info;
+        if (!infoVisible || !loaded) return;
         const auto i = event.reply_userdata - inspectorReply;
         const auto* property = static_cast<const mpv_event_property*>(event.data);
         const auto& row = infoRows[i];
@@ -372,7 +387,8 @@ struct Player {
         }
         if (value == infoValues[i]) return;
         infoValues[i] = std::move(value);
-        InvalidateRect(inspector, nullptr, FALSE);
+        if (IsWindowVisible(inspector)) InvalidateRect(inspector, nullptr, FALSE);
+        syncHudInspector();
     }
 
     bool keyboardMessage(const MSG& message) {
@@ -382,8 +398,6 @@ struct Player {
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         for (const auto& shortcut : shortcuts) {
             if (shortcut.key != message.wParam || shortcut.shift != shift) continue;
-            // The focused slider keeps its finer horizontal arrow increments.
-            if (message.hwnd == seek && (message.wParam == VK_LEFT || message.wParam == VK_RIGHT)) return false;
             if (message.message == WM_KEYDOWN && (shortcut.repeats || !(message.lParam & (1L << 30)))) {
                 const char* args[] = {"keypress", shortcut.mpvKey, nullptr};
                 mpv.command(handle, 0, args);
@@ -423,57 +437,57 @@ struct Player {
         full = !full;
         const auto corners = full ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
         DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
-        caption.layout(full);
-        SetWindowTextW(fullscreen, full ? L"Windowed" : L"Fullscreen");
-    }
-
-    void showTime(double seconds) {
-        const auto elapsed = static_cast<int>(seconds);
-        if (displayedSecond == elapsed) return;
-        displayedSecond = elapsed;
-        const auto total = static_cast<int>(duration);
-        wchar_t label[64]{};
-        std::swprintf(label, std::size(label), L"%d:%02d / %d:%02d",
-            elapsed / 60, elapsed % 60, total / 60, total % 60);
-        SetWindowTextW(time, label);
+        layout();
     }
 
     void refresh() {
-        if (!loaded || !handle) {
-            SetWindowTextW(time, status);
-            return;
+        hud.setLoaded(loaded);
+        if (!loaded || !handle || hud.isDragging() || seekPending || duration <= 0) return;
+        hud.setTime(std::clamp(position, 0.0, duration), duration);
+    }
+
+    void parseTrackList(const mpv_node& node) {
+        audioTracks.clear();
+        subTracks.clear();
+        audioTracks.push_back({"no", "audio", L"Off", L"Off", false, ""});
+        subTracks.push_back({"no", "sub", L"Off", L"Off", false, ""});
+        std::vector<TrackItem> defaultSubs, otherSubs;
+        if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
+            for (int i = 0; i < node.u.list->num; ++i) {
+                const auto& item = node.u.list->values[i];
+                if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list) continue;
+                std::string type, id, lang, codec, profile, channels, titleStr;
+                bool isDef = false, forced = false, sdh = false, visImp = false, commentary = false;
+                for (int k = 0; k < item.u.list->num; ++k) {
+                    const char* key = item.u.list->keys[k];
+                    const auto& val = item.u.list->values[k];
+                    if (!key) continue;
+                    if (std::strcmp(key, "type") == 0 && val.format == MPV_FORMAT_STRING) type = val.u.string;
+                    else if (std::strcmp(key, "id") == 0 && val.format == MPV_FORMAT_INT64) id = std::to_string(val.u.int64);
+                    else if (std::strcmp(key, "lang") == 0 && val.format == MPV_FORMAT_STRING) lang = val.u.string;
+                    else if (std::strcmp(key, "codec") == 0 && val.format == MPV_FORMAT_STRING) codec = val.u.string;
+                    else if (std::strcmp(key, "codec-profile") == 0 && val.format == MPV_FORMAT_STRING) profile = val.u.string;
+                    else if (std::strcmp(key, "demux-channels") == 0 && val.format == MPV_FORMAT_STRING) channels = val.u.string;
+                    else if (std::strcmp(key, "title") == 0 && val.format == MPV_FORMAT_STRING) titleStr = val.u.string;
+                    else if (std::strcmp(key, "default") == 0 && val.format == MPV_FORMAT_FLAG) isDef = val.u.flag != 0;
+                    else if (std::strcmp(key, "forced") == 0 && val.format == MPV_FORMAT_FLAG) forced = val.u.flag != 0;
+                    else if (std::strcmp(key, "hearing-impaired") == 0 && val.format == MPV_FORMAT_FLAG) sdh = val.u.flag != 0;
+                    else if (std::strcmp(key, "visual-impaired") == 0 && val.format == MPV_FORMAT_FLAG) visImp = val.u.flag != 0;
+                    else if (std::strcmp(key, "commentary") == 0 && val.format == MPV_FORMAT_FLAG) commentary = val.u.flag != 0;
+                }
+                if (id.empty() || (type != "audio" && type != "sub")) continue;
+                const bool isSub = type == "sub";
+                TrackItem t{id, type,
+                    buildTrackLabel(id, isSub, lang, codec, profile, channels, forced, sdh, visImp, commentary),
+                    wideString(titleStr.c_str()), isDef, lang};
+                if (!isSub) audioTracks.push_back(std::move(t));
+                else if (isDef) defaultSubs.push_back(std::move(t));
+                else otherSubs.push_back(std::move(t));
+            }
         }
-        if (dragging || seekPending || duration <= 0) return;
-        const double current = std::clamp(position, 0.0, duration);
-        SendMessageW(seek, TBM_SETPOS, TRUE, static_cast<int>(current / duration * seekScale));
-        showTime(current);
-    }
-
-    double sliderTime() const {
-        return duration * SendMessageW(seek, TBM_GETPOS, 0, 0) / seekScale;
-    }
-
-    void commitSeek() {
-        if (!loaded || duration <= 0) return;
-        const double targetTime = sliderTime();
-        char target[32]{};
-        std::snprintf(target, sizeof(target), "%.3f", targetTime);
-        const char* args[] = {"seek", target, "absolute+exact", nullptr};
-        seekPending = mpv.command(handle, seekCommand, args) >= 0;
-        showTime(targetTime);
-    }
-
-    void moveSeekThumb(int x) {
-        RECT channel{}, thumb{};
-        SendMessageW(seek, TBM_GETCHANNELRECT, 0, reinterpret_cast<LPARAM>(&channel));
-        SendMessageW(seek, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
-        const int halfThumbWidth = (thumb.right - thumb.left) / 2;
-        const int start = channel.left + halfThumbWidth;
-        const int end = channel.right - halfThumbWidth;
-        if (end <= start) return;
-        const int offset = std::clamp(x - dragOffset, start, end) - start;
-        SendMessageW(seek, TBM_SETPOS, TRUE, MulDiv(offset, seekScale, end - start));
-        showTime(sliderTime());
+        for (auto& t : defaultSubs) subTracks.push_back(std::move(t));
+        for (auto& t : otherSubs) subTracks.push_back(std::move(t));
+        hud.setTracks(audioTracks, subTracks, currentAid, currentSid);
     }
 
     void events() {
@@ -485,9 +499,8 @@ struct Player {
                 pointerActivity = false;
                 GetCursorPos(&lastPointer);
                 wakeControls();
-                EnableWindow(play, TRUE);
-                EnableWindow(seek, duration > 0);
-                if (IsWindowVisible(inspector)) sampleInspector();
+                hud.setLoaded(true);
+                if (IsWindowVisible(inspector) || hud.activePopup() == PlayerHud::PopupKind::Info) sampleInspector();
             } else if (event->event_id == MPV_EVENT_CLIENT_MESSAGE) {
                 const auto* message = static_cast<const mpv_event_client_message*>(event->data);
                 if (!message || message->num_args != 1) continue;
@@ -506,7 +519,8 @@ struct Player {
                 if (std::strcmp(action, "lumex-native-inspector") == 0) toggleInspector();
                 if (std::strcmp(action, "lumex-native-fullscreen") == 0) toggleFullscreen();
                 if (std::strcmp(action, "lumex-native-escape") == 0) {
-                    if (IsWindowVisible(inspector)) toggleInspector();
+                    if (hud.isPopupOpen()) hud.closePopup();
+                    else if (IsWindowVisible(inspector)) toggleInspector();
                     else if (full) toggleFullscreen();
                 }
             } else if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY &&
@@ -517,20 +531,12 @@ struct Player {
                 if (!change->data) continue;
                 switch (event->reply_userdata) {
                 case 1:
-                    SetWindowTextW(play, *static_cast<const int*>(change->data) ? L"Play" : L"Pause");
+                    hud.setPaused(*static_cast<const int*>(change->data) != 0);
                     if (loaded) wakeControls();
                     break;
                 case 2:
                     duration = *static_cast<const double*>(change->data);
                     displayedSecond = -1;
-                    if (duration > 0) {
-                        const auto sliderStep = [this](double seconds) {
-                            return std::max(1L, std::lround(std::min(seconds / duration, 1.0) * seekScale));
-                        };
-                        SendMessageW(seek, TBM_SETLINESIZE, 0, sliderStep(0.5));
-                        SendMessageW(seek, TBM_SETPAGESIZE, 0, sliderStep(5));
-                    }
-                    EnableWindow(seek, loaded && duration > 0);
                     break;
                 case 3: position = *static_cast<const double*>(change->data); break;
                 case 4: {
@@ -538,6 +544,7 @@ struct Player {
                     if (!title.empty()) {
                         SetWindowTextW(window, title.c_str());
                         caption.setTitle(title);
+                        hud.setTitle(title);
                     }
                     break;
                 }
@@ -552,6 +559,38 @@ struct Player {
                     }
                     break;
                 }
+                case 7:
+                    volume = *static_cast<const double*>(change->data);
+                    hud.setVolume(volume, muted);
+                    break;
+                case 8:
+                    muted = *static_cast<const int*>(change->data) != 0;
+                    hud.setVolume(volume, muted);
+                    break;
+                case 9:
+                    parseTrackList(*static_cast<const mpv_node*>(change->data));
+                    break;
+                case 10:
+                    currentAid = *static_cast<char* const*>(change->data);
+                    hud.setTracks(audioTracks, subTracks, currentAid, currentSid);
+                    break;
+                case 11:
+                    currentSid = *static_cast<char* const*>(change->data);
+                    hud.setTracks(audioTracks, subTracks, currentAid, currentSid);
+                    break;
+                case 12:
+                    subScale = *static_cast<const double*>(change->data);
+                    hud.setSubtitleSettings(subScale, subBrightness);
+                    break;
+                case 13:
+                    subBrightness = *static_cast<const double*>(change->data);
+                    hud.setSubtitleSettings(subScale, subBrightness);
+                    break;
+                case 14: {
+                    const std::string gamma = hudLower(*static_cast<char* const*>(change->data));
+                    hud.setHdrActive(gamma == "pq" || gamma == "hlg");
+                    break;
+                }
                 }
             } else if (event->event_id == MPV_EVENT_SEEK && loaded) {
                 wakeControls();
@@ -564,11 +603,12 @@ struct Player {
                 const auto* end = static_cast<const mpv_event_end_file*>(event->data);
                 loaded = false;
                 videoAspect = 0;
-                EnableWindow(play, FALSE);
-                EnableWindow(seek, FALSE);
+                hud.setLoaded(false);
+                hud.closePopup();
                 seekPending = false;
                 infoValues.fill({});
                 InvalidateRect(inspector, nullptr, FALSE);
+                syncHudInspector();
                 status = end->reason == MPV_END_FILE_REASON_ERROR ? L"Playback failed"
                     : end->reason == MPV_END_FILE_REASON_STOP ? L"Loading…" : L"Ended";
                 showLoadingScreen(end->reason == MPV_END_FILE_REASON_STOP);
@@ -648,89 +688,6 @@ struct Player {
         }).detach();
     }
 };
-
-LRESULT CALLBACK seekProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR data) {
-    auto& player = *reinterpret_cast<Player*>(data);
-    switch (msg) {
-    case WM_LBUTTONDOWN:
-    case WM_LBUTTONDBLCLK: {
-        if (!player.loaded || player.duration <= 0) break;
-        const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-        RECT thumb{};
-        SendMessageW(window, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
-        player.dragOffset = PtInRect(&thumb, point) ? point.x - (thumb.left + thumb.right) / 2 : 0;
-        SetFocus(window);
-        SetCapture(window);
-        player.dragging = true;
-        if (!PtInRect(&thumb, point)) player.moveSeekThumb(point.x);
-        return 0;
-    }
-    case WM_MOUSEMOVE:
-        if (!player.dragging) break;
-        player.moveSeekThumb(GET_X_LPARAM(lParam));
-        return 0;
-    case WM_LBUTTONUP:
-        if (!player.dragging) break;
-        player.moveSeekThumb(GET_X_LPARAM(lParam));
-        player.dragging = false;
-        ReleaseCapture();
-        player.commitSeek();
-        return 0;
-    case WM_CAPTURECHANGED:
-        if (player.dragging) {
-            player.dragging = false;
-            player.refresh();
-        }
-        break;
-    }
-    return DefSubclassProc(window, msg, wParam, lParam);
-}
-
-LRESULT CALLBACK panelProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (msg == WM_COMMAND || msg == WM_HSCROLL)
-        return SendMessageW(GetParent(window), msg, wParam, lParam);
-    auto* player = reinterpret_cast<Player*>(GetWindowLongPtrW(GetParent(window), GWLP_USERDATA));
-    if (msg == WM_DRAWITEM) {
-        const auto& item = *reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
-        const bool pressed = (item.itemState & ODS_SELECTED) != 0;
-        const bool disabled = (item.itemState & ODS_DISABLED) != 0;
-        const HDC dc = item.hDC;
-        const int saved = SaveDC(dc);
-        SetDCBrushColor(dc, pressed ? RGB(64, 64, 64) : RGB(32, 32, 32));
-        SetDCPenColor(dc, RGB(54, 54, 54));
-        SelectObject(dc, GetStockObject(DC_BRUSH));
-        SelectObject(dc, GetStockObject(DC_PEN));
-        SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-        const auto& area = item.rcItem;
-        const int radius = MulDiv(14, GetDpiForWindow(window), 96);
-        RoundRect(dc, area.left, area.top, area.right, area.bottom, radius, radius);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, disabled ? RGB(128, 128, 128) : RGB(243, 243, 243));
-        wchar_t label[32]{};
-        GetWindowTextW(item.hwndItem, label, std::size(label));
-        RECT textBounds = area;
-        DrawTextW(dc, label, -1, &textBounds, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        if ((item.itemState & ODS_FOCUS) && !(item.itemState & ODS_NOFOCUSRECT)) {
-            InflateRect(&textBounds, -3, -3);
-            DrawFocusRect(dc, &textBounds);
-        }
-        RestoreDC(dc, saved);
-        return TRUE;
-    }
-    if (msg == WM_CTLCOLORSTATIC) {
-        const auto dc = reinterpret_cast<HDC>(wParam);
-        SetTextColor(dc, RGB(243, 243, 243));
-        SetBkMode(dc, TRANSPARENT);
-        return reinterpret_cast<LRESULT>(player->panelBrush);
-    }
-    if (msg == WM_ERASEBKGND) {
-        RECT area{};
-        GetClientRect(window, &area);
-        FillRect(reinterpret_cast<HDC>(wParam), &area, player->panelBrush);
-        return 1;
-    }
-    return DefWindowProcW(window, msg, wParam, lParam);
-}
 
 LRESULT CALLBACK inspectorProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_NCHITTEST) return HTTRANSPARENT;
@@ -867,13 +824,13 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
                 player->mpv.command(player->handle, 0, args);
             }
         }
-        if (player->panel) player->layout();
+        if (player->hud.hwnd()) player->layout();
         return 0;
     case WM_DPICHANGED: {
         const auto& area = *reinterpret_cast<const RECT*>(lParam);
         if (!player->full) SetWindowPos(window, nullptr, area.left, area.top, area.right - area.left,
             area.bottom - area.top, SWP_NOZORDER | SWP_NOACTIVATE);
-        if (player->panel) player->layout();
+        if (player->hud.hwnd()) player->layout();
         return 0;
     }
     case WM_GETMINMAXINFO: {
@@ -898,20 +855,19 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
         break;
-    case WM_COMMAND:
-        if (LOWORD(wParam) == fullscreenButton) player->toggleFullscreen();
-        if (LOWORD(wParam) == playButton && player->loaded) {
-            const char* args[] = {"cycle", "pause", nullptr};
-            player->mpv.command(player->handle, 0, args);
-        }
-        return 0;
-    case WM_HSCROLL:
-        if (reinterpret_cast<HWND>(lParam) == player->seek && LOWORD(wParam) != TB_ENDTRACK)
-            player->commitSeek();
-        return 0;
     case WM_TIMER:
         if (wParam == inspectorTimer) player->sampleInspector();
-        if (wParam == controlsTimer) player->updateControls();
+        if (wParam == controlsTimer) {
+            player->updateControls();
+            if (player->hud.activePopup() == PlayerHud::PopupKind::Info && player->loaded) {
+                static ULONGLONG lastInfoSample = 0;
+                const ULONGLONG now = GetTickCount64();
+                if (now - lastInfoSample >= 500) {
+                    lastInfoSample = now;
+                    player->sampleInspector();
+                }
+            }
+        }
         if (wParam == spinnerTimer) player->animateLoadingScreen();
         return 0;
     case WM_ACTIVATE:
@@ -1004,9 +960,6 @@ int wmain(int argc, wchar_t** argv) {
     mainClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     mainClass.lpfnWndProc = windowProc;
     mainClass.lpszClassName = L"LumexPlayerPrototype";
-    WNDCLASSW panelClass = mainClass;
-    panelClass.lpfnWndProc = panelProc;
-    panelClass.lpszClassName = L"LumexPlayerPrototypeControls";
     WNDCLASSW inspectorClass = mainClass;
     inspectorClass.lpfnWndProc = inspectorProc;
     inspectorClass.lpszClassName = L"LumexPlayerInspector";
@@ -1016,7 +969,7 @@ int wmain(int argc, wchar_t** argv) {
     WNDCLASSW loadingClass = mainClass;
     loadingClass.lpfnWndProc = loadingProc;
     loadingClass.lpszClassName = L"LumexPlayerLoading";
-    if (!RegisterClassW(&mainClass) || !RegisterClassW(&panelClass) || !RegisterClassW(&inspectorClass) ||
+    if (!RegisterClassW(&mainClass) || !RegisterClassW(&inspectorClass) ||
         !RegisterClassW(&videoClass) || !RegisterClassW(&loadingClass))
         return fail("Could not register player window classes.");
 
@@ -1035,21 +988,77 @@ int wmain(int argc, wchar_t** argv) {
         return control;
     };
     player.video = child(player.window, videoClass.lpszClassName, L"", WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
-    player.panel = child(player.window, panelClass.lpszClassName, L"", WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, WS_EX_CONTROLPARENT);
-    if (!player.video || !player.panel) return fail("Could not create the video or controls surface.");
-    player.play = child(player.panel, L"Button", L"Pause", BS_OWNERDRAW | WS_TABSTOP | WS_DISABLED, playButton);
-    player.seek = child(player.panel, TRACKBAR_CLASSW, L"Seek", TBS_NOTICKS | WS_TABSTOP | WS_DISABLED);
-    player.time = child(player.panel, L"Static", player.status, SS_CENTER);
-    player.fullscreen = child(player.panel, L"Button", L"Fullscreen", BS_OWNERDRAW | WS_TABSTOP, fullscreenButton);
+    if (!player.video) return fail("Could not create the video surface.");
+    if (!player.hud.create(player.window, instance)) return fail("Could not create the playback HUD.");
     player.inspector = CreateWindowExW(0, inspectorClass.lpszClassName, L"Playback info", WS_CHILD | WS_CLIPSIBLINGS,
         0, 0, 0, 0, player.window, nullptr, instance, nullptr);
     player.loadingScreen = child(player.window, loadingClass.lpszClassName, L"Loading movie", WS_CLIPSIBLINGS);
-    if (!player.play || !player.seek || !player.time || !player.fullscreen || !player.inspector || !player.loadingScreen)
+    if (!player.inspector || !player.loadingScreen)
         return fail("Could not create playback controls.");
-    if (!player.caption.create(player.window, player.panel, instance)) return fail("Could not create the window caption.");
-    SendMessageW(player.seek, TBM_SETRANGEMAX, TRUE, seekScale);
-    if (!SetWindowSubclass(player.seek, seekProc, 1, reinterpret_cast<DWORD_PTR>(&player)))
-        return fail("Could not configure the seek control.");
+    if (!player.caption.create(player.window, player.hud.hwnd(), instance)) return fail("Could not create the window caption.");
+
+    player.hud.callbacks.onPlayPause = [&] {
+        if (!player.handle || !player.loaded) return;
+        const char* args[] = {"cycle", "pause", nullptr};
+        player.mpv.command(player.handle, 0, args);
+    };
+    player.hud.callbacks.onSeekRelative = [&](double delta) {
+        if (!player.handle || !player.loaded) return;
+        char val[32]{};
+        std::snprintf(val, sizeof(val), "%.3f", delta);
+        const char* args[] = {"seek", val, "relative+exact", nullptr};
+        player.mpv.command(player.handle, 0, args);
+    };
+    player.hud.callbacks.onSeekAbsolute = [&](double target) {
+        if (!player.handle || !player.loaded) return;
+        char val[32]{};
+        std::snprintf(val, sizeof(val), "%.3f", target);
+        const char* args[] = {"seek", val, "absolute+exact", nullptr};
+        player.seekPending = player.mpv.command(player.handle, seekCommand, args) >= 0;
+    };
+    player.hud.callbacks.onVolume = [&](double vol) {
+        if (!player.handle) return;
+        char val[32]{};
+        std::snprintf(val, sizeof(val), "%.2f", vol);
+        const char* args[] = {"set", "volume", val, nullptr};
+        player.mpv.command(player.handle, 0, args);
+        const char* unmute[] = {"set", "mute", "no", nullptr};
+        player.mpv.command(player.handle, 0, unmute);
+    };
+    player.hud.callbacks.onMuteToggle = [&] {
+        if (!player.handle) return;
+        const char* args[] = {"cycle", "mute", nullptr};
+        player.mpv.command(player.handle, 0, args);
+    };
+    player.hud.callbacks.onFullscreenToggle = [&] { player.toggleFullscreen(); };
+    player.hud.callbacks.onSelectAudio = [&](const std::string& id) {
+        if (!player.handle) return;
+        const char* args[] = {"set", "aid", id.c_str(), nullptr};
+        player.mpv.command(player.handle, 0, args);
+    };
+    player.hud.callbacks.onSelectSubtitle = [&](const std::string& id) {
+        if (!player.handle) return;
+        const char* args[] = {"set", "sid", id.c_str(), nullptr};
+        player.mpv.command(player.handle, 0, args);
+    };
+    player.hud.callbacks.onSubScale = [&](double s) {
+        if (!player.handle) return;
+        char val[32]{};
+        std::snprintf(val, sizeof(val), "%.2f", s);
+        const char* args[] = {"set", "sub-scale", val, nullptr};
+        player.mpv.command(player.handle, 0, args);
+    };
+    player.hud.callbacks.onSubBrightness = [&](double nits) {
+        if (!player.handle) return;
+        char val[32]{};
+        std::snprintf(val, sizeof(val), "%.0f", std::round(nits));
+        const char* a1[] = {"set", "sub-hdr-peak", val, nullptr};
+        const char* a2[] = {"set", "image-subs-hdr-peak", val, nullptr};
+        player.mpv.command(player.handle, 0, a1);
+        player.mpv.command(player.handle, 0, a2);
+    };
+    player.hud.callbacks.onActivity = [&] { player.wakeControls(); };
+    player.syncHudInspector();
     player.layout();
 
     player.handle = player.mpv.create();
@@ -1074,13 +1083,22 @@ int wmain(int argc, wchar_t** argv) {
     player.mpv.observe(player.handle, 4, "media-title", MPV_FORMAT_STRING);
     player.mpv.observe(player.handle, 5, "paused-for-cache", MPV_FORMAT_FLAG);
     player.mpv.observe(player.handle, 6, "video-params/aspect", MPV_FORMAT_DOUBLE);
+    player.mpv.observe(player.handle, 7, "volume", MPV_FORMAT_DOUBLE);
+    player.mpv.observe(player.handle, 8, "mute", MPV_FORMAT_FLAG);
+    player.mpv.observe(player.handle, 9, "track-list", MPV_FORMAT_NODE);
+    player.mpv.observe(player.handle, 10, "aid", MPV_FORMAT_STRING);
+    player.mpv.observe(player.handle, 11, "sid", MPV_FORMAT_STRING);
+    player.mpv.observe(player.handle, 12, "sub-scale", MPV_FORMAT_DOUBLE);
+    player.mpv.observe(player.handle, 13, "sub-hdr-peak", MPV_FORMAT_DOUBLE);
+    player.mpv.observe(player.handle, 14, "video-target-params/gamma", MPV_FORMAT_STRING);
     player.toggleFullscreen();
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &player.animateSpinner, 0);
+    player.hud.setReduceMotion(!player.animateSpinner);
     player.showLoadingScreen(true);
     ShowWindow(player.window, SW_SHOW);
     GetCursorPos(&player.lastPointer);
     player.wakeControls();
-    SetTimer(player.window, controlsTimer, 40, nullptr);
+    SetTimer(player.window, controlsTimer, 16, nullptr);
 
     MSG message{};
     BOOL result;

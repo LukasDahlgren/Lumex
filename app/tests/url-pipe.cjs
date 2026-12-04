@@ -100,6 +100,37 @@ test("openUrlForRamPipe streams known Content-Length and refuses chunked or erro
   assert.equal(missing, null, "non-200 status must be refused");
 });
 
+test("download headers determine the extension and preserve the original response bytes", async (t) => {
+  publicDownload(t);
+  const mkv = Buffer.from("1a45dfa38b4282886d6174726f736b61", "hex");
+  const mp4 = Buffer.from("000000186674797069736f6d0000000069736f6d6d703432", "hex");
+  const webm = Buffer.from("1a45dfa3874282847765626d", "hex");
+  const bodies = { "/dl": mkv, "/wrong.mkv": mp4, "/named": webm, "/": mkv, "/bad.mkv": Buffer.from("<html>not a movie</html>") };
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(req.url);
+    const body = bodies[req.url];
+    res.writeHead(200, { "Content-Length": body.length,
+      ...(req.url === "/named" ? { "Content-Disposition": 'attachment; filename="Movie.2024"' } : {}) });
+    res.end(body);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `https://downloads.example:${server.address().port}`;
+  for (const [url, explicit, expected] of [
+    ["/dl", "", "dl.mkv"], ["/dl", "My Movie", "My Movie.mkv"],
+    ["/wrong.mkv", "", "wrong.mp4"], ["/named", "", "Movie.2024.webm"],
+    ["/", "", "download.mkv"],
+  ]) {
+    const before = requests.length;
+    const opened = await openUrlForRamPipe(base + url, explicit, "", new AbortController().signal);
+    assert.equal(opened.filename, expected);
+    assert.deepEqual(Buffer.from(await new Response(opened.body).arrayBuffer()), bodies[url]);
+    assert.equal(requests.length, before + 1, "Inspection must reuse the same download response");
+  }
+  await assert.rejects(openUrlForRamPipe(base + "/bad.mkv", "Movie.mkv", "", new AbortController().signal), /blocked/);
+});
+
 test("pumpStreamWithRamBuffer buffers ahead while destination is blocked (full-duplex)", async () => {
   const chunkCount = 16;
   const chunkSize = 64 * 1024;

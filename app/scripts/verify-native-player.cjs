@@ -5,8 +5,12 @@ module.exports = async function verifyNativePlayer(context) {
   if (context.electronPlatformName === 'win32') {
     if (process.platform !== 'win32') throw new Error('The Windows sandbox must be built on Windows');
     const app = context.packager.projectDir;
+    // Build the sandbox and the native player so the installer always ships both.
     execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-      path.join(app, 'scripts', 'build-windows-sandbox.ps1')], { stdio: 'inherit' });
+      path.join(app, 'scripts', 'build-windows-sandbox.ps1'), '-PlayerPrototype'], { stdio: 'inherit' });
+    for (const required of ['release-native/LumexPlayerPrototype.exe', 'resources-libmpv/libmpv-2.dll']) {
+      if (!fs.existsSync(path.join(app, required))) throw new Error(`Windows native player file is missing: ${required}`);
+    }
     return;
   }
   if (context.electronPlatformName !== 'darwin') return;

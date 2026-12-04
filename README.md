@@ -15,7 +15,7 @@ A strictly personal media library—no accounts, no remote sharing, and zero loc
 - **Single-user by design**: Built strictly for one owner—no user accounts, no multi-user sharing, and no public links. Decryption keys stay on the machine doing the streaming, encrypted cloud libraries stream on demand with zero local storage required (with optional playback disk caching on Windows and macOS), and TV Sharing is restricted to your local Wi-Fi/LAN.
 - **Client-side encryption (`rclone crypt`)**: Video files, filenames, and folder names are encrypted on your device before reaching your cloud provider. Encryption keys stay in your local `rclone.conf` (protected with owner-only permissions) and decryption happens locally during playback—your storage provider only sees encrypted blobs.
 - **OS-level media sandboxing**: `mpv`/`libmpv`, `ffprobe`, and `ffmpeg` run isolated from your files, credentials, and network using macOS Seatbelt (`sandbox-exec`) and Windows AppContainer + Job Objects.
-- **Lossless container sanitization on ingest**: Local uploads and HTTPS URL downloads are inspected (HTTPS-only with DNS/SSRF validation and 4 KiB header checks) and losslessly remuxed inside the sandbox into clean `.mkv` files—preserving 4K, HDR, Dolby Vision, and lossless audio while stripping attachments, embedded fonts, data streams, and untrusted metadata before bytes reach cloud storage. Existing cloud videos can be cleaned on demand from the UI.
+- **Optional container cleaning**: Cloud transfers preserve the original file by default after HTTPS/DNS and 4 KiB container-header checks. Enable **Clean container** in transfer Options to losslessly remux inside the sandbox into clean `.mkv` files—preserving 4K, HDR, Dolby Vision, and lossless audio while stripping attachments, embedded fonts, data streams, and untrusted metadata before bytes reach cloud storage. Existing cloud videos can be cleaned on demand from the UI.
 - **Hardened TV Sharing (DLNA)**: Local TV streaming runs behind a default-deny LAN approval proxy with scoped sharing (`cleaned-only`, single movie, or all), idle auto-stop, network-change kill-switch, and media header gating.
 - **Clear trust boundaries**: No sync server is needed to play local files or stream encrypted cloud videos—everything stays local as JSON files by default. If you opt into [cross-device sync](docs/cloud-sync.md) to share watch history and organization across multiple computers, your own self-hosted sync server (Docker/PostgreSQL on your own machine, VPS, or any PaaS) stores library metadata (paths, watch history, custom titles, diagnostics) over HTTPS with a bearer token—it is not client-side encrypted, and it never sees your video files or `rclone` keys.
 
@@ -51,7 +51,7 @@ npm ci
 npm run dev
 ```
 
-Once Lumex opens, choose **Add → Keep Local** to add a video or folder. FFmpeg’s `ffprobe` is optional for local playback and adds detailed media format detection; FFmpeg is required for sanitized cloud uploads.
+Once Lumex opens, choose **Add → Keep Local** to add a video or folder. FFmpeg’s `ffprobe` is optional for local playback and adds detailed media format detection; FFmpeg is required only for optional cleaning, Deep Clean, and preview thumbnail generation; original cloud uploads do not require it.
 
 ## Connect encrypted cloud storage
 
@@ -62,14 +62,14 @@ Install `rclone` and configure an encrypted `crypt` remote named `movies-crypt:`
 Click **Add** (or press `N`) to choose how a video enters your library. All cloud uploads require `rclone` and `ffmpeg`/`ffprobe`, can be paused, resumed, or canceled from the **Transfers** panel, and can continue in the system tray if you hide/close the window (quitting the app cancels active transfers).
 
 1. **Direct URL → Encrypted Cloud (`0 GB` local disk)** — **Add → Direct URL**
-   Paste a direct HTTPS video download link (optionally with a custom filename, cloud folder, or `Cookie` header). Lumex streams the file **straight through RAM**—never writing the video to your local drive—validates the HTTPS/DNS/container headers, losslessly remuxes it inside the OS sandbox into a clean `.mkv`, encrypts it on the fly with `rclone`, and publishes it directly to `movies-crypt:`.
+   Paste a direct HTTPS video download link (optionally with a filename, cloud folder, or `Cookie` header). By default Lumex checks HTTPS/DNS/container headers, preserves the original bytes and extension, and encrypts/uploads through bounded RAM without a complete local staging file. Under **Options**, **Clean container** enables concurrent sandboxed remuxing to MKV; **Deep clean** adds local re-encoding and implies cleaning. Both processing modes publish only after FFmpeg and the upload succeed. All modes verify the staged cloud object's decrypted size before publication. Only cleaning requires readable duration/sequentially readable input; original transfer can preserve MP4/MOV with metadata at the end. **Generate preview thumbnails** is independent and off by default; opted-in previews run one background task at a time after the foreground transfer queue drains and read the published cloud movie.
    - *Requirements:* Direct HTTPS file link with a valid `Content-Length` and a sequentially readable container (for MP4/MOV files with metadata at the end, save locally and use **Upload Local Files**).
 
 2. **Encrypt from Cloud (`0 GB` local disk)** — **Add → Encrypt from Cloud**
    Migrate existing unencrypted videos already sitting on another `rclone` cloud remote. Pick a source remote and optional folder, click **Scan**, select the videos to migrate, and Lumex streams them through RAM—sanitizing, encrypting on the fly, and publishing into `movies-crypt:` (automatically skipping your existing encrypted folder). Enable **Remove unencrypted original** in **Options** to delete the source file automatically only after the encrypted copy is verified.
 
 3. **Upload local files → Encrypted Cloud** — **Add → Upload Local Files** *(or drag-and-drop while Upload is open)*
-   Select existing videos on your computer to sanitize, encrypt on the fly, and upload to `movies-crypt:`. You can optionally remove the local copy automatically once the uploaded cloud file is verified.
+   Select existing videos on your computer to encrypt on the fly and upload to `movies-crypt:`. You can optionally remove the local copy automatically once the uploaded cloud file is verified.
 
 4. **Keep local (no upload)** — **Add → Keep Local** *(or drag-and-drop onto the main window)*
    Add local video files or folders to your library in place—no copying, no cloud account, and no upload.
@@ -78,7 +78,7 @@ Click **Add** (or press `N`) to choose how a video enters your library. All clou
 
 - Stream original 4K, HDR, and Dolby Vision videos from any `rclone`-encrypted cloud storage or local disk with `mpv`.
 - Browse posters, filter by format, resume playback where you left off, and track watched titles.
-- Upload local files or direct HTTPS links in the background—automatically sanitized and encrypted before reaching cloud storage.
+- Upload local files or direct HTTPS links in the background—encrypted by default, with optional container cleaning, Deep Clean, and background preview thumbnails.
 - Share videos to a smart TV over a hardened, approval-gated DLNA proxy on your local network.
 - Optionally sync your cloud library index, watch history, playback position, and virtual folders across computers using a self-hosted sync server (not required for streaming—single-device playback works without any server). [Cross-device sync](docs/cloud-sync.md).
 

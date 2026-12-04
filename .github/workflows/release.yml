@@ -156,6 +156,24 @@ jobs:
         working-directory: app
         run: npm run test:safety:built
 
+      - name: Fetch libmpv for the native Windows player
+        if: matrix.platform == 'win-x64'
+        working-directory: app
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $archive = Join-Path $env:RUNNER_TEMP 'libmpv-dev.7z'
+          Invoke-WebRequest 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z' -OutFile $archive
+          $expected = '273C079B11EA5575822F972756F4C9A71149A5C10130353ABEB8586738938452'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'libmpv development archive failed SHA-256 verification'
+          }
+          7z x -y "-oresources-libmpv" $archive | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($file in 'libmpv-2.dll', 'include/mpv/client.h') {
+            if (!(Test-Path -LiteralPath (Join-Path 'resources-libmpv' $file) -PathType Leaf)) { throw "libmpv file is missing: $file" }
+          }
+
       - name: Package Windows installers
         if: matrix.platform == 'win-x64'
         working-directory: app

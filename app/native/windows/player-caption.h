@@ -62,7 +62,7 @@ public:
         if (hudVisible == visible) return;
         hudVisible = visible;
         if (!visible) hovered = -1;
-        if (bottomFade) ShowWindow(bottomFade, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+        if (bottomFade) ShowWindow(bottomFade, SW_HIDE);
         if (window && IsWindowVisible(window)) repaint();
     }
 

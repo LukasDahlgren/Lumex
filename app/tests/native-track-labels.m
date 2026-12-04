@@ -14,5 +14,10 @@ int main(void) { @autoreleasepool {
     expect(@{@"id":@7, @"type":@"sub", @"title":@"Swedishish.Forcefully"}, @"Unknown language · Subtitle 7");
     expect(@{@"id":@8, @"type":@"audio", @"lang":@"en-US", @"commentary":@YES}, @"English · Commentary");
     expect(@{@"id":@9, @"type":@"sub", @"lang":@"en", @"hearing-impaired":@YES}, @"English · SDH");
+    for (NSString *lang in @[@"", @"und", @"mul", @"zxx", @"EN", @"eng", @"en_US", @"sv-SE", @"swe", @"Swedish"])
+        if (!TrackHasPreferredLanguage(@{@"lang":lang})) { fprintf(stderr, "Preferred language hidden: %s\n", lang.UTF8String); return 1; }
+    for (NSString *lang in @[@"fr", @"fra", @"de-DE", @"jpn"])
+        if (TrackHasPreferredLanguage(@{@"lang":lang})) { fprintf(stderr, "Other language visible: %s\n", lang.UTF8String); return 1; }
+    if (!TrackHasPreferredLanguage(@{}) || !TrackHasPreferredLanguage(@{@"id":@"no"})) return 1;
     puts("Track label tests passed");
 } }

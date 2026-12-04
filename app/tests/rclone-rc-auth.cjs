@@ -99,8 +99,8 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
       scheduleProbe() {},
     },
     "./remux": {
-      async remuxToStaging({ fileHandle }, outputPath) {
-        await fs.promises.writeFile(outputPath, await fileHandle.readFile());
+      async remuxToStream({ fileHandle }, consume, options) {
+        await consume(new Blob([await fileHandle.readFile()]).stream(), options.signal);
       },
     },
     "node:child_process": {
@@ -183,7 +183,7 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
   assert.ok(merged[jobId]?.stats, "getMergedJobs should populate authenticated RC stats");
   assert.equal(merged[jobId].stats.exact, true);
 
-  // Wait for throttled copyto upload to complete
+  // Wait for throttled streaming upload to complete
   const donePromise = new Promise((resolve) => {
     jobsMod.setJobsChangeListener((active) => {
       if (active === 0) resolve();
@@ -401,7 +401,7 @@ test("rclone child process env strips LUMEX_SYNC_TOKEN, TMDB_API_KEY, and LUMEX_
       }),
     },
     "./media": { probeUploadSource: async () => null, scheduleProbe() {} },
-    "./remux": { async remuxToStaging(_input, outputPath) { await fs.promises.writeFile(outputPath, MKV_HEADER); } },
+    "./remux": { async remuxToStream(_input, consume, options) { await consume(new Blob([MKV_HEADER]).stream(), options.signal); } },
     "./diagnostic-log": { diagnosticLog() {} },
     "./url-pipe": {
       openUrlForRamPipe: async () => ({
@@ -426,7 +426,8 @@ test("rclone child process env strips LUMEX_SYNC_TOKEN, TMDB_API_KEY, and LUMEX_
         proc.stdout = new EventEmitter();
         proc.stderr = new EventEmitter();
         proc.kill = () => true;
-        queueMicrotask(() => proc.emit("close", 0));
+        proc.stdin = new (require("node:stream").Writable)({ write(_chunk, _encoding, callback) { callback(); } });
+        proc.stdin.on("finish", () => proc.emit("close", 0));
         return proc;
       },
     },
@@ -495,8 +496,8 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
       "./tray": { resolveIconPath: () => null },
       "./config": {
         ...configMod,
-        findFfmpeg: () => "mock-ffmpeg",
-        getResolvedBins: () => ({ rclone: "mock-rclone", mpv: null, ffprobe: "mock-ffprobe" }),
+        findFfmpeg: () => null,
+        getResolvedBins: () => ({ rclone: "mock-rclone", mpv: null, ffprobe: null }),
       },
       "./rclone": {
         fetchRcStats: async () => null,
@@ -523,8 +524,8 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
       },
       "./media": { scheduleProbe() {} },
       "./remux": {
-        async remuxToStaging({ fileHandle }, outputPath) {
-          await fs.promises.writeFile(outputPath, await fileHandle.readFile());
+        async remuxToStream({ fileHandle }, consume, options) {
+          await consume(new Blob([await fileHandle.readFile()]).stream(), options.signal);
         },
       },
       "./sprites": { generateSpriteSheet: async () => null },
@@ -537,11 +538,13 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
         spawn(_bin, args) {
           spawnArgs = [...args];
           const proc = new EventEmitter();
-          uploadedChunks.push(fs.readFileSync(args[1]));
+          proc.stdin = new (require("node:stream").Writable)({
+            write(chunk, _encoding, callback) { uploadedChunks.push(Buffer.from(chunk)); callback(); },
+          });
           proc.stdout = new EventEmitter();
           proc.stderr = new EventEmitter();
           proc.kill = () => true;
-          queueMicrotask(() => proc.emit("close", 0));
+          proc.stdin.on("finish", () => proc.emit("close", 0));
           return proc;
         },
       },
@@ -569,8 +572,8 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
   // 1. Copy with disk swap after FD open: the remux receives the original FD.
   const swappedCopy = await runScenario({ move: false, swapAfterOpen: true });
   assert.equal(swappedCopy.job.status, "done", swappedCopy.job.log);
-  assert.equal(swappedCopy.spawnArgs[0], "copyto");
-  assert.match(swappedCopy.spawnArgs[2], /\.lumex-ingest-[0-9a-f-]+\.partial$/);
+  assert.equal(swappedCopy.spawnArgs[0], "rcat");
+  assert.match(swappedCopy.spawnArgs[1], /\.lumex-ingest-[0-9a-f-]+\.partial$/);
   assert.equal(swappedCopy.spawnArgs.includes("--size"), false, "Remux output size is not the source size");
   assert.equal(swappedCopy.uploaded.equals(originalPayload), true, "Must upload original validated bytes from FD");
   assert.equal(swappedCopy.uploaded.includes("MZ_MALICIOUS"), false, "Must never upload swapped payload");
@@ -628,6 +631,7 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   });
   const markers = new Map();
   let urlBytes;
+  let urlFilename = "From URL.mkv";
   let onStageVerified;
   const jobs = loadIsolatedModule(path.join(dist, "main/jobs.js"), {
     electron: { Notification: { isSupported: () => false } },
@@ -648,7 +652,7 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
     "./media": { ...require(path.join(dist, "main/media.js")), scheduleProbe() {} },
     "./url-pipe": {
       openUrlForRamPipe: async () => ({
-        filename: "From URL.mkv",
+        filename: urlFilename,
         contentLength: urlBytes.length,
         body: new ReadableStream({
           start(controller) { controller.enqueue(urlBytes); controller.close(); },
@@ -661,7 +665,7 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
     jobs.setJobsChangeListener(null);
     return (await jobs.getMergedJobs())[id];
   };
-  const runLocal = (file, move = false) => waitForJob(jobs.enqueueUploadFilesJobs({ paths: [file], dest: "Test", move })[0]);
+  const runLocal = (file, move = false) => waitForJob(jobs.enqueueUploadFilesJobs({ paths: [file], dest: "Test", move, remux: true })[0]);
   const list = () => childProcess.execFileSync(rcloneBin, ["--config", conf, "lsf", "-R", "--files-only", "movies-crypt:"],
     { encoding: "utf8" }).trim().split(/\r?\n/).sort();
 
@@ -678,8 +682,9 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   assert.equal(markers.get(`${Path}|${Size}|${ModTime}`).sanitized.mode, "remux");
   urlBytes = childProcess.execFileSync(rcloneBin, ["--config", conf, "cat", "movies-crypt:" + Path], { maxBuffer: 8 * 1024 * 1024 });
   assert.deepEqual(urlBytes.subarray(0, 4), MKV_HEADER.subarray(0, 4));
-  const fromUrl = await waitForJob(jobs.enqueueCopyUrlJob({ url: "https://example.test/movie.mkv", dest: "Test" }));
+  const fromUrl = await waitForJob(jobs.enqueueCopyUrlJob({ url: "https://example.test/movie.mkv", dest: "Test", remux: true }));
   assert.equal(fromUrl.status, "done", fromUrl.log);
+  assert.equal(fromUrl.sourceBytes, urlBytes.length, "Header source size survives streaming remux and publication");
 
   const collision = await runLocal(source, true);
   assert.equal(collision.status, "error", collision.log);
@@ -699,7 +704,7 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   let releaseStage;
   const stageGate = new Promise((resolve) => { releaseStage = resolve; });
   onStageVerified = () => { reachedStage(); return stageGate; };
-  const [cancelledId] = jobs.enqueueUploadFilesJobs({ paths: [cancelledSource], dest: "Test", move: true });
+  const [cancelledId] = jobs.enqueueUploadFilesJobs({ paths: [cancelledSource], dest: "Test", move: true, remux: true });
   await reachedStagePromise;
   assert.equal((await jobs.cancelJob(cancelledId)).status, "cancelled");
   const cleanupFinished = new Promise((resolve) => {
@@ -790,5 +795,22 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
     }
     runRemote("deletefile", "movies-crypt:" + original);
   }
+
+  // Default Original mode preserves MP4 bytes and extension, including tail moov metadata.
+  const originalLocal = path.join(root, "Original Local.mp4");
+  fs.copyFileSync(source, originalLocal);
+  const rawLocal = await waitForJob(jobs.enqueueUploadFilesJobs({ paths: [originalLocal], dest: "Original" })[0]);
+  assert.equal(rawLocal.status, "done", rawLocal.log);
+  assert.equal(rawLocal.filename, "Original Local.mp4");
+  const originalBytesOnDisk = fs.readFileSync(source);
+  assert.deepEqual(runRemote("cat", "movies-crypt:Original/Original Local.mp4"), originalBytesOnDisk);
+  const rawLocalInfo = (await rclone.verifyRemoteFile("Original/Original Local.mp4")).info;
+  assert.equal(markers.has(`Original/Original Local.mp4|${rawLocalInfo.Size}|${rawLocalInfo.ModTime}`), false);
+  urlFilename = "Original URL.mp4";
+  urlBytes = originalBytesOnDisk;
+  const rawUrl = await waitForJob(jobs.enqueueCopyUrlJob({ url: "https://example.test/original.mp4", dest: "Original" }));
+  assert.equal(rawUrl.status, "done", rawUrl.log);
+  assert.equal(rawUrl.filename, urlFilename);
+  assert.deepEqual(runRemote("cat", "movies-crypt:Original/Original URL.mp4"), originalBytesOnDisk);
 
 });

@@ -213,6 +213,14 @@
               <label for="cookieInput">Cookie header (optional)</label>
               <input id="cookieInput" type="text" placeholder="session=..." />
             </div>
+            <label class="confirm-check upload-move-check">
+              <input id="urlRemuxCheck" type="checkbox" />
+              <span>Clean container (lossless remux to MKV)</span>
+            </label>
+            <label class="confirm-check upload-move-check">
+              <input id="urlSpritesCheck" type="checkbox" />
+              <span>Generate preview thumbnails in the background</span>
+            </label>
             <label class="confirm-check upload-move-check deep-clean-check">
               <input id="urlDeepCleanCheck" type="checkbox" />
               <span>Deep clean (re-encode locally before upload — maximum safety, slower, may drop Dolby Vision / Atmos)</span>
@@ -265,6 +273,14 @@
               <input id="uploadMoveCheck" type="checkbox" />
               <span>Delete local file after verified upload (<code>rclone move</code>)</span>
             </label>
+            <label class="confirm-check upload-move-check">
+              <input id="uploadRemuxCheck" type="checkbox" />
+              <span>Clean container (lossless remux to MKV)</span>
+            </label>
+            <label class="confirm-check upload-move-check">
+              <input id="uploadSpritesCheck" type="checkbox" />
+              <span>Generate preview thumbnails in the background</span>
+            </label>
             <label class="confirm-check upload-move-check deep-clean-check">
               <input id="uploadDeepCleanCheck" type="checkbox" />
               <span>Deep clean (re-encode locally before upload — maximum safety, slower, may drop Dolby Vision / Atmos)</span>
@@ -300,6 +316,14 @@
             <label class="confirm-check upload-move-check">
               <input id="cloudImportRemoveCheck" type="checkbox" />
               <span>Remove unencrypted original from source remote after verified encryption</span>
+            </label>
+            <label class="confirm-check upload-move-check">
+              <input id="cloudImportRemuxCheck" type="checkbox" />
+              <span>Clean container (lossless remux to MKV)</span>
+            </label>
+            <label class="confirm-check upload-move-check">
+              <input id="cloudImportSpritesCheck" type="checkbox" />
+              <span>Generate preview thumbnails in the background</span>
             </label>
             <label class="confirm-check upload-move-check deep-clean-check">
               <input id="cloudImportDeepCleanCheck" type="checkbox" />

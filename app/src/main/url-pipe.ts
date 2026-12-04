@@ -1,4 +1,4 @@
-import { inspectVideoStream } from "./media-safety";
+import { inspectVideoStream, resolveVideoFilenameFromHeader } from "./media-safety";
 import { Readable, type Writable } from "node:stream";
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
@@ -214,7 +214,7 @@ export async function fetchPublicHttpsBuffer(
 
 /**
  * Opens a public HTTPS GET stream suitable for full-duplex RAM piping into `rclone rcat`.
- * Returns `null` when Content-Length or filename cannot be determined (caller must fail closed).
+ * Returns `null` when Content-Length cannot be determined; container bytes determine the filename extension.
  */
 export async function openUrlForRamPipe(
   url: string,
@@ -274,13 +274,13 @@ export async function openUrlForRamPipe(
   const rawLength = res.headers.get("content-length");
   const contentLength = rawLength && /^\d+$/.test(rawLength.trim()) ? Number(rawLength.trim()) : 0;
   const finalUrl = current.href;
-  const filename = resolveStreamFilename(
+  let filename = resolveStreamFilename(
     explicitFilename,
     res.headers.get("content-disposition"),
     finalUrl,
   );
 
-  if (!Number.isSafeInteger(contentLength) || contentLength <= 0 || !filename) {
+  if (!Number.isSafeInteger(contentLength) || contentLength <= 0) {
     try {
       await res.body.cancel();
     } catch {
@@ -289,8 +289,12 @@ export async function openUrlForRamPipe(
     return null;
   }
 
+  const body = await inspectVideoStream(res.body, (header) => {
+    filename = resolveVideoFilenameFromHeader(header, filename);
+    return filename;
+  }, signal, { stage: "Download" });
   return {
-    body: await inspectVideoStream(res.body, filename),
+    body,
     contentLength,
     filename,
     finalUrl,

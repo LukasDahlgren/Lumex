@@ -403,7 +403,7 @@
             <span class="node-index">02</span>
             <span class="node-zone">Trusted gate + sandboxed probe</span>
           </div>
-          <div class="node-title">Container Header Check + Sandboxed ffprobe</div>
+          <div class="node-title">Container Header Check + Optional Sandboxed ffprobe</div>
           <p class="node-desc">Validates Matroska/WebM, MP4/MOV, AVI, ASF/WMV, or MPEG-TS magic bytes. Probes text subtitle tracks inside the OS sandbox.</p>
           <div class="node-meta">assertVideoHeader() · zero-net ffprobe · 2 MiB JSON cap</div>
         </button>
@@ -434,7 +434,7 @@
             <span class="node-zone">Client-side encryption</span>
           </div>
           <div class="node-title">rclone rcat → movies-crypt:</div>
-          <p class="node-desc">Encrypts file contents, filenames, and folder names locally using keys in owner-only <code>rclone.conf</code> before upload. Marks item <code>sanitized</code>.</p>
+          <p class="node-desc">Encrypts file contents, filenames, and folder names locally using keys in owner-only <code>rclone.conf</code> before upload. Marks only cleaned items <code>sanitized</code>. Original mode preserves source bytes and extension.</p>
           <div class="node-meta">NaCl SecretBox (XSalsa20 + Poly1305) · EME-AES names · per-job RC auth</div>
         </button>
       </div>
@@ -712,7 +712,7 @@
         "Runs <code>ffmpeg</code> inside macOS Seatbelt or Windows AppContainer + 1-process Job Object with zero network and no filesystem writes.",
         "Flags: <code>-protocol_whitelist pipe/fd</code>, <code>-map 0:V -map 0:a?</code>, <code>-c copy -c:s srt</code>, <code>-map_metadata -1 -map_metadata:s -1 -map_chapters -1</code>.",
         "Keeps 100% original video &amp; audio quality (4K, HDR, Dolby Vision, TrueHD/Atmos) while stripping fonts, attachments, data streams, ASS/PGS subs, and polyglot tails.",
-        "Fail-closed: any remux error, empty output, or sandbox kill aborts the transfer—raw bytes are never uploaded."
+        "Fail-closed: any remux error, empty output, or sandbox kill aborts the transfer—a requested cleaning mode never falls back to original bytes. Original mode is a separate explicit default."
       ]
     },
     "up-crypt": {
@@ -722,7 +722,7 @@
         "Pipes clean Matroska output directly from RAM into <code>rclone rcat movies-crypt:...</code> (0 GB local staging disk).",
         "<code>rclone crypt</code> encrypts contents (XSalsa20 + Poly1305) plus filenames and folder names on your device before transmission.",
         "Uses per-job authenticated RC credentials (no <code>--rc-no-auth</code>) and scrubbed child environments.",
-        "Records <code>sanitized: { version: 1, mode: \"remux\", cleanedAt }</code> in library metadata."
+        "Only when cleaning is enabled, records <code>sanitized: { version: 1, mode: \"remux\", cleanedAt }</code> in library metadata."
       ]
     },
     "st-cloud": {

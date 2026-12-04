@@ -246,9 +246,9 @@ test("Windows media AppContainers block private files, child processes, and netw
   const control = await fetch(`http://127.0.0.1:${server.address().port}/`);
   assert.equal(control.ok, true);
   await control.arrayBuffer();
-  for (const mode of ["probe", "player", "remux"]) {
+  for (const mode of ["probe", "player", "remux", "raw-encoder"]) {
     const checks = [decoy, config, outside, String(server.address().port)];
-    if (mode === "remux") checks.unshift("read-only-temp");
+    if (mode === "remux" || mode === "raw-encoder") checks.unshift("read-only-temp");
     const sandbox = prepareWindowsMediaSandbox(tool, checks);
     t.after(sandbox.cleanup);
     const args = [...sandbox.args];
@@ -256,6 +256,7 @@ test("Windows media AppContainers block private files, child processes, and netw
       args.unshift("--player-stream", path.join(appRoot, "resources-bin", "LumexMpvStream.dll"), "");
     }
     if (mode === "remux") args.unshift("--remux");
+    if (mode === "raw-encoder") args.unshift("--encode-raw");
     const proc = spawn(sandbox.command, args, {
       stdio: mode === "player" ? ["ignore", "pipe", "pipe", "overlapped", "pipe"] : ["ignore", "pipe", "pipe"],
       env: sandbox.env, windowsHide: true, timeout: 15_000,
@@ -308,7 +309,7 @@ test("Windows/macOS strict remux retains HDR video, audio, and plain-text subtit
   timeout: 45_000,
 }, async (t) => {
   const { Readable } = require("node:stream");
-  const { remuxToStaging } = require(path.join(dist, "main/remux.js"));
+  const { remuxToStaging, remuxToStream } = require(path.join(dist, "main/remux.js"));
   const config = require(path.join(dist, "main/config.js"));
   const ffprobe = process.env.LUMEX_TEST_FFPROBE || config.findFfprobe();
   const ffmpeg = process.env.LUMEX_TEST_FFMPEG || config.findFfmpeg();
@@ -361,9 +362,17 @@ test("Windows/macOS strict remux retains HDR video, audio, and plain-text subtit
   for (const [mode, input] of Object.entries({
     local: { localPath: fixture },
     streamed: { body: Readable.toWeb(fs.createReadStream(fixture)), contentLength: fs.statSync(fixture).size },
+    concurrentLocal: { localPath: fixture },
+    concurrentStream: { body: Readable.toWeb(fs.createReadStream(fixture)), contentLength: fs.statSync(fixture).size },
   })) {
     const staged = path.join(temp, `${mode}.mkv`);
-    await remuxToStaging({ ...input, filename: "source.mkv" }, staged, remuxOptions);
+    if (mode.startsWith("concurrent")) {
+      await remuxToStream({ ...input, filename: "source.mkv" }, async (body, signal) => {
+        await require("node:stream/promises").pipeline(Readable.fromWeb(body), fs.createWriteStream(staged), { signal });
+      }, remuxOptions);
+    } else {
+      await remuxToStaging({ ...input, filename: "source.mkv" }, staged, remuxOptions);
+    }
     const result = probe(staged);
     assert.ok(Number(result.format.duration) > 1.5 && Number(result.format.duration) < 2.5,
       `Expected seekable Matroska duration (~2s), got ${result.format.duration}`);
@@ -752,6 +761,10 @@ test("buildRemuxArgs supports lossless container remux and deep-clean re-encodin
   assert.equal(nvencArgs[nvencArgs.indexOf("-b:a") + 1], "512k");
   assert.equal(nvencArgs[nvencArgs.indexOf("-c:s") + 1], "srt");
   assert.equal(nvencArgs[nvencArgs.indexOf("-threads") + 1], "4");
+  if (process.platform === "win32") {
+    assert.equal(nvencArgs[nvencArgs.indexOf("-surfaces") + 1], "8");
+    assert.equal(nvencArgs[nvencArgs.indexOf("-rc-lookahead") + 1], "0");
+  }
 
   // Deep clean software fallback uses fast libx264 for 8-bit SDR and libx265 for 10-bit HDR.
   const swSdr = buildRemuxArgs({
@@ -774,6 +787,9 @@ test("buildRemuxArgs supports lossless container remux and deep-clean re-encodin
   });
   assert.equal(swHdr[swHdr.indexOf("-c:v") + 1], "libx265");
   assert.equal(swHdr[swHdr.indexOf("-pix_fmt") + 1], "yuv420p10le");
+  assert.equal(swHdr[swHdr.indexOf("-threads:v") + 1], process.platform === "win32" ? "1" : "4");
+  assert.equal(swHdr[swHdr.indexOf("-x265-params") + 1], process.platform === "win32"
+    ? "pools=none:frame-threads=1:lookahead-threads=1:rc-lookahead=5:bframes=2:ref=2" : "pools=none");
 });
 
 test("Deep Clean retries from byte zero with fresh staging after a hardware failure", {
@@ -864,6 +880,7 @@ test("Deep Clean falls back inside the native FFmpeg sandbox", {
   const hardware = process.platform === "win32" ? "hevc_nvenc" : "hevc_videotoolbox";
   const encoders = [];
   const mocks = {
+    "./gpu-encode": { gpuVideoGeometry: () => null },
     "./dlna-transcode": { detectDlnaVideoEncoder: async () => hardware },
     "./remux-input": {
       ...remuxInput,

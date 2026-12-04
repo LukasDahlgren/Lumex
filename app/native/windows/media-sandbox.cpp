@@ -15,6 +15,7 @@ namespace {
 constexpr wchar_t probeProfile[] = L"Lumex.MediaProbe.v1";
 constexpr wchar_t playerProfile[] = L"Lumex.MediaPlayer.v1";
 constexpr wchar_t remuxProfile[] = L"Lumex.MediaRemux.v1";
+constexpr wchar_t rawEncoderProfile[] = L"Lumex.RawVideoEncoder.v1";
 
 int failure(const wchar_t* operation, DWORD error = GetLastError()) {
     fwprintf(stderr, L"Lumex media sandbox: %ls failed (0x%08lx)\n", operation, error);
@@ -172,7 +173,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     const bool nativePlayer = argc > 1 && std::wstring(argv[1]) == L"--native-player-stream";
     const bool player = nativePlayer || (argc > 1 && std::wstring(argv[1]) == L"--player-stream");
-    const bool remux = argc > 1 && std::wstring(argv[1]) == L"--remux";
+    const bool rawEncoder = argc > 1 && std::wstring(argv[1]) == L"--encode-raw";
+    const bool extraPipe = argc > 1 && std::wstring(argv[1]) == L"--remux-pipe";
+    const bool remux = rawEncoder || extraPipe || (argc > 1 && std::wstring(argv[1]) == L"--remux");
     const int first = player ? 4 : remux ? 2 : 1;
     if (argc < first + 3) return failure(L"arguments", ERROR_INVALID_PARAMETER);
     wchar_t* end = nullptr;
@@ -182,7 +185,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!parent) return failure(L"open parent process");
 
     SECURITY_CAPABILITIES capabilities{};
-    const auto profileName = player ? playerProfile : remux ? remuxProfile : probeProfile;
+    const auto profileName = player ? playerProfile : rawEncoder ? rawEncoderProfile : remux ? remuxProfile : probeProfile;
     HRESULT hr = CreateAppContainerProfile(profileName, profileName,
         L"Isolated media process for Lumex", nullptr, 0,
         &capabilities.AppContainerSid);
@@ -280,7 +283,7 @@ int wmain(int argc, wchar_t** argv) {
             return failure(L"duplicate stdio handle");
         }
     }
-    const int handleCount = player ? 5 : 3;
+    const int handleCount = player ? 5 : extraPipe ? 4 : 3;
     for (int i = 3; i < handleCount; ++i) {
         const HANDLE endpoint = reinterpret_cast<HANDLE>(_get_osfhandle(i));
         if (GetFileType(endpoint) != FILE_TYPE_PIPE ||
@@ -294,8 +297,23 @@ int wmain(int argc, wchar_t** argv) {
     startup.StartupInfo.hStdInput = handles[0];
     startup.StartupInfo.hStdOutput = handles[1];
     startup.StartupInfo.hStdError = handles[2];
+    // Forward libuv's extra pipe as CRT descriptor 3 in the FFmpeg child.
+    // Only the explicit remux-pipe mode can inherit this fourth handle.
+    std::vector<BYTE> crtHandles;
+    if (extraPipe) {
+        crtHandles.resize(sizeof(int) + handleCount * (sizeof(BYTE) + sizeof(intptr_t)));
+        memcpy(crtHandles.data(), &handleCount, sizeof(int));
+        for (int i = 0; i < handleCount; ++i) {
+            const DWORD type = GetFileType(handles[i]);
+            crtHandles[sizeof(int) + i] = 0x01 | (type == FILE_TYPE_PIPE ? 0x08 : type == FILE_TYPE_CHAR ? 0x40 : 0); // FOPEN, FPIPE/FDEV
+            const intptr_t handle = reinterpret_cast<intptr_t>(handles[i]);
+            memcpy(crtHandles.data() + sizeof(int) + handleCount + i * sizeof(intptr_t), &handle, sizeof(handle));
+        }
+        startup.StartupInfo.cbReserved2 = static_cast<WORD>(crtHandles.size());
+        startup.StartupInfo.lpReserved2 = crtHandles.data();
+    }
     SIZE_T size = 0;
-    const DWORD attributeCount = player ? 4 : 5;
+    const DWORD attributeCount = (player || rawEncoder) ? 4 : 5;
     InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &size);
     std::vector<BYTE> attributes(size);
     startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
@@ -311,7 +329,7 @@ int wmain(int argc, wchar_t** argv) {
         PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON;
     HANDLE jobs[] = {job};
     if (!setAttribute(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities)) ||
-        (!player && !setAttribute(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &packagePolicy, sizeof(packagePolicy))) ||
+        (!player && !rawEncoder && !setAttribute(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &packagePolicy, sizeof(packagePolicy))) ||
         !setAttribute(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigation, sizeof(mitigation)) ||
         !setAttribute(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, handleCount * sizeof(HANDLE)) ||
         !setAttribute(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs)))
