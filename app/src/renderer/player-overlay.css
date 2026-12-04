@@ -282,21 +282,6 @@ body.controls-hidden .bottom-controls {
   display: none;
 }
 
-.seek-preview-thumb {
-  width: 240px;
-  height: 135px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background-color: var(--surface);
-  background-repeat: no-repeat;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
-  overflow: hidden;
-}
-
-.seek-preview-thumb[hidden] {
-  display: none;
-}
-
 .seek-preview-time {
   padding: 3px 8px;
   border-radius: var(--radius-sm);

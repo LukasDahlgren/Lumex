@@ -165,7 +165,6 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property NSString *subtitleTrack;
 @property NSUInteger checkpointFrames;
 @property BOOL testReady;
-@property NSString *spritePath;
 @property BOOL stopping;
 @property BOOL fullscreenTransition;
 @property BOOL startupTransition;
@@ -552,9 +551,6 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 @property PlaybackInspectorView *popoverInspector;
 @property NSButton *infoButton;
 @property NSProgressIndicator *spinner;
-@property CALayer *preview;
-@property NSData *sprite;
-@property NSString *loadedSprite;
 @property NSPopover *popover;
 @property (weak) NSButton *activeTrackButton;
 @property BOOL showAllAudioTracks;
@@ -652,7 +648,6 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.inspector.hidden = YES;
         [self addSubview:self.inspector];
         self.spinner = [NSProgressIndicator new]; self.spinner.style = NSProgressIndicatorStyleSpinning; self.spinner.displayedWhenStopped = NO; [self addSubview:self.spinner];
-        self.preview = [CALayer layer]; self.preview.hidden = YES; self.preview.cornerRadius = 7; self.preview.masksToBounds = YES; [self.layer addSublayer:self.preview];
         [self wake];
     } return self;
 }
@@ -784,25 +779,6 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         NSDictionary *stats = [p currentStatsDictionary];
         if (!self.inspector.hidden) [self.inspector updateWithStats:stats];
         if (self.popover.shown && self.popoverInspector) [self.popoverInspector updateWithStats:stats];
-    }
-    self.preview.hidden = YES;
-    NSPoint local = [self.scrub convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
-    if (!self.bottom.hidden && NSPointInRect(local,self.scrub.bounds) && p.duration > 0) {
-        if (![self.loadedSprite isEqual:p.spritePath]) { self.loadedSprite = p.spritePath; self.sprite = [NSData dataWithContentsOfFile:p.spritePath ?: @""]; }
-        // BGRA storage is 200 contiguous 480x270 frames (20x10 source grid).
-        NSUInteger bytes = 480*270*4;
-        if (self.sprite.length >= bytes*200) {
-            double fraction = MIN(1,MAX(0,local.x/self.scrub.bounds.size.width));
-            NSUInteger index = MIN(199,(NSUInteger)(fraction*200));
-            NSData *tile = [self.sprite subdataWithRange:NSMakeRange(index*bytes,bytes)];
-            CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)tile);
-            CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-            CGImageRef image = CGImageCreate(480,270,8,32,480*4,space,kCGBitmapByteOrder32Little|kCGImageAlphaPremultipliedFirst,provider,NULL,NO,kCGRenderingIntentDefault);
-            [CATransaction begin]; [CATransaction setDisableActions:YES];
-            self.preview.contents = (__bridge id)image;
-            self.preview.frame = NSMakeRect(MIN(self.bounds.size.width-178,MAX(8,point.x-85)),NSMinY(self.bottom.frame)+NSMaxY(self.seekPanel.frame)+12,170,96); self.preview.hidden = NO;
-            [CATransaction commit]; CGImageRelease(image); CGColorSpaceRelease(space); CGDataProviderRelease(provider);
-        }
     }
 }
 - (void)toggleInspector {
@@ -1453,11 +1429,6 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             double candidate = [params[@"start"] doubleValue];
             if (isfinite(candidate) && candidate >= 0) start = candidate;
         }
-        BOOL hasSprite = [[[NSFileManager defaultManager] attributesOfItemAtPath:(self.spritePath ?: @"") error:nil] fileSize] > 0;
-        const char *spriteArgs[] = { "script-message", "lumex-sprite", hasSprite ? self.spritePath.UTF8String : "", NULL };
-        mpv_command(self.mpv, spriteArgs);
-        self.hud.loadedSprite = nil;
-        self.hud.sprite = nil;
         self.window.title = title;
         self.hasPosition = NO;
         self.hasDuration = NO;
@@ -1760,7 +1731,6 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 }
 - (void)command:(NSArray<NSString *> *)arguments {
     if (!self.mpv || self.stopping) return;
-    if (arguments.count == 3 && [arguments[0] isEqual:@"script-message"] && [arguments[1] isEqual:@"lumex-sprite"]) self.spritePath = arguments[2];
     const char **args = calloc(arguments.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < arguments.count; i++) args[i] = arguments[i].UTF8String;
     int result = mpv_command_async(self.mpv, 0, args);
@@ -1804,7 +1774,6 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     NSString *media = nil, *snapshot = nil, *title = nil, *startArg = nil;
     for (NSUInteger i = 1; i < args.count; i++) {
         if ([args[i] isEqual:@"--report"] && i+1 < args.count) self.reportPath = args[++i];
-        else if ([args[i] isEqual:@"--sprite"] && i+1 < args.count) self.spritePath = args[++i];
         else if ([args[i] isEqual:@"--snapshot"] && i+1 < args.count) snapshot = args[++i];
         else if ([args[i] isEqual:@"--ipc-socket"] && i+1 < args.count) self.ipcSocketPath = args[++i];
         else if ([args[i] isEqual:@"--resources"] && i+1 < args.count) self.resourcesPath = args[++i];

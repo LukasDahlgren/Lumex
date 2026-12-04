@@ -335,8 +335,6 @@ export class NativePlayerSession extends EventEmitter {
   private readonly initialLoad: { url: string; title: string; start: number };
   private readonly prewarmOnly: boolean;
   private readonly sandboxTempDir: string;
-  private readonly spriteDir: string;
-  private readonly spritePath: string;
   private readonly server: net.Server;
   private client: net.Socket | null = null;
   private child: ChildProcess | null = null;
@@ -361,16 +359,13 @@ export class NativePlayerSession extends EventEmitter {
   private lastSave = 0;
   private observer: NativeObserveCallbacks | null = null;
 
-  constructor(socketPath: string, url: string, title: string, start: number, sprite: string | null = null, options?: { prewarm?: boolean }) {
+  constructor(socketPath: string, url: string, title: string, start: number, options?: { prewarm?: boolean }) {
     super();
     this.socketPath = socketPath;
     this.initialLoad = { url, title, start };
     this.prewarmOnly = Boolean(options?.prewarm);
     this.sandboxTempDir = createSandboxTempDir("lumex-player-home-");
 
-    this.spriteDir = createSandboxTempDir("lumex-player-preview-");
-    this.spritePath = path.join(this.spriteDir, "sprite.bgra");
-    this.stageSprite(sprite);
     const isLoopback = isLoopbackHttpUrl(url);
     const loopbackPort = extractLoopbackPort(url);
     const localFilePath = !isLoopback && path.isAbsolute(url) ? canonicalizePath(url) : undefined;
@@ -396,7 +391,6 @@ export class NativePlayerSession extends EventEmitter {
       tempDir: this.sandboxTempDir,
       cacheDir: canonCacheDir,
       readOnlyDirs: [assetsDir],
-      readOnlyFiles: [this.spritePath],
       localFilePath,
       allowLoopbackTcp: isLoopback,
       loopbackPort,
@@ -404,7 +398,6 @@ export class NativePlayerSession extends EventEmitter {
     });
 
     const helperArgs = [
-      "--sprite", canonicalizePath(this.spritePath),
       "--ipc-socket",
       canonicalizePath(socketPath),
       "--resources",
@@ -742,14 +735,6 @@ export class NativePlayerSession extends EventEmitter {
     return this.sendRpcDirect(method, params, timeoutMs, signal);
   }
 
-  // Share only the fixed session preview; the cache path remains private.
-  stageSprite(source: string | null): void {
-    if (fs.existsSync(this.spritePath)) fs.chmodSync(this.spritePath, 0o600);
-    if (source) fs.copyFileSync(source, this.spritePath);
-    else fs.writeFileSync(this.spritePath, Buffer.alloc(0));
-    fs.chmodSync(this.spritePath, 0o400);
-  }
-
   async load(url: string, title: string, start: number, signal?: AbortSignal): Promise<void> {
     this.openingFocusPending = true;
     this.loaded = false;
@@ -902,7 +887,6 @@ export class NativePlayerSession extends EventEmitter {
     this.client = null;
     try { this.server.close(); } catch { /* Ignore. */ }
     try { fs.unlinkSync(this.socketPath); } catch { /* Ignore. */ }
-    try { fs.rmSync(this.spriteDir, { recursive: true, force: true }); } catch { /* Ignore. */ }
     try { fs.rmSync(this.sandboxTempDir, { recursive: true, force: true }); } catch { /* Ignore. */ }
   }
 }

@@ -86,7 +86,6 @@ const api: LumexBridge = {
   deleteMovie: (relPath: string, permanent?: boolean) =>
     ipcRenderer.invoke("lumex:deleteMovie", relPath, Boolean(permanent)),
   cleanMovie: (relPath: string, deepClean?: boolean) => ipcRenderer.invoke("lumex:cleanMovie", relPath, deepClean),
-  generateSprites: (relPath: string) => ipcRenderer.invoke("lumex:generateSprites", relPath),
   copyUrl: (req: CopyUrlRequest) => ipcRenderer.invoke("lumex:copyUrl", req),
   uploadFiles: (req: UploadFilesRequest) => ipcRenderer.invoke("lumex:uploadFiles", req),
   listSourceRemotes: () => ipcRenderer.invoke("lumex:listSourceRemotes"),

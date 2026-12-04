@@ -22,7 +22,6 @@
   const scrubberFill = $("scrubberFill");
   const scrubberThumb = $("scrubberThumb");
   const seekPreview = $("seekPreview");
-  const seekPreviewThumb = $("seekPreviewThumb");
   const seekPreviewTime = $("seekPreviewTime");
 
   const miniPlayBtn = $("miniPlayBtn");
@@ -78,12 +77,6 @@
     sid: "auto",
     subScale: 1,
     subBrightness: 100,
-    hasSprite: false,
-    spriteCols: 20,
-    spriteRows: 10,
-    spriteCount: 200,
-    spriteTileW: 480,
-    spriteTileH: 270,
     focused: true,
     loaded: false,
   };
@@ -97,8 +90,6 @@
   let statsTimer = null;
   let scrubbing = false;
   let scrubFraction = 0;
-  let spriteUrl = null;
-  let spriteFetchStarted = false;
   let lastAudioTracksKey = "";
   let lastSubTracksKey = "";
 
@@ -291,18 +282,6 @@
     container.replaceChildren(frag);
   }
 
-  function ensureSpriteLoaded() {
-    if (!state.hasSprite || spriteFetchStarted || spriteUrl) return;
-    spriteFetchStarted = true;
-    void api.getSpriteUrl().then((url) => {
-      spriteUrl = url || null;
-      if (spriteUrl) {
-        seekPreviewThumb.style.backgroundImage = `url("${spriteUrl}")`;
-        seekPreviewThumb.style.backgroundSize = `${state.spriteCols * 240}px ${state.spriteRows * 135}px`;
-      }
-    }).catch(() => {});
-  }
-
   function updateScrubPreview(clientX) {
     const dur = state.durationSec;
     if (!dur || dur <= 0) {
@@ -316,22 +295,7 @@
     scrubberHover.style.width = `${(fraction * 100).toFixed(3)}%`;
     seekPreviewTime.textContent = formatTime(targetSec);
 
-    if (state.hasSprite) {
-      ensureSpriteLoaded();
-      if (spriteUrl) {
-        const idx = clamp(Math.floor(fraction * state.spriteCount), 0, state.spriteCount - 1);
-        const col = idx % state.spriteCols;
-        const row = Math.floor(idx / state.spriteCols);
-        seekPreviewThumb.style.backgroundPosition = `${-col * 240}px ${-row * 135}px`;
-        seekPreviewThumb.hidden = false;
-      } else {
-        seekPreviewThumb.hidden = true;
-      }
-    } else {
-      seekPreviewThumb.hidden = true;
-    }
-
-    const halfWidth = seekPreviewThumb.hidden ? 36 : 124;
+    const halfWidth = 36;
     const xPx = clamp(clientX - rect.left, halfWidth, Math.max(halfWidth, rect.width - halfWidth));
     seekPreview.style.left = `${xPx}px`;
     seekPreview.hidden = false;
@@ -737,10 +701,6 @@
     } else if (evt.type === "user-activity") {
       wakeControls();
     } else if (evt.type === "reset") {
-      spriteUrl = null;
-      spriteFetchStarted = false;
-      seekPreviewThumb.style.backgroundImage = "";
-      seekPreviewThumb.hidden = true;
       closePopovers();
     }
   });

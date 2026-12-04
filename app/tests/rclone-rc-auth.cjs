@@ -528,7 +528,6 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
           await consume(new Blob([await fileHandle.readFile()]).stream(), options.signal);
         },
       },
-      "./sprites": { generateSpriteSheet: async () => null },
       "node:child_process": {
         ...childProcess,
         execFile(_bin, args, _options, callback) {

@@ -169,7 +169,7 @@ app.whenReady().then(async () => {
     await click('[data-add-mode="upload"]');
     assert.equal(await run("document.getElementById('addPaneUpload').hidden"), false);
     for (const prefix of ["url", "upload", "cloudImport"]) {
-      assert.deepEqual(await run(`[document.getElementById('${prefix}RemuxCheck').checked, document.getElementById('${prefix}SpritesCheck').checked]`), [false, false]);
+      assert.equal(await run(`document.getElementById('${prefix}RemuxCheck').checked`), false);
       await click(`#${prefix}DeepCleanCheck`);
       assert.deepEqual(await run(`[document.getElementById('${prefix}RemuxCheck').checked, document.getElementById('${prefix}RemuxCheck').disabled]`), [true, true]);
       await click(`#${prefix}DeepCleanCheck`);

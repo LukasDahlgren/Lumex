@@ -198,7 +198,9 @@ English/Swedish track filtering (2026-12-04). Windows native build passed. An is
 macOS English/Swedish track filtering (2026-12-04). Implemented in the native AppKit popovers with the existing borderless row style, glass card, bounded scroll area, and subtitle sliders. Reviewed on Windows; macOS compilation, automated native HUD checks, and visual playback smoke are pending. On a Mac, run `npm run test:track-labels` and `npm run test:mac-player` from `app/`, then play a local fixture with English, Swedish, French, and unknown-language audio/subtitles. Verify default filtering, Show all tracks and Show English / Swedish in each menu, selecting French, independent toggles, unchanged playback when filtering, and the existing glass appearance and subtitle sliders at narrow/windowed and fullscreen sizes.
 
 
-## Optional cleaning and preview generation (2026-12-04)
+## Optional cleaning and preview generation (2026-12-04, historical)
+
+The preview generation and playback thumbnail checks in this entry predate their removal.
 
 - Transfer Options now default to Original mode for URL, local, and cloud-source uploads. Independent Clean container and Generate preview thumbnails checkboxes are unchecked; Deep Clean implies container processing. Original transfers preserve bytes/extensions, retain header and size verification plus atomic publication, require no FFmpeg/ffprobe, and receive no Cleaned marker.
 - Opted-in sprite generation starts after foreground transfers drain, runs one job at a time, and reads the published movie through the internal stream broker. Its sandboxed FFmpeg worker uses one decoding/filter/encoding thread and bounded JPEG output, allocation, and time limits. It is independent of upload completion and is cancelled on quit. This extra cloud read may use the configured playback disk cache; sequential preview generation may fail for Original MP4/MOV with tail metadata without affecting the uploaded movie.
@@ -248,18 +250,11 @@ macOS English/Swedish track filtering (2026-12-04). Implemented in the native Ap
 - Windows: TypeScript build and all ten streaming regressions passed. Renderer regressions check the source size before telemetry and alongside unknown-total streamed bytes without inventing a percentage; the encrypted-remote ingest regression checks URL source size survives publication. Installed app and active transfers were left running.
 - macOS pending: run build, folders UI and encrypted-remote ingest tests, then start a small URL remux and confirm Source size stays visible before/after upload telemetry begins while output progress remains indeterminate. Shared renderer/TypeScript changed; no native paths or codec settings changed.
 
-### Edit movie tools and seeker generation
-- Windows: source build passed. Interactive UI and generation have not been verified.
-- macOS pending: open Edit movie for a cloud movie, run Reprobe, Clean and Generate seeker thumbnails, and confirm the generated preview appears during playback.
-
-### Seeker generation activity
-- Windows: source build passed; live activity display and cancellation have not been checked in the app.
-- macOS pending: queue seeker thumbnails for a cloud movie, confirm queued and running activity appears, then cancel and verify the worker stops.
-
 ### Edit movie overview
 - Windows: source build and Electron fixture passed. The fixture checks that clicking the poster, title, and year directly focuses the corresponding editor. It also checks draft and reset states, narrow-window scrolling with reachable save controls, and Clean routing. The fixture uses mocked movie data and operations.
 - macOS pending: open Edit movie at 92% app zoom with a local fixture, click the poster, title, and year to check editor focus, then save a title change using the visible footer in a short window.
-### Windows native seeker thumbnails
 
-- Windows verified with the rebuilt native helper, the sandboxed local/HTTP playback integration, and the streaming suite. A native HUD check read and drew the midpoint and final frames from the existing Dune Part Two cache. Installed playback with Drive and pointer interaction remains to be checked.
-- macOS pending. Open Dune Part Two in the native player, scrub across the timeline, then switch to another title and confirm the preview follows the new movie.
+### Seeker thumbnail removal
+
+- Windows verified with a rebuilt native helper, the sandboxed local/HTTP playback and seek integration, all 10 streaming tests, and the player and transfer UI suites. The installed app was left running.
+- macOS pending. Build the AppKit helper, open a local movie, and drag the timeline to a later timestamp. Confirm playback resumes there and that transfer Options and Edit movie no longer expose a thumbnail action.

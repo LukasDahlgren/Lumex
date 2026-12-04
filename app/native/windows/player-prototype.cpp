@@ -946,7 +946,6 @@ int wmain(int argc, wchar_t** argv) {
     if (!size || size >= library.size()) return fail("Could not locate staged libmpv.");
     library.resize(size);
     library.erase(library.find_last_of(L'\\') + 1);
-    player.hud.setSpritePath(library + L"sprite.bgra");
     library += L"libmpv-2.dll";
     if (!player.mpv.load(library.c_str())) return fail("Could not load the x64 libmpv runtime.");
     const HINSTANCE instance = GetModuleHandleW(nullptr);

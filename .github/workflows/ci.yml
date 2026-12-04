@@ -106,7 +106,7 @@ jobs:
           LUMEX_REQUIRE_NATIVE_REMUX: "1"
         run: node --test --test-name-pattern="strict remux retains|macOS remux worker" tests/process-isolation.cjs
 
-      - name: Verify concurrent remux upload lifecycle and optional previews
+      - name: Verify concurrent remux upload lifecycle
         env:
           LUMEX_REQUIRE_NATIVE_REMUX: "1"
-        run: node --test tests/remux-stream.cjs tests/gpu-encode.cjs tests/sprites.cjs
+        run: node --test tests/remux-stream.cjs tests/gpu-encode.cjs

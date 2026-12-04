@@ -235,12 +235,10 @@ int wmain(int argc, wchar_t** argv) {
         if (hasControls &&
             (!CopyFileW(argv[3], controls.c_str(), TRUE) || !protectPath(controls, identity, container, false)))
             return failure(L"stage mpv controls");
-        for (const auto staged : {L"\\sprite.bgra", L"\\lumex.ico"}) {
-            const std::wstring asset = workspace + staged;
-            const DWORD attrs = GetFileAttributesW(asset.c_str());
-            if (attrs != INVALID_FILE_ATTRIBUTES && !protectPath(asset, identity, container, false))
-                return failure(L"protect staged player asset");
-        }
+        const std::wstring icon = workspace + L"\\lumex.ico";
+        if (GetFileAttributesW(icon.c_str()) != INVALID_FILE_ATTRIBUTES &&
+            !protectPath(icon, identity, container, false))
+            return failure(L"protect staged player icon");
     }
 
     const HANDLE job = CreateJobObjectW(nullptr, nullptr);

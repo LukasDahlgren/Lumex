@@ -894,23 +894,12 @@ local function render_title_bar(width, height, fullscreen, idle)
     end
 end
 
-local sprite_path = mp.get_opt("lumex_sprite") or ""
-local sprite_visible = false
-local last_sprite_key
-local function hide_sprite()
-    if not sprite_visible then return end
-    sprite_visible = false
-    last_sprite_key = nil
-    mp.commandv("overlay-remove", "1")
-end
-
 local function render()
     local width, height = mp.get_osd_size()
     local fullscreen = mp.get_property_bool("fullscreen")
     local idle = mp.get_property_bool("idle-active")
     render_title_bar(width, height, fullscreen, idle)
     if not visible or width <= 0 or height <= 0 or idle then
-        hide_sprite()
         update_fade(0)
         if not layout then return end
         layout = nil
@@ -1001,40 +990,6 @@ local function render()
     button(layout.audio, "audio", btn_scale("audio", true))
     button(layout.subtitles, "subtitles", btn_scale("subtitles", true))
     slider(layout.seek, fraction, seekable, seek_style, seek_hover_t, seek_drag_t)
-    if sprite_path ~= "" and seekable and x >= layout.seek.x and x <= layout.seek.x + layout.seek.w and y >= layout.seek.y and y <= layout.seek.y + layout.seek.h then
-        local hover_frac = slider_fraction(layout.seek, x)
-        local idx = math.min(199, math.max(0, math.floor(hover_frac * 200)))
-        local tw, th = 480, 270
-        local dw = math.floor(170 * scale + 0.5)
-        local dh = math.floor(96 * scale + 0.5)
-        local ox = math.floor(math.max(8, math.min(width - dw - 8, mouse_x - dw / 2)))
-        local oy = math.floor(math.max(8, layout.seek.y * scale - dh - 12))
-        local key = string.format("%d:%d:%d:%d:%d", idx, ox, oy, dw, dh)
-        if key ~= last_sprite_key then
-            local _, err = mp.command_native({
-                name = "overlay-add",
-                id = 1,
-                x = ox,
-                y = oy,
-                file = sprite_path,
-                offset = math.floor(idx * tw * th * 4),
-                fmt = "bgra",
-                w = tw,
-                h = th,
-                stride = tw * 4,
-                dw = dw,
-                dh = dh
-            })
-            if not err then
-                sprite_visible = true
-                last_sprite_key = key
-            else
-                hide_sprite()
-            end
-        end
-    else
-        hide_sprite()
-    end
     local remaining = math.max(0, duration - position)
     label(layout.seek.x, details.y + 81, 4, clock(position), 12)
     label(layout.seek.x + layout.seek.w, details.y + 81, 6, duration > 0 and ("-" .. clock(remaining)) or "--:--", 12)
@@ -1330,11 +1285,6 @@ mp.register_event("file-loaded", function()
     show()
 end)
 mp.register_event("end-file", hide)
-mp.register_script_message("lumex-sprite", function(next_path)
-    hide_sprite()
-    sprite_path = next_path or ""
-    if visible then render() end
-end)
 
 mp.observe_property("video-params/gamma", "string", function()
     apply_subtitle_settings()

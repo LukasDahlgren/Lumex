@@ -51,7 +51,7 @@ npm ci
 npm run dev
 ```
 
-Once Lumex opens, choose **Add → Keep Local** to add a video or folder. FFmpeg’s `ffprobe` is optional for local playback and adds detailed media format detection; FFmpeg is required only for optional cleaning, Deep Clean, and preview thumbnail generation; original cloud uploads do not require it.
+Once Lumex opens, choose **Add → Keep Local** to add a video or folder. FFmpeg’s `ffprobe` is optional for local playback and adds detailed media format detection; FFmpeg is required only for optional container cleaning and Deep Clean; original cloud uploads do not require it.
 
 ## Connect encrypted cloud storage
 
@@ -62,7 +62,7 @@ Install `rclone` and configure an encrypted `crypt` remote named `movies-crypt:`
 Click **Add** (or press `N`) to choose how a video enters your library. All cloud uploads require `rclone` and `ffmpeg`/`ffprobe`, can be paused, resumed, or canceled from the **Transfers** panel, and can continue in the system tray if you hide/close the window (quitting the app cancels active transfers).
 
 1. **Direct URL → Encrypted Cloud (`0 GB` local disk)** — **Add → Direct URL**
-   Paste a direct HTTPS video download link (optionally with a filename, cloud folder, or `Cookie` header). By default Lumex checks HTTPS/DNS/container headers, preserves the original bytes and extension, and encrypts/uploads through bounded RAM without a complete local staging file. Under **Options**, **Clean container** enables concurrent sandboxed remuxing to MKV; **Deep clean** adds local re-encoding and implies cleaning. Both processing modes publish only after FFmpeg and the upload succeed. All modes verify the staged cloud object's decrypted size before publication. Only cleaning requires readable duration/sequentially readable input; original transfer can preserve MP4/MOV with metadata at the end. **Generate preview thumbnails** is independent and off by default; opted-in previews run one background task at a time after the foreground transfer queue drains and read the published cloud movie.
+   Paste a direct HTTPS video download link (optionally with a filename, cloud folder, or `Cookie` header). By default Lumex checks HTTPS/DNS/container headers, preserves the original bytes and extension, and encrypts/uploads through bounded RAM without a complete local staging file. Under **Options**, **Clean container** enables concurrent sandboxed remuxing to MKV; **Deep clean** adds local re-encoding and implies cleaning. Both processing modes publish only after FFmpeg and the upload succeed. All modes verify the staged cloud object's decrypted size before publication. Only cleaning requires readable duration/sequentially readable input; original transfer can preserve MP4/MOV with metadata at the end.
    - *Requirements:* Direct HTTPS file link with a valid `Content-Length` and a sequentially readable container (for MP4/MOV files with metadata at the end, save locally and use **Upload Local Files**).
 
 2. **Encrypt from Cloud (`0 GB` local disk)** — **Add → Encrypt from Cloud**
@@ -78,7 +78,7 @@ Click **Add** (or press `N`) to choose how a video enters your library. All clou
 
 - Stream original 4K, HDR, and Dolby Vision videos from any `rclone`-encrypted cloud storage or local disk with `mpv`.
 - Browse posters, filter by format, resume playback where you left off, and track watched titles.
-- Upload local files or direct HTTPS links in the background—encrypted by default, with optional container cleaning, Deep Clean, and background preview thumbnails.
+- Upload local files or direct HTTPS links in the background—encrypted by default, with optional container cleaning and Deep Clean.
 - Share videos to a smart TV over a hardened, approval-gated DLNA proxy on your local network.
 - Optionally sync your cloud library index, watch history, playback position, and virtual folders across computers using a self-hosted sync server (not required for streaming—single-device playback works without any server). [Cross-device sync](docs/cloud-sync.md).
 

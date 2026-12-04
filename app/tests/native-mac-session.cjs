@@ -136,30 +136,6 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
   assert.equal(spawned[0].options.env.LUMEX_SYNC_TOKEN, undefined, 'parent secrets must be stripped');
   assert.ok(!spawned[0].args.some((a) => a.includes('/stream/tok/')), 'stream token must not leak into argv');
 
-  const spriteIndex = spawned[0].args.indexOf('--sprite');
-  const spritePath = spawned[0].args[spriteIndex + 1];
-  assert.ok(spriteIndex >= 0);
-  assert.equal(fs.statSync(spritePath).size, 0);
-  const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-private-'));
-  t.after(() => fs.rmSync(sourceDir, { recursive: true, force: true }));
-  const source = path.join(sourceDir, 'preview-source');
-  fs.writeFileSync(source, 'first preview');
-  session.stageSprite(source);
-  assert.equal(fs.readFileSync(spritePath, 'utf8'), 'first preview');
-  fs.writeFileSync(source, 'second preview');
-  session.stageSprite(source);
-  assert.equal(fs.readFileSync(spritePath, 'utf8'), 'second preview');
-  if (process.platform === 'darwin') {
-    const { spawnSync } = require('node:child_process');
-    const run = script => spawnSync('/usr/bin/sandbox-exec', ['-p', spawned[0].args[1], '/bin/sh', '-c', script], { encoding: 'utf8' });
-    assert.equal(spawnSync('/usr/bin/sandbox-exec', ['-p', spawned[0].args[1], '/bin/cat', spritePath]).status, 0);
-    assert.notEqual(spawnSync('/usr/bin/sandbox-exec', ['-p', spawned[0].args[1], '/bin/cat', source]).status, 0);
-    assert.notEqual(run(`echo overwrite > '${spritePath}'`).status, 0);
-    assert.notEqual(run(`echo sibling > '${path.join(path.dirname(spritePath), 'sibling')}'`).status, 0);
-  }
-  session.stageSprite(null);
-  assert.equal(fs.statSync(spritePath).size, 0);
-
   await session.focus();
   await session.setAudioTrack(2);
   await session.setSubtitleTrack('no');

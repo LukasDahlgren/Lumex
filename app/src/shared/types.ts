@@ -293,7 +293,6 @@ export interface CopyUrlRequest {
   cookie?: string;
   deepClean?: boolean;
   remux?: boolean;
-  generateSprites?: boolean;
 }
 
 export interface UploadFilesRequest {
@@ -302,7 +301,6 @@ export interface UploadFilesRequest {
   move?: boolean;
   deepClean?: boolean;
   remux?: boolean;
-  generateSprites?: boolean;
 }
 
 export interface SourceRemoteFile {
@@ -319,7 +317,6 @@ export interface ImportCloudRequest {
   removeSource?: boolean;
   deepClean?: boolean;
   remux?: boolean;
-  generateSprites?: boolean;
 }
 
 export interface RenameRequest {
@@ -536,7 +533,6 @@ export interface LumexBridge {
   archiveMovie: (relPath: string, archived: boolean) => Promise<ArchiveResponse>;
   deleteMovie: (relPath: string, permanent?: boolean) => Promise<DeleteResponse>;
   cleanMovie: (relPath: string, deepClean?: boolean) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
-  generateSprites: (relPath: string) => Promise<{ ok: boolean; error?: string }>;
   copyUrl: (req: CopyUrlRequest) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
   uploadFiles: (req: UploadFilesRequest) => Promise<{ ok: boolean; jobIds?: string[]; error?: string }>;
   listSourceRemotes: () => Promise<{ ok: boolean; remotes?: string[]; error?: string }>;
@@ -595,12 +591,6 @@ export interface OverlayPlaybackState {
   sid: string;
   subScale: number;
   subBrightness: number;
-  hasSprite: boolean;
-  spriteCols: number;
-  spriteRows: number;
-  spriteCount: number;
-  spriteTileW: number;
-  spriteTileH: number;
   focused: boolean;
   loaded: boolean;
 }
@@ -636,6 +626,5 @@ export interface LumexOverlayBridge {
   command: (cmd: OverlayCommand) => Promise<{ ok: boolean; error?: string }>;
   setInteractive: (interactive: boolean) => void;
   getStats: () => Promise<OverlayStats | null>;
-  getSpriteUrl: () => Promise<string | null>;
   dragWindow: (dx: number, dy: number) => void;
 }

@@ -337,20 +337,17 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
     cookie: "sid=abc",
     deepClean: false,
     remux: false,
-    generateSprites: false,
   });
 
   const deepCopy = await handlers.get("lumex:copyUrl")(trusted, {
     url: "https://example.com/movie2.mkv",
     deepClean: true,
     remux: true,
-    generateSprites: true,
   });
   assert.equal(deepCopy.ok, true);
   const deepCall = calls.filter(([name]) => name === "enqueueCopyUrlJob").at(-1);
   assert.equal(deepCall[1].deepClean, true);
   assert.equal(deepCall[1].remux, true);
-  assert.equal(deepCall[1].generateSprites, true);
 });
 
 function createRendererFixture(bridgeOverrides = {}) {

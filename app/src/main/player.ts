@@ -1,7 +1,6 @@
 import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
 import { validateLocalPlaybackStreams } from "./media";
 import { MPV_SAFETY_ARGS } from "./media-safety";
-import { ensureLocalSpriteBgra } from "./sprites";
 import { diagnosticLog } from "./diagnostic-log";
 import { tracePlayback } from "./playback-trace";
 import { spawn, ChildProcess } from "child_process";
@@ -70,7 +69,7 @@ export function prewarmNativePlayer(port: number): void {
   try {
     const url = `http://127.0.0.1:${port}/`;
     const assetRoot = path.resolve(__dirname, "../../assets");
-    const player = createPlayer(mpvBin, [], true, url, assetRoot, "", { url, title: "Lumex", start: 0, sprite: null, prewarm: true });
+    const player = createPlayer(mpvBin, [], true, url, assetRoot, "", { url, title: "Lumex", start: 0, prewarm: true });
     prewarmedPlayer = player;
     player.proc.once("exit", () => {
       if (prewarmedPlayer === player) prewarmedPlayer = null;
@@ -137,7 +136,7 @@ function createPlayer(
   url: string,
   assetRoot: string,
   windowsControls: string,
-  native?: { url: string; title: string; start: number; sprite: string | null; prewarm?: boolean },
+  native?: { url: string; title: string; start: number; prewarm?: boolean },
   windowsLibrary?: string,
 ): Player {
   const socketDir = ipc && process.platform !== "win32" ? createShortSocketDir("gw-") : null;
@@ -150,7 +149,7 @@ function createPlayer(
   let windows: Player["windows"];
   try {
     if (native) {
-      proc = new NativePlayerSession(socketPath, native.url, native.title, native.start, native.sprite, { prewarm: native.prewarm });
+      proc = new NativePlayerSession(socketPath, native.url, native.title, native.start, { prewarm: native.prewarm });
       proc.on("quit-requested", () => quitApp());
     } else if (usesWindowsPlayerSandbox()) {
       windows = launchWindowsPlayer(bin, args, windowsLibrary!, assetRoot);
@@ -414,7 +413,6 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       activePlayers.add(warm);
       try {
         await trackPlayback(warm, relPath, title, start, started, "reused", notifyLoaded);
-        warmProc.stageSprite(relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null);
         await warmProc.load(url, title || relPath || "Movie", start, warm.abort.signal);
         return { ok: true, pid: warmProc.pid ?? undefined };
       } catch {
@@ -430,19 +428,12 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         if (current.proc instanceof NativePlayerSession) {
           await current.proc.stop(current.abort.signal);
           await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded);
-          current.proc.stageSprite(relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null);
           await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal);
           return { ok: true, pid: current.proc.pid };
         }
         current.windows?.broker.releaseSource();
         await sendPlayerCommand(current, ["stop"]);
         await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded);
-        if (current.windows) {
-          await current.windows.stageSprite(relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null);
-        } else if (!windowsNative) {
-          const spriteBgra = relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null;
-          await sendPlayerCommand(current, ["script-message", "lumex-sprite", spriteBgra ?? ""]);
-        }
         await sendPlayerCommand(current, ["set_property", "options/start", String(start)]);
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(current, ["loadfile", current.windows?.broker.select(url) ?? url, "replace"]);
@@ -455,15 +446,13 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const assetRoot = path.basename(appDir) === "app.asar" ? `${appDir}.unpacked` : appDir;
     const controls = path.join(assetRoot, "assets", "lumex-controls.lua");
     const hasControls = !native && !windowsNative && supportsIpc && fs.existsSync(controls);
-    const spriteBgra = (hasControls || native) && relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null;
-    const spriteArgs = spriteBgra ? [`--script-opts=lumex_sprite=${spriteBgra}`] : [];
     const gpuOverlay = usesGpuPlayerOverlay();
     const overlayOptArgs = gpuOverlay ? ["--script-opts-append=lumex_overlay=1"] : [];
     const windowArgs = windows
       ? ["--title-bar=no", "--window-dragging=yes"]
       : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [];
     const controlsArgs = hasControls
-      ? ["--osc=no", "--osd-bar=no", ...spriteArgs, ...overlayOptArgs, ...(windows ? [] : [`--script=${controls}`]), ...windowArgs]
+      ? ["--osc=no", "--osd-bar=no", ...overlayOptArgs, ...(windows ? [] : [`--script=${controls}`]), ...windowArgs]
       : [];
     const titleArgs = [
       ...(title ? [`--force-media-title=${title}`] : []),
@@ -483,7 +472,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       url,
       path.join(assetRoot, "assets"),
       windows && hasControls ? controls : "",
-      native ? { url, title: title || relPath || "Movie", start, sprite: spriteBgra } : undefined,
+      native ? { url, title: title || relPath || "Movie", start } : undefined,
       windowsNative?.library,
     );
     if (!await player.spawned || !isAlive(player)) return { ok: false, error: "Failed to launch media player" };
@@ -491,7 +480,6 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     if (player.windows) {
       try {
         await player.windows.ready;
-        await player.windows.stageSprite(relPath ? await ensureLocalSpriteBgra(relPath).catch(() => null) : null);
         await trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded);
         const source = player.windows.broker.select(url);
         await sendPlayerCommand(player, ["loadfile", source, "replace"]);

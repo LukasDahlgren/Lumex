@@ -13,7 +13,6 @@ import { createRcloneEnv, findFfmpeg, findFreePort, getDataDir, getResolvedBins,
 import { ensureStreamServer, fetchRcStats, getStreamPid, markStreamDirty, normalizeSourceRemote, statSourceRemoteFile, verifyRemoteFile } from "./rclone";
 import { migrateMetaCachePath, renameLibraryItem, renameOverridePath, setMetaEntry, upsertLibraryItem } from "./store";
 import { parseFfprobeData, runFfprobe, scheduleProbe } from "./media";
-import { generateSpriteSheet, uploadSpriteSheet } from "./sprites";
 import { renamePlayback } from "./cloud-sync";
 import { renameActivePlayback } from "./player";
 import { resolveIconPath } from "./tray";
@@ -65,7 +64,6 @@ type QueueItem =
       cookie: string;
       deepClean?: boolean;
       remux?: boolean;
-      generateSprites?: boolean;
     }
   | {
       kind: "upload";
@@ -76,7 +74,6 @@ type QueueItem =
       move: boolean;
       deepClean?: boolean;
       remux?: boolean;
-      generateSprites?: boolean;
     }
   | {
       kind: "import-cloud";
@@ -88,7 +85,6 @@ type QueueItem =
       removeSource: boolean;
       deepClean?: boolean;
       remux?: boolean;
-      generateSprites?: boolean;
     }
   | {
       kind: "clean";
@@ -246,7 +242,6 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
     cookie,
     deepClean,
     remux: req.remux === true,
-    generateSprites: req.generateSprites === true,
   });
 
   notifyJobsChanged();
@@ -289,7 +284,6 @@ export function enqueueImportCloudJobs(req: ImportCloudRequest): string[] {
       removeSource,
       deepClean,
       remux: req.remux === true,
-      generateSprites: req.generateSprites === true,
     });
     jobIds.push(jobId);
   }
@@ -343,7 +337,6 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
       move,
       deepClean,
       remux: req.remux === true,
-      generateSprites: req.generateSprites === true,
     });
     jobIds.push(jobId);
   }
@@ -387,58 +380,6 @@ export function triggerJobQueue(): void {
   drainQueue();
 }
 
-const pendingSprites: string[] = [];
-let spriteWorkerRunning = false;
-let spriteAbort: AbortController | undefined;
-function queueSpriteGeneration(relPath: string): void {
-  if (Array.from(jobs.values()).some(j => j.kind === "sprites" && j.url === relPath && (j.status === "queued" || j.status === "running"))) return;
-  const id = crypto.randomBytes(4).toString("hex");
-  jobs.set(id, { id, url: relPath, filename: path.posix.basename(relPath), kind: "sprites", status: "queued", log: "Waiting for transfers to finish..." });
-  pendingSprites.push(id);
-  notifyJobsChanged();
-}
-export function enqueueSpriteGeneration(relPath: string): void {
-  const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
-  if (!cleanPath) throw new Error("Invalid movie path.");
-  assertVideoFilename(path.posix.basename(cleanPath));
-  queueSpriteGeneration(cleanPath);
-  drainSprites();
-}
-function drainSprites(): void {
-  if (spriteWorkerRunning || activeWorkers || jobQueue.length) return;
-  let id: string | undefined;
-  while ((id = pendingSprites.shift())) {
-    if (jobs.get(id)?.status === "queued") break;
-  }
-  if (!id) return;
-  const job = jobs.get(id)!;
-  spriteWorkerRunning = true;
-  const controller = new AbortController();
-  spriteAbort = controller;
-  jobAborts.set(id, () => controller.abort());
-  job.status = "running";
-  job.startedAt = Date.now();
-  job.log = "Generating seeker thumbnails...";
-  notifyJobsChanged();
-  void (async () => {
-    const stream = await ensureStreamServer(job.url);
-    if (!stream.ok || !stream.url) throw new Error("Could not open movie stream.");
-    const jpg = await generateSpriteSheet(stream.url, job.url, controller.signal);
-    if (!jpg) throw new Error("Could not generate seeker thumbnails.");
-    job.log = "Uploading seeker thumbnails...";
-    if (!await uploadSpriteSheet(jpg, job.url, controller.signal)) throw new Error("Could not upload seeker thumbnails.");
-    if (!controller.signal.aborted) { job.status = "done"; job.log = "Seeker thumbnails ready."; }
-  })().catch((error) => {
-    if (!controller.signal.aborted) { job.status = "error"; job.log = error instanceof Error ? error.message : String(error); diagnosticLog("app", `Preview generation failed: ${job.log}`); }
-  }).finally(() => {
-    jobAborts.delete(id!);
-    spriteWorkerRunning = false;
-    spriteAbort = undefined;
-    notifyJobsChanged();
-    drainSprites();
-  });
-}
-
 function drainQueue(): void {
   while (activeWorkers < MAX_TRANSFER_WORKERS && jobQueue.length > 0) {
     const item = jobQueue.shift();
@@ -453,7 +394,6 @@ function drainQueue(): void {
       activeWorkers -= 1;
       notifyJobsChanged();
       drainQueue();
-      drainSprites();
     });
   }
 }
@@ -1050,7 +990,6 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     markStreamDirty(target);
     scheduleProbe(cacheKey, target);
 
-    if (item.generateSprites === true) queueSpriteGeneration(target);
 
     if (item.kind === "upload" && item.move && localStat && isSameLocalFile(item.localPath, localStat)) {
       try { fs.unlinkSync(item.localPath); } catch { /* The published movie remains available. */ }
@@ -1191,8 +1130,6 @@ export function dismissJob(jobId: string): { ok: boolean; error?: string } {
 }
 
 export function stopAllJobs(): void {
-  pendingSprites.length = 0;
-  spriteAbort?.abort();
   jobQueue.length = 0;
   const aborts = Array.from(jobAborts.values());
   for (const [jobId, proc] of jobProcs) {

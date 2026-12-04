@@ -215,7 +215,6 @@ test("metadata reuses Railway and persists exact-version results without cloud m
       if (parent?.filename === path.join(dist, "main/jobs.js")) {
         if (request === "electron") return { Notification: { isSupported: () => false } };
         if (request === "./tray") return { resolveIconPath: () => null };
-        if (request === "./sprites") return { generateSpriteSheet: async () => null };
         if (request === "./remux") return {
           async remuxToStream({ fileHandle }, consume, options) {
             steps.push(["remux"]);

@@ -1184,7 +1184,6 @@ function runMovieAction(action, movie, btn = null) {
   else if (action === "share-tv") shareMovieToTv(movie, btn);
   else if (action === "toggle-tv-pick") toggleTvPickMovie(movie);
   else if (action === "clean") openCleanConfirmModal(movie);
-  else if (action === "generate-sprites") generateMovieSprites(movie);
   else if (action === "copy") copyUrl(movie, btn);
   else if (action === "edit") openEditModal(movie);
   else if (action === "watched") toggleMovieWatched(movie, btn);
@@ -1197,16 +1196,6 @@ function runMovieAction(action, movie, btn = null) {
   else if (action === "remove-cache") removeFromCache(movie, btn);
   else if (action === "details") {
     openMovieDetails(movie);
-  }
-}
-
-async function generateMovieSprites(movie) {
-  try {
-    const result = await lumex.generateSprites(movie.path);
-    if (!result?.ok) throw new Error(result?.error || "Could not start preview generation.");
-    showToast("Seeker thumbnails queued", "ok");
-  } catch (error) {
-    showToast(error?.message || "Could not generate seeker thumbnails", "err");
   }
 }
 
@@ -1732,7 +1721,7 @@ async function startCloudImport() {
   const btn = $("startCloudImportBtn");
   btn.disabled = true;
   try {
-    const res = await lumex.importFromCloud({ sourceRemote, paths, dest, removeSource, deepClean, remux: Boolean($("cloudImportRemuxCheck")?.checked), generateSprites: Boolean($("cloudImportSpritesCheck")?.checked) });
+    const res = await lumex.importFromCloud({ sourceRemote, paths, dest, removeSource, deepClean, remux: Boolean($("cloudImportRemuxCheck")?.checked) });
     if (!res?.ok) throw new Error(res?.error || "Could not start cloud import");
     showToast(`Queued ${paths.length} ${paths.length === 1 ? "video" : "videos"} to encrypt into ${remoteName}`, "ok");
     cloudImportFiles = cloudImportFiles.filter((f) => !cloudImportSelected.has(f.path));
@@ -1852,13 +1841,13 @@ async function pickUploadFiles() {
   }
 }
 
-async function startLocalUpload(paths, dest = "", move = false, deepClean = false, remux = false, generateSprites = false) {
+async function startLocalUpload(paths, dest = "", move = false, deepClean = false, remux = false) {
   if (!paths || !paths.length) {
     showToast("Select at least one video file first", "err");
     return false;
   }
   try {
-    const data = await lumex.uploadFiles({ paths, dest, move, deepClean, remux, generateSprites });
+    const data = await lumex.uploadFiles({ paths, dest, move, deepClean, remux });
     if (!data || !data.ok) {
       throw new Error((data && data.error) || "Failed to start upload");
     }
@@ -2001,7 +1990,6 @@ function openEditModal(movie) {
   editPosterTouched = Boolean(ovPoster);
   $("editReprobeBtn").hidden = !movie.isVideo || isMovieMissing(movie);
   $("editCleanBtn").hidden = !canCleanCloudMovie(movie);
-  $("editSpritesBtn").hidden = isLocalMovie(movie) || !movie.isVideo || isMovieMissing(movie);
 
   const filePath = (movie.localPath || movie.path).replace(/\\/g, "/");
   const folder = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/") + 1) : "";
@@ -2800,7 +2788,6 @@ function getJobCategory(job) {
   if (!job) return "unknown";
   if (job.external) return "external";
   if (job.kind === "clean") return "clean";
-  if (job.kind === "sprites") return "sprites";
   if (job.kind === "upload" || job.localPath) return "upload";
   if (job.kind === "copyurl") return "copyurl";
   return "unknown";
@@ -2817,7 +2804,6 @@ function formatLiveBarTitle(runningEntries, pausedEntries) {
     const noun = count === 1 ? "movie" : "movies";
     const suffix = pausedCount ? ` · ${pausedCount} paused` : "";
     if (category === "clean") return `${count} ${noun} cleaning${suffix}`;
-    if (category === "sprites") return `Generating seeker thumbnails${suffix}`;
     if (category === "upload") return `${count} ${noun} uploading${suffix}`;
     if (category === "copyurl") return `${count} ${noun} transferring${suffix}`;
     if (category === "external") return `${count} CLI ${count === 1 ? "transfer" : "transfers"} in progress${suffix}`;
@@ -2868,7 +2854,7 @@ function updateLiveBar(allEntries, activeEntries) {
     if (st.eta != null) subParts.push(`ETA ${formatTimeShort(st.eta)}`);
     else if (elapsed != null) subParts.push(formatTimeShort(elapsed));
   } else {
-    subParts.push(primary.external ? `PID ${primary.pid}` : primary.kind === "sprites" ? `${primary.filename} · ${primary.log}` : primary.status);
+    subParts.push(primary.external ? `PID ${primary.pid}` : primary.status);
   }
   $("liveBarDot").classList.toggle("idle", !isActive);
   const pill = $("liveBarExtPill");
@@ -3049,9 +3035,7 @@ function renderJobList(list, entries) {
       : "";
     const kindBadge = j.external
       ? `<span class="job-ext-pill" title="Detected running outside Lumex">CLI</span>`
-      : j.kind === "sprites"
-        ? `<span class="job-ext-pill">Thumbnails</span>`
-        : j.kind === "clean"
+      : j.kind === "clean"
         ? `<span class="job-ext-pill" title="Sandboxed container clean for TV/DLNA">Clean</span>`
         : ((j.kind === "upload" || j.localPath)
           ? `<span class="job-ext-pill" title="Local encrypted upload">Upload</span>`
@@ -3077,7 +3061,7 @@ function renderJobList(list, entries) {
           <strong title="${escapeHtml(j.filename || j.localPath || j.url || "")}">${escapeHtml(jobLabel)}</strong>
         </div>
         <div class="job-head-right">
-          <span class="job-status ${statusClass}">${j.status === "running" ? `<span class="upload-label">${j.kind === "sprites" ? "Generating thumbnails" : j.kind === "clean" ? "Cleaning" : (j.kind === "upload" || j.localPath) ? "Uploading" : "Transferring"}</span><span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>` : escapeHtml(j.status)}</span>
+          <span class="job-status ${statusClass}">${j.status === "running" ? `<span class="upload-label">${j.kind === "clean" ? "Cleaning" : (j.kind === "upload" || j.localPath) ? "Uploading" : "Transferring"}</span><span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>` : escapeHtml(j.status)}</span>
           ${pauseBtn}${actionBtn}
         </div>
       </div>
@@ -3535,7 +3519,7 @@ $("startUploadBtn").addEventListener("click", async () => {
   const btn = $("startUploadBtn");
   btn.disabled = true;
   try {
-    const ok = await startLocalUpload([...queuedUploadPaths], dest, move, deepClean, Boolean($("uploadRemuxCheck")?.checked), Boolean($("uploadSpritesCheck")?.checked));
+    const ok = await startLocalUpload([...queuedUploadPaths], dest, move, deepClean, Boolean($("uploadRemuxCheck")?.checked));
     if (ok) {
       queuedUploadPaths = [];
       renderUploadQueue();
@@ -3581,7 +3565,6 @@ $("resetPosterBtn").addEventListener("click", () => {
 });
 $("editReprobeBtn").addEventListener("click", () => { if (editingMovie) void reprobeMovie(editingMovie, $("editReprobeBtn")); });
 $("editCleanBtn").addEventListener("click", () => { if (editingMovie) { const movie = editingMovie; closeEditModal(); openCleanConfirmModal(movie); } });
-$("editSpritesBtn").addEventListener("click", () => { if (editingMovie) void generateMovieSprites(editingMovie); });
 $("findPostersBtn").addEventListener("click", searchPostersForModal);
 $("posterPickerGrid").addEventListener("click", (e) => {
   const choice = e.target.closest(".poster-choice[data-url]");
@@ -3619,7 +3602,6 @@ $("startCopyBtn").addEventListener("click", async () => {
     cookie: $("cookieInput").value.trim(),
     deepClean: Boolean($("urlDeepCleanCheck")?.checked),
     remux: Boolean($("urlRemuxCheck")?.checked),
-    generateSprites: Boolean($("urlSpritesCheck")?.checked),
   };
   $("cookieInput").value = "";
   try {

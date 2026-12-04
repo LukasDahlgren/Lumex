@@ -32,10 +32,7 @@ app.whenReady().then(async () => {
     const saved = [];
     const nativeMod = require(path.join(root, 'dist/main/native-mac-player.js'));
     const windowState = async () => await nativeMod.getActiveNativeWindowState();
-    const preview = path.join(temp, 'preview.bgra');
-    fs.writeFileSync(preview, Buffer.alloc(200 * 480 * 270 * 4, 255));
     const mocks = {
-      './sprites': { ensureLocalSpriteBgra: async () => preview },
       './native-mac-player': nativeMod,
       './config': { getResolvedBins: () => ({ mpv: null }) },
       './cloud-sync': {

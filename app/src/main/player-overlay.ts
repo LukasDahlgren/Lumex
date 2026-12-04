@@ -1,14 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { BrowserWindow as ElectronBrowserWindow, IpcMainEvent, IpcMainInvokeEvent } from "electron";
-import {
-  SPRITE_COLS,
-  SPRITE_COUNT,
-  SPRITE_ROWS,
-  SPRITE_TILE_H,
-  SPRITE_TILE_W,
-  getLocalSpriteJpgPath,
-} from "./sprites";
 import type { HelperStatus, HelperWindowState, NativePlayerSession } from "./native-mac-player";
 import type { ExternalOverlayPatch } from "./playback-ipc";
 import type {
@@ -19,7 +11,6 @@ import type {
   OverlayUiEvent,
 } from "../shared/types";
 
-const MAX_SPRITE_BYTES = 12 * 1024 * 1024;
 
 export function usesGpuPlayerOverlay(): boolean {
   return Boolean(process.versions.electron) && process.env.LUMEX_LEGACY_OSD !== "1"
@@ -70,12 +61,6 @@ function createInitialState(title = ""): OverlayPlaybackState {
     sid: "auto",
     subScale: 1,
     subBrightness: 100,
-    hasSprite: false,
-    spriteCols: SPRITE_COLS,
-    spriteRows: SPRITE_ROWS,
-    spriteCount: SPRITE_COUNT,
-    spriteTileW: SPRITE_TILE_W,
-    spriteTileH: SPRITE_TILE_H,
     focused: true,
     loaded: false,
   };
@@ -152,8 +137,6 @@ class PlayerOverlayManager {
   private lastPushedAt = 0;
   private pushTimer: NodeJS.Timeout | null = null;
   private boundsSettleTimer: NodeJS.Timeout | null = null;
-  private cachedSpriteKey = "";
-  private cachedSpriteDataUrl: string | null = null;
 
   private isTrustedSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
     if (!this.win || this.win.isDestroyed()) return false;
@@ -196,43 +179,12 @@ class PlayerOverlayManager {
       }
     });
 
-    electron.ipcMain.handle("lumex-overlay:getSpriteUrl", async (event) => {
-      if (!this.isTrustedSender(event)) throw new Error("Untrusted overlay IPC sender");
-      return this.loadSpriteDataUrl();
-    });
-
     electron.ipcMain.on("lumex-overlay:drag", (event, dx: unknown, dy: unknown) => {
       if (!this.isTrustedSender(event)) return;
       if (typeof dx !== "number" || typeof dy !== "number" || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
       if (Math.abs(dx) > 4000 || Math.abs(dy) > 4000) return;
       this.target?.moveWindow?.(dx, dy);
     });
-  }
-
-  private loadSpriteDataUrl(): string | null {
-    const relPath = this.target?.relPath;
-    if (!relPath) return null;
-    if (this.cachedSpriteKey === relPath) return this.cachedSpriteDataUrl;
-    try {
-      const jpgPath = getLocalSpriteJpgPath(relPath);
-      if (!fs.existsSync(jpgPath)) {
-        this.cachedSpriteKey = relPath;
-        this.cachedSpriteDataUrl = null;
-        return null;
-      }
-      const stat = fs.statSync(jpgPath);
-      if (stat.size === 0 || stat.size > MAX_SPRITE_BYTES) {
-        this.cachedSpriteKey = relPath;
-        this.cachedSpriteDataUrl = null;
-        return null;
-      }
-      const b64 = fs.readFileSync(jpgPath).toString("base64");
-      this.cachedSpriteKey = relPath;
-      this.cachedSpriteDataUrl = `data:image/jpeg;base64,${b64}`;
-      return this.cachedSpriteDataUrl;
-    } catch {
-      return null;
-    }
   }
 
   private ensureWindow(): ElectronBrowserWindow | null {
@@ -502,10 +454,7 @@ class PlayerOverlayManager {
     const win = this.ensureWindow();
     if (!win) return;
 
-    this.cachedSpriteKey = "";
-    this.cachedSpriteDataUrl = null;
     this.state = createInitialState(opts.title || "");
-    this.state.hasSprite = Boolean(opts.relPath && fs.existsSync(getLocalSpriteJpgPath(opts.relPath)));
     this.lastWindowState = null;
 
     const onWindowState = (ws: HelperWindowState) => {
@@ -675,10 +624,7 @@ class PlayerOverlayManager {
     if (!win) return noop;
 
     const electron = getElectron();
-    this.cachedSpriteKey = "";
-    this.cachedSpriteDataUrl = null;
     this.state = createInitialState(opts.title || "");
-    this.state.hasSprite = Boolean(opts.relPath && fs.existsSync(getLocalSpriteJpgPath(opts.relPath)));
 
     let clientWindow: ExternalOverlayPatch["clientWindow"] = null;
     const updateWindowBounds = (visible: boolean, miniaturized: boolean, focused: boolean, fullscreen: boolean) => {
@@ -820,10 +766,7 @@ class PlayerOverlayManager {
   updateMediaContext(relPath?: string, title?: string): void {
     if (!this.target) return;
     this.target.relPath = relPath;
-    this.cachedSpriteKey = "";
-    this.cachedSpriteDataUrl = null;
     this.state.mediaTitle = title || "";
-    this.state.hasSprite = Boolean(relPath && fs.existsSync(getLocalSpriteJpgPath(relPath)));
     this.pushEvent({ type: "reset" });
     this.pushState(true);
   }

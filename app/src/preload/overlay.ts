@@ -32,7 +32,6 @@ const api: LumexOverlayBridge = {
   command: (cmd: OverlayCommand) => ipcRenderer.invoke("lumex-overlay:command", cmd),
   setInteractive: (interactive: boolean) => ipcRenderer.send("lumex-overlay:interactive", Boolean(interactive)),
   getStats: () => ipcRenderer.invoke("lumex-overlay:getStats"),
-  getSpriteUrl: () => ipcRenderer.invoke("lumex-overlay:getSpriteUrl"),
   dragWindow: (dx: number, dy: number) => ipcRenderer.send("lumex-overlay:drag", dx, dy),
 };
 

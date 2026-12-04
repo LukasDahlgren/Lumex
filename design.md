@@ -42,7 +42,7 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 - Keep the header compact and integrated into the black canvas, pairing the Lumex wordmark and activity meter on the left with primary actions (`TV Sharing`, `Sync`, `Add`) on the right. Reuse the current Lumex icon assets and wordmark treatment; do not substitute a new symbol or emoji.
 - Respect platform-specific titlebar spacing, native window controls, and draggable regions. Interactive controls inside a draggable header must remain `no-drag`.
 - On Windows, place the minimize, maximize/restore, and close buttons at the top-right of the video in windowed playback. Keep the rest of the top edge clear and use mpv's resize frame. The playback overlay uses compact spacing at narrow window widths.
-- Transfer Options expose independent, unchecked **Clean container** and **Generate preview thumbnails** checkboxes. **Deep clean** selects and locks container cleaning while enabled. Original encrypted upload is the default; retain the existing compact checkbox and options-grid styling.
+- Transfer Options include an unchecked **Clean container** checkbox. **Deep clean** selects and locks container cleaning while enabled. Original encrypted upload is the default; retain the existing compact checkbox and options-grid styling.
 - Streaming transfer cards keep the known **Source size** visible when the processed output total is unknown. Do not use the source byte count as an exact remux/re-encode upload total or percentage.
 - Keep transfer information, settings, drawers, and dialogs visually subordinate to the library. Group related actions and progressively reveal detailed information.
 - Lead the Edit movie dialog with the poster and movie details. Make the poster, title, and year directly clickable to open their editors. Place the filename editor and other movie operations below the overview, and show Save changes when there is a draft.
@@ -85,8 +85,6 @@ macOS audio and subtitle popovers show English, Swedish, unknown-language tracks
 Pressing `Shift+I` toggles a non-interactive two-column playback inspector card anchored below the top-right volume pill. An `info.circle` trigger sits to the right of the Subtitles button in the same glass pill and opens the inspector as a transient native popover with the same circular glass highlight and opening animation as Audio and Subtitles. It uses a dark-tinted clear native glass surface (or HUD visual-effect material on older macOS) with tabular numerals for live video, HDR/output, audio, streaming, and playback-health stats, and the `Shift+I` overlay remains visible independently of the auto-hiding transport HUD.
 
 ## Native Windows playback controls
-
-When a movie has cached seeker thumbnails, hovering or dragging the seek bar shows a rounded 16:9 preview above the pointer, clamped within the player window.
 
 New player windows open in borderless fullscreen over the open library. The player window stays out of the Windows taskbar and Alt+Tab. Selecting Lumex from the taskbar or tray brings the current movie forward. Clicking directly in the library gives the library focus.
 
