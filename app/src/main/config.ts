@@ -4,6 +4,7 @@ import * as os from "os";
 import * as path from "path";
 
 export const REPO_ROOT: string = path.resolve(__dirname, "..", "..", "..");
+export const DEV_DATA_DIR: string = path.join(REPO_ROOT, ".lumex-dev");
 export const REMOTE_NAME: string = (process.env.GMOVIE_REMOTE || "movies-crypt").replace(/:+$/, "");
 export const DRIVE_NAME: string = (process.env.GMOVIE_DRIVE_REMOTE || "gdrive").replace(/:+$/, "");
 export const REMOTE: string = `${REMOTE_NAME}:`;
@@ -142,6 +143,29 @@ function isDirWritable(dir: string): boolean {
 
 let cachedDataDir: string | null = null;
 
+function migrateDevelopmentData(): void {
+  const files = new Set([
+    ".gwatch-sync.json", ".lumex-sync.json", "github-token",
+    "dlna-settings.json", "drive-activity.json", "library-cache.json",
+    "local-library.json", "media-cache.json", "media-overrides.json",
+    "movie-folders.json", "movie-playback-settings.json", "playback-cache-settings.json",
+    "playback-volume.json", "poster-cache.json", "preferences.json",
+    "watch-history.json", "window-state.json",
+  ]);
+  const directories = new Set([".lumex-clean-recovery", "diagnostics"]);
+  const outbox = /^(?:sync|drive-activity|playback)-outbox-[a-f0-9]{16}\.json$/;
+
+  fs.mkdirSync(DEV_DATA_DIR, { recursive: true, mode: 0o700 });
+  const existing = new Set(fs.readdirSync(DEV_DATA_DIR));
+  for (const entry of fs.readdirSync(REPO_ROOT, { withFileTypes: true })) {
+    const shouldMove = entry.isFile()
+      ? files.has(entry.name) || outbox.test(entry.name)
+      : entry.isDirectory() && directories.has(entry.name);
+    if (!shouldMove || existing.has(entry.name)) continue;
+    fs.renameSync(path.join(REPO_ROOT, entry.name), path.join(DEV_DATA_DIR, entry.name));
+  }
+}
+
 export function getDataDir(): string {
   if (cachedDataDir) {
     return cachedDataDir;
@@ -153,7 +177,8 @@ export function getDataDir(): string {
   if (electronApp?.isPackaged && electronApp.getPath) {
     dir = electronApp.getPath("userData");
   } else if (isDirWritable(REPO_ROOT)) {
-    dir = REPO_ROOT;
+    if (electronApp) migrateDevelopmentData();
+    dir = electronApp ? DEV_DATA_DIR : REPO_ROOT;
   } else if (electronApp?.getPath) {
     dir = electronApp.getPath("userData");
   } else {

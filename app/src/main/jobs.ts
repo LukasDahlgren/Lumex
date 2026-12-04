@@ -17,6 +17,7 @@ import { renamePlayback } from "./cloud-sync";
 import { renameActivePlayback } from "./player";
 import { resolveIconPath } from "./tray";
 import { openUrlForRamPipe } from "./url-pipe";
+import { prioritizePlayback } from "./playback-bandwidth";
 import { remuxToStream, type RemuxStreamConsumer } from "./remux";
 import { MAX_TRANSFER_WORKERS } from "./remux-resources";
 import { diagnosticLog } from "./diagnostic-log";
@@ -103,6 +104,7 @@ const jobAborts = new Map<string, () => void>();
 const jobRcAddrs = new Map<string, string>();
 const jobRcAuths = new Map<string, string>();
 const jobExpectedBytes = new Map<string, number>();
+const streamingUploadTotals = new Map<string, { estimate?: number; final?: number }>();
 const changingPause = new Set<string>();
 const publishingJobs = new Set<string>();
 const ingestPaths = new Set<string>();
@@ -508,6 +510,8 @@ async function streamRemuxToStage(
     jobProcs.set(jobId, proc);
     jobRcAddrs.set(jobId, rcAddr);
     jobRcAuths.set(jobId, rcAuthHeader);
+    const uploadTotal = { estimate: remux && !deepClean ? job.sourceBytes : undefined, final: undefined as number | undefined };
+    if (remux || deepClean) streamingUploadTotals.set(jobId, uploadTotal);
     attachRcloneOutput(proc, jobId);
     let spawnError: Error | undefined;
     proc.on("error", (error) => { spawnError = error; });
@@ -527,6 +531,9 @@ async function streamRemuxToStage(
         outputBytes += chunk.byteLength;
         controller.enqueue(chunk);
       },
+      flush() {
+        uploadTotal.final = outputBytes;
+      },
     }), { signal: uploadSignal });
     try {
       const piped = pipeline(Readable.fromWeb(counted as NodeReadableStream<Uint8Array>), proc.stdin!, { signal: uploadSignal });
@@ -543,6 +550,7 @@ async function streamRemuxToStage(
       jobRcAddrs.delete(jobId);
       jobRcAuths.delete(jobId);
       jobExpectedBytes.delete(jobId);
+      streamingUploadTotals.delete(jobId);
       resumeSource(jobId);
     }
   };
@@ -876,13 +884,14 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
       if (!opened) throw new Error("Download blocked. Use a direct video link with a verified filename and Content-Length.");
       input = {
         ...opened,
+        body: prioritizePlayback(opened.body, signal),
         async reopen(retrySignal) {
           const reopened = await openUrlForRamPipe(item.url, item.filename, item.cookie, retrySignal);
           if (!reopened || reopened.filename !== opened.filename || reopened.contentLength !== opened.contentLength) {
             if (reopened) void reopened.body.cancel().catch(() => {});
             throw new Error("The video download changed before Deep Clean could retry.");
           }
-          return reopened.body;
+          return prioritizePlayback(reopened.body, retrySignal);
         },
       };
     } else if (item.kind === "import-cloud") {
@@ -906,7 +915,11 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
         catProc = proc;
         proc.on("error", (error) => proc.stdout?.destroy(error));
         proc.stderr?.resume();
-        return Readable.toWeb(proc.stdout!) as unknown as ReadableStream<Uint8Array>;
+        const stdout = proc.stdout!;
+        const body = Readable.toWeb(stdout, {
+          strategy: { highWaterMark: stdout.readableHighWaterMark, size: (chunk: Uint8Array) => chunk.byteLength },
+        }) as unknown as ReadableStream<Uint8Array>;
+        return prioritizePlayback(body, readSignal);
       };
       input = {
         filename: item.filename,
@@ -988,7 +1001,8 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
     if (clean) setMetaEntry(cacheKey, { sanitized: { version: 1, mode: item.deepClean ? "reencode" : "remux", cleanedAt: utcNowIso() } });
     markStreamDirty(target);
-    scheduleProbe(cacheKey, target);
+    // Analyze the new upload even when background Drive probes are suppressed.
+    scheduleProbe(cacheKey, target, { force: true });
 
 
     if (item.kind === "upload" && item.move && localStat && isSameLocalFile(item.localPath, localStat)) {
@@ -1599,7 +1613,13 @@ export async function getMergedJobs(): Promise<Record<string, TransferJob>> {
         const rcAddr = jobRcAddrs.get(jid);
         if (copy.status === "running" && rcAddr && !changingPause.has(jid)) {
           const stats = await fetchRcStats(rcAddr, jobRcAuths.get(jid), jobExpectedBytes.get(jid));
-          if (stats) {
+          if (stats && jobRcAddrs.get(jid) === rcAddr) {
+            const uploadTotal = streamingUploadTotals.get(jid);
+            if (uploadTotal) {
+              const remaining = (uploadTotal.final ?? uploadTotal.estimate ?? 0) - stats.bytes;
+              stats.eta = remaining > 0 && stats.speed > 0 ? Math.ceil(remaining / stats.speed) : null;
+              stats.etaEstimated = stats.eta !== null;
+            }
             if (stats.name && !copy.filename) {
               copy.filename = stats.name;
             }

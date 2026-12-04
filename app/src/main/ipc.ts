@@ -75,6 +75,7 @@ import {
   buildLibraryFilePayload,
   getPendingPosterCount,
   getPendingProbeCount,
+  getPendingProbeKeys,
   resolveDisplay,
   resolveMoviePoster,
   scheduleLocalProbe,
@@ -454,10 +455,11 @@ export function registerIpcHandlers(
     return {
       meta: { ...getMetaCache() },
       pending: getPendingProbeCount(),
+      pendingKeys: getPendingProbeKeys(),
     };
   });
 
-  handleTrusted("lumex:reprobeMovie", async (_event, rawPath: unknown): Promise<{ ok: boolean; probing?: boolean; error?: string }> => {
+  handleTrusted("lumex:reprobeMovie", async (_event, rawPath: unknown): Promise<{ ok: boolean; probing?: boolean; cacheKey?: string; error?: string }> => {
     const cleanPath = String(rawPath || "").replace(/^\/+/, "");
     if (!cleanPath) return { ok: false, error: "Movie path is required" };
     const bins = getResolvedBins();
@@ -477,14 +479,14 @@ export function registerIpcHandlers(
       );
       if (!file.isVideo) return { ok: false, error: "Only video files can be probed" };
       scheduleLocalProbe(file.cacheKey, current.localPath, true);
-      return { ok: true, probing: true };
+      return { ok: true, probing: true, cacheKey: file.cacheKey };
     }
     const item = getLibrarySnapshot().files.find((entry) => entry.Path === cleanPath);
     if (!item) return { ok: false, error: "Movie not found in library" };
     const { file } = buildLibraryFilePayload(item);
     if (!file.isVideo) return { ok: false, error: "Only video files can be probed" };
     scheduleProbe(file.cacheKey, cleanPath, { force: true });
-    return { ok: true, probing: true };
+    return { ok: true, probing: true, cacheKey: file.cacheKey };
   });
 
   handleTrusted("lumex:getPosters", async (): Promise<PostersResponse> => {

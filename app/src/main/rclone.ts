@@ -1305,8 +1305,8 @@ export async function fetchRcStats(
       eta = Math.trunc(etaNum);
     }
   }
-  if (eta === null && totalBytes > 0 && speed > 0) {
-    eta = Math.max(0, Math.trunc((totalBytes - doneBytes) / speed));
+  if ((eta === null || eta === 0) && totalBytes > doneBytes && speed > 0) {
+    eta = Math.ceil((totalBytes - doneBytes) / speed);
   }
 
   let pct: number | null = null;

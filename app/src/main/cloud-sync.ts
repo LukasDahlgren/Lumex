@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { getDataDir, REPO_ROOT, REMOTE } from "./config";
+import { DEV_DATA_DIR, getDataDir, REPO_ROOT, REMOTE } from "./config";
 import { applySharedState, getSharedState } from "./store";
 import { isSharedPath, queueSync, setSyncSink } from "./sync-events";
 import { SyncEngine, SyncStatus, writeAtomic } from "./sync-engine";
@@ -157,13 +157,14 @@ export function startCloudSync(changed: () => void): void {
   progress = saved.progress || {}; history = saved.history || [];
   try {
     // Never read sync configs from untrusted process.cwd(); use trusted app/data directories only.
-    const legacyDataDir = path.join(path.dirname(getDataDir()), "GWatch");
+    const dataDir = getDataDir();
+    const legacyDataDir = path.join(path.dirname(dataDir === DEV_DATA_DIR ? REPO_ROOT : dataDir), "GWatch");
     const candidates = [
       path.dirname(process.execPath),
       process.env.PORTABLE_EXECUTABLE_DIR,
       REPO_ROOT,
       legacyDataDir,
-      getDataDir(),
+      dataDir,
     ];
     const config = Object.assign(
       {},

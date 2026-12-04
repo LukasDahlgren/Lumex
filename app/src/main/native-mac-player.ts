@@ -39,6 +39,8 @@ export interface HelperStatus {
   subBrightness?: number;
   buffering?: boolean;
   bufferPercent?: number;
+  cacheSeconds?: number;
+  cacheEof?: boolean;
   audioTrack?: string;
   subtitleTrack?: string;
   tracks?: OverlayTrack[];
@@ -66,6 +68,8 @@ export type ValidatedHelperMessage =
   | { kind: "window-state"; state: HelperWindowState };
 
 export interface NativeObserveCallbacks {
+  buffering?: (waiting: boolean) => void;
+  cache?: (seconds: number | undefined, eof: boolean) => void;
   settings?: (status: HelperStatus) => void;
   volume?: (value: number) => void;
   ready?: () => void;
@@ -167,6 +171,8 @@ function sanitizeStatus(raw: unknown): HelperStatus | null {
     status.subBrightness = raw.subBrightness;
   }
   if (typeof raw.buffering === "boolean") status.buffering = raw.buffering;
+  if (typeof raw.cacheSeconds === "number" && Number.isFinite(raw.cacheSeconds)) status.cacheSeconds = raw.cacheSeconds;
+  if (typeof raw.cacheEof === "boolean") status.cacheEof = raw.cacheEof;
   if (typeof raw.bufferPercent === "number" && Number.isFinite(raw.bufferPercent) && raw.bufferPercent >= 0 && raw.bufferPercent <= 100) {
     status.bufferPercent = Math.round(raw.bufferPercent);
   }
@@ -609,6 +615,8 @@ export class NativePlayerSession extends EventEmitter {
         if (this.paused) this.saveObserverProgress(true, false);
       }
       this.observer?.settings?.(s);
+      if (s.buffering !== undefined) this.observer?.buffering?.(s.buffering);
+      this.observer?.cache?.(s.cacheSeconds, s.cacheEof === true);
       this.emit("status", s);
       this.notifyObserverState();
     }

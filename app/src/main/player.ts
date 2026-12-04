@@ -13,6 +13,7 @@ import { readMoviePlaybackSettings, saveMoviePlaybackSettings, MoviePlaybackSett
 import { getResumePosition } from "./resume-position";
 import { readPlaybackVolume, savePlaybackVolume } from "./playback-volume";
 import { observePlayback } from "./playback-ipc";
+import { holdDownloadsForPlayback } from "./playback-bandwidth";
 import { sendMpvCommand } from "./mpv-command";
 import { launchWindowsPlayer, nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
 import { focusPlayerWindow } from "./player-focus";
@@ -258,13 +259,25 @@ function trackPlayback(
   start: number,
   started: number,
   mode: string,
-  onLoaded: () => void
+  onLoaded: () => void,
+  networkPlayback: boolean
 ): Promise<void> {
   player.stopObserving?.();
   player.ended = false;
   let session: string | null = null;
   let settingsReady = false;
   let observing = true;
+  const bandwidthOwner = {};
+  let bufferSeconds: number | undefined;
+  let cacheEof = false;
+  let buffering = false;
+  let lowBuffer = false;
+  let playbackActive = false;
+  const updateDownloadHold = () => {
+    lowBuffer = bufferSeconds !== undefined && bufferSeconds < (lowBuffer ? 6 : 3);
+    holdDownloadsForPlayback(bandwidthOwner,
+      observing && playbackActive && (buffering || (!cacheEof && lowBuffer)));
+  };
   const savedSettings = relPath ? readMoviePlaybackSettings(relPath) : {};
   const restoreSettings = async () => {
     const settings = { audioTrack: "auto", subtitleTrack: "auto", subScale: 1, subBrightness: 100, ...savedSettings };
@@ -331,6 +344,17 @@ function trackPlayback(
       settings: (patch: MoviePlaybackSettings) => {
         if (settingsReady && observing && relPath && !player.ended) saveMoviePlaybackSettings(player.playback?.path || relPath, patch);
       },
+      ...(networkPlayback ? {
+        cache: (seconds: number | undefined, eof: boolean) => {
+          bufferSeconds = seconds;
+          cacheEof = eof;
+          updateDownloadHold();
+        },
+        buffering: (waiting: boolean) => {
+          buffering = waiting;
+          updateDownloadHold();
+        },
+      } : {}),
       quitRequested: () => quitApp(),
       playerRestored: () => {
         try { windowHandlers.onPlayerRestored?.(); } catch { /* Window changes must not interrupt playback. */ }
@@ -354,6 +378,8 @@ function trackPlayback(
         player.playback.status = !state.loaded ? "opening" : state.paused ? "paused" : "playing";
         player.playback.controllable = state.connected && state.loaded && !state.ended;
         player.ended = state.ended;
+        playbackActive = networkPlayback && state.connected && !state.paused && !state.ended;
+        updateDownloadHold();
         if (state.ended) player.windows?.broker.releaseSource();
       },
       ...(externalOverlay ? {
@@ -366,6 +392,7 @@ function trackPlayback(
       : observePlayback(player.socketPath, callbacks, undefined, player.windows?.ipc);
     player.stopObserving = () => {
       observing = false;
+      holdDownloadsForPlayback(bandwidthOwner, false);
       settingsReady = false;
       stopBase();
       externalOverlay?.detach();
@@ -404,6 +431,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const start = startOverride ?? (relPath ? getResumePosition(getProgress(relPath)) : 0);
     const supportsIpc = windows || !path.basename(mpvBin).toLowerCase().includes("iina");
     const nextScope = resolveSandboxScope(url);
+    const networkPlayback = /^https?:\/\//i.test(url);
     if (native && prewarmedPlayer && isAlive(prewarmedPlayer) && prewarmedPlayer.bin === mpvBin &&
         canReuseSandboxScope(prewarmedPlayer.sandboxScope, nextScope) &&
         prewarmedPlayer.proc instanceof NativePlayerSession) {
@@ -412,7 +440,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       prewarmedPlayer = null;
       activePlayers.add(warm);
       try {
-        await trackPlayback(warm, relPath, title, start, started, "reused", notifyLoaded);
+        await trackPlayback(warm, relPath, title, start, started, "reused", notifyLoaded, networkPlayback);
         await warmProc.load(url, title || relPath || "Movie", start, warm.abort.signal);
         return { ok: true, pid: warmProc.pid ?? undefined };
       } catch {
@@ -427,13 +455,13 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       try {
         if (current.proc instanceof NativePlayerSession) {
           await current.proc.stop(current.abort.signal);
-          await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded);
+          await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback);
           await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal);
           return { ok: true, pid: current.proc.pid };
         }
         current.windows?.broker.releaseSource();
         await sendPlayerCommand(current, ["stop"]);
-        await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded);
+        await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback);
         await sendPlayerCommand(current, ["set_property", "options/start", String(start)]);
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(current, ["loadfile", current.windows?.broker.select(url) ?? url, "replace"]);
@@ -480,7 +508,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     if (player.windows) {
       try {
         await player.windows.ready;
-        await trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded);
+        await trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback);
         const source = player.windows.broker.select(url);
         await sendPlayerCommand(player, ["loadfile", source, "replace"]);
       } catch (error) {
@@ -489,7 +517,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       }
     } else if (supportsIpc) {
       // Cold starts must not wait for IPC; observation keeps retrying independently.
-      const tracking = trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded);
+      const tracking = trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback);
       if (loadViaIpc) {
         void tracking
           .then(() => sendPlayerCommand(player, ["loadfile", url, "replace"]))

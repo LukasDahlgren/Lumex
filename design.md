@@ -44,6 +44,7 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 - On Windows, place the minimize, maximize/restore, and close buttons at the top-right of the video in windowed playback. Keep the rest of the top edge clear and use mpv's resize frame. The playback overlay uses compact spacing at narrow window widths.
 - Transfer Options include an unchecked **Clean container** checkbox. **Deep clean** selects and locks container cleaning while enabled. Original encrypted upload is the default; retain the existing compact checkbox and options-grid styling.
 - Streaming transfer cards keep the known **Source size** visible when the processed output total is unknown. Do not use the source byte count as an exact remux/re-encode upload total or percentage.
+- Prefix an estimated streaming upload ETA with `~`. Show elapsed time when the remaining upload time cannot be estimated.
 - Keep transfer information, settings, drawers, and dialogs visually subordinate to the library. Group related actions and progressively reveal detailed information.
 - Lead the Edit movie dialog with the poster and movie details. Make the poster, title, and year directly clickable to open their editors. Place the filename editor and other movie operations below the overview, and show Save changes when there is a draft.
 

@@ -566,6 +566,10 @@ export function getPendingProbeCount(): number {
   return probeInflight.size;
 }
 
+export function getPendingProbeKeys(): string[] {
+  return [...probeInflight];
+}
+
 export function isProbeInflight(cacheKey: string): boolean {
   return probeInflight.has(cacheKey);
 }

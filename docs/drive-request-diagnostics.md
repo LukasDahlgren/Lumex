@@ -8,7 +8,7 @@
    ```sh
    node -e "
    const fs = require('node:fs');
-   const log = fs.readFileSync('diagnostics/drive-requests.log', 'utf8');
+   const log = fs.readFileSync('.lumex-dev/diagnostics/drive-requests.log', 'utf8');
    const rows = log.trim().split('\n').map(line => JSON.parse(line));
    const start = rows.map(row => row.event).lastIndexOf('play-confirmed');
    if (start < 0) throw Error('No confirmed playback start in this log');

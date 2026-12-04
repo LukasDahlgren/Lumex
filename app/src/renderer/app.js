@@ -1152,9 +1152,14 @@ async function reprobeMovie(movie, btn) {
   try {
     const result = await lumex.reprobeMovie(movie.path);
     if (!result || !result.ok) throw new Error((result && result.error) || "Could not probe movie");
-    movie.meta = null;
-    movie.probing = true;
-    if (editingMovie === movie) $("editMovieBadges").innerHTML = renderBadges(movie);
+    const current = allMovies.find((entry) => entry.path === movie.path);
+    for (const entry of new Set([movie, current, editingMovie])) {
+      if (entry?.path !== movie.path) continue;
+      entry.cacheKey = result.cacheKey;
+      entry.meta = null;
+      entry.probing = true;
+    }
+    if (editingMovie?.path === movie.path) $("editMovieBadges").innerHTML = renderBadges(editingMovie);
     renderFilters();
     renderMovies();
     clearTimeout(window._metaPollTimer);
@@ -2151,13 +2156,12 @@ async function pollMeta() {
     const data = await lumex.getMeta();
     const cache = (data && data.meta) || {};
     let changed = false;
-    for (const m of allMovies) {
+    const pending = new Set(data.pendingKeys);
+    for (const m of new Set([...allMovies, editingMovie])) {
+      if (!m || pending.has(m.cacheKey)) continue;
       const nextMeta = cache[m.cacheKey];
-      if (nextMeta && (!m.meta || m.probing)) {
-        m.meta = nextMeta;
-        m.probing = false;
-        changed = true;
-      } else if (m.probing && data && data.pending === 0) {
+      if (m.probing || (nextMeta && !m.meta)) {
+        m.meta = nextMeta || m.meta;
         m.probing = false;
         changed = true;
       }
@@ -2170,7 +2174,11 @@ async function pollMeta() {
     if (data && data.pending > 0 && !isQuitting) {
       window._metaPollTimer = setTimeout(pollMeta, 1500);
     }
-  } catch {}
+  } catch {
+    if (!isQuitting && (editingMovie?.probing || allMovies.some((movie) => movie.probing))) {
+      window._metaPollTimer = setTimeout(pollMeta, 1500);
+    }
+  }
 }
 
 function updateEndpointFooter() {
@@ -2708,7 +2716,7 @@ function renderJobBody(j) {
       rightParts.push(`<span class="job-muted">Measuring speed…</span>`);
     }
     if (!paused && st.eta != null) {
-      rightParts.push(`<span><span class="job-muted">ETA</span> ${formatTimeShort(st.eta)}</span>`);
+      rightParts.push(`<span><span class="job-muted">ETA</span> ${st.etaEstimated ? "~" : ""}${formatTimeShort(st.eta)}</span>`);
     } else if (!paused && elapsed != null) {
       rightParts.push(`<span class="job-muted">${formatTimeShort(elapsed)} elapsed</span>`);
     }

@@ -1082,6 +1082,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     status[@"fullscreen"] = [self isWindowFullscreen:win] ? @YES : @NO;
     status[@"buffering"] = (self.buffering || self.fullscreenTransition || self.startupTransition) ? @YES : @NO;
     if (self.bufferPercent >= 0) status[@"bufferPercent"] = @(self.bufferPercent);
+    if (self.hasCacheDuration) status[@"cacheSeconds"] = @(self.cacheDuration);
+    status[@"cacheEof"] = @(self.cacheAtEOF);
     if (isfinite(self.subScale) && self.subScale > 0) status[@"subScale"] = @(self.subScale);
     if (isfinite(self.subBrightness) && self.subBrightness > 0) status[@"subBrightness"] = @(self.subBrightness);
     if (self.mediaTitle.length) status[@"mediaTitle"] = self.mediaTitle;
@@ -1925,6 +1927,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         check(mpv_observe_property(self.mpv, 16, "cache-buffering-state", MPV_FORMAT_INT64), "observe buffer percent");
         check(mpv_observe_property(self.mpv, 17, "user-data/lumex-sub-brightness", MPV_FORMAT_DOUBLE), "observe sub brightness");
         check(mpv_observe_property(self.mpv, 18, "demuxer-cache-duration", MPV_FORMAT_DOUBLE), "observe cache duration");
+        check(mpv_observe_property(self.mpv, 19, "demuxer-cache-state", MPV_FORMAT_NODE), "observe cache state");
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
         [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:NSApplicationDidBecomeActiveNotification object:NSApp];
         [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:NSApplicationDidResignActiveNotification object:NSApp];
@@ -2181,12 +2184,11 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                     }
                 }
             }
-            if (event->reply_userdata == 18 && property->format == MPV_FORMAT_DOUBLE) {
-                double val = *(double *)property->data;
-                if (isfinite(val) && val >= 0) {
-                    self.cacheDuration = val;
-                    self.hasCacheDuration = YES;
-                }
+            if (event->reply_userdata == 18) {
+                double val = property->format == MPV_FORMAT_DOUBLE ? *(double *)property->data : -1;
+                self.hasCacheDuration = isfinite(val) && val >= 0;
+                self.cacheDuration = val;
+                [self sendStatusForce:NO];
             }
         }
         if (event->event_id == MPV_EVENT_END_FILE) {

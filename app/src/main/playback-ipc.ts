@@ -48,6 +48,8 @@ export function observePlayback(socketPath: string, callbacks: {
   state?: (state: { positionSec: number; durationSec: number | null; paused: boolean; connected: boolean; loaded: boolean; ended: boolean }) => void;
   overlay?: (patch: ExternalOverlayPatch) => void;
   toggleStats?: () => void;
+  cache?: (seconds: number | undefined, eof: boolean) => void;
+  buffering?: (waiting: boolean) => void;
 }, retryMs = 100, inherited?: MpvInheritedIpc): () => void {
   let socket: net.Socket | null = null;
   let retry: NodeJS.Timeout | null = null;
@@ -99,6 +101,8 @@ export function observePlayback(socketPath: string, callbacks: {
       ]
     : [];
   const observers = [...baseObservers, ...overlayObservers];
+  if (callbacks.cache) observers.push([19, "demuxer-cache-state"]);
+  if (callbacks.buffering && !overlayObservers.length) observers.push([13, "paused-for-cache"]);
   const handleEvent = (event: Record<string, unknown>) => {
     if (typeof event.event === "string" && ["start-file", "file-loaded", "playback-restart", "video-reconfig", "end-file"].includes(event.event)) {
       const reason = typeof event.reason === "string" ? ` (${event.reason})` : "";
@@ -181,8 +185,14 @@ export function observePlayback(socketPath: string, callbacks: {
         hasOverlayPatch = true;
       }
       if (event.name === "paused-for-cache" && typeof event.data === "boolean") {
+        if (started && !ended) callbacks.buffering?.(event.data);
         patch.buffering = event.data;
         hasOverlayPatch = true;
+      }
+      if (started && !ended && event.name === "demuxer-cache-state") {
+        const cache = event.data as Record<string, unknown> | undefined;
+        const seconds = cache?.["cache-duration"];
+        callbacks.cache?.(typeof seconds === "number" && Number.isFinite(seconds) ? seconds : undefined, cache?.eof === true);
       }
       if (event.name === "media-title" && typeof event.data === "string") {
         patch.mediaTitle = event.data;

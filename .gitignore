@@ -4,6 +4,7 @@ rclone.conf
 *.conf
 
 # Local Lumex data
+/.lumex-dev/
 .lumex-sync.json
 .gwatch-sync.json
 github-token
@@ -17,6 +18,7 @@ github-token
 /poster-cache.json
 local-library.json
 movie-folders.json
+movie-playback-settings.json
 watch-history.json
 window-state.json
 playback-volume.json
@@ -26,6 +28,7 @@ playback-cache-settings.json
 dlna-settings.json
 sync-outbox-*.json
 drive-activity-outbox-*.json
+playback-outbox-*.json
 /diagnostics/
 /sprites/
 
@@ -48,6 +51,7 @@ app/dist/
 app/release/
 app/assets/
 app/resources-bin/
+/app/fixtures/inspector-smoke.log
 /macos/libmpv-prototype/build/
 
 # Python cache & temp files

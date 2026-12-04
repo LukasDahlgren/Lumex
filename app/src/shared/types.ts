@@ -179,6 +179,7 @@ export interface LibraryResponse {
 }
 
 export interface MetaResponse {
+  pendingKeys: string[];
   meta: Record<string, MediaMeta>;
   pending: number;
 }
@@ -197,6 +198,7 @@ export interface JobStats {
   totalSpeed?: number;
   errors?: number;
   eta: number | null;
+  etaEstimated?: boolean;
   elapsed?: number | null;
   exact?: boolean;
   name: string | null;
@@ -521,7 +523,7 @@ export interface LumexBridge {
   getLibrary: () => Promise<LibraryResponse>;
   syncDrive: () => Promise<LibraryResponse>;
   getMeta: () => Promise<MetaResponse>;
-  reprobeMovie: (relPath: string) => Promise<{ ok: boolean; probing?: boolean; error?: string }>;
+  reprobeMovie: (relPath: string) => Promise<{ ok: boolean; probing?: boolean; cacheKey?: string; error?: string }>;
   getPosters: () => Promise<PostersResponse>;
   searchPosters: (query: string, year?: string) => Promise<{ results: PosterSearchResult[]; error?: string }>;
   getSpace: (refresh?: boolean) => Promise<SpaceInfo>;

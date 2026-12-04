@@ -21,6 +21,8 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 
 | Area | Status | Next check |
 | --- | --- | --- |
+| Development data migration | Windows verified all 19 checkout files by hash after migration. An isolated Windows smoke test also covered repeat launches, preserving both files on a name collision, and packaged path selection. | On macOS arm64, start a writable source checkout with legacy watch history and a diagnostics log in the root. Confirm **Data folder** opens `.lumex-dev/`, the history still appears, and the log moved into its diagnostics directory. |
+| Streaming remux upload ETA | Windows build and all 10 streaming regression tests passed. Live upload ETA is pending on both platforms. | On Windows and macOS arm64, upload a local fixture with Clean container enabled. Confirm the job shows a `~` ETA once upload speed is available and the Source size stays visible while output size is unknown. |
 | Recently Added sidebar | Windows Electron fixture passed `npm run test:folders-ui`. The sidebar count matched the movies dated within five days, newest first. | On macOS arm64, run `npm run test:folders-ui` from `app/` and confirm the Recently Added count and order checks pass. |
 | Folders plus button | Windows Electron fixture passed `npm run test:folders-ui`, including alignment with a single-digit folder count and folder creation. | On macOS arm64 at the default app zoom, confirm the plus icon lines up with the single-digit folder counts below it. |
 | Favorites | Windows Electron fixture passed `npm run test:folders-ui`. The context-menu star, poster marker, sidebar count, removal, and persistence across a renderer reload passed. | On macOS arm64, right-click a poster and star it. Confirm the marker and sidebar count appear, then quit and reopen Lumex and remove the favorite. |
@@ -258,3 +260,13 @@ The preview generation and playback thumbnail checks in this entry predate their
 
 - Windows verified with a rebuilt native helper, the sandboxed local/HTTP playback and seek integration, all 10 streaming tests, and the player and transfer UI suites. The installed app was left running.
 - macOS pending. Build the AppKit helper, open a local movie, and drag the timeline to a later timestamp. Confirm playback resumes there and that transfer Options and Edit movie no longer expose a thumbnail action.
+
+### Playback priority during imports
+
+- Windows: TypeScript build and all 10 streaming regression tests passed. Live Drive contention is pending. Play a Drive movie while importing a remote video on a constrained connection and confirm the import yields as the buffer drops, resumes as it refills, and can be canceled while waiting.
+- macOS pending: rebuild the native helper and repeat the Drive contention check. Also seek outside the buffered range, then pause or close playback and confirm import reads resume.
+
+### Upload metadata and manual probing
+
+- Windows passed the app build and streaming regression suite. Live Drive verification is pending.
+- macOS pending. Upload a small movie with Clean container enabled and confirm the media badges appear automatically. Open Edit movie, trigger a manual probe, and confirm Analyzing clears even if another transfer completes while the dialog is open.

@@ -128,7 +128,9 @@ async function openPinnedResponse(url: URL, headers: Record<string, string>, sig
       const status = res.statusCode ?? 0;
       resolve({
         status, ok: status >= 200 && status < 300, headers: responseHeaders,
-        body: Readable.toWeb(res) as ReadableStream<Uint8Array>,
+        body: Readable.toWeb(res, {
+          strategy: { highWaterMark: res.readableHighWaterMark, size: (chunk: Uint8Array) => chunk.byteLength },
+        }) as ReadableStream<Uint8Array>,
       });
     });
     req.on("error", reject);
