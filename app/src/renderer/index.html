@@ -694,8 +694,8 @@
   </form>
 </dialog>
 
-<div class="modal-backdrop" id="editModalBackdrop" aria-hidden="true">
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="editModalHeading">
+<div class="modal-backdrop" id="editModalBackdrop" aria-hidden="true" inert>
+  <div class="modal edit-movie-modal" role="dialog" aria-modal="true" aria-labelledby="editModalHeading">
     <div class="modal-head">
       <h3 id="editModalHeading">Edit movie</h3>
       <button class="btn btn-icon" id="closeEditModalBtn" type="button" title="Close (Esc)" aria-label="Close" style="opacity:1;">
@@ -703,51 +703,72 @@
       </button>
     </div>
     <div class="modal-body">
-      <div class="field">
+      <div class="edit-movie-overview">
+        <button class="edit-movie-trigger edit-movie-poster" id="editPosterToggle" type="button" aria-label="Change poster" title="Change poster" aria-expanded="false" aria-controls="editPosterFields">
+          <span class="poster-edit-preview" id="editPosterPreview"></span>
+        </button>
+        <div class="edit-movie-summary">
+          <h4><button class="edit-movie-trigger" id="editMovieTitle" type="button" title="Edit title" aria-expanded="false" aria-controls="editDisplayFields" data-edit-focus="editTitleInput"></button></h4>
+          <p>
+            <button class="edit-movie-trigger" id="editMovieYear" type="button" title="Edit release year" aria-expanded="false" aria-controls="editDisplayFields" data-edit-focus="editYearInput"></button>
+            <span aria-hidden="true"> · </span><span id="editMovieSize"></span>
+          </p>
+          <div class="edit-movie-actions" id="editMovieBadges"></div>
+          <div class="edit-movie-file">
+            <span class="field-hint" id="editMovieFileLabel"></span>
+            <span id="editMovieFilename"></span>
+          </div>
+        </div>
+      </div>
+      <div class="field edit-movie-editor" id="editDisplayFields" hidden>
         <div class="field-label-row">
-          <label for="editTitleInput">Display name (stripped)</label>
+          <label for="editTitleInput">Display title</label>
           <button class="link-btn" id="resetDisplayBtn" type="button" style="display:none;">Reset to auto</button>
         </div>
         <div class="modal-row">
           <input id="editTitleInput" type="text" placeholder="Clean movie title" autocomplete="off" />
-          <input id="editYearInput" type="text" placeholder="Year" maxlength="4" autocomplete="off" inputmode="numeric" />
+          <input id="editYearInput" type="text" aria-label="Release year" placeholder="Year" maxlength="4" autocomplete="off" inputmode="numeric" />
         </div>
-        <span class="field-hint" id="editDisplayHint">Auto-parsed from filename. Edit to customize how it appears in lumex.</span>
+        <span class="field-hint" id="editDisplayHint"></span>
       </div>
 
-      <div class="field">
+      <div class="field edit-movie-editor" id="editPosterFields" hidden>
         <div class="field-label-row">
-          <label for="editPosterInput">Movie poster</label>
+          <label for="editPosterInput">Poster image URL</label>
           <button class="link-btn" id="resetPosterBtn" type="button" style="display:none;">Reset to auto</button>
         </div>
-        <div class="poster-edit-row">
-          <div class="poster-edit-preview" id="editPosterPreview"></div>
-          <div class="poster-edit-controls">
-            <div class="poster-url-row">
-              <input id="editPosterInput" type="url" placeholder="Auto-fetched (or paste custom image URL)" autocomplete="off" spellcheck="false" />
-              <button class="btn" id="findPostersBtn" type="button" style="flex-shrink:0;">Find posters</button>
-            </div>
-            <span class="field-hint" id="editPosterHint">Automatically matched from title &amp; year. Search or paste any URL to override.</span>
-          </div>
+        <div class="poster-url-row">
+          <input id="editPosterInput" type="url" placeholder="https://" autocomplete="off" spellcheck="false" />
+          <button class="btn" id="findPostersBtn" type="button">Find posters</button>
         </div>
+        <span class="field-hint" id="editPosterHint"></span>
         <div class="poster-picker" id="posterPicker">
           <div class="poster-picker-grid" id="posterPickerGrid"></div>
         </div>
       </div>
 
-      <div class="field">
+      <section class="edit-movie-tools" aria-labelledby="editMovieToolsHeading">
+        <h4 id="editMovieToolsHeading">Movie operations</h4>
+        <div class="edit-movie-actions">
+          <button class="btn" id="editFilenameToggle" type="button" aria-expanded="false" aria-controls="editFilenameFields">Rename file</button>
+          <button class="btn" id="editReprobeBtn" type="button">Reprobe labels</button>
+          <button class="btn" id="editCleanBtn" type="button">Clean movie</button>
+          <button class="btn" id="editSpritesBtn" type="button">Generate seeker thumbnails</button>
+        </div>
+      </section>
+      <div class="field edit-movie-editor" id="editFilenameFields" hidden>
         <div class="field-label-row">
-          <label for="editRawInput">Raw filename in cloud storage</label>
+          <label for="editRawInput">Filename</label>
           <span class="rename-badge" id="editRenameNotice">Renames in cloud</span>
         </div>
         <div class="raw-input-wrap">
           <span class="raw-folder-prefix" id="editFolderPrefix"></span>
           <input id="editRawInput" type="text" placeholder="Movie.2026.2160p.mkv" autocomplete="off" spellcheck="false" />
         </div>
-        <span class="field-hint" id="editFilenameHint">Instant server-side rename via rclone moveto (0 bytes transferred).</span>
+        <span class="field-hint" id="editFilenameHint"></span>
       </div>
     </div>
-    <div class="modal-foot">
+    <div class="modal-foot" id="editMovieFooter" hidden>
       <button class="btn" id="cancelEditBtn" type="button">Cancel</button>
       <button class="btn btn-primary" id="saveEditBtn" type="button">Save changes</button>
     </div>

@@ -391,22 +391,50 @@ const pendingSprites: string[] = [];
 let spriteWorkerRunning = false;
 let spriteAbort: AbortController | undefined;
 function queueSpriteGeneration(relPath: string): void {
-  pendingSprites.push(relPath);
+  if (Array.from(jobs.values()).some(j => j.kind === "sprites" && j.url === relPath && (j.status === "queued" || j.status === "running"))) return;
+  const id = crypto.randomBytes(4).toString("hex");
+  jobs.set(id, { id, url: relPath, filename: path.posix.basename(relPath), kind: "sprites", status: "queued", log: "Waiting for transfers to finish..." });
+  pendingSprites.push(id);
+  notifyJobsChanged();
+}
+export function enqueueSpriteGeneration(relPath: string): void {
+  const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
+  if (!cleanPath) throw new Error("Invalid movie path.");
+  assertVideoFilename(path.posix.basename(cleanPath));
+  queueSpriteGeneration(cleanPath);
+  drainSprites();
 }
 function drainSprites(): void {
-  if (spriteWorkerRunning || activeWorkers || jobQueue.length || !pendingSprites.length) return;
-  const relPath = pendingSprites.shift()!;
+  if (spriteWorkerRunning || activeWorkers || jobQueue.length) return;
+  let id: string | undefined;
+  while ((id = pendingSprites.shift())) {
+    if (jobs.get(id)?.status === "queued") break;
+  }
+  if (!id) return;
+  const job = jobs.get(id)!;
   spriteWorkerRunning = true;
   const controller = new AbortController();
   spriteAbort = controller;
+  jobAborts.set(id, () => controller.abort());
+  job.status = "running";
+  job.startedAt = Date.now();
+  job.log = "Generating seeker thumbnails...";
+  notifyJobsChanged();
   void (async () => {
-    const stream = await ensureStreamServer(relPath);
-    if (!stream.ok || !stream.url) return;
-    const jpg = await generateSpriteSheet(stream.url, relPath, controller.signal);
-    if (jpg) await uploadSpriteSheet(jpg, relPath, controller.signal);
-  })().catch((error) => diagnosticLog("app", `Preview generation failed: ${String(error)}`)).finally(() => {
+    const stream = await ensureStreamServer(job.url);
+    if (!stream.ok || !stream.url) throw new Error("Could not open movie stream.");
+    const jpg = await generateSpriteSheet(stream.url, job.url, controller.signal);
+    if (!jpg) throw new Error("Could not generate seeker thumbnails.");
+    job.log = "Uploading seeker thumbnails...";
+    if (!await uploadSpriteSheet(jpg, job.url, controller.signal)) throw new Error("Could not upload seeker thumbnails.");
+    if (!controller.signal.aborted) { job.status = "done"; job.log = "Seeker thumbnails ready."; }
+  })().catch((error) => {
+    if (!controller.signal.aborted) { job.status = "error"; job.log = error instanceof Error ? error.message : String(error); diagnosticLog("app", `Preview generation failed: ${job.log}`); }
+  }).finally(() => {
+    jobAborts.delete(id!);
     spriteWorkerRunning = false;
     spriteAbort = undefined;
+    notifyJobsChanged();
     drainSprites();
   });
 }

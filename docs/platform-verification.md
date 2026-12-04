@@ -247,3 +247,15 @@ macOS English/Swedish track filtering (2026-12-04). Implemented in the native Ap
 - Transfer jobs retain the known input byte count independently from rclone output statistics for URL, local, cloud import and after-upload cleaning. The header Content-Length was not lost; remux/re-encode output totals are unknown until completion. Cards now show a separate Source size line during startup and streaming instead of treating input size as an exact output denominator.
 - Windows: TypeScript build and all ten streaming regressions passed. Renderer regressions check the source size before telemetry and alongside unknown-total streamed bytes without inventing a percentage; the encrypted-remote ingest regression checks URL source size survives publication. Installed app and active transfers were left running.
 - macOS pending: run build, folders UI and encrypted-remote ingest tests, then start a small URL remux and confirm Source size stays visible before/after upload telemetry begins while output progress remains indeterminate. Shared renderer/TypeScript changed; no native paths or codec settings changed.
+
+### Edit movie tools and seeker generation
+- Windows: source build passed. Interactive UI and generation have not been verified.
+- macOS pending: open Edit movie for a cloud movie, run Reprobe, Clean and Generate seeker thumbnails, and confirm the generated preview appears during playback.
+
+### Seeker generation activity
+- Windows: source build passed; live activity display and cancellation have not been checked in the app.
+- macOS pending: queue seeker thumbnails for a cloud movie, confirm queued and running activity appears, then cancel and verify the worker stops.
+
+### Edit movie overview
+- Windows: source build and Electron fixture passed. The fixture checks that clicking the poster, title, and year directly focuses the corresponding editor. It also checks draft and reset states, narrow-window scrolling with reachable save controls, and Clean routing. The fixture uses mocked movie data and operations.
+- macOS pending: open Edit movie at 92% app zoom with a local fixture, click the poster, title, and year to check editor focus, then save a title change using the visible footer in a short window.

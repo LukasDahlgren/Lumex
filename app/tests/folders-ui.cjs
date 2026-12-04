@@ -186,7 +186,7 @@ app.whenReady().then(async () => {
     await click("#closeAddBtn");
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
-    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "favorite", "share-tv", "copy", "reprobe", "clean", "edit", "details", "archive", "delete"]);
+    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "favorite", "share-tv", "copy", "edit", "details", "archive", "delete"]);
     assert.equal(await run("getComputedStyle(document.querySelector('.movie-card')).cursor"), "default");
     const bounds = await run(`(() => {
       const { left, top, right, bottom } = document.querySelector('.movie-context-menu').getBoundingClientRect();
@@ -224,13 +224,15 @@ app.whenReady().then(async () => {
     await click('.movie-details-dialog [aria-label="Close details"]');
     await until("!document.querySelector('.movie-details-dialog')");
     await context();
-    await click('[data-context-action="clean"]');
+    await click('[data-context-action="edit"]');
+    await click("#editCleanBtn");
     assert.equal(await run("document.querySelector('[data-clean-deep]').checked"), false);
     await click("[data-clean-cancel]");
     await until("!document.querySelector('.movie-clean-dialog')");
     assert.deepEqual(cleanRequests, []);
     await context();
-    await click('[data-context-action="clean"]');
+    await click('[data-context-action="edit"]');
+    await click("#editCleanBtn");
     await click("[data-clean-deep]");
     await click("[data-clean-confirm]");
     await until("!document.querySelector('.movie-clean-dialog')");
@@ -243,7 +245,10 @@ app.whenReady().then(async () => {
     await until("!document.querySelector('.movie-clean-dialog')");
     assert.deepEqual(cleanRequests.at(-1), ["Dune.2021.mkv", true]);
     await context(".movie-card[data-idx='2']");
-    assert.equal(await run("document.querySelector('[data-context-action=clean]')"), null);
+    await click('[data-context-action="edit"]');
+    assert.equal(await run("document.getElementById('editCleanBtn').hidden"), true);
+    await click("#closeEditModalBtn");
+    await context(".movie-card[data-idx='2']");
     await click('[data-context-action="details"]');
     assert.match(await run("document.querySelector('.movie-details-dialog .movie-specs').textContent"), /Deep Cleaned/);
     await click('.movie-details-dialog button[aria-label="Close details"]');
@@ -251,6 +256,40 @@ app.whenReady().then(async () => {
     await context();
     await click('[data-context-action="edit"]');
     assert.equal(await run("document.getElementById('editModalBackdrop').classList.contains('open')"), true);
+    assert.equal(await run("document.getElementById('editMovieTitle').textContent"), "Arrival");
+    assert.equal(await run("document.getElementById('editMovieYear').textContent"), "2016");
+    assert.equal(await run("document.getElementById('editPosterPreview').getBoundingClientRect().width > 100"), true);
+    assert.equal(await run("document.getElementById('editMovieFooter').hidden"), true);
+    for (const [id, trigger] of [["editPosterFields", "#editPosterToggle"], ["editFilenameFields", "#editFilenameToggle"]]) {
+      assert.equal(await run(`document.getElementById('${id}').getBoundingClientRect().height`), 0);
+      await click(trigger);
+      assert.equal(await run(`document.getElementById('${id}').contains(document.activeElement)`), true);
+      await click(trigger);
+    }
+    assert.equal(await run("document.getElementById('editDisplayFields').hidden"), true);
+    await click("#editMovieYear");
+    assert.equal(await run("document.activeElement.id"), "editYearInput");
+    await click("#editMovieTitle");
+    assert.equal(await run("document.activeElement.id"), "editTitleInput");
+    await input("editTitleInput", "Arrival (test)");
+    await run("document.activeElement.dispatchEvent(new Event('input'))");
+    assert.equal(await run("document.getElementById('editMovieTitle').textContent"), "Arrival (test)");
+    assert.equal(await run("document.getElementById('editMovieFooter').hidden"), false);
+    win.setSize(520, 390);
+    await until("innerWidth <= 520");
+    assert.equal(await run(`(() => {
+      const body = document.querySelector('.edit-movie-modal .modal-body');
+      const footer = document.getElementById('editMovieFooter');
+      return body.scrollWidth === body.clientWidth && body.scrollHeight > body.clientHeight &&
+        footer.getBoundingClientRect().bottom <= innerHeight;
+    })()`), true, "The edit dialog scrolls while the save controls remain reachable");
+    win.setSize(1250, 920);
+    await until("innerWidth > 1000");
+    await click("#resetDisplayBtn");
+    assert.equal(await run("document.getElementById('editMovieTitle').textContent"), "Arrival");
+    assert.equal(await run("document.getElementById('editMovieFooter').hidden"), true);
+    await input("editTitleInput", "Arrival (test)");
+    await run("document.getElementById('editTitleInput').dispatchEvent(new Event('input'))");
     await click("#cancelEditBtn");
     await context();
     await click('[data-context-action="delete"]');

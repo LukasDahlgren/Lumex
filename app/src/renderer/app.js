@@ -1154,6 +1154,7 @@ async function reprobeMovie(movie, btn) {
     if (!result || !result.ok) throw new Error((result && result.error) || "Could not probe movie");
     movie.meta = null;
     movie.probing = true;
+    if (editingMovie === movie) $("editMovieBadges").innerHTML = renderBadges(movie);
     renderFilters();
     renderMovies();
     clearTimeout(window._metaPollTimer);
@@ -1183,6 +1184,7 @@ function runMovieAction(action, movie, btn = null) {
   else if (action === "share-tv") shareMovieToTv(movie, btn);
   else if (action === "toggle-tv-pick") toggleTvPickMovie(movie);
   else if (action === "clean") openCleanConfirmModal(movie);
+  else if (action === "generate-sprites") generateMovieSprites(movie);
   else if (action === "copy") copyUrl(movie, btn);
   else if (action === "edit") openEditModal(movie);
   else if (action === "watched") toggleMovieWatched(movie, btn);
@@ -1195,6 +1197,16 @@ function runMovieAction(action, movie, btn = null) {
   else if (action === "remove-cache") removeFromCache(movie, btn);
   else if (action === "details") {
     openMovieDetails(movie);
+  }
+}
+
+async function generateMovieSprites(movie) {
+  try {
+    const result = await lumex.generateSprites(movie.path);
+    if (!result?.ok) throw new Error(result?.error || "Could not start preview generation.");
+    showToast("Seeker thumbnails queued", "ok");
+  } catch (error) {
+    showToast(error?.message || "Could not generate seeker thumbnails", "err");
   }
 }
 
@@ -1222,8 +1234,6 @@ function openMovieContextMenu(item, x, y) {
   ];
   const actions = [
     ...(hasResumeTimestamp(movie) ? [["reset-progress", ICONS.reset, "Reset timestamp"]] : []),
-    ...(movie.isVideo && !isMovieMissing(movie) ? [["reprobe", ICONS.reset, "Reprobe labels"]] : []),
-    ...(canCleanCloudMovie(movie) ? [["clean", ICONS.shield, "Clean movie (for TV/DLNA)"]] : []),
     ["edit", ICONS.edit, "Edit movie"],
     ["details", ICONS.info, "File details"],
     ["archive", movie.archived ? ICONS.unarchive : ICONS.archive, movie.archived ? "Restore from archive" : "Archive"],
@@ -1867,6 +1877,30 @@ async function startLocalUpload(paths, dest = "", move = false, deepClean = fals
 }
 
 /* Edit Modal */
+const editFields = ["editTitleInput", "editYearInput", "editPosterInput", "editRawInput"];
+const editToggles = $("editModalBackdrop").querySelectorAll("button[aria-controls]");
+
+function setEditFieldsOpen(button, open) {
+  const panel = $(button.getAttribute("aria-controls"));
+  panel.hidden = !open;
+  editToggles.forEach((trigger) => {
+    if (trigger.getAttribute("aria-controls") === panel.id) {
+      trigger.setAttribute("aria-expanded", String(open));
+    }
+  });
+  if (open) {
+    const input = button.dataset.editFocus ? $(button.dataset.editFocus) : panel.querySelector("input");
+    input.focus();
+  }
+}
+
+function updateEditSaveState() {
+  $("editMovieFooter").hidden = !editFields.some((id) => {
+    const input = $(id);
+    return input.value.trim() !== input.defaultValue;
+  });
+}
+
 function updateEditModalHints() {
   if (!editingMovie) return;
   const rawVal = $("editRawInput").value.trim();
@@ -1884,8 +1918,13 @@ function updateEditModalHints() {
   const isCustom = editDisplayTouched && (titleVal !== auto.title || yearVal !== (auto.year || ""));
   $("resetDisplayBtn").style.display = isCustom ? "" : "none";
   $("editDisplayHint").textContent = isCustom
-    ? `Custom display override active (auto: ${auto.title}${auto.year ? " " + auto.year : ""})`
-    : "Auto-parsed from filename. Edit to customize how it appears in lumex.";
+    ? `From filename: ${auto.title}${auto.year ? " " + auto.year : ""}`
+    : "Title and year are taken from the filename.";
+  $("editMovieTitle").textContent = titleVal || auto.title;
+  $("editMovieYear").textContent = yearVal || "Set year";
+  $("editMovieSize").textContent = humanSize(editingMovie.size);
+  $("editMovieFilename").textContent = rawVal || editingMovie.name;
+  updateEditSaveState();
 }
 
 function renderEditPosterPreview(url) {
@@ -1904,13 +1943,14 @@ function updateEditPosterHints() {
   const hasCustom = editPosterTouched && Boolean(customVal);
   $("resetPosterBtn").style.display = hasCustom ? "" : "none";
   $("editPosterHint").textContent = hasCustom
-    ? "Custom poster override active."
-    : "Automatically matched from title & year. Search or paste any URL to override.";
+    ? "Using a custom poster."
+    : "Search by title and year or paste an image URL.";
   renderEditPosterPreview(hasCustom ? customVal : (editingMovie.poster || ""));
 
   $("posterPickerGrid").querySelectorAll(".poster-choice").forEach((el) => {
     el.classList.toggle("active", Boolean(customVal) && el.dataset.url === customVal);
   });
+  updateEditSaveState();
 }
 
 async function searchPostersForModal() {
@@ -1959,58 +1999,67 @@ function openEditModal(movie) {
   editDisplayTouched = display.isCustom;
   const ovPoster = (movie.override && typeof movie.override.poster === "string") ? movie.override.poster.trim() : "";
   editPosterTouched = Boolean(ovPoster);
+  $("editReprobeBtn").hidden = !movie.isVideo || isMovieMissing(movie);
+  $("editCleanBtn").hidden = !canCleanCloudMovie(movie);
+  $("editSpritesBtn").hidden = isLocalMovie(movie) || !movie.isVideo || isMovieMissing(movie);
 
   const filePath = (movie.localPath || movie.path).replace(/\\/g, "/");
   const folder = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/") + 1) : "";
   $("editFolderPrefix").textContent = folder;
-  document.querySelector('label[for="editRawInput"]').textContent = isLocalMovie(movie) ? "Local filename" : "Raw filename in cloud storage";
-  $("editRenameNotice").textContent = isLocalMovie(movie) ? "Renames local file" : "Renames in cloud";
-  $("editFilenameHint").textContent = isLocalMovie(movie)
+  $("editFolderPrefix").title = folder;
+  const local = isLocalMovie(movie);
+  $("editMovieFileLabel").textContent = local ? "Local file" : "Cloud file";
+  $("editMovieBadges").innerHTML = renderBadges(movie);
+  $("editRenameNotice").textContent = local ? "Renames local file" : "Renames in cloud";
+  $("editFilenameHint").textContent = local
     ? "Renames the original file on this computer."
-    : "Instant server-side rename via rclone moveto (0 bytes transferred).";
-  $("editRawInput").value = movie.name;
-  $("editTitleInput").value = display.title;
-  $("editYearInput").value = display.year || "";
-  $("editPosterInput").value = ovPoster;
+    : "Renames the cloud file without transferring it.";
+  const initialValues = [display.title, display.year || "", ovPoster, movie.name];
+  editFields.forEach((id, index) => {
+    $(id).value = $(id).defaultValue = initialValues[index];
+  });
+  editToggles.forEach((button) => setEditFieldsOpen(button, false));
   $("posterPicker").classList.remove("open");
   $("posterPickerGrid").innerHTML = "";
   updateEditModalHints();
   updateEditPosterHints();
 
   const backdrop = $("editModalBackdrop");
+  backdrop.inert = false;
   backdrop.classList.add("open");
   backdrop.setAttribute("aria-hidden", "false");
-  setTimeout(() => {
-    $("editTitleInput").focus();
-    $("editTitleInput").select();
-  }, 40);
+  backdrop.querySelector(".modal-body").scrollTop = 0;
+  $("closeEditModalBtn").focus();
 }
 
 function closeEditModal() {
+  if ($("saveEditBtn").disabled) return;
   editingMovie = null;
   const backdrop = $("editModalBackdrop");
+  backdrop.inert = true;
   backdrop.classList.remove("open");
   backdrop.setAttribute("aria-hidden", "true");
 }
 
 async function saveEditModal() {
-  if (!editingMovie) return;
+  const saveBtn = $("saveEditBtn");
+  if (!editingMovie || saveBtn.disabled || $("editMovieFooter").hidden) return;
   const newName = $("editRawInput").value.trim();
   if (!newName) {
     showToast("Raw filename cannot be empty", "err");
-    $("editRawInput").focus();
+    setEditFieldsOpen($("editFilenameToggle"), true);
     return;
   }
   if (newName.includes("/") || newName.includes("\\") || newName === "." || newName === "..") {
     showToast("Filename cannot contain slashes", "err");
-    $("editRawInput").focus();
+    setEditFieldsOpen($("editFilenameToggle"), true);
     return;
   }
 
   const posterVal = $("editPosterInput").value.trim();
   if (editPosterTouched && posterVal && !/^https:\/\//i.test(posterVal)) {
     showToast("Poster URL must start with https://", "err");
-    $("editPosterInput").focus();
+    setEditFieldsOpen($("editPosterToggle"), true);
     return;
   }
 
@@ -2031,8 +2080,9 @@ async function saveEditModal() {
     posterUrl: shouldClearPoster ? "" : posterVal,
   };
 
-  const saveBtn = $("saveEditBtn");
   const prevText = saveBtn.textContent;
+  const modalBody = $("editModalBackdrop").querySelector(".modal-body");
+  modalBody.inert = true;
   saveBtn.disabled = true;
   const local = isLocalMovie(editingMovie);
   saveBtn.textContent = rawChanged ? (local ? "Renaming local file…" : "Renaming in cloud…") : "Saving…";
@@ -2059,6 +2109,7 @@ async function saveEditModal() {
     editingMovie._parsed = resolveDisplay(editingMovie);
     if (expandedPath === oldPath) expandedPath = editingMovie.path;
 
+    saveBtn.disabled = false;
     closeEditModal();
     renderMovies();
     if (data.posterPending) {
@@ -2068,6 +2119,7 @@ async function saveEditModal() {
   } catch (err) {
     showToast(err.message || "Failed to save changes", "err");
   } finally {
+    modalBody.inert = false;
     saveBtn.disabled = false;
     saveBtn.textContent = prevText;
   }
@@ -2090,6 +2142,7 @@ async function pollPosters() {
         if (m.poster !== nextUrl || m.posterPending) {
           m.poster = nextUrl;
           m.posterPending = false;
+          if (m === editingMovie && !editPosterTouched) updateEditPosterHints();
           changed = true;
         }
       }
@@ -2122,6 +2175,7 @@ async function pollMeta() {
       }
     }
     if (changed) {
+      if (editingMovie) $("editMovieBadges").innerHTML = renderBadges(editingMovie);
       renderFilters();
       renderMovies();
     }
@@ -2746,6 +2800,7 @@ function getJobCategory(job) {
   if (!job) return "unknown";
   if (job.external) return "external";
   if (job.kind === "clean") return "clean";
+  if (job.kind === "sprites") return "sprites";
   if (job.kind === "upload" || job.localPath) return "upload";
   if (job.kind === "copyurl") return "copyurl";
   return "unknown";
@@ -2762,6 +2817,7 @@ function formatLiveBarTitle(runningEntries, pausedEntries) {
     const noun = count === 1 ? "movie" : "movies";
     const suffix = pausedCount ? ` · ${pausedCount} paused` : "";
     if (category === "clean") return `${count} ${noun} cleaning${suffix}`;
+    if (category === "sprites") return `Generating seeker thumbnails${suffix}`;
     if (category === "upload") return `${count} ${noun} uploading${suffix}`;
     if (category === "copyurl") return `${count} ${noun} transferring${suffix}`;
     if (category === "external") return `${count} CLI ${count === 1 ? "transfer" : "transfers"} in progress${suffix}`;
@@ -2812,7 +2868,7 @@ function updateLiveBar(allEntries, activeEntries) {
     if (st.eta != null) subParts.push(`ETA ${formatTimeShort(st.eta)}`);
     else if (elapsed != null) subParts.push(formatTimeShort(elapsed));
   } else {
-    subParts.push(primary.external ? `PID ${primary.pid}` : primary.status);
+    subParts.push(primary.external ? `PID ${primary.pid}` : primary.kind === "sprites" ? `${primary.filename} · ${primary.log}` : primary.status);
   }
   $("liveBarDot").classList.toggle("idle", !isActive);
   const pill = $("liveBarExtPill");
@@ -2993,7 +3049,9 @@ function renderJobList(list, entries) {
       : "";
     const kindBadge = j.external
       ? `<span class="job-ext-pill" title="Detected running outside Lumex">CLI</span>`
-      : j.kind === "clean"
+      : j.kind === "sprites"
+        ? `<span class="job-ext-pill">Thumbnails</span>`
+        : j.kind === "clean"
         ? `<span class="job-ext-pill" title="Sandboxed container clean for TV/DLNA">Clean</span>`
         : ((j.kind === "upload" || j.localPath)
           ? `<span class="job-ext-pill" title="Local encrypted upload">Upload</span>`
@@ -3019,7 +3077,7 @@ function renderJobList(list, entries) {
           <strong title="${escapeHtml(j.filename || j.localPath || j.url || "")}">${escapeHtml(jobLabel)}</strong>
         </div>
         <div class="job-head-right">
-          <span class="job-status ${statusClass}">${j.status === "running" ? `<span class="upload-label">${j.kind === "clean" ? "Cleaning" : (j.kind === "upload" || j.localPath) ? "Uploading" : "Transferring"}</span><span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>` : escapeHtml(j.status)}</span>
+          <span class="job-status ${statusClass}">${j.status === "running" ? `<span class="upload-label">${j.kind === "sprites" ? "Generating thumbnails" : j.kind === "clean" ? "Cleaning" : (j.kind === "upload" || j.localPath) ? "Uploading" : "Transferring"}</span><span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>` : escapeHtml(j.status)}</span>
           ${pauseBtn}${actionBtn}
         </div>
       </div>
@@ -3505,6 +3563,9 @@ $("urlInput").addEventListener("blur", () => {
 $("editUrlChipBtn").addEventListener("click", revealRawUrl);
 $("clearUrlChipBtn").addEventListener("click", () => clearUrlChip(true));
 
+editToggles.forEach((button) => button.addEventListener("click", () => {
+  setEditFieldsOpen(button, Boolean(button.dataset.editFocus) || button.getAttribute("aria-expanded") === "false");
+}));
 $("editTitleInput").addEventListener("input", () => { editDisplayTouched = true; updateEditModalHints(); });
 $("editYearInput").addEventListener("input", () => { editDisplayTouched = true; updateEditModalHints(); });
 $("editRawInput").addEventListener("input", updateEditModalHints);
@@ -3518,6 +3579,9 @@ $("resetPosterBtn").addEventListener("click", () => {
   $("editPosterInput").value = "";
   updateEditPosterHints();
 });
+$("editReprobeBtn").addEventListener("click", () => { if (editingMovie) void reprobeMovie(editingMovie, $("editReprobeBtn")); });
+$("editCleanBtn").addEventListener("click", () => { if (editingMovie) { const movie = editingMovie; closeEditModal(); openCleanConfirmModal(movie); } });
+$("editSpritesBtn").addEventListener("click", () => { if (editingMovie) void generateMovieSprites(editingMovie); });
 $("findPostersBtn").addEventListener("click", searchPostersForModal);
 $("posterPickerGrid").addEventListener("click", (e) => {
   const choice = e.target.closest(".poster-choice[data-url]");
@@ -3532,7 +3596,7 @@ $("saveEditBtn").addEventListener("click", saveEditModal);
 $("editModalBackdrop").addEventListener("click", (e) => {
   if (e.target === $("editModalBackdrop")) closeEditModal();
 });
-["editTitleInput", "editYearInput", "editPosterInput", "editRawInput"].forEach((id) => {
+editFields.forEach((id) => {
   $(id).addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();

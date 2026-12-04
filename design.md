@@ -45,6 +45,7 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 - Transfer Options expose independent, unchecked **Clean container** and **Generate preview thumbnails** checkboxes. **Deep clean** selects and locks container cleaning while enabled. Original encrypted upload is the default; retain the existing compact checkbox and options-grid styling.
 - Streaming transfer cards keep the known **Source size** visible when the processed output total is unknown. Do not use the source byte count as an exact remux/re-encode upload total or percentage.
 - Keep transfer information, settings, drawers, and dialogs visually subordinate to the library. Group related actions and progressively reveal detailed information.
+- Lead the Edit movie dialog with the poster and movie details. Make the poster, title, and year directly clickable to open their editors. Place the filename editor and other movie operations below the overview, and show Save changes when there is a draft.
 
 ## Components and interaction
 

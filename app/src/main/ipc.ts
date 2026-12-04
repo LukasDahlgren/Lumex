@@ -64,6 +64,7 @@ import {
   cancelJob,
   dismissJob,
   enqueueCleanMovieJob,
+  enqueueSpriteGeneration,
   enqueueCopyUrlJob,
   enqueueImportCloudJobs,
   enqueueUploadFilesJobs,
@@ -874,6 +875,18 @@ export function registerIpcHandlers(
       }
     },
   );
+
+  handleTrusted("lumex:generateSprites", async (_event, relPath: string): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const cleanPath = sanitizeRelPath(relPath);
+      if (!cleanPath) return { ok: false, error: "Invalid movie path" };
+      if (getLocalLibraryEntry(cleanPath)) return { ok: false, error: "Preview generation is only available for cloud movies" };
+      enqueueSpriteGeneration(cleanPath);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+  });
 
   handleTrusted(
     "lumex:uploadFiles",
