@@ -14,6 +14,12 @@
 #import "track-labels.h"
 #import "startup-buffer.h"
 
+// Cocoa's video output dispatches window work to the main queue. Never wait for
+// the mpv core from that queue: it may itself be waiting for Cocoa.
+static int setStringPropertyAsync(mpv_handle *mpv, const char *name, const char *value) {
+    return mpv_set_property_async(mpv, 0, name, MPV_FORMAT_STRING, &value);
+}
+
 static int exitStatus = 0;
 static const NSUInteger kMaxRpcBufferBytes = 256 * 1024;
 
@@ -1437,8 +1443,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.position = start;
         self.duration = 0;
         NSString *startStr = [NSString stringWithFormat:@"%g", start];
-        mpv_set_property_string(self.mpv, "options/start", startStr.UTF8String);
-        mpv_set_property_string(self.mpv, "options/force-media-title", title.UTF8String);
+        setStringPropertyAsync(self.mpv, "options/start", startStr.UTF8String);
+        setStringPropertyAsync(self.mpv, "options/force-media-title", title.UTF8String);
         // Pause before loading so no audio/video can escape the startup gate.
         int flag = 1;
         mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
@@ -1457,7 +1463,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 
     if ([method isEqualToString:@"play"]) {
         int flag = 0;
-        int res = mpv_set_property(self.mpv, "pause", MPV_FORMAT_FLAG, &flag);
+        int res = mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -1466,12 +1472,12 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     if ([method isEqualToString:@"pause"]) {
         if ([params[@"paused"] isKindOfClass:NSNumber.class]) {
             int flag = [params[@"paused"] boolValue] ? 1 : 0;
-            int res = mpv_set_property(self.mpv, "pause", MPV_FORMAT_FLAG, &flag);
+            int res = mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
             if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
             else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         } else {
             const char *args[] = { "cycle", "pause", NULL };
-            int res = mpv_command(self.mpv, args);
+            int res = mpv_command_async(self.mpv, 0, args);
             if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
             else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         }
@@ -1480,7 +1486,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 
     if ([method isEqualToString:@"togglePause"]) {
         const char *args[] = { "cycle", "pause", NULL };
-        int res = mpv_command(self.mpv, args);
+        int res = mpv_command_async(self.mpv, 0, args);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -1498,7 +1504,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         }
         NSString *posStr = [NSString stringWithFormat:@"%g", target];
         const char *args[] = { "seek", posStr.UTF8String, "absolute", NULL };
-        int res = mpv_command(self.mpv, args);
+        int res = mpv_command_async(self.mpv, 0, args);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -1510,7 +1516,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             [self sendRpcError:requestId code:-32602 message:@"Invalid audio trackId"];
             return;
         }
-        int res = mpv_set_property_string(self.mpv, "aid", val.UTF8String);
+        int res = setStringPropertyAsync(self.mpv, "aid", val.UTF8String);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -1524,9 +1530,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         }
         if (![val isEqualToString:@"no"]) {
             int vis = 1;
-            mpv_set_property(self.mpv, "sub-visibility", MPV_FORMAT_FLAG, &vis);
+            mpv_set_property_async(self.mpv, 0, "sub-visibility", MPV_FORMAT_FLAG, &vis);
         }
-        int res = mpv_set_property_string(self.mpv, "sid", val.UTF8String);
+        int res = setStringPropertyAsync(self.mpv, "sid", val.UTF8String);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -1539,7 +1545,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         }
         int flag = [params[@"fullscreen"] boolValue] ? 1 : 0;
         if (self.hosted) self.fullscreenTransition = YES;
-        int res = mpv_set_property(self.mpv, "fullscreen", MPV_FORMAT_FLAG, &flag);
+        int res = mpv_set_property_async(self.mpv, 0, "fullscreen", MPV_FORMAT_FLAG, &flag);
         if (res < 0) {
             self.fullscreenTransition = NO;
             [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
@@ -1559,7 +1565,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             [self sendRpcError:requestId code:-32602 message:@"Invalid volume"];
             return;
         }
-        int res = mpv_set_property(self.mpv, "volume", MPV_FORMAT_DOUBLE, &v);
+        int res = mpv_set_property_async(self.mpv, 0, "volume", MPV_FORMAT_DOUBLE, &v);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -1571,7 +1577,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             return;
         }
         int flag = [params[@"mute"] boolValue] ? 1 : 0;
-        int res = mpv_set_property(self.mpv, "mute", MPV_FORMAT_FLAG, &flag);
+        int res = mpv_set_property_async(self.mpv, 0, "mute", MPV_FORMAT_FLAG, &flag);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -1579,7 +1585,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 
     if ([method isEqualToString:@"toggleMute"]) {
         const char *args[] = { "cycle", "mute", NULL };
-        int res = mpv_command(self.mpv, args);
+        int res = mpv_command_async(self.mpv, 0, args);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -1597,7 +1603,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         }
         NSString *deltaStr = [NSString stringWithFormat:@"%g", delta];
         const char *args[] = { "seek", deltaStr.UTF8String, "relative", NULL };
-        int res = mpv_command(self.mpv, args);
+        int res = mpv_command_async(self.mpv, 0, args);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -1696,7 +1702,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 
     if ([method isEqualToString:@"stop"]) {
         const char *args[] = { "stop", NULL };
-        int res = mpv_command(self.mpv, args);
+        int res = mpv_command_async(self.mpv, 0, args);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
@@ -2048,7 +2054,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             self.cacheAtEOF = NO;
             self.videoReady = NO;
             int startupPause = 1;
-            mpv_set_property(self.mpv, "pause", MPV_FORMAT_FLAG, &startupPause);
+            mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &startupPause);
             self.startupLoadedAt = 0;
             self.startupTransition = YES;
             [self sendNotification:@"event" params:@{ @"type": @"start-file" }];
@@ -2063,7 +2069,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                 self.startupTransition = YES;
                 self.startupLoadedAt = NSProcessInfo.processInfo.systemUptime;
                 int pauseFlag = 1;
-                mpv_set_property(self.mpv, "pause", MPV_FORMAT_FLAG, &pauseFlag);
+                mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &pauseFlag);
             }
             [self sendNotification:@"event" params:@{ @"type": @"file-loaded" }];
             [self sendStatusForce:YES];
@@ -2095,7 +2101,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                     if (!self.paused) {
                         self.resumeAfterFsTransition = YES;
                         int pauseFlag = 1;
-                        mpv_set_property(self.mpv, "pause", MPV_FORMAT_FLAG, &pauseFlag);
+                        mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &pauseFlag);
                     }
                     [self sendStatusForce:YES];
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
@@ -2110,7 +2116,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                         if (self.resumeAfterFsTransition) {
                             self.resumeAfterFsTransition = NO;
                             int pauseFlag = 0;
-                            if (self.mpv) mpv_set_property(self.mpv, "pause", MPV_FORMAT_FLAG, &pauseFlag);
+                            if (self.mpv) mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &pauseFlag);
                         }
                         [self sendStatusForce:YES];
                         [self sendWindowStateForce:YES];

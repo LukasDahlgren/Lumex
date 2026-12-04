@@ -359,3 +359,12 @@ Deep Clean no longer runs inside URL download, local upload or cloud import. Tho
 - **Windows 11 Pro (this machine, RTX 3070, Gyan FFmpeg 9.1 full build):** `test:win-sandbox` 6/6, and its `process mitigations` check now also reads the three ASLR flags back inside the worker (heap termination cannot be queried; the workers starting with it set is the signal). Sandboxed Deep Clean on NVENC ran a 20 s 4K 10-bit clip at 22–23 fps and Clean container at 56 MB/s, unchanged. `test:player` 45 passed (1 skip), `test:stream` 10/10, `test:safety` 95 passed (9 skipped).
 - **Manual check (user, same machine):** a Drive-streamed HDR movie with subtitles plays normally in the app under the new mitigations.
 - **macOS check:** none needed; `app/native/windows/media-sandbox.cpp` is not built or used on macOS. Confirm `npm run test:safety` still passes on a Mac.
+
+## macOS player startup deadlock (2026-12-04)
+
+- Captured the installed arm64 helper on Lukas's Mac: Cocoa main thread blocked in a synchronous track-property RPC while mpv core waited for video reconfiguration and the video thread waited for Cocoa.
+- Runtime property writes and control commands now enqueue asynchronously, allowing Cocoa to finish creating the player window. RPC success acknowledges enqueueing; later execution errors are not returned by these RPCs.
+- Verified on this Apple Silicon Mac: `npm run test:mac-player` passed, including local video rendering, fullscreen/focus, restored track settings, pause, seek, HTTP reuse, and failure recovery. Updated stale startup-buffer assertions to the existing four-second gate.
+- Windows uses a separate external-mpv implementation. Next Windows check: play a local fixture with saved audio/subtitle selections, then pause, seek, and close playback; verify library restoration.
+- Installed-app Drive playback after updating remains to be verified.
+- macOS rebase check on Lukas's Apple Silicon Mac: the native HUD and all 11 streaming checks passed. The Electron fixture passed local startup, pause and seek, and the first HTTP playback, then timed out switching to a second HTTP stream on the same helper.
