@@ -908,19 +908,17 @@ function renderCardPills(m) {
   if (m.archived) {
     pills.push(`<span class="card-pill archived" title="Archived movie">Archived</span>`);
   }
-  if (isImax(m)) {
-    pills.push(`<span class="card-pill">IMAX</span>`);
-  }
-  const meta = m.meta;
-  if (!meta || meta.error) return pills.join("");
-  if (meta.resolution) {
-    pills.push(`<span class="card-pill ${meta.resolution === "4K" ? "uhd" : ""}">${escapeHtml(meta.resolution)}</span>`);
-  }
-  if (meta.hdr && meta.hdr !== "SDR") {
-    const cls = isDv(m) ? "dv" : "hdr";
-    pills.push(`<span class="card-pill ${cls}" title="${escapeHtml(meta.hdr)}">${escapeHtml(meta.hdr)}</span>`);
-  }
   return pills.join("");
+}
+
+function renderCardResolution(movie) {
+  const meta = movie?.meta;
+  if (!meta || meta.error) return "";
+  if (meta.resolution === "4K") return '<span class="card-resolution uhd">4K</span>';
+  if (meta.resolution === "1080p" || meta.resolution === "720p") {
+    return '<span class="card-resolution" title="' + meta.resolution + '">HD</span>';
+  }
+  return "";
 }
 
 function summarizeUrl(rawUrl) {
@@ -1418,7 +1416,10 @@ function renderMovies(opts = {}) {
             ${detailsOverlay}
           </div>
           <div class="card-meta">
-            <div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+            <div class="card-title-row">
+              <div class="card-title" title="${escapeHtml(title)}"><span>${escapeHtml(title)}</span></div>
+              ${renderCardResolution(m)}
+            </div>
             <div class="card-sub"><span class="card-sub-text">${escapeHtml(subParts.join(" · "))}</span>${hasResumeTimestamp(m) ? `<button class="card-reset-btn" type="button" data-action="reset-progress" data-idx="${idx}" title="Reset resume timestamp" aria-label="Reset resume timestamp">${ICONS.reset}</button>` : ""}${renderStorageIcon(m)}</div>
           </div>
         </div>`;
@@ -2682,7 +2683,7 @@ function renderJobBody(j) {
       ${posterUrl ? `<img src="${escapeHtml(posterUrl)}" alt="${escapeHtml(title)}" referrerpolicy="no-referrer">` : `<span class="transfer-poster-placeholder">${ICONS.film}</span>`}
       ${movie ? `<div class="card-badges">${renderCardPills(movie)}</div>${renderCleanedPosterBadge(movie)}${renderWatchedPosterBadge(movie)}` : ""}
       <span class="transfer-poster-play">▶</span>
-    </button><div class="card-meta"><div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div><div class="card-sub"><span class="card-sub-text">${escapeHtml(metadata.join(" · "))}</span>${movie ? renderStorageIcon(movie) : ""}</div></div>`;
+    </button><div class="card-meta"><div class="card-title-row"><div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>${renderCardResolution(movie)}</div><div class="card-sub"><span class="card-sub-text">${escapeHtml(metadata.join(" · "))}</span>${movie ? renderStorageIcon(movie) : ""}</div></div>`;
   }
   const st = j.stats;
   const sourceSize = Number.isSafeInteger(j.sourceBytes) && j.sourceBytes > 0

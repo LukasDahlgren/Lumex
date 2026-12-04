@@ -41,6 +41,7 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 - The main container sits to the right of the sidebar with 20px horizontal padding, a 960px normal maximum width, and a 1440px grid maximum width. Adapt columns and control groups to available space using the existing responsive rules.
 - Keep the header compact and integrated into the black canvas, pairing the Lumex wordmark and activity meter on the left with primary actions (`TV Sharing`, `Sync`, `Add`) on the right. Reuse the current Lumex icon assets and wordmark treatment; do not substitute a new symbol or emoji.
 - Respect platform-specific titlebar spacing, native window controls, and draggable regions. Interactive controls inside a draggable header must remain `no-drag`.
+- On Windows, align the library branding and actions with the native window controls at the top. Reserve the native caption area and let toolbar groups wrap when space is tight.
 - On Windows, place the minimize, maximize/restore, and close buttons at the top-right of the video in windowed playback. Keep the rest of the top edge clear and use mpv's resize frame. The playback overlay uses compact spacing at narrow window widths.
 - Transfer Options include an unchecked **Clean container** checkbox. **Deep clean** selects and locks container cleaning while enabled. Original encrypted upload is the default; retain the existing compact checkbox and options-grid styling.
 - Streaming transfer cards keep the known **Source size** visible when the processed output total is unknown. Do not use the source byte count as an exact remux/re-encode upload total or percentage.
@@ -49,6 +50,10 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 - Lead the Edit movie dialog with the poster and movie details. Make the poster, title, and year directly clickable to open their editors. Place the filename editor and other movie operations below the overview, and show Save changes when there is a draft.
 
 ## Components and interaction
+
+- Show resolution as plain text at the right edge of the title row below the poster. Use muted blue for 4K and white HD for 1080p and 720p. Keep detailed format metadata in the movie details.
+
+- In the library grid, truncate long poster titles at rest. Hovering over a card or focusing it with the keyboard scrolls an overflowing title back and forth. With reduced motion enabled, retain the ellipsis and full-title tooltip.
 
 - Reuse `.btn`, `.btn-icon`, existing fields, badges, panels, and modal patterns. Primary actions use the light neutral accent with dark text; secondary controls use dark surfaces and subtle borders.
 - Use the established small SVG line icons with `currentColor`, consistent stroke widths, and rounded caps where applicable. Give icon-only buttons accessible names.

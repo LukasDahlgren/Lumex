@@ -19,6 +19,12 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 
 ## Remaining optional checks
 
+- **Library title bar.** The Windows source build passed. An isolated Electron window at 1600 px and 108% zoom confirmed the toolbar begins at the top and Add clears the native caption buttons. The minimum-width smoke could not load its second window. On Windows, check that the toolbar wraps and stays clickable at minimum width. On Apple Silicon macOS, launch the library and confirm the toolbar and traffic lights keep their previous spacing.
+
+- **Movie card resolution labels.** Windows source build passed. Visual checks are pending. On Windows and Apple Silicon macOS, confirm 4K HDR and 1080p movies show blue 4K and white HD beside their titles. Check that a long title still scrolls on hover and Edit movie still shows HDR.
+
+- **Library poster titles.** Windows source build passed. Visual behavior is pending on both platforms. On Apple Silicon macOS, hover or Tab to a poster with a long title and check that the title scrolls to the end and back. Enable Reduce Motion and verify the title stays still.
+
 | Area | Status | Next check |
 | --- | --- | --- |
 | Development data migration | Windows verified all 19 checkout files by hash after migration. An isolated Windows smoke test also covered repeat launches, preserving both files on a name collision, and packaged path selection. | On macOS arm64, start a writable source checkout with legacy watch history and a diagnostics log in the root. Confirm **Data folder** opens `.lumex-dev/`, the history still appears, and the log moved into its diagnostics directory. |

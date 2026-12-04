@@ -1,8 +1,4 @@
 ## Windows
-1. ETA on uploads are stuck at 0. NEEDS CHECKING
-
-2. Playback should have higher priority than downloads etc, CHECK
-
 4. Custom player UI is not pretty yet. 
 
 5. ![](docs/images/reported-issues/image-1.png) padding on windows, mac looks good i think.
@@ -28,7 +24,3 @@
 7. settings page is very cluttered. 
 
 9. Need to re-check all the ground operation, downloads etc, and make sure mac and pc are good.
-
-10. metadata probe does not happen on upload, manual works but does not stop loading, CHECK
-
-11. 
