@@ -405,7 +405,14 @@ int wmain(int argc, wchar_t** argv) {
         // The writable temp directory is Low-labeled, so a planted DLL there cannot be loaded.
         PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON |
         // No AppInit DLLs, Winsock LSPs, global window hooks, or legacy IMEs.
-        PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON;
+        PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON |
+        // Randomize every image and allocation, including DLLs built without /DYNAMICBASE,
+        // so a decoder exploit cannot rely on fixed addresses.
+        PROCESS_CREATION_MITIGATION_POLICY_FORCE_RELOCATE_IMAGES_ALWAYS_ON |
+        PROCESS_CREATION_MITIGATION_POLICY_BOTTOM_UP_ASLR_ALWAYS_ON |
+        PROCESS_CREATION_MITIGATION_POLICY_HIGH_ENTROPY_ASLR_ALWAYS_ON |
+        // End the worker on heap corruption instead of letting it continue.
+        PROCESS_CREATION_MITIGATION_POLICY_HEAP_TERMINATE_ALWAYS_ON;
     // Not applied: dynamic-code prohibition and win32k lockdown. Gyan's FFmpeg builds import
     // USER32/GDI32 (DLL init fails without win32k) and fail to start under dynamic-code prohibition.
     // Also blocks processes that brokers outside the job would start on the worker's behalf.

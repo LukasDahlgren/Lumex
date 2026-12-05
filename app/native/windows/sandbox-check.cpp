@@ -91,15 +91,19 @@ bool mitigationsApplied() {
     PROCESS_MITIGATION_CHILD_PROCESS_POLICY child{};
     PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY extensions{};
     PROCESS_MITIGATION_IMAGE_LOAD_POLICY images{};
+    PROCESS_MITIGATION_ASLR_POLICY aslr{};
     if (!mitigation(ProcessChildProcessPolicy, child) || !mitigation(ProcessExtensionPointDisablePolicy, extensions) ||
-        !mitigation(ProcessImageLoadPolicy, images)) {
+        !mitigation(ProcessImageLoadPolicy, images) || !mitigation(ProcessASLRPolicy, aslr)) {
         fprintf(stderr, "Mitigation query: %lu\n", GetLastError());
         return false;
     }
+    // Heap termination cannot be queried; a process start with it set is the only signal.
     const bool passed = child.NoChildProcessCreation && extensions.DisableExtensionPoints &&
-        images.NoLowMandatoryLabelImages && images.NoRemoteImages && images.PreferSystem32Images;
-    if (!passed) fprintf(stderr, "Mitigations: child=%u ext=%u lowimg=%u\n",
-        child.NoChildProcessCreation, extensions.DisableExtensionPoints, images.NoLowMandatoryLabelImages);
+        images.NoLowMandatoryLabelImages && images.NoRemoteImages && images.PreferSystem32Images &&
+        aslr.EnableForceRelocateImages && aslr.EnableBottomUpRandomization && aslr.EnableHighEntropy;
+    if (!passed) fprintf(stderr, "Mitigations: child=%u ext=%u lowimg=%u relocate=%u bottomup=%u highentropy=%u\n",
+        child.NoChildProcessCreation, extensions.DisableExtensionPoints, images.NoLowMandatoryLabelImages,
+        aslr.EnableForceRelocateImages, aslr.EnableBottomUpRandomization, aslr.EnableHighEntropy);
     return passed;
 }
 
