@@ -449,6 +449,8 @@ public:
             if (rm) {
                 curCard = target;
             } else if (cardMoving()) {
+                // Repaint where the card is leaving first, or its old edges are left behind as ghosts.
+                invalidatePopup();
                 const float k = 1.0f - std::exp(-24.0f * dt);
                 curCard.X += (target.X - curCard.X) * k;
                 curCard.Y += (target.Y - curCard.Y) * k;
@@ -743,9 +745,9 @@ private:
         volSliderRect = {muteRect.right + isp(4), cy - isp(13), muteRect.right + isp(4) + volW, cy + isp(13)};
         volumeCluster = {muteRect.left, muteRect.top, volSliderRect.right, muteRect.bottom};
 
-        // The title sits top-left over the top scrim in fullscreen; windowed mode shows it in the caption.
-        const int titleY = isp(14);
-        titleRect = {inset + isp(4), titleY, std::max(inset + isp(8), width - inset - isp(160)), titleY + isp(30)};
+        // In fullscreen the title sits just above the bar, left-aligned with it; windowed mode shows it in the caption.
+        const int titleH = isp(30);
+        titleRect = {barRect.left + isp(6), barRect.top - isp(8) - titleH, barRect.right - isp(6), barRect.top - isp(8)};
 
         popupRect = {};
         popupListRect = {};
@@ -1123,8 +1125,6 @@ private:
         const float bottomH = std::min<float>(static_cast<float>(height), sp(250.0f));
         glass::paintScrim(g, RectF(0, height - bottomH, static_cast<float>(width), bottomH), 0.66f, true);
         if (fullscreen) {
-            const float topH = std::min<float>(static_cast<float>(height), sp(120.0f));
-            glass::paintScrim(g, RectF(0, 0, static_cast<float>(width), topH), 0.5f, false);
             const SolidBrush titleBrush(ink(1.0f));
             StringFormat leftFmt;
             leftFmt.SetFormatFlags(StringFormatFlagsNoWrap);
