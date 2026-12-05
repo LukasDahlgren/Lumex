@@ -227,52 +227,36 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
     lines.push(`(allow network-outbound (remote tcp "localhost:${portSpec}"))`);
   }
 
-  // Explicit allowlist of macOS GUI, OpenGL/Metal, VideoToolbox, CoreAudio, and font Mach services.
-  // Excludes Pasteboard (clipboard), Keychain/SecurityServer, Finder/AppleEvents, and unrelated XPC services.
+  // Minimal allowlist of macOS GUI, Metal/MoltenVK, VideoToolbox, CoreAudio, and font Mach services.
+  // Excludes wildcard prefixes, Pasteboard (clipboard), Keychain/SecurityServer, Finder/AppleEvents,
+  // Dock, cfprefsd, PowerManagement (handled by Electron main via powerSaveBlocker), and lsd.modifydb/mapdb.
+  // launchservicesd remains solely for NSApplication foreground activation/focus; high-level app/URL
+  // launching fails without lsd.modifydb, lsd.mapdb, and quarantine-resolver.
   const allowedMachGlobalNames = [
     "com.apple.windowserver.active",
-    "com.apple.windowmanager.server",
-    "com.apple.window_proxies",
-    "com.apple.MenuBarAgent.systemservices",
     "com.apple.CARenderServer",
-    "com.apple.CoreDisplay.master",
-    "com.apple.CoreDisplay.Notification",
-    "com.apple.dock.server",
-    "com.apple.dock.fullscreen",
-    "com.apple.tsm.uiserver",
-    "com.apple.iohideventsystem",
-    "com.apple.cvmsServ",
     "com.apple.MTLCompilerService",
     "com.apple.coremedia.videodecoder",
-    "com.apple.audio.coreaudiod",
     "com.apple.audio.audiohald",
     "com.apple.audio.AudioComponentRegistrar",
     "com.apple.fonts",
-    "com.apple.FontObjectsServer",
-    "com.apple.colorsyncd",
-    "com.apple.cfprefsd.daemon",
-    "com.apple.cfprefsd.agent",
-    "com.apple.system.logger",
-    "com.apple.system.notification_center",
-    "com.apple.distributed_notifications@Uv3",
-    "com.apple.CoreServices.coreservicesd",
     "com.apple.coreservices.launchservicesd",
-    "com.apple.PowerManagement.control",
   ];
-  const allowedMachPrefixes = [
-    "com.apple.videotoolbox.",
-    "com.apple.audio.",
-    "com.apple.CoreDisplay.",
-    "com.apple.windowserver.",
+
+  // Minimal Apple Silicon Metal/MoltenVK and VideoToolbox IOKit user-client classes.
+  // CoreAudio routes through com.apple.audio.audiohald and needs no direct IOKit access.
+  const allowedIokitUserClientClasses = [
+    "IOSurfaceRootUserClient",
+    "AGXDeviceUserClient",
   ];
 
   lines.push(
     "(allow mach-lookup",
     ...allowedMachGlobalNames.map((name) => `  (global-name ${sbplQuote(name)})`),
-    ...allowedMachPrefixes.map((prefix) => `  (global-name-prefix ${sbplQuote(prefix)})`),
     ")",
-    "(allow iokit-open)",
-    "(allow ipc-posix-shm-read-data ipc-posix-shm-write-data ipc-posix-shm-write-create)"
+    "(allow iokit-open",
+    ...allowedIokitUserClientClasses.map((cls) => `  (iokit-user-client-class ${sbplQuote(cls)})`),
+    ")"
   );
 
   return lines.join("\n");

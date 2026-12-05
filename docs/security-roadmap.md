@@ -71,15 +71,15 @@ If the bundled binaries are built with CET compatibility (`/CETCOMPAT`) and Cont
 
 macOS uses Seatbelt profiles (`sandbox-exec`) built in `app/src/main/sandbox.ts`, plus sampled memory and CPU limits in `app/src/main/mac-worker-limits.ts`. Nothing in the December Windows work changed macOS, and none of the following has been tested on a Mac yet. These are observations from reading the profiles, not confirmed vulnerabilities.
 
-### 1. The player profile grants broad kernel and system-service access
+### 1. The player profile grants broad kernel and system-service access (partially done)
 
-`buildPlayerSandboxProfile` allows:
+Done on 2026-12-06 (verified on Apple Silicon `macOS 27.3` with HDR10 VideoToolbox, CoreAudio, ASS subtitles, fullscreen, focus, and loopback HTTP streaming):
 
-- **`(allow iokit-open)` with no restriction.** Any IOKit user client is reachable, which is a large kernel attack surface. The encoder profile already shows the narrow form (`iokit-user-client-class "IOSurfaceRootUserClient"`). Find the minimal set of classes that Metal/OpenGL rendering, VideoToolbox decoding and audio need (for example `IOSurfaceRootUserClient`, `AGXDeviceUserClient` on Apple silicon, `IOAudioEngineUserClient`).
-- **A long `mach-lookup` list**, including `com.apple.coreservices.launchservicesd`, `com.apple.CoreServices.coreservicesd`, `com.apple.dock.server`, `com.apple.PowerManagement.control`, `com.apple.cfprefsd.daemon` and `com.apple.distributed_notifications@Uv3`, plus wildcard prefixes (`com.apple.windowserver.`, `com.apple.audio.`). LaunchServices access is the main concern, because opening apps or URLs through it is a known way out of a Seatbelt sandbox. Test whether the sandboxed player can open an app or URL; remove each service the player does not actually need.
-- **Unrestricted POSIX shared memory** (`ipc-posix-shm-read-data`, `-write-data`, `-write-create`). Check whether it can be limited to the names that CoreAudio and the window server use.
+- **`iokit-open` restricted:** narrowed from unrestricted `(allow iokit-open)` to `IOSurfaceRootUserClient` and `AGXDeviceUserClient` only. CoreAudio routes through `com.apple.audio.audiohald` and needs no direct IOKit access.
+- **`ipc-posix-shm-*` removed:** removed unrestricted POSIX shared memory read/write/create entirely; playback works with zero SHM grants.
+- **`mach-lookup` trimmed:** removed all 4 wildcard prefixes (`com.apple.videotoolbox.`, `com.apple.audio.`, `com.apple.CoreDisplay.`, `com.apple.windowserver.`) and 20 unused or non-essential services (including `CoreServices.coreservicesd`, `dock.server`, `dock.fullscreen`, `cfprefsd.*`, `distributed_notifications@Uv3`, and `PowerManagement.control`). Display sleep prevention on macOS moved to Electron Main via `powerSaveBlocker`.
 
-**How to investigate:** run playback with the profile switched to log violations instead of blocking (`(deny default (with report))`) and watch `log stream --predicate 'subsystem == "com.apple.sandbox"'`. Remove grants one by one while playing HDR, subtitles, a Drive movie and fullscreen.
+**Remaining:** `com.apple.coreservices.launchservicesd` is still required for `NSApplication` foreground activation/focus at launch. High-level app and URL launching (`NSWorkspace`, `LSOpenCFURLRef`, `/usr/bin/open`) fails inside the sandbox because `com.apple.lsd.modifydb`, `com.apple.lsd.mapdb`, and `com.apple.coreservices.quarantine-resolver` remain denied, but the raw Mach/XPC surface of `launchservicesd` is still reachable. Removing it would require moving window ownership to the parent process (e.g. `CALayerHost`/`IOSurface`).
 
 ### 2. All profiles allow `process-exec*` for any binary
 
