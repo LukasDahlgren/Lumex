@@ -5,22 +5,94 @@
 #include <sddl.h>
 #include <aclapi.h>
 #include <io.h>
+#include <bcrypt.h>
 
 #include <cstdio>
 #include <cstring>
+#include <cwctype>
+#include <iterator>
 #include <string>
 #include <vector>
 
 namespace {
-constexpr wchar_t probeProfile[] = L"Lumex.MediaProbe.v1";
-constexpr wchar_t playerProfile[] = L"Lumex.MediaPlayer.v1";
-constexpr wchar_t remuxProfile[] = L"Lumex.MediaRemux.v1";
-constexpr wchar_t rawEncoderProfile[] = L"Lumex.RawVideoEncoder.v1";
+// Each launch gets its own AppContainer profile: <prefix><role>.<launcher PID>.<random>.
+// A compromised worker therefore cannot leave state for later workers or reach concurrent ones.
+constexpr wchar_t profilePrefix[] = L"lumex.sandbox.";
+constexpr wchar_t probeRole[] = L"probe";
+constexpr wchar_t playerRole[] = L"player";
+constexpr wchar_t remuxRole[] = L"remux";
+constexpr wchar_t rawEncoderRole[] = L"rawencoder";
+constexpr wchar_t profileMappings[] =
+    L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings";
 
 int failure(const wchar_t* operation, DWORD error = GetLastError()) {
     fwprintf(stderr, L"Lumex media sandbox: %ls failed (0x%08lx)\n", operation, error);
     return 125;
 }
+
+bool processAlive(DWORD pid) {
+    const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    // Access denied means some process owns the PID; keep its profile.
+    if (!process) return GetLastError() == ERROR_ACCESS_DENIED;
+    const bool alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    CloseHandle(process);
+    return alive;
+}
+
+// Returns the launcher PID encoded in a per-launch profile name, or 0 if the name is not one.
+DWORD profileOwner(std::wstring name) {
+    for (auto& ch : name) ch = towlower(ch);
+    const size_t prefix = wcslen(profilePrefix);
+    if (name.compare(0, prefix, profilePrefix) != 0) return 0;
+    const size_t roleEnd = name.find(L'.', prefix);
+    if (roleEnd == std::wstring::npos) return 0;
+    const std::wstring role = name.substr(prefix, roleEnd - prefix);
+    if (role != probeRole && role != playerRole && role != remuxRole && role != rawEncoderRole) return 0;
+    const size_t pidEnd = name.find(L'.', roleEnd + 1);
+    if (pidEnd == std::wstring::npos || pidEnd == roleEnd + 1 || pidEnd - roleEnd - 1 > 10) return 0;
+    for (size_t i = roleEnd + 1; i < pidEnd; ++i) if (!iswdigit(name[i])) return 0;
+    if (name.size() - pidEnd - 1 != 16) return 0;
+    for (size_t i = pidEnd + 1; i < name.size(); ++i) if (!iswxdigit(name[i])) return 0;
+    const unsigned long long pid = wcstoull(name.c_str() + roleEnd + 1, nullptr, 10);
+    return pid && pid <= MAXDWORD ? static_cast<DWORD>(pid) : 0;
+}
+
+// Launchers that were terminated (player close, probe timeout, cancelled transfer) cannot delete
+// their own profile. Remove per-launch profiles whose launcher is gone. Best effort.
+void removeStaleProfiles() {
+    HKEY mappings = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, profileMappings, 0, KEY_READ, &mappings) != ERROR_SUCCESS) return;
+    std::vector<std::wstring> stale;
+    wchar_t sid[256];
+    for (DWORD index = 0;; ++index) {
+        DWORD sidLength = static_cast<DWORD>(std::size(sid));
+        const LSTATUS status = RegEnumKeyExW(mappings, index, sid, &sidLength, nullptr, nullptr, nullptr, nullptr);
+        if (status == ERROR_NO_MORE_ITEMS) break;
+        if (status != ERROR_SUCCESS) continue;
+        wchar_t moniker[128]{};
+        DWORD bytes = sizeof(moniker) - sizeof(wchar_t);
+        if (RegGetValueW(mappings, sid, L"Moniker", RRF_RT_REG_SZ, nullptr, moniker, &bytes) != ERROR_SUCCESS)
+            continue;
+        const DWORD owner = profileOwner(moniker);
+        if (owner && owner != GetCurrentProcessId() && !processAlive(owner)) stale.emplace_back(moniker);
+    }
+    RegCloseKey(mappings);
+    for (const auto& name : stale) DeleteAppContainerProfile(name.c_str());
+}
+
+std::wstring uniqueProfileName(const wchar_t* role) {
+    unsigned long long random = 0;
+    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&random), sizeof(random),
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return {};
+    wchar_t suffix[17];
+    swprintf(suffix, std::size(suffix), L"%016llx", random);
+    return std::wstring(profilePrefix) + role + L"." + std::to_wstring(GetCurrentProcessId()) + L"." + suffix;
+}
+
+struct ProfileGuard {
+    std::wstring name;
+    ~ProfileGuard() { if (!name.empty()) DeleteAppContainerProfile(name.c_str()); }
+};
 
 // Quote arguments using the Windows CRT command-line rules.
 std::wstring quote(const std::wstring& argument) {
@@ -184,15 +256,18 @@ int wmain(int argc, wchar_t** argv) {
     const HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, parentPid);
     if (!parent) return failure(L"open parent process");
 
+    removeStaleProfiles();
     SECURITY_CAPABILITIES capabilities{};
-    const auto profileName = player ? playerProfile : rawEncoder ? rawEncoderProfile : remux ? remuxProfile : probeProfile;
-    HRESULT hr = CreateAppContainerProfile(profileName, profileName,
+    const std::wstring profile = uniqueProfileName(
+        player ? playerRole : rawEncoder ? rawEncoderRole : remux ? remuxRole : probeRole);
+    if (profile.empty()) return failure(L"generate AppContainer name", ERROR_GEN_FAILURE);
+    const wchar_t* profileName = profile.c_str();
+    // A fresh name must not already exist; never reuse another launch's container.
+    const HRESULT hr = CreateAppContainerProfile(profileName, profileName,
         L"Isolated media process for Lumex", nullptr, 0,
         &capabilities.AppContainerSid);
-    if (hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) {
-        hr = DeriveAppContainerSidFromAppContainerName(profileName, &capabilities.AppContainerSid);
-    }
     if (FAILED(hr)) return failure(L"create AppContainer profile", hr);
+    ProfileGuard profileGuard{profile};
 
     const auto identity = currentIdentity();
     const std::wstring container = sidString(capabilities.AppContainerSid);
@@ -246,7 +321,9 @@ int wmain(int argc, wchar_t** argv) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags =
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
-        JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY;
+        JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY |
+        // A crash from a malformed file ends the worker immediately, without the error-reporting UI.
+        JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
     limits.BasicLimitInformation.ActiveProcessLimit = 1;
     constexpr SIZE_T MiB = 1024 * 1024;
     limits.ProcessMemoryLimit = (player ? 4096 : remux ? 2048 : 768) * MiB;
@@ -311,7 +388,7 @@ int wmain(int argc, wchar_t** argv) {
         startup.StartupInfo.lpReserved2 = crtHandles.data();
     }
     SIZE_T size = 0;
-    const DWORD attributeCount = (player || rawEncoder) ? 4 : 5;
+    const DWORD attributeCount = (player || rawEncoder) ? 5 : 6;
     InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &size);
     std::vector<BYTE> attributes(size);
     startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
@@ -324,11 +401,21 @@ int wmain(int argc, wchar_t** argv) {
     DWORD packagePolicy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
     DWORD64 mitigation = PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_ON |
         PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON |
-        PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON;
+        PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON |
+        // The writable temp directory is Low-labeled, so a planted DLL there cannot be loaded.
+        PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON |
+        // No AppInit DLLs, Winsock LSPs, global window hooks, or legacy IMEs.
+        PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON;
+    // Not applied: dynamic-code prohibition and win32k lockdown. Gyan's FFmpeg builds import
+    // USER32/GDI32 (DLL init fails without win32k) and fail to start under dynamic-code prohibition.
+    // Also blocks processes that brokers outside the job would start on the worker's behalf.
+    // This includes conhost.exe, so workers start DETACHED_PROCESS (no console) below.
+    DWORD childPolicy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     HANDLE jobs[] = {job};
     if (!setAttribute(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities)) ||
         (!player && !rawEncoder && !setAttribute(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &packagePolicy, sizeof(packagePolicy))) ||
         !setAttribute(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigation, sizeof(mitigation)) ||
+        !setAttribute(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &childPolicy, sizeof(childPolicy)) ||
         !setAttribute(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, handleCount * sizeof(HANDLE)) ||
         !setAttribute(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs)))
         return failure(L"set sandbox attributes");
@@ -349,7 +436,7 @@ int wmain(int argc, wchar_t** argv) {
     if (WaitForSingleObject(parent, 0) != WAIT_TIMEOUT)
         return failure(L"check parent process", ERROR_PROCESS_ABORTED);
     BOOL started = CreateProcessW(executable.c_str(), commandLine.data(), nullptr, nullptr,
-        TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, workspace.c_str(),
+        TRUE, EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS, nullptr, workspace.c_str(),
         &startup.StartupInfo, &process);
     if (!started) return failure(L"launch isolated process");
     if (player) {
@@ -361,8 +448,12 @@ int wmain(int argc, wchar_t** argv) {
     CloseHandle(process.hThread);
     for (HANDLE handle : handles) if (handle) CloseHandle(handle);
     const HANDLE waitHandles[] = {process.hProcess, parent};
-    if (WaitForMultipleObjects(2, waitHandles, FALSE, INFINITE) != WAIT_OBJECT_0)
+    if (WaitForMultipleObjects(2, waitHandles, FALSE, INFINITE) != WAIT_OBJECT_0) {
+        // Stop the worker before its AppContainer profile is deleted on return.
+        TerminateJobObject(job, ERROR_PROCESS_ABORTED);
+        WaitForSingleObject(process.hProcess, 5000);
         return failure(L"wait for isolated process", ERROR_PROCESS_ABORTED);
+    }
     DWORD exitCode = 0;
     if (!GetExitCodeProcess(process.hProcess, &exitCode)) return failure(L"read child exit code");
     return static_cast<int>(exitCode);

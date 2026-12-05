@@ -2,6 +2,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <sddl.h>
+#include <userenv.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -24,7 +26,8 @@ bool spawnDenied(const wchar_t* path) {
             nullptr, nullptr, &startup, &process)) {
         const DWORD error = GetLastError();
         if (error != ERROR_ACCESS_DENIED) fwprintf(stderr, L"Child launch %ls: %lu\n", path, error);
-        return error == ERROR_ACCESS_DENIED || error == ERROR_NOT_ENOUGH_QUOTA;
+        return error == ERROR_ACCESS_DENIED || error == ERROR_NOT_ENOUGH_QUOTA ||
+            error == ERROR_CHILD_PROCESS_BLOCKED;
     }
     TerminateProcess(process.hProcess, 1);
     CloseHandle(process.hThread);
@@ -77,11 +80,65 @@ bool inAppContainerWithoutCapabilities() {
     CloseHandle(token);
     return ok && isContainer && capabilities.GroupCount == 0;
 }
+
+template <typename Policy>
+bool mitigation(PROCESS_MITIGATION_POLICY type, Policy& policy) {
+    return GetProcessMitigationPolicy(GetCurrentProcess(), type, &policy, sizeof(policy));
+}
+
+// Every worker: no child processes, no extension points, no Low-labeled or remote images.
+bool mitigationsApplied() {
+    PROCESS_MITIGATION_CHILD_PROCESS_POLICY child{};
+    PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY extensions{};
+    PROCESS_MITIGATION_IMAGE_LOAD_POLICY images{};
+    if (!mitigation(ProcessChildProcessPolicy, child) || !mitigation(ProcessExtensionPointDisablePolicy, extensions) ||
+        !mitigation(ProcessImageLoadPolicy, images)) {
+        fprintf(stderr, "Mitigation query: %lu\n", GetLastError());
+        return false;
+    }
+    const bool passed = child.NoChildProcessCreation && extensions.DisableExtensionPoints &&
+        images.NoLowMandatoryLabelImages && images.NoRemoteImages && images.PreferSystem32Images;
+    if (!passed) fprintf(stderr, "Mitigations: child=%u ext=%u lowimg=%u\n",
+        child.NoChildProcessCreation, extensions.DisableExtensionPoints, images.NoLowMandatoryLabelImages);
+    return passed;
+}
+
+bool profileIsPerLaunch() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    DWORD size = 0;
+    GetTokenInformation(token, TokenAppContainerSid, nullptr, 0, &size);
+    std::string buffer(size, '\0');
+    wchar_t* sid = nullptr;
+    const bool ok = size && GetTokenInformation(token, TokenAppContainerSid, buffer.data(), size, &size) &&
+        ConvertSidToStringSidW(reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION*>(buffer.data())->TokenAppContainer, &sid);
+    CloseHandle(token);
+    if (!ok) return false;
+    // The SID is derived from the profile name; the fixed v1 names must no longer be used.
+    bool fresh = true;
+    for (const wchar_t* legacy : {L"Lumex.MediaProbe.v1", L"Lumex.MediaPlayer.v1", L"Lumex.MediaRemux.v1",
+                                  L"Lumex.RawVideoEncoder.v1"}) {
+        PSID legacySid = nullptr;
+        if (SUCCEEDED(DeriveAppContainerSidFromAppContainerName(legacy, &legacySid))) {
+            wchar_t* legacyText = nullptr;
+            if (ConvertSidToStringSidW(legacySid, &legacyText)) {
+                fresh = fresh && wcscmp(sid, legacyText) != 0;
+                LocalFree(legacyText);
+            }
+            FreeSid(legacySid);
+        }
+    }
+    // Print the SID so the test can confirm each launch differs and is removed afterwards.
+    fwprintf(stderr, L"container: %ls\n", sid);
+    LocalFree(sid);
+    return fresh;
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
     const bool player = argc == 7 && std::wstring(argv[1]).find(L"--input-ipc-client=") == 0;
-    const bool remux = argc == 6 && std::wstring(argv[1]) == L"read-only-temp";
+    const bool gpuEncoder = argc == 6 && std::wstring(argv[1]) == L"read-only-temp-gpu";
+    const bool remux = gpuEncoder || (argc == 6 && std::wstring(argv[1]) == L"read-only-temp");
     const int first = player ? 3 : remux ? 2 : 1;
     if (argc != first + 4) return 1;
     wchar_t systemDir[MAX_PATH]{};
@@ -107,9 +164,12 @@ int wmain(int argc, wchar_t** argv) {
     const DWORD expectedCpu = player ? 7500 : remux ? 5000 : 2500;
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     const DWORD memoryFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY;
-    const bool memoryLimited = QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation,
-        &limits, sizeof(limits), nullptr) && (limits.BasicLimitInformation.LimitFlags & memoryFlags) == memoryFlags &&
+    const bool limitsRead = QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation,
+        &limits, sizeof(limits), nullptr);
+    const bool memoryLimited = limitsRead && (limits.BasicLimitInformation.LimitFlags & memoryFlags) == memoryFlags &&
         limits.ProcessMemoryLimit == expectedMemory && limits.JobMemoryLimit == expectedMemory;
+    const bool crashesTerminate = limitsRead &&
+        (limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION);
     JOBOBJECT_CPU_RATE_CONTROL_INFORMATION cpu{};
     const DWORD cpuFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
     const bool cpuLimited = QueryInformationJobObject(nullptr, JobObjectCpuRateControlInformation,
@@ -123,6 +183,9 @@ int wmain(int argc, wchar_t** argv) {
         {"job", IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) && inJob},
         {"job memory limit", memoryLimited},
         {"job CPU limit", cpuLimited},
+        {"crash termination", crashesTerminate},
+        {"process mitigations", mitigationsApplied()},
+        {"per-launch AppContainer", profileIsPerLaunch()},
         {"temporary write policy", temporaryPolicy},
         {"staged executable write", paths && fileDenied(executable, GENERIC_WRITE, OPEN_EXISTING)},
         {"workspace write", paths && fileDenied((stagedDirectory + L"\\blocked.txt").c_str(), GENERIC_WRITE, CREATE_NEW)},

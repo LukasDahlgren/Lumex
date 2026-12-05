@@ -246,9 +246,11 @@ test("Windows media AppContainers block private files, child processes, and netw
   const control = await fetch(`http://127.0.0.1:${server.address().port}/`);
   assert.equal(control.ok, true);
   await control.arrayBuffer();
+  const containers = new Set();
   for (const mode of ["probe", "player", "remux", "raw-encoder"]) {
     const checks = [decoy, config, outside, String(server.address().port)];
-    if (mode === "remux" || mode === "raw-encoder") checks.unshift("read-only-temp");
+    if (mode === "remux") checks.unshift("read-only-temp");
+    if (mode === "raw-encoder") checks.unshift("read-only-temp-gpu");
     const sandbox = prepareWindowsMediaSandbox(tool, checks);
     t.after(sandbox.cleanup);
     const args = [...sandbox.args];
@@ -266,11 +268,22 @@ test("Windows media AppContainers block private files, child processes, and netw
     proc.stderr.on("data", (chunk) => { output += chunk; });
     const [exit] = await once(proc, "close");
     assert.equal(exit, 0, `${mode}\n${output}`);
-    for (const check of ["AppContainer without capabilities", "job", "job memory limit", "job CPU limit", "temporary write policy",
+    for (const check of ["AppContainer without capabilities", "job", "job memory limit", "job CPU limit",
+      "crash termination", "process mitigations", "per-launch AppContainer", "temporary write policy",
       "staged executable write", "workspace write", "user profile read", "rclone config read",
       "outside write", "cmd child", "PowerShell child", "loopback TCP", "outbound TCP"]) {
       assert.ok(output.includes(`${check}: PASS`), `${mode}: missing ${check} assertion\n${output}`);
     }
+    const container = /container: (S-1-15-2-[\d-]+)/.exec(output)?.[1];
+    assert.ok(container, `${mode}: missing AppContainer SID\n${output}`);
+    assert.ok(!containers.has(container), `${mode}: AppContainer profile was reused`);
+    containers.add(container);
+  }
+  // Each launcher removes its own AppContainer profile once the worker exits.
+  const mappings = "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings";
+  for (const container of containers) {
+    const query = spawnSync("reg.exe", ["query", `${mappings}\\${container}`], { windowsHide: true });
+    assert.notEqual(query.status, 0, `AppContainer profile ${container} was not removed`);
   }
   assert.equal(fs.existsSync(outside), false);
   assert.equal(loopbackHits, 1, "Only the unsandboxed control should reach the listener");
