@@ -199,8 +199,20 @@ body.platform-win32 header a {
 }
 
 body.platform-darwin .sidebar-titlebar {
-  height: 52px;
-  -webkit-app-region: drag;
+  height: 0;
+}
+
+body.platform-darwin .sidebar-brand {
+  min-height: 56px;
+  padding: 0 0 0 84px;
+}
+
+body.platform-darwin.sidebar-collapsed .sidebar-brand {
+  gap: 6px;
+}
+
+body.platform-darwin.sidebar-collapsed .sidebar-brand .sidebar-back:disabled {
+  margin-right: -4px;
 }
 
 body.platform-win32 .sidebar-titlebar {
