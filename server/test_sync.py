@@ -204,8 +204,9 @@ class ConditionalReadTests(unittest.TestCase):
 
     def test_description_cache_is_authenticated_and_stores_only_valid_tmdb_backdrops(self):
         backdrop = lambda name: f"https://image.tmdb.org/t/p/w1280/{name}.jpg"
-        description = {"source": "TMDB", "overview": "A film.", "year": "2005", "runtime": 8400,
+        description = {"source": "TMDB", "originalTitle": " Le titre original ", "overview": "A film.", "year": "2005", "runtime": 8400,
                        "genres": ["Sci-Fi"], "cast": ["Actor"], "backdropUrls": [backdrop("a"), backdrop("b")],
+                       "imdbId": "tt15398776", "details": {"directors": ["Director"], "extra": "dropped"},
                        "extra": "dropped"}
         lookup = "/api/descriptions/lookup?" + urlencode({"key": '["Movie","2005",""]'})
         self.assertEqual(self.client.post("/api/descriptions", json={"key": "k", "description": description}).status_code, 401)
@@ -216,6 +217,9 @@ class ConditionalReadTests(unittest.TestCase):
         stored = self.client.get(lookup, headers=self.headers).json()["description"]
         self.assertEqual(stored["backdropUrls"], [backdrop("a"), backdrop("b")])
         self.assertEqual(stored["backdropUrl"], backdrop("a"))
+        self.assertEqual(stored["imdbId"], "tt15398776")
+        self.assertEqual(stored["originalTitle"], "Le titre original")
+        self.assertEqual(stored["details"], {"directors": ["Director"]})
         self.assertNotIn("extra", stored)
         for bad in (
             {**description, "backdropUrls": [backdrop(str(i)) for i in range(6)]},

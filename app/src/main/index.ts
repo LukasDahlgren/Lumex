@@ -22,6 +22,7 @@ import {
   stopAllPlayers,
   stopFailedPlayback,
   prewarmNativePlayer,
+  prewarmWindowsPlayer,
   restoreActivePlayerWindows,
 } from "./player";
 import { playerOverlay } from "./player-overlay";
@@ -201,6 +202,7 @@ function hideMainWindowForPlayback(): void {
 function restoreMainWindowAfterPlayback(): void {
   const port = getStreamPort();
   if (port > 0 && !isQuitting) prewarmNativePlayer(port);
+  if (!isQuitting) prewarmWindowsPlayer();
   if (!hiddenForPlayback) return;
   hiddenForPlayback = false;
   if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
@@ -752,6 +754,10 @@ if (!gotSingleInstanceLock) {
           void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback unavailable", message, buttons: ["OK"] });
         }
       });
+      if (!SMOKE_SCREENSHOT_PATH) {
+        // Let the library finish opening before the background Windows player starts.
+        setTimeout(() => { if (!isQuitting) prewarmWindowsPlayer(); }, 5000).unref();
+      }
       setStreamServerStartedListener((port) => {
         if (port > 0 && !isQuitting) prewarmNativePlayer(port);
       });

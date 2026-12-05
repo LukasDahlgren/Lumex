@@ -221,6 +221,8 @@ struct Player {
     HWND video = nullptr;
     HWND inspector = nullptr;
     HWND loadingScreen = nullptr;
+    // Lumex can start the player while the movie is still being confirmed; it stays hidden until shown.
+    bool startHidden = false;
     HCURSOR hiddenCursor = nullptr;
     std::array<std::wstring, std::size(infoRows)> infoValues;
     std::vector<TrackItem> audioTracks;
@@ -666,6 +668,14 @@ struct Player {
                 const auto* message = static_cast<const mpv_event_client_message*>(event->data);
                 if (!message || message->num_args != 1) continue;
                 const char* action = message->args[0];
+                if (std::strcmp(action, "lumex-native-show") == 0) {
+                    if (!IsWindowVisible(window)) {
+                        ShowWindow(window, SW_SHOW);
+                        SetForegroundWindow(window);
+                    }
+                    wakeControls();
+                    continue;
+                }
                 if (std::strcmp(action, "lumex-native-restore") == 0) {
                     if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
                     if (!SetForegroundWindow(window)) {
@@ -1028,6 +1038,10 @@ std::string utf8(const wchar_t* value) {
 bool applySandboxOptions(Player& player, int argc, wchar_t** argv) {
     for (int i = 2; i < argc; ++i) {
         std::string option = utf8(argv[i]);
+        if (option == "--lumex-start-hidden=yes") {
+            player.startHidden = true;
+            continue;
+        }
         const auto separator = option.find('=');
         if (option.compare(0, 2, "--") != 0 || separator == std::string::npos) return false;
         option[separator] = '\0';
@@ -1221,7 +1235,7 @@ int wmain(int argc, wchar_t** argv) {
     player.hud.setReduceMotion(!player.animateSpinner);
     player.caption.setReduceMotion(!player.animateSpinner);
     player.showLoadingScreen(true);
-    ShowWindow(player.window, SW_SHOW);
+    if (!player.startHidden) ShowWindow(player.window, SW_SHOW);
     GetCursorPos(&player.lastPointer);
     player.wakeControls();
     SetTimer(player.window, controlsTimer, 16, nullptr);

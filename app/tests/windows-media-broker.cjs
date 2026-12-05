@@ -5,7 +5,7 @@ const { Duplex, PassThrough } = require("node:stream");
 const { test } = require("node:test");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
-const { WindowsMediaBroker } = require(path.join(dist, "main/windows-media-broker.js"));
+const { WindowsMediaBroker, matroskaCuesOffset } = require(path.join(dist, "main/windows-media-broker.js"));
 
 function createPipePair() {
   const toBroker = new PassThrough();
@@ -117,6 +117,44 @@ test("WindowsMediaBroker serves returns to the file start without new range requ
     offset += next.result;
   }
   assert.deepEqual(ranges, [0, indexOffset]);
+});
+
+function mkvWithSeekHead(size, cuesOffset) {
+  const payload = mkvPayload(size);
+  const ebml = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x8b, 0x42, 0x82, 0x88, ...Buffer.from("matroska")]);
+  const segment = Buffer.from([0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+  const segmentData = ebml.length + segment.length;
+  const position = Buffer.alloc(8);
+  position.writeBigUInt64BE(BigInt(cuesOffset - segmentData));
+  const seek = Buffer.from([0x4d, 0xbb, 0x92, 0x53, 0xab, 0x84, 0x1c, 0x53, 0xbb, 0x6b, 0x53, 0xac, 0x88, ...position]);
+  const seekHead = Buffer.from([0x11, 0x4d, 0x9b, 0x74, 0x80 | seek.length, ...seek]);
+  Buffer.concat([ebml, segment, seekHead]).copy(payload);
+  return payload;
+}
+
+test("matroskaCuesOffset reads the Cues position from the SeekHead and ignores other data", () => {
+  const cues = 8 * 1024 * 1024 - 4096;
+  assert.equal(matroskaCuesOffset(mkvWithSeekHead(8 * 1024 * 1024, cues).subarray(0, 4096)), cues);
+  assert.equal(matroskaCuesOffset(mkvPayload(4096)), undefined);
+  assert.equal(matroskaCuesOffset(Buffer.alloc(4096, 0x41)), undefined);
+  assert.equal(matroskaCuesOffset(Buffer.alloc(0)), undefined);
+});
+
+test("WindowsMediaBroker requests the Matroska index while the header is still being read", async (t) => {
+  const cues = 8 * 1024 * 1024 - 4096;
+  const payload = mkvWithSeekHead(8 * 1024 * 1024, cues);
+  const ranges = [];
+  const { request } = await openBroker(t, rangeServer(payload, ranges), "Dune.mkv");
+  assert.equal((await request(1, 0, 0)).result, payload.length);
+  const head = await request(1, 65536, 0);
+  assert.ok(head.data.equals(payload.subarray(0, head.result)));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(ranges, [0, cues], "the index range is requested before mpv asks for it");
+  const index = await request(1, 4096, cues);
+  assert.ok(index.data.equals(payload.subarray(cues, cues + index.result)));
+  const back = await request(1, 65536, 1000);
+  assert.ok(back.data.equals(payload.subarray(1000, 1000 + back.result)));
+  assert.deepEqual(ranges, [0, cues]);
 });
 
 test("WindowsMediaBroker rejects a remote file whose header is not a video", async (t) => {

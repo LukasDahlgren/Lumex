@@ -124,6 +124,8 @@ function createIpcFixture({ getMainWindow } = {}) {
     "./hdr": { prepareHdrPlayback: async () => true },
     "./native-mac-player": { usesNativeMacPlayer: () => false },
     "./player": {
+      prestartWindowsPlayer: () => {},
+      discardPrestartedPlayer: () => {},
       launchPlayer: async (url, relPath, title) => {
         calls.push(["launchPlayer", url, relPath, title]);
         return { ok: true };

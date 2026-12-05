@@ -52,6 +52,7 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
     "./jobs": new Proxy({}, { get: () => forbidden }),
     "./updater": {},
     "./player": {
+      prestartWindowsPlayer() {}, discardPrestartedPlayer() {},
       launchPlayer: (filename) => { played.push(filename); return { ok: true }; },
       renameActivePlayback() {}, getActivePlayback: () => [], controlPlayback: async () => ({ ok: false }),
     },

@@ -13,11 +13,12 @@ let cacheFile = 0;
 config.getDescriptionCachePath = () => path.join(root, `description-${cacheFile}.json`);
 test.beforeEach(() => { cacheFile++; });
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
-const { getMovieDescription } = require("../dist/main/media");
+const { getMovieDescription, searchPosters } = require("../dist/main/media");
 
 const sith = {
   id: 1895,
   title: "Star Wars: Episode III - Revenge of the Sith",
+  original_title: "Star Wars: Episode III - Revenge of the Sith",
   release_date: "2005-05-17",
 };
 
@@ -38,10 +39,12 @@ function mockProviders(t, { movies = [], imdb = [], found = [], details = sith, 
 }
 
 test("matches the shorter title to the correct numbered film", async (t) => {
-  const makingOf = { ...sith, id: 4, title: `The Making of ${sith.title}` };
+  const makingOfTitle = `The Making of ${sith.title}`;
+  const makingOf = { ...sith, id: 4, title: makingOfTitle, original_title: makingOfTitle };
   const requests = mockProviders(t, { movies: [makingOf, sith] });
   const movie = await getMovieDescription("Star Wars Revenge of the Sith", "2005");
   assert.equal(movie?.source, "TMDB");
+  assert.equal(movie.originalTitle, sith.original_title);
   assert.equal(movie.backdropUrl, "https://image.tmdb.org/t/p/w1280/fixture.jpg");
   assert.deepEqual(requests, ["/3/search/movie", "/3/movie/1895"]);
 });
@@ -54,7 +57,7 @@ test("preserves explicit episode numbers and release years", async (t) => {
 });
 
 test("uses a verified IMDb ID when the providers list different titles", async (t) => {
-  const movie = { id: 876, title: "An Alternate Title", release_date: "2020-06-05" };
+  const movie = { id: 876, title: "An Alternate Title", original_title: "Le film d’Amélie", release_date: "2020-06-05" };
   const requests = mockProviders(t, {
     movies: [movie],
     found: [movie],
@@ -67,7 +70,17 @@ test("uses a verified IMDb ID when the providers list different titles", async (
   const description = await getMovieDescription("Amelies Film and Friends", "2020");
   assert.equal(description?.source, "TMDB");
   assert.equal(description.overview, movie.title);
+  assert.equal(description.originalTitle, movie.original_title);
   assert.ok(requests.includes("/3/find/tt1234567"));
+});
+
+test("poster search labels TMDB artwork with the original title", async (t) => {
+  mockProviders(t, { movies: [{
+    id: 876, title: "The Original Story", original_title: "L’histoire originale",
+    poster_path: "/fixture.jpg", release_date: "2020-06-05",
+  }] });
+  const [poster] = await searchPosters("The Original Story", "2020");
+  assert.equal(poster.title, "L’histoire originale");
 });
 
 test("leaves ambiguous shortened titles unresolved", async (t) => {
@@ -143,12 +156,38 @@ test("keeps the five best backdrops, textless art first", async (t) => {
 });
 
 test("a fetched description is written to the on-disk cache", async (t) => {
-  const requests = mockProviders(t, { movies: [film2], details: film2, images: { backdrops: [backdrop("x", null, 5)] } });
+  const details = {
+    ...film2,
+    original_title: "Le deuxième film",
+    credits: {
+      cast: [{ name: "Cast Name", character: "Character" }],
+      crew: [
+        { name: "Director Name", job: "Director" },
+        { name: "Writer Name", job: "Screenplay" },
+        { name: "Writer Name", job: "Story" },
+      ],
+    },
+    release_dates: { results: [
+      { iso_3166_1: "US", release_dates: [{ type: 3, certification: "R" }] },
+      { iso_3166_1: "SE", release_dates: [{ type: 4, certification: "15" }, { type: 3, certification: "11" }] },
+    ] },
+    imdb_id: "tt1234567", original_language: "en",
+    production_companies: [{ name: "Fixture Studio" }],
+  };
+  const requests = mockProviders(t, { movies: [film2], details, images: { backdrops: [backdrop("x", null, 5)] } });
   const first = await getMovieDescription("Second Backdrop Film", "2011");
   assert.deepEqual(first.backdropUrls, ["https://image.tmdb.org/t/p/w1280/x.jpg"]);
   assert.equal(requests.length, 2);
   const cached = JSON.parse(fs.readFileSync(config.getDescriptionCachePath(), "utf8"));
   assert.equal(Object.values(cached)[0].description.backdropUrls.length, 1);
+  assert.equal(Object.values(cached)[0].description.imdbId, "tt1234567");
+  assert.equal(Object.values(cached)[0].description.originalTitle, details.original_title);
+  assert.deepEqual(Object.values(cached)[0].description.details, {
+    directors: ["Director Name"], writers: ["Writer Name"],
+    roles: [{ name: "Cast Name", character: "Character" }],
+    releaseDate: film2.release_date, swedishCertification: "11",
+    studios: ["Fixture Studio"], originalLanguage: "en",
+  });
 });
 
 test("a shared Railway description skips TMDB, and a malformed one is ignored", async (t) => {
@@ -156,12 +195,27 @@ test("a shared Railway description skips TMDB, and a malformed one is ignored", 
   const shared = {
     source: "TMDB", overview: "Shared", year: "2005", runtime: 100, genres: [], cast: [],
     backdropUrls: ["https://image.tmdb.org/t/p/w1280/r.jpg", "https://evil.example/x.jpg"],
+    details: { directors: ["Fixture Director"] },
+    imdbId: "tt1234567",
+    originalTitle: "Le titre original",
   };
   t.mock.method(cloud, "lookupCloudDescription", async () => shared);
   const description = await getMovieDescription("Railway Hit", "2001");
   assert.equal(description.overview, "Shared");
+  assert.equal(description.originalTitle, "Le titre original");
+  assert.deepEqual(description.details.directors, ["Fixture Director"]);
+  assert.equal(description.imdbId, "tt1234567");
   assert.deepEqual(description.backdropUrls, ["https://image.tmdb.org/t/p/w1280/r.jpg"]);
   assert.deepEqual(requests, []);
+  t.mock.method(cloud, "lookupCloudDescription", async () => ({
+    ...shared, originalTitle: undefined, title: "The English Title",
+  }));
+  const legacy = await getMovieDescription("Railway Legacy", "2001");
+  assert.equal(legacy.overview, "Shared", "a failed refresh preserves existing descriptions");
+  assert.equal(legacy.originalTitle, undefined);
+  assert.equal(legacy.title, undefined);
+  assert.ok(requests.includes("/3/search/movie"));
+  requests.length = 0;
   t.mock.method(cloud, "lookupCloudDescription", async () => ({ ...shared, source: "other" }));
   await getMovieDescription("Railway Bad", "2001");
   assert.ok(requests.includes("/3/search/movie"));

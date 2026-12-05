@@ -34,10 +34,18 @@ const cleanRequests = [];
 const methods = {
   getLibrary: () => ({ files: movies, hasMpv: true, syncedAt: "2026-11-29T00:00:00Z" }),
   getMovieDescription: (title) => title === "Dune" ? {
-    source: "TMDB", backdropUrl: "",
+    source: "TMDB", originalTitle: "Dune: Part One", backdropUrl: "",
     overview: "A young heir travels to a desert planet. His family takes charge of mining operations in a place where water is scarce and rival houses have competing plans. The landscape, its people, and their resources force him to reconsider what he knows about his family's role. The full synopsis ends here.",
     year: "2021", runtime: 9300, genres: ["Science Fiction"], cast: ["Rebecca Ferguson"],
+    imdbId: "tt1160419",
+    details: {
+      directors: ["Denis Villeneuve"], writers: ["Jon Spaihts"],
+      roles: [{ name: "Rebecca Ferguson", character: "Lady Jessica" }],
+      releaseDate: "2021-09-15", swedishCertification: "11",
+      studios: ["Legendary Pictures"], originalLanguage: "en",
+    },
   } : null,
+  getImdbRating: (titleId) => titleId === "tt1160419" ? 8.0 : null,
   getJobs: () => ({}), getActivePlayback: () => [], getSpace: () => ({}),
   getDriveActivity: () => ({ readPerSecond: 5 * 1024 ** 2, uploadPerSecond: 0, read24h: 8 * 1024 ** 3, upload24h: 2 * 1024 ** 3 }),
   getAppInfo: () => ({ version: "test", platform: process.platform, rcloneBin: "fixture", mpvBin: "fixture" }),
@@ -222,7 +230,7 @@ app.whenReady().then(async () => {
     assert.equal(playbackRequests, 0, "the dismissal click does not start playback");
     await click(poster);
     await until("document.querySelector('.movie-page-synopsis')?.textContent.includes('desert planet')");
-    assert.equal(await run("document.getElementById('moviePageTitle').textContent"), "Dune");
+    assert.equal(await run("document.getElementById('moviePageTitle').textContent"), "Dune: Part One");
     assert.ok(await run(`(() => {
       const back = document.querySelector('.sidebar-brand #moviePageBack');
       const logo = document.querySelector('.sidebar-brand img');
@@ -236,7 +244,8 @@ app.whenReady().then(async () => {
         !document.getElementById("movieList").getClientRects().length &&
         hero.top === 0 && hero.left === sidebar.right && hero.right === innerWidth;
     })()`), "movie details fill the main pane while the library toolbar is hidden");
-    assert.equal(await run("document.querySelector('.movie-page-facts').textContent"), "2021 · 2h 35m · 4K · Dolby Vision");
+    assert.equal(await run("document.querySelector('.movie-page-facts').textContent"), "2021 · 2h 35m · 4K · ");
+    await until(`document.querySelector('.movie-page-facts img[alt="Dolby Vision"]')?.naturalWidth > 0`);
     assert.ok(await run(`(() => {
       const label = document.querySelector(".movie-page-facts .movie-page-uhd");
       const posterLabel = document.querySelector(".card-resolution.uhd");
@@ -255,7 +264,18 @@ app.whenReady().then(async () => {
     assert.deepEqual(await run(`[...document.querySelector(".movie-page-hero-actions").children].map(el => el.dataset.pageAction || el.tagName)`), [
       "play", "favorite", "share-tv",
     ]);
-    assert.ok(await run(`document.querySelector('.movie-page-hero').nextElementSibling.matches('.movie-page-file-details')`));
+    assert.ok(await run(`document.querySelector('.movie-page-hero').nextElementSibling.matches('.movie-page-about')`));
+    await until("document.querySelector('.movie-page-about').textContent.includes('8.0 / 10')");
+    const about = await run("document.querySelector('.movie-page-about').textContent");
+    for (const value of ["Denis Villeneuve", "Rebecca Ferguson as Lady Jessica", "IMDb rating", "8.0 / 10", "Legendary Pictures"]) {
+      assert.ok(about.includes(value), `About the movie should contain ${value}`);
+    }
+    assert.ok(await run(`(() => {
+      window.scrollTo(0, 0);
+      const details = document.querySelector(".movie-page-file-details");
+      return details.previousElementSibling.contains(document.querySelector(".movie-page-about")) &&
+        details.getBoundingClientRect().top >= innerHeight - 1;
+    })()`), "File details follows About the movie below the first screen");
     await click("#moviePageOptionsButton");
     assert.ok(await run(`(() => {
       const button = document.getElementById("moviePageOptionsButton").getBoundingClientRect();
@@ -294,7 +314,10 @@ app.whenReady().then(async () => {
     await click('[data-page-action="favorite"]');
     await until("document.querySelector('[data-page-action=favorite]').getAttribute('aria-pressed') === 'false'");
     assert.equal(await starColor(), deselectedStar);
-    const fileDetails = await run(`[...document.querySelectorAll(".movie-page-file-grid dt")]
+    await click("#moviePageOptionsButton");
+    await click('#moviePageOptions [data-page-action="details"]');
+    await until("document.activeElement.id === 'moviePageDetailsTitle'");
+    const fileDetails = await run(`[...document.querySelectorAll(".movie-page-file-details dt")]
       .map(label => [label.textContent, label.nextElementSibling.textContent])`);
     const fields = Object.fromEntries(fileDetails);
     assert.equal(fields["Dynamic range"], "DV + HDR10");
@@ -302,6 +325,7 @@ app.whenReady().then(async () => {
     assert.equal(fields["Video codec"], "HEVC");
     assert.equal(fields["Subtitle tracks"], "2");
     assert.equal(fields.Location, "Dune.2021.mkv");
+    assert.ok(await run("document.querySelector('.movie-page-file-details').getBoundingClientRect().top < innerHeight"));
     assert.ok(await run(`(() => {
       const actions = document.querySelector(".movie-page-end-actions");
       const [archive, remove] = actions.children;
@@ -316,20 +340,22 @@ app.whenReady().then(async () => {
     await click('.movie-page-end-actions [data-page-action="delete"]');
     assert.ok(await run("document.getElementById('deleteModalBackdrop').classList.contains('open')"));
     await click("#cancelDeleteBtn");
-    await click('.movie-page-file-heading [data-page-action="edit"]');
+    await click("#moviePageOptionsButton");
+    await click('#moviePageOptions [data-page-action="edit"]');
     assert.ok(await run("document.getElementById('editModalBackdrop').classList.contains('open')"));
     assert.equal(await run("document.getElementById('editTitleInput').value"), "Dune");
     await run("document.getElementById('editModalBackdrop').dispatchEvent(new MouseEvent('auxclick', { button: 3, bubbles: true, cancelable: true }))");
     assert.equal(await run("document.getElementById('moviePage').hidden"), false);
     await click("#closeEditModalBtn");
-    assert.equal(await run("document.activeElement.dataset.pageAction"), "edit");
+    assert.equal(await run("document.activeElement.id"), "moviePageOptionsButton");
     await click('[data-page-action="play"]');
     await until(() => playbackRequests === 1);
     await key("Escape");
     assert.equal(await run("document.getElementById('moviePage').hidden"), true);
     assert.equal(await run("document.activeElement.dataset.idx"), "1");
+    assert.equal(await run("document.activeElement.querySelector('.card-title').textContent.trim()"), "Dune: Part One");
     await key("Enter");
-    assert.equal(await run("document.getElementById('moviePageTitle').textContent"), "Dune");
+    await until("document.getElementById('moviePageTitle').textContent === 'Dune: Part One'");
     assert.equal(playbackRequests, 1, "Enter opens details without starting playback");
     await click("#moviePageBack");
     assert.equal(await run("document.getElementById('moviePageBack').disabled"), true);
@@ -349,8 +375,9 @@ app.whenReady().then(async () => {
     assert.equal(copiedText, "http://fixture/Arrival.2016.mkv");
     await context();
     await click('[data-context-action="details"]');
-    assert.equal(await run("document.activeElement.id"), "moviePageDetailsTitle");
+    await until("document.activeElement.id === 'moviePageDetailsTitle'");
     assert.equal(await run("document.getElementById('moviePageTitle').textContent"), "Arrival");
+    await until(`document.querySelector('.movie-page-facts img[alt="HDR"]')?.naturalWidth > 0`);
     await click("#moviePageBack");
     await context();
     await click('[data-context-action="edit"]');

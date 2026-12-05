@@ -525,8 +525,18 @@ def _clean_description(value: Any) -> dict[str, Any]:
             or isinstance(runtime, bool) or not isinstance(runtime, (int, float))):
         raise HTTPException(400, "Invalid description")
     cleaned = {key: value[key] for key in ("source", "overview", "year", "runtime", "genres", "cast")}
+    original_title = value.get("originalTitle")
+    if isinstance(original_title, str) and original_title.strip():
+        cleaned["originalTitle"] = original_title.strip()[:200]
     cleaned["backdropUrls"] = backdrops
     cleaned["backdropUrl"] = backdrops[0] if backdrops else ""
+    imdb_id = value.get("imdbId")
+    if "imdbId" in value and (imdb_id is None or isinstance(imdb_id, str) and re.fullmatch(r"tt[0-9]{7,12}", imdb_id)):
+        cleaned["imdbId"] = imdb_id
+    details = value.get("details")
+    if isinstance(details, dict):
+        fields = ("directors", "writers", "roles", "releaseDate", "swedishCertification", "studios", "originalLanguage")
+        cleaned["details"] = {key: details[key] for key in fields if key in details}
     if len(json.dumps(cleaned)) > 32_768:
         raise HTTPException(400, "Description too large")
     return cleaned

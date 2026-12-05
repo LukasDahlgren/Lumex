@@ -36,6 +36,73 @@ export class MediaRejectedError extends Error {}
 const HEAD_CACHE_BYTES = 4 * 1024 * 1024;
 const PARKED_STREAM_MS = 15_000;
 
+/** Reads an EBML variable-length integer. IDs keep their length marker; sizes do not. */
+function readVint(data: Buffer, offset: number, keepMarker: boolean): { value: number; length: number; unknown: boolean } | undefined {
+  const first = data[offset];
+  if (!first) return undefined;
+  let length = 1;
+  let mask = 0x80;
+  while (!(first & mask)) { mask >>= 1; length += 1; }
+  if (offset + length > data.length) return undefined;
+  let value = keepMarker ? first : first & (mask - 1);
+  let allOnes = (first & (mask - 1)) === mask - 1;
+  for (let i = 1; i < length; i += 1) {
+    value = value * 256 + data[offset + i];
+    allOnes &&= data[offset + i] === 0xff;
+  }
+  return { value, length, unknown: !keepMarker && allOnes };
+}
+
+/**
+ * Finds the absolute offset of a Matroska file's Cues (seek index) from the SeekHead in its
+ * first bytes. mpv reads the Cues right after the header, so they can be requested in parallel.
+ */
+export function matroskaCuesOffset(head: Buffer): number | undefined {
+  const element = (offset: number) => {
+    const id = readVint(head, offset, true);
+    const size = id && readVint(head, offset + id.length, false);
+    if (!id || !size || (!size.unknown && !Number.isSafeInteger(size.value))) return undefined;
+    return { id: id.value, data: offset + id.length + size.length, size: size.unknown ? undefined : size.value };
+  };
+  const ebml = element(0);
+  if (!ebml || ebml.id !== 0x1a45dfa3 || ebml.size === undefined) return undefined;
+  const segment = element(ebml.data + ebml.size);
+  if (!segment || segment.id !== 0x18538067) return undefined;
+  let offset = segment.data;
+  for (let children = 0; children < 8 && offset < head.length; children += 1) {
+    const child = element(offset);
+    if (!child || child.size === undefined) return undefined;
+    if (child.id === 0x1f43b675) return undefined; // The first Cluster: no SeekHead before the media.
+    if (child.id === 0x114d9b74) {
+      const end = Math.min(child.data + child.size, head.length);
+      for (let seek = child.data; seek < end;) {
+        const entry = element(seek);
+        if (!entry || entry.size === undefined) return undefined;
+        if (entry.id === 0x4dbb) {
+          let target: number | undefined;
+          let position: number | undefined;
+          for (let field = entry.data; field < Math.min(entry.data + entry.size, end);) {
+            const value = element(field);
+            if (!value || value.size === undefined || value.size > 8 || value.data + value.size > head.length) return undefined;
+            const bytes = head.subarray(value.data, value.data + value.size);
+            const number = bytes.reduce((total, byte) => total * 256 + byte, 0);
+            if (value.id === 0x53ab) target = number;
+            if (value.id === 0x53ac) position = number;
+            field = value.data + value.size;
+          }
+          if (target === 0x1c53bb6b && position !== undefined && Number.isSafeInteger(segment.data + position)) {
+            return segment.data + position;
+          }
+        }
+        seek = entry.data + entry.size;
+      }
+      return undefined;
+    }
+    offset = child.data + child.size;
+  }
+  return undefined;
+}
+
 interface RangeStream {
   response: IncomingMessage;
   reader: AsyncIterator<Buffer>;
@@ -49,6 +116,7 @@ class MediaSource {
   private file?: Promise<FileHandle>;
   private current?: RangeStream;
   private parked?: { stream: RangeStream; timer: NodeJS.Timeout };
+  private prefetch?: { offset: number; stream: Promise<RangeStream>; timer: NodeJS.Timeout };
   private head?: Buffer;
   private headLength = 0;
   private headerChecked = false;
@@ -64,6 +132,7 @@ class MediaSource {
     this.current?.response.destroy();
     this.current = undefined;
     this.dropParked();
+    this.dropPrefetch();
     this.head = undefined;
     this.headLength = 0;
     void this.file?.then((file) => file.close()).catch(() => {});
@@ -83,15 +152,42 @@ class MediaSource {
     this.parked = { stream, timer };
   }
 
-  private async openRemote(offset: number): Promise<number> {
+  private dropPrefetch(): void {
+    if (!this.prefetch) return;
+    clearTimeout(this.prefetch.timer);
+    void this.prefetch.stream.then((stream) => stream.response.destroy(), () => {});
+    this.prefetch = undefined;
+  }
+
+  /** Requests the Matroska Cues while mpv is still reading the header. */
+  private startPrefetch(): void {
+    if (!/\.(mkv|webm)$/i.test(this.filename) || !this.head || this.size === undefined) return;
+    const offset = matroskaCuesOffset(this.head.subarray(0, this.headLength));
+    if (offset === undefined || offset < this.headLength || offset >= this.size) return;
+    const stream = this.openStream(offset, "prefetch ");
+    void stream.catch(() => {});
+    const timer = setTimeout(() => { if (this.prefetch?.stream === stream) this.dropPrefetch(); }, PARKED_STREAM_MS);
+    timer.unref();
+    this.prefetch = { offset, stream, timer };
+  }
+
+  private retireCurrent(nextOffset: number): void {
     const previous = this.current;
     this.current = undefined;
-    if (previous) {
-      // Park the stream that continues the cached head instead of discarding it.
-      if (this.headLength && previous.position === this.headLength && previous.position !== offset &&
-          previous.position < previous.end) this.park(previous);
-      else previous.response.destroy();
-    }
+    if (!previous) return;
+    // Park the stream that continues the cached head instead of discarding it.
+    if (this.headLength && previous.position === this.headLength && previous.position !== nextOffset &&
+        previous.position < previous.end) this.park(previous);
+    else previous.response.destroy();
+  }
+
+  private async openRemote(offset: number): Promise<number> {
+    this.retireCurrent(offset);
+    this.current = await this.openStream(offset);
+    return this.size!;
+  }
+
+  private async openStream(offset: number, kind = ""): Promise<RangeStream> {
     const opened = performance.now();
     const response = await openRange(this.url, offset, this.abort.signal);
     const openMs = performance.now() - opened;
@@ -99,7 +195,7 @@ class MediaSource {
     this.stats.rangeOpenMs += openMs;
     if (isPlaybackTraceEnabled()) {
       const at = this.size ? ` (${(offset / this.size * 100).toFixed(1)}% of file)` : "";
-      tracePlayback(`broker range #${this.stats.rangeOpens} from byte ${offset}${at}: headers in ${Math.round(openMs)}ms after ${this.stats.reads} reads`);
+      tracePlayback(`broker ${kind}range #${this.stats.rangeOpens} from byte ${offset}${at}: headers in ${Math.round(openMs)}ms after ${this.stats.reads} reads`);
     }
     // Cancellation can arrive before the first async-iterator read.
     response.on("error", () => {});
@@ -116,14 +212,13 @@ class MediaSource {
       throw new Error("Playback proxy returned an invalid media range");
     }
     this.size = size;
-    this.current = {
+    return {
       response,
       reader: response[Symbol.asyncIterator]() as AsyncIterator<Buffer>,
       tail: Buffer.alloc(0),
       position: offset,
       end,
     };
-    return size;
   }
 
   async read(offset: number, length: number): Promise<number | Buffer> {
@@ -183,6 +278,7 @@ class MediaSource {
       throw this.rejected;
     }
     this.headerChecked = true;
+    this.startPrefetch();
   }
 
   private async readStream(offset: number, length: number): Promise<Buffer> {
@@ -196,6 +292,18 @@ class MediaSource {
       this.current = stream;
       reused = true;
       tracePlayback(`broker resumed the parked range at byte ${offset} without a new request`);
+    }
+    if (!reused && this.prefetch?.offset === offset) {
+      const { stream, timer } = this.prefetch;
+      clearTimeout(timer);
+      this.prefetch = undefined;
+      try {
+        const prefetched = await stream;
+        this.retireCurrent(offset);
+        this.current = prefetched;
+        reused = true;
+        tracePlayback(`broker used the prefetched Matroska index range at byte ${offset}`);
+      } catch { /* Open the range normally below. */ }
     }
     if (!reused) await this.openRemote(offset);
     let stream = this.current!;

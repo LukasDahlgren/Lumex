@@ -69,6 +69,7 @@ const api: LumexBridge = {
   searchPosters: (query: string, year?: string) =>
     ipcRenderer.invoke("lumex:searchPosters", query, year),
   getMovieDescription: (title, year, poster) => ipcRenderer.invoke("lumex:getMovieDescription", title, year, poster),
+  getImdbRating: (titleId) => ipcRenderer.invoke("lumex:getImdbRating", titleId),
   getSpace: (refresh?: boolean) => ipcRenderer.invoke("lumex:getSpace", Boolean(refresh)),
   getJobs: () => ipcRenderer.invoke("lumex:getJobs"),
   getDriveActivity: () => ipcRenderer.invoke("lumex:getDriveActivity"),

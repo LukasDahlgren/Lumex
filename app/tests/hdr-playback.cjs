@@ -100,7 +100,7 @@ test("HDR playback decisions", async (t) => {
   });
 });
 
-test("Drive playback checks HDR before starting a stream or player and respects cancellation", async () => {
+test("Drive playback checks HDR before opening a movie stream or player and respects cancellation", async () => {
   const handlers = new Map();
   const events = [];
   let allowPlayback = false;
@@ -136,7 +136,11 @@ test("Drive playback checks HDR before starting a stream or player and respects 
     "./store": { getLibrarySnapshot: () => ({ files: [item] }), getLocalLibraryEntry: () => null, upsertLibraryItem: () => item, getOverride: () => null },
     "./rclone": {
       verifyRemoteFile: async () => ({ status: "ok", info: item }),
-      ensureStreamServer: async () => { events.push("stream"); return { ok: true, url: "http://fixture/movie" }; },
+      // The server may start during the prompts; a movie URL is only requested after confirmation.
+      ensureStreamServer: async (relPath) => {
+        events.push(relPath ? "stream" : "server");
+        return { ok: true, ...(relPath ? { url: "http://fixture/movie" } : {}) };
+      },
     },
     "./media": {
       buildLibraryFilePayload: () => ({ file }),
@@ -149,7 +153,7 @@ test("Drive playback checks HDR before starting a stream or player and respects 
     "./hdr": { prepareHdrPlayback: async (name, meta) => {
       events.push("hdr"); assert.equal(name, item.Name); assert.equal(meta.hdr, "HDR10"); return allowPlayback;
     } },
-    "./player": { launchPlayer: async (_url, _path, title, onLoaded, start) => {
+    "./player": { prestartWindowsPlayer: () => events.push("prestart"), discardPrestartedPlayer: () => events.push("discard"), launchPlayer: async (_url, _path, title, onLoaded, start) => {
       assert.equal(title, "Film");
       onPlayerLoaded = onLoaded;
       startPosition = start;
@@ -166,21 +170,21 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   instance.exports.registerIpcHandlers(() => playbackWindow, () => {});
   const play = handlers.get("lumex:playMovie");
   assert.equal((await play({ sender: { send: () => {} } }, item.Path)).cancelled, true);
-  assert.deepEqual(events, ["hdr"]);
+  assert.deepEqual(events, ["prestart", "server", "hdr", "discard"]);
   assert.equal(onPlayerLoaded, undefined);
   events.length = 0; allowPlayback = true;
   assert.equal((await play({ sender: { send: () => {} } }, item.Path)).ok, true);
-  assert.deepEqual(events, ["hdr", "stream", "header", "player"]);
+  assert.deepEqual(events, ["prestart", "server", "hdr", "stream", "header", "player"]);
   events.length = 0; safeMedia = false;
   const blocked = await play({ sender: { send: () => {} } }, item.Path);
   assert.equal(blocked.ok, false);
   assert.match(blocked.error, /File blocked/);
-  assert.deepEqual(events, ["hdr", "stream", "header"], "invalid files never reach the player");
+  assert.deepEqual(events, ["prestart", "server", "hdr", "stream", "header", "discard"], "invalid files never reach the player");
   assert.equal(onPlayerLoaded, undefined, "Lumex stays open when mpv loads");
   events.length = 0; safeMedia = true;
   progress = { positionSec: 120, durationSec: 1000, watched: true };
   assert.equal((await play({ sender: { send: () => {} } }, item.Path)).ok, true);
-  assert.deepEqual(events, ["resume", "hdr", "stream", "header", "player"]);
+  assert.deepEqual(events, ["prestart", "server", "resume", "hdr", "stream", "header", "player"]);
   assert.equal(startPosition, 120);
 });
 

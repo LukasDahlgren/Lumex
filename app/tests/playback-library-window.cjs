@@ -26,7 +26,7 @@ function fixture(platform, initiallyVisible = true) {
       moveTop: () => { movedTop++; },
     },
     tray_1: { refreshTrayMenu() {} }, rclone_1: { getStreamPort: () => 0 },
-    player_1: { restoreActivePlayerWindows() { activatedPlayer++; }, prewarmNativePlayer() {} },
+    player_1: { restoreActivePlayerWindows() { activatedPlayer++; }, prewarmNativePlayer() {}, prewarmWindowsPlayer() {} },
   };
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf('function showMainWindow()'), source.indexOf('function toggleMainWindow()')), context);

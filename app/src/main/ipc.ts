@@ -2,6 +2,7 @@ import { assertMediaSource, assertVideoFilename } from "./media-safety";
 import { markPlaybackRequested, tracePlayback } from "./playback-trace";
 import { traceDrivePlayConfirmed } from "./drive-request-trace";
 import { showHdrPrompt } from "./hdr-prompt";
+import { getImdbRating } from "./imdb-ratings";
 import {
   getDlnaSettings,
   getDlnaState,
@@ -91,7 +92,7 @@ import {
   searchPosters,
   getMovieDescription,
 } from "./media";
-import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback } from "./player";
+import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback, prestartWindowsPlayer, discardPrestartedPlayer } from "./player";
 import { getResumePosition } from "./resume-position";
 import { usesNativeMacPlayer } from "./native-mac-player";
 import { nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
@@ -511,6 +512,7 @@ export function registerIpcHandlers(
     const posterUrl = typeof poster === "string" && poster.length <= 2048 ? poster : undefined;
     return getMovieDescription(title.trim(), releaseYear, posterUrl);
   });
+  handleTrusted("lumex:getImdbRating", (_event, titleId: unknown) => getImdbRating(titleId));
 
   handleTrusted(
     "lumex:searchPosters",
@@ -556,10 +558,18 @@ export function registerIpcHandlers(
   handleTrusted("lumex:getActivePlayback", () => getActivePlayback());
   handleTrusted("lumex:controlPlayback", (_event, id: string, action: "toggle-pause" | "stop" | "seek" | "focus", positionSec?: number) => controlPlayback(id, action, positionSec));
 
-  handleTrusted("lumex:playMovie", async (_event, relPath: string): Promise<PlayResponse> => {
-    const started = performance.now();
+  handleTrusted("lumex:playMovie", async (event, relPath: string): Promise<PlayResponse> => {
     markPlaybackRequested();
     tracePlayback("Play requested");
+    // On Windows, start a hidden player now so its start-up overlaps the prompts and stream preparation.
+    prestartWindowsPlayer();
+    const result = await playMovie(event, relPath);
+    if (!result.ok) discardPrestartedPlayer();
+    return result;
+  });
+
+  const playMovie = async (_event: Electron.IpcMainInvokeEvent, relPath: string): Promise<PlayResponse> => {
+    const started = performance.now();
     let lastStage = started;
     const timing = (stage: string) => {
       const now = performance.now();
@@ -652,6 +662,9 @@ export function registerIpcHandlers(
 
       const { file } = buildLibraryFilePayload(updatedItem);
       const { title } = resolveDisplay(cleanPath, file.name);
+      // Start the local stream server while any resume or HDR prompt is open. No movie is registered
+      // or read until playback is confirmed, and the idle watchdog stops the server after a cancel.
+      void ensureStreamServer("", 60);
       const start = await choosePlaybackStart(getMainWindow(), cleanPath, title);
       if (start === null) { return { ok: false, cancelled: true }; }
       const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), "hdr-capable");
@@ -706,7 +719,7 @@ export function registerIpcHandlers(
     } catch (err) {
       return { ok: false, error: errorMessage(err) };
     }
-  });
+  };
 
   handleTrusted(
     "lumex:ensureStream",
@@ -1333,7 +1346,7 @@ export function registerIpcHandlers(
           return Object.keys(next).length > 0 ? next : null;
         });
 
-        const { posterKey, poster, posterPending } = resolveMoviePoster(
+        const moviePoster = resolveMoviePoster(
           targetPath,
           targetName,
           true,
@@ -1345,9 +1358,7 @@ export function registerIpcHandlers(
           name: targetName,
           ...(targetLocalPath ? { localPath: targetLocalPath } : {}),
           override: finalOverride,
-          posterKey,
-          poster,
-          posterPending,
+          ...moviePoster,
         };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };

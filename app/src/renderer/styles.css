@@ -2046,6 +2046,15 @@ header {
   padding-bottom: 24px;
 }
 
+.movie-page-overview {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.movie-page-about { flex-grow: 1; }
+.movie-page-attribution { margin: 18px 0 0; color: var(--text-2); font-size: 11px; }
+
 .movie-page-hero {
   position: relative;
   isolation: isolate;
@@ -2189,6 +2198,13 @@ header {
   margin: 11px 0 0;
   font-weight: 550;
 }
+.movie-page-format-logo {
+  display: inline-block;
+  width: auto;
+  height: 13px;
+  vertical-align: middle;
+  filter: invert(1);
+}
 .movie-page-starring { margin: 11px 0 0; max-width: 510px; overflow-wrap: anywhere; }
 
 @media (min-width: 1120px) {
@@ -2234,12 +2250,12 @@ header {
   padding-inline: var(--movie-page-gutter);
 }
 
-.movie-page-file-details {
+.movie-page-detail-section {
   padding: 22px var(--movie-page-gutter) 26px;
   border-top: 1px solid var(--border);
   background: var(--surface);
 }
-.movie-page-file-heading {
+.movie-page-detail-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2247,25 +2263,25 @@ header {
   gap: 10px;
   margin-bottom: 20px;
 }
-.movie-page-file-heading h2 {
+.movie-page-detail-heading h2 {
   margin: 0;
   font-size: 16px;
   scroll-margin-top: 48px;
 }
-.movie-page-file-grid {
+.movie-page-detail-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
   gap: 24px;
 }
-.movie-page-file-grid h3 { margin: 0 0 10px; font-size: 14px; }
-.movie-page-file-grid dl {
+.movie-page-detail-grid h3 { margin: 0 0 10px; font-size: 14px; }
+.movie-page-detail-grid dl {
   display: grid;
   gap: 10px;
   margin: 0;
   font-size: 12px;
 }
-.movie-page-file-grid dt { font-weight: 600; }
-.movie-page-file-grid dd {
+.movie-page-detail-grid dt { font-weight: 600; }
+.movie-page-detail-grid dd {
   margin: 2px 0 0;
   color: var(--text-2);
   overflow-wrap: anywhere;

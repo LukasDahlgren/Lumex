@@ -255,6 +255,7 @@ async function httpGetJson(
 interface ScoredPosterCandidate {
   posterUrl: string;
   title: string;
+  originalTitle?: string;
   year: string;
   source: string;
   score: number;
@@ -333,6 +334,10 @@ function moviePosterIdentity(value: string | null | undefined): string {
   return "";
 }
 
+function movieDescriptionKey(title: string, year: string, posterIdentity: string): string {
+  return JSON.stringify([title, year, posterIdentity]);
+}
+
 /** The top backdrops: textless first, then by community votes, falling back to the default one. */
 function tmdbBackdropUrls(movie: Record<string, unknown>): string[] {
   const valid = (value: unknown): value is string => typeof value === "string" && /^\/[\w.-]+$/.test(value);
@@ -384,7 +389,7 @@ async function lookupMovieDescription(
   }
 
   const movie = await getTmdbJson(`movie/${match.id}`, {
-    append_to_response: "credits,images",
+    append_to_response: "credits,images,release_dates",
     // Textless art first suits the hero; English art fills the remaining slots.
     include_image_language: "null,en",
   });
@@ -392,16 +397,35 @@ async function lookupMovieDescription(
     .map((entry) => entry.name)
     .filter((name): name is string => typeof name === "string" && Boolean(name));
   const backdropUrls = tmdbBackdropUrls(movie);
-  return {
+  const credits = movie.credits as { cast?: unknown; crew?: unknown } | undefined;
+  const crew = tmdbRecords(credits?.crew);
+  const releases = tmdbRecords((movie.release_dates as { results?: unknown } | undefined)?.results);
+  const swedishReleases = tmdbRecords(releases.find((entry) => entry.iso_3166_1 === "SE")?.release_dates);
+  const certified = swedishReleases.filter((entry) => typeof entry.certification === "string" && entry.certification.trim());
+  const swedishCertification = certified.find((entry) => entry.type === 3)?.certification
+    ?? certified.find((entry) => entry.type === 2)?.certification ?? certified[0]?.certification;
+  return sanitizeDescription({
     source: "TMDB",
+    originalTitle: [movie.original_title, match.original_title]
+      .find((value) => typeof value === "string" && value.trim()),
     backdropUrl: backdropUrls[0] || "",
     backdropUrls,
     overview: typeof movie.overview === "string" ? movie.overview : "",
     year: typeof movie.release_date === "string" ? movie.release_date.slice(0, 4) : "",
     runtime: typeof movie.runtime === "number" && movie.runtime > 0 ? movie.runtime * 60 : 0,
     genres: names(movie.genres),
-    cast: names((movie.credits as { cast?: unknown } | undefined)?.cast).slice(0, 5),
-  };
+    cast: names(credits?.cast),
+    imdbId: movie.imdb_id || null,
+    details: {
+      directors: names(crew.filter((entry) => entry.job === "Director")),
+      writers: names(crew.filter((entry) => ["Writer", "Screenplay", "Story", "Teleplay"].includes(String(entry.job)))),
+      roles: tmdbRecords(credits?.cast).map(({ name, character }) => ({ name, character })),
+      releaseDate: movie.release_date,
+      swedishCertification,
+      studios: names(movie.production_companies),
+      originalLanguage: movie.original_language,
+    },
+  });
 }
 
 const movieDescriptions = new Map<string, { expires: number; result: Promise<MovieDescription | null> }>();
@@ -430,6 +454,7 @@ function imdbDescription(match: ScoredPosterCandidate | undefined): MovieDescrip
     runtime: 0,
     genres: [],
     cast: match.cast || [],
+    imdbId: match.imdbId,
     imdbUrl: `https://www.imdb.com/title/${match.imdbId}/`,
   };
 }
@@ -437,7 +462,7 @@ function imdbDescription(match: ScoredPosterCandidate | undefined): MovieDescrip
 export async function getMovieDescription(title: string, year: string, posterUrl?: string): Promise<MovieDescription | null> {
   const poster = getPosterEntry(makePosterKey(title, year));
   const posterIdentity = moviePosterIdentity(posterUrl || poster?.posterUrl || poster?.url);
-  const key = JSON.stringify([title, year, posterIdentity]);
+  const key = movieDescriptionKey(title, year, posterIdentity);
   const cached = movieDescriptions.get(key);
   if (cached && cached.expires > Date.now()) return cached.result;
   if (movieDescriptions.size >= 128 && !cached) {
@@ -449,22 +474,28 @@ export async function getMovieDescription(title: string, year: string, posterUrl
   const fetchTmdb = async (): Promise<MovieDescription | null> => {
     // Disk first, then Railway (which also serves devices without a TMDB key), then TMDB.
     const local = readCachedDescription(key);
-    if (local) return local;
+    if (local?.originalTitle && ((local.details && local.imdbId !== undefined) || !TMDB_API_KEY)) return local;
     const shared = sanitizeDescription(await lookupCloudDescription(key));
-    if (shared) {
+    if (shared && ((shared.originalTitle && shared.details && shared.imdbId !== undefined)
+      || (!TMDB_API_KEY && (shared.originalTitle || !local)))) {
       writeCachedDescription(key, shared);
       return shared;
     }
-    if (!TMDB_API_KEY) return null;
+    if (!TMDB_API_KEY) return local || shared;
     const description = await lookupMovieDescription(title, year, posterIdentity, findImdbMatch).catch(() => null);
     if (description) {
       writeCachedDescription(key, description);
       void saveCloudDescription(key, description);
     }
-    return description;
+    return description || local || shared;
   };
   const tmdb = fetchTmdb().catch(() => null);
-  const result = tmdb.then(async (description) => description || imdbDescription(await findImdbMatch())).catch(() => {
+  const result = tmdb.then(async (description) => {
+    if (!description) return imdbDescription(await findImdbMatch());
+    if (description.imdbId !== undefined) return description;
+    const match = await findImdbMatch().catch(() => undefined);
+    return match?.imdbId ? { ...description, imdbId: match.imdbId } : description;
+  }).catch(() => {
     if (movieDescriptions.get(key)?.result === result) movieDescriptions.delete(key);
     return null;
   });
@@ -496,11 +527,13 @@ async function searchTmdbPosters(
       const pp = typeof item.poster_path === "string" ? item.poster_path : "";
       if (!pp) continue;
       const candTitle = String(item.title ?? item.original_title ?? "").trim();
+      const originalTitle = typeof item.original_title === "string" ? item.original_title.trim() : "";
       const rel = String(item.release_date ?? "");
       const candYear = rel.length >= 4 && /^\d{4}$/.test(rel.slice(0, 4)) ? rel.slice(0, 4) : "";
       out.push({
         posterUrl: `https://image.tmdb.org/t/p/w342${pp}`,
         title: candTitle,
+        originalTitle,
         year: candYear,
         source: "TMDB",
         score: scorePosterCandidate(title, year, candTitle, candYear, "movie") + 10,
@@ -658,7 +691,7 @@ export async function searchPosters(
     deduped.push({
       posterUrl: u,
       url: u,
-      title: item.title,
+      title: item.originalTitle || item.title,
       year: item.year,
       source: item.source,
     });
@@ -747,6 +780,7 @@ export interface ResolveMoviePosterResult {
   posterKey: string;
   poster: string | null;
   posterPending: boolean;
+  originalTitle?: string;
 }
 
 export function resolveMoviePoster(
@@ -756,19 +790,13 @@ export function resolveMoviePoster(
 ): ResolveMoviePosterResult {
   const { title, year, poster: ovPoster } = resolveDisplay(relPath, name);
   const posterKey = makePosterKey(title, year);
-  if (ovPoster) {
-    return { posterKey, poster: ovPoster, posterPending: false };
-  }
-  if (!isVideo) {
-    return { posterKey, poster: null, posterPending: false };
-  }
   const cached = getPosterEntry(posterKey);
-  const cachedUrl = cached?.posterUrl || cached?.url || null;
-  if (cachedUrl) {
-    return { posterKey, poster: cachedUrl, posterPending: false };
-  }
-  const posterPending = schedulePoster(posterKey, title, year);
-  return { posterKey, poster: null, posterPending };
+  const poster = ovPoster || (isVideo ? cached?.posterUrl || cached?.url : null) || null;
+  const posterPending = isVideo && !poster && schedulePoster(posterKey, title, year);
+  const originalTitle = isVideo
+    ? readCachedDescription(movieDescriptionKey(title, year, moviePosterIdentity(poster)))?.originalTitle
+    : undefined;
+  return { posterKey, poster, posterPending, originalTitle };
 }
 
 export function getPendingPosterCount(): number {
@@ -1329,7 +1357,7 @@ export function buildLibraryFilePayload(
   const override = getOverride(relPath);
   const archived = Boolean(override?.archived);
   const probing = isProbeInflight(cacheKey);
-  const { posterKey, poster, posterPending } = resolveMoviePoster(relPath, name, isVideo);
+  const moviePoster = resolveMoviePoster(relPath, name, isVideo);
 
   return {
     file: {
@@ -1343,14 +1371,12 @@ export function buildLibraryFilePayload(
       override,
       archived,
       probing,
-      posterKey,
-      poster,
-      posterPending,
+      ...moviePoster,
       source: extras?.source ?? "drive",
       ...(extras?.localPath ? { localPath: extras.localPath } : {}),
       ...(extras?.missingOnDisk ? { missingOnDisk: true } : {}),
     },
-    posterPending,
+    posterPending: moviePoster.posterPending,
   };
 }
 

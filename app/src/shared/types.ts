@@ -90,6 +90,7 @@ export interface PosterCacheEntry {
 
 export interface MovieDescription {
   source: "TMDB" | "IMDb";
+  originalTitle?: string;
   /** The first entry of backdropUrls, kept for callers that show one image. */
   backdropUrl: string;
   /** Up to five TMDB backdrops, best first. */
@@ -99,7 +100,19 @@ export interface MovieDescription {
   runtime: number;
   genres: string[];
   cast: string[];
+  details?: MovieEditorialDetails;
+  imdbId?: string | null;
   imdbUrl?: string;
+}
+
+export interface MovieEditorialDetails {
+  directors: string[];
+  writers: string[];
+  roles: { name: string; character: string }[];
+  releaseDate: string;
+  swedishCertification: string;
+  studios: string[];
+  originalLanguage: string;
 }
 
 export interface PosterSearchResult {
@@ -170,6 +183,7 @@ export interface LibraryFilePayload {
   posterKey: string;
   poster: string | null;
   posterPending: boolean;
+  originalTitle?: string;
   source?: LibrarySource;
   localPath?: string;
   missingOnDisk?: boolean;
@@ -372,6 +386,7 @@ export interface RenameResponse {
   posterKey?: string;
   poster?: string | null;
   posterPending?: boolean;
+  originalTitle?: string;
   error?: string;
 }
 
@@ -560,6 +575,7 @@ export interface LumexBridge {
   getPosters: () => Promise<PostersResponse>;
   searchPosters: (query: string, year?: string) => Promise<{ results: PosterSearchResult[]; error?: string }>;
   getMovieDescription: (title: string, year: string, posterUrl?: string) => Promise<MovieDescription | null>;
+  getImdbRating: (titleId: string) => Promise<number | null>;
   getSpace: (refresh?: boolean) => Promise<SpaceInfo>;
   getJobs: () => Promise<Record<string, TransferJob>>;
   getDriveActivity: () => Promise<DriveActivity>;

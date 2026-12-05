@@ -345,7 +345,7 @@ function trackPlayback(
     playerOverlay.attachNativeSession(player.proc, { relPath, title, quitApp: () => quitApp() });
   }
   return new Promise((resolve, reject) => {
-    const timeoutMs = player.proc instanceof NativePlayerSession || mode === "cold" ? 5000 : 750;
+    const timeoutMs = player.proc instanceof NativePlayerSession || mode !== "reused" ? 5000 : 750;
     const timer = setTimeout(() => reject(new Error("mpv observer timed out")), timeoutMs);
     timer.unref();
     const callbacks = {
@@ -416,6 +416,129 @@ function trackPlayback(
   });
 }
 
+interface PlayerLaunchOptions {
+  mpvBin: string;
+  native: boolean;
+  windows: boolean;
+  windowsNative: ReturnType<typeof nativeWindowsPlayer>;
+  supportsIpc: boolean;
+  url: string;
+  title?: string;
+  start: number;
+  hidden?: boolean;
+}
+
+function buildPlayerLaunch({ mpvBin, native, windows, windowsNative, supportsIpc, url, title, start, hidden }: PlayerLaunchOptions) {
+  const appDir = path.resolve(__dirname, "../..");
+  // mpv opens this file itself, so packaged launches must use the unpacked path.
+  const assetRoot = path.basename(appDir) === "app.asar" ? `${appDir}.unpacked` : appDir;
+  const controls = path.join(assetRoot, "assets", "lumex-controls.lua");
+  const hasControls = !native && !windowsNative && supportsIpc && fs.existsSync(controls);
+  const gpuOverlay = usesGpuPlayerOverlay();
+  const overlayOptArgs = gpuOverlay ? ["--script-opts-append=lumex_overlay=1"] : [];
+  const windowArgs = windows
+    ? ["--title-bar=no", "--window-dragging=yes"]
+    : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [];
+  const controlsArgs = hasControls
+    ? ["--osc=no", "--osd-bar=no", ...overlayOptArgs, ...(windows ? [] : [`--script=${controls}`]), ...windowArgs]
+    : [];
+  const titleArgs = [
+    ...(title ? [`--force-media-title=${title}`] : []),
+    ...(windowsNative ? [] : ["--title=${?media-title:${media-title}}${!media-title:Lumex}"]),
+  ];
+  // Never expose loopback stream bearer tokens in external mpv process argv; send via IPC once ready.
+  const loadViaIpc = !native && supportsIpc &&
+    (windows || (isLoopbackHttpUrl(url) && /\/stream\/[A-Za-z0-9_-]+/.test(url)));
+  const volume = readPlaybackVolume();
+  const volumeArgs = volume === undefined ? [] : [`--volume=${volume}`];
+  // The native Windows player stays hidden until Lumex sends lumex-native-show.
+  const hiddenArgs = hidden && windowsNative ? ["--lumex-start-hidden=yes"] : [];
+  const bufferArgs = [
+    "--cache=yes", "--cache-on-disk=no", "--cache-secs=50", "--demuxer-readahead-secs=50",
+    // mpv limits rewind by bytes. 192 MiB holds about 30 seconds at 54 Mbps.
+    "--demuxer-max-bytes=512MiB", "--demuxer-max-back-bytes=192MiB", "--demuxer-donate-buffer=no",
+  ];
+  const args = supportsIpc
+    ? [...MPV_SAFETY_ARGS, "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, "--idle=yes", ...(windowsNative ? [] : ["--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%"]), ...controlsArgs, ...titleArgs, ...hiddenArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
+    : [url];
+  return {
+    args,
+    assetDir: path.join(assetRoot, "assets"),
+    windowsControls: windows && hasControls ? controls : "",
+    loadViaIpc,
+  };
+}
+
+// A hidden Windows player, so a movie does not wait for the sandboxed player to start. One is
+// kept ready in the background between movies; otherwise Play starts one while the resume/HDR
+// prompt is open and closes it after this delay if it goes unused.
+const PRESTARTED_PLAYER_MS = 120_000;
+let prestartedPlayer: { player: Player; timer?: NodeJS.Timeout; keepWarm: boolean } | null = null;
+
+/** Keep an idle hidden Windows player ready in the background (about 55 MiB). */
+export function prewarmWindowsPlayer(): void {
+  if (prestartedPlayer && isAlive(prestartedPlayer.player)) {
+    clearTimeout(prestartedPlayer.timer);
+    prestartedPlayer.timer = undefined;
+    prestartedPlayer.keepWarm = true;
+    return;
+  }
+  startHiddenWindowsPlayer(true);
+}
+
+/** Start a hidden Windows player for a Play that may still be cancelled. */
+export function prestartWindowsPlayer(): void {
+  startHiddenWindowsPlayer(false);
+}
+
+function startHiddenWindowsPlayer(keepWarm: boolean): void {
+  if (!usesWindowsPlayerSandbox()) return;
+  if (prestartedPlayer && isAlive(prestartedPlayer.player)) return;
+  discardPrestartedPlayer(true);
+  // A running player is reused instead.
+  if ([...activePlayers].some(isAlive) || activeLaunches > 0) return;
+  const windowsNative = nativeWindowsPlayer();
+  if (!windowsNative || !fs.existsSync(windowsNative.executable) || !fs.existsSync(windowsNative.library)) return;
+  try {
+    const launch = buildPlayerLaunch({
+      mpvBin: windowsNative.executable, native: false, windows: true, windowsNative,
+      supportsIpc: true, url: "", start: 0, hidden: true,
+    });
+    const player = createPlayer(windowsNative.executable, launch.args, true, "", launch.assetDir, launch.windowsControls, undefined, windowsNative.library);
+    const timer = keepWarm ? undefined
+      : setTimeout(() => { if (prestartedPlayer?.player === player) discardPrestartedPlayer(true); }, PRESTARTED_PLAYER_MS);
+    timer?.unref();
+    prestartedPlayer = { player, timer, keepWarm };
+    player.proc.once("exit", () => {
+      if (prestartedPlayer?.player !== player) return;
+      clearTimeout(prestartedPlayer.timer);
+      prestartedPlayer = null;
+    });
+    tracePlayback(keepWarm ? "background hidden windows player started" : "hidden windows player started");
+  } catch (error) {
+    diagnosticLog("app", `[playback] ${new Date().toISOString()} hidden player start failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** Close a hidden player started for a play that was cancelled or failed; a background one stays ready. */
+export function discardPrestartedPlayer(includeBackground = false): void {
+  if (!prestartedPlayer || (prestartedPlayer.keepWarm && !includeBackground)) return;
+  const { player, timer } = prestartedPlayer;
+  prestartedPlayer = null;
+  clearTimeout(timer);
+  discardPlayer(player);
+}
+
+function takePrestartedPlayer(mpvBin: string): Player | null {
+  if (!prestartedPlayer) return null;
+  const { player, timer } = prestartedPlayer;
+  prestartedPlayer = null;
+  clearTimeout(timer);
+  if (isAlive(player) && player.bin === mpvBin && player.windows) return player;
+  discardPlayer(player);
+  return null;
+}
+
 let launchQueue: Promise<unknown> = Promise.resolve();
 export function launchPlayer(...args: Parameters<typeof launchPlayerInternal>): Promise<LaunchPlayerResult> {
   const result = launchQueue.then(() => launchPlayerInternal(...args));
@@ -464,6 +587,30 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       }
     }
     const current = [...activePlayers].find(isAlive);
+    const prestarted = windows ? takePrestartedPlayer(mpvBin) : null;
+    if (prestarted && current) discardPlayer(prestarted);
+    else if (prestarted) {
+      prestarted.windows!.broker.validate(url);
+      activePlayers.add(prestarted);
+      try {
+        await prestarted.windows!.ready;
+        tracePlayback(`hidden windows player ready after ${Math.round(performance.now() - started)}ms`);
+        await trackPlayback(prestarted, relPath, title, start, started, "prestarted", notifyLoaded, networkPlayback);
+        await sendPlayerCommand(prestarted, ["set_property", "options/start", String(start)]);
+        await sendPlayerCommand(prestarted, ["set_property", "options/force-media-title", title || ""]);
+        // A background player may have started before the volume last changed.
+        const volume = readPlaybackVolume();
+        if (volume !== undefined) await sendPlayerCommand(prestarted, ["set_property", "volume", volume]);
+        const source = prestarted.windows!.broker.select(url);
+        await sendPlayerCommand(prestarted, ["script-message", "lumex-native-show"]);
+        await sendPlayerCommand(prestarted, ["loadfile", source, "replace"]);
+        tracePlayback(`loadfile accepted by hidden player after ${Math.round(performance.now() - started)}ms`);
+        return { ok: true, pid: playerPid(prestarted) };
+      } catch (error) {
+        diagnosticLog("app", `[playback] ${new Date().toISOString()} hidden player could not load: ${error instanceof Error ? error.message : String(error)}`);
+        discardPlayer(prestarted);
+      }
+    }
     if (current && supportsIpc && current.bin === mpvBin &&
         (current.windows || canReuseSandboxScope(current.sandboxScope, nextScope))) {
       // Source rejection must reach the caller without discarding a healthy player.
@@ -486,37 +633,14 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         return { ok: true, pid: playerPid(current) };
       } catch { discardPlayer(current); }
     } else if (current) { discardPlayer(current); }
-    const appDir = path.resolve(__dirname, "../..");
-    // mpv opens this file itself, so packaged launches must use the unpacked path.
-    const assetRoot = path.basename(appDir) === "app.asar" ? `${appDir}.unpacked` : appDir;
-    const controls = path.join(assetRoot, "assets", "lumex-controls.lua");
-    const hasControls = !native && !windowsNative && supportsIpc && fs.existsSync(controls);
-    const gpuOverlay = usesGpuPlayerOverlay();
-    const overlayOptArgs = gpuOverlay ? ["--script-opts-append=lumex_overlay=1"] : [];
-    const windowArgs = windows
-      ? ["--title-bar=no", "--window-dragging=yes"]
-      : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [];
-    const controlsArgs = hasControls
-      ? ["--osc=no", "--osd-bar=no", ...overlayOptArgs, ...(windows ? [] : [`--script=${controls}`]), ...windowArgs]
-      : [];
-    const titleArgs = [
-      ...(title ? [`--force-media-title=${title}`] : []),
-      ...(windowsNative ? [] : ["--title=${?media-title:${media-title}}${!media-title:Lumex}"]),
-    ];
-    // Never expose loopback stream bearer tokens in external mpv process argv; send via IPC once ready.
-    const loadViaIpc = !native && supportsIpc &&
-      (windows || (isLoopbackHttpUrl(url) && /\/stream\/[A-Za-z0-9_-]+/.test(url)));
-    const volume = readPlaybackVolume();
-    const volumeArgs = volume === undefined ? [] : [`--volume=${volume}`];
+    const launch = buildPlayerLaunch({ mpvBin, native, windows, windowsNative, supportsIpc, url, title, start });
     const player = createPlayer(
       mpvBin,
-      supportsIpc
-        ? [...MPV_SAFETY_ARGS, "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", "--cache=yes", "--cache-on-disk=yes", "--demuxer-max-bytes=1GiB", "--demuxer-max-back-bytes=512MiB", "--demuxer-readahead-secs=120", "--idle=yes", ...(windowsNative ? [] : ["--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%"]), ...controlsArgs, ...titleArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
-        : [url],
+      launch.args,
       supportsIpc,
       url,
-      path.join(assetRoot, "assets"),
-      windows && hasControls ? controls : "",
+      launch.assetDir,
+      launch.windowsControls,
       native ? { url, title: title || relPath || "Movie", start } : undefined,
       windowsNative?.library,
     );
@@ -538,7 +662,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     } else if (supportsIpc) {
       // Cold starts must not wait for IPC; observation keeps retrying independently.
       const tracking = trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback);
-      if (loadViaIpc) {
+      if (launch.loadViaIpc) {
         void tracking
           .then(() => sendPlayerCommand(player, ["loadfile", url, "replace"]))
           .catch(() => { if (isAlive(player)) discardPlayer(player); });
@@ -642,6 +766,7 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
 }
 
 export function stopAllPlayers(): void {
+  discardPrestartedPlayer(true);
   playerOverlay.detach();
   for (const player of activePlayers) discardPlayer(player);
   if (prewarmedPlayer) {

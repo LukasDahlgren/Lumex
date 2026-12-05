@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getDescriptionCachePath } from "./config";
-import type { MovieDescription } from "../shared/types";
+import type { MovieDescription, MovieEditorialDetails } from "../shared/types";
 
 export const MAX_BACKDROPS = 5;
 const TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -10,6 +10,34 @@ const TMDB_BACKDROP_RE = /^https:\/\/image\.tmdb\.org\/t\/p\/w1280\/[\w.-]+$/;
 
 const isStrings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((entry) => typeof entry === "string");
+
+function detailText(value: unknown): string {
+  return typeof value === "string" ? value.trim().slice(0, 200) : "";
+}
+
+function detailNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map(detailText).filter(Boolean))].slice(0, 5);
+}
+
+function sanitizeEditorialDetails(value: unknown): MovieEditorialDetails | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const d = value as Record<string, unknown>;
+  const roles = (Array.isArray(d.roles) ? d.roles : [])
+    .map((role) => ({ name: detailText(role?.name), character: detailText(role?.character) }))
+    .filter((role) => role.name).slice(0, 5);
+  const releaseDate = detailText(d.releaseDate);
+  const originalLanguage = detailText(d.originalLanguage);
+  return {
+    directors: detailNames(d.directors),
+    writers: detailNames(d.writers),
+    roles,
+    releaseDate: /^\d{4}-\d{2}-\d{2}$/.test(releaseDate) && Number.isFinite(Date.parse(releaseDate)) ? releaseDate : "",
+    swedishCertification: detailText(d.swedishCertification),
+    studios: detailNames(d.studios),
+    originalLanguage: /^[a-z]{2,3}$/.test(originalLanguage) ? originalLanguage : "",
+  };
+}
 
 /**
  * Accepts only TMDB descriptions in the exact shape the renderer expects.
@@ -25,8 +53,12 @@ export function sanitizeDescription(value: unknown): MovieDescription | null {
   const backdropUrls = urls
     .filter((url): url is string => typeof url === "string" && TMDB_BACKDROP_RE.test(url))
     .slice(0, MAX_BACKDROPS);
+  const details = sanitizeEditorialDetails(d.details);
+  const originalTitle = detailText(d.originalTitle);
+  const imdbId = typeof d.imdbId === "string" && /^tt\d{7,12}$/.test(d.imdbId) ? d.imdbId : null;
   return {
     source: "TMDB",
+    ...(originalTitle ? { originalTitle } : {}),
     backdropUrl: backdropUrls[0] || "",
     backdropUrls,
     overview: d.overview,
@@ -34,6 +66,8 @@ export function sanitizeDescription(value: unknown): MovieDescription | null {
     runtime: d.runtime,
     genres: d.genres.slice(0, 20),
     cast: d.cast.slice(0, 5),
+    ...(details ? { details } : {}),
+    ...(imdbId || d.imdbId === null ? { imdbId } : {}),
   };
 }
 

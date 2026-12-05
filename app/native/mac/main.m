@@ -1888,11 +1888,14 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     check(mpv_set_option_string(self.mpv, "osd-bar", "no"), "disable native bars");
     check(mpv_set_option_string(self.mpv, "video-osd", "yes"), "enable video OSD");
     check(mpv_set_option_string(self.mpv, "input-default-bindings", "yes"), "keyboard bindings");
-    check(mpv_set_option_string(self.mpv, "demuxer-max-bytes", "1GiB"), "demuxer forward buffer");
-    check(mpv_set_option_string(self.mpv, "demuxer-max-back-bytes", "512MiB"), "demuxer back buffer");
-    check(mpv_set_option_string(self.mpv, "demuxer-readahead-secs", "120"), "demuxer readahead");
+    check(mpv_set_option_string(self.mpv, "demuxer-max-bytes", "512MiB"), "demuxer forward buffer");
+    // mpv limits rewind by bytes. 192 MiB holds about 30 seconds at 54 Mbps.
+    check(mpv_set_option_string(self.mpv, "demuxer-max-back-bytes", "192MiB"), "demuxer back buffer");
+    check(mpv_set_option_string(self.mpv, "demuxer-donate-buffer", "no"), "keep buffer limits separate");
+    check(mpv_set_option_string(self.mpv, "demuxer-readahead-secs", "50"), "demuxer readahead");
     check(mpv_set_option_string(self.mpv, "cache", "yes"), "enable buffering for local and remote media");
-    check(mpv_set_option_string(self.mpv, "cache-on-disk", "yes"), "store sliding demuxer buffer on disk");
+    check(mpv_set_option_string(self.mpv, "cache-secs", "50"), "cache readahead");
+    check(mpv_set_option_string(self.mpv, "cache-on-disk", "no"), "keep the demuxer buffer in memory");
     if (self.hosted) check(mpv_set_option_string(self.mpv, "pause", "yes"), "hold initial load");
     check(mpv_set_option_string(self.mpv, "cache-pause-initial", "yes"), "wait for initial buffer before starting");
     check(mpv_set_option_string(self.mpv, "cache-pause-wait", "3"), "initial buffer wait seconds");
