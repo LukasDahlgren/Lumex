@@ -17,6 +17,7 @@ import {
   LibraryRawItem,
   LibrarySource,
   MediaMeta,
+  MovieDescription,
   PosterCacheEntry,
   PosterSearchResult,
 } from "../shared/types";
@@ -251,6 +252,180 @@ interface ScoredPosterCandidate {
   year: string;
   source: string;
   score: number;
+  imdbId?: string;
+  cast?: string[];
+}
+
+function getTmdbJson(endpoint: string, params: Record<string, string>) {
+  const query = new URLSearchParams(params);
+  const headers: Record<string, string> = {};
+  if (TMDB_API_KEY.length > 40 && TMDB_API_KEY.includes(".")) {
+    headers.Authorization = `Bearer ${TMDB_API_KEY}`;
+  } else {
+    query.set("api_key", TMDB_API_KEY);
+  }
+  return httpGetJson(`https://api.themoviedb.org/3/${endpoint}?${query}`, headers);
+}
+
+function tmdbRecords(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter((entry) => entry && typeof entry === "object") : [];
+}
+
+function normalizeMovieTitle(title: string): string {
+  return title.normalize("NFKD").toLowerCase()
+    .replace(/\p{M}/gu, "")
+    .replace(/['’]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+function withoutMovieNumber(title: string): string {
+  // Only omit the label between a series name and its subtitle.
+  return title.replace(/ (?:episode|part|chapter) (?:[1-9]\d?|[ivx]{1,5}) (?=\S)/g, " ");
+}
+
+function bestMovieTitleMatches<T>(
+  candidates: T[],
+  title: string,
+  candidateTitles: (candidate: T) => unknown[],
+): T[] {
+  const query = normalizeMovieTitle(title);
+  if (!query) return [];
+  const withoutArticles = (name: string) => name.split(" ").filter((word) => word !== "the").join(" ");
+  const shorterQuery = withoutArticles(query);
+  const exact: T[] = [];
+  const shortened: T[] = [];
+  for (const candidate of candidates) {
+    const titles = candidateTitles(candidate)
+      .filter((name): name is string => typeof name === "string")
+      .map(normalizeMovieTitle);
+    if (titles.includes(query)) exact.push(candidate);
+    else if (shorterQuery && titles.some((name) => {
+      const shorterName = withoutArticles(name);
+      return shorterName === shorterQuery ||
+        withoutMovieNumber(shorterName) === shorterQuery ||
+        withoutMovieNumber(shorterQuery) === shorterName;
+    })) shortened.push(candidate);
+  }
+  return exact.length ? exact : shortened;
+}
+
+function moviePosterIdentity(value: string | null | undefined): string {
+  if (!value) return "";
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:") return "";
+    if (url.hostname === "image.tmdb.org") {
+      return url.pathname.match(/^\/t\/p\/[^/]+\/(\w[\w.-]*)$/)?.[1] || "";
+    }
+    if (url.hostname === "m.media-amazon.com" || url.hostname === "ia.media-imdb.com") {
+      const filename = url.pathname.match(/^\/images\/M\/(MV5B[^/.]+)(?:\._V1.*?)?\.(?:jpg|jpeg|png)$/i)?.[1];
+      return filename ? `IMDb:${filename}` : "";
+    }
+  } catch { /* Invalid artwork URLs cannot identify a title. */ }
+  return "";
+}
+
+async function lookupMovieDescription(
+  title: string,
+  year: string,
+  posterIdentity: string,
+  findImdbMatch: () => Promise<ScoredPosterCandidate | undefined>,
+): Promise<MovieDescription | null> {
+  const search = await getTmdbJson("search/movie", {
+    query: title,
+    include_adult: "false",
+    ...(year ? { year } : {}),
+  });
+  const inReleaseYear = (entry: Record<string, unknown>) =>
+    !year || String(entry.release_date || "").slice(0, 4) === year;
+  const candidates = tmdbRecords(search.results).filter((entry) =>
+    Number.isSafeInteger(entry.id) &&
+    inReleaseYear(entry)
+  );
+  const matches = bestMovieTitleMatches(candidates, title, (entry) => [entry.title, entry.original_title]);
+  let match = matches[0];
+  if (matches.length !== 1) {
+    const eligible = matches.length ? matches : candidates;
+    let confirmed = posterIdentity ? eligible.filter((entry) => entry.poster_path === `/${posterIdentity}`) : [];
+    if (confirmed.length !== 1) {
+      const imdb = await findImdbMatch();
+      if (!imdb?.imdbId) return null;
+      const found = await getTmdbJson(`find/${imdb.imdbId}`, { external_source: "imdb_id" });
+      confirmed = tmdbRecords(found.movie_results).filter((entry) =>
+        Number.isSafeInteger(entry.id) && inReleaseYear(entry) &&
+        (!matches.length || matches.some((candidate) => candidate.id === entry.id))
+      );
+    }
+    if (confirmed.length !== 1) return null;
+    match = confirmed[0];
+  }
+
+  const movie = await getTmdbJson(`movie/${match.id}`, { append_to_response: "credits" });
+  const names = (value: unknown) => tmdbRecords(value)
+    .map((entry) => entry.name)
+    .filter((name): name is string => typeof name === "string" && Boolean(name));
+  const backdrop = typeof movie.backdrop_path === "string" ? movie.backdrop_path : "";
+  return {
+    source: "TMDB",
+    backdropUrl: /^\/[\w.-]+$/.test(backdrop) ? `https://image.tmdb.org/t/p/w1280${backdrop}` : "",
+    overview: typeof movie.overview === "string" ? movie.overview : "",
+    year: typeof movie.release_date === "string" ? movie.release_date.slice(0, 4) : "",
+    runtime: typeof movie.runtime === "number" && movie.runtime > 0 ? movie.runtime * 60 : 0,
+    genres: names(movie.genres),
+    cast: names((movie.credits as { cast?: unknown } | undefined)?.cast).slice(0, 5),
+  };
+}
+
+const movieDescriptions = new Map<string, { expires: number; result: Promise<MovieDescription | null> }>();
+
+async function lookupImdbMatch(
+  title: string, year: string, posterIdentity: string,
+): Promise<ScoredPosterCandidate | undefined> {
+  const candidates = await searchImdbPosters(title, year);
+  const movies = candidates.filter((entry) => entry.imdbId && (!year || entry.year === year));
+  const matches = bestMovieTitleMatches(movies, title, (entry) => [entry.title]);
+  if (matches.length === 1) return matches[0];
+  if (!posterIdentity) return undefined;
+  const eligible = matches.length ? matches : movies;
+  const posterMatches = eligible.filter((entry) => moviePosterIdentity(entry.posterUrl) === posterIdentity);
+  return posterMatches.length === 1 ? posterMatches[0] : undefined;
+}
+
+function imdbDescription(match: ScoredPosterCandidate | undefined): MovieDescription | null {
+  if (!match?.imdbId) return null;
+  return {
+    source: "IMDb",
+    backdropUrl: "",
+    overview: "",
+    year: match.year,
+    runtime: 0,
+    genres: [],
+    cast: match.cast || [],
+    imdbUrl: `https://www.imdb.com/title/${match.imdbId}/`,
+  };
+}
+
+export async function getMovieDescription(title: string, year: string, posterUrl?: string): Promise<MovieDescription | null> {
+  const poster = getPosterEntry(makePosterKey(title, year));
+  const posterIdentity = moviePosterIdentity(posterUrl || poster?.posterUrl || poster?.url);
+  const key = JSON.stringify([title, year, posterIdentity]);
+  const cached = movieDescriptions.get(key);
+  if (cached && cached.expires > Date.now()) return cached.result;
+  if (movieDescriptions.size >= 128 && !cached) {
+    const oldest = movieDescriptions.keys().next().value;
+    if (oldest !== undefined) movieDescriptions.delete(oldest);
+  }
+  let imdbMatch: Promise<ScoredPosterCandidate | undefined> | undefined;
+  const findImdbMatch = () => imdbMatch ??= lookupImdbMatch(title, year, posterIdentity);
+  const tmdb = TMDB_API_KEY ? lookupMovieDescription(title, year, posterIdentity, findImdbMatch).catch(() => null) : Promise.resolve(null);
+  const result = tmdb.then(async (description) => description || imdbDescription(await findImdbMatch())).catch(() => {
+    if (movieDescriptions.get(key)?.result === result) movieDescriptions.delete(key);
+    return null;
+  });
+  movieDescriptions.set(key, { expires: Date.now() + 60 * 60 * 1000, result });
+  return result;
 }
 
 async function searchTmdbPosters(
@@ -260,7 +435,6 @@ async function searchTmdbPosters(
 ): Promise<ScoredPosterCandidate[]> {
   if (!TMDB_API_KEY || !title) return [];
 
-  const headers: Record<string, string> = {};
   const baseParams: Record<string, string> = {
     query: title,
     include_adult: "false",
@@ -268,15 +442,8 @@ async function searchTmdbPosters(
   if (year && /^\d+$/.test(year)) {
     baseParams.year = year;
   }
-  if (TMDB_API_KEY.length > 40 && TMDB_API_KEY.includes(".")) {
-    headers.Authorization = `Bearer ${TMDB_API_KEY}`;
-  } else {
-    baseParams.api_key = TMDB_API_KEY;
-  }
-
   const runQuery = async (params: Record<string, string>): Promise<ScoredPosterCandidate[]> => {
-    const qs = new URLSearchParams(params).toString();
-    const data = await httpGetJson(`https://api.themoviedb.org/3/search/movie?${qs}`, headers, 8000);
+    const data = await getTmdbJson("search/movie", params);
     const items = Array.isArray(data.results) ? data.results : [];
     const out: ScoredPosterCandidate[] = [];
     for (const raw of items) {
@@ -361,6 +528,8 @@ async function searchImdbPosters(
         title: candTitle,
         year: candYear,
         source: "IMDb",
+        imdbId: /^tt\d+$/.test(itemId) && qid === "movie" ? itemId : undefined,
+        cast: typeof item.s === "string" ? item.s.split(",").map((name) => name.trim()).filter(Boolean) : [],
         score: scorePosterCandidate(title, year, candTitle, candYear, qid),
       });
     }

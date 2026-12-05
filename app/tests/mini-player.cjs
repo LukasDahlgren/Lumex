@@ -19,7 +19,7 @@ function fixture() {
   get("movieList").querySelectorAll = () => [movieCard];
   const movie = { path: "Film.mkv", _parsed: { title: "Film" }, poster: "https://example.com/poster.jpg" };
   const context = vm.createContext({
-    $: get, activePlayback: [], launchingMoviePath: null,
+    $: get, activePlayback: [], launchingMoviePath: null, moviePage: null,
     window: { _renderedMovies: [movie] },
   });
   const source = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");

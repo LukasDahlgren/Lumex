@@ -353,7 +353,6 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
 function createRendererFixture(bridgeOverrides = {}) {
   const html = fs.readFileSync(path.join(appRoot, "src/renderer/index.html"), "utf8");
   const nodes = new Map();
-  const createdDialogs = [];
 
   const makeNode = (tagName = "DIV") => {
     const classes = new Set();
@@ -427,7 +426,7 @@ function createRendererFixture(bridgeOverrides = {}) {
   const context = vm.createContext({
     navigator: { userAgent: "Macintosh" },
     document: {
-      body: { ...generic, appendChild: (el) => createdDialogs.push(el) },
+      body: generic,
       visibilityState: "visible",
       addEventListener() {},
       createElement: (tag) => {
@@ -469,7 +468,7 @@ function createRendererFixture(bridgeOverrides = {}) {
         renderJobBody,
         renderTransferThumbnail,
         updateTransferRates,
-        openMovieDetails,
+        renderMovieFileDetails,
         shareMovieToTv,
         setViewMode,
         setState: (s) => {
@@ -483,7 +482,7 @@ function createRendererFixture(bridgeOverrides = {}) {
     context,
   );
 
-  return { nodes, api: context.window.testApi, createdDialogs };
+  return { nodes, api: context.window.testApi };
 }
 
 test("TV Sharing settings keep both restrictions and single-movie actions defer to saved scope", async () => {
@@ -607,7 +606,7 @@ test("renderer escapes XSS payloads and rejects unsafe poster URL schemes across
     poster: "data:text/html,<script>alert(1)</script>",
   };
 
-  const { nodes, api, createdDialogs } = createRendererFixture({
+  const { nodes, api } = createRendererFixture({
     getLibrary: async () => ({
       files: [evilMovie, validPosterMovie, dataPosterMovie],
       hasMpv: true,
@@ -681,9 +680,7 @@ test("renderer escapes XSS payloads and rejects unsafe poster URL schemes across
   api.updateTransferRates([evilJob, { ...evilJob, id: "j2" }]);
   const ratesHtml = nodes.get("transferRates").innerHTML;
 
-  // Test openMovieDetails dialog
-  api.openMovieDetails(evilMovie);
-  const detailsHtml = createdDialogs.at(-1).innerHTML;
+  const detailsHtml = api.renderMovieFileDetails(evilMovie, null, () => "");
 
   const allRendered = [
     ["grid", gridHtml],

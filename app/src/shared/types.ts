@@ -88,6 +88,17 @@ export interface PosterCacheEntry {
   ts?: number;
 }
 
+export interface MovieDescription {
+  source: "TMDB" | "IMDb";
+  backdropUrl: string;
+  overview: string;
+  year: string;
+  runtime: number;
+  genres: string[];
+  cast: string[];
+  imdbUrl?: string;
+}
+
 export interface PosterSearchResult {
   posterUrl: string;
   url?: string;
@@ -503,6 +514,7 @@ export interface LumexBridge {
   updateDlnaSettings: (patch: Partial<DlnaSettings>) => Promise<DlnaSettings>;
   respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision, label?: string) => Promise<DlnaState>;
   onPlaybackOpening: (cb: (path: string) => void) => () => void;
+  onNavigateBack: (cb: () => void) => void;
   createFolder: (name: string) => Promise<FolderResponse>;
   renameFolder: (id: string, name: string) => Promise<FolderResponse>;
   deleteFolder: (id: string) => Promise<FolderResponse>;
@@ -526,6 +538,7 @@ export interface LumexBridge {
   reprobeMovie: (relPath: string) => Promise<{ ok: boolean; probing?: boolean; cacheKey?: string; error?: string }>;
   getPosters: () => Promise<PostersResponse>;
   searchPosters: (query: string, year?: string) => Promise<{ results: PosterSearchResult[]; error?: string }>;
+  getMovieDescription: (title: string, year: string, posterUrl?: string) => Promise<MovieDescription | null>;
   getSpace: (refresh?: boolean) => Promise<SpaceInfo>;
   getJobs: () => Promise<Record<string, TransferJob>>;
   getDriveActivity: () => Promise<DriveActivity>;

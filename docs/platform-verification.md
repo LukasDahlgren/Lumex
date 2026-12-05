@@ -276,3 +276,46 @@ The preview generation and playback thumbnail checks in this entry predate their
 
 - Windows passed the app build and streaming regression suite. Live Drive verification is pending.
 - macOS pending. Upload a small movie with Clean container enabled and confirm the media badges appear automatically. Open Edit movie, trigger a manual probe, and confirm Analyzing clears even if another transfer completes while the dialog is open.
+
+## Library toolbar after format filter removal
+
+- Windows — the app build and renderer syntax check passed.
+- macOS — pending. At minimum library width, verify Sort and the view control fit on the toolbar and the sidebar still switches library views.
+
+## Sidebar branding
+
+- Windows passed the app build after moving the branding into the titlebar row. An earlier Electron fixture check confirmed the 24px icon and matching navigation text size. Verify the updated row aligns with the toolbar and can drag the native window.
+- macOS pending. Open the library and confirm the logo and name sit below the traffic lights, above the first navigation row, with room to drag the window.
+
+## Sidebar search
+
+- Windows passed the app build. Live layout and keyboard checks are pending.
+- macOS pending. At minimum window size, confirm Search fits between the branding and library buttons, accepts keyboard input after pressing /, and clears with Escape.
+
+## Movie page
+
+- Windows passed the Electron movie-page and folder UI suite, local-library and renderer IPC tests, native mpv playback checks, and streaming regressions. Inspected the backdrop layout with fixture metadata. Verified live IMDb fallback and authenticated TMDB metadata for Arrival and Dune. Live Drive playback from the page is pending.
+- Windows also loaded Dune's live backdrop in an isolated Electron window with the key set only in Windows user environment settings. The compiled main process found it without inheriting it from the launcher.
+- Windows verified the sidebar Back layout at 800 × 600 and tested returning to the same poster with a click, a simulated mouse side-button event, and the navigation IPC message. A physical mouse check is pending.
+- Windows reproduced browser history returning to the startup logo before the fix. In an isolated source app with a local fixture, the fixed build handled a simulated native Back command and browser history could no longer reopen the startup document.
+- Windows verified that sidebar Back restores the exact scroll position at the bottom of a multi-row library, and that simulated mouse Back restores an offset above the bottom.
+- Windows verified live TMDB artwork for “Star Wars Revenge of the Sith” with and without a release year. The metadata tests cover abbreviated titles, conflicting episode numbers and years, ambiguous titles, and IMDb title ID fallback.
+- Windows verified that movie metadata resolves all seven previously unmatched titles in the cached cloud library after adding article normalization and artwork-based matching. The audit used cached titles and posters without syncing Drive.
+- Windows verified the movie page at 1050 × 760 with a local media fixture and live backdrop artwork. The artwork touches the top and both edges of the main pane, the library toolbar is hidden, and the renderer tests confirm it returns on Back.
+- Windows inspected the revised movie page with a local fixture and live Sherlock Holmes artwork at 1440 × 900 and 860 × 620. Cast sits beside the summary at the wider size and below it at the narrower size. The renderer suite verified expanding and collapsing a long synopsis.
+- Windows inspected the compact metadata row with a local fixture and live Dune artwork. The renderer suite verified that the summary shows Dolby Vision while File details retains the full HDR, audio, and codec labels. The summary omits the watched badge during a rewatch.
+- Windows verified the movie page format labels render as one plain text line with dot separators. The renderer suite checked the exact text and the detailed codec labels in File details.
+- Windows verified Favorites beside Play in both states. The renderer suite checked action order, the gray outline, the selected yellow fill, and the absence of a duplicate under Manage movie.
+- Windows inspected the inline File details section at 1250 × 920 and 860 × 620 with a local fixture. Renderer tests checked the displayed fields, opening Edit movie, and jumping to the section from the library context menu.
+- Windows verified the movie page footer places Archive immediately left of Delete, and that Delete opens the existing confirmation dialog.
+- Windows verified the top-right movie options menu opens under its trigger, closes on Escape, and routes copying, folder management, and watched actions. File details now follows the backdrop directly.
+- Windows verified that Share to TV opens the setup dialog for the selected cloud movie from the main action row. The visual check also confirmed the action is absent on a local-only fixture.
+- macOS pending. At minimum window width, open a local movie from its poster with Enter. Verify Play or Resume and the management buttons remain reachable, the native player opens only after Play, and Escape from the movie page returns focus to the poster.
+- macOS pending for Back. Confirm the button sits below the traffic lights, opens the previous library view on click or mouse Back, and leaves room to drag the titlebar. Try mouse Back immediately after a cold launch to confirm the startup logo cannot reappear.
+- macOS pending for scroll restoration. Scroll to the bottom of a multi-row library, open a visible movie, then return using Back and confirm the same row stays in view.
+- macOS pending for the edge-to-edge backdrop. Open a movie with artwork and confirm the image starts at the top beside the sidebar, the native titlebar remains draggable, and Back restores the library toolbar.
+- macOS pending for the revised movie summary. Open a movie with a long synopsis at default zoom, expand and collapse it, then narrow the window and confirm cast moves below the playback controls.
+- macOS pending for the compact metadata row. Open a watched Dolby Vision movie at default zoom and confirm the summary labels are readable and File details still shows the codec and audio format.
+- macOS pending for the movie page actions. At minimum window width, open a cloud movie, toggle Favorites, and verify Play, Favorites, and Share to TV remain reachable when the row wraps. Confirm Share to TV opens the setup dialog for that movie.
+- macOS pending for inline File details. At minimum window width, open a local movie with a long path, confirm the columns wrap and Edit movie opens, then close it and verify focus returns to Edit movie.
+- macOS pending for movie options. Open the three-dot menu at minimum window width and confirm it clears the titlebar, stays aligned with its trigger, and returns focus to the trigger on Escape.

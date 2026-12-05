@@ -29,7 +29,7 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 - Use the existing system stack: `-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif`.
 - The main window defaults to 108% app zoom on Windows, using Task Manager’s navigation density as a reference. macOS defaults to 92%. App zoom applies on top of the OS display scale, and View → Actual Size restores the platform default.
 - Text subtitles use bundled Inter Regular for a clean, consistent appearance on macOS and Windows. Preserve subtitle size and brightness controls and authored ASS styling; bitmap subtitles retain their original lettering.
-- Keep typography compact: most controls and body copy are around 12–13px, metadata around 11–12px, and section headings around 14–15px. The wordmark is 17px with weight 600 and slightly tight tracking. Larger dialog headings are used selectively.
+- Keep typography compact: most controls and body copy are around 12–13px, metadata around 11–12px, and section headings around 14–15px. The sidebar wordmark shares the navigation labels’ 13px size and medium weight. Larger dialog headings are used selectively.
 - Establish hierarchy with size, weight, and the three text tones. Keep labels short and supporting explanations readable; allow long paths and messages to wrap where needed.
 - Reuse `--radius-sm` (7px), `--radius-md` (10px), and `--radius-lg` (14px). Pills are appropriate for small badges and status labels.
 - Follow neighboring component spacing. Favor compact, aligned groups with enough separation to distinguish sections.
@@ -37,17 +37,25 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 ## Layout and branding
 
 - Preserve the poster-led, multi-column library as the default view. Artwork should dominate the library; titles, format badges, and actions support browsing without overwhelming posters.
-- Navigation lives in a fixed 220px left sidebar (`--surface` `#0e0e0e`, separated from `--bg` `#000000` by a 1px `--border` divider) with a top drag region for native window controls, primary actions (`Search`, `All Movies`), a `Library` section (`Not Watched`, `Watched`, `Recently Played`, `Archived`), a `Folders` section with a `+` create trigger, and `Settings` pinned to the sidebar footer. Active sidebar rows use a subtle translucent pill (`rgba(255, 255, 255, 0.11)`).
+- Navigation lives in a fixed 220px left sidebar (`--surface` `#0e0e0e`, separated from `--bg` `#000000` by a 1px `--border` divider) with a top drag region for native window controls, a compact search field below the branding, then primary navigation (`All Movies`), a `Library` section (`Not Watched`, `Watched`, `Recently Played`, `Archived`), a `Folders` section with a `+` create trigger, and `Settings` pinned to the sidebar footer. Active sidebar rows use a subtle translucent pill (`rgba(255, 255, 255, 0.11)`).
 - The main container sits to the right of the sidebar with 20px horizontal padding, a 960px normal maximum width, and a 1440px grid maximum width. Adapt columns and control groups to available space using the existing responsive rules.
-- Keep the header compact and integrated into the black canvas, pairing the Lumex wordmark and activity meter on the left with primary actions (`TV Sharing`, `Sync`, `Add`) on the right. Reuse the current Lumex icon assets and wordmark treatment; do not substitute a new symbol or emoji.
+- Keep the header compact and integrated into the black canvas, pairing the update controls and activity meter on the left with primary actions (`TV Sharing`, `Sync`, `Add`) on the right. Place the Lumex name and 24px icon in the top sidebar titlebar row on Windows and below the traffic lights on macOS.
 - Respect platform-specific titlebar spacing, native window controls, and draggable regions. Interactive controls inside a draggable header must remain `no-drag`.
-- On Windows, align the library branding and actions with the native window controls at the top. Reserve the native caption area and let toolbar groups wrap when space is tight.
+- On Windows, align the library toolbar actions with the native window controls at the top. Reserve the native caption area and let toolbar groups wrap when space is tight.
 - On Windows, place the minimize, maximize/restore, and close buttons at the top-right of the video in windowed playback. Keep the rest of the top edge clear and use mpv's resize frame. The playback overlay uses compact spacing at narrow window widths.
 - Transfer Options include an unchecked **Clean container** checkbox. **Deep clean** selects and locks container cleaning while enabled. Original encrypted upload is the default; retain the existing compact checkbox and options-grid styling.
 - Streaming transfer cards keep the known **Source size** visible when the processed output total is unknown. Do not use the source byte count as an exact remux/re-encode upload total or percentage.
 - Prefix an estimated streaming upload ETA with `~`. Show elapsed time when the remaining upload time cannot be estimated.
 - Keep transfer information, settings, drawers, and dialogs visually subordinate to the library. Group related actions and progressively reveal detailed information.
 - Lead the Edit movie dialog with the poster and movie details. Make the poster, title, and year directly clickable to open their editors. Place the filename editor and other movie operations below the overview, and show Save changes when there is a draft.
+- Open the movie page when the user selects a library card or row. Use a static wide backdrop with a dark fade when available, and a compact poster and summary when it is missing. Put Play or Resume and Share to TV for available cloud movies in the artwork area. Place secondary actions in a three-dot menu at the top-right under the native window controls.
+- Hide the library toolbar and browsing controls on the movie page. Run the backdrop flush to the top and both sides of the main pane, with a top fade under the native window controls. Use the same horizontal inset for the movie summary and management actions.
+- Let the backdrop occupy most of the movie page’s first screen. Set a compact title, genres, expandable synopsis, and format details near the lower left. Use rounded playback actions and place cast at the lower right on wide layouts.
+- Place an icon-only Favorites button next to Play on the movie page, using the same neutral styling as Share to TV. Use a gray outline star that fills amber when selected.
+- Use a plain text row with middle dots between year, runtime, resolution, and Dolby Vision or HDR when available. Match the library poster’s muted blue 4K label. Put technical file metadata in File details and watched controls in the three-dot menu.
+- Show File details directly below the artwork in responsive Information, Video & audio, and File columns. Use the existing Edit movie dialog from the section header. Show only available metadata, including track counts when language and accessibility labels are unavailable.
+- Place Archive and Delete below File details at the right edge of the movie page. Keep Delete on the right, with Archive immediately to its left.
+- Put Back immediately to the left of the Lumex icon in the sidebar. Enable it on the movie page. Returning with Back restores the library view, its scroll position, and focus on the movie.
 
 ## Components and interaction
 
@@ -58,7 +66,7 @@ Borders are subtle white overlays: `--border` at 7.5% opacity, `--border-strong`
 - Reuse `.btn`, `.btn-icon`, existing fields, badges, panels, and modal patterns. Primary actions use the light neutral accent with dark text; secondary controls use dark surfaces and subtle borders.
 - Use the established small SVG line icons with `currentColor`, consistent stroke widths, and rounded caps where applicable. Give icon-only buttons accessible names.
 - Distinguish hover, active, selected, disabled, loading, and error states. Preserve visible keyboard focus; the standard button focus treatment is a 2px accent outline with a 2px offset.
-- Show the Watched indicator alongside the Resume timestamp when a rewatch is in progress.
+- Show the Watched indicator alongside the Resume timestamp on library cards when a rewatch is in progress.
 - Show Favorites in the Library sidebar. Use an outline star in the movie context menu and a filled amber star for favorited movies. Place the poster's star in the lower-left corner.
 - Keep transitions short and subtle. Honor reduced-motion preferences when adding animation.
 - Use color alongside text or icons to convey status. Keep progress and errors understandable, and avoid using muted text for essential actions.

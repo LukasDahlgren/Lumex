@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "fs";
 import * as net from "net";
 import * as os from "os";
@@ -9,7 +10,25 @@ export const REMOTE_NAME: string = (process.env.GMOVIE_REMOTE || "movies-crypt")
 export const DRIVE_NAME: string = (process.env.GMOVIE_DRIVE_REMOTE || "gdrive").replace(/:+$/, "");
 export const REMOTE: string = `${REMOTE_NAME}:`;
 export const DRIVE_REMOTE: string = `${DRIVE_NAME}:`;
-export const TMDB_API_KEY: string = (process.env.TMDB_API_KEY || "").trim();
+export const TMDB_API_KEY: string = readTmdbApiKey();
+
+function readTmdbApiKey(): string {
+  const inherited = process.env.TMDB_API_KEY?.trim() || "";
+  if (inherited || process.platform !== "win32") return inherited;
+  // Launchers can keep an older environment after the user updates Windows settings.
+  try {
+    const regExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
+    const output = execFileSync(regExe, ["query", "HKCU\\Environment", "/v", "TMDB_API_KEY"], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return output.match(/^\s*TMDB_API_KEY[ \t]+REG_(?:EXPAND_)?SZ[ \t]+([^\r\n]+)/im)?.[1].trim() || "";
+  } catch {
+    return "";
+  }
+}
 
 export const VIDEO_EXTS: Set<string> = new Set([
   ".mkv",

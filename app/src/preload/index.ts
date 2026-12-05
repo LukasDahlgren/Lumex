@@ -68,6 +68,7 @@ const api: LumexBridge = {
   getPosters: () => ipcRenderer.invoke("lumex:getPosters"),
   searchPosters: (query: string, year?: string) =>
     ipcRenderer.invoke("lumex:searchPosters", query, year),
+  getMovieDescription: (title, year, poster) => ipcRenderer.invoke("lumex:getMovieDescription", title, year, poster),
   getSpace: (refresh?: boolean) => ipcRenderer.invoke("lumex:getSpace", Boolean(refresh)),
   getJobs: () => ipcRenderer.invoke("lumex:getJobs"),
   getDriveActivity: () => ipcRenderer.invoke("lumex:getDriveActivity"),
@@ -77,6 +78,9 @@ const api: LumexBridge = {
     const handler = (_event: IpcRendererEvent, relPath: string) => cb(relPath);
     ipcRenderer.on("lumex:playback-opening", handler);
     return () => ipcRenderer.removeListener("lumex:playback-opening", handler);
+  },
+  onNavigateBack: (cb: () => void) => {
+    ipcRenderer.on("lumex:navigate-back", () => cb());
   },
   playMovie: (relPath: string) => ipcRenderer.invoke("lumex:playMovie", relPath),
   ensureStream: (relPath?: string) => ipcRenderer.invoke("lumex:ensureStream", relPath),

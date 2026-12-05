@@ -18,7 +18,11 @@ const movies = ["Arrival.2016.mkv", "Dune.2021.mkv", "Interstellar.2014.mkv"].ma
   path: name, name, size: 123456789, isVideo: true, source: "drive", posterPending: false, meta: { resolution: "4K", hdr: "HDR10" },
   modTime: new Date(fixtureNow - [4, 6, 1][index] * dayMs).toISOString(),
 }));
-movies[1].meta.sanitized = { version: 1, mode: "remux", cleanedAt: "2026-11-29T00:00:00Z" };
+Object.assign(movies[1].meta, {
+  hdr: "DV + HDR10", audio: "TrueHD Atmos 7.1", vcodec: "HEVC",
+  audioTracks: 3, subtitleTracks: 2,
+  sanitized: { version: 1, mode: "remux", cleanedAt: "2026-11-29T00:00:00Z" },
+});
 movies[2].meta.sanitized = { version: 1, mode: "reencode", cleanedAt: "2026-11-29T00:00:00Z" };
 const folderResult = (id) => ({ ok: true, id, folders });
 let testDlnaSettings = { name: "Fixture TV", deepCleanedOnly: false };
@@ -29,10 +33,16 @@ let watchedFixturePosition = 0;
 const cleanRequests = [];
 const methods = {
   getLibrary: () => ({ files: movies, hasMpv: true, syncedAt: "2026-11-29T00:00:00Z" }),
+  getMovieDescription: (title) => title === "Dune" ? {
+    source: "TMDB", backdropUrl: "",
+    overview: "A young heir travels to a desert planet. His family takes charge of mining operations in a place where water is scarce and rival houses have competing plans. The landscape, its people, and their resources force him to reconsider what he knows about his family's role. The full synopsis ends here.",
+    year: "2021", runtime: 9300, genres: ["Science Fiction"], cast: ["Rebecca Ferguson"],
+  } : null,
   getJobs: () => ({}), getActivePlayback: () => [], getSpace: () => ({}),
   getDriveActivity: () => ({ readPerSecond: 5 * 1024 ** 2, uploadPerSecond: 0, read24h: 8 * 1024 ** 3, upload24h: 2 * 1024 ** 3 }),
   getAppInfo: () => ({ version: "test", platform: process.platform, rcloneBin: "fixture", mpvBin: "fixture" }),
   getDlnaState: () => ({ status: "stopped" }),
+  setDlnaRunning: () => { throw new Error("The Share to TV dialog must confirm before starting sharing"); },
   getDlnaSettings: () => testDlnaSettings,
   updateDlnaSettings: (patch) => (testDlnaSettings = { ...testDlnaSettings, ...patch }),
   setPreferences: (patch) => patch,
@@ -64,6 +74,7 @@ contextBridge.exposeInMainWorld('lumex', {
   ...Object.fromEntries(${JSON.stringify(Object.keys(methods))}.map(name =>
     [name, (...args) => ipcRenderer.invoke('test:call', name, args)])),
   onDlnaState: (callback) => ipcRenderer.on('test:dlna-state', (_event, state) => callback(state)),
+  onNavigateBack: (callback) => ipcRenderer.on('lumex:navigate-back', () => callback()),
 });`, "utf8");
 ipcMain.handle("test:call", (_event, name, args) => {
   assert.ok(Object.hasOwn(methods, name), `Forbidden operation: ${name}`);
@@ -144,7 +155,7 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelector('[data-context-action=watched]').getAttribute('aria-pressed')"), "true");
     await key("Escape");
     assert.equal(await run("document.querySelector('[data-sidebar-filter=unwatched] .chip-count').textContent"), "2");
-    await click('[data-filter="all"]');
+    await click('[data-folder-id=""]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
     assert.ok(await run("document.querySelector('.movie-card .card-watched-mark')"));
     await context();
@@ -156,7 +167,7 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelector('[data-sidebar-filter=unwatched] .chip-count').textContent"), "3");
     await click('[data-sidebar-filter="unwatched"]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
-    await click('[data-filter="all"]');
+    await click('[data-folder-id=""]');
     await click("#toggleAddBtn");
     await click("#addModeSelect");
     await click('[data-add-mode="local"]');
@@ -210,19 +221,137 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.activeElement.closest('.movie-card')"), null, "clicking outside does not leave the poster focused");
     assert.equal(playbackRequests, 0, "the dismissal click does not start playback");
     await click(poster);
+    await until("document.querySelector('.movie-page-synopsis')?.textContent.includes('desert planet')");
+    assert.equal(await run("document.getElementById('moviePageTitle').textContent"), "Dune");
+    assert.ok(await run(`(() => {
+      const back = document.querySelector('.sidebar-brand #moviePageBack');
+      const logo = document.querySelector('.sidebar-brand img');
+      return !back.disabled && back.querySelector("svg").getBoundingClientRect().width === 16 &&
+        back.getBoundingClientRect().right <= logo.getBoundingClientRect().left;
+    })()`));
+    assert.ok(await run(`(() => {
+      const sidebar = document.querySelector(".sidebar").getBoundingClientRect();
+      const hero = document.querySelector(".movie-page-hero").getBoundingClientRect();
+      return !document.querySelector(".container > header").getClientRects().length &&
+        !document.getElementById("movieList").getClientRects().length &&
+        hero.top === 0 && hero.left === sidebar.right && hero.right === innerWidth;
+    })()`), "movie details fill the main pane while the library toolbar is hidden");
+    assert.equal(await run("document.querySelector('.movie-page-facts').textContent"), "2021 · 2h 35m · 4K · Dolby Vision");
+    assert.ok(await run(`(() => {
+      const label = document.querySelector(".movie-page-facts .movie-page-uhd");
+      const posterLabel = document.querySelector(".card-resolution.uhd");
+      return label.textContent === "4K" &&
+        getComputedStyle(label).color === getComputedStyle(posterLabel).color &&
+        getComputedStyle(label).backgroundColor === "rgba(0, 0, 0, 0)";
+    })()`));
+    const synopsisMore = '[data-page-action="toggle-synopsis"]';
+    assert.equal(await run("document.getElementById('moviePageSynopsis').textContent.endsWith('…')"), true);
+    await click(synopsisMore);
+    assert.equal(await run("document.getElementById('moviePageSynopsis').textContent.endsWith('The full synopsis ends here.')"), true);
+    assert.equal(await run(`document.querySelector(${JSON.stringify(synopsisMore)}).getAttribute("aria-expanded")`), "true");
+    await click(synopsisMore);
+    assert.equal(await run("document.getElementById('moviePageSynopsis').textContent.endsWith('…')"), true);
+    assert.equal(playbackRequests, 0, "opening a movie page only loads metadata");
+    assert.deepEqual(await run(`[...document.querySelector(".movie-page-hero-actions").children].map(el => el.dataset.pageAction || el.tagName)`), [
+      "play", "favorite", "share-tv",
+    ]);
+    assert.ok(await run(`document.querySelector('.movie-page-hero').nextElementSibling.matches('.movie-page-file-details')`));
+    await click("#moviePageOptionsButton");
+    assert.ok(await run(`(() => {
+      const button = document.getElementById("moviePageOptionsButton").getBoundingClientRect();
+      const menu = document.getElementById("moviePageOptions");
+      const bounds = menu.getBoundingClientRect();
+      return menu.matches(":popover-open") && bounds.top > button.bottom &&
+        Math.abs(bounds.right - button.right) < 1;
+    })()`), "the menu opens below and aligned with its top-right button");
+    await key("Escape");
+    assert.equal(await run("document.getElementById('moviePageOptions').matches(':popover-open')"), false);
+    assert.equal(await run("document.activeElement.id"), "moviePageOptionsButton");
+    await click("#moviePageOptionsButton");
+    await click('#moviePageOptions [data-page-action="copy"]');
+    await until(() => copiedText === "http://fixture/Dune.2021.mkv");
+    assert.equal(await run("document.getElementById('moviePageOptions').matches(':popover-open')"), false);
+    await click("#moviePageOptionsButton");
+    await click('#moviePageOptions [data-page-action="folders"]');
+    assert.ok(await run("document.getElementById('folderPicker').open"));
+    await click('[data-close-folder-dialog="folderPicker"]');
+    await click('[data-page-action="share-tv"]');
+    await until("document.getElementById('dlnaShareDialog').open");
+    assert.match(await run("document.getElementById('dlnaShareMovieTitle').textContent"), /Dune/);
+    await click("#dlnaShareCancelBtn");
+    assert.ok(await run(`(() => {
+      const button = document.querySelector('[data-page-action="favorite"]');
+      return button.textContent.trim() === "" && button.getAttribute("aria-label") === "Favorite" &&
+        button.offsetWidth === button.offsetHeight;
+    })()`));
+    const starColor = () => run(`getComputedStyle(document.querySelector('[data-page-action="favorite"] svg')).color`);
+    const deselectedStar = await starColor();
+    assert.equal(deselectedStar, await run(`getComputedStyle(document.querySelector('[data-page-action="share-tv"]')).color`));
+    await click('[data-page-action="favorite"]');
+    await until("document.querySelector('[data-page-action=favorite]').getAttribute('aria-pressed') === 'true'");
+    assert.notEqual(await starColor(), deselectedStar);
+    assert.equal(await run(`getComputedStyle(document.querySelector('[data-page-action="favorite"] svg')).fill`), await starColor());
+    await click('[data-page-action="favorite"]');
+    await until("document.querySelector('[data-page-action=favorite]').getAttribute('aria-pressed') === 'false'");
+    assert.equal(await starColor(), deselectedStar);
+    const fileDetails = await run(`[...document.querySelectorAll(".movie-page-file-grid dt")]
+      .map(label => [label.textContent, label.nextElementSibling.textContent])`);
+    const fields = Object.fromEntries(fileDetails);
+    assert.equal(fields["Dynamic range"], "DV + HDR10");
+    assert.equal(fields["Audio format"], "TrueHD Atmos 7.1");
+    assert.equal(fields["Video codec"], "HEVC");
+    assert.equal(fields["Subtitle tracks"], "2");
+    assert.equal(fields.Location, "Dune.2021.mkv");
+    assert.ok(await run(`(() => {
+      const actions = document.querySelector(".movie-page-end-actions");
+      const [archive, remove] = actions.children;
+      const row = actions.getBoundingClientRect();
+      const archiveBounds = archive.getBoundingClientRect();
+      const removeBounds = remove.getBoundingClientRect();
+      return actions === document.getElementById("moviePageContent").lastElementChild &&
+        archive.dataset.pageAction === "archive" && remove.dataset.pageAction === "delete" &&
+        archiveBounds.right < removeBounds.left &&
+        Math.abs(row.right - removeBounds.right - parseFloat(getComputedStyle(actions).paddingRight)) < 1;
+    })()`), "Archive and Delete sit in order at the bottom right");
+    await click('.movie-page-end-actions [data-page-action="delete"]');
+    assert.ok(await run("document.getElementById('deleteModalBackdrop').classList.contains('open')"));
+    await click("#cancelDeleteBtn");
+    await click('.movie-page-file-heading [data-page-action="edit"]');
+    assert.ok(await run("document.getElementById('editModalBackdrop').classList.contains('open')"));
+    assert.equal(await run("document.getElementById('editTitleInput').value"), "Dune");
+    await run("document.getElementById('editModalBackdrop').dispatchEvent(new MouseEvent('auxclick', { button: 3, bubbles: true, cancelable: true }))");
+    assert.equal(await run("document.getElementById('moviePage').hidden"), false);
+    await click("#closeEditModalBtn");
+    assert.equal(await run("document.activeElement.dataset.pageAction"), "edit");
+    await click('[data-page-action="play"]');
     await until(() => playbackRequests === 1);
-    assert.equal(playbackRequests, 1, "the next click starts playback");
+    await key("Escape");
+    assert.equal(await run("document.getElementById('moviePage').hidden"), true);
+    assert.equal(await run("document.activeElement.dataset.idx"), "1");
+    await key("Enter");
+    assert.equal(await run("document.getElementById('moviePageTitle').textContent"), "Dune");
+    assert.equal(playbackRequests, 1, "Enter opens details without starting playback");
+    await click("#moviePageBack");
+    assert.equal(await run("document.getElementById('moviePageBack').disabled"), true);
+    assert.ok(await run("document.querySelector('.container > header').getClientRects().length"));
+    await key("Enter");
+    await run("document.getElementById('moviePage').dispatchEvent(new MouseEvent('auxclick', { button: 3, bubbles: true, cancelable: true }))");
+    assert.equal(await run("document.getElementById('moviePage').hidden"), true);
+    assert.equal(await run("document.activeElement.dataset.idx"), "1");
+    await key("Enter");
+    win.webContents.send("lumex:navigate-back");
+    await until("document.getElementById('moviePage').hidden");
     await run("document.getElementById('sortSelect').dispatchEvent(new Event('change', {bubbles:true}))");
     assert.equal(await run("document.querySelectorAll('.movie-card.selected').length"), 0, "the dismissed highlight stays cleared after rendering");
     await context();
     await click('[data-context-action="copy"]');
-    await until("document.querySelector('.toast')?.textContent.includes('copied')");
+    await until(() => copiedText === "http://fixture/Arrival.2016.mkv");
     assert.equal(copiedText, "http://fixture/Arrival.2016.mkv");
     await context();
     await click('[data-context-action="details"]');
-    assert.equal(await run("document.querySelector('.movie-details-dialog')?.open"), true);
-    await click('.movie-details-dialog [aria-label="Close details"]');
-    await until("!document.querySelector('.movie-details-dialog')");
+    assert.equal(await run("document.activeElement.id"), "moviePageDetailsTitle");
+    assert.equal(await run("document.getElementById('moviePageTitle').textContent"), "Arrival");
+    await click("#moviePageBack");
     await context();
     await click('[data-context-action="edit"]');
     await click("#editCleanBtn");
@@ -239,20 +368,20 @@ app.whenReady().then(async () => {
     assert.deepEqual(cleanRequests, [["Arrival.2016.mkv", true]]);
     await context(".movie-card[data-idx='1']");
     await click('[data-context-action="details"]');
-    await click("[data-detail-clean]");
+    await click('.movie-page-file-details [data-page-action="clean"]');
     assert.equal(await run("document.querySelector('[data-clean-deep]:checked:disabled') !== null"), true);
     await click("[data-clean-confirm]");
     await until("!document.querySelector('.movie-clean-dialog')");
     assert.deepEqual(cleanRequests.at(-1), ["Dune.2021.mkv", true]);
+    await click("#moviePageBack");
     await context(".movie-card[data-idx='2']");
     await click('[data-context-action="edit"]');
     assert.equal(await run("document.getElementById('editCleanBtn').hidden"), true);
     await click("#closeEditModalBtn");
     await context(".movie-card[data-idx='2']");
     await click('[data-context-action="details"]');
-    assert.match(await run("document.querySelector('.movie-details-dialog .movie-specs').textContent"), /Deep Cleaned/);
-    await click('.movie-details-dialog button[aria-label="Close details"]');
-    await key("Escape");
+    assert.match(await run("document.querySelector('.movie-page-file-details').textContent"), /Deep Cleaned/);
+    await click("#moviePageBack");
     await context();
     await click('[data-context-action="edit"]');
     assert.equal(await run("document.getElementById('editModalBackdrop').classList.contains('open')"), true);
@@ -307,7 +436,7 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelector('[data-context-action=archive]').textContent.trim()"), "Restore from archive");
     await click('[data-context-action="archive"]');
     await until("document.querySelectorAll('.movie-card').length === 3");
-    await click('[data-filter="all"]');
+    await click('[data-folder-id=""]');
     await until("document.querySelectorAll('.movie-card').length === 3");
     await click("[data-new-folder]");
     await input("folderNameInput", "Weekend");
@@ -333,13 +462,14 @@ app.whenReady().then(async () => {
     watchedFixturePosition = 120;
     await click('[data-context-action="watched"]');
     await key("Escape");
-    await click("#viewListBtn");
-    assert.match(await run("document.querySelector('.movie-row').textContent"), /Watched/);
-    assert.match(await run("document.querySelector('.movie-row').textContent"), /Resume 2:00/);
-    await context(".movie-row");
-    await click('[data-context-action="watched"]');
-    await key("Escape");
-    await click("#viewGridBtn");
+    await click(".movie-card .card-poster");
+    await until("document.querySelector('[data-page-action=watched]')?.getAttribute('aria-pressed') === 'true'");
+    assert.match(await run("document.querySelector('[data-page-action=play]').textContent"), /Resume 2:00/);
+    assert.doesNotMatch(await run("document.querySelector('.movie-page-facts').textContent"), /Watched/);
+    await click("#moviePageOptionsButton");
+    await click('[data-page-action="watched"]');
+    await until("document.querySelector('[data-page-action=watched]').getAttribute('aria-pressed') === 'false'");
+    await click("#moviePageBack");
     await click("#folderRenameBtn");
     await input("folderNameInput", "Watch next");
     await submit("folderEditorForm");
@@ -362,9 +492,6 @@ app.whenReady().then(async () => {
     await run("document.getElementById('searchInput').dispatchEvent(new Event('input', {bubbles:true}))");
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 2, "search matches folder names");
     await click(`[data-folder-id="${id}"]`);
-    await click("#viewListBtn");
-    assert.equal(await run("document.querySelectorAll('.movie-row [data-action=folders]').length"), 2);
-    await click("#viewGridBtn");
     await click("#folderAddMoviesBtn");
     // Searching the picker must keep checked movies that are currently hidden.
     await input("folderPickerSearch", "Dune");
@@ -411,7 +538,35 @@ app.whenReady().then(async () => {
     await until("document.querySelectorAll('.movie-card .card-favorite-mark').length === 1");
     await click('[data-sidebar-filter="favorites"]');
     assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[0].path]);
+
+    for (let index = 0; index < 36; index++) {
+      const name = `Scroll Fixture ${String(index).padStart(2, "0")}.2021.mkv`;
+      movies.push({ ...movies[0], path: name, name, progress: undefined });
+    }
+    await win.loadFile(path.join(rendererDir, "index.html"));
+    await until(`document.querySelectorAll('.movie-card').length === ${movies.length}`);
+    for (const offset of [0, 97]) {
+      const position = await run(`(() => {
+        window.scrollTo(0, document.scrollingElement.scrollHeight - innerHeight - ${offset});
+        const poster = [...document.querySelectorAll('.card-poster')]
+          .find((element) => element.getBoundingClientRect().top >= 0);
+        const top = window.scrollY;
+        const index = poster.closest('.movie-card').dataset.idx;
+        poster.click();
+        return { top, index };
+      })()`);
+      assert.ok(position.top > 0, "the fixture library must scroll");
+      assert.equal(await run("window.scrollY"), 0, "the movie page starts at the top");
+      if (offset === 0) {
+        await click("#moviePageBack");
+      } else {
+        win.webContents.send("lumex:navigate-back");
+      }
+      await until("document.getElementById('moviePage').hidden");
+      assert.equal(await run("window.scrollY"), position.top, "Back restores the exact library scroll position");
+      assert.equal(await run("document.activeElement.dataset.idx"), position.index);
+    }
     assert.deepEqual(errors, []);
-    console.log("Poster context menu and folder UI passed: action routing, archive/restore, delete confirmation, keyboard, dismissal, viewport edges, folders, watched filters and marking, favorites, search, list/grid, and safe deletion.");
+    console.log("Movie page, poster context menu, and folder UI passed.");
   } finally { win.destroy(); }
 }).then(() => app.exit(0)).catch((error) => { console.error(error); app.exit(1); });

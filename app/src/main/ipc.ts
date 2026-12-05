@@ -81,6 +81,7 @@ import {
   scheduleLocalProbe,
   scheduleProbe,
   searchPosters,
+  getMovieDescription,
 } from "./media";
 import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback } from "./player";
 import { getResumePosition } from "./resume-position";
@@ -494,6 +495,13 @@ export function registerIpcHandlers(
       posters: { ...getPosterCache() },
       pending: getPendingPosterCount(),
     };
+  });
+
+  handleTrusted("lumex:getMovieDescription", async (_event, title: unknown, year: unknown, poster: unknown) => {
+    if (typeof title !== "string" || !title.trim() || title.length > 240) return null;
+    const releaseYear = typeof year === "string" && /^\d{4}$/.test(year) ? year : "";
+    const posterUrl = typeof poster === "string" && poster.length <= 2048 ? poster : undefined;
+    return getMovieDescription(title.trim(), releaseYear, posterUrl);
   });
 
   handleTrusted(

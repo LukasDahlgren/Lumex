@@ -22,6 +22,25 @@
 <div class="app-shell">
   <aside class="sidebar" id="sidebar" aria-label="Sidebar">
     <div class="sidebar-titlebar"></div>
+    <div class="sidebar-brand">
+      <button id="moviePageBack" class="btn btn-ghost sidebar-back" type="button" aria-label="Back to library" title="Back to library" disabled>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <img src="./icon.png" alt="" width="24" height="24" />
+      <h1>Lumex</h1>
+    </div>
+    <div class="search-wrap">
+      <span class="search-icon" aria-hidden="true">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      </span>
+      <input id="searchInput" type="text" placeholder="Search" aria-label="Search movies" title="Search titles, formats, and folders (/)" autocomplete="off" spellcheck="false" />
+      <div class="search-right">
+        <button class="clear-btn" id="clearSearchBtn" type="button" aria-label="Clear search" title="Clear (Esc)">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+        <span class="kbd-hint" id="searchKbd">/</span>
+      </div>
+    </div>
     <div class="sidebar-scroll">
       <nav id="folderNav" class="sidebar-nav" aria-label="Library and folders"></nav>
     </div>
@@ -43,20 +62,14 @@
   <div class="main-pane">
     <div class="container view-grid">
       <header>
-        <div class="brand">
-          <div class="brand-mark" aria-hidden="true">
-            <img src="./icon.png" alt="" width="32" height="32" />
-          </div>
-          <div class="brand-text">
-            <h1>Lumex</h1>
-            <div class="version-controls">
-              <button class="version-pill" id="versionBtn" type="button" title="Check for updates" hidden></button>
-              <button class="update-action" id="updateActionBtn" type="button" hidden>
-                <svg id="updateDownloadIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
-                <svg id="updateRestartIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M3 12a9 9 0 1 1 2.6 6.4M3 5v7h7"/></svg>
-                <span id="updateProgress" aria-hidden="true" hidden></span>
-              </button>
-            </div>
+        <div class="header-status">
+          <div class="version-controls">
+            <button class="version-pill" id="versionBtn" type="button" title="Check for updates" hidden></button>
+            <button class="update-action" id="updateActionBtn" type="button" hidden>
+              <svg id="updateDownloadIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+              <svg id="updateRestartIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M3 12a9 9 0 1 1 2.6 6.4M3 5v7h7"/></svg>
+              <span id="updateProgress" aria-hidden="true" hidden></span>
+            </button>
           </div>
           <div class="library-stats" id="statsBar">Loading library...</div>
           <div class="drive-activity" id="driveActivity" hidden
@@ -323,20 +336,6 @@
     </div>
   </section>
 
-  <div class="search-wrap">
-    <span class="search-icon" aria-hidden="true">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-    </span>
-    <input id="searchInput" type="text" placeholder="Search titles, 4K, Dolby Vision, Atmos, folders..." autocomplete="off" spellcheck="false" />
-    <div class="search-right">
-      <button class="clear-btn" id="clearSearchBtn" type="button" aria-label="Clear search" title="Clear (Esc)">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-      </button>
-      <span class="kbd-hint" id="searchKbd">/</span>
-    </div>
-  </div>
-
-
   <section class="folder-library" aria-label="Movie folders">
     <div class="folder-toolbar" id="folderToolbar" hidden>
       <strong id="activeFolderName"></strong>
@@ -347,7 +346,6 @@
   </section>
 
   <div class="controls-strip">
-    <div class="filter-pills" id="filterPills"></div>
     <div class="meta-controls">
       <label class="sort-wrap">
         <span>Sort</span>
@@ -359,14 +357,6 @@
           <option value="watched">Last played</option>
         </select>
       </label>
-      <div class="view-toggle" role="group" aria-label="View mode">
-        <button class="view-btn" id="viewListBtn" type="button" data-view="list" title="List view (V)" aria-label="List view" aria-pressed="false">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
-        </button>
-        <button class="view-btn active" id="viewGridBtn" type="button" data-view="grid" title="Poster wall view (V)" aria-label="Poster wall view" aria-pressed="true">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
-        </button>
-      </div>
     </div>
   </div>
 
@@ -376,7 +366,7 @@
     <div class="shortcuts">
       <span><kbd>/</kbd> Search</span>
       <span><kbd>↑↓</kbd> Navigate</span>
-      <span><kbd>Enter</kbd> Play</span>
+      <span><kbd>Enter</kbd> Open movie</span>
       <span><kbd>E</kbd> Edit</span>
       <span><kbd>A</kbd> Archive</span>
       <span><kbd>V</kbd> View</span>
@@ -390,6 +380,9 @@
     </div>
   </footer>
     </div>
+    <main id="moviePage" class="movie-page" aria-labelledby="moviePageTitle" hidden>
+      <div id="moviePageContent"></div>
+    </main>
   </div>
 </div>
 
