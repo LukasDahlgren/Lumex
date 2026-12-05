@@ -10,22 +10,75 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
+#include <chrono>
 #include <string>
 #include <thread>
 #include "../../resources-libmpv/include/mpv/client.h"
+#include "player-glass.h"
 #include "player-caption.h"
 #include "player-hud.h"
 
 namespace {
 constexpr UINT mpvReady = WM_APP + 1;
 constexpr UINT mpvClosed = WM_APP + 2;
+constexpr UINT frameMessage = WM_APP + 3;
+
+// Posts a message to the player window once per display refresh, but only while an animation
+// needs frames. Idle playback costs nothing.
+class FrameDriver {
+public:
+    ~FrameDriver() { stop(); }
+
+    void start(HWND target) {
+        window = target;
+        wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        worker = std::thread([this] { loop(); });
+    }
+    void request() {
+        if (!wake) return;
+        active = true;
+        SetEvent(wake);
+    }
+    void idle() { active = false; }
+    void handled() { pending = false; }
+    void stop() {
+        if (!worker.joinable()) return;
+        running = false;
+        active = false;
+        SetEvent(wake);
+        worker.join();
+        CloseHandle(wake);
+        wake = nullptr;
+    }
+
+private:
+    HWND window = nullptr;
+    HANDLE wake = nullptr;
+    std::thread worker;
+    std::atomic<bool> running{true};
+    std::atomic<bool> active{false};
+    std::atomic<bool> pending{false};
+
+    void loop() {
+        while (running) {
+            WaitForSingleObject(wake, INFINITE);
+            while (running && active) {
+                const auto before = std::chrono::steady_clock::now();
+                DwmFlush();
+                // If DWM returns immediately (composition off), fall back to a ~120 Hz pace.
+                if (std::chrono::steady_clock::now() - before < std::chrono::milliseconds(3)) Sleep(8);
+                if (!pending.exchange(true)) PostMessageW(window, frameMessage, 0, 0);
+            }
+        }
+    }
+};
 constexpr int seekScale = 65535;
 constexpr uint64_t seekCommand = 1;
 constexpr int playButton = 101;
 constexpr int fullscreenButton = 102;
 constexpr UINT_PTR inspectorTimer = 1;
 constexpr UINT_PTR controlsTimer = 2;
-constexpr UINT_PTR spinnerTimer = 3;
 constexpr ULONGLONG controlsIdleMs = 1500;
 constexpr int cursorSize = 32;
 constexpr int defaultWindowWidth = 1920;
@@ -195,7 +248,6 @@ struct Player {
     double videoAspect = 0;
     bool startupLoading = true;
     BOOL animateSpinner = TRUE;
-    unsigned spinnerStep = 0;
     bool closing = false;
     bool cursorHidden = false;
     bool pointerActivity = false;
@@ -207,8 +259,21 @@ struct Player {
     double position = 0;
     double duration = 0;
     const wchar_t* status = L"Loading…";
+    FrameDriver driver;
+    LARGE_INTEGER lastFrame{};
+    glass::LayerSurface inspectorSurface;
+    glass::Anim inspectorAnim;
+    std::vector<PlayerHud::InspectorEntry> inspectorRows;
+    bool inspectorWanted = false;
+    bool inspectorDirty = false;
+    RECT inspectorCard{};
+    BYTE inspectorPresented = 0;
+    float spinnerAngle = 0.0f;
+    float spinnerClock = 0.0f;
+    glass::Anim loadingFade;
 
     ~Player() {
+        driver.stop();
         if (handle) {
             mpv.wakeup(handle, nullptr, nullptr);
             mpv.destroy(handle);
@@ -223,7 +288,10 @@ struct Player {
         for (size_t i = 0; i < std::size(infoRows); ++i) {
             rows.push_back({infoRows[i].label, infoRows[i].property == nullptr, infoValues[i]});
         }
+        inspectorRows = rows;
         hud.setInspectorRows(std::move(rows));
+        inspectorDirty = true;
+        driver.request();
     }
 
     void layout() {
@@ -233,13 +301,114 @@ struct Player {
         const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
         MoveWindow(video, 0, 0, area.right, area.bottom, TRUE);
         hud.layout(full, resizing);
-        const int topOffset = full ? px(56) : px(84);
-        const int infoWidth = std::min(static_cast<int>(area.right) - px(24), px(620));
-        const int infoHeight = std::min(static_cast<int>(area.bottom) - topOffset - px(120), px(406));
-        SetWindowPos(inspector, HWND_TOP, area.right - infoWidth - px(16), topOffset, infoWidth,
-            std::max(0, infoHeight), SWP_NOACTIVATE);
+        // The Shift+I card sits top-right, below the caption bar when windowed. It is a layered window
+        // slightly larger than the card so the soft shadow isn't clipped.
+        const int topOffset = full ? px(16) : px(48);
+        const int infoWidth = std::min(static_cast<int>(area.right) - px(32), px(640));
+        const int infoHeight = std::min(static_cast<int>(area.bottom) - topOffset - px(140), px(430));
+        const int margin = px(28);
+        if (infoWidth > 0 && infoHeight > 0) {
+            inspectorCard = {margin, margin, margin + infoWidth, margin + infoHeight};
+            SetWindowPos(inspector, HWND_TOP, area.right - infoWidth - px(16) - margin, topOffset - margin,
+                infoWidth + margin * 2, infoHeight + margin * 2, SWP_NOACTIVATE);
+            inspectorSurface.resize(infoWidth + margin * 2, infoHeight + margin * 2);
+            inspectorDirty = true;
+        }
         SetWindowPos(loadingScreen, HWND_TOP, 0, 0, area.right, area.bottom, SWP_NOACTIVATE);
         caption.layout(full || resizing);
+    }
+
+    void paintInspector() {
+        using namespace Gdiplus;
+        inspectorDirty = false;
+        if (!inspectorSurface.ready()) return;
+        const int w = inspectorSurface.w();
+        const int h = inspectorSurface.h();
+        const float dpi = std::max<UINT>(96, GetDpiForWindow(window)) / 96.0f;
+        Bitmap bitmap(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(inspectorSurface.bits()));
+        Graphics g(&bitmap);
+        g.SetCompositingMode(CompositingModeSourceCopy);
+        const SolidBrush clear(Color(0, 0, 0, 0));
+        g.FillRectangle(&clear, 0, 0, w, h);
+        g.SetCompositingMode(CompositingModeSourceOver);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(PixelOffsetModeHalf);
+        g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        const RectF card = glass::toRectF(inspectorCard);
+        glass::GlassStyle style;
+        style.fill = 0.90f;
+        glass::paintGlass(g, card, 12.0f * dpi, dpi, style);
+        glass::paintInfoRows(g, card, dpi, inspectorRows, 245, 190, 1.0f);
+        inspectorSurface.present(inspector, nullptr, glass::alphaByte(glass::smoothstep(inspectorAnim.v)), true);
+        inspectorPresented = glass::alphaByte(glass::smoothstep(inspectorAnim.v));
+    }
+
+    // Advances the card's fade. Returns true while it still needs frames.
+    bool tickInspector(float dt) {
+        if (resizing) return false;
+        inspectorAnim.set(inspectorWanted ? 1.0f : 0.0f, !animateSpinner);
+        const bool moving = inspectorAnim.step(dt, 16.0f);
+        if (inspectorWanted || inspectorAnim.v > 0.0f) {
+            if (!IsWindowVisible(inspector)) ShowWindow(inspector, SW_SHOWNOACTIVATE);
+            if (inspectorDirty) {
+                paintInspector();
+            } else if (moving) {
+                const BYTE alpha = glass::alphaByte(glass::smoothstep(inspectorAnim.v));
+                if (alpha != inspectorPresented) {
+                    inspectorSurface.present(inspector, nullptr, alpha, false);
+                    inspectorPresented = alpha;
+                }
+            }
+        } else if (IsWindowVisible(inspector)) {
+            ShowWindow(inspector, SW_HIDE);
+        }
+        return inspectorAnim.busy();
+    }
+
+    // One animation step for everything that moves in the player chrome.
+    void animate() {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        static const LONGLONG frequency = [] {
+            LARGE_INTEGER f{};
+            QueryPerformanceFrequency(&f);
+            return f.QuadPart;
+        }();
+        const float dt = lastFrame.QuadPart
+            ? std::min(0.1f, static_cast<float>(now.QuadPart - lastFrame.QuadPart) / static_cast<float>(frequency))
+            : 1.0f / 60.0f;
+        lastFrame = now;
+        bool more = hud.tick(dt);
+        caption.setFade(hud.fade());
+        more |= caption.tick(dt);
+        more |= tickInspector(dt);
+        more |= tickLoading(dt);
+        if (more) driver.request(); else driver.idle();
+    }
+
+    void onFrame() {
+        driver.handled();
+        if (!closing) animate();
+    }
+
+    bool tickLoading(float dt) {
+        bool more = false;
+        if (loadingFade.step(dt, 11.0f)) {
+            SetLayeredWindowAttributes(loadingScreen, 0, glass::alphaByte(loadingFade.v), LWA_ALPHA);
+            more = true;
+            if (loadingFade.v <= 0.0f) ShowWindow(loadingScreen, SW_HIDE);
+        }
+        if (IsWindowVisible(loadingScreen)) {
+            spinnerClock += dt;
+            if (animateSpinner) spinnerAngle = std::fmod(spinnerAngle + dt * 300.0f, 360.0f);
+            RECT area{};
+            GetClientRect(loadingScreen, &area);
+            const int half = MulDiv(30, GetDpiForWindow(window), 96);
+            const RECT spinner{area.right / 2 - half, area.bottom / 2 - half, area.right / 2 + half, area.bottom / 2 + half};
+            RedrawWindow(loadingScreen, &spinner, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+            more = true;
+        }
+        return more;
     }
 
     bool isOverVideo(POINT pointer, HWND target) const {
@@ -277,35 +446,25 @@ struct Player {
     void showLoadingScreen(bool show) {
         startupLoading = show;
         if (show) {
-            spinnerStep = 0;
+            spinnerClock = 0.0f;
+            loadingFade.set(1.0f, true);
+            SetLayeredWindowAttributes(loadingScreen, 0, 255, LWA_ALPHA);
             SetWindowPos(loadingScreen, HWND_TOP, 0, 0, 0, 0,
                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
             hideControls();
             caption.layout(full);
-            if (animateSpinner) SetTimer(window, spinnerTimer, 75, nullptr);
         } else {
-            KillTimer(window, spinnerTimer);
-            ShowWindow(loadingScreen, SW_HIDE);
+            // Fade the black canvas out over the first frames instead of cutting to the picture.
+            loadingFade.set(0.0f, !animateSpinner);
+            if (!animateSpinner) ShowWindow(loadingScreen, SW_HIDE);
         }
         wakeControls();
-    }
-
-    void animateLoadingScreen() {
-        spinnerStep = (spinnerStep + 1) % 12;
-        RECT area{};
-        GetClientRect(loadingScreen, &area);
-        const int half = MulDiv(20, GetDpiForWindow(window), 96);
-        const RECT spinner{area.right / 2 - half, area.bottom / 2 - half,
-            area.right / 2 + half, area.bottom / 2 + half};
-        InvalidateRect(loadingScreen, &spinner, FALSE);
+        driver.request();
     }
 
     void updateControls() {
         if (closing || resizing) return;
-        const ULONGLONG now = GetTickCount64();
-        const float dt = lastTick ? std::min(0.1f, (now - lastTick) / 1000.0f) : 0.016f;
-        lastTick = now;
-        hud.tick(dt);
+        animate();
         if (startupLoading) return;
         POINT pointer{};
         if (!GetCursorPos(&pointer)) return;
@@ -358,18 +517,19 @@ struct Player {
             hud.closePopup();
             return;
         }
-        if (IsWindowVisible(inspector)) {
-            ShowWindow(inspector, SW_HIDE);
-            KillTimer(window, inspectorTimer);
-        } else {
-            ShowWindow(inspector, SW_SHOWNOACTIVATE);
+        inspectorWanted = !inspectorWanted;
+        if (inspectorWanted) {
+            inspectorDirty = true;
             sampleInspector();
             SetTimer(window, inspectorTimer, 500, nullptr);
+        } else {
+            KillTimer(window, inspectorTimer);
         }
+        driver.request();
     }
 
     void updateInfo(const mpv_event& event) {
-        const bool infoVisible = IsWindowVisible(inspector) || hud.activePopup() == PlayerHud::PopupKind::Info;
+        const bool infoVisible = inspectorWanted || hud.activePopup() == PlayerHud::PopupKind::Info;
         if (!infoVisible || !loaded) return;
         const auto i = event.reply_userdata - inspectorReply;
         const auto* property = static_cast<const mpv_event_property*>(event.data);
@@ -387,7 +547,8 @@ struct Player {
         }
         if (value == infoValues[i]) return;
         infoValues[i] = std::move(value);
-        if (IsWindowVisible(inspector)) InvalidateRect(inspector, nullptr, FALSE);
+        inspectorDirty = true;
+        driver.request();
         syncHudInspector();
     }
 
@@ -500,7 +661,7 @@ struct Player {
                 GetCursorPos(&lastPointer);
                 wakeControls();
                 hud.setLoaded(true);
-                if (IsWindowVisible(inspector) || hud.activePopup() == PlayerHud::PopupKind::Info) sampleInspector();
+                if (inspectorWanted || hud.activePopup() == PlayerHud::PopupKind::Info) sampleInspector();
             } else if (event->event_id == MPV_EVENT_CLIENT_MESSAGE) {
                 const auto* message = static_cast<const mpv_event_client_message*>(event->data);
                 if (!message || message->num_args != 1) continue;
@@ -520,7 +681,7 @@ struct Player {
                 if (std::strcmp(action, "lumex-native-fullscreen") == 0) toggleFullscreen();
                 if (std::strcmp(action, "lumex-native-escape") == 0) {
                     if (hud.isPopupOpen()) hud.closePopup();
-                    else if (IsWindowVisible(inspector)) toggleInspector();
+                    else if (inspectorWanted) toggleInspector();
                     else if (full) toggleFullscreen();
                 }
             } else if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY &&
@@ -607,7 +768,7 @@ struct Player {
                 hud.closePopup();
                 seekPending = false;
                 infoValues.fill({});
-                InvalidateRect(inspector, nullptr, FALSE);
+                inspectorDirty = true;
                 syncHudInspector();
                 status = end->reason == MPV_END_FILE_REASON_ERROR ? L"Playback failed"
                     : end->reason == MPV_END_FILE_REASON_STOP ? L"Loading…" : L"Ended";
@@ -633,7 +794,7 @@ struct Player {
     void constrainResize(WPARAM edge, RECT& bounds) {
         if (!resizing) {
             resizing = true;
-            restoreInspector = IsWindowVisible(inspector);
+            restoreInspector = inspectorWanted;
             hideControls();
             ShowWindow(inspector, SW_HIDE);
             caption.layout(true);
@@ -664,7 +825,7 @@ struct Player {
         if (!resizing) return;
         resizing = false;
         GetCursorPos(&lastPointer);
-        if (restoreInspector) ShowWindow(inspector, SW_SHOWNOACTIVATE);
+        if (restoreInspector) { inspectorDirty = true; driver.request(); }
         caption.layout(full);
         wakeControls();
     }
@@ -672,10 +833,10 @@ struct Player {
     void close() {
         if (closing) return;
         closing = true;
+        driver.idle();
         loaded = false;
         KillTimer(window, inspectorTimer);
         KillTimer(window, controlsTimer);
-        KillTimer(window, spinnerTimer);
         setCursorHidden(false);
         mpv.wakeup(handle, nullptr, nullptr);
         auto* closingHandle = handle;
@@ -692,64 +853,10 @@ struct Player {
 LRESULT CALLBACK inspectorProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_NCHITTEST) return HTTRANSPARENT;
     if (msg == WM_ERASEBKGND) return TRUE;
-    if (msg != WM_PAINT) return DefWindowProcW(window, msg, wParam, lParam);
-
-    const auto& player = *reinterpret_cast<Player*>(GetWindowLongPtrW(GetParent(window), GWLP_USERDATA));
-    PAINTSTRUCT paint{};
-    const HDC screen = BeginPaint(window, &paint);
-    RECT area{};
-    GetClientRect(window, &area);
-    const auto buffer = CreateCompatibleDC(screen);
-    const auto bitmap = CreateCompatibleBitmap(screen, area.right, area.bottom);
-    const auto previousBitmap = buffer && bitmap ? SelectObject(buffer, bitmap) : nullptr;
-    const HDC dc = previousBitmap ? buffer : screen;
-    const int dpi = GetDpiForWindow(window);
-    const int inset = MulDiv(14, dpi, 96);
-    const int rowHeight = std::max(1L, (area.bottom - inset * 2) / static_cast<LONG>(inspectorColumnRows + 2));
-    const int textSize = std::min(rowHeight - 1, MulDiv(13, dpi, 96));
-    const auto normal = CreateFontW(-std::max(1, textSize), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    const auto strong = CreateFontW(-std::max(1, textSize), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    const auto originalFont = SelectObject(dc, normal);
-    SetDCBrushColor(dc, RGB(14, 14, 14));
-    FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-    SetDCBrushColor(dc, RGB(41, 41, 41));
-    FrameRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-    SetBkMode(dc, TRANSPARENT);
-    const auto draw = [dc](const wchar_t* text, RECT bounds, COLORREF color, UINT alignment = DT_LEFT) {
-        SetTextColor(dc, color);
-        DrawTextW(dc, text, -1, &bounds, alignment | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
-    };
-    const auto foreground = RGB(243, 243, 243);
-    const auto secondary = RGB(168, 168, 168);
-    SelectObject(dc, strong);
-    draw(L"Playback info", RECT{inset, inset, area.right - inset, inset + rowHeight}, foreground);
-    const int columnWidth = (area.right - 3 * inset) / 2;
-    for (size_t i = 0; i < std::size(infoRows); ++i) {
-        const auto& row = infoRows[i];
-        const int x = i < inspectorColumnRows ? inset : 2 * inset + columnWidth;
-        const int y = inset + (2 + static_cast<int>(i % inspectorColumnRows)) * rowHeight;
-        const int valueStart = x + columnWidth * 52 / 100;
-        SelectObject(dc, row.property ? normal : strong);
-        draw(row.label, RECT{x, y, row.property ? valueStart - 4 : x + columnWidth, y + rowHeight},
-            row.property ? secondary : foreground);
-        if (row.property) draw(player.infoValues[i].empty() ? L"—" : player.infoValues[i].c_str(),
-            RECT{valueStart, y, x + columnWidth, y + rowHeight}, foreground, DT_RIGHT);
-    }
-    SelectObject(dc, originalFont);
-    DeleteObject(normal);
-    DeleteObject(strong);
-    if (previousBitmap) {
-        BitBlt(screen, 0, 0, area.right, area.bottom, buffer, 0, 0, SRCCOPY);
-        SelectObject(buffer, previousBitmap);
-    }
-    if (bitmap) DeleteObject(bitmap);
-    if (buffer) DeleteDC(buffer);
-    EndPaint(window, &paint);
-    return 0;
+    return DefWindowProcW(window, msg, wParam, lParam);
 }
 
+// Black canvas with a smooth Fluent-style progress ring: a sweeping arc over a faint track.
 LRESULT CALLBACK loadingProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_ERASEBKGND) return TRUE;
     if (msg != WM_PAINT) return DefWindowProcW(window, msg, wParam, lParam);
@@ -759,20 +866,29 @@ LRESULT CALLBACK loadingProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam
     FillRect(dc, &paint.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
     RECT area{};
     GetClientRect(window, &area);
-    const int dpi = GetDpiForWindow(window);
-    const int radius = MulDiv(12, dpi, 96);
-    const int dotRadius = MulDiv(2, dpi, 96);
-    SelectObject(dc, GetStockObject(DC_BRUSH));
-    SelectObject(dc, GetStockObject(NULL_PEN));
-    for (unsigned i = 0; i < 12; ++i) {
-        const double angle = i * (6.283185307 / 12);
-        const int x = area.right / 2 + static_cast<int>(std::lround(radius * std::cos(angle)));
-        const int y = area.bottom / 2 + static_cast<int>(std::lround(radius * std::sin(angle)));
-        const unsigned trail = (player.spinnerStep + 12 - i) % 12;
-        const auto shade = 243 - trail * 17;
-        SetDCBrushColor(dc, RGB(shade, shade, shade));
-        Ellipse(dc, x - dotRadius, y - dotRadius, x + dotRadius + 1, y + dotRadius + 1);
+    const float scale = GetDpiForWindow(window) / 96.0f;
+    const float radius = 14.0f * scale;
+    const float cx = area.right * 0.5f;
+    const float cy = area.bottom * 0.5f;
+    // Paint into a small buffer so the ring never flickers against the black fill.
+    const int half = static_cast<int>(std::ceil(radius + 6.0f * scale));
+    Gdiplus::Bitmap buffer(half * 2, half * 2, PixelFormat32bppPARGB);
+    {
+        Gdiplus::Graphics g(&buffer);
+        g.Clear(Gdiplus::Color(255, 0, 0, 0));
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        const float local = static_cast<float>(half);
+        Gdiplus::Pen track(Gdiplus::Color(40, 255, 255, 255), 2.6f * scale);
+        g.DrawEllipse(&track, local - radius, local - radius, radius * 2, radius * 2);
+        Gdiplus::Pen arc(Gdiplus::Color(235, 243, 243, 243), 2.6f * scale);
+        arc.SetStartCap(Gdiplus::LineCapRound);
+        arc.SetEndCap(Gdiplus::LineCapRound);
+        // The arc breathes between short and long while it turns.
+        const float sweep = 110.0f + 70.0f * std::sin(player.spinnerClock * 3.2f);
+        g.DrawArc(&arc, local - radius, local - radius, radius * 2, radius * 2, player.spinnerAngle - 90.0f, sweep);
     }
+    Gdiplus::Graphics screen(dc);
+    screen.DrawImage(&buffer, static_cast<int>(std::lround(cx)) - half, static_cast<int>(std::lround(cy)) - half);
     EndPaint(window, &paint);
     return 0;
 }
@@ -868,7 +984,6 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
                 }
             }
         }
-        if (wParam == spinnerTimer) player->animateLoadingScreen();
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(wParam) == WA_INACTIVE) player->setCursorHidden(false);
@@ -883,6 +998,12 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
         }
         break;
     }
+    case WM_SETTINGCHANGE:
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+        // Broadcast messages only reach top-level windows; pass them on so the HUD refreshes its accent.
+        if (player->hud.hwnd()) SendMessageW(player->hud.hwnd(), msg, wParam, lParam);
+        break;
+    case frameMessage: player->onFrame(); return 0;
     case mpvReady: if (player->handle) player->events(); return 0;
     case WM_CLOSE: player->close(); return 0;
     case mpvClosed: PostQuitMessage(0); return 0;
@@ -990,9 +1111,10 @@ int wmain(int argc, wchar_t** argv) {
     player.video = child(player.window, videoClass.lpszClassName, L"", WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
     if (!player.video) return fail("Could not create the video surface.");
     if (!player.hud.create(player.window, instance)) return fail("Could not create the playback HUD.");
-    player.inspector = CreateWindowExW(0, inspectorClass.lpszClassName, L"Playback info", WS_CHILD | WS_CLIPSIBLINGS,
+    player.inspector = CreateWindowExW(WS_EX_LAYERED, inspectorClass.lpszClassName, L"Playback info", WS_CHILD | WS_CLIPSIBLINGS,
         0, 0, 0, 0, player.window, nullptr, instance, nullptr);
-    player.loadingScreen = child(player.window, loadingClass.lpszClassName, L"Loading movie", WS_CLIPSIBLINGS);
+    player.loadingScreen = child(player.window, loadingClass.lpszClassName, L"Loading movie", WS_CLIPSIBLINGS, 0, WS_EX_LAYERED);
+    if (player.loadingScreen) SetLayeredWindowAttributes(player.loadingScreen, 0, 255, LWA_ALPHA);
     if (!player.inspector || !player.loadingScreen)
         return fail("Could not create playback controls.");
     if (!player.caption.create(player.window, player.hud.hwnd(), instance)) return fail("Could not create the window caption.");
@@ -1058,6 +1180,9 @@ int wmain(int argc, wchar_t** argv) {
         player.mpv.command(player.handle, 0, a2);
     };
     player.hud.callbacks.onActivity = [&] { player.wakeControls(); };
+    player.hud.callbacks.onNeedFrame = [&] { player.driver.request(); };
+    player.caption.onNeedFrame = [&] { player.driver.request(); };
+    player.driver.start(player.window);
     player.syncHudInspector();
     player.layout();
 
@@ -1094,6 +1219,7 @@ int wmain(int argc, wchar_t** argv) {
     player.toggleFullscreen();
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &player.animateSpinner, 0);
     player.hud.setReduceMotion(!player.animateSpinner);
+    player.caption.setReduceMotion(!player.animateSpinner);
     player.showLoadingScreen(true);
     ShowWindow(player.window, SW_SHOW);
     GetCursorPos(&player.lastPointer);

@@ -1,9 +1,13 @@
 #pragma once
 
 #include <gdiplus.h>
+#include <functional>
+#include "player-glass.h"
 
 class PlayerCaption {
 public:
+    std::function<void()> onNeedFrame;
+
     ~PlayerCaption() {
         if (graphics) Gdiplus::GdiplusShutdown(graphics);
     }
@@ -22,9 +26,7 @@ public:
         if (!RegisterClassW(&captionClass)) return false;
         window = CreateWindowExW(WS_EX_LAYERED, captionClass.lpszClassName, L"Window controls",
             WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 0, 0, owner, nullptr, instance, this);
-        bottomFade = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT, L"Static", L"",
-            WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 0, 0, owner, nullptr, instance, nullptr);
-        return window && bottomFade;
+        return window != nullptr;
     }
 
     bool contains(HWND target) const { return target && target == window; }
@@ -35,18 +37,6 @@ public:
         GetClientRect(owner, &area);
         dpi = GetDpiForWindow(owner);
         width = area.right;
-        const int fadeHeight = std::min(static_cast<int>(area.bottom), px(180));
-        if (width > 0 && fadeHeight > 0) {
-            SetWindowPos(bottomFade, controls, 0, area.bottom - fadeHeight, width, fadeHeight, SWP_NOACTIVATE);
-            paintLayer(bottomFade, width, fadeHeight, [this, fadeHeight](void* bits) {
-                using namespace Gdiplus;
-                Bitmap bitmap(width, fadeHeight, width * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
-                Graphics canvas(&bitmap);
-                LinearGradientBrush shade(Point(0, 0), Point(0, fadeHeight),
-                    Color(0, 0, 0, 0), Color(178, 0, 0, 0));
-                canvas.FillRectangle(&shade, 0, 0, width, fadeHeight);
-            });
-        }
         if (fullscreen) {
             ShowWindow(window, SW_HIDE);
             return;
@@ -62,28 +52,63 @@ public:
         if (hudVisible == visible) return;
         hudVisible = visible;
         if (!visible) hovered = -1;
-        if (bottomFade) ShowWindow(bottomFade, SW_HIDE);
-        if (window && IsWindowVisible(window)) repaint();
+        requestFrame();
+    }
+
+    void setReduceMotion(bool reduced) { reduceMotion = reduced; }
+
+    // The caption follows the HUD's eased visibility so the top and bottom fade as one.
+    void setFade(float value) {
+        value = glass::clamp01(value);
+        if (value == fade) return;
+        fade = value;
+        dirty = true;
     }
 
     void setTitle(const std::wstring& value) {
         title = value;
-        if (hudVisible && window && IsWindowVisible(window)) repaint();
+        dirty = true;
+        requestFrame();
+    }
+
+    bool needsFrames() const {
+        for (const auto& a : hot) if (a.busy()) return true;
+        return dirty;
+    }
+
+    // Steps hover animations and repaints when anything changed. Returns true while more frames are due.
+    bool tick(float dt) {
+        if (!window) return false;
+        bool changed = dirty;
+        for (int i = 0; i < 3; ++i) {
+            hot[i].set((hovered == i || pressed == i) && hudVisible ? 1.0f : 0.0f, reduceMotion);
+            changed |= hot[i].step(std::min(dt, 0.1f), 22.0f);
+        }
+        if (changed && IsWindowVisible(window)) repaint();
+        dirty = false;
+        return needsFrames();
     }
 
 private:
     HWND owner = nullptr;
     HWND window = nullptr;
     HWND controls = nullptr;
-    HWND bottomFade = nullptr;
     ULONG_PTR graphics = 0;
     UINT dpi = 96;
     int width = 0;
     int height = 0;
     bool hudVisible = false;
+    bool reduceMotion = false;
+    bool dirty = false;
+    float fade = 0.0f;
+    glass::Anim hot[3];
     int hovered = -1;
     int pressed = -1;
     std::wstring title = L"Lumex";
+
+    void requestFrame() const {
+        if (onNeedFrame) onNeedFrame();
+    }
 
     int px(int dip) const { return MulDiv(dip, dpi, 96); }
 
@@ -113,10 +138,10 @@ private:
         canvas.FillPath(&ink, &outline);
     }
 
-    void drawIcon(Gdiplus::Graphics& canvas, int button, const Gdiplus::RectF& bounds) const {
+    void drawIcon(Gdiplus::Graphics& canvas, int button, const Gdiplus::RectF& bounds, float alpha) const {
         using namespace Gdiplus;
         const float scale = dpi / 96.0f;
-        const SolidBrush ink(Color(255, 255, 255, 255));
+        const SolidBrush ink(Color(glass::alphaByte(alpha), 255, 255, 255));
         const auto state = canvas.Save();
         canvas.SetClip(bounds);
         switch (button) {
@@ -172,16 +197,17 @@ private:
         // A one-alpha hit surface keeps the invisible drag area and buttons clickable.
         canvas.Clear(Color(1, 0, 0, 0));
         const int buttonWidth = px(46);
-        if (hudVisible) {
-            LinearGradientBrush shade(Point(0, 0), Point(0, height), Color(152, 0, 0, 0), Color(1, 0, 0, 0));
-            canvas.FillRectangle(&shade, 0, 0, width, height);
+        canvas.SetSmoothingMode(SmoothingModeAntiAlias);
+        if (fade > 0.004f) {
+            // Eased scrim whose last row is fully clear, so no edge shows across the picture.
+            glass::paintScrim(canvas, RectF(0, 0, static_cast<float>(width), static_cast<float>(height)), 0.62f * fade, false);
             const Font font(L"Segoe UI Semibold", 13.0f * dpi / 96.0f, FontStyleRegular, UnitPixel);
-            SolidBrush text(Color(255, 243, 243, 243));
+            SolidBrush text(Color(glass::alphaByte(fade), 243, 243, 243));
             StringFormat format;
             format.SetFormatFlags(StringFormatFlagsNoWrap);
             format.SetTrimming(StringTrimmingEllipsisCharacter);
             format.SetLineAlignment(StringAlignmentCenter);
-            canvas.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            canvas.SetTextRenderingHint(TextRenderingHintAntiAlias);
             const RectF bounds(static_cast<float>(px(14)), 0,
                 static_cast<float>(std::max(0, width - buttonWidth * 3 - px(28))), static_cast<float>(height));
             canvas.DrawString(title.c_str(), -1, &font, bounds, &format, &text);
@@ -191,16 +217,18 @@ private:
         const int iconSize = px(10);
         for (int button = 0; button < 3; ++button) {
             const int left = width - (3 - button) * buttonWidth;
-            const bool hot = (hovered == button || pressed == button) && hudVisible;
-            if (hot) {
-                const Color color = button == 2 ? Color(pressed == button ? 152 : 255, 232, 17, 35)
-                    : Color(pressed == button ? 51 : 26, 255, 255, 255);
+            const float heat = hot[button].v;
+            if (heat > 0.004f) {
+                const float down = pressed == button ? 0.6f : 1.0f;
+                const Color color = button == 2 ? Color(glass::alphaByte(down * heat), 232, 17, 35)
+                    : Color(glass::alphaByte(0.10f * down * heat), 255, 255, 255);
                 const SolidBrush highlight(color);
                 canvas.FillRectangle(&highlight, left, 0, buttonWidth, height);
             }
             const RectF icon(static_cast<float>(left + (buttonWidth - iconSize) / 2),
                 static_cast<float>((height - iconSize) / 2), static_cast<float>(iconSize), static_cast<float>(iconSize));
-            drawIcon(canvas, button, icon);
+            // Idle glyphs stay visible but quieter; they brighten with the transport and on hover.
+            drawIcon(canvas, button, icon, std::max({0.7f + 0.3f * fade, heat}));
         }
     }
 
@@ -258,13 +286,13 @@ private:
             const int button = caption->buttonAt(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             if (caption->hovered != button) {
                 caption->hovered = button;
-                caption->repaint();
+                caption->requestFrame();
             }
             return 0;
         }
         case WM_MOUSELEAVE:
             caption->hovered = -1;
-            caption->repaint();
+            caption->requestFrame();
             return 0;
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK: {
