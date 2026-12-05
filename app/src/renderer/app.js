@@ -37,6 +37,7 @@ const ICONS = {
   shield: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
   reset: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
   closeSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+  chevronLeft: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>`,
   chevronRight: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`,
   home: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`,
   playCircle: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/></svg>`,
@@ -328,7 +329,7 @@ function renderBadges(m) {
   if (isMovieCleaned(m)) {
     const deep = m?.meta?.sanitized?.mode === "reencode";
     badges.push(deep
-      ? { text: "Deep Cleaned", cls: "cleaned", title: "Re-encoded locally before upload for maximum safety" }
+      ? { text: "Deep Cleaned", cls: "cleaned", title: "Re-encoded locally for maximum safety" }
       : { text: "Cleaned", cls: "cleaned", title: "Container cleaned for TV/DLNA" });
   }
   if (isImax(m)) {
@@ -547,9 +548,22 @@ function setFolderBusy(dialog, busy) {
   dialog.querySelectorAll("button, input").forEach((el) => { el.disabled = busy; });
 }
 
+let sidebarMoreCloseTimer = 0;
 $("sidebarMoreToggle").addEventListener("click", () => {
   sidebarMoreExpanded = !sidebarMoreExpanded;
-  $("sidebarMoreItems").hidden = !sidebarMoreExpanded;
+  const items = $("sidebarMoreItems");
+  clearTimeout(sidebarMoreCloseTimer);
+  if (sidebarMoreExpanded) {
+    items.classList.remove("is-closing");
+    items.hidden = false;
+  } else {
+    // Play the close animation, then hide once it has finished.
+    items.classList.add("is-closing");
+    sidebarMoreCloseTimer = setTimeout(() => {
+      items.hidden = true;
+      items.classList.remove("is-closing");
+    }, 180);
+  }
   $("sidebarMoreToggle").setAttribute("aria-expanded", String(sidebarMoreExpanded));
 });
 
@@ -557,6 +571,7 @@ $("sidebarMoreItems").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-sidebar-filter]");
   if (!button) return;
   closeMoviePage(false);
+  setSidebarOpen(false);
   activeFolder = null;
   activeFilter = button.dataset.sidebarFilter;
   $("searchInput").value = "";
@@ -569,6 +584,7 @@ $("folderNav").addEventListener("click", (event) => {
   if (!button) return;
   if (button.hasAttribute("data-new-folder")) return openFolderEditor();
   closeMoviePage(false);
+  setSidebarOpen(false);
   if (button.dataset.sidebarFilter) {
     activeFolder = null;
     activeFilter = button.dataset.sidebarFilter;
@@ -990,7 +1006,7 @@ function openCleanConfirmModal(movie) {
     <p style="margin:12px 0 16px;color:var(--muted);font-size:12.5px;line-height:1.45;">This will download <strong>${escapeHtml(sizeText)}</strong> and upload the cleaned copy through your encrypted cloud remote. Both count toward Drive quota. Progress and Cancel appear in Transfers.</p>
     <label class="confirm-check upload-move-check deep-clean-check" style="margin-bottom:16px;">
       <input type="checkbox" data-clean-deep ${alreadyRemuxed ? "checked disabled" : ""} />
-      <span>Deep clean (re-encode). Takes longer and may drop Dolby Vision or Atmos.</span>
+      <span>Deep clean (re-encode). Runs in the background queue, one movie at a time, and may drop Dolby Vision or Atmos.</span>
     </label>
     <div style="display:flex;justify-content:flex-end;gap:8px;">
       <button type="button" class="btn" data-clean-cancel>Cancel</button>
@@ -1008,7 +1024,7 @@ function openCleanConfirmModal(movie) {
       const result = await lumex.cleanMovie(movie.path, deepCleanCheck.checked);
       if (!result?.ok) throw new Error(result?.error || "Could not start cleaning job");
       close();
-      showToast("Cleaning started in Transfers", "ok");
+      showToast(result.queued ? "Deep Clean queued in Transfers" : "Cleaning started in Transfers", "ok");
       void pollJobs();
     } catch (err) {
       confirmBtn.disabled = false;
@@ -1031,9 +1047,15 @@ function openMoviePage(movie) {
     description: null,
     synopsisExpanded: false,
     markup: "",
+    backdropIndex: 0,
+    backdropCount: 0,
+    backdropPaused: false,
+    backdropTimer: 0,
+    failedBackdrops: new Set(),
   };
   $("moviePage").hidden = false;
   $("moviePageBack").disabled = false;
+  $("railBackBtn").hidden = false;
   renderMoviePage();
   $("moviePageTitle").focus({ preventScroll: true });
   window.scrollTo(0, 0);
@@ -1107,9 +1129,11 @@ function closeMoviePage(restoreFocus = true) {
   if (!moviePage) return;
   const { path, libraryScrollX, libraryScrollY } = moviePage;
   const index = (window._renderedMovies || []).findIndex((movie) => movie.path === path);
+  clearTimeout(moviePage.backdropTimer);
   moviePage = null;
   $("moviePage").hidden = true;
   $("moviePageBack").disabled = true;
+  $("railBackBtn").hidden = true;
   $("moviePageContent").replaceChildren();
   if (!restoreFocus) return;
   const card = $("movieList").querySelector(`:is(.movie-card, .movie-row)[data-idx="${index}"]`);
@@ -1135,7 +1159,11 @@ function renderMoviePage() {
     }).catch(() => {});
   }
   const description = page.description;
-  const backdrop = safeImageUrl(description?.backdropUrl);
+  const backdrops = [...new Set((description?.backdropUrls?.length ? description.backdropUrls : [description?.backdropUrl])
+    .map(safeImageUrl).filter((url) => url && !page.failedBackdrops.has(url)))];
+  page.backdropCount = backdrops.length;
+  page.backdropIndex = Math.min(page.backdropIndex, Math.max(0, backdrops.length - 1));
+  const backdrop = backdrops.length > 0;
   const duration = movie.meta?.duration || description?.runtime;
   const genres = description?.genres.join(" · ");
   const overview = description?.overview.trim() || "";
@@ -1164,7 +1192,12 @@ function renderMoviePage() {
   ];
   const markup = `
     <div class="movie-page-hero${backdrop ? " has-backdrop" : ""}">
-      ${backdrop ? `<img class="movie-page-backdrop" src="${escapeHtml(backdrop)}" alt="" referrerpolicy="no-referrer">` : ""}
+      ${backdrops.map((url, i) => `<img class="movie-page-backdrop${i === page.backdropIndex ? " is-active" : ""}" src="${escapeHtml(url)}" alt="" referrerpolicy="no-referrer">`).join("")}
+      ${backdrops.length > 1 ? `<div class="movie-page-backdrop-nav" role="group" aria-label="Backdrops">
+        <button class="movie-page-backdrop-step" type="button" data-page-action="backdrop-prev" aria-label="Previous backdrop">${ICONS.chevronLeft}</button>
+        <span class="movie-page-backdrop-dots">${backdrops.map((_, i) => `<button class="movie-page-backdrop-dot${i === page.backdropIndex ? " is-active" : ""}" type="button" data-page-action="backdrop-go" data-index="${i}" aria-label="Show backdrop ${i + 1} of ${backdrops.length}"${i === page.backdropIndex ? ' aria-current="true"' : ""}></button>`).join("")}</span>
+        <button class="movie-page-backdrop-step" type="button" data-page-action="backdrop-next" aria-label="Next backdrop">${ICONS.chevronRight}</button>
+      </div>` : ""}
       <button id="moviePageOptionsButton" class="btn movie-page-options-button" type="button" popovertarget="moviePageOptions" aria-label="More movie actions" title="More movie actions">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
       </button>
@@ -1214,7 +1247,49 @@ function renderMoviePage() {
     if (focusedDetails) target.scrollIntoView({ block: "nearest" });
   }
   updatePlaybackIndicators();
+  scheduleBackdropRotation(page);
 }
+
+const BACKDROP_INTERVAL_MS = 8000;
+const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+
+/** Rotates on a timer that restarts after every change, so a manual step gets a full interval. */
+function scheduleBackdropRotation(page) {
+  clearTimeout(page.backdropTimer);
+  if (moviePage !== page || page.backdropCount < 2 || page.backdropPaused || document.hidden || reducedMotion?.matches) return;
+  page.backdropTimer = setTimeout(() => {
+    if (moviePage === page) showBackdrop(page, page.backdropIndex + 1);
+  }, BACKDROP_INTERVAL_MS);
+}
+
+function showBackdrop(page, index) {
+  const count = page.backdropCount;
+  if (count < 2) return false;
+  page.backdropIndex = ((index % count) + count) % count;
+  const content = $("moviePageContent");
+  content.querySelectorAll(".movie-page-backdrop").forEach((img, i) => img.classList.toggle("is-active", i === page.backdropIndex));
+  content.querySelectorAll(".movie-page-backdrop-dot").forEach((dot, i) => {
+    dot.classList.toggle("is-active", i === page.backdropIndex);
+    if (i === page.backdropIndex) dot.setAttribute("aria-current", "true"); else dot.removeAttribute("aria-current");
+  });
+  scheduleBackdropRotation(page);
+  return true;
+}
+
+function setBackdropPaused(paused) {
+  if (!moviePage || moviePage.backdropPaused === paused) return;
+  moviePage.backdropPaused = paused;
+  scheduleBackdropRotation(moviePage);
+}
+
+// Hold the image still while the viewer is aiming at, or focused on, its controls.
+$("moviePageContent").addEventListener("pointerover", (event) => setBackdropPaused(Boolean(event.target.closest(".movie-page-backdrop-nav"))));
+$("moviePageContent").addEventListener("focusin", (event) => setBackdropPaused(Boolean(event.target.closest(".movie-page-backdrop-nav"))));
+$("moviePageContent").addEventListener("focusout", (event) => {
+  if (!event.relatedTarget?.closest?.(".movie-page-backdrop-nav")) setBackdropPaused(false);
+});
+document.addEventListener("visibilitychange", () => { if (moviePage) scheduleBackdropRotation(moviePage); });
+reducedMotion?.addEventListener("change", () => { if (moviePage) scheduleBackdropRotation(moviePage); });
 
 function navigateBack() {
   if (!moviePage || document.querySelector("dialog[open], .modal-backdrop.open")) return;
@@ -1222,6 +1297,53 @@ function navigateBack() {
 }
 
 $("moviePageBack").addEventListener("click", navigateBack);
+
+/* Collapsible sidebar */
+const sidebarCollapseQuery = window.matchMedia("(max-width: 959px)");
+
+function isSidebarCollapsed() {
+  return document.body.classList.contains("sidebar-collapsed");
+}
+
+function isSidebarOverlayOpen() {
+  return document.body.classList.contains("sidebar-open");
+}
+
+function setSidebarOpen(open, { restoreFocus = true } = {}) {
+  const collapsed = isSidebarCollapsed();
+  const nextOpen = Boolean(open) && collapsed;
+  const wasOpen = isSidebarOverlayOpen();
+  const sidebar = $("sidebar");
+  document.body.classList.toggle("sidebar-open", nextOpen);
+  $("sidebarOpenBtn").setAttribute("aria-expanded", String(nextOpen));
+  $("sidebarCloseBtn").tabIndex = nextOpen ? 0 : -1;
+  sidebar.inert = collapsed && !nextOpen;
+  if (nextOpen && !wasOpen) {
+    (sidebar.querySelector(".sidebar-item.active") || $("sidebarCloseBtn")).focus({ preventScroll: true });
+  } else if (!nextOpen && wasOpen && restoreFocus && (!document.activeElement || document.activeElement === document.body || sidebar.contains(document.activeElement))) {
+    $("sidebarOpenBtn").focus({ preventScroll: true });
+  }
+}
+
+function applySidebarCollapse() {
+  document.body.classList.toggle("sidebar-collapsed", sidebarCollapseQuery.matches);
+  setSidebarOpen(false, { restoreFocus: false });
+}
+
+function focusSearch() {
+  if (isSidebarCollapsed()) setSidebarOpen(true);
+  $("searchInput").focus();
+  $("searchInput").select();
+}
+
+document.body.classList.add("sidebar-instant");
+applySidebarCollapse();
+requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.remove("sidebar-instant")));
+sidebarCollapseQuery.addEventListener("change", applySidebarCollapse);
+$("sidebarOpenBtn").addEventListener("click", () => setSidebarOpen(true));
+$("sidebarCloseBtn").addEventListener("click", () => setSidebarOpen(false));
+$("sidebarScrim").addEventListener("click", () => setSidebarOpen(false));
+$("railBackBtn").addEventListener("click", navigateBack);
 lumex.onNavigateBack?.(navigateBack);
 document.addEventListener("auxclick", (event) => {
   if (event.button !== 3 || !moviePage) return;
@@ -1239,6 +1361,12 @@ function closeMoviePageOptions() {
 $("moviePageContent").addEventListener("click", (event) => {
   const button = event.target.closest("[data-page-action]");
   const movie = allMovies.find((entry) => entry.path === moviePage?.path);
+  if (button && moviePage && button.dataset.pageAction.startsWith("backdrop-")) {
+    const { pageAction, index } = button.dataset;
+    showBackdrop(moviePage, pageAction === "backdrop-go" ? Number(index)
+      : moviePage.backdropIndex + (pageAction === "backdrop-next" ? 1 : -1));
+    return;
+  }
   if (button && movie) {
     const action = button.dataset.pageAction;
     if (button.closest("#moviePageOptions")) closeMoviePageOptions();
@@ -1251,7 +1379,13 @@ $("moviePageContent").addEventListener("click", (event) => {
   }
 });
 $("moviePageContent").addEventListener("error", (event) => {
-  if (event.target.matches(".movie-page-backdrop")) event.target.parentElement.classList.remove("has-backdrop");
+  if (event.target.matches(".movie-page-backdrop")) {
+    // Drop only the broken image; the hero keeps rotating through the rest.
+    if (!moviePage) return;
+    moviePage.failedBackdrops.add(event.target.getAttribute("src"));
+    renderMoviePage();
+    return;
+  }
   if (event.target.matches("img")) event.target.hidden = true;
 }, true);
 
@@ -2963,6 +3097,7 @@ function setTransfersExpanded(expanded) {
 function getJobCategory(job) {
   if (!job) return "unknown";
   if (job.external) return "external";
+  if (job.queueId) return "deepclean";
   if (job.kind === "clean") return "clean";
   if (job.kind === "upload" || job.localPath) return "upload";
   if (job.kind === "copyurl") return "copyurl";
@@ -2980,6 +3115,7 @@ function formatLiveBarTitle(runningEntries, pausedEntries) {
     const noun = count === 1 ? "movie" : "movies";
     const suffix = pausedCount ? ` · ${pausedCount} paused` : "";
     if (category === "clean") return `${count} ${noun} cleaning${suffix}`;
+    if (category === "deepclean") return `${count} ${noun} deep cleaning${suffix}`;
     if (category === "upload") return `${count} ${noun} uploading${suffix}`;
     if (category === "copyurl") return `${count} ${noun} transferring${suffix}`;
     if (category === "external") return `${count} CLI ${count === 1 ? "transfer" : "transfers"} in progress${suffix}`;
@@ -3002,9 +3138,25 @@ function updateLiveBar(allEntries, activeEntries) {
   const box = $("transfersBox");
   updateTransferRates(activeEntries);
   if (!allEntries.length) {
+    liveBarPrimaryJob = null;
+    if (deepCleanItems.length) {
+      // Waiting or failed Deep Cleans keep the panel reachable with no active transfer.
+      const failed = deepCleanItems.filter((item) => item.state === "failed").length;
+      const waiting = deepCleanItems.length - failed;
+      const label = waiting
+        ? `${waiting} Deep ${waiting === 1 ? "Clean" : "Cleans"} waiting`
+        : `${failed} Deep ${failed === 1 ? "Clean" : "Cleans"} failed`;
+      $("liveBarDot").classList.add("idle");
+      $("liveBarExtPill").style.display = "none";
+      $("liveBarTitle").textContent = label;
+      $("liveBarTitle").title = label;
+      $("liveBarSub").textContent = waiting && failed ? `${failed} failed` : "";
+      box.classList.add("visible");
+      setTransfersExpanded(transfersExpanded);
+      return;
+    }
     box.classList.remove("visible", "expanded");
     transfersExpanded = true;
-    liveBarPrimaryJob = null;
     return;
   }
 
@@ -3149,10 +3301,13 @@ async function pollJobs() {
   if (isQuitting) return;
   try {
     const jobs = (await lumex.getJobs()) || {};
-    const entries = Object.values(jobs).reverse();
-    const activeEntries = entries.filter(isPendingTransfer);
+    const allEntries = Object.values(jobs).reverse();
+    // Background Deep Clean runs are shown in their own queue, not in the transfer lists.
+    const entries = allEntries.filter((j) => !j.queueId);
+    const activeEntries = allEntries.filter(isPendingTransfer);
     const activeCount = activeEntries.length;
-    const doneCount = entries.filter((j) => j.status === "done").length;
+    const doneCount = allEntries.filter((j) => j.status === "done").length;
+    await refreshDeepCleanQueue();
 
     const currentExtPids = new Set(entries.filter((j) => j.external).map((j) => j.pid));
     let extFinished = false;
@@ -3166,7 +3321,7 @@ async function pollJobs() {
 
     window._allJobsById = jobs;
     window._activeJobs = activeEntries;
-    updateLiveBar(entries.filter(isVisibleTransfer), activeEntries);
+    updateLiveBar(allEntries.filter((j) => !j.queueId || isPendingTransfer(j)).filter(isVisibleTransfer), activeEntries);
 
     if (doneCount > lastDoneJobs) {
       await loadLibrary(false);
@@ -3177,7 +3332,7 @@ async function pollJobs() {
 
     const queuedEntries = entries.filter((j) => j.status === "queued").reverse();
     const completedEntries = entries.filter((j) => !isPendingTransfer(j));
-    renderJobList($("jobsList"), activeEntries.filter((j) => j.status !== "queued"));
+    renderJobList($("jobsList"), activeEntries.filter((j) => j.status !== "queued" && !j.queueId));
     renderJobList($("queuedJobsList"), queuedEntries);
     const visibleCompletedUploads = completedEntries.filter(j => j.status === "done" && isVisibleTransfer(j));
     renderJobList($("completedJobsList"), visibleCompletedUploads);
@@ -3197,6 +3352,123 @@ async function pollJobs() {
     }
   }
 }
+
+let deepCleanItems = [];
+let deepCleanMarkup = "";
+
+async function refreshDeepCleanQueue() {
+  let state;
+  try { state = await lumex.getDeepCleanQueue(); } catch { return; }
+  deepCleanItems = Array.isArray(state?.items) ? state.items : [];
+  const section = $("deepCleanQueue");
+  section.hidden = deepCleanItems.length === 0;
+  $("deepCleanQueueCount").textContent = deepCleanItems.length ? `(${deepCleanItems.length})` : "";
+  const idle = $("deepCleanIdleOnly");
+  if (document.activeElement !== idle) idle.checked = state?.idleOnly === true;
+  const waitingIds = deepCleanItems.filter((item) => item.state === "queued").map((item) => item.id);
+  const markup = deepCleanItems.map((item) => renderDeepCleanItem(item, waitingIds)).join("");
+  // Rebuild only on change so focus and hover survive polling.
+  if (markup !== deepCleanMarkup) {
+    deepCleanMarkup = markup;
+    $("deepCleanQueueList").innerHTML = markup;
+  }
+}
+
+function renderDeepCleanItem(item, waitingIds) {
+  const name = basenameFromPath(item.path);
+  const title = parseTitle(name).title || name;
+  const job = item.job;
+  const src = job?.sourceStats;
+  const total = Number.isSafeInteger(job?.sourceBytes) ? job.sourceBytes : 0;
+  const position = waitingIds.indexOf(item.id);
+  const attrs = `data-dc-id="${escapeHtml(item.id)}"`;
+  let statusClass = "queued";
+  let statusLabel = position >= 0 ? `Queued · ${position + 1}` : "Queued";
+  let body = `<div class="job-subnote">Waiting for earlier Deep Cleans. Transfers finish at full speed first.</div>`;
+  if (item.state === "failed") {
+    statusClass = "error";
+    statusLabel = "Failed";
+    body = `<pre class="job-log">${escapeHtml(item.error || "Deep Clean failed.")}</pre><div class="job-subnote">The original movie is unchanged.</div>`;
+  } else if (item.state === "running") {
+    statusClass = "running";
+    statusLabel = "Deep cleaning";
+    if (!job || job.status === "queued") {
+      body = `<div class="job-subnote">Waiting for a free transfer slot.</div>`;
+    } else if (src && Number.isFinite(src.bytesRead) && total > 0 && !src.complete) {
+      const pct = Math.min(99.9, Math.max(0, src.bytesRead / total * 100));
+      const speed = src.speed > 0 ? formatSpeed(src.speed) : "";
+      const eta = src.speed > 0 ? formatTimeShort((total - src.bytesRead) / src.speed) : "";
+      body = `<div class="job-progress-track"><div class="job-progress-fill" style="width:${pct}%"></div></div>
+        <div class="job-metrics">
+          <div class="job-metrics-group"><span class="job-pct">${pct.toFixed(1)}%</span><span class="sep">·</span><span>${humanSize(src.bytesRead)} <span class="job-muted">/ ${humanSize(total)} read</span></span></div>
+          <div class="job-metrics-group">${speed ? `<span class="job-speed">${speed}</span>` : `<span class="job-muted">Measuring speed…</span>`}${eta ? `<span class="sep">·</span><span><span class="job-muted">ETA</span> ~${eta}</span>` : ""}</div>
+        </div>
+        <div class="job-subnote">Progress is the share of the original read. The re-encoded size is not known yet.</div>`;
+    } else {
+      const note = job.log ? escapeHtml(String(job.log).split("\n").pop()) : "Starting…";
+      body = `<div class="job-progress-track"><div class="job-progress-fill indeterminate"></div></div><div class="job-metrics"><div class="job-metrics-group"><span class="job-muted">${note}</span></div></div>`;
+    }
+  }
+  const lastWaiting = position === waitingIds.length - 1;
+  const move = item.state === "queued" ? `
+    <button class="url-chip-btn" type="button" data-dc-action="up" ${attrs} title="Move up" aria-label="Move ${escapeHtml(title)} up" ${position <= 0 ? "disabled" : ""}>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
+    <button class="url-chip-btn" type="button" data-dc-action="down" ${attrs} title="Move down" aria-label="Move ${escapeHtml(title)} down" ${lastWaiting ? "disabled" : ""}>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>` : "";
+  const retry = item.state === "failed" ? `<button class="btn transfer-pause" type="button" data-dc-action="retry" ${attrs}>Retry</button>` : "";
+  const stopLabel = item.state === "running" ? "Stop Deep Clean" : item.state === "failed" ? "Remove from queue" : "Cancel Deep Clean";
+  const stop = `<button class="btn-stop transfer-stop" type="button" data-dc-action="cancel" ${attrs} data-job-id="${escapeHtml(job?.id || "")}" aria-label="${stopLabel}: ${escapeHtml(title)}" title="${stopLabel}">
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>`;
+  return `<div class="job-item has-transfer-thumbnail deep-clean-item">
+    ${renderTransferThumbnail({ filename: name })}
+    <div class="job-head">
+      <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
+        <span class="job-ext-pill" title="Background re-encode, one movie at a time">Deep Clean</span>
+        <strong title="${escapeHtml(item.path)}">${escapeHtml(title)}</strong>
+      </div>
+      <div class="job-head-right"><span class="job-status ${statusClass}">${escapeHtml(statusLabel)}</span>${move}${retry}${stop}</div>
+    </div>
+    <div class="job-body">${body}</div>
+  </div>`;
+}
+
+$("deepCleanQueueList").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-dc-action]");
+  if (!btn || btn.disabled) return;
+  const id = btn.dataset.dcId;
+  const action = btn.dataset.dcAction;
+  try {
+    if (action === "cancel") {
+      const running = deepCleanItems.find((item) => item.id === id && item.state === "running" && item.job);
+      if (running) { openStopConfirm(running.job); return; }
+      btn.disabled = true;
+      const result = await lumex.cancelDeepClean(id);
+      if (!result?.ok) throw new Error(result?.error || "Could not cancel Deep Clean");
+    } else if (action === "retry") {
+      btn.disabled = true;
+      const result = await lumex.retryDeepClean(id);
+      if (!result?.ok) throw new Error(result?.error || "Could not retry Deep Clean");
+    } else if (action === "up" || action === "down") {
+      btn.disabled = true;
+      const result = await lumex.moveDeepClean(id, action);
+      if (!result?.ok) throw new Error(result?.error || "Could not reorder Deep Clean");
+    }
+  } catch (err) {
+    showToast(err.message || "Deep Clean action failed", "err");
+  }
+  await pollJobs();
+});
+
+$("deepCleanIdleOnly").addEventListener("change", async (e) => {
+  const input = e.currentTarget;
+  try {
+    const result = await lumex.setDeepCleanIdleOnly(input.checked);
+    if (!result?.ok) throw new Error(result?.error || "Could not save setting");
+  } catch (err) {
+    input.checked = !input.checked;
+    showToast(err.message || "Could not save setting", "err");
+  }
+});
 
 function renderJobList(list, entries) {
   const existing = new Map(Array.from(list.children, (item) => [item.dataset.jobId, item]));
@@ -3797,8 +4069,7 @@ document.addEventListener("keydown", (e) => {
 
   if ((e.metaKey || e.ctrlKey) && (e.key === "f" || e.key === "F" || e.key === "k" || e.key === "K") && !modalOpen) {
     e.preventDefault();
-    $("searchInput").focus();
-    $("searchInput").select();
+    focusSearch();
     return;
   }
 
@@ -3809,6 +4080,8 @@ document.addEventListener("keydown", (e) => {
       closeStopConfirm();
     } else if (editModalOpen) {
       closeEditModal();
+    } else if (isSidebarOverlayOpen()) {
+      setSidebarOpen(false);
     } else if (moviePage) {
       if (!closeMoviePageOptions()) closeMoviePage();
     } else if ($("addDrawer").classList.contains("open")) {
@@ -3830,14 +4103,19 @@ document.addEventListener("keydown", (e) => {
 
   if (e.key === "/" && !inInput && !e.metaKey && !e.ctrlKey) {
     e.preventDefault();
-    $("searchInput").focus();
-    $("searchInput").select();
+    focusSearch();
     return;
   }
 
   if ((e.key === "n" || e.key === "N") && !inInput && !e.metaKey && !e.ctrlKey) {
     e.preventDefault();
     setAddDrawer(Boolean(moviePage) || !$("addDrawer").classList.contains("open"));
+    return;
+  }
+
+  if (moviePage && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey &&
+      !document.querySelector(":popover-open") && showBackdrop(moviePage, moviePage.backdropIndex + (e.key === "ArrowRight" ? 1 : -1))) {
+    e.preventDefault();
     return;
   }
 
@@ -3996,8 +4274,7 @@ if (lumex && typeof lumex.onMenuAction === "function") {
       setAddDrawer(true);
       pickUploadFiles();
     } else if (action === "focus-search") {
-      $("searchInput").focus();
-      $("searchInput").select();
+      focusSearch();
     } else if (action === "check-updates") {
       showToast("Checking for updates...");
       lumex.checkForUpdates().then(renderUpdateState).catch(() => {});

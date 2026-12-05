@@ -90,7 +90,10 @@ export interface PosterCacheEntry {
 
 export interface MovieDescription {
   source: "TMDB" | "IMDb";
+  /** The first entry of backdropUrls, kept for callers that show one image. */
   backdropUrl: string;
+  /** Up to five TMDB backdrops, best first. */
+  backdropUrls: string[];
   overview: string;
   year: string;
   runtime: number;
@@ -221,6 +224,8 @@ export interface SourceTransferStats {
   bufferCapacity: number;
   waitingForRclone: boolean;
   complete: boolean;
+  /** Source bytes read so far, for an honest percentage of the original. */
+  bytesRead?: number;
 }
 
 export interface TransferJob {
@@ -240,6 +245,22 @@ export interface TransferJob {
   pid?: number;
   kind?: string;
   localPath?: string;
+  /** Set on jobs started by the background Deep Clean queue. They render in that queue, not in Transfers. */
+  queueId?: string;
+}
+
+export interface DeepCleanQueueItem {
+  id: string;
+  path: string;
+  state: "queued" | "running" | "failed";
+  error?: string;
+  /** Running items only: the live transfer job, with progress and speed. */
+  job?: TransferJob;
+}
+
+export interface DeepCleanQueueState {
+  idleOnly: boolean;
+  items: DeepCleanQueueItem[];
 }
 
 export interface PlayResponse {
@@ -547,7 +568,12 @@ export interface LumexBridge {
   removeFromCache: (relPath: string) => Promise<CacheRemoveResponse>;
   archiveMovie: (relPath: string, archived: boolean) => Promise<ArchiveResponse>;
   deleteMovie: (relPath: string, permanent?: boolean) => Promise<DeleteResponse>;
-  cleanMovie: (relPath: string, deepClean?: boolean) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
+  cleanMovie: (relPath: string, deepClean?: boolean) => Promise<{ ok: boolean; jobId?: string; queued?: boolean; error?: string }>;
+  getDeepCleanQueue: () => Promise<DeepCleanQueueState>;
+  cancelDeepClean: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  retryDeepClean: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  moveDeepClean: (id: string, direction: "up" | "down" | "top") => Promise<{ ok: boolean; error?: string }>;
+  setDeepCleanIdleOnly: (idleOnly: boolean) => Promise<{ ok: boolean; error?: string }>;
   copyUrl: (req: CopyUrlRequest) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
   uploadFiles: (req: UploadFilesRequest) => Promise<{ ok: boolean; jobIds?: string[]; error?: string }>;
   listSourceRemotes: () => Promise<{ ok: boolean; remotes?: string[]; error?: string }>;

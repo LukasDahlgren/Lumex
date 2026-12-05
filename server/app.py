@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import hmac
 import json
 import os
+import re
 import uuid
 from typing import Annotated, Any, Literal
 
@@ -102,6 +103,12 @@ CREATE TABLE IF NOT EXISTS media_meta (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_media_meta_path ON media_meta(path);
+
+CREATE TABLE IF NOT EXISTS movie_descriptions (
+    description_key TEXT PRIMARY KEY,
+    description JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 CREATE TABLE IF NOT EXISTS posters (
     poster_key TEXT PRIMARY KEY,
@@ -495,6 +502,63 @@ def lookup_meta(cacheKey: str = Query(min_length=1)):
     with db_connection() as conn:
         row = conn.execute("SELECT meta FROM media_meta WHERE cache_key = %s", (cacheKey,)).fetchone()
     return {"meta": row["meta"] if row else None}
+
+
+TMDB_BACKDROP_URL = re.compile(r"^https://image\.tmdb\.org/t/p/w1280/[\w.-]+$")
+
+
+def _clean_description(value: Any) -> dict[str, Any]:
+    """Only well-formed TMDB descriptions (five backdrops at most) are stored."""
+    if not isinstance(value, dict) or value.get("source") != "TMDB":
+        raise HTTPException(400, "Invalid description")
+    backdrops = value.get("backdropUrls")
+    if not isinstance(backdrops, list) or len(backdrops) > 5 or not all(
+        isinstance(url, str) and TMDB_BACKDROP_URL.match(url) for url in backdrops
+    ):
+        raise HTTPException(400, "Invalid backdropUrls")
+    genres, cast = value.get("genres"), value.get("cast")
+    for field in (genres, cast):
+        if not isinstance(field, list) or len(field) > 20 or not all(isinstance(item, str) for item in field):
+            raise HTTPException(400, "Invalid description")
+    runtime = value.get("runtime")
+    if (not isinstance(value.get("overview"), str) or not isinstance(value.get("year"), str)
+            or isinstance(runtime, bool) or not isinstance(runtime, (int, float))):
+        raise HTTPException(400, "Invalid description")
+    cleaned = {key: value[key] for key in ("source", "overview", "year", "runtime", "genres", "cast")}
+    cleaned["backdropUrls"] = backdrops
+    cleaned["backdropUrl"] = backdrops[0] if backdrops else ""
+    if len(json.dumps(cleaned)) > 32_768:
+        raise HTTPException(400, "Description too large")
+    return cleaned
+
+
+@app.get("/api/descriptions/lookup", dependencies=[Depends(require_auth)])
+def lookup_description(key: str = Query(min_length=1, max_length=1024)):
+    with db_connection() as conn:
+        row = conn.execute(
+            "SELECT description FROM movie_descriptions WHERE description_key = %s", (key,)
+        ).fetchone()
+    return {"description": row["description"] if row else None}
+
+
+@app.post("/api/descriptions", dependencies=[Depends(require_auth)])
+def upsert_description(payload: dict[str, Any]):
+    key = payload.get("key")
+    if not isinstance(key, str) or not 0 < len(key) <= 1024:
+        raise HTTPException(400, "Invalid key")
+    description = _clean_description(payload.get("description"))
+    with db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO movie_descriptions (description_key, description, updated_at)
+            VALUES (%s, %s, NOW())
+            ON CONFLICT (description_key) DO UPDATE SET
+                description = EXCLUDED.description,
+                updated_at = NOW()
+            """,
+            (key, Jsonb(description)),
+        )
+    return {"ok": True}
 
 
 @app.post("/api/sync/bootstrap", dependencies=[Depends(require_auth)])

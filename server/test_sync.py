@@ -58,6 +58,7 @@ class ReadSpy:
         self.queries = []
         self.revisions = {domain: "1" for domain in backend.SYNC_DOMAINS}
         self.metadata = {}
+        self.descriptions = {}
         self.rows = []
 
     def __enter__(self): return self
@@ -72,6 +73,10 @@ class ReadSpy:
             self.rows = [{"domain": key, "revision": value} for key, value in self.revisions.items() if key in allowed]
         elif query == "SELECT meta FROM media_meta WHERE cache_key = %s":
             self.rows = [{"meta": self.metadata[params[0]]}] if params[0] in self.metadata else []
+        elif query.startswith("SELECT description FROM movie_descriptions"):
+            self.rows = [{"description": self.descriptions[params[0]]}] if params[0] in self.descriptions else []
+        elif "INSERT INTO movie_descriptions" in query:
+            self.descriptions[params[0]] = params[1].obj
         elif "INSERT INTO sync_receipts" in query:
             self.rows = [{"mutation_id": params[0]}]
         elif "INSERT INTO drive_activity_receipts" in query:
@@ -196,6 +201,31 @@ class ConditionalReadTests(unittest.TestCase):
         response = self.client.get("/api/meta/lookup?" + urlencode({"cacheKey": key + "changed"}), headers=self.headers)
         self.assertEqual(response.json(), {"meta": None})
         self.assertEqual(self.client.get("/api/meta/lookup?cacheKey=@local/movie|1|date", headers=self.headers).status_code, 400)
+
+    def test_description_cache_is_authenticated_and_stores_only_valid_tmdb_backdrops(self):
+        backdrop = lambda name: f"https://image.tmdb.org/t/p/w1280/{name}.jpg"
+        description = {"source": "TMDB", "overview": "A film.", "year": "2005", "runtime": 8400,
+                       "genres": ["Sci-Fi"], "cast": ["Actor"], "backdropUrls": [backdrop("a"), backdrop("b")],
+                       "extra": "dropped"}
+        lookup = "/api/descriptions/lookup?" + urlencode({"key": '["Movie","2005",""]'})
+        self.assertEqual(self.client.post("/api/descriptions", json={"key": "k", "description": description}).status_code, 401)
+        self.assertEqual(self.client.get(lookup).status_code, 401)
+        self.assertEqual(self.client.get(lookup, headers=self.headers).json(), {"description": None})
+        post = lambda body: self.client.post("/api/descriptions", headers=self.headers, json=body)
+        self.assertEqual(post({"key": '["Movie","2005",""]', "description": description}).status_code, 200)
+        stored = self.client.get(lookup, headers=self.headers).json()["description"]
+        self.assertEqual(stored["backdropUrls"], [backdrop("a"), backdrop("b")])
+        self.assertEqual(stored["backdropUrl"], backdrop("a"))
+        self.assertNotIn("extra", stored)
+        for bad in (
+            {**description, "backdropUrls": [backdrop(str(i)) for i in range(6)]},
+            {**description, "backdropUrls": ["https://example.com/a.jpg"]},
+            {**description, "source": "IMDb"},
+            {**description, "runtime": "long"},
+            "not a description",
+        ):
+            self.assertEqual(post({"key": "k", "description": bad}).status_code, 400)
+        self.assertEqual(post({"key": "", "description": description}).status_code, 400)
 
     def test_schema_installs_row_revisions_for_mutations_and_statement_revisions_for_truncate(self):
         backend._init_db()

@@ -22,7 +22,13 @@ import {
   PosterSearchResult,
 } from "../shared/types";
 import { TMDB_API_KEY, encodeRemotePath, getResolvedBins, isDevPlayback } from "./config";
-import { lookupCloudMeta } from "./cloud-sync";
+import { lookupCloudDescription, lookupCloudMeta, saveCloudDescription } from "./cloud-sync";
+import {
+  MAX_BACKDROPS,
+  readCachedDescription,
+  sanitizeDescription,
+  writeCachedDescription,
+} from "./description-cache";
 import {
   ensureStreamServer,
   getStreamPort,
@@ -327,6 +333,21 @@ function moviePosterIdentity(value: string | null | undefined): string {
   return "";
 }
 
+/** The top backdrops: textless first, then by community votes, falling back to the default one. */
+function tmdbBackdropUrls(movie: Record<string, unknown>): string[] {
+  const valid = (value: unknown): value is string => typeof value === "string" && /^\/[\w.-]+$/.test(value);
+  const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+  const images = tmdbRecords((movie.images as { backdrops?: unknown } | undefined)?.backdrops)
+    .filter((entry) => valid(entry.file_path))
+    .sort((a, b) =>
+      Number(a.iso_639_1 != null) - Number(b.iso_639_1 != null) ||
+      num(b.vote_average) - num(a.vote_average) ||
+      num(b.vote_count) - num(a.vote_count));
+  const paths = [...new Set(images.map((entry) => entry.file_path as string))];
+  if (!paths.length && valid(movie.backdrop_path)) paths.push(movie.backdrop_path);
+  return paths.slice(0, MAX_BACKDROPS).map((file) => `https://image.tmdb.org/t/p/w1280${file}`);
+}
+
 async function lookupMovieDescription(
   title: string,
   year: string,
@@ -362,14 +383,19 @@ async function lookupMovieDescription(
     match = confirmed[0];
   }
 
-  const movie = await getTmdbJson(`movie/${match.id}`, { append_to_response: "credits" });
+  const movie = await getTmdbJson(`movie/${match.id}`, {
+    append_to_response: "credits,images",
+    // Textless art first suits the hero; English art fills the remaining slots.
+    include_image_language: "null,en",
+  });
   const names = (value: unknown) => tmdbRecords(value)
     .map((entry) => entry.name)
     .filter((name): name is string => typeof name === "string" && Boolean(name));
-  const backdrop = typeof movie.backdrop_path === "string" ? movie.backdrop_path : "";
+  const backdropUrls = tmdbBackdropUrls(movie);
   return {
     source: "TMDB",
-    backdropUrl: /^\/[\w.-]+$/.test(backdrop) ? `https://image.tmdb.org/t/p/w1280${backdrop}` : "",
+    backdropUrl: backdropUrls[0] || "",
+    backdropUrls,
     overview: typeof movie.overview === "string" ? movie.overview : "",
     year: typeof movie.release_date === "string" ? movie.release_date.slice(0, 4) : "",
     runtime: typeof movie.runtime === "number" && movie.runtime > 0 ? movie.runtime * 60 : 0,
@@ -398,6 +424,7 @@ function imdbDescription(match: ScoredPosterCandidate | undefined): MovieDescrip
   return {
     source: "IMDb",
     backdropUrl: "",
+    backdropUrls: [],
     overview: "",
     year: match.year,
     runtime: 0,
@@ -419,7 +446,24 @@ export async function getMovieDescription(title: string, year: string, posterUrl
   }
   let imdbMatch: Promise<ScoredPosterCandidate | undefined> | undefined;
   const findImdbMatch = () => imdbMatch ??= lookupImdbMatch(title, year, posterIdentity);
-  const tmdb = TMDB_API_KEY ? lookupMovieDescription(title, year, posterIdentity, findImdbMatch).catch(() => null) : Promise.resolve(null);
+  const fetchTmdb = async (): Promise<MovieDescription | null> => {
+    // Disk first, then Railway (which also serves devices without a TMDB key), then TMDB.
+    const local = readCachedDescription(key);
+    if (local) return local;
+    const shared = sanitizeDescription(await lookupCloudDescription(key));
+    if (shared) {
+      writeCachedDescription(key, shared);
+      return shared;
+    }
+    if (!TMDB_API_KEY) return null;
+    const description = await lookupMovieDescription(title, year, posterIdentity, findImdbMatch).catch(() => null);
+    if (description) {
+      writeCachedDescription(key, description);
+      void saveCloudDescription(key, description);
+    }
+    return description;
+  };
+  const tmdb = fetchTmdb().catch(() => null);
   const result = tmdb.then(async (description) => description || imdbDescription(await findImdbMatch())).catch(() => {
     if (movieDescriptions.get(key)?.result === result) movieDescriptions.delete(key);
     return null;

@@ -2,6 +2,17 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
 process.env.TMDB_API_KEY = "fixture-key";
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const config = require("../dist/main/config");
+const cloud = require("../dist/main/cloud-sync");
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-description-test-"));
+let cacheFile = 0;
+// Every test gets an empty on-disk cache so one test's lookup never answers another's.
+config.getDescriptionCachePath = () => path.join(root, `description-${cacheFile}.json`);
+test.beforeEach(() => { cacheFile++; });
+test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 const { getMovieDescription } = require("../dist/main/media");
 
 const sith = {
@@ -10,7 +21,7 @@ const sith = {
   release_date: "2005-05-17",
 };
 
-function mockProviders(t, { movies = [], imdb = [], found = [], details = sith } = {}) {
+function mockProviders(t, { movies = [], imdb = [], found = [], details = sith, images } = {}) {
   const requests = [];
   t.mock.method(globalThis, "fetch", async (input) => {
     const url = new URL(input);
@@ -19,7 +30,7 @@ function mockProviders(t, { movies = [], imdb = [], found = [], details = sith }
     if (url.pathname === "/3/search/movie") return Response.json({ results: movies });
     if (url.pathname.startsWith("/3/find/")) return Response.json({ movie_results: found });
     if (url.pathname === `/3/movie/${details.id}`) {
-      return Response.json({ ...details, backdrop_path: "/fixture.jpg", overview: details.title });
+      return Response.json({ ...details, backdrop_path: "/fixture.jpg", overview: details.title, images });
     }
     return new Response(null, { status: 404 });
   });
@@ -103,4 +114,55 @@ test("recognizes a numbered display title from its selected TMDB poster", async 
   const description = await getMovieDescription("Dune Part One", "", "https://image.tmdb.org/t/p/w342/dune.jpg");
   assert.equal(description?.year, "2021");
   assert.deepEqual(requests, ["/3/search/movie", "/3/movie/438631"]);
+});
+
+const film = { id: 777, title: "Backdrop Film", release_date: "2010-01-01" };
+const film2 = { id: 778, title: "Second Backdrop Film", release_date: "2011-01-01" };
+const backdrop = (name, iso, vote_average, vote_count = 1) =>
+  ({ file_path: `/${name}.jpg`, iso_639_1: iso, vote_average, vote_count });
+
+test("keeps the five best backdrops, textless art first", async (t) => {
+  mockProviders(t, {
+    movies: [film], details: film,
+    images: { backdrops: [
+      backdrop("text-high", "en", 9),
+      backdrop("a", null, 5),
+      backdrop("b", null, 7),
+      backdrop("c", null, 6),
+      backdrop("d", null, 4),
+      backdrop("e", null, 3),
+      backdrop("f", null, 2),
+      backdrop("a", null, 5),
+      { file_path: "/../bad", iso_639_1: null, vote_average: 10 },
+    ] },
+  });
+  const description = await getMovieDescription("Backdrop Film", "2010");
+  const names = description.backdropUrls.map((url) => url.split("/").pop());
+  assert.deepEqual(names, ["b.jpg", "c.jpg", "a.jpg", "d.jpg", "e.jpg"]);
+  assert.equal(description.backdropUrl, description.backdropUrls[0]);
+});
+
+test("a fetched description is written to the on-disk cache", async (t) => {
+  const requests = mockProviders(t, { movies: [film2], details: film2, images: { backdrops: [backdrop("x", null, 5)] } });
+  const first = await getMovieDescription("Second Backdrop Film", "2011");
+  assert.deepEqual(first.backdropUrls, ["https://image.tmdb.org/t/p/w1280/x.jpg"]);
+  assert.equal(requests.length, 2);
+  const cached = JSON.parse(fs.readFileSync(config.getDescriptionCachePath(), "utf8"));
+  assert.equal(Object.values(cached)[0].description.backdropUrls.length, 1);
+});
+
+test("a shared Railway description skips TMDB, and a malformed one is ignored", async (t) => {
+  const requests = mockProviders(t, { movies: [sith] });
+  const shared = {
+    source: "TMDB", overview: "Shared", year: "2005", runtime: 100, genres: [], cast: [],
+    backdropUrls: ["https://image.tmdb.org/t/p/w1280/r.jpg", "https://evil.example/x.jpg"],
+  };
+  t.mock.method(cloud, "lookupCloudDescription", async () => shared);
+  const description = await getMovieDescription("Railway Hit", "2001");
+  assert.equal(description.overview, "Shared");
+  assert.deepEqual(description.backdropUrls, ["https://image.tmdb.org/t/p/w1280/r.jpg"]);
+  assert.deepEqual(requests, []);
+  t.mock.method(cloud, "lookupCloudDescription", async () => ({ ...shared, source: "other" }));
+  await getMovieDescription("Railway Bad", "2001");
+  assert.ok(requests.includes("/3/search/movie"));
 });

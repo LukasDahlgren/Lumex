@@ -230,12 +230,20 @@ export function getPosterCachePath(): string {
   return path.join(getDataDir(), "poster-cache.json");
 }
 
+export function getDescriptionCachePath(): string {
+  return path.join(getDataDir(), "movie-description-cache.json");
+}
+
 export function getOverridesPath(): string {
   return path.join(getDataDir(), "media-overrides.json");
 }
 
 export function getDlnaSettingsPath(): string {
   return path.join(getDataDir(), "dlna-settings.json");
+}
+
+export function getDeepCleanQueuePath(): string {
+  return path.join(getDataDir(), "deep-clean-queue.json");
 }
 
 export function getWindowStatePath(): string {

@@ -64,6 +64,37 @@ export async function lookupCloudMeta(cacheKey: string): Promise<CloudMetaLookup
   }
 }
 
+/**
+ * Shared movie descriptions (with their backdrops) live in their own Railway
+ * table, outside the sync outbox: an older server answers 404/405 here, and a
+ * queued batch containing an unknown endpoint would fail the whole batch.
+ */
+export async function lookupCloudDescription(key: string): Promise<unknown> {
+  if (!cloudConnection) return null;
+  try {
+    const response = await fetch(`${cloudConnection.url}/api/descriptions/lookup?key=${encodeURIComponent(key)}`, {
+      headers: { Authorization: `Bearer ${cloudConnection.token}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return null;
+    return ((await response.json()) as { description?: unknown })?.description ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCloudDescription(key: string, description: unknown): Promise<void> {
+  if (!cloudConnection) return;
+  try {
+    await fetch(`${cloudConnection.url}/api/descriptions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${cloudConnection.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ key, description }),
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch { /* The next lookup that reaches TMDB uploads it again. */ }
+}
+
 export function normalizeMaxConcurrentTransfers(value: unknown): number | undefined {
   const n = Number(value);
   if (!Number.isInteger(n)) return undefined;

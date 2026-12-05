@@ -22,7 +22,9 @@
   --radius-lg: 14px;
   --radius-md: 10px;
   --radius-sm: 7px;
-  --sidebar-width: 220px;
+  --sidebar-width: 240px;
+  --sidebar-duration: 0.32s;
+  --sidebar-ease: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 * { box-sizing: border-box; }
@@ -89,6 +91,7 @@ body.platform-win32 .window-titlebar {
   height: 36px;
   -webkit-app-region: drag;
   z-index: 50;
+  transition: left var(--sidebar-duration) var(--sidebar-ease);
 }
 
 body.platform-darwin .window-titlebar {
@@ -183,6 +186,11 @@ body.platform-win32 header a {
   border-right: 1px solid var(--border);
   padding: 0 10px 12px;
   user-select: none;
+  transition:
+    transform var(--sidebar-duration) var(--sidebar-ease),
+    box-shadow var(--sidebar-duration) ease,
+    border-color var(--sidebar-duration) ease,
+    visibility 0s;
 }
 
 .sidebar-titlebar {
@@ -196,11 +204,12 @@ body.platform-darwin .sidebar-titlebar {
 }
 
 body.platform-win32 .sidebar-titlebar {
-  display: none;
+  height: 8px;
+  -webkit-app-region: drag;
 }
 
 body.platform-win32 .sidebar-brand {
-  min-height: env(titlebar-area-height, 36px);
+  min-height: 44px;
 }
 
 .sidebar-scroll {
@@ -223,14 +232,14 @@ body.platform-win32 .sidebar-brand {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-top: 14px;
+  margin-top: 20px;
 }
 
 .sidebar-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 10px;
+  padding: 4px 10px 6px;
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
@@ -241,9 +250,9 @@ body.platform-win32 .sidebar-brand {
   appearance: none;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   width: 100%;
-  height: 34px;
+  height: 36px;
   padding: 0 10px;
   border: none;
   border-radius: 9px;
@@ -270,8 +279,8 @@ body.platform-win32 .sidebar-brand {
 }
 
 .sidebar-item svg {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   flex-shrink: 0;
   opacity: 0.85;
 }
@@ -344,21 +353,68 @@ body.platform-win32 .sidebar-brand {
 }
 
 .sidebar-more {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+/* Archived rises out of the More button as an overlay, so More never moves. */
+.sidebar-more-items {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--surface);
+  transform-origin: bottom center;
+  animation: sidebar-more-rise 0.22s var(--sidebar-ease);
+}
+
+@keyframes sidebar-more-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.sidebar-more-items.is-closing {
+  animation: sidebar-more-fall 0.18s var(--sidebar-ease) forwards;
+  pointer-events: none;
+}
+
+@keyframes sidebar-more-fall {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-more-items,
+  .sidebar-more-items.is-closing {
+    animation: none;
+  }
 }
 
 .sidebar-more-toggle {
   color: var(--muted);
 }
 
-.sidebar-more-chevron {
-  transition: transform 0.16s ease;
-}
-
+/* Chevron points down when closed and flips to point up when expanded, without animating. */
 .sidebar-more-toggle[aria-expanded="true"] .sidebar-more-chevron {
-  transform: rotate(90deg);
+  transform: rotate(180deg);
 }
 
 .sidebar button:focus-visible {
@@ -366,8 +422,162 @@ body.platform-win32 .sidebar-brand {
   outline-offset: 2px;
 }
 
+/* Collapsible sidebar: below 960px it folds away and reopens as an overlay. */
+body.sidebar-collapsed .sidebar {
+  transform: translateX(calc(-100% - 1px));
+  visibility: hidden;
+  transition:
+    transform var(--sidebar-duration) var(--sidebar-ease),
+    box-shadow var(--sidebar-duration) ease,
+    border-color var(--sidebar-duration) ease,
+    visibility 0s linear var(--sidebar-duration);
+}
+
+body.sidebar-collapsed.sidebar-open .sidebar {
+  transform: none;
+  visibility: visible;
+  border-right-color: var(--border-strong);
+  box-shadow: 16px 0 48px rgba(0, 0, 0, 0.6);
+  transition:
+    transform var(--sidebar-duration) var(--sidebar-ease),
+    box-shadow var(--sidebar-duration) ease,
+    border-color var(--sidebar-duration) ease,
+    visibility 0s;
+}
+
+body.sidebar-collapsed .main-pane { margin-left: 0; }
+body.sidebar-collapsed .window-titlebar { left: 0; }
+
+.sidebar-brand .sidebar-toggle {
+  display: none;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  margin-left: auto;
+  padding: 0;
+  color: var(--muted);
+  -webkit-app-region: no-drag;
+}
+
+body.sidebar-collapsed .sidebar-brand .sidebar-toggle { display: inline-flex; }
+.sidebar-toggle svg { flex: none; }
+
+.sidebar-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 54;
+  background: rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--sidebar-duration) ease, visibility 0s linear var(--sidebar-duration);
+}
+
+body.sidebar-collapsed.sidebar-open .sidebar-scrim {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  transition: opacity var(--sidebar-duration) ease, visibility 0s;
+}
+
+.sidebar-rail {
+  position: fixed;
+  top: 3px;
+  left: 10px;
+  z-index: 52;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-10px);
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+  transition:
+    opacity 0.16s ease,
+    transform var(--sidebar-duration) var(--sidebar-ease),
+    visibility 0s linear 0.16s;
+}
+
+body.platform-darwin .sidebar-rail {
+  top: 10px;
+  left: 78px;
+}
+
+body.sidebar-collapsed .sidebar-rail {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  pointer-events: auto;
+  transition:
+    opacity 0.22s ease 0.12s,
+    transform var(--sidebar-duration) var(--sidebar-ease) 0.08s,
+    visibility 0s;
+}
+
+.sidebar-rail-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.sidebar-rail-btn[hidden] { display: none; }
+.sidebar-rail-btn svg { flex: none; }
+
+.sidebar-rail-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.sidebar-rail-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.app-shell:has(.movie-page:not([hidden])) .sidebar-rail-btn {
+  background: rgba(0, 0, 0, 0.42);
+  border-color: var(--border);
+  color: var(--text);
+  backdrop-filter: blur(12px);
+}
+
+.app-shell:has(.movie-page:not([hidden])) .sidebar-rail-btn:hover {
+  background: rgba(0, 0, 0, 0.62);
+}
+
+.container > header {
+  transition: padding-left var(--sidebar-duration) var(--sidebar-ease);
+}
+
+body.sidebar-collapsed .container > header { padding-left: 32px; }
+body.platform-darwin.sidebar-collapsed .container > header { padding-left: 100px; }
+
+body.sidebar-instant :is(.sidebar, .main-pane, .window-titlebar, .sidebar-rail, .sidebar-scrim, .container > header) {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.sidebar, .main-pane, .window-titlebar, .sidebar-rail, .sidebar-scrim, .container > header) {
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+  }
+}
+
 .main-pane {
   margin-left: var(--sidebar-width);
+  transition: margin-left var(--sidebar-duration) var(--sidebar-ease);
   min-width: 0;
   min-height: 100vh;
   display: flex;
@@ -411,10 +621,10 @@ header {
 .sidebar-brand {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   min-height: 34px;
   flex-shrink: 0;
-  padding: 0 10px 0 6px;
+  padding: 0 10px 0 5px;
   -webkit-app-region: drag;
 }
 
@@ -438,6 +648,34 @@ header {
 }
 
 .sidebar-back svg { flex: none; }
+
+/* Back only renders while there is somewhere to go back to; the logo and name slide over to make room. */
+.sidebar-brand .sidebar-back {
+  overflow: hidden;
+  transition:
+    width var(--sidebar-duration) var(--sidebar-ease),
+    margin-right var(--sidebar-duration) var(--sidebar-ease),
+    opacity 0.18s ease,
+    visibility 0s;
+}
+
+.sidebar-brand .sidebar-back:disabled {
+  width: 0;
+  margin-right: -8px;
+  border-width: 0;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    width var(--sidebar-duration) var(--sidebar-ease),
+    margin-right var(--sidebar-duration) var(--sidebar-ease),
+    opacity 0.12s ease,
+    visibility 0s linear var(--sidebar-duration);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-brand .sidebar-back { transition: none; }
+}
 
 .version-pill {
   appearance: none;
@@ -1818,7 +2056,13 @@ header {
   background: var(--surface);
 }
 
-.movie-page-hero.has-backdrop { min-height: max(360px, 94vh); }
+.movie-page-hero.has-backdrop {
+  /* Backdrops are 16:9: size the hero to match so none of the image is cropped. */
+  aspect-ratio: 16 / 9;
+  min-height: 400px;
+  max-height: 100vh;
+  background: #000;
+}
 
 .movie-page-backdrop,
 .movie-page-hero.has-backdrop::after {
@@ -1831,9 +2075,62 @@ header {
 
 .movie-page-backdrop {
   z-index: -2;
-  object-fit: cover;
-  object-position: center 30%;
+  object-fit: contain;
+  object-position: center;
+  opacity: 0;
+  transition: opacity 600ms ease;
 }
+
+.movie-page-backdrop.is-active { opacity: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  .movie-page-backdrop { transition: none; }
+}
+
+.movie-page-backdrop-nav {
+  position: absolute;
+  top: max(46px, calc(env(titlebar-area-height, 36px) + 10px));
+  right: calc(var(--movie-page-gutter) + 42px);
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #0008;
+  -webkit-app-region: no-drag;
+}
+
+.movie-page-backdrop-step,
+.movie-page-backdrop-dot {
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  color: #fffc;
+  cursor: pointer;
+}
+
+.movie-page-backdrop-step { width: 26px; height: 26px; padding: 0; border-radius: 50%; }
+.movie-page-backdrop-step:hover { background: #fff2; color: #fff; }
+.movie-page-backdrop-dots { display: flex; align-items: center; }
+.movie-page-backdrop-dot { width: 14px; height: 26px; padding: 0; }
+
+.movie-page-backdrop-dot::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.45;
+}
+
+.movie-page-backdrop-dot:hover::before,
+.movie-page-backdrop-dot.is-active::before { opacity: 1; }
+
+.movie-page-backdrop-step:focus-visible,
+.movie-page-backdrop-dot:focus-visible { outline: 2px solid var(--accent, #fff); outline-offset: -2px; border-radius: 50%; }
 
 .movie-page-hero.has-backdrop::after {
   content: "";
@@ -2269,6 +2566,21 @@ header {
 .queued-jobs[open] .queue-show { display: none; }
 .queued-jobs[open] .queue-hide { display: inline; }
 .transfers-body .queued-jobs .jobs-list { margin-top: 6px; }
+
+/* Background Deep Clean queue */
+.deep-clean-queue { margin-top: 12px; }
+.deep-clean-queue[hidden] { display: none; }
+.deep-clean-queue-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 8px; }
+.deep-clean-queue-head h3 { margin: 0; color: var(--text); font-size: 12px; font-weight: 600; }
+.deep-clean-queue-head h3 span { color: var(--muted); font-weight: 400; }
+.deep-clean-idle-check { align-items: center; gap: 7px; font-size: 11.5px; color: var(--muted); }
+.deep-clean-idle-check input { margin-top: 0; }
+.deep-clean-item .job-head-right { gap: 4px; }
+.deep-clean-item .job-status { margin-right: 4px; }
+.deep-clean-item .url-chip-btn:disabled { opacity: 0.35; cursor: default; background: transparent; color: var(--muted); }
+.deep-clean-item .url-chip-btn:focus-visible,
+.deep-clean-item .btn-stop:focus-visible,
+.deep-clean-item .transfer-pause:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .transfers-body .completed-jobs:not(:empty) { margin-top: 10px; }
 
 .job-item {
@@ -2620,7 +2932,7 @@ header {
 .search-wrap {
   position: relative;
   flex-shrink: 0;
-  margin: 6px 0 12px;
+  margin: 8px 0 16px;
   -webkit-app-region: no-drag;
 }
 

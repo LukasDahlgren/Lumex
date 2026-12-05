@@ -1,0 +1,79 @@
+import fs from "node:fs";
+import path from "node:path";
+import { getDescriptionCachePath } from "./config";
+import type { MovieDescription } from "../shared/types";
+
+export const MAX_BACKDROPS = 5;
+const TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_ENTRIES = 500;
+const TMDB_BACKDROP_RE = /^https:\/\/image\.tmdb\.org\/t\/p\/w1280\/[\w.-]+$/;
+
+const isStrings = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "string");
+
+/**
+ * Accepts only TMDB descriptions in the exact shape the renderer expects.
+ * Cached and Railway data are untrusted: a bad entry is a cache miss.
+ */
+export function sanitizeDescription(value: unknown): MovieDescription | null {
+  if (!value || typeof value !== "object") return null;
+  const d = value as Record<string, unknown>;
+  if (d.source !== "TMDB" || typeof d.overview !== "string" || typeof d.year !== "string") return null;
+  if (typeof d.runtime !== "number" || !Number.isFinite(d.runtime) || d.runtime < 0) return null;
+  if (!isStrings(d.genres) || !isStrings(d.cast)) return null;
+  const urls = Array.isArray(d.backdropUrls) ? d.backdropUrls : [];
+  const backdropUrls = urls
+    .filter((url): url is string => typeof url === "string" && TMDB_BACKDROP_RE.test(url))
+    .slice(0, MAX_BACKDROPS);
+  return {
+    source: "TMDB",
+    backdropUrl: backdropUrls[0] || "",
+    backdropUrls,
+    overview: d.overview,
+    year: d.year,
+    runtime: d.runtime,
+    genres: d.genres.slice(0, 20),
+    cast: d.cast.slice(0, 5),
+  };
+}
+
+type Entry = { savedAt: number; description: MovieDescription };
+let loadedFrom = "";
+let entries = new Map<string, Entry>();
+
+function load(): Map<string, Entry> {
+  const file = getDescriptionCachePath();
+  if (loadedFrom === file) return entries;
+  loadedFrom = file;
+  entries = new Map();
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, { savedAt?: unknown; description?: unknown }>;
+    for (const [key, entry] of Object.entries(parsed)) {
+      const description = sanitizeDescription(entry?.description);
+      if (description && typeof entry.savedAt === "number") entries.set(key, { savedAt: entry.savedAt, description });
+    }
+  } catch { /* A missing or damaged cache only means a refetch. */ }
+  return entries;
+}
+
+export function readCachedDescription(key: string): MovieDescription | null {
+  const entry = load().get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.savedAt > TTL_MS) return null;
+  return entry.description;
+}
+
+export function writeCachedDescription(key: string, description: MovieDescription): void {
+  const map = load();
+  map.delete(key);
+  map.set(key, { savedAt: Date.now(), description });
+  while (map.size > MAX_ENTRIES) map.delete(map.keys().next().value as string);
+  const file = getDescriptionCachePath();
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(map)), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch { /* The in-memory copy still serves this session. */ }
+  finally { try { fs.unlinkSync(tmp); } catch { /* Already renamed. */ } }
+}
