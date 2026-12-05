@@ -229,10 +229,15 @@ public:
         return PtInRect(&barHitRect, pt) != FALSE;
     }
 
-    void layout(bool isFullscreen, bool isResizing) {
+    void suspendForResize() {
+        resizing = true;
+        ShowWindow(window, SW_HIDE);
+    }
+
+    void layout(bool isFullscreen) {
         if (!window) return;
         fullscreen = isFullscreen;
-        resizing = isResizing;
+        resizing = false;
         RECT area{};
         GetClientRect(owner, &area);
         dpi = std::max<UINT>(96, GetDpiForWindow(owner));
@@ -242,10 +247,6 @@ public:
         SetWindowPos(window, HWND_TOP, 0, 0, width, height, SWP_NOACTIVATE);
         computeGeometry();
         if (surface.resize(width, height)) allDirty = true;
-        if (resizing) {
-            ShowWindow(window, SW_HIDE);
-            return;
-        }
         allDirty = true;
         if (fade() > 0.004f || popup != PopupKind::None) {
             flush();
@@ -698,7 +699,11 @@ private:
     void computeGeometry() {
         const float dipW = width * 96.0f / dpi;
         const float dipH = height * 96.0f / dpi;
-        uiScale = std::clamp(std::min(dipW / 1600.0f, dipH / 900.0f), 0.8f, 1.2f);
+        // In a window, keep the controls at their compact size until the three
+        // button groups need to shrink to fit on one row.
+        uiScale = fullscreen
+            ? std::clamp(std::min(dipW / 1600.0f, dipH / 900.0f), 0.8f, 1.2f)
+            : std::min(0.8f, dipW / 520.0f);
         const int inset = isp(16);
 
         // One floating control bar: scrubber on top, then volume | transport | track tools.
@@ -740,7 +745,9 @@ private:
         subBtnRect = square(infoBtnRect.left - btnGap - btn / 2, btn);
         audioBtnRect = square(subBtnRect.left - btnGap - btn / 2, btn);
 
-        const int volW = std::clamp(isp(96), 60, std::max(60, static_cast<int>(backRect.left - barRect.left) - pad - btn - isp(24)));
+        const int minVolW = isp(60);
+        const int volW = std::clamp(isp(96), minVolW,
+            std::max(minVolW, static_cast<int>(backRect.left - barRect.left) - pad - btn - isp(24)));
         muteRect = square(barRect.left + pad - isp(4) + btn / 2, btn);
         volSliderRect = {muteRect.right + isp(4), cy - isp(13), muteRect.right + isp(4) + volW, cy + isp(13)};
         volumeCluster = {muteRect.left, muteRect.top, volSliderRect.right, muteRect.bottom};

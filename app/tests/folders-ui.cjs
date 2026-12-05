@@ -326,18 +326,10 @@ app.whenReady().then(async () => {
     assert.equal(fields["Subtitle tracks"], "2");
     assert.equal(fields.Location, "Dune.2021.mkv");
     assert.ok(await run("document.querySelector('.movie-page-file-details').getBoundingClientRect().top < innerHeight"));
-    assert.ok(await run(`(() => {
-      const actions = document.querySelector(".movie-page-end-actions");
-      const [archive, remove] = actions.children;
-      const row = actions.getBoundingClientRect();
-      const archiveBounds = archive.getBoundingClientRect();
-      const removeBounds = remove.getBoundingClientRect();
-      return actions === document.getElementById("moviePageContent").lastElementChild &&
-        archive.dataset.pageAction === "archive" && remove.dataset.pageAction === "delete" &&
-        archiveBounds.right < removeBounds.left &&
-        Math.abs(row.right - removeBounds.right - parseFloat(getComputedStyle(actions).paddingRight)) < 1;
-    })()`), "Archive and Delete sit in order at the bottom right");
-    await click('.movie-page-end-actions [data-page-action="delete"]');
+    await click("#moviePageOptionsButton");
+    assert.deepEqual(await run(`[...document.querySelectorAll('#moviePageOptions [data-page-action="archive"], #moviePageOptions [data-page-action="delete"]')]
+      .map(button => button.textContent.trim())`), ["Archive", "Delete from cloud storage"]);
+    await click('#moviePageOptions [data-page-action="delete"]');
     assert.ok(await run("document.getElementById('deleteModalBackdrop').classList.contains('open')"));
     await click("#cancelDeleteBtn");
     await click("#moviePageOptionsButton");

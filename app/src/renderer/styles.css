@@ -2043,7 +2043,6 @@ header {
 .movie-page {
   --movie-page-gutter: clamp(16px, 3.2vw, 48px);
   min-width: 0;
-  padding-bottom: 24px;
 }
 
 .movie-page-overview {
@@ -2244,12 +2243,6 @@ header {
   anchor-name: --movie-page-options;
   -webkit-app-region: no-drag;
 }
-.movie-page-end-actions {
-  justify-content: flex-end;
-  margin-top: 16px;
-  padding-inline: var(--movie-page-gutter);
-}
-
 .movie-page-detail-section {
   padding: 22px var(--movie-page-gutter) 26px;
   border-top: 1px solid var(--border);

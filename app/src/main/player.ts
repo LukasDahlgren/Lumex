@@ -603,6 +603,8 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         if (volume !== undefined) await sendPlayerCommand(prestarted, ["set_property", "volume", volume]);
         const source = prestarted.windows!.broker.select(url);
         await sendPlayerCommand(prestarted, ["script-message", "lumex-native-show"]);
+        // Hand focus over now rather than at file-loaded, so the loading player is in front of the library.
+        focusPlayerWindow(playerPid(prestarted));
         await sendPlayerCommand(prestarted, ["loadfile", source, "replace"]);
         tracePlayback(`loadfile accepted by hidden player after ${Math.round(performance.now() - started)}ms`);
         return { ok: true, pid: playerPid(prestarted) };

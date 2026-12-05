@@ -1141,18 +1141,12 @@ function renderMovieFileDetails(movie, description, action) {
       ["TV compatibility", isMovieCleaned(movie) ? (movie.meta.sanitized.mode === "reencode" ? "Deep Cleaned" : "Cleaned") : ""],
     ]],
   ];
-  const canReprobe = movie.isVideo && !isMovieMissing(movie) && !movie.probing;
-  const canClean = canCleanCloudMovie(movie);
   return `<section class="movie-page-file-details movie-page-detail-section" aria-labelledby="moviePageDetailsTitle">
     <div class="movie-page-detail-heading">
       <h2 id="moviePageDetailsTitle" tabindex="-1">File details</h2>
       ${action("edit", "Edit movie", ICONS.edit)}
     </div>
     <div class="movie-page-detail-grid">${renderMovieDetailGroups(groups)}</div>
-    ${canReprobe || canClean ? `<div class="movie-page-actions">
-      ${canReprobe ? action("reprobe", "Reprobe file", ICONS.reset) : ""}
-      ${canClean ? action("clean", "Clean movie (for TV/DLNA)", ICONS.shield) : ""}
-    </div>` : ""}
   </section>`;
 }
 
@@ -1237,6 +1231,8 @@ function renderMoviePage() {
     ["copy", local ? "Copy local file path" : "Copy stream URL", ICONS.copy],
     ["watched", played ? "Mark as not watched" : "Mark as watched", ICONS.eye],
     ...(hasResumeTimestamp(movie) ? [["reset-progress", "Reset timestamp", ICONS.reset]] : []),
+    ["archive", movie.archived ? "Restore from archive" : "Archive", movie.archived ? ICONS.unarchive : ICONS.archive],
+    ["delete", local ? "Remove local movie" : "Delete from cloud storage", ICONS.trash],
     ...(missing ? [["remove-cache", "Remove missing entry", ICONS.trash]] : []),
   ];
   const markup = `
@@ -1252,7 +1248,7 @@ function renderMoviePage() {
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
       </button>
       <div id="moviePageOptions" class="movie-page-options" popover="auto" role="group" aria-label="More movie actions">
-        ${options.map(([name, label, icon]) => `<button type="button" class="movie-menu-item${name === "remove-cache" ? " danger" : ""}" data-page-action="${name}"${name === "folders" ? " autofocus" : ""}${name === "watched" ? ` aria-pressed="${played}"` : ""}>${icon}${escapeHtml(label)}</button>`).join("")}
+        ${options.map(([name, label, icon]) => `<button type="button" class="movie-menu-item${(name === "delete" || name === "remove-cache") ? " danger" : ""}" data-page-action="${name}"${name === "folders" ? " autofocus" : ""}${name === "watched" ? ` aria-pressed="${played}"` : ""}>${icon}${escapeHtml(label)}</button>`).join("")}
       </div>
       <div class="movie-page-intro">
         ${poster ? `<img class="movie-page-poster" src="${escapeHtml(poster)}" alt="" referrerpolicy="no-referrer">` : ""}
@@ -1276,11 +1272,7 @@ function renderMoviePage() {
     </div>
     ${renderMovieAbout(description, page.imdbRating)}
     </div>
-    ${renderMovieFileDetails(movie, description, action)}
-    <div class="movie-page-actions movie-page-end-actions">
-      ${action("archive", movie.archived ? "Restore from archive" : "Archive", movie.archived ? ICONS.unarchive : ICONS.archive)}
-      ${action("delete", local ? "Remove local movie" : "Delete from cloud storage", ICONS.trash, "btn-icon-danger")}
-    </div>`;
+    ${renderMovieFileDetails(movie, description, action)}`;
   if (markup === page.markup) return;
   const content = $("moviePageContent");
   const focused = document.activeElement;

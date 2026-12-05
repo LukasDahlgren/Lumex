@@ -245,7 +245,6 @@ struct Player {
     bool buffering = false;
     bool resizing = false;
     bool useDefaultWindowSize = true;
-    bool restoreInspector = false;
     RECT resizeStart{};
     double videoAspect = 0;
     bool startupLoading = true;
@@ -299,10 +298,14 @@ struct Player {
     void layout() {
         RECT area{};
         GetClientRect(window, &area);
+        MoveWindow(video, 0, 0, area.right, area.bottom, TRUE);
+        if (resizing) {
+            SetWindowPos(loadingScreen, HWND_TOP, 0, 0, area.right, area.bottom, SWP_NOACTIVATE);
+            return;
+        }
         const int dpi = GetDpiForWindow(window);
         const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
-        MoveWindow(video, 0, 0, area.right, area.bottom, TRUE);
-        hud.layout(full, resizing);
+        hud.layout(full);
         // The Shift+I card sits top-right, below the caption bar when windowed. It is a layered window
         // slightly larger than the card so the soft shadow isn't clipped.
         const int topOffset = full ? px(16) : px(48);
@@ -317,7 +320,7 @@ struct Player {
             inspectorDirty = true;
         }
         SetWindowPos(loadingScreen, HWND_TOP, 0, 0, area.right, area.bottom, SWP_NOACTIVATE);
-        caption.layout(full || resizing);
+        caption.layout(full);
     }
 
     void paintInspector() {
@@ -454,7 +457,7 @@ struct Player {
             SetWindowPos(loadingScreen, HWND_TOP, 0, 0, 0, 0,
                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
             hideControls();
-            caption.layout(full);
+            caption.layout(full || resizing);
         } else {
             // Fade the black canvas out over the first frames instead of cutting to the picture.
             loadingFade.set(0.0f, !animateSpinner);
@@ -671,6 +674,10 @@ struct Player {
                 if (std::strcmp(action, "lumex-native-show") == 0) {
                     if (!IsWindowVisible(window)) {
                         ShowWindow(window, SW_SHOW);
+                        // A player started in the background may not take the foreground, so raise it above
+                        // the library first; Lumex also hands it focus once the window is visible.
+                        SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                        SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                         SetForegroundWindow(window);
                     }
                     wakeControls();
@@ -804,8 +811,8 @@ struct Player {
     void constrainResize(WPARAM edge, RECT& bounds) {
         if (!resizing) {
             resizing = true;
-            restoreInspector = inspectorWanted;
             hideControls();
+            hud.suspendForResize();
             ShowWindow(inspector, SW_HIDE);
             caption.layout(true);
         }
@@ -835,9 +842,10 @@ struct Player {
         if (!resizing) return;
         resizing = false;
         GetCursorPos(&lastPointer);
-        if (restoreInspector) { inspectorDirty = true; driver.request(); }
-        caption.layout(full);
+        pointerInPlayer = false;
+        layout();
         wakeControls();
+        driver.request();
     }
 
     void close() {

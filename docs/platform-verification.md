@@ -19,6 +19,8 @@ Use this page to hand off platform checks for Windows-first and macOS-first work
 
 ## Remaining optional checks
 
+- **Player live resize.** On Windows, an isolated native build played a local 2.4:1 fixture. Win32 resize messages exercised a corner drag, an edge drag, and release at an unchanged size. The window kept the movie aspect ratio, and the transport and inspector hid during resizing and returned on release. On Apple Silicon macOS, play the same shape of fixture in a window, drag an edge and a corner, and verify the transport remains usable after release and after a fullscreen round trip.
+
 - **Library title bar.** The Windows source build passed. An isolated Electron window at 1600 px and 108% zoom confirmed the toolbar begins at the top and Add clears the native caption buttons. The minimum-width smoke could not load its second window. On Windows, check that the toolbar wraps and stays clickable at minimum width. On Apple Silicon macOS, launch the library and confirm the toolbar and traffic lights keep their previous spacing.
 
 - **Movie card resolution labels.** Windows source build passed. Visual checks are pending. On Windows and Apple Silicon macOS, confirm 4K HDR and 1080p movies show blue 4K and white HD beside their titles. Check that a long title still scrolls on hover and Edit movie still shows HDR.
@@ -313,7 +315,7 @@ The preview generation and playback thumbnail checks in this entry predate their
 - Windows verified with fixture metadata that About the movie displays an IMDb rating, File details starts below the opening viewport, and its three-dot menu action scrolls to the section and focuses the heading. The live IMDb dataset returned ratings for Oppenheimer and Dune. The full renderer suite still fails during the sidebar overlay checks, which also failed on the unchanged revision. macOS pending. At minimum window width, open a movie with editorial metadata, verify File details is below the opening viewport, then scroll to it and verify the menu action focuses its heading.
 - Windows verified Favorites beside Play in both states. The renderer suite checked action order, the gray outline, the selected yellow fill, and the absence of a duplicate under Manage movie.
 - Windows inspected the inline File details section at 1250 × 920 and 860 × 620 with a local fixture. Renderer tests checked the displayed fields, opening Edit movie, and jumping to the section from the library context menu.
-- Windows verified the movie page footer places Archive immediately left of Delete, and that Delete opens the existing confirmation dialog.
+- Windows Electron verified Archive and Delete from cloud storage appear in the top-right movie menu and that Delete opens the confirmation dialog. macOS pending. At minimum window width, open the top-right three-dot menu on a cloud movie and verify both actions are reachable and Delete opens its confirmation.
 - Windows verified the top-right movie options menu opens under its trigger, closes on Escape, and routes copying, folder management, and watched actions. File details now follows the backdrop directly.
 - Windows verified that Share to TV opens the setup dialog for the selected cloud movie from the main action row. The visual check also confirmed the action is absent on a local-only fixture.
 - macOS pending. At minimum window width, open a local movie from its poster with Enter. Verify Play or Resume and the management buttons remain reachable, the native player opens only after Play, and Escape from the movie page returns focus to the poster.
