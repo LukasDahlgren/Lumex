@@ -28,6 +28,9 @@
       </button>
       <img src="./icon.png" alt="" width="24" height="24" />
       <h1>Lumex</h1>
+      <button id="sidebarCloseBtn" class="btn btn-ghost sidebar-toggle" type="button" aria-label="Hide sidebar" title="Hide sidebar" aria-controls="sidebar" tabindex="-1">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
+      </button>
     </div>
     <div class="search-wrap">
       <span class="search-icon" aria-hidden="true">
@@ -47,7 +50,7 @@
     <div class="sidebar-footer">
       <div class="sidebar-more" id="sidebarMore" hidden>
         <button class="sidebar-item sidebar-more-toggle" id="sidebarMoreToggle" type="button" aria-expanded="false" aria-controls="sidebarMoreItems">
-          <svg class="sidebar-more-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          <svg class="sidebar-more-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           <span class="sidebar-item-label">More</span>
         </button>
         <div class="sidebar-more-items" id="sidebarMoreItems" hidden></div>
@@ -58,6 +61,15 @@
       </button>
     </div>
   </aside>
+  <div class="sidebar-scrim" id="sidebarScrim" aria-hidden="true"></div>
+  <div class="sidebar-rail" id="sidebarRail">
+    <button id="sidebarOpenBtn" class="sidebar-rail-btn" type="button" aria-label="Show sidebar" title="Show sidebar" aria-controls="sidebar" aria-expanded="false">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/></svg>
+    </button>
+    <button id="railBackBtn" class="sidebar-rail-btn" type="button" aria-label="Back to library" title="Back to library" hidden>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+    </button>
+  </div>
 
   <div class="main-pane">
     <div class="container view-grid">
@@ -150,6 +162,16 @@
         <summary><span class="queue-show">Show queued</span><span class="queue-hide">Hide queued</span> <span id="queuedJobsCount"></span></summary>
         <div class="jobs-list" id="queuedJobsList"></div>
       </details>
+      <section class="deep-clean-queue" id="deepCleanQueue" aria-labelledby="deepCleanQueueTitle" hidden>
+        <div class="deep-clean-queue-head">
+          <h3 id="deepCleanQueueTitle">Deep Clean queue <span id="deepCleanQueueCount"></span></h3>
+          <label class="confirm-check deep-clean-idle-check">
+            <input id="deepCleanIdleOnly" type="checkbox" />
+            <span>Only start when nothing is playing</span>
+          </label>
+        </div>
+        <div class="jobs-list" id="deepCleanQueueList"></div>
+      </section>
       <section class="completed-uploads" id="completedUploads" hidden>
         <div class="completed-uploads-heading"><h3>Completed uploads</h3><button class="url-chip-btn" id="closeCompletedUploads" type="button" title="Close completed uploads" aria-label="Close completed uploads"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
         <div class="completed-poster-grid" id="completedJobsList"></div>
@@ -232,7 +254,7 @@
             </label>
             <label class="confirm-check upload-move-check deep-clean-check">
               <input id="urlDeepCleanCheck" type="checkbox" />
-              <span>Deep clean (re-encode locally before upload — maximum safety, slower, may drop Dolby Vision / Atmos)</span>
+              <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
             </label>
           </div>
           </div>
@@ -288,7 +310,7 @@
             </label>
             <label class="confirm-check upload-move-check deep-clean-check">
               <input id="uploadDeepCleanCheck" type="checkbox" />
-              <span>Deep clean (re-encode locally before upload — maximum safety, slower, may drop Dolby Vision / Atmos)</span>
+              <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
             </label>
           </div>
         </div>
@@ -328,7 +350,7 @@
             </label>
             <label class="confirm-check upload-move-check deep-clean-check">
               <input id="cloudImportDeepCleanCheck" type="checkbox" />
-              <span>Deep clean (re-encode locally before upload — maximum safety, slower, may drop Dolby Vision / Atmos)</span>
+              <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
             </label>
           </div>
         </div>
