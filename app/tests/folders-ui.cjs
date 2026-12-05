@@ -506,6 +506,32 @@ app.whenReady().then(async () => {
       fs.writeFileSync(process.env.LUMEX_FOLDER_SCREENSHOT, (await win.webContents.capturePage()).toPNG());
     }
 
+    // Narrow windows fold the sidebar away and reopen it as an overlay.
+    win.setSize(880, 920);
+    await until("document.body.classList.contains('sidebar-collapsed')");
+    assert.equal(await run("document.getElementById('sidebar').inert"), true);
+    if (process.env.LUMEX_SIDEBAR_SCREENSHOT_DIR) {
+      await run("document.body.classList.add('sidebar-instant'); new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+      fs.writeFileSync(path.join(process.env.LUMEX_SIDEBAR_SCREENSHOT_DIR, "collapsed.png"), (await win.webContents.capturePage()).toPNG());
+    }
+    await click("#sidebarOpenBtn");
+    if (process.env.LUMEX_SIDEBAR_SCREENSHOT_DIR) {
+      await run("document.body.classList.add('sidebar-instant'); new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+      fs.writeFileSync(path.join(process.env.LUMEX_SIDEBAR_SCREENSHOT_DIR, "open.png"), (await win.webContents.capturePage()).toPNG());
+    }
+    assert.equal(await run("document.body.classList.contains('sidebar-open') && !document.getElementById('sidebar').inert"), true);
+    assert.equal(await run("document.getElementById('sidebar').contains(document.activeElement)"), true, "opening the sidebar moves focus into it");
+    await key("Escape");
+    assert.equal(await run("document.body.classList.contains('sidebar-open')"), false);
+    assert.equal(await run("document.activeElement.id"), "sidebarOpenBtn", "closing returns focus to the toggle");
+    await key("/");
+    assert.equal(await run("document.body.classList.contains('sidebar-open') && document.activeElement.id"), "searchInput", "/ opens the sidebar to search");
+    await click("#sidebarScrim");
+    assert.equal(await run("document.body.classList.contains('sidebar-open')"), false);
+    win.setSize(1250, 920);
+    await until("!document.body.classList.contains('sidebar-collapsed')");
+    assert.equal(await run("document.getElementById('sidebar').inert"), false);
+
     // Exercise the real Settings form while IPC remains confined to test data.
     await click("#settingsBtn");
     await until("document.getElementById('settingsDialog').open");
