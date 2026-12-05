@@ -4,6 +4,7 @@ import { request, type IncomingMessage } from "node:http";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import { assertVideoHeader, HEADER_BYTES } from "./media-safety";
+import { isPlaybackTraceEnabled, tracePlayback } from "./playback-trace";
 
 const requestBytes = 16;
 const maxRead = 256 * 1024;
@@ -27,30 +28,79 @@ function openRange(url: string, offset: number, signal: AbortSignal): Promise<In
   });
 }
 
+/** A remote file's header failed validation; mpv must not receive any of its bytes. */
+export class MediaRejectedError extends Error {}
+
+// mpv reads a container's index elsewhere in the file and then returns near the start. Keeping the
+// first bytes in memory, and the range stream that continues them, avoids a cloud round trip for each return.
+const HEAD_CACHE_BYTES = 4 * 1024 * 1024;
+const PARKED_STREAM_MS = 15_000;
+
+interface RangeStream {
+  response: IncomingMessage;
+  reader: AsyncIterator<Buffer>;
+  tail: Buffer;
+  position: number;
+  end: number;
+}
+
 class MediaSource {
   private readonly abort = new AbortController();
   private file?: Promise<FileHandle>;
-  private response?: IncomingMessage;
-  private reader?: AsyncIterator<Buffer>;
-  private tail: Buffer = Buffer.alloc(0);
-  private position = 0;
-  private responseEnd = 0;
+  private current?: RangeStream;
+  private parked?: { stream: RangeStream; timer: NodeJS.Timeout };
+  private head?: Buffer;
+  private headLength = 0;
+  private headerChecked = false;
+  private rejected?: Error;
   private size?: number;
+  /** Startup diagnostics: how mpv's reads map onto HTTP range requests. */
+  readonly stats = { reads: 0, requestedBytes: 0, returnedBytes: 0, waitMs: 0, rangeOpens: 0, rangeOpenMs: 0 };
 
-  constructor(private readonly url: string, private readonly remote: boolean) {}
+  constructor(private readonly url: string, private readonly remote: boolean, private readonly filename: string) {}
 
   close(): void {
     this.abort.abort();
-    this.response?.destroy();
+    this.current?.response.destroy();
+    this.current = undefined;
+    this.dropParked();
+    this.head = undefined;
+    this.headLength = 0;
     void this.file?.then((file) => file.close()).catch(() => {});
   }
 
+  private dropParked(): void {
+    if (!this.parked) return;
+    clearTimeout(this.parked.timer);
+    this.parked.stream.response.destroy();
+    this.parked = undefined;
+  }
+
+  private park(stream: RangeStream): void {
+    this.dropParked();
+    const timer = setTimeout(() => { if (this.parked?.stream === stream) this.dropParked(); }, PARKED_STREAM_MS);
+    timer.unref();
+    this.parked = { stream, timer };
+  }
+
   private async openRemote(offset: number): Promise<number> {
-    this.response?.destroy();
-    this.reader = undefined;
-    this.tail = Buffer.alloc(0);
+    const previous = this.current;
+    this.current = undefined;
+    if (previous) {
+      // Park the stream that continues the cached head instead of discarding it.
+      if (this.headLength && previous.position === this.headLength && previous.position !== offset &&
+          previous.position < previous.end) this.park(previous);
+      else previous.response.destroy();
+    }
+    const opened = performance.now();
     const response = await openRange(this.url, offset, this.abort.signal);
-    this.response = response;
+    const openMs = performance.now() - opened;
+    this.stats.rangeOpens += 1;
+    this.stats.rangeOpenMs += openMs;
+    if (isPlaybackTraceEnabled()) {
+      const at = this.size ? ` (${(offset / this.size * 100).toFixed(1)}% of file)` : "";
+      tracePlayback(`broker range #${this.stats.rangeOpens} from byte ${offset}${at}: headers in ${Math.round(openMs)}ms after ${this.stats.reads} reads`);
+    }
     // Cancellation can arrive before the first async-iterator read.
     response.on("error", () => {});
     const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(response.headers["content-range"] ?? ""));
@@ -66,13 +116,27 @@ class MediaSource {
       throw new Error("Playback proxy returned an invalid media range");
     }
     this.size = size;
-    this.position = offset;
-    this.responseEnd = end;
-    this.reader = response[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+    this.current = {
+      response,
+      reader: response[Symbol.asyncIterator]() as AsyncIterator<Buffer>,
+      tail: Buffer.alloc(0),
+      position: offset,
+      end,
+    };
     return size;
   }
 
   async read(offset: number, length: number): Promise<number | Buffer> {
+    const started = performance.now();
+    const result = await this.readUntimed(offset, length);
+    this.stats.reads += 1;
+    this.stats.requestedBytes += length;
+    if (typeof result !== "number") this.stats.returnedBytes += result.length;
+    this.stats.waitMs += performance.now() - started;
+    return result;
+  }
+
+  private async readUntimed(offset: number, length: number): Promise<number | Buffer> {
     this.abort.signal.throwIfAborted();
     if (!this.remote) {
       this.file ??= open(this.url, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -97,31 +161,71 @@ class MediaSource {
       return buffer.subarray(0, bytesRead);
     }
 
+    if (this.rejected) throw this.rejected;
     if (!length) return this.size ?? this.openRemote(0);
     if (this.size !== undefined && offset >= this.size) return Buffer.alloc(0);
-    const reused = Boolean(this.reader) && offset === this.position && offset < this.responseEnd;
+    if (!this.headerChecked) await this.checkHeader();
+    if (offset < this.headLength) return this.head!.subarray(offset, Math.min(this.headLength, offset + length));
+    return this.readStream(offset, length);
+  }
+
+  /** The same check as a local file, made on the bytes mpv is about to receive instead of a separate request. */
+  private async checkHeader(): Promise<void> {
+    while (this.headLength < HEADER_BYTES) {
+      const data = await this.readStream(this.headLength, HEADER_BYTES - this.headLength);
+      if (!data.length) break;
+    }
+    try {
+      assertVideoHeader(this.head?.subarray(0, Math.min(this.headLength, HEADER_BYTES)) ?? Buffer.alloc(0), this.filename);
+    } catch (error) {
+      this.rejected = new MediaRejectedError(error instanceof Error ? error.message : String(error));
+      this.close();
+      throw this.rejected;
+    }
+    this.headerChecked = true;
+  }
+
+  private async readStream(offset: number, length: number): Promise<Buffer> {
+    if (this.size !== undefined && offset >= this.size) return Buffer.alloc(0);
+    let reused = Boolean(this.current) && offset === this.current!.position && offset < this.current!.end;
+    if (!reused && this.parked?.stream.position === offset) {
+      const { stream, timer } = this.parked;
+      clearTimeout(timer);
+      this.parked = undefined;
+      this.current?.response.destroy();
+      this.current = stream;
+      reused = true;
+      tracePlayback(`broker resumed the parked range at byte ${offset} without a new request`);
+    }
     if (!reused) await this.openRemote(offset);
-    if (!this.tail.length) {
+    let stream = this.current!;
+    if (!stream.tail.length) {
       let next: IteratorResult<Buffer>;
       try {
-        next = await this.reader!.next();
+        next = await stream.reader.next();
       } catch (error) {
         if (!reused || this.abort.signal.aborted) throw error;
         await this.openRemote(offset);
-        next = await this.reader!.next();
+        stream = this.current!;
+        next = await stream.reader.next();
       }
       if (next.done && reused && !this.abort.signal.aborted) {
         await this.openRemote(offset);
-        next = await this.reader!.next();
+        stream = this.current!;
+        next = await stream.reader.next();
       }
-      if (next.done || next.value.length > this.responseEnd - offset) {
+      if (next.done || next.value.length > stream.end - offset) {
         throw new Error("Playback proxy returned an incomplete or oversized media range");
       }
-      this.tail = next.value;
+      stream.tail = next.value;
     }
-    const data = this.tail.subarray(0, length);
-    this.tail = this.tail.subarray(data.length);
-    this.position += data.length;
+    const data = stream.tail.subarray(0, length);
+    stream.tail = stream.tail.subarray(data.length);
+    stream.position += data.length;
+    if (offset === this.headLength && this.headLength < HEAD_CACHE_BYTES && data.length) {
+      this.head ??= Buffer.allocUnsafe(Math.min(HEAD_CACHE_BYTES, this.size ?? HEAD_CACHE_BYTES));
+      this.headLength += data.copy(this.head, this.headLength, 0, Math.min(data.length, this.head.length - this.headLength));
+    }
     return data;
   }
 }
@@ -134,6 +238,9 @@ export class WindowsMediaBroker {
   private busy = false;
   private closed = false;
   private handshaken = false;
+  private rejectionReported = false;
+  /** Called once when the selected remote file fails the video header check. */
+  onSourceRejected?: (message: string) => void;
   private resolveReady!: () => void;
   private rejectReady!: (error: Error) => void;
   private readonly startupTimer: NodeJS.Timeout;
@@ -169,8 +276,20 @@ export class WindowsMediaBroker {
     const id = ++this.nextId;
     if (this.closed || id > 0xffffffff) throw new Error("The Windows media broker is unavailable");
     this.releaseSource();
-    this.selected = { id, source: new MediaSource(remote ? url : path.resolve(url), remote) };
+    this.rejectionReported = false;
+    const filename = remote ? decodeURIComponent(new URL(url).pathname.split("/").pop() ?? "") : path.resolve(url);
+    this.selected = { id, source: new MediaSource(remote ? url : path.resolve(url), remote, filename) };
     return `lumex://${id}`;
+  }
+
+  traceStats(label: string): void {
+    const source = this.selected?.source;
+    if (!source || !isPlaybackTraceEnabled()) return;
+    const { reads, requestedBytes, returnedBytes, waitMs, rangeOpens, rangeOpenMs } = source.stats;
+    const avg = (bytes: number) => reads ? Math.round(bytes / reads / 1024) : 0;
+    tracePlayback(`broker ${label}: ${reads} reads, ${(returnedBytes / 1048576).toFixed(1)} MiB ` +
+      `(avg ${avg(returnedBytes)} KiB returned / ${avg(requestedBytes)} KiB requested), ` +
+      `${Math.round(waitMs)}ms waiting on source, ${rangeOpens} range opens (${Math.round(rangeOpenMs)}ms)`);
   }
 
   releaseSource(): void {
@@ -208,7 +327,13 @@ export class WindowsMediaBroker {
         result = await selected.source.read(Number(offset), length);
         if (selected !== this.selected) result = -1;
       }
-    } catch { /* Invalid, cancelled, and failed reads return a media error. */ }
+    } catch (error) {
+      // Invalid, cancelled, and failed reads return a media error.
+      if (error instanceof MediaRejectedError && selected === this.selected && !this.rejectionReported) {
+        this.rejectionReported = true;
+        try { this.onSourceRejected?.(error.message); } catch { /* The media error still reaches mpv. */ }
+      }
+    }
     if (this.closed) return;
     const body = typeof result === "number" ? null : result;
     const header = Buffer.alloc(8);

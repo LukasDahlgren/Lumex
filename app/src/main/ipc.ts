@@ -1,5 +1,5 @@
-import { assertMediaSource } from "./media-safety";
-import { tracePlayback } from "./playback-trace";
+import { assertMediaSource, assertVideoFilename } from "./media-safety";
+import { markPlaybackRequested, tracePlayback } from "./playback-trace";
 import { traceDrivePlayConfirmed } from "./drive-request-trace";
 import { showHdrPrompt } from "./hdr-prompt";
 import {
@@ -61,9 +61,17 @@ import {
   VIDEO_EXTS,
 } from "./config";
 import {
+  cancelDeepClean,
   cancelJob,
   dismissJob,
+  dropDeepCleanMovie,
   enqueueCleanMovieJob,
+  enqueueDeepClean,
+  followDeepCleanRename,
+  getDeepCleanQueueState,
+  moveDeepClean,
+  retryDeepClean,
+  setDeepCleanIdleOnly,
   enqueueCopyUrlJob,
   enqueueImportCloudJobs,
   enqueueUploadFilesJobs,
@@ -86,7 +94,7 @@ import {
 import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback } from "./player";
 import { getResumePosition } from "./resume-position";
 import { usesNativeMacPlayer } from "./native-mac-player";
-import { nativeWindowsPlayer } from "./windows-player";
+import { nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
 import { prepareHdrPlayback } from "./hdr";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, resetMovieProgress, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
 import type { Preferences } from "../shared/types";
@@ -550,6 +558,7 @@ export function registerIpcHandlers(
 
   handleTrusted("lumex:playMovie", async (_event, relPath: string): Promise<PlayResponse> => {
     const started = performance.now();
+    markPlaybackRequested();
     tracePlayback("Play requested");
     let lastStage = started;
     const timing = (stage: string) => {
@@ -663,7 +672,14 @@ export function registerIpcHandlers(
       }
 
       const url = serve.url;
-      await assertMediaSource(url, updatedItem.Name);
+      if (usesWindowsPlayerSandbox()) {
+        // The Windows media broker checks the header on the first bytes mpv reads, before mpv
+        // receives any of them, which saves a separate cloud round trip.
+        assertVideoFilename(updatedItem.Name);
+      } else {
+        await assertMediaSource(url, updatedItem.Name);
+        timing("remote header check");
+      }
       const launched = await launchPlayer(url, cleanPath, title, undefined, start);
       timing("player launch");
       tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);
@@ -816,6 +832,7 @@ export function registerIpcHandlers(
           return { ok: false, error: res.error || "Failed to delete movie" };
         }
         deletePlayback(cleanPath);
+        dropDeepCleanMovie(cleanPath);
         return {
           ok: true,
           path: cleanPath,
@@ -868,7 +885,7 @@ export function registerIpcHandlers(
 
   handleTrusted(
     "lumex:cleanMovie",
-    async (_event, relPath: string, deepClean?: boolean): Promise<{ ok: boolean; jobId?: string; error?: string }> => {
+    async (_event, relPath: string, deepClean?: boolean): Promise<{ ok: boolean; jobId?: string; queued?: boolean; error?: string }> => {
       try {
         const cleanPath = sanitizeRelPath(relPath);
         if (!cleanPath) {
@@ -877,13 +894,32 @@ export function registerIpcHandlers(
         if (getLocalLibraryEntry(cleanPath)) {
           return { ok: false, error: "Local files do not need cloud cleaning" };
         }
-        const jobId = enqueueCleanMovieJob(cleanPath, deepClean === true);
+        // Deep Clean is always a background step in its own persistent queue.
+        if (deepClean === true) {
+          const queued = enqueueDeepClean(cleanPath);
+          return queued.ok ? { ok: true, queued: true } : { ok: false, error: queued.error };
+        }
+        const jobId = enqueueCleanMovieJob(cleanPath, false);
         return { ok: true, jobId };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };
       }
     },
   );
+
+  handleTrusted("lumex:getDeepCleanQueue", () => getDeepCleanQueueState());
+  handleTrusted("lumex:cancelDeepClean", async (_event, id: unknown) =>
+    typeof id === "string" ? cancelDeepClean(id) : { ok: false, error: "Invalid Deep Clean id" });
+  handleTrusted("lumex:retryDeepClean", (_event, id: unknown) =>
+    typeof id === "string" ? retryDeepClean(id) : { ok: false, error: "Invalid Deep Clean id" });
+  handleTrusted("lumex:moveDeepClean", (_event, id: unknown, direction: unknown) =>
+    typeof id === "string" && (direction === "up" || direction === "down" || direction === "top")
+      ? moveDeepClean(id, direction) : { ok: false, error: "Invalid Deep Clean move" });
+  handleTrusted("lumex:setDeepCleanIdleOnly", (_event, idleOnly: unknown) => {
+    if (typeof idleOnly !== "boolean") return { ok: false, error: "Invalid setting" };
+    setDeepCleanIdleOnly(idleOnly);
+    return { ok: true };
+  });
 
   handleTrusted(
     "lumex:uploadFiles",
@@ -1273,6 +1309,8 @@ export function registerIpcHandlers(
         if (oldPath !== targetPath) {
           renamePlayback(oldPath, targetPath);
           renameActivePlayback(oldPath, targetPath);
+          // Only cloud movies enter the Deep Clean queue.
+          if (!localEntry) followDeepCleanRename(oldPath, targetPath);
         }
         const finalOverride = updateOverride(targetPath, (current) => {
           const next: MovieOverride = { ...current };

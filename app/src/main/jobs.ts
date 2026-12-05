@@ -8,13 +8,13 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { promisify } from "node:util";
 import { Notification } from "electron";
-import type { LibraryRawItem, CopyUrlRequest, ImportCloudRequest, TransferJob, UploadFilesRequest } from "../shared/types";
-import { createRcloneEnv, findFfmpeg, findFreePort, getDataDir, getResolvedBins, REMOTE, utcNowIso } from "./config";
+import type { DeepCleanQueueState, LibraryRawItem, CopyUrlRequest, ImportCloudRequest, TransferJob, UploadFilesRequest } from "../shared/types";
+import { createRcloneEnv, findFfmpeg, findFreePort, getDataDir, getDeepCleanQueuePath, getResolvedBins, REMOTE, utcNowIso } from "./config";
 import { ensureStreamServer, fetchRcStats, getStreamPid, markStreamDirty, normalizeSourceRemote, statSourceRemoteFile, verifyRemoteFile } from "./rclone";
-import { migrateMetaCachePath, renameLibraryItem, renameOverridePath, setMetaEntry, upsertLibraryItem } from "./store";
+import { getSanitizedDrivePaths, migrateMetaCachePath, renameLibraryItem, renameOverridePath, setMetaEntry, upsertLibraryItem } from "./store";
 import { parseFfprobeData, runFfprobe, scheduleProbe } from "./media";
 import { renamePlayback } from "./cloud-sync";
-import { renameActivePlayback } from "./player";
+import { hasActivePlayers, renameActivePlayback } from "./player";
 import { resolveIconPath } from "./tray";
 import { openUrlForRamPipe } from "./url-pipe";
 import { prioritizePlayback } from "./playback-bandwidth";
@@ -25,6 +25,7 @@ import { setTransferProcessPaused } from "./transfer-process";
 import { recordDriveCounter } from "./drive-activity";
 
 import { finishCleanSwap, type CleanSwap } from "./clean-swap";
+import { createDeepCleanQueue, isCleanStageFor, type DeepCleanOutcome, type DeepCleanQueue } from "./deep-clean-queue";
 
 const execFileAsync = promisify(execFile);
 
@@ -92,6 +93,9 @@ type QueueItem =
       jobId: string;
       relPath: string;
       deepClean?: boolean;
+      /** Set for runs started by the background Deep Clean queue. */
+      queueId?: string;
+      onStage?: (stage: string | undefined) => void;
     };
 
 interface ExternalRawJob extends TransferJob {
@@ -154,13 +158,21 @@ export function getActiveJobCount(): number {
   return count;
 }
 
+/**
+ * True while a transfer the user is waiting on is running. Background Deep Cleans
+ * are excluded: quitting stops them safely, they resume on the next launch, and
+ * they must not hold up quit prompts or update installs for hours.
+ */
 export function hasActiveJobs(): boolean {
-  for (const proc of jobProcs.values()) {
-    if (proc.exitCode === null && !proc.killed) {
+  for (const [jobId, proc] of jobProcs) {
+    if (proc.exitCode === null && !proc.killed && !jobs.get(jobId)?.queueId) {
       return true;
     }
   }
-  return getActiveJobCount() > 0;
+  for (const job of jobs.values()) {
+    if (!job.queueId && (job.status === "queued" || job.status === "running" || job.status === "paused")) return true;
+  }
+  return false;
 }
 
 function notifyJobsChanged(): void {
@@ -172,6 +184,92 @@ function notifyJobsChanged(): void {
     }
   }
 }
+
+// --- Background Deep Clean queue -------------------------------------------------
+// Transfers run Clean container inline at network speed. Deep Clean is a separate,
+// persistent, one-at-a-time background step that reuses the cloud cleaner below.
+
+const cleanWaiters = new Map<string, (outcome: DeepCleanOutcome) => void>();
+let shuttingDown = false;
+let deepQueue: DeepCleanQueue | undefined;
+
+function settleCleanJob(jobId: string, outcome: DeepCleanOutcome): void {
+  const waiter = cleanWaiters.get(jobId);
+  if (!waiter) return;
+  cleanWaiters.delete(jobId);
+  waiter(outcome);
+}
+
+function getDeepQueue(): DeepCleanQueue {
+  deepQueue ??= createDeepCleanQueue({
+    file: getDeepCleanQueuePath(),
+    start: (entry, hooks) => {
+      const jobId = enqueueCleanMovieJob(entry.path, true, { queueId: entry.id, onStage: hooks.onStage });
+      const done = new Promise<DeepCleanOutcome>((resolve) => cleanWaiters.set(jobId, resolve));
+      return { jobId, done, cancel: async () => {
+        const result = await cancelJob(jobId);
+        return { ok: result.ok, error: result.error };
+      } };
+    },
+    canStart: () => !hasActivePlayers(),
+    isAlreadyDone: (relPath) => getSanitizedDrivePaths(true).includes(relPath),
+  });
+  return deepQueue;
+}
+
+export function enqueueDeepClean(relPath: string): { ok: boolean; queueId?: string; error?: string } {
+  const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
+  if (!cleanPath) return { ok: false, error: "Invalid movie path." };
+  assertVideoFilename(path.posix.basename(cleanPath));
+  if (getSanitizedDrivePaths(true).includes(cleanPath)) return { ok: false, error: "This movie is already Deep Cleaned." };
+  const result = getDeepQueue().enqueue(cleanPath);
+  return { ok: result.ok, queueId: result.entry?.id, error: result.error };
+}
+
+/** Load the persisted queue after swap recovery, clear orphaned staging objects, then start. */
+export function startDeepCleanQueue(): void {
+  void (async () => {
+    await cleanRecovery;
+    const queue = getDeepQueue();
+    const { rclone } = getResolvedBins();
+    // A stage named by a recovery journal belongs to that journal, never to the queue.
+    const journaled = new Set<string>();
+    try {
+      for (const name of fs.readdirSync(cleanJournalDir()).filter((entry) => /^[a-f0-9-]{36}\.json$/.test(entry))) {
+        const swap = JSON.parse(fs.readFileSync(path.join(cleanJournalDir(), name), "utf8")) as CleanSwap;
+        journaled.add(swap.stage);
+      }
+    } catch { /* No journals. */ }
+    for (const orphan of queue.orphanStages.splice(0)) {
+      // Deleted permanently, so re-check the shape even though the queue already validated it.
+      if (isCleanStageFor(orphan.path, orphan.stage) && !journaled.has(orphan.stage)) await cleanupStagedRemoteFile(rclone, orphan.stage);
+    }
+    queue.pump();
+  })().catch((error) => diagnosticLog("app", `Could not start the Deep Clean queue: ${String(error)}`));
+}
+
+export async function getDeepCleanQueueState(): Promise<DeepCleanQueueState> {
+  const snapshot = getDeepQueue().snapshot();
+  const live = snapshot.entries.some((entry) => entry.jobId) ? await getLocalJobs() : {};
+  return {
+    idleOnly: snapshot.idleOnly,
+    items: snapshot.entries.map((entry) => ({
+      id: entry.id,
+      path: entry.path,
+      state: entry.state,
+      ...(entry.error ? { error: entry.error } : {}),
+      ...(entry.jobId && live[entry.jobId] ? { job: live[entry.jobId] } : {}),
+    })),
+  };
+}
+
+export const cancelDeepClean = (id: string) => getDeepQueue().cancel(String(id || ""));
+export const retryDeepClean = (id: string) => getDeepQueue().retry(String(id || ""));
+export const moveDeepClean = (id: string, direction: "up" | "down" | "top") =>
+  getDeepQueue().move(String(id || ""), direction === "up" || direction === "top" ? direction : "down");
+export function setDeepCleanIdleOnly(idleOnly: boolean): void { getDeepQueue().setIdleOnly(idleOnly === true); }
+export function followDeepCleanRename(oldPath: string, newPath: string): void { deepQueue?.renamePath(oldPath, newPath); }
+export function dropDeepCleanMovie(relPath: string): void { deepQueue?.removePath(relPath); }
 
 function showDesktopNotification(title: string, body: string): void {
   try {
@@ -350,7 +448,11 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
   return jobIds;
 }
 
-export function enqueueCleanMovieJob(relPath: string, deepClean = false): string {
+export function enqueueCleanMovieJob(
+  relPath: string,
+  deepClean = false,
+  background?: { queueId: string; onStage?: (stage: string | undefined) => void },
+): string {
   const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
   if (!cleanPath) throw new Error("Invalid movie path.");
   assertVideoFilename(path.posix.basename(cleanPath));
@@ -363,6 +465,12 @@ export function enqueueCleanMovieJob(relPath: string, deepClean = false): string
   const jobId = crypto.randomBytes(4).toString("hex");
   const dir = path.posix.dirname(cleanPath);
   const dest = dir === "." ? REMOTE : `${REMOTE}${dir}/`;
+  if (background) {
+    // Background runs live in the Deep Clean queue; drop the finished ones.
+    for (const [id, old] of jobs) {
+      if (old.queueId && old.status !== "queued" && old.status !== "running" && old.status !== "paused") jobs.delete(id);
+    }
+  }
   jobs.set(jobId, {
     id: jobId,
     url: cleanPath,
@@ -370,9 +478,10 @@ export function enqueueCleanMovieJob(relPath: string, deepClean = false): string
     dest,
     kind: "clean",
     status: "queued",
-    log: "Waiting in queue...",
+    log: background ? "Waiting for a free transfer slot..." : "Waiting in queue...",
+    ...(background ? { queueId: background.queueId } : {}),
   });
-  jobQueue.push({ kind: "clean", jobId, relPath: cleanPath, deepClean });
+  jobQueue.push({ kind: "clean", jobId, relPath: cleanPath, deepClean, queueId: background?.queueId, onStage: background?.onStage });
   notifyJobsChanged();
   void drainQueue();
   return jobId;
@@ -384,10 +493,13 @@ export function triggerJobQueue(): void {
 
 function drainQueue(): void {
   while (activeWorkers < MAX_TRANSFER_WORKERS && jobQueue.length > 0) {
-    const item = jobQueue.shift();
+    // Background Deep Cleans never take a slot ahead of a transfer the user is waiting for.
+    const foreground = jobQueue.findIndex((candidate) => !(candidate.kind === "clean" && candidate.queueId));
+    const item = jobQueue.splice(foreground >= 0 ? foreground : 0, 1)[0];
     if (!item) continue;
     const job = jobs.get(item.jobId);
     if (!job || job.status === "cancelled") {
+      settleCleanJob(item.jobId, { status: shuttingDown ? "interrupted" : "cancelled" });
       continue;
     }
     activeWorkers += 1;
@@ -683,7 +795,13 @@ export function startCleanRecovery(): void {
 async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise<void> {
   const { jobId, relPath, deepClean = false } = item;
   const job = jobs.get(jobId);
-  if (!job || job.status !== "queued") return;
+  if (!job || job.status !== "queued") {
+    settleCleanJob(jobId, { status: shuttingDown ? "interrupted" : "cancelled" });
+    return;
+  }
+  // Reported to the background queue. Anything that is not success or failure is
+  // a cancel, or an exit that the queue resumes on the next launch.
+  let outcome: DeepCleanOutcome = { status: shuttingDown ? "interrupted" : "cancelled" };
 
   const { rclone: rcloneBin, ffprobe: ffprobeBin } = getResolvedBins();
   const ffmpegBin = findFfmpeg();
@@ -755,7 +873,8 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
         void response.body.cancel().catch(() => {});
         throw new Error("Movie size changed before cleaning.");
       }
-      return response.body;
+      // Yield to playback the way imports do.
+      return prioritizePlayback(response.body, readSignal);
     };
     input = {
       filename: fileName,
@@ -775,6 +894,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     const swapId = crypto.randomUUID();
     const stage = `${prefix}.lumex-clean-${swapId}.stage.mkv`;
     stagedPath = stage;
+    item.onStage?.(stage);
     const outputBytes = await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, deepClean);
 
     job.log = "Verifying clean copy in cloud storage...";
@@ -814,6 +934,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     pendingCleanPaths.add(relPath);
     pendingCleanPaths.add(target);
     stagedPath = undefined; // The recovery record now owns the staged file.
+    item.onStage?.(undefined);
     let published: boolean;
     try {
       published = await recoverCleanSwap(journal, swap, rcloneBin, true);
@@ -827,18 +948,22 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     job.filename = finalName;
     job.status = "done";
     job.exitCode = 0;
-    job.log = "Cleaned movie ready in cloud storage.";
-    showDesktopNotification("Movie Cleaned", `${finalName} is now cleaned and ready for TV/DLNA.`);
+    job.log = deepClean ? "Deep Cleaned movie ready in cloud storage." : "Cleaned movie ready in cloud storage.";
+    outcome = { status: "done" };
+    showDesktopNotification(deepClean ? "Movie Deep Cleaned" : "Movie Cleaned", `${finalName} is now ${deepClean ? "deep cleaned" : "cleaned"} and ready for TV/DLNA.`);
   } catch (error) {
     if (!signal.aborted) {
       job.status = "error";
       job.log = error instanceof Error ? error.message : String(error);
-      showDesktopNotification("Clean Failed", job.log);
+      outcome = { status: "failed", error: job.log };
+      showDesktopNotification(deepClean ? "Deep Clean Failed" : "Clean Failed", job.log);
     }
   } finally {
     controller.abort();
     if (input && "body" in input && !input.body.locked) void input.body.cancel().catch(() => {});
+    // The original is untouched until the swap; a failed or cancelled run only removes its own staging.
     await cleanupStagedRemoteFile(rcloneBin, stagedPath);
+    item.onStage?.(undefined);
     publishingJobs.delete(jobId);
     for (const owned of ownedPaths) ingestPaths.delete(owned);
     jobAborts.delete(jobId);
@@ -846,6 +971,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     jobRcAddrs.delete(jobId);
     jobRcAuths.delete(jobId);
     jobExpectedBytes.delete(jobId);
+    settleCleanJob(jobId, outcome.status !== "done" && outcome.status !== "failed" && shuttingDown ? { status: "interrupted" } : outcome);
   }
 }
 
@@ -867,6 +993,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
   let input: Parameters<typeof remuxToStream>[0] | undefined;
   let ownedPath: string | undefined;
   let stagedPath: string | undefined;
+  let deepCleanAfter: string | undefined;
   try {
     if (!rcloneBin) throw new Error("rclone was not found. Install rclone and configure movies-crypt:.");
     if (clean && (!ffmpegBin || !ffprobeBin)) throw new Error("Install FFmpeg and ffprobe to clean movies.");
@@ -957,12 +1084,12 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     if (existing.status === "ok") throw new Error("A movie with this name already exists in cloud storage.");
     if (existing.status !== "missing") throw new Error(existing.error || "Could not check the upload destination.");
 
-    job.log = item.deepClean
-      ? "Deep-cleaning (re-encoding) and uploading to cloud storage..."
-      : "Remuxing and uploading to cloud storage...";
+    // Deep Clean never runs inline: it would hold the download to encoder speed.
+    // The transfer cleans the container at network speed, and Deep Clean follows in the background.
+    job.log = "Remuxing and uploading to cloud storage...";
     const stage = `${prefix}.lumex-ingest-${crypto.randomUUID()}.partial`;
     stagedPath = stage;
-    const outputBytes = await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, Boolean(item.deepClean), clean);
+    const outputBytes = await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, false, clean);
 
     if (fileHandle) {
       const afterRemux = await fileHandle.stat();
@@ -999,7 +1126,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
 
     const file = upsertLibraryItem(target, { size: published.Size, modTime: published.ModTime, mimeType: published.MimeType });
     const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
-    if (clean) setMetaEntry(cacheKey, { sanitized: { version: 1, mode: item.deepClean ? "reencode" : "remux", cleanedAt: utcNowIso() } });
+    if (clean) setMetaEntry(cacheKey, { sanitized: { version: 1, mode: "remux", cleanedAt: utcNowIso() } });
     markStreamDirty(target);
     // Analyze the new upload even when background Drive probes are suppressed.
     scheduleProbe(cacheKey, target, { force: true });
@@ -1024,7 +1151,8 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     }
     job.status = "done";
     job.exitCode = 0;
-    job.log = "Movie ready in cloud storage.";
+    job.log = item.deepClean ? "Movie ready in cloud storage. Deep Clean queued." : "Movie ready in cloud storage.";
+    if (item.deepClean) deepCleanAfter = target;
     showDesktopNotification("Transfer Complete", `${finalName} is now ready in ${REMOTE}`);
   } catch (error) {
     if (!signal.aborted) {
@@ -1045,6 +1173,11 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     jobRcAddrs.delete(jobId);
     jobRcAuths.delete(jobId);
     jobExpectedBytes.delete(jobId);
+    // Queue only after the transfer has released the movie path, so the cleaner can claim it.
+    if (deepCleanAfter) {
+      try { getDeepQueue().enqueue(deepCleanAfter); }
+      catch (error) { diagnosticLog("app", `Could not queue Deep Clean: ${String(error)}`); }
+    }
   }
 }
 
@@ -1120,6 +1253,7 @@ export async function cancelJob(
   const suspended = job.status === "paused" || changingPause.has(cleanId);
   job.status = "cancelled";
   job.log = wasRunning ? "Stopped by user." : "Cancelled from queue.";
+  if (!wasRunning) settleCleanJob(cleanId, { status: "cancelled" });
 
   const abort = jobAborts.get(cleanId);
   if (abort) {
@@ -1144,6 +1278,9 @@ export function dismissJob(jobId: string): { ok: boolean; error?: string } {
 }
 
 export function stopAllJobs(): void {
+  shuttingDown = true;
+  deepQueue?.shutdown();
+  for (const queued of jobQueue) settleCleanJob(queued.jobId, { status: "interrupted" });
   jobQueue.length = 0;
   const aborts = Array.from(jobAborts.values());
   for (const [jobId, proc] of jobProcs) {
@@ -1604,9 +1741,8 @@ function redactJobUrlForUi(rawUrl: string): string {
   }
 }
 
-export async function getMergedJobs(): Promise<Record<string, TransferJob>> {
-  const [extJobs, uiEntries] = await Promise.all([
-    scanExternalTransfers(false),
+async function getLocalJobs(): Promise<Record<string, TransferJob>> {
+  const uiEntries = await
     Promise.all(
       Array.from(jobs.entries()).map(async ([jid, job]) => {
         const copy: TransferJob = { ...job, url: redactJobUrlForUi(job.url) };
@@ -1635,15 +1771,20 @@ export async function getMergedJobs(): Promise<Record<string, TransferJob>> {
             copy.stats = { ...copy.stats, totalSpeed: undefined, errors: undefined, speed: 0 };
           }
         }
-        return [jid, { ...copy, status: job.status, canPause: jobProcs.has(jid) }] as const;
+        // Background Deep Cleans are controlled from their queue; pausing one would leave its row stale.
+        return [jid, { ...copy, status: job.status, canPause: jobProcs.has(jid) && !job.queueId }] as const;
       }),
-    ),
-  ]);
+    );
 
-  const merged: Record<string, TransferJob> = {};
+  const local: Record<string, TransferJob> = {};
   for (const [jid, jobCopy] of uiEntries) {
-    merged[jid] = jobCopy;
+    local[jid] = jobCopy;
   }
+  return local;
+}
+
+export async function getMergedJobs(): Promise<Record<string, TransferJob>> {
+  const [extJobs, merged] = await Promise.all([scanExternalTransfers(false), getLocalJobs()]);
   for (const [jid, extJob] of Object.entries(extJobs)) {
     merged[jid] = extJob;
   }

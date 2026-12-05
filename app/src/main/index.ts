@@ -14,7 +14,7 @@ import { getDataDir, getWindowStatePath } from "./config";
 import { isAllowedRendererUrl, registerIpcHandlers } from "./ipc";
 import { stopDlnaServer } from "./dlna";
 import { flushDriveActivity } from "./drive-activity";
-import { getMergedJobs, hasActiveJobs, setJobsChangeListener, startCleanRecovery, stopAllJobs } from "./jobs";
+import { getMergedJobs, hasActiveJobs, setJobsChangeListener, startCleanRecovery, startDeepCleanQueue, stopAllJobs } from "./jobs";
 import {
   setPlayerQuitHandler,
   setPlayerWindowHandlers,
@@ -740,7 +740,7 @@ if (!gotSingleInstanceLock) {
         protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
       }
       loadAllCaches();
-      if (!SMOKE_SCREENSHOT_PATH) startCleanRecovery();
+      if (!SMOKE_SCREENSHOT_PATH) { startCleanRecovery(); startDeepCleanQueue(); }
       setPlaybackDiagnosticVersion(app.getVersion());
       startCloudSync(() => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state");
@@ -763,6 +763,11 @@ if (!gotSingleInstanceLock) {
         onPlaybackLoaded: hideMainWindowForPlayback,
         onPlaybackClosed: restoreMainWindowAfterPlayback,
         onPlayerRestored: restoreMinimizedMainWindowForPlayback,
+        onPlaybackRejected: (message) => {
+          if (!mainWindow || mainWindow.isDestroyed()) return;
+          mainWindow.show();
+          void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback blocked", message, buttons: ["OK"] });
+        },
       });
       registerIpcHandlers(() => mainWindow, requestQuit);
       if (SMOKE_SCREENSHOT_PATH) {
@@ -793,8 +798,8 @@ if (!gotSingleInstanceLock) {
           canInstall: async () => {
             if (hasActiveJobs()) return false;
             const jobs = await getMergedJobs();
-            return !hasActiveJobs() && !Object.values(jobs).some((job) =>
-              job.status === "running" || job.status === "queued" || job.status === "paused");
+            return !hasActiveJobs() && !Object.values(jobs).some((job) => !job.queueId &&
+              (job.status === "running" || job.status === "queued" || job.status === "paused"));
           },
           beforeInstall: () => {
             if (hasActiveJobs()) throw new Error("Wait for active transfers before installing an update.");

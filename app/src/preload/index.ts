@@ -90,6 +90,11 @@ const api: LumexBridge = {
   deleteMovie: (relPath: string, permanent?: boolean) =>
     ipcRenderer.invoke("lumex:deleteMovie", relPath, Boolean(permanent)),
   cleanMovie: (relPath: string, deepClean?: boolean) => ipcRenderer.invoke("lumex:cleanMovie", relPath, deepClean),
+  getDeepCleanQueue: () => ipcRenderer.invoke("lumex:getDeepCleanQueue"),
+  cancelDeepClean: (id: string) => ipcRenderer.invoke("lumex:cancelDeepClean", id),
+  retryDeepClean: (id: string) => ipcRenderer.invoke("lumex:retryDeepClean", id),
+  moveDeepClean: (id: string, direction: "up" | "down" | "top") => ipcRenderer.invoke("lumex:moveDeepClean", id, direction),
+  setDeepCleanIdleOnly: (idleOnly: boolean) => ipcRenderer.invoke("lumex:setDeepCleanIdleOnly", idleOnly),
   copyUrl: (req: CopyUrlRequest) => ipcRenderer.invoke("lumex:copyUrl", req),
   uploadFiles: (req: UploadFilesRequest) => ipcRenderer.invoke("lumex:uploadFiles", req),
   listSourceRemotes: () => ipcRenderer.invoke("lumex:listSourceRemotes"),

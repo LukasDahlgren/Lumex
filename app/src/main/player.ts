@@ -54,7 +54,12 @@ interface Player {
 const activePlayers = new Set<Player>();
 let prewarmedPlayer: Player | null = null;
 let quitApp = () => {};
-let windowHandlers: { onPlaybackLoaded?: () => void; onPlaybackClosed?: () => void; onPlayerRestored?: () => void } = {};
+let windowHandlers: {
+  onPlaybackLoaded?: () => void;
+  onPlaybackClosed?: () => void;
+  onPlayerRestored?: () => void;
+  onPlaybackRejected?: (message: string) => void;
+} = {};
 let activeLaunches = 0;
 
 /** Pre-spawn an idle sandboxed macOS player scoped to the loopback stream port. */
@@ -87,11 +92,7 @@ export function setPlayerQuitHandler(handler: () => void): void {
   quitApp = handler;
 }
 
-export function setPlayerWindowHandlers(handlers: {
-  onPlaybackLoaded?: () => void;
-  onPlaybackClosed?: () => void;
-  onPlayerRestored?: () => void;
-}): void {
+export function setPlayerWindowHandlers(handlers: typeof windowHandlers): void {
   windowHandlers = handlers;
 }
 
@@ -264,6 +265,13 @@ function trackPlayback(
 ): Promise<void> {
   player.stopObserving?.();
   player.ended = false;
+  if (player.windows) {
+    player.windows.broker.onSourceRejected = (message) => {
+      diagnosticLog("app", `[playback] ${new Date().toISOString()} remote video header rejected`);
+      discardPlayer(player);
+      try { windowHandlers.onPlaybackRejected?.(message); } catch { /* The player is already closed. */ }
+    };
+  }
   let session: string | null = null;
   let settingsReady = false;
   let observing = true;
@@ -273,6 +281,7 @@ function trackPlayback(
   let buffering = false;
   let lowBuffer = false;
   let playbackActive = false;
+  let firstFrameTraced = false;
   const updateDownloadHold = () => {
     lowBuffer = bufferSeconds !== undefined && bufferSeconds < (lowBuffer ? 6 : 3);
     holdDownloadsForPlayback(bandwidthOwner,
@@ -360,8 +369,15 @@ function trackPlayback(
         try { windowHandlers.onPlayerRestored?.(); } catch { /* Window changes must not interrupt playback. */ }
       },
       ready: () => { clearTimeout(timer); resolve(); },
+      restarted: () => {
+        if (firstFrameTraced) return;
+        firstFrameTraced = true;
+        tracePlayback(`mpv ${mode} playback started (first playback-restart) in ${Math.round(performance.now() - started)}ms`);
+        player.windows?.broker.traceStats("at first playback-restart");
+      },
       loaded: () => {
         tracePlayback(`mpv ${mode} file loaded in ${Math.round(performance.now() - started)}ms`);
+        player.windows?.broker.traceStats("at file-loaded");
         void restoreSettings();
         onLoaded();
         if (player.proc instanceof NativePlayerSession) void player.proc.focus().catch(() => {});
@@ -465,6 +481,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         await sendPlayerCommand(current, ["set_property", "options/start", String(start)]);
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(current, ["loadfile", current.windows?.broker.select(url) ?? url, "replace"]);
+        tracePlayback(`loadfile accepted by reused player after ${Math.round(performance.now() - started)}ms`);
         await sendPlayerCommand(current, ["set_property", "pause", false]);
         return { ok: true, pid: playerPid(current) };
       } catch { discardPlayer(current); }
@@ -508,9 +525,12 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     if (player.windows) {
       try {
         await player.windows.ready;
+        tracePlayback(`windows player ready for commands after ${Math.round(performance.now() - started)}ms`);
         await trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback);
+        tracePlayback(`player property observers registered after ${Math.round(performance.now() - started)}ms`);
         const source = player.windows.broker.select(url);
         await sendPlayerCommand(player, ["loadfile", source, "replace"]);
+        tracePlayback(`loadfile accepted after ${Math.round(performance.now() - started)}ms`);
       } catch (error) {
         discardPlayer(player);
         throw error;

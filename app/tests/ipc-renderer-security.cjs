@@ -91,6 +91,14 @@ function createIpcFixture({ getMainWindow } = {}) {
       dismissJob: (id) => { calls.push(["dismissJob", id]); return { ok: true }; },
       enqueueCopyUrlJob: (req) => { calls.push(["enqueueCopyUrlJob", req]); return "job-1"; },
       enqueueCleanMovieJob: (relPath, deepClean) => { calls.push(["enqueueCleanMovieJob", relPath, deepClean]); return "clean-1"; },
+      enqueueDeepClean: (relPath) => { calls.push(["enqueueDeepClean", relPath]); return { ok: true, queueId: "dc-1" }; },
+      cancelDeepClean: async (id) => { calls.push(["cancelDeepClean", id]); return { ok: true }; },
+      retryDeepClean: (id) => { calls.push(["retryDeepClean", id]); return { ok: true }; },
+      moveDeepClean: (id, direction) => { calls.push(["moveDeepClean", id, direction]); return { ok: true }; },
+      setDeepCleanIdleOnly: (value) => calls.push(["setDeepCleanIdleOnly", value]),
+      getDeepCleanQueueState: async () => ({ idleOnly: false, items: [] }),
+      dropDeepCleanMovie: (relPath) => calls.push(["dropDeepCleanMovie", relPath]),
+      followDeepCleanRename: (from, to) => calls.push(["followDeepCleanRename", from, to]),
       enqueueUploadFilesJobs: (req) => { calls.push(["enqueueUploadFilesJobs", req]); return ["job-2"]; },
       getMergedJobs: async () => { calls.push(["getMergedJobs"]); return {}; },
       setJobPaused: async (id, paused) => { calls.push(["setJobPaused", id, paused]); return { ok: true }; },
@@ -108,8 +116,9 @@ function createIpcFixture({ getMainWindow } = {}) {
     },
     "./media-safety": {
       assertMediaSource: async (url, name) => calls.push(["assertMediaSource", url, name]),
+      assertVideoFilename: (name) => calls.push(["assertVideoFilename", name]),
     },
-    "./playback-trace": { tracePlayback: () => {} },
+    "./playback-trace": { tracePlayback: () => {}, markPlaybackRequested: () => {} },
     "./hdr-prompt": { showHdrPrompt: async () => 0 },
     "./resume-position": { getResumePosition: () => 0 },
     "./hdr": { prepareHdrPlayback: async () => true },
@@ -160,7 +169,7 @@ function createIpcFixture({ getMainWindow } = {}) {
       },
       syncLibraryFromDrive: async () => { calls.push(["syncLibraryFromDrive"]); return { files: [item], syncedAt: "now", space: null }; },
     },
-    "./windows-player": { nativeWindowsPlayer: () => null },
+    "./windows-player": { nativeWindowsPlayer: () => null, usesWindowsPlayerSandbox: () => false },
     "./drive-request-trace": { traceDrivePlayConfirmed: () => {} },
     "./store": {
       getCachedSpace: () => ({ free: 1000 }),
@@ -446,12 +455,14 @@ function createRendererFixture(bridgeOverrides = {}) {
     localStorage: { getItem: () => null, setItem() {} },
     setTimeout: () => 0,
     clearTimeout() {},
+    requestAnimationFrame: () => 0,
     queueMicrotask,
     URL,
     window: {
       lumex: bridge,
       addEventListener() {},
       alert() {},
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     },
   });
 
@@ -466,6 +477,7 @@ function createRendererFixture(bridgeOverrides = {}) {
         searchPostersForModal,
         renderMiniPlayer,
         renderJobBody,
+        renderDeepCleanItem,
         renderTransferThumbnail,
         updateTransferRates,
         renderMovieFileDetails,
@@ -682,6 +694,19 @@ test("renderer escapes XSS payloads and rejects unsafe poster URL schemes across
 
   const detailsHtml = api.renderMovieFileDetails(evilMovie, null, () => "");
 
+  // Deep Clean queue rows carry movie paths, error text and job logs from the main process.
+  const evilId = `${xssAttr}${xssTag}`;
+  const evilDeepJob = { id: evilId, status: "running", sourceBytes: 1000, log: `step
+${xssTag}${xssAttr}`,
+    sourceStats: { bytesRead: 400, speed: 100, complete: false } };
+  const deepCleanHtml = [
+    api.renderDeepCleanItem({ id: evilId, path: evilMovie.path, state: "queued" }, ["a", evilId]),
+    api.renderDeepCleanItem({ id: evilId, path: evilMovie.path, state: "failed", error: `${xssTag}${xssAttr}` }, []),
+    api.renderDeepCleanItem({ id: evilId, path: evilMovie.path, state: "running", job: evilDeepJob }, []),
+    api.renderDeepCleanItem({ id: evilId, path: evilMovie.path, state: "running",
+      job: { ...evilDeepJob, sourceStats: { bytesRead: xssTag, speed: xssAttr } } }, []),
+  ].join("");
+
   const allRendered = [
     ["grid", gridHtml],
     ["list", listHtml],
@@ -694,6 +719,7 @@ test("renderer escapes XSS payloads and rejects unsafe poster URL schemes across
     ["thumb", thumbHtml],
     ["rates", ratesHtml],
     ["details", detailsHtml],
+    ["deepCleanQueue", deepCleanHtml],
   ];
 
   for (const [label, markup] of allRendered) {
@@ -761,8 +787,22 @@ test("lumex:cleanMovie validates Drive paths and renderer exposes Phase 3 cleane
   const okRes = await handlers.get("lumex:cleanMovie")(trusted, item.Path);
   assert.deepEqual(okRes, { ok: true, jobId: "clean-1" });
   assert.deepEqual(calls.find(([name]) => name === "enqueueCleanMovieJob"), ["enqueueCleanMovieJob", item.Path, false]);
-  assert.deepEqual(await handlers.get("lumex:cleanMovie")(trusted, item.Path, true), okRes);
-  assert.deepEqual(calls.filter(([name]) => name === "enqueueCleanMovieJob").at(-1), ["enqueueCleanMovieJob", item.Path, true]);
+  // Deep Clean never starts an inline job: it joins the persistent background queue.
+  assert.deepEqual(await handlers.get("lumex:cleanMovie")(trusted, item.Path, true), { ok: true, queued: true });
+  assert.deepEqual(calls.filter(([name]) => name === "enqueueDeepClean").at(-1), ["enqueueDeepClean", item.Path]);
+  assert.equal(calls.filter(([name]) => name === "enqueueCleanMovieJob").length, 1, "Deep Clean must not create a transfer job");
+
+  for (const bad of [undefined, null, 7, {}]) {
+    assert.equal((await handlers.get("lumex:cancelDeepClean")(trusted, bad)).ok, false);
+    assert.equal((await handlers.get("lumex:retryDeepClean")(trusted, bad)).ok, false);
+    assert.equal((await handlers.get("lumex:moveDeepClean")(trusted, bad, "up")).ok, false);
+  }
+  assert.equal((await handlers.get("lumex:moveDeepClean")(trusted, "abc", "sideways")).ok, false);
+  assert.equal((await handlers.get("lumex:setDeepCleanIdleOnly")(trusted, "yes")).ok, false);
+  assert.equal((await handlers.get("lumex:moveDeepClean")(trusted, "abc", "down")).ok, true);
+  assert.equal((await handlers.get("lumex:setDeepCleanIdleOnly")(trusted, true)).ok, true);
+  const untrusted = { sender: {}, senderFrame: {} };
+  await assert.rejects(() => handlers.get("lumex:getDeepCleanQueue")(untrusted), /Untrusted IPC sender/);
 
   const localFixture = createIpcFixture();
   const localHandlers = localFixture.handlers;

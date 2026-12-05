@@ -4,6 +4,7 @@ import path from "node:path";
 import { Duplex } from "node:stream";
 import { diagnosticLog, scrubDiagnosticText } from "./diagnostic-log";
 import { MpvInheritedIpc } from "./mpv-inherited-ipc";
+import { tracePlayback } from "./playback-trace";
 import { WindowsMediaBroker } from "./windows-media-broker";
 import { prepareWindowsMediaSandbox, windowsMediaBinaryPath, windowsSandboxLauncherPath } from "./windows-media-sandbox";
 
@@ -28,6 +29,8 @@ export function launchWindowsPlayer(bin: string, args: string[], nativeLibrary: 
   if (!fs.existsSync(plugin) || !fs.existsSync(windowsSandboxLauncherPath())) {
     throw new Error("The Windows player sandbox is missing. Build or reinstall Lumex.");
   }
+  const launchStarted = performance.now();
+  const launchMs = () => Math.round(performance.now() - launchStarted);
   const sandbox = prepareWindowsMediaSandbox(bin, args);
   const iconSrc = iconDir ? path.join(iconDir, "icon.ico") : "";
   if (iconSrc && fs.existsSync(iconSrc)) {
@@ -54,6 +57,7 @@ export function launchWindowsPlayer(bin: string, args: string[], nativeLibrary: 
     sandbox.cleanup();
     throw error;
   }
+  tracePlayback(`windows player: sandbox workspace prepared and launcher spawned in ${launchMs()}ms`);
   let stderr = Buffer.alloc(0);
   proc.stderr?.on("data", (chunk: Buffer) => {
     if (stderr.length < 4096) stderr = Buffer.concat([stderr, chunk.subarray(0, 4096 - stderr.length)]);
@@ -96,12 +100,15 @@ export function launchWindowsPlayer(bin: string, args: string[], nativeLibrary: 
       const value = Number(response.trim());
       if (!/^\d+$/.test(response.trim()) || !Number.isSafeInteger(value) || value <= 0) { failed(); return; }
       pid = value;
+      // The launcher prints the PID after creating the AppContainer and staging the player and libmpv.
+      tracePlayback(`windows player: sandbox launcher started player after ${launchMs()}ms`);
       finished();
     };
     proc.once("error", failed);
     proc.once("close", exited);
     proc.stdout!.on("data", received);
   });
+  void broker.ready.then(() => tracePlayback(`windows player: media pipe handshake after ${launchMs()}ms`), () => {});
   const ready = Promise.all([launcherReady, broker.ready]);
   void ready.catch(() => {});
   return { proc, ipc, broker, ready, native: true, get pid() { return pid; } };

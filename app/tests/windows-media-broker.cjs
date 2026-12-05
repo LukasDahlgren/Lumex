@@ -63,9 +63,77 @@ function createPipePair() {
   return { brokerSide, request };
 }
 
-test("WindowsMediaBroker reopens a dropped remote range stream after pause", async (t) => {
-  const payload = Buffer.alloc(32 * 1024);
+function mkvPayload(size) {
+  const payload = Buffer.alloc(size);
   for (let i = 0; i < payload.length; i++) payload[i] = i % 251;
+  // EBML signature and a "matroska" DocType, as the header check requires.
+  Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x82, 0x88, ...Buffer.from("matroska")]).copy(payload);
+  return payload;
+}
+
+function rangeServer(payload, ranges) {
+  return http.createServer((req, res) => {
+    const start = Number(/^bytes=(\d+)-$/.exec(String(req.headers.range || ""))[1]);
+    ranges.push(start);
+    res.writeHead(206, {
+      "Content-Range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+      "Content-Length": String(payload.length - start),
+    });
+    res.end(payload.subarray(start));
+  });
+}
+
+async function openBroker(t, server, name) {
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { brokerSide, request } = createPipePair();
+  const broker = new WindowsMediaBroker(brokerSide, () => {});
+  t.after(async () => {
+    broker.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  assert.equal((await request(0, 0, 0)).result, 0);
+  await broker.ready;
+  broker.select(`http://127.0.0.1:${server.address().port}/stream/tok123/${name}`);
+  return { broker, request };
+}
+
+test("WindowsMediaBroker serves returns to the file start without new range requests", async (t) => {
+  const payload = mkvPayload(8 * 1024 * 1024);
+  const ranges = [];
+  const { request } = await openBroker(t, rangeServer(payload, ranges), "Dune.mkv");
+  assert.equal((await request(1, 0, 0)).result, payload.length);
+  const head = await request(1, 65536, 0);
+  assert.ok(head.data.equals(payload.subarray(0, head.result)));
+  // mpv reads the index near the end, then returns to an earlier offset and continues.
+  const indexOffset = payload.length - 4096;
+  const index = await request(1, 4096, indexOffset);
+  assert.ok(index.data.equals(payload.subarray(indexOffset, indexOffset + index.result)));
+  let offset = 1000;
+  while (offset < head.result + 200_000) {
+    const next = await request(1, 65536, offset);
+    assert.ok(next.result > 0);
+    assert.ok(next.data.equals(payload.subarray(offset, offset + next.result)), `bytes at ${offset}`);
+    offset += next.result;
+  }
+  assert.deepEqual(ranges, [0, indexOffset]);
+});
+
+test("WindowsMediaBroker rejects a remote file whose header is not a video", async (t) => {
+  const payload = Buffer.alloc(64 * 1024, 0x41);
+  const ranges = [];
+  const { broker, request } = await openBroker(t, rangeServer(payload, ranges), "Fake.mkv");
+  const rejected = [];
+  broker.onSourceRejected = (message) => rejected.push(message);
+  assert.equal((await request(1, 0, 0)).result, payload.length);
+  assert.equal((await request(1, 65536, 0)).result, -1);
+  assert.equal((await request(1, 65536, 0)).result, -1);
+  assert.equal(rejected.length, 1);
+  assert.match(rejected[0], /File blocked/);
+});
+
+test("WindowsMediaBroker reopens a dropped remote range stream after pause", async (t) => {
+  const payload = mkvPayload(32 * 1024);
 
   const ranges = [];
   let dropFirstResponse = null;

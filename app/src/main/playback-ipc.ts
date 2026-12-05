@@ -41,6 +41,8 @@ export function observePlayback(socketPath: string, callbacks: {
   settings?: (status: Partial<HelperStatus>) => void;
   volume?: (value: number) => void;
   ready?: () => void;
+  /** Each mpv playback-restart: the first one after loading is the first rendered frame. */
+  restarted?: () => void;
   quitRequested?: () => void;
   playerRestored?: () => void;
   loaded: () => void;
@@ -104,9 +106,12 @@ export function observePlayback(socketPath: string, callbacks: {
   if (callbacks.cache) observers.push([19, "demuxer-cache-state"]);
   if (callbacks.buffering && !overlayObservers.length) observers.push([13, "paused-for-cache"]);
   const handleEvent = (event: Record<string, unknown>) => {
-    if (typeof event.event === "string" && ["start-file", "file-loaded", "playback-restart", "video-reconfig", "end-file"].includes(event.event)) {
+    if (typeof event.event === "string" && ["start-file", "file-loaded", "seek", "playback-restart", "video-reconfig", "audio-reconfig", "end-file"].includes(event.event)) {
       const reason = typeof event.reason === "string" ? ` (${event.reason})` : "";
       tracePlayback(`mpv ${event.event}${reason}`);
+    }
+    if (event.event === "playback-restart" && started && loaded) {
+      try { callbacks.restarted?.(); } catch { /* Diagnostics must not interrupt playback. */ }
     }
     if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 1) {
       if (event.args[0] === "lumex-quit-app") callbacks.quitRequested?.();

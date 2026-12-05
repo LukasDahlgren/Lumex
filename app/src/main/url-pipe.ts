@@ -462,6 +462,7 @@ export async function pumpStreamWithRamBuffer(
       bufferCapacity: maxBufferBytes,
       waitingForRclone: spaceWaiter !== null,
       complete: producerDone,
+      bytesRead,
     });
     lastSampleTime = now;
     lastSampleBytes = bytesRead;
@@ -516,6 +517,7 @@ export async function pumpStreamWithRamBuffer(
       bufferCapacity: maxBufferBytes,
       waitingForRclone: false,
       complete: true,
+      bytesRead,
     });
     return { bytesTransferred: bytesRead };
   } catch (err) {

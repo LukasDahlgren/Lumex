@@ -14,6 +14,9 @@ let gpuTail: Promise<void> = Promise.resolve();
 
 export class GpuEncodeError extends Error {}
 
+/** FFmpeg input threads for the strict decoder only ("0" selects automatically). */
+export const DECODER_THREADS = "0";
+
 function launchRawEncoder(bin: string, args: string[]) {
   const launch = prepareWindowsMediaSandbox(bin, args);
   return { ...launch, args: ["--encode-raw", ...launch.args] };
@@ -160,11 +163,15 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
   }
   const languages = streams.subtitles.flatMap((s, i) => s.language ? [`-metadata:s:s:${i}`, `language=${s.language}`] : []);
   const maxFrames = Math.ceil((streams.duration! + 5) * fps);
-  const common = ["-nostdin", "-v", "error", "-xerror", ...REMUX_ALLOCATION_ARGS, "-max_streams", "128", "-threads", "2"];
+  const common = ["-nostdin", "-v", "error", "-xerror", ...REMUX_ALLOCATION_ARGS, "-max_streams", "128"];
+  // Only the strict decoder gets extra input threads; it is the throughput limit.
+  // The Job Object still caps it at 50% CPU and 2 GiB, and the encoder and muxer keep two threads.
+  const decoderCommon = [...common, "-threads", DECODER_THREADS];
+  const sideCommon = [...common, "-threads", "2"];
   let timer: ReturnType<typeof setInterval> | undefined;
   try {
     // The movie container and compressed audio/video are parsed ONLY in LPAC.
-    const decoderArgs = [...common, "-protocol_whitelist", opts.local ? "fd,pipe" : "pipe",
+    const decoderArgs = [...decoderCommon, "-protocol_whitelist", opts.local ? "fd,pipe" : "pipe",
       "-format_whitelist", REMUX_FORMATS, "-i", opts.local ? "fd:" : "pipe:0",
       "-map", `0:v:${v.ordinal}`, "-an", "-sn", "-filter_threads", "1", "-vf",
       `fps=${fps}:start_time=0,pad=${width}:${height}`, "-pix_fmt", pixelFormat, "-threads:v", "1", "-f", "rawvideo", "pipe:1"];
@@ -176,7 +183,7 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
       "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:3");
     const decoder = start("Strict decoder", decoderArgs, sidecar, false, Boolean(opts.local));
     // This worker receives fixed-size validated raw pixels, not source containers, audio or subtitles.
-    const encoder = start("GPU encoder", [...common, "-protocol_whitelist", "pipe", "-format_whitelist", "rawvideo",
+    const encoder = start("GPU encoder", [...sideCommon, "-protocol_whitelist", "pipe", "-format_whitelist", "rawvideo",
       "-f", "rawvideo", "-pixel_format", pixelFormat, "-video_size", `${width}x${height}`, "-framerate", String(fps), "-i", "pipe:0",
       "-map", "0:v:0", "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", "-cq", "22", "-b:v", "0",
       ...(frameColor.length ? ["-vf", `setparams=${frameColor.join(":")}`, "-filter_threads", "1"] : []),
@@ -187,7 +194,7 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     // but let the final container derive DTS: FFmpeg's cross-input scheduler
     // otherwise chokes video while waiting for the first packet of sparse tracks.
     const inputArgs = ["-fflags", "+igndts+nofillin", "-probesize", "32768", "-analyzeduration", "1", "-fpsprobesize", "0", "-protocol_whitelist", "pipe", "-format_whitelist", "matroska"];
-    const muxer = start("Strict muxer", [...common, ...inputArgs, "-i", "pipe:0",
+    const muxer = start("Strict muxer", [...sideCommon, ...inputArgs, "-i", "pipe:0",
       ...(sidecar ? [...inputArgs, "-i", "pipe:3"] : []), "-map", "0:v:0",
       ...(sidecar ? [...streams.audio.flatMap((_a, i) => ["-map", `1:a:${i}`]), ...streams.subtitles.flatMap((_s, i) => ["-map", `1:s:${i}`])] : []),
       "-c", "copy", "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...languages,

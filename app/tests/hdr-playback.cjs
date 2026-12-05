@@ -114,13 +114,15 @@ test("Drive playback checks HDR before starting a stream or player and respects 
   const file = { path: item.Path, name: item.Name, meta: { hdr: "HDR10" }, isVideo: true };
   const mocks = {
     "./native-mac-player": { usesNativeMacPlayer: () => false },
+    // The Windows broker checks the header on the bytes mpv reads; windows-media-broker.cjs covers it.
+    "./windows-player": { usesWindowsPlayerSandbox: () => false, nativeWindowsPlayer: () => null },
     "./media-safety": { assertMediaSource: async (url, name) => {
       events.push("header");
       assert.equal(url, "http://fixture/movie");
       assert.equal(name, item.Name);
       if (!safeMedia) throw new Error("File blocked: invalid video header");
     } },
-    "./playback-trace": { tracePlayback: () => {} },
+    "./playback-trace": { tracePlayback: () => {}, markPlaybackRequested: () => {} },
     "./drive-request-trace": { traceDrivePlayConfirmed: () => {} },
     "./cloud-sync": { getProgress: () => progress },
     "./resume-position": require(path.join(distRoot, "main/resume-position.js")),

@@ -186,7 +186,7 @@ test("renderer routes local actions separately from cloud uploads", async () => 
       addEventListener() {}, setAttribute() {}, focus() {}, select() {}, querySelectorAll: () => [],
     });
   }
-  const generic = { classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {}, style: {} };
+  const generic = { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, addEventListener() {}, style: {} };
   const copied = [];
   const added = [];
   const uploaded = [];
@@ -210,8 +210,11 @@ test("renderer routes local actions separately from cloud uploads", async () => 
       querySelector: () => generic, querySelectorAll: () => [],
     },
     localStorage: { getItem: () => null, setItem() {} },
-    setTimeout: () => 0, clearTimeout() {}, queueMicrotask, URL,
-    window: { lumex: bridge, addEventListener: (name, handler) => events.set(name, handler) },
+    setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame: () => 0, queueMicrotask, URL,
+    window: {
+      lumex: bridge, addEventListener: (name, handler) => events.set(name, handler),
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    },
   });
   const source = fs.readFileSync(path.join(__dirname, "../src/renderer/app.js"), "utf8");
   // Evaluate actual event wiring, replacing only the automatic startup calls.

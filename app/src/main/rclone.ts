@@ -628,6 +628,7 @@ export async function ensureStreamServer(
   lastStreamActivityMs = Date.now();
 
   if (isStreamServerRunning()) {
+    tracePlayback("stream server already running");
     streamIdleGraceMs = Math.max(streamIdleGraceMs, requestedGraceMs);
     if (streamDirty) {
       await forgetStreamCache();
@@ -645,6 +646,7 @@ export async function ensureStreamServer(
   }
 
   if (startingPromise) {
+    tracePlayback("waiting for stream server that is already starting");
     const started = await startingPromise;
     if (!started.ok) return started;
     const error = playbackBackoffError();
@@ -670,6 +672,8 @@ export async function ensureStreamServer(
         };
       }
 
+      const startupStarted = performance.now();
+      const startupMs = () => Math.round(performance.now() - startupStarted);
       const useVfs = !isDirectPlayback();
       const backendPort = await findFreePort(0);
       const backendAddr = `127.0.0.1:${backendPort}`;
@@ -732,6 +736,7 @@ export async function ensureStreamServer(
         }
       );
       streamProc = proc;
+      tracePlayback(`rclone ${useVfs ? "serve http" : "rcd"} spawned after ${startupMs()}ms`);
 
       proc.stderr?.setEncoding("utf8");
       proc.stderr?.on("data", (chunk: string) => {
@@ -797,6 +802,7 @@ export async function ensureStreamServer(
           };
         }
         if (await probeTcpConnect("127.0.0.1", backendPort, 200)) {
+          tracePlayback(`rclone backend accepting connections after ${startupMs()}ms (${i + 1} probes)`);
           ready = true;
           break;
         }
@@ -832,6 +838,7 @@ export async function ensureStreamServer(
       }
 
       streamPort = proxyInfo.port;
+      tracePlayback(`playback proxy listening after ${startupMs()}ms`);
       streamServerStartedListener?.(streamPort);
       streamProxyServer = proxyInfo.server;
       streamProc = proc;
