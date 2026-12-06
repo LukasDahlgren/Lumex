@@ -598,6 +598,38 @@ body.keyboard-nav .sidebar-add-btn:focus-visible {
   min-width: 0;
 }
 
+/* Poster and title open the job's movie page. */
+.sidebar-job-open {
+  appearance: none;
+  display: flex;
+  flex: 1;
+  gap: 10px;
+  min-width: 0;
+  margin: -4px;
+  padding: 4px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  -webkit-app-region: no-drag;
+}
+
+button.sidebar-job-open {
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+button.sidebar-job-open:hover,
+body.keyboard-nav button.sidebar-job-open:focus-visible {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+button.sidebar-job-open:focus-visible {
+  outline-offset: -2px;
+}
+
 .sidebar-job-card .transfer-thumbnail {
   display: grid;
   place-items: center;
@@ -734,12 +766,14 @@ body.keyboard-nav .sidebar-job-btn.is-danger:focus-visible {
   background: rgba(255, 255, 255, 0.09);
 }
 
-.sidebar-job-progress .job-progress-track.is-paused .job-progress-fill {
+.sidebar-job-progress .job-progress-track.is-paused .job-progress-fill,
+.movie-page-transfer-progress .job-progress-track.is-paused .job-progress-fill {
   background: var(--yellow);
   opacity: 0.8;
 }
 
-.sidebar-job-progress .job-progress-track.is-paused .job-progress-fill::after {
+.sidebar-job-progress .job-progress-track.is-paused .job-progress-fill::after,
+.movie-page-transfer-progress .job-progress-track.is-paused .job-progress-fill::after {
   animation: none;
 }
 
@@ -2730,6 +2764,47 @@ body.keyboard-nav .movie-page-backdrop-dot:focus-visible::before { opacity: 1; }
 
 .movie-page-actions .btn { text-decoration: none; }
 .movie-page-hero-actions { margin-top: 16px; }
+.movie-page-hero-actions:not(:has(*)) { display: none; }
+
+/* Live transfer status on the page of a movie that is still uploading or downloading. */
+.movie-page-transfer {
+  max-width: 420px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.045);
+}
+.movie-page-transfer-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+.movie-page-transfer-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-weight: 600;
+}
+.movie-page-transfer-size {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.movie-page-transfer-progress .job-progress-track {
+  margin: 10px 0 0;
+  background: rgba(255, 255, 255, 0.09);
+}
+.movie-page-transfer-progress:empty,
+.movie-page-transfer-rest:empty,
+.movie-page-transfer-actions:empty { display: none; }
+.movie-page-transfer-actions .btn { min-height: 30px; padding-inline: 12px; border-radius: 999px; }
 .movie-page-hero-actions .btn { min-height: 34px; padding-inline: 16px; border-radius: 999px; }
 .movie-page-hero-actions .movie-page-favorite { width: 34px; padding: 0; }
 .movie-page-favorite svg { color: var(--text-2); }

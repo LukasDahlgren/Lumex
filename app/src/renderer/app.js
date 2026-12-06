@@ -26,6 +26,7 @@ const ICONS = {
   local: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>`,
   play: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>`,
   copy: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+  download: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>`,
   edit: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>`,
   archive: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>`,
   unarchive: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M12 17v-5"/><path d="m9.5 14.5 2.5-2.5 2.5 2.5"/></svg>`,
@@ -1261,10 +1262,14 @@ function activateMovieItem(item, movie, idx) {
 }
 
 /** `returnIdx` is the card that opened the page; Home can show one movie in several rows. */
-function openMoviePage(movie, returnIdx = -1) {
+function openMoviePage(movie, returnIdx = -1, transfer = null) {
   prewarmStreamFor(movie);
   moviePage = {
     path: movie.path,
+    // Set while the page shows a transfer that has no library movie yet.
+    jobKey: transfer?.jobKey || null,
+    jobPoster: transfer?.jobPoster || "",
+    lastJobEntry: null,
     returnIdx,
     libraryScrollX: mainPane.scrollLeft,
     libraryScrollY: mainPane.scrollTop,
@@ -1336,13 +1341,14 @@ function renderMovieDetailGroups(groups) {
 function renderMovieFileDetails(movie, expanded, action) {
   const meta = movie.meta?.error ? {} : (movie.meta || {});
   const local = isLocalMovie(movie);
+  const transfer = movie.transfer;
   const fps = Number(meta.fps);
   const resolution = [meta.resolution, meta.width && meta.height ? `${meta.width} × ${meta.height}` : ""]
     .filter(Boolean).join(" · ");
   const size = movie.size > 0 ? humanSize(movie.size) : "";
   const copyButton = `<button class="btn btn-icon movie-spec-copy" type="button" data-page-action="copy" aria-label="${local ? "Copy local file path" : "Copy stream URL"}" title="${local ? "Copy local file path" : "Copy stream URL"}">${ICONS.copy}</button>`;
-  const streamUrl = !local && streamBase ? movieLocation(movie) : "";
-  const summary = [meta.resolution, meta.hdr, getMetaVideoCodec(meta), getMetaAudio(meta), size, local ? "Local" : "Cloud"]
+  const streamUrl = !local && !transfer && streamBase ? movieLocation(movie) : "";
+  const summary = [meta.resolution, meta.hdr, getMetaVideoCodec(meta), getMetaAudio(meta), size, transfer ? transfer.type.label : local ? "Local" : "Cloud"]
     .filter(Boolean);
   const groups = [
     ["Video", [
@@ -1361,8 +1367,13 @@ function renderMovieFileDetails(movie, expanded, action) {
       ["TV compatibility", isMovieCleaned(movie) ? (movie.meta.sanitized.mode === "reencode" ? "Deep Cleaned" : "Cleaned") : ""],
     ]],
     ["File", [
-      ["Location", { text: movie.localPath || movie.path, mono: true, extra: local ? copyButton : "" }],
-      ["Storage", local ? "On this computer" : "Cloud storage"],
+      ...(transfer ? [
+        ["Source", { text: transfer.job.localPath || transfer.job.url || movie.name, mono: true }],
+        ["Destination", { text: transfer.job.dest || "", mono: true }],
+      ] : [
+        ["Location", { text: movie.localPath || movie.path, mono: true, extra: local ? copyButton : "" }],
+        ["Storage", local ? "On this computer" : "Cloud storage"],
+      ]),
       ["Size", size],
       ["Modified", movie.modTime && formatDate(movie.modTime)],
       ["File analysis", movie.probing ? "Analyzing…" : ""],
@@ -1391,7 +1402,7 @@ function renderMovieFileDetails(movie, expanded, action) {
     </h2>
     <div id="moviePageFileSpecs" class="movie-page-file-body"${expanded ? "" : " hidden"}>
       <div class="movie-spec-grid">${specs}</div>
-      <div class="movie-page-file-footer">${action("edit", "Edit movie", ICONS.edit)}</div>
+      ${transfer ? "" : `<div class="movie-page-file-footer">${action("edit", "Edit movie", ICONS.edit)}</div>`}
     </div>
   </section>`;
 }
@@ -1419,8 +1430,9 @@ function closeMoviePage(restoreFocus = true) {
 function renderMoviePage() {
   const page = moviePage;
   if (!page) return;
-  const movie = allMovies.find((entry) => entry.path === page.path);
+  const movie = moviePageMovie(page);
   if (!movie) return closeMoviePage();
+  const transfer = movie.transfer || null;
   const { title, year } = movie._parsed;
   const poster = safeImageUrl(movie.poster);
   const metadataKey = JSON.stringify([title, year, poster]);
@@ -1516,6 +1528,7 @@ function renderMoviePage() {
     ["edit", "Edit movie", ICONS.edit],
     ["details", "File details", ICONS.info],
     ["copy", local ? "Copy local file path" : "Copy stream URL", ICONS.copy],
+    ...(!local && !missing ? [["download", "Download", ICONS.download]] : []),
     ["watched", played ? "Mark as not watched" : "Mark as watched", ICONS.eye],
     ...(hasResumeTimestamp(movie) ? [["reset-progress", "Reset timestamp", ICONS.reset]] : []),
     ["archive", movie.archived ? "Restore from archive" : "Archive", movie.archived ? ICONS.unarchive : ICONS.archive],
@@ -1531,12 +1544,12 @@ function renderMoviePage() {
         <span class="movie-page-backdrop-dots">${backdrops.map((_, i) => `<button class="movie-page-backdrop-dot${i === page.backdropIndex ? " is-active" : ""}" type="button" data-page-action="backdrop-go" data-index="${i}" aria-label="Show backdrop ${i + 1} of ${backdrops.length}"${i === page.backdropIndex ? ' aria-current="true"' : ""}></button>`).join("")}</span>
         <button class="movie-page-backdrop-step" type="button" data-page-action="backdrop-next" aria-label="Next backdrop">${ICONS.chevronRight}</button>
       </div>` : ""}
-      <button id="moviePageOptionsButton" class="btn movie-page-options-button" type="button" popovertarget="moviePageOptions" aria-label="More movie actions" title="More movie actions">
+      ${transfer ? "" : `<button id="moviePageOptionsButton" class="btn movie-page-options-button" type="button" popovertarget="moviePageOptions" aria-label="More movie actions" title="More movie actions">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
       </button>
       <div id="moviePageOptions" class="movie-page-options" popover="auto" role="group" aria-label="More movie actions">
         ${options.map(([name, label, icon]) => `<button type="button" class="movie-menu-item${(name === "delete" || name === "remove-cache") ? " danger" : ""}" data-page-action="${name}"${name === "folders" ? " autofocus" : ""}${name === "watched" ? ` aria-pressed="${played}"` : ""}>${icon}${escapeHtml(label)}</button>`).join("")}
-      </div>
+      </div>`}
       <div class="movie-page-intro">
         ${poster ? `<img class="movie-page-poster${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" referrerpolicy="no-referrer">` : ""}
         <div class="movie-page-copy">
@@ -1548,10 +1561,16 @@ function renderMoviePage() {
             ${facts ? `<p class="movie-page-facts">${facts}</p>` : ""}
             <div class="movie-page-actions movie-page-hero-actions">
               ${movie.isVideo && !missing ? action("play", moviePagePlayLabel(movie), ICONS.play, "btn-primary") : ""}
-              <button class="btn movie-page-favorite" type="button" data-page-action="favorite" aria-label="Favorite" aria-pressed="${favorite}" title="${favorite ? "Remove from Favorites" : "Add to Favorites"}">${ICONS.star}</button>
-              ${!local && !missing ? action("share-tv", "Share to TV", ICONS.tv) : ""}
+              ${transfer ? "" : `<button class="btn movie-page-favorite" type="button" data-page-action="favorite" aria-label="Favorite" aria-pressed="${favorite}" title="${favorite ? "Remove from Favorites" : "Add to Favorites"}">${ICONS.star}</button>`}
+              ${!local && !missing && !transfer ? action("share-tv", "Share to TV", ICONS.tv) : ""}
               ${description?.imdbUrl ? `<a class="btn" href="${escapeHtml(description.imdbUrl)}" target="_blank" rel="noopener noreferrer">View on IMDb</a>` : ""}
             </div>
+            ${transfer ? `<section id="moviePageTransfer" class="movie-page-transfer" aria-label="${escapeHtml(`${transfer.type.label} progress`)}">
+              <div class="movie-page-transfer-head"></div>
+              <div class="movie-page-transfer-progress"></div>
+              <div class="movie-page-transfer-rest"></div>
+              <div class="movie-page-actions movie-page-transfer-actions"></div>
+            </section>` : ""}
             ${missing ? '<p class="movie-page-meta">This file is missing.</p>' : ""}
             ${movie.progress?.lastPlayedAt ? `<p class="movie-page-meta movie-page-last-played">Last played ${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</p>` : ""}
           </div>
@@ -1563,7 +1582,10 @@ function renderMoviePage() {
     </div>
     ${renderMovieFileDetails(movie, page.fileDetailsExpanded, action)}`;
   updateAmbientGlow();
-  if (markup === page.markup) return;
+  if (markup === page.markup) {
+    patchMoviePageTransfer();
+    return;
+  }
   const content = $("moviePageContent");
   const focused = document.activeElement;
   const focusedAction = focused?.dataset.pageAction;
@@ -1573,6 +1595,7 @@ function renderMoviePage() {
   const restoreFocus = content.contains(focused);
   page.markup = markup;
   content.innerHTML = markup;
+  patchMoviePageTransfer();
   if (optionsOpen) {
     // Reopen the rebuilt menu in place, without replaying its entrance.
     $("moviePageOptions").classList.add("no-enter");
@@ -1785,8 +1808,14 @@ function closeMoviePageOptions() {
 }
 
 $("moviePageContent").addEventListener("click", (event) => {
+  const jobButton = event.target.closest("button[data-sj-action]");
+  if (jobButton) {
+    const entry = sidebarJobs.find((job) => job.key === jobButton.dataset.sjKey);
+    if (entry && !jobButton.disabled) void runSidebarJobAction(jobButton.dataset.sjAction, entry, jobButton);
+    return;
+  }
   const button = event.target.closest("[data-page-action]");
-  const movie = allMovies.find((entry) => entry.path === moviePage?.path);
+  const movie = moviePageMovie();
   if (button && moviePage && button.dataset.pageAction.startsWith("backdrop-")) {
     const { pageAction, index } = button.dataset;
     showBackdrop(moviePage, pageAction === "backdrop-go" ? Number(index)
@@ -1806,6 +1835,8 @@ $("moviePageContent").addEventListener("click", (event) => {
       renderMoviePage();
       return;
     }
+    // A transfer page only shows the synopsis and file details toggles; its path is not a library path.
+    if (movie.transfer) return;
     runMovieAction(action, movie, action === "copy" ? null : button);
   }
 });
@@ -1921,6 +1952,7 @@ function runMovieAction(action, movie, btn = null) {
   else if (action === "toggle-tv-pick") toggleTvPickMovie(movie);
   else if (action === "clean") openCleanConfirmModal(movie);
   else if (action === "copy") copyUrl(movie, btn);
+  else if (action === "download") downloadMovie(movie);
   else if (action === "edit") openEditModal(movie, Boolean(btn?.closest(".movie-page-file-details")));
   else if (action === "watched") toggleMovieWatched(movie, btn);
   else if (action === "favorite") toggleMovieFavorite(movie);
@@ -4127,6 +4159,18 @@ async function playMovie(movie, btnEl, opts = {}) {
   }
 }
 
+async function downloadMovie(movie) {
+  try {
+    const data = await lumex.downloadMovie(movie.path);
+    if (data?.cancelled) return;
+    if (!data?.ok) throw new Error(data?.error || "Could not start the download");
+    showToast("Download started", "ok");
+    pollJobs();
+  } catch (err) {
+    showToast(err.message || "Could not start the download", "err");
+  }
+}
+
 async function copyUrl(movie, btnEl) {
   const moviePath = movie.path;
   const local = isLocalMovie(movie);
@@ -4214,9 +4258,107 @@ function getJobElapsed(j, st) {
   return null;
 }
 
+function transferFileName(job) {
+  return job.filename || (job.localPath ? basenameFromPath(job.localPath) : "");
+}
 function transferMovie(job) {
-  const name = job.filename || (job.localPath ? basenameFromPath(job.localPath) : "");
+  const name = transferFileName(job);
   return allMovies.find(movie => movie.name === name || (name && basenameFromPath(movie.path) === name));
+}
+
+/** The library movie a sidebar job belongs to, once one exists. */
+function sidebarJobMovie(entry) {
+  if (entry.source === "dc") return allMovies.find((movie) => movie.path === entry.item.path) || null;
+  return transferMovie(entry.job) || null;
+}
+
+/** A job opens its movie page: the library movie when there is one, otherwise a page built from the file name. */
+function canOpenSidebarJob(entry) {
+  return Boolean(sidebarJobMovie(entry) || (entry.source === "job" && !entry.job.external && transferFileName(entry.job)));
+}
+
+/** A view-only movie for a transfer that has no library entry yet. Its path never reaches the main process. */
+function transferPageMovie(entry, poster) {
+  const { job } = entry;
+  const name = transferFileName(job);
+  const auto = parseTitle(name);
+  return {
+    path: `transfer:${entry.key}`,
+    name,
+    source: "transfer",
+    isVideo: false,
+    _parsed: { title: auto.title || name, year: auto.year, isCustom: false, auto },
+    poster,
+    size: Number.isSafeInteger(job.sourceBytes) && job.sourceBytes > 0 ? job.sourceBytes : 0,
+    transfer: entry,
+  };
+}
+
+function openSidebarJob(entry) {
+  const movie = sidebarJobMovie(entry);
+  if (movie) {
+    if (moviePage?.path !== movie.path) openMoviePage(movie);
+    return;
+  }
+  if (!canOpenSidebarJob(entry) || moviePage?.jobKey === entry.key) return;
+  const parsed = parseTitle(transferFileName(entry.job));
+  // Freeze the artwork so a late poster lookup doesn't restart the description request.
+  const poster = safeImageUrl(transferPosterCache.get(`${parsed.title}|${parsed.year || ""}`) || "");
+  openMoviePage(transferPageMovie(entry, poster), -1, { jobKey: entry.key, jobPoster: poster });
+}
+
+/** Resolves the page's movie; a transfer page turns into the library movie once the upload lands. */
+function moviePageMovie(page = moviePage) {
+  if (!page) return null;
+  if (!page.jobKey) return allMovies.find((entry) => entry.path === page.path) || null;
+  const entry = sidebarJobs.find((job) => job.key === page.jobKey);
+  const finished = entry ? entry.state === "done" && sidebarJobMovie(entry) : page.lastJobEntry && sidebarJobMovie(page.lastJobEntry);
+  if (finished) {
+    // Keep the loaded description when only the artwork URL differs.
+    const [title, year] = JSON.parse(page.metadataKey || "[]");
+    if (page.description && finished._parsed.title === title && (finished._parsed.year ?? null) === year) {
+      page.metadataKey = JSON.stringify([finished._parsed.title, finished._parsed.year, safeImageUrl(finished.poster)]);
+    }
+    page.path = finished.path;
+    page.jobKey = null;
+    page.lastJobEntry = null;
+    page.markup = "";
+    return finished;
+  }
+  if (!entry) return null;
+  page.lastJobEntry = entry;
+  return transferPageMovie(entry, page.jobPoster);
+}
+
+function moviePageTransferActions(entry) {
+  const { job, state } = entry;
+  const button = (action, label, icon, variant = "", extra = "") =>
+    `<button class="btn ${variant}" type="button" data-sj-action="${action}" data-sj-key="${escapeHtml(entry.key)}" ${extra}>${icon}<span>${escapeHtml(label)}</span></button>`;
+  if (state === "running" || state === "paused") {
+    const paused = state === "paused";
+    return [
+      job.canPause ? button("pause", paused ? "Resume" : "Pause", paused ? SIDEBAR_JOB_ICONS.resume : SIDEBAR_JOB_ICONS.pause, "", pendingTransferPause.has(job.id) ? "disabled" : "") : "",
+      button("stop", "Stop", SIDEBAR_JOB_ICONS.stop),
+    ].join("");
+  }
+  if (state === "queued") return button("stop", "Remove from queue", SIDEBAR_JOB_ICONS.remove);
+  if (state === "failed" || state === "stopped") return button("remove", "Dismiss", SIDEBAR_JOB_ICONS.remove);
+  return "";
+}
+
+/** Patches the live transfer section in place so polling keeps focus and the bar's width transition. */
+function patchMoviePageTransfer() {
+  const section = $("moviePageTransfer");
+  const entry = moviePage?.jobKey && sidebarJobs.find((job) => job.key === moviePage.jobKey);
+  if (!section || !entry) return;
+  const parts = renderSidebarJobCard(entry);
+  const label = entry.type.label;
+  const verb = entry.state !== "running" ? label : { Upload: "Uploading", Download: "Downloading" }[label] || "Transferring";
+  patchHtml(section.querySelector(".movie-page-transfer-head"),
+    `<span class="movie-page-transfer-type">${entry.type.icon}${escapeHtml(verb)}</span>${parts.size ? `<span class="movie-page-transfer-size">${escapeHtml(parts.size)}</span>` : ""}`);
+  patchProgress(section.querySelector(".movie-page-transfer-progress"), parts.progress);
+  patchHtml(section.querySelector(".movie-page-transfer-rest"), parts.rest);
+  patchHtml(section.querySelector(".movie-page-transfer-actions"), moviePageTransferActions(entry));
 }
 function transferTitle(job) {
   const movie = transferMovie(job);
@@ -4357,6 +4499,7 @@ async function pollJobs() {
 
     window._allJobsById = jobs;
     renderSidebarJobs(buildSidebarJobs(entries, deepCleanItems));
+    if (moviePage?.jobKey) renderMoviePage();
 
     if (doneCount > lastDoneJobs) {
       // Finished transfers may have joined an app folder; refresh folders with the library.
@@ -4413,7 +4556,8 @@ function sidebarJobType(job) {
   if (job.external) return { label: "CLI transfer", icon: SIDEBAR_JOB_ICONS.cli };
   if (job.kind === "clean") return { label: "Clean", icon: SIDEBAR_JOB_ICONS.clean };
   if (job.kind === "upload" || job.localPath) return { label: "Upload", icon: SIDEBAR_JOB_ICONS.upload };
-  if (job.kind === "copyurl") return { label: "Download", icon: SIDEBAR_JOB_ICONS.download };
+  if (job.kind === "download") return { label: "Download", icon: SIDEBAR_JOB_ICONS.download };
+  if (job.kind === "copyurl") return { label: "Import", icon: SIDEBAR_JOB_ICONS.download };
   return { label: "Transfer", icon: SIDEBAR_JOB_ICONS.download };
 }
 
@@ -4509,7 +4653,7 @@ function sidebarJobDetails(entry) {
   if (state === "done") {
     const movie = transferMovie(job);
     d.size = movie?.size ? humanSize(movie.size) : sourceSize ? humanSize(sourceSize) : "";
-    d.left = entry.type.label === "Upload" ? "Uploaded" : "Done";
+    d.left = entry.type.label === "Upload" ? "Uploaded" : entry.type.label === "Download" ? "Downloaded" : "Done";
     d.tone = "done";
     return d;
   }
@@ -4587,7 +4731,7 @@ function sidebarJobActions(entry) {
   } else if (state === "queued") {
     buttons.push(sidebarJobButton("stop", entry, SIDEBAR_JOB_ICONS.remove, "Remove from queue"));
   } else {
-    if (state === "done" && transferMovie(job)) buttons.push(sidebarJobButton("play", entry, SIDEBAR_JOB_ICONS.play, "Play"));
+    if (state === "done" && job.kind !== "download" && transferMovie(job)) buttons.push(sidebarJobButton("play", entry, SIDEBAR_JOB_ICONS.play, "Play"));
     buttons.push(sidebarJobButton("remove", entry, SIDEBAR_JOB_ICONS.remove, "Dismiss"));
   }
   return buttons.join("");
@@ -4597,12 +4741,18 @@ function renderSidebarJobCard(entry) {
   const d = sidebarJobDetails(entry);
   const thumbJob = entry.source === "dc" ? { filename: entry.fileName } : entry.job;
   const pathTitle = entry.source === "dc" ? entry.item.path : (entry.job.filename || entry.job.localPath || entry.job.url || "");
-  const head = `${renderTransferThumbnail(thumbJob)}
-    <div class="sidebar-job-info">
+  // The poster and title open the movie page; the action buttons stay separate controls.
+  const openable = canOpenSidebarJob(entry);
+  const openTag = openable ? "button" : "div";
+  const openAttrs = openable
+    ? ` type="button" data-sj-open="${escapeHtml(entry.key)}" aria-label="${escapeHtml(`Open ${entry.title}`)}" title="${escapeHtml(pathTitle)}"`
+    : "";
+  const head = `<${openTag} class="sidebar-job-open"${openAttrs}>${renderTransferThumbnail(thumbJob)}
+    <span class="sidebar-job-info">
       <span class="sidebar-job-type">${entry.type.icon}${escapeHtml(entry.type.label)}</span>
-      <span class="sidebar-job-name sidebar-job-marquee" title="${escapeHtml(pathTitle)}"><span class="sidebar-job-marquee-text">${escapeHtml(entry.title)}</span></span>
+      <span class="sidebar-job-name sidebar-job-marquee"${openable ? "" : ` title="${escapeHtml(pathTitle)}"`}><span class="sidebar-job-marquee-text">${escapeHtml(entry.title)}</span></span>
       <span class="sidebar-job-size sidebar-job-marquee"${d.size ? "" : " hidden"}><span class="sidebar-job-marquee-text" data-sj-size>${escapeHtml(d.size)}</span></span>
-    </div>
+    </span></${openTag}>
     <div class="sidebar-job-actions">${sidebarJobActions(entry)}</div>`;
   const progress = d.pct != null
     ? `<div class="job-progress-track${entry.state === "paused" ? " is-paused" : ""}"><div class="job-progress-fill" style="width:${d.pct}%"></div></div>`
@@ -4658,6 +4808,21 @@ function patchHtml(el, markup) {
   if (el.innerHTML !== markup) el.innerHTML = markup;
 }
 
+function patchProgress(progressEl, markup) {
+  const fill = progressEl.querySelector(".job-progress-fill");
+  const template = document.createElement("template");
+  template.innerHTML = markup;
+  const nextTrack = template.content.firstElementChild;
+  const nextFill = nextTrack?.querySelector?.(".job-progress-fill");
+  if (fill && nextFill && fill.className === nextFill.className) {
+    // Keep the bar mounted so its width transition survives polling.
+    fill.parentElement.className = nextTrack.className;
+    fill.style.width = nextFill.style.width;
+  } else {
+    patchHtml(progressEl, markup);
+  }
+}
+
 function renderSidebarJobs(list) {
   sidebarJobs = list;
   const box = $("sidebarJobs");
@@ -4693,19 +4858,7 @@ function renderSidebarJobs(list) {
     size.parentElement.hidden = !parts.size;
   }
   updateSidebarJobMarquees(top);
-  const progressEl = card.querySelector(".sidebar-job-progress");
-  const fill = progressEl.querySelector(".job-progress-fill");
-  const template = document.createElement("template");
-  template.innerHTML = parts.progress;
-  const nextTrack = template.content.firstElementChild;
-  const nextFill = nextTrack?.querySelector?.(".job-progress-fill");
-  if (fill && nextFill && fill.className === nextFill.className) {
-    // Keep the bar mounted so its width transition survives polling.
-    fill.parentElement.className = nextTrack.className;
-    fill.style.width = nextFill.style.width;
-  } else {
-    patchHtml(progressEl, parts.progress);
-  }
+  patchProgress(card.querySelector(".sidebar-job-progress"), parts.progress);
   patchHtml(card.querySelector(".sidebar-job-rest"), parts.rest);
 
   const rows = $("sidebarJobRows");
@@ -4960,6 +5113,12 @@ $("sidebarJobs").addEventListener("click", (event) => {
     if (actionBtn.disabled) return;
     const entry = sidebarJobs.find((job) => job.key === actionBtn.dataset.sjKey);
     if (entry) void runSidebarJobAction(actionBtn.dataset.sjAction, entry, actionBtn);
+    return;
+  }
+  const open = event.target.closest("button[data-sj-open]");
+  if (open) {
+    const entry = sidebarJobs.find((job) => job.key === open.dataset.sjOpen);
+    if (entry) openSidebarJob(entry);
     return;
   }
   const row = event.target.closest("button[data-sj-select]");

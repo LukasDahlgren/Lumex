@@ -27,6 +27,12 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 
 ## Recent verification (2026-12-05 – 2026-12-06)
 
+### Download movie from the details menu (2026-12-06)
+
+- **Change:** `app/src/main/ipc.ts` (`lumex:downloadMovie`) shows a native `dialog.showSaveDialog` parented to the main window, defaulting to `app.getPath("downloads")` plus the movie's original filename, then `app/src/main/jobs.ts` (`enqueueDownloadJob`, `runDownloadJob`) runs `rclone copyto <remote>:<path> <chosen file>` with an args array (no shell), so the crypt remote decrypts straight into the chosen file with no staging copy. The job appears in the sidebar as "Download" with progress, ETA, pause, and stop; URL imports are now labelled "Import".
+- **Windows (`Windows 11`, this machine):** `npm run typecheck`, `npm run build`, `npm run test:folders-ui`, and `tests/ipc-renderer-security.cjs` pass. No real Drive transfer or dialog was run.
+- **macOS check:** On macOS, open a cloud movie, choose `...` then `Download`, and confirm the Save sheet attaches to the Lumex window, opens in `~/Downloads` with the original filename and extension, and that saving a small fixture file produces a playable copy at that path (Stop mid-transfer must not leave the app hung).
+
 ### Sidebar brand Lumex logo and text Home link (2026-12-06)
 
 - **Change:** `app/src/renderer/index.html`, `app/src/renderer/styles.css`, and `app/src/renderer/app.js` wrap the sidebar Lumex icon and wordmark in a `no-drag` button (`#sidebarHomeBtn`) that navigates to Home (closing any open movie page or overlay sidebar, clearing search/folder/filter, and resetting pane scroll to the top).

@@ -303,6 +303,8 @@ export async function openUrlForRamPipe(
   };
 }
 
+function ignoreLateWriteError(): void {}
+
 /**
  * Pumps a ReadableStream into a Writable (e.g. `rclone rcat` stdin) through a bounded
  * in-memory ring buffer so network reads continue at full speed while the destination
@@ -528,6 +530,10 @@ export async function pumpStreamWithRamBuffer(
     throw error;
   } finally {
     clearInterval(sampleTimer);
+    // A write can still be in flight when the pump stops (e.g. a cancelled job
+    // kills the child process). Its late EPIPE/EOF must not become an uncaught
+    // exception in the main process once our listener is gone.
+    writable.on("error", ignoreLateWriteError);
     writable.off("error", onWritableError);
     writable.off("close", onWritableClose);
     signal?.removeEventListener("abort", onAbort);

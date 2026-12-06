@@ -105,6 +105,7 @@ const api: LumexBridge = {
   moveDeepClean: (id: string, direction: "up" | "down" | "top") => ipcRenderer.invoke("lumex:moveDeepClean", id, direction),
   setDeepCleanIdleOnly: (idleOnly: boolean) => ipcRenderer.invoke("lumex:setDeepCleanIdleOnly", idleOnly),
   copyUrl: (req: CopyUrlRequest) => ipcRenderer.invoke("lumex:copyUrl", req),
+  downloadMovie: (relPath: string) => ipcRenderer.invoke("lumex:downloadMovie", relPath),
   uploadFiles: (req: UploadFilesRequest) => ipcRenderer.invoke("lumex:uploadFiles", req),
   listSourceRemotes: () => ipcRenderer.invoke("lumex:listSourceRemotes"),
   listSourceRemoteVideos: (sourceRemote: string, subpath?: string) =>

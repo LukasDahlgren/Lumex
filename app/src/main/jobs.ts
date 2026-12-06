@@ -90,6 +90,14 @@ type QueueItem =
       folderId?: string;
     }
   | {
+      kind: "download";
+      jobId: string;
+      /** Library path of the cloud movie, resolved by the main process. */
+      relPath: string;
+      /** Absolute path chosen by the user in the Save dialog. */
+      localPath: string;
+    }
+  | {
       kind: "clean";
       jobId: string;
       relPath: string;
@@ -350,6 +358,30 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
   return jobId;
 }
 
+/** Copies a cloud movie, decrypted by the crypt remote, straight to a file the user chose. */
+export function enqueueDownloadJob(relPath: string, localPath: string, sourceBytes?: number): string {
+  const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
+  const target = String(localPath || "");
+  if (!cleanPath || cleanPath.includes("\0") || cleanPath.split("/").includes("..")) throw new Error("Invalid movie path.");
+  if (!target || target.includes("\0") || !path.isAbsolute(target)) throw new Error("Choose a full file path to save to.");
+  const jobId = crypto.randomBytes(4).toString("hex");
+  jobs.set(jobId, {
+    id: jobId,
+    url: cleanPath,
+    // The remote name lets the sidebar find the movie's poster and title.
+    filename: path.posix.basename(cleanPath),
+    dest: target,
+    kind: "download",
+    status: "queued",
+    log: "Waiting in queue...",
+    ...(Number.isSafeInteger(sourceBytes) && (sourceBytes as number) > 0 ? { sourceBytes } : {}),
+  });
+  jobQueue.push({ kind: "download", jobId, relPath: cleanPath, localPath: target });
+  notifyJobsChanged();
+  void drainQueue();
+  return jobId;
+}
+
 export function enqueueImportCloudJobs(req: ImportCloudRequest): string[] {
   const sourceRemote = normalizeSourceRemote(req.sourceRemote);
   if (!sourceRemote) throw new Error("Invalid source cloud remote.");
@@ -506,7 +538,8 @@ function drainQueue(): void {
       continue;
     }
     activeWorkers += 1;
-    const runner = item.kind === "clean" ? runCleanJob(item) : runIngestJob(item);
+    const runner = item.kind === "clean" ? runCleanJob(item)
+      : item.kind === "download" ? runDownloadJob(item) : runIngestJob(item);
     void runner.finally(() => {
       activeWorkers -= 1;
       notifyJobsChanged();
@@ -959,7 +992,63 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
   }
 }
 
-async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promise<void> {
+async function runDownloadJob(item: Extract<QueueItem, { kind: "download" }>): Promise<void> {
+  const { jobId, relPath, localPath } = item;
+  const job = jobs.get(jobId);
+  if (!job || job.status !== "queued") return;
+  const { rclone: rcloneBin } = getResolvedBins();
+  const controller = new AbortController();
+  jobAborts.set(jobId, () => controller.abort());
+  try {
+    if (!rcloneBin) throw new Error("rclone was not found. Install rclone and configure movies-crypt:.");
+    job.status = "running";
+    job.startedAt = Date.now() / 1000;
+    job.log = "Starting download...";
+    notifyJobsChanged();
+    const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
+    controller.signal.throwIfAborted();
+    const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
+    // The crypt remote decrypts on read; the bytes go straight to the chosen file with no staging copy.
+    const proc = spawn(rcloneBin, [
+      "copyto", REMOTE + relPath, localPath,
+      "--use-json-log", "--stats", "2s", "--rc", "--rc-addr", rcAddr, "-v",
+    ], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      env: createRcloneEnv({ RCLONE_RC_USER: rcUser, RCLONE_RC_PASS: rcPass }),
+    });
+    jobProcs.set(jobId, proc);
+    jobRcAddrs.set(jobId, rcAddr);
+    jobRcAuths.set(jobId, rcAuthHeader);
+    attachRcloneOutput(proc, jobId);
+    let spawnError: Error | undefined;
+    proc.on("error", (error) => { spawnError = error; });
+    const code = await new Promise<number | null>((resolve) => proc.once("close", resolve));
+    if ((job.status as TransferJob["status"]) === "cancelled" || controller.signal.aborted) return;
+    if (spawnError) throw new Error("Could not start the download.", { cause: spawnError });
+    if (code !== 0) {
+      throw new Error(String(job.log || "").trim().split("\n").pop() || `Download failed (rclone exit ${String(code)}).`);
+    }
+    job.status = "done";
+    job.exitCode = 0;
+    job.log = `Saved to ${localPath}`;
+    showDesktopNotification("Download Complete", `${path.basename(localPath)} was saved.`);
+  } catch (error) {
+    if (!controller.signal.aborted && (job.status as TransferJob["status"]) !== "cancelled") {
+      job.status = "error";
+      job.log = error instanceof Error ? error.message : String(error);
+      showDesktopNotification("Download Failed", job.log);
+    }
+  } finally {
+    jobAborts.delete(jobId);
+    jobProcs.delete(jobId);
+    jobRcAddrs.delete(jobId);
+    jobRcAuths.delete(jobId);
+    notifyJobsChanged();
+  }
+}
+
+async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" | "download" }>): Promise<void> {
   const { jobId, dest } = item;
   const job = jobs.get(jobId);
   if (!job || job.status !== "queued") return;

@@ -76,6 +76,7 @@ import {
   retryDeepClean,
   setDeepCleanIdleOnly,
   enqueueCopyUrlJob,
+  enqueueDownloadJob,
   enqueueImportCloudJobs,
   enqueueUploadFilesJobs,
   getMergedJobs,
@@ -937,6 +938,41 @@ export function registerIpcHandlers(
         const folderId = sanitizeOptionalFolderId(req.folderId);
         if (folderId === null) return { ok: false, error: "That folder no longer exists" };
         const jobId = enqueueCopyUrlJob({ url, filename, dest, cookie, deepClean: Boolean(req.deepClean), folderId });
+        return { ok: true, jobId };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  handleTrusted(
+    "lumex:downloadMovie",
+    async (_event, relPath: unknown): Promise<{ ok: boolean; cancelled?: boolean; jobId?: string; error?: string }> => {
+      try {
+        const cleanPath = typeof relPath === "string" ? sanitizeRelPath(relPath) : "";
+        if (!cleanPath) return { ok: false, error: "Invalid movie path" };
+        if (getLocalLibraryEntry(cleanPath)) return { ok: false, error: "Local movies are already on this computer" };
+        // The remote path comes from the library, never from the renderer.
+        const item = getLibrarySnapshot().files.find((entry) => entry.Path === cleanPath);
+        if (!item) return { ok: false, error: "Movie not found in cloud storage" };
+        const name = path.posix.basename(item.Path);
+        const ext = path.posix.extname(name).replace(/^./, "");
+        const win = getMainWindow();
+        const options: Electron.SaveDialogOptions = {
+          title: "Download Movie",
+          defaultPath: path.join(app.getPath("downloads"), name),
+          filters: [
+            ...(/^[A-Za-z0-9]+$/.test(ext) ? [{ name: `${ext.toUpperCase()} file`, extensions: [ext] }] : []),
+            { name: "All Files", extensions: ["*"] },
+          ],
+        };
+        const result =
+          win && !win.isDestroyed()
+            ? await dialog.showSaveDialog(win, options)
+            : await dialog.showSaveDialog(options);
+        if (result.canceled || !result.filePath) return { ok: true, cancelled: true };
+        if (!path.isAbsolute(result.filePath)) return { ok: false, error: "Choose a full file path to save to" };
+        const jobId = enqueueDownloadJob(cleanPath, result.filePath, item.Size);
         return { ok: true, jobId };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };

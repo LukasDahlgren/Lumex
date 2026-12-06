@@ -150,7 +150,7 @@ app.whenReady().then(async () => {
     const rendererDir = path.join(root, "renderer");
     fs.cpSync(path.resolve(__dirname, "../src/renderer"), rendererDir, { recursive: true });
     const rendererScript = path.join(rendererDir, "app.js");
-    fs.writeFileSync(rendererScript, fs.readFileSync(rendererScript, "utf8").replace(/\}\)\(\);\s*$/, "window.testSidebarJobDetails = (job) => sidebarJobDetails(buildSidebarJobs([job], [])[0]);\nwindow.testPollJobs = pollJobs;\n})();\n"));
+    fs.writeFileSync(rendererScript, fs.readFileSync(rendererScript, "utf8").replace(/\}\)\(\);\s*$/, "window.testSidebarJobDetails = (job) => sidebarJobDetails(buildSidebarJobs([job], [])[0]);\nwindow.testPollJobs = pollJobs;\nwindow.testLoadLibrary = loadLibrary;\n})();\n"));
     fs.copyFileSync(path.resolve(__dirname, "../build/icons/icon.png"), path.join(rendererDir, "icon.png"));
     await win.loadFile(path.join(rendererDir, "index.html"));
     await until("document.querySelectorAll('.movie-card').length === 3");
@@ -192,11 +192,45 @@ app.whenReady().then(async () => {
     await run("window.testPollJobs()");
     assert.equal(await run("window.__nameText === document.querySelector('#sidebarJobCard .sidebar-job-name .sidebar-job-marquee-text')"), true, "Polling keeps the scrolling name mounted");
     assert.match(await run("document.querySelector('#sidebarJobCard [data-sj-size]').textContent"), /^2\.00 GB of/);
+    // The card opens a movie page for an upload that has no library entry yet, with live progress in place of library actions.
+    await click("#sidebarJobCard [data-sj-open]");
+    await until("!document.getElementById('moviePage').hidden && document.getElementById('moviePageTransfer')");
+    assert.match(await run("document.getElementById('moviePageTitle').textContent"), /Star Wars/);
+    assert.match(await run("document.getElementById('moviePageTransfer').textContent"), /Uploading[\s\S]*65%/);
+    assert.equal(await run("Boolean(document.getElementById('moviePageOptionsButton') || document.querySelector('[data-page-action=favorite], [data-page-action=play]'))"), false);
+    assert.deepEqual(await run("Array.from(document.querySelectorAll('#moviePageTransfer [data-sj-action]'), b => b.dataset.sjAction)"), ["pause", "stop"]);
+    await run("window.__transferFill = document.querySelector('#moviePageTransfer .job-progress-fill')");
+    testJobs.c.stats = { ...testJobs.c.stats, bytes: 2.2 * gb, percentage: 71 };
+    await run("window.testPollJobs()");
+    assert.equal(await run("window.__transferFill === document.querySelector('#moviePageTransfer .job-progress-fill') && window.__transferFill.style.width"), "71%", "Polling patches the page's bar in place");
+    // When the upload lands, the same page becomes the library movie's page.
+    const uploadedTitle = await run("document.getElementById('moviePageTitle').textContent");
+    movies.push({ path: testJobs.c.filename, name: testJobs.c.filename, size: 3 * gb, isVideo: true, source: "drive", posterPending: false, meta: {} });
+    testJobs.c = { ...testJobs.c, status: "done" };
+    await run("window.testPollJobs()");
+    await until("!document.getElementById('moviePageTransfer') && document.getElementById('moviePageOptionsButton')");
+    assert.equal(await run("document.getElementById('moviePageTitle').textContent"), uploadedTitle);
+    await click("#moviePageBack");
+    await until("document.getElementById('moviePage').hidden");
+    movies.pop();
+    await run("window.testLoadLibrary(false)");
+    // A transfer page closes when its job is dismissed without producing a movie.
+    testJobs.c = { ...testJobs.c, filename: "Tenet.2020.mkv", localPath: "C:/Movies/Tenet.2020.mkv", status: "error", stats: null, log: "rclone exited with code 1" };
+    await run("window.testPollJobs()");
+    assert.equal(await run("document.getElementById('sidebarJobCard').dataset.key"), "job:c", "The picked job stays selected after it fails");
+    await click("#sidebarJobCard [data-sj-open]");
+    await until("document.getElementById('moviePageTransfer')?.querySelector('[data-sj-action=remove]')");
+    delete testJobs.c;
+    await run("window.testPollJobs()");
+    await until("document.getElementById('moviePage').hidden");
+    testJobs.c = { id: "c", status: "running", canPause: true, kind: "upload", localPath: testJobs.a.localPath.replace("Arrival.2016", "Dune.2021"), filename: "Dune.2021.mkv", log: "",
+      stats: { bytes: 2 * gb, totalBytes: 3.1 * gb, percentage: 65, speed: 48 * 1024 ** 2, eta: 190, exact: true } };
+    await run("window.testPollJobs()");
     // A streamed job with no known total shows its time left when folded into a row, never 0%.
     testJobs.s = { id: "s", status: "running", kind: "copyurl", url: "https://fixture.invalid/b.mkv", filename: "The.Brutalist.2024.mkv", log: "", sourceBytes: 80 * gb,
       stats: { bytes: 350 * 1024 ** 2, totalBytes: null, percentage: 0, speed: 24 * 1024 ** 2, eta: 3543, etaEstimated: true } };
     await run("window.testPollJobs()");
-    assert.equal(await run("document.querySelector('#sidebarJobRows [data-sj-select=\"job:s\"] .sidebar-job-row-status').textContent"), "Download · ~59m left");
+    assert.equal(await run("document.querySelector('#sidebarJobRows [data-sj-select=\"job:s\"] .sidebar-job-row-status').textContent"), "Import · ~59m left");
     delete testJobs.s;
     assert.equal(await run("(() => { const rows = document.getElementById('sidebarJobRows'); return rows.scrollHeight > rows.clientHeight && rows.clientHeight < 100; })()"), true, "Rows past three scroll");
     await click("#sidebarJobRows [data-sj-select='dc:dc1']");
