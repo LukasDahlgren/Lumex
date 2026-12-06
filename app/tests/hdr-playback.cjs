@@ -136,6 +136,7 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     "./store": { getLibrarySnapshot: () => ({ files: [item] }), getLocalLibraryEntry: () => null, upsertLibraryItem: () => item, getOverride: () => null },
     "./rclone": {
       verifyRemoteFile: async () => ({ status: "ok", info: item }),
+      allowPlaybackPrefetch: () => {},
       // The server may start during the prompts; a movie URL is only requested after confirmation.
       ensureStreamServer: async (relPath) => {
         events.push(relPath ? "stream" : "server");
@@ -187,7 +188,7 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
   progress = { positionSec: 120, durationSec: 1000, watched: true };
   assert.equal((await play({ sender: { send: () => {} } }, item.Path)).ok, true);
   assert.deepEqual(events, ["prestart", "server", "resume", "hdr", "stream", "header", "player"]);
-  assert.equal(startPosition, 120);
+  assert.equal(startPosition, 110, "the prompt shows the saved point; playback rewinds 10 s");
 });
 
 function macFixture({ version = "24.0.0", failOpen = false, display = null } = {}) {

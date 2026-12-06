@@ -499,6 +499,23 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(result["progress"]["Movie.mkv"]["positionSec"], 500)
         self.assertEqual(result["progress"]["Movie.mkv"]["playCount"], 2)
 
+    def test_progress_merges_by_event_time_not_arrival_order(self):
+        self.seed()
+        now = datetime.now(timezone.utc)
+        session = str(uuid.uuid4())
+        def progress(position, seconds):
+            return self.op("/api/progress", {"path": "Movie.mkv", "sessionId": session, "positionSec": position,
+                "updatedAt": (now + timedelta(seconds=seconds)).isoformat()})
+        self.exchange(self.op("/api/history/play", {"path": "Movie.mkv", "sessionId": session, "playedAt": now.isoformat()}))
+        # A delayed offline batch arrives after a newer save: the newer event keeps the row.
+        self.exchange(progress(900, 20))
+        state = self.exchange(progress(300, 10))["state"]
+        self.assertEqual(state["progress"]["Movie.mkv"]["positionSec"], 900)
+        # A reset made before the newest save, but delivered later, does not undo it.
+        state = self.exchange(self.op("/api/progress/reset", {"path": "Movie.mkv",
+            "updatedAt": (now + timedelta(seconds=15)).isoformat()}))["state"]
+        self.assertEqual(state["progress"]["Movie.mkv"]["positionSec"], 900)
+
     def test_rename_moves_metadata_history_and_live_progress_session(self):
         self.seed()
         session = str(uuid.uuid4()); now = datetime.now(timezone.utc)

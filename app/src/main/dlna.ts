@@ -28,7 +28,7 @@ import {
 } from "./dlna-proxy";
 import { resolveDisplay, resolveMoviePoster } from "./media";
 import { getProgress } from "./cloud-sync";
-import { getResumePosition } from "./resume-position";
+import { getResumeStart } from "./resume-position";
 import {
   getDlnaSettings as readStoreDlnaSettings,
   getSanitizedDrivePaths,
@@ -524,7 +524,7 @@ export function startDlnaServer(
             resolveMediaStartSeconds: (relPath) => {
               const enabled = state.resumeFromProgress ?? readStoreDlnaSettings().resumeFromProgress;
               if (!enabled) return 0;
-              return getResumePosition(getProgress(relPath));
+              return getResumeStart(getProgress(relPath));
             },
             policy: {
               isRequireApproval: () => Boolean(targetIp) || (state.requireApproval ?? readStoreDlnaSettings().requireApproval),

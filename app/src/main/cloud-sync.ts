@@ -9,6 +9,7 @@ import { SyncEngine, SyncStatus, writeAtomic } from "./sync-engine";
 import { applyFolders } from "./folders";
 import { startDriveActivitySync, stopDriveActivitySync, syncDriveActivityNow } from "./drive-activity";
 import { startPlaybackDiagnosticUpload } from "./playback-diagnostics";
+import { isPlaybackFinished } from "./resume-position";
 import type { MediaMeta, MovieProgress, Preferences, WatchHistoryItem } from "../shared/types";
 
 let engine: SyncEngine | null = null;
@@ -137,7 +138,7 @@ export function savePlaybackProgress(relPath: string, sessionId: string, positio
   if (!Number.isFinite(positionSec) || positionSec < 0) return;
   const old = progress[relPath];
   const duration = durationSec && Number.isFinite(durationSec) && durationSec > 0 ? durationSec : old?.durationSec;
-  const watched = Boolean(old?.watched || ended || (duration && positionSec / duration >= 0.95));
+  const watched = Boolean(old?.watched || ended || isPlaybackFinished(positionSec, duration));
   const resumePosition = ended ? 0 : positionSec;
   const payload = { path: relPath, sessionId, positionSec: resumePosition, durationSec: duration ?? null, watched, device: os.hostname(), updatedAt: new Date().toISOString(),
     ...(ended ? { historyPositionSec: positionSec } : {}) };

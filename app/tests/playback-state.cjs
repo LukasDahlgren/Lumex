@@ -10,8 +10,10 @@ const os = require("node:os");
 const { randomUUID } = require("node:crypto");
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 
-function fixture(t) {
+function fixture(t, saved = null) {
   const processes = [];
+  const recorded = [];
+  const saves = [];
   const observers = [];
   const commands = [];
   const focused = [];
@@ -31,7 +33,11 @@ function fixture(t) {
     } },
     "./player-focus": { focusPlayerWindow: (pid) => focused.push(pid) },
     "./config": { getResolvedBins: () => ({ mpv: "mpvnet.exe" }) },
-    "./cloud-sync": { getProgress: () => null, recordPlayback: () => "session", savePlaybackProgress() {} },
+    "./cloud-sync": {
+      getProgress: () => saved && { ...saved },
+      recordPlayback: (_path, _title, position) => { recorded.push(position); return "session"; },
+      savePlaybackProgress: (_path, _session, position, _duration, ended, final) => saves.push({ position, ended, final }),
+    },
     "./playback-ipc": { observePlayback: (_socket, callbacks) => {
       observers.push(callbacks);
       queueMicrotask(() => callbacks.ready?.());
@@ -44,7 +50,7 @@ function fixture(t) {
   const player = instance.exports;
   t.after(() => player.stopAllPlayers());
   const state = (index, changes = {}) => observers[index].state({ positionSec: 42, durationSec: 300, loaded: true, connected: true, paused: false, ended: false, ...changes });
-  return { player, processes, observers, commands, state, focused };
+  return { player, processes, observers, commands, state, focused, recorded, saves };
 }
 
 test("live sessions track opening, play, pause, rename, EOF and process exit", async (t) => {
@@ -167,4 +173,40 @@ test("reopening restores only the active movie without launching or resuming pla
   f.state(0, { ended: true });
   await f.player.restoreActivePlayerWindows();
   assert.deepEqual(f.commands, []);
+});
+
+test("a rewound resume keeps the saved point until playback passes it", async (t) => {
+  const f = fixture(t, { positionSec: 600, durationSec: 3600, watched: false, playCount: 1 });
+  assert.equal((await f.player.launchPlayer("Film.mkv", "Film.mkv", "Film")).ok, true);
+  assert.equal(f.player.getActivePlayback()[0].positionSec, 590, "playback starts 10 s before the saved point");
+  const observer = f.observers[0];
+  observer.loaded();
+  assert.deepEqual(f.recorded, [600], "the play event must not move the saved point back");
+  // Closing two seconds in, inside the rewind window, keeps the original point.
+  observer.progress(592, 3600, false, true);
+  assert.equal(f.saves.at(-1).position, 600);
+  // Once playback passes the saved point, positions are saved as they are.
+  observer.progress(605, 3600, false, false);
+  observer.progress(595, 3600, false, true);
+  assert.deepEqual(f.saves.slice(1).map((save) => save.position), [605, 595]);
+});
+
+test("seeking back before a rewound start saves the real position", async (t) => {
+  const f = fixture(t, { positionSec: 600, durationSec: 3600, watched: false, playCount: 1 });
+  await f.player.launchPlayer("Film.mkv", "Film.mkv", "Film");
+  f.observers[0].loaded();
+  f.observers[0].progress(0, 3600, false, false);
+  assert.equal(f.saves.at(-1).position, 600, "a report before the start seek settles is not a seek");
+  f.observers[0].progress(592, 3600, false, false);
+  f.observers[0].progress(120, 3600, false, true);
+  assert.equal(f.saves.at(-1).position, 120);
+});
+
+test("a start chosen away from the saved point is not anchored", async (t) => {
+  const f = fixture(t, { positionSec: 600, durationSec: 3600, watched: false, playCount: 1 });
+  await f.player.launchPlayer("Film.mkv", "Film.mkv", "Film", undefined, 0);
+  f.observers[0].loaded();
+  assert.deepEqual(f.recorded, [0]);
+  f.observers[0].progress(3, 3600, false, true);
+  assert.equal(f.saves.at(-1).position, 3);
 });

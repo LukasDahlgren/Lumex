@@ -101,7 +101,7 @@ import {
   getMovieAudioLanguage,
 } from "./media";
 import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback, prestartWindowsPlayer, discardPrestartedPlayer } from "./player";
-import { getResumePosition } from "./resume-position";
+import { getResumePoint, getResumeStart } from "./resume-position";
 import { usesNativeMacPlayer } from "./native-mac-player";
 import { nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
 import { prepareHdrPlayback } from "./hdr";
@@ -1636,10 +1636,14 @@ async function choosePlaybackStart(
   title: string,
   resumeDirectly = false,
 ): Promise<number | null> {
-  const resume = getResumePosition(getProgress(relPath));
-  if (!resume) return 0;
+  const progress = getProgress(relPath);
+  const point = getResumePoint(progress);
+  if (!point) return 0;
+  const resume = getResumeStart(progress);
   if (resumeDirectly) return resume;
-  const seconds = Math.floor(resume);
+  // Show where the viewer stopped, matching the library's "Resume" label; playback
+  // itself starts a few seconds earlier.
+  const seconds = Math.floor(point);
   const timestamp = `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
   const choice = await showHdrPrompt(window, {
     type: "info", title: "Resume movie", message: "Continue watching?",

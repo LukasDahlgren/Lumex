@@ -15,7 +15,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { getProgress, recordPlayback, savePlaybackProgress } from "./cloud-sync";
 import { readMoviePlaybackSettings, saveMoviePlaybackSettings, MoviePlaybackSettings } from "./movie-playback-settings";
-import { getResumePosition } from "./resume-position";
+import { createResumeAnchor, getResumePoint, getResumeStart } from "./resume-position";
 import { readPlaybackVolume, savePlaybackVolume } from "./playback-volume";
 import { observePlayback } from "./playback-ipc";
 import { holdDownloadsForPlayback } from "./playback-bandwidth";
@@ -285,6 +285,9 @@ function trackPlayback(
     };
   }
   let session: string | null = null;
+  // Read before recordPlayback overwrites it: a rewound resume keeps persisting the
+  // saved point until playback passes it, so reopening never walks it backwards.
+  const resumeAnchor = createResumeAnchor(start, relPath ? getResumePoint(getProgress(relPath)) : 0);
   let settingsReady = false;
   let observing = true;
   const bandwidthOwner = {};
@@ -390,10 +393,10 @@ function trackPlayback(
         onLoaded();
         if (player.proc instanceof NativePlayerSession) void player.proc.focus().catch(() => {});
         else focusPlayerWindow(playerPid(player));
-        if (relPath) session = recordPlayback(relPath, title || relPath, start);
+        if (relPath) session = recordPlayback(relPath, title || relPath, resumeAnchor.startPosition);
       },
       progress: (position: number, duration: number | null, ended: boolean, final: boolean) => {
-        if (relPath && session) savePlaybackProgress(relPath, session, position, duration, ended, final);
+        if (relPath && session) savePlaybackProgress(relPath, session, resumeAnchor.persist(position, ended), duration, ended, final);
       },
       state: (state: { positionSec: number; durationSec: number | null; paused: boolean; connected: boolean; loaded: boolean; ended: boolean }) => {
         if (!player.playback) return;
@@ -576,7 +579,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     if (process.env.LUMEX_STRICT_LOCAL_STREAMS === "1" && path.isAbsolute(url)) {
       await validateLocalPlaybackStreams(url);
     }
-    const start = startOverride ?? (relPath ? getResumePosition(getProgress(relPath)) : 0);
+    const start = startOverride ?? (relPath ? getResumeStart(getProgress(relPath)) : 0);
     const supportsIpc = windows || !path.basename(mpvBin).toLowerCase().includes("iina");
     const nextScope = resolveSandboxScope(url);
     const networkPlayback = /^https?:\/\//i.test(url);

@@ -694,6 +694,13 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
     }
   });
 
+  // Windows shutdown, restart and logoff skip before-quit. Run the quit cleanup here so
+  // open players save their final position before the session ends.
+  win.on("session-end", () => {
+    isQuitting = true;
+    cleanupBeforeQuit();
+  });
+
   win.on("closed", () => {
     if (mainWindow === win) {
       mainWindow = null;

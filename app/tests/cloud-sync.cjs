@@ -368,7 +368,7 @@ test("rewatching a completed movie keeps Watched and saves a resumable position"
   require(path.join(dist, "main/config")).getDataDir = () => root;
   const events = require(path.join(dist, "main/sync-events"));
   const cloud = require(path.join(dist, "main/cloud-sync"));
-  const { getResumePosition } = require(path.join(dist, "main/resume-position"));
+  const { getResumePoint: getResumePosition } = require(path.join(dist, "main/resume-position"));
   const sent = [];
   events.setSyncSink((endpoint, payload) => sent.push({ endpoint, payload }));
   t.after(() => events.setSyncSink(null));
@@ -495,4 +495,82 @@ test("drive activity syncs to Railway idempotently and restores 24h totals after
   await activity.syncDriveActivityNow();
   assert.equal(activity.getDriveActivity().read24h, 4096);
   assert.equal(activity.getDriveActivity().upload24h, 8192);
+});
+
+test("resume rewinds a little before the saved point and never below zero", () => {
+  const { getResumePoint, getResumeStart, RESUME_REWIND_SEC } = require(path.join(dist, "main/resume-position"));
+  const at = (positionSec, durationSec = 3600) => ({ positionSec, durationSec, watched: false, playCount: 1 });
+  assert.equal(RESUME_REWIND_SEC, 10);
+  assert.equal(getResumePoint(at(600)), 600);
+  assert.equal(getResumeStart(at(600)), 590);
+  assert.equal(getResumeStart(at(8)), 0, "a point inside the rewind window starts at 0, not below");
+  assert.equal(getResumePoint(at(8)), 8);
+  for (const position of [0, 4, 5, -3, NaN]) {
+    assert.equal(getResumePoint(at(position)), 0, `barely started (${position})`);
+    assert.equal(getResumeStart(at(position)), 0);
+  }
+  assert.equal(getResumeStart(null), 0);
+  assert.equal(getResumeStart({ positionSec: 500, durationSec: null, watched: false, playCount: 1 }), 490,
+    "an unknown duration still resumes and rewinds");
+});
+
+test("the credits window scales with duration for clips, episodes and films", () => {
+  const { isPlaybackFinished, getResumePoint } = require(path.join(dist, "main/resume-position"));
+  // One-minute clip: the minimum 5 s window.
+  assert.equal(isPlaybackFinished(54, 60), false);
+  assert.equal(isPlaybackFinished(55, 60), true);
+  // 25-minute episode: 6% is 90 s.
+  assert.equal(isPlaybackFinished(1500 - 91, 1500), false);
+  assert.equal(isPlaybackFinished(1500 - 90, 1500), true);
+  // Two-hour film: 6% is 432 s (7.2 min).
+  assert.equal(isPlaybackFinished(7200 - 433, 7200), false);
+  assert.equal(isPlaybackFinished(7200 - 432, 7200), true);
+  // Four-hour file: capped at 8 minutes rather than 14.4.
+  assert.equal(isPlaybackFinished(14400 - 481, 14400), false);
+  assert.equal(isPlaybackFinished(14400 - 480, 14400), true);
+  // Unknown or invalid durations never count as finished.
+  for (const duration of [null, undefined, 0, -1, NaN, Infinity]) assert.equal(isPlaybackFinished(1e6, duration), false);
+  assert.equal(getResumePoint({ positionSec: 7000, durationSec: 7200, watched: false, playCount: 1 }), 0);
+  assert.equal(getResumePoint({ positionSec: 6500, durationSec: 7200, watched: false, playCount: 1 }), 6500);
+});
+
+test("closing in the credits marks the movie watched and offers no resume", (t) => {
+  const root = fixture(t);
+  require(path.join(dist, "main/config")).getDataDir = () => root;
+  const cloud = require(path.join(dist, "main/cloud-sync"));
+  const { getResumeStart } = require(path.join(dist, "main/resume-position"));
+  const session = cloud.recordPlayback("Credits.mkv", "Credits");
+  cloud.savePlaybackProgress("Credits.mkv", session, 7200 - 300, 7200, false, true);
+  assert.equal(cloud.getProgress("Credits.mkv").watched, true);
+  assert.equal(getResumeStart(cloud.getProgress("Credits.mkv")), 0);
+  const early = cloud.recordPlayback("Early.mkv", "Early");
+  cloud.savePlaybackProgress("Early.mkv", early, 3000, 7200, false, true);
+  assert.equal(cloud.getProgress("Early.mkv").watched, false);
+});
+
+test("the resume anchor holds the saved point only inside the rewind window", () => {
+  const { createResumeAnchor } = require(path.join(dist, "main/resume-position"));
+  const resumedAnchor = createResumeAnchor(590, 600);
+  const resumed = resumedAnchor.persist;
+  assert.equal(resumed(589), 600, "mpv can land slightly before the requested start");
+  assert.equal(resumed(599), 600);
+  assert.equal(resumed(42, true), 42, "an EOF save is never rewritten");
+  assert.equal(resumed(600), 600);
+  assert.equal(resumed(595), 595, "after passing the point, seeking back saves the real position");
+  const seekBackAnchor = createResumeAnchor(590, 600);
+  const seekBack = seekBackAnchor.persist;
+  assert.equal(seekBack(591), 600);
+  assert.equal(seekBack(100), 100);
+  assert.equal(seekBack(595), 595, "anchoring ends after seeking before the start");
+  const unsettledAnchor = createResumeAnchor(590, 600);
+  const unsettled = unsettledAnchor.persist;
+  assert.equal(unsettled(0), 600, "a report from before the start seek settles keeps the point");
+  assert.equal(unsettled(580), 600);
+  assert.equal(unsettled(592), 600);
+  assert.equal(unsettled(592, false), 600, "closing inside the window keeps the point");
+  assert.equal(resumedAnchor.startPosition, 600, "the play event records the saved point");
+  assert.equal(createResumeAnchor(0, 600).persist(3), 3, "starting over is not a resume");
+  assert.equal(createResumeAnchor(0, 600).startPosition, 0);
+  assert.equal(createResumeAnchor(0, 8).persist(3), 8, "a short point rewound to 0 is still a resume");
+  assert.equal(createResumeAnchor(0, 0).persist(3), 3);
 });

@@ -1175,11 +1175,24 @@ function getActiveUrl() {
   return ($("urlFieldBox").classList.contains("has-chip") ? pendingUrl : $("urlInput").value).trim();
 }
 
+// Mirrors src/main/resume-position.ts; keep the two in sync. The credits window is the
+// last 6% of the file, at least 5 s and at most 8 min.
+function isPlaybackFinished(positionSec, durationSec) {
+  if (!Number.isFinite(durationSec) || durationSec <= 0 || !Number.isFinite(positionSec)) return false;
+  return durationSec - positionSec <= Math.min(480, Math.max(5, durationSec * 0.06));
+}
+
+/** Where the viewer stopped, or 0 when there is nothing worth resuming. */
 function resumePosition(progress) {
   if (!progress || !Number.isFinite(progress.positionSec) || progress.positionSec <= 5) return 0;
-  const { positionSec, durationSec } = progress;
-  if (durationSec && positionSec / durationSec >= 0.95) return 0;
-  return positionSec;
+  if (isPlaybackFinished(progress.positionSec, progress.durationSec)) return 0;
+  return progress.positionSec;
+}
+
+/** Where resumed playback starts: 10 s before the saved point, never below 0. */
+function resumeStart(progress) {
+  const point = resumePosition(progress);
+  return point > 0 ? Math.max(0, point - 10) : 0;
 }
 
 function hasResumeTimestamp(movie) {
@@ -7268,7 +7281,7 @@ if (dlnaShareDialog && dlnaShareForm) {
     const startMode = getSelectedRadioValue(dlnaShareForm, "dlnaShareStartMode", "beginning");
     let startAtSeconds = 0;
     if (startMode === "resume") {
-      startAtSeconds = Math.floor(resumePosition(movie.progress));
+      startAtSeconds = Math.floor(resumeStart(movie.progress));
     } else if (startMode === "custom") {
       const parsedStart = parseDlnaStartTimeInput(dlnaShareStartTimeInput?.value ?? "");
       if (parsedStart === null) {

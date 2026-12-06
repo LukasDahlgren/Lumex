@@ -117,7 +117,7 @@ test("starts no player until playback is requested", async (t) => {
   assert.equal(result.ok, true);
   assert.equal(f.processes.length, 1);
   assert.ok(f.processes[0].args.includes("http://fixture/movie"));
-  assert.ok(f.processes[0].args.includes("--start=42"));
+  assert.ok(f.processes[0].args.includes("--start=32"), "resume starts 10 s before the saved point");
   assert.ok(f.processes[0].args.includes("--alang=en"));
   await f.ready(f.processes[0]);
   assert.equal(f.processes.length, 1, "no spare player is started");
