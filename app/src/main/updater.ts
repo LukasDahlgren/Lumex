@@ -273,6 +273,10 @@ export function initAutoUpdater(options: UpdaterOptions): void {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.allowPrerelease = false;
+    // Private GitHub release assets resolve to numeric API URLs, so blockmap-based
+    // differential downloads stall retrying before falling back to a full download.
+    autoUpdater.disableDifferentialDownload = true;
+    autoUpdater.disableWebInstaller = true;
 
     autoUpdater.on("checking-for-update", () => {
       setState({

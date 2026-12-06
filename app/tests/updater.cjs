@@ -119,6 +119,8 @@ test("a ready newer Windows release waits for the download action", async (t) =>
   assert.equal(state.latestVersion, "1.0.11");
   assert.equal(state.canAutoInstall, true);
   assert.equal(autoUpdater.autoDownload, false);
+  assert.equal(autoUpdater.disableDifferentialDownload, true);
+  assert.equal(autoUpdater.disableWebInstaller, true);
   assert.equal(requests(), 1);
   assert.equal(updateChecks(), 1);
 });
