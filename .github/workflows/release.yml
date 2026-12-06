@@ -177,10 +177,8 @@ jobs:
           # electron-builder defaults the setup and portable 7z payloads to -mx=9. Level 5 halves
           # packaging time (portable: 345s -> 176s locally) for about 4% larger installers.
           ELECTRON_BUILDER_COMPRESSION_LEVEL: "5"
-        # win.compression=store only turns off makensis' zlib pass over the already-7z payload
-        # (the level above still compresses it); the portable build skips ~12s+ for +0.2% size.
         run: |
-          npx electron-builder --win --publish never '--config.win.compression=store'
+          npx electron-builder --win --publish never
           Copy-Item -LiteralPath 'resources-bin/FFMPEG-PROVENANCE.txt' -Destination 'release/FFMPEG-PROVENANCE.txt' -Force
 
       - name: Package macOS Apple Silicon installers
