@@ -355,6 +355,11 @@ body.platform-win32 header {
   -webkit-app-region: drag;
 }
 
+body.platform-darwin.sidebar-collapsed.sidebar-open header,
+body.platform-win32.sidebar-collapsed.sidebar-open header {
+  -webkit-app-region: no-drag;
+}
+
 body.platform-darwin header button,
 body.platform-darwin header input,
 body.platform-darwin header select,
@@ -1077,11 +1082,11 @@ body.sidebar-collapsed .sidebar {
   }
 }
 body.sidebar-collapsed .main-pane { margin-left: var(--pane-inset); }
-body.sidebar-collapsed .window-titlebar { left: 0; }
-body.platform-darwin.sidebar-collapsed .window-titlebar { left: 128px; }
-body.platform-darwin.sidebar-collapsed:has(.movie-page:not([hidden])) .window-titlebar { left: 164px; }
-body.platform-win32.sidebar-collapsed .window-titlebar { left: 46px; }
-body.platform-win32.sidebar-collapsed:has(.movie-page:not([hidden])) .window-titlebar { left: 82px; }
+body.sidebar-collapsed:not(.sidebar-open) .window-titlebar { left: 0; }
+body.platform-darwin.sidebar-collapsed:not(.sidebar-open) .window-titlebar { left: 128px; }
+body.platform-darwin.sidebar-collapsed:not(.sidebar-open):has(.movie-page:not([hidden])) .window-titlebar { left: 164px; }
+body.platform-win32.sidebar-collapsed:not(.sidebar-open) .window-titlebar { left: 46px; }
+body.platform-win32.sidebar-collapsed:not(.sidebar-open):has(.movie-page:not([hidden])) .window-titlebar { left: 82px; }
 
 .sidebar-brand .sidebar-toggle {
   display: none;
