@@ -1,9 +1,13 @@
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shobjidl.h>
+#ifdef small
+#undef small
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>

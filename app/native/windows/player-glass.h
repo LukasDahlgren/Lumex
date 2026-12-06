@@ -7,8 +7,19 @@
 // only falls outside the shape. DWM acrylic would give real blur, but it always blurs the full window
 // rectangle (window regions and per-pixel alpha are ignored), so it cannot shape circles or pills.
 
-#include <gdiplus.h>
 #include <algorithm>
+using std::min;
+using std::max;
+#include <gdiplus.h>
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
+#ifdef small
+#undef small
+#endif
 #include <cmath>
 #include <cstdint>
 #include <string>
