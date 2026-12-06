@@ -6,16 +6,30 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $appRoot = Split-Path -Parent $PSScriptRoot
-$msysCandidates = @()
-if ($env:MSYS2_ROOT) { $msysCandidates += (Join-Path $env:MSYS2_ROOT 'usr/bin/bash.exe') }
-$msysCandidates += (Join-Path $env:SystemDrive 'msys64/usr/bin/bash.exe')
+$msysRoots = @()
+if ($env:MSYS2_ROOT) { $msysRoots += $env:MSYS2_ROOT }
+if ($env:RUNNER_TEMP) { $msysRoots += (Join-Path $env:RUNNER_TEMP 'msys64') }
+$pathClang = Get-Command clang.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+    Where-Object { $_.Source -match '\\clang64\\bin\\clang\.exe$' } |
+    Select-Object -First 1 -ExpandProperty Source
+if ($pathClang) { $msysRoots += (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $pathClang))) }
 $pathBash = Get-Command bash.exe -CommandType Application -All -ErrorAction SilentlyContinue |
     Where-Object { $_.Source -match 'msys64\\usr\\bin\\bash\.exe$' } |
     Select-Object -First 1 -ExpandProperty Source
-if ($pathBash) { $msysCandidates += $pathBash }
-$msysBash = $msysCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+if ($pathBash) { $msysRoots += (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $pathBash))) }
+$msysRoots += (Join-Path $env:SystemDrive 'msys64')
+
+$msysBash = $null
+foreach ($root in ($msysRoots | Where-Object { $_ } | Select-Object -Unique)) {
+    $bashCandidate = Join-Path $root 'usr/bin/bash.exe'
+    $clangCandidate = Join-Path $root 'clang64/bin/clang.exe'
+    if ((Test-Path -LiteralPath $bashCandidate -PathType Leaf) -and (Test-Path -LiteralPath $clangCandidate -PathType Leaf)) {
+        $msysBash = $bashCandidate
+        break
+    }
+}
 if (-not $msysBash) {
-    throw 'MSYS2 CLANG64 is required to build the pinned minimal Windows FFmpeg binaries (expected C:\msys64\usr\bin\bash.exe or MSYS2_ROOT).'
+    throw 'MSYS2 CLANG64 with clang is required to build the pinned minimal Windows FFmpeg binaries (expected <MSYS2_ROOT>\clang64\bin\clang.exe).'
 }
 
 function Convert-ToMsysPath([string]$WinPath) {

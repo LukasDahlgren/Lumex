@@ -84,6 +84,7 @@ jobs:
           key: win-minimal-ffmpeg-${{ hashFiles('app/scripts/build-windows-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.ps1') }}
 
       - name: Setup MSYS2 CLANG64 for Windows FFmpeg build
+        id: setup-msys2
         if: runner.os == 'Windows' && steps.cache-win-ffmpeg.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
         with:
@@ -105,6 +106,8 @@ jobs:
       - name: Build pinned minimal Windows FFmpeg and sandbox
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.setup-msys2.outputs.msys2-location }}
         run: |
           if (!(Test-Path -LiteralPath 'resources-bin/ffmpeg.exe' -PathType Leaf) -or !(Test-Path -LiteralPath 'resources-bin/ffprobe.exe' -PathType Leaf)) {
             npm run build:win-ffmpeg

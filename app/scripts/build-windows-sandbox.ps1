@@ -5,13 +5,15 @@ $appRoot = Split-Path -Parent $PSScriptRoot
 $resources = Join-Path $appRoot 'resources-bin'
 $output = Join-Path $resources 'LumexMediaSandbox.exe'
 
-$clang = Get-Command clang++.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+$clangCandidates = @()
+if ($env:MSYS2_ROOT) { $clangCandidates += (Join-Path $env:MSYS2_ROOT 'clang64/bin/clang++.exe') }
+if ($env:RUNNER_TEMP) { $clangCandidates += (Join-Path $env:RUNNER_TEMP 'msys64/clang64/bin/clang++.exe') }
+$pathClang = Get-Command clang++.exe -CommandType Application -All -ErrorAction SilentlyContinue |
     Where-Object { $_.Source -match '\\clang64\\bin\\' } |
     Select-Object -First 1 -ExpandProperty Source
-if (-not $clang) {
-    $defaultClang = Join-Path $env:SystemDrive 'msys64/clang64/bin/clang++.exe'
-    if (Test-Path -LiteralPath $defaultClang -PathType Leaf) { $clang = $defaultClang }
-}
+if ($pathClang) { $clangCandidates += $pathClang }
+$clangCandidates += (Join-Path $env:SystemDrive 'msys64/clang64/bin/clang++.exe')
+$clang = $clangCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
 $useClang = [bool]$clang
 $vcvars = $null
 if (-not $useClang) {
