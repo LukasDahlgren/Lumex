@@ -2,7 +2,7 @@
 
 What Windows gained in the December 2026 start-up latency work, what already reaches macOS, and what is left to do so a Drive movie starts as quickly on a Mac. Playback stays memory-only on both platforms (no VFS disk cache), so every item below keeps preloaded data small and in memory.
 
-Status as of 2026-12-07. Items 1–5 are implemented. None of them have been measured against Drive on a Mac yet; see [How to measure on a Mac](#how-to-measure-on-a-mac).
+Status as of 2026-12-07. Items 1–5 are implemented, and the user confirmed that Drive start-up latency is now satisfactory on both macOS and Windows. No per-step trace numbers were recorded; see [How to measure on a Mac](#how-to-measure-on-a-mac) if start-up regresses.
 
 ## Where Windows time went
 
