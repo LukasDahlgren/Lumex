@@ -64,7 +64,6 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 
 | Area | Platform | Next check |
 | --- | --- | --- |
-| Windows per-launch profile cleanup | Windows | After a normal `npm run dev` session, confirm no `lumex.sandbox.*` folders remain under `%LOCALAPPDATA%\Packages`. |
 | Playback priority during imports | Windows & macOS | Play a Drive movie while importing a remote video on a constrained connection; confirm the import yields as the buffer drops and resumes when it refills or playback closes. |
 | Packaged DMG install & auto-update | Windows & macOS | On the next published release, verify in-app auto-update on both platforms and fresh arm64 DMG install on macOS. |
 | macOS HDR display prompt & playback | macOS | On an HDR-capable Mac display, verify the Displays settings prompt, cancel/continue flow, HDR output, and subtitle readability. |

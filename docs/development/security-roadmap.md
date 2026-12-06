@@ -29,7 +29,7 @@ Now that Lumex builds its own minimal Windows FFmpeg binaries, investigate build
 
 ### 3. Small items
 
-- **Legacy profiles:** the old fixed `v1` AppContainer profiles remain registered on machines that ran earlier builds. They are harmless, but a one-time cleanup would tidy them.
+- **Legacy profiles:** the old fixed `v1` AppContainer profiles (and the pre-rename `gwatch.*.v1` ones) remain registered on machines that ran earlier builds. They are harmless. `DeleteAppContainerProfile` reports success but does not remove them; delete the matching keys under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings` and the folders under `%LOCALAPPDATA%\Packages` by hand.
 - **GPU encoder:** it runs in a standard AppContainer but only ever receives fixed-size raw frames, never the movie file. Moving it to LPAC is low priority; check whether NVENC works under the player's LPAC capability set (`lpacCom`, `lpacMedia`, `registryRead`).
 - **Default upload mode:** Original mode (the default) stores the raw bytes in the cloud. The bytes are later parsed only by sandboxed workers, so this is a product decision rather than a gap. Making Clean container the default would strip attachments, fonts and styled subtitles from new uploads at network speed.
 
@@ -37,7 +37,6 @@ Now that Lumex builds its own minimal Windows FFmpeg binaries, investigate build
 
 - A real Drive movie through the background Deep Clean queue, including quitting mid-run and relaunching.
 - The "Only start when nothing is playing" setting with a movie playing.
-- After a normal `npm run dev` session, confirm no `lumex.sandbox.*` folders remain under `%LOCALAPPDATA%\Packages`.
 
 ## macOS: what to investigate
 
