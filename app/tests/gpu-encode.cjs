@@ -43,7 +43,7 @@ test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finish
   ]));
   execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-i", DEV_VIDEO_FIXTURE, "-i", subMkv, "-t", "2",
     "-map", "0:v:0", "-map", "0:a:0", "-map", "0:a:0", "-map", "1:s:0",
-    "-vf", "fps=24,scale=320:240",
+    "-vf", "fps=24,scale=320:180",
     "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
     "-x265-params", "pools=none:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
     "-c:a", "aac", "-c:s", "copy", "-metadata:s:s:0", "language=eng", "-metadata", "title=must be removed", source],
