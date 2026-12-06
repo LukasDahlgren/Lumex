@@ -146,8 +146,14 @@ app.whenReady().then(async () => {
     assert.match(streamingSizeHtml, /Source size: 64/);
     assert.match(streamingSizeHtml, /streamed/);
     assert.doesNotMatch(streamingSizeHtml, /job-pct/);
+    assert.equal(await run("document.querySelector('[data-folder-id=\"\"] .sidebar-item-label').textContent"), "Home");
+    assert.equal(await run("document.getElementById('topControlsStrip').hidden"), true, "Home hides the top controls strip");
+    assert.equal(await run("Boolean(document.querySelector('[data-home-row=all] .home-section-head #sortSelect'))"), true, "Sort lives on the All Movies row on Home");
+    assert.equal(await run("Boolean(document.querySelector('[data-home-row=all] .home-section-head #homeFilterSelect'))"), true, "Filter lives on the All Movies row on Home");
+    assert.deepEqual(await run("Array.from(document.querySelectorAll('#movieList [data-home-row]'), el => el.dataset.homeRow)"), ["all"]);
     assert.equal(await run("document.querySelector('[data-sidebar-filter=recent] .chip-count').textContent"), "2");
     await click('[data-sidebar-filter="recent"]');
+    assert.equal(await run("document.getElementById('topControlsStrip').hidden"), false, "Non-Home views show the top controls strip");
     assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[2].path, movies[0].path]);
     await click('[data-folder-id=""]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
@@ -156,8 +162,16 @@ app.whenReady().then(async () => {
     await click('[data-folder-id=""]');
     await context();
     await click('[data-context-action="favorite"]');
+    assert.deepEqual(await run("Array.from(document.querySelectorAll('#movieList [data-home-row]'), el => el.dataset.homeRow)"), ["favorites", "all"]);
+    assert.equal(await run("document.querySelectorAll('[data-home-row=favorites] .movie-card').length"), 1);
+    assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
     assert.ok(await run("document.querySelector('.movie-card .card-favorite-mark')"));
     assert.equal(await run("document.querySelector('[data-sidebar-filter=favorites] .chip-count').textContent"), "1");
+    await run("const s = document.getElementById('homeFilterSelect'); s.value = 'watched'; s.dispatchEvent(new Event('change', { bubbles: true }));");
+    assert.equal(await run("document.querySelectorAll('[data-home-row=favorites] .movie-card').length"), 1, "Home filter does not filter the Favorites row");
+    assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 0, "Home filter filters the All Movies row");
+    await click('[data-action="reset-home-filter"]');
+    assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
     await click('[data-sidebar-filter="favorites"]');
     assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[0].path]);
     await context();
@@ -565,7 +579,10 @@ app.whenReady().then(async () => {
     await pageAction("archive");
     await closePage();
     await until("document.querySelectorAll('.movie-card').length === 2");
-    assert.equal(await run("document.getElementById('sidebarMoreItems').hidden"), true, "Archived section should be collapsed by default");
+    assert.equal(await run("document.getElementById('sidebarMore').hidden"), false, "More menu should be visible for TV Sharing");
+    assert.equal(await run("Boolean(document.querySelector('#sidebarMoreItems #dlnaBtn'))"), true, "Start TV Sharing should live inside the sidebar More menu");
+    assert.equal(await run("Boolean(document.querySelector('.header-actions #dlnaBtn'))"), false, "Start TV Sharing should not remain in header actions");
+    assert.equal(await run("document.getElementById('sidebarMoreItems').hidden"), true, "More section should be collapsed by default");
     await click("#sidebarMoreToggle");
     assert.equal(await run("document.getElementById('sidebarMoreItems').hidden"), false);
     await click('[data-sidebar-filter="archived"]');
@@ -692,13 +709,17 @@ app.whenReady().then(async () => {
     await submit("folderEditorForm");
     await until("!document.getElementById('folderEditor').open");
     assert.equal(folders[id], undefined);
-    assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
+    assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
     assert.deepEqual(folders[secondId].paths, ["Arrival.2016.mkv"]);
     assert.equal(movies.length, 3);
-    await context();
+    await context("[data-home-row=all] .movie-card");
     await click('[data-context-action="favorite"]');
     await win.loadFile(path.join(rendererDir, "index.html"));
-    await until("document.querySelectorAll('.movie-card .card-favorite-mark').length === 1");
+    await until("document.querySelectorAll('[data-home-row=favorites] .movie-card .card-favorite-mark').length === 1");
+    assert.deepEqual(await run("Array.from(document.querySelectorAll('#movieList [data-home-row]'), el => el.dataset.homeRow)"), ["continue", "favorites", "all"]);
+    assert.equal(await run("document.querySelectorAll('[data-home-row=continue] .movie-card').length"), 1);
+    assert.equal(await run("document.querySelectorAll('[data-home-row=favorites] .movie-card').length"), 1);
+    assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
     await click('[data-sidebar-filter="favorites"]');
     assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[0].path]);
 
@@ -707,7 +728,7 @@ app.whenReady().then(async () => {
       movies.push({ ...movies[0], path: name, name, progress: undefined });
     }
     await win.loadFile(path.join(rendererDir, "index.html"));
-    await until(`document.querySelectorAll('.movie-card').length === ${movies.length}`);
+    await until(`document.querySelectorAll('[data-home-row=all] .movie-card').length === ${movies.length}`);
     for (const offset of [0, 97]) {
       const position = await run(`(() => {
         const pane = document.querySelector('.main-pane');

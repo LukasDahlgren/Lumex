@@ -406,9 +406,9 @@ function renderFolders(now) {
       </button>` : "";
   const topHtml = `
     <div class="sidebar-group">
-      <button class="sidebar-item ${isHomeActive ? "active" : ""}" type="button" data-folder-id="" aria-pressed="${isHomeActive}" title="All movies">
+      <button class="sidebar-item ${isHomeActive ? "active" : ""}" type="button" data-folder-id="" aria-pressed="${isHomeActive}" title="Home">
         ${ICONS.home}
-        <span class="sidebar-item-label">All Movies</span>
+        <span class="sidebar-item-label">Home</span>
         <span class="chip-count">${activeAll.length}</span>
       </button>${continueHtml}
     </div>
@@ -478,27 +478,24 @@ function renderFolders(now) {
   $("folderNav").innerHTML = topHtml + libraryHtml + foldersHtml;
   const moreWrap = $("sidebarMore");
   const moreItems = $("sidebarMoreItems");
+  const moreFilters = $("sidebarMoreFilters");
   const moreToggle = $("sidebarMoreToggle");
   if (archivedCount > 0) {
     const isArchivedActive = !activeFolder && activeFilter === "archived";
     if (isArchivedActive) sidebarMoreExpanded = true;
-    moreItems.innerHTML = `
+    moreFilters.innerHTML = `
       <button class="sidebar-item ${isArchivedActive ? "active" : ""}" type="button" data-sidebar-filter="archived" aria-pressed="${isArchivedActive}">
         ${ICONS.archive}
         <span class="sidebar-item-label">Archived</span>
         <span class="chip-count">${archivedCount}</span>
       </button>
     `;
-    moreWrap.hidden = false;
-    moreItems.hidden = !sidebarMoreExpanded;
-    moreToggle.setAttribute("aria-expanded", String(sidebarMoreExpanded));
   } else {
-    sidebarMoreExpanded = false;
-    moreWrap.hidden = true;
-    moreItems.hidden = true;
-    moreItems.innerHTML = "";
-    moreToggle.setAttribute("aria-expanded", "false");
+    moreFilters.innerHTML = "";
   }
+  moreWrap.hidden = false;
+  moreItems.hidden = !sidebarMoreExpanded;
+  moreToggle.setAttribute("aria-expanded", String(sidebarMoreExpanded));
   $("folderToolbar").hidden = !activeFolder;
   $("activeFolderName").textContent = activeFolder ? movieFolders[activeFolder].name : "";
 }
@@ -758,6 +755,7 @@ function updateStatsBar(shownCount) {
 function getFilteredMovies(now) {
   const q = $("searchInput").value.trim().toLowerCase();
   const sortBy = $("sortSelect").value;
+  const homeFilter = activeFilter === "all" ? ($("homeFilterSelect")?.value || "all") : "all";
 
   const filtered = folderMovies().filter((m) => {
     if (activeFilter === "archived") {
@@ -772,6 +770,10 @@ function getFilteredMovies(now) {
       if (activeFilter === "unwatched" && m.progress?.watched) return false;
       if (activeFilter === "watched" && !m.progress?.watched) return false;
       if (activeFilter === "history" && !(m.progress && m.progress.lastPlayedAt)) return false;
+      if (homeFilter === "unwatched" && m.progress?.watched) return false;
+      if (homeFilter === "watched" && !m.progress?.watched) return false;
+      if (homeFilter === "4k" && m.meta?.resolution !== "4K") return false;
+      if (homeFilter === "hdr" && (!m.meta?.hdr || m.meta.hdr === "SDR")) return false;
     }
 
     if (!q) return true;
@@ -807,7 +809,17 @@ function getFilteredMovies(now) {
   return filtered;
 }
 
+function dockLibraryControlsToTop() {
+  const controls = $("libraryControls");
+  const topStrip = $("topControlsStrip");
+  if (controls && topStrip && controls.parentElement !== topStrip) {
+    topStrip.appendChild(controls);
+  }
+}
+
 function renderSkeleton() {
+  dockLibraryControlsToTop();
+  $("movieList").classList.remove("is-home");
   if (viewMode === "grid") {
     $("movieList").innerHTML = Array.from({ length: 10 }, () => `
       <div class="movie-card" style="pointer-events:none;">
@@ -1749,13 +1761,185 @@ document.addEventListener("keydown", (e) => {
   }
 }, true);
 
+function renderMovieCard(m, idx) {
+  const { year } = m._parsed;
+  const title = m.originalTitle || m._parsed.title;
+  const dur = m.meta && m.meta.duration ? formatDuration(m.meta.duration) : "";
+  const isExpanded = expandedPath === m.path;
+  const isSelected = selectedIdx === idx;
+  const streamUrl = movieLocation(m);
+  const gridPlayback = hasResumeTimestamp(m) ? playbackLabel(m) : "";
+  const subParts = [year, dur, gridPlayback].filter(Boolean);
+  const posterUrl = safeImageUrl(m.poster);
+  const posterHtml = posterUrl
+    ? `<img src="${escapeHtml(posterUrl)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
+       <div class="poster-fallback" style="display:none;">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(title)}</span></div>`
+    : (m.posterPending
+      ? ""
+      : `<div class="poster-fallback">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(title)}</span></div>`);
+
+  const detailsOverlay = isExpanded ? `
+    <div class="card-details-overlay" data-no-select="1">
+      <div class="card-details-head">
+        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(title)}</span>
+        <button class="url-chip-btn" type="button" data-action="details" data-idx="${idx}" title="Close details" aria-label="Close details">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      ${isImax(m) || (m.meta && !m.meta.error) ? `<div class="movie-specs" style="margin-top:0;">${renderBadges(m)}</div>` : ""}
+      <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(m.localPath || m.path)}</span></div>
+      <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(m.modTime))}</span></div>
+      <div class="card-details-field"><span class="details-k">${isLocalMovie(m) ? "Location" : "Stream"}</span><span class="details-v">${escapeHtml(streamUrl)}</span></div>
+    </div>` : "";
+
+  return `
+    <div class="movie-card ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
+      <div class="card-poster ${!posterUrl && m.posterPending ? "is-loading" : ""}">
+        ${posterHtml}
+        <div class="card-badges">${renderCardPills(m)}</div>
+        ${renderPosterStatus(m)}
+        <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
+        ${detailsOverlay}
+      </div>
+      <div class="card-meta">
+        <div class="card-title-row">
+          <div class="card-title" title="${escapeHtml(title)}"><span>${escapeHtml(title)}</span></div>
+          ${renderCardResolution(m)}
+        </div>
+        <div class="card-sub"><span class="card-sub-text">${escapeHtml(subParts.join(" · "))}</span>${hasResumeTimestamp(m) ? `<button class="card-reset-btn" type="button" data-action="reset-progress" data-idx="${idx}" title="Reset resume timestamp" aria-label="Reset resume timestamp">${ICONS.reset}</button>` : ""}${renderStorageIcon(m)}</div>
+      </div>
+    </div>`;
+}
+
+function syncHomeRowScrollButtons() {
+  $("movieList").querySelectorAll(".home-row").forEach((section) => {
+    const strip = section.querySelector(".home-row-strip");
+    const nav = section.querySelector(".home-row-nav");
+    if (!strip || !nav) return;
+    const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
+    const hasOverflow = maxScroll > 2;
+    nav.hidden = !hasOverflow;
+    if (!hasOverflow) return;
+    const prevBtn = nav.querySelector('[data-row-scroll="prev"]');
+    const nextBtn = nav.querySelector('[data-row-scroll="next"]');
+    if (prevBtn) prevBtn.disabled = strip.scrollLeft <= 1;
+    if (nextBtn) nextBtn.disabled = strip.scrollLeft >= maxScroll - 1;
+  });
+}
+
+window.addEventListener("resize", syncHomeRowScrollButtons);
+
+function renderHomeRow(id, title, movies, rendered) {
+  const cardsHtml = movies.map((m) => {
+    const idx = rendered.length;
+    rendered.push(m);
+    return renderMovieCard(m, idx);
+  }).join("");
+  return `
+    <section class="home-row" data-home-row="${id}" aria-labelledby="homeRowTitle-${id}">
+      <div class="home-section-head">
+        <h2 class="home-row-title" id="homeRowTitle-${id}">${escapeHtml(title)}</h2>
+        <div class="home-row-nav" hidden>
+          <button class="home-row-scroll-btn" type="button" data-row-scroll="prev" aria-label="Scroll ${escapeHtml(title)} left" title="Scroll left">${ICONS.chevronLeft}</button>
+          <button class="home-row-scroll-btn" type="button" data-row-scroll="next" aria-label="Scroll ${escapeHtml(title)} right" title="Scroll right">${ICONS.chevronRight}</button>
+        </div>
+      </div>
+      <div class="home-row-strip">${cardsHtml}</div>
+    </section>`;
+}
+
 function renderMovies(opts = {}) {
   const keepContextMenu = Boolean(opts.keepContextMenu && movieContextMenu);
   if (!keepContextMenu) closeMovieContextMenu();
+  const focusedControlId = document.activeElement?.id;
+  const restoreControlFocus = focusedControlId === "sortSelect" || focusedControlId === "homeFilterSelect";
+  dockLibraryControlsToTop();
+
   const now = Date.now();
   renderFolders(now);
   queueMicrotask(updatePlaybackIndicators);
   const list = $("movieList");
+  const topStrip = $("topControlsStrip");
+  const libraryControls = $("libraryControls");
+  const filterWrap = $("homeFilterWrap");
+  const hasSearch = Boolean($("searchInput").value.trim());
+  const isHome = viewMode === "grid" && !activeFolder && activeFilter === "all" && !hasSearch;
+
+  if (isHome) {
+    const activeAll = allMovies.filter((m) => !m.archived);
+    if (activeAll.length > 0) {
+      const continueMovies = activeAll
+        .filter((m) => hasResumeTimestamp(m))
+        .sort((a, b) => ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || ""));
+      const favoriteMovies = activeAll
+        .filter((m) => favoritePaths.has(m.path))
+        .sort((a, b) => (a.originalTitle || a._parsed.title).localeCompare(b.originalTitle || b._parsed.title, undefined, { sensitivity: "base", numeric: true }));
+      const allFiltered = getFilteredMovies(now);
+      const rendered = [];
+      const sections = [];
+
+      if (continueMovies.length > 0) {
+        sections.push(renderHomeRow("continue", "Continue Watching", continueMovies, rendered));
+      }
+      if (favoriteMovies.length > 0) {
+        sections.push(renderHomeRow("favorites", "Favorites", favoriteMovies, rendered));
+      }
+
+      const allCardsHtml = allFiltered.length > 0
+        ? allFiltered.map((m) => {
+            const idx = rendered.length;
+            rendered.push(m);
+            return renderMovieCard(m, idx);
+          }).join("")
+        : `<div class="empty">
+            <div class="empty-icon">${ICONS.film}</div>
+            <strong>No matching movies</strong>
+            <span>Try changing the filter.</span>
+            <div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="reset-home-filter">Show all movies</button></div>
+          </div>`;
+
+      sections.push(`
+        <section class="home-section" data-home-row="all" aria-labelledby="homeRowTitle-all">
+          <div class="home-section-head">
+            <h2 class="home-row-title" id="homeRowTitle-all">All Movies</h2>
+            <div class="home-section-controls" id="allMoviesControlsSlot"></div>
+          </div>
+          <div class="home-grid">${allCardsHtml}</div>
+        </section>`);
+
+      window._renderedMovies = rendered;
+      renderMoviePage();
+      updateStatsBar(allFiltered.length);
+      if (selectedIdx >= rendered.length) selectedIdx = rendered.length - 1;
+
+      list.classList.add("is-home");
+      list.innerHTML = sections.join("");
+      topStrip.hidden = true;
+      filterWrap.hidden = false;
+      const controlsSlot = $("allMoviesControlsSlot");
+      if (controlsSlot && libraryControls) controlsSlot.appendChild(libraryControls);
+      if (restoreControlFocus) $(focusedControlId)?.focus({ preventScroll: true });
+
+      list.querySelectorAll(".home-row-strip").forEach((strip) => {
+        strip.addEventListener("scroll", syncHomeRowScrollButtons, { passive: true });
+      });
+      queueMicrotask(syncHomeRowScrollButtons);
+
+      if (keepContextMenu) {
+        movieContextTarget = selectedIdx >= 0
+          ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
+          : null;
+        if (movieContextTarget) movieContextTarget.classList.add("selected");
+      }
+      return;
+    }
+  }
+
+  list.classList.remove("is-home");
+  topStrip.hidden = false;
+  filterWrap.hidden = !(activeFolder || activeFilter === "all");
+  if (restoreControlFocus) $(focusedControlId)?.focus({ preventScroll: true });
+
   const filtered = getFilteredMovies(now);
   window._renderedMovies = filtered;
   renderMoviePage();
@@ -1765,12 +1949,12 @@ function renderMovies(opts = {}) {
 
   if (!filtered.length) {
     if (keepContextMenu) movieContextTarget = null;
-    const hasSearch = Boolean($("searchInput").value.trim());
     if (activeFilter === "favorites" && !hasSearch) {
       list.innerHTML = `<div class="empty"><div class="empty-icon">${ICONS.star}</div><strong>No favorites yet</strong><span>Open a movie and choose Add to Favorites.</span></div>`;
       return;
     }
-    const isFiltered = hasSearch || activeFilter !== "all";
+    const hasHomeFilter = activeFilter === "all" && ($("homeFilterSelect")?.value || "all") !== "all";
+    const isFiltered = hasSearch || activeFilter !== "all" || hasHomeFilter;
     const scoped = folderMovies();
     const archivedCount = scoped.filter((m) => m.archived).length;
     const allArchived = !isFiltered && scoped.length > 0 && archivedCount === scoped.length;
@@ -1795,56 +1979,13 @@ function renderMovies(opts = {}) {
   }
 
   if (viewMode === "grid") {
-    list.innerHTML = filtered.map((m, idx) => {
-      const { year } = m._parsed;
-      const title = m.originalTitle || m._parsed.title;
-      const dur = m.meta && m.meta.duration ? formatDuration(m.meta.duration) : "";
-      const isExpanded = expandedPath === m.path;
-      const isSelected = selectedIdx === idx;
-      const streamUrl = movieLocation(m);
-      const playTitle = playbackLabel(m).startsWith("Resume") ? `${playbackLabel(m)} in mpv` : (hasMpv ? "Play in mpv" : "Play");
-      const gridPlayback = hasResumeTimestamp(m) ? playbackLabel(m) : "";
-      const subParts = [year, dur, gridPlayback].filter(Boolean);
-      const posterUrl = safeImageUrl(m.poster);
-      const posterHtml = posterUrl
-        ? `<img src="${escapeHtml(posterUrl)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
-           <div class="poster-fallback" style="display:none;">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(title)}</span></div>`
-        : (m.posterPending
-          ? ""
-          : `<div class="poster-fallback">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(title)}</span></div>`);
-
-      const detailsOverlay = isExpanded ? `
-        <div class="card-details-overlay" data-no-select="1">
-          <div class="card-details-head">
-            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(title)}</span>
-            <button class="url-chip-btn" type="button" data-action="details" data-idx="${idx}" title="Close details" aria-label="Close details">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-            </button>
-          </div>
-          ${isImax(m) || (m.meta && !m.meta.error) ? `<div class="movie-specs" style="margin-top:0;">${renderBadges(m)}</div>` : ""}
-          <div class="card-details-field"><span class="details-k">File</span><span class="details-v">${escapeHtml(m.localPath || m.path)}</span></div>
-          <div class="card-details-field"><span class="details-k">Added</span><span class="details-v">${escapeHtml(formatDate(m.modTime))}</span></div>
-          <div class="card-details-field"><span class="details-k">${isLocalMovie(m) ? "Location" : "Stream"}</span><span class="details-v">${escapeHtml(streamUrl)}</span></div>
-        </div>` : "";
-
-      return `
-        <div class="movie-card ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}" tabindex="0" aria-haspopup="menu">
-          <div class="card-poster ${!posterUrl && m.posterPending ? "is-loading" : ""}">
-            ${posterHtml}
-            <div class="card-badges">${renderCardPills(m)}</div>
-            ${renderPosterStatus(m)}
-            <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
-            ${detailsOverlay}
-          </div>
-          <div class="card-meta">
-            <div class="card-title-row">
-              <div class="card-title" title="${escapeHtml(title)}"><span>${escapeHtml(title)}</span></div>
-              ${renderCardResolution(m)}
-            </div>
-            <div class="card-sub"><span class="card-sub-text">${escapeHtml(subParts.join(" · "))}</span>${hasResumeTimestamp(m) ? `<button class="card-reset-btn" type="button" data-action="reset-progress" data-idx="${idx}" title="Reset resume timestamp" aria-label="Reset resume timestamp">${ICONS.reset}</button>` : ""}${renderStorageIcon(m)}</div>
-          </div>
-        </div>`;
-    }).join("");
+    list.innerHTML = filtered.map((m, idx) => renderMovieCard(m, idx)).join("");
+    if (keepContextMenu) {
+      movieContextTarget = selectedIdx >= 0
+        ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
+        : null;
+      if (movieContextTarget) movieContextTarget.classList.add("selected");
+    }
     return;
   }
 
@@ -3143,6 +3284,8 @@ async function loadLibrary(refresh = false, opts = {}) {
       showToast(`Synced ${driveCount} ${driveCount === 1 ? "file" : "files"} from cloud storage`, "ok");
     }
   } catch (err) {
+    dockLibraryControlsToTop();
+    $("movieList").classList.remove("is-home");
     $("statsBar").textContent = "Failed to load";
     $("movieList").innerHTML = `
       <div class="empty">
@@ -4402,11 +4545,28 @@ function updateSearchControls() {
 }
 
 $("movieList").addEventListener("click", (e) => {
+  const scrollBtn = e.target.closest("button[data-row-scroll]");
+  if (scrollBtn) {
+    const strip = scrollBtn.closest(".home-row")?.querySelector(".home-row-strip");
+    if (strip) {
+      const delta = Math.max(240, Math.round(strip.clientWidth * 0.8));
+      const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      strip.scrollBy({ left: scrollBtn.dataset.rowScroll === "next" ? delta : -delta, behavior: reducedMotion ? "auto" : "smooth" });
+    }
+    return;
+  }
+
   const btn = e.target.closest("button[data-action]");
   if (btn) {
     const action = btn.dataset.action;
     if (action === "sync-now") {
       loadLibrary(true);
+      return;
+    }
+    if (action === "reset-home-filter") {
+      if ($("homeFilterSelect")) $("homeFilterSelect").value = "all";
+      selectedIdx = -1;
+      renderMovies();
       return;
     }
     if (action === "view-archived") {
@@ -4449,6 +4609,11 @@ $("clearSearchBtn").addEventListener("click", () => {
 $("sortSelect").addEventListener("change", () => {
   localStorage.setItem("lumex.sort", $("sortSelect").value);
   if (lumex.setPreferences) lumex.setPreferences({ sort: $("sortSelect").value }).catch(() => showToast("Could not save sort order", "err"));
+  selectedIdx = -1;
+  renderMovies();
+});
+
+$("homeFilterSelect").addEventListener("change", () => {
   selectedIdx = -1;
   renderMovies();
 });
@@ -4878,6 +5043,7 @@ if (lumex && typeof lumex.onMenuAction === "function") {
 
 /* Boot */
 const dlnaBtn = $("dlnaBtn");
+const dlnaBtnLabel = $("dlnaBtnLabel");
 const dlnaStatusPill = $("dlnaStatusPill");
 const dlnaApprovalBanner = $("dlnaApprovalBanner");
 const dlnaPendingList = $("dlnaPendingList");
@@ -5225,7 +5391,7 @@ function renderDlnaState(state = dlnaState) {
     running: "Stop TV Sharing",
     stopping: "Stopping TV Sharing…",
   }[dlnaStatus] || "Start TV Sharing";
-  dlnaBtn.textContent = dlnaStatus === "running" && pendingCount > 0
+  (dlnaBtnLabel || dlnaBtn).textContent = dlnaStatus === "running" && pendingCount > 0
     ? `${baseLabel} (${pendingCount})`
     : baseLabel;
 
