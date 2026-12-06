@@ -23,6 +23,22 @@ int main() {
     assert(preferredTrackLanguage("ENG")); assert(preferredTrackLanguage("sv-SE"));
     assert(preferredTrackLanguage("en_US")); assert(preferredTrackLanguage("und"));
     assert(!preferredTrackLanguage("fra")); assert(!preferredTrackLanguage("de"));
+    // The title's original language (TMDB ISO 639-1) is shown too, whatever code the track uses.
+    assert(preferredTrackLanguage("fra", "fr")); assert(preferredTrackLanguage("fre", "fr"));
+    assert(preferredTrackLanguage("ja", "ja")); assert(preferredTrackLanguage("jpn", "ja"));
+    assert(!preferredTrackLanguage("de", "fr")); assert(!preferredTrackLanguage("fra", ""));
+    {
+        PlayerHud fr;
+        fr.setOriginalLanguage("fr");
+        fr.audioTracks = {{"no","audio",L"Off",L"",false,""}, {"1","audio",L"English",L"",false,"eng"},
+            {"2","audio",L"French",L"",false,"fra"}, {"3","audio",L"German",L"",false,"ger"}};
+        auto shown = fr.visibleTracks(false);
+        assert(shown.size()==4 && shown[2].id=="2" && shown.back().id=="lumex-language-toggle");
+        fr.showAllAudio = true;
+        assert(fr.visibleTracks(false).back().label==L"Show English / Swedish / French");
+        fr.setOriginalLanguage("en");
+        assert(fr.visibleTracks(false).back().label==L"Show English / Swedish");
+    }
     PlayerHud hud;
     HWND owner = CreateWindowExW(0, L"STATIC", L"Track test", WS_OVERLAPPEDWINDOW, 0, 0, 1000, 760, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     assert(hud.create(owner, GetModuleHandleW(nullptr)));

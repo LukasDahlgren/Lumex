@@ -30,12 +30,46 @@ static NSString *TrackLanguage(NSDictionary *track) {
     NSString *name = TrackMatch(title, @"(?<![\\p{L}\\p{N}])(?:English|Swedish|Hindi|French|German|Spanish|Italian|Japanese|Korean|Chinese|Dutch|Danish|Norwegian|Finnish|Portuguese|Russian|Arabic|Polish|Tamil|Telugu)(?![\\p{L}\\p{N}])");
     return name ? name.capitalizedString : @"Unknown language";
 }
+// Reduce a track or TMDB language tag to one comparable code (ISO 639-1 where known).
+static NSString *TrackCanonicalLanguage(NSString *raw) {
+    static NSDictionary *aliases;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        aliases = @{@"eng":@"en", @"english":@"en", @"swe":@"sv", @"swedish":@"sv",
+            @"ara":@"ar", @"ben":@"bn", @"bul":@"bg", @"cat":@"ca", @"ces":@"cs", @"cze":@"cs",
+            @"chi":@"zh", @"zho":@"zh", @"cmn":@"zh", @"dan":@"da", @"deu":@"de", @"ger":@"de",
+            @"dut":@"nl", @"nld":@"nl", @"ell":@"el", @"gre":@"el", @"est":@"et", @"fas":@"fa",
+            @"per":@"fa", @"fin":@"fi", @"fra":@"fr", @"fre":@"fr", @"heb":@"he", @"hin":@"hi",
+            @"hrv":@"hr", @"hun":@"hu", @"ind":@"id", @"isl":@"is", @"ice":@"is", @"ita":@"it",
+            @"jpn":@"ja", @"kor":@"ko", @"lav":@"lv", @"lit":@"lt", @"mal":@"ml", @"mar":@"mr",
+            @"msa":@"ms", @"may":@"ms", @"nor":@"no", @"nob":@"no", @"nno":@"no", @"nb":@"no",
+            @"nn":@"no", @"pol":@"pl", @"por":@"pt", @"ron":@"ro", @"rum":@"ro", @"rus":@"ru",
+            @"slk":@"sk", @"slo":@"sk", @"slv":@"sl", @"spa":@"es", @"srp":@"sr", @"tam":@"ta",
+            @"tel":@"te", @"tha":@"th", @"tur":@"tr", @"ukr":@"uk", @"urd":@"ur", @"vie":@"vi",
+            @"kan":@"kn", @"guj":@"gu", @"pan":@"pa", @"tgl":@"tl", @"fil":@"tl"};
+    });
+    NSString *tag = [raw isKindOfClass:NSString.class] ? raw.lowercaseString : @"";
+    NSString *base = [[tag componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-_"]] firstObject] ?: @"";
+    return aliases[base] ?: base;
+}
+
 // Match the Windows menu filter without changing labels or playback selection.
-static BOOL TrackHasPreferredLanguage(NSDictionary *track) {
+// English, Swedish, untagged tracks, and the title's original language are shown by default.
+static BOOL TrackHasPreferredLanguage(NSDictionary *track, NSString *originalLanguage) {
     if ([[track[@"id"] description] isEqual:@"no"]) return YES;
-    NSString *tag = [track[@"lang"] lowercaseString] ?: @"";
-    NSString *base = [[tag componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-_"]] firstObject];
-    return [@[@"", @"und", @"mul", @"zxx", @"en", @"eng", @"english", @"sv", @"swe", @"swedish"] containsObject:base];
+    NSString *lang = TrackCanonicalLanguage(track[@"lang"]);
+    if ([@[@"", @"und", @"mul", @"zxx", @"en", @"sv"] containsObject:lang]) return YES;
+    NSString *original = TrackCanonicalLanguage(originalLanguage);
+    return original.length > 0 && [lang isEqual:original];
+}
+
+// Label for the toggle that returns to the default-language view.
+static NSString *TrackPreferredLanguagesLabel(NSString *originalLanguage) {
+    NSString *original = TrackCanonicalLanguage(originalLanguage);
+    if ([@[@"", @"und", @"mul", @"zxx", @"en", @"sv"] containsObject:original]) return @"Show English / Swedish";
+    NSLocale *english = [[NSLocale alloc] initWithLocaleIdentifier:@"en_US"];
+    NSString *name = [english localizedStringForLanguageCode:original];
+    return [NSString stringWithFormat:@"Show English / Swedish / %@", name.length ? name : original];
 }
 
 static NSString *TrackLabel(NSDictionary *track) {

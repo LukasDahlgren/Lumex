@@ -769,6 +769,9 @@ struct Player {
                     hud.setHdrActive(gamma == "pq" || gamma == "hlg");
                     break;
                 }
+                case 15:
+                    hud.setOriginalLanguage(hudLower(*static_cast<char* const*>(change->data)));
+                    break;
                 }
             } else if (event->event_id == MPV_EVENT_SEEK && loaded) {
                 wakeControls();
@@ -1238,6 +1241,8 @@ int wmain(int argc, wchar_t** argv) {
     player.mpv.observe(player.handle, 12, "sub-scale", MPV_FORMAT_DOUBLE);
     player.mpv.observe(player.handle, 13, "sub-hdr-peak", MPV_FORMAT_DOUBLE);
     player.mpv.observe(player.handle, 14, "video-target-params/gamma", MPV_FORMAT_STRING);
+    // Lumex sets alang to the title's original language; the track menus also show that language.
+    player.mpv.observe(player.handle, 15, "alang", MPV_FORMAT_STRING);
     player.toggleFullscreen();
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &player.animateSpinner, 0);
     player.hud.setReduceMotion(!player.animateSpinner);

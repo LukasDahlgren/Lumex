@@ -110,6 +110,12 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
   - Open a movie with multiple backdrops, return to the library, reopen, and verify the opening backdrop shuffles and carousel arrows work.
   - Open Add Movie below sidebar search and with `N`, switch all four sources, open the local picker, confirm `Escape` returns focus, and check scrolling in a short window.
 
+### Original-language tracks in audio/subtitle menus (2026-12-06)
+
+- The native track menus show English, Swedish, untagged tracks, and the title's original language (mpv `alang`, from TMDB) by default. The toggle reads "Show English / Swedish / <Language>" when the original language is something else.
+- **Windows (this machine):** compiled the new `preferredTrackLanguage`/`visibleTracks` checks from `app/tests/windows-track-menu.cpp` and they passed (`fra`/`fre` match `fr`, `jpn` matches `ja`, toggle label). `player-prototype.cpp` passes `-fsyntax-only`. Note that the rest of `windows-track-menu.cpp` is stale: it calls `layout(bool,bool)`, `popupAlpha`, and `paintBitmap`, which no longer exist.
+- **macOS pending:** run `npm run test:track-labels`, then play a French-original movie with English/French/German audio and subtitles in the native player. Confirm French shows without "Show all tracks", German stays hidden, and an English-original movie reusing the player hides French again.
+
 ## Remaining open platform checks
 
 | Area | Platform | Next check |

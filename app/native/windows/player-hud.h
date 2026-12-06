@@ -37,12 +37,37 @@ inline std::string hudLower(std::string s) {
     return s;
 }
 
-inline bool preferredTrackLanguage(const std::string& raw) {
+// Reduce a track or TMDB language tag to one comparable code (ISO 639-1 where known).
+inline std::string canonicalTrackLanguage(const std::string& raw) {
     std::string lang = hudLower(raw);
     lang = lang.substr(0, lang.find_first_of("-_"));
-    return lang.empty() || lang == "und" || lang == "mul" || lang == "zxx" ||
-        lang == "en" || lang == "eng" || lang == "english" ||
-        lang == "sv" || lang == "swe" || lang == "swedish";
+    struct Alias { const char* from; const char* to; };
+    static constexpr Alias aliases[] = {
+        {"eng", "en"}, {"english", "en"}, {"swe", "sv"}, {"swedish", "sv"},
+        {"ara", "ar"}, {"ben", "bn"}, {"bul", "bg"}, {"cat", "ca"}, {"ces", "cs"}, {"cze", "cs"},
+        {"chi", "zh"}, {"zho", "zh"}, {"cmn", "zh"}, {"dan", "da"}, {"deu", "de"}, {"ger", "de"},
+        {"dut", "nl"}, {"nld", "nl"}, {"ell", "el"}, {"gre", "el"}, {"est", "et"}, {"fas", "fa"},
+        {"per", "fa"}, {"fin", "fi"}, {"fra", "fr"}, {"fre", "fr"}, {"heb", "he"}, {"hin", "hi"},
+        {"hrv", "hr"}, {"hun", "hu"}, {"ind", "id"}, {"isl", "is"}, {"ice", "is"}, {"ita", "it"},
+        {"jpn", "ja"}, {"kor", "ko"}, {"lav", "lv"}, {"lit", "lt"}, {"mal", "ml"}, {"mar", "mr"},
+        {"msa", "ms"}, {"may", "ms"}, {"nor", "no"}, {"nob", "no"}, {"nno", "no"}, {"nb", "no"},
+        {"nn", "no"}, {"pol", "pl"}, {"por", "pt"}, {"ron", "ro"}, {"rum", "ro"}, {"rus", "ru"},
+        {"slk", "sk"}, {"slo", "sk"}, {"slv", "sl"}, {"spa", "es"}, {"srp", "sr"}, {"tam", "ta"},
+        {"tel", "te"}, {"tha", "th"}, {"tur", "tr"}, {"ukr", "uk"}, {"urd", "ur"}, {"vie", "vi"},
+        {"kan", "kn"}, {"guj", "gu"}, {"pan", "pa"}, {"tgl", "tl"}, {"fil", "tl"},
+    };
+    for (const auto& a : aliases) {
+        if (lang == a.from) return a.to;
+    }
+    return lang;
+}
+
+// English, Swedish, untagged tracks, and the title's original language are shown by default.
+inline bool preferredTrackLanguage(const std::string& raw, const std::string& original = "") {
+    const std::string lang = canonicalTrackLanguage(raw);
+    if (lang.empty() || lang == "und" || lang == "mul" || lang == "zxx" || lang == "en" || lang == "sv") return true;
+    const std::string orig = canonicalTrackLanguage(original);
+    return !orig.empty() && lang == orig;
 }
 
 inline std::wstring formatTrackLanguage(const std::string& rawLang) {
@@ -315,6 +340,17 @@ public:
         }
         wake();
     }
+    // The first entry of mpv's alang list is the title's original language.
+    void setOriginalLanguage(const std::string& alang) {
+        const std::string next = alang.substr(0, alang.find(','));
+        if (next == originalLanguage) return;
+        originalLanguage = next;
+        if (shown == PopupKind::Audio || shown == PopupKind::Subtitles) {
+            computeGeometry();
+            invalidatePopup();
+        }
+        wake();
+    }
     void setInspectorRows(std::vector<InspectorEntry> rows) {
         inspectorRows = std::move(rows);
         if (shown == PopupKind::Info) {
@@ -525,6 +561,7 @@ private:
     std::vector<TrackItem> subTracks;
     bool showAllAudio = false;
     bool showAllSubs = false;
+    std::string originalLanguage;
     std::string currentAid = "no";
     std::string currentSid = "no";
     std::vector<InspectorEntry> inspectorRows;
@@ -535,12 +572,19 @@ private:
         std::vector<TrackItem> result;
         bool hasHidden = false;
         for (const auto& track : source) {
-            const bool preferred = track.id == "no" || preferredTrackLanguage(track.language);
+            const bool preferred = track.id == "no" || preferredTrackLanguage(track.language, originalLanguage);
             hasHidden = hasHidden || !preferred;
             if (showAll || preferred) result.push_back(track);
         }
-        if (hasHidden) result.push_back({"lumex-language-toggle", "", showAll ? L"Show English / Swedish" : L"Show all tracks", L"", false, ""});
+        if (hasHidden) result.push_back({"lumex-language-toggle", "", showAll ? preferredLanguagesLabel() : L"Show all tracks", L"", false, ""});
         return result;
+    }
+
+    std::wstring preferredLanguagesLabel() const {
+        const std::string orig = canonicalTrackLanguage(originalLanguage);
+        if (orig.empty() || orig == "en" || orig == "sv" || orig == "und" || orig == "mul" || orig == "zxx")
+            return L"Show English / Swedish";
+        return L"Show English / Swedish / " + formatTrackLanguage(originalLanguage);
     }
 
     // --- state -----------------------------------------------------------------------------

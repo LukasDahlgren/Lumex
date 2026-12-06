@@ -190,6 +190,7 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property double subBrightness;
 @property NSString *mediaTitle;
 @property NSArray<NSDictionary *> *trackList;
+@property NSString *originalLanguage;
 @property NSTimeInterval lastWindowStateSentAt;
 @property NSTimeInterval lastActivitySentAt;
 @property BOOL windowMoving;
@@ -943,7 +944,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     BOOL hasOtherLanguages = NO;
     for (NSDictionary *t in tracks) {
         if (![t[@"type"] isEqual:sub ? @"sub" : @"audio"]) continue;
-        BOOL preferred = TrackHasPreferredLanguage(t);
+        BOOL preferred = TrackHasPreferredLanguage(t, self.player.originalLanguage);
         if (!preferred) hasOtherLanguages = YES;
         if (!showAll && !preferred) continue;
         NSButton *b = [NSButton buttonWithTitle:TrackLabel(t) target:self action:@selector(track:)];
@@ -961,7 +962,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         b.identifier = [NSString stringWithFormat:@"%@:%@",sub ? @"sid" : @"aid",t[@"id"]]; [choices addArrangedSubview:b];
     }
     if (hasOtherLanguages) {
-        NSButton *toggle = [NSButton buttonWithTitle:showAll ? @"Show English / Swedish" : @"Show all tracks"
+        NSButton *toggle = [NSButton buttonWithTitle:showAll ? TrackPreferredLanguagesLabel(self.player.originalLanguage) : @"Show all tracks"
             target:self action:@selector(toggleTrackLanguages:)];
         toggle.tag = sender.tag;
         toggle.bordered = NO; toggle.alignment = NSTextAlignmentLeft;
@@ -1449,6 +1450,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         if (!audioLanguage || [audioLanguage rangeOfString:@"^[a-z]{2,3}$" options:NSRegularExpressionSearch].location == NSNotFound) {
             audioLanguage = @"en";
         }
+        self.originalLanguage = audioLanguage;
         setStringPropertyAsync(self.mpv, "options/alang", audioLanguage.UTF8String);
         setStringPropertyAsync(self.mpv, "options/aid", "auto");
         // Pause before loading so no audio/video can escape the startup gate.

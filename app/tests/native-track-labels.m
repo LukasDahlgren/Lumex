@@ -15,9 +15,15 @@ int main(void) { @autoreleasepool {
     expect(@{@"id":@8, @"type":@"audio", @"lang":@"en-US", @"commentary":@YES}, @"English · Commentary");
     expect(@{@"id":@9, @"type":@"sub", @"lang":@"en", @"hearing-impaired":@YES}, @"English · SDH");
     for (NSString *lang in @[@"", @"und", @"mul", @"zxx", @"EN", @"eng", @"en_US", @"sv-SE", @"swe", @"Swedish"])
-        if (!TrackHasPreferredLanguage(@{@"lang":lang})) { fprintf(stderr, "Preferred language hidden: %s\n", lang.UTF8String); return 1; }
+        if (!TrackHasPreferredLanguage(@{@"lang":lang}, @"en")) { fprintf(stderr, "Preferred language hidden: %s\n", lang.UTF8String); return 1; }
     for (NSString *lang in @[@"fr", @"fra", @"de-DE", @"jpn"])
-        if (TrackHasPreferredLanguage(@{@"lang":lang})) { fprintf(stderr, "Other language visible: %s\n", lang.UTF8String); return 1; }
-    if (!TrackHasPreferredLanguage(@{}) || !TrackHasPreferredLanguage(@{@"id":@"no"})) return 1;
+        if (TrackHasPreferredLanguage(@{@"lang":lang}, @"en")) { fprintf(stderr, "Other language visible: %s\n", lang.UTF8String); return 1; }
+    if (!TrackHasPreferredLanguage(@{}, nil) || !TrackHasPreferredLanguage(@{@"id":@"no"}, nil)) return 1;
+    // The title's original language (TMDB ISO 639-1) is shown too, whatever code the track uses.
+    for (NSString *lang in @[@"fr", @"fra", @"fre", @"fr-CA"])
+        if (!TrackHasPreferredLanguage(@{@"lang":lang}, @"fr")) { fprintf(stderr, "Original language hidden: %s\n", lang.UTF8String); return 1; }
+    if (!TrackHasPreferredLanguage(@{@"lang":@"jpn"}, @"ja") || TrackHasPreferredLanguage(@{@"lang":@"ger"}, @"fr")) return 1;
+    if (![TrackPreferredLanguagesLabel(@"fr") isEqual:@"Show English / Swedish / French"]) return 1;
+    if (![TrackPreferredLanguagesLabel(@"en") isEqual:@"Show English / Swedish"] || ![TrackPreferredLanguagesLabel(nil) isEqual:@"Show English / Swedish"]) return 1;
     puts("Track label tests passed");
 } }
