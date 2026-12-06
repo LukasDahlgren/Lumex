@@ -1,3 +1,6 @@
+/** Shown when rclone exited during playback and could not be restarted within the retry budget. */
+export const BACKEND_LOST_MESSAGE = "Lumex lost its connection to your cloud storage and could not restore it. Check your internet connection, then play the movie again.";
+
 /** Keep only recent, file-scoped rclone errors; never expose raw logs or credentials. */
 export class StreamErrors {
   private buffer = "";

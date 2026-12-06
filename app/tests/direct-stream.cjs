@@ -657,3 +657,169 @@ test("the playback proxy serves the file start from memory and prefetches the Ma
   await settle();
   assert.equal(opens[0], "bytes=0-", "a changed file refills the start");
 });
+
+// A fake `rclone serve http` that serves `fixture` with ranges. "crash" exits once a body has been
+// sent up to byte `crashAt`; "drop" cuts that first connection but keeps running; "dead" exits before it listens.
+function fakeRcloneChild(args, fixture, mode, crashAt = 0) {
+  const port = args[args.indexOf("--addr") + 1].split(":").at(-1);
+  return spawn(process.execPath, ["-e", `
+    const mode = ${JSON.stringify(mode)};
+    if (mode === "dead") process.exit(1);
+    const { createServer } = require("node:http");
+    const data = require("node:fs").readFileSync(${JSON.stringify(fixture)});
+    let dropped = false;
+    createServer((req, res) => {
+      const m = /^bytes=(\\d+)-(\\d*)$/.exec(req.headers.range || "");
+      const start = m ? Number(m[1]) : 0;
+      const end = m && m[2] ? Number(m[2]) : data.length - 1;
+      res.writeHead(m ? 206 : 200, { "Content-Type": "video/mp4", "Content-Length": end - start + 1,
+        "Last-Modified": "Mon, 07 Dec 2026 00:00:00 GMT", "Accept-Ranges": "bytes",
+        ...(m ? { "Content-Range": "bytes " + start + "-" + end + "/" + data.length } : {}) });
+      if (mode === "ok" || (mode === "drop" && dropped)) { res.end(data.subarray(start, end + 1)); return; }
+      let pos = start;
+      const pump = () => {
+        if (pos > end) { res.end(); return; }
+        const next = Math.min(pos + 65536, end + 1);
+        const chunk = data.subarray(pos, next);
+        pos = next;
+        res.write(chunk, () => {
+          if (pos < ${crashAt}) pump();
+          else if (mode === "crash") process.exit(1);
+          else { dropped = true; res.socket.destroy(); }
+        });
+      };
+      pump();
+    }).listen(${port}, "127.0.0.1");
+  `], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+}
+
+function loadRcloneWithFakeBackend(t, prefix, size, modeFor) {
+  const config = require(path.join(dist, "main/config.js"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const payload = require("node:crypto").randomBytes(size);
+  const fixture = path.join(tmp, "movie.bin");
+  fs.writeFileSync(fixture, payload);
+  t.mock.method(config, "getDataDir", () => tmp);
+  t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
+  t.mock.method(config, "isDirectPlayback", () => false);
+  const children = [];
+  const spawnMock = t.mock.method(require("node:child_process"), "spawn", (_bin, args) => {
+    const [mode, crashAt] = modeFor(children.length);
+    const child = fakeRcloneChild(args, fixture, mode, crashAt);
+    children.push(child);
+    return child;
+  });
+  const modulePath = path.join(dist, "main/rclone.js");
+  delete require.cache[require.resolve(modulePath)];
+  const rclone = require(modulePath);
+  t.after(() => {
+    rclone.stopStreamServer();
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill();
+    delete require.cache[require.resolve(modulePath)];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  return { rclone, payload, spawnMock };
+}
+
+test("rclone exiting mid-range is restarted behind the same proxy and the response resumes", { timeout: 30_000 }, async (t) => {
+  const size = 3 * 1024 * 1024;
+  const { rclone, payload, spawnMock } = loadRcloneWithFakeBackend(t, "lumex-backend-crash-", size,
+    (n) => (n === 0 ? ["crash", 1024 * 1024] : ["ok"]));
+  const errors = [];
+  rclone.setPlaybackStreamErrorListener((relPath, message) => errors.push({ relPath, message }));
+
+  const stream = await rclone.ensureStreamServer("Movie.mp4");
+  assert.equal(stream.ok, true, stream.error);
+  const response = await fetch(stream.url, { headers: { Range: "bytes=0-" }, signal: AbortSignal.timeout(20_000) });
+  assert.equal(response.status, 206);
+  const body = Buffer.from(await response.arrayBuffer());
+  assert.equal(body.length, size);
+  assert.ok(body.equals(payload), "the resumed body is byte-identical");
+  assert.equal(spawnMock.mock.callCount(), 2, "rclone was restarted once");
+  assert.deepEqual(errors, []);
+
+  // The player's URL and port still work, and Lumex reuses the restarted server.
+  const again = await fetch(stream.url, { headers: { Range: "bytes=100-199" }, signal: AbortSignal.timeout(5000) });
+  assert.equal(again.status, 206);
+  assert.ok(Buffer.from(await again.arrayBuffer()).equals(payload.subarray(100, 200)));
+  const reused = await rclone.ensureStreamServer("Movie.mp4");
+  assert.equal(reused.port, stream.port);
+  assert.equal(reused.url, stream.url);
+  assert.equal(spawnMock.mock.callCount(), 2);
+});
+
+test("a stream served from the in-memory start resumes after rclone exits", { timeout: 30_000 }, async (t) => {
+  const { HEAD_CACHE_BYTES } = require(path.join(dist, "main/playback-range-cache.js"));
+  const size = HEAD_CACHE_BYTES + 4 * 1024 * 1024;
+  const { rclone, payload, spawnMock } = loadRcloneWithFakeBackend(t, "lumex-cache-crash-", size,
+    (n) => (n === 0 ? ["crash", HEAD_CACHE_BYTES + 2 * 1024 * 1024] : ["ok"]));
+  const stream = await rclone.ensureStreamServer("Movie.mp4");
+  assert.equal(stream.ok, true, stream.error);
+  rclone.allowPlaybackPrefetch("Movie.mp4");
+  const response = await fetch(stream.url, { headers: { Range: "bytes=0-" }, signal: AbortSignal.timeout(20_000) });
+  assert.equal(response.status, 206);
+  const body = Buffer.from(await response.arrayBuffer());
+  assert.equal(body.length, size);
+  assert.ok(body.equals(payload), "the head from memory and the resumed remainder are byte-identical");
+  assert.equal(spawnMock.mock.callCount(), 2);
+});
+
+test("rclone that cannot be restarted ends playback with an error after the retry budget", { timeout: 30_000 }, async (t) => {
+  const { rclone, spawnMock } = loadRcloneWithFakeBackend(t, "lumex-backend-dead-", 2 * 1024 * 1024,
+    (n) => (n === 0 ? ["crash", 512 * 1024] : ["dead"]));
+  const { BACKEND_LOST_MESSAGE } = require(path.join(dist, "main/stream-errors.js"));
+  const errors = [];
+  rclone.setPlaybackStreamErrorListener((relPath, message) => errors.push({ relPath, message }));
+  const stream = await rclone.ensureStreamServer("Movie.mp4");
+  assert.equal(stream.ok, true, stream.error);
+  const response = await fetch(stream.url, { headers: { Range: "bytes=0-" }, signal: AbortSignal.timeout(25_000) });
+  assert.equal(response.status, 206);
+  await assert.rejects(response.arrayBuffer(), TypeError);
+  assert.deepEqual(errors, [{ relPath: "Movie.mp4", message: BACKEND_LOST_MESSAGE }]);
+  assert.equal(spawnMock.mock.callCount(), 5, "one start and four restart attempts");
+  assert.equal(rclone.isStreamServerRunning(), false);
+});
+
+test("a dropped upstream connection is reopened at the next byte without restarting rclone", { timeout: 30_000 }, async (t) => {
+  const size = 2 * 1024 * 1024;
+  const { rclone, payload, spawnMock } = loadRcloneWithFakeBackend(t, "lumex-backend-drop-", size,
+    () => ["drop", 700 * 1024]);
+  const stream = await rclone.ensureStreamServer("Movie.mp4");
+  assert.equal(stream.ok, true, stream.error);
+  const response = await fetch(stream.url, { headers: { Range: "bytes=1000-" }, signal: AbortSignal.timeout(20_000) });
+  assert.equal(response.status, 206);
+  const body = Buffer.from(await response.arrayBuffer());
+  assert.ok(body.equals(payload.subarray(1000)), "the reopened range continues the body exactly");
+  assert.equal(spawnMock.mock.callCount(), 1);
+});
+
+test("stopping the stream server during an rclone restart stops restarting without an error", { timeout: 30_000 }, async (t) => {
+  const { rclone, spawnMock } = loadRcloneWithFakeBackend(t, "lumex-restart-stop-", 2 * 1024 * 1024,
+    (n) => (n === 0 ? ["crash", 512 * 1024] : ["dead"]));
+  const errors = [];
+  rclone.setPlaybackStreamErrorListener((relPath, message) => errors.push({ relPath, message }));
+  const stream = await rclone.ensureStreamServer("Movie.mp4");
+  assert.equal(stream.ok, true, stream.error);
+  const response = await fetch(stream.url, { headers: { Range: "bytes=0-" }, signal: AbortSignal.timeout(20_000) });
+  const body = assert.rejects(response.arrayBuffer(), TypeError);
+  while (spawnMock.mock.callCount() < 2) await new Promise(resolve => setTimeout(resolve, 20));
+  rclone.stopStreamServer();
+  const spawned = spawnMock.mock.callCount();
+  await body;
+  await new Promise(resolve => setTimeout(resolve, 4000));
+  assert.equal(spawnMock.mock.callCount(), spawned, "no restart after a deliberate stop");
+  assert.deepEqual(errors, []);
+  assert.equal(rclone.isStreamServerRunning(), false);
+});
+
+test("rclone exiting while nothing plays is not restarted", { timeout: 15_000 }, async (t) => {
+  const { rclone, spawnMock } = loadRcloneWithFakeBackend(t, "lumex-idle-exit-", 64 * 1024, () => ["ok"]);
+  const stream = await rclone.ensureStreamServer("Movie.mp4");
+  assert.equal(stream.ok, true, stream.error);
+  process.kill(rclone.getStreamPid());
+  while (rclone.isStreamServerRunning()) await new Promise(resolve => setTimeout(resolve, 20));
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  assert.equal(spawnMock.mock.callCount(), 1);
+  const refused = await fetch(stream.url, { signal: AbortSignal.timeout(5000) }).then(() => "served", () => "refused");
+  assert.equal(refused, "refused", "the proxy closed with rclone");
+});

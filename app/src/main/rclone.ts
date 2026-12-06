@@ -1,10 +1,11 @@
 import { diagnosticLog } from "./diagnostic-log";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
 import { recordDriveCounter } from "./drive-activity";
-import { MediaDenial, StreamErrors } from "./stream-errors";
+import { BACKEND_LOST_MESSAGE, MediaDenial, StreamErrors } from "./stream-errors";
 import { recordStreamFailure } from "./playback-diagnostics";
 import { tracePlayback } from "./playback-trace";
 import { PlaybackRangeCache } from "./playback-range-cache";
+import { STREAM_RECONNECT_DELAYS_MS, pipeResumable, responseSpan } from "./playback-resume";
 import { spawn, ChildProcess } from "child_process";
 import * as crypto from "crypto";
 import * as fs from "fs";
@@ -83,6 +84,27 @@ const activeProxyRequests = new Map<http.ServerResponse, {
 let streamRequestId = 0;
 const MEDIA_DENIAL_BACKOFF_MS = 5 * 60 * 1000;
 let playbackBackoff: { until: number; reason: MediaDenial["reason"] } | null = null;
+
+// If rclone exits while a movie plays, the playback proxy stays up on the same port and a new rclone
+// is started behind it. Requests made meanwhile wait for it, and a response cut off mid-body is
+// resumed at the next byte (playback-resume.ts), so the player sees a pause rather than an error.
+/** Waits before each restart attempt of one outage. */
+const BACKEND_RESTART_DELAYS_MS = [0, 500, 1500, 3000];
+/**
+ * The whole outage, including each new rclone's start-up. The Windows media broker drops a
+ * request that has no response headers after 20 s, and the first range after a restart still
+ * has to reach the provider within that.
+ */
+const BACKEND_RESTART_BUDGET_MS = 10_000;
+/** rclone exiting more often than this is not transient; playback stops with an error instead. */
+const MAX_BACKEND_RESTARTS = 3;
+const BACKEND_RESTART_WINDOW_MS = 10 * 60 * 1000;
+/** Paths requested this recently are told when the stream cannot be restored. */
+const RECENT_PLAYBACK_MS = 2 * 60 * 1000;
+let backendRestarts: number[] = [];
+let backendRecovery: { abort: AbortController; done: Promise<boolean> } | null = null;
+let activePlayersChecker: () => boolean = () => false;
+const recentPlaybackPaths = new Map<string, number>();
 
 interface PlaybackTarget {
   relPath: string;
@@ -454,7 +476,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
   const cached = !isDirectPlayback();
   const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : "";
   const failureContext = { path: target.relPath, backend: cached ? "vfs" as const : "direct" as const, method, range: rangeHeader };
-  if (!streamBackendPort || !streamRcdAuthHeader || !isProcAlive(streamProc)) {
+  if (!backendRecovery && !backendAvailable()) {
     recordStreamFailure({ ...failureContext, status: 503, reason: "backend-unavailable" });
     res.writeHead(503, { "Content-Type": "text/plain" });
     res.end("Stream backend unavailable");
@@ -462,6 +484,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
   }
 
   lastStreamActivityMs = Date.now();
+  recentPlaybackPaths.set(target.relPath, Date.now());
   activeProxyRequests.set(res, failureContext);
   const traceEnabled = isDriveTraceEnabled();
   const requestId = traceEnabled ? ++streamRequestId : 0;
@@ -481,11 +504,25 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
   res.once("close", release);
   res.once("finish", release);
 
-  const backendPort = streamBackendPort;
-  const authorization = streamRcdAuthHeader;
-  const forwardToBackend = (): void => {
+  let connectFailures = 0;
+  // Set once the body is handed to the resumer, which then owns every upstream failure.
+  let resuming = false;
+  const forwardToBackend = async (): Promise<void> => {
+    // During an rclone restart this waits for the new backend instead of failing the request.
+    const backend = await awaitBackend();
+    if (res.destroyed) return;
+    if (!backend) {
+      recordStreamFailure({ ...failureContext, status: 503, reason: "backend-unavailable" });
+      if (res.headersSent) {
+        res.destroy();
+      } else {
+        res.writeHead(503, { "Content-Type": "text/plain" });
+        res.end("Stream backend unavailable");
+      }
+      return;
+    }
     const upstreamHeaders: http.OutgoingHttpHeaders = {
-      Authorization: authorization,
+      Authorization: backend.authorization,
     };
     for (const h of ["range", "if-range", "if-modified-since", "if-none-match"]) {
       const val = req.headers[h];
@@ -498,7 +535,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     const upstreamReq = http.request(
       {
         hostname: "127.0.0.1",
-        port: backendPort,
+        port: backend.port,
         method,
         path: upstreamPath,
         headers: upstreamHeaders,
@@ -542,9 +579,26 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
           }
         }
         res.writeHead(upstreamRes.statusCode || 502, outHeaders);
+        const span = method === "GET" ? responseSpan(upstreamRes) : undefined;
         if (method === "HEAD") {
           upstreamRes.resume();
           res.end();
+        } else if (span) {
+          resuming = true;
+          pipeResumable({
+            res,
+            response: upstreamRes,
+            ...span,
+            reopen: (from) => openBackendRange(target.relPath, from, span.end === span.total - 1 ? undefined : span.end),
+            canRetry: () => !playbackBackoffError(),
+            onBytes: traceEnabled ? (bytes) => { forwardedBytes += bytes; } : undefined,
+            onReconnect: (from, attempt, reason) => diagnosticLog("app",
+              `[playback] ${new Date().toISOString()} resuming stream at byte ${from} (attempt ${attempt}, ${reason}): ${requestDetail}`),
+            onGiveUp: (from, reason) => {
+              diagnosticLog("app", `[playback] ${new Date().toISOString()} could not resume stream at byte ${from} (${reason}): ${requestDetail}`);
+              recordStreamFailure({ ...failureContext, status: 502, reason: "backend-connection" });
+            },
+          });
         } else {
           if (traceEnabled) upstreamRes.on("data", (chunk: Buffer) => { forwardedBytes += chunk.length; });
           upstreamRes.once("aborted", () => {
@@ -557,7 +611,15 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     );
 
     upstreamReq.on("error", (err) => {
-      if (res.destroyed || (streamErrors === errorLog && playbackBackoffError())) return;
+      if (resuming || res.destroyed || (streamErrors === errorLog && playbackBackoffError())) return;
+      // rclone closing its port as it exits: wait, then ask again (by then a restart is under way).
+      if (!res.headersSent && connectFailures < STREAM_RECONNECT_DELAYS_MS.length) {
+        const delay = STREAM_RECONNECT_DELAYS_MS[connectFailures];
+        connectFailures += 1;
+        diagnosticLog("app", `[playback] ${new Date().toISOString()} upstream stream error (${err.message}), retrying in ${delay}ms: ${requestDetail}`);
+        setTimeout(() => { if (!res.destroyed) void forwardToBackend(); }, delay);
+        return;
+      }
       diagnosticLog("app", `[playback] ${new Date().toISOString()} upstream stream error (${err.message}): ${requestDetail}`);
       recordStreamFailure({ ...failureContext, status: 502, reason: "backend-connection" });
       if (!res.headersSent) {
@@ -568,8 +630,8 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
       }
     });
 
-    res.on("close", () => {
-      if (!res.writableFinished) {
+    res.once("close", () => {
+      if (!res.writableFinished && !resuming) {
         upstreamReq.destroy();
       }
     });
@@ -585,13 +647,13 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     const end = range[2] ? Number(range[2]) : undefined;
     if (Number.isSafeInteger(start) && (end === undefined || (Number.isSafeInteger(end) && end >= start))) {
       void rangeCacheFor(target).serve(res, start, end).then(
-        handled => { if (!handled && !res.destroyed && !res.headersSent) forwardToBackend(); },
-        () => { if (res.headersSent) res.destroy(); else if (!res.destroyed) forwardToBackend(); },
+        handled => { if (!handled && !res.destroyed && !res.headersSent) void forwardToBackend(); },
+        () => { if (res.headersSent) res.destroy(); else if (!res.destroyed) void forwardToBackend(); },
       );
       return;
     }
   }
-  forwardToBackend();
+  void forwardToBackend();
 }
 
 function backendPathFor(relPath: string): string {
@@ -600,13 +662,24 @@ function backendPathFor(relPath: string): string {
     : `/[${REMOTE}]/${encodeRemotePath(relPath)}`;
 }
 
-/** A range request the proxy makes itself, ahead of the player. */
-function openBackendRange(relPath: string, start: number, end?: number): Promise<http.IncomingMessage> {
-  const port = streamBackendPort;
-  const authorization = streamRcdAuthHeader;
-  if (!port || !authorization || !isProcAlive(streamProc)) {
-    return Promise.reject(new Error("Stream backend unavailable"));
-  }
+function backendAvailable(): boolean {
+  return Boolean(streamBackendPort && streamRcdAuthHeader && isProcAlive(streamProc));
+}
+
+/** The running backend, after any rclone restart in progress; null when there is none. */
+async function awaitBackend(): Promise<{ port: number; authorization: string } | null> {
+  const recovery = backendRecovery;
+  if (recovery) await recovery.done;
+  if (!backendAvailable()) return null;
+  return { port: streamBackendPort, authorization: streamRcdAuthHeader! };
+}
+
+/** A range request the proxy makes itself, ahead of the player or to resume a dropped response. */
+async function openBackendRange(relPath: string, start: number, end?: number): Promise<http.IncomingMessage> {
+  const backend = await awaitBackend();
+  if (!backend) throw new Error("Stream backend unavailable");
+  if (playbackBackoffError()) throw new Error("Playback is paused after a provider refusal");
+  const { port, authorization } = backend;
   const range = `bytes=${start}-${end ?? ""}`;
   const started = performance.now();
   if (isDriveTraceEnabled()) traceDrive("stream:cache-req", `GET ${relPath} range=${range}`);
@@ -685,16 +758,27 @@ export function isStreamServerRunning(): boolean {
 
 export function stopStreamServer(): void {
   streamStartup?.abort();
+  backendRecovery?.abort.abort();
+  backendRecovery = null;
   const proc = streamProc;
-  const proxy = streamProxyServer;
   streamProc = null;
-  streamProxyServer = null;
   streamPid = null;
   streamBackendPort = 0;
   streamRcdAddr = null;
   streamRcdAuthHeader = null;
   streamDirty = false;
+  closePlaybackProxy();
+  if (proc) {
+    terminateProc(proc);
+  }
+}
+
+/** Closes the proxy and forgets every playback URL. The rclone process is handled by the caller. */
+function closePlaybackProxy(): void {
+  const proxy = streamProxyServer;
+  streamProxyServer = null;
   clearPlaybackTargets();
+  recentPlaybackPaths.clear();
   if (proxy) {
     try {
       proxy.close();
@@ -703,9 +787,97 @@ export function stopStreamServer(): void {
       // Ignore
     }
   }
-  if (proc) {
-    terminateProc(proc);
+}
+
+function forgetBackend(): void {
+  streamProc = null;
+  streamPid = null;
+  streamBackendPort = 0;
+  streamRcdAddr = null;
+  streamRcdAuthHeader = null;
+  streamDirty = false;
+}
+
+function onBackendExit(proc: ChildProcess, code: number | null, signal: NodeJS.Signals | null): void {
+  // A deliberate stop or a replaced backend clears streamProc first.
+  if (streamProc !== proc) return;
+  diagnosticLog("app", `[playback] ${new Date().toISOString()} rclone stream exited unexpectedly code=${code ?? "null"} signal=${signal ?? "null"}`);
+  forgetBackend();
+  // A restart attempt that dies is retried by the restart loop itself.
+  if (backendRecovery) return;
+  if (!streamProxyServer?.listening) {
+    // rclone exited while starting; ensureStreamServer reports it.
+    closePlaybackProxy();
+    return;
   }
+  const playing = activeProxyRequests.size > 0 || activePlayersChecker();
+  if (!playing || playbackBackoffError()) {
+    closePlaybackProxy();
+    return;
+  }
+  const now = Date.now();
+  backendRestarts = backendRestarts.filter(at => now - at < BACKEND_RESTART_WINDOW_MS);
+  if (backendRestarts.length >= MAX_BACKEND_RESTARTS) {
+    failPlaybackRecovery(`rclone exited ${backendRestarts.length + 1} times within ${BACKEND_RESTART_WINDOW_MS / 60_000} minutes`);
+    return;
+  }
+  backendRestarts.push(now);
+  startBackendRecovery();
+}
+
+/** Tells the player(s) the stream is gone, then closes the proxy. */
+function failPlaybackRecovery(detail: string): void {
+  diagnosticLog("app", `[playback] ${new Date().toISOString()} could not restore the rclone stream: ${detail}`);
+  const now = Date.now();
+  const paths = new Set<string>();
+  for (const request of activeProxyRequests.values()) paths.add(request.path);
+  for (const [path, at] of recentPlaybackPaths) if (now - at < RECENT_PLAYBACK_MS) paths.add(path);
+  const backend = !isDirectPlayback() ? "vfs" as const : "direct" as const;
+  // Report before closing connections so playback stops with this message, not a truncated file.
+  for (const path of paths) {
+    recordStreamFailure({ path, backend, method: "GET", range: "", status: 503, reason: "backend-unavailable" });
+    playbackStreamError?.(path, BACKEND_LOST_MESSAGE);
+  }
+  closePlaybackProxy();
+}
+
+/** Starts a new rclone behind the running proxy, keeping its port and playback URLs. */
+function startBackendRecovery(): void {
+  const abort = new AbortController();
+  const started = performance.now();
+  const done = (async (): Promise<boolean> => {
+    const rcloneBin = getResolvedBins().rclone;
+    if (!rcloneBin) return false;
+    for (let attempt = 0; attempt < BACKEND_RESTART_DELAYS_MS.length; attempt += 1) {
+      await sleep(BACKEND_RESTART_DELAYS_MS[attempt]);
+      if (abort.signal.aborted || playbackBackoffError()) return false;
+      const remaining = BACKEND_RESTART_BUDGET_MS - (performance.now() - started);
+      if (remaining <= 0) return false;
+      try {
+        const backend = await launchBackend(rcloneBin, abort.signal, remaining);
+        if (abort.signal.aborted) {
+          terminateProc(backend.proc);
+          return false;
+        }
+        installBackend(backend);
+        diagnosticLog("app", `[playback] ${new Date().toISOString()} rclone stream restarted after ${Math.round(performance.now() - started)}ms (attempt ${attempt + 1})`);
+        return true;
+      } catch (err) {
+        if (abort.signal.aborted) return false;
+        diagnosticLog("app", `[playback] ${new Date().toISOString()} rclone stream restart attempt ${attempt + 1} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return false;
+  })().catch(() => false).then((ok) => {
+    if (backendRecovery?.abort !== abort) return ok;
+    backendRecovery = null;
+    if (!ok && !abort.signal.aborted) {
+      if (playbackBackoffError()) closePlaybackProxy();
+      else failPlaybackRecovery(`rclone could not be restarted within ${BACKEND_RESTART_BUDGET_MS / 1000} s`);
+    }
+    return ok;
+  });
+  backendRecovery = { abort, done };
 }
 
 export function markStreamDirty(relPath = ""): void {
@@ -728,6 +900,143 @@ export interface EnsureStreamResult {
   url?: string;
 }
 
+interface StreamBackend {
+  proc: ChildProcess;
+  port: number;
+  rcdAddr: string;
+  authHeader: string;
+}
+
+function installBackend(backend: StreamBackend): void {
+  streamProc = backend.proc;
+  streamPid = backend.proc.pid ?? null;
+  streamBackendPort = backend.port;
+  streamRcdAddr = backend.rcdAddr;
+  streamRcdAuthHeader = backend.authHeader;
+  streamDirty = false;
+  lastStreamActivityMs = Date.now();
+}
+
+/** Spawns rclone's playback backend and resolves once it accepts connections. */
+async function launchBackend(
+  rcloneBin: string,
+  signal: AbortSignal,
+  readyTimeoutMs: number,
+  startupMs: () => number = () => 0,
+): Promise<StreamBackend> {
+  const useVfs = !isDirectPlayback();
+  const backendPort = await findFreePort(0);
+  const backendAddr = `127.0.0.1:${backendPort}`;
+  let rcdPort = backendPort;
+  if (useVfs) {
+    do {
+      rcdPort = await findFreePort(0);
+    } while (rcdPort === backendPort);
+  }
+  signal.throwIfAborted();
+  const rcdAddr = `127.0.0.1:${rcdPort}`;
+  const rcUser = "lumex";
+  const rcPass = crypto.randomBytes(24).toString("hex");
+  const rcAuthHeader = `Basic ${Buffer.from(`${rcUser}:${rcPass}`).toString("base64")}`;
+
+  streamErrors = new StreamErrors(denial => {
+    if (streamProc === proc) pausePlaybackOnMediaDenial(denial, useVfs ? "vfs" : "direct");
+  });
+  const backendErrors = streamErrors;
+  traceDrive(useVfs ? "rclone:vfs-start" : "rclone:rcd-start", backendAddr);
+  const requestTrace = isDriveRequestTraceEnabled()
+    ? createDriveRequestTrace(line => backendErrors.push(line))
+    : null;
+
+  const env = safeRcloneEnv({
+    RCLONE_RC_USER: rcUser,
+    RCLONE_RC_PASS: rcPass,
+    ...(requestTrace ? { RCLONE_LOG_SYSTEMD: "false" } : {}),
+    // rclone 1.70.3 ignores the newer option when supplied via the environment.
+    ...(useVfs ? { RCLONE_USER: rcUser, RCLONE_PASS: rcPass, RCLONE_VFS_HANDLE_CACHING: "0" } : {}),
+  });
+  if (useVfs) {
+    // Playback flags own these values. In particular rclone can reuse the
+    // environment's cache mode when the flag is set to its default, "off".
+    for (const key of Object.keys(env)) {
+      if (/^RCLONE_VFS_CACHE_(MODE|MAX_SIZE|MAX_AGE)$/i.test(key)) delete env[key];
+    }
+  }
+
+  const proc = spawn(
+    rcloneBin,
+    [
+      ...(useVfs
+        ? ["serve", "http", REMOTE, "--addr", backendAddr, "--rc", "--read-only",
+            "--dir-cache-time", "30m", "--poll-interval", "0",
+            ...buildVfsPlaybackArgs()]
+        : ["rcd", "--rc-serve", "--buffer-size", "16M"]),
+      "--use-json-log",
+      // Direct serving logs object-open failures at DEBUG before returning HTTP 404.
+      "--log-level", useVfs && !requestTrace ? "INFO" : "DEBUG",
+      ...(requestTrace ? ["--dump", "headers", "--dump-bodies=false", "--log-file", "",
+        "--syslog=false"] : []),
+      "--rc-addr",
+      rcdAddr,
+    ],
+    {
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+      env,
+    }
+  );
+  streamProc = proc;
+  tracePlayback(`rclone ${useVfs ? "serve http" : "rcd"} spawned after ${startupMs()}ms`);
+
+  proc.stderr?.setEncoding("utf8");
+  proc.stderr?.on("data", (chunk: string) => {
+    if (requestTrace) {
+      requestTrace.push(chunk);
+    } else {
+      backendErrors.push(chunk);
+      if (isDriveTraceEnabled()) {
+        diagnosticLog("app-rclone", chunk);
+      } else {
+        for (const line of chunk.split(/\r?\n/)) {
+          if (/"level":"(?:error|critical)"/i.test(line) || /\b(?:ERROR|CRITICAL)\s*:/.test(line)) {
+            diagnosticLog("app", `[rclone] ${line.slice(0, 512)}`);
+          }
+        }
+      }
+    }
+  });
+
+  const spawnState: { error: Error | null } = { error: null };
+  proc.once("error", (err) => {
+    spawnState.error = err;
+    diagnosticLog("app", `[playback] ${new Date().toISOString()} rclone stream error: ${err.message}`);
+  });
+  proc.once("exit", (code, exitSignal) => onBackendExit(proc, code, exitSignal));
+
+  const readyBy = performance.now() + readyTimeoutMs;
+  for (let i = 0; ; i += 1) {
+    if (spawnState.error) {
+      if (streamProc === proc) streamProc = null;
+      throw spawnState.error;
+    }
+    if (!isProcAlive(proc)) throw new Error("rclone rcd exited unexpectedly");
+    if (signal.aborted) {
+      terminateProc(proc);
+      signal.throwIfAborted();
+    }
+    if (await probeTcpConnect("127.0.0.1", backendPort, 200)) {
+      tracePlayback(`rclone backend accepting connections after ${startupMs()}ms (${i + 1} probes)`);
+      break;
+    }
+    if (performance.now() >= readyBy) {
+      terminateProc(proc);
+      throw new Error("Timed out starting local rclone stream server");
+    }
+    await sleep(100);
+  }
+  return { proc, port: backendPort, rcdAddr, authHeader: rcAuthHeader };
+}
+
 export async function ensureStreamServer(
   relPath = "",
   idleGraceSec = 60
@@ -736,6 +1045,14 @@ export async function ensureStreamServer(
   if (backoffError) return { ok: false, error: backoffError, port: 0, streamBase: "" };
   const requestedGraceMs = Math.max(1000, idleGraceSec * 1000);
   lastStreamActivityMs = Date.now();
+
+  // rclone is restarting behind the running proxy: keep its port rather than start a second one.
+  if (backendRecovery) {
+    tracePlayback("waiting for the rclone stream to restart");
+    await backendRecovery.done;
+    const error = playbackBackoffError();
+    if (error) return { ok: false, error, port: 0, streamBase: "" };
+  }
 
   if (isStreamServerRunning()) {
     tracePlayback("stream server already running");
@@ -784,150 +1101,19 @@ export async function ensureStreamServer(
 
       const startupStarted = performance.now();
       const startupMs = () => Math.round(performance.now() - startupStarted);
-      const useVfs = !isDirectPlayback();
-      const backendPort = await findFreePort(0);
-      const backendAddr = `127.0.0.1:${backendPort}`;
-      let rcdPort = backendPort;
-      if (useVfs) {
-        do {
-          rcdPort = await findFreePort(0);
-        } while (rcdPort === backendPort);
-      }
-      startup.signal.throwIfAborted();
-      const rcdAddr = `127.0.0.1:${rcdPort}`;
-      const rcUser = "lumex";
-      const rcPass = crypto.randomBytes(24).toString("hex");
-      const rcAuthHeader = `Basic ${Buffer.from(`${rcUser}:${rcPass}`).toString("base64")}`;
-
-      streamErrors = new StreamErrors(denial => {
-        if (streamProc === proc) pausePlaybackOnMediaDenial(denial, useVfs ? "vfs" : "direct");
-      });
-      const backendErrors = streamErrors;
-      traceDrive(useVfs ? "rclone:vfs-start" : "rclone:rcd-start", backendAddr);
-      const requestTrace = isDriveRequestTraceEnabled()
-        ? createDriveRequestTrace(line => backendErrors.push(line))
-        : null;
-
-      const env = safeRcloneEnv({
-        RCLONE_RC_USER: rcUser,
-        RCLONE_RC_PASS: rcPass,
-        ...(requestTrace ? { RCLONE_LOG_SYSTEMD: "false" } : {}),
-        // rclone 1.70.3 ignores the newer option when supplied via the environment.
-        ...(useVfs ? { RCLONE_USER: rcUser, RCLONE_PASS: rcPass, RCLONE_VFS_HANDLE_CACHING: "0" } : {}),
-      });
-      if (useVfs) {
-        // Playback flags own these values. In particular rclone can reuse the
-        // environment's cache mode when the flag is set to its default, "off".
-        for (const key of Object.keys(env)) {
-          if (/^RCLONE_VFS_CACHE_(MODE|MAX_SIZE|MAX_AGE)$/i.test(key)) delete env[key];
-        }
-      }
-
-      const proc = spawn(
-        rcloneBin,
-        [
-          ...(useVfs
-            ? ["serve", "http", REMOTE, "--addr", backendAddr, "--rc", "--read-only",
-                "--dir-cache-time", "30m", "--poll-interval", "0",
-                ...buildVfsPlaybackArgs()]
-            : ["rcd", "--rc-serve", "--buffer-size", "16M"]),
-          "--use-json-log",
-          // Direct serving logs object-open failures at DEBUG before returning HTTP 404.
-          "--log-level", useVfs && !requestTrace ? "INFO" : "DEBUG",
-          ...(requestTrace ? ["--dump", "headers", "--dump-bodies=false", "--log-file", "",
-            "--syslog=false"] : []),
-          "--rc-addr",
-          rcdAddr,
-        ],
-        {
-          stdio: ["ignore", "ignore", "pipe"],
-          windowsHide: true,
-          env,
-        }
-      );
-      streamProc = proc;
-      tracePlayback(`rclone ${useVfs ? "serve http" : "rcd"} spawned after ${startupMs()}ms`);
-
-      proc.stderr?.setEncoding("utf8");
-      proc.stderr?.on("data", (chunk: string) => {
-        if (requestTrace) {
-          requestTrace.push(chunk);
-        } else {
-          backendErrors.push(chunk);
-          if (isDriveTraceEnabled()) {
-            diagnosticLog("app-rclone", chunk);
-          } else {
-            for (const line of chunk.split(/\r?\n/)) {
-              if (/"level":"(?:error|critical)"/i.test(line) || /\b(?:ERROR|CRITICAL)\s*:/.test(line)) {
-                diagnosticLog("app", `[rclone] ${line.slice(0, 512)}`);
-              }
-            }
-          }
-        }
-      });
-
-      const spawnState: { error: Error | null } = { error: null };
-      proc.once("error", (err) => {
-        spawnState.error = err;
-        diagnosticLog("app", `[playback] ${new Date().toISOString()} rclone stream error: ${err.message}`);
-      });
-      proc.once("exit", (code, signal) => {
-        if (streamProc === proc) {
-          diagnosticLog("app", `[playback] ${new Date().toISOString()} rclone stream exited unexpectedly code=${code ?? "null"} signal=${signal ?? "null"}`);
-          const proxy = streamProxyServer;
-          streamProc = null;
-          streamProxyServer = null;
-          streamPid = null;
-          streamBackendPort = 0;
-          streamRcdAddr = null;
-          streamRcdAuthHeader = null;
-          streamDirty = false;
-          clearPlaybackTargets();
-          if (proxy) {
-            try {
-              proxy.close();
-            } catch {
-              // Ignore
-            }
-          }
-        }
-      });
-
-      let ready = false;
-      for (let i = 0; i < 100; i += 1) {
-        if (spawnState.error) {
-          return {
-            ok: false,
-            error: spawnState.error.message,
-            port: 0,
-            streamBase: "",
-          };
-        }
-        if (!isProcAlive(proc)) {
-          return {
-            ok: false,
-            error: "rclone rcd exited unexpectedly",
-            port: 0,
-            streamBase: "",
-          };
-        }
-        if (await probeTcpConnect("127.0.0.1", backendPort, 200)) {
-          tracePlayback(`rclone backend accepting connections after ${startupMs()}ms (${i + 1} probes)`);
-          ready = true;
-          break;
-        }
-        await sleep(100);
-      }
-
-      if (!ready) {
-        terminateProc(proc);
+      let backend: StreamBackend;
+      try {
+        backend = await launchBackend(rcloneBin, startup.signal, 30_000, startupMs);
+      } catch (err) {
+        if (startup.signal.aborted) throw err;
         return {
           ok: false,
-          error: "Timed out starting local rclone stream server",
+          error: err instanceof Error ? err.message : String(err),
           port: 0,
           streamBase: "",
         };
       }
+      const proc = backend.proc;
 
       startup.signal.throwIfAborted();
       let proxyInfo: { server: http.Server; port: number };
@@ -951,13 +1137,7 @@ export async function ensureStreamServer(
       tracePlayback(`playback proxy listening after ${startupMs()}ms`);
       streamServerStartedListener?.(streamPort);
       streamProxyServer = proxyInfo.server;
-      streamProc = proc;
-      streamPid = proc.pid ?? null;
-      streamBackendPort = backendPort;
-      streamRcdAddr = rcdAddr;
-      streamRcdAuthHeader = rcAuthHeader;
-      streamDirty = false;
-      lastStreamActivityMs = Date.now();
+      installBackend(backend);
       streamIdleGraceMs = requestedGraceMs;
 
       const url = relPath ? registerPlaybackTarget(relPath) ?? undefined : undefined;
@@ -1022,6 +1202,7 @@ export function startStreamIdleWatchdog(
   hasActiveProbesFn?: () => boolean
 ): void {
   stopStreamIdleWatchdog();
+  activePlayersChecker = hasActivePlayersFn;
   idleWatchdogTimer = setInterval(() => {
     if (idleWatchdogTicking || !isStreamServerRunning()) return;
     idleWatchdogTicking = true;

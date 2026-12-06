@@ -1,6 +1,7 @@
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { matroskaAppendedCues, matroskaCuesOffset, matroskaIndexLayout, patchMatroskaIndex } from "./matroska";
 import { tracePlayback } from "./playback-trace";
+import { pipeResumable, validRange } from "./playback-resume";
 
 // mpv opens a movie as three cloud range requests in a row: the start of the file, the Matroska
 // Cues (seek index) near the end, then back near the start. Each costs about a second on Drive.
@@ -27,43 +28,10 @@ interface HeldStream {
   timer?: NodeJS.Timeout;
 }
 
-/** Returns the total size when the response is the requested 206 range, otherwise undefined. */
-function validRange(response: IncomingMessage, start: number, size: number | undefined): number | undefined {
-  const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(response.headers["content-range"] ?? ""));
-  if (response.statusCode !== 206 || !match) return undefined;
-  const total = Number(match[3]);
-  const encoding = response.headers["content-encoding"];
-  if (Number(match[1]) !== start || !Number.isSafeInteger(total) || Number(match[2]) >= total ||
-      (size !== undefined && total !== size) || (encoding && encoding !== "identity")) return undefined;
-  return total;
-}
-
 function destroyHeld(held: HeldStream | undefined): void {
   if (!held) return;
   clearTimeout(held.timer);
   void held.response.then((response) => response?.destroy(), () => {});
-}
-
-/** Forwards an upstream body to the player, dropping `skip` bytes first. */
-function forward(response: IncomingMessage, res: ServerResponse, leftover: Buffer, skip: number): void {
-  const write = (chunk: Buffer) => {
-    if (skip) {
-      if (chunk.length <= skip) { skip -= chunk.length; return; }
-      chunk = chunk.subarray(skip);
-      skip = 0;
-    }
-    if (!res.write(chunk)) {
-      response.pause();
-      res.once("drain", () => response.resume());
-    }
-  };
-  res.once("close", () => { if (!res.writableFinished) response.destroy(); });
-  response.once("aborted", () => res.destroy());
-  response.once("error", () => res.destroy());
-  response.once("end", () => res.end());
-  if (leftover.length) write(leftover);
-  response.on("data", write);
-  response.resume();
 }
 
 /** In-memory start of one playback target, plus held range streams near where the player reads next. */
@@ -134,6 +102,30 @@ export class PlaybackRangeCache {
     });
   }
 
+  /** A held stream that dies (for example, rclone exited) is dropped, so the player's request opens a fresh one. */
+  private dropOnClose(held: HeldStream, response: IncomingMessage): void {
+    response.once("close", () => {
+      if (this.continuation !== held && this.cues !== held) return;
+      if (this.continuation === held) this.continuation = undefined;
+      if (this.cues === held) this.cues = undefined;
+      clearTimeout(held.timer);
+    });
+  }
+
+  /** Sends `position`..`end` of the file from `response`, reopening upstream if the connection drops. */
+  private pipe(res: ServerResponse, response: IncomingMessage, leftover: Buffer, skip: number,
+    position: number, end: number): void {
+    const size = this.size!;
+    pipeResumable({
+      res, response, leftover, skip, position, end, total: size,
+      reopen: (from) => this.disposed
+        ? Promise.reject(new Error("The playback target changed"))
+        : this.open(from, end === size - 1 ? undefined : end),
+      onReconnect: (from, attempt, reason) =>
+        tracePlayback(`stream cache: reconnecting at byte ${from} (attempt ${attempt}): ${reason}`),
+    });
+  }
+
   private hold(position: number, kind: string): HeldStream {
     const held: HeldStream = {
       position,
@@ -144,6 +136,7 @@ export class PlaybackRangeCache {
           response.destroy();
           return null;
         }
+        this.dropOnClose(held, response);
         return response;
       }, () => null),
     };
@@ -207,6 +200,7 @@ export class PlaybackRangeCache {
             response: Promise.resolve(response),
           };
           const held = this.continuation;
+          this.dropOnClose(held, response);
           held.timer = setTimeout(() => {
             if (this.continuation === held) this.continuation = undefined;
             destroyHeld(held);
@@ -340,7 +334,7 @@ export class PlaybackRangeCache {
       if (response && !res.destroyed) {
         const skip = start - held.position;
         tracePlayback(`stream cache: reused the held range at byte ${held.position} for bytes=${start}-`);
-        forward(response, res, held.leftover, skip);
+        this.pipe(res, response, held.leftover, skip, start, end);
         return;
       }
       response?.destroy();
@@ -351,7 +345,7 @@ export class PlaybackRangeCache {
       res.destroy();
       return;
     }
-    forward(response, res, Buffer.alloc(0), 0);
+    this.pipe(res, response, Buffer.alloc(0), 0, start, end);
   }
 
   /**
@@ -420,7 +414,7 @@ export class PlaybackRangeCache {
       }
       this.writeHeaders(res, start, this.size - 1);
       tracePlayback(`stream cache: reused the held range at byte ${held.position} for bytes=${start}-`);
-      forward(response, res, held.leftover, start - held.position);
+      this.pipe(res, response, held.leftover, start - held.position, start, this.size - 1);
       return true;
     }
     return false;

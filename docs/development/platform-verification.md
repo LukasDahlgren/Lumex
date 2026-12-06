@@ -25,7 +25,7 @@ LUMEX_REQUIRE_NATIVE_REMUX=1 node --test --test-name-pattern="Native ingest and 
 
 On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLEAN = "1"` / `$env:LUMEX_REQUIRE_NATIVE_REMUX = "1"`. AppContainer tests that launch `mpv.exe`, `LumexPlayerPrototype.exe`, or `hevc_nvenc` (`tests/gpu-encode.cjs`) must run from a normal interactive desktop (`WinSta0\Default`).
 
-## Recent verification (2026-12-05 – 2026-12-06)
+## Recent verification (2026-12-05 – 2026-12-07)
 
 ### Cloud Storage page (2026-12-06)
 
@@ -186,6 +186,12 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 - **Windows (this machine):** `node --test tests/matroska-index.cjs` checks that the appended Cues match FFmpeg's own seekable-file Cues and that the proxy patches the header. Through the real range cache with the bundled mpv 0.42 (`--start=540` on a 10-minute 160 MB clip), the patched file read 20 MiB, the same as an FFmpeg seekable file. The unindexed file read 154 MiB. Not yet checked: a real Drive upload and resume, and DLNA (which reads files without this proxy).
 - **macOS check:** upload a short local clip with Clean, then play it from Drive in the native Mac player and resume or seek to 90%. The trace should show `stream cache: pointed the header at the Cues appended by the streaming upload`, and the seek should open one range near the target, not read through the file.
 
+### rclone restart during playback (2026-12-07)
+
+- **Change:** `app/src/main/rclone.ts`, `playback-resume.ts` and `playback-range-cache.ts`. If rclone exits while a movie plays, the loopback proxy stays on the same port and keeps its playback URLs. A new rclone starts behind it, with up to 4 attempts in 10 s and at most 3 restarts per 10 minutes. Requests made during the outage wait for the new rclone. A response cut off mid-body reopens at its next byte, up to 4 tries with backoff, so mpv sees a pause rather than an early end of file. This also covers a dropped connection while rclone keeps running. When the budget runs out, the player gets the "lost its connection" message through the playback error listener. A deliberate stop, quit, or provider-denial backoff never restarts rclone.
+- **Windows (this machine):** fixtures only. `npm run test:stream` covers four cases: a fake backend exiting mid-range on the plain proxy path, the same while the in-memory range cache serves the remainder, a backend that cannot restart (error message, 1 + 4 spawns), and a dropped connection with rclone still running. Not yet checked: killing a real `rclone serve http` under the Windows player, which reads through the media broker.
+- **macOS check:** run `npm run dev` with the small Drive fixture, start playback in the native Mac player, then end only that dev instance's `rclone serve http` child (`kill <pid>`). Playback should pause briefly and continue. The diagnostics log should show `rclone stream restarted after …ms`.
+
 ### Standard seek index for streamed uploads (2026-12-06)
 
 - **Change:** `app/src/main/matroska-index.ts` (`reserveMatroskaIndex`) and `remux.ts` (`reservedCuesOffset`). A lossless streamed remux with a known source size now points the header's SeekHead at a reserved Cues position before any byte is uploaded, then fills up to it with a Void and writes the Cues there, so the uploaded MKV is standard. Deep Clean, unknown-size URLs and overruns keep the appended Cues. The Segment size stays unknown. Lab notes: the remux output is byte-deterministic apart from random UIDs; FFmpeg and mpv ignored the old appended Cues.
@@ -224,3 +230,4 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 | Ambient base glow | macOS | Over vibrancy, confirm the glow stays subtle behind the sidebar labels and follows backdrop rotation on the movie page. |
 | Cloud Storage page | macOS | Open it from the header stats with the sidebar docked and collapsed; confirm the title clears the traffic lights, Back/Escape step out, and Move to Trash on one small test file reaches Drive's Trash. |
 | Mouse Back & touchpad swipe through sidebar views | Windows & macOS | With a physical mouse Back button and a two-finger touchpad swipe right (plus macOS three-finger), confirm each press or swipe steps back exactly one view and ends at Home. |
+| rclone restart during playback | Windows & macOS | During a Drive play, end only the dev instance's `rclone serve http` child. Confirm playback resumes within a few seconds and the diagnostics log shows `rclone stream restarted`. |
