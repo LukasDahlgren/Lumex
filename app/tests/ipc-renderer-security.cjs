@@ -318,11 +318,14 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
   }
   assert.equal((await handlers.get("lumex:copyUrl")(trusted, { url: "javascript:alert(1)" })).ok, false);
   assert.equal((await handlers.get("lumex:copyUrl")(trusted, { url: "https://example.com/a.mkv", cookie: 123 })).ok, false);
+  assert.equal((await handlers.get("lumex:copyUrl")(trusted, { url: "https://example.com/a.mkv", folderId: "missing-folder" })).ok, false);
+  assert.equal((await handlers.get("lumex:copyUrl")(trusted, { url: "https://example.com/a.mkv", folderId: 123 })).ok, false);
 
   // uploadFiles & addLocalMovies & showInFolder reject non-string and NUL bytes
   assert.equal((await handlers.get("lumex:uploadFiles")(trusted, { paths: ["valid.mkv", "bad\0.mkv"] })).ok, false);
   assert.equal((await handlers.get("lumex:uploadFiles")(trusted, { paths: [123] })).ok, false);
   assert.equal((await handlers.get("lumex:uploadFiles")(trusted, { paths: ["valid.mkv"], dest: "../escape" })).ok, false);
+  assert.equal((await handlers.get("lumex:uploadFiles")(trusted, { paths: ["valid.mkv"], folderId: "missing-folder" })).ok, false);
   assert.equal((await handlers.get("lumex:addLocalMovies")(trusted, { paths: ["bad\0.mkv"] })).ok, false);
   assert.equal((await handlers.get("lumex:addLocalMovies")(trusted, { paths: [{}] })).ok, false);
   assert.equal((await handlers.get("lumex:showInFolder")(trusted, "bad\0path")).ok, false);
@@ -355,6 +358,7 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
     dest: "4K/Sci-Fi",
     cookie: "sid=abc",
     deepClean: false,
+    folderId: "",
   });
 
   const deepCopy = await handlers.get("lumex:copyUrl")(trusted, {
