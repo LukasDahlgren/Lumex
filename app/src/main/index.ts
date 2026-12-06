@@ -590,7 +590,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
     show: false,
-    backgroundColor: "#000000",
+    backgroundColor: isMac || isWin ? "#00000000" : "#000000",
     title: "Lumex",
     icon: iconPath ?? undefined,
     autoHideMenuBar: !isMac,
@@ -598,10 +598,13 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
       ? {
           titleBarStyle: "hiddenInset" as const,
           trafficLightPosition: { x: 16, y: 19 },
+          vibrancy: "under-window" as const,
+          visualEffectState: "followWindow" as const,
         }
       : isWin
         ? {
             titleBarStyle: "hidden" as const,
+            backgroundMaterial: "acrylic" as const,
             titleBarOverlay: {
               color: "#00000000",
               symbolColor: "#a8a8a8",

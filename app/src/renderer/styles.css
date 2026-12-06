@@ -27,7 +27,7 @@
   --base: #000000;
   /* The pane card is lighter than the base so it reads as raised above it. */
   --pane-bg: var(--surface);
-  --pane-inset: 8px;
+  --pane-inset: 10px;
   --pane-radius: 12px;
   --pane-top: var(--pane-inset);
   --pane-height: calc(100vh - var(--pane-top) - var(--pane-inset));
@@ -39,8 +39,20 @@
 
 html {
   color-scheme: dark;
-  background: var(--base);
+  background: transparent;
   overflow: hidden;
+}
+
+body.platform-darwin,
+body.platform-win32 {
+  --base: rgba(0, 0, 0, 0.6);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  body.platform-darwin,
+  body.platform-win32 {
+    --base: #000000;
+  }
 }
 
 body {
@@ -145,26 +157,8 @@ body.platform-win32 .window-titlebar {
   transition: left var(--sidebar-duration) var(--sidebar-ease);
 }
 
-/* Titlebar fades sit on the pane card, not the base-layer gap above it. */
-.window-titlebar::before {
-  position: absolute;
-  top: var(--pane-inset);
-  left: var(--titlebar-pane-left, 0px);
-  right: var(--pane-inset);
-  border-radius: var(--pane-radius) var(--pane-radius) 0 0;
-  pointer-events: none;
-}
-
-body.sidebar-collapsed .window-titlebar { --titlebar-pane-left: var(--pane-inset); }
-
 body.platform-darwin .window-titlebar {
   height: 20px;
-}
-
-body.platform-darwin .window-titlebar::before {
-  content: "";
-  height: 20px;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.92) 55%, transparent);
 }
 
 body.platform-darwin .container { padding-top: 16px; }
@@ -559,7 +553,19 @@ body.sidebar-collapsed.sidebar-open .sidebar {
     visibility 0s;
 }
 
-body.sidebar-collapsed .sidebar { background: var(--surface); }
+body.sidebar-collapsed .sidebar {
+  background: rgba(14, 14, 14, 0.84);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  body.sidebar-collapsed .sidebar {
+    background: var(--surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
 body.sidebar-collapsed .main-pane { margin-left: var(--pane-inset); }
 body.sidebar-collapsed .window-titlebar { left: 0; }
 
