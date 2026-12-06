@@ -706,7 +706,7 @@ private:
             : std::min(0.8f, dipW / 520.0f);
         const int inset = isp(16);
 
-        // One floating control bar: scrubber on top, then volume | transport | track tools.
+        // The control area (no visible surface): scrubber on top, then volume | transport | track tools.
         const int barMaxW = isp(1080);
         const int barW = std::min(width - inset * 2, barMaxW);
         const int barH = isp(96);
@@ -1128,22 +1128,26 @@ private:
         using namespace Gdiplus;
         ensureFonts();
 
-        // Legibility scrims. Their edges ease to zero so no line shows across the picture.
-        const float bottomH = std::min<float>(static_cast<float>(height), sp(250.0f));
-        glass::paintScrim(g, RectF(0, height - bottomH, static_cast<float>(width), bottomH), 0.66f, true);
+        // No control surface: the controls sit straight on a deep bottom scrim whose
+        // edge eases to zero so no line shows across the picture.
+        const float bottomH = std::min<float>(static_cast<float>(height), sp(320.0f));
+        glass::paintScrim(g, RectF(0, height - bottomH, static_cast<float>(width), bottomH), 0.84f, true);
+        // Text gets a soft drop shadow so it stays legible over bright frames.
+        const SolidBrush textShadow(Color(glass::alphaByte(0.55f), 0, 0, 0));
+        const auto shadowedText = [&](const std::wstring& text, Font* font, RectF box, const StringFormat* fmt, const Brush* brush) {
+            RectF shadowBox = box;
+            shadowBox.Offset(0.0f, dp(1.0f));
+            g.DrawString(text.c_str(), -1, font, shadowBox, fmt, &textShadow);
+            g.DrawString(text.c_str(), -1, font, box, fmt, brush);
+        };
         if (fullscreen) {
             const SolidBrush titleBrush(ink(1.0f));
             StringFormat leftFmt;
             leftFmt.SetFormatFlags(StringFormatFlagsNoWrap);
             leftFmt.SetTrimming(StringTrimmingEllipsisCharacter);
             leftFmt.SetLineAlignment(StringAlignmentCenter);
-            g.DrawString(title.c_str(), -1, fonts.title.get(), glass::toRectF(titleRect), &leftFmt, &titleBrush);
+            shadowedText(title, fonts.title.get(), glass::toRectF(titleRect), &leftFmt, &titleBrush);
         }
-
-        // The control bar.
-        glass::GlassStyle barStyle;
-        barStyle.fill = 0.72f;
-        glass::paintGlass(g, glass::toRectF(barRect), sp(14.0f), dpiScale(), barStyle);
 
         // Row 1: elapsed, scrubber, remaining.
         {
@@ -1157,14 +1161,14 @@ private:
             rightFmt.SetLineAlignment(StringAlignmentCenter);
             const std::wstring elapsed = loaded ? formatClock(position) : L"0:00";
             const std::wstring remaining = (loaded && duration > 0) ? formatClock(std::max(0.0, duration - position), true) : L"--:--";
-            g.DrawString(elapsed.c_str(), -1, fonts.time.get(), glass::toRectF(elapsedRect), &leftFmt, &timeBrush);
-            g.DrawString(remaining.c_str(), -1, fonts.time.get(), glass::toRectF(remainingRect), &rightFmt, &timeBrush);
+            shadowedText(elapsed, fonts.time.get(), glass::toRectF(elapsedRect), &leftFmt, &timeBrush);
+            shadowedText(remaining, fonts.time.get(), glass::toRectF(remainingRect), &rightFmt, &timeBrush);
             const double seekFrac = (loaded && duration > 0) ? (position / duration) : 0.0;
             drawSlider(g, seekSliderRect, seekFrac, iSeek, 1.0f, true);
         }
 
         // Row 2: volume | transport | track tools.
-        drawButtonPlate(g, muteRect, iMute, false);
+        drawButtonPlate(g, muteRect, iMute, true);
         drawSpeakerIcon(g, muteRect, ctl[iMute].press.v);
         const double volFrac = muted ? 0.0 : (1.0 - std::sqrt(1.0 - std::clamp(volume / 100.0, 0.0, 1.0)));
         drawSlider(g, volSliderRect, volFrac, iVol, 1.0f, false);
@@ -1183,16 +1187,16 @@ private:
         drawButtonPlate(g, forwardRect, iFwd, true);
         drawSkipIcon(g, forwardRect, true, ctl[iFwd].press.v);
 
-        drawButtonPlate(g, audioBtnRect, iAudio, false);
+        drawButtonPlate(g, audioBtnRect, iAudio, true);
         drawAudioIcon(g, audioBtnRect, ctl[iAudio].press.v);
         drawActiveDot(g, audioBtnRect, iAudio);
-        drawButtonPlate(g, subBtnRect, iSub, false);
+        drawButtonPlate(g, subBtnRect, iSub, true);
         drawSubtitlesIcon(g, subBtnRect, ctl[iSub].press.v);
         drawActiveDot(g, subBtnRect, iSub);
-        drawButtonPlate(g, infoBtnRect, iInfo, false);
+        drawButtonPlate(g, infoBtnRect, iInfo, true);
         drawInfoIcon(g, infoBtnRect, ctl[iInfo].press.v);
         drawActiveDot(g, infoBtnRect, iInfo);
-        drawButtonPlate(g, fsBtnRect, iFull, false);
+        drawButtonPlate(g, fsBtnRect, iFull, true);
         drawFullscreenIcon(g, fsBtnRect, ctl[iFull].press.v);
 
         // Scrub-time bubble above the pointer while hovering or dragging the timeline.
