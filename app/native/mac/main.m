@@ -1443,7 +1443,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.hasDuration = NO;
         self.position = start;
         self.duration = 0;
-        NSString *startStr = [NSString stringWithFormat:@"%g", start];
+        // "none" reads from the beginning; an explicit 0 makes mpv seek right after file-loaded.
+        NSString *startStr = start > 0 ? [NSString stringWithFormat:@"%g", start] : @"none";
         setStringPropertyAsync(self.mpv, "options/start", startStr.UTF8String);
         setStringPropertyAsync(self.mpv, "options/force-media-title", title.UTF8String);
         NSString *audioLanguage = [params[@"audioLanguage"] isKindOfClass:NSString.class] ? params[@"audioLanguage"] : nil;

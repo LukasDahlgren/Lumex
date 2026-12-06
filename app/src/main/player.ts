@@ -69,6 +69,11 @@ let windowHandlers: {
 } = {};
 let activeLaunches = 0;
 
+/** "none" leaves mpv reading from the beginning; an explicit 0 makes it seek right after file-loaded. */
+function mpvStartOption(start: number): string {
+  return start > 0 ? String(start) : "none";
+}
+
 /** Pre-spawn an idle sandboxed macOS player scoped to the loopback stream port. */
 export function prewarmNativePlayer(port: number): void {
   if (!usesNativeMacPlayer() || !Number.isInteger(port) || port <= 0) return;
@@ -84,6 +89,7 @@ export function prewarmNativePlayer(port: number): void {
     const assetRoot = path.resolve(__dirname, "../../assets");
     const player = createPlayer(mpvBin, [], true, url, assetRoot, "", { url, title: "Lumex", start: 0, prewarm: true });
     prewarmedPlayer = player;
+    tracePlayback(`macOS player helper prewarm started for port ${port}`);
     player.proc.once("exit", () => {
       if (prewarmedPlayer === player) prewarmedPlayer = null;
       player.dispose();
@@ -468,7 +474,7 @@ function buildPlayerLaunch({ mpvBin, native, windows, windowsNative, supportsIpc
     "--demuxer-max-bytes=512MiB", "--demuxer-max-back-bytes=192MiB", "--demuxer-donate-buffer=no",
   ];
   const args = supportsIpc
-    ? [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, "--idle=yes", ...(windowsNative ? [] : ["--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%"]), ...controlsArgs, ...titleArgs, ...hiddenArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
+    ? [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, "--idle=yes", ...(windowsNative ? [] : ["--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%"]), ...controlsArgs, ...titleArgs, ...hiddenArgs, ...(start > 0 ? [`--start=${start}`] : []), "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
     : [`--mpv-alang=${audioLanguage}`, "--mpv-aid=auto", url];
   return {
     args,
@@ -554,7 +560,11 @@ export function launchPlayer(...args: Parameters<typeof launchPlayerInternal>): 
   launchQueue = result.catch(() => {});
   return result;
 }
-async function launchPlayerInternal(url: string, relPath?: string, title?: string, onLoaded?: () => void, startOverride?: number, audioLanguage = "en"): Promise<LaunchPlayerResult> {
+/**
+ * `sourceCheck` is a header check still in flight for `url`. The macOS helper starts while it runs,
+ * but no player receives the URL until it passes.
+ */
+async function launchPlayerInternal(url: string, relPath?: string, title?: string, onLoaded?: () => void, startOverride?: number, audioLanguage = "en", sourceCheck?: Promise<void>): Promise<LaunchPlayerResult> {
   const native = usesNativeMacPlayer();
   const windows = usesWindowsPlayerSandbox();
   const windowsNative = windows ? nativeWindowsPlayer() : null;
@@ -580,6 +590,14 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
     const supportsIpc = windows || !path.basename(mpvBin).toLowerCase().includes("iina");
     const nextScope = resolveSandboxScope(url);
     const networkPlayback = /^https?:\/\//i.test(url);
+    if (sourceCheck) {
+      // A movie that is already open is reused instead.
+      if (native && nextScope.kind === "loopback" && nextScope.port && ![...activePlayers].some(isAlive)) {
+        prewarmNativePlayer(nextScope.port);
+      }
+      await sourceCheck;
+      tracePlayback(`remote header check passed after ${Math.round(performance.now() - started)}ms`);
+    }
     if (native && prewarmedPlayer && isAlive(prewarmedPlayer) && prewarmedPlayer.bin === mpvBin &&
         canReuseSandboxScope(prewarmedPlayer.sandboxScope, nextScope) &&
         prewarmedPlayer.proc instanceof NativePlayerSession) {
@@ -605,7 +623,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         await prestarted.windows!.ready;
         tracePlayback(`hidden windows player ready after ${Math.round(performance.now() - started)}ms`);
         await trackPlayback(prestarted, relPath, title, start, started, "prestarted", notifyLoaded, networkPlayback);
-        await sendPlayerCommand(prestarted, ["set_property", "options/start", String(start)]);
+        await sendPlayerCommand(prestarted, ["set_property", "options/start", mpvStartOption(start)]);
         await sendPlayerCommand(prestarted, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(prestarted, ["set_property", "options/alang", audioLanguage]);
         // A background player may have started before the volume last changed.
@@ -637,7 +655,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         current.windows?.broker.releaseSource();
         await sendPlayerCommand(current, ["stop"]);
         await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback);
-        await sendPlayerCommand(current, ["set_property", "options/start", String(start)]);
+        await sendPlayerCommand(current, ["set_property", "options/start", mpvStartOption(start)]);
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(current, ["set_property", "options/alang", audioLanguage]);
         await sendPlayerCommand(current, ["set_property", "options/aid", "auto"]);

@@ -61,6 +61,7 @@ export function setUnindexedPlaybackListener(listener: (relPath: string) => void
   unindexedPlaybackListener = listener;
 }
 let streamServerStartedListener: ((port: number) => void) | null = null;
+/** Called with the playback proxy port each time the stream server starts, before rclone is ready. */
 export function setStreamServerStartedListener(listener: (port: number) => void): void {
   streamServerStartedListener = listener;
 }
@@ -680,31 +681,62 @@ export function getStreamPid(): number | null {
 }
 
 export function isStreamServerRunning(): boolean {
-  return isProcAlive(streamProc) && streamProxyServer !== null && streamProxyServer.listening;
+  return isProcAlive(streamProc) && streamBackendPort > 0 && streamProxyServer !== null && streamProxyServer.listening;
 }
 
+/**
+ * The playback proxy stays on one loopback port for the app's lifetime, even while rclone is
+ * stopped, so the macOS player helper (whose sandbox allows only that port) can start before rclone.
+ * It answers 503 while no backend runs. Idle, it is only a listening socket.
+ */
+async function ensurePlaybackProxy(): Promise<number> {
+  if (streamProxyServer?.listening) return streamPort;
+  const { server, port } = await startPlaybackProxyServer(streamPort);
+  if (streamProxyServer?.listening) {
+    server.close();
+    return streamPort;
+  }
+  server.once("close", () => { if (streamProxyServer === server) streamProxyServer = null; });
+  streamProxyServer = server;
+  streamPort = port;
+  return port;
+}
+
+/** Ends every proxied request; the proxy itself keeps listening. */
+function dropProxyConnections(): void {
+  try {
+    streamProxyServer?.closeAllConnections();
+  } catch {
+    // Ignore
+  }
+}
+
+/** Stops rclone. The playback proxy keeps its port; `closePlaybackProxy` releases it at quit. */
 export function stopStreamServer(): void {
   streamStartup?.abort();
   const proc = streamProc;
-  const proxy = streamProxyServer;
   streamProc = null;
-  streamProxyServer = null;
   streamPid = null;
   streamBackendPort = 0;
   streamRcdAddr = null;
   streamRcdAuthHeader = null;
   streamDirty = false;
   clearPlaybackTargets();
-  if (proxy) {
-    try {
-      proxy.close();
-      proxy.closeAllConnections();
-    } catch {
-      // Ignore
-    }
-  }
+  dropProxyConnections();
   if (proc) {
     terminateProc(proc);
+  }
+}
+
+export function closePlaybackProxy(): void {
+  const proxy = streamProxyServer;
+  streamProxyServer = null;
+  if (!proxy) return;
+  try {
+    proxy.close();
+    proxy.closeAllConnections();
+  } catch {
+    // Ignore
   }
 }
 
@@ -784,6 +816,15 @@ export async function ensureStreamServer(
 
       const startupStarted = performance.now();
       const startupMs = () => Math.round(performance.now() - startupStarted);
+      let proxyPort: number;
+      try {
+        proxyPort = await ensurePlaybackProxy();
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err), port: 0, streamBase: "" };
+      }
+      tracePlayback(`playback proxy listening on its port after ${startupMs()}ms`);
+      // The macOS helper can start now, while rclone starts.
+      streamServerStartedListener?.(proxyPort);
       const useVfs = !isDirectPlayback();
       const backendPort = await findFreePort(0);
       const backendAddr = `127.0.0.1:${backendPort}`;
@@ -874,22 +915,14 @@ export async function ensureStreamServer(
       proc.once("exit", (code, signal) => {
         if (streamProc === proc) {
           diagnosticLog("app", `[playback] ${new Date().toISOString()} rclone stream exited unexpectedly code=${code ?? "null"} signal=${signal ?? "null"}`);
-          const proxy = streamProxyServer;
           streamProc = null;
-          streamProxyServer = null;
           streamPid = null;
           streamBackendPort = 0;
           streamRcdAddr = null;
           streamRcdAuthHeader = null;
           streamDirty = false;
           clearPlaybackTargets();
-          if (proxy) {
-            try {
-              proxy.close();
-            } catch {
-              // Ignore
-            }
-          }
+          dropProxyConnections();
         }
       });
 
@@ -930,27 +963,13 @@ export async function ensureStreamServer(
       }
 
       startup.signal.throwIfAborted();
-      let proxyInfo: { server: http.Server; port: number };
-      try {
-        proxyInfo = await startPlaybackProxyServer(streamPort);
-      } catch (err) {
+      if (!isProcAlive(proc)) throw new Error("rclone stream startup was interrupted");
+      if (!streamProxyServer?.listening || streamPort !== proxyPort) {
         terminateProc(proc);
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-          port: 0,
-          streamBase: "",
-        };
-      }
-      if (startup.signal.aborted || !isProcAlive(proc)) {
-        proxyInfo.server.close();
-        throw new Error("rclone stream startup was interrupted");
+        return { ok: false, error: "The local playback proxy stopped", port: 0, streamBase: "" };
       }
 
-      streamPort = proxyInfo.port;
-      tracePlayback(`playback proxy listening after ${startupMs()}ms`);
-      streamServerStartedListener?.(streamPort);
-      streamProxyServer = proxyInfo.server;
+      tracePlayback(`rclone backend ready behind playback proxy after ${startupMs()}ms`);
       streamProc = proc;
       streamPid = proc.pid ?? null;
       streamBackendPort = backendPort;

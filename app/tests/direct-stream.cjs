@@ -586,6 +586,7 @@ test("the playback proxy serves the file start from memory and prefetches the Ma
   const rclone = require(modulePath);
   t.after(() => {
     rclone.stopStreamServer();
+    rclone.closePlaybackProxy();
     delete require.cache[require.resolve(modulePath)];
     fs.rmSync(tmp, { recursive: true, force: true });
   });
@@ -656,4 +657,13 @@ test("the playback proxy serves the file start from memory and prefetches the Ma
   await get(fresh.url, "bytes=0-4095");
   await settle();
   assert.equal(opens[0], "bytes=0-", "a changed file refills the start");
+
+  // The proxy keeps its port while rclone is stopped, so the macOS helper can start before rclone.
+  rclone.stopStreamServer();
+  const idle = await fetch(fresh.url, { signal: AbortSignal.timeout(5_000) });
+  assert.equal(idle.status, 404, "the proxy still listens but serves no movie without rclone");
+  const restarted = await rclone.ensureStreamServer("Movie.mkv");
+  assert.equal(restarted.ok, true, restarted.error);
+  assert.equal(restarted.port, fresh.port);
+  await get(restarted.url, "bytes=0-4095");
 });
