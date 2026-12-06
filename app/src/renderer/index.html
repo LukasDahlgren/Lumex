@@ -72,10 +72,20 @@
           </button>
         </div>
       </div>
-      <button class="sidebar-item" id="settingsBtn" type="button" aria-haspopup="dialog">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-        <span class="sidebar-item-label">Settings</span>
-      </button>
+      <div class="sidebar-footer-row">
+        <button class="sidebar-item" id="settingsBtn" type="button" aria-haspopup="dialog">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span class="sidebar-item-label">Settings</span>
+        </button>
+        <div class="version-controls">
+          <button class="version-pill" id="versionBtn" type="button" title="Check for updates" hidden></button>
+          <button class="update-action" id="updateActionBtn" type="button" hidden>
+            <svg id="updateDownloadIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+            <svg id="updateRestartIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M3 12a9 9 0 1 1 2.6 6.4M3 5v7h7"/></svg>
+            <span id="updateProgress" aria-hidden="true" hidden></span>
+          </button>
+        </div>
+      </div>
     </div>
   </aside>
   <div class="sidebar-scrim" id="sidebarScrim" aria-hidden="true"></div>
@@ -92,15 +102,7 @@
     <div class="container view-grid">
       <header>
         <div class="header-status">
-          <div class="version-controls">
-            <button class="version-pill" id="versionBtn" type="button" title="Check for updates" hidden></button>
-            <button class="update-action" id="updateActionBtn" type="button" hidden>
-              <svg id="updateDownloadIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
-              <svg id="updateRestartIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M3 12a9 9 0 1 1 2.6 6.4M3 5v7h7"/></svg>
-              <span id="updateProgress" aria-hidden="true" hidden></span>
-            </button>
-          </div>
-          <div class="library-stats" id="statsBar">Loading library...</div>
+          <button class="library-stats" id="statsBar" type="button" title="Manage cloud storage">Loading library...</button>
           <div class="drive-activity" id="driveActivity" hidden
             title="Cloud media reads and uploads measured by Lumex">
             <button class="drive-activity-toggle" id="driveActivityToggle" type="button" aria-expanded="false" aria-controls="driveActivityDetails" aria-label="Show cloud activity" title="Show cloud activity">
@@ -214,6 +216,41 @@
     </div>
     <main id="moviePage" class="movie-page" aria-labelledby="moviePageTitle" hidden>
       <div id="moviePageContent"></div>
+    </main>
+    <main id="storagePage" class="storage-page" aria-labelledby="storagePageTitle" hidden>
+      <div class="storage-inner">
+        <div class="storage-head">
+          <div class="storage-head-text">
+            <h2 id="storagePageTitle">Cloud Storage</h2>
+            <p id="storageSubtitle">Every file Lumex keeps in your encrypted cloud folder.</p>
+          </div>
+          <button class="btn btn-ghost" id="storageRefreshBtn" type="button" title="List cloud storage again">
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+        <section class="storage-usage" id="storageUsage" aria-label="Storage usage"></section>
+        <div class="storage-kinds" id="storageKinds" role="group" aria-label="Show file types"></div>
+        <div class="storage-toolbar">
+          <nav class="storage-crumbs" id="storageCrumbs" aria-label="Folder path"></nav>
+          <div class="storage-toolbar-right">
+            <div class="storage-mode" role="group" aria-label="View">
+              <button type="button" data-storage-mode="folders" aria-pressed="true">Folders</button>
+              <button type="button" data-storage-mode="files" aria-pressed="false">All files</button>
+            </div>
+            <input id="storageFilter" class="storage-filter" type="search" placeholder="Filter by name" aria-label="Filter files by name" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
+        <div class="storage-selection" id="storageSelection" hidden>
+          <span id="storageSelectionText"></span>
+          <div class="storage-selection-actions">
+            <button class="btn" id="storageClearSelectionBtn" type="button">Clear</button>
+            <button class="btn btn-danger" id="storageDeleteSelectedBtn" type="button">Delete…</button>
+          </div>
+        </div>
+        <div class="storage-list" id="storageList"></div>
+        <span class="sr-only" id="storageStatus" role="status" aria-live="polite"></span>
+      </div>
     </main>
   </div>
 </div>
@@ -495,6 +532,22 @@
     <div><dt><kbd>Esc</kbd></dt><dd>Close or clear</dd></div>
     <div><dt><kbd>?</kbd></dt><dd>Show this list</dd></div>
   </dl>
+</dialog>
+
+<dialog class="folder-dialog storage-delete-dialog" id="storageDeleteDialog" aria-labelledby="storageDeleteHeading" aria-describedby="storageDeleteHint">
+  <form id="storageDeleteForm">
+    <div class="modal-head"><h3 id="storageDeleteHeading">Delete from cloud storage?</h3><button class="btn" type="button" data-close-storage-delete aria-label="Close">Close</button></div>
+    <div class="modal-body">
+      <ul class="storage-delete-items" id="storageDeleteItems"></ul>
+      <p class="folder-hint" id="storageDeleteHint"></p>
+      <label class="confirm-check">
+        <input id="storageDeletePermanentCheck" type="checkbox" />
+        <span>Permanently delete (skip Trash and free the space immediately)</span>
+      </label>
+      <p class="folder-error" id="storageDeleteError" role="alert"></p>
+    </div>
+    <div class="modal-foot"><button class="btn" id="storageDeleteCancelBtn" type="button" data-close-storage-delete>Cancel</button><button class="btn btn-danger" id="storageDeleteConfirmBtn" type="submit">Move to Trash</button></div>
+  </form>
 </dialog>
 
 <dialog class="folder-dialog" id="folderEditor" aria-labelledby="folderEditorHeading" aria-describedby="folderEditorHint">

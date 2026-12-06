@@ -98,6 +98,9 @@ const api: LumexBridge = {
     ipcRenderer.invoke("lumex:setMovieFavorite", relPath, favorite),
   deleteMovie: (relPath: string, permanent?: boolean) =>
     ipcRenderer.invoke("lumex:deleteMovie", relPath, Boolean(permanent)),
+  listStorage: () => ipcRenderer.invoke("lumex:listStorage"),
+  deleteStorage: (paths: string[], permanent?: boolean) =>
+    ipcRenderer.invoke("lumex:deleteStorage", paths, Boolean(permanent)),
   cleanMovie: (relPath: string, deepClean?: boolean) => ipcRenderer.invoke("lumex:cleanMovie", relPath, deepClean),
   getDeepCleanQueue: () => ipcRenderer.invoke("lumex:getDeepCleanQueue"),
   cancelDeepClean: (id: string) => ipcRenderer.invoke("lumex:cancelDeepClean", id),

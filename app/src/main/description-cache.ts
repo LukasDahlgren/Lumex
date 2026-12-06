@@ -5,12 +5,15 @@ import type { MovieDescription, MovieEditorialDetails } from "../shared/types";
 
 export const MAX_BACKDROPS = 5;
 /** Bump when the TMDB art ranking changes so cached descriptions are refetched once. */
-export const ART_VERSION = 2;
+export const ART_VERSION = 3;
 const TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 500;
 const TMDB_BACKDROP_RE = /^https:\/\/image\.tmdb\.org\/t\/p\/w1280\/[\w.-]+$/;
 const TMDB_CARD_BACKDROP_RE = /^https:\/\/image\.tmdb\.org\/t\/p\/w780\/\w[\w.-]*$/;
 const TMDB_LOGO_RE = /^https:\/\/image\.tmdb\.org\/t\/p\/w500\/\w[\w.-]*\.(?:png|svg)$/;
+const TMDB_PROFILE_RE = /^https:\/\/image\.tmdb\.org\/t\/p\/w185\/\w[\w.-]*$/;
+/** About the movie shows a row of cast photos; the hero line still uses the first five names. */
+export const MAX_ROLES = 12;
 
 /** A valid TMDB image URL, "" (TMDB has none), or undefined (absent or invalid, so it is fetched again). */
 function tmdbArtUrl(value: unknown, pattern: RegExp): string | undefined {
@@ -33,8 +36,13 @@ function sanitizeEditorialDetails(value: unknown): MovieEditorialDetails | undef
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const d = value as Record<string, unknown>;
   const roles = (Array.isArray(d.roles) ? d.roles : [])
-    .map((role) => ({ name: detailText(role?.name), character: detailText(role?.character) }))
-    .filter((role) => role.name).slice(0, 5);
+    .map((role) => {
+      const name = detailText(role?.name);
+      const character = detailText(role?.character);
+      const photoUrl = typeof role?.photoUrl === "string" && TMDB_PROFILE_RE.test(role.photoUrl) ? role.photoUrl : "";
+      return photoUrl ? { name, character, photoUrl } : { name, character };
+    })
+    .filter((role) => role.name).slice(0, MAX_ROLES);
   const releaseDate = detailText(d.releaseDate);
   const originalLanguage = detailText(d.originalLanguage);
   return {

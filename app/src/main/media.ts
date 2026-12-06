@@ -33,6 +33,7 @@ import { lookupCloudDescription, lookupCloudMeta, saveCloudDescription } from ".
 import {
   ART_VERSION,
   MAX_BACKDROPS,
+  MAX_ROLES,
   readCachedDescription,
   sanitizeDescription,
   writeCachedDescription,
@@ -492,7 +493,9 @@ async function lookupMovieDescription(
     details: {
       directors: names(crew.filter((entry) => entry.job === "Director")),
       writers: names(crew.filter((entry) => ["Writer", "Screenplay", "Story", "Teleplay"].includes(String(entry.job)))),
-      roles: tmdbRecords(credits?.cast).map(({ name, character }) => ({ name, character })),
+      roles: tmdbRecords(credits?.cast).slice(0, MAX_ROLES).map(({ name, character, profile_path }) => ({
+        name, character, ...(tmdbImagePath(profile_path) ? { photoUrl: `https://image.tmdb.org/t/p/w185${profile_path}` } : {}),
+      })),
       releaseDate: movie.release_date,
       swedishCertification,
       studios: names(movie.production_companies),

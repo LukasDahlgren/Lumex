@@ -10,9 +10,19 @@ const source = fs.readFileSync(path.join(dist, "main/updater.js"), "utf8");
 
 const completeAssets = ["latest.yml", "Lumex-1.0.11-win-x64-setup.exe"];
 
-function fixture(t, { tag = "v1.0.10", assets = completeAssets, httpStatus = 200, checkError, normal = false, windowsStore = false } = {}) {
+function fixture(t, options = {}) {
+  const cfg = {
+    tag: "v1.0.10",
+    assets: completeAssets,
+    httpStatus: 200,
+    checkError: undefined,
+    normal: false,
+    windowsStore: false,
+    ...options,
+  };
   const states = [];
   const openedUrls = [];
+  const intervals = [];
   const autoUpdater = new EventEmitter();
   let requests = 0;
   let updateChecks = 0;
@@ -20,11 +30,11 @@ function fixture(t, { tag = "v1.0.10", assets = completeAssets, httpStatus = 200
   autoUpdater.checkForUpdates = async () => {
     updateChecks++;
     autoUpdater.emit("checking-for-update");
-    if (normal) {
-      autoUpdater.emit("update-available", { version: "1.0.11" });
+    if (cfg.normal) {
+      autoUpdater.emit("update-available", { version: cfg.tag.replace(/^v/i, "") });
       return;
     }
-    const err = checkError || Object.assign(new Error("Cannot find latest.yml in the release"), {
+    const err = cfg.checkError || Object.assign(new Error("Cannot find latest.yml in the release"), {
       code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND",
     });
     autoUpdater.emit("error", err);
@@ -32,7 +42,7 @@ function fixture(t, { tag = "v1.0.10", assets = completeAssets, httpStatus = 200
   };
   const module = { exports: {} };
   vm.runInNewContext(source, {
-    module, exports: module.exports, process: { platform: "win32", windowsStore, env: { LUMEX_GH_TOKEN: "fixture" } },
+    module, exports: module.exports, process: { platform: "win32", windowsStore: cfg.windowsStore, env: { LUMEX_GH_TOKEN: "fixture" } },
     require(name) {
       if (name === "electron") return {
         app: { getVersion: () => "1.0.10", isPackaged: true },
@@ -45,9 +55,18 @@ function fixture(t, { tag = "v1.0.10", assets = completeAssets, httpStatus = 200
     },
     async fetch() {
       requests++;
-      return { status: httpStatus, ok: httpStatus === 200, json: async () => ({ tag_name: tag, assets: assets.map((name) => ({ name })) }) };
+      if (cfg.fetchHook) return cfg.fetchHook();
+      return { status: cfg.httpStatus, ok: cfg.httpStatus === 200, json: async () => ({ tag_name: cfg.tag, assets: cfg.assets.map((name) => ({ name })) }) };
     },
-    AbortSignal, setTimeout, clearTimeout, setInterval, clearInterval,
+    AbortSignal,
+    setTimeout,
+    clearTimeout,
+    setInterval(fn, ms) {
+      const handle = setInterval(fn, ms);
+      intervals.push({ fn, ms, handle });
+      return handle;
+    },
+    clearInterval,
   }, { filename: "updater.js" });
   const updater = module.exports;
   updater.initAutoUpdater({
@@ -55,7 +74,7 @@ function fixture(t, { tag = "v1.0.10", assets = completeAssets, httpStatus = 200
     beforeInstall: () => { throw new Error("Must not install during a check"); },
   });
   t.after(() => updater.stopAutoUpdater());
-  return { updater, autoUpdater, states, openedUrls, requests: () => requests, updateChecks: () => updateChecks };
+  return { updater, autoUpdater, cfg, states, openedUrls, intervals, requests: () => requests, updateChecks: () => updateChecks };
 }
 
 test("Store builds leave updates to Microsoft Store", async (t) => {
@@ -162,4 +181,75 @@ test("background checks also treat an unfinished build as up to date", async (t)
   const state = await updater.checkForUpdates(false);
   assert.equal(state.status, "not-available");
   assert.equal(state.manual, false);
+});
+
+test("periodic 10-minute poll surfaces newly published updates automatically", async (t) => {
+  const { updater, cfg, intervals } = fixture(t, { tag: "v1.0.10", normal: true });
+  assert.equal(intervals.length, 1);
+  assert.equal(intervals[0].ms, 10 * 60 * 1000);
+
+  assert.equal((await updater.checkForUpdates(false)).status, "not-available");
+
+  cfg.tag = "v1.0.11";
+  intervals[0].fn();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const state = updater.getUpdateState();
+  assert.equal(state.status, "available");
+  assert.equal(state.latestVersion, "1.0.11");
+});
+
+test("background re-checks keep an offered update visible without flickering or clearing on error", async (t) => {
+  const { updater, cfg, states } = fixture(t, { tag: "v1.0.11", normal: true });
+  await updater.checkForUpdates(false);
+  assert.equal(updater.getUpdateState().status, "available");
+
+  states.length = 0;
+  await updater.checkForUpdates(false);
+  assert.equal(updater.getUpdateState().status, "available");
+  assert.ok(states.every((s) => s.status !== "checking" && s.status !== "error"));
+
+  // Transient network failure during a background re-check preserves the offered update.
+  states.length = 0;
+  cfg.httpStatus = 500;
+  const afterFailure = await updater.checkForUpdates(false);
+  assert.equal(afterFailure.status, "available");
+  assert.equal(afterFailure.latestVersion, "1.0.11");
+  assert.ok(states.every((s) => s.status !== "checking" && s.status !== "error"));
+});
+
+test("downloadUpdate waits for an in-flight background re-check before downloading", async (t) => {
+  const { updater, autoUpdater, cfg } = fixture(t, { tag: "v1.0.11", normal: true });
+  await updater.checkForUpdates(false);
+  assert.equal(updater.getUpdateState().status, "available");
+
+  let releaseFetch;
+  let fetchStarted;
+  const fetchReady = new Promise((resolve) => { fetchStarted = resolve; });
+  cfg.fetchHook = () => new Promise((resolve) => {
+    fetchStarted();
+    releaseFetch = () => resolve({
+      status: 200,
+      ok: true,
+      json: async () => ({ tag_name: "v1.0.11", assets: completeAssets.map((name) => ({ name })) }),
+    });
+  });
+
+  let downloaded = false;
+  autoUpdater.downloadUpdate = async () => {
+    downloaded = true;
+    autoUpdater.emit("update-downloaded", { version: "1.0.11" });
+  };
+
+  const recheckPromise = updater.checkForUpdates(false);
+  await fetchReady;
+  const downloadPromise = updater.downloadUpdate();
+  assert.equal(downloaded, false);
+
+  releaseFetch();
+  await recheckPromise;
+  const result = await downloadPromise;
+  assert.equal(result.ok, true);
+  assert.equal(downloaded, true);
+  assert.equal(updater.getUpdateState().status, "downloaded");
 });

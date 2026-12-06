@@ -115,7 +115,8 @@ export interface MovieDescription {
 export interface MovieEditorialDetails {
   directors: string[];
   writers: string[];
-  roles: { name: string; character: string }[];
+  /** Up to twelve billed cast members; photoUrl is a TMDB w185 profile image when TMDB has one. */
+  roles: { name: string; character: string; photoUrl?: string }[];
   releaseDate: string;
   swedishCertification: string;
   studios: string[];
@@ -351,6 +352,39 @@ export interface DeleteResponse {
   alreadyMissing?: boolean;
   source?: LibrarySource;
   trashedLocal?: boolean;
+  error?: string;
+}
+
+/** One file or folder in the encrypted cloud remote, as listed by the Cloud Storage page. */
+export interface StorageEntry {
+  path: string;
+  name: string;
+  size: number;
+  modTime: string;
+  isDir: boolean;
+  /** An upload or clean-swap working file (`.lumex-ingest-*.partial`, `.lumex-clean-*`). */
+  lumexTemp: boolean;
+}
+
+export interface StorageListResponse {
+  ok: boolean;
+  entries?: StorageEntry[];
+  error?: string;
+}
+
+export interface StorageDeleteResult {
+  path: string;
+  ok: boolean;
+  isDir?: boolean;
+  alreadyMissing?: boolean;
+  error?: string;
+}
+
+export interface StorageDeleteResponse {
+  ok: boolean;
+  results: StorageDeleteResult[];
+  /** Every file path that no longer exists in cloud storage, including files inside deleted folders. */
+  removedFiles: string[];
   error?: string;
 }
 
@@ -622,6 +656,8 @@ export interface LumexBridge {
   archiveMovie: (relPath: string, archived: boolean) => Promise<ArchiveResponse>;
   setMovieFavorite: (relPath: string, favorite: boolean) => Promise<FavoriteResponse>;
   deleteMovie: (relPath: string, permanent?: boolean) => Promise<DeleteResponse>;
+  listStorage: () => Promise<StorageListResponse>;
+  deleteStorage: (paths: string[], permanent?: boolean) => Promise<StorageDeleteResponse>;
   cleanMovie: (relPath: string, deepClean?: boolean) => Promise<{ ok: boolean; jobId?: string; queued?: boolean; error?: string }>;
   getDeepCleanQueue: () => Promise<DeepCleanQueueState>;
   cancelDeepClean: (id: string) => Promise<{ ok: boolean; error?: string }>;

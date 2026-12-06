@@ -40,6 +40,9 @@ import type {
   RenameResponse,
   SourceRemoteFile,
   SpaceInfo,
+  StorageDeleteResponse,
+  StorageDeleteResult,
+  StorageListResponse,
   StreamEnsureResponse,
   TransferJob,
   UpdateState,
@@ -80,6 +83,7 @@ import {
   enqueueImportCloudJobs,
   enqueueUploadFilesJobs,
   getMergedJobs,
+  getPendingCleanSwapPaths,
   setJobPaused,
   triggerJobQueue,
 } from "./jobs";
@@ -105,16 +109,21 @@ import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus,
 import type { Preferences } from "../shared/types";
 import { createFolder, deleteFolder, getFolders, renameFolder, setFolderMembership } from "./folders";
 import {
+  deleteRemoteFolder,
   deleteRemoteMovie,
+  forgetRemoteFile,
   allowPlaybackPrefetch,
   ensureStreamServer,
   fetchDriveSpace,
   getStreamPort,
   isStreamServerRunning,
   listSourceRemotes,
+  listRemoteFolderFiles,
+  listRemoteStorage,
   listSourceRemoteVideos,
   normalizeSourceRemote,
   renameRemoteMovie,
+  statRemoteEntry,
   syncLibraryFromDrive,
 } from "./rclone";
 import {
@@ -124,6 +133,8 @@ import {
   getLocalLibraryItemsWithStatus,
   getMetaCache,
   getPosterCache,
+  isLumexTempPath,
+  isVideoItem,
   migrateMetaCachePath,
   removeLibraryItem,
   removeLocalLibraryItem,
@@ -139,6 +150,27 @@ import {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** Local state that a deleted Drive movie leaves behind: watch progress and Deep Clean queue entries. */
+function forgetDeletedDriveMovie(relPath: string): void {
+  deletePlayback(relPath);
+  dropDeepCleanMovie(relPath);
+}
+
+/** Like forgetDeletedDriveMovie, for any deleted file; only videos can carry that state. */
+function forgetDeletedDriveFile(relPath: string): void {
+  if (isVideoItem(relPath, 0, "")) forgetDeletedDriveMovie(relPath);
+}
+
+/** True while an upload, download, clean or Deep Clean could own a Lumex working file. */
+async function storageWorkBusy(): Promise<boolean> {
+  const active = new Set(["queued", "running", "paused"]);
+  const jobs = await getMergedJobs().catch(() => null);
+  if (!jobs) return true;
+  if (Object.values(jobs).some((job) => active.has(job.status))) return true;
+  const queue = await getDeepCleanQueueState().catch(() => null);
+  return !queue || queue.items.some((item) => item.state === "running");
 }
 
 function sanitizeRelPath(raw: unknown): string | null {
@@ -891,8 +923,7 @@ export function registerIpcHandlers(
         if (!res.ok) {
           return { ok: false, error: res.error || "Failed to delete movie" };
         }
-        deletePlayback(cleanPath);
-        dropDeepCleanMovie(cleanPath);
+        forgetDeletedDriveMovie(cleanPath);
         return {
           ok: true,
           path: cleanPath,
@@ -902,6 +933,103 @@ export function registerIpcHandlers(
         };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  handleTrusted("lumex:listStorage", async (): Promise<StorageListResponse> => {
+    try {
+      return { ok: true, entries: await listRemoteStorage() };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+  });
+
+  handleTrusted(
+    "lumex:deleteStorage",
+    async (_event, rawPaths: unknown, permanent = false): Promise<StorageDeleteResponse> => {
+      const results: StorageDeleteResult[] = [];
+      const removedFiles: string[] = [];
+      try {
+        if (!Array.isArray(rawPaths) || rawPaths.length === 0 || rawPaths.length > 1000) {
+          return { ok: false, results, removedFiles, error: "Choose between 1 and 1000 items to delete" };
+        }
+        const cleaned = rawPaths.map((raw) => sanitizeRelPath(raw)?.replace(/\/+$/, "") || null);
+        if (cleaned.some((p) => !p)) {
+          return { ok: false, results, removedFiles, error: "Invalid path" };
+        }
+        // Shortest first, so anything inside a folder that is also selected goes with that folder.
+        const targets = [...new Set(cleaned as string[])].sort((a, b) => a.length - b.length);
+        const isPermanent = Boolean(permanent);
+        const workBusy = await storageWorkBusy();
+        const playing = new Set(getActivePlayback().map((item) => item.path));
+        const swaps = getPendingCleanSwapPaths();
+        // An unfinished clean swap's files (its backup can be the only copy) stay until recovery runs.
+        const swapHeld = (filePath: string) => swaps.paths.has(filePath) || (swaps.unreadable && isLumexTempPath(filePath));
+        const deletedDirs: string[] = [];
+        const tempBusyError = "Lumex is still using this working file. Wait for transfers and cleans to finish.";
+        const swapError = "An unfinished movie clean still needs this file. Restart Lumex so it can finish recovering first.";
+
+        for (const target of targets) {
+          if (deletedDirs.some((dir) => target.startsWith(`${dir}/`))) continue;
+          const stat = await statRemoteEntry(target);
+          if (stat.status === "error") {
+            results.push({ path: target, ok: false, error: stat.error || "Could not check this item" });
+            continue;
+          }
+          if (stat.status === "missing") {
+            forgetRemoteFile(target);
+            forgetDeletedDriveFile(target);
+            removedFiles.push(target);
+            results.push({ path: target, ok: true, alreadyMissing: true });
+            continue;
+          }
+          if (!stat.isDir) {
+            if (swapHeld(target)) {
+              results.push({ path: target, ok: false, error: swapError });
+              continue;
+            }
+            if (workBusy && isLumexTempPath(target)) {
+              results.push({ path: target, ok: false, error: tempBusyError });
+              continue;
+            }
+            if (playing.has(target)) {
+              results.push({ path: target, ok: false, error: "Stop playback before deleting this movie." });
+              continue;
+            }
+            const res = await deleteRemoteMovie(target, isPermanent);
+            if (res.ok) {
+              forgetDeletedDriveFile(target);
+              removedFiles.push(target);
+            }
+            results.push({ path: target, ok: res.ok, alreadyMissing: res.alreadyMissing, error: res.error || undefined });
+            continue;
+          }
+
+          const files = await listRemoteFolderFiles(target);
+          if (files.some((file) => swapHeld(file.path))) {
+            results.push({ path: target, ok: false, isDir: true, error: `This folder holds a file an unfinished movie clean needs. ${swapError}` });
+            continue;
+          }
+          if (workBusy && files.some((file) => file.lumexTemp)) {
+            results.push({ path: target, ok: false, isDir: true, error: `This folder holds a working file. ${tempBusyError}` });
+            continue;
+          }
+          if (files.some((file) => playing.has(file.path))) {
+            results.push({ path: target, ok: false, isDir: true, error: "Stop playback before deleting this folder." });
+            continue;
+          }
+          const res = await deleteRemoteFolder(target, files, isPermanent);
+          for (const filePath of res.removed) {
+            forgetDeletedDriveFile(filePath);
+            removedFiles.push(filePath);
+          }
+          if (res.ok) deletedDirs.push(target);
+          results.push({ path: target, ok: res.ok, isDir: true, error: res.error || undefined });
+        }
+        return { ok: results.every((result) => result.ok), results, removedFiles };
+      } catch (err) {
+        return { ok: false, results, removedFiles, error: errorMessage(err) };
       }
     },
   );

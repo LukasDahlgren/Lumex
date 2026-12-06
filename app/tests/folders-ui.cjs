@@ -33,6 +33,16 @@ let copiedText = "";
 let playbackRequests = 0;
 let watchedFixturePosition = 0;
 const cleanRequests = [];
+let testSpace = {};
+const tempUpload = ".lumex-ingest-0f8fad5b-d9cb-469f-a165-70867728950e.partial";
+let storageEntries = [
+  ...movies.map((movie) => ({ path: movie.path, name: movie.name, size: movie.size, modTime: movie.modTime, isDir: false, lumexTemp: false })),
+  { path: "Extras", name: "Extras", size: 0, modTime: "2026-11-01T00:00:00Z", isDir: true, lumexTemp: false },
+  { path: "Extras/Behind.the.Scenes.mkv", name: "Behind.the.Scenes.mkv", size: 4 * 1024 ** 3, modTime: "2026-11-02T00:00:00Z", isDir: false, lumexTemp: false },
+  { path: "Extras/notes.txt", name: "notes.txt", size: 2048, modTime: "2026-11-03T00:00:00Z", isDir: false, lumexTemp: false },
+  { path: tempUpload, name: tempUpload, size: 9 * 1024 ** 3, modTime: "2026-11-04T00:00:00Z", isDir: false, lumexTemp: true },
+];
+const storageDeleteRequests = [];
 const copyRequests = [];
 const backdropUrls = [1, 2, 3].map((index) => `https://fixture.invalid/backdrop-${index}.png`);
 const methods = {
@@ -44,13 +54,22 @@ const methods = {
     imdbId: "tt1160419",
     details: {
       directors: ["Denis Villeneuve"], writers: ["Jon Spaihts"],
-      roles: [{ name: "Rebecca Ferguson", character: "Lady Jessica" }],
+      roles: [{ name: "Rebecca Ferguson", character: "Lady Jessica (voice)", photoUrl: "https://fixture.invalid/ferguson.jpg" }, { name: "Oscar Isaac", character: "Duke Leto" }],
       releaseDate: "2021-09-15", swedishCertification: "11",
       studios: ["Legendary Pictures"], originalLanguage: "en",
     },
   } : null,
   getImdbRating: (titleId) => titleId === "tt1160419" ? 8.0 : null,
-  getJobs: () => testJobs, getDeepCleanQueue: () => testDeepCleanQueue, getActivePlayback: () => [], getSpace: () => ({}),
+  getJobs: () => testJobs, getDeepCleanQueue: () => testDeepCleanQueue, getActivePlayback: () => [], getSpace: () => testSpace,
+  listStorage: () => ({ ok: true, entries: storageEntries }),
+  deleteStorage: (paths, permanent) => {
+    storageDeleteRequests.push([paths, permanent]);
+    const inside = (entry, p) => entry.path === p || entry.path.startsWith(`${p}/`);
+    const removedFiles = storageEntries.filter((entry) => !entry.isDir && paths.some((p) => inside(entry, p))).map((entry) => entry.path);
+    const results = paths.map((p) => ({ path: p, ok: true, isDir: storageEntries.find((entry) => entry.path === p)?.isDir || false }));
+    storageEntries = storageEntries.filter((entry) => !paths.some((p) => inside(entry, p)));
+    return { ok: true, results, removedFiles };
+  },
   getDriveActivity: () => ({ readPerSecond: 5 * 1024 ** 2, uploadPerSecond: 0, read24h: 8 * 1024 ** 3, upload24h: 2 * 1024 ** 3 }),
   getAppInfo: () => ({ version: "test", platform: process.platform, rcloneBin: "fixture", mpvBin: "fixture" }),
   getDlnaState: () => ({ status: "stopped" }),
@@ -347,9 +366,17 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.getElementById('driveTotal').textContent"), "24h ↓ 8.00 GB  ↑ 2.00 GB");
     assert.equal(await run(`(() => {
       const meter = document.getElementById('driveActivity').getBoundingClientRect();
-      const version = document.getElementById('versionBtn').getBoundingClientRect();
-      return meter.left >= version.right && meter.top < version.bottom && meter.bottom > version.top;
-    })()`), true, "Drive activity should sit beside the version");
+      const stats = document.getElementById('statsBar').getBoundingClientRect();
+      return meter.left >= stats.right && meter.top < stats.bottom && meter.bottom > stats.top;
+    })()`), true, "Drive activity should sit beside the library stats");
+    assert.equal(await run(`(() => {
+      const version = document.getElementById('versionBtn');
+      if (version.hidden || !version.closest('.sidebar-footer')) return false;
+      const v = version.getBoundingClientRect();
+      const settings = document.getElementById('settingsBtn').getBoundingClientRect();
+      const sidebar = document.getElementById('sidebar').getBoundingClientRect();
+      return v.left >= settings.right && v.top < settings.bottom && v.bottom > settings.top && sidebar.right - v.right < 24;
+    })()`), true, "Version should sit at the bottom right of the sidebar, beside Settings");
     await click('[data-sidebar-filter="unwatched"]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
     await context();
@@ -535,7 +562,9 @@ app.whenReady().then(async () => {
         near(hero.top, box.top + pane.clientTop) && near(hero.left, box.left + pane.clientLeft) &&
         near(hero.right, box.left + pane.clientLeft + pane.clientWidth);
     })()`), "movie details fill the main pane while the library toolbar is hidden");
-    assert.equal(await run("document.querySelector('.movie-page-facts').textContent"), "2021 · 2h 35m · 4K · ");
+    await until("document.querySelector('.movie-page-facts').textContent.startsWith('★')");
+    assert.equal(await run("document.querySelector('.movie-page-facts').textContent"), "★ 8.0 IMDb · 2021 · 2h 35m · 11 · 4K · ",
+      "the hero facts lead with the IMDb rating and show the age rating");
     await until(`document.querySelector('.movie-page-facts img[alt="Dolby Vision"]')?.naturalWidth > 0`);
     assert.ok(await run(`(() => {
       const label = document.querySelector(".movie-page-facts .movie-page-uhd");
@@ -557,11 +586,21 @@ app.whenReady().then(async () => {
       "play", "favorite", "share-tv",
     ]);
     assert.ok(await run(`document.querySelector('.movie-page-hero').nextElementSibling.matches('.movie-page-about')`));
-    await until("document.querySelector('.movie-page-about').textContent.includes('8.0 / 10')");
+    await until("Boolean(document.querySelector('.movie-page-about .movie-about-rating'))");
     const about = await run("document.querySelector('.movie-page-about').textContent");
-    for (const value of ["Denis Villeneuve", "Rebecca Ferguson as Lady Jessica", "IMDb rating", "8.0 / 10", "Legendary Pictures"]) {
+    for (const value of ["Denis Villeneuve", "Rebecca Ferguson", "Lady Jessica", "IMDb rating", "8.0", "Legendary Pictures"]) {
       assert.ok(about.includes(value), `About the movie should contain ${value}`);
     }
+    assert.deepEqual(await run(`[...document.querySelectorAll(".movie-cast-person")].map((person) => [
+      person.querySelector(".movie-cast-link").dataset.person,
+      person.querySelector(".movie-cast-role")?.textContent || "",
+      person.querySelector(".movie-cast-note")?.textContent || "",
+      Boolean(person.querySelector(".movie-cast-photo img")),
+      person.querySelector(".movie-cast-initials").textContent,
+    ])`), [
+      ["Rebecca Ferguson", "Lady Jessica", "voice", true, "RF"],
+      ["Oscar Isaac", "Duke Leto", "", false, "OI"],
+    ], "cast shows photos when TMDB has them, initials otherwise, and voice credits as a tag");
     assert.ok(await run(`(() => {
       const pane = document.querySelector(".main-pane");
       pane.scrollTo(0, 0);
@@ -947,6 +986,57 @@ app.whenReady().then(async () => {
     await until("document.getElementById('moviePage').hidden");
     assert.equal(await run("document.querySelector('.main-pane').scrollTop"), 0);
     assert.equal(await run("document.querySelector('#folderNav [data-folder-id=\"\"]').getAttribute('aria-pressed')"), "true");
+
+    // The header storage stats open the Cloud Storage page, which lists everything in the encrypted remote.
+    testSpace = { total: 2 * 1024 ** 4, used: 1.2 * 1024 ** 4, trashed: 5 * 1024 ** 3 };
+    assert.equal(await run("document.getElementById('statsBar').tagName"), "BUTTON");
+    assert.equal(await run("getComputedStyle(document.getElementById('statsBar')).appRegion"), "no-drag");
+    await click("#statsBar");
+    await until("!document.getElementById('storagePage').hidden && document.querySelectorAll('#storageList .storage-row[data-path]').length === 5");
+    assert.equal(await run("getComputedStyle(document.querySelector('.main-pane > .container')).display"), "none");
+    assert.equal(await run("document.getElementById('moviePageBack').disabled"), false);
+    assert.equal(await run("document.querySelector('#storageList .storage-row[data-path]').dataset.path"), tempUpload, "Largest first");
+    assert.match(await run("document.getElementById('storageUsage').textContent"), /used[\s\S]*Lumex[\s\S]*free[\s\S]*in Trash/);
+    assert.match(await run("document.querySelector('[data-path=\"Extras\"]').textContent"), /2 files/);
+    assert.match(await run("document.querySelector('[data-path=\"Dune.2021.mkv\"]').textContent"), /Dune/);
+    // Working files get their own filter; Escape steps back out of it.
+    await click('[data-storage-kind="temp"]');
+    assert.equal(await run("document.querySelectorAll('#storageList .storage-row[data-path]').length"), 1);
+    assert.match(await run("document.querySelector('#storageList .storage-row[data-path]').textContent"), /Working file/);
+    await key("Escape");
+    assert.equal(await run("document.querySelectorAll('#storageList .storage-row[data-path]').length"), 5);
+    // Folders open in place, with a breadcrumb and Back climbing out again. Opening one drops the selection.
+    await click('[data-path="Arrival.2016.mkv"] [data-storage-select]');
+    assert.equal(await run("document.getElementById('storageSelection').hidden"), false);
+    await click('[data-path="Extras"] [data-storage-open]');
+    assert.equal(await run("document.getElementById('storageSelection').hidden"), true, "A selection never follows the user into another folder");
+    assert.deepEqual(await run("Array.from(document.querySelectorAll('#storageList .storage-row[data-path]'), row => row.dataset.path)"), ["Extras/Behind.the.Scenes.mkv", "Extras/notes.txt"]);
+    assert.match(await run("document.querySelector('[data-path=\"Extras/Behind.the.Scenes.mkv\"]').textContent"), /Not in library/);
+    win.webContents.send("lumex:navigate-back");
+    await until("document.querySelectorAll('#storageList .storage-row[data-path]').length === 5");
+    assert.equal(await run("document.getElementById('storagePage').hidden"), false, "Back climbs a folder before leaving the page");
+    // Select a library movie and a folder, then delete them permanently.
+    await click('[data-path="Dune.2021.mkv"] .storage-cell-date');
+    await click('[data-path="Extras"] [data-storage-select]');
+    assert.match(await run("document.getElementById('storageSelectionText').textContent"), /^2 selected/);
+    await click("#storageDeleteSelectedBtn");
+    assert.equal(await run("document.getElementById('storageDeleteDialog').open"), true);
+    assert.equal(await run("document.getElementById('storageDeleteHeading').textContent"), "Delete 2 items?");
+    assert.match(await run("document.getElementById('storageDeleteHint').textContent"), /3 files[\s\S]*1 movie leaves your Lumex library/);
+    assert.equal(await run("document.getElementById('storageDeleteConfirmBtn').textContent"), "Move to Trash");
+    await click("#storageDeletePermanentCheck");
+    assert.equal(await run("document.getElementById('storageDeleteConfirmBtn').textContent"), "Delete permanently");
+    await submit("storageDeleteForm");
+    await until("!document.getElementById('storageDeleteDialog').open");
+    assert.deepEqual(storageDeleteRequests.map(([paths, permanent]) => [[...paths].sort(), permanent]), [[["Dune.2021.mkv", "Extras"], true]]);
+    assert.deepEqual(await run("Array.from(document.querySelectorAll('#storageList .storage-row[data-path]'), row => row.dataset.path).sort()"), ["Arrival.2016.mkv", "Interstellar.2014.mkv", tempUpload].sort());
+    assert.equal(await run("document.getElementById('storageSelection').hidden"), true);
+    // Back presses from two sources within 150ms count as one (Windows sends mouse Back twice).
+    await run("new Promise(resolve => setTimeout(resolve, 200))");
+    await click("#moviePageBack");
+    await until("document.getElementById('storagePage').hidden");
+    assert.equal(await run("document.activeElement.id"), "statsBar");
+    assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), movies.length - 1, "Deleted movies leave the library");
 
     assert.deepEqual(errors, []);
     console.log("Movie page, poster context menu, and folder UI passed.");

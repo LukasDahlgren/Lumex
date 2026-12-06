@@ -238,7 +238,7 @@ test("a fetched description is written to the on-disk cache", async (t) => {
     ...film2,
     original_title: "Le deuxième film",
     credits: {
-      cast: [{ name: "Cast Name", character: "Character" }],
+      cast: [{ name: "Cast Name", character: "Character" }, { name: "Photo Name", character: "Lead", profile_path: "/face.jpg" }],
       crew: [
         { name: "Director Name", job: "Director" },
         { name: "Writer Name", job: "Screenplay" },
@@ -266,7 +266,10 @@ test("a fetched description is written to the on-disk cache", async (t) => {
   assert.equal(Object.values(cached)[0].description.originalTitle, details.original_title);
   assert.deepEqual(Object.values(cached)[0].description.details, {
     directors: ["Director Name"], writers: ["Writer Name"],
-    roles: [{ name: "Cast Name", character: "Character" }],
+    roles: [
+      { name: "Cast Name", character: "Character" },
+      { name: "Photo Name", character: "Lead", photoUrl: "https://image.tmdb.org/t/p/w185/face.jpg" },
+    ],
     releaseDate: film2.release_date, swedishCertification: "11",
     studios: ["Fixture Studio"], originalLanguage: "fr",
   });

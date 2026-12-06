@@ -27,6 +27,12 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 
 ## Recent verification (2026-12-05 – 2026-12-06)
 
+### Cloud Storage page (2026-12-06)
+
+- **Change:** Clicking the header storage stats (`#statsBar`, now a `no-drag` button) opens `#storagePage` (`app/src/renderer/app.js`, `index.html`, `styles.css`). `lumex:listStorage` runs `rclone lsjson -R --fast-list <remote>` (files and folders, including Lumex working files); `lumex:deleteStorage` stats each path, deletes files through `deleteRemoteMovie` and folders with `rclone purge` (`--drive-use-trash=false` when permanent), then drops library, meta, override, watch-progress and Deep Clean state for every removed file. It refuses working files while any job or Deep Clean runs, the playing movie, and the storage root (`app/src/main/ipc.ts`, `rclone.ts`).
+- **Windows (`Windows 11`, this machine):** `npm run typecheck`, `npm run build`, `tests/ipc-renderer-security.cjs` (including new `deleteStorage` path, gate and folder tests) and the new Cloud Storage steps in `npm run test:folders-ui` pass with mocked IPC. Screenshots checked at 1250px and 620px. Neither a real Drive listing nor a real delete was run.
+- **macOS check:** On macOS, with the sidebar docked and collapsed below 960px, click the header storage stats and confirm the page title clears the traffic lights and the rail, the stats button doesn't start a window drag, Back / Escape step out of a folder then return to the library, and a Refresh lists the real remote. Then move one small test file to Trash and confirm it lands in Drive's Trash.
+
 ### Collapsed sidebar expand/close button alignment and clickability (2026-12-06)
 
 - **Change:** `app/src/renderer/styles.css` aligns `.sidebar-rail` (`top: 13px; left: 92px`) and the collapsed macOS header (`padding-top: 2px; margin-left: 102px`) with the native macOS traffic lights, sets `-webkit-app-region: no-drag` directly on `.sidebar-rail-btn`, shifts `.window-titlebar` and the collapsed `<header>` (`margin-left: 102px` on macOS, `left: 48px` on Windows) past `.sidebar-rail` (and `#railBackBtn` on the movie page) when closed, and restores `.window-titlebar` to `left: var(--sidebar-width)` with `header { -webkit-app-region: no-drag }` while `sidebar-open` so no `drag` layer overlaps `#sidebarOpenBtn`, `#railBackBtn`, `#sidebarCloseBtn`, or `#sidebarHomeBtn` on either platform.
@@ -216,4 +222,5 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 | macOS English/Swedish track filtering | macOS | Run `npm run test:track-labels` and `npm run test:mac-player`, then test English/Swedish/French/unknown tracks with Show all tracks toggle in windowed and fullscreen modes. |
 | macOS collapsible sidebar & movie page | macOS | Narrow window below 960px, verify rail toggle clears traffic lights, overlay sidebar slides under traffic lights, and Back / scroll restoration work on the movie page. |
 | Ambient base glow | macOS | Over vibrancy, confirm the glow stays subtle behind the sidebar labels and follows backdrop rotation on the movie page. |
+| Cloud Storage page | macOS | Open it from the header stats with the sidebar docked and collapsed; confirm the title clears the traffic lights, Back/Escape step out, and Move to Trash on one small test file reaches Drive's Trash. |
 | Mouse Back & touchpad swipe through sidebar views | Windows & macOS | With a physical mouse Back button and a two-finger touchpad swipe right (plus macOS three-finger), confirm each press or swipe steps back exactly one view and ends at Home. |

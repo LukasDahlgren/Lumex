@@ -19,6 +19,7 @@ import {
   LibraryRawItem,
   SourceRemoteFile,
   SpaceInfo,
+  StorageEntry,
 } from "../shared/types";
 import {
   DRIVE_REMOTE,
@@ -37,6 +38,7 @@ import {
 } from "./config";
 import {
   getLibrarySnapshot,
+  isLumexTempPath,
   migrateMetaCachePath,
   normalizeLibraryItem,
   removeLibraryItem,
@@ -1336,13 +1338,149 @@ export async function deleteRemoteMovie(
     alreadyMissing = true;
   }
 
+  forgetRemoteFile(cleanPath);
+
+  return { ok: true, alreadyMissing, error: null };
+}
+
+/** Drops every trace of a file that no longer exists in cloud storage. */
+export function forgetRemoteFile(relPath: string): void {
+  const cleanPath = relPath.replace(/^\/+/, "");
   removeLibraryItem(cleanPath);
   removeMetaCachePath(cleanPath);
   removeOverridePath(cleanPath);
   queueSync("/api/movies/delete", { path: cleanPath });
   markStreamDirty(cleanPath);
+}
 
-  return { ok: true, alreadyMissing, error: null };
+function parseStorageEntry(raw: unknown, prefix = ""): StorageEntry | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  const rel = String(rec.Path ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!rel) return null;
+  const entryPath = prefix ? `${prefix}/${rel}` : rel;
+  const isDir = rec.IsDir === true;
+  const parsedSize = Number.parseInt(String(rec.Size ?? 0), 10);
+  return {
+    path: entryPath,
+    name: String(rec.Name ?? entryPath.slice(entryPath.lastIndexOf("/") + 1)),
+    size: !isDir && Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 0,
+    modTime: String(rec.ModTime ?? ""),
+    isDir,
+    lumexTemp: !isDir && isLumexTempPath(entryPath),
+  };
+}
+
+async function lsjsonStorage(relDir: string, filesOnly: boolean): Promise<StorageEntry[]> {
+  const rcloneBin = requireRcloneBin();
+  const args = ["lsjson", "-R", "--fast-list"];
+  if (filesOnly) args.push("--files-only");
+  args.push(`${REMOTE}${relDir}`);
+  const res = await runProcess(rcloneBin, args, 180_000);
+  if (res.timedOut) throw new Error("Timed out listing cloud storage");
+  if (res.code !== 0) {
+    const errText = (res.stderr || res.stdout || "").trim();
+    throw new Error(errText || `rclone lsjson failed (exit code ${res.code})`);
+  }
+  const raw = JSON.parse(res.stdout || "[]") as unknown;
+  if (!Array.isArray(raw)) return [];
+  const entries: StorageEntry[] = [];
+  for (const item of raw) {
+    const entry = parseStorageEntry(item, relDir);
+    if (entry) entries.push(entry);
+  }
+  return entries;
+}
+
+/** Every file and folder in the encrypted remote, including Lumex working files. */
+export function listRemoteStorage(): Promise<StorageEntry[]> {
+  return lsjsonStorage("", false);
+}
+
+/** Every file below a folder of the encrypted remote, with paths relative to the remote root. */
+export function listRemoteFolderFiles(relDir: string): Promise<StorageEntry[]> {
+  const cleanDir = relDir.replace(/^\/+|\/+$/g, "");
+  if (!cleanDir) return Promise.reject(new Error("Refusing to list the storage root as a folder"));
+  return lsjsonStorage(cleanDir, true);
+}
+
+export interface RemoteEntryStat {
+  status: "ok" | "missing" | "error";
+  isDir: boolean;
+  error: string | null;
+}
+
+export async function statRemoteEntry(relPath: string): Promise<RemoteEntryStat> {
+  const cleanPath = relPath.replace(/^\/+|\/+$/g, "");
+  const rcloneBin = getResolvedBins().rclone;
+  if (!rcloneBin) return { status: "error", isDir: false, error: "rclone was not found" };
+  let res: ExecResult;
+  try {
+    res = await runProcess(rcloneBin, ["lsjson", "--stat", `${REMOTE}${cleanPath}`], 25_000);
+  } catch (err) {
+    return { status: "error", isDir: false, error: err instanceof Error ? err.message : String(err) };
+  }
+  if (res.timedOut) return { status: "error", isDir: false, error: "Timed out checking cloud storage" };
+  if (res.code === 0 && res.stdout.trim()) {
+    try {
+      const info = JSON.parse(res.stdout) as Record<string, unknown>;
+      return { status: "ok", isDir: info?.IsDir === true, error: null };
+    } catch (err) {
+      return { status: "error", isDir: false, error: `Unexpected rclone output: ${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+  const errText = (res.stderr || res.stdout || "").trim();
+  if (isNotFoundError(res.code, errText.toLowerCase())) return { status: "missing", isDir: false, error: null };
+  return { status: "error", isDir: false, error: errText || `rclone check failed (exit code ${res.code})` };
+}
+
+export interface DeleteRemoteFolderResult {
+  ok: boolean;
+  /** Files that are gone afterwards. On a partial failure this is re-checked against Drive. */
+  removed: string[];
+  error: string | null;
+}
+
+/**
+ * Deletes a folder and everything in it. `files` is the folder's listing taken just before,
+ * so each removed file can be dropped from the library like a single movie delete.
+ */
+export async function deleteRemoteFolder(
+  relDir: string,
+  files: StorageEntry[],
+  permanent = false
+): Promise<DeleteRemoteFolderResult> {
+  const cleanDir = relDir.replace(/^\/+|\/+$/g, "");
+  if (!cleanDir) return { ok: false, removed: [], error: "Refusing to delete the storage root" };
+  const rcloneBin = getResolvedBins().rclone;
+  if (!rcloneBin) return { ok: false, removed: [], error: "rclone was not found" };
+
+  const args = ["purge", `${REMOTE}${cleanDir}`];
+  if (permanent) args.push("--drive-use-trash=false");
+  let res: ExecResult | null = null;
+  let error: string | null = null;
+  try {
+    res = await runProcess(rcloneBin, args, 300_000);
+    if (res.timedOut) error = "Timed out deleting folder from cloud storage";
+    else if (res.code !== 0 && !isNotFoundError(res.code, (res.stderr || res.stdout || "").toLowerCase())) {
+      error = (res.stderr || res.stdout || "").trim() || `rclone purge failed (exit code ${res.code})`;
+    }
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
+  }
+
+  let removed = files.map((file) => file.path);
+  if (error) {
+    // Part of the folder may be gone. Forget only the files that no longer exist.
+    try {
+      const left = new Set((await listRemoteFolderFiles(cleanDir)).map((file) => file.path));
+      removed = removed.filter((filePath) => !left.has(filePath));
+    } catch {
+      removed = [];
+    }
+  }
+  for (const filePath of removed) forgetRemoteFile(filePath);
+  return { ok: !error, removed, error };
 }
 
 async function fetchRcCounters(rcAddr: string, authorization?: string): Promise<Record<string, unknown> | null> {

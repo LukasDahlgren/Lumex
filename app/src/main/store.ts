@@ -99,11 +99,18 @@ export function readJsonFile<T>(filePath: string): T | null {
   }
 }
 
+/** Upload and clean-swap working files. A clean backup can be the only copy of a movie mid-swap. */
+const LUMEX_TEMP_FILE = /(?:^|\/)(?:\.lumex-ingest-[0-9a-f-]{36}\.partial|\.lumex-clean-[0-9a-f-]{36}\.(?:stage\.mkv|backup))$/i;
+
+export function isLumexTempPath(relPath: string): boolean {
+  return LUMEX_TEMP_FILE.test(relPath);
+}
+
 export function normalizeLibraryItem(item: unknown): LibraryRawItem | null {
   if (!item || typeof item !== "object") return null;
   const rec = item as Record<string, unknown>;
   const rawPath = String(rec.Path ?? rec.path ?? "").replace(/^\/+/, "");
-  if (!rawPath || /(?:^|\/)(?:\.lumex-ingest-[0-9a-f-]{36}\.partial|\.lumex-clean-[0-9a-f-]{36}\.(?:stage\.mkv|backup))$/i.test(rawPath)) return null;
+  if (!rawPath || isLumexTempPath(rawPath)) return null;
 
   const fallbackName = rawPath.includes("/") ? rawPath.slice(rawPath.lastIndexOf("/") + 1) : rawPath;
   const name = String(rec.Name ?? rec.name ?? fallbackName);

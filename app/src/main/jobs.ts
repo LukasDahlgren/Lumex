@@ -785,6 +785,33 @@ async function recoverCleanSwap(journal: string, swap: CleanSwap, rclone: string
   return result;
 }
 
+/**
+ * Remote paths named by unfinished clean-swap journals. Until recovery finishes, the backup
+ * can be the only copy of a movie, so none of these may be deleted. `unreadable` is set when a
+ * journal exists but can't be parsed, so callers can protect every working file instead.
+ */
+export function getPendingCleanSwapPaths(): { paths: Set<string>; unreadable: boolean } {
+  const paths = new Set<string>();
+  let unreadable = false;
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(cleanJournalDir()).filter((entry) => /^[a-f0-9-]{36}\.json$/.test(entry));
+  } catch (error) {
+    return { paths, unreadable: (error as NodeJS.ErrnoException)?.code !== "ENOENT" };
+  }
+  for (const name of names) {
+    try {
+      const swap = JSON.parse(fs.readFileSync(path.join(cleanJournalDir(), name), "utf8")) as Partial<CleanSwap>;
+      for (const entry of [swap.original, swap.target, swap.stage, swap.backup]) {
+        if (typeof entry === "string" && entry) paths.add(entry);
+      }
+    } catch {
+      unreadable = true;
+    }
+  }
+  return { paths, unreadable };
+}
+
 let cleanRecovery = Promise.resolve();
 const pendingCleanPaths = new Set<string>();
 

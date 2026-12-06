@@ -111,6 +111,10 @@ export interface UpdaterOptions {
 let updaterOpts: UpdaterOptions | null = null;
 let initialized = false;
 let checkInFlight = false;
+// A background re-check while an update is already offered stays silent, so the
+// download button never flickers away or disappears on a transient failure.
+let quietCheck = false;
+let checkPromise: Promise<UpdateState> | null = null;
 let startupTimer: NodeJS.Timeout | null = null;
 let periodicTimer: NodeJS.Timeout | null = null;
 let notifiedVersion: string | null = null;
@@ -279,6 +283,7 @@ export function initAutoUpdater(options: UpdaterOptions): void {
     autoUpdater.disableWebInstaller = true;
 
     autoUpdater.on("checking-for-update", () => {
+      if (quietCheck) return;
       setState({
         status: "checking",
         message: "Checking for updates...",
@@ -347,6 +352,7 @@ export function initAutoUpdater(options: UpdaterOptions): void {
       if (currentState.status === "downloading") return;
       // A build still being published is not an update-check failure.
       if (checkInFlight && isMissingUpdateMetadata(err)) return;
+      if (quietCheck) return;
       setState({
         status: "error",
         percent: null,
@@ -387,13 +393,26 @@ export async function checkForUpdates(manual = false): Promise<UpdateState> {
   if (checkInFlight || currentState.status === "downloading" || currentState.status === "downloaded") {
     return getUpdateState();
   }
-  checkInFlight = true;
+  checkPromise = runCheck(manual);
   try {
-    setState({
-      status: "checking",
-      manual,
-      message: "Checking for updates...",
-    });
+    return await checkPromise;
+  } finally {
+    checkPromise = null;
+  }
+}
+
+async function runCheck(manual: boolean): Promise<UpdateState> {
+  checkInFlight = true;
+  const offered = currentState.status === "available" ? currentState : null;
+  quietCheck = !manual && offered !== null;
+  try {
+    if (!quietCheck) {
+      setState({
+        status: "checking",
+        manual,
+        message: "Checking for updates...",
+      });
+    }
 
     const releaseState = await checkPublishedRelease(manual);
     if (releaseState) return releaseState;
@@ -405,6 +424,9 @@ export async function checkForUpdates(manual = false): Promise<UpdateState> {
     if (isMissingUpdateMetadata(err)) {
       return upToDate(manual);
     }
+    if (quietCheck && offered) {
+      return setState(offered);
+    }
     return setState({
       status: "error",
       percent: null,
@@ -413,6 +435,7 @@ export async function checkForUpdates(manual = false): Promise<UpdateState> {
     });
   } finally {
     checkInFlight = false;
+    quietCheck = false;
   }
 }
 
@@ -420,6 +443,8 @@ export async function downloadUpdate(): Promise<{ ok: boolean; error?: string }>
   if (!canSelfInstall()) {
     return openReleasePage();
   }
+  // The button stays visible during a background re-check; let it finish first.
+  if (checkPromise) await checkPromise;
   if (checkInFlight || currentState.status !== "available") {
     return { ok: false, error: "No update is ready to download." };
   }

@@ -45,6 +45,8 @@ function createIpcFixture({ getMainWindow } = {}) {
     webContents: mainWebContents,
   };
   const item = { Path: "Sci-Fi/Film.mkv", Name: "Film.mkv", Size: 1024, ModTime: "2026-01-01T00:00:00Z", MimeType: "video/x-matroska" };
+  // Cloud Storage page state the mocks read; tests change it to simulate Drive, jobs and playback.
+  const storage = { stats: {}, folderFiles: {}, jobs: {}, playing: [], deepQueue: [], swapPaths: [], swapUnreadable: false };
   const filePayload = { path: item.Path, name: item.Name, size: item.Size, modTime: item.ModTime, isVideo: true, cacheKey: "k", meta: { hdr: "SDR" }, override: null, archived: false, probing: false, posterKey: "pk", poster: null, posterPending: false };
 
   const mocks = {
@@ -96,11 +98,12 @@ function createIpcFixture({ getMainWindow } = {}) {
       retryDeepClean: (id) => { calls.push(["retryDeepClean", id]); return { ok: true }; },
       moveDeepClean: (id, direction) => { calls.push(["moveDeepClean", id, direction]); return { ok: true }; },
       setDeepCleanIdleOnly: (value) => calls.push(["setDeepCleanIdleOnly", value]),
-      getDeepCleanQueueState: async () => ({ idleOnly: false, items: [] }),
+      getDeepCleanQueueState: async () => ({ idleOnly: false, items: storage.deepQueue }),
       dropDeepCleanMovie: (relPath) => calls.push(["dropDeepCleanMovie", relPath]),
       followDeepCleanRename: (from, to) => calls.push(["followDeepCleanRename", from, to]),
       enqueueUploadFilesJobs: (req) => { calls.push(["enqueueUploadFilesJobs", req]); return ["job-2"]; },
-      getMergedJobs: async () => { calls.push(["getMergedJobs"]); return {}; },
+      getMergedJobs: async () => { calls.push(["getMergedJobs"]); return storage.jobs; },
+      getPendingCleanSwapPaths: () => ({ paths: new Set(storage.swapPaths), unreadable: storage.swapUnreadable }),
       setJobPaused: async (id, paused) => { calls.push(["setJobPaused", id, paused]); return { ok: true }; },
       triggerJobQueue: () => calls.push(["triggerJobQueue"]),
     },
@@ -131,7 +134,7 @@ function createIpcFixture({ getMainWindow } = {}) {
         calls.push(["launchPlayer", url, relPath, title]);
         return { ok: true };
       },
-      getActivePlayback: () => { calls.push(["getActivePlayback"]); return []; },
+      getActivePlayback: () => { calls.push(["getActivePlayback"]); return storage.playing.map((p) => ({ id: p, path: p })); },
       controlPlayback: async () => { calls.push(["controlPlayback"]); return { ok: true }; },
       renameActivePlayback: () => {},
     },
@@ -155,7 +158,15 @@ function createIpcFixture({ getMainWindow } = {}) {
     },
     "./rclone": {
       allowPlaybackPrefetch: (p) => calls.push(["allowPlaybackPrefetch", p]),
-      deleteRemoteMovie: async (p) => { calls.push(["deleteRemoteMovie", p]); return { ok: true }; },
+      deleteRemoteMovie: async (p, permanent) => { calls.push(["deleteRemoteMovie", p, permanent]); return { ok: true }; },
+      deleteRemoteFolder: async (dir, files, permanent) => {
+        calls.push(["deleteRemoteFolder", dir, files.map((f) => f.path), permanent]);
+        return { ok: true, removed: files.map((f) => f.path), error: null };
+      },
+      forgetRemoteFile: (p) => calls.push(["forgetRemoteFile", p]),
+      listRemoteStorage: async () => { calls.push(["listRemoteStorage"]); return []; },
+      listRemoteFolderFiles: async (dir) => { calls.push(["listRemoteFolderFiles", dir]); return storage.folderFiles[dir] || []; },
+      statRemoteEntry: async (p) => storage.stats[p] || { status: "missing", isDir: false, error: null },
       ensureStreamServer: async (p) => {
         calls.push(["ensureStreamServer", p]);
         return {
@@ -182,6 +193,8 @@ function createIpcFixture({ getMainWindow } = {}) {
       getLocalLibraryItemsWithStatus: () => [],
       getMetaCache: () => ({}),
       getPosterCache: () => ({}),
+      isLumexTempPath: (p) => /(?:^|\/)(?:\.lumex-ingest-[0-9a-f-]{36}\.partial|\.lumex-clean-[0-9a-f-]{36}\.(?:stage\.mkv|backup))$/i.test(p),
+      isVideoItem: (p) => /\.(?:mkv|mp4)$/i.test(p),
       migrateMetaCachePath: () => {},
       removeLibraryItem: (p) => { calls.push(["removeLibraryItem", p]); return true; },
       removeLocalLibraryItem: () => false,
@@ -198,7 +211,7 @@ function createIpcFixture({ getMainWindow } = {}) {
 
   const ipc = loadIpcModule(mocks);
   ipc.registerIpcHandlers(getMainWindow || (() => win), () => calls.push(["requestQuit"]));
-  return { handlers, calls, win, mainWebContents, mainFrame, item };
+  return { handlers, calls, win, mainWebContents, mainFrame, item, storage };
 }
 
 test("IPC handlers reject foreign event.sender and non-main senderFrame across all channels", async () => {
@@ -845,4 +858,100 @@ test("lumex:cleanMovie validates Drive paths and renderer exposes Phase 3 cleane
   assert.ok(js.includes("Clean movie (for TV/DLNA)"), "Renderer must expose Clean movie (for TV/DLNA) action");
   assert.ok(js.includes("function openCleanConfirmModal("), "Renderer must confirm quota impact before cleaning");
   assert.ok(js.includes("lumex.cleanMovie(movie.path, deepCleanCheck.checked)"), "Renderer must pass the selected cleaning mode");
+});
+
+test("lumex:deleteStorage validates paths and never touches Drive for bad input", async () => {
+  const { handlers, calls, mainWebContents, mainFrame } = createIpcFixture();
+  const trusted = { sender: mainWebContents, senderFrame: mainFrame };
+  const del = handlers.get("lumex:deleteStorage");
+  for (const bad of [undefined, null, "Sci-Fi/Film.mkv", [], [""], ["/"], ["../escape"], ["a/../b"], ["a\0b"], [42], [{}], new Array(1001).fill("a.mkv")]) {
+    const res = await del(trusted, bad);
+    assert.equal(res.ok, false, `deleteStorage should reject ${JSON.stringify(bad)}`);
+  }
+  assert.equal(calls.filter(([name]) => name === "deleteRemoteMovie" || name === "deleteRemoteFolder").length, 0);
+});
+
+test("lumex:deleteStorage deletes files and folders and reports every removed file", async () => {
+  const { handlers, calls, mainWebContents, mainFrame, storage } = createIpcFixture();
+  const trusted = { sender: mainWebContents, senderFrame: mainFrame };
+  storage.stats = {
+    "Sci-Fi": { status: "ok", isDir: true, error: null },
+    "Sci-Fi/Film.mkv": { status: "ok", isDir: false, error: null },
+    "notes.txt": { status: "ok", isDir: false, error: null },
+  };
+  storage.folderFiles = { "Sci-Fi": [{ path: "Sci-Fi/Film.mkv", lumexTemp: false }, { path: "Sci-Fi/Film.srt", lumexTemp: false }] };
+
+  const res = await handlers.get("lumex:deleteStorage")(trusted, ["Sci-Fi/Film.mkv", "Sci-Fi", "notes.txt", "gone.mkv"], true);
+  assert.equal(res.ok, true);
+  // The movie inside the selected folder goes with the folder, not on its own.
+  assert.deepEqual(calls.filter(([name]) => name === "deleteRemoteFolder"), [["deleteRemoteFolder", "Sci-Fi", ["Sci-Fi/Film.mkv", "Sci-Fi/Film.srt"], true]]);
+  assert.deepEqual(calls.filter(([name]) => name === "deleteRemoteMovie"), [["deleteRemoteMovie", "notes.txt", true]]);
+  assert.deepEqual(new Set(res.removedFiles), new Set(["Sci-Fi/Film.mkv", "Sci-Fi/Film.srt", "notes.txt", "gone.mkv"]));
+  assert.equal(res.results.find((r) => r.path === "gone.mkv").alreadyMissing, true);
+  // A file that is already gone still leaves the library cache, like a single movie delete.
+  assert.deepEqual(calls.filter(([name]) => name === "forgetRemoteFile").map(([, p]) => p), ["gone.mkv"]);
+  // Only videos carry Deep Clean state.
+  assert.deepEqual(new Set(calls.filter(([name]) => name === "dropDeepCleanMovie").map(([, p]) => p)), new Set(["Sci-Fi/Film.mkv", "gone.mkv"]));
+});
+
+test("lumex:deleteStorage keeps working files while jobs run and keeps the playing movie", async () => {
+  const { handlers, calls, mainWebContents, mainFrame, storage } = createIpcFixture();
+  const trusted = { sender: mainWebContents, senderFrame: mainFrame };
+  const partial = "Sci-Fi/.lumex-ingest-0f8fad5b-d9cb-469f-a165-70867728950e.partial";
+  const backup = ".lumex-clean-0f8fad5b-d9cb-469f-a165-70867728950e.backup";
+  storage.stats = {
+    [partial]: { status: "ok", isDir: false, error: null },
+    [backup]: { status: "ok", isDir: false, error: null },
+    "Sci-Fi": { status: "ok", isDir: true, error: null },
+    "Playing.mkv": { status: "ok", isDir: false, error: null },
+  };
+  storage.folderFiles = { "Sci-Fi": [{ path: partial, lumexTemp: true }] };
+  storage.jobs = { j1: { id: "j1", status: "running" } };
+  storage.playing = ["Playing.mkv"];
+
+  const del = handlers.get("lumex:deleteStorage");
+  const res = await del(trusted, [partial, backup, "Sci-Fi", "Playing.mkv"]);
+  assert.equal(res.ok, false);
+  assert.equal(res.results.every((r) => !r.ok), true);
+  assert.deepEqual(res.removedFiles, []);
+  assert.equal(calls.filter(([name]) => name === "deleteRemoteMovie" || name === "deleteRemoteFolder").length, 0);
+
+  // A running Deep Clean also owns working files.
+  storage.jobs = {};
+  storage.deepQueue = [{ id: "dc", path: "x.mkv", state: "running" }];
+  assert.equal((await del(trusted, [backup])).ok, false);
+
+  // With nothing running, leftovers can be cleaned up.
+  storage.deepQueue = [{ id: "dc", path: "x.mkv", state: "queued" }];
+  const idle = await del(trusted, [partial, backup]);
+  assert.equal(idle.ok, true);
+  assert.deepEqual(calls.filter(([name]) => name === "deleteRemoteMovie").map(([, p]) => p), [backup, partial]);
+});
+
+test("lumex:deleteStorage keeps every file an unfinished clean swap still needs", async () => {
+  const { handlers, calls, mainWebContents, mainFrame, storage } = createIpcFixture();
+  const trusted = { sender: mainWebContents, senderFrame: mainFrame };
+  const backup = "Sci-Fi/.lumex-clean-0f8fad5b-d9cb-469f-a165-70867728950e.backup";
+  const leftover = ".lumex-ingest-1f8fad5b-d9cb-469f-a165-70867728950e.partial";
+  storage.stats = {
+    [backup]: { status: "ok", isDir: false, error: null },
+    [leftover]: { status: "ok", isDir: false, error: null },
+    "Sci-Fi": { status: "ok", isDir: true, error: null },
+    "Sci-Fi/Film.mkv": { status: "ok", isDir: false, error: null },
+  };
+  storage.folderFiles = { "Sci-Fi": [{ path: "Sci-Fi/Film.mkv", lumexTemp: false }, { path: backup, lumexTemp: true }] };
+  // Nothing is running: only the recovery journal protects these files.
+  storage.swapPaths = ["Sci-Fi/Film.mkv", backup];
+  const del = handlers.get("lumex:deleteStorage");
+  const res = await del(trusted, [backup, "Sci-Fi", "Sci-Fi/Film.mkv"], true);
+  assert.equal(res.ok, false);
+  assert.equal(res.results.every((r) => !r.ok && /unfinished movie clean/.test(r.error)), true);
+  assert.equal(calls.filter(([name]) => name === "deleteRemoteMovie" || name === "deleteRemoteFolder").length, 0);
+
+  // An unreadable journal protects every working file, but not ordinary files.
+  storage.swapPaths = [];
+  storage.swapUnreadable = true;
+  assert.equal((await del(trusted, [leftover])).ok, false);
+  storage.stats["notes.txt"] = { status: "ok", isDir: false, error: null };
+  assert.equal((await del(trusted, ["notes.txt"])).ok, true);
 });
