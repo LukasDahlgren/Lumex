@@ -4,7 +4,7 @@ The desktop app lives in [`app/`](../../app/), with test suites and their runner
 
 ## Run from source
 
-Use Node.js 22 to match the release workflow. Install mpv for playback and rclone for Drive or the streaming regression suite. Optional `ffprobe` enables automatic media format probing.
+Use Node.js 22 to match the release workflow. Install `rclone` for Drive or the streaming regression suite. On Windows, run `npm run build:win-sandbox` and `npm run build:win-ffmpeg` (MSYS2 UCRT64) to build the local sandbox launcher and pinned minimal `ffmpeg.exe`/`ffprobe.exe`, and place the x64 `libmpv` runtime in `app/resources-libmpv/` for the native player (`npm run dev:win-player`). On macOS, install `mpv` and `ffmpeg` via Homebrew.
 
 ```bash
 cd app
@@ -76,7 +76,7 @@ You can also pass `--trace-playback` when launching a development instance. Keep
 
 ### Default macOS playback
 
-macOS uses an out-of-process native libmpv helper with AppKit controls and a Vulkan/Metal video surface. Resume history, playback observation, local/HTTP playback and the playback card are preserved. Windows and Linux retain their external-player route.
+macOS uses an out-of-process native libmpv helper with AppKit controls and a Vulkan/Metal video surface. Windows uses its own out-of-process native Win32 libmpv player (`LumexPlayerPrototype.exe`) inside LPAC. Resume history, playback observation, local/HTTP playback and the playback card are preserved on both platforms.
 
 `npm run build` compiles the native helper and bundles its non-system libraries into unpacked `assets/mac-native/`; normal launches need neither Homebrew nor the mpv executable. Building requires Apple command-line tools and libmpv headers/libraries (`MPV_PREFIX` can override discovery). macOS packaging checks that the native helper matches the requested architecture; Intel macOS builds are unsupported. Use native arm64 Node.js and dependencies on Apple Silicon.
 
