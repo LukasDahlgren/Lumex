@@ -256,6 +256,23 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
     await click('[data-sidebar-filter="favorites"]');
     assert.match(await run("document.getElementById('movieList').textContent"), /No favorites yet/);
+    // Mouse Back retraces the sidebar route, then stops at Home.
+    const activeSidebarItem = "document.querySelector('#folderNav .sidebar-item.active')?.dataset.sidebarFilter ?? 'home'";
+    await click('[data-sidebar-filter="recent"]');
+    await click('[data-sidebar-filter="favorites"]');
+    const mouseBack = "document.body.dispatchEvent(new MouseEvent('auxclick', { button: 3, bubbles: true, cancelable: true }))";
+    await run(mouseBack);
+    assert.equal(await run(activeSidebarItem), "recent");
+    // Windows echoes the same press as a native app-command; it must not step back twice.
+    win.webContents.send("lumex:navigate-back");
+    await run("new Promise(resolve => setTimeout(resolve, 50))");
+    assert.equal(await run(activeSidebarItem), "recent");
+    await run(mouseBack);
+    assert.equal(await run(activeSidebarItem), "favorites");
+    await run(mouseBack);
+    assert.equal(await run(activeSidebarItem), "home");
+    await run(mouseBack);
+    assert.equal(await run(activeSidebarItem), "home");
     await click('[data-folder-id=""]');
     await context();
     await click('[data-context-action="favorite"]');

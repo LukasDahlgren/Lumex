@@ -180,13 +180,10 @@ function showMainWindow(): void {
   if (mainWindow.isMinimized()) {
     mainWindow.restore();
   }
-  // While a movie plays it stays in front and the library sits just behind it.
-  const playing = hasActivePlayers();
   if (!mainWindow.isVisible()) {
-    if (playing) mainWindow.showInactive();
-    else mainWindow.show();
+    mainWindow.show();
   }
-  if (!playing) mainWindow.focus();
+  mainWindow.focus();
   void restoreActivePlayerWindows();
   refreshTrayMenu();
 }
@@ -229,18 +226,10 @@ function restoreMainWindowAfterPlayback(): void {
   refreshTrayMenu();
 }
 
-let lastRaiseBehindPlayer = 0;
-
-/** Windows: puts the library window directly behind the movie and leaves the movie in front. */
 function restoreMinimizedMainWindowForPlayback(): void {
   if (process.platform !== "win32" || isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
-  if (!hasActivePlayers()) return;
-  // Re-focusing the player fires another focus event; don't chase our own tail.
-  if (Date.now() - lastRaiseBehindPlayer < 1500) return;
-  lastRaiseBehindPlayer = Date.now();
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  else if (!mainWindow.isVisible()) mainWindow.showInactive();
-  mainWindow.moveTop();
+  if (!mainWindow.isMinimized()) return;
+  mainWindow.restore();
   void restoreActivePlayerWindows();
 }
 
@@ -644,12 +633,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
   win.on("focus", refreshCloudOnFocus);
   win.on("show", () => refreshTrayMenu());
   win.on("hide", () => refreshTrayMenu());
-  win.on("minimize", () => {
-    refreshTrayMenu();
-    // The library is hidden from the taskbar during playback, so a minimized one would make the
-    // first taskbar click minimize the movie instead. Keep it open behind the movie.
-    if (hiddenForPlayback) setImmediate(restoreMinimizedMainWindowForPlayback);
-  });
+  win.on("minimize", () => refreshTrayMenu());
   win.on("restore", () => refreshTrayMenu());
 
   if (isWin) {
@@ -916,8 +900,7 @@ if (!gotSingleInstanceLock) {
   app.on("activate", () => {
     if (starting) return;
     if (hasActivePlayers()) {
-      // Dock click during playback: library second, movie in front.
-      showMainWindow();
+      void restoreActivePlayerWindows();
       return;
     }
     if (mainWindow && !mainWindow.isDestroyed()) {

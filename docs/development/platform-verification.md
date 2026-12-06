@@ -193,6 +193,12 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 - **Windows (this machine):** `tests/process-isolation.cjs` "Windows private ACLs…" passes with the async version. `movie-description.cjs`, `imdb-ratings.cjs`, the sync suites, and `test:folders-ui` (HEAD plus only these changes) pass. Not yet checked: the packaged app's end-to-end startup time, measured with the installed build closed. Also not checked: whether the splash now flashes. Init is fast enough that `startup.html` may be replaced before it paints, so launch the packaged app and confirm the window never shows a blank frame before the icon.
 - **macOS check:** `protectWindowsStartupPaths` returns at once on macOS. Launch the packaged app and confirm the startup splash hands off to the library with no blank frame between `startup.html` and `index.html`, and that Home cards show their backdrops and logos on first paint.
 
+### Mouse Back through sidebar views (2026-12-06)
+
+- **Change:** `app/src/renderer/app.js` keeps a `viewHistory` stack of sidebar views (filters and folders) visited since Home. Mouse Back (DOM `auxclick` button 3, the native `browser-backward` app-command, or the `BrowserBack` key) closes an open movie page first, then retraces the sidebar route one view at a time and stops at Home. Clicking Home clears the route. Because Windows delivers one mouse Back press both as an `auxclick` and as an app-command, a press from a different source within 150 ms of the last one is dropped.
+- **Windows (this machine):** `npm run build` and `npm run test:folders-ui` pass, including synthetic auxclick/IPC back presses through Recent → Favorites → Home. Not yet checked: a physical mouse Back press in the running app (confirm one press steps back exactly one view).
+- **macOS check:** macOS has no app-command, so a mouse's Back button should arrive only as `auxclick` button 3. With a multi-button mouse, go Home → Favorites → a folder and press Back twice; confirm it returns to Favorites, then Home. Also check that a trackpad two-finger swipe doesn't navigate (it isn't wired up).
+
 ## Remaining open platform checks
 
 | Area | Platform | Next check |
@@ -203,3 +209,4 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 | macOS English/Swedish track filtering | macOS | Run `npm run test:track-labels` and `npm run test:mac-player`, then test English/Swedish/French/unknown tracks with Show all tracks toggle in windowed and fullscreen modes. |
 | macOS collapsible sidebar & movie page | macOS | Narrow window below 960px, verify rail toggle clears traffic lights, overlay sidebar slides under traffic lights, and Back / scroll restoration work on the movie page. |
 | Ambient base glow | macOS | Over vibrancy, confirm the glow stays subtle behind the sidebar labels and follows backdrop rotation on the movie page. |
+| Mouse Back through sidebar views | Windows & macOS | Press a physical mouse Back button after visiting several sidebar views; confirm each press steps back exactly one view and ends at Home. |

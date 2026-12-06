@@ -715,24 +715,51 @@ $("sidebarMoreToggle").addEventListener("click", () => {
 $("sidebarMoreItems").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-sidebar-filter]");
   if (!button) return;
-  closeMoviePage(false);
-  setSidebarOpen(false);
-  activeFolder = null;
-  activeFilter = button.dataset.sidebarFilter;
-  $("searchInput").value = "";
-  updateSearchControls();
-  refreshFolderLibrary();
+  navigateToView(null, button.dataset.sidebarFilter);
 });
 
-function navigateHome() {
+/**
+ * Sidebar views visited since Home, oldest first. The mouse Back button walks
+ * this route in reverse and always ends at Home, which empties it.
+ */
+const viewHistory = [];
+let lastBack = { source: "", at: -Infinity };
+
+function showLibraryView(folder, filter, scrollTop = 0) {
   closeMoviePage(false);
   setSidebarOpen(false);
-  activeFolder = null;
-  activeFilter = "all";
+  activeFolder = folder;
+  activeFilter = filter;
   $("searchInput").value = "";
   updateSearchControls();
   refreshFolderLibrary();
-  if (mainPane) mainPane.scrollTop = 0;
+  if (mainPane) mainPane.scrollTop = scrollTop;
+}
+
+function navigateToView(folder, filter) {
+  folder = folder || null;
+  if (!folder && filter === "all") return navigateHome();
+  lastBack.at = -Infinity;
+  const sameView = activeFolder === folder && activeFilter === filter;
+  if (!sameView) viewHistory.push({ folder: activeFolder, filter: activeFilter, scrollTop: mainPane?.scrollTop || 0 });
+  showLibraryView(folder, filter, sameView ? mainPane?.scrollTop || 0 : 0);
+}
+
+function navigateHome() {
+  lastBack.at = -Infinity;
+  viewHistory.length = 0;
+  showLibraryView(null, "all");
+}
+
+/** Steps back one sidebar view; returns false when already Home. */
+function navigateViewBack() {
+  if (!activeFolder && activeFilter === "all") {
+    viewHistory.length = 0;
+    return false;
+  }
+  const previous = viewHistory.pop() || { folder: null, filter: "all", scrollTop: 0 };
+  showLibraryView(previous.folder, previous.filter, previous.scrollTop);
+  return true;
 }
 
 $("sidebarHomeBtn")?.addEventListener("click", navigateHome);
@@ -756,25 +783,8 @@ $("folderNav").addEventListener("click", (event) => {
   }
   if (button.hasAttribute("data-new-folder")) return openFolderEditor();
   if (button.id === "toggleAddBtn") return setAddMovieDialog(!$("addMovieDialog").open);
-  if (!button.dataset.sidebarFilter && !button.dataset.folderId) {
-    navigateHome();
-    return;
-  }
-  closeMoviePage(false);
-  setSidebarOpen(false);
-  if (button.dataset.sidebarFilter) {
-    activeFolder = null;
-    activeFilter = button.dataset.sidebarFilter;
-    $("searchInput").value = "";
-    updateSearchControls();
-    refreshFolderLibrary();
-    return;
-  }
-  activeFolder = button.dataset.folderId || null;
-  activeFilter = "all";
-  $("searchInput").value = "";
-  updateSearchControls();
-  refreshFolderLibrary();
+  if (button.dataset.sidebarFilter) navigateToView(null, button.dataset.sidebarFilter);
+  else navigateToView(button.dataset.folderId, "all");
 });
 $("folderAddMoviesBtn").addEventListener("click", () => openFolderPicker({ id: activeFolder }));
 $("folderRenameBtn").addEventListener("click", () => openFolderEditor("rename"));
@@ -1292,6 +1302,7 @@ function activateMovieItem(item, movie, idx) {
 
 /** `returnIdx` is the card that opened the page; Home can show one movie in several rows. */
 function openMoviePage(movie, returnIdx = -1, transfer = null) {
+  lastBack.at = -Infinity;
   prewarmStreamFor(movie);
   moviePage = {
     path: movie.path,
@@ -1787,12 +1798,18 @@ $("moviePageContent").addEventListener("focusout", (event) => {
 document.addEventListener("visibilitychange", () => { if (moviePage) scheduleBackdropRotation(moviePage); });
 reducedMotion?.addEventListener("change", () => { if (moviePage) scheduleBackdropRotation(moviePage); });
 
-function navigateBack() {
-  if (!moviePage || document.querySelector("dialog[open], .modal-backdrop.open")) return;
-  closeMoviePage();
+function navigateBack(source = "ui") {
+  if (document.querySelector("dialog[open], .modal-backdrop.open")) return;
+  // On Windows one mouse Back press arrives twice: as a DOM auxclick and as the
+  // native app-command. Drop the echo from the other source; forward navigation resets this.
+  const now = performance.now();
+  if (lastBack.source !== source && now - lastBack.at < 150) return;
+  lastBack = { source, at: now };
+  if (moviePage) closeMoviePage();
+  else navigateViewBack();
 }
 
-$("moviePageBack").addEventListener("click", navigateBack);
+$("moviePageBack").addEventListener("click", () => navigateBack());
 
 /* Collapsible sidebar */
 const sidebarCollapseQuery = window.matchMedia("(max-width: 959px)");
@@ -1839,12 +1856,12 @@ sidebarCollapseQuery.addEventListener("change", applySidebarCollapse);
 $("sidebarOpenBtn").addEventListener("click", () => setSidebarOpen(true));
 $("sidebarCloseBtn").addEventListener("click", () => setSidebarOpen(false));
 $("sidebarScrim").addEventListener("click", () => setSidebarOpen(false));
-$("railBackBtn").addEventListener("click", navigateBack);
-lumex.onNavigateBack?.(navigateBack);
+$("railBackBtn").addEventListener("click", () => navigateBack());
+lumex.onNavigateBack?.(() => navigateBack("app-command"));
 document.addEventListener("auxclick", (event) => {
-  if (event.button !== 3 || !moviePage) return;
+  if (event.button !== 3) return;
   event.preventDefault();
-  navigateBack();
+  navigateBack("mouse");
 });
 function closeMoviePageOptions() {
   const options = $("moviePageOptions");
@@ -5250,10 +5267,7 @@ $("movieList").addEventListener("click", (e) => {
       return;
     }
     if (action === "view-archived") {
-      activeFilter = "archived";
-      selectedIdx = -1;
-      validateLibrarySelection();
-      renderMovies();
+      navigateToView(activeFolder, "archived");
       return;
     }
     const movie = (window._renderedMovies || [])[Number(btn.dataset.idx)];
@@ -5551,9 +5565,9 @@ document.addEventListener("keydown", (e) => {
   const modalOpen = editModalOpen || stopModalOpen || deleteModalOpen;
   if ($("addMovieDialog").open || (moviePage && document.querySelector("dialog[open]"))) return;
 
-  if (moviePage && e.key === "BrowserBack") {
+  if (e.key === "BrowserBack") {
     e.preventDefault();
-    navigateBack();
+    navigateBack("key");
     return;
   }
 
