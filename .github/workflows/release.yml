@@ -180,7 +180,7 @@ jobs:
         # win.compression=store only turns off makensis' zlib pass over the already-7z payload
         # (the level above still compresses it); the portable build skips ~12s+ for +0.2% size.
         run: |
-          npx electron-builder --win --publish never -c.win.compression=store
+          npx electron-builder --win --publish never '--config.win.compression=store'
           Copy-Item -LiteralPath 'resources-bin/FFMPEG-PROVENANCE.txt' -Destination 'release/FFMPEG-PROVENANCE.txt' -Force
 
       - name: Package macOS Apple Silicon installers
