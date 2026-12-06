@@ -175,11 +175,15 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
     assert.ok(await run("document.querySelector('.movie-card .card-favorite-mark')"));
     assert.equal(await run("document.querySelector('[data-sidebar-filter=favorites] .chip-count').textContent"), "1");
+    assert.equal(await run("getComputedStyle(document.getElementById('homeFilterMenu')).display"), "none", "Filter menu is hidden by default");
+    assert.equal(await run("getComputedStyle(document.getElementById('sortSelectMenu')).display"), "none", "Sort menu is hidden by default");
     await click("#homeFilterTrigger");
     assert.equal(await run("document.getElementById('homeFilterMenu').hidden"), false, "Clicking Filter trigger opens custom dropdown menu");
+    assert.equal(await run("getComputedStyle(document.getElementById('homeFilterMenu')).display"), "flex", "Opened Filter menu is visible");
     assert.equal(await run("document.getElementById('homeFilterTrigger').getAttribute('aria-expanded')"), "true");
     await click('#homeFilterMenu [data-value="watched"]');
     assert.equal(await run("document.getElementById('homeFilterMenu').hidden"), true, "Selecting a filter option closes the custom menu");
+    assert.equal(await run("getComputedStyle(document.getElementById('homeFilterMenu')).display"), "none", "Closed Filter menu is hidden");
     assert.equal(await run("document.getElementById('homeFilterSelect').value"), "watched");
     assert.equal(await run("document.getElementById('homeFilterTriggerText').textContent"), "Watched");
     assert.equal(await run("document.querySelectorAll('[data-home-row=favorites] .movie-card').length"), 1, "Home filter does not filter the Favorites row");
