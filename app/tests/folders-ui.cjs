@@ -121,6 +121,7 @@ contextBridge.exposeInMainWorld('lumex', {
   onDlnaState: (callback) => ipcRenderer.on('test:dlna-state', (_event, state) => callback(state)),
   onNavigateBack: (callback) => ipcRenderer.on('lumex:navigate-back', () => callback()),
   onCloudState: (callback) => ipcRenderer.on('test:cloud-state', () => callback()),
+  onUpdateState: (callback) => ipcRenderer.on('lumex:update-state', (_event, state) => callback(state)),
 });`, "utf8");
 ipcMain.handle("test:call", (_event, name, args) => {
   assert.ok(Object.hasOwn(methods, name), `Forbidden operation: ${name}`);
@@ -377,6 +378,35 @@ app.whenReady().then(async () => {
       const sidebar = document.getElementById('sidebar').getBoundingClientRect();
       return v.left >= settings.right && v.top < settings.bottom && v.bottom > settings.top && sidebar.right - v.right < 24;
     })()`), true, "Version should sit at the bottom right of the sidebar, beside Settings");
+    win.webContents.send("lumex:update-state", { status: "available", currentVersion: "1.0.0", latestVersion: "1.0.1", canAutoInstall: true, manual: false });
+    await until("document.getElementById('versionBtn').classList.contains('has-update')");
+    assert.deepEqual(await run(`({
+      labelHidden: document.getElementById('versionLabel').hasAttribute('hidden'),
+      dlHidden: document.getElementById('updateDownloadIcon').hasAttribute('hidden'),
+      restartHidden: document.getElementById('updateRestartIcon').hasAttribute('hidden'),
+      progressHidden: document.getElementById('updateProgress').hasAttribute('hidden'),
+    })`), { labelHidden: true, dlHidden: false, restartHidden: true, progressHidden: true });
+    win.webContents.send("lumex:update-state", { status: "downloading", currentVersion: "1.0.0", latestVersion: "1.0.1", percent: 42, canAutoInstall: true, manual: false });
+    await until("document.getElementById('updateProgress').textContent === '42%'");
+    assert.deepEqual(await run(`({
+      labelHidden: document.getElementById('versionLabel').hasAttribute('hidden'),
+      dlHidden: document.getElementById('updateDownloadIcon').hasAttribute('hidden'),
+      restartHidden: document.getElementById('updateRestartIcon').hasAttribute('hidden'),
+      progressHidden: document.getElementById('updateProgress').hasAttribute('hidden'),
+      disabled: document.getElementById('versionBtn').disabled,
+    })`), { labelHidden: true, dlHidden: true, restartHidden: true, progressHidden: false, disabled: true });
+    win.webContents.send("lumex:update-state", { status: "downloaded", currentVersion: "1.0.0", latestVersion: "1.0.1", percent: 100, canAutoInstall: true, manual: false });
+    await until("!document.getElementById('updateRestartIcon').hasAttribute('hidden')");
+    assert.deepEqual(await run(`({
+      labelHidden: document.getElementById('versionLabel').hasAttribute('hidden'),
+      dlHidden: document.getElementById('updateDownloadIcon').hasAttribute('hidden'),
+      restartHidden: document.getElementById('updateRestartIcon').hasAttribute('hidden'),
+      progressHidden: document.getElementById('updateProgress').hasAttribute('hidden'),
+      disabled: document.getElementById('versionBtn').disabled,
+    })`), { labelHidden: true, dlHidden: true, restartHidden: false, progressHidden: true, disabled: false });
+    win.webContents.send("lumex:update-state", { status: "not-available", currentVersion: "1.0.0", latestVersion: "1.0.0", canAutoInstall: true, manual: false });
+    await until("!document.getElementById('versionBtn').classList.contains('has-update')");
+    assert.equal(await run("document.getElementById('versionLabel').hasAttribute('hidden')"), false);
     await click('[data-sidebar-filter="unwatched"]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
     await context();

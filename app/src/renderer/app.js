@@ -5774,8 +5774,9 @@ async function initAppInfo() {
     document.body.classList.toggle("platform-darwin", info.platform === "darwin");
     document.body.classList.toggle("platform-win32", info.platform === "win32");
     const verBtn = $("versionBtn");
+    const verLabel = $("versionLabel");
     if (verBtn && info.version) {
-      verBtn.textContent = `v${info.version}`;
+      if (verLabel) verLabel.textContent = `v${info.version}`;
       verBtn.hidden = false;
     }
     if (info.remote) {
@@ -6426,29 +6427,41 @@ window.addEventListener("beforeunload", () => {
 /* Auto-Updater UI */
 let latestUpdateState = null;
 let updateActionPending = false;
-const updateActionBtn = $("updateActionBtn");
+const versionBtn = $("versionBtn");
 
 function renderUpdateAction() {
   const state = latestUpdateState;
-  if (!state || !updateActionBtn) return;
+  if (!state || !versionBtn) return;
 
+  const available = state.status === "available";
   const downloading = state.status === "downloading";
   const downloaded = state.status === "downloaded";
-  updateActionBtn.hidden = !(state.status === "available" || downloading || downloaded);
-  updateActionBtn.disabled = downloading || updateActionPending;
-  $("updateDownloadIcon").toggleAttribute("hidden", downloading || downloaded);
+  const hasUpdate = available || downloading || downloaded;
+
+  versionBtn.classList.toggle("has-update", hasUpdate);
+  versionBtn.disabled = downloading || updateActionPending;
+  if (hasUpdate) versionBtn.hidden = false;
+
+  $("versionLabel").toggleAttribute("hidden", hasUpdate);
+  $("updateDownloadIcon").toggleAttribute("hidden", !available);
   $("updateRestartIcon").toggleAttribute("hidden", !downloaded);
 
   const progress = $("updateProgress");
   progress.hidden = !downloading;
   progress.textContent = downloading ? `${state.percent ?? 0}%` : "";
 
+  if (!hasUpdate) {
+    versionBtn.title = "Check for updates";
+    versionBtn.removeAttribute("aria-label");
+    return;
+  }
+
   const version = state.latestVersion ? ` v${state.latestVersion}` : "";
   let label = state.canAutoInstall ? `Download Lumex${version}` : `Open Lumex${version} release downloads`;
   if (downloading) label = `Downloading Lumex${version} (${progress.textContent})`;
   if (downloaded) label = updateActionPending ? "Restarting Lumex…" : `Restart to install Lumex${version}`;
-  updateActionBtn.title = label;
-  updateActionBtn.setAttribute("aria-label", label);
+  versionBtn.title = label;
+  versionBtn.setAttribute("aria-label", label);
 }
 
 function renderUpdateState(state) {
@@ -6463,40 +6476,39 @@ function renderUpdateState(state) {
   }
 }
 
-if (updateActionBtn) {
-  updateActionBtn.addEventListener("click", async () => {
-    const state = latestUpdateState;
-    if (!state || !lumex || updateActionPending) return;
-    const restarting = state.status === "downloaded";
-    if (!restarting && state.status !== "available") return;
-
-    updateActionPending = true;
-    renderUpdateAction();
-    let restartingSuccessfully = false;
-    try {
-      let result;
-      if (restarting) {
-        result = await lumex.installUpdate();
-      } else if (state.canAutoInstall) {
-        result = await lumex.downloadUpdate();
-      } else {
-        result = await lumex.openReleasePage();
-      }
-      if (!result?.ok) throw new Error(result?.error || "Update action failed.");
-      restartingSuccessfully = restarting;
-    } catch (err) {
-      showToast(err.message || "Update action failed.", "err");
-    } finally {
-      updateActionPending = restartingSuccessfully;
-      renderUpdateAction();
-    }
-  });
-}
-
-const versionBtn = $("versionBtn");
 if (versionBtn) {
-  versionBtn.addEventListener("click", () => {
-    if (!lumex || typeof lumex.checkForUpdates !== "function") return;
+  versionBtn.addEventListener("click", async () => {
+    if (!lumex || updateActionPending) return;
+    const state = latestUpdateState;
+    const restarting = state?.status === "downloaded";
+    const downloading = state?.status === "downloading";
+    if (downloading) return;
+
+    if (restarting || state?.status === "available") {
+      updateActionPending = true;
+      renderUpdateAction();
+      let restartingSuccessfully = false;
+      try {
+        let result;
+        if (restarting) {
+          result = await lumex.installUpdate();
+        } else if (state.canAutoInstall) {
+          result = await lumex.downloadUpdate();
+        } else {
+          result = await lumex.openReleasePage();
+        }
+        if (!result?.ok) throw new Error(result?.error || "Update action failed.");
+        restartingSuccessfully = restarting;
+      } catch (err) {
+        showToast(err.message || "Update action failed.", "err");
+      } finally {
+        updateActionPending = restartingSuccessfully;
+        renderUpdateAction();
+      }
+      return;
+    }
+
+    if (typeof lumex.checkForUpdates !== "function") return;
     showToast("Checking for updates...");
     lumex.checkForUpdates().then(renderUpdateState).catch(() => {});
   });
