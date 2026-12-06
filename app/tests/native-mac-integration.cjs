@@ -33,6 +33,11 @@ app.whenReady().then(async () => {
     const nativeMod = require(path.join(root, 'dist/main/native-mac-player.js'));
     const windowState = async () => await nativeMod.getActiveNativeWindowState();
     const mocks = {
+      // Restore tracks while the video output is creating its Cocoa window.
+      './movie-playback-settings': {
+        readMoviePlaybackSettings: () => ({ audioTrack: '1', subtitleTrack: 'no' }),
+        saveMoviePlaybackSettings: () => {},
+      },
       './native-mac-player': nativeMod,
       './config': { getResolvedBins: () => ({ mpv: null }) },
       './cloud-sync': {

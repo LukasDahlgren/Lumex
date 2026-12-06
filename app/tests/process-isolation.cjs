@@ -1443,8 +1443,22 @@ test("Seatbelt pins loopback TCP to the exact proxy port and blocks other localh
   });
   assert.match(profile, new RegExp(`\\(remote tcp "localhost:${allowedPort}"\\)`));
   assert.ok(!profile.includes("(allow mach-lookup)"), "Player Seatbelt profile must not grant wildcard mach-lookup");
-  assert.ok(!profile.includes("com.apple.pasteboard"), "Player Seatbelt profile must not allow clipboard Mach access");
-  assert.ok(!profile.includes("com.apple.SecurityServer"), "Player Seatbelt profile must not allow Keychain Mach access");
+  assert.ok(!profile.includes("global-name-prefix"), "Player Seatbelt profile must not grant wildcard mach-lookup prefixes");
+  assert.ok(!profile.includes("(allow iokit-open)"), "Player Seatbelt profile must not grant unrestricted iokit-open");
+  assert.ok(profile.includes('(iokit-user-client-class "IOSurfaceRootUserClient")'), "Player Seatbelt profile must allow IOSurfaceRootUserClient");
+  assert.ok(profile.includes('(iokit-user-client-class "AGXDeviceUserClient")'), "Player Seatbelt profile must allow AGXDeviceUserClient");
+  assert.ok(!profile.includes("ipc-posix-shm"), "Player Seatbelt profile must not grant POSIX shared memory access");
+  for (const denied of [
+    "com.apple.pasteboard",
+    "com.apple.SecurityServer",
+    "com.apple.dock.server",
+    "com.apple.CoreServices.coreservicesd",
+    "com.apple.PowerManagement.control",
+    "com.apple.cfprefsd.daemon",
+    "com.apple.distributed_notifications@Uv3",
+  ]) {
+    assert.ok(!profile.includes(denied), `Player Seatbelt profile must not allow ${denied}`);
+  }
 
   const env = createSanitizedEnv({ homeDir: tempDir, tmpDir: tempDir });
   const script = `

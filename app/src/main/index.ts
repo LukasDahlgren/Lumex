@@ -6,6 +6,7 @@ import {
   BrowserWindow,
   Menu,
   nativeTheme,
+  powerSaveBlocker,
   screen,
   shell,
   type MenuItemConstructorOptions,
@@ -300,11 +301,26 @@ async function confirmCloseDuringTransfers(windowToClose?: BrowserWindow): Promi
 }
 
 let driveReadTimer: NodeJS.Timeout | undefined;
+let playbackPowerSaveBlockerId: number | null = null;
+
+function startPlaybackPowerSaveBlocker(): void {
+  if (process.platform !== "darwin" || isQuitting) return;
+  if (playbackPowerSaveBlockerId !== null && powerSaveBlocker.isStarted(playbackPowerSaveBlockerId)) return;
+  playbackPowerSaveBlockerId = powerSaveBlocker.start("prevent-display-sleep");
+}
+
+function stopPlaybackPowerSaveBlocker(): void {
+  if (playbackPowerSaveBlockerId === null) return;
+  const id = playbackPowerSaveBlockerId;
+  playbackPowerSaveBlockerId = null;
+  if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id);
+}
 
 function cleanupBeforeQuit(): void {
   if (cleanedUp) return;
   cleanedUp = true;
   clearInterval(driveReadTimer);
+  stopPlaybackPowerSaveBlocker();
   flushDriveActivity();
   stopAllPlayers();
   playerOverlay.destroy();
@@ -766,8 +782,14 @@ if (!gotSingleInstanceLock) {
 
       setPlayerQuitHandler(requestQuit);
       setPlayerWindowHandlers({
-        onPlaybackLoaded: hideMainWindowForPlayback,
-        onPlaybackClosed: restoreMainWindowAfterPlayback,
+        onPlaybackLoaded: () => {
+          startPlaybackPowerSaveBlocker();
+          hideMainWindowForPlayback();
+        },
+        onPlaybackClosed: () => {
+          stopPlaybackPowerSaveBlocker();
+          restoreMainWindowAfterPlayback();
+        },
         onPlayerRestored: restoreMinimizedMainWindowForPlayback,
         onPlaybackRejected: (message) => {
           if (!mainWindow || mainWindow.isDestroyed()) return;
