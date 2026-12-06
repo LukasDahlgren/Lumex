@@ -123,56 +123,6 @@ jobs:
             mingw-w64-clang-x86_64-zlib
             mingw-w64-clang-x86_64-ffnvcodec-headers
 
-      - name: Cache Windows media sandbox tools
-        if: runner.os == 'Windows'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ runner.temp }}\mpv-v0.42.0-test
-          key: win-media-sandbox-c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd
-
-      - name: Build bundled Windows FFmpeg and verify media sandbox
-        if: runner.os == 'Windows'
-        working-directory: app
-        env:
-          MSYS2_ROOT: ${{ steps.setup-msys2.outputs.msys2-location }}
-        run: |
-          $ProgressPreference = 'SilentlyContinue'
-          if (!(Test-Path -LiteralPath 'resources-bin/ffmpeg.exe' -PathType Leaf) -or !(Test-Path -LiteralPath 'resources-bin/ffprobe.exe' -PathType Leaf)) {
-            npm run build:win-ffmpeg
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          $player = Join-Path $env:RUNNER_TEMP 'mpv-v0.42.0-test'
-          $mpvExe = Get-ChildItem -LiteralPath $player -Filter 'mpv.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (!$mpvExe) {
-            $archive = Join-Path $env:RUNNER_TEMP 'mpv-v0.42.0-test.zip'
-            Invoke-WebRequest 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-w64-mingw32-full.zip' -OutFile $archive
-            $expected = 'c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd'
-            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
-              throw 'Windows mpv test archive failed SHA-256 verification'
-            }
-            Expand-Archive -LiteralPath $archive -DestinationPath $player -Force
-            $mpvExe = Get-ChildItem -LiteralPath $player -Filter 'mpv.exe' -Recurse | Select-Object -First 1
-          }
-          $env:LUMEX_TEST_MPV = $mpvExe.FullName
-          if (!$env:LUMEX_TEST_MPV) { throw 'Windows mpv test binary is missing' }
-          "LUMEX_TEST_MPV=$($env:LUMEX_TEST_MPV)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-          Write-Host "Windows fixture owner is the runner user: $($identity.Owner -eq $identity.User)"
-          npm run build:win-sandbox -- -WithTest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test --test-name-pattern=Windows tests/process-isolation.cjs
-
-      - name: Run headless test suites
-        working-directory: app
-        run: |
-          npm run test:headless:built
-
-      - name: Run safety test suite
-        if: runner.os == 'Windows'
-        working-directory: app
-        run: npm run test:safety:built
-
       - name: Fetch libmpv for the native Windows player
         if: matrix.platform == 'win-x64'
         working-directory: app
@@ -190,6 +140,33 @@ jobs:
           foreach ($file in 'libmpv-2.dll', 'include/mpv/client.h') {
             if (!(Test-Path -LiteralPath (Join-Path 'resources-libmpv' $file) -PathType Leaf)) { throw "libmpv file is missing: $file" }
           }
+
+      - name: Build bundled Windows FFmpeg and verify media sandbox
+        if: runner.os == 'Windows'
+        working-directory: app
+        env:
+          MSYS2_ROOT: ${{ steps.setup-msys2.outputs.msys2-location }}
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          if (!(Test-Path -LiteralPath 'resources-bin/ffmpeg.exe' -PathType Leaf) -or !(Test-Path -LiteralPath 'resources-bin/ffprobe.exe' -PathType Leaf)) {
+            npm run build:win-ffmpeg
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          Write-Host "Windows fixture owner is the runner user: $($identity.Owner -eq $identity.User)"
+          npm run build:win-sandbox -- -WithTest -PlayerPrototype
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test --test-name-pattern=Windows tests/process-isolation.cjs
+
+      - name: Run headless test suites
+        working-directory: app
+        run: |
+          npm run test:headless:built
+
+      - name: Run safety test suite
+        if: runner.os == 'Windows'
+        working-directory: app
+        run: npm run test:safety:built
 
       - name: Package Windows installers
         if: matrix.platform == 'win-x64'
