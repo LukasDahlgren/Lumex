@@ -820,10 +820,11 @@ test("sandboxed DLNA FFmpeg resumes and transcodes an actual MKV through the bro
     t.skip("Requires FFmpeg, FFprobe, and the platform media sandbox");
     return;
   }
+  const { DEV_VIDEO_FIXTURE } = require("./ffmpeg-fixtures.cjs");
   const mkv = spawnSync(ffmpeg, [
-    "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=960x768:r=10:d=4",
-    "-c:v", "libx264", "-g", "10", "-bf", "0", "-f", "matroska", "pipe:1",
-  ], { timeout: 10_000 });
+    "-v", "error", "-i", DEV_VIDEO_FIXTURE, "-t", "4", "-vf", "fps=10,scale=960:768", "-an",
+    "-c:v", "libx264", "-preset", "ultrafast", "-g", "10", "-bf", "0", "-f", "matroska", "pipe:1",
+  ], { timeout: 15_000, maxBuffer: 20 * 1024 * 1024 });
   assert.equal(mkv.status, 0, mkv.stderr?.toString());
   const upstream = await createMockUpstream({ "r/Movies/Fixture.mkv": mkv.stdout });
   t.after(() => upstream.server.close());

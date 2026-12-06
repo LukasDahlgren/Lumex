@@ -33,16 +33,20 @@ test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finish
     if (process.env.LUMEX_REQUIRE_GPU === "1") assert.fail("A working isolated NVIDIA encoder is required");
     return t.skip("NVIDIA hardware encoding is unavailable");
   }
+  const { DEV_VIDEO_FIXTURE, buildSubtitleMkv } = require("./ffmpeg-fixtures.cjs");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-gpu-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const source = path.join(root, "source.mkv");
-  const sub = path.join(root, "sub.srt");
-  fs.writeFileSync(sub, "1\n00:00:00,250 --> 00:00:01,250\nGPU subtitle fixture\n");
-  execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24",
-    "-f", "lavfi", "-i", "sine=frequency=440", "-i", sub, "-t", "2", "-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "2:s",
+  const subMkv = path.join(root, "sub.mkv");
+  fs.writeFileSync(subMkv, buildSubtitleMkv([
+    { codecId: "S_TEXT/UTF8", language: "eng", cues: [{ startMs: 250, durationMs: 1000, text: "GPU subtitle fixture" }] },
+  ]));
+  execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-i", DEV_VIDEO_FIXTURE, "-i", subMkv, "-t", "2",
+    "-map", "0:v:0", "-map", "0:a:0", "-map", "0:a:0", "-map", "1:s:0",
+    "-vf", "fps=24,scale=320:240",
     "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
     "-x265-params", "pools=none:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
-    "-c:a", "aac", "-c:s", "srt", "-metadata:s:s:0", "language=eng", "-metadata", "title=must be removed", source],
+    "-c:a", "aac", "-c:s", "copy", "-metadata:s:s:0", "language=eng", "-metadata", "title=must be removed", source],
     { windowsHide: true, timeout: 15_000 });
   const handle = await fs.promises.open(source, "r");
   const { probeRemuxStreams } = require(path.join(dist, "main/remux-input.js"));
@@ -68,7 +72,7 @@ test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finish
     assert.ok(Number(result.format.duration) >= 1.9 && Number(result.format.duration) < 2.2);
     const text = execFileSync(ffmpeg, ["-v", "error", "-i", output, "-map", "0:s:0", "-f", "srt", "pipe:1"], {encoding:"utf8", windowsHide:true});
     assert.match(text, /GPU subtitle fixture/);
-    execFileSync(ffmpeg, ["-v", "error", "-xerror", "-ss", "1", "-i", output, "-frames:v", "1", "-f", "null", "-"], {windowsHide:true,timeout:10_000});
+    execFileSync(ffmpeg, ["-v", "error", "-xerror", "-ss", "1", "-i", output, "-frames:v", "1", "-c:v", "rawvideo", "-an", "-f", "null", "-"], {windowsHide:true,timeout:10_000});
   }
   await assert.rejects(encodeWithGpu({ bin: ffmpeg, streams, body: Readable.toWeb(fs.createReadStream(source)),
     inputBytes: fs.statSync(source).size, outputLimit: 512, signal: AbortSignal.timeout(15_000),
@@ -116,12 +120,15 @@ test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finish
   // The muxer opens video before audio/subtitles. A late first subtitle must not
   // deadlock the shared decoder against the GPU's encoded-video pipe.
   const delayed = path.join(root, "delayed-subtitle.mkv");
-  fs.writeFileSync(sub, "1\n00:00:12,000 --> 00:00:13,000\nLate startup subtitle\n");
-  execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24",
-    "-f", "lavfi", "-i", "sine=frequency=440", "-itsoffset", "4", "-f", "lavfi", "-i", "sine=frequency=880",
-    "-i", sub, "-t", "16", "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
-    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "srt", delayed],
-    { windowsHide: true, timeout: 15_000 });
+  fs.writeFileSync(subMkv, buildSubtitleMkv([
+    { codecId: "S_TEXT/UTF8", cues: [{ startMs: 12000, durationMs: 1000, text: "Late startup subtitle" }] },
+  ]));
+  execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-i", DEV_VIDEO_FIXTURE,
+    "-itsoffset", "4", "-i", DEV_VIDEO_FIXTURE,
+    "-i", subMkv, "-t", "16", "-map", "0:v:0", "-map", "0:a:0", "-map", "1:a:0", "-map", "2:s:0",
+    "-vf", "fps=24,scale=640:360",
+    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "copy", delayed],
+    { windowsHide: true, timeout: 25_000 });
   const delayedOutput = path.join(root, "delayed-output.mkv");
   const delayedEncoders = [];
   await remuxToStream({ filename: "delayed.mkv", body: Readable.toWeb(fs.createReadStream(delayed)), contentLength: fs.statSync(delayed).size },

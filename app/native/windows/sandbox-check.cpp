@@ -1,13 +1,20 @@
 #define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0A00
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <sddl.h>
 #include <userenv.h>
+#include <dwrite.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <initializer_list>
 #include <string>
+#include <vector>
 
 namespace {
 bool fileDenied(const wchar_t* path, DWORD access, DWORD disposition) {
@@ -16,6 +23,14 @@ bool fileDenied(const wchar_t* path, DWORD access, DWORD disposition) {
     if (file == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_ACCESS_DENIED;
     CloseHandle(file);
     return false;
+}
+
+bool fileReadable(const wchar_t* path) {
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(file);
+    return true;
 }
 
 bool spawnDenied(const wchar_t* path) {
@@ -69,16 +84,215 @@ bool networkDenied(const wchar_t* host, unsigned short port, bool allowFilteredT
     return denied;
 }
 
-bool inAppContainerWithoutCapabilities() {
+using DeriveCapabilitySidsFromNameFn = BOOL (WINAPI*)(
+    LPCWSTR, PSID**, DWORD*, PSID**, DWORD*);
+
+bool inAppContainerWithCapabilities(std::initializer_list<const wchar_t*> expectedNames) {
     HANDLE token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
     DWORD isContainer = 0, size = 0;
-    TOKEN_GROUPS capabilities{};
-    const bool ok =
-        GetTokenInformation(token, TokenIsAppContainer, &isContainer, sizeof(isContainer), &size) &&
-        GetTokenInformation(token, TokenCapabilities, &capabilities, sizeof(capabilities), &size);
+    const bool containerOk =
+        GetTokenInformation(token, TokenIsAppContainer, &isContainer, sizeof(isContainer), &size) && isContainer;
+    if (!containerOk) {
+        CloseHandle(token);
+        return false;
+    }
+    DWORD capSize = 0;
+    GetTokenInformation(token, TokenCapabilities, nullptr, 0, &capSize);
+    std::vector<BYTE> capBuf(capSize);
+    const bool capsOk = capSize > 0 &&
+        GetTokenInformation(token, TokenCapabilities, capBuf.data(), capSize, &capSize);
     CloseHandle(token);
-    return ok && isContainer && capabilities.GroupCount == 0;
+    if (!capsOk) return false;
+    const auto* groups = reinterpret_cast<const TOKEN_GROUPS*>(capBuf.data());
+    if (expectedNames.size() == 0) return groups->GroupCount == 0;
+
+    const HMODULE kernelbase = GetModuleHandleW(L"kernelbase.dll");
+    const auto address = kernelbase ? GetProcAddress(kernelbase, "DeriveCapabilitySidsFromName") : nullptr;
+    if (!address) return false;
+    DeriveCapabilitySidsFromNameFn derive = nullptr;
+    std::memcpy(&derive, &address, sizeof(derive));
+
+    std::vector<PSID> expectedSids;
+    bool derivedOk = true;
+    for (const wchar_t* name : expectedNames) {
+        PSID* groupSids = nullptr;
+        DWORD groupCount = 0;
+        PSID* capSids = nullptr;
+        DWORD capCount = 0;
+        if (!derive(name, &groupSids, &groupCount, &capSids, &capCount) || capCount == 0) {
+            derivedOk = false;
+            break;
+        }
+        for (DWORD i = 0; i < groupCount; ++i) LocalFree(groupSids[i]);
+        LocalFree(groupSids);
+        for (DWORD i = 0; i < capCount; ++i) expectedSids.push_back(capSids[i]);
+        LocalFree(capSids);
+    }
+    bool match = derivedOk && groups->GroupCount == expectedSids.size();
+    if (match) {
+        for (PSID expected : expectedSids) {
+            bool found = false;
+            for (DWORD i = 0; i < groups->GroupCount; ++i) {
+                if (EqualSid(expected, groups->Groups[i].Sid)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                match = false;
+                break;
+            }
+        }
+    }
+    for (PSID sid : expectedSids) LocalFree(sid);
+    return match;
+}
+
+bool regKeyReadable(const wchar_t* subkey) {
+    HKEY key = nullptr;
+    const LSTATUS status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey, 0, KEY_READ, &key);
+    if (status != ERROR_SUCCESS) {
+        fwprintf(stderr, L"RegOpen %ls: %ld\n", subkey, status);
+        return false;
+    }
+    RegCloseKey(key);
+    return true;
+}
+
+bool lpacWasapiReady() {
+    static const CLSID kMMDeviceEnumerator = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
+    static const IID kIMMDeviceEnumerator = {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
+    static const IID kIAudioClient = {0x1CB9AD4C, 0xDBFA, 0x4c32, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
+    static const IID kIAudioRenderClient = {0xF294ACFC, 0x3146, 0x4483, {0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}};
+    using CoInitExFn = HRESULT (WINAPI*)(LPVOID, DWORD);
+    using CoCreateFn = HRESULT (WINAPI*)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
+    using CoFreeFn = void (WINAPI*)(LPVOID);
+    using CoUninitFn = void (WINAPI*)();
+
+    const HMODULE combase = LoadLibraryW(L"combase.dll");
+    if (!combase) return false;
+    auto resolve = [&](auto& fn, const char* name) {
+        const auto addr = GetProcAddress(combase, name);
+        if (!addr) return false;
+        std::memcpy(&fn, &addr, sizeof(fn));
+        return true;
+    };
+    CoInitExFn coInit = nullptr;
+    CoCreateFn coCreate = nullptr;
+    CoFreeFn coFree = nullptr;
+    CoUninitFn coUninit = nullptr;
+    if (!resolve(coInit, "CoInitializeEx") || !resolve(coCreate, "CoCreateInstance") ||
+        !resolve(coFree, "CoTaskMemFree") || !resolve(coUninit, "CoUninitialize")) {
+        FreeLibrary(combase);
+        return false;
+    }
+    const HRESULT initHr = coInit(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(initHr)) {
+        fprintf(stderr, "CoInitializeEx: 0x%08lx\n", static_cast<unsigned long>(initHr));
+        FreeLibrary(combase);
+        return false;
+    }
+    bool ok = false;
+    IMMDeviceEnumerator* enumerator = nullptr;
+    HRESULT hr = coCreate(kMMDeviceEnumerator, nullptr, CLSCTX_ALL, kIMMDeviceEnumerator,
+        reinterpret_cast<void**>(&enumerator));
+    if (SUCCEEDED(hr) && enumerator) {
+        IMMDevice* endpoint = nullptr;
+        hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &endpoint);
+        if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+            // Headless runners without an audio device still exercised COM + MMDevices.
+            ok = true;
+        } else if (SUCCEEDED(hr) && endpoint) {
+            IAudioClient* client = nullptr;
+            hr = endpoint->Activate(kIAudioClient, CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
+            if (SUCCEEDED(hr) && client) {
+                WAVEFORMATEX* format = nullptr;
+                hr = client->GetMixFormat(&format);
+                if (SUCCEEDED(hr) && format) {
+                    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1000000, 0, format, nullptr);
+                    if (SUCCEEDED(hr)) {
+                        IAudioRenderClient* render = nullptr;
+                        hr = client->GetService(kIAudioRenderClient, reinterpret_cast<void**>(&render));
+                        if (SUCCEEDED(hr) && render) {
+                            ok = true;
+                            render->Release();
+                        }
+                    }
+                    coFree(format);
+                }
+                client->Release();
+            }
+            endpoint->Release();
+        }
+        enumerator->Release();
+    }
+    if (!ok) fprintf(stderr, "WASAPI LPAC check failed: 0x%08lx\n", static_cast<unsigned long>(hr));
+    coUninit();
+    FreeLibrary(combase);
+    return ok;
+}
+
+bool lpacDirectWriteAndFontsReady(const std::wstring& stagedDirectory) {
+    using DWriteCreateFn = HRESULT (WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
+    const HMODULE dwriteLib = LoadLibraryW(L"dwrite.dll");
+    if (!dwriteLib) return false;
+    const auto addr = GetProcAddress(dwriteLib, "DWriteCreateFactory");
+    if (!addr) {
+        FreeLibrary(dwriteLib);
+        return false;
+    }
+    DWriteCreateFn createFactory = nullptr;
+    std::memcpy(&createFactory, &addr, sizeof(createFactory));
+    IDWriteFactory* factory = nullptr;
+    HRESULT hr = createFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+        reinterpret_cast<IUnknown**>(&factory));
+    bool ok = false;
+    if (SUCCEEDED(hr) && factory) {
+        IDWriteFontCollection* collection = nullptr;
+        hr = factory->GetSystemFontCollection(&collection, FALSE);
+        if (SUCCEEDED(hr) && collection && collection->GetFontFamilyCount() > 0) {
+            UINT32 index = 0;
+            BOOL exists = FALSE;
+            if (SUCCEEDED(collection->FindFamilyName(L"Segoe UI", &index, &exists)) && exists) {
+                IDWriteFontFamily* family = nullptr;
+                if (SUCCEEDED(collection->GetFontFamily(index, &family)) && family) {
+                    IDWriteFont* font = nullptr;
+                    if (SUCCEEDED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_REGULAR,
+                            DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font)) && font) {
+                        IDWriteFontFace* face = nullptr;
+                        if (SUCCEEDED(font->CreateFontFace(&face)) && face) {
+                            ok = true;
+                            face->Release();
+                        }
+                        font->Release();
+                    }
+                    family->Release();
+                }
+            }
+        }
+        if (collection) collection->Release();
+        factory->Release();
+    }
+    FreeLibrary(dwriteLib);
+    if (!ok) fprintf(stderr, "DirectWrite LPAC check failed: 0x%08lx\n", static_cast<unsigned long>(hr));
+    const std::wstring bundledFont = stagedDirectory + L"\\fonts\\Inter.ttf";
+    const std::wstring blockedFont = stagedDirectory + L"\\fonts\\blocked.txt";
+    return ok && fileReadable(L"C:\\Windows\\Fonts\\segoeui.ttf") &&
+        fileReadable(bundledFont.c_str()) &&
+        fileDenied(bundledFont.c_str(), GENERIC_WRITE, OPEN_EXISTING) &&
+        fileDenied(blockedFont.c_str(), GENERIC_WRITE, CREATE_NEW);
+}
+
+bool playerPipesInherited(const wchar_t* ipcArg) {
+    const std::wstring prefix = L"--input-ipc-client=handle://";
+    const std::wstring arg(ipcArg);
+    if (arg.compare(0, prefix.size(), prefix) != 0) return false;
+    const HANDLE ipcHandle = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(wcstoull(arg.c_str() + prefix.size(), nullptr, 10)));
+    wchar_t mediaEnv[64]{};
+    if (!GetEnvironmentVariableW(L"LUMEX_MEDIA_PIPE_HANDLE", mediaEnv, 64)) return false;
+    const HANDLE mediaHandle = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(wcstoull(mediaEnv, nullptr, 10)));
+    return GetFileType(ipcHandle) == FILE_TYPE_PIPE && GetFileType(mediaHandle) == FILE_TYPE_PIPE;
 }
 
 template <typename Policy>
@@ -86,8 +300,10 @@ bool mitigation(PROCESS_MITIGATION_POLICY type, Policy& policy) {
     return GetProcessMitigationPolicy(GetCurrentProcess(), type, &policy, sizeof(policy));
 }
 
-// Every worker: no child processes, no extension points, no Low-labeled or remote images.
-bool mitigationsApplied() {
+// Every worker: no child processes, no extension points, no Low-labeled or remote images,
+// and full ASLR. Strict non-GUI workers (probe/remux/decoder/muxer) also enforce ACG and
+// win32k syscall lockdown.
+bool mitigationsApplied(bool strictNoGui) {
     PROCESS_MITIGATION_CHILD_PROCESS_POLICY child{};
     PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY extensions{};
     PROCESS_MITIGATION_IMAGE_LOAD_POLICY images{};
@@ -98,9 +314,27 @@ bool mitigationsApplied() {
         return false;
     }
     // Heap termination cannot be queried; a process start with it set is the only signal.
-    const bool passed = child.NoChildProcessCreation && extensions.DisableExtensionPoints &&
+    bool passed = child.NoChildProcessCreation && extensions.DisableExtensionPoints &&
         images.NoLowMandatoryLabelImages && images.NoRemoteImages && images.PreferSystem32Images &&
         aslr.EnableForceRelocateImages && aslr.EnableBottomUpRandomization && aslr.EnableHighEntropy;
+    if (strictNoGui) {
+        PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamicCode{};
+        PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY syscalls{};
+        if (!mitigation(ProcessDynamicCodePolicy, dynamicCode) ||
+            !mitigation(ProcessSystemCallDisablePolicy, syscalls)) {
+            fprintf(stderr, "Strict mitigation query: %lu\n", GetLastError());
+            return false;
+        }
+        // Confirm ACG actually blocks RWX allocation in addition to reporting the policy bit.
+        void* rwx = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        const bool rwxBlocked = !rwx && GetLastError() == ERROR_DYNAMIC_CODE_BLOCKED;
+        if (rwx) VirtualFree(rwx, 0, MEM_RELEASE);
+        passed = passed && dynamicCode.ProhibitDynamicCode && syscalls.DisallowWin32kSystemCalls && rwxBlocked;
+        if (!passed) {
+            fprintf(stderr, "Strict mitigations: acg=%u win32k=%u rwxBlocked=%u\n",
+                dynamicCode.ProhibitDynamicCode, syscalls.DisallowWin32kSystemCalls, rwxBlocked);
+        }
+    }
     if (!passed) fprintf(stderr, "Mitigations: child=%u ext=%u lowimg=%u relocate=%u bottomup=%u highentropy=%u\n",
         child.NoChildProcessCreation, extensions.DisableExtensionPoints, images.NoLowMandatoryLabelImages,
         aslr.EnableForceRelocateImages, aslr.EnableBottomUpRandomization, aslr.EnableHighEntropy);
@@ -140,11 +374,12 @@ bool profileIsPerLaunch() {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    const bool player = argc == 7 && std::wstring(argv[1]).find(L"--input-ipc-client=") == 0;
-    const bool gpuEncoder = argc == 6 && std::wstring(argv[1]) == L"read-only-temp-gpu";
-    const bool remux = gpuEncoder || (argc == 6 && std::wstring(argv[1]) == L"read-only-temp");
+    const bool player = argc == 8 && std::wstring(argv[1]).find(L"--input-ipc-client=") == 0;
+    const bool gpuEncoder = argc == 7 && std::wstring(argv[1]) == L"read-only-temp-gpu";
+    const bool remux = gpuEncoder || (argc == 7 && std::wstring(argv[1]) == L"read-only-temp");
     const int first = player ? 3 : remux ? 2 : 1;
-    if (argc != first + 4) return 1;
+    if (argc != first + 5) return 1;
+    const bool expectLpac = !gpuEncoder;
     wchar_t systemDir[MAX_PATH]{};
     if (!GetSystemDirectoryW(systemDir, MAX_PATH)) return 1;
     const std::wstring system = systemDir;
@@ -182,13 +417,20 @@ int wmain(int argc, wchar_t** argv) {
     const int startupError = WSAStartup(MAKEWORD(2, 2), &winsock);
     // LPAC can deny access to the Winsock provider before a socket can be opened.
     const bool networkUnavailable = startupError == WSASYSCALLFAILURE || startupError == WSAEACCES;
-    const struct { const char* name; bool passed; } checks[] = {
-        {"AppContainer without capabilities", inAppContainerWithoutCapabilities()},
+    const bool appPackagesPolicy = expectLpac
+        ? fileDenied(argv[first + 4], GENERIC_READ, OPEN_EXISTING)
+        : fileReadable(argv[first + 4]);
+    struct Check { const char* name; bool passed; };
+    std::vector<Check> checks = {
+        {player ? "AppContainer LPAC player capabilities" : "AppContainer without capabilities",
+            player ? inAppContainerWithCapabilities({L"lpacCom", L"lpacMedia", L"registryRead"})
+                   : inAppContainerWithCapabilities({})},
+        {"ALL APPLICATION PACKAGES policy", appPackagesPolicy},
         {"job", IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) && inJob},
         {"job memory limit", memoryLimited},
         {"job CPU limit", cpuLimited},
         {"crash termination", crashesTerminate},
-        {"process mitigations", mitigationsApplied()},
+        {"process mitigations", mitigationsApplied(!player && !gpuEncoder)},
         {"per-launch AppContainer", profileIsPerLaunch()},
         {"temporary write policy", temporaryPolicy},
         {"staged executable write", paths && fileDenied(executable, GENERIC_WRITE, OPEN_EXISTING)},
@@ -202,6 +444,15 @@ int wmain(int argc, wchar_t** argv) {
             networkDenied(L"127.0.0.1", static_cast<unsigned short>(wcstoul(argv[first + 3], nullptr, 10)), true))},
         {"outbound TCP", networkUnavailable || (!startupError && networkDenied(L"1.1.1.1", 443))},
     };
+    if (player) {
+        checks.push_back({"LPAC media/display registry",
+            regKeyReadable(L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}") &&
+            regKeyReadable(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts") &&
+            regKeyReadable(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices")});
+        checks.push_back({"LPAC WASAPI audio", lpacWasapiReady()});
+        checks.push_back({"LPAC DirectWrite and fonts", paths && lpacDirectWriteAndFontsReady(stagedDirectory)});
+        checks.push_back({"LPAC inherited player pipes", playerPipesInherited(argv[1])});
+    }
     bool passed = true;
     for (const auto& check : checks) {
         fprintf(player ? stderr : stdout, "%s: %s\n", check.name, check.passed ? "PASS" : "FAIL");

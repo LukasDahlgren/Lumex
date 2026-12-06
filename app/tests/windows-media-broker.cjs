@@ -226,3 +226,65 @@ test("WindowsMediaBroker reopens a dropped remote range stream after pause", asy
   assert.ok(second.data.equals(payload.subarray(4096, 8192)));
   assert.deepEqual(ranges, [0, 4096]);
 });
+
+test("launchWindowsPlayer stages bundled fonts into the sandbox workspace and rewrites --sub-fonts-dir", {
+  skip: process.platform !== "win32" && "Windows player launcher unit test",
+}, (t) => {
+  const { EventEmitter } = require("node:events");
+  const fs = require("node:fs");
+  const Module = require("node:module");
+  const os = require("node:os");
+  const assetsDir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-win-player-assets-"));
+  const fontsDir = path.join(assetsDir, "fonts");
+  fs.mkdirSync(fontsDir, { recursive: true });
+  fs.writeFileSync(path.join(fontsDir, "Inter.ttf"), "font-fixture");
+  fs.writeFileSync(path.join(fontsDir, "OFL.txt"), "license");
+  const fakeBin = path.join(assetsDir, "player.exe");
+  const fakeLib = path.join(assetsDir, "libmpv-2.dll");
+  fs.writeFileSync(fakeBin, "");
+  fs.writeFileSync(fakeLib, "");
+  const workspaces = [];
+  t.after(() => {
+    for (const dir of [assetsDir, ...workspaces]) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const spawned = [];
+  const filename = path.join(dist, "main/windows-player.js");
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  instance.paths = Module._nodeModulePaths(path.dirname(filename));
+  const mocks = {
+    "node:child_process": {
+      spawn: (command, args, options) => {
+        spawned.push({ command, args, options });
+        const proc = new EventEmitter();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.stdio = [null, proc.stdout, proc.stderr, new PassThrough(), new PassThrough()];
+        proc.kill = () => true;
+        return proc;
+      },
+    },
+    "./windows-media-sandbox": {
+      windowsMediaBinaryPath: () => fakeBin,
+      windowsSandboxLauncherPath: () => fakeBin,
+      prepareWindowsMediaSandbox: (tool, args) => {
+        const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-win-player-ws-"));
+        workspaces.push(workspace);
+        return { command: fakeBin, workspace, args: [String(process.pid), workspace, tool, ...args], env: {}, cleanup: () => {} };
+      },
+    },
+  };
+  instance.require = (id) => id in mocks ? mocks[id] : Module.prototype.require.call(instance, id);
+  instance._compile(fs.readFileSync(filename, "utf8"), filename);
+  const mod = instance.exports;
+
+  const session = mod.launchWindowsPlayer(fakeBin, [`--sub-fonts-dir=${fontsDir}`, "--idle=yes"], fakeLib, assetsDir);
+  assert.equal(spawned[0].args[0], "--native-player-stream");
+  const workspace = spawned[0].args[4];
+  assert.equal(fs.existsSync(path.join(workspace, "fonts", "Inter.ttf")), true);
+  assert.equal(fs.existsSync(path.join(workspace, "fonts", "OFL.txt")), false);
+  assert.ok(spawned[0].args.includes(`--sub-fonts-dir=${path.join(workspace, "fonts")}`));
+  session.ipc.close();
+  session.broker.close();
+});

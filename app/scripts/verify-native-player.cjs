@@ -8,19 +8,25 @@ module.exports = async function verifyNativePlayer(context) {
     // Build the sandbox and the native player so the installer always ships both.
     execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
       path.join(app, 'scripts', 'build-windows-sandbox.ps1'), '-PlayerPrototype'], { stdio: 'inherit' });
-    for (const required of ['release-native/LumexPlayerPrototype.exe', 'resources-libmpv/libmpv-2.dll']) {
-      if (!fs.existsSync(path.join(app, required))) throw new Error(`Windows native player file is missing: ${required}`);
+    for (const required of [
+      'release-native/LumexPlayerPrototype.exe',
+      'resources-libmpv/libmpv-2.dll',
+      'resources-bin/LumexMediaSandbox.exe',
+      'resources-bin/LumexMpvStream.dll',
+      'resources-bin/ffmpeg.exe',
+      'resources-bin/ffprobe.exe',
+    ]) {
+      if (!fs.existsSync(path.join(app, required))) throw new Error(`Windows native bundle file is missing: ${required}`);
     }
     return;
   }
   if (context.electronPlatformName !== 'darwin') return;
   const architecture = context.arch === 3 ? 'arm64' : undefined;
   if (!architecture) throw new Error('macOS releases support Apple Silicon (arm64) only');
-  const nativeDir = path.join(context.packager.projectDir, 'assets/mac-native');
-  const binary = path.join(nativeDir, 'LumexPlayerHelper');
+  const nativeDir = path.join(context.packager.projectDir, 'assets/mac-native/Lumex Player.app/Contents');
+  const binary = path.join(nativeDir, 'MacOS', 'Lumex Player');
   execFileSync('/usr/bin/lipo', [binary, '-verify_arch', architecture]);
-  const libDir = path.join(nativeDir, 'lib');
-  if (!fs.existsSync(libDir)) return;
+  const libDir = path.join(nativeDir, 'Frameworks');
   const dylibs = fs.readdirSync(libDir).filter((name) => name.endsWith('.dylib'));
   if (dylibs.length === 0) throw new Error('Bundled macOS native libraries are missing');
   for (const name of dylibs) {

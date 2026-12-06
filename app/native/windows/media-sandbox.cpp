@@ -94,6 +94,45 @@ struct ProfileGuard {
     ~ProfileGuard() { if (!name.empty()) DeleteAppContainerProfile(name.c_str()); }
 };
 
+using DeriveCapabilitySidsFromNameFn = BOOL (WINAPI*)(
+    LPCWSTR, PSID**, DWORD*, PSID**, DWORD*);
+
+struct CapabilityList {
+    std::vector<PSID> ownedSids;
+    std::vector<SID_AND_ATTRIBUTES> attributes;
+
+    ~CapabilityList() {
+        for (PSID sid : ownedSids) LocalFree(sid);
+    }
+
+    bool add(const wchar_t* name) {
+        const HMODULE kernelbase = GetModuleHandleW(L"kernelbase.dll");
+        if (!kernelbase) return false;
+        const auto address = GetProcAddress(kernelbase, "DeriveCapabilitySidsFromName");
+        if (!address) return false;
+        DeriveCapabilitySidsFromNameFn derive = nullptr;
+        std::memcpy(&derive, &address, sizeof(derive));
+        PSID* groupSids = nullptr;
+        DWORD groupCount = 0;
+        PSID* capSids = nullptr;
+        DWORD capCount = 0;
+        if (!derive(name, &groupSids, &groupCount, &capSids, &capCount)) return false;
+        for (DWORD i = 0; i < groupCount; ++i) LocalFree(groupSids[i]);
+        LocalFree(groupSids);
+        const bool empty = capCount == 0;
+        for (DWORD i = 0; i < capCount; ++i) {
+            ownedSids.push_back(capSids[i]);
+            attributes.push_back({capSids[i], SE_GROUP_ENABLED});
+        }
+        LocalFree(capSids);
+        if (empty) {
+            SetLastError(ERROR_INVALID_DATA);
+            return false;
+        }
+        return true;
+    }
+};
+
 // Quote arguments using the Windows CRT command-line rules.
 std::wstring quote(const std::wstring& argument) {
     std::wstring result = L"\"";
@@ -268,6 +307,18 @@ int wmain(int argc, wchar_t** argv) {
         &capabilities.AppContainerSid);
     if (FAILED(hr)) return failure(L"create AppContainer profile", hr);
     ProfileGuard profileGuard{profile};
+    CapabilityList playerCapabilities;
+    if (player) {
+        // Minimal LPAC capabilities needed by Windows playback subsystems:
+        // - lpacCom: COM activation (CoInitializeEx / RPCSS) for WASAPI audio.
+        // - lpacMedia: audio endpoint access (MMDevices / IAudioClient).
+        // - registryRead: DirectWrite system fonts, COM CLSID lookup, and display/D3D11 driver keys.
+        for (const wchar_t* name : {L"lpacCom", L"lpacMedia", L"registryRead"}) {
+            if (!playerCapabilities.add(name)) return failure(L"derive LPAC capability");
+        }
+        capabilities.Capabilities = playerCapabilities.attributes.data();
+        capabilities.CapabilityCount = static_cast<DWORD>(playerCapabilities.attributes.size());
+    }
 
     const auto identity = currentIdentity();
     const std::wstring container = sidString(capabilities.AppContainerSid);
@@ -314,6 +365,25 @@ int wmain(int argc, wchar_t** argv) {
         if (GetFileAttributesW(icon.c_str()) != INVALID_FILE_ATTRIBUTES &&
             !protectPath(icon, identity, container, false))
             return failure(L"protect staged player icon");
+        const std::wstring fontsDir = workspace + L"\\fonts";
+        const DWORD fontsAttr = GetFileAttributesW(fontsDir.c_str());
+        if (fontsAttr != INVALID_FILE_ATTRIBUTES && (fontsAttr & FILE_ATTRIBUTE_DIRECTORY)) {
+            if (!protectPath(fontsDir, identity, container, true))
+                return failure(L"protect staged fonts directory");
+            WIN32_FIND_DATAW entry{};
+            const HANDLE search = FindFirstFileW((fontsDir + L"\\*").c_str(), &entry);
+            if (search != INVALID_HANDLE_VALUE) {
+                do {
+                    if (wcscmp(entry.cFileName, L".") == 0 || wcscmp(entry.cFileName, L"..") == 0) continue;
+                    if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                    if (!protectPath(fontsDir + L"\\" + entry.cFileName, identity, container, false)) {
+                        FindClose(search);
+                        return failure(L"protect staged font");
+                    }
+                } while (FindNextFileW(search, &entry));
+                FindClose(search);
+            }
+        }
     }
 
     const HANDLE job = CreateJobObjectW(nullptr, nullptr);
@@ -388,7 +458,8 @@ int wmain(int argc, wchar_t** argv) {
         startup.StartupInfo.lpReserved2 = crtHandles.data();
     }
     SIZE_T size = 0;
-    const DWORD attributeCount = (player || rawEncoder) ? 5 : 6;
+    const bool useLpac = !rawEncoder;
+    const DWORD attributeCount = useLpac ? 6 : 5;
     InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &size);
     std::vector<BYTE> attributes(size);
     startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
@@ -413,14 +484,20 @@ int wmain(int argc, wchar_t** argv) {
         PROCESS_CREATION_MITIGATION_POLICY_HIGH_ENTROPY_ASLR_ALWAYS_ON |
         // End the worker on heap corruption instead of letting it continue.
         PROCESS_CREATION_MITIGATION_POLICY_HEAP_TERMINATE_ALWAYS_ON;
-    // Not applied: dynamic-code prohibition and win32k lockdown. Gyan's FFmpeg builds import
-    // USER32/GDI32 (DLL init fails without win32k) and fail to start under dynamic-code prohibition.
+    // Strict non-GUI workers (ffprobe, remux, strict Deep Clean decoder/muxer) use our
+    // minimal static FFmpeg build without USER32/GDI32/shell32, so block dynamic code
+    // generation (ACG) and all win32k GUI syscalls. The player needs D3D11/DWM/Win32 UI,
+    // and the raw GPU encoder loads NVIDIA's nvEncodeAPI64.dll (ole32/user32 + driver JIT).
+    if (!player && !rawEncoder) {
+        mitigation |= PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON |
+            PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON;
+    }
     // Also blocks processes that brokers outside the job would start on the worker's behalf.
     // This includes conhost.exe, so workers start DETACHED_PROCESS (no console) below.
     DWORD childPolicy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     HANDLE jobs[] = {job};
     if (!setAttribute(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities)) ||
-        (!player && !rawEncoder && !setAttribute(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &packagePolicy, sizeof(packagePolicy))) ||
+        (useLpac && !setAttribute(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &packagePolicy, sizeof(packagePolicy))) ||
         !setAttribute(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigation, sizeof(mitigation)) ||
         !setAttribute(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &childPolicy, sizeof(childPolicy)) ||
         !setAttribute(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, handleCount * sizeof(HANDLE)) ||

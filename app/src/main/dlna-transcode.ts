@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { diagnosticLog } from "./diagnostic-log";
 import { runFfprobe } from "./media";
@@ -199,24 +199,40 @@ async function runEncoderCheck(ffmpegBin: string, args: string[], timeout: numbe
 }
 
 async function canRunEncoder(ffmpegBin: string, encoder: DlnaVideoEncoder): Promise<boolean> {
+  const launch = launchRemuxTool(ffmpegBin, [
+    "-hide_banner",
+    "-nostdin",
+    "-loglevel", "error",
+    "-protocol_whitelist", "pipe",
+    "-format_whitelist", "rawvideo",
+    "-f", "rawvideo",
+    "-pixel_format", "nv12",
+    "-video_size", "256x256",
+    "-framerate", "24",
+    "-i", "pipe:0",
+    "-frames:v", "1",
+    "-c:v", encoder,
+    "-f", "null",
+    "pipe:1",
+  ]);
   try {
-    await runEncoderCheck(
-      ffmpegBin,
-      [
-        "-hide_banner",
-        "-loglevel", "error",
-        "-f", "lavfi",
-        "-i", "color=c=black:s=256x256:d=0.1",
-        "-frames:v", "1",
-        "-c:v", encoder,
-        "-f", "null",
-        "-",
-      ],
-      6_000,
-    );
-    return true;
+    const proc = spawn(launch.command, launch.args, {
+      stdio: ["pipe", "ignore", "ignore"],
+      windowsHide: true,
+      env: launch.env,
+      signal: AbortSignal.timeout(6_000),
+      killSignal: "SIGKILL",
+    });
+    let failed = false;
+    proc.on("error", () => { failed = true; });
+    proc.stdin.on("error", () => {});
+    const exit = new Promise<number | null>((resolve) => proc.once("close", resolve));
+    proc.stdin.end(Buffer.alloc(256 * 256 * 1.5));
+    return (await exit) === 0 && !failed;
   } catch {
     return false;
+  } finally {
+    launch.cleanup();
   }
 }
 

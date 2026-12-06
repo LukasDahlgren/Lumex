@@ -64,6 +64,7 @@ __pycache__/
 Thumbs.db
 desktop.ini
 app/release-native/
+app/.tmp-ffmpeg-build/
 /.lumex-clean-recovery/
 
 # Internal development docs (kept local only)

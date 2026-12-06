@@ -397,16 +397,21 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
   assert.deepEqual(missingDirListings, [], "Missing file lookup must not enumerate directories");
 
   // 6. Real ffprobe HDR metadata probe through the scoped playback URL (if ffmpeg/ffprobe installed)
-  const hasFfmpeg = spawnSync("ffmpeg", ["-version"], { encoding: "utf8", windowsHide: true }).status === 0;
-  const hasFfprobe = spawnSync("ffprobe", ["-version"], { encoding: "utf8", windowsHide: true }).status === 0;
+  const { findFfmpeg, findFfprobe } = require(path.join(dist, "main/config.js"));
+  const { DEV_VIDEO_FIXTURE } = require("./ffmpeg-fixtures.cjs");
+  const ffmpegCmd = findFfmpeg() || "ffmpeg";
+  const ffprobeCmd = findFfprobe() || "ffprobe";
+  const hasFfmpeg = spawnSync(ffmpegCmd, ["-version"], { encoding: "utf8", windowsHide: true }).status === 0;
+  const hasFfprobe = spawnSync(ffprobeCmd, ["-version"], { encoding: "utf8", windowsHide: true }).status === 0;
   if (hasFfmpeg && hasFfprobe) {
     const hdrRel = "Sub Folder/HDR Sample.mkv";
     const hdrLocal = path.join(srcDir, "Sub Folder", "HDR Sample.mkv");
     const gen = spawnSync(
-      "ffmpeg",
+      ffmpegCmd,
       [
         "-y", "-v", "error",
-        "-f", "lavfi", "-i", "color=c=black:s=320x180:d=1:r=24",
+        "-i", DEV_VIDEO_FIXTURE,
+        "-t", "1", "-vf", "scale=320:180", "-an",
         "-c:v", "libx264", "-pix_fmt", "yuv420p",
         "-x264-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
         "-color_primaries", "bt2020",

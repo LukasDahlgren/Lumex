@@ -337,6 +337,9 @@ export function findRclone(): string | null {
   const execDir = path.dirname(process.execPath);
 
   const priorityCandidates: string[] = [];
+  if (process.platform === "darwin" && resBinDir) {
+    priorityCandidates.push(path.join(resBinDir, "..", "..", "Helpers", "Lumex Drive.app", "Contents", "MacOS", "Lumex Drive"));
+  }
   if (resBinDir) priorityCandidates.push(path.join(resBinDir, exeName));
   priorityCandidates.push(path.join(REPO_ROOT, exeName));
   priorityCandidates.push(path.join(getDataDir(), exeName));
@@ -437,17 +440,28 @@ export function findFfmpeg(): string | null {
 }
 
 function findFfmpegTool(tool: "ffprobe" | "ffmpeg"): string | null {
+  const isWin = process.platform === "win32";
+  const exeName = isWin ? `${tool}.exe` : tool;
+  const resBinDir = getResourcesBinDir();
+
+  // Packaged Windows builds use only the pinned, minimal bundled FFmpeg binaries
+  // and ignore PATH, data-folder, and LUMEX_FFMPEG_BIN/LUMEX_FFPROBE_BIN overrides.
+  if (isWin && getElectronApp()?.isPackaged === true) {
+    if (!resBinDir) return null;
+    const bundled = path.join(resBinDir, exeName);
+    return isExecutableFile(bundled) ? bundled : null;
+  }
+
   const envBin = (process.env[`LUMEX_${tool.toUpperCase()}_BIN`] || "").trim();
   if (envBin && isExecutableFile(envBin)) {
     return envBin;
   }
 
-  const isWin = process.platform === "win32";
-  const exeName = isWin ? `${tool}.exe` : tool;
-  const resBinDir = getResourcesBinDir();
   const execDir = path.dirname(process.execPath);
+  const devResBinDir = path.resolve(__dirname, "..", "..", "resources-bin");
 
   const priorityCandidates: string[] = [];
+  if (isWin) priorityCandidates.push(path.join(devResBinDir, exeName));
   if (resBinDir) priorityCandidates.push(path.join(resBinDir, exeName));
   priorityCandidates.push(path.join(REPO_ROOT, exeName));
   priorityCandidates.push(path.join(getDataDir(), exeName));

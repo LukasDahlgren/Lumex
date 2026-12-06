@@ -230,14 +230,20 @@ test("Windows media AppContainers block private files, child processes, and netw
   assert.ok(fs.existsSync(tool), "Windows sandbox test native fixture must exist");
   const userDir = fs.mkdtempSync(path.join(os.homedir(), "lumex-isolation-test-"));
   const configDir = fs.mkdtempSync(path.join(process.env.APPDATA, "lumex-isolation-test-"));
+  const aapDir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-aap-test-"));
   t.after(() => {
-    for (const dir of [userDir, configDir]) fs.rmSync(dir, { recursive: true, force: true });
+    for (const dir of [userDir, configDir, aapDir]) fs.rmSync(dir, { recursive: true, force: true });
   });
   const decoy = path.join(userDir, "private.txt");
   const config = path.join(configDir, "rclone.conf");
+  const aapDecoy = path.join(aapDir, "aap-only.txt");
   fs.writeFileSync(decoy, "private test file");
   fs.writeFileSync(config, "private test configuration");
+  fs.writeFileSync(aapDecoy, "ALL APPLICATION PACKAGES test file");
+  execFileSync("icacls.exe", [aapDir, "/grant", "*S-1-15-2-1:(OI)(CI)(RX)"], { windowsHide: true, timeout: 10_000 });
   const outside = path.join(userDir, "blocked.txt");
+  const bundledFont = path.join(appRoot, "assets", "fonts", "Inter.ttf");
+  assert.ok(fs.existsSync(bundledFont), "Bundled Inter.ttf font fixture must exist");
 
   let loopbackHits = 0;
   const server = http.createServer((_req, res) => { loopbackHits++; res.end(); });
@@ -248,11 +254,16 @@ test("Windows media AppContainers block private files, child processes, and netw
   await control.arrayBuffer();
   const containers = new Set();
   for (const mode of ["probe", "player", "remux", "raw-encoder"]) {
-    const checks = [decoy, config, outside, String(server.address().port)];
+    const checks = [decoy, config, outside, String(server.address().port), aapDecoy];
     if (mode === "remux") checks.unshift("read-only-temp");
     if (mode === "raw-encoder") checks.unshift("read-only-temp-gpu");
     const sandbox = prepareWindowsMediaSandbox(tool, checks);
     t.after(sandbox.cleanup);
+    if (mode === "player") {
+      const fontsDir = path.join(sandbox.workspace, "fonts");
+      fs.mkdirSync(fontsDir, { recursive: true });
+      fs.copyFileSync(bundledFont, path.join(fontsDir, "Inter.ttf"));
+    }
     const args = [...sandbox.args];
     if (mode === "player") {
       args.unshift("--player-stream", path.join(appRoot, "resources-bin", "LumexMpvStream.dll"), "");
@@ -268,10 +279,18 @@ test("Windows media AppContainers block private files, child processes, and netw
     proc.stderr.on("data", (chunk) => { output += chunk; });
     const [exit] = await once(proc, "close");
     assert.equal(exit, 0, `${mode}\n${output}`);
-    for (const check of ["AppContainer without capabilities", "job", "job memory limit", "job CPU limit",
+    const expectedChecks = [
+      mode === "player" ? "AppContainer LPAC player capabilities" : "AppContainer without capabilities",
+      "ALL APPLICATION PACKAGES policy", "job", "job memory limit", "job CPU limit",
       "crash termination", "process mitigations", "per-launch AppContainer", "temporary write policy",
       "staged executable write", "workspace write", "user profile read", "rclone config read",
-      "outside write", "cmd child", "PowerShell child", "loopback TCP", "outbound TCP"]) {
+      "outside write", "cmd child", "PowerShell child", "loopback TCP", "outbound TCP",
+      ...(mode === "player" ? [
+        "LPAC media/display registry", "LPAC WASAPI audio", "LPAC DirectWrite and fonts",
+        "LPAC inherited player pipes",
+      ] : []),
+    ];
+    for (const check of expectedChecks) {
       assert.ok(output.includes(`${check}: PASS`), `${mode}: missing ${check} assertion\n${output}`);
     }
     const container = /container: (S-1-15-2-[\d-]+)/.exec(output)?.[1];
@@ -333,22 +352,24 @@ test("Windows/macOS strict remux retains HDR video, audio, and plain-text subtit
   }
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-remux-test-"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const { DEV_VIDEO_FIXTURE, TRAILING_MOOV_SUB_MP4, buildSubtitleMkv } = require("./ffmpeg-fixtures.cjs");
   const fixture = path.join(temp, "source.mkv");
-  const subtitle = path.join(temp, "test.srt");
-  const webvtt = path.join(temp, "test.vtt");
+  const subMkv = path.join(temp, "subs.mkv");
   const attachment = path.join(temp, "attachment.ttf");
   const remuxOptions = { ffmpegBin: ffmpeg, ffprobeBin: ffprobe };
-  fs.writeFileSync(subtitle, "1\n00:00:00,000 --> 00:00:01,000\nA test subtitle\n");
-  fs.writeFileSync(webvtt, "WEBVTT\n\n00:00:00.250 --> 00:00:01.250\nA WebVTT subtitle\n");
+  fs.writeFileSync(subMkv, buildSubtitleMkv([
+    { codecId: "S_TEXT/UTF8", language: "eng", title: "Lumex source track title", cues: [{ startMs: 0, durationMs: 1000, text: "A test subtitle" }] },
+    { codecId: "S_TEXT/ASS", cues: [{ startMs: 0, durationMs: 1000, text: "A styled subtitle" }] },
+    { codecId: "D_WEBVTT/SUBTITLES", language: "swe", cues: [{ startMs: 250, durationMs: 1000, text: "A WebVTT subtitle" }] },
+  ]));
   fs.writeFileSync(attachment, "Lumex font attachment fixture");
   execFileSync(ffmpeg, ["-nostdin", "-v", "error",
-    "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=12",
-    "-f", "lavfi", "-i", "sine=frequency=440",
-    "-i", subtitle, "-i", webvtt, "-t", "2",
-    "-map", "0:v", "-map", "1:a", "-map", "2:s", "-map", "2:s", "-map", "3:s",
+    "-i", DEV_VIDEO_FIXTURE, "-i", subMkv, "-t", "2",
+    "-map", "0:v:0", "-map", "0:a:0", "-map", "1:s:0", "-map", "1:s:1", "-map", "1:s:2",
+    "-vf", "fps=12,scale=128:72",
     "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast",
     "-x265-params", "log-level=error:pools=2:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
-    "-c:a", "aac", "-c:s:0", "srt", "-c:s:1", "ass", "-c:s:2", "webvtt",
+    "-c:a", "aac", "-c:s", "copy",
     "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=Lumex source track title",
     "-metadata:s:s:2", "language=swe", "-attach", attachment,
     "-metadata:s:t:0", "mimetype=application/x-truetype-font", "-metadata", "title=Lumex source title", fixture],
@@ -409,7 +430,7 @@ test("Windows/macOS strict remux retains HDR video, audio, and plain-text subtit
       assert.deepEqual(packetHashes(result, type), packetHashes(original, type));
     }
     execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-xerror", "-ss", "1", "-i", staged,
-      "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"], { windowsHide: true, timeout: 10_000 });
+      "-map", "0:v:0", "-frames:v", "1", "-c:v", "rawvideo", "-f", "null", "-"], { windowsHide: true, timeout: 10_000 });
     assert.equal(result.format.tags?.title, undefined);
     assert.equal(fs.readFileSync(staged).includes(trailer), false);
   }
@@ -421,9 +442,7 @@ test("Windows/macOS strict remux retains HDR video, audio, and plain-text subtit
   /Could not inspect the video's media streams/);
 
   const mp4 = path.join(temp, "trailing-moov.mp4");
-  execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=12",
-    "-i", subtitle, "-t", "1", "-map", "0:v", "-map", "1:s",
-    "-c:v", "libx264", "-c:s", "mov_text", mp4], { windowsHide: true, timeout: 15_000 });
+  fs.writeFileSync(mp4, TRAILING_MOOV_SUB_MP4);
   const mp4Output = path.join(temp, "from-mp4.mkv");
   await remuxToStaging({ localPath: mp4, filename: "trailing-moov.mp4" },
     mp4Output, remuxOptions);
@@ -541,12 +560,8 @@ test("Windows strict remux rejects compressed MKV expansion with its default bud
   }
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-expansion-test-"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const ivf = execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=black:s=16x16",
-    "-frames:v", "1", "-c:v", "libvpx", "-f", "ivf", "pipe:1"],
-    { timeout: 10_000, windowsHide: true, stdio: "pipe" });
-  // IVF has a 32-byte file header followed by a 12-byte frame header.
-  const frame = ivf.subarray(44);
-  assert.equal(frame.length, ivf.readUInt32LE(32));
+  const { VP8_BLACK_16X16_FRAME } = require("./ffmpeg-fixtures.cjs");
+  const frame = VP8_BLACK_16X16_FRAME;
   const vint = (n) => {
     for (let width = 1; width <= 6; width++) {
       if (n >= 2 ** (7 * width) - 1) continue;
@@ -913,9 +928,11 @@ test("Deep Clean falls back inside the native FFmpeg sandbox", {
   instance.require = (id) => id in mocks ? mocks[id] : Module.prototype.require.call(instance, id);
   instance._compile(fs.readFileSync(filename, "utf8"), filename);
 
+  const { DEV_VIDEO_FIXTURE } = require("./ffmpeg-fixtures.cjs");
   try {
-    execFileSync(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=255x253:rate=5:duration=1",
-      "-map", "0:v", "-map", "0:v", "-c:v", "libx264", "-pix_fmt", "yuv444p", source],
+    execFileSync(ffmpeg, ["-v", "error", "-i", DEV_VIDEO_FIXTURE, "-t", "1",
+      "-vf", "fps=5,scale=255:253", "-map", "0:v:0", "-map", "0:v:0", "-an",
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv444p", source],
     { windowsHide: true, timeout: 15_000 });
     await instance.exports.remuxToStaging({ filename: "source.mkv", localPath: source }, output,
       { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, timeoutMs: 20_000 });
@@ -958,7 +975,7 @@ test("Deep Clean accepts fixture expansion and still enforces an explicit output
     assert.ok(Number(probe.format.duration) >= 59, "Output must contain the complete clip");
     assert.equal(probe.streams.filter((s) => s.codec_type === "video").length, 1);
     assert.equal(probe.streams.filter((s) => s.codec_type === "audio").length, 1);
-    execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", output, "-f", "null", "-"],
+    execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", output, "-c:v", "rawvideo", "-an", "-f", "null", "-"],
       { windowsHide: true, timeout: 20_000 });
     await fs.promises.unlink(output);
     await assert.rejects(remuxToStaging({ filename: "fixture.mp4", localPath: source }, output,
@@ -1027,7 +1044,7 @@ function findBin(name) {
   return null;
 }
 
-test("LumexPlayerHelper runs as a separate PID and fails with EPERM reading rclone.conf and .lumex-sync.json", {
+test("Lumex Player runs as a separate PID and fails with EPERM reading rclone.conf and .lumex-sync.json", {
   skip: process.platform !== "darwin" && "macOS Seatbelt isolation test",
 }, async (t) => {
   const helperBin = nativeMacPlayerPath();
@@ -1083,7 +1100,7 @@ test("LumexPlayerHelper runs as a separate PID and fails with EPERM reading rclo
       proc.once("close", (code) => resolve({ code, pid: childPid, stdout: stdout.trim(), stderr: stderr.trim() }));
     });
     assert.equal(typeof result.pid, "number");
-    assert.notEqual(result.pid, process.pid, "LumexPlayerHelper must run in a separate PID");
+    assert.notEqual(result.pid, process.pid, "Lumex Player must run in a separate PID");
     assert.equal(result.stdout, "EPERM", `Expected EPERM for ${target}, got stdout=${result.stdout} stderr=${result.stderr}`);
     assert.equal(result.code, 0);
   }

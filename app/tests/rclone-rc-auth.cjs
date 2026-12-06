@@ -255,6 +255,57 @@ test("packaged playback ignores development flags and the development cache path
   );
 });
 
+test("packaged Windows builds use only bundled FFmpeg binaries and ignore PATH and env overrides", {
+  skip: process.platform !== "win32" && "Windows packaged FFmpeg lookup test",
+}, (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-pkg-ffmpeg-"));
+  const resDir = path.join(tmp, "resources");
+  const binDir = path.join(resDir, "bin");
+  const overrideDir = path.join(tmp, "override");
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(overrideDir, { recursive: true });
+  const bundledFfmpeg = path.join(binDir, "ffmpeg.exe");
+  const bundledFfprobe = path.join(binDir, "ffprobe.exe");
+  const overrideFfmpeg = path.join(overrideDir, "ffmpeg.exe");
+  const overrideFfprobe = path.join(overrideDir, "ffprobe.exe");
+  fs.writeFileSync(overrideFfmpeg, "");
+  fs.writeFileSync(overrideFfprobe, "");
+
+  const prevRes = process.resourcesPath;
+  const prevFfmpeg = process.env.LUMEX_FFMPEG_BIN;
+  const prevFfprobe = process.env.LUMEX_FFPROBE_BIN;
+  const prevPath = process.env.PATH;
+  t.after(() => {
+    Object.defineProperty(process, "resourcesPath", { value: prevRes, configurable: true, writable: true });
+    if (prevFfmpeg === undefined) delete process.env.LUMEX_FFMPEG_BIN; else process.env.LUMEX_FFMPEG_BIN = prevFfmpeg;
+    if (prevFfprobe === undefined) delete process.env.LUMEX_FFPROBE_BIN; else process.env.LUMEX_FFPROBE_BIN = prevFfprobe;
+    if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  Object.defineProperty(process, "resourcesPath", { value: resDir, configurable: true, writable: true });
+  process.env.LUMEX_FFMPEG_BIN = overrideFfmpeg;
+  process.env.LUMEX_FFPROBE_BIN = overrideFfprobe;
+  process.env.PATH = `${overrideDir}${path.delimiter}${prevPath || ""}`;
+
+  const packagedConfig = loadIsolatedModule(path.join(dist, "main/config.js"), {
+    electron: { app: { isPackaged: true } },
+  });
+  assert.equal(packagedConfig.findFfmpeg(), null, "Must return null when bundled ffmpeg.exe is missing");
+  assert.equal(packagedConfig.findFfprobe(), null, "Must return null when bundled ffprobe.exe is missing");
+
+  fs.writeFileSync(bundledFfmpeg, "");
+  fs.writeFileSync(bundledFfprobe, "");
+  assert.equal(packagedConfig.findFfmpeg(), bundledFfmpeg, "Must resolve only bundled ffmpeg.exe");
+  assert.equal(packagedConfig.findFfprobe(), bundledFfprobe, "Must resolve only bundled ffprobe.exe");
+
+  const unpackagedConfig = loadIsolatedModule(path.join(dist, "main/config.js"), {
+    electron: { app: { isPackaged: false } },
+  });
+  assert.equal(unpackagedConfig.findFfmpeg(), overrideFfmpeg, "Unpackaged builds still honor LUMEX_FFMPEG_BIN");
+  assert.equal(unpackagedConfig.findFfprobe(), overrideFfprobe, "Unpackaged builds still honor LUMEX_FFPROBE_BIN");
+});
+
 test("rclone child process env strips LUMEX_SYNC_TOKEN, TMDB_API_KEY, and LUMEX_* secrets across rclone, jobs, and dlna", async (t) => {
   const secretVars = {
     LUMEX_SYNC_TOKEN: "secret-sync-token-abc",
@@ -496,8 +547,8 @@ test("local upload TOCTOU: swapping file on disk after FD open uploads original 
       "./tray": { resolveIconPath: () => null },
       "./config": {
         ...configMod,
-        findFfmpeg: () => null,
-        getResolvedBins: () => ({ rclone: "mock-rclone", mpv: null, ffprobe: null }),
+        findFfmpeg: () => "mock-ffmpeg",
+        getResolvedBins: () => ({ rclone: "mock-rclone", mpv: null, ffprobe: "mock-ffprobe" }),
       },
       "./rclone": {
         fetchRcStats: async () => null,
@@ -664,14 +715,16 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
     jobs.setJobsChangeListener(null);
     return (await jobs.getMergedJobs())[id];
   };
-  const runLocal = (file, move = false) => waitForJob(jobs.enqueueUploadFilesJobs({ paths: [file], dest: "Test", move, remux: true })[0]);
+  const runLocal = (file, move = false) => waitForJob(jobs.enqueueUploadFilesJobs({ paths: [file], dest: "Test", move })[0]);
   const list = () => childProcess.execFileSync(rcloneBin, ["--config", conf, "lsf", "-R", "--files-only", "movies-crypt:"],
     { encoding: "utf8" }).trim().split(/\r?\n/).sort();
 
+  const { DEV_VIDEO_FIXTURE } = require("./ffmpeg-fixtures.cjs");
   const source = path.join(root, "Local source.mp4");
   childProcess.execFileSync(ffmpegBin, [
-    "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24",
-    "-t", "2", "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", source,
+    "-hide_banner", "-loglevel", "error", "-i", DEV_VIDEO_FIXTURE,
+    "-t", "2", "-vf", "fps=24,scale=320:240", "-an",
+    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", source,
   ], { windowsHide: true, timeout: 10_000 });
   const uploaded = await runLocal(source);
   assert.equal(uploaded.status, "done", uploaded.log);
@@ -681,7 +734,7 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   assert.equal(markers.get(`${Path}|${Size}|${ModTime}`).sanitized.mode, "remux");
   urlBytes = childProcess.execFileSync(rcloneBin, ["--config", conf, "cat", "movies-crypt:" + Path], { maxBuffer: 8 * 1024 * 1024 });
   assert.deepEqual(urlBytes.subarray(0, 4), MKV_HEADER.subarray(0, 4));
-  const fromUrl = await waitForJob(jobs.enqueueCopyUrlJob({ url: "https://example.test/movie.mkv", dest: "Test", remux: true }));
+  const fromUrl = await waitForJob(jobs.enqueueCopyUrlJob({ url: "https://example.test/movie.mkv", dest: "Test" }));
   assert.equal(fromUrl.status, "done", fromUrl.log);
   assert.equal(fromUrl.sourceBytes, urlBytes.length, "Header source size survives streaming remux and publication");
 
@@ -703,7 +756,7 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   let releaseStage;
   const stageGate = new Promise((resolve) => { releaseStage = resolve; });
   onStageVerified = () => { reachedStage(); return stageGate; };
-  const [cancelledId] = jobs.enqueueUploadFilesJobs({ paths: [cancelledSource], dest: "Test", move: true, remux: true });
+  const [cancelledId] = jobs.enqueueUploadFilesJobs({ paths: [cancelledSource], dest: "Test", move: true });
   await reachedStagePromise;
   assert.equal((await jobs.cancelJob(cancelledId)).status, "cancelled");
   const cleanupFinished = new Promise((resolve) => {
@@ -723,12 +776,19 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   const replacement = (await rclone.verifyRemoteFile(Path)).info;
   assert.equal(markers.get(`${Path}|${replacement.Size}|${replacement.ModTime}`).sanitized.mode, "reencode");
   // Decode the replacement through the same VFS HTTP route used for playback.
+  const decodeStreamUrl = async (url) => {
+    const res = await fetch(url);
+    assert.equal(res.status, 200, `Expected 200 from ${url}, got ${res.status}`);
+    const data = Buffer.from(await res.arrayBuffer());
+    const out = childProcess.spawnSync(ffmpegBin, [
+      "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+      "-map", "0:v:0", "-c:v", "rawvideo", "-an", "-f", "null", "-",
+    ], { input: data, windowsHide: true, timeout: 15_000, encoding: "utf8" });
+    assert.equal(out.status, 0, out.stderr);
+  };
   const replacementStream = await rclone.ensureStreamServer(Path);
   assert.equal(replacementStream.ok, true, replacementStream.error);
-  await require("node:util").promisify(childProcess.execFile)(ffmpegBin, [
-    "-hide_banner", "-loglevel", "error", "-i", replacementStream.url,
-    "-map", "0:v:0", "-f", "null", "-",
-  ], { windowsHide: true, timeout: 15_000 });
+  await decodeStreamUrl(replacementStream.url);
   assert.deepEqual(list(), ["Test/From URL.mkv", "Test/Local source.mkv"]);
   const rawPath = "Test/Uncleaned.mkv";
   const rawSource = path.join(root, "Uncleaned.mkv");
@@ -742,10 +802,7 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   assert.equal(markers.get(`${cleanedRawPath}|${rawReplacement.Size}|${rawReplacement.ModTime}`).sanitized.mode, "reencode");
   const rawStream = await rclone.ensureStreamServer(cleanedRawPath);
   assert.equal(rawStream.ok, true, rawStream.error);
-  await require("node:util").promisify(childProcess.execFile)(ffmpegBin, [
-    "-hide_banner", "-loglevel", "error", "-i", rawStream.url,
-    "-map", "0:v:0", "-f", "null", "-",
-  ], { windowsHide: true, timeout: 15_000 });
+  await decodeStreamUrl(rawStream.url);
   assert.deepEqual(list(), ["Test/From URL.mkv", "Test/Local source.mkv", cleanedRawPath]);
 
   // Recreate durable on-disk crash states using real encrypted remote moves,

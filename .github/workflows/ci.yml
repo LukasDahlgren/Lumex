@@ -72,21 +72,45 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build:ts
 
-      - name: Set up Windows media tools
+      - name: Cache pinned minimal Windows FFmpeg
+        if: runner.os == 'Windows'
+        id: cache-win-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/resources-bin/ffmpeg.exe
+            app/resources-bin/ffprobe.exe
+            app/resources-bin/FFMPEG-PROVENANCE.txt
+          key: win-minimal-ffmpeg-${{ hashFiles('app/scripts/build-windows-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.ps1') }}
+
+      - name: Setup MSYS2 UCRT64 for Windows FFmpeg build
+        if: runner.os == 'Windows' && steps.cache-win-ffmpeg.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            make
+            diffutils
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-libx264
+            mingw-w64-ucrt-x86_64-x265
+            mingw-w64-ucrt-x86_64-dav1d
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-ffnvcodec-headers
+
+      - name: Build pinned minimal Windows FFmpeg and sandbox
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2-essentials_build.zip'
-          Invoke-WebRequest 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip' -OutFile $archive
-          $expected = 'db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec'
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
-            throw 'Windows FFmpeg test archive failed SHA-256 verification'
+          if (!(Test-Path -LiteralPath 'resources-bin/ffmpeg.exe' -PathType Leaf) -or !(Test-Path -LiteralPath 'resources-bin/ffprobe.exe' -PathType Leaf)) {
+            npm run build:win-ffmpeg
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
-          $bin = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2-essentials_build/bin'
-          "LUMEX_TEST_FFMPEG=$(Join-Path $bin 'ffmpeg.exe')" >> $env:GITHUB_ENV
-          "LUMEX_TEST_FFPROBE=$(Join-Path $bin 'ffprobe.exe')" >> $env:GITHUB_ENV
-          npm run build:win-sandbox
+          npm run build:win-sandbox -- -WithTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Set up macOS media tools
         if: runner.os == 'macOS'

@@ -42,6 +42,27 @@ export function launchWindowsPlayer(bin: string, args: string[], nativeLibrary: 
       // Non-fatal: player falls back to its default executable icon.
     }
   }
+  const fontsSrc = iconDir ? path.join(iconDir, "fonts") : "";
+  if (fontsSrc && fs.existsSync(fontsSrc)) {
+    const fontsDst = path.join(sandbox.workspace, "fonts");
+    try {
+      const fontFiles = fs.readdirSync(fontsSrc, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && /\.(ttf|otf|ttc)$/i.test(entry.name));
+      if (fontFiles.length > 0) {
+        fs.mkdirSync(fontsDst, { recursive: true });
+        for (const entry of fontFiles) {
+          fs.copyFileSync(path.join(fontsSrc, entry.name), path.join(fontsDst, entry.name));
+        }
+        for (let i = 3; i < sandbox.args.length; i++) {
+          if (sandbox.args[i].startsWith("--sub-fonts-dir=")) {
+            sandbox.args[i] = `--sub-fonts-dir=${fontsDst}`;
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: mpv falls back to system fonts.
+    }
+  }
   let proc: ChildProcess;
   try {
     proc = spawn(sandbox.command, [
@@ -57,7 +78,7 @@ export function launchWindowsPlayer(bin: string, args: string[], nativeLibrary: 
     sandbox.cleanup();
     throw error;
   }
-  tracePlayback(`windows player: sandbox workspace prepared and launcher spawned in ${launchMs()}ms`);
+  tracePlayback(`windows player: sandbox workspace prepared (LPAC) and launcher spawned in ${launchMs()}ms`);
   let stderr = Buffer.alloc(0);
   proc.stderr?.on("data", (chunk: Buffer) => {
     if (stderr.length < 4096) stderr = Buffer.concat([stderr, chunk.subarray(0, 4096 - stderr.length)]);
