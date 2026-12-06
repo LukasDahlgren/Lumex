@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { parseMacSandboxSpawn } = require("./helpers/mac-sandbox-spawn.cjs");
 const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
@@ -976,7 +977,12 @@ test("DLNA conversion uses sandboxed pipe input, limits concurrent children, and
       assert.equal(path.basename(cmd), "LumexMediaSandbox.exe");
       assert.equal(args[0], "--remux");
     } else if (process.platform === "darwin") {
-      assert.equal(cmd, "/usr/bin/sandbox-exec");
+      const mac = parseMacSandboxSpawn(cmd, args);
+      assert.match(mac.profile, /\(deny network\*\)/);
+      if (mac.form === "launcher") {
+        assert.equal(mac.limits["--mem-mib"], "4096");
+        assert.equal(mac.limits["--cpu-sec"], undefined, "live DLNA transcodes must not get a CPU-time cap");
+      }
     }
     const child = new EventEmitter();
     child.stdin = new PassThrough();

@@ -1,4 +1,5 @@
 const { test } = require('node:test');
+const { parseMacSandboxSpawn } = require("./helpers/mac-sandbox-spawn.cjs");
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
@@ -128,12 +129,15 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
   assert.notEqual(session.pid, process.pid, 'helper must run as a separate PID');
   assert.equal(spawned.length, 1);
   if (process.platform === 'darwin') {
-    assert.equal(spawned[0].command, '/usr/bin/sandbox-exec');
-    assert.equal(spawned[0].args[0], '-p');
-    assert.match(spawned[0].args[1], /\(deny default\)/);
-    assert.match(spawned[0].args[1], /\(remote tcp "localhost:41234"\)/);
-    assert.equal(spawned[0].args[2], helper);
-    assert.match(spawned[0].args[1], /Helpers\/Lumex Player\.app\/Contents/);
+    const mac = parseMacSandboxSpawn(spawned[0].command, spawned[0].args);
+    assert.match(mac.profile, /\(deny default\)/);
+    assert.match(mac.profile, /\(remote tcp "localhost:41234"\)/);
+    assert.equal(mac.bin, helper);
+    assert.match(mac.profile, /Helpers\/Lumex Player\.app\/Contents/);
+    if (mac.form === 'launcher') {
+      assert.equal(spawned[0].command, path.join(path.dirname(helper), 'lumex-sandbox'), 'launcher must be the helper bundle sibling');
+      assert.deepEqual(mac.limits, { '--mem-mib': '8192' }, 'the player gets a memory cap and no CPU-time cap');
+    }
     assert.equal(spawned[0].options.env.VK_DRIVER_FILES,
       '/Applications/Lumex.app/Contents/Helpers/Lumex Player.app/Contents/Resources/MoltenVK_icd.json');
   }

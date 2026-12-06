@@ -33,7 +33,7 @@ Only ongoing maintenance and hardware/interactive-desktop verification remain on
 
 ## macOS: what to investigate
 
-macOS uses Seatbelt profiles (`sandbox-exec`) built in `app/src/main/sandbox.ts`, plus sampled memory and CPU limits in `app/src/main/mac-worker-limits.ts`. Nothing in the December Windows work changed macOS, and none of the following has been tested on a Mac yet. These are observations from reading the profiles, not confirmed vulnerabilities.
+macOS uses Seatbelt profiles (`sandbox-exec`) built in `app/src/main/sandbox.ts`, plus sampled memory and CPU limits in `app/src/main/mac-worker-limits.ts`. Nothing in the December Windows work changed macOS. Items 1–4 have results from an Apple Silicon M3 running `macOS 27.3` (2026-12-06). Items 5–7 are still observations from reading the code, not confirmed vulnerabilities.
 
 ### 1. The player profile grants broad kernel and system-service access (partially done)
 
@@ -41,27 +41,60 @@ Done on 2026-12-06 (verified on Apple Silicon `macOS 27.3` with HDR10 VideoToolb
 
 - **`iokit-open` restricted:** narrowed from unrestricted `(allow iokit-open)` to `IOSurfaceRootUserClient` and `AGXDeviceUserClient` only. CoreAudio routes through `com.apple.audio.audiohald` and needs no direct IOKit access.
 - **`ipc-posix-shm-*` removed:** removed unrestricted POSIX shared memory read/write/create entirely; playback works with zero SHM grants.
-- **`mach-lookup` trimmed:** removed all 4 wildcard prefixes (`com.apple.videotoolbox.`, `com.apple.audio.`, `com.apple.CoreDisplay.`, `com.apple.windowserver.`) and 20 unused or non-essential services (including `CoreServices.coreservicesd`, `dock.server`, `dock.fullscreen`, `cfprefsd.*`, `distributed_notifications@Uv3`, and `PowerManagement.control`). Display sleep prevention on macOS moved to Electron Main via `powerSaveBlocker`.
+- **`mach-lookup` trimmed:** removed all 4 wildcard prefixes (`com.apple.videotoolbox.`, `com.apple.audio.`, `com.apple.CoreDisplay.`, `com.apple.windowserver.`) and 20 unused or non-essential services (including `CoreServices.coreservicesd`, `dock.server`, `dock.fullscreen`, `cfprefsd.*`, `distributed_notifications@Uv3`, and `PowerManagement.control`). Display sleep prevention on macOS moved to Electron Main via `powerSaveBlocker`. `com.apple.windowmanager.server` was restored on 2026-12-06: without it the player window is ordered in but never shown (audio plays, no window). The other 19 stay removed.
 
 **Remaining:** `com.apple.coreservices.launchservicesd` is still required for `NSApplication` foreground activation/focus at launch. High-level app and URL launching (`NSWorkspace`, `LSOpenCFURLRef`, `/usr/bin/open`) fails inside the sandbox because `com.apple.lsd.modifydb`, `com.apple.lsd.mapdb`, and `com.apple.coreservices.quarantine-resolver` remain denied, but the raw Mach/XPC surface of `launchservicesd` is still reachable. Removing it would require moving window ownership to the parent process (e.g. `CALayerHost`/`IOSurface`).
 
-### 2. All profiles allow `process-exec*` for any binary
+### 2. ~~All profiles allow `process-exec*` for any binary~~ (done)
 
-Every profile has `(allow process-exec*)`. Forks are denied, but `exec` replaces the worker with any readable binary (`/bin/sh`, `/usr/bin/curl`, and so on). The replacement inherits the same sandbox, so network and file limits still hold. Even so, there is no reason to allow it. Restrict it to the worker's own binary: `(allow process-exec (literal "<canonical binary path>"))`. Check that `sandbox-exec` itself, and any wrapper, still start.
+Done on 2026-12-06 (verified on Apple Silicon M3, `macOS 27.3`). Every profile used to have `(allow process-exec*)`, so a compromised worker could `exec` any readable binary (`/bin/sh`, `/usr/bin/curl`, and so on) inside the same sandbox. `buildPlayerSandboxProfile` (new required `executable` option) and `buildFfprobeSandboxProfile` (`executable`, defaulting to `ffprobeBin`) now emit exactly one `(allow process-exec (literal "<canonical binary path>"))` for the worker that `sandbox-exec` starts. Seatbelt matches the resolved path, so Homebrew symlinks such as `/opt/homebrew/bin/ffprobe` still start; relative or missing paths get no exec rule and fail closed. The remux `/bin/sh` `ulimit` wrapper runs outside the sandbox and is unaffected. `assertExecPinned` in `app/tests/process-isolation.cjs` checks the rule and that `/usr/bin/true` and `/usr/bin/curl` fail with "Operation not permitted".
 
-### 3. Metadata and system reads
+### 3. Metadata and system reads (partially done)
 
-- `(allow file-read-metadata)` is unrestricted, so a compromised worker can test whether any path exists and read its size and dates, including file names in the user's home folder. Data cannot be read or sent out, because network and reads are denied, but it is an information leak. Check whether it can be limited to the paths that are already readable.
+- **FFmpeg profile, done 2026-12-06:** `buildFfprobeSandboxProfile` (probe, remux, Deep Clean, DLNA transcode) now allows `file-read-metadata` only on its readable subpaths and literals and their ancestor directories (`metadataRule` in `app/src/main/sandbox.ts`). The FFmpeg Seatbelt test asserts that `stat` succeeds on the target and fails with `EPERM` on a sibling file and on `~/Library`. Verified on M3 `macOS 27.3` with `test:safety` (native remux, native Deep Clean and VideoToolbox required) and `test:stream`.
+- **Player profile, still open:** `(allow file-read-metadata)` is still unrestricted for Lumex Player and mpv, so a compromised player can test whether any path exists and read its size and dates, including file names in the user's home folder. Data cannot be read or sent out, but it is an information leak. Applying the same `metadataRule` made `npm run test:mac-player` fail on focus. So did a `(subpath "/")` allowance (pixels, HTTP reuse) and the unrestricted rule on one rerun, so the GUI integration test was flaky on a Mac in active use and the run was inconclusive. Seatbelt denials did not show up in `log show`. Next: retry on an idle Mac (or in CI) with `(with report)` on the deny rule to list the paths AppKit, LaunchServices and Metal actually `stat`, and check whether any lookups are by volume or file ID rather than path, which subpath filters cannot express.
 - `(allow sysctl-read)` is unrestricted. Limit it to the names libraries actually query, if practical.
 - `/Library/Preferences`, `/usr/local` and `/opt/homebrew` are readable in full by the player. Check whether anything sensitive can live there on a typical Mac.
 
-### 4. Memory and CPU limits are sampled, not enforced
+### 4. Memory and CPU limits are sampled, not enforced (kernel cap done)
 
-`watchMacWorkerMemory` polls `ps` every 500 ms and kills or pauses with SIGSTOP/SIGCONT. Unlike a Windows Job Object, a worker can allocate far beyond its budget between samples. Investigate:
+`watchMacWorkerMemory` polls `ps` every 500 ms and kills or pauses with SIGSTOP/SIGCONT. Unlike a Windows Job Object, a worker can allocate far beyond its budget between samples: a test loop touched 512 MiB in 33 ms.
 
-- Whether `RLIMIT_AS` or `RLIMIT_DATA` limits are honored on current macOS (historically they are not, for most allocations).
-- Whether a smaller dedicated worker process with a kernel memory limit is available (for example through `launchd` or `posix_spawnattr_setjetsam*` private APIs, which are probably not suitable for shipping).
-- Whether a shorter polling interval is an acceptable fallback.
+Measured on 2026-12-06 by a delegated research agent (M3, `macOS 27.3`, ad-hoc signed throwaway C programs, no repo changes):
+
+| Mechanism | Result |
+| --- | --- |
+| `RLIMIT_AS` / `RLIMIT_DATA` (`ulimit -v` / `-d`) | Any value below the ~466 GiB VA that arm64 libmalloc reserves at startup fails with `EINVAL`. Set at baseline + 64 MiB, it stops large `malloc` and `mmap`, but `malloc` of 1 MiB or less bypasses it. Not usable. |
+| `task_set_phys_footprint_limit`, `memorystatus_control` | `KERN_NO_ACCESS` / `EPERM` without entitlements or root. |
+| `launchd` `HardResourceLimits` / `MemoryLimit` / `JetsamProperties` (user agent) | Ignored: the job showed unlimited jetsam limits and allocated past them. |
+| `posix_spawnattr_setjetsam_ext` (private SPI, `*_MEMLIMIT_*_FATAL`) | Hard kernel cap: the worker is SIGKILLed just past the budget for small and large `malloc` and `mmap`. **Reset by `exec`**, so it has no effect when spawning `/usr/bin/sandbox-exec`. |
+| `sandbox_init` + `posix_spawn(POSIX_SPAWN_SETEXEC)` + `setjetsam_ext` in one trampoline | Works: same PID, Seatbelt denies `/etc/passwd`, `RLIMIT_FSIZE`/`RLIMIT_CPU` are kept, and the worker is killed past the cap. |
+| `ps` poll vs persistent `proc_pid_rusage` helper | 1.05 ms per `ps` call vs about 10 µs over a pipe. `ri_phys_footprint` also counts compressed and IOSurface memory, which `ps -o rss=` misses. |
+
+**Done on 2026-12-06 (M3, `macOS 27.3`): `lumex-sandbox` kernel cap.** Every macOS media worker now starts through `lumex-sandbox` (`app/native/mac/sandbox-launcher.c`). The launcher is built by `app/scripts/build-mac-player.mjs` into `Lumex Player.app/Contents/MacOS/` and sealed by the same signature. It works in four steps:
+
+1. Sets `RLIMIT_CPU`/`RLIMIT_FSIZE`.
+2. Applies the Seatbelt profile with `sandbox_init`.
+3. Replaces itself with the worker through `posix_spawn(POSIX_SPAWN_SETEXEC)`, keeping the same PID, so `watchMacWorkerMemory` is unchanged.
+4. Attaches a fatal jetsam footprint cap through the private `posix_spawnattr_setjetsam_ext`, resolved with `dlsym`.
+
+- **Caps:** `MAC_WORKER_KERNEL_MEMORY_MIB` sets them at 2× the sampled RSS budgets: probe 1536 MiB, remux 4096 MiB, player 8192 MiB.
+  - Measured peaks: probe 5 MiB; 4K remux 12 MiB; 4K HDR Deep Clean 620 MiB with VideoToolbox, 1.2 GiB with libx264 (8-bit) and 2.7 GiB with libx265 (10-bit); 4K HDR mpv playback 0.6 GiB plus up to 704 MiB of demuxer buffer. Lumex Player in a `npm run dev` session was at 513 MB.
+  - **Pre-existing issue:** the 10-bit software Deep Clean fallback (2.7 GiB) is above the 2048 MiB remux RSS watchdog, so a 4K HDR Deep Clean that falls back from VideoToolbox to libx265 is killed. This has nothing to do with the kernel cap (4096 MiB). Raising the remux budget, or lowering libx265 frame threads and lookahead for Deep Clean, is still to be decided.
+  - The sampled watchdog stays the normal limit. The kernel cap stops bursts between samples.
+- **CPU and file-size limits:**
+  - The player never gets a CPU-time cap.
+  - Remuxes keep `RLIMIT_CPU` and `RLIMIT_FSIZE` only when bounded (`outputLimit`), so DLNA live transcodes get neither.
+  - Metadata probes (`media.ts`, `remux-input.ts`) now get `RLIMIT_CPU` = 120 s.
+  - `lumex-sandbox` replaces the old `/bin/sh` `ulimit` wrapper.
+- **Failure behaviour:**
+  - If the SPI is missing or refused, the launcher logs it and the worker still starts sandboxed under the watchdog.
+  - A profile that fails to compile, or a relative or denied worker path, exits 71 or 64 without starting the worker.
+  - Packaged builds refuse to start a worker if the launcher is missing, and `verify-native-player.cjs` fails the build without it.
+  - Source builds fall back to `sandbox-exec`, with the `/bin/sh` `ulimit` wrapper and no memory cap.
+- **Diagnostics:** a SIGKILL the watchdog did not send is logged.
+
+**Still open:** a cheaper, finer poller. One persistent `proc_pid_rusage` helper process (about 10 µs per sample) would let the interval drop to 50–100 ms against `max(phys_footprint, rss)`. Also open: confirm the player cap on a real 4K HDR remux playing from Drive, and decide the 4K HDR libx265 budget issue above.
 
 ### 5. Code signing, hardened runtime and where FFmpeg comes from
 
@@ -73,7 +106,7 @@ Every profile has `(allow process-exec*)`. Forks are denied, but `exec` replaces
 Apple has marked `sandbox-exec` and SBPL profiles as deprecated for years, although they still work and many browsers rely on the same mechanism. Investigate:
 
 - Whether current and upcoming macOS releases still honor every rule Lumex uses.
-- Whether the in-process `sandbox_init_with_parameters` route (used by Chromium) is a better long-term choice.
+- ~~Whether the in-process route is a better long-term choice.~~ Since 2026-12-06, packaged workers apply their profile in-process with `sandbox_init` through `lumex-sandbox` (item 4); `/usr/bin/sandbox-exec` is only a source-build fallback. `sandbox_init` is deprecated too, so the remaining question is the same one Chromium faces: whether a future macOS removes SBPL support.
 - Whether App Sandbox entitlements for an embedded helper are an option.
 
 ### 7. TCC attribution
@@ -85,4 +118,4 @@ Sandboxed workers are children of Lumex, so macOS may attribute privacy permissi
 From [platform-verification.md](platform-verification.md):
 
 - **Deep Clean queue:** upload the fixture with Deep clean, confirm Cleaned then Deep Cleaned, VideoToolbox in the job log, RSS and CPU within budget, and Cmd+Q mid-run returning the entry to Queued.
-- **Test suite:** confirm `npm run test:safety` passes on a Mac.
+- ~~**Test suite:** confirm `npm run test:safety` passes on a Mac.~~ Passed on 2026-12-06 (M3, `macOS 27.3`, with `LUMEX_TEST_VIDEOTOOLBOX=1 LUMEX_REQUIRE_NATIVE_REMUX=1 LUMEX_REQUIRE_NATIVE_DEEP_CLEAN=1`: 98 passed, 8 Windows-only skips), along with `npm run test:headless:built` (48/48) and `npm run test:player` (48 passed, 2 skipped).

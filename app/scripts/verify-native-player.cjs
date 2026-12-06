@@ -26,6 +26,10 @@ module.exports = async function verifyNativePlayer(context) {
   const nativeDir = path.join(context.packager.projectDir, 'assets/mac-native/Lumex Player.app/Contents');
   const binary = path.join(nativeDir, 'MacOS', 'Lumex Player');
   execFileSync('/usr/bin/lipo', [binary, '-verify_arch', architecture]);
+  // Packaged builds refuse to start media workers without the sandbox launcher.
+  const launcher = path.join(nativeDir, 'MacOS', 'lumex-sandbox');
+  if (!fs.existsSync(launcher)) throw new Error('The macOS sandbox launcher (lumex-sandbox) is missing');
+  execFileSync('/usr/bin/lipo', [launcher, '-verify_arch', architecture]);
   const libDir = path.join(nativeDir, 'Frameworks');
   const dylibs = fs.readdirSync(libDir).filter((name) => name.endsWith('.dylib'));
   if (dylibs.length === 0) throw new Error('Bundled macOS native libraries are missing');

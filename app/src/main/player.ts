@@ -1,4 +1,9 @@
-import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
+import {
+  watchMacWorkerMemory,
+  MAC_WORKER_MEMORY_MIB,
+  MAC_WORKER_CPU_PERCENT,
+  MAC_WORKER_KERNEL_MEMORY_MIB,
+} from "./mac-worker-limits";
 import { validateLocalPlaybackStreams } from "./media";
 import { MPV_SAFETY_ARGS } from "./media-safety";
 import { diagnosticLog } from "./diagnostic-log";
@@ -167,6 +172,7 @@ function createPlayer(
       const readOnlyDirs = [assetRoot];
       if (path.isAbsolute(bin)) readOnlyDirs.push(path.dirname(bin));
       const profile = buildPlayerSandboxProfile({
+        executable: bin,
         socketDir: socketDir || undefined,
         tempDir: sandboxTempDir || undefined,
         readOnlyDirs,
@@ -174,7 +180,7 @@ function createPlayer(
         allowLoopbackTcp: isHttp,
         loopbackPort,
       });
-      const wrapped = wrapMacSandbox(bin, mpvArgs, profile);
+      const wrapped = wrapMacSandbox(bin, mpvArgs, profile, { memoryMiB: MAC_WORKER_KERNEL_MEMORY_MIB.player });
       const env = createSanitizedEnv({
         homeDir: sandboxTempDir || undefined,
         tmpDir: sandboxTempDir || undefined,

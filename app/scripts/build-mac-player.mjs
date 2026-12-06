@@ -5,6 +5,17 @@ import { fileURLToPath } from 'node:url';
 import bundles from './mac-helper-bundle.cjs';
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const launcherPath = path.join(appRoot, 'assets/mac-native/Lumex Player.app/Contents/MacOS/lumex-sandbox');
+
+/** lumex-sandbox starts every macOS media worker (Seatbelt + kernel memory cap). */
+export function buildMacSandboxLauncher() {
+  if (process.platform !== 'darwin') return;
+  mkdirSync(path.dirname(launcherPath), { recursive: true });
+  execFileSync('xcrun', ['clang', '-O2', '-Wall', '-Wextra', '-Werror', '-fstack-protector-strong', '-D_FORTIFY_SOURCE=2',
+    path.join(appRoot, 'native/mac/sandbox-launcher.c'), '-o', launcherPath], { stdio: 'pipe' });
+  execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', launcherPath], { stdio: 'pipe' });
+}
+
 export function buildMacPlayer() {
   if (process.platform !== 'darwin') return;
   const prefix = process.env.MPV_PREFIX || (existsSync('/opt/homebrew/include/mpv/client.h') ? '/opt/homebrew' : '/usr/local');
@@ -84,7 +95,13 @@ export function buildMacPlayer() {
       is_portability_driver: true,
     },
   }, null, 2) + '\n');
+  // Ship the launcher inside this bundle so it is sealed by the same signature.
+  buildMacSandboxLauncher();
   run('/usr/bin/codesign', ['--force', '--sign', '-', playerApp]);
+  run('/usr/bin/codesign', ['--verify', '--deep', '--strict', playerApp]);
   console.log(`[native-player] Built ${process.arch} Lumex Player with ${seen.size} bundled libraries.`);
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) buildMacPlayer();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes('--launcher-only')) buildMacSandboxLauncher();
+  else buildMacPlayer();
+}

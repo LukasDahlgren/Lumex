@@ -4,6 +4,17 @@ import { createSanitizedEnv } from "./sandbox";
 
 export const MAC_WORKER_MEMORY_MIB = { probe: 768, remux: 2048, player: 4096 } as const;
 export const MAC_WORKER_CPU_PERCENT = { probe: 25, remux: 50, player: 75 } as const;
+/**
+ * Hard kernel (jetsam) caps on physical footprint, set by lumex-sandbox: 2x the
+ * sampled RSS budgets above, so the watchdog stays the normal limit and the kernel
+ * stops bursts it cannot see. Measured peaks on M3 (2026-12-06): probe 5 MiB, 4K
+ * remux 12 MiB, 4K HDR Deep Clean 620 MiB (VideoToolbox) / 2.7 GiB (libx265 10-bit
+ * software fallback, which already exceeds the 2 GiB remux RSS budget), 4K HDR mpv
+ * playback 0.6 GiB plus up to 704 MiB of demuxer buffer.
+ */
+export const MAC_WORKER_KERNEL_MEMORY_MIB = { probe: 1536, remux: 4096, player: 8192 } as const;
+/** RLIMIT_CPU for metadata probes, which only parse headers. */
+export const PROBE_CPU_LIMIT_SEC = 120;
 
 const POLL_INTERVAL_MS = 500;
 const MIN_THROTTLE_PAUSE_MS = 25;
@@ -59,19 +70,28 @@ export function watchMacWorkerMemory(
     }
   };
 
+  let terminatedByWatchdog = false;
+  const onExit = (_code: number | null, signal: NodeJS.Signals | null) => {
+    if (signal === "SIGKILL" && !terminatedByWatchdog) {
+      console.warn(`[worker containment] PID ${child.pid} exited on a SIGKILL the watchdog did not send (kernel memory cap or caller abort)`);
+    }
+    stop();
+  };
+
   const stop = () => {
     stopped = true;
     clearInterval(timer);
     resumeIfPaused();
     sample?.kill();
     sample = undefined;
-    child.removeListener("exit", stop);
+    child.removeListener("exit", onExit);
     child.removeListener("error", stop);
   };
 
   const terminate = () => {
     console.warn(`[worker containment] Terminating PID ${child.pid}: RSS budget exceeded or monitoring unavailable`);
     paused = false;
+    terminatedByWatchdog = true;
     if (resumeTimer) {
       clearTimeout(resumeTimer);
       resumeTimer = undefined;
@@ -144,7 +164,7 @@ export function watchMacWorkerMemory(
 
   const timer = setInterval(poll, POLL_INTERVAL_MS);
   timer.unref();
-  child.once("exit", stop);
+  child.once("exit", onExit);
   child.once("error", stop);
   poll();
   return stop;

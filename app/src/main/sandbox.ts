@@ -136,7 +136,38 @@ export function createSanitizedEnv(options: SanitizedEnvOptions = {}): NodeJS.Pr
   return env;
 }
 
+/**
+ * Allow exec of exactly one binary: the worker that sandbox-exec starts. A
+ * compromised worker cannot replace itself with /bin/sh, curl, and so on.
+ * Seatbelt matches the resolved vnode path, so the literal is canonicalized.
+ * Relative or missing paths get no rule at all, so the launch fails closed.
+ */
+function execRule(executable: string | undefined): string[] {
+  if (!executable || !path.isAbsolute(executable)) return [];
+  return [`(allow process-exec (literal ${sbplQuote(canonicalizePath(executable))}))`];
+}
+
+/**
+ * stat()/lstat() only for paths the worker may already read or write, plus their
+ * ancestor directories (path resolution and realpath() walk them). Without this, a
+ * compromised worker could probe for any file name in the user's home folder.
+ */
+function metadataRule(subpaths: string[], literals: string[]): string[] {
+  const ancestors = new Set<string>();
+  for (const p of [...subpaths, ...literals]) {
+    for (let dir = path.dirname(p); dir !== path.dirname(dir); dir = path.dirname(dir)) ancestors.add(dir);
+  }
+  return [
+    "(allow file-read-metadata",
+    ...subpaths.map((p) => `  (subpath ${sbplQuote(p)})`),
+    ...[...new Set([...literals, ...ancestors])].map((p) => `  (literal ${sbplQuote(p)})`),
+    ")",
+  ];
+}
+
 export interface PlayerSandboxOptions {
+  /** Absolute path of the binary sandbox-exec will start; the only exec allowed. */
+  executable: string;
   socketDir?: string;
   tempDir?: string;
   cacheDir?: string;
@@ -193,8 +224,10 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
   const lines: string[] = [
     "(version 1)",
     "(deny default)",
-    "(allow process-exec*)",
+    ...execRule(options.executable),
     "(allow sysctl-read)",
+    // Still unrestricted for the GUI player: narrowing it is not yet verified with
+    // Lumex Player focus and rendering. See security-roadmap.md, macOS item 3.
     "(allow file-read-metadata)",
     "(allow file-read*",
     ...readSubpaths.map((p) => `  (subpath ${sbplQuote(p)})`),
@@ -234,6 +267,9 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
   // launching fails without lsd.modifydb, lsd.mapdb, and quarantine-resolver.
   const allowedMachGlobalNames = [
     "com.apple.windowserver.active",
+    // Required: without WindowManager the player window is ordered in but never put
+    // on screen (audio plays, no window). Verified on macOS 27.3.
+    "com.apple.windowmanager.server",
     "com.apple.CARenderServer",
     "com.apple.MTLCompilerService",
     "com.apple.coremedia.videodecoder",
@@ -264,7 +300,10 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
 
 export interface FfprobeSandboxOptions {
   allowVideoEncoding?: boolean;
+  /** The FFmpeg tool sandbox-exec will start; its directory is readable and it is the only exec allowed. */
   ffprobeBin?: string;
+  /** Overrides the exec allowance (tests run node under the profile); defaults to ffprobeBin. */
+  executable?: string;
   localFilePath?: string;
 }
 
@@ -296,9 +335,9 @@ export function buildFfprobeSandboxProfile(options: FfprobeSandboxOptions): stri
   return [
     "(version 1)",
     "(deny default)",
-    "(allow process-exec*)",
+    ...execRule(options.executable ?? options.ffprobeBin),
     "(allow sysctl-read)",
-    "(allow file-read-metadata)",
+    ...metadataRule(readSubpaths, readLiterals),
     "(allow file-read*",
     ...readSubpaths.map((p) => `  (subpath ${sbplQuote(p)})`),
     ...readLiterals.map((p) => `  (literal ${sbplQuote(p)})`),
@@ -315,16 +354,77 @@ export function buildFfprobeSandboxProfile(options: FfprobeSandboxOptions): stri
   ].join("\n");
 }
 
+export interface MacWorkerLimits {
+  /** Kernel (jetsam) physical-footprint cap; the worker is SIGKILLed past it. */
+  memoryMiB?: number;
+  /** RLIMIT_CPU: total CPU seconds. Never set it for the player. */
+  cpuSeconds?: number;
+  /** RLIMIT_FSIZE: largest file the worker may write, in bytes. */
+  fileSizeBytes?: number;
+}
+
+function isPackagedBuild(): boolean {
+  return path.basename(path.resolve(__dirname, "../..")) === "app.asar";
+}
+
+/** lumex-sandbox ships in Contents/MacOS of the bundled Lumex Player.app. */
+export function macSandboxLauncherPath(): string {
+  const root = path.resolve(__dirname, "../..");
+  const helpers = path.basename(root) === "app.asar"
+    ? path.resolve(root, "../../Helpers")
+    : path.join(root, "assets", "mac-native");
+  return path.join(helpers, "Lumex Player.app", "Contents", "MacOS", "lumex-sandbox");
+}
+
+let warnedMissingLauncher = false;
+
+/**
+ * Start `bin` under the Seatbelt `profile`. Uses the bundled lumex-sandbox launcher
+ * (native/mac/sandbox-launcher.c), which applies the profile in-process and adds a
+ * kernel memory cap plus CPU and file-size rlimits without changing the worker PID.
+ * Packaged builds refuse to start a worker without it; source builds fall back to
+ * /usr/bin/sandbox-exec (no kernel memory cap) and a /bin/sh ulimit wrapper.
+ */
 export function wrapMacSandbox(
   bin: string,
   args: string[],
-  profile: string
+  profile: string,
+  limits: MacWorkerLimits = {},
+  launcher = macSandboxLauncherPath(),
 ): { command: string; args: string[] } {
   if (process.platform !== "darwin") {
     return { command: bin, args };
   }
+  const limitArgs: string[] = [];
+  for (const [flag, value] of [
+    ["--mem-mib", limits.memoryMiB],
+    ["--cpu-sec", limits.cpuSeconds],
+    ["--fsize-bytes", limits.fileSizeBytes],
+  ] as const) {
+    if (value === undefined) continue;
+    if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`Invalid macOS worker limit ${flag}`);
+    limitArgs.push(flag, String(value));
+  }
+  if (fs.existsSync(launcher)) {
+    return { command: launcher, args: [...limitArgs, "-p", profile, "--", bin, ...args] };
+  }
+  if (isPackagedBuild()) {
+    throw new Error("The bundled macOS sandbox launcher is missing; refusing to start a media worker");
+  }
+  if (!warnedMissingLauncher) {
+    warnedMissingLauncher = true;
+    console.warn("[sandbox] lumex-sandbox is not built; using sandbox-exec without a kernel memory cap (run npm run build or npm run build:mac-sandbox)");
+  }
+  const sandboxed = [SANDBOX_EXEC_BIN, "-p", profile, bin, ...args];
+  if (limits.cpuSeconds === undefined && limits.fileSizeBytes === undefined) {
+    return { command: sandboxed[0], args: sandboxed.slice(1) };
+  }
   return {
-    command: SANDBOX_EXEC_BIN,
-    args: ["-p", profile, bin, ...args],
+    command: "/bin/sh",
+    args: ["-c", 'ulimit -f "$1" && ulimit -t "$2" && shift 2 && exec "$@"', "lumex-sandbox",
+      // macOS /bin/sh's ulimit -f uses 1024-byte blocks.
+      limits.fileSizeBytes === undefined ? "unlimited" : String(Math.ceil(limits.fileSizeBytes / 1024)),
+      limits.cpuSeconds === undefined ? "unlimited" : String(limits.cpuSeconds),
+      ...sandboxed],
   };
 }

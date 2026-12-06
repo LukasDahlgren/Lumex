@@ -1,4 +1,10 @@
-import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
+import {
+  watchMacWorkerMemory,
+  MAC_WORKER_MEMORY_MIB,
+  MAC_WORKER_CPU_PERCENT,
+  MAC_WORKER_KERNEL_MEMORY_MIB,
+  PROBE_CPU_LIMIT_SEC,
+} from "./mac-worker-limits";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
@@ -78,21 +84,29 @@ export interface ValidatedRemuxStreams {
 }
 
 /** Reuse the read-only, network-isolated remux profile for both FFmpeg tools. */
-export function launchRemuxTool(bin: string, args: string[], outputLimit?: number, cpuLimitSec = 1800) {
+/**
+ * `cpuLimitSec` defaults to 1800 s only for bounded remuxes (`outputLimit` set):
+ * DLNA live transcodes run as long as the movie and must not get a CPU-time cap.
+ */
+export function launchRemuxTool(
+  bin: string,
+  args: string[],
+  outputLimit?: number,
+  cpuLimitSec?: number,
+  memoryMiB: number = MAC_WORKER_KERNEL_MEMORY_MIB.remux,
+) {
   if (process.platform === "win32") {
     const sandbox = prepareWindowsMediaSandbox(bin, args);
     return { ...sandbox, args: ["--remux", ...sandbox.args] };
   }
-  const sandbox = wrapMacSandbox(bin, args, buildFfprobeSandboxProfile({
+  const wrapped = wrapMacSandbox(bin, args, buildFfprobeSandboxProfile({
     ffprobeBin: bin,
     allowVideoEncoding: args.some((arg, i) => arg === "-c:v" && args[i + 1] === "hevc_videotoolbox"),
-  }));
-  const wrapped = outputLimit === undefined ? sandbox : {
-    command: "/bin/sh",
-    args: ["-c", 'ulimit -f "$1" && ulimit -t "$2" && shift 2 && exec "$@"', "lumex-remux",
-      // macOS /bin/sh's ulimit -f uses 1024-byte blocks.
-      String(Math.ceil(outputLimit / 1024)), String(cpuLimitSec), sandbox.command, ...sandbox.args],
-  };
+  }), {
+    memoryMiB,
+    cpuSeconds: cpuLimitSec ?? (outputLimit === undefined ? undefined : 1800),
+    fileSizeBytes: outputLimit,
+  });
   return {
     ...wrapped,
     env: createSanitizedEnv(),
@@ -296,7 +310,7 @@ export async function probeRemuxStreams(
     "-i", buffered ? "pipe:0" : "fd:",
   ];
   signal.throwIfAborted();
-  const launch = launchRemuxTool(ffprobe, args);
+  const launch = launchRemuxTool(ffprobe, args, undefined, PROBE_CPU_LIMIT_SEC, MAC_WORKER_KERNEL_MEMORY_MIB.probe);
   try {
     const proc = spawn(launch.command, launch.args, {
       stdio: [buffered ? "pipe" : input.fd, "pipe", "ignore"],

@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { parseMacSandboxSpawn } = require("./helpers/mac-sandbox-spawn.cjs");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -33,8 +34,9 @@ test("native mpv starts on demand, resumes and reports EOF", {
     child_process: { spawn: (bin, args, options) => {
       // Exercise the real binary and IPC, while avoiding a window, sound or user configuration.
       let testArgs;
-      if (bin === "/usr/bin/sandbox-exec" && args[0] === "-p") {
-        testArgs = [args[0], args[1], args[2], "--no-config", "--vo=null", "--ao=null", "--pause=yes", ...args.slice(3)];
+      if (process.platform === "darwin") {
+        const mac = parseMacSandboxSpawn(bin, args);
+        testArgs = [...mac.prefix, mac.bin, "--no-config", "--vo=null", "--ao=null", "--pause=yes", ...mac.workerArgs];
       } else {
         testArgs = ["--no-config", "--vo=null", "--ao=null", "--pause=yes", ...args];
       }

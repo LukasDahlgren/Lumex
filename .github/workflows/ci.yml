@@ -123,6 +123,7 @@ jobs:
           bin="$(brew --prefix ffmpeg)/bin"
           echo "LUMEX_TEST_FFMPEG=$bin/ffmpeg" >> "$GITHUB_ENV"
           echo "LUMEX_TEST_FFPROBE=$bin/ffprobe" >> "$GITHUB_ENV"
+          npm run build:mac-sandbox
 
       - name: Verify native Deep Clean
         env:
@@ -132,7 +133,7 @@ jobs:
       - name: Verify native strict remux and macOS resource limits
         env:
           LUMEX_REQUIRE_NATIVE_REMUX: "1"
-        run: node --test --test-name-pattern="strict remux retains|macOS remux worker" tests/process-isolation.cjs
+        run: node --test --test-name-pattern="strict remux retains|macOS remux worker|lumex-sandbox applies" tests/process-isolation.cjs
 
       - name: Verify concurrent remux upload lifecycle
         env:

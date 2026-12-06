@@ -1,4 +1,5 @@
 const { test } = require('node:test');
+const { parseMacSandboxSpawn } = require("./helpers/mac-sandbox-spawn.cjs");
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const publicDownload = require('./helpers/public-download.cjs');
@@ -181,17 +182,17 @@ test('metadata probing rejects disguised files before spawn and kills excessive 
   await fs.writeFile(file, mp4);
   assert.equal(parseFfprobeData(JSON.parse(await runFfprobe('fixture-ffprobe', file))).duration, 60);
   const windows = process.platform === 'win32';
-  const firstArgs = process.platform === 'darwin' || windows ? spawns[0].args.slice(3) : spawns[0].args;
+  const mac = process.platform === 'darwin' ? parseMacSandboxSpawn(spawns[0].bin, spawns[0].args) : undefined;
+  const firstArgs = mac ? mac.workerArgs : windows ? spawns[0].args.slice(3) : spawns[0].args;
   if (windows) {
     assert.equal(path.basename(spawns[0].bin), 'LumexMediaSandbox.exe');
     assert.equal(typeof spawns[0].opts.stdio[0], 'number');
     assert.equal(firstArgs.at(-1), 'fd:');
   }
   if (process.platform === 'darwin') {
-    assert.equal(spawns[0].bin, '/usr/bin/sandbox-exec');
-    assert.equal(spawns[0].args[0], '-p');
-    assert.match(spawns[0].args[1], /\(deny network\*\)/);
-    assert.equal(spawns[0].args[2], 'fixture-ffprobe');
+    assert.match(mac.profile, /\(deny network\*\)/);
+    assert.equal(mac.bin, 'fixture-ffprobe');
+    if (mac.form === 'launcher') assert.deepEqual(mac.limits, { '--mem-mib': '1536', '--cpu-sec': '120' });
   }
   assert.deepEqual(firstArgs.slice(0, 4), probeSafetyArgs(file, windows));
   excessive = true;

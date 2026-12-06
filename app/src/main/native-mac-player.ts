@@ -1,4 +1,9 @@
-import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
+import {
+  watchMacWorkerMemory,
+  MAC_WORKER_MEMORY_MIB,
+  MAC_WORKER_CPU_PERCENT,
+  MAC_WORKER_KERNEL_MEMORY_MIB,
+} from "./mac-worker-limits";
 import { isPlaybackVolume, readPlaybackVolume } from "./playback-volume";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -398,6 +403,7 @@ export class NativePlayerSession extends EventEmitter {
     const canonCacheDir = canonicalizePath(cacheDir);
 
     const profile = buildPlayerSandboxProfile({
+      executable: helperBin,
       socketDir,
       tempDir: this.sandboxTempDir,
       cacheDir: canonCacheDir,
@@ -416,7 +422,9 @@ export class NativePlayerSession extends EventEmitter {
       ...(snapshotPath ? ["--snapshot", canonicalizePath(snapshotPath)] : []),
     ];
 
-    const wrapped = wrapMacSandbox(helperBin, helperArgs, profile);
+    // lumex-sandbox ships next to the helper binary in the same signed bundle.
+    const wrapped = wrapMacSandbox(helperBin, helperArgs, profile, { memoryMiB: MAC_WORKER_KERNEL_MEMORY_MIB.player },
+      path.join(path.dirname(helperBin), "lumex-sandbox"));
     const volume = readPlaybackVolume();
     const env = createSanitizedEnv({
       homeDir: this.sandboxTempDir,

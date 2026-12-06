@@ -187,16 +187,12 @@ function showMainWindow(): void {
 }
 
 function hideMainWindowForPlayback(): void {
-  // Keep the library out of the accessory player's menu-bar activation path on macOS,
-  // and out of the Windows taskbar/Alt-Tab switcher while remaining open behind the player.
-  if ((process.platform !== "win32" && process.platform !== "darwin") || isQuitting) return;
+  // Keep the library out of the Windows taskbar/Alt-Tab switcher while it stays open
+  // behind the player. On macOS the library stays visible behind the player.
+  if (process.platform !== "win32" || isQuitting) return;
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
   hiddenForPlayback = true;
-  if (process.platform === "win32") {
-    mainWindow.setSkipTaskbar(true);
-  } else {
-    mainWindow.hide();
-  }
+  mainWindow.setSkipTaskbar(true);
   refreshTrayMenu();
 }
 

@@ -1,4 +1,10 @@
-import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
+import {
+  watchMacWorkerMemory,
+  MAC_WORKER_MEMORY_MIB,
+  MAC_WORKER_CPU_PERCENT,
+  MAC_WORKER_KERNEL_MEMORY_MIB,
+  PROBE_CPU_LIMIT_SEC,
+} from "./mac-worker-limits";
 import { validateRemuxStreams } from "./remux-input";
 import { assertMediaSource, assertVideoHeader, HEADER_BYTES, assertVideoFilename, inspectVideoStream, probeSafetyArgs } from "./media-safety";
 import {
@@ -1120,7 +1126,10 @@ export async function runFfprobe(
     ffprobeBin,
     localFilePath: resolvedLocalPath,
   });
-  const wrapped = wrapMacSandbox(ffprobeBin, ffprobeArgs, profile);
+  const wrapped = wrapMacSandbox(ffprobeBin, ffprobeArgs, profile, {
+    memoryMiB: MAC_WORKER_KERNEL_MEMORY_MIB.probe,
+    cpuSeconds: PROBE_CPU_LIMIT_SEC,
+  });
   const env = createSanitizedEnv();
 
   return new Promise((resolve) => {

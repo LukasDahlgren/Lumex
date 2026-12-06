@@ -39,15 +39,16 @@ function fixture(platform, initiallyVisible = true) {
   };
 }
 for (const platform of ['darwin', 'win32']) {
-  test(`${platform}: library steps out of taskbar/dock during playback and restores on close`, () => {
+  test(`${platform}: library stays visible during playback, out of the Windows taskbar, and restores on close`, () => {
     const f = fixture(platform);
     f.context.hideMainWindowForPlayback();
-    assert.equal(f.visible(), platform === 'win32');
+    assert.equal(f.visible(), true, 'The library must never be hidden for playback');
     assert.equal(f.skippedTaskbar(), platform === 'win32');
     f.context.restoreMainWindowAfterPlayback();
     assert.equal(f.visible(), true);
     assert.equal(f.skippedTaskbar(), false);
-    assert.equal(f.focused(), 1);
+    // macOS leaves the library alone, so closing the player does not steal focus back.
+    assert.equal(f.focused(), platform === 'win32' ? 1 : 0);
     assert.equal(f.topMost(), false);
     if (platform === 'win32') assert.equal(f.movedTop(), 1);
   });

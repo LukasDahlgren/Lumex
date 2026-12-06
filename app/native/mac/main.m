@@ -2081,6 +2081,17 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             [self sendStatusForce:YES];
             [self sendWindowStateForce:YES];
         }
+        // A reused core can load a file whose video-out-params equal the previous
+        // file's, and observers only fire on change, so START_FILE's videoReady
+        // reset would never be cleared. PLAYBACK_RESTART fires per file once the
+        // first frame is ready (also while paused); read the params directly then.
+        if (self.hosted && event->event_id == MPV_EVENT_PLAYBACK_RESTART && !self.videoReady) {
+            mpv_node params;
+            if (mpv_get_property(self.mpv, "video-out-params", MPV_FORMAT_NODE, &params) >= 0) {
+                self.videoReady = YES;
+                mpv_free_node_contents(&params);
+            }
+        }
         if (event->event_id == MPV_EVENT_SHUTDOWN) { [self finish]; return; }
         if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
             mpv_event_property *property = event->data;

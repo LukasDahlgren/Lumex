@@ -17,6 +17,7 @@ const {
   buildPlayerSandboxProfile,
   canonicalizePath,
   createSanitizedEnv,
+  macSandboxLauncherPath,
 } = require(path.join(dist, "main/sandbox.js"));
 const {
   nativeMacAssets,
@@ -624,6 +625,8 @@ test("macOS remux worker enforces native file-size and CPU-time limits", {
       "-threads", "1", "-c:v", kind === "file" ? "rawvideo" : "libx264",
       "-f", kind === "file" ? "matroska" : "null", "pipe:1"];
     const launch = launchRemuxTool(ffmpeg, args, limit, kind === "cpu" ? 1 : 10);
+    assert.equal(path.basename(launch.command), "lumex-sandbox", "bounded remuxes must use the built sandbox launcher");
+    assert.ok(launch.args.includes("--fsize-bytes") && launch.args.includes("--cpu-sec"));
     try {
       const proc = spawn(launch.command, launch.args, {
         stdio: ["ignore", fd, "pipe"], env: launch.env,
@@ -647,6 +650,42 @@ test("macOS remux worker enforces native file-size and CPU-time limits", {
       launch.cleanup();
     }
   }
+});
+
+test("lumex-sandbox applies Seatbelt in place, pins exec, enforces a kernel memory cap, and fails closed", {
+  skip: process.platform !== "darwin" && "macOS sandbox launcher test",
+  timeout: 60_000,
+}, () => {
+  const launcher = macSandboxLauncherPath();
+  assert.ok(fs.existsSync(launcher), `Expected built sandbox launcher at ${launcher} (npm run build)`);
+  // Node stands in for the worker: the FFmpeg profile pinned to process.execPath.
+  const profile = buildFfprobeSandboxProfile({ ffprobeBin: process.execPath });
+  const env = createSanitizedEnv();
+  const run = (args, script) => spawnSync(launcher, [...args, "-p", profile, "--", process.execPath, "-e", script],
+    { encoding: "utf8", env, timeout: 20_000 });
+  const allocate = (mib) => `const keep = []; for (let i = 0; i < ${mib}; i++) keep.push(Buffer.alloc(1 << 20, 1)); console.log(keep.length);`;
+
+  const confined = run(["--mem-mib", "512"], `
+    const fs = require("node:fs");
+    let secret; try { fs.readFileSync(${JSON.stringify(path.join(os.homedir(), "Library", "Preferences", ".GlobalPreferences.plist"))}); secret = "ALLOWED"; } catch (err) { secret = err.code; }
+    console.log(JSON.stringify({ pid: process.pid, ppid: process.ppid, secret }));`);
+  assert.equal(confined.status, 0, confined.stderr);
+  const info = JSON.parse(confined.stdout.trim());
+  assert.equal(info.ppid, process.pid, "the worker must replace the launcher in place (same PID as the spawned child)");
+  assert.equal(info.secret, "EPERM", "Seatbelt must be active after the launcher execs the worker");
+
+  const small = run(["--mem-mib", "512"], allocate(64));
+  assert.equal(small.status, 0, small.stderr);
+  const burst = run(["--mem-mib", "256"], allocate(768));
+  assert.equal(burst.signal, "SIGKILL", `a burst past the kernel cap must be SIGKILLed: status=${burst.status} ${burst.stderr}`);
+
+  const other = spawnSync(launcher, ["-p", profile, "--", "/usr/bin/true"], { encoding: "utf8", env });
+  assert.equal(other.status, 71);
+  assert.match(other.stderr, /Operation not permitted/);
+  const malformed = spawnSync(launcher, ["-p", "(version 1)(deny default", "--", process.execPath, "-e", "0"], { encoding: "utf8", env });
+  assert.equal(malformed.status, 71, "a profile that fails to compile must never start the worker");
+  const relative = spawnSync(launcher, ["-p", profile, "--", "node", "-e", "0"], { encoding: "utf8", env });
+  assert.equal(relative.status, 64, "relative worker paths are refused");
 });
 
 test("Windows strict remux rejects compressed MKV expansion with its default budget", {
@@ -1148,6 +1187,18 @@ function findBin(name) {
   return null;
 }
 
+/** The profile allows exec of exactly `executable` (canonicalized) and denies any other binary. */
+function assertExecPinned(profile, executable, env) {
+  assert.ok(!profile.includes("process-exec*"), "Seatbelt profile must not allow exec of any binary");
+  const execRules = profile.split("\n").filter((line) => line.includes("process-exec"));
+  assert.deepEqual(execRules, [`(allow process-exec (literal ${JSON.stringify(canonicalizePath(executable))}))`]);
+  for (const other of ["/usr/bin/true", "/usr/bin/curl"]) {
+    const res = spawnSync(SANDBOX_EXEC_BIN, ["-p", profile, other], { encoding: "utf8", env, timeout: 10_000 });
+    assert.notEqual(res.status, 0, `${other} must not start under a profile pinned to ${executable}`);
+    assert.match(res.stderr, /Operation not permitted/, `${other} exec must be denied by Seatbelt`);
+  }
+}
+
 test("Lumex Player runs as a separate PID and fails with EPERM reading rclone.conf and .lumex-sync.json", {
   skip: process.platform !== "darwin" && "macOS Seatbelt isolation test",
 }, async (t) => {
@@ -1169,13 +1220,16 @@ test("Lumex Player runs as a separate PID and fails with EPERM reading rclone.co
     fs.rmSync(decoyDir, { recursive: true, force: true });
   });
 
-  const profile = buildPlayerSandboxProfile({
+  const profileFor = (executable) => buildPlayerSandboxProfile({
+    executable,
     socketDir,
     tempDir,
     readOnlyDirs: [nativeMacAssets()],
     allowLoopbackTcp: true,
   });
+  const profile = profileFor(helperBin);
   const env = createSanitizedEnv({ homeDir: tempDir, tmpDir: tempDir });
+  assertExecPinned(profile, helperBin, env);
 
   const sensitiveTargets = [
     decoyRclone,
@@ -1187,9 +1241,15 @@ test("Lumex Player runs as a separate PID and fails with EPERM reading rclone.co
     ].filter((p) => fs.existsSync(p)),
   ];
 
-  for (const target of sensitiveTargets) {
+  const launcher = path.join(path.dirname(helperBin), "lumex-sandbox");
+  assert.ok(fs.existsSync(launcher), "the helper bundle must ship lumex-sandbox");
+  const launches = [
+    [SANDBOX_EXEC_BIN, ["-p", profile, helperBin]],
+    [launcher, ["--mem-mib", "8192", "-p", profile, "--", helperBin]],
+  ];
+  for (const [target, [command, prefix]] of sensitiveTargets.flatMap((t) => launches.map((l) => [t, l]))) {
     const result = await new Promise((resolve, reject) => {
-      const proc = spawn(SANDBOX_EXEC_BIN, ["-p", profile, helperBin, "--verify-sandbox-deny", target], {
+      const proc = spawn(command, [...prefix, "--verify-sandbox-deny", target], {
         stdio: ["ignore", "pipe", "pipe"],
         env,
       });
@@ -1221,7 +1281,7 @@ test("Lumex Player runs as a separate PID and fails with EPERM reading rclone.co
       s.once("timeout", () => { s.destroy(); resolve([host, "TIMEOUT"]); });
     }))).then((out) => console.log(JSON.stringify(out)));
   `;
-  const netRes = spawnSync(SANDBOX_EXEC_BIN, ["-p", profile, process.execPath, "-e", netProbeScript], {
+  const netRes = spawnSync(SANDBOX_EXEC_BIN, ["-p", profileFor(process.execPath), process.execPath, "-e", netProbeScript], {
     encoding: "utf8",
     env,
     timeout: 10_000,
@@ -1289,8 +1349,12 @@ test("Sandboxed ffprobe blocks external network connections and reads outside th
   assert.equal(await runFfprobe(ffprobeBin, "http://1.1.1.1/evil.mp4", 5_000, "evil.mp4"), null);
 
   // 4. Kernel Seatbelt enforcement on ffprobe profile: denies external & loopback TCP and sibling/home reads
-  const profile = buildFfprobeSandboxProfile({ ffprobeBin, localFilePath: targetFile });
+  const ffprobeProfile = buildFfprobeSandboxProfile({ ffprobeBin, localFilePath: targetFile });
   const env = createSanitizedEnv();
+  assertExecPinned(ffprobeProfile, ffprobeBin, env);
+  const versionRes = spawnSync(SANDBOX_EXEC_BIN, ["-p", ffprobeProfile, ffprobeBin, "-version"], { encoding: "utf8", env, timeout: 10_000 });
+  assert.equal(versionRes.status, 0, `ffprobe must start under its own exec-pinned profile: ${versionRes.stderr}`);
+  const profile = buildFfprobeSandboxProfile({ ffprobeBin, executable: process.execPath, localFilePath: targetFile });
   const canonTarget = canonicalizePath(targetFile);
   const canonSibling = canonicalizePath(siblingSecret);
   const rcloneConf = path.join(os.homedir(), ".config", "rclone", "rclone.conf");
@@ -1306,6 +1370,14 @@ test("Sandboxed ffprobe blocks external network connections and reads outside th
       try { fs.readFileSync(p); out[label] = "ALLOWED"; }
       catch (err) { out[label] = err.code; }
     }
+    for (const [label, p] of [
+      ["statTarget", ${JSON.stringify(canonTarget)}],
+      ["statSibling", ${JSON.stringify(canonSibling)}],
+      ["statHome", ${JSON.stringify(path.join(os.homedir(), "Library"))}],
+    ]) {
+      try { fs.statSync(p); out[label] = "ALLOWED"; }
+      catch (err) { out[label] = err.code; }
+    }
     Promise.all([["1.1.1.1", 80], ["127.0.0.1", ${server.address().port}]].map(([host, port]) => new Promise((resolve) => {
       const s = net.connect({ host, port });
       s.setTimeout(500);
@@ -1318,7 +1390,7 @@ test("Sandboxed ffprobe blocks external network connections and reads outside th
     });
   `;
   for (const checkedProfile of [profile, buildFfprobeSandboxProfile({
-    ffprobeBin, localFilePath: targetFile, allowVideoEncoding: true,
+    ffprobeBin, executable: process.execPath, localFilePath: targetFile, allowVideoEncoding: true,
   })]) {
     const checkRes = spawnSync(SANDBOX_EXEC_BIN, ["-p", checkedProfile, process.execPath, "-e", probeCheck], {
       encoding: "utf8",
@@ -1330,6 +1402,9 @@ test("Sandboxed ffprobe blocks external network connections and reads outside th
     assert.equal(parsed.target, "ALLOWED", "Exact canonicalized target file must be readable");
     assert.equal(parsed.sibling, "EPERM", "Sibling file outside target literal must fail with EPERM");
     assert.equal(parsed.rcloneConf, "EPERM", "Home directory rclone.conf must fail with EPERM");
+    assert.equal(parsed.statTarget, "ALLOWED", "The target file's metadata must be readable");
+    assert.equal(parsed.statSibling, "EPERM", "Sibling file metadata must fail with EPERM");
+    assert.equal(parsed.statHome, "EPERM", "Home folder metadata must fail with EPERM");
     assert.equal(parsed.net["1.1.1.1"], "EPERM", "External network must fail with EPERM");
     assert.equal(parsed.net["127.0.0.1"], "EPERM", "Even loopback network must fail with EPERM inside ffprobe sandbox");
   }
@@ -1539,6 +1614,7 @@ test("Seatbelt pins loopback TCP to the exact proxy port and blocks other localh
   const allowedPort = 45678;
   const blockedPort = 45679;
   const profile = buildPlayerSandboxProfile({
+    executable: process.execPath,
     socketDir,
     tempDir,
     readOnlyDirs: [nativeMacAssets()],
