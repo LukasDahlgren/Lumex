@@ -162,6 +162,11 @@
 
   <div class="controls-strip" id="topControlsStrip">
     <div class="meta-controls" id="libraryControls">
+      <button class="filter-chip" id="homeFilterChip" type="button" hidden aria-label="Clear filter"><span id="homeFilterChipText"></span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      <div class="sort-wrap">
+        <label for="posterSizeSlider">Size</label>
+        <input class="poster-size-slider" id="posterSizeSlider" type="range" min="110" max="260" step="6" value="152" aria-label="Poster size" />
+      </div>
       <div class="sort-wrap" id="homeFilterWrap">
         <label id="homeFilterLabel" for="homeFilterTrigger">Filter</label>
         <div class="custom-select custom-select-compact sort-custom-select" id="homeFilterDropdown" data-select-for="homeFilterSelect">

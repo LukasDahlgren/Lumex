@@ -3614,6 +3614,34 @@ body.keyboard-nav .btn-stop:focus-visible {
   transform: rotate(180deg);
 }
 
+.filter-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: default;
+}
+
+.filter-chip[hidden] { display: none; }
+.filter-chip svg { color: var(--muted); }
+.filter-chip:hover svg { color: var(--text); }
+
+.poster-size-slider {
+  width: 84px;
+  height: 14px;
+  accent-color: var(--text-2);
+  cursor: default;
+}
+
 .chip-divider {
   width: 1px;
   height: 14px;
@@ -3786,7 +3814,7 @@ body.keyboard-nav .view-btn:focus-visible {
   border-radius: 0;
   overflow: visible;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 152px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--poster-min, 152px)), 1fr));
   gap: 22px 15px;
 }
 
@@ -3891,7 +3919,7 @@ body.keyboard-nav .home-row-scroll-btn:focus-visible:not(:disabled) {
 
 .home-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 152px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--poster-min, 152px)), 1fr));
   gap: 22px 15px;
 }
 

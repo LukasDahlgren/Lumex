@@ -2818,6 +2818,21 @@ function syncSelectDropdown(selectId, triggerId, triggerTextId, menuId) {
 
 function syncHomeFilterDropdown() {
   syncSelectDropdown("homeFilterSelect", "homeFilterTrigger", "homeFilterTriggerText", "homeFilterMenu");
+  const select = $("homeFilterSelect");
+  const chip = $("homeFilterChip");
+  if (!select || !chip) return;
+  const active = select.value !== "all";
+  chip.hidden = !active;
+  if (active) $("homeFilterChipText").textContent = select.selectedOptions[0]?.textContent || select.value;
+}
+
+const POSTER_SIZE_MIN = 110;
+const POSTER_SIZE_MAX = 260;
+function applyPosterSize(value, persist) {
+  const size = Math.min(POSTER_SIZE_MAX, Math.max(POSTER_SIZE_MIN, Math.round(Number(value)) || 152));
+  document.documentElement.style.setProperty("--poster-min", `${size}px`);
+  $("posterSizeSlider").value = String(size);
+  if (persist) { try { localStorage.setItem("lumex.posterSize", String(size)); } catch {} }
 }
 
 function syncSortDropdown() {
@@ -5885,6 +5900,7 @@ $("movieList").addEventListener("click", (e) => {
       $("searchInput").value = "";
       updateSearchControls();
       if ($("homeFilterSelect")) $("homeFilterSelect").value = "all";
+      try { localStorage.setItem("lumex.homeFilter", "all"); } catch {}
       syncHomeFilterDropdown();
       selectedIdx = -1;
       if (activeFilter !== "all") navigateToView(activeFolder, "all");
@@ -5957,7 +5973,21 @@ $("sortSelect").addEventListener("change", () => {
   renderMovies();
 });
 
+$("homeFilterChip").addEventListener("click", () => {
+  $("homeFilterSelect").value = "all";
+  $("homeFilterSelect").dispatchEvent(new Event("change", { bubbles: true }));
+});
+
+$("posterSizeSlider").addEventListener("input", () => applyPosterSize($("posterSizeSlider").value, true));
+$("movieList").addEventListener("wheel", (event) => {
+  // Ctrl/Cmd + wheel over the grid resizes posters; preventDefault stops Chromium's page zoom.
+  if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
+  event.preventDefault();
+  applyPosterSize(Number($("posterSizeSlider").value) + (event.deltaY < 0 ? 12 : -12), true);
+}, { passive: false });
+
 $("homeFilterSelect").addEventListener("change", () => {
+  try { localStorage.setItem("lumex.homeFilter", $("homeFilterSelect").value); } catch {}
   syncHomeFilterDropdown();
   selectedIdx = -1;
   renderMovies();
@@ -5992,6 +6022,12 @@ wireCustomSelect({
     }
   },
 });
+try {
+  const savedHomeFilter = localStorage.getItem("lumex.homeFilter");
+  const filterSelect = $("homeFilterSelect");
+  if (savedHomeFilter && [...filterSelect.options].some((o) => o.value === savedHomeFilter)) filterSelect.value = savedHomeFilter;
+  applyPosterSize(localStorage.getItem("lumex.posterSize") || 152, false);
+} catch {}
 syncHomeFilterDropdown();
 syncSortDropdown();
 
