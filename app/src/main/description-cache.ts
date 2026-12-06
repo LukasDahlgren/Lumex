@@ -4,6 +4,8 @@ import { getDescriptionCachePath } from "./config";
 import type { MovieDescription, MovieEditorialDetails } from "../shared/types";
 
 export const MAX_BACKDROPS = 5;
+/** Bump when the TMDB art ranking changes so cached descriptions are refetched once. */
+export const ART_VERSION = 2;
 const TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 500;
 const TMDB_BACKDROP_RE = /^https:\/\/image\.tmdb\.org\/t\/p\/w1280\/[\w.-]+$/;
@@ -72,6 +74,7 @@ export function sanitizeDescription(value: unknown): MovieDescription | null {
     backdropUrls,
     ...(cardBackdropUrl !== undefined ? { cardBackdropUrl } : {}),
     ...(logoUrl !== undefined ? { logoUrl } : {}),
+    ...(Number.isSafeInteger(d.artVersion) ? { artVersion: d.artVersion as number } : {}),
     overview: d.overview,
     year: d.year,
     runtime: d.runtime,

@@ -14,7 +14,7 @@ config.getDescriptionCachePath = () => path.join(root, `description-${cacheFile}
 test.beforeEach(() => { cacheFile++; });
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 const { getMovieAudioLanguage, getMovieDescription, searchPosters } = require("../dist/main/media");
-const { sanitizeDescription } = require("../dist/main/description-cache");
+const { ART_VERSION, sanitizeDescription } = require("../dist/main/description-cache");
 
 const sith = {
   id: 1895,
@@ -165,39 +165,49 @@ test("keeps the five best backdrops, textless art first", async (t) => {
   assert.equal(description.backdropUrl, description.backdropUrls[0]);
 });
 
-test("the card uses TMDB's main backdrop when it is textless, and the hero leaves it out", async (t) => {
+test("the card takes the most-voted textless backdrop over TMDB's main one, and the hero leaves it out", async (t) => {
   const mainFilm = { id: 780, title: "Main Art Film", release_date: "2014-01-01" };
   mockProviders(t, {
     movies: [mainFilm],
     details: { ...mainFilm, backdrop_path: "/main.jpg" },
     images: { backdrops: [
       backdrop("rare-perfect", null, 10, 1, 3840, 2160),
-      backdrop("main", null, 5.4, 40, 1920, 1080),
-      backdrop("scene", null, 5.2, 12, 1920, 1080),
+      backdrop("main", null, 5.4, 12, 1920, 1080),
+      backdrop("scene", null, 5.2, 40, 1920, 1080),
     ] },
   });
   const description = await getMovieDescription("Main Art Film", "2014");
-  assert.equal(description.cardBackdropUrl, card("main"));
-  assert.deepEqual(description.backdropUrls, [hero("rare-perfect"), hero("scene")]);
+  assert.equal(description.cardBackdropUrl, card("scene"));
+  assert.deepEqual(description.backdropUrls, [hero("rare-perfect"), hero("main")]);
 });
 
-test("without textless main art, the card ranks 16:9, then 1920px width, then vote count before the average", async (t) => {
+test("the card ranks textless art by vote count, then the average, ignoring size", async (t) => {
   const rankedFilm = { id: 781, title: "Ranked Art Film", release_date: "2015-01-01" };
   mockProviders(t, {
     movies: [rankedFilm],
     details: { ...rankedFilm, backdrop_path: "/titled.jpg" },
     images: { backdrops: [
-      backdrop("titled", "en", 9, 200, 3840, 2160),
+      backdrop("titled", "en", 9, 900, 3840, 2160),
       backdrop("one-vote-ten", null, 10, 1, 3840, 2160),
       backdrop("key-art", null, 5.6, 30, 3840, 2160),
-      backdrop("small", null, 6, 90, 1280, 720),
-      backdrop("wide", null, 8, 500, 2560, 1080),
+      backdrop("small-low", null, 5, 90, 1280, 720),
+      backdrop("small-high", null, 6, 90, 1280, 720),
     ] },
   });
   const description = await getMovieDescription("Ranked Art Film", "2015");
-  assert.equal(description.cardBackdropUrl, card("key-art"));
-  assert.ok(!description.backdropUrls.includes(hero("key-art")));
+  assert.equal(description.cardBackdropUrl, card("small-high"));
+  assert.ok(!description.backdropUrls.includes(hero("small-high")));
   assert.equal(description.backdropUrls.length, 4);
+});
+
+test("only titled backdrops: the card falls back to TMDB's main backdrop", async (t) => {
+  const titledFilm = { id: 782, title: "Titled Art Film", release_date: "2016-01-01" };
+  mockProviders(t, {
+    movies: [titledFilm],
+    details: { ...titledFilm, backdrop_path: "/titled-main.jpg" },
+    images: { backdrops: [backdrop("titled-other", "en", 9, 90), backdrop("titled-main", "en", 5, 3)] },
+  });
+  assert.equal((await getMovieDescription("Titled Art Film", "2016")).cardBackdropUrl, card("titled-main"));
 });
 
 test("the logo prefers English, then the original language or textless, PNG before SVG, then votes", async (t) => {
@@ -279,6 +289,7 @@ test("a shared Railway description skips TMDB, and a malformed one is ignored", 
     originalTitle: "Le titre original",
     cardBackdropUrl: "https://image.tmdb.org/t/p/w780/card.jpg",
     logoUrl: "https://image.tmdb.org/t/p/w500/logo.png",
+    artVersion: ART_VERSION,
   };
   t.mock.method(cloud, "lookupCloudDescription", async () => shared);
   const description = await getMovieDescription("Railway Hit", "2001");
@@ -316,6 +327,20 @@ test("a shared description from before card art is refreshed from TMDB", async (
   assert.equal(description.cardBackdropUrl, card("fixture"));
   const cached = Object.values(JSON.parse(fs.readFileSync(config.getDescriptionCachePath(), "utf8")))[0].description;
   assert.equal(cached.cardBackdropUrl, card("fixture"), "the refreshed entry is complete on disk");
+});
+
+test("a description cached under older art-ranking rules is refreshed from TMDB", async (t) => {
+  const staleFilm = { id: 783, title: "Stale Art Film", release_date: "2017-01-01" };
+  const requests = mockProviders(t, { movies: [staleFilm], details: staleFilm });
+  t.mock.method(cloud, "lookupCloudDescription", async () => ({
+    source: "TMDB", overview: "Old", year: "2017", runtime: 0, genres: [], cast: [], backdropUrls: [],
+    originalTitle: "Stale Art Film", details: {}, imdbId: null,
+    cardBackdropUrl: "https://image.tmdb.org/t/p/w780/old-pick.jpg", logoUrl: "",
+  }));
+  const description = await getMovieDescription("Stale Art Film", "2017");
+  assert.ok(requests.includes("/3/movie/783"));
+  assert.equal(description.cardBackdropUrl, card("fixture"));
+  assert.equal(description.artVersion, ART_VERSION);
 });
 
 test("sanitizeDescription accepts only strict TMDB card and logo URLs", () => {

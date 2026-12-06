@@ -156,6 +156,24 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 - **Windows (this machine):** in an Electron probe with Lumex's window options and 1.08 zoom, the pane bottom moved from 664px (window height 650px) to 640px. `npm run test:folders-ui` passes the new collapsed File details assertions and still stops at the existing folder plus-icon alignment check.
 - **macOS check:** macOS never overrides `--pane-top`, so the pane should be unchanged. Confirm it still has a 10px inset and rounded corners at the bottom, and that File details expands from both its row and ⋯ → File details.
 
+### Sidebar jobs (2026-12-06)
+
+- **Change:** `app/src/renderer/index.html`, `app.js` and `styles.css` move transfers and the Deep Clean queue out of the main pane into a jobs area at the bottom of the sidebar (one full card for the selected job, then compact rows that scroll after three), widen the sidebar from 240px to 264px, and move **Only start when nothing is playing** into Settings.
+- **Windows (this machine):** `npm run build`, `node --test tests/ipc-renderer-security.cjs` and `npm run test:folders-ui` pass. The folders UI test drives fixture jobs (running upload, paused download, queued upload, queued and failed Deep Cleans) and checks that the running job is selected first, that rows past three scroll, that selecting a row swaps the card, and that the pick survives a poll. An offscreen capture showed the card, bar and rows fitting the 264px sidebar. Not checked against a real rclone transfer.
+- **macOS check:** with a real upload running, confirm the brand row still clears the traffic lights at 264px, the jobs card sits above `More` without crowding the navigation on a short window, the poster loads, and Pause, Stop and row selection work. Below 960px, confirm the overlay sidebar shows the same jobs area.
+
+### Seek index for streamed uploads (2026-12-06)
+
+- **Change:** FFmpeg cannot seek back in the upload pipe, so streamed Matroska had no Cues and an unknown-size Segment. mpv then seeks by reading every cluster up to the target. A resume 12 minutes into a 69.5 GB movie never loaded. `app/src/main/matroska-index.ts` now follows the stream during upload and appends Cues plus a trailing SeekHead after the last cluster. When a confirmed play's header has no Cues entry, `PlaybackRangeCache` reads the last 16 KiB and rewrites the SeekHead (in its Void padding) and the Segment size in memory, before the player gets any bytes. A file without the trailer is reported, and a resume into it is stopped with an explanation.
+- **Windows (this machine):** `node --test tests/matroska-index.cjs` checks that the appended Cues match FFmpeg's own seekable-file Cues and that the proxy patches the header. Through the real range cache with the bundled mpv 0.42 (`--start=540` on a 10-minute 160 MB clip), the patched file read 20 MiB, the same as an FFmpeg seekable file. The unindexed file read 154 MiB. Not yet checked: a real Drive upload and resume, and DLNA (which reads files without this proxy).
+- **macOS check:** upload a short local clip with Clean, then play it from Drive in the native Mac player and resume or seek to 90%. The trace should show `stream cache: pointed the header at the Cues appended by the streaming upload`, and the seek should open one range near the target, not read through the file.
+
+### Standard seek index for streamed uploads (2026-12-06)
+
+- **Change:** `app/src/main/matroska-index.ts` (`reserveMatroskaIndex`) and `remux.ts` (`reservedCuesOffset`). A lossless streamed remux with a known source size now points the header's SeekHead at a reserved Cues position before any byte is uploaded, then fills up to it with a Void and writes the Cues there, so the uploaded MKV is standard. Deep Clean, unknown-size URLs and overruns keep the appended Cues. The Segment size stays unknown. Lab notes: the remux output is byte-deterministic apart from random UIDs; FFmpeg and mpv ignored the old appended Cues.
+- **Windows (this machine):** `node --test tests/matroska-index.cjs` (11/11) and `tests/process-isolation.cjs` pass. Eight mock movies (H.264/HEVC 10-bit, AAC, AC3, E-AC3, TrueHD laced and unlaced, DTS, FLAC, PCM, SRT/ASS, a 20 MB font, chapters; MKV, MP4, MPEG-TS) went through the real `remuxToStream`; all got the reserved index, with filler of 1.3–5.9 MB, plus 21 MB for the dropped font. On a 30-minute 2.8 GB result served over HTTP, a seek to 25:00 read 13 MB in FFmpeg and 16 MB in the bundled mpv, against about 2,330 MB for the appended layout. Not yet checked: a real Drive upload and DLNA.
+- **macOS check:** upload a short local clip with Clean, download it decrypted with `rclone copy`, and run `ffprobe -v debug` on it: the Cues should be read from the header's SeekHead. Then seek to 90% in the native Mac player and in IINA or VLC, and confirm each jump opens one range near the target.
+
 ## Remaining open platform checks
 
 | Area | Platform | Next check |

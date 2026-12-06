@@ -22,15 +22,17 @@ import {
   hasActivePlayers,
   stopAllPlayers,
   stopFailedPlayback,
+  stopResumedPlayback,
   prewarmNativePlayer,
   prewarmWindowsPlayer,
   restoreActivePlayerWindows,
 } from "./player";
 import { playerOverlay } from "./player-overlay";
-import { getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener } from "./rclone";
+import { getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
 import { loadAllCaches } from "./store";
 import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync";
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
+import { diagnosticLog } from "./diagnostic-log";
 import { createTray, destroyTray, refreshTrayMenu, resolveIconPath, updateTrayTooltip } from "./tray";
 import { checkForUpdates, initAutoUpdater, stopAutoUpdater } from "./updater";
 import { protectWindowsStartupPaths } from "./windows-private-paths";
@@ -780,6 +782,21 @@ if (!gotSingleInstanceLock) {
         // Let the library finish opening before the background Windows player starts.
         setTimeout(() => { if (!isQuitting) prewarmWindowsPlayer(); }, 5000).unref();
       }
+      setUnindexedPlaybackListener((relPath) => {
+        diagnosticLog("app", `[playback] ${new Date().toISOString()} no seek index: ${relPath}`);
+        // Without an index, a resume reads the whole movie up to that point. Plays from the start continue.
+        if (!stopResumedPlayback(relPath)) return;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.show();
+          void dialog.showMessageBox(mainWindow, {
+            type: "warning",
+            title: "Can't resume this movie",
+            message: "This copy of the movie has no seek index, so resuming or skipping ahead would download everything before that point.",
+            detail: "Play it from the start instead. Uploading the movie again gives it a seek index.",
+            buttons: ["OK"],
+          });
+        }
+      });
       setStreamServerStartedListener((port) => {
         if (port > 0 && !isQuitting) prewarmNativePlayer(port);
       });

@@ -69,12 +69,10 @@ body.controls-hidden {
   pointer-events: auto;
 }
 
-/* Focus treatment per design.md */
-button:focus-visible,
-input:focus-visible,
-.scrubber:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+/* No focus rings (design.md); the player is driven by keyboard shortcuts, so
+   a ring would otherwise linger on whichever control last had focus. */
+:focus-visible {
+  outline: none;
 }
 
 .caption-controls {
@@ -110,10 +108,6 @@ input:focus-visible,
 
 .caption-controls button:last-child:hover {
   background: #c42b1c;
-}
-
-.caption-controls button:focus-visible {
-  outline-offset: -3px;
 }
 
 body.platform-win32:not(.is-fullscreen) .stats-card {

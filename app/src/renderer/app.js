@@ -1251,6 +1251,15 @@ function prewarmStreamFor(movie) {
   lumex.prewarmStream?.().catch(() => {});
 }
 
+/** Continue Watching cards resume playback directly; every other card opens the movie page. */
+function activateMovieItem(item, movie, idx) {
+  if (item?.closest('[data-home-row="continue"]') && resumePosition(movie.progress)) {
+    playMovie(movie, null, { resume: true });
+    return;
+  }
+  openMoviePage(movie, idx);
+}
+
 /** `returnIdx` is the card that opened the page; Home can show one movie in several rows. */
 function openMoviePage(movie, returnIdx = -1) {
   prewarmStreamFor(movie);
@@ -3151,7 +3160,7 @@ async function startCloudImport() {
     cloudImportFiles = cloudImportFiles.filter((f) => !cloudImportSelected.has(f.path));
     cloudImportSelected.clear();
     renderCloudImportList();
-    startJobsPolling();
+    pollJobs();
     return true;
   } catch (err) {
     showToast(err.message || "Could not start cloud import", "err");
@@ -3300,7 +3309,6 @@ async function startLocalUpload(paths, dest = "", move = false, deepClean = fals
       throw new Error((data && data.error) || "Failed to start upload");
     }
     const count = (data.jobIds && data.jobIds.length) || paths.length;
-    setTransfersExpanded(true);
     showToast(
       `Queued ${count} ${count === 1 ? "movie" : "movies"} for encrypted upload`,
       "ok"
@@ -3995,12 +4003,12 @@ lumex.onPlaybackOpening?.((path) => {
   launchingMoviePath = path;
   updatePlaybackIndicators();
 });
-async function playMovie(movie, btnEl) {
+async function playMovie(movie, btnEl, opts = {}) {
   if (playbackLaunchInFlight) return;
   playbackLaunchInFlight = true;
   updatePlaybackIndicators();
   try {
-    const data = await lumex.playMovie(movie.path);
+    const data = await lumex.playMovie(movie.path, opts.resume ? { resume: true } : undefined);
     if (data?.cancelled) return;
     if (!data || !data.ok) {
       if (data && data.missing) {
@@ -4083,8 +4091,6 @@ async function copyUrl(movie, btnEl) {
 /* Transfers & Jobs Polling */
 let lastDoneJobs = 0;
 let lastExtPids = new Set();
-let liveBarPrimaryJob = null;
-let transfersExpanded = true;
 let pendingStopJob = null;
 
 function formatSpeed(bps) {
@@ -4153,80 +4159,7 @@ function renderTransferThumbnail(job) {
       } catch { /* Keep the placeholder when artwork is unavailable. */ }
     })();
   }
-  return `<div class="transfer-thumbnail">${poster ? `<img src="${escapeHtml(poster)}" alt="" referrerpolicy="no-referrer">` : ""}</div>`;
-}
-
-function renderJobBody(j) {
-  if (j.status === "done") {
-    const movie = transferMovie(j);
-    const title = transferTitle(j);
-    const metadata = [movie?._parsed?.year, movie?.meta?.duration ? formatDuration(movie.meta.duration) : "", movie?.size ? humanSize(movie.size) : ""].filter(Boolean);
-    const posterUrl = safeImageUrl(movie?.poster || "");
-    return `<button class="transfer-poster card-poster" type="button" data-job-action="play" data-job-id="${escapeHtml(j.id)}" aria-label="Play ${escapeHtml(title)}" ${movie ? "" : "disabled"}>
-      ${posterUrl ? `<img src="${escapeHtml(posterUrl)}" alt="${escapeHtml(title)}" referrerpolicy="no-referrer">` : `<span class="transfer-poster-placeholder">${ICONS.film}</span>`}
-      ${movie ? `<div class="card-badges">${renderCardPills(movie)}</div>${renderPosterStatus(movie)}` : ""}
-      <span class="transfer-poster-play">▶</span>
-    </button><div class="card-meta"><div class="card-title-row"><div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>${renderCardResolution(movie)}</div><div class="card-sub"><span class="card-sub-text">${escapeHtml(metadata.join(" · "))}</span>${movie ? renderStorageIcon(movie) : ""}</div></div>`;
-  }
-  const st = j.stats;
-  const sourceSize = Number.isSafeInteger(j.sourceBytes) && j.sourceBytes > 0
-    ? `<div class="job-subnote">Source size: ${humanSize(j.sourceBytes)}</div>` : "";
-  const paused = j.status === "paused";
-  if ((j.status === "running" || paused) && st) {
-    const exact = getJobExact(st);
-    const tilde = exact ? "" : "~";
-    const pct = getJobPct(st);
-    const hasPct = pct != null && Number.isFinite(pct);
-    const elapsed = getJobElapsed(j, st);
-    const barHtml = hasPct
-      ? `<div class="job-progress-track"><div class="job-progress-fill" style="width:${Math.min(100, Math.max(0, pct))}%"></div></div>`
-      : paused ? "" : `<div class="job-progress-track"><div class="job-progress-fill indeterminate"></div></div>`;
-
-    const leftParts = [];
-    if (hasPct) {
-      leftParts.push(`<span class="job-pct">${pct.toFixed(1)}%</span>`);
-    }
-    if (st.bytes != null && st.totalBytes) {
-      leftParts.push(`<span>${humanSize(st.bytes)} <span class="job-muted">/ ${humanSize(st.totalBytes)}</span></span>`);
-    } else if (st.bytes != null && st.bytes > 0) {
-      leftParts.push(`<span>${tilde}${humanSize(st.bytes)} <span class="job-muted">streamed</span></span>`);
-    }
-
-    const rightParts = [];
-    if (!paused && st.speed != null && st.speed > 0) {
-      const sourceDetails = describeSourceTransfer(j.sourceStats);
-      rightParts.push(`<span class="job-speed"${sourceDetails ? ` title="${escapeHtml(sourceDetails)}"` : ""}>${tilde}${formatSpeed(st.speed)}</span>`);
-    } else if (!paused && !exact) {
-      rightParts.push(`<span class="job-muted">Measuring speed…</span>`);
-    }
-    if (!paused && st.eta != null) {
-      rightParts.push(`<span><span class="job-muted">ETA</span> ${st.etaEstimated ? "~" : ""}${formatTimeShort(st.eta)}</span>`);
-    } else if (!paused && elapsed != null) {
-      rightParts.push(`<span class="job-muted">${formatTimeShort(elapsed)} elapsed</span>`);
-    }
-
-    const subNote = !exact && j.external
-      ? `<div class="job-subnote">PID ${escapeHtml(j.pid ?? "")} · started without --rc (new Lumex transfers show exact % &amp; ETA)</div>`
-      : (j.external ? `<div class="job-subnote">PID ${escapeHtml(j.pid ?? "")} · live rclone telemetry</div>` : "");
-
-    return `
-      ${barHtml}
-      <div class="job-metrics">
-        <div class="job-metrics-group">${leftParts.join('<span class="sep">·</span>')}</div>
-        <div class="job-metrics-group">${rightParts.join('<span class="sep">·</span>')}</div>
-      </div>
-      ${subNote}${st.totalBytes ? "" : sourceSize}`;
-  }
-  if (paused) return "";
-  if (j.status === "running" && j.external && !st) {
-    return `
-      <div class="job-progress-track"><div class="job-progress-fill indeterminate"></div></div>
-      <div class="job-metrics">
-        <div class="job-metrics-group"><span>${escapeHtml(j.log || "")}</span></div>
-      </div>
-      <div class="job-subnote">Started without --rc — transfers launched via Lumex show exact speed, % &amp; ETA</div>`;
-  }
-  return `<pre class="job-log">${escapeHtml(j.log || (j.status === "queued" ? "Waiting in queue..." : "Starting transfer..."))}</pre>${sourceSize}`;
+  return `<div class="transfer-thumbnail">${poster ? `<img src="${escapeHtml(poster)}" alt="" referrerpolicy="no-referrer">` : ICONS.film}</div>`;
 }
 
 function describeSourceTransfer(source) {
@@ -4237,153 +4170,6 @@ function describeSourceTransfer(source) {
   const buffer = `RAM buffer ${humanSize(source.bufferedBytes)} / ${humanSize(source.bufferCapacity)}`;
   const waiting = source.waitingForRclone ? " · Source waiting for rclone" : "";
   return `${downloading} · ${buffer}${waiting}`;
-}
-
-function updateTransferRates(activeEntries) {
-  const rates = $("transferRates");
-  const running = activeEntries.filter(j => j.status === "running");
-  const toDrive = j => j.dest?.toLowerCase().startsWith(remoteName.toLowerCase());
-  const measured = running.filter(j => Number.isFinite(j.stats?.totalSpeed));
-  const parts = [];
-  if (running.length > 1 && measured.length) {
-    const speed = formatSpeed(measured.reduce((sum, job) => sum + job.stats.totalSpeed, 0)) || "0 B/s";
-    const label = running.every(toDrive) ? "To cloud total" : "Transfer total";
-    parts.push(`<strong>${label} ${speed}</strong>`);
-    if (measured.length < running.length) {
-      parts.push(`<span>${measured.length} of ${running.length} rates available</span>`);
-    }
-  }
-  const errors = measured.reduce((sum, job) => sum + (Number(job.stats.errors) || 0), 0);
-  if (errors) {
-    parts.push(`<span>rclone reported ${errors} ${errors === 1 ? "error" : "errors"}</span>`);
-  }
-  rates.hidden = parts.length === 0;
-  const markup = parts.join("");
-  if (rates.innerHTML !== markup) rates.innerHTML = markup;
-}
-
-function setTransfersExpanded(expanded) {
-  transfersExpanded = Boolean(expanded);
-  const box = $("transfersBox");
-  box.classList.toggle("expanded", transfersExpanded);
-  $("liveBarToggleBtn").textContent = transfersExpanded ? "Hide" : "Details";
-  $("liveBarToggleBtn").classList.toggle("is-active", transfersExpanded);
-  const showQuickStop = !transfersExpanded && Boolean(liveBarPrimaryJob);
-  $("liveBarStopBtn").style.display = showQuickStop ? "" : "none";
-  const pauseBtn = $("liveBarPauseBtn");
-  pauseBtn.hidden = !showQuickStop || !liveBarPrimaryJob?.canPause;
-  pauseBtn.textContent = liveBarPrimaryJob?.status === "paused" ? "Resume" : "Pause";
-  pauseBtn.disabled = pendingTransferPause.has(liveBarPrimaryJob?.id);
-}
-
-function getJobCategory(job) {
-  if (!job) return "unknown";
-  if (job.external) return "external";
-  if (job.queueId) return "deepclean";
-  if (job.kind === "clean") return "clean";
-  if (job.kind === "upload" || job.localPath) return "upload";
-  if (job.kind === "copyurl") return "copyurl";
-  return "unknown";
-}
-
-function formatLiveBarTitle(runningEntries, pausedEntries) {
-  const count = runningEntries.length;
-  const pausedCount = pausedEntries.length;
-  const targetEntries = count > 0 ? runningEntries : pausedEntries;
-  const categories = new Set(targetEntries.map(getJobCategory));
-  const category = categories.size === 1 ? getJobCategory(targetEntries[0]) : "mixed";
-
-  if (count > 0) {
-    const noun = count === 1 ? "movie" : "movies";
-    const suffix = pausedCount ? ` · ${pausedCount} paused` : "";
-    if (category === "clean") return `${count} ${noun} cleaning${suffix}`;
-    if (category === "deepclean") return `${count} ${noun} deep cleaning${suffix}`;
-    if (category === "upload") return `${count} ${noun} uploading${suffix}`;
-    if (category === "copyurl") return `${count} ${noun} transferring${suffix}`;
-    if (category === "external") return `${count} CLI ${count === 1 ? "transfer" : "transfers"} in progress${suffix}`;
-    return `${count} ${count === 1 ? "job" : "jobs"} in progress${suffix}`;
-  }
-
-  if (pausedCount > 0) {
-    const noun = pausedCount === 1 ? "movie" : "movies";
-    if (category === "clean") return `${pausedCount} ${noun} cleaning paused`;
-    if (category === "upload") return `${pausedCount} ${noun} uploading paused`;
-    if (category === "copyurl") return `${pausedCount} ${noun} transferring paused`;
-    if (category === "external") return `${pausedCount} CLI ${pausedCount === 1 ? "transfer" : "transfers"} paused`;
-    return `${pausedCount} ${pausedCount === 1 ? "job" : "jobs"} paused`;
-  }
-
-  return "0 jobs in progress";
-}
-
-function updateLiveBar(allEntries, activeEntries) {
-  const box = $("transfersBox");
-  updateTransferRates(activeEntries);
-  if (!allEntries.length) {
-    liveBarPrimaryJob = null;
-    if (deepCleanItems.length) {
-      // Waiting or failed Deep Cleans keep the panel reachable with no active transfer.
-      const failed = deepCleanItems.filter((item) => item.state === "failed").length;
-      const waiting = deepCleanItems.length - failed;
-      const label = waiting
-        ? `${waiting} Deep ${waiting === 1 ? "Clean" : "Cleans"} waiting`
-        : `${failed} Deep ${failed === 1 ? "Clean" : "Cleans"} failed`;
-      $("liveBarDot").classList.add("idle");
-      $("liveBarExtPill").style.display = "none";
-      $("liveBarTitle").textContent = label;
-      $("liveBarTitle").title = label;
-      $("liveBarSub").textContent = waiting && failed ? `${failed} failed` : "";
-      box.classList.add("visible");
-      setTransfersExpanded(transfersExpanded);
-      return;
-    }
-    box.classList.remove("visible", "expanded");
-    transfersExpanded = true;
-    return;
-  }
-
-  const runningEntries = activeEntries.filter((j) => j.status === "running");
-  const pausedEntries = activeEntries.filter((j) => j.status === "paused");
-  const primary = runningEntries[0] || activeEntries[0] || allEntries[0];
-  const isActive = isPendingTransfer(primary);
-  liveBarPrimaryJob = isActive ? primary : null;
-
-  const count = runningEntries.length;
-  const label = formatLiveBarTitle(runningEntries, pausedEntries);
-
-  const subParts = [];
-  const st = primary.stats;
-  if (primary.status === "running" && st) {
-    const exact = getJobExact(st);
-    const tilde = exact ? "" : "~";
-    const pct = getJobPct(st);
-    const elapsed = getJobElapsed(primary, st);
-    if (pct != null && Number.isFinite(pct)) subParts.push(`${pct.toFixed(0)}%`);
-    else if (st.bytes > 0) subParts.push(`${tilde}${humanSize(st.bytes)}`);
-    if (st.speed > 0) subParts.push(`${tilde}${formatSpeed(st.speed)}`);
-    if (st.eta != null) subParts.push(`ETA ${formatTimeShort(st.eta)}`);
-    else if (elapsed != null) subParts.push(formatTimeShort(elapsed));
-  } else {
-    subParts.push(primary.external ? `PID ${primary.pid}` : primary.status);
-  }
-  $("liveBarDot").classList.toggle("idle", !isActive);
-  const pill = $("liveBarExtPill");
-  if (count > 1) {
-    pill.style.display = "none";
-  } else if (primary.external) {
-    pill.textContent = "CLI";
-    pill.style.display = "";
-  } else if (primary.kind === "upload" || primary.localPath) {
-    pill.textContent = "Upload";
-    pill.style.display = "";
-  } else {
-    pill.style.display = "none";
-  }
-  $("liveBarTitle").textContent = label;
-  $("liveBarTitle").title = label;
-  $("liveBarSub").textContent = count > 1 ? "" : subParts.join(" · ");
-  box.classList.add("visible");
-  setTransfersExpanded(transfersExpanded);
 }
 
 function openStopConfirm(job) {
@@ -4452,7 +4238,7 @@ function isPendingTransfer(job) {
 async function toggleTransferPause(job, button) {
   if (!job?.canPause || pendingTransferPause.has(job.id)) return;
   pendingTransferPause.add(job.id);
-  button.disabled = true;
+  if (button) button.disabled = true;
   try {
     const result = await lumex.setJobPaused(job.id, job.status !== "paused");
     if (!result?.ok) showToast(result?.error || "Transfer action failed", "err");
@@ -4460,23 +4246,10 @@ async function toggleTransferPause(job, button) {
     showToast("Transfer action failed", "err");
   } finally {
     pendingTransferPause.delete(job.id);
-    button.disabled = false;
+    if (button) button.disabled = false;
     await pollJobs();
   }
 }
-
-let hiddenCompletedUploadIds = new Set();
-
-function isVisibleTransfer(job) {
-  return job.status !== "done" || !hiddenCompletedUploadIds.has(String(job.id));
-}
-
-$("closeCompletedUploads").addEventListener("click", () => {
-  const entries = Object.values(window._allJobsById || {}).reverse();
-  hiddenCompletedUploadIds = new Set(entries.filter(job => job.status === "done").map(job => String(job.id)));
-  $("completedUploads").hidden = true;
-  updateLiveBar(entries.filter(isVisibleTransfer), entries.filter(isPendingTransfer));
-});
 
 async function pollJobs() {
   clearTimeout(window._jobsPollTimer);
@@ -4484,10 +4257,9 @@ async function pollJobs() {
   try {
     const jobs = (await lumex.getJobs()) || {};
     const allEntries = Object.values(jobs).reverse();
-    // Background Deep Clean runs are shown in their own queue, not in the transfer lists.
+    // Background Deep Clean runs come from the Deep Clean queue, not the transfer list.
     const entries = allEntries.filter((j) => !j.queueId);
-    const activeEntries = allEntries.filter(isPendingTransfer);
-    const activeCount = activeEntries.length;
+    const activeCount = allEntries.filter(isPendingTransfer).length;
     const doneCount = allEntries.filter((j) => j.status === "done").length;
     await refreshDeepCleanQueue();
 
@@ -4502,8 +4274,7 @@ async function pollJobs() {
     lastExtPids = currentExtPids;
 
     window._allJobsById = jobs;
-    window._activeJobs = activeEntries;
-    updateLiveBar(allEntries.filter((j) => !j.queueId || isPendingTransfer(j)).filter(isVisibleTransfer), activeEntries);
+    renderSidebarJobs(buildSidebarJobs(entries, deepCleanItems));
 
     if (doneCount > lastDoneJobs) {
       // Finished transfers may have joined an app folder; refresh folders with the library.
@@ -4514,19 +4285,7 @@ async function pollJobs() {
     }
     lastDoneJobs = doneCount;
 
-    const queuedEntries = entries.filter((j) => j.status === "queued").reverse();
-    const completedEntries = entries.filter((j) => !isPendingTransfer(j));
-    renderJobList($("jobsList"), activeEntries.filter((j) => j.status !== "queued" && !j.queueId));
-    renderJobList($("queuedJobsList"), queuedEntries);
-    const visibleCompletedUploads = completedEntries.filter(j => j.status === "done" && isVisibleTransfer(j));
-    renderJobList($("completedJobsList"), visibleCompletedUploads);
-    $("completedUploads").hidden = visibleCompletedUploads.length === 0;
-    renderJobList($("failedJobsList"), completedEntries.filter(j => j.status !== "done"));
-    $("queuedJobs").hidden = queuedEntries.length === 0;
-    $("queuedJobsCount").textContent = `(${queuedEntries.length})`;
-    if (!queuedEntries.length) $("queuedJobs").open = false;
-
-    const delay = activeCount > 0 ? 2500 : 6000;
+    const delay = activeCount > 0 || deepCleanItems.some((item) => item.state === "running") ? 2500 : 6000;
     if (!isQuitting && document.visibilityState !== "hidden") {
       window._jobsPollTimer = setTimeout(pollJobs, delay);
     }
@@ -4538,206 +4297,403 @@ async function pollJobs() {
 }
 
 let deepCleanItems = [];
-let deepCleanMarkup = "";
+let deepCleanIdleOnly = false;
 
 async function refreshDeepCleanQueue() {
   let state;
   try { state = await lumex.getDeepCleanQueue(); } catch { return; }
   deepCleanItems = Array.isArray(state?.items) ? state.items : [];
-  const section = $("deepCleanQueue");
-  section.hidden = deepCleanItems.length === 0;
-  $("deepCleanQueueCount").textContent = deepCleanItems.length ? `(${deepCleanItems.length})` : "";
-  const idle = $("deepCleanIdleOnly");
-  if (document.activeElement !== idle) idle.checked = state?.idleOnly === true;
-  const waitingIds = deepCleanItems.filter((item) => item.state === "queued").map((item) => item.id);
-  const markup = deepCleanItems.map((item) => renderDeepCleanItem(item, waitingIds)).join("");
-  // Rebuild only on change so focus and hover survive polling.
-  if (markup !== deepCleanMarkup) {
-    deepCleanMarkup = markup;
-    $("deepCleanQueueList").innerHTML = markup;
-  }
+  deepCleanIdleOnly = state?.idleOnly === true;
 }
 
-function renderDeepCleanItem(item, waitingIds) {
-  const name = basenameFromPath(item.path);
-  const title = parseTitle(name).title || name;
-  const job = item.job;
-  const src = job?.sourceStats;
-  const total = Number.isSafeInteger(job?.sourceBytes) ? job.sourceBytes : 0;
-  const position = waitingIds.indexOf(item.id);
-  const attrs = `data-dc-id="${escapeHtml(item.id)}"`;
-  let statusClass = "queued";
-  let statusLabel = position >= 0 ? `Queued · ${position + 1}` : "Queued";
-  let body = `<div class="job-subnote">Waiting for earlier Deep Cleans. Transfers finish at full speed first.</div>`;
-  if (item.state === "failed") {
-    statusClass = "error";
-    statusLabel = "Failed";
-    body = `<pre class="job-log">${escapeHtml(item.error || "Deep Clean failed.")}</pre><div class="job-subnote">The original movie is unchanged.</div>`;
-  } else if (item.state === "running") {
-    statusClass = "running";
-    statusLabel = "Deep cleaning";
+/* Sidebar jobs: one full card for the selected job, then compact rows (three visible, the rest scroll). */
+const SIDEBAR_JOB_STATE_ORDER = { running: 0, paused: 1, queued: 2, failed: 3, stopped: 4, done: 5 };
+const SIDEBAR_JOB_ICONS = {
+  upload: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17V5M6 10l6-6 6 6M5 21h14"/></svg>',
+  download: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M6 10l6 6 6-6M5 21h14"/></svg>',
+  clean: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg>',
+  cli: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-5-6-5M12 19h8"/></svg>',
+  pause: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6v12M15 6v12"/></svg>',
+  resume: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
+  stop: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></svg>',
+  remove: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  retry: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
+  play: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
+  up: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>',
+  down: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+};
+
+let sidebarJobs = [];
+let sidebarJobSelectedKey = null;
+let sidebarJobsSummary = "";
+
+function sidebarJobType(job) {
+  if (job.external) return { label: "CLI transfer", icon: SIDEBAR_JOB_ICONS.cli };
+  if (job.kind === "clean") return { label: "Clean", icon: SIDEBAR_JOB_ICONS.clean };
+  if (job.kind === "upload" || job.localPath) return { label: "Upload", icon: SIDEBAR_JOB_ICONS.upload };
+  if (job.kind === "copyurl") return { label: "Download", icon: SIDEBAR_JOB_ICONS.download };
+  return { label: "Transfer", icon: SIDEBAR_JOB_ICONS.download };
+}
+
+function lastLogLine(log) {
+  return String(log || "").trim().split("\n").pop() || "";
+}
+
+function buildSidebarJobs(transfers, deepCleans) {
+  const list = [];
+  const queuedTransfers = transfers.filter((j) => j.status === "queued").reverse();
+  for (const job of transfers) {
+    const state = { error: "failed", cancelled: "stopped" }[job.status] || job.status;
+    if (!(state in SIDEBAR_JOB_STATE_ORDER)) continue;
+    list.push({
+      key: `job:${job.id}`,
+      source: "job",
+      job,
+      state,
+      type: sidebarJobType(job),
+      title: transferTitle(job),
+      position: queuedTransfers.indexOf(job) + 1,
+    });
+  }
+  const waitingIds = deepCleans.filter((item) => item.state === "queued").map((item) => item.id);
+  for (const item of deepCleans) {
+    const name = basenameFromPath(item.path);
+    const job = item.job;
+    let state = item.state === "failed" ? "failed" : item.state === "running" ? "running" : "queued";
+    if (state === "running" && job?.status === "paused") state = "paused";
+    list.push({
+      key: `dc:${item.id}`,
+      source: "dc",
+      item,
+      job,
+      state,
+      type: { label: "Deep Clean", icon: SIDEBAR_JOB_ICONS.clean },
+      title: parseTitle(name).title || name,
+      fileName: name,
+      position: waitingIds.indexOf(item.id) + 1,
+      lastWaiting: waitingIds.length > 0 && waitingIds[waitingIds.length - 1] === item.id,
+    });
+  }
+  // Stable sort keeps the newest transfer first within each state.
+  return list
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => (SIDEBAR_JOB_STATE_ORDER[a.entry.state] - SIDEBAR_JOB_STATE_ORDER[b.entry.state]) || (a.index - b.index))
+    .map(({ entry }) => entry);
+}
+
+function sidebarJobButton(action, entry, icon, label, extra = "") {
+  return `<button class="sidebar-job-btn${action === "stop" || action === "remove" ? " is-danger" : ""}" type="button" data-sj-action="${action}" data-sj-key="${escapeHtml(entry.key)}" aria-label="${escapeHtml(`${label}: ${entry.title}`)}" title="${escapeHtml(label)}" ${extra}>${icon}</button>`;
+}
+
+// Returns { size, pct, bar, left, right, note } for the selected card.
+function sidebarJobDetails(entry) {
+  const { job, state } = entry;
+  const d = { size: "", pct: null, indeterminate: false, left: "", right: "", note: "", tone: "" };
+  if (entry.source === "dc") {
+    const total = Number.isSafeInteger(job?.sourceBytes) && job.sourceBytes > 0 ? job.sourceBytes : 0;
+    d.size = total ? `Original ${humanSize(total)}` : "";
+    if (state === "failed") {
+      d.left = "Failed";
+      d.tone = "error";
+      d.note = `${entry.item.error || "Deep Clean failed."} The original movie is unchanged.`;
+      return d;
+    }
+    if (state === "queued") {
+      d.left = entry.position ? `Queued · ${entry.position}` : "Queued";
+      d.note = "Starts after earlier Deep Cleans. Transfers finish at full speed first.";
+      return d;
+    }
+    const src = job?.sourceStats;
     if (!job || job.status === "queued") {
-      body = `<div class="job-subnote">Waiting for a free transfer slot.</div>`;
-    } else if (src && Number.isFinite(src.bytesRead) && total > 0 && !src.complete) {
-      const pct = Math.min(99.9, Math.max(0, src.bytesRead / total * 100));
-      const speed = src.speed > 0 ? formatSpeed(src.speed) : "";
-      const eta = src.speed > 0 ? formatTimeShort((total - src.bytesRead) / src.speed) : "";
-      body = `<div class="job-progress-track"><div class="job-progress-fill" style="width:${pct}%"></div></div>
-        <div class="job-metrics">
-          <div class="job-metrics-group"><span class="job-pct">${pct.toFixed(1)}%</span><span class="sep">·</span><span>${humanSize(src.bytesRead)} <span class="job-muted">/ ${humanSize(total)} read</span></span></div>
-          <div class="job-metrics-group">${speed ? `<span class="job-speed">${speed}</span>` : `<span class="job-muted">Measuring speed…</span>`}${eta ? `<span class="sep">·</span><span><span class="job-muted">ETA</span> ~${eta}</span>` : ""}</div>
-        </div>
-        <div class="job-subnote">Progress is the share of the original read. The re-encoded size is not known yet.</div>`;
-    } else {
-      const note = job.log ? escapeHtml(String(job.log).split("\n").pop()) : "Starting…";
-      body = `<div class="job-progress-track"><div class="job-progress-fill indeterminate"></div></div><div class="job-metrics"><div class="job-metrics-group"><span class="job-muted">${note}</span></div></div>`;
+      d.left = "Waiting for a free transfer slot";
+      return d;
     }
+    if (src && Number.isFinite(src.bytesRead) && total > 0 && !src.complete) {
+      d.pct = Math.min(99.9, Math.max(0, src.bytesRead / total * 100));
+      d.size = `${humanSize(src.bytesRead)} of ${humanSize(total)} read`;
+      const speed = state === "running" && src.speed > 0 ? formatSpeed(src.speed) : "";
+      d.left = `${d.pct.toFixed(0)}%${speed ? ` · ${speed}` : ""}`;
+      d.right = state === "paused" ? "Paused" : src.speed > 0 ? `~${formatTimeShort((total - src.bytesRead) / src.speed)} left` : "Measuring speed…";
+      d.note = "Progress is the share of the original read. The re-encoded size is not known yet.";
+      return d;
+    }
+    d.indeterminate = state === "running";
+    d.left = state === "paused" ? "Paused" : lastLogLine(job.log) || "Starting…";
+    return d;
   }
-  const lastWaiting = position === waitingIds.length - 1;
-  const move = item.state === "queued" ? `
-    <button class="url-chip-btn" type="button" data-dc-action="up" ${attrs} title="Move up" aria-label="Move ${escapeHtml(title)} up" ${position <= 0 ? "disabled" : ""}>
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
-    <button class="url-chip-btn" type="button" data-dc-action="down" ${attrs} title="Move down" aria-label="Move ${escapeHtml(title)} down" ${lastWaiting ? "disabled" : ""}>
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>` : "";
-  const retry = item.state === "failed" ? `<button class="btn transfer-pause" type="button" data-dc-action="retry" ${attrs}>Retry</button>` : "";
-  const stopLabel = item.state === "running" ? "Stop Deep Clean" : item.state === "failed" ? "Remove from queue" : "Cancel Deep Clean";
-  const stop = `<button class="btn-stop transfer-stop" type="button" data-dc-action="cancel" ${attrs} data-job-id="${escapeHtml(job?.id || "")}" aria-label="${stopLabel}: ${escapeHtml(title)}" title="${stopLabel}">
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>`;
-  return `<div class="job-item has-transfer-thumbnail deep-clean-item">
-    ${renderTransferThumbnail({ filename: name })}
-    <div class="job-head">
-      <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
-        <span class="job-ext-pill" title="Background re-encode, one movie at a time">Deep Clean</span>
-        <strong title="${escapeHtml(item.path)}">${escapeHtml(title)}</strong>
-      </div>
-      <div class="job-head-right"><span class="job-status ${statusClass}">${escapeHtml(statusLabel)}</span>${move}${retry}${stop}</div>
-    </div>
-    <div class="job-body">${body}</div>
-  </div>`;
+
+  const st = job.stats;
+  const sourceSize = Number.isSafeInteger(job.sourceBytes) && job.sourceBytes > 0 ? job.sourceBytes : 0;
+  if (state === "done") {
+    const movie = transferMovie(job);
+    d.size = movie?.size ? humanSize(movie.size) : sourceSize ? humanSize(sourceSize) : "";
+    d.left = entry.type.label === "Upload" ? "Uploaded" : "Done";
+    d.tone = "done";
+    return d;
+  }
+  if (state === "failed" || state === "stopped") {
+    d.size = sourceSize ? `Source ${humanSize(sourceSize)}` : "";
+    d.left = state === "failed" ? "Failed" : "Stopped";
+    d.tone = state === "failed" ? "error" : "";
+    d.note = state === "failed" ? lastLogLine(job.log) : "";
+    return d;
+  }
+  if (state === "queued") {
+    d.size = sourceSize ? `Source ${humanSize(sourceSize)}` : "";
+    d.left = entry.position ? `Queued · ${entry.position}` : "Queued";
+    return d;
+  }
+  if (!st) {
+    d.indeterminate = state === "running";
+    d.left = state === "paused" ? "Paused" : lastLogLine(job.log) || "Starting…";
+    if (job.external) d.note = `PID ${job.pid ?? ""} · started without --rc, so exact % and ETA are unavailable`;
+    if (sourceSize) d.size = `Source ${humanSize(sourceSize)}`;
+    return d;
+  }
+  const exact = getJobExact(st);
+  const tilde = exact ? "" : "~";
+  const pct = getJobPct(st);
+  // Without a known output total (streamed remux uploads), rclone reports 0%; show activity, not a fake percentage.
+  if (pct != null && Number.isFinite(pct) && (st.totalBytes > 0 || pct > 0)) d.pct = Math.min(100, Math.max(0, pct));
+  else d.indeterminate = state === "running";
+  if (st.bytes != null && st.totalBytes) d.size = `${humanSize(st.bytes)} of ${humanSize(st.totalBytes)}`;
+  else if (st.bytes > 0) d.size = `${tilde}${humanSize(st.bytes)} streamed${sourceSize ? ` · source ${humanSize(sourceSize)}` : ""}`;
+  else if (sourceSize) d.size = `Source ${humanSize(sourceSize)}`;
+  const leftParts = [];
+  if (d.pct != null) leftParts.push(`${d.pct.toFixed(0)}%`);
+  if (state === "running" && st.speed > 0) leftParts.push(`${tilde}${formatSpeed(st.speed)}`);
+  d.left = leftParts.join(" · ");
+  if (state === "paused") {
+    d.right = "Paused";
+  } else if (st.eta != null) {
+    d.right = `${st.etaEstimated || !exact ? "~" : ""}${formatTimeShort(st.eta)} left`;
+  } else {
+    const elapsed = getJobElapsed(job, st);
+    d.right = elapsed != null ? `${formatTimeShort(elapsed)} elapsed` : !exact ? "Measuring speed…" : "";
+  }
+  d.speedTitle = describeSourceTransfer(job.sourceStats);
+  if (job.external) d.note = `PID ${job.pid ?? ""} · live rclone telemetry`;
+  return d;
 }
 
-$("deepCleanQueueList").addEventListener("click", async (e) => {
-  const btn = e.target.closest("button[data-dc-action]");
-  if (!btn || btn.disabled) return;
-  const id = btn.dataset.dcId;
-  const action = btn.dataset.dcAction;
-  try {
-    if (action === "cancel") {
-      const running = deepCleanItems.find((item) => item.id === id && item.state === "running" && item.job);
-      if (running) { openStopConfirm(running.job); return; }
-      btn.disabled = true;
-      const result = await lumex.cancelDeepClean(id);
-      if (!result?.ok) throw new Error(result?.error || "Could not cancel Deep Clean");
-    } else if (action === "retry") {
-      btn.disabled = true;
-      const result = await lumex.retryDeepClean(id);
-      if (!result?.ok) throw new Error(result?.error || "Could not retry Deep Clean");
-    } else if (action === "up" || action === "down") {
-      btn.disabled = true;
-      const result = await lumex.moveDeepClean(id, action);
-      if (!result?.ok) throw new Error(result?.error || "Could not reorder Deep Clean");
+function sidebarJobActions(entry) {
+  const { job, state } = entry;
+  const buttons = [];
+  if (entry.source === "dc") {
+    if (state === "queued") {
+      buttons.push(sidebarJobButton("up", entry, SIDEBAR_JOB_ICONS.up, "Move up", entry.position <= 1 ? "disabled" : ""));
+      buttons.push(sidebarJobButton("down", entry, SIDEBAR_JOB_ICONS.down, "Move down", entry.lastWaiting ? "disabled" : ""));
+      buttons.push(sidebarJobButton("remove", entry, SIDEBAR_JOB_ICONS.remove, "Cancel Deep Clean"));
+    } else if (state === "failed") {
+      buttons.push(sidebarJobButton("retry", entry, SIDEBAR_JOB_ICONS.retry, "Retry"));
+      buttons.push(sidebarJobButton("remove", entry, SIDEBAR_JOB_ICONS.remove, "Remove from queue"));
+    } else {
+      if (job?.canPause) {
+        const paused = state === "paused";
+        buttons.push(sidebarJobButton("pause", entry, paused ? SIDEBAR_JOB_ICONS.resume : SIDEBAR_JOB_ICONS.pause, paused ? "Resume" : "Pause", pendingTransferPause.has(job.id) ? "disabled" : ""));
+      }
+      buttons.push(sidebarJobButton("stop", entry, SIDEBAR_JOB_ICONS.stop, "Stop Deep Clean"));
     }
+    return buttons.join("");
+  }
+  if (state === "running" || state === "paused") {
+    if (job.canPause) {
+      const paused = state === "paused";
+      buttons.push(sidebarJobButton("pause", entry, paused ? SIDEBAR_JOB_ICONS.resume : SIDEBAR_JOB_ICONS.pause, paused ? "Resume" : "Pause", pendingTransferPause.has(job.id) ? "disabled" : ""));
+    }
+    buttons.push(sidebarJobButton("stop", entry, SIDEBAR_JOB_ICONS.stop, "Stop transfer"));
+  } else if (state === "queued") {
+    buttons.push(sidebarJobButton("stop", entry, SIDEBAR_JOB_ICONS.remove, "Remove from queue"));
+  } else {
+    if (state === "done" && transferMovie(job)) buttons.push(sidebarJobButton("play", entry, SIDEBAR_JOB_ICONS.play, "Play"));
+    buttons.push(sidebarJobButton("remove", entry, SIDEBAR_JOB_ICONS.remove, "Dismiss"));
+  }
+  return buttons.join("");
+}
+
+function renderSidebarJobCard(entry) {
+  const d = sidebarJobDetails(entry);
+  const thumbJob = entry.source === "dc" ? { filename: entry.fileName } : entry.job;
+  const pathTitle = entry.source === "dc" ? entry.item.path : (entry.job.filename || entry.job.localPath || entry.job.url || "");
+  const head = `${renderTransferThumbnail(thumbJob)}
+    <div class="sidebar-job-info">
+      <span class="sidebar-job-type">${entry.type.icon}${escapeHtml(entry.type.label)}</span>
+      <span class="sidebar-job-name sidebar-job-marquee" title="${escapeHtml(pathTitle)}"><span class="sidebar-job-marquee-text">${escapeHtml(entry.title)}</span></span>
+      <span class="sidebar-job-size sidebar-job-marquee"${d.size ? "" : " hidden"}><span class="sidebar-job-marquee-text" data-sj-size>${escapeHtml(d.size)}</span></span>
+    </div>
+    <div class="sidebar-job-actions">${sidebarJobActions(entry)}</div>`;
+  const progress = d.pct != null
+    ? `<div class="job-progress-track${entry.state === "paused" ? " is-paused" : ""}"><div class="job-progress-fill" style="width:${d.pct}%"></div></div>`
+    : d.indeterminate ? `<div class="job-progress-track"><div class="job-progress-fill indeterminate"></div></div>` : "";
+  const toneClass = d.tone ? ` is-${d.tone}` : "";
+  const stats = (d.left || d.right)
+    ? `<div class="sidebar-job-stats"><span class="sidebar-job-left${toneClass}"${d.speedTitle ? ` title="${escapeHtml(d.speedTitle)}"` : ""}>${escapeHtml(d.left)}</span>${d.right ? `<span class="sidebar-job-right${entry.state === "paused" ? " is-paused" : ""}">${escapeHtml(d.right)}</span>` : ""}</div>`
+    : "";
+  const note = d.note ? `<div class="sidebar-job-note${d.tone === "error" ? " is-error" : ""}">${escapeHtml(d.note)}</div>` : "";
+  return { head, size: d.size, progress, rest: stats + note };
+}
+
+function renderSidebarJobRow(entry) {
+  const d = entry.state === "running" || entry.state === "paused" ? sidebarJobDetails(entry) : null;
+  const status = {
+    // Percent when the total is known; otherwise time left (minutes are enough here), then speed.
+    running: d?.pct != null ? `${d.pct.toFixed(0)}%`
+      : /left$/.test(d?.right || "") ? d.right.replace(/(\d+[hm]) \d+[ms] left$/, "$1 left")
+        : d?.left || "Running",
+    paused: "Paused",
+    queued: "Queued",
+    failed: "Failed",
+    stopped: "Stopped",
+    done: "Done",
+  }[entry.state];
+  return `<button class="sidebar-job-row" type="button" data-sj-select="${escapeHtml(entry.key)}" aria-label="${escapeHtml(`Show ${entry.title}, ${entry.type.label}, ${status}`)}">
+    <span class="sidebar-job-dot is-${entry.state}" aria-hidden="true"></span>
+    <span class="sidebar-job-row-title">${escapeHtml(entry.title)}</span>
+    <span class="sidebar-job-row-status${entry.state === "failed" ? " is-error" : ""}">${escapeHtml(entry.type.label)} · ${escapeHtml(status)}</span>
+  </button>`;
+}
+
+// Long names and size lines scroll back and forth instead of being cut off.
+function updateSidebarJobMarquees(root) {
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return;
+  for (const box of root.querySelectorAll(".sidebar-job-marquee")) {
+    if (!box.clientWidth) continue;
+    const overflow = box.scrollWidth - box.clientWidth;
+    const scrolling = overflow > 1;
+    box.classList.toggle("is-overflowing", scrolling);
+    if (!scrolling) continue;
+    const distance = overflow + 12;
+    const prev = Number(box.dataset.distance || 0);
+    // Ignore tiny width changes from ticking numbers so the animation stays smooth.
+    if (Math.abs(prev - distance) < 6) continue;
+    box.dataset.distance = String(distance);
+    box.style.setProperty("--marquee-distance", `${distance}px`);
+    box.style.setProperty("--marquee-duration", `${Math.max(4, distance / 30 / 0.7).toFixed(1)}s`);
+  }
+}
+
+function patchHtml(el, markup) {
+  if (el.innerHTML !== markup) el.innerHTML = markup;
+}
+
+function renderSidebarJobs(list) {
+  sidebarJobs = list;
+  const box = $("sidebarJobs");
+  box.hidden = list.length === 0;
+  if (!list.length) {
+    sidebarJobSelectedKey = null;
+    $("sidebarJobCard").innerHTML = "";
+    $("sidebarJobRows").innerHTML = "";
+    announceSidebarJobs(list);
+    return;
+  }
+  // The first job is the default; a picked job stays selected until it leaves the list.
+  if (!list.some((entry) => entry.key === sidebarJobSelectedKey)) sidebarJobSelectedKey = list[0].key;
+  const selected = list.find((entry) => entry.key === sidebarJobSelectedKey);
+  const card = $("sidebarJobCard");
+  const parts = renderSidebarJobCard(selected);
+  if (card.dataset.key !== selected.key) {
+    card.dataset.key = selected.key;
+    card.innerHTML = `<div class="sidebar-job-top"></div><div class="sidebar-job-progress"></div><div class="sidebar-job-rest"></div>`;
+    card.classList.remove("is-entering");
+    void card.offsetWidth;
+    card.classList.add("is-entering");
+  }
+  // The size line changes on every poll; update its text in place so the scrolling text doesn't restart.
+  const top = card.querySelector(".sidebar-job-top");
+  const headShape = parts.head.replace(/<span class="sidebar-job-size[\s\S]*?<\/span><\/span>/, "");
+  if (top.dataset.shape !== headShape) {
+    top.dataset.shape = headShape;
+    top.innerHTML = parts.head;
+  } else {
+    const size = top.querySelector("[data-sj-size]");
+    if (size.textContent !== parts.size) size.textContent = parts.size;
+    size.parentElement.hidden = !parts.size;
+  }
+  updateSidebarJobMarquees(top);
+  const progressEl = card.querySelector(".sidebar-job-progress");
+  const fill = progressEl.querySelector(".job-progress-fill");
+  const template = document.createElement("template");
+  template.innerHTML = parts.progress;
+  const nextTrack = template.content.firstElementChild;
+  const nextFill = nextTrack?.querySelector?.(".job-progress-fill");
+  if (fill && nextFill && fill.className === nextFill.className) {
+    // Keep the bar mounted so its width transition survives polling.
+    fill.parentElement.className = nextTrack.className;
+    fill.style.width = nextFill.style.width;
+  } else {
+    patchHtml(progressEl, parts.progress);
+  }
+  patchHtml(card.querySelector(".sidebar-job-rest"), parts.rest);
+
+  const rows = $("sidebarJobRows");
+  const others = list.filter((entry) => entry !== selected);
+  const existing = new Map(Array.from(rows.children, (row) => [row.dataset.sjSelect, row]));
+  others.forEach((entry, index) => {
+    const markup = renderSidebarJobRow(entry);
+    let row = existing.get(entry.key);
+    if (row) {
+      existing.delete(entry.key);
+      const t = document.createElement("template");
+      t.innerHTML = markup;
+      const next = t.content.firstElementChild;
+      if (row.innerHTML !== next.innerHTML) row.innerHTML = next.innerHTML;
+      if (row.getAttribute("aria-label") !== next.getAttribute("aria-label")) row.setAttribute("aria-label", next.getAttribute("aria-label"));
+    } else {
+      const t = document.createElement("template");
+      t.innerHTML = markup;
+      row = t.content.firstElementChild;
+    }
+    if (rows.children[index] !== row) rows.insertBefore(row, rows.children[index] || null);
+  });
+  for (const row of existing.values()) row.remove();
+  rows.hidden = others.length === 0;
+  announceSidebarJobs(list);
+}
+
+// Announce only summary changes, not every progress tick.
+function announceSidebarJobs(list) {
+  const count = (state) => list.filter((entry) => entry.state === state).length;
+  const parts = [];
+  if (count("running")) parts.push(`${count("running")} running`);
+  if (count("paused")) parts.push(`${count("paused")} paused`);
+  if (count("queued")) parts.push(`${count("queued")} queued`);
+  if (count("failed")) parts.push(`${count("failed")} failed`);
+  if (count("done")) parts.push(`${count("done")} done`);
+  const summary = parts.length ? `Jobs: ${parts.join(", ")}` : "";
+  if (summary === sidebarJobsSummary) return;
+  sidebarJobsSummary = summary;
+  $("sidebarJobsStatus").textContent = summary;
+}
+
+async function runSidebarJobAction(action, entry, btn) {
+  const { job, item } = entry;
+  if (action === "pause") { await toggleTransferPause(job, btn); return; }
+  if (action === "play") {
+    const movie = transferMovie(job);
+    if (movie) playMovie(movie, btn);
+    return;
+  }
+  if (action === "stop" && (entry.source === "job" || (item.state === "running" && job))) {
+    openStopConfirm(job);
+    return;
+  }
+  btn.disabled = true;
+  try {
+    let result;
+    if (entry.source === "dc") {
+      if (action === "retry") result = await lumex.retryDeepClean(item.id);
+      else if (action === "up" || action === "down") result = await lumex.moveDeepClean(item.id, action);
+      else result = await lumex.cancelDeepClean(item.id);
+    } else {
+      result = await lumex.dismissJob(job.id);
+    }
+    if (!result?.ok) throw new Error(result?.error || "Job action failed");
   } catch (err) {
-    showToast(err.message || "Deep Clean action failed", "err");
+    showToast(err.message || "Job action failed", "err");
+    btn.disabled = false;
   }
   await pollJobs();
-});
-
-$("deepCleanIdleOnly").addEventListener("change", async (e) => {
-  const input = e.currentTarget;
-  try {
-    const result = await lumex.setDeepCleanIdleOnly(input.checked);
-    if (!result?.ok) throw new Error(result?.error || "Could not save setting");
-  } catch (err) {
-    input.checked = !input.checked;
-    showToast(err.message || "Could not save setting", "err");
-  }
-});
-
-function renderJobList(list, entries) {
-  const existing = new Map(Array.from(list.children, (item) => [item.dataset.jobId, item]));
-  entries.forEach((j, index) => {
-    const info = !j.filename && j.url ? summarizeUrl(j.url) : null;
-    const jobLabel = transferTitle(j);
-    const isActive = isPendingTransfer(j);
-    const stopLabel = j.status === "queued" ? "Remove from queue" : "Stop transfer";
-    const pauseLabel = j.status === "paused" ? "Resume" : "Pause";
-    const pauseBtn = isActive && j.canPause
-      ? `<button class="btn transfer-pause" type="button" data-job-action="pause" data-job-id="${escapeHtml(j.id)}" ${pendingTransferPause.has(j.id) ? "disabled" : ""}>${pauseLabel}</button>`
-      : "";
-    const kindBadge = j.external
-      ? `<span class="job-ext-pill" title="Detected running outside Lumex">CLI</span>`
-      : j.kind === "clean"
-        ? `<span class="job-ext-pill" title="Sandboxed container clean for TV/DLNA">Clean</span>`
-        : ((j.kind === "upload" || j.localPath)
-          ? `<span class="job-ext-pill" title="Local encrypted upload">Upload</span>`
-          : "");
-    const actionBtn = isActive
-      ? `<button class="btn-stop transfer-stop" type="button" aria-label="${stopLabel}" data-job-action="cancel" data-job-id="${escapeHtml(j.id)}" title="${stopLabel}">
-           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-         </button>`
-      : `<button class="url-chip-btn" type="button" data-job-action="dismiss" data-job-id="${escapeHtml(j.id)}" title="Dismiss" aria-label="Dismiss">
-           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-         </button>`;
-    const statusClass = ["queued", "running", "paused", "done", "error", "cancelled"].includes(j.status) ? j.status : "";
-    const markup = j.status === "done" ? `
-    <div class="job-item completed-poster-card">
-      <div class="job-head">${actionBtn}</div>
-      <div class="job-body">${renderJobBody(j)}</div>
-    </div>` : `
-    <div class="job-item has-transfer-thumbnail">
-      ${renderTransferThumbnail(j)}
-      <div class="job-head">
-        <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
-          ${kindBadge}
-          <strong title="${escapeHtml(j.filename || j.localPath || j.url || "")}">${escapeHtml(jobLabel)}</strong>
-        </div>
-        <div class="job-head-right">
-          <span class="job-status ${statusClass}">${j.status === "running" ? `<span class="upload-label">${j.kind === "clean" ? "Cleaning" : (j.kind === "upload" || j.localPath) ? "Uploading" : "Transferring"}</span><span class="upload-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>` : escapeHtml(j.status)}</span>
-          ${pauseBtn}${actionBtn}
-        </div>
-      </div>
-      <div class="job-body">${renderJobBody(j)}</div>
-    </div>`;
-    const template = document.createElement("template");
-    template.innerHTML = markup;
-    const next = template.content.firstElementChild;
-    let item = existing.get(String(j.id));
-    if (item) {
-      existing.delete(String(j.id));
-      item.className = next.className;
-      const thumbnail = item.querySelector(".transfer-thumbnail");
-      const nextThumbnail = next.querySelector(".transfer-thumbnail");
-      if (nextThumbnail) {
-        if (!thumbnail) item.prepend(nextThumbnail);
-        else if (thumbnail.innerHTML !== nextThumbnail.innerHTML) thumbnail.replaceWith(nextThumbnail);
-      } else if (thumbnail) thumbnail.remove();
-      const head = item.querySelector(".job-head");
-      const nextHead = next.querySelector(".job-head");
-      if (head.innerHTML !== nextHead.innerHTML) head.innerHTML = nextHead.innerHTML;
-      const body = item.querySelector(".job-body");
-      const nextBody = next.querySelector(".job-body");
-      const fill = body.querySelector(".job-progress-fill");
-      const nextFill = nextBody.querySelector(".job-progress-fill");
-      if (fill && nextFill && fill.className === nextFill.className) {
-        // Keep the live bar mounted so width transitions and shimmer survive polling.
-        fill.style.width = nextFill.style.width;
-        const track = fill.parentElement;
-        for (const child of Array.from(body.childNodes)) {
-          if (child !== track) child.remove();
-        }
-        nextFill.parentElement.remove();
-        body.append(...nextBody.childNodes);
-      } else if (body.innerHTML !== nextBody.innerHTML) {
-        body.innerHTML = nextBody.innerHTML;
-      }
-    } else {
-      item = next;
-      item.dataset.jobId = j.id;
-    }
-    if (list.children[index] !== item) list.insertBefore(item, list.children[index] || null);
-  });
-  for (const item of existing.values()) item.remove();
 }
 
 /* Missing Tool Setup Banner & Platform Init */
@@ -4916,16 +4872,18 @@ $("openDataDirBtn").addEventListener("click", () => {
   lumex.openDataDir().catch(() => {});
 });
 
-$("liveBarToggleBtn").addEventListener("click", () => setTransfersExpanded(!transfersExpanded));
-document.querySelector(".live-bar-head").addEventListener("click", (event) => {
-  if (event.target.closest("button, select, input, a, summary, [role='button']")) return;
-  setTransfersExpanded(!transfersExpanded);
-});
-$("liveBarPauseBtn").addEventListener("click", (event) => {
-  void toggleTransferPause(liveBarPrimaryJob, event.currentTarget);
-});
-$("liveBarStopBtn").addEventListener("click", () => {
-  if (liveBarPrimaryJob) openStopConfirm(liveBarPrimaryJob);
+$("sidebarJobs").addEventListener("click", (event) => {
+  const actionBtn = event.target.closest("button[data-sj-action]");
+  if (actionBtn) {
+    if (actionBtn.disabled) return;
+    const entry = sidebarJobs.find((job) => job.key === actionBtn.dataset.sjKey);
+    if (entry) void runSidebarJobAction(actionBtn.dataset.sjAction, entry, actionBtn);
+    return;
+  }
+  const row = event.target.closest("button[data-sj-select]");
+  if (!row) return;
+  sidebarJobSelectedKey = row.dataset.sjSelect;
+  renderSidebarJobs(sidebarJobs);
 });
 
 $("closeStopModalBtn").addEventListener("click", closeStopConfirm);
@@ -4952,36 +4910,6 @@ $("confirmStopBtn").addEventListener("click", async () => {
     await cancelTransferJob(targetId, btn);
     closeStopConfirm();
   } finally {
-    btn.disabled = false;
-  }
-});
-
-$("transfersBody").addEventListener("click", async (e) => {
-  const btn = e.target.closest("button[data-job-action]");
-  if (!btn) return;
-  const action = btn.dataset.jobAction;
-  const jobId = btn.dataset.jobId;
-  if (action === "play") {
-    const movie = transferMovie((window._allJobsById || {})[jobId] || {});
-    if (movie) playMovie(movie, btn);
-    return;
-  }
-  if (action === "pause") {
-    await toggleTransferPause((window._allJobsById || {})[jobId], btn);
-    return;
-  }
-  if (action === "cancel") {
-    const job = (window._allJobsById || {})[jobId] || { id: jobId, status: "running" };
-    openStopConfirm(job);
-    return;
-  }
-  btn.disabled = true;
-  try {
-    const data = await lumex.dismissJob(jobId);
-    if (!data || !data.ok) throw new Error((data && data.error) || "Action failed");
-    pollJobs();
-  } catch (err) {
-    showToast(err.message || "Action failed", "err");
     btn.disabled = false;
   }
 });
@@ -5035,9 +4963,17 @@ $("movieList").addEventListener("click", (e) => {
   if (item && !e.target.closest(".movie-details") && !e.target.closest(".card-details-overlay")) {
     selectedIdx = Number(item.dataset.idx);
     const movie = (window._renderedMovies || [])[selectedIdx];
-    if (movie) openMoviePage(movie, selectedIdx);
+    if (movie) activateMovieItem(item, movie, selectedIdx);
   }
 });
+
+// Focus rings and the card selection ring only show after Tab or arrow-key
+// navigation. Chromium otherwise marks focus as :focus-visible after any key
+// press (shortcuts, Escape closing a dialog), leaving stray outlines behind.
+document.addEventListener("pointerdown", () => document.body.classList.remove("keyboard-nav"), true);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Tab") document.body.classList.add("keyboard-nav");
+}, true);
 
 $("searchInput").addEventListener("input", () => {
   closeMoviePage(false);
@@ -5278,7 +5214,6 @@ $("startCopyBtn").addEventListener("click", async () => {
     }
     clearUrlChip(false);
     $("nameInput").value = "";
-    setTransfersExpanded(true);
     showToast("Transfer started in background", "ok");
     pollJobs();
   } catch (err) {
@@ -5394,12 +5329,14 @@ document.addEventListener("keydown", (e) => {
   const navPrev = (e.key === "ArrowUp" || (viewMode === "grid" && e.key === "ArrowLeft" && !inInput));
   if (navNext && (!inInput || document.activeElement === $("searchInput"))) {
     e.preventDefault();
+    document.body.classList.add("keyboard-nav");
     selectedIdx = Math.min(list.length - 1, selectedIdx + 1);
     renderMovies();
     const el = $("movieList").querySelector(`[data-idx="${selectedIdx}"]`);
     if (el) el.scrollIntoView({ block: "nearest" });
   } else if (navPrev && (!inInput || document.activeElement === $("searchInput"))) {
     e.preventDefault();
+    document.body.classList.add("keyboard-nav");
     selectedIdx = Math.max(0, selectedIdx - 1);
     renderMovies();
     const el = $("movieList").querySelector(`[data-idx="${selectedIdx}"]`);
@@ -5411,7 +5348,7 @@ document.addEventListener("keydown", (e) => {
     const movie = list[idx];
     if (!movie) return;
     e.preventDefault();
-    openMoviePage(movie, idx);
+    activateMovieItem(focused, movie, idx);
   }
 });
 
@@ -6365,6 +6302,8 @@ if (settingsDialog) {
     if (dlnaAddLabelInput) dlnaAddLabelInput.value = "";
     if (dlnaDeviceError) dlnaDeviceError.textContent = "";
     renderDlnaDeviceLists(settings);
+    await refreshDeepCleanQueue();
+    $("deepCleanIdleOnlyCheck").checked = deepCleanIdleOnly;
     settingsDialog.showModal();
     dlnaNameInput.select();
   });
@@ -6470,6 +6409,12 @@ if (settingsDialog) {
         dlnaSettings = normalizeDlnaSettings(await lumex.updateDlnaSettings(patch));
       } else {
         dlnaSettings = { ...dlnaSettings, ...patch };
+      }
+      const idleOnly = $("deepCleanIdleOnlyCheck").checked;
+      if (idleOnly !== deepCleanIdleOnly) {
+        const result = await lumex.setDeepCleanIdleOnly(idleOnly);
+        if (!result?.ok) throw new Error(result?.error || "Could not save the Deep Clean setting");
+        deepCleanIdleOnly = idleOnly;
       }
       localStorage.setItem(dlnaNameKey, name);
       dlnaName = name;

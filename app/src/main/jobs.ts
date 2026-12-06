@@ -671,6 +671,10 @@ async function streamRemuxToStage(
   await remuxToStream(input, consume, {
     ffmpegBin, ffprobeBin, signal, deepClean,
     onEncoder: encoder => { job.log = `Deep-cleaning with ${encoder.startsWith("hevc_") ? "GPU" : "CPU"} and uploading...`; },
+    onIndex: (outcome) => {
+      // The reserved Cues position is a conservative bound; an overrun means it needs widening.
+      if (outcome === "appended") diagnosticLog("app", "Streamed upload outgrew its reserved seek index; appended the Cues instead.");
+    },
     sourceOptions: {
       waitWhilePaused: () => pausedSources.get(jobId)?.wait,
       onSample: (sample) => { if (job.status === "running") job.sourceStats = sample; },

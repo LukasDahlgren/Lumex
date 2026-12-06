@@ -28,6 +28,17 @@ const { parseFfprobeData, runFfprobe } = require(path.join(dist, "main/media.js"
 const { prepareWindowsMediaSandbox, windowsSandboxLauncherPath } = require(path.join(dist, "main/windows-media-sandbox.js"));
 const { protectWindowsPrivatePath, protectWindowsStartupPaths } = require(path.join(dist, "main/windows-private-paths.js"));
 
+/** Streamed output names its Cues from the header, at a reserved position behind a Void, since FFmpeg cannot index a pipe. */
+function assertStreamedCues(file) {
+  const { matroskaCuesOffset } = require(path.join(dist, "main/matroska.js"));
+  const data = fs.readFileSync(file);
+  const cues = matroskaCuesOffset(data.subarray(0, 64 * 1024));
+  assert.ok(cues !== undefined && cues < data.length, "the streamed upload's header names its Cues");
+  assert.equal(data.readUInt32BE(cues), 0x1c53bb6b, "the Cues start at the reserved position");
+  const segment = data.indexOf(Buffer.from([0x18, 0x53, 0x80, 0x67]));
+  assert.equal(data[segment + 4], 0x01, "the Segment keeps its unknown size");
+}
+
 test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in one process", {
   skip: process.platform !== "win32"
     ? "Windows production playback test"
@@ -509,6 +520,7 @@ test("Windows/macOS strict remux retains HDR video, audio, and plain-text subtit
       await remuxToStream({ ...input, filename: "source.mkv" }, async (body, signal) => {
         await require("node:stream/promises").pipeline(Readable.fromWeb(body), fs.createWriteStream(staged), { signal });
       }, remuxOptions);
+      assertStreamedCues(staged);
     } else {
       await remuxToStaging({ ...input, filename: "source.mkv" }, staged, remuxOptions);
     }
@@ -826,7 +838,7 @@ test("Remux stream allowlist validates mainstream codecs, dimensions, FPS, chann
     { codec_type: "attachment", codec_name: "ttf" },
   ]);
   assert.deepEqual(valid.video.map((v) => v.ordinal), [1]);
-  assert.deepEqual(valid.audio, [{ ordinal: 0, channels: 8 }, { ordinal: 1, channels: 6 }]);
+  assert.deepEqual(valid.audio, [{ ordinal: 0, channels: 8, codec: "truehd" }, { ordinal: 1, channels: 6, codec: "eac3" }]);
   assert.deepEqual(valid.subtitles, [
     { ordinal: 1, language: "eng" },
     { ordinal: 2, language: undefined },

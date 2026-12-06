@@ -53,6 +53,8 @@ interface Player {
   dispose: () => void;
   stopObserving?: () => void;
   playback?: ActivePlayback;
+  /** Where this playback was asked to start, in seconds. */
+  startSec?: number;
   ended?: boolean;
 }
 
@@ -274,6 +276,7 @@ function trackPlayback(
 ): Promise<void> {
   player.stopObserving?.();
   player.ended = false;
+  player.startSec = start;
   if (player.windows) {
     player.windows.broker.onSourceRejected = (message) => {
       diagnosticLog("app", `[playback] ${new Date().toISOString()} remote video header rejected`);
@@ -785,6 +788,18 @@ export function stopAllPlayers(): void {
     prewarmedPlayer = null;
     discardPlayer(warm);
   }
+}
+
+/** Stops players that were asked to start partway into `relPath`. True when one was stopped. */
+export function stopResumedPlayback(relPath: string): boolean {
+  let stopped = false;
+  for (const player of activePlayers) {
+    if (player.playback?.path === relPath && !player.ended && (player.startSec ?? 0) > 1) {
+      discardPlayer(player);
+      stopped = true;
+    }
+  }
+  return stopped;
 }
 
 /** Stop only the player affected by a failed stream, including one still opening. */

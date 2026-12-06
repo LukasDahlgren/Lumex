@@ -83,7 +83,7 @@ const api: LumexBridge = {
   onNavigateBack: (cb: () => void) => {
     ipcRenderer.on("lumex:navigate-back", () => cb());
   },
-  playMovie: (relPath: string) => ipcRenderer.invoke("lumex:playMovie", relPath),
+  playMovie: (relPath: string, opts?: { resume?: boolean }) => ipcRenderer.invoke("lumex:playMovie", relPath, opts),
   ensureStream: (relPath?: string) => ipcRenderer.invoke("lumex:ensureStream", relPath),
   prewarmStream: () => ipcRenderer.invoke("lumex:prewarmStream"),
   removeFromCache: (relPath: string) => ipcRenderer.invoke("lumex:removeFromCache", relPath),

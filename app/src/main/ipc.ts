@@ -32,6 +32,7 @@ import type {
   LibraryResponse,
   MetaResponse,
   MovieOverride,
+  PlayMovieOptions,
   PlayResponse,
   PosterSearchResult,
   PostersResponse,
@@ -569,17 +570,17 @@ export function registerIpcHandlers(
   handleTrusted("lumex:getActivePlayback", () => getActivePlayback());
   handleTrusted("lumex:controlPlayback", (_event, id: string, action: "toggle-pause" | "stop" | "seek" | "focus", positionSec?: number) => controlPlayback(id, action, positionSec));
 
-  handleTrusted("lumex:playMovie", async (event, relPath: string): Promise<PlayResponse> => {
+  handleTrusted("lumex:playMovie", async (event, relPath: string, opts?: PlayMovieOptions): Promise<PlayResponse> => {
     markPlaybackRequested();
     tracePlayback("Play requested");
     // On Windows, start a hidden player now so its start-up overlaps the prompts and stream preparation.
     prestartWindowsPlayer();
-    const result = await playMovie(event, relPath);
+    const result = await playMovie(event, relPath, opts?.resume === true);
     if (!result.ok) discardPrestartedPlayer();
     return result;
   });
 
-  const playMovie = async (_event: Electron.IpcMainInvokeEvent, relPath: string): Promise<PlayResponse> => {
+  const playMovie = async (_event: Electron.IpcMainInvokeEvent, relPath: string, resumeDirectly = false): Promise<PlayResponse> => {
     const started = performance.now();
     let lastStage = started;
     const timing = (stage: string) => {
@@ -640,7 +641,7 @@ export function registerIpcHandlers(
         await assertMediaSource(current.localPath, current.name);
         timing("local file check");
         const { title, year } = resolveDisplay(cleanPath, file.name);
-        const start = await choosePlaybackStart(getMainWindow(), cleanPath, title);
+        const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly);
         if (start === null) return { ok: false, cancelled: true };
         const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow(), "hdr-capable");
         timing("HDR preparation (including any user prompt)");
@@ -677,7 +678,7 @@ export function registerIpcHandlers(
       // Start the local stream server while any resume or HDR prompt is open. No movie is registered
       // or read until playback is confirmed, and the idle watchdog stops the server after a cancel.
       void ensureStreamServer("", 60);
-      const start = await choosePlaybackStart(getMainWindow(), cleanPath, title);
+      const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly);
       if (start === null) { return { ok: false, cancelled: true }; }
       const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), "hdr-capable");
       timing("HDR preparation (including any user prompt)");
@@ -1464,9 +1465,16 @@ export function registerIpcHandlers(
   });
 }
 
-async function choosePlaybackStart(window: import("electron").BrowserWindow | null, relPath: string, title: string): Promise<number | null> {
+/** Asks whether to resume a started movie. `resumeDirectly` skips the prompt (Continue Watching). */
+async function choosePlaybackStart(
+  window: import("electron").BrowserWindow | null,
+  relPath: string,
+  title: string,
+  resumeDirectly = false,
+): Promise<number | null> {
   const resume = getResumePosition(getProgress(relPath));
   if (!resume) return 0;
+  if (resumeDirectly) return resume;
   const seconds = Math.floor(resume);
   const timestamp = `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
   const choice = await showHdrPrompt(window, {

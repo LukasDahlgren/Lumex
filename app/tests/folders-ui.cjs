@@ -25,6 +25,8 @@ Object.assign(movies[1].meta, {
 });
 movies[2].meta.sanitized = { version: 1, mode: "reencode", cleanedAt: "2026-11-29T00:00:00Z" };
 const folderResult = (id) => ({ ok: true, id, folders });
+let testJobs = {};
+let testDeepCleanQueue = { items: [], idleOnly: false };
 let testDlnaSettings = { name: "Fixture TV", deepCleanedOnly: false };
 let testCacheLimit = process.platform === "darwin" ? 0 : 10;
 let copiedText = "";
@@ -48,7 +50,7 @@ const methods = {
     },
   } : null,
   getImdbRating: (titleId) => titleId === "tt1160419" ? 8.0 : null,
-  getJobs: () => ({}), getActivePlayback: () => [], getSpace: () => ({}),
+  getJobs: () => testJobs, getDeepCleanQueue: () => testDeepCleanQueue, getActivePlayback: () => [], getSpace: () => ({}),
   getDriveActivity: () => ({ readPerSecond: 5 * 1024 ** 2, uploadPerSecond: 0, read24h: 8 * 1024 ** 3, upload24h: 2 * 1024 ** 3 }),
   getAppInfo: () => ({ version: "test", platform: process.platform, rcloneBin: "fixture", mpvBin: "fixture" }),
   getDlnaState: () => ({ status: "stopped" }),
@@ -148,17 +150,65 @@ app.whenReady().then(async () => {
     const rendererDir = path.join(root, "renderer");
     fs.cpSync(path.resolve(__dirname, "../src/renderer"), rendererDir, { recursive: true });
     const rendererScript = path.join(rendererDir, "app.js");
-    fs.writeFileSync(rendererScript, fs.readFileSync(rendererScript, "utf8").replace(/\}\)\(\);\s*$/, "window.testRenderJobBody = renderJobBody;\n})();\n"));
+    fs.writeFileSync(rendererScript, fs.readFileSync(rendererScript, "utf8").replace(/\}\)\(\);\s*$/, "window.testSidebarJobDetails = (job) => sidebarJobDetails(buildSidebarJobs([job], [])[0]);\nwindow.testPollJobs = pollJobs;\n})();\n"));
     fs.copyFileSync(path.resolve(__dirname, "../build/icons/icon.png"), path.join(rendererDir, "icon.png"));
     await win.loadFile(path.join(rendererDir, "index.html"));
     await until("document.querySelectorAll('.movie-card').length === 3");
-    const sourceSizeJob = { status: "running", sourceBytes: 64 * 1024 ** 3, log: "Remuxing and uploading..." };
-    assert.match(await run(`window.testRenderJobBody(${JSON.stringify(sourceSizeJob)})`), /Source size: 64/);
+    const sourceSizeJob = { id: "size", status: "running", sourceBytes: 64 * 1024 ** 3, log: "Remuxing and uploading..." };
+    assert.match((await run(`window.testSidebarJobDetails(${JSON.stringify(sourceSizeJob)})`)).size, /Source 64/);
     const streamingSizeJob = { ...sourceSizeJob, stats: { bytes: 1024 ** 2, totalBytes: null, percentage: null, speed: 1024 ** 2, eta: null } };
-    const streamingSizeHtml = await run(`window.testRenderJobBody(${JSON.stringify(streamingSizeJob)})`);
-    assert.match(streamingSizeHtml, /Source size: 64/);
-    assert.match(streamingSizeHtml, /streamed/);
-    assert.doesNotMatch(streamingSizeHtml, /job-pct/);
+    const streamingDetails = await run(`window.testSidebarJobDetails(${JSON.stringify(streamingSizeJob)})`);
+    assert.match(streamingDetails.size, /source 64/);
+    assert.match(streamingDetails.size, /streamed/);
+    assert.equal(streamingDetails.pct, null, "A streaming upload without a known total has no percentage");
+
+    // Jobs live at the bottom of the sidebar: the first job is a full card, the rest are rows (three visible).
+    assert.equal(await run("document.getElementById('sidebarJobs').hidden"), true, "No jobs hides the sidebar jobs area");
+    const gb = 1024 ** 3;
+    testJobs = {
+      a: { id: "a", status: "queued", kind: "upload", localPath: "C:/Movies/Arrival.2016.mkv", filename: "Arrival.2016.mkv", sourceBytes: 6 * gb, log: "" },
+      b: { id: "b", status: "paused", canPause: true, kind: "copyurl", url: "https://fixture.invalid/i.mkv", filename: "Interstellar.2014.mkv", log: "",
+        stats: { bytes: 8 * gb, totalBytes: 24 * gb, percentage: 34, speed: 0, eta: null, exact: true } },
+      c: { id: "c", status: "running", canPause: true, kind: "upload", localPath: "C:/Movies/Dune.2021.mkv", filename: "Dune.2021.mkv", log: "",
+        stats: { bytes: 1.9 * gb, totalBytes: 3.1 * gb, percentage: 62, speed: 48 * 1024 ** 2, eta: 190, exact: true } },
+    };
+    testDeepCleanQueue = { idleOnly: false, items: [
+      { id: "dc1", path: "Heat.1995.mkv", state: "failed", error: "ffmpeg exited with code 1." },
+      { id: "dc2", path: "Oppenheimer.2023.mkv", state: "queued" },
+    ] };
+    await run("window.testPollJobs()");
+    await until("!document.getElementById('sidebarJobs').hidden");
+    assert.match(await run("document.querySelector('#sidebarJobCard .sidebar-job-name').textContent"), /Dune/, "The running job is selected first");
+    const cardText = await run("document.getElementById('sidebarJobCard').textContent");
+    for (const part of ["Upload", "62%", "48", "left", " of "]) assert.ok(cardText.includes(part), `Job card shows ${part}: ${cardText}`);
+    assert.deepEqual(await run("Array.from(document.querySelectorAll('#sidebarJobCard [data-sj-action]'), b => b.dataset.sjAction)"), ["pause", "stop"]);
+    assert.equal(await run("document.querySelectorAll('#sidebarJobRows .sidebar-job-row').length"), 4);
+    // A long name scrolls instead of being cut off, and survives a poll without restarting.
+    testJobs.c.filename = testJobs.c.localPath = "Star.Wars.Episode.IX.The.Rise.of.Skywalker.2019.2160p.mkv";
+    await run("window.testPollJobs()");
+    await until("document.querySelector('#sidebarJobCard .sidebar-job-name').classList.contains('is-overflowing')");
+    await run("window.__nameText = document.querySelector('#sidebarJobCard .sidebar-job-name .sidebar-job-marquee-text')");
+    testJobs.c.stats = { ...testJobs.c.stats, bytes: 2 * gb, percentage: 65 };
+    await run("window.testPollJobs()");
+    assert.equal(await run("window.__nameText === document.querySelector('#sidebarJobCard .sidebar-job-name .sidebar-job-marquee-text')"), true, "Polling keeps the scrolling name mounted");
+    assert.match(await run("document.querySelector('#sidebarJobCard [data-sj-size]').textContent"), /^2\.00 GB of/);
+    // A streamed job with no known total shows its time left when folded into a row, never 0%.
+    testJobs.s = { id: "s", status: "running", kind: "copyurl", url: "https://fixture.invalid/b.mkv", filename: "The.Brutalist.2024.mkv", log: "", sourceBytes: 80 * gb,
+      stats: { bytes: 350 * 1024 ** 2, totalBytes: null, percentage: 0, speed: 24 * 1024 ** 2, eta: 3543, etaEstimated: true } };
+    await run("window.testPollJobs()");
+    assert.equal(await run("document.querySelector('#sidebarJobRows [data-sj-select=\"job:s\"] .sidebar-job-row-status').textContent"), "Download · ~59m left");
+    delete testJobs.s;
+    assert.equal(await run("(() => { const rows = document.getElementById('sidebarJobRows'); return rows.scrollHeight > rows.clientHeight && rows.clientHeight < 100; })()"), true, "Rows past three scroll");
+    await click("#sidebarJobRows [data-sj-select='dc:dc1']");
+    assert.match(await run("document.querySelector('#sidebarJobCard .sidebar-job-name').textContent"), /Heat/);
+    assert.match(await run("document.getElementById('sidebarJobCard').textContent"), /original movie is unchanged/);
+    assert.deepEqual(await run("Array.from(document.querySelectorAll('#sidebarJobCard [data-sj-action]'), b => b.dataset.sjAction)"), ["retry", "remove"]);
+    await run("window.testPollJobs()");
+    assert.match(await run("document.querySelector('#sidebarJobCard .sidebar-job-name').textContent"), /Heat/, "A picked job stays selected across polls");
+    testJobs = {};
+    testDeepCleanQueue = { items: [], idleOnly: false };
+    await run("window.testPollJobs()");
+    assert.equal(await run("document.getElementById('sidebarJobs').hidden"), true);
     assert.equal(await run("document.querySelector('[data-folder-id=\"\"] .sidebar-item-label').textContent"), "Home");
     assert.equal(await run("document.getElementById('topControlsStrip').hidden"), true, "Home hides the top controls strip");
     assert.equal(await run("Boolean(document.querySelector('[data-home-row=all] .home-section-head #sortSelect'))"), true, "Sort lives on the All Movies row on Home");

@@ -23,6 +23,18 @@ test("GPU broker forwards only complete, bounded raw frames", async () => {
   assert.equal(gpuVideoGeometry({ ...streams, video: [{ ...streams.video[0], frameRate: 240 }] }), null);
 });
 
+/** Streamed output must end with the Cues Lumex appends, since FFmpeg cannot index a pipe. */
+function assertAppendedCues(file) {
+  const { matroskaAppendedCues, matroskaIndexLayout } = require(path.join(dist, "main/matroska.js"));
+  const data = fs.readFileSync(file);
+  const layout = matroskaIndexLayout(data.subarray(0, 64 * 1024), true);
+  assert.ok(layout, "streamed Matroska has an unknown-size Segment without Cues in its header");
+  const tailStart = Math.max(0, data.length - 16 * 1024);
+  const cues = matroskaAppendedCues(data.subarray(tailStart), tailStart, layout.segmentData);
+  assert.ok(cues !== undefined, "the streamed upload ends with a SeekHead that names appended Cues");
+  assert.equal(data.readUInt32BE(layout.segmentData + cues), 0x1c53bb6b);
+}
+
 test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finishes streamed output", {
   skip: process.platform !== "win32", timeout: 90_000,
 }, async t => {
@@ -61,6 +73,7 @@ test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finish
       await pipeline(Readable.fromWeb(body), fs.createWriteStream(output), { signal });
     }, { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, timeoutMs: 20_000, onEncoder: encoder => selected.push(encoder) });
     assert.deepEqual(selected, ["hevc_nvenc"]);
+    assertAppendedCues(output);
     const result = JSON.parse(execFileSync(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", output], {encoding:"utf8", windowsHide:true}));
     assert.deepEqual(result.streams.map(s => s.codec_type), ["video", "audio", "audio", "subtitle"]);
     assert.equal(result.streams[0].codec_name, "hevc");

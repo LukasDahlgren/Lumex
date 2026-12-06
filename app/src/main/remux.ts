@@ -1,3 +1,4 @@
+import { appendMatroskaIndex, reserveMatroskaIndex, type ReservedIndexOutcome } from "./matroska-index";
 import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
@@ -40,9 +41,63 @@ interface RemuxOptions {
   softwareEncoderFallback?: boolean;
   onEncoder?: (encoder: string) => void;
   sourceOptions?: Pick<NonNullable<Parameters<typeof pumpStreamWithRamBuffer>[3]>, "waitWhilePaused" | "onSample">;
+  /** How a streamed upload's seek index was written; see reserveMatroskaIndex. */
+  onIndex?: (outcome: ReservedIndexOutcome | "appended-only", fillerBytes: number) => void;
 }
 
 export type RemuxStreamConsumer = (body: ReadableStream<Uint8Array>, signal: AbortSignal) => Promise<void>;
+
+/**
+ * Most packets each audio codec can produce per second, at the highest sample rate it is used with.
+ * TrueHD's 1/1200 s frames dominate Blu-ray remuxes; unknown codecs get the same worst case.
+ */
+const AUDIO_PACKETS_PER_SECOND: Record<string, number> = {
+  truehd: 1200, mlp: 1200, ac3: 31.25, eac3: 187.5, dts: 93.75, aac: 93.75, opus: 100, vorbis: 200,
+  mp3: 50, mp2: 50, flac: 100, alac: 50,
+};
+/** A SimpleBlock header is at most 1 (ID) + 8 (size) + 1 (track) + 2 (time) + 1 (flags) bytes. */
+const MAX_BLOCK_OVERHEAD = 13;
+/** Cluster ID, size, CRC-32 and Timestamp. */
+const MAX_CLUSTER_OVERHEAD = 32;
+/** FFmpeg closes a piped Matroska cluster after 32 KiB (or Lumex's 1 s cluster_time_limit). */
+const PIPED_CLUSTER_BYTES = 32 * 1024;
+
+/**
+ * Where a streamed lossless remux puts its Cues: past the furthest its media can end. Copying keeps
+ * every packet's bytes, so the media is at most the source plus the largest block and cluster
+ * headers FFmpeg can write for it, as if the source had none of its own. The gap up to here is filled
+ * with a Void. Measured remuxes grew by at most ~40 MB per 2 hours (laced TrueHD), well inside this.
+ */
+export function reservedCuesOffset(streams: ValidatedRemuxStreams, inputBytes: number): number | undefined {
+  const duration = streams.duration;
+  if (!duration || !Number.isFinite(duration) || duration <= 0 || !Number.isSafeInteger(inputBytes) || inputBytes <= 0) return undefined;
+  const packetsPerSecond =
+    streams.video.reduce((sum, track) => sum + Math.min(240, track.frameRate && track.frameRate > 0 ? track.frameRate : 60), 0) +
+    streams.audio.reduce((sum, track) => sum + (AUDIO_PACKETS_PER_SECOND[track.codec ?? ""] ?? 1200), 0) +
+    streams.subtitles.length * 2;
+  const clusters = inputBytes / PIPED_CLUSTER_BYTES + duration + 1;
+  const offset = Math.ceil(inputBytes + duration * packetsPerSecond * MAX_BLOCK_OVERHEAD +
+    clusters * MAX_CLUSTER_OVERHEAD + 1024 * 1024);
+  return Number.isSafeInteger(offset) ? offset : undefined;
+}
+
+/** Adds the seek index a pipe cannot get from FFmpeg: at a reserved, standard position when the size is predictable. */
+function indexedConsumer(
+  consume: RemuxStreamConsumer,
+  streams: ValidatedRemuxStreams,
+  inputBytes: number | undefined,
+  options: RemuxOptions,
+): RemuxStreamConsumer {
+  // Deep Clean re-encodes, so its output size has nothing to do with the source.
+  const cuesAt = !options.deepClean && inputBytes !== undefined ? reservedCuesOffset(streams, inputBytes) : undefined;
+  if (cuesAt === undefined) {
+    return (body, signal) => {
+      options.onIndex?.("appended-only", 0);
+      return consume(appendMatroskaIndex(body), signal);
+    };
+  }
+  return (body, signal) => consume(reserveMatroskaIndex(body, cuesAt, options.onIndex), signal);
+}
 
 /** Build sandboxed FFmpeg arguments for either lossless container remux or deep-clean re-encode. */
 export function buildRemuxArgs(opts: {
@@ -161,9 +216,11 @@ export async function remuxToStream(
 
 async function remuxToOutput(
   input: RemuxInput,
-  outputPath: string | RemuxStreamConsumer,
+  output: string | RemuxStreamConsumer,
   options: RemuxOptions,
 ): Promise<void> {
+  // A pipe gets no Cues from FFmpeg; remuxAttempt adds them once it knows the streams.
+  const outputPath = output;
   if ("localPath" in input) {
     options.signal?.throwIfAborted();
     const original = input.fileHandle ?? await open(input.localPath, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -267,6 +324,7 @@ async function remuxAttempt(
     if (typeof outputPath === "function" && !streams.duration) {
       throw new Error("Could not determine video duration for streaming remux. Try uploading a local copy.");
     }
+    const consumeIndexed = typeof outputPath === "function" ? indexedConsumer(outputPath, streams, inputBytes, options) : undefined;
 
     const outputLimit = Math.min(
       options.deepClean ? deepCleanOutputLimit(inputBytes) : remuxOutputLimit(inputBytes),
@@ -286,7 +344,7 @@ async function remuxAttempt(
         streamedBytes = await encodeWithGpu({
           bin: ffmpeg, streams, local, body: download?.body ?? (source ? Readable.toWeb(source) as ReadableStream<Uint8Array> : undefined),
           inputBytes, outputLimit, signal, sourceOptions: options.sourceOptions,
-          consume: typeof outputPath === "function" ? outputPath : async (body) => {
+          consume: consumeIndexed ?? (async (body) => {
             for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
               let offset = 0;
               while (offset < chunk.byteLength) {
@@ -294,7 +352,7 @@ async function remuxAttempt(
                 offset += written.bytesWritten;
               }
             }
-          },
+          }),
         });
         if (staged) await space!.check((await staged.stat({ bigint: true })).size);
         signal.throwIfAborted();
@@ -398,7 +456,7 @@ async function remuxAttempt(
         flush() { drained = true; },
       }), { signal: pipeSignal });
       try {
-        await outputPath(bounded, pipeSignal);
+        await consumeIndexed!(bounded, pipeSignal);
         if (!drained) throw new Error("Streaming upload did not consume the complete remux output.");
         if (!bounded.locked) await bounded.cancel();
       } catch (error) {

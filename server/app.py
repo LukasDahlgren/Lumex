@@ -544,6 +544,9 @@ def _clean_description(value: Any) -> dict[str, Any]:
         if not isinstance(url, str) or (url and not pattern.fullmatch(url)):
             raise HTTPException(400, f"Invalid {field}")
         cleaned[field] = url
+    art_version = value.get("artVersion")
+    if isinstance(art_version, int) and not isinstance(art_version, bool) and 0 < art_version < 1000:
+        cleaned["artVersion"] = art_version
     imdb_id = value.get("imdbId")
     if "imdbId" in value and (imdb_id is None or isinstance(imdb_id, str) and re.fullmatch(r"tt[0-9]{7,12}", imdb_id)):
         cleaned["imdbId"] = imdb_id

@@ -53,6 +53,11 @@ let playbackStreamError: ((relPath: string, message: string) => void) | null = n
 export function setPlaybackStreamErrorListener(listener: (relPath: string, message: string) => void): void {
   playbackStreamError = listener;
 }
+let unindexedPlaybackListener: ((relPath: string) => void) | null = null;
+/** Called when a confirmed play turns out to be a Matroska file without a seek index. */
+export function setUnindexedPlaybackListener(listener: (relPath: string) => void): void {
+  unindexedPlaybackListener = listener;
+}
 let streamServerStartedListener: ((port: number) => void) | null = null;
 export function setStreamServerStartedListener(listener: (port: number) => void): void {
   streamServerStartedListener = listener;
@@ -110,7 +115,8 @@ function rangeCacheFor(target: PlaybackTarget): PlaybackRangeCache {
     rangeCaches.delete(target.relPath);
   } else {
     const relPath = target.relPath;
-    cache = new PlaybackRangeCache((start, end) => openBackendRange(relPath, start, end), relPath);
+    cache = new PlaybackRangeCache((start, end) => openBackendRange(relPath, start, end), relPath,
+      () => unindexedPlaybackListener?.(relPath));
   }
   rangeCaches.set(target.relPath, cache);
   for (const [relPath, old] of rangeCaches) {

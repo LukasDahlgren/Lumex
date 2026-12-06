@@ -1,5 +1,5 @@
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
-import { matroskaCuesOffset } from "./matroska";
+import { matroskaAppendedCues, matroskaCuesOffset, matroskaIndexLayout, patchMatroskaIndex } from "./matroska";
 import { tracePlayback } from "./playback-trace";
 
 // mpv opens a movie as three cloud range requests in a row: the start of the file, the Matroska
@@ -12,6 +12,9 @@ const PARKED_STREAM_MS = 15_000;
 const MAX_SKIP_BYTES = 1024 * 1024;
 /** Stop looking for a SeekHead after this many head bytes. */
 const SEEKHEAD_SCAN_BYTES = 256 * 1024;
+/** Enough of the end of a streamed upload to hold the SeekHead that names its appended Cues. */
+const TAIL_BYTES = 16 * 1024;
+const TAIL_TIMEOUT_MS = 15_000;
 const FORWARDED_HEADERS = ["content-type", "last-modified", "etag", "accept-ranges", "cache-control", "content-disposition"];
 
 export type OpenUpstreamRange = (start: number, end?: number) => Promise<IncomingMessage>;
@@ -76,9 +79,23 @@ export class PlaybackRangeCache {
   private disposed = false;
   private readonly waiters = new Set<() => void>();
   private readonly matroska: boolean;
+  /**
+   * Streamed uploads carry their Cues after the last cluster, which the header does not name. Until
+   * the header has been checked (and pointed at them), none of the head is served.
+   */
+  private indexCheck: "pending" | "settled";
+  private indexing?: Promise<void>;
+  /** The header names no Cues and the file has none appended: seeking reads through the file. */
+  private unindexed = false;
 
-  constructor(private readonly open: OpenUpstreamRange, filename: string) {
+  constructor(private readonly open: OpenUpstreamRange, filename: string, private readonly onUnindexed?: () => void) {
     this.matroska = /\.(mkv|webm)$/i.test(filename);
+    this.indexCheck = this.matroska ? "pending" : "settled";
+  }
+
+  /** How much of the head may be sent to the player. */
+  private get servable(): number {
+    return this.indexCheck === "settled" ? this.headLength : 0;
   }
 
   dispose(): void {
@@ -102,12 +119,13 @@ export class PlaybackRangeCache {
     for (const wake of [...this.waiters]) wake();
   }
 
-  /** Resolves once the head holds byte `position`, or nothing more is arriving. */
+  /** Resolves once the head can serve byte `position`, or nothing more is arriving. */
   private waitForHead(position: number): Promise<void> {
-    if (this.headLength > position || !this.fill || this.disposed) return Promise.resolve();
+    const ready = () => this.servable > position || this.disposed || (!this.fill && !this.indexing);
+    if (ready()) return Promise.resolve();
     return new Promise((resolve) => {
       const wake = () => {
-        if (this.headLength > position || !this.fill || this.disposed) {
+        if (ready()) {
           this.waiters.delete(wake);
           resolve();
         }
@@ -149,6 +167,7 @@ export class PlaybackRangeCache {
     const finish = () => {
       if (this.fill !== fill) return;
       this.fill = undefined;
+      this.checkIndex(true);
       this.notify();
     };
     fill.ready = this.open(start).then((response) => {
@@ -174,6 +193,7 @@ export class PlaybackRangeCache {
         if (this.fill !== fill) return;
         const copied = chunk.copy(head, this.headLength, 0, Math.min(chunk.length, head.length - this.headLength));
         this.headLength += copied;
+        this.checkIndex(false);
         this.findCues();
         if (this.headLength < head.length) { this.notify(); return; }
         // The head is full: hold the rest of this stream for the player's next read past it.
@@ -209,6 +229,76 @@ export class PlaybackRangeCache {
     return fill.ready;
   }
 
+  /**
+   * Checks whether the header lacks an index that a streaming upload appended, and if so reads the
+   * end of the file and rewrites the header in memory to name it. `complete` means no more head
+   * bytes are coming.
+   */
+  private checkIndex(complete: boolean): void {
+    if (this.indexCheck !== "pending" || this.indexing || !this.head || this.size === undefined) return;
+    const layout = matroskaIndexLayout(this.head.subarray(0, this.headLength),
+      complete || this.headLength >= Math.min(SEEKHEAD_SCAN_BYTES, this.head.length));
+    if (layout === undefined) return;
+    if (layout === null) { this.settleIndex(); return; }
+    const size = this.size;
+    this.indexing = this.readTail(size).then((tail) => {
+      if (this.disposed || !this.head) return;
+      const cues = tail && matroskaAppendedCues(tail.data, tail.start, layout.segmentData);
+      if (cues !== undefined && patchMatroskaIndex(this.head, layout, cues, size)) {
+        tracePlayback("stream cache: pointed the header at the Cues appended by the streaming upload");
+        this.cuesChecked = false;
+      } else if (tail) {
+        tracePlayback("stream cache: this Matroska file has no seek index");
+        this.unindexed = true;
+        this.onUnindexed?.();
+      } else {
+        tracePlayback("stream cache: could not read the end of the file to find its seek index");
+      }
+    }).finally(() => this.settleIndex());
+  }
+
+  private settleIndex(): void {
+    this.indexCheck = "settled";
+    this.indexing = undefined;
+    this.findCues();
+    this.notify();
+  }
+
+  /** The last bytes of the file, or undefined when they cannot be read in time. */
+  private async readTail(size: number): Promise<{ data: Buffer; start: number } | undefined> {
+    const start = Math.max(0, size - TAIL_BYTES);
+    let response: IncomingMessage | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => { response?.destroy(); resolve(undefined); }, TAIL_TIMEOUT_MS);
+      timer.unref();
+    });
+    const read = (async () => {
+      try {
+        tracePlayback(`stream cache: requesting the end of the file at byte ${start} for its seek index`);
+        response = await this.open(start, size - 1);
+        response.on("error", () => {});
+        if (this.disposed || validRange(response, start, size) === undefined) { response.destroy(); return undefined; }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of response as AsyncIterable<Buffer>) {
+          chunks.push(chunk);
+          total += chunk.length;
+          if (total > size - start) { response.destroy(); return undefined; }
+        }
+        return total === size - start ? { data: Buffer.concat(chunks), start } : undefined;
+      } catch {
+        response?.destroy();
+        return undefined;
+      }
+    })();
+    try {
+      return await Promise.race([read, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** Requests a Matroska file's Cues as soon as the SeekHead in the head names them. */
   private findCues(): void {
     if (this.cuesChecked || !this.matroska || this.size === undefined || !this.head) return;
@@ -238,6 +328,8 @@ export class PlaybackRangeCache {
       "content-range": `bytes ${start}-${end}/${this.size}`,
       "content-length": String(end - start + 1),
     });
+    // The body can wait on the header check; the player should still see the response start.
+    res.flushHeaders();
   }
 
   /** Sends `start`..`end` (inclusive) from upstream, reusing a held stream when one is there. */
@@ -274,6 +366,8 @@ export class PlaybackRangeCache {
     const inHead = start < HEAD_CACHE_BYTES &&
       (start < this.headLength || start === 0 || (this.fill !== undefined && start <= this.headLength + MAX_SKIP_BYTES));
     if (inHead) {
+      // The head outlives a play; report again each time a player opens the file.
+      if (start === 0 && this.unindexed && this.indexCheck === "settled") this.onUnindexed?.();
       if (start === 0 && openEnded && this.headComplete && !this.cues) {
         // The player opening a cached head: request the Cues straight away.
         this.cuesChecked = false;
@@ -295,8 +389,8 @@ export class PlaybackRangeCache {
       while (position < stop) {
         await this.waitForHead(position);
         if (this.disposed || res.destroyed) { res.destroy(); return true; }
-        if (this.headLength <= position) break; // The fill stopped early; continue from upstream.
-        const next = Math.min(this.headLength, stop);
+        if (this.servable <= position) break; // The fill stopped early; continue from upstream.
+        const next = Math.min(this.servable, stop);
         const head = this.head;
         if (!head) { res.destroy(); return true; }
         const flushed = res.write(head.subarray(position, next));

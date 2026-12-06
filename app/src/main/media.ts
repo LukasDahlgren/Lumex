@@ -30,6 +30,7 @@ import {
 import { TMDB_API_KEY, encodeRemotePath, getResolvedBins, isDevPlayback } from "./config";
 import { lookupCloudDescription, lookupCloudMeta, saveCloudDescription } from "./cloud-sync";
 import {
+  ART_VERSION,
   MAX_BACKDROPS,
   readCachedDescription,
   sanitizeDescription,
@@ -356,26 +357,15 @@ function tmdbImageEntries(movie: Record<string, unknown>, kind: "backdrops" | "l
   return tmdbRecords(images?.[kind]).filter((entry) => tmdbImagePath(entry.file_path));
 }
 
-function isSixteenByNine(entry: Record<string, unknown>): boolean {
-  const width = tmdbNumber(entry.width);
-  const height = tmdbNumber(entry.height);
-  const ratio = tmdbNumber(entry.aspect_ratio) || (width && height ? width / height : 0);
-  return Math.abs(ratio - 16 / 9) < 0.01;
-}
-
 /**
- * The single landscape-card backdrop: TMDB's main key art when it is textless,
- * otherwise the best textless 16:9 image. Vote count ranks before the average
- * so one 10.0 vote cannot outrank widely voted key art.
+ * The single landscape-card backdrop: the textless image with the most community
+ * votes, average rating breaking ties. Count ranks before the average so one 10.0
+ * vote cannot outrank widely voted art. TMDB's default backdrop is only a fallback.
  */
 function tmdbCardBackdropPath(movie: Record<string, unknown>): string {
   const backdrops = tmdbImageEntries(movie, "backdrops");
   const main = tmdbImagePath(movie.backdrop_path) ? movie.backdrop_path : "";
-  const mainEntry = main ? backdrops.find((entry) => entry.file_path === main) : undefined;
-  if (mainEntry && isTextlessImage(mainEntry)) return main;
   const [best] = backdrops.filter(isTextlessImage).sort((a, b) =>
-    Number(isSixteenByNine(b)) - Number(isSixteenByNine(a)) ||
-    Number(tmdbNumber(b.width) >= 1920) - Number(tmdbNumber(a.width) >= 1920) ||
     tmdbNumber(b.vote_count) - tmdbNumber(a.vote_count) ||
     tmdbNumber(b.vote_average) - tmdbNumber(a.vote_average));
   return (best?.file_path as string | undefined) || main || (backdrops[0]?.file_path as string | undefined) || "";
@@ -475,6 +465,7 @@ async function lookupMovieDescription(
     backdropUrls,
     // "" records that TMDB has no such art, so the cache does not refetch it.
     cardBackdropUrl: cardBackdropPath ? `https://image.tmdb.org/t/p/w780${cardBackdropPath}` : "",
+    artVersion: ART_VERSION,
     logoUrl: tmdbLogoUrl(movie),
     overview: typeof movie.overview === "string" ? movie.overview : "",
     year: typeof movie.release_date === "string" ? movie.release_date.slice(0, 4) : "",
@@ -544,9 +535,9 @@ export async function getMovieDescription(title: string, year: string, posterUrl
   const fetchTmdb = async (): Promise<MovieDescription | null> => {
     // Disk first, then Railway (which also serves devices without a TMDB key), then TMDB.
     const local = readCachedDescription(key);
-    // Entries cached before card art existed lack cardBackdropUrl and are refreshed once.
+    // Entries cached under older art-ranking rules are refreshed once from TMDB.
     const complete = (entry: MovieDescription | null) => Boolean(entry?.originalTitle && entry.details &&
-      entry.imdbId !== undefined && entry.cardBackdropUrl !== undefined);
+      entry.imdbId !== undefined && entry.cardBackdropUrl !== undefined && entry.artVersion === ART_VERSION);
     if (local?.originalTitle && (complete(local) || !TMDB_API_KEY)) return local;
     const shared = sanitizeDescription(await lookupCloudDescription(key));
     if (shared && (complete(shared)

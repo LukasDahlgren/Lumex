@@ -96,8 +96,10 @@ export interface MovieDescription {
   backdropUrl: string;
   /** Up to five TMDB backdrops for the movie page hero, best first. Leaves out cardBackdropUrl when TMDB has others. */
   backdropUrls: string[];
-  /** The single best textless 16:9 TMDB backdrop (w780) for landscape cards; "" when TMDB has none. Absent on older cached entries. */
+  /** The most-voted textless TMDB backdrop (w780) for landscape cards; "" when TMDB has none. Absent on older cached entries. */
   cardBackdropUrl?: string;
+  /** Which art-ranking rules produced the image fields; entries from older rules are refetched once. */
+  artVersion?: number;
   /** The best transparent TMDB title logo (w500, PNG or SVG); "" when TMDB has none. */
   logoUrl?: string;
   overview: string;
@@ -282,6 +284,11 @@ export interface DeepCleanQueueItem {
 export interface DeepCleanQueueState {
   idleOnly: boolean;
   items: DeepCleanQueueItem[];
+}
+
+export interface PlayMovieOptions {
+  /** Start from the saved position without asking (Continue Watching). */
+  resume?: boolean;
 }
 
 export interface PlayResponse {
@@ -595,7 +602,7 @@ export interface LumexBridge {
   getSpace: (refresh?: boolean) => Promise<SpaceInfo>;
   getJobs: () => Promise<Record<string, TransferJob>>;
   getDriveActivity: () => Promise<DriveActivity>;
-  playMovie: (relPath: string) => Promise<PlayResponse>;
+  playMovie: (relPath: string, opts?: PlayMovieOptions) => Promise<PlayResponse>;
   ensureStream: (relPath?: string) => Promise<StreamEnsureResponse>;
   /** Starts the local stream server ahead of a likely Drive play. Requests no movie data. */
   prewarmStream: () => Promise<void>;

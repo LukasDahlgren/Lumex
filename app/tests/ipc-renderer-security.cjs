@@ -496,10 +496,10 @@ function createRendererFixture(bridgeOverrides = {}) {
         renderEditPosterPreview,
         searchPostersForModal,
         renderMiniPlayer,
-        renderJobBody,
-        renderDeepCleanItem,
         renderTransferThumbnail,
-        updateTransferRates,
+        buildSidebarJobs,
+        renderSidebarJobCard,
+        renderSidebarJobRow,
         renderMovieFileDetails,
         shareMovieToTv,
         setViewMode,
@@ -706,11 +706,18 @@ test("renderer escapes XSS payloads and rejects unsafe poster URL schemes across
     log: xssTag,
     stats: { bytes: 10, totalBytes: 100, percentage: 10, speed: 5, totalSpeed: 5, errors: `1${xssTag}` },
   };
-  const jobBodyHtml = api.renderJobBody(evilJob);
-  const doneJobHtml = api.renderJobBody({ id: "done1", status: "done", filename: evilMovie.name });
   const thumbHtml = api.renderTransferThumbnail(evilJob);
-  api.updateTransferRates([evilJob, { ...evilJob, id: "j2" }]);
-  const ratesHtml = nodes.get("transferRates").innerHTML;
+  const renderSidebarJob = (entry) => {
+    const card = api.renderSidebarJobCard(entry);
+    return card.head + card.progress + card.rest + api.renderSidebarJobRow(entry);
+  };
+  const evilTransfers = [
+    evilJob,
+    { ...evilJob, id: `paused${xssAttr}`, status: "paused", canPause: true, external: false, kind: "upload", localPath: `C:/${xssTag}.mkv` },
+    { ...evilJob, id: `queued${xssAttr}`, status: "queued", stats: undefined, sourceBytes: 1000, kind: "copyurl", url: `https://example.com/${xssTag}` },
+    { ...evilJob, id: `error${xssAttr}`, status: "error", stats: undefined },
+    { ...evilJob, id: `done${xssAttr}`, status: "done", stats: undefined },
+  ];
 
   const detailsHtml = api.renderMovieFileDetails(evilMovie, null, () => "");
 
@@ -719,13 +726,18 @@ test("renderer escapes XSS payloads and rejects unsafe poster URL schemes across
   const evilDeepJob = { id: evilId, status: "running", sourceBytes: 1000, log: `step
 ${xssTag}${xssAttr}`,
     sourceStats: { bytesRead: 400, speed: 100, complete: false } };
-  const deepCleanHtml = [
-    api.renderDeepCleanItem({ id: evilId, path: evilMovie.path, state: "queued" }, ["a", evilId]),
-    api.renderDeepCleanItem({ id: evilId, path: evilMovie.path, state: "failed", error: `${xssTag}${xssAttr}` }, []),
-    api.renderDeepCleanItem({ id: evilId, path: evilMovie.path, state: "running", job: evilDeepJob }, []),
-    api.renderDeepCleanItem({ id: evilId, path: evilMovie.path, state: "running",
-      job: { ...evilDeepJob, sourceStats: { bytesRead: xssTag, speed: xssAttr } } }, []),
-  ].join("");
+  const evilDeepCleans = [
+    { id: evilId, path: evilMovie.path, state: "queued" },
+    { id: `${evilId}2`, path: evilMovie.path, state: "failed", error: `${xssTag}${xssAttr}` },
+    { id: `${evilId}3`, path: evilMovie.path, state: "running", job: evilDeepJob },
+    { id: `${evilId}4`, path: evilMovie.path, state: "running",
+      job: { ...evilDeepJob, sourceStats: { bytesRead: xssTag, speed: xssAttr } } },
+  ];
+  const sidebarEntries = api.buildSidebarJobs(evilTransfers, evilDeepCleans);
+  assert.equal(sidebarEntries.length, evilTransfers.length + evilDeepCleans.length);
+  assert.deepEqual(Array.from(sidebarEntries, (entry) => entry.state),
+    ["running", "running", "running", "paused", "queued", "queued", "failed", "failed", "done"]);
+  const sidebarJobsHtml = sidebarEntries.map(renderSidebarJob).join("");
 
   const allRendered = [
     ["grid", gridHtml],
@@ -734,12 +746,9 @@ ${xssTag}${xssAttr}`,
     ["posterPicker", pickerHtml],
     ["badPreview", badPreviewHtml],
     ["miniPoster", miniPosterHtml],
-    ["jobBody", jobBodyHtml],
-    ["doneJob", doneJobHtml],
     ["thumb", thumbHtml],
-    ["rates", ratesHtml],
     ["details", detailsHtml],
-    ["deepCleanQueue", deepCleanHtml],
+    ["sidebarJobs", sidebarJobsHtml],
   ];
 
   for (const [label, markup] of allRendered) {

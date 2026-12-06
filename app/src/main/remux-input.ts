@@ -70,6 +70,7 @@ interface VideoTrack extends MediaTrack {
 
 interface AudioTrack extends MediaTrack {
   channels?: number;
+  codec?: string;
 }
 
 interface SubtitleTrack extends MediaTrack {
@@ -273,7 +274,7 @@ export function validateRemuxStreams(rawStreams: unknown): ValidatedRemuxStreams
           (!Number.isInteger(item.channels) || item.channels < 1 || item.channels > MAX_AUDIO_CHANNELS)) {
         throw new Error("Video blocked: unsupported audio channel layout.");
       }
-      audio.push({ ordinal, channels: item.channels });
+      audio.push({ ordinal, channels: item.channels, codec });
       if (audio.length > MAX_AUDIO_STREAMS) {
         throw new Error("Video blocked: too many audio tracks.");
       }

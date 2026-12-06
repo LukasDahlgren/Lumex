@@ -56,6 +56,11 @@
       <nav id="folderNav" class="sidebar-nav" aria-label="Library and folders"></nav>
     </div>
     <div class="sidebar-footer">
+      <section class="sidebar-jobs" id="sidebarJobs" aria-label="Jobs" hidden>
+        <div class="sidebar-job-card" id="sidebarJobCard"></div>
+        <div class="sidebar-job-rows" id="sidebarJobRows" hidden></div>
+        <span class="sr-only" id="sidebarJobsStatus" role="status" aria-live="polite"></span>
+      </section>
       <div class="sidebar-more" id="sidebarMore">
         <button class="sidebar-item sidebar-more-toggle" id="sidebarMoreToggle" type="button" aria-expanded="false" aria-controls="sidebarMoreItems">
           <svg class="sidebar-more-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>
@@ -146,47 +151,6 @@
       </div>
     </div>
     <div class="dlna-pending-list" id="dlnaPendingList"></div>
-  </section>
-
-  <section class="transfers-box" id="transfersBox" role="status" aria-live="polite">
-    <div class="live-bar-head">
-      <div class="live-bar-info">
-        <span class="live-dot" id="liveBarDot"></span>
-        <span class="job-ext-pill" id="liveBarExtPill" style="display:none;">CLI</span>
-        <span class="live-bar-title" id="liveBarTitle"></span>
-        <span class="live-bar-sub" id="liveBarSub"></span>
-      </div>
-      <div class="live-bar-actions">
-        <button class="btn" id="liveBarToggleBtn" type="button" style="height:24px; padding:0 9px; font-size:11px;">Details</button>
-        <button class="btn transfer-pause" id="liveBarPauseBtn" type="button" hidden>Pause</button>
-        <button class="btn-stop transfer-stop" aria-label="Stop active transfer" id="liveBarStopBtn" type="button" title="Stop active transfer">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
-      </div>
-    </div>
-    <div class="transfer-rates" id="transferRates" hidden></div>
-    <div class="transfers-body" id="transfersBody">
-      <div class="jobs-list" id="jobsList"></div>
-      <details class="queued-jobs" id="queuedJobs" hidden>
-        <summary><span class="queue-show">Show queued</span><span class="queue-hide">Hide queued</span> <span id="queuedJobsCount"></span></summary>
-        <div class="jobs-list" id="queuedJobsList"></div>
-      </details>
-      <section class="deep-clean-queue" id="deepCleanQueue" aria-labelledby="deepCleanQueueTitle" hidden>
-        <div class="deep-clean-queue-head">
-          <h3 id="deepCleanQueueTitle">Deep Clean queue <span id="deepCleanQueueCount"></span></h3>
-          <label class="confirm-check deep-clean-idle-check">
-            <input id="deepCleanIdleOnly" type="checkbox" />
-            <span>Only start when nothing is playing</span>
-          </label>
-        </div>
-        <div class="jobs-list" id="deepCleanQueueList"></div>
-      </section>
-      <section class="completed-uploads" id="completedUploads" hidden>
-        <div class="completed-uploads-heading"><h3>Completed uploads</h3><button class="url-chip-btn" id="closeCompletedUploads" type="button" title="Close completed uploads" aria-label="Close completed uploads"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
-        <div class="completed-poster-grid" id="completedJobsList"></div>
-      </section>
-      <div class="jobs-list" id="failedJobsList"></div>
-    </div>
   </section>
 
   <section class="folder-library" aria-label="Movie folders">
@@ -376,6 +340,17 @@
           <h4>Blocked devices</h4>
         </div>
         <div class="dlna-device-list" id="dlnaBlockedList"></div>
+      </div>
+
+      <div class="settings-section-head"><h4>Deep Clean</h4></div>
+      <div class="settings-section">
+        <label class="settings-check-row">
+          <input id="deepCleanIdleOnlyCheck" type="checkbox" />
+          <span class="settings-check-text">
+            <strong>Only start when nothing is playing</strong>
+            <span class="folder-hint">Queued Deep Cleans wait until playback stops before they begin.</span>
+          </span>
+        </label>
       </div>
     </div>
     <div class="modal-foot"><button class="btn" id="settingsCancelBtn" type="button">Cancel</button><button class="btn btn-primary" type="submit">Save</button></div>
