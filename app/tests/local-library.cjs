@@ -208,7 +208,7 @@ test("renderer routes local actions separately from cloud uploads", async () => 
   const context = vm.createContext({
     navigator: { userAgent: "Windows" },
     document: {
-      body: generic, addEventListener() {},
+      body: generic, addEventListener() {}, createElement: () => ({}),
       getElementById: (id) => { assert.ok(nodes.has(id), `Missing HTML element: ${id}`); return nodes.get(id); },
       querySelector: () => generic, querySelectorAll: () => [],
     },

@@ -20,8 +20,9 @@ if (process.arch !== "arm64") {
 const args = new Set(process.argv.slice(2));
 const noLaunch = args.has("--no-launch");
 // Keep accepting the legacy flag. The emitting build already checks types.
+// --fast is accepted for parity with update:win; macOS already copies the unpacked app.
 for (const arg of args) {
-  if (arg !== "--no-launch" && arg !== "--skip-typecheck") {
+  if (arg !== "--no-launch" && arg !== "--skip-typecheck" && arg !== "--fast") {
     console.error(`Unknown option: ${arg}`);
     console.error("Use: npm run update:mac -- [--no-launch] [--skip-typecheck]");
     process.exit(1);
