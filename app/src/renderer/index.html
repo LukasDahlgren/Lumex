@@ -242,18 +242,11 @@
   <footer>
     <div class="shortcuts">
       <span><kbd>/</kbd> Search</span>
-      <span><kbd>↑↓</kbd> Navigate</span>
-      <span><kbd>Enter</kbd> Open movie</span>
-      <span><kbd>E</kbd> Edit</span>
-      <span><kbd>A</kbd> Archive</span>
-      <span><kbd>V</kbd> View</span>
-      <span><kbd>N</kbd> Add</span>
+      <button class="footer-hint-btn" id="shortcutsBtn" type="button" aria-haspopup="dialog"><kbd>?</kbd> Shortcuts</button>
     </div>
     <div class="footer-right">
-      <button class="footer-link-btn" id="cloudSyncStatus" type="button" title="Sync shared state across devices">Cloud sync</button>
-      <div class="endpoint-info" id="endpointInfo">0 GB local disk</div>
-      <span class="sep">·</span>
-      <button class="footer-link-btn" id="openDataDirBtn" type="button" title="Open Lumex local cache &amp; overrides folder">Data folder</button>
+      <button class="footer-status" id="cloudSyncStatus" type="button" title="Sync shared state across devices" data-tone="idle"><span class="status-dot" aria-hidden="true"></span><span id="footerStatusText">Cloud sync</span></button>
+      <button class="footer-icon-btn" id="openDataDirBtn" type="button" title="Open data folder" aria-label="Open Lumex data folder"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg></button>
     </div>
   </footer>
     </div>
@@ -514,6 +507,21 @@
       <button class="btn btn-primary" id="dlnaShareSubmitBtn" type="submit">Start Sharing to TV</button>
     </div>
   </form>
+</dialog>
+
+<dialog class="folder-dialog shortcuts-dialog" id="shortcutsDialog" aria-labelledby="shortcutsHeading">
+  <div class="modal-head"><h3 id="shortcutsHeading">Keyboard shortcuts</h3><button class="btn" type="button" id="shortcutsCloseBtn">Close</button></div>
+  <dl class="modal-body shortcuts-list">
+    <div><dt><kbd>/</kbd></dt><dd>Search</dd></div>
+    <div><dt><kbd>Ctrl</kbd><kbd>K</kbd></dt><dd>Search (also <kbd>Ctrl</kbd><kbd>F</kbd>)</dd></div>
+    <div><dt><kbd>↑</kbd><kbd>↓</kbd></dt><dd>Move between movies</dd></div>
+    <div><dt><kbd>Enter</kbd></dt><dd>Open movie</dd></div>
+    <div><dt><kbd>E</kbd></dt><dd>Edit selected movie</dd></div>
+    <div><dt><kbd>A</kbd></dt><dd>Archive selected movie</dd></div>
+    <div><dt><kbd>N</kbd></dt><dd>Add movie</dd></div>
+    <div><dt><kbd>Esc</kbd></dt><dd>Close or clear</dd></div>
+    <div><dt><kbd>?</kbd></dt><dd>Show this list</dd></div>
+  </dl>
 </dialog>
 
 <dialog class="folder-dialog" id="folderEditor" aria-labelledby="folderEditorHeading" aria-describedby="folderEditorHint">

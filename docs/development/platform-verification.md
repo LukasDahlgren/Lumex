@@ -141,13 +141,20 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 
 - **Change:** `app/src/renderer/app.js` and `styles.css` add a movie-page exit (a cloned snapshot drops out of the pane in a fixed, clipped overlay), library view fade-ins, first-load poster/backdrop fades with shimmer, a description skeleton, dialog entry/exit via `@starting-style` and `allow-discrete`, and menu scale-ins. All are gated on `prefers-reduced-motion`.
 - **Windows (this machine):** `npm run build` passes. In the current shared working tree, `npm run test:folders-ui` reaches the folder plus-icon alignment assertion and fails there with or without the motion CSS; HEAD stops earlier, on the `activeElement.dataset.idx` focus assertion, which stays intermittent. Offscreen captures checked: the Back snapshot is clipped to the card, the fixed caption header holds its place, the backdrop fades up from black, and Settings fades in.
-- **macOS check:** over the vibrancy base, open a movie and press Back. Confirm that the snapshot stays clipped inside the card's rounded corners, with no flash of the translucent base around it, and that the library fades in underneath. Then open and close Settings, and confirm the backdrop blur fades in and out. Finally, turn on Reduce Motion and confirm that every transition is instant.
+- **macOS check (done, 2026-12-06):** over the vibrancy base, open a movie and press Back. Confirm that the snapshot stays clipped inside the card's rounded corners, with no flash of the translucent base around it, and that the library fades in underneath. Then open and close Settings, and confirm the backdrop blur fades in and out. Finally, turn on Reduce Motion and confirm that every transition is instant.
+- **Status:** done on Windows and macOS (2026-12-06).
 
 ### Movie page File details scroll (2026-12-06)
 
 - **Change:** `app/src/renderer/app.js` makes **File details** smoothly scroll only `.main-pane` (instant under Reduce Motion) instead of using `scrollIntoView`. That call also scrolled the clipped document and pushed the hero controls under the native window controls.
 - **Windows (this machine):** `npm run test:folders-ui` now waits for the details section and asserts that the document scroll stays at 0. With the old code, it fails on that assertion. The suite still stops later at the existing folder plus-icon alignment check.
 - **macOS check:** open a movie, choose ⋯ → File details, and confirm that the page glides down to the details. Then scroll back up and confirm that the backdrop arrows and ⋯ button sit in their usual place, clear of the traffic lights.
+
+### Windows pane height and collapsible File details (2026-12-06)
+
+- **Change:** `app/src/renderer/styles.css` recomputes `--pane-height` in `body.platform-win32`. The `:root` value was already resolved with the default 10px `--pane-top`, so on Windows the pane ran past the bottom of the window by the caption-strip difference, hiding its bottom inset and rounded corners. **File details** on the movie page is now a collapsed summary row that expands into a spec sheet.
+- **Windows (this machine):** in an Electron probe with Lumex's window options and 1.08 zoom, the pane bottom moved from 664px (window height 650px) to 640px. `npm run test:folders-ui` passes the new collapsed File details assertions and still stops at the existing folder plus-icon alignment check.
+- **macOS check:** macOS never overrides `--pane-top`, so the pane should be unchanged. Confirm it still has a 10px inset and rounded corners at the bottom, and that File details expands from both its row and ⋯ → File details.
 
 ## Remaining open platform checks
 
@@ -157,5 +164,4 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 | Packaged DMG install & update check | macOS | On `v2.0.7` (or next published release), verify fresh arm64 DMG install and update check on macOS. |
 | macOS HDR display prompt & playback | macOS | On an HDR-capable Mac display, verify the Displays settings prompt, cancel/continue flow, HDR output, and subtitle readability. |
 | macOS English/Swedish track filtering | macOS | Run `npm run test:track-labels` and `npm run test:mac-player`, then test English/Swedish/French/unknown tracks with Show all tracks toggle in windowed and fullscreen modes. |
-| Navigation and loading motion | Windows & macOS | Back from a movie page: the snapshot stays clipped to the card; dialogs fade in and out; Reduce Motion makes it all instant. |
 | macOS collapsible sidebar & movie page | macOS | Narrow window below 960px, verify rail toggle clears traffic lights, overlay sidebar slides under traffic lights, and Back / scroll restoration work on the movie page. |

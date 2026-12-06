@@ -433,6 +433,12 @@ function createRendererFixture(bridgeOverrides = {}) {
   for (const match of html.matchAll(/id="([^"]+)"/g)) {
     nodes.set(match[1], makeNode());
   }
+  // Static IDs that app.js renders into templates at runtime (e.g. the Home view's
+  // All Movies controls slot). Dynamic `${...}` IDs are skipped, so typos still fail.
+  const rendererSource = fs.readFileSync(path.join(appRoot, "src/renderer/app.js"), "utf8");
+  for (const match of rendererSource.matchAll(/id="([A-Za-z][\w-]*)"/g)) {
+    if (!nodes.has(match[1])) nodes.set(match[1], makeNode());
+  }
 
   const generic = makeNode();
   const bridge = {

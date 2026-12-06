@@ -58,6 +58,7 @@ let streamRunning = false;
 let lastSyncedAt = null;
 let seededFromMeta = false;
 let hasMpv = true;
+let footerSync = null;
 let driveSpace = null;
 let totalBytes = 0;
 let activeFilter = "all";
@@ -264,11 +265,8 @@ async function refreshCloudState(reload = false) {
     const state = await lumex.getCloudState();
     movieFolders = state.folders || {};
     applyPreferences(state.preferences);
-    const status = $("cloudSyncStatus");
-    status.textContent = !state.sync.enabled ? (state.sync.error ? "Cloud sync unavailable" : "Cloud sync off")
-      : state.sync.pending ? `${state.sync.connected ? "Syncing" : "Offline"} · ${state.sync.pending} pending`
-      : state.sync.connected ? "Cloud synced" : "Cloud offline";
-    status.title = state.sync.error || (state.sync.lastSyncAt ? `Last cloud sync: ${formatDate(state.sync.lastSyncAt)}` : "Sync shared state across devices");
+    footerSync = state.sync;
+    renderFooterStatus();
     if (reload) await loadLibrary(false, { keepContextMenu: true });
     else { validateLibrarySelection(); renderMovies({ keepContextMenu: true }); }
   } catch { /* Cached library remains usable offline. */ }
@@ -1253,10 +1251,12 @@ function prewarmStreamFor(movie) {
   lumex.prewarmStream?.().catch(() => {});
 }
 
-function openMoviePage(movie) {
+/** `returnIdx` is the card that opened the page; Home can show one movie in several rows. */
+function openMoviePage(movie, returnIdx = -1) {
   prewarmStreamFor(movie);
   moviePage = {
     path: movie.path,
+    returnIdx,
     libraryScrollX: mainPane.scrollLeft,
     libraryScrollY: mainPane.scrollTop,
     metadataKey: null,
@@ -1389,8 +1389,9 @@ function renderMovieFileDetails(movie, expanded, action) {
 
 function closeMoviePage(restoreFocus = true) {
   if (!moviePage) return;
-  const { path, libraryScrollX, libraryScrollY } = moviePage;
-  const index = (window._renderedMovies || []).findIndex((movie) => movie.path === path);
+  const { path, returnIdx, libraryScrollX, libraryScrollY } = moviePage;
+  const rendered = window._renderedMovies || [];
+  const index = rendered[returnIdx]?.path === path ? returnIdx : rendered.findIndex((movie) => movie.path === path);
   clearTimeout(moviePage.backdropTimer);
   animateMoviePageExit();
   moviePage = null;
@@ -3628,10 +3629,36 @@ async function pollMeta() {
   }
 }
 
-function updateEndpointFooter() {
-  const streamText = streamRunning && streamBase ? streamBase.replace(/^https?:\/\//, "") : "stream on-demand";
+/** Footer status: one short label and a tone dot; engine details live in the tooltip. */
+function renderFooterStatus() {
+  const sync = footerSync;
+  let label = "Cloud sync";
+  let tone = "idle";
+  let syncDetail = "Sync shared state across devices";
+  if (sync) {
+    if (!sync.enabled) {
+      label = sync.error ? "Sync unavailable" : "Sync off";
+      tone = sync.error ? "warn" : "idle";
+    } else if (sync.pending) {
+      label = `${sync.connected ? "Syncing" : "Offline"} · ${sync.pending} pending`;
+      tone = "warn";
+    } else {
+      label = sync.connected ? "Synced" : "Offline";
+      tone = sync.connected ? "ok" : "warn";
+    }
+    syncDetail = sync.error || (sync.lastSyncAt ? `Last cloud sync: ${formatDate(sync.lastSyncAt)}` : syncDetail);
+  }
+  if (!hasMpv) {
+    label = "mpv not found";
+    tone = "error";
+  }
   const localCount = allMovies.filter(isLocalMovie).length;
-  $("endpointInfo").textContent = `${streamText} · ${hasMpv ? "mpv ready" : "mpv not found"} · ${localCount ? `${localCount} local` : "0 GB disk"}`;
+  if (localCount) label += ` · ${localCount} local`;
+  const streamText = streamRunning && streamBase ? `Streaming on ${streamBase.replace(/^https?:\/\//, "")}` : "Streaming on demand";
+  const status = $("cloudSyncStatus");
+  $("footerStatusText").textContent = label;
+  status.dataset.tone = tone;
+  status.title = [syncDetail, streamText, hasMpv ? "mpv ready" : "mpv not found", "Click to sync now"].join("\n");
 }
 
 async function refreshCachedSpace(force = false) {
@@ -3676,7 +3703,7 @@ async function loadLibrary(refresh = false, opts = {}) {
       ? `Last synced: ${formatDate(lastSyncedAt)}`
       : (seededFromMeta ? "Seeded from local cache — click Sync to refresh" : "Not synced yet");
     refreshBtn.title = `Sync library from cloud storage • ${syncNote}`;
-    updateEndpointFooter();
+    renderFooterStatus();
 
     validateLibrarySelection();
     renderMovies({ keepContextMenu: Boolean(opts.keepContextMenu) });
@@ -3719,7 +3746,7 @@ async function removeFromCache(movie, btnEl) {
     if (!data || !data.ok) throw new Error((data && data.error) || "Failed to remove from cache");
     allMovies = allMovies.filter((m) => m.path !== movie.path);
     totalBytes = allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
-    updateEndpointFooter();
+    renderFooterStatus();
     validateLibrarySelection();
     renderMovies();
     showToast("Removed from local cache", "ok");
@@ -3836,7 +3863,7 @@ async function confirmDeleteMovie() {
     closeDeleteModal(true);
     validateLibrarySelection();
     renderMovies();
-    updateEndpointFooter();
+    renderFooterStatus();
     if (isLocalMovie(target)) {
       showToast(data.trashedLocal ? `Moved "${label}" to Trash / Recycle Bin` : `Removed "${label}" from library`, "ok");
     } else if (data.alreadyMissing) {
@@ -3987,7 +4014,7 @@ async function playMovie(movie, btnEl) {
     movie.missingOnDisk = false;
     if (data.streamBase) streamBase = data.streamBase;
     if (!isLocalMovie(movie)) streamRunning = true;
-    updateEndpointFooter();
+    renderFooterStatus();
     if (data.file) {
       movie.size = data.file.size;
       movie.modTime = data.file.modTime;
@@ -4023,7 +4050,7 @@ async function copyUrl(movie, btnEl) {
       if (ensureData.streamBase) streamBase = ensureData.streamBase;
       if (ensureData.url) url = ensureData.url;
       streamRunning = true;
-      updateEndpointFooter();
+      renderFooterStatus();
     } catch (err) {
       showToast(err.message || "Failed to start local stream", "err");
       return;
@@ -4760,7 +4787,7 @@ async function initAppInfo() {
     }
     hasMpv = Boolean(info.mpvBin);
     showMissingToolBanner(info);
-    updateEndpointFooter();
+    renderFooterStatus();
   } catch {}
 }
 
@@ -4869,6 +4896,20 @@ $("dismissSetupBannerBtn").addEventListener("click", () => {
 
 $("setupOpenDataBtn").addEventListener("click", () => {
   lumex.openDataDir().catch(() => {});
+});
+
+function openShortcutsDialog() {
+  const dialog = $("shortcutsDialog");
+  if (dialog.open) return;
+  if (document.body.classList.contains("platform-darwin")) {
+    dialog.querySelectorAll("kbd").forEach((key) => { if (key.textContent === "Ctrl") key.textContent = "⌘"; });
+  }
+  dialog.showModal();
+}
+$("shortcutsBtn").addEventListener("click", openShortcutsDialog);
+$("shortcutsCloseBtn").addEventListener("click", () => $("shortcutsDialog").close());
+$("shortcutsDialog").addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) event.currentTarget.close();
 });
 
 $("openDataDirBtn").addEventListener("click", () => {
@@ -4994,7 +5035,7 @@ $("movieList").addEventListener("click", (e) => {
   if (item && !e.target.closest(".movie-details") && !e.target.closest(".card-details-overlay")) {
     selectedIdx = Number(item.dataset.idx);
     const movie = (window._renderedMovies || [])[selectedIdx];
-    if (movie) openMoviePage(movie);
+    if (movie) openMoviePage(movie, selectedIdx);
   }
 });
 
@@ -5312,6 +5353,12 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
+  if (e.key === "?" && !inInput && !e.metaKey && !e.ctrlKey) {
+    e.preventDefault();
+    openShortcutsDialog();
+    return;
+  }
+
   if ((e.key === "n" || e.key === "N") && !inInput && !e.metaKey && !e.ctrlKey) {
     e.preventDefault();
     setAddMovieDialog(Boolean(moviePage) || !$("addMovieDialog").open);
@@ -5360,10 +5407,11 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "Enter" && (!inInput || document.activeElement === $("searchInput"))) {
     if (e.target.closest("button, a")) return;
     const focused = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
-    const movie = list[focused ? Number(focused.dataset.idx) : selectedIdx];
+    const idx = focused ? Number(focused.dataset.idx) : selectedIdx;
+    const movie = list[idx];
     if (!movie) return;
     e.preventDefault();
-    openMoviePage(movie);
+    openMoviePage(movie, idx);
   }
 });
 

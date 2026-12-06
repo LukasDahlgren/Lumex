@@ -714,7 +714,8 @@ app.whenReady().then(async () => {
 
     // Narrow windows fold the sidebar away and reopen it as an overlay.
     win.setSize(880, 920);
-    await until("document.body.classList.contains('sidebar-collapsed')");
+    // Wait for the viewport itself: the class can be left over from the earlier 520px step.
+    await until("innerWidth < 960 && document.body.classList.contains('sidebar-collapsed')");
     assert.equal(await run("document.getElementById('sidebar').inert"), true);
     if (process.env.LUMEX_SIDEBAR_SCREENSHOT_DIR) {
       await run("document.body.classList.add('sidebar-instant'); new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
@@ -735,7 +736,7 @@ app.whenReady().then(async () => {
     await click("#sidebarScrim");
     assert.equal(await run("document.body.classList.contains('sidebar-open')"), false);
     win.setSize(1250, 920);
-    await until("!document.body.classList.contains('sidebar-collapsed')");
+    await until("innerWidth >= 960 && !document.body.classList.contains('sidebar-collapsed')");
     assert.equal(await run("document.getElementById('sidebar').inert"), false);
 
     // Exercise the real Settings form while IPC remains confined to test data.

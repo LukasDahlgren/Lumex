@@ -172,6 +172,9 @@ body.platform-darwin .container { padding-top: 16px; }
    library header sits in the caption strip on the base layer. */
 body.platform-win32 {
   --pane-top: env(titlebar-area-height, 36px);
+  /* Recompute here: the :root --pane-height was already resolved with the default
+     --pane-top, so without this the pane overflows the window bottom by the difference. */
+  --pane-height: calc(100vh - var(--pane-top) - var(--pane-inset));
 }
 
 body.platform-win32 .window-titlebar {
@@ -449,7 +452,7 @@ body.platform-win32 .sidebar-brand {
   flex-shrink: 0;
   width: 28px;
   height: 28px;
-  margin-inline-end: -8px;
+  margin-inline-end: -11px;
   padding: 0;
   border: none;
   border-radius: 6px;
@@ -2386,7 +2389,7 @@ body.platform-win32 :is(.movie-page-backdrop-nav, .movie-page-options-button) { 
 /* File details: a collapsed one-line summary that expands into a compact spec sheet,
    deliberately denser than the editorial About the movie columns. */
 .movie-page-last-played { margin: 10px 0 0; }
-.movie-page-file-details { padding-top: 10px; padding-bottom: 10px; }
+.movie-page-file-details { padding-top: 16px; padding-bottom: 28px; }
 .movie-page-file-details.is-expanded { padding-bottom: 24px; }
 .movie-page-file-heading { margin: 0; font-size: inherit; scroll-margin-top: 48px; }
 .movie-page-file-toggle {
@@ -4541,72 +4544,116 @@ body:has(.movie-context-menu) #movieList .movie-card * {
   margin-bottom: 4px;
 }
 
-/* Footer */
+/* Footer: a quiet single-line status bar. Two hints on the left (the full list
+   lives behind "?"), one status with a tone dot and an icon action on the right. */
 footer {
   margin-top: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  font-size: 11.5px;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 18px;
   color: var(--muted);
-  padding: 24px 2px 0;
+  padding: 12px 2px 0;
 }
 
 .shortcuts {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
-.shortcuts span {
+.shortcuts span,
+.footer-hint-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
-.shortcuts kbd {
+.footer-hint-btn,
+.footer-status,
+.footer-icon-btn {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+
+.footer-hint-btn:hover,
+.footer-status:hover,
+.footer-icon-btn:hover { color: var(--text-2); }
+
+:is(.footer-hint-btn, .footer-status, .footer-icon-btn):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+footer kbd,
+.shortcuts-list kbd {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--text-2);
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--border);
   border-radius: 4px;
-  padding: 0 5px;
-  line-height: 1.6;
+  padding: 0 4px;
+  min-width: 16px;
+  text-align: center;
+  line-height: 15px;
 }
 
 .footer-right {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 10px;
 }
 
-.endpoint-info {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
-  color: var(--muted);
+.footer-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.footer-link-btn {
-  appearance: none;
-  border: none;
-  background: none;
-  padding: 0;
-  color: var(--muted);
-  font-family: inherit;
-  font-size: 11px;
-  cursor: pointer;
-  transition: color 0.14s ease;
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+.footer-status[data-tone="ok"] .status-dot { background: var(--green); }
+.footer-status[data-tone="warn"] .status-dot { background: var(--yellow); }
+.footer-status[data-tone="error"] .status-dot { background: var(--red); }
+.footer-status[data-tone="error"] { color: var(--text-2); }
+
+.footer-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
 }
 
-.footer-link-btn:hover {
-  color: var(--text-2);
-  text-decoration: underline;
+/* Keyboard shortcuts dialog, opened with "?" or the footer hint. */
+.shortcuts-dialog { width: min(380px, calc(100vw - 32px)); }
+.shortcuts-list { margin: 0; display: grid; gap: 2px; }
+.shortcuts-list > div {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 0;
 }
+.shortcuts-list dt { display: flex; gap: 3px; }
+.shortcuts-list dd { margin: 0; color: var(--text-2); font-size: 13px; }
+.shortcuts-list dd kbd { margin: 0 1px; }
 
 /* Live playback stays visible while browsing the library. */
 .movie-card.is-playing .card-poster {
