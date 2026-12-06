@@ -3274,6 +3274,7 @@ async function startCloudImport() {
     cloudImportFiles = cloudImportFiles.filter((f) => !cloudImportSelected.has(f.path));
     cloudImportSelected.clear();
     renderCloudImportList();
+    setAddMovieDialog(false);
     pollJobs();
     return true;
   } catch (err) {
@@ -5366,6 +5367,7 @@ $("startUploadBtn").addEventListener("click", async () => {
     if (ok) {
       queuedUploadPaths = [];
       renderUploadQueue();
+      setAddMovieDialog(false);
     }
   } finally {
     if (queuedUploadPaths.length) btn.disabled = false;
@@ -5455,6 +5457,7 @@ $("startCopyBtn").addEventListener("click", async () => {
     }
     clearUrlChip(false);
     $("nameInput").value = "";
+    setAddMovieDialog(false);
     showToast("Transfer started in background", "ok");
     pollJobs();
   } catch (err) {

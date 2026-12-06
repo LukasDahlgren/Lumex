@@ -422,11 +422,6 @@ app.whenReady().then(async () => {
     await click("#addFolderTrigger");
     assert.deepEqual(await run("[...document.querySelectorAll('#addFolderMenu [role=option]')].map(o => o.dataset.value)"), ["", addFolderId]);
     await key("Escape");
-    await run("document.getElementById('urlInput').value = 'https://fixture.invalid/Movie.2020.mkv'");
-    await click("#startCopyBtn");
-    await until(() => copyRequests.length === 1);
-    assert.equal(copyRequests[0].folderId, addFolderId, "Stream to Cloud sends the chosen app folder");
-    assert.equal(copyRequests[0].dest, "Sci-Fi", "and the chosen Drive location");
     if (process.env.LUMEX_UI_SNAPSHOT) {
       win.showInactive();
       await new Promise(resolve => setTimeout(resolve, 500));
@@ -435,13 +430,17 @@ app.whenReady().then(async () => {
     }
     await click("#transferOptionsToggle");
     assert.equal(await run("document.getElementById('transferOptions').inert"), true, "collapsed transfer options leave the tab order");
+    await run("document.getElementById('urlInput').value = 'https://fixture.invalid/Movie.2020.mkv'");
+    await click("#startCopyBtn");
+    await until(() => copyRequests.length === 1);
+    assert.equal(copyRequests[0].folderId, addFolderId, "Stream to Cloud sends the chosen app folder");
+    assert.equal(copyRequests[0].dest, "Sci-Fi", "and the chosen Drive location");
+    await until("document.getElementById('addMovieDialog').open === false");
     // Remove the fixture folder so the later folder tests start from an empty sidebar.
     delete folders[addFolderId];
     win.webContents.send("test:cloud-state");
     await until(`!document.querySelector('[data-folder-id="${addFolderId}"]')`);
 
-    await run("document.getElementById('addMovieDialog').dispatchEvent(new Event('cancel', { cancelable: true }))");
-    assert.equal(await run("document.getElementById('addMovieDialog').open"), false);
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
     assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["play", "watched", "favorite"]);
