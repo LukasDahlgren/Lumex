@@ -579,6 +579,8 @@ export interface LumexBridge {
   getDriveActivity: () => Promise<DriveActivity>;
   playMovie: (relPath: string) => Promise<PlayResponse>;
   ensureStream: (relPath?: string) => Promise<StreamEnsureResponse>;
+  /** Starts the local stream server ahead of a likely Drive play. Requests no movie data. */
+  prewarmStream: () => Promise<void>;
   removeFromCache: (relPath: string) => Promise<CacheRemoveResponse>;
   archiveMovie: (relPath: string, archived: boolean) => Promise<ArchiveResponse>;
   deleteMovie: (relPath: string, permanent?: boolean) => Promise<DeleteResponse>;

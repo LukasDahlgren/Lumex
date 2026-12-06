@@ -103,6 +103,7 @@ import type { Preferences } from "../shared/types";
 import { createFolder, deleteFolder, getFolders, renameFolder, setFolderMembership } from "./folders";
 import {
   deleteRemoteMovie,
+  allowPlaybackPrefetch,
   ensureStreamServer,
   fetchDriveSpace,
   getStreamPort,
@@ -688,6 +689,7 @@ export function registerIpcHandlers(
       }
 
       const url = serve.url;
+      allowPlaybackPrefetch(cleanPath);
       if (usesWindowsPlayerSandbox()) {
         // The Windows media broker checks the header on the first bytes mpv reads, before mpv
         // receives any of them, which saves a separate cloud round trip.
@@ -723,6 +725,15 @@ export function registerIpcHandlers(
       return { ok: false, error: errorMessage(err) };
     }
   };
+
+  // Starts rclone (and, through the server-started listener, the macOS player helper) when a Drive
+  // play looks likely, so Play does not wait about a second for it. No movie is registered or read;
+  // the idle watchdog stops the server again if nothing plays.
+  handleTrusted("lumex:prewarmStream", async (): Promise<void> => {
+    if (isStreamServerRunning()) return;
+    tracePlayback("stream server prewarm requested");
+    await ensureStreamServer("", 60);
+  });
 
   handleTrusted(
     "lumex:ensureStream",

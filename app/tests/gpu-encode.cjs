@@ -114,8 +114,16 @@ test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finish
   const selected = [];
   const recovered = path.join(root, "software-retry.mkv");
   await remux.exports.remuxToStaging({ filename: "source.mkv", localPath: source }, recovered,
-    { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, timeoutMs: 20_000, onEncoder: encoder => selected.push(encoder) });
+    { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, softwareEncoderFallback: true, timeoutMs: 20_000, onEncoder: encoder => selected.push(encoder) });
   assert.deepEqual(selected, ["hevc_nvenc", "libx265"]);
+  // Production (no softwareEncoderFallback) must fail instead of retrying in software.
+  selected.length = 0;
+  const noRetry = path.join(root, "no-retry.mkv");
+  await assert.rejects(remux.exports.remuxToStaging({ filename: "source.mkv", localPath: source }, noRetry,
+    { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, timeoutMs: 20_000, onEncoder: encoder => selected.push(encoder) }),
+  /stays Cleaned/);
+  assert.deepEqual(selected, ["hevc_nvenc"]);
+  assert.equal(fs.existsSync(noRetry), false);
 
   // The muxer opens video before audio/subtitles. A late first subtitle must not
   // deadlock the shared decoder against the GPU's encoded-video pipe.

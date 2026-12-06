@@ -27,6 +27,22 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 
 ## Recent verification (2026-12-05 – 2026-12-06)
 
+### Playback proxy head cache and Matroska Cues prefetch (2026-12-06)
+
+- **Change:** `app/src/main/playback-range-cache.ts`, used by `handlePlaybackProxyRequest` in `rclone.ts`. After `playMovie` confirms a play (`allowPlaybackPrefetch`), the loopback proxy keeps the first 4 MiB of the two most recent targets in memory, holds the upstream stream that continues it, and requests a Matroska file's Cues as soon as the SeekHead names them. `matroskaCuesOffset` moved to `matroska.ts` and is shared with the Windows broker. Memory only, no disk cache. Metadata probes and Copy URL still stream straight from the backend.
+- **Apple Silicon M3, `macOS 27.3` (this machine):** `npm run test:stream` (12/12) passed, including the ranged 403 and quota-abort paths through the cache and a new test that replays mpv's open sequence (`0-4095`, `0-`, Cues, `335622-`) against a fake backend. It checks the bytes and that the first play opens only `bytes=0-` plus the Cues range. `tests/windows-media-broker.cjs` and `tests/media-safety.cjs` passed. Not yet measured on Drive.
+- **macOS check still open:** run `npm run dev -- --trace-playback`, play a Drive MKV, and confirm `stream cache: reused the held range` for the Cues and for the return near the start, with no `stream GET` line for those requests.
+- **Stream server prewarm:** `lumex:prewarmStream` starts rclone, and on macOS the prewarmed player helper, when a Drive movie's page opens or its Play button is hovered or focused. Covered by `tests/ipc-renderer-security.cjs`. macOS check: open a Drive movie's page, wait 2 s, press Play, and confirm the trace shows `stream server already running`. Windows check: the same, and confirm no extra hidden player starts before Play.
+- **Windows check:** the broker reads through the same proxy. Play a Drive MKV with `--trace-playback` and confirm the `broker prefetch range` and the broker range back near the start are answered in well under a second, the header check still rejects a non-video file, and no extra `stream cache GET` opens appear beyond `bytes=0-`, the Cues, and at most one at 4 MiB.
+
+### Hardware-only Deep Clean (2026-12-06)
+
+- **Change:** `app/src/main/remux.ts` no longer falls back to `libx264`/`libx265` for Deep Clean. With no hardware encoder (`DEEP_CLEAN_NEEDS_HARDWARE`) it fails before starting a worker. When VideoToolbox or NVENC fails for a movie, including the Windows raw-frame `GpuEncodeError` path, it fails (`DEEP_CLEAN_HARDWARE_FAILED`) without a software retry or a second download. The software path remains only behind the test-only `softwareEncoderFallback` option, which the native Deep Clean tests use on CI runners without a GPU.
+- **Why:** on an Apple Silicon M3 (`macOS 27.3`) a 2-hour 4K HDR movie takes about 1.5 hours with VideoToolbox at 80 Mbps (2.8 hours at an extreme 360 Mbps, 0.5 GiB). Software takes about 6 hours at 2.5 GiB, which is above the remux budget and killed, or about 10 hours at 1.6 GiB with Windows' lean x265 settings.
+- **Apple Silicon M3, `macOS 27.3`:** `npm run test:safety` with `LUMEX_TEST_VIDEOTOOLBOX=1 LUMEX_REQUIRE_NATIVE_REMUX=1 LUMEX_REQUIRE_NATIVE_DEEP_CLEAN=1` passed (101 passed, 8 Windows-only skips). That includes the new "Deep Clean refuses to start without a hardware encoder" test, the production no-retry checks in "Deep Clean retries from byte zero" and `remux-stream.cjs`, and the real VideoToolbox Deep Clean. `npm run test:headless:built` passed (49/49).
+  - **`npm run test:player`:** 47 passed and one failed: "Drive playback checks HDR". That test loads `ipc.js`, which had unrelated uncommitted playback changes at the time. `remux.ts` is not involved.
+- **Windows check:** on the RTX 3070 PC, run `LUMEX_REQUIRE_GPU=1 node --test tests/gpu-encode.cjs`. It now also asserts that a failed `--encode-raw` without `softwareEncoderFallback` rejects with "stays Cleaned", selects only `hevc_nvenc`, and leaves no output. On a PC without an NVIDIA GPU, queue a Deep Clean and confirm it fails at once with "Deep Clean needs a hardware video encoder" and the movie stays Cleaned.
+
 ### macOS `lumex-sandbox` launcher with kernel memory caps (2026-12-06)
 
 - **Change:**

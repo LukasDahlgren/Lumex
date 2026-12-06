@@ -33,6 +33,8 @@ In priority order.
 
 ### 1. Move the head cache and Cues prefetch into the loopback stream proxy
 
+**Status (2026-12-06): done, tests only.** `playback-range-cache.ts` implements this in the proxy for every player. The first 4 MiB of the two most recent targets stay in memory, so a second play of the same movie while the stream server runs also skips the start-of-file request. Not yet measured on Drive.
+
 **Gap.** On Windows these live in `WindowsMediaBroker` (`windows-media-broker.ts`), which sits between Lumex and the sandboxed player:
 
 - the header check runs on the first bytes the player reads;
@@ -54,6 +56,8 @@ Once the proxy does this, the Windows broker's own head cache and prefetch becom
 
 ### 2. Reuse the header check bytes on macOS
 
+**Status (2026-12-06): partly done.** The header check request now fills the proxy's head cache, so the player's first read and the Cues prefetch no longer wait on separate Drive requests. The check still runs before the helper receives the URL; overlapping the two is not done.
+
 **Gap.** macOS still calls `assertMediaSource` on the stream URL before launching the player. That is a separate HTTP request for the first 4 KiB, and it costs 0.45–1.0 s of Drive time before the player gets the URL.
 
 **Plan.** With item 1 in place, this request fills the proxy's head buffer, so the player's first read is served from memory and the check costs nothing extra. Also start the check in parallel with handing the URL to the prewarmed helper, and only send `load` once it passes. The helper may start, but it must not receive the URL until then.
@@ -61,6 +65,8 @@ Once the proxy does this, the Windows broker's own head cache and prefetch becom
 **Expected saving:** 0.45–1.0 s per play.
 
 ### 3. Prewarm the helper before the stream server exists
+
+**Status (2026-12-06): partly done.** Opening a Drive movie's page, or hovering or focusing a Play button in the library, calls `lumex:prewarmStream` (at most every 15 s). That starts rclone and, through the server-started listener, the helper, with no movie registered or read. The idle watchdog stops both after 60 s if nothing plays. A Play with no such signal first (for example from Transfers) still waits for both.
 
 **Gap.** `prewarmNativePlayer` needs the stream proxy port, because the Seatbelt profile allows only that loopback port. When rclone has stopped after its 60 s idle timeout, the helper cannot prewarm until Play starts the server again. A play with no prompt then waits for both.
 

@@ -80,7 +80,7 @@ Measured on 2026-12-06 by a delegated research agent (M3, `macOS 27.3`, ad-hoc s
 
 - **Caps:** `MAC_WORKER_KERNEL_MEMORY_MIB` sets them at 2× the sampled RSS budgets: probe 1536 MiB, remux 4096 MiB, player 8192 MiB.
   - Measured peaks: probe 5 MiB; 4K remux 12 MiB; 4K HDR Deep Clean 620 MiB with VideoToolbox, 1.2 GiB with libx264 (8-bit) and 2.7 GiB with libx265 (10-bit); 4K HDR mpv playback 0.6 GiB plus up to 704 MiB of demuxer buffer. Lumex Player in a `npm run dev` session was at 513 MB.
-  - **Pre-existing issue:** the 10-bit software Deep Clean fallback (2.7 GiB) is above the 2048 MiB remux RSS watchdog, so a 4K HDR Deep Clean that falls back from VideoToolbox to libx265 is killed. This has nothing to do with the kernel cap (4096 MiB). Raising the remux budget, or lowering libx265 frame threads and lookahead for Deep Clean, is still to be decided.
+  - **Resolved (2026-12-06):** the 10-bit software Deep Clean fallback (2.7 GiB) was above the 2048 MiB remux RSS watchdog. With leaner settings it fit (1.6 GiB) but took about 10 hours per 2-hour 4K movie. Deep Clean is now hardware-only on both platforms (VideoToolbox about 1.5 hours at 80 Mbps and 0.5 GiB). No hardware encoder, or a hardware failure, fails the Deep Clean and leaves the movie Cleaned. The budgets are unchanged.
   - The sampled watchdog stays the normal limit. The kernel cap stops bursts between samples.
 - **CPU and file-size limits:**
   - The player never gets a CPU-time cap.
@@ -94,7 +94,7 @@ Measured on 2026-12-06 by a delegated research agent (M3, `macOS 27.3`, ad-hoc s
   - Source builds fall back to `sandbox-exec`, with the `/bin/sh` `ulimit` wrapper and no memory cap.
 - **Diagnostics:** a SIGKILL the watchdog did not send is logged.
 
-**Still open:** a cheaper, finer poller. One persistent `proc_pid_rusage` helper process (about 10 µs per sample) would let the interval drop to 50–100 ms against `max(phys_footprint, rss)`. Also open: confirm the player cap on a real 4K HDR remux playing from Drive, and decide the 4K HDR libx265 budget issue above.
+**Still open:** a cheaper, finer poller. One persistent `proc_pid_rusage` helper process (about 10 µs per sample) would let the interval drop to 50–100 ms against `max(phys_footprint, rss)`. Also open: confirm the player cap on a real 4K HDR remux playing from Drive.
 
 ### 5. Code signing, hardened runtime and where FFmpeg comes from
 

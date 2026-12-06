@@ -154,6 +154,7 @@ function createIpcFixture({ getMainWindow } = {}) {
       setFolderMembership: (id, p, inc) => calls.push(["setFolderMembership", id, p, inc]),
     },
     "./rclone": {
+      allowPlaybackPrefetch: (p) => calls.push(["allowPlaybackPrefetch", p]),
       deleteRemoteMovie: async (p) => { calls.push(["deleteRemoteMovie", p]); return { ok: true }; },
       ensureStreamServer: async (p) => {
         calls.push(["ensureStreamServer", p]);
@@ -294,6 +295,11 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
   for (const bad of ["../escape.mkv", "a\0b.mkv", 42, {}, ["Film.mkv"]]) {
     assert.equal((await handlers.get("lumex:ensureStream")(trusted, bad)).ok, false, `ensureStream should reject ${String(bad)}`);
   }
+
+  // prewarmStream takes no arguments and never registers a movie; a running server is left as is.
+  const callsBeforePrewarm = calls.length;
+  await handlers.get("lumex:prewarmStream")(trusted, "../escape.mkv");
+  assert.equal(calls.length, callsBeforePrewarm, "prewarmStream must not register a movie or restart the server");
 
   // copyUrl dest / filename / url / cookie validation
   for (const badDest of ["../escape", "sub/../../x", "sub\0dir", 123, ["sub"], {}]) {

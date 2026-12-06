@@ -4,6 +4,7 @@ import { recordDriveCounter } from "./drive-activity";
 import { MediaDenial, StreamErrors } from "./stream-errors";
 import { recordStreamFailure } from "./playback-diagnostics";
 import { tracePlayback } from "./playback-trace";
+import { PlaybackRangeCache } from "./playback-range-cache";
 import { spawn, ChildProcess } from "child_process";
 import * as crypto from "crypto";
 import * as fs from "fs";
@@ -83,6 +84,52 @@ interface PlaybackTarget {
 
 const tokenToTarget = new Map<string, PlaybackTarget>();
 const pathToToken = new Map<string, string>();
+// In-memory start-of-file caches for the most recently played targets only.
+const MAX_RANGE_CACHES = 2;
+const rangeCaches = new Map<string, PlaybackRangeCache>();
+// Only a confirmed play may read ahead of the player; probes and copied URLs stream as before.
+const PLAYBACK_PREFETCH_WINDOW_MS = 60_000;
+const prefetchAllowedUntil = new Map<string, number>();
+
+/** Lets the proxy cache the start of `relPath` and prefetch its index for a play that was just confirmed. */
+export function allowPlaybackPrefetch(relPath: string): void {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (clean) prefetchAllowedUntil.set(clean, Date.now() + PLAYBACK_PREFETCH_WINDOW_MS);
+}
+
+function usesRangeCache(relPath: string): boolean {
+  if (rangeCaches.has(relPath)) return true;
+  const until = prefetchAllowedUntil.get(relPath);
+  if (until !== undefined && until <= Date.now()) prefetchAllowedUntil.delete(relPath);
+  return until !== undefined && until > Date.now();
+}
+
+function rangeCacheFor(target: PlaybackTarget): PlaybackRangeCache {
+  let cache = rangeCaches.get(target.relPath);
+  if (cache) {
+    rangeCaches.delete(target.relPath);
+  } else {
+    const relPath = target.relPath;
+    cache = new PlaybackRangeCache((start, end) => openBackendRange(relPath, start, end), relPath);
+  }
+  rangeCaches.set(target.relPath, cache);
+  for (const [relPath, old] of rangeCaches) {
+    if (rangeCaches.size <= MAX_RANGE_CACHES) break;
+    rangeCaches.delete(relPath);
+    old.dispose();
+  }
+  return cache;
+}
+
+function disposeRangeCache(relPath?: string): void {
+  for (const [path, cache] of [...rangeCaches]) {
+    if (relPath !== undefined && path !== relPath) continue;
+    rangeCaches.delete(path);
+    cache.dispose();
+  }
+  if (relPath === undefined) prefetchAllowedUntil.clear();
+  else prefetchAllowedUntil.delete(relPath);
+}
 
 let startingPromise: Promise<EnsureStreamResult> | null = null;
 let streamStartup: AbortController | null = null;
@@ -305,11 +352,13 @@ function revokePlaybackTarget(relPath: string): void {
     pathToToken.delete(clean);
     tokenToTarget.delete(token);
   }
+  disposeRangeCache(clean);
 }
 
 function clearPlaybackTargets(): void {
   tokenToTarget.clear();
   pathToToken.clear();
+  disposeRangeCache();
 }
 
 function isAllowedLoopbackHostHeader(hostHeader: string | undefined, port: number): boolean {
@@ -411,9 +460,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
   const requestStarted = performance.now();
   const requestDetail = `${method} ${target.relPath}${rangeHeader ? ` range=${rangeHeader}` : ""}`;
   const errorLog = streamErrors;
-  const upstreamPath = cached
-    ? `/${encodeRemotePath(target.relPath)}`
-    : `/[${REMOTE}]/${encodeRemotePath(target.relPath)}`;
+  const upstreamPath = backendPathFor(target.relPath);
   let forwardedBytes = 0;
   const release = () => {
     if (!activeProxyRequests.delete(res)) return;
@@ -426,97 +473,150 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
   res.once("close", release);
   res.once("finish", release);
 
-  const upstreamHeaders: http.OutgoingHttpHeaders = {
-    Authorization: streamRcdAuthHeader,
+  const backendPort = streamBackendPort;
+  const authorization = streamRcdAuthHeader;
+  const forwardToBackend = (): void => {
+    const upstreamHeaders: http.OutgoingHttpHeaders = {
+      Authorization: authorization,
+    };
+    for (const h of ["range", "if-range", "if-modified-since", "if-none-match"]) {
+      const val = req.headers[h];
+      if (val !== undefined) {
+        upstreamHeaders[h] = val;
+      }
+    }
+
+    if (traceEnabled) traceDrive("stream:req", `${requestDetail} id=${requestId}`);
+    const upstreamReq = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: backendPort,
+        method,
+        path: upstreamPath,
+        headers: upstreamHeaders,
+      },
+      (upstreamRes) => {
+        const responseMs = Math.round(performance.now() - requestStarted);
+        tracePlayback(`stream ${method}${rangeHeader ? ` ${rangeHeader}` : ""} response: ${responseMs}ms (HTTP ${upstreamRes.statusCode})`);
+        if (responseMs >= 3000) {
+          diagnosticLog("app", `[playback] ${new Date().toISOString()} slow stream response (${responseMs}ms, HTTP ${upstreamRes.statusCode}): ${requestDetail}`);
+        }
+        if (method === "GET") upstreamRes.once("data", () => {
+          const firstByteMs = Math.round(performance.now() - requestStarted);
+          tracePlayback(`stream first bytes: ${firstByteMs}ms`);
+          if (firstByteMs >= 3000 && firstByteMs - responseMs >= 1000) {
+            diagnosticLog("app", `[playback] ${new Date().toISOString()} slow stream first bytes (${firstByteMs}ms): ${requestDetail}`);
+          }
+        });
+        if ((upstreamRes.statusCode || 502) >= 400) {
+          const status = upstreamRes.statusCode || 502;
+          // stderr and HTTP arrive on separate pipes; allow the error line to catch up.
+          setTimeout(() => {
+            if (streamErrors === errorLog && playbackBackoffError()) return;
+            recordStreamFailure({ ...failureContext, status, reason: errorLog.reason(target.relPath) });
+            playbackStreamError?.(target.relPath, errorLog.message(target.relPath, status));
+          }, 100).unref();
+        }
+        const outHeaders: http.OutgoingHttpHeaders = {};
+        for (const h of [
+          "content-type",
+          "content-length",
+          "content-range",
+          "accept-ranges",
+          "last-modified",
+          "etag",
+          "cache-control",
+          "content-disposition",
+        ]) {
+          const val = upstreamRes.headers[h];
+          if (val !== undefined) {
+            outHeaders[h] = val;
+          }
+        }
+        res.writeHead(upstreamRes.statusCode || 502, outHeaders);
+        if (method === "HEAD") {
+          upstreamRes.resume();
+          res.end();
+        } else {
+          if (traceEnabled) upstreamRes.on("data", (chunk: Buffer) => { forwardedBytes += chunk.length; });
+          upstreamRes.once("aborted", () => {
+            diagnosticLog("app", `[playback] ${new Date().toISOString()} upstream stream aborted: ${requestDetail}`);
+            res.destroy();
+          });
+          upstreamRes.pipe(res);
+        }
+      }
+    );
+
+    upstreamReq.on("error", (err) => {
+      if (res.destroyed || (streamErrors === errorLog && playbackBackoffError())) return;
+      diagnosticLog("app", `[playback] ${new Date().toISOString()} upstream stream error (${err.message}): ${requestDetail}`);
+      recordStreamFailure({ ...failureContext, status: 502, reason: "backend-connection" });
+      if (!res.headersSent) {
+        res.writeHead(502, { "Content-Type": "text/plain" });
+        res.end("Bad Gateway");
+      } else {
+        res.destroy();
+      }
+    });
+
+    res.on("close", () => {
+      if (!res.writableFinished) {
+        upstreamReq.destroy();
+      }
+    });
+
+    upstreamReq.end();
   };
-  for (const h of ["range", "if-range", "if-modified-since", "if-none-match"]) {
-    const val = req.headers[h];
-    if (val !== undefined) {
-      upstreamHeaders[h] = val;
+
+  // A plain single range can come from the in-memory start of the file or a held stream.
+  const range = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader);
+  const conditional = ["if-range", "if-modified-since", "if-none-match"].some(h => req.headers[h] !== undefined);
+  if (method === "GET" && range && !conditional && usesRangeCache(target.relPath)) {
+    const start = Number(range[1]);
+    const end = range[2] ? Number(range[2]) : undefined;
+    if (Number.isSafeInteger(start) && (end === undefined || (Number.isSafeInteger(end) && end >= start))) {
+      void rangeCacheFor(target).serve(res, start, end).then(
+        handled => { if (!handled && !res.destroyed && !res.headersSent) forwardToBackend(); },
+        () => { if (res.headersSent) res.destroy(); else if (!res.destroyed) forwardToBackend(); },
+      );
+      return;
     }
   }
+  forwardToBackend();
+}
 
-  if (traceEnabled) traceDrive("stream:req", `${requestDetail} id=${requestId}`);
-  const upstreamReq = http.request(
-    {
+function backendPathFor(relPath: string): string {
+  return !isDirectPlayback()
+    ? `/${encodeRemotePath(relPath)}`
+    : `/[${REMOTE}]/${encodeRemotePath(relPath)}`;
+}
+
+/** A range request the proxy makes itself, ahead of the player. */
+function openBackendRange(relPath: string, start: number, end?: number): Promise<http.IncomingMessage> {
+  const port = streamBackendPort;
+  const authorization = streamRcdAuthHeader;
+  if (!port || !authorization || !isProcAlive(streamProc)) {
+    return Promise.reject(new Error("Stream backend unavailable"));
+  }
+  const range = `bytes=${start}-${end ?? ""}`;
+  const started = performance.now();
+  if (isDriveTraceEnabled()) traceDrive("stream:cache-req", `GET ${relPath} range=${range}`);
+  return new Promise((resolve, reject) => {
+    const req = http.request({
       hostname: "127.0.0.1",
-      port: streamBackendPort,
-      method,
-      path: upstreamPath,
-      headers: upstreamHeaders,
-    },
-    (upstreamRes) => {
-      const responseMs = Math.round(performance.now() - requestStarted);
-      tracePlayback(`stream ${method}${rangeHeader ? ` ${rangeHeader}` : ""} response: ${responseMs}ms (HTTP ${upstreamRes.statusCode})`);
-      if (responseMs >= 3000) {
-        diagnosticLog("app", `[playback] ${new Date().toISOString()} slow stream response (${responseMs}ms, HTTP ${upstreamRes.statusCode}): ${requestDetail}`);
-      }
-      if (method === "GET") upstreamRes.once("data", () => {
-        const firstByteMs = Math.round(performance.now() - requestStarted);
-        tracePlayback(`stream first bytes: ${firstByteMs}ms`);
-        if (firstByteMs >= 3000 && firstByteMs - responseMs >= 1000) {
-          diagnosticLog("app", `[playback] ${new Date().toISOString()} slow stream first bytes (${firstByteMs}ms): ${requestDetail}`);
-        }
-      });
-      if ((upstreamRes.statusCode || 502) >= 400) {
-        const status = upstreamRes.statusCode || 502;
-        // stderr and HTTP arrive on separate pipes; allow the error line to catch up.
-        setTimeout(() => {
-          if (streamErrors === errorLog && playbackBackoffError()) return;
-          recordStreamFailure({ ...failureContext, status, reason: errorLog.reason(target.relPath) });
-          playbackStreamError?.(target.relPath, errorLog.message(target.relPath, status));
-        }, 100).unref();
-      }
-      const outHeaders: http.OutgoingHttpHeaders = {};
-      for (const h of [
-        "content-type",
-        "content-length",
-        "content-range",
-        "accept-ranges",
-        "last-modified",
-        "etag",
-        "cache-control",
-        "content-disposition",
-      ]) {
-        const val = upstreamRes.headers[h];
-        if (val !== undefined) {
-          outHeaders[h] = val;
-        }
-      }
-      res.writeHead(upstreamRes.statusCode || 502, outHeaders);
-      if (method === "HEAD") {
-        upstreamRes.resume();
-        res.end();
-      } else {
-        if (traceEnabled) upstreamRes.on("data", (chunk: Buffer) => { forwardedBytes += chunk.length; });
-        upstreamRes.once("aborted", () => {
-          diagnosticLog("app", `[playback] ${new Date().toISOString()} upstream stream aborted: ${requestDetail}`);
-          res.destroy();
-        });
-        upstreamRes.pipe(res);
-      }
-    }
-  );
-
-  upstreamReq.on("error", (err) => {
-    if (res.destroyed || (streamErrors === errorLog && playbackBackoffError())) return;
-    diagnosticLog("app", `[playback] ${new Date().toISOString()} upstream stream error (${err.message}): ${requestDetail}`);
-    recordStreamFailure({ ...failureContext, status: 502, reason: "backend-connection" });
-    if (!res.headersSent) {
-      res.writeHead(502, { "Content-Type": "text/plain" });
-      res.end("Bad Gateway");
-    } else {
-      res.destroy();
-    }
+      port,
+      method: "GET",
+      path: backendPathFor(relPath),
+      headers: { Authorization: authorization, Range: range, "Accept-Encoding": "identity" },
+    }, (response) => {
+      tracePlayback(`stream cache GET ${range} response: ${Math.round(performance.now() - started)}ms (HTTP ${response.statusCode})`);
+      lastStreamActivityMs = Date.now();
+      resolve(response);
+    });
+    req.once("error", reject);
+    req.end();
   });
-
-  res.on("close", () => {
-    if (!res.writableFinished) {
-      upstreamReq.destroy();
-    }
-  });
-
-  upstreamReq.end();
 }
 
 function startPlaybackProxyServer(preferredPort: number): Promise<{ server: http.Server; port: number }> {
@@ -603,6 +703,8 @@ export function stopStreamServer(): void {
 export function markStreamDirty(relPath = ""): void {
   if (relPath) {
     revokePlaybackTarget(relPath);
+  } else {
+    disposeRangeCache();
   }
   if (isStreamServerRunning()) {
     streamDirty = true;

@@ -92,9 +92,17 @@ test("a provider media denial aborts an in-progress 206 and pauses playback acro
     assert.equal(response.status, 403);
     await response.arrayBuffer();
   }
-  const responses = await Promise.all(["Movie.mkv", "Other.mkv"].map(async path =>
-    fetch(await start(path), { headers: { Range: "bytes=0-255" }, signal: AbortSignal.timeout(5000) })
-  ));
+  // A confirmed play's ranged header check goes through the range cache and still reports the denial.
+  const localUrl = await start("Local.mkv");
+  rclone.allowPlaybackPrefetch("Local.mkv");
+  const ranged = await fetch(localUrl, { headers: { Range: "bytes=0-4095" }, signal: AbortSignal.timeout(5000) });
+  assert.equal(ranged.status, 403);
+  await ranged.arrayBuffer();
+  const responses = await Promise.all(["Movie.mkv", "Other.mkv"].map(async path => {
+    const url = await start(path);
+    rclone.allowPlaybackPrefetch(path);
+    return fetch(url, { headers: { Range: "bytes=0-255" }, signal: AbortSignal.timeout(5000) });
+  }));
   for (const response of responses) assert.equal(response.status, 206);
   const exit = once(child, "exit");
   const interrupted = responses.map(response => assert.rejects(response.arrayBuffer(), TypeError));
@@ -525,4 +533,127 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
       }
     });
   }
+});
+
+function matroskaWithCuesAt(size, cuesOffset) {
+  const payload = Buffer.alloc(size);
+  for (let i = 0; i < payload.length; i += 1) payload[i] = (i * 7 + 13) % 251;
+  const ebml = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x84, 0x42, 0x82, 0x81, 0x6d]); // DocType "m"
+  const segmentHeader = Buffer.from([0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+  const segmentData = ebml.length + segmentHeader.length;
+  const position = Buffer.alloc(8);
+  position.writeBigUInt64BE(BigInt(cuesOffset - segmentData));
+  const seek = Buffer.concat([Buffer.from([0x53, 0xab, 0x84, 0x1c, 0x53, 0xbb, 0x6b, 0x53, 0xac, 0x88]), position]);
+  const seekHead = Buffer.concat([Buffer.from([0x11, 0x4d, 0x9b, 0x74, 0x80 | (seek.length + 3), 0x4d, 0xbb, 0x80 | seek.length]), seek]);
+  Buffer.concat([ebml, segmentHeader, seekHead]).copy(payload, 0);
+  return payload;
+}
+
+test("the playback proxy serves the file start from memory and prefetches the Matroska Cues", { timeout: 30_000 }, async (t) => {
+  const config = require(path.join(dist, "main/config.js"));
+  const { HEAD_CACHE_BYTES } = require(path.join(dist, "main/playback-range-cache.js"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-range-cache-"));
+  const size = 12 * 1024 * 1024;
+  const cues = 10 * 1024 * 1024 + 12345;
+  const payload = matroskaWithCuesAt(size, cues);
+  const fixture = path.join(tmp, "movie.bin");
+  fs.writeFileSync(fixture, payload);
+  t.mock.method(config, "getDataDir", () => tmp);
+  t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
+  t.mock.method(config, "isDirectPlayback", () => false);
+  const opens = [];
+  let child;
+  t.mock.method(require("node:child_process"), "spawn", (_bin, args) => {
+    const port = args[args.indexOf("--addr") + 1].split(":").at(-1);
+    child = spawn(process.execPath, ["-e", `
+      const { createServer } = require("node:http");
+      const data = require("node:fs").readFileSync(${JSON.stringify(fixture)});
+      createServer((req, res) => {
+        process.send(req.headers.range || "");
+        const m = /^bytes=(\\d+)-(\\d*)$/.exec(req.headers.range || "");
+        const start = Number(m[1]);
+        const end = m[2] ? Number(m[2]) : data.length - 1;
+        res.writeHead(206, { "Content-Type": "video/x-matroska", "Content-Length": end - start + 1,
+          "Content-Range": "bytes " + start + "-" + end + "/" + data.length, "Accept-Ranges": "bytes" });
+        res.end(data.subarray(start, end + 1));
+      }).listen(${port}, "127.0.0.1");
+    `], { stdio: ["ignore", "ignore", "pipe", "ipc"], windowsHide: true });
+    child.on("message", range => opens.push(range));
+    return child;
+  });
+  const modulePath = path.join(dist, "main/rclone.js");
+  delete require.cache[require.resolve(modulePath)];
+  const rclone = require(modulePath);
+  t.after(() => {
+    rclone.stopStreamServer();
+    delete require.cache[require.resolve(modulePath)];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const settle = () => new Promise(resolve => setTimeout(resolve, 100));
+  const get = async (url, range) => {
+    const response = await fetch(url, { headers: { Range: range }, signal: AbortSignal.timeout(10_000) });
+    assert.equal(response.status, 206, range);
+    const body = Buffer.from(await response.arrayBuffer());
+    const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+    const start = Number(m[1]);
+    const end = m[2] ? Number(m[2]) : size - 1;
+    assert.equal(response.headers.get("content-range"), `bytes ${start}-${end}/${size}`);
+    assert.ok(body.equals(payload.subarray(start, end + 1)), `bytes for ${range}`);
+  };
+  // mpv reads the start of the file, then jumps to the Cues and drops the first connection.
+  const readThenClose = (url, range, bytes) => new Promise((resolve, reject) => {
+    const req = http.get(url, { headers: { Range: range } }, (res) => {
+      const chunks = [];
+      let received = 0;
+      res.on("data", (chunk) => {
+        chunks.push(chunk);
+        received += chunk.length;
+        if (received >= bytes) {
+          req.destroy();
+          assert.ok(Buffer.concat(chunks).subarray(0, bytes).equals(payload.subarray(0, bytes)));
+          resolve();
+        }
+      });
+      res.on("error", () => {});
+    });
+    req.on("error", (error) => { if (!req.destroyed) reject(error); });
+  });
+  const play = async (url) => {
+    await get(url, "bytes=0-4095"); // Lumex's header check
+    await readThenClose(url, "bytes=0-", 300_000);
+    await get(url, `bytes=${cues}-`);
+    await get(url, "bytes=335622-");
+  };
+
+  const stream = await rclone.ensureStreamServer("Movie.mkv");
+  assert.equal(stream.ok, true, stream.error);
+  // Without a confirmed play (a metadata probe or a copied URL), ranges go straight to the backend.
+  await get(stream.url, "bytes=0-4095");
+  await settle();
+  assert.deepEqual(opens, ["bytes=0-4095"]);
+  opens.length = 0;
+  rclone.allowPlaybackPrefetch("Movie.mkv");
+  await play(stream.url);
+  await settle();
+  assert.deepEqual(opens, ["bytes=0-", `bytes=${cues}-`], "first play: one range for the start and one for the Cues");
+
+  opens.length = 0;
+  await play(stream.url);
+  await settle();
+  assert.deepEqual(opens.sort(), [`bytes=${cues}-`, `bytes=${HEAD_CACHE_BYTES}-`].sort(), "second play reuses the cached start");
+
+  opens.length = 0;
+  await get(stream.url, `bytes=${HEAD_CACHE_BYTES - 100}-${HEAD_CACHE_BYTES + 100}`);
+  await get(stream.url, "bytes=6000000-6000999");
+  await settle();
+  assert.deepEqual(opens, [`bytes=${HEAD_CACHE_BYTES}-${HEAD_CACHE_BYTES + 100}`, "bytes=6000000-6000999"]);
+
+  opens.length = 0;
+  rclone.markStreamDirty("Movie.mkv");
+  const fresh = await rclone.ensureStreamServer("Movie.mkv");
+  rclone.allowPlaybackPrefetch("Movie.mkv");
+  await get(fresh.url, "bytes=0-4095");
+  await settle();
+  assert.equal(opens[0], "bytes=0-", "a changed file refills the start");
 });

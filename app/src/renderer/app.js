@@ -1069,7 +1069,19 @@ function openCleanConfirmModal(movie) {
   dialog.showModal();
 }
 
+// Start the stream server when a Drive play looks likely, so Play skips rclone's ~1 s start-up.
+const STREAM_PREWARM_INTERVAL_MS = 15_000;
+let streamPrewarmedAt = 0;
+function prewarmStreamFor(movie) {
+  if (!movie || !movie.isVideo || isLocalMovie(movie) || isMovieMissing(movie)) return;
+  const now = Date.now();
+  if (now - streamPrewarmedAt < STREAM_PREWARM_INTERVAL_MS) return;
+  streamPrewarmedAt = now;
+  lumex.prewarmStream?.().catch(() => {});
+}
+
 function openMoviePage(movie) {
+  prewarmStreamFor(movie);
   moviePage = {
     path: movie.path,
     libraryScrollX: window.scrollX,
@@ -1668,6 +1680,13 @@ function openMovieContextMenu(item, x, y) {
   menu.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - menu.offsetWidth - margin))}px`;
   menu.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - menu.offsetHeight - margin))}px`;
   menu.querySelector("button").focus({ preventScroll: true });
+}
+
+for (const type of ["pointerover", "focusin"]) {
+  $("movieList").addEventListener(type, (e) => {
+    const btn = e.target.closest?.('button[data-action="play"][data-idx]');
+    if (btn) prewarmStreamFor(window._renderedMovies?.[Number(btn.dataset.idx)]);
+  });
 }
 
 $("movieList").addEventListener("contextmenu", (e) => {

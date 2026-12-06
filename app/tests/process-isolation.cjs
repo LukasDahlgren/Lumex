@@ -997,7 +997,7 @@ test("Deep Clean retries from byte zero with fresh staging after a hardware fail
   instance.require = (id) => id in mocks ? mocks[id] : Module.prototype.require.call(instance, id);
   instance._compile(fs.readFileSync(filename, "utf8"), filename);
   const { remuxToStaging } = instance.exports;
-  const options = { ffmpegBin: process.execPath, ffprobeBin: process.execPath, deepClean: true };
+  const options = { ffmpegBin: process.execPath, ffprobeBin: process.execPath, deepClean: true, softwareEncoderFallback: true };
   const body = () => new Blob([bytes]).stream();
   let reopens = 0;
   const streamInput = {
@@ -1022,6 +1022,50 @@ test("Deep Clean retries from byte zero with fresh staging after a hardware fail
     assert.deepEqual(attempts, ["hevc_nvenc"]);
     assert.equal(reopens, 1);
     assert.equal(fs.existsSync(output), false);
+
+    // Production never sets softwareEncoderFallback: a hardware failure ends Deep Clean.
+    const production = { ffmpegBin: process.execPath, ffprobeBin: process.execPath, deepClean: true };
+    for (const input of [{ filename: "source.mp4", localPath }, { ...streamInput, body: body() }]) {
+      attempts.length = 0;
+      await assert.rejects(remuxToStaging(input, output, production), /stays Cleaned/);
+      assert.deepEqual(attempts, ["hevc_nvenc"], "no software attempt may start");
+      assert.equal(fs.existsSync(output), false, "failed Deep Clean output must be cleaned up");
+    }
+    assert.equal(reopens, 1, "the source must not be downloaded again");
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Deep Clean refuses to start without a hardware encoder", {
+  skip: !["win32", "darwin"].includes(process.platform),
+  timeout: 15_000,
+}, async () => {
+  const filename = path.join(dist, "main/remux.js");
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "lumex-deep-clean-nohw-"));
+  const localPath = path.join(dir, "source.mp4");
+  const output = path.join(dir, "output.mkv");
+  const launches = [];
+  const mocks = {
+    "./gpu-encode": { gpuVideoGeometry: () => null, canEncodeRawNvenc: async () => false },
+    "./dlna-transcode": { detectDlnaVideoEncoder: async () => "libx265" },
+    "./remux-input": {
+      ...require(path.join(dist, "main/remux-input.js")),
+      probeRemuxStreams: async () => ({ video: [{ ordinal: 0, is10Bit: true }], audio: [], subtitles: [] }),
+      launchRemuxTool(_bin, args) { launches.push(args); throw new Error("no worker may start"); },
+    },
+  };
+  instance.require = (id) => id in mocks ? mocks[id] : Module.prototype.require.call(instance, id);
+  instance._compile(fs.readFileSync(filename, "utf8"), filename);
+  try {
+    await fs.promises.writeFile(localPath, Buffer.from("000000106674797069736f6d00000000", "hex"));
+    await assert.rejects(instance.exports.remuxToStaging({ filename: "source.mp4", localPath }, output,
+      { ffmpegBin: process.execPath, ffprobeBin: process.execPath, deepClean: true }),
+    (error) => error.message === instance.exports.DEEP_CLEAN_NEEDS_HARDWARE);
+    assert.deepEqual(launches, [], "no software encoder may start");
+    assert.equal(fs.existsSync(output), false, "the staging file must be cleaned up");
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true });
   }
@@ -1078,7 +1122,7 @@ test("Deep Clean falls back inside the native FFmpeg sandbox", {
       "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv444p", source],
     { windowsHide: true, timeout: 15_000 });
     await instance.exports.remuxToStaging({ filename: "source.mkv", localPath: source }, output,
-      { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, timeoutMs: 20_000 });
+      { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, softwareEncoderFallback: true, timeoutMs: 20_000 });
     const { streams } = JSON.parse(execFileSync(ffprobe, ["-v", "error", "-show_streams", "-of", "json", output],
       { windowsHide: true, timeout: 5_000 }));
     assert.deepEqual(encoders, [hardware, "libx264"]);
@@ -1108,7 +1152,8 @@ test("Deep Clean accepts fixture expansion and still enforces an explicit output
   const source = path.resolve(__dirname, "../fixtures/development-60s.mp4");
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "lumex-deep-clean-size-"));
   const output = path.join(dir, "output.mkv");
-  const options = { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, timeoutMs: 50_000 };
+  // CI runners have no hardware encoder, so this fixture test opts in to the software encoder.
+  const options = { ffmpegBin: ffmpeg, ffprobeBin: ffprobe, deepClean: true, softwareEncoderFallback: true, timeoutMs: 50_000 };
   try {
     await remuxToStaging({ filename: "fixture.mp4", localPath: source }, output, options);
     assert.ok(fs.statSync(output).size > remuxOutputLimit(fs.statSync(source).size),

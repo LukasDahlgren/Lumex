@@ -85,6 +85,7 @@ const api: LumexBridge = {
   },
   playMovie: (relPath: string) => ipcRenderer.invoke("lumex:playMovie", relPath),
   ensureStream: (relPath?: string) => ipcRenderer.invoke("lumex:ensureStream", relPath),
+  prewarmStream: () => ipcRenderer.invoke("lumex:prewarmStream"),
   removeFromCache: (relPath: string) => ipcRenderer.invoke("lumex:removeFromCache", relPath),
   archiveMovie: (relPath: string, archived: boolean) =>
     ipcRenderer.invoke("lumex:archiveMovie", relPath, archived),

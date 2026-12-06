@@ -31,6 +31,13 @@ interface RemuxOptions {
   timeoutMs?: number;
   maxOutputBytes?: number;
   deepClean?: boolean;
+  /**
+   * Allow libx264/libx265 for Deep Clean when no hardware encoder works. Production
+   * never sets it: a 2-hour 4K movie takes 6-10 hours in software, and 10-bit
+   * libx265 needs more memory than the remux worker budget. Only small test
+   * fixtures on CI runners without a GPU use it.
+   */
+  softwareEncoderFallback?: boolean;
   onEncoder?: (encoder: string) => void;
   sourceOptions?: Pick<NonNullable<Parameters<typeof pumpStreamWithRamBuffer>[3]>, "waitWhilePaused" | "onSample">;
 }
@@ -126,6 +133,13 @@ export function buildRemuxArgs(opts: {
 function isHardwareEncoder(encoder?: DlnaVideoEncoder): boolean {
   return encoder !== undefined && encoder !== "libx265";
 }
+
+export const DEEP_CLEAN_NEEDS_HARDWARE =
+  "Deep Clean needs a hardware video encoder (VideoToolbox on Mac, NVIDIA NVENC on Windows). " +
+  "Software encoding would take many hours per 4K movie, so this movie stays Cleaned.";
+export const DEEP_CLEAN_HARDWARE_FAILED =
+  "Hardware video encoding failed for this movie. Deep Clean does not fall back to hours-long " +
+  "software encoding, so this movie stays Cleaned. Retry to try again.";
 
 /** Use a new disposable staging file so Matroska can write Duration and Cues. */
 export async function remuxToStaging(
@@ -287,7 +301,10 @@ async function remuxAttempt(
         complete = true;
         return;
       } catch (error) {
-        if (error instanceof GpuEncodeError && ("localPath" in input || input.reopen)) return signal;
+        if (error instanceof GpuEncodeError) {
+          if (options.softwareEncoderFallback && ("localPath" in input || input.reopen)) return signal;
+          throw new Error(DEEP_CLEAN_HARDWARE_FAILED, { cause: error });
+        }
         throw error;
       }
     }
@@ -298,8 +315,12 @@ async function remuxAttempt(
     // cutoff above the stricter acceptance limit checked on the actual file.
     const toolLimit = outputLimit + 1024 * 1024;
     const encoder = options.deepClean && !forceSoftware ? await detectDlnaVideoEncoder(ffmpeg) : undefined;
+    if (options.deepClean && !isHardwareEncoder(encoder) && !options.softwareEncoderFallback) {
+      throw new Error(DEEP_CLEAN_NEEDS_HARDWARE);
+    }
     if (options.deepClean) options.onEncoder?.(encoder && encoder !== "libx265" ? encoder : streams.video[0].is10Bit ? "libx265" : "libx264");
-    const canRetry = isHardwareEncoder(encoder) && ("localPath" in input || Boolean(input.reopen));
+    const canRetry = isHardwareEncoder(encoder) && options.softwareEncoderFallback === true &&
+      ("localPath" in input || Boolean(input.reopen));
     signal.throwIfAborted();
     const args = buildRemuxArgs({
       streams,
@@ -408,6 +429,7 @@ async function remuxAttempt(
       // return an AVERROR code, which need not fit in the POSIX exit-code range.
       if (canRetry && exit.status === "fulfilled" && exit.value !== null &&
           exit.value !== 0 && (!windows || exit.value !== 125)) return signal;
+      if (options.deepClean && isHardwareEncoder(encoder)) throw new Error(DEEP_CLEAN_HARDWARE_FAILED);
       throw new Error("Sandboxed FFmpeg could not remux this video.");
     }
     if (pipedOutput.status === "rejected") throw pipedOutput.reason;

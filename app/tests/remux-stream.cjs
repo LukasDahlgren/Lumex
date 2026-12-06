@@ -107,9 +107,20 @@ test("hardware failure aborts its consumer before starting a fresh software uplo
     if (signals.length) assert.equal(signals[0].aborted, true);
     signals.push(signal);
     for await (const chunk of output) consumed += chunk.length;
-  }, { ...options, deepClean: true });
+  }, { ...options, deepClean: true, softwareEncoderFallback: true });
   assert.deepEqual(attempts, ["hardware", "software"]);
   assert.equal(reopens, 1);
   assert.equal(signals.length, 2);
   assert.ok(consumed >= 2 * header.length);
+});
+
+test("without the test-only fallback, a hardware failure fails Deep Clean instead of starting a software encode", testOptions, async () => {
+  const { remuxToStream, attempts } = remuxWorker({ failHardware: true });
+  let reopens = 0;
+  const input = { filename: "source.mkv", body: new Blob([header]).stream(), contentLength: header.length,
+    reopen: async () => { reopens++; return new Blob([header]).stream(); } };
+  await assert.rejects(remuxToStream(input, async (output) => { for await (const _chunk of output) {} },
+    { ...options, deepClean: true }));
+  assert.deepEqual(attempts, ["hardware"], "no software attempt may start");
+  assert.equal(reopens, 0, "the source must not be downloaded again for a software attempt");
 });
