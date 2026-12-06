@@ -106,6 +106,7 @@ function createIpcFixture({ getMainWindow } = {}) {
     },
     "./media": {
       buildLibraryFilePayload: () => ({ file: { ...filePayload }, posterPending: false }),
+      getMovieAudioLanguage: async () => null,
       getPendingPosterCount: () => 0,
       getPendingProbeCount: () => 0,
       resolveDisplay: () => ({ title: "Film", year: "2026" }),
@@ -332,12 +333,13 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
   assert.equal((await handlers.get("lumex:renameMovie")(trusted, { path: item.Path, newName: 123 })).ok, false);
   assert.equal((await handlers.get("lumex:renameMovie")(trusted, { path: item.Path, newName: "../evil.mkv" })).ok, false);
 
-  // Valid copyUrl with clean optional subdir succeeds
+  // Valid copyUrl with clean optional subdir succeeds (Clean container is always applied; no remux opt-out)
   const validCopy = await handlers.get("lumex:copyUrl")(trusted, {
     url: "https://example.com/movie.mkv",
     filename: "Movie.mkv",
     dest: "4K/Sci-Fi",
     cookie: "sid=abc",
+    remux: false,
   });
   assert.equal(validCopy.ok, true);
   const copyCall = calls.find(([name]) => name === "enqueueCopyUrlJob");
@@ -347,18 +349,16 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
     dest: "4K/Sci-Fi",
     cookie: "sid=abc",
     deepClean: false,
-    remux: false,
   });
 
   const deepCopy = await handlers.get("lumex:copyUrl")(trusted, {
     url: "https://example.com/movie2.mkv",
     deepClean: true,
-    remux: true,
   });
   assert.equal(deepCopy.ok, true);
   const deepCall = calls.filter(([name]) => name === "enqueueCopyUrlJob").at(-1);
   assert.equal(deepCall[1].deepClean, true);
-  assert.equal(deepCall[1].remux, true);
+  assert.equal("remux" in deepCall[1], false);
 });
 
 function createRendererFixture(bridgeOverrides = {}) {

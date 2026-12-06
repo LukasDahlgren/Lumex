@@ -3982,8 +3982,9 @@ window.addEventListener("drop", async (e) => {
   const skipped = allPaths.length - videoPaths.length;
   const dest = uploadPaneActive ? $("uploadDestInput").value.trim() : "";
   const move = uploadPaneActive ? $("uploadMoveCheck").checked : false;
+  const deepClean = uploadPaneActive ? Boolean($("uploadDeepCleanCheck")?.checked) : false;
 
-  const ok = await startLocalUpload(videoPaths, dest, move);
+  const ok = await startLocalUpload(videoPaths, dest, move, deepClean);
   if (ok && skipped > 0) {
     showToast(`Queued ${videoPaths.length} video(s) (${skipped} non-video skipped)`, "ok");
   }

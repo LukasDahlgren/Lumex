@@ -300,23 +300,39 @@ bool mitigation(PROCESS_MITIGATION_POLICY type, Policy& policy) {
     return GetProcessMitigationPolicy(GetCurrentProcess(), type, &policy, sizeof(policy));
 }
 
+bool userCetAvailable() {
+    using IsUserCetAvailableFn = BOOL (WINAPI*)(DWORD);
+    const HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+    const auto addr = kernel32 ? GetProcAddress(kernel32, "IsUserCetAvailableInEnvironment") : nullptr;
+    if (!addr) return false;
+    IsUserCetAvailableFn fn = nullptr;
+    std::memcpy(&fn, &addr, sizeof(fn));
+    return fn(USER_CET_ENVIRONMENT_WIN32_PROCESS) != FALSE;
+}
+
 // Every worker: no child processes, no extension points, no Low-labeled or remote images,
-// and full ASLR. Strict non-GUI workers (probe/remux/decoder/muxer) also enforce ACG and
-// win32k syscall lockdown.
+// full ASLR, Control Flow Guard, and CET shadow stacks (when supported by hardware).
+// Strict non-GUI workers (probe/remux/decoder/muxer) also enforce ACG, win32k syscall
+// lockdown, strict CFG, and strict CET shadow stacks (blocking non-CET binaries).
 bool mitigationsApplied(bool strictNoGui) {
     PROCESS_MITIGATION_CHILD_PROCESS_POLICY child{};
     PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY extensions{};
     PROCESS_MITIGATION_IMAGE_LOAD_POLICY images{};
     PROCESS_MITIGATION_ASLR_POLICY aslr{};
+    PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY cfg{};
+    PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY cet{};
     if (!mitigation(ProcessChildProcessPolicy, child) || !mitigation(ProcessExtensionPointDisablePolicy, extensions) ||
-        !mitigation(ProcessImageLoadPolicy, images) || !mitigation(ProcessASLRPolicy, aslr)) {
+        !mitigation(ProcessImageLoadPolicy, images) || !mitigation(ProcessASLRPolicy, aslr) ||
+        !mitigation(ProcessControlFlowGuardPolicy, cfg) || !mitigation(ProcessUserShadowStackPolicy, cet)) {
         fprintf(stderr, "Mitigation query: %lu\n", GetLastError());
         return false;
     }
+    const bool cetHardware = userCetAvailable();
     // Heap termination cannot be queried; a process start with it set is the only signal.
     bool passed = child.NoChildProcessCreation && extensions.DisableExtensionPoints &&
         images.NoLowMandatoryLabelImages && images.NoRemoteImages && images.PreferSystem32Images &&
-        aslr.EnableForceRelocateImages && aslr.EnableBottomUpRandomization && aslr.EnableHighEntropy;
+        aslr.EnableForceRelocateImages && aslr.EnableBottomUpRandomization && aslr.EnableHighEntropy &&
+        cfg.EnableControlFlowGuard && (!cetHardware || cet.EnableUserShadowStack);
     if (strictNoGui) {
         PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamicCode{};
         PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY syscalls{};
@@ -329,15 +345,21 @@ bool mitigationsApplied(bool strictNoGui) {
         void* rwx = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
         const bool rwxBlocked = !rwx && GetLastError() == ERROR_DYNAMIC_CODE_BLOCKED;
         if (rwx) VirtualFree(rwx, 0, MEM_RELEASE);
-        passed = passed && dynamicCode.ProhibitDynamicCode && syscalls.DisallowWin32kSystemCalls && rwxBlocked;
+        const bool cetStrictOk = !cetHardware ||
+            (cet.EnableUserShadowStackStrictMode && cet.BlockNonCetBinaries);
+        passed = passed && dynamicCode.ProhibitDynamicCode && syscalls.DisallowWin32kSystemCalls &&
+            rwxBlocked && cfg.StrictMode && cetStrictOk;
         if (!passed) {
-            fprintf(stderr, "Strict mitigations: acg=%u win32k=%u rwxBlocked=%u\n",
-                dynamicCode.ProhibitDynamicCode, syscalls.DisallowWin32kSystemCalls, rwxBlocked);
+            fprintf(stderr, "Strict mitigations: acg=%u win32k=%u rwxBlocked=%u cfgStrict=%u cetHw=%u cetEn=%u cetStrict=%u cetBlock=%u\n",
+                dynamicCode.ProhibitDynamicCode, syscalls.DisallowWin32kSystemCalls, rwxBlocked,
+                cfg.StrictMode, cetHardware, cet.EnableUserShadowStack, cet.EnableUserShadowStackStrictMode,
+                cet.BlockNonCetBinaries);
         }
     }
-    if (!passed) fprintf(stderr, "Mitigations: child=%u ext=%u lowimg=%u relocate=%u bottomup=%u highentropy=%u\n",
+    if (!passed) fprintf(stderr, "Mitigations: child=%u ext=%u lowimg=%u relocate=%u bottomup=%u highentropy=%u cfg=%u cetHw=%u cetEn=%u\n",
         child.NoChildProcessCreation, extensions.DisableExtensionPoints, images.NoLowMandatoryLabelImages,
-        aslr.EnableForceRelocateImages, aslr.EnableBottomUpRandomization, aslr.EnableHighEntropy);
+        aslr.EnableForceRelocateImages, aslr.EnableBottomUpRandomization, aslr.EnableHighEntropy,
+        cfg.EnableControlFlowGuard, cetHardware, cet.EnableUserShadowStack);
     return passed;
 }
 
@@ -379,7 +401,6 @@ int wmain(int argc, wchar_t** argv) {
     const bool remux = gpuEncoder || (argc == 7 && std::wstring(argv[1]) == L"read-only-temp");
     const int first = player ? 3 : remux ? 2 : 1;
     if (argc != first + 5) return 1;
-    const bool expectLpac = !gpuEncoder;
     wchar_t systemDir[MAX_PATH]{};
     if (!GetSystemDirectoryW(systemDir, MAX_PATH)) return 1;
     const std::wstring system = systemDir;
@@ -417,14 +438,15 @@ int wmain(int argc, wchar_t** argv) {
     const int startupError = WSAStartup(MAKEWORD(2, 2), &winsock);
     // LPAC can deny access to the Winsock provider before a socket can be opened.
     const bool networkUnavailable = startupError == WSASYSCALLFAILURE || startupError == WSAEACCES;
-    const bool appPackagesPolicy = expectLpac
-        ? fileDenied(argv[first + 4], GENERIC_READ, OPEN_EXISTING)
-        : fileReadable(argv[first + 4]);
+    const bool appPackagesPolicy = fileDenied(argv[first + 4], GENERIC_READ, OPEN_EXISTING);
     struct Check { const char* name; bool passed; };
     std::vector<Check> checks = {
-        {player ? "AppContainer LPAC player capabilities" : "AppContainer without capabilities",
+        {player ? "AppContainer LPAC player capabilities"
+                : gpuEncoder ? "AppContainer LPAC GPU encoder capability"
+                             : "AppContainer without capabilities",
             player ? inAppContainerWithCapabilities({L"lpacCom", L"lpacMedia", L"registryRead"})
-                   : inAppContainerWithCapabilities({})},
+                   : gpuEncoder ? inAppContainerWithCapabilities({L"registryRead"})
+                                : inAppContainerWithCapabilities({})},
         {"ALL APPLICATION PACKAGES policy", appPackagesPolicy},
         {"job", IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) && inJob},
         {"job memory limit", memoryLimited},

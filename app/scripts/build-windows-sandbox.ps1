@@ -5,28 +5,106 @@ $appRoot = Split-Path -Parent $PSScriptRoot
 $resources = Join-Path $appRoot 'resources-bin'
 $output = Join-Path $resources 'LumexMediaSandbox.exe'
 
-$compiler = Get-Command g++.exe -CommandType Application -All -ErrorAction SilentlyContinue |
-    Where-Object { $_.Source -match '\\ucrt64\\bin\\' } |
+$clang = Get-Command clang++.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+    Where-Object { $_.Source -match '\\clang64\\bin\\' } |
     Select-Object -First 1 -ExpandProperty Source
-if (-not $compiler) {
-    $defaultCompiler = Join-Path $env:SystemDrive 'msys64/ucrt64/bin/g++.exe'
-    if (Test-Path -LiteralPath $defaultCompiler -PathType Leaf) { $compiler = $defaultCompiler }
+if (-not $clang) {
+    $defaultClang = Join-Path $env:SystemDrive 'msys64/clang64/bin/clang++.exe'
+    if (Test-Path -LiteralPath $defaultClang -PathType Leaf) { $clang = $defaultClang }
 }
-$useGcc = [bool]$compiler
-if (-not $useGcc) {
+$useClang = [bool]$clang
+$vcvars = $null
+if (-not $useClang) {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-    if (-not (Test-Path -LiteralPath $vswhere)) {
-        throw 'Install Visual Studio Build Tools with Desktop development with C++ or put MSYS2 UCRT64 g++ on PATH.'
+    if (Test-Path -LiteralPath $vswhere) {
+        $vcvars = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC/Auxiliary/Build/vcvars64.bat'
     }
-    $vcvars = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC/Auxiliary/Build/vcvars64.bat'
-    if (-not $vcvars) { throw 'Visual Studio x64 C++ build tools were not found.' }
+}
+$useMsvc = (-not $useClang) -and [bool]$vcvars
+$compiler = $null
+if (-not $useClang -and -not $useMsvc) {
+    $compiler = Get-Command g++.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -match '\\ucrt64\\bin\\' } |
+        Select-Object -First 1 -ExpandProperty Source
+    if (-not $compiler) {
+        $defaultCompiler = Join-Path $env:SystemDrive 'msys64/ucrt64/bin/g++.exe'
+        if (Test-Path -LiteralPath $defaultCompiler -PathType Leaf) { $compiler = $defaultCompiler }
+    }
+    if (-not $compiler) {
+        throw 'Install MSYS2 CLANG64 (clang++ + lld) or Visual Studio Build Tools with Desktop development with C++.'
+    }
+    Write-Warning 'MSYS2 CLANG64 and MSVC were not found; falling back to UCRT64 g++ (binaries will lack CFG and CETCOMPAT).'
+}
+
+function Install-BuiltBinary($Staged, $Destination) {
+    try {
+        Move-Item -LiteralPath $Staged -Destination $Destination -Force
+    } catch {
+        # If a running dev instance holds LumexMediaSandbox.exe open, move the locked
+        # image out of resources-bin (into TEMP on the same volume) so the new binary
+        # can take its place without disturbing the running process or polluting resources-bin.
+        if (Test-Path -LiteralPath $Destination -PathType Leaf) {
+            $displaced = Join-Path $env:TEMP ('lumex-replaced-' + [Guid]::NewGuid() + '-' + (Split-Path -Leaf $Destination))
+            Move-Item -LiteralPath $Destination -Destination $displaced -Force
+            Move-Item -LiteralPath $Staged -Destination $Destination -Force
+        } else {
+            throw
+        }
+    }
 }
 
 function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [switch]$Dll, [string]$Manifest) {
-    if ($useGcc) {
+    $extension = [System.IO.Path]::GetExtension($Destination)
+    $staged = Join-Path $env:TEMP ('lumex-build-' + [Guid]::NewGuid() + $extension)
+    try {
+    if ($useClang) {
         [string[]]$linkArgs = @($Libraries | ForEach-Object { "-l$_" })
         $kind = if ($Dll) { '-shared' } else { '-municode' }
         $originalPath = $env:Path
+        $resourceBase = $null
+        $resourceArgs = @()
+        try {
+            $env:Path = "$(Split-Path -Parent $clang);$originalPath"
+            if ($Manifest) {
+                $resourceBase = Join-Path $env:TEMP ('lumex-manifest-' + [Guid]::NewGuid())
+                "1 24 `"$($Manifest.Replace('\', '/'))`"" | Set-Content -LiteralPath "$resourceBase.rc" -Encoding ASCII
+                & (Join-Path (Split-Path -Parent $clang) 'llvm-windres.exe') "$resourceBase.rc" "$resourceBase.o"
+                if ($LASTEXITCODE -ne 0) { throw 'Windows manifest compilation failed.' }
+                $resourceArgs = @("$resourceBase.o")
+            }
+            & $clang -std=c++17 -O2 -Wall -Wextra -Werror `
+                -mguard=cf -fcf-protection=full `
+                $kind -static $Source @resourceArgs -o $staged `
+                "-Wl,--dynamicbase" "-Wl,--high-entropy-va" "-Wl,--nxcompat" `
+                "-Wl,--guard-cf" "-Wl,-Xlink=-cetcompat" `
+                @linkArgs
+        } finally {
+            $env:Path = $originalPath
+            if ($resourceBase) {
+                Remove-Item -LiteralPath "$resourceBase.rc", "$resourceBase.o" -ErrorAction SilentlyContinue
+            }
+        }
+    } elseif ($useMsvc) {
+        $obj = Join-Path $env:TEMP ('lumex-sandbox-' + [Guid]::NewGuid() + '.obj')
+        try {
+            $linkArgs = ($Libraries | ForEach-Object { "$_.lib" }) -join ' '
+            $kind = if ($Dll) { '/LD' } else { '' }
+            $linkerFlags = '/DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF /CETCOMPAT'
+            if ($Dll) { $linkerFlags += ' /IMPLIB:"' + $obj + '.lib"' }
+            if ($Manifest) { $linkerFlags += ' /MANIFEST:EMBED /MANIFESTINPUT:"' + $Manifest + '"' }
+            $command = 'call "{0}" && cl.exe /nologo /std:c++17 /EHsc /O2 /MT /W4 /guard:cf {5} /Fo"{1}" /Fe"{2}" "{3}" {4} /link {6}' -f $vcvars, $obj, $staged, $Source, $linkArgs, $kind, $linkerFlags
+            & $env:ComSpec /d /c $command
+        } finally {
+            if (Test-Path -LiteralPath $obj) { Remove-Item -LiteralPath $obj }
+            foreach ($ext in '.lib', '.exp') {
+                if (Test-Path -LiteralPath ($obj + $ext)) { Remove-Item -LiteralPath ($obj + $ext) }
+            }
+        }
+    } else {
+        [string[]]$linkArgs = @($Libraries | ForEach-Object { "-l$_" })
+        $kind = if ($Dll) { '-shared' } else { '-municode' }
+        $originalPath = $env:Path
+        $resourceBase = $null
         $resourceArgs = @()
         try {
             $env:Path = "$(Split-Path -Parent $compiler);$originalPath"
@@ -37,30 +115,19 @@ function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [sw
                 if ($LASTEXITCODE -ne 0) { throw 'Windows manifest compilation failed.' }
                 $resourceArgs = @("$resourceBase.o")
             }
-            & $compiler -std=c++17 -Wall -Wextra -Werror $kind -static $Source @resourceArgs -o $Destination @linkArgs
+            & $compiler -std=c++17 -O2 -Wall -Wextra -Werror $kind -static $Source @resourceArgs -o $staged @linkArgs
         } finally {
             $env:Path = $originalPath
             if ($resourceBase) {
                 Remove-Item -LiteralPath "$resourceBase.rc", "$resourceBase.o" -ErrorAction SilentlyContinue
             }
         }
-    } else {
-        $obj = Join-Path $env:TEMP ('lumex-sandbox-' + [Guid]::NewGuid() + '.obj')
-        try {
-            $linkArgs = ($Libraries | ForEach-Object { "$_.lib" }) -join ' '
-            $kind = if ($Dll) { '/LD' } else { '' }
-            $command = 'call "{0}" && cl.exe /nologo /std:c++17 /EHsc /O2 /MT /W4 {5} /Fo"{1}" /Fe"{2}" "{3}" {4}' -f $vcvars, $obj, $Destination, $Source, $linkArgs, $kind
-            if ($Dll) { $command += ' /link /IMPLIB:"' + $obj + '.lib"' }
-            if ($Manifest) { $command += ' /link /MANIFEST:EMBED /MANIFESTINPUT:"' + $Manifest + '"' }
-            & $env:ComSpec /d /c $command
-        } finally {
-            if (Test-Path -LiteralPath $obj) { Remove-Item -LiteralPath $obj }
-            foreach ($extension in '.lib', '.exp') {
-                if (Test-Path -LiteralPath ($obj + $extension)) { Remove-Item -LiteralPath ($obj + $extension) }
-            }
-        }
     }
     if ($LASTEXITCODE -ne 0) { throw "Windows native compilation failed ($LASTEXITCODE)." }
+    Install-BuiltBinary $staged $Destination
+    } finally {
+        if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -ErrorAction SilentlyContinue }
+    }
 }
 
 New-Item -ItemType Directory -Force -Path $resources | Out-Null

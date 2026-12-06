@@ -90,7 +90,7 @@ jobs:
 
       - name: Verify release and macOS signature hooks
         working-directory: app
-        run: node --test tests/release-assets.cjs tests/mac-signature.cjs tests/ship.cjs
+        run: node --test tests/release-assets.cjs tests/mac-signature.cjs tests/ship.cjs tests/media-provenance.cjs
 
       - name: Cache pinned minimal Windows FFmpeg
         if: runner.os == 'Windows'
@@ -103,23 +103,24 @@ jobs:
             app/resources-bin/FFMPEG-PROVENANCE.txt
           key: win-minimal-ffmpeg-${{ hashFiles('app/scripts/build-windows-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.ps1') }}
 
-      - name: Setup MSYS2 UCRT64 for Windows FFmpeg build
+      - name: Setup MSYS2 CLANG64 for Windows FFmpeg build
         if: runner.os == 'Windows' && steps.cache-win-ffmpeg.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
         with:
-          msystem: UCRT64
+          msystem: CLANG64
           update: false
           install: >-
             make
             diffutils
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-nasm
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-libx264
-            mingw-w64-ucrt-x86_64-x265
-            mingw-w64-ucrt-x86_64-dav1d
-            mingw-w64-ucrt-x86_64-zlib
-            mingw-w64-ucrt-x86_64-ffnvcodec-headers
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-nasm
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-libx264
+            mingw-w64-clang-x86_64-x265
+            mingw-w64-clang-x86_64-dav1d
+            mingw-w64-clang-x86_64-zlib
+            mingw-w64-clang-x86_64-ffnvcodec-headers
 
       - name: Cache Windows media sandbox tools
         if: runner.os == 'Windows'
@@ -176,8 +177,8 @@ jobs:
         run: |
           $ProgressPreference = 'SilentlyContinue'
           $archive = Join-Path $env:RUNNER_TEMP 'libmpv-dev.7z'
-          Invoke-WebRequest 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261111/mpv-dev-x86_64-20261111-git-bcde6b93cc.7z' -OutFile $archive
-          $expected = '273C079B11EA5575822F972756F4C9A71149A5C10130353ABEB8586738938452'
+          Invoke-WebRequest 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261204/mpv-dev-x86_64-20261204-git-97f1d50712.7z' -OutFile $archive
+          $expected = 'EAB23D8F7CCDC68E09C12372338A23FEE8E279E6F74DDCCC5B449CF2919AD201'
           if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
             throw 'libmpv development archive failed SHA-256 verification'
           }
@@ -192,7 +193,9 @@ jobs:
         working-directory: app
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npx electron-builder --win --publish never
+        run: |
+          npx electron-builder --win --publish never
+          Copy-Item -LiteralPath 'resources-bin/FFMPEG-PROVENANCE.txt' -Destination 'release/FFMPEG-PROVENANCE.txt' -Force
 
       - name: Package macOS Apple Silicon installers
         if: matrix.platform == 'mac-arm64'
@@ -211,6 +214,7 @@ jobs:
             app/release/Lumex-*-win-x64-setup.exe.blockmap
             app/release/Lumex-*-win-x64-portable.exe
             app/release/latest.yml
+            app/release/FFMPEG-PROVENANCE.txt
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -263,6 +267,14 @@ jobs:
           cat staging/release/latest.yml
           cat staging/release/latest-mac.yml
 
+      - name: Format Windows media binary provenance notes
+        run: |
+          node app/scripts/media-provenance.mjs \
+            --format-release-notes \
+            --ffmpeg-provenance staging/lumex-win-x64/FFMPEG-PROVENANCE.txt \
+            --out staging/media-provenance-notes.md
+          cat staging/media-provenance-notes.md
+
       - name: Create draft release, upload assets, and publish as Latest
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -278,4 +290,15 @@ jobs:
           gh release upload "$TAG" staging/release/* --clobber
           gh release view "$TAG" --json assets --jq '[.assets[].name]' | \
             node app/scripts/prepare-release-assets.mjs --version "$VERSION" --verify-github-assets -
-          gh release edit "$TAG" --draft=false --latest
+          EXISTING_BODY="$(gh release view "$TAG" --json body --jq '.body')"
+          EXISTING_BODY="$EXISTING_BODY" node -e '
+            const fs = require("node:fs");
+            const section = fs.readFileSync("staging/media-provenance-notes.md", "utf8").trim();
+            const heading = "## Bundled Windows media binaries";
+            const raw = (process.env.EXISTING_BODY || "").replace(/\r\n/g, "\n");
+            const idx = raw.indexOf(heading);
+            const base = (idx === -1 ? raw : raw.slice(0, idx)).trimEnd();
+            const merged = base ? `${base}\n\n${section}\n` : `${section}\n`;
+            fs.writeFileSync("staging/release-notes.md", merged, "utf8");
+          '
+          gh release edit "$TAG" --notes-file staging/release-notes.md --draft=false --latest

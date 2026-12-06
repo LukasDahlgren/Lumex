@@ -1,0 +1,86 @@
+name: Check Media Binaries
+
+on:
+  schedule:
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: check-media-binaries
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-updates:
+    name: Check upstream Windows media binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check upstream media binary versions
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPORT_JSON="$RUNNER_TEMP/media-check.json"
+          REPORT_MD="$RUNNER_TEMP/media-check.md"
+
+          node app/scripts/media-provenance.mjs --check-updates --json > "$REPORT_JSON"
+
+          node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            fs.writeFileSync(process.argv[2], data.markdown, "utf8");
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, data.markdown + "\n");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `has_updates=${data.hasUpdates ? "true" : "false"}\n`);
+          ' "$REPORT_JSON" "$REPORT_MD"
+
+      - name: Create or update tracking issue when updates are available
+        if: steps.check.outputs.has_updates == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ISSUE_TITLE="[Security] Media binary updates available"
+          REPORT_MD="$RUNNER_TEMP/media-check.md"
+
+          gh label create "security" \
+            --description "Security updates and hardening" \
+            --color "d73a4a" >/dev/null 2>&1 || true
+
+          EXISTING_NUMBER="$(
+            gh issue list \
+              --state open \
+              --search "\"$ISSUE_TITLE\" in:title" \
+              --limit 20 \
+              --json number,title | \
+            node -e '
+              const fs = require("node:fs");
+              const title = process.argv[1];
+              const issues = JSON.parse(fs.readFileSync(0, "utf8"));
+              const match = issues.find((i) => i.title === title);
+              if (match) process.stdout.write(String(match.number));
+            ' "$ISSUE_TITLE"
+          )"
+
+          if [ -n "$EXISTING_NUMBER" ]; then
+            gh issue edit "$EXISTING_NUMBER" --body-file "$REPORT_MD" --add-label "security"
+            echo "Updated open issue #$EXISTING_NUMBER"
+          else
+            gh issue create \
+              --title "$ISSUE_TITLE" \
+              --label "security" \
+              --body-file "$REPORT_MD"
+          fi

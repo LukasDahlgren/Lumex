@@ -8,35 +8,28 @@ Status as of 2026-12-06.
 
 For context, these are finished and verified (see [platform-verification.md](platform-verification.md)):
 
-- Every media worker runs in its own per-launch AppContainer profile, deleted on exit, with stale profiles swept on the next launch.
-- Probe, remux and the strict Deep Clean decoder and muxer run in capability-free LPAC (no `ALL APPLICATION PACKAGES` access) with dynamic-code prohibition (ACG) and `WIN32K_SYSTEM_CALL_DISABLE`. The player runs in LPAC by default with only `{lpacCom, lpacMedia, registryRead}` and read-only staged bundled fonts (`Inter.ttf`). Only the raw-frame GPU encoder stays in a standard AppContainer without ACG/win32k lockdown (because `nvEncodeAPI64.dll` imports `ole32`/`user32`, and it never receives the movie file).
-- Windows bundles a pinned, minimal static FFmpeg 9.1 (`ffmpeg.exe`/`ffprobe.exe`, GPL-3.0-only, built reproducibly via `app/scripts/build-windows-ffmpeg.ps1` / `.sh` and cached in CI/release) with only the allowed containers, codecs, filters, `hevc_nvenc`, and `file`/`pipe`/`fd` protocols (zero network, device, or GUI DLL imports). Packaged Windows builds use only the bundled binaries and ignore `PATH` and `LUMEX_FFMPEG_BIN`/`LUMEX_FFPROBE_BIN`.
+- Every media worker runs in its own per-launch AppContainer profile, deleted on exit, with stale per-launch profiles and legacy fixed `v1` profiles (`Lumex.*.v1`, `GWatch.*.v1`) automatically swept on the next launch.
+- Every media worker runs in LPAC (no `ALL APPLICATION PACKAGES` access): probe, remux, and the strict Deep Clean decoder and muxer run capability-free (`{}`) with dynamic-code prohibition (ACG) and `WIN32K_SYSTEM_CALL_DISABLE`; the player runs with `{lpacCom, lpacMedia, registryRead}` and read-only staged bundled fonts (`Inter.ttf`); the raw-frame GPU encoder (`--encode-raw`) runs in LPAC with only `{registryRead}` (without ACG/win32k lockdown because `nvEncodeAPI64.dll` imports `ole32`/`user32`, and it never receives the movie file).
+- Windows bundles a pinned, minimal static FFmpeg 9.1 (`ffmpeg.exe`/`ffprobe.exe`, GPL-3.0-only, built reproducibly with MSYS2 CLANG64 via `app/scripts/build-windows-ffmpeg.ps1` / `.sh` and cached in CI/release) with only the allowed containers, codecs, filters, `hevc_nvenc`, and `file`/`pipe`/`fd` protocols (zero network, device, or GUI DLL imports). Packaged Windows builds use only the bundled binaries and ignore `PATH` and `LUMEX_FFMPEG_BIN`/`LUMEX_FFPROBE_BIN`.
+- **Control Flow Guard (CFG) and CET shadow stacks:** Minimal static Windows FFmpeg (`ffmpeg.exe`/`ffprobe.exe`) and all native Windows binaries (`LumexMediaSandbox.exe`, `LumexMpvStream.dll`, `LumexPlayerPrototype.exe`, `LumexSandboxCheck.exe`) are compiled with MSYS2 CLANG64 (`-mguard=cf`, `-fcf-protection=full`, `-Wl,--guard-cf`, `-Wl,-Xlink=-cetcompat`; MSVC builds use `/guard:cf`, `/GUARD:CF`, `/CETCOMPAT`). Every worker runs with `CONTROL_FLOW_GUARD_ALWAYS_ON` and `CET_USER_SHADOW_STACKS_ALWAYS_ON` (compatibility mode for `player` and `rawEncoder` so third-party `libmpv-2.dll` and `nvEncodeAPI64.dll` continue to load). Strict non-GUI workers (`probe`, `remux`, `--remux-pipe`) additionally enforce `STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON`, `CET_USER_SHADOW_STACKS_STRICT_MODE`, and `BLOCK_NON_CET_BINARIES_ALWAYS_ON`.
+- **Media binary provenance & scheduled update checks:** `app/scripts/media-provenance.mjs` formats `FFMPEG-PROVENANCE.txt` and pinned `libmpv` versions into a `## Bundled Windows media binaries` section on every GitHub release (`.github/workflows/release.yml`), and `.github/workflows/check-media-binaries.yml` runs weekly to compare pinned FFmpeg and `shinchiro/mpv-winbuild-cmake` versions against upstream and open or update a tracking issue when updates are available.
+- **Clean container always on:** All new cloud uploads unconditionally run **Clean container** inline (sandboxed lossless remux to `.mkv` at network speed, fail-closed, stripping attachments, embedded fonts, styled subtitles, chapters, and untrusted metadata), with optional background Deep Clean.
 - Job Objects: one process, memory and CPU-rate caps, UI limits, kill on close, die on unhandled exception.
 - Mitigations on every worker: child-process blocking (workers run without a console), strict handle checks, no remote or Low-labeled DLLs, prefer System32, no extension points, forced image relocation, bottom-up and high-entropy ASLR, and termination on heap corruption.
 - Deep Clean moved to a background queue; transfers run the sandboxed Clean container inline.
 
 ## Windows: what is left
 
-In priority order.
+Only ongoing maintenance and hardware/interactive-desktop verification remain on Windows:
 
-### 1. Keep media binaries patched
+### 1. Routine media binary updates
 
-Most real attacks of this kind use known bugs in FFmpeg, libmpv or libass. Track their versions (`app/resources-bin/FFMPEG-PROVENANCE.txt`, `app/resources-libmpv/PROVENANCE.txt`), record them in the release notes, and update them on a schedule.
+`.github/workflows/check-media-binaries.yml` checks upstream FFmpeg and `shinchiro/mpv-winbuild-cmake` weekly. Keep pinned versions updated as new upstream releases arrive (as of 2026-12-06: both FFmpeg `9.1` and `shinchiro/mpv-winbuild-cmake` `20261204` are current).
 
-### 2. Investigate CET shadow stacks and CFG
+### 2. Pending manual and hardware verification
 
-Now that Lumex builds its own minimal Windows FFmpeg binaries, investigate building them (and `LumexMediaSandbox.exe` / `LumexPlayerPrototype.exe`) with CET compatibility (`/CETCOMPAT` or `-fcf-protection=full` + `-Wl,--cetcompat`) and Control Flow Guard, then enabling user-mode shadow stacks in strict mode and strict CFG for the workers (`PROCESS_CREATION_MITIGATION_POLICY2_*`). These block common return-oriented exploits.
-
-### 3. Small items
-
-- **Legacy profiles:** the old fixed `v1` AppContainer profiles (and the pre-rename `gwatch.*.v1` ones) remain registered on machines that ran earlier builds. They are harmless. `DeleteAppContainerProfile` reports success but does not remove them; delete the matching keys under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings` and the folders under `%LOCALAPPDATA%\Packages` by hand.
-- **GPU encoder:** it runs in a standard AppContainer but only ever receives fixed-size raw frames, never the movie file. Moving it to LPAC is low priority; check whether NVENC works under the player's LPAC capability set (`lpacCom`, `lpacMedia`, `registryRead`).
-- **Default upload mode:** Original mode (the default) stores the raw bytes in the cloud. The bytes are later parsed only by sandboxed workers, so this is a product decision rather than a gap. Making Clean container the default would strip attachments, fonts and styled subtitles from new uploads at network speed.
-
-### 4. Pending manual verification
-
-- A real Drive movie through the background Deep Clean queue, including quitting mid-run and relaunching.
-- The "Only start when nothing is playing" setting with a movie playing.
+- **CET-capable CPU check:** PE `GUARD_CF` + `CET_COMPAT` metadata, strict CFG (`StrictMode=1`), non-CET binary blocking, `npm run test:win-sandbox`, and `LUMEX_REQUIRE_GPU=1 node --test tests/gpu-encode.cjs` (with `--encode-raw` in LPAC `{registryRead}`) are all verified on Windows 11 (`WinSta0\Default`, i5-10400F non-CET CPU, RTX 3070). Confirm `EnableUserShadowStack=1` and `EnableUserShadowStackStrictMode=1` on an 11th-gen+ Intel or AMD Zen 3+ machine.
+- **Background Deep Clean queue:** Run a real Drive movie through the background Deep Clean queue, including quitting mid-run and relaunching, and verify the "Only start when nothing is playing" setting with a movie playing.
 
 ## macOS: what to investigate
 

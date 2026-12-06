@@ -43,7 +43,7 @@ jobs:
         working-directory: app
         run: |
           npm run test:headless:built
-          node --test tests/release-assets.cjs tests/mac-signature.cjs tests/ship.cjs
+          node --test tests/release-assets.cjs tests/mac-signature.cjs tests/ship.cjs tests/media-provenance.cjs
           node --test tests/clean-swap.cjs tests/media-safety.cjs tests/url-pipe.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs
 
   native:
@@ -83,23 +83,24 @@ jobs:
             app/resources-bin/FFMPEG-PROVENANCE.txt
           key: win-minimal-ffmpeg-${{ hashFiles('app/scripts/build-windows-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.ps1') }}
 
-      - name: Setup MSYS2 UCRT64 for Windows FFmpeg build
+      - name: Setup MSYS2 CLANG64 for Windows FFmpeg build
         if: runner.os == 'Windows' && steps.cache-win-ffmpeg.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
         with:
-          msystem: UCRT64
+          msystem: CLANG64
           update: false
           install: >-
             make
             diffutils
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-nasm
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-libx264
-            mingw-w64-ucrt-x86_64-x265
-            mingw-w64-ucrt-x86_64-dav1d
-            mingw-w64-ucrt-x86_64-zlib
-            mingw-w64-ucrt-x86_64-ffnvcodec-headers
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-nasm
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-libx264
+            mingw-w64-clang-x86_64-x265
+            mingw-w64-clang-x86_64-dav1d
+            mingw-w64-clang-x86_64-zlib
+            mingw-w64-clang-x86_64-ffnvcodec-headers
 
       - name: Build pinned minimal Windows FFmpeg and sandbox
         if: runner.os == 'Windows'

@@ -2,7 +2,9 @@
 set -euo pipefail
 
 # Reproducible build of minimal static Windows x64 ffmpeg.exe and ffprobe.exe for Lumex.
-# Runs under MSYS2 UCRT64 (both locally and on GitHub Actions windows-latest).
+# Runs under MSYS2 CLANG64 (both locally and on GitHub Actions windows-latest) so the
+# resulting binaries are compiled with Control Flow Guard (-mguard=cf) and CET shadow
+# stack compatibility (-fcf-protection=full + -Wl,-Xlink=-cetcompat).
 # License: GPL-3.0-only (matching app/package.json; enables libx264 and libx265).
 
 FFMPEG_VERSION="9.1"
@@ -16,7 +18,7 @@ OUT_DIR="${LUMEX_FFMPEG_OUT_DIR:-${APP_ROOT}/resources-bin}"
 WORK_DIR="${LUMEX_FFMPEG_WORK_DIR:-${APP_ROOT}/.tmp-ffmpeg-build}"
 CACHE_DIR="${LUMEX_FFMPEG_CACHE_DIR:-${WORK_DIR}/cache}"
 
-export PATH="/ucrt64/bin:/usr/bin:${PATH}"
+export PATH="/clang64/bin:/usr/bin:${PATH}"
 
 mkdir -p "${OUT_DIR}" "${WORK_DIR}" "${CACHE_DIR}"
 
@@ -44,30 +46,31 @@ fi
 rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}"
 
-# MSYS2 x265.pc lists -lgcc_s in Libs.private, which breaks -static linking.
-# Wrap pkg-config to force --static and drop -lgcc_s while keeping libgcc/libstdc++ static.
+# Wrap pkg-config to always force --static resolution against CLANG64 static archives.
 PKG_WRAPPER="${BUILD_DIR}/pkg-config-static.sh"
 cat > "${PKG_WRAPPER}" <<'EOF'
 #!/usr/bin/env bash
-out="$(/ucrt64/bin/pkg-config --static "$@")"
-status=$?
-if [ $status -ne 0 ]; then
-  exit $status
-fi
-printf '%s\n' "${out}" | sed -E 's/(^| )-lgcc_s( |$)/ /g'
+/clang64/bin/pkg-config --static "$@"
 EOF
 chmod +x "${PKG_WRAPPER}"
 
 cd "${BUILD_DIR}"
 
-echo "Configuring minimal FFmpeg ${FFMPEG_VERSION}..."
+echo "Configuring minimal FFmpeg ${FFMPEG_VERSION} (CLANG64, CFG + CETCOMPAT)..."
 "${SRC_DIR}/configure" \
   --arch=x86_64 \
   --target-os=mingw32 \
+  --cc=clang \
+  --cxx=clang++ \
+  --ld=clang \
+  --ar=llvm-ar \
+  --nm=llvm-nm \
+  --ranlib=llvm-ranlib \
+  --strip=llvm-strip \
   --pkg-config="${PKG_WRAPPER}" \
-  --extra-cflags="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" \
-  --extra-ldflags="-static -static-libgcc -static-libstdc++ -Wl,--dynamicbase -Wl,--high-entropy-va -Wl,--nxcompat" \
-  --extra-libs="-lpthread -lm -lstdc++ -lgcc -lgcc_eh" \
+  --extra-cflags="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -mguard=cf -fcf-protection=full" \
+  --extra-ldflags="-static -Wl,--dynamicbase -Wl,--high-entropy-va -Wl,--nxcompat -Wl,--guard-cf -Wl,-Xlink=-cetcompat" \
+  --extra-libs="-lpthread -lm -lc++ -lunwind" \
   --enable-gpl \
   --enable-version3 \
   --enable-static \
@@ -110,17 +113,27 @@ JOBS="$(nproc 2>/dev/null || echo 4)"
 echo "Building FFmpeg ${FFMPEG_VERSION} with ${JOBS} jobs..."
 make -j"${JOBS}" ffmpeg.exe ffprobe.exe
 
-strip --strip-unneeded ffmpeg.exe ffprobe.exe
+llvm-strip --strip-unneeded ffmpeg.exe ffprobe.exe
 
-# Verify zero GUI, network, or external MinGW runtime DLL imports.
+# Verify zero GUI, network, or external MinGW runtime DLL imports, and confirm
+# CFG (GUARD_CF) + CET shadow-stack compatibility (CET_COMPAT) PE metadata.
 # advapi32.dll (RegOpenKeyExA) and bcrypt.dll (BCryptGenRandom) are non-GUI system DLLs.
-FORBIDDEN_IMPORTS='user32\.dll|gdi32\.dll|ws2_32\.dll|winmm\.dll|ole32\.dll|shell32\.dll|avicap32\.dll|sdl2|libgcc|libstdc\+\+|libwinpthread|libx264|libx265|libdav1d|zlib1'
+FORBIDDEN_IMPORTS='user32\.dll|gdi32\.dll|ws2_32\.dll|winmm\.dll|ole32\.dll|shell32\.dll|avicap32\.dll|sdl2|libgcc|libstdc\+\+|libc\+\+|libunwind|libwinpthread|libx264|libx265|libdav1d|zlib1'
 for bin in ffmpeg.exe ffprobe.exe; do
-  imports="$(objdump -p "${bin}" | awk '/DLL Name:/ {print tolower($3)}')"
+  imports="$(llvm-objdump -p "${bin}" | awk '/DLL Name:/ {print tolower($3)}')"
   echo "Imports for ${bin}:"
   printf '  %s\n' ${imports}
   if printf '%s\n' "${imports}" | grep -Eq "${FORBIDDEN_IMPORTS}"; then
     echo "ERROR: ${bin} imports a forbidden DLL!" >&2
+    exit 1
+  fi
+  pe_headers="$(llvm-readobj --file-headers --coff-debug-directory "${bin}")"
+  if ! grep -Fq 'IMAGE_DLL_CHARACTERISTICS_GUARD_CF' <<< "${pe_headers}"; then
+    echo "ERROR: ${bin} is missing IMAGE_DLL_CHARACTERISTICS_GUARD_CF!" >&2
+    exit 1
+  fi
+  if ! grep -Fq 'IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT' <<< "${pe_headers}"; then
+    echo "ERROR: ${bin} is missing IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT!" >&2
     exit 1
   fi
 done
@@ -133,11 +146,13 @@ cp -f ffprobe.exe "${OUT_DIR}/ffprobe.exe"
   echo "Source: ${FFMPEG_URL}"
   echo "SHA-256: ${FFMPEG_SHA256}"
   echo "License: GPL-3.0-only"
-  echo "libx264: $(/ucrt64/bin/pkg-config --modversion x264)"
-  echo "libx265: $(/ucrt64/bin/pkg-config --modversion x265)"
-  echo "libdav1d: $(/ucrt64/bin/pkg-config --modversion dav1d)"
-  echo "zlib: $(/ucrt64/bin/pkg-config --modversion zlib)"
-  echo "ffnvcodec: $(/ucrt64/bin/pkg-config --modversion ffnvcodec)"
+  echo "Toolchain: MSYS2 CLANG64 ($(clang --version | head -n 1))"
+  echo "Hardening: CFG, CETCOMPAT, DEP, HighEntropyASLR"
+  echo "libx264: $(/clang64/bin/pkg-config --modversion x264)"
+  echo "libx265: $(/clang64/bin/pkg-config --modversion x265)"
+  echo "libdav1d: $(/clang64/bin/pkg-config --modversion dav1d)"
+  echo "zlib: $(/clang64/bin/pkg-config --modversion zlib)"
+  echo "ffnvcodec: $(/clang64/bin/pkg-config --modversion ffnvcodec)"
 } > "${OUT_DIR}/FFMPEG-PROVENANCE.txt"
 
 echo "Built minimal FFmpeg ${FFMPEG_VERSION} into ${OUT_DIR}"

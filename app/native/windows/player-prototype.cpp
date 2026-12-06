@@ -73,10 +73,7 @@ private:
         }
     }
 };
-constexpr int seekScale = 65535;
 constexpr uint64_t seekCommand = 1;
-constexpr int playButton = 101;
-constexpr int fullscreenButton = 102;
 constexpr UINT_PTR inspectorTimer = 1;
 constexpr UINT_PTR controlsTimer = 2;
 constexpr ULONGLONG controlsIdleMs = 1500;
@@ -151,7 +148,6 @@ constexpr InfoRow infoRows[] = {
     {L"Display refresh", "display-fps", L" Hz", 1, 2},
     {L"Video renderer", "current-vo"},
 };
-constexpr size_t inspectorColumnRows = std::size(infoRows) / 2;
 
 std::wstring wideString(const char* text) {
     if (!text || !*text) return {};

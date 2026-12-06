@@ -1,4 +1,4 @@
-import { assertVideoFilename, inspectVideoStream } from "./media-safety";
+import { assertVideoFilename } from "./media-safety";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -104,7 +104,6 @@ const jobProcs = new Map<string, ChildProcess>();
 const jobAborts = new Map<string, () => void>();
 const jobRcAddrs = new Map<string, string>();
 const jobRcAuths = new Map<string, string>();
-const jobExpectedBytes = new Map<string, number>();
 const streamingUploadTotals = new Map<string, { estimate?: number; final?: number }>();
 const changingPause = new Set<string>();
 const publishingJobs = new Set<string>();
@@ -590,11 +589,10 @@ async function streamRemuxToStage(
   stage: string,
   signal: AbortSignal,
   deepClean = false,
-  remux = true,
 ): Promise<number> {
   job.sourceBytes = "fileHandle" in input && input.fileHandle
     ? (await input.fileHandle.stat()).size : ("contentLength" in input ? input.contentLength : undefined);
-  job.log = deepClean ? "Deep-cleaning and uploading..." : remux ? "Remuxing and uploading..." : "Encrypting and uploading original...";
+  job.log = deepClean ? "Deep-cleaning and uploading..." : "Remuxing and uploading...";
   let outputBytes = 0;
   const consume: RemuxStreamConsumer = async (body, attemptSignal) => {
     // Each encoder attempt gets a fresh upload. A failed hardware attempt is
@@ -616,8 +614,8 @@ async function streamRemuxToStage(
     jobProcs.set(jobId, proc);
     jobRcAddrs.set(jobId, rcAddr);
     jobRcAuths.set(jobId, rcAuthHeader);
-    const uploadTotal = { estimate: remux && !deepClean ? job.sourceBytes : undefined, final: undefined as number | undefined };
-    if (remux || deepClean) streamingUploadTotals.set(jobId, uploadTotal);
+    const uploadTotal = { estimate: !deepClean ? job.sourceBytes : undefined, final: undefined as number | undefined };
+    streamingUploadTotals.set(jobId, uploadTotal);
     attachRcloneOutput(proc, jobId);
     let spawnError: Error | undefined;
     proc.on("error", (error) => { spawnError = error; });
@@ -655,40 +653,19 @@ async function streamRemuxToStage(
       jobProcs.delete(jobId);
       jobRcAddrs.delete(jobId);
       jobRcAuths.delete(jobId);
-      jobExpectedBytes.delete(jobId);
       streamingUploadTotals.delete(jobId);
       resumeSource(jobId);
     }
   };
-  if (remux || deepClean) {
-    if (!ffmpegBin || !ffprobeBin) throw new Error("Install FFmpeg and ffprobe to clean movies.");
-    await remuxToStream(input, consume, {
-      ffmpegBin, ffprobeBin, signal, deepClean,
-      onEncoder: encoder => { job.log = `Deep-cleaning with ${encoder.startsWith("hevc_") ? "GPU" : "CPU"} and uploading...`; },
-      sourceOptions: {
-        waitWhilePaused: () => pausedSources.get(jobId)?.wait,
-        onSample: (sample) => { if (job.status === "running") job.sourceStats = sample; },
-      },
-    });
-  } else {
-    const expected = "fileHandle" in input && input.fileHandle
-      ? (await input.fileHandle.stat()).size : ("contentLength" in input ? input.contentLength : undefined);
-    if (!expected || expected <= 0) throw new Error("Original upload requires a known source size.");
-    const raw = "body" in input ? input.body : Readable.toWeb(input.fileHandle!.createReadStream({ start: 0, autoClose: false })) as ReadableStream<Uint8Array>;
-    const checked = await inspectVideoStream(raw, input.filename, signal);
-    let received = 0;
-    const bounded = checked.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        received += chunk.byteLength;
-        if (received > expected) throw new Error("Original download exceeded its expected size.");
-        controller.enqueue(chunk);
-      },
-      flush() { if (received !== expected) throw new Error("Original download ended before its expected size."); },
-    }), { signal });
-    jobExpectedBytes.set(jobId, expected);
-    try { await consume(bounded, signal); }
-    finally { if (!bounded.locked) await bounded.cancel().catch(() => {}); }
-  }
+  if (!ffmpegBin || !ffprobeBin) throw new Error("Install FFmpeg and ffprobe to clean movies.");
+  await remuxToStream(input, consume, {
+    ffmpegBin, ffprobeBin, signal, deepClean,
+    onEncoder: encoder => { job.log = `Deep-cleaning with ${encoder.startsWith("hevc_") ? "GPU" : "CPU"} and uploading...`; },
+    sourceOptions: {
+      waitWhilePaused: () => pausedSources.get(jobId)?.wait,
+      onSample: (sample) => { if (job.status === "running") job.sourceStats = sample; },
+    },
+  });
   signal.throwIfAborted();
   job.sourceStats = undefined;
   return outputBytes;
@@ -964,7 +941,6 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
     jobProcs.delete(jobId);
     jobRcAddrs.delete(jobId);
     jobRcAuths.delete(jobId);
-    jobExpectedBytes.delete(jobId);
     settleCleanJob(jobId, outcome.status !== "done" && outcome.status !== "failed" && shuttingDown ? { status: "interrupted" } : outcome);
   }
 }
@@ -1165,7 +1141,6 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     jobProcs.delete(jobId);
     jobRcAddrs.delete(jobId);
     jobRcAuths.delete(jobId);
-    jobExpectedBytes.delete(jobId);
     // Queue only after the transfer has released the movie path, so the cleaner can claim it.
     if (deepCleanAfter) {
       try { getDeepQueue().enqueue(deepCleanAfter); }
@@ -1741,7 +1716,7 @@ async function getLocalJobs(): Promise<Record<string, TransferJob>> {
         const copy: TransferJob = { ...job, url: redactJobUrlForUi(job.url) };
         const rcAddr = jobRcAddrs.get(jid);
         if (copy.status === "running" && rcAddr && !changingPause.has(jid)) {
-          const stats = await fetchRcStats(rcAddr, jobRcAuths.get(jid), jobExpectedBytes.get(jid));
+          const stats = await fetchRcStats(rcAddr, jobRcAuths.get(jid));
           if (stats && jobRcAddrs.get(jid) === rcAddr) {
             const uploadTotal = streamingUploadTotals.get(jid);
             if (uploadTotal) {

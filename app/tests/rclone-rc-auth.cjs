@@ -852,21 +852,28 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
     runRemote("deletefile", "movies-crypt:" + original);
   }
 
-  // Default Original mode preserves MP4 bytes and extension, including tail moov metadata.
-  const originalLocal = path.join(root, "Original Local.mp4");
-  fs.copyFileSync(source, originalLocal);
-  const rawLocal = await waitForJob(jobs.enqueueUploadFilesJobs({ paths: [originalLocal], dest: "Original" })[0]);
-  assert.equal(rawLocal.status, "done", rawLocal.log);
-  assert.equal(rawLocal.filename, "Original Local.mp4");
-  const originalBytesOnDisk = fs.readFileSync(source);
-  assert.deepEqual(runRemote("cat", "movies-crypt:Original/Original Local.mp4"), originalBytesOnDisk);
-  const rawLocalInfo = (await rclone.verifyRemoteFile("Original/Original Local.mp4")).info;
-  assert.equal(markers.has(`Original/Original Local.mp4|${rawLocalInfo.Size}|${rawLocalInfo.ModTime}`), false);
-  urlFilename = "Original URL.mp4";
-  urlBytes = originalBytesOnDisk;
-  const rawUrl = await waitForJob(jobs.enqueueCopyUrlJob({ url: "https://example.test/original.mp4", dest: "Original" }));
-  assert.equal(rawUrl.status, "done", rawUrl.log);
-  assert.equal(rawUrl.filename, urlFilename);
-  assert.deepEqual(runRemote("cat", "movies-crypt:Original/Original URL.mp4"), originalBytesOnDisk);
+  // Clean container is always applied on ingest (no Original opt-out), turning MP4 uploads into sanitized MKV.
+  const cleanedLocal = path.join(root, "Cleaned Local.mp4");
+  fs.copyFileSync(source, cleanedLocal);
+  const cleanLocalJob = await waitForJob(jobs.enqueueUploadFilesJobs({ paths: [cleanedLocal], dest: "Cleaned", remux: false })[0]);
+  assert.equal(cleanLocalJob.status, "done", cleanLocalJob.log);
+  assert.equal(cleanLocalJob.filename, "Cleaned Local.mkv");
+  const cleanLocalInfo = (await rclone.verifyRemoteFile("Cleaned/Cleaned Local.mkv")).info;
+  assert.ok(cleanLocalInfo);
+  assert.equal(markers.get(`Cleaned/Cleaned Local.mkv|${cleanLocalInfo.Size}|${cleanLocalInfo.ModTime}`).sanitized.mode, "remux");
+  assert.deepEqual(runRemote("cat", "movies-crypt:Cleaned/Cleaned Local.mkv").subarray(0, 4), MKV_HEADER.subarray(0, 4));
+  const faststartSource = path.join(root, "Cleaned URL.mp4");
+  childProcess.execFileSync(ffmpegBin, [
+    "-hide_banner", "-loglevel", "error", "-i", source, "-c", "copy", "-movflags", "+faststart", faststartSource,
+  ], { windowsHide: true, timeout: 10_000 });
+  urlFilename = "Cleaned URL.mp4";
+  urlBytes = fs.readFileSync(faststartSource);
+  const cleanUrlJob = await waitForJob(jobs.enqueueCopyUrlJob({ url: "https://example.test/movie.mp4", dest: "Cleaned", remux: false }));
+  assert.equal(cleanUrlJob.status, "done", cleanUrlJob.log);
+  assert.equal(cleanUrlJob.filename, "Cleaned URL.mkv");
+  const cleanUrlInfo = (await rclone.verifyRemoteFile("Cleaned/Cleaned URL.mkv")).info;
+  assert.ok(cleanUrlInfo);
+  assert.equal(markers.get(`Cleaned/Cleaned URL.mkv|${cleanUrlInfo.Size}|${cleanUrlInfo.ModTime}`).sanitized.mode, "remux");
+  assert.deepEqual(runRemote("cat", "movies-crypt:Cleaned/Cleaned URL.mkv").subarray(0, 4), MKV_HEADER.subarray(0, 4));
 
 });

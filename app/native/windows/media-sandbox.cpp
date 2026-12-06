@@ -57,8 +57,21 @@ DWORD profileOwner(std::wstring name) {
     return pid && pid <= MAXDWORD ? static_cast<DWORD>(pid) : 0;
 }
 
+// Legacy fixed v1 profiles left behind by earlier builds (pre-per-launch AppContainer).
+bool isLegacyProfile(std::wstring name) {
+    for (auto& ch : name) ch = towlower(ch);
+    for (const wchar_t* legacy : {
+            L"lumex.mediaprobe.v1", L"lumex.mediaplayer.v1", L"lumex.mediaremux.v1",
+            L"lumex.rawvideoencoder.v1", L"gwatch.mediaprobe.v1", L"gwatch.mediaplayer.v1",
+            L"gwatch.mediaremux.v1"}) {
+        if (name == legacy) return true;
+    }
+    return false;
+}
+
 // Launchers that were terminated (player close, probe timeout, cancelled transfer) cannot delete
-// their own profile. Remove per-launch profiles whose launcher is gone. Best effort.
+// their own profile. Remove per-launch profiles whose launcher is gone, plus any legacy fixed v1
+// profiles left behind by earlier builds. Best effort.
 void removeStaleProfiles() {
     HKEY mappings = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, profileMappings, 0, KEY_READ, &mappings) != ERROR_SUCCESS) return;
@@ -73,6 +86,10 @@ void removeStaleProfiles() {
         DWORD bytes = sizeof(moniker) - sizeof(wchar_t);
         if (RegGetValueW(mappings, sid, L"Moniker", RRF_RT_REG_SZ, nullptr, moniker, &bytes) != ERROR_SUCCESS)
             continue;
+        if (isLegacyProfile(moniker)) {
+            stale.emplace_back(moniker);
+            continue;
+        }
         const DWORD owner = profileOwner(moniker);
         if (owner && owner != GetCurrentProcessId() && !processAlive(owner)) stale.emplace_back(moniker);
     }
@@ -307,17 +324,22 @@ int wmain(int argc, wchar_t** argv) {
         &capabilities.AppContainerSid);
     if (FAILED(hr)) return failure(L"create AppContainer profile", hr);
     ProfileGuard profileGuard{profile};
-    CapabilityList playerCapabilities;
+    CapabilityList workerCapabilities;
     if (player) {
         // Minimal LPAC capabilities needed by Windows playback subsystems:
         // - lpacCom: COM activation (CoInitializeEx / RPCSS) for WASAPI audio.
         // - lpacMedia: audio endpoint access (MMDevices / IAudioClient).
         // - registryRead: DirectWrite system fonts, COM CLSID lookup, and display/D3D11 driver keys.
         for (const wchar_t* name : {L"lpacCom", L"lpacMedia", L"registryRead"}) {
-            if (!playerCapabilities.add(name)) return failure(L"derive LPAC capability");
+            if (!workerCapabilities.add(name)) return failure(L"derive LPAC capability");
         }
-        capabilities.Capabilities = playerCapabilities.attributes.data();
-        capabilities.CapabilityCount = static_cast<DWORD>(playerCapabilities.attributes.size());
+        capabilities.Capabilities = workerCapabilities.attributes.data();
+        capabilities.CapabilityCount = static_cast<DWORD>(workerCapabilities.attributes.size());
+    } else if (rawEncoder) {
+        // Minimal LPAC capability needed by NVIDIA's NVENC user-mode driver (display/adapter registry keys).
+        if (!workerCapabilities.add(L"registryRead")) return failure(L"derive LPAC capability");
+        capabilities.Capabilities = workerCapabilities.attributes.data();
+        capabilities.CapabilityCount = static_cast<DWORD>(workerCapabilities.attributes.size());
     }
 
     const auto identity = currentIdentity();
@@ -458,8 +480,7 @@ int wmain(int argc, wchar_t** argv) {
         startup.StartupInfo.lpReserved2 = crtHandles.data();
     }
     SIZE_T size = 0;
-    const bool useLpac = !rawEncoder;
-    const DWORD attributeCount = useLpac ? 6 : 5;
+    const DWORD attributeCount = 6;
     InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &size);
     std::vector<BYTE> attributes(size);
     startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
@@ -470,7 +491,8 @@ int wmain(int argc, wchar_t** argv) {
             nullptr, nullptr);
     };
     DWORD packagePolicy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
-    DWORD64 mitigation = PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_ON |
+    DWORD64 mitigations[2] = {
+        PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_ON |
         PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON |
         PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON |
         // The writable temp directory is Low-labeled, so a planted DLL there cannot be loaded.
@@ -483,22 +505,33 @@ int wmain(int argc, wchar_t** argv) {
         PROCESS_CREATION_MITIGATION_POLICY_BOTTOM_UP_ASLR_ALWAYS_ON |
         PROCESS_CREATION_MITIGATION_POLICY_HIGH_ENTROPY_ASLR_ALWAYS_ON |
         // End the worker on heap corruption instead of letting it continue.
-        PROCESS_CREATION_MITIGATION_POLICY_HEAP_TERMINATE_ALWAYS_ON;
+        PROCESS_CREATION_MITIGATION_POLICY_HEAP_TERMINATE_ALWAYS_ON |
+        // Enforce Control Flow Guard on every CFG-compiled module in every worker.
+        PROCESS_CREATION_MITIGATION_POLICY_CONTROL_FLOW_GUARD_ALWAYS_ON,
+        0,
+    };
     // Strict non-GUI workers (ffprobe, remux, strict Deep Clean decoder/muxer) use our
-    // minimal static FFmpeg build without USER32/GDI32/shell32, so block dynamic code
-    // generation (ACG) and all win32k GUI syscalls. The player needs D3D11/DWM/Win32 UI,
-    // and the raw GPU encoder loads NVIDIA's nvEncodeAPI64.dll (ole32/user32 + driver JIT).
+    // minimal static CLANG64 FFmpeg build (CFG + CETCOMPAT, without USER32/GDI32/shell32),
+    // so enforce ACG, win32k syscall lockdown, strict CFG, and strict CET shadow stacks
+    // (blocking non-CET binaries). The player and raw GPU encoder load third-party DLLs
+    // (libmpv-2.dll and nvEncodeAPI64.dll) that lack GUARD_CF and CETCOMPAT, so they run
+    // with non-strict CFG and CET compatibility mode instead.
     if (!player && !rawEncoder) {
-        mitigation |= PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON |
+        mitigations[0] |= PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON |
             PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON;
+        mitigations[1] |= PROCESS_CREATION_MITIGATION_POLICY2_STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON |
+            PROCESS_CREATION_MITIGATION_POLICY2_CET_USER_SHADOW_STACKS_STRICT_MODE |
+            PROCESS_CREATION_MITIGATION_POLICY2_BLOCK_NON_CET_BINARIES_ALWAYS_ON;
+    } else {
+        mitigations[1] |= PROCESS_CREATION_MITIGATION_POLICY2_CET_USER_SHADOW_STACKS_ALWAYS_ON;
     }
     // Also blocks processes that brokers outside the job would start on the worker's behalf.
     // This includes conhost.exe, so workers start DETACHED_PROCESS (no console) below.
     DWORD childPolicy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     HANDLE jobs[] = {job};
     if (!setAttribute(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities)) ||
-        (useLpac && !setAttribute(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &packagePolicy, sizeof(packagePolicy))) ||
-        !setAttribute(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigation, sizeof(mitigation)) ||
+        !setAttribute(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &packagePolicy, sizeof(packagePolicy)) ||
+        !setAttribute(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, mitigations, sizeof(mitigations)) ||
         !setAttribute(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &childPolicy, sizeof(childPolicy)) ||
         !setAttribute(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, handleCount * sizeof(HANDLE)) ||
         !setAttribute(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs)))

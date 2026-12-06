@@ -409,15 +409,19 @@ public:
                 (id == ControlId::SubBtn && popup == PopupKind::Subtitles) ||
                 (id == ControlId::InfoBtn && popup == PopupKind::Info);
             c.active.set(isActive ? 1.0f : 0.0f, rm);
-            const bool changed = c.hover.step(dt, 18.0f) | c.press.step(dt, 34.0f) | c.active.step(dt, 16.0f);
-            if (changed) invalidate(ctlRect(i), dp(16.0f));
+            const bool hoverChanged = c.hover.step(dt, 18.0f);
+            const bool pressChanged = c.press.step(dt, 34.0f);
+            const bool activeChanged = c.active.step(dt, 16.0f);
+            if (hoverChanged || pressChanged || activeChanged) invalidate(ctlRect(i), dp(16.0f));
         }
         playMorph.set(paused ? 0.0f : 1.0f, rm);
         muteMorph.set((muted || volume <= 0.5) ? 1.0f : 0.0f, rm);
         wave2.set(volume > 45.0 ? 1.0f : 0.0f, rm);
         fsMorph.set(fullscreen ? 1.0f : 0.0f, rm);
         if (playMorph.step(dt, 20.0f)) invalidate(playRect, dp(10.0f));
-        if (muteMorph.step(dt, 20.0f) | wave2.step(dt, 20.0f)) invalidate(muteRect, dp(6.0f));
+        const bool muteChanged = muteMorph.step(dt, 20.0f);
+        const bool wave2Changed = wave2.step(dt, 20.0f);
+        if (muteChanged || wave2Changed) invalidate(muteRect, dp(6.0f));
         if (fsMorph.step(dt, 18.0f)) invalidate(fsBtnRect, dp(6.0f));
 
         // Tooltips appear after the pointer rests on a control.

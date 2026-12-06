@@ -15,7 +15,7 @@ $pathBash = Get-Command bash.exe -CommandType Application -All -ErrorAction Sile
 if ($pathBash) { $msysCandidates += $pathBash }
 $msysBash = $msysCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
 if (-not $msysBash) {
-    throw 'MSYS2 UCRT64 is required to build the pinned minimal Windows FFmpeg binaries (expected C:\msys64\usr\bin\bash.exe or MSYS2_ROOT).'
+    throw 'MSYS2 CLANG64 is required to build the pinned minimal Windows FFmpeg binaries (expected C:\msys64\usr\bin\bash.exe or MSYS2_ROOT).'
 }
 
 function Convert-ToMsysPath([string]$WinPath) {
@@ -28,7 +28,7 @@ function Convert-ToMsysPath([string]$WinPath) {
 }
 
 $scriptPath = Convert-ToMsysPath (Join-Path $PSScriptRoot 'build-windows-ffmpeg.sh')
-$env:MSYSTEM = 'UCRT64'
+$env:MSYSTEM = 'CLANG64'
 if ($OutDir) { $env:LUMEX_FFMPEG_OUT_DIR = Convert-ToMsysPath $OutDir }
 if ($WorkDir) { $env:LUMEX_FFMPEG_WORK_DIR = Convert-ToMsysPath $WorkDir }
 if ($CacheDir) { $env:LUMEX_FFMPEG_CACHE_DIR = Convert-ToMsysPath $CacheDir }

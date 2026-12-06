@@ -280,7 +280,11 @@ test("Windows media AppContainers block private files, child processes, and netw
     const [exit] = await once(proc, "close");
     assert.equal(exit, 0, `${mode}\n${output}`);
     const expectedChecks = [
-      mode === "player" ? "AppContainer LPAC player capabilities" : "AppContainer without capabilities",
+      mode === "player"
+        ? "AppContainer LPAC player capabilities"
+        : mode === "raw-encoder"
+          ? "AppContainer LPAC GPU encoder capability"
+          : "AppContainer without capabilities",
       "ALL APPLICATION PACKAGES policy", "job", "job memory limit", "job CPU limit",
       "crash termination", "process mitigations", "per-launch AppContainer", "temporary write policy",
       "staged executable write", "workspace write", "user profile read", "rclone config read",
@@ -298,14 +302,109 @@ test("Windows media AppContainers block private files, child processes, and netw
     assert.ok(!containers.has(container), `${mode}: AppContainer profile was reused`);
     containers.add(container);
   }
-  // Each launcher removes its own AppContainer profile once the worker exits.
+  // Each launcher removes its own AppContainer profile once the worker exits,
+  // and sweeps legacy fixed v1 profiles left by earlier builds.
   const mappings = "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings";
   for (const container of containers) {
     const query = spawnSync("reg.exe", ["query", `${mappings}\\${container}`], { windowsHide: true });
     assert.notEqual(query.status, 0, `AppContainer profile ${container} was not removed`);
   }
+  const allMappings = spawnSync("reg.exe", ["query", mappings, "/s", "/v", "Moniker"], {
+    windowsHide: true, encoding: "utf8",
+  });
+  const legacyNames = [
+    "lumex.mediaprobe.v1", "lumex.mediaplayer.v1", "lumex.mediaremux.v1", "lumex.rawvideoencoder.v1",
+    "gwatch.mediaprobe.v1", "gwatch.mediaplayer.v1", "gwatch.mediaremux.v1",
+  ];
+  const lowerMappings = (allMappings.stdout || "").toLowerCase();
+  for (const legacy of legacyNames) {
+    assert.ok(!lowerMappings.includes(legacy), `Legacy AppContainer profile ${legacy} was not removed`);
+  }
   assert.equal(fs.existsSync(outside), false);
   assert.equal(loopbackHits, 1, "Only the unsandboxed control should reach the listener");
+});
+
+test("Windows native binaries enable CFG and CET shadow-stack compatibility", {
+  skip: process.platform !== "win32" && "Windows PE security header test",
+}, (t) => {
+  const required = process.execArgv.includes("--test-name-pattern=Windows");
+  const candidates = [
+    { file: path.join(appRoot, "resources-bin", "LumexMediaSandbox.exe"), mandatory: true },
+    { file: path.join(appRoot, "resources-bin", "LumexMpvStream.dll"), mandatory: true },
+    { file: path.join(appRoot, "resources-bin", "ffmpeg.exe"), mandatory: true },
+    { file: path.join(appRoot, "resources-bin", "ffprobe.exe"), mandatory: true },
+    { file: path.join(appRoot, "release-native", "LumexSandboxCheck.exe"), mandatory: required },
+    { file: path.join(appRoot, "release-native", "LumexPlayerPrototype.exe"), mandatory: false },
+  ];
+  if (!required && !fs.existsSync(candidates[0].file)) {
+    return t.skip("Build Windows native binaries with npm run build:win-sandbox and npm run build:win-ffmpeg");
+  }
+  function inspectPeMitigations(filePath) {
+    const buf = fs.readFileSync(filePath);
+    const peOff = buf.readUInt32LE(0x3c);
+    assert.equal(buf.toString("ascii", peOff, peOff + 4), "PE\0\0", `${filePath} is not a PE image`);
+    const numSec = buf.readUInt16LE(peOff + 6);
+    const optSize = buf.readUInt16LE(peOff + 20);
+    const optOff = peOff + 24;
+    const magic = buf.readUInt16LE(optOff);
+    assert.equal(magic, 0x20b, `${filePath} is not PE32+ (x64)`);
+    const dllChar = buf.readUInt16LE(optOff + 70);
+    const ddOff = optOff + 112;
+    const debugRva = buf.readUInt32LE(ddOff + 6 * 8);
+    const debugSize = buf.readUInt32LE(ddOff + 6 * 8 + 4);
+    const loadCfgSize = buf.readUInt32LE(ddOff + 10 * 8 + 4);
+    const secOff = optOff + optSize;
+    const sections = [];
+    for (let i = 0; i < numSec; i++) {
+      const o = secOff + i * 40;
+      sections.push({
+        va: buf.readUInt32LE(o + 12),
+        vs: buf.readUInt32LE(o + 8),
+        raw: buf.readUInt32LE(o + 20),
+        rs: buf.readUInt32LE(o + 16),
+      });
+    }
+    const rvaToOff = (rva) => {
+      for (const s of sections) {
+        if (rva >= s.va && rva < s.va + Math.max(s.vs, s.rs)) return s.raw + (rva - s.va);
+      }
+      return -1;
+    };
+    let exDllChar = 0;
+    if (debugRva && debugSize) {
+      const off = rvaToOff(debugRva);
+      assert.ok(off >= 0, `${filePath}: invalid debug directory RVA`);
+      for (let i = 0; i + 28 <= debugSize; i += 28) {
+        const type = buf.readUInt32LE(off + i + 12);
+        const sz = buf.readUInt32LE(off + i + 16);
+        const rawPtr = buf.readUInt32LE(off + i + 24);
+        if (type === 20 && sz >= 4 && rawPtr > 0 && rawPtr + 4 <= buf.length) {
+          exDllChar = buf.readUInt32LE(rawPtr);
+        }
+      }
+    }
+    return {
+      highEntropyVA: Boolean(dllChar & 0x0020),
+      dynamicBase: Boolean(dllChar & 0x0040),
+      nxCompat: Boolean(dllChar & 0x0100),
+      guardCF: Boolean(dllChar & 0x4000),
+      cetCompat: Boolean(exDllChar & 0x0001),
+      loadCfgSize,
+    };
+  }
+  for (const { file, mandatory } of candidates) {
+    if (!fs.existsSync(file)) {
+      if (mandatory) assert.fail(`Missing Windows binary: ${file}`);
+      continue;
+    }
+    const info = inspectPeMitigations(file);
+    assert.equal(info.dynamicBase, true, `${path.basename(file)} missing DYNAMIC_BASE`);
+    assert.equal(info.highEntropyVA, true, `${path.basename(file)} missing HIGH_ENTROPY_VA`);
+    assert.equal(info.nxCompat, true, `${path.basename(file)} missing NX_COMPAT`);
+    assert.equal(info.guardCF, true, `${path.basename(file)} missing GUARD_CF`);
+    assert.equal(info.cetCompat, true, `${path.basename(file)} missing CET_COMPAT`);
+    assert.ok(info.loadCfgSize > 0, `${path.basename(file)} missing Load Configuration Directory`);
+  }
 });
 
 test("Windows sandboxed ffprobe reads a seekable local file and remote stdin", {

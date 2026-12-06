@@ -177,14 +177,16 @@ test("renderer routes local actions separately from cloud uploads", async () => 
   for (const match of html.matchAll(/id="([^"]+)"/g)) {
     const classes = new Set();
     nodes.set(match[1], {
-      value: "", style: {}, dataset: {}, textContent: "", innerHTML: "",
+      value: "", open: false, checked: false, style: {}, dataset: {}, textContent: "", innerHTML: "",
       classList: {
         add: (...names) => names.forEach((name) => classes.add(name)),
         remove: (...names) => names.forEach((name) => classes.delete(name)),
         contains: (name) => classes.has(name),
         toggle: (name, on = !classes.has(name)) => on ? classes.add(name) : classes.delete(name),
       },
-      addEventListener() {}, setAttribute() {}, focus() {}, select() {}, querySelectorAll: () => [],
+      addEventListener() {}, setAttribute() {}, focus() {}, select() {},
+      append() {}, after() {}, showModal() { this.open = true; }, close() { this.open = false; },
+      contains: () => false, querySelectorAll: () => [],
     });
   }
   const generic = { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, addEventListener() {}, style: {} };
@@ -220,7 +222,7 @@ test("renderer routes local actions separately from cloud uploads", async () => 
   const source = fs.readFileSync(path.join(__dirname, "../src/renderer/app.js"), "utf8");
   // Evaluate actual event wiring, replacing only the automatic startup calls.
   vm.runInContext(source.slice(0, source.indexOf("/* Boot */")) + `
-    window.testApi = { loadLibrary, copyUrl, setAddMode, setAddDrawer, openDeleteModal };
+    window.testApi = { loadLibrary, copyUrl, setAddMode, setAddMovieDialog, openDeleteModal };
   })();`, context);
   const api = context.window.testApi;
   await api.loadLibrary(false);
@@ -239,7 +241,7 @@ test("renderer routes local actions separately from cloud uploads", async () => 
   assert.equal(added.length, 1);
   assert.equal(uploaded.length, 0);
   api.setAddMode("upload");
-  api.setAddDrawer(true);
+  api.setAddMovieDialog(true);
   await drop();
   assert.equal(uploaded.length, 1);
   api.setAddMode("local");
