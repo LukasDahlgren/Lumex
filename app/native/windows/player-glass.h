@@ -253,9 +253,9 @@ inline void paintInfoRows(Gdiplus::Graphics& g, const Gdiplus::RectF& box, float
     const auto A = [alpha](BYTE v) { return Color(alphaByte(alpha), v, v, v); };
     const SolidBrush textMain(A(tone));
     const SolidBrush textSec(A(secTone));
-    const Font heading(L"Segoe UI Semibold", dp * 14.0f, FontStyleRegular, UnitPixel);
-    const Font section(L"Segoe UI Semibold", dp * 11.5f, FontStyleRegular, UnitPixel);
-    const Font small(L"Segoe UI", dp * 11.5f, FontStyleRegular, UnitPixel);
+    const Font heading(L"Segoe UI", dp * 14.0f, FontStyleBold, UnitPixel);
+    const Font section(L"Segoe UI", dp * 11.5f, FontStyleBold, UnitPixel);
+    const Font small(L"Segoe UI Semibold", dp * 11.5f, FontStyleRegular, UnitPixel);
     StringFormat left;
     left.SetFormatFlags(StringFormatFlagsNoWrap);
     left.SetTrimming(StringTrimmingEllipsisCharacter);

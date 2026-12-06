@@ -718,7 +718,7 @@ private:
         const int pad = isp(18);
         const int seekH = isp(26);
         const int seekY = barRect.top + isp(10);
-        const int timeW = isp(54);
+        const int timeW = isp(58);
         elapsedRect = {barRect.left + pad, seekY, barRect.left + pad + timeW, seekY + seekH};
         remainingRect = {barRect.right - pad - timeW, seekY, barRect.right - pad, seekY + seekH};
         seekSliderRect = {elapsedRect.right + isp(8), seekY, remainingRect.left - isp(8), seekY + seekH};
@@ -807,13 +807,13 @@ private:
         const float key = sp(1.0f) * 1000.0f + dp(1.0f);
         if (fonts.key == key) return;
         using namespace Gdiplus;
-        fonts.time = std::make_unique<Font>(L"Segoe UI", sp(12.0f), FontStyleRegular, UnitPixel);
+        fonts.time = std::make_unique<Font>(L"Segoe UI Semibold", sp(12.5f), FontStyleRegular, UnitPixel);
         fonts.title = std::make_unique<Font>(L"Segoe UI Semibold", sp(19.0f), FontStyleRegular, UnitPixel);
-        fonts.tip = std::make_unique<Font>(L"Segoe UI", dp(12.0f), FontStyleRegular, UnitPixel);
-        fonts.heading = std::make_unique<Font>(L"Segoe UI Semibold", dp(14.0f), FontStyleRegular, UnitPixel);
-        fonts.item = std::make_unique<Font>(L"Segoe UI", dp(13.0f), FontStyleRegular, UnitPixel);
-        fonts.itemBold = std::make_unique<Font>(L"Segoe UI Semibold", dp(13.0f), FontStyleRegular, UnitPixel);
-        fonts.small = std::make_unique<Font>(L"Segoe UI", dp(11.5f), FontStyleRegular, UnitPixel);
+        fonts.tip = std::make_unique<Font>(L"Segoe UI Semibold", dp(12.0f), FontStyleRegular, UnitPixel);
+        fonts.heading = std::make_unique<Font>(L"Segoe UI", dp(14.0f), FontStyleBold, UnitPixel);
+        fonts.item = std::make_unique<Font>(L"Segoe UI Semibold", dp(13.0f), FontStyleRegular, UnitPixel);
+        fonts.itemBold = std::make_unique<Font>(L"Segoe UI", dp(13.0f), FontStyleBold, UnitPixel);
+        fonts.small = std::make_unique<Font>(L"Segoe UI Semibold", dp(12.0f), FontStyleRegular, UnitPixel);
         fonts.key = key;
     }
 
@@ -905,7 +905,7 @@ private:
         Pen join(col, sp(0.9f));
         join.SetLineJoin(LineJoinRound);
         g.DrawPolygon(&join, tri, 3);
-        const Font font(L"Segoe UI Semibold", sp(8.6f), FontStyleRegular, UnitPixel);
+        const Font font(L"Segoe UI", sp(8.8f), FontStyleBold, UnitPixel);
         StringFormat fmt;
         fmt.SetAlignment(StringAlignmentCenter);
         fmt.SetLineAlignment(StringAlignmentCenter);
@@ -1147,7 +1147,7 @@ private:
 
         // Row 1: elapsed, scrubber, remaining.
         {
-            const SolidBrush timeBrush(ink(0.80f, 215));
+            const SolidBrush timeBrush(ink(0.88f, 228));
             StringFormat leftFmt;
             leftFmt.SetFormatFlags(StringFormatFlagsNoWrap);
             leftFmt.SetLineAlignment(StringAlignmentCenter);
@@ -1353,7 +1353,7 @@ private:
         g.SetCompositingMode(CompositingModeSourceOver);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetPixelOffsetMode(PixelOffsetModeHalf);
-        g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         paintContent(g);
         lastRegion = region;
     }

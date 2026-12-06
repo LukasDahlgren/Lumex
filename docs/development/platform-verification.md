@@ -27,6 +27,12 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 
 ## Recent verification (2026-12-05 – 2026-12-06)
 
+### Windows player Fluent HUD (2026-12-06)
+
+- Windows-only Fluent HUD typography and windowed caption polish in `app/native/windows/player-caption.h`, `app/native/windows/player-glass.h`, `app/native/windows/player-hud.h`, and `app/native/windows/player-prototype.cpp` (increased windowed top-left title to 16 DIP, upgraded Regular HUD/inspector labels to Semibold and headings/selected items to Bold, and switched layered text rendering to `TextRenderingHintAntiAliasGridFit`).
+- **Windows 11 Pro (this machine):** `npm run build:win-sandbox -- -PlayerPrototype`, `npm run test:player` (49 passed, 1 macOS skip), and interactive Fluent HUD verification via `npm run dev:win-player` passed.
+- **macOS check:** none needed (Windows-only).
+
 ### Windows bundled minimal FFmpeg, ACG, and win32k lockdown (2026-12-06)
 
 - Reproducible Windows build (`app/scripts/build-windows-ffmpeg.ps1` + `.sh`, wired into `.github/workflows/ci.yml`, `.github/workflows/release.yml`, and `app/scripts/verify-native-player.cjs`) produces static GPL-3.0-only FFmpeg 9.1 `ffmpeg.exe` and `ffprobe.exe` (~39 MiB each, SHA-256 verified tarball) with only the allowed demuxers/muxers/decoders/encoders/parsers/BSFs/filters, `hevc_nvenc`, and `file`/`pipe`/`fd` protocols. Disables `HAVE_COMMANDLINETOARGVW`/`-lshell32`, all devices, and all network protocols; import audit confirms only `KERNEL32.dll`, `ADVAPI32.dll`, `bcrypt.dll`, and UCRT API sets.
@@ -58,7 +64,6 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 
 | Area | Platform | Next check |
 | --- | --- | --- |
-| Windows player Fluent HUD | Windows | Check Subtitles card sliders, Audio/Subtitles/Info switching, outside-click/Escape dismissal, Shift+I card, Show all tracks height change, Reduce Motion, and monitor DPI changes via `npm run dev:win-player`. |
 | Windows per-launch profile cleanup | Windows | After a normal `npm run dev` session, confirm no `lumex.sandbox.*` folders remain under `%LOCALAPPDATA%\Packages`. |
 | Playback priority during imports | Windows & macOS | Play a Drive movie while importing a remote video on a constrained connection; confirm the import yields as the buffer drops and resumes when it refills or playback closes. |
 | Packaged DMG install & auto-update | Windows & macOS | On the next published release, verify in-app auto-update on both platforms and fresh arm64 DMG install on macOS. |

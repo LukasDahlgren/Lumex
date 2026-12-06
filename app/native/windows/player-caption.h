@@ -201,13 +201,13 @@ private:
         if (fade > 0.004f) {
             // Eased scrim whose last row is fully clear, so no edge shows across the picture.
             glass::paintScrim(canvas, RectF(0, 0, static_cast<float>(width), static_cast<float>(height)), 0.62f * fade, false);
-            const Font font(L"Segoe UI Semibold", 13.0f * dpi / 96.0f, FontStyleRegular, UnitPixel);
+            const Font font(L"Segoe UI Semibold", 16.0f * dpi / 96.0f, FontStyleRegular, UnitPixel);
             SolidBrush text(Color(glass::alphaByte(fade), 243, 243, 243));
             StringFormat format;
             format.SetFormatFlags(StringFormatFlagsNoWrap);
             format.SetTrimming(StringTrimmingEllipsisCharacter);
             format.SetLineAlignment(StringAlignmentCenter);
-            canvas.SetTextRenderingHint(TextRenderingHintAntiAlias);
+            canvas.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
             const RectF bounds(static_cast<float>(px(14)), 0,
                 static_cast<float>(std::max(0, width - buttonWidth * 3 - px(28))), static_cast<float>(height));
             canvas.DrawString(title.c_str(), -1, &font, bounds, &format, &text);

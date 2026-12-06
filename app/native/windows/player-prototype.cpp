@@ -338,7 +338,7 @@ struct Player {
         g.SetCompositingMode(CompositingModeSourceOver);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetPixelOffsetMode(PixelOffsetModeHalf);
-        g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         const RectF card = glass::toRectF(inspectorCard);
         glass::GlassStyle style;
         style.fill = 0.90f;
