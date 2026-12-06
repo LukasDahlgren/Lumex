@@ -81,8 +81,10 @@ CREATE TABLE IF NOT EXISTS overrides (
     year TEXT,
     poster TEXT,
     archived BOOLEAN NOT NULL DEFAULT FALSE,
+    favorite BOOLEAN NOT NULL DEFAULT FALSE,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE overrides ADD COLUMN IF NOT EXISTS favorite BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS movie_folders (
     id UUID PRIMARY KEY,
@@ -388,6 +390,8 @@ def _row_to_override(row: dict) -> dict | None:
         ov["poster"] = row["poster"]
     if row.get("archived"):
         ov["archived"] = True
+    if row.get("favorite"):
+        ov["favorite"] = True
     return ov or None
 
 
@@ -438,7 +442,7 @@ def _read_state(domains: set[str], history_limit: int = 200) -> dict:
                 }
 
             if "overrides" in domains:
-                cur.execute("SELECT path, title, year, poster, archived FROM overrides")
+                cur.execute("SELECT path, title, year, poster, archived, favorite FROM overrides")
                 state["overrides"] = {}
                 for r in cur.fetchall():
                     ov = _row_to_override(r)
@@ -632,13 +636,14 @@ def sync_bootstrap(payload: dict[str, Any]):
                 year = ov.get("year") if isinstance(ov.get("year"), str) else None
                 poster = ov.get("poster") if isinstance(ov.get("poster"), str) else None
                 archived = bool(ov.get("archived", False))
+                favorite = bool(ov.get("favorite", False))
                 cur.execute(
                     """
-                    INSERT INTO overrides (path, title, year, poster, archived)
-                    VALUES (%s, %s, %s, %s, %s)
+                    INSERT INTO overrides (path, title, year, poster, archived, favorite)
+                    VALUES (%s, %s, %s, %s, %s, %s)
                     ON CONFLICT (path) DO NOTHING
                     """,
-                    (rel, title, year, poster, archived),
+                    (rel, title, year, poster, archived, favorite),
                 )
                 inserted["overrides"] += cur.rowcount
 
@@ -783,13 +788,14 @@ def patch_override(payload: dict[str, Any]):
     rel = _clean_path(payload.get("path"))
     with db_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT title, year, poster, archived FROM overrides WHERE path = %s", (rel,))
-            row = cur.fetchone() or {"title": None, "year": None, "poster": None, "archived": False}
+            cur.execute("SELECT title, year, poster, archived, favorite FROM overrides WHERE path = %s", (rel,))
+            row = cur.fetchone() or {"title": None, "year": None, "poster": None, "archived": False, "favorite": False}
 
             title = row["title"]
             year = row["year"]
             poster = row["poster"]
             archived = bool(row["archived"])
+            favorite = bool(row["favorite"])
 
             if "override" in payload:
                 ov = payload["override"]
@@ -798,9 +804,11 @@ def patch_override(payload: dict[str, Any]):
                     year = ov.get("year") if isinstance(ov.get("year"), str) else None
                     poster = ov.get("poster") if isinstance(ov.get("poster"), str) else None
                     archived = bool(ov.get("archived", False))
+                    favorite = bool(ov.get("favorite", False))
                 else:
                     title = year = poster = None
                     archived = False
+                    favorite = False
             else:
                 if "title" in payload:
                     title = payload["title"] if isinstance(payload["title"], str) else None
@@ -810,27 +818,31 @@ def patch_override(payload: dict[str, Any]):
                     poster = payload["poster"] if isinstance(payload["poster"], str) else None
                 if "archived" in payload:
                     archived = bool(payload["archived"])
+                if "favorite" in payload:
+                    favorite = bool(payload["favorite"])
 
             final_ov = _row_to_override({
                 "title": title,
                 "year": year,
                 "poster": poster,
                 "archived": archived,
+                "favorite": favorite,
             })
 
             if final_ov:
                 cur.execute(
                     """
-                    INSERT INTO overrides (path, title, year, poster, archived, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, NOW())
+                    INSERT INTO overrides (path, title, year, poster, archived, favorite, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, NOW())
                     ON CONFLICT (path) DO UPDATE SET
                         title = EXCLUDED.title,
                         year = EXCLUDED.year,
                         poster = EXCLUDED.poster,
                         archived = EXCLUDED.archived,
+                        favorite = EXCLUDED.favorite,
                         updated_at = NOW()
                     """,
-                    (rel, title, year, poster, archived),
+                    (rel, title, year, poster, archived, favorite),
                 )
             else:
                 cur.execute("DELETE FROM overrides WHERE path = %s", (rel,))
@@ -853,22 +865,23 @@ def rename_movie(payload: dict[str, Any]):
                     (new_path, new_name, old_path),
                 )
 
-                cur.execute("SELECT title, year, poster, archived FROM overrides WHERE path = %s", (old_path,))
+                cur.execute("SELECT title, year, poster, archived, favorite FROM overrides WHERE path = %s", (old_path,))
                 old_ov = cur.fetchone()
                 if old_ov:
                     cur.execute("DELETE FROM overrides WHERE path = %s", (old_path,))
                     cur.execute(
                         """
-                        INSERT INTO overrides (path, title, year, poster, archived, updated_at)
-                        VALUES (%s, %s, %s, %s, %s, NOW())
+                        INSERT INTO overrides (path, title, year, poster, archived, favorite, updated_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, NOW())
                         ON CONFLICT (path) DO UPDATE SET
                             title = EXCLUDED.title,
                             year = EXCLUDED.year,
                             poster = EXCLUDED.poster,
                             archived = EXCLUDED.archived,
+                            favorite = EXCLUDED.favorite,
                             updated_at = NOW()
                         """,
-                        (new_path, old_ov["title"], old_ov["year"], old_ov["poster"], old_ov["archived"]),
+                        (new_path, old_ov["title"], old_ov["year"], old_ov["poster"], old_ov["archived"], old_ov["favorite"]),
                     )
 
                 cur.execute("SELECT cache_key, meta FROM media_meta WHERE path = %s", (old_path,))

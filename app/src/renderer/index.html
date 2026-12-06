@@ -26,8 +26,12 @@
       <button id="moviePageBack" class="btn btn-ghost sidebar-back" type="button" aria-label="Back to library" title="Back to library" disabled>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
       </button>
-      <img src="./icon.png" alt="" width="24" height="24" />
-      <h1>Lumex</h1>
+      <h1 class="sidebar-brand-heading">
+        <button id="sidebarHomeBtn" class="sidebar-brand-link" type="button" aria-label="Lumex Home" title="Home">
+          <img src="./icon.png" alt="" width="24" height="24" />
+          <span>Lumex</span>
+        </button>
+      </h1>
       <button id="sidebarCloseBtn" class="btn btn-ghost sidebar-toggle" type="button" aria-label="Hide sidebar" title="Hide sidebar" aria-controls="sidebar" tabindex="-1">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
       </button>
@@ -54,7 +58,7 @@
     <div class="sidebar-footer">
       <div class="sidebar-more" id="sidebarMore">
         <button class="sidebar-item sidebar-more-toggle" id="sidebarMoreToggle" type="button" aria-expanded="false" aria-controls="sidebarMoreItems">
-          <svg class="sidebar-more-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          <svg class="sidebar-more-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>
           <span class="sidebar-item-label">More</span>
         </button>
         <div class="sidebar-more-items" id="sidebarMoreItems" hidden>
@@ -196,26 +200,40 @@
 
   <div class="controls-strip" id="topControlsStrip">
     <div class="meta-controls" id="libraryControls">
-      <label class="sort-wrap" id="homeFilterWrap">
-        <span>Filter</span>
-        <select class="sort-select" id="homeFilterSelect" aria-label="Filter movies">
-          <option value="all">All</option>
-          <option value="unwatched">Unwatched</option>
-          <option value="watched">Watched</option>
-          <option value="4k">4K</option>
-          <option value="hdr">HDR</option>
-        </select>
-      </label>
-      <label class="sort-wrap">
-        <span>Sort</span>
-        <select class="sort-select" id="sortSelect" aria-label="Sort movies">
-          <option value="title">Title</option>
-          <option value="recent">Newest</option>
-          <option value="size">Size</option>
-          <option value="duration">Runtime</option>
-          <option value="watched">Last played</option>
-        </select>
-      </label>
+      <div class="sort-wrap" id="homeFilterWrap">
+        <label id="homeFilterLabel" for="homeFilterTrigger">Filter</label>
+        <div class="custom-select custom-select-compact sort-custom-select" id="homeFilterDropdown" data-select-for="homeFilterSelect">
+          <select class="sr-only" id="homeFilterSelect" tabindex="-1" aria-hidden="true" aria-label="Filter movies">
+            <option value="all">All</option>
+            <option value="unwatched">Unwatched</option>
+            <option value="watched">Watched</option>
+            <option value="4k">4K</option>
+            <option value="hdr">HDR</option>
+          </select>
+          <button class="custom-select-trigger sort-select-trigger" id="homeFilterTrigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="homeFilterMenu" aria-labelledby="homeFilterLabel homeFilterTriggerText">
+            <span class="custom-select-label" id="homeFilterTriggerText">All</span>
+            <svg class="custom-select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div class="custom-select-menu" id="homeFilterMenu" data-min-width="148" role="listbox" aria-labelledby="homeFilterLabel" hidden></div>
+        </div>
+      </div>
+      <div class="sort-wrap">
+        <label id="sortSelectLabel" for="sortSelectTrigger">Sort</label>
+        <div class="custom-select custom-select-compact sort-custom-select" id="sortSelectDropdown" data-select-for="sortSelect">
+          <select class="sr-only" id="sortSelect" tabindex="-1" aria-hidden="true" aria-label="Sort movies">
+            <option value="title">Title</option>
+            <option value="recent">Newest</option>
+            <option value="size">Size</option>
+            <option value="duration">Runtime</option>
+            <option value="watched">Last played</option>
+          </select>
+          <button class="custom-select-trigger sort-select-trigger" id="sortSelectTrigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="sortSelectMenu" aria-labelledby="sortSelectLabel sortSelectTriggerText">
+            <span class="custom-select-label" id="sortSelectTriggerText">Title</span>
+            <svg class="custom-select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div class="custom-select-menu" id="sortSelectMenu" data-min-width="148" data-align="end" role="listbox" aria-labelledby="sortSelectLabel" hidden></div>
+        </div>
+      </div>
     </div>
   </div>
 

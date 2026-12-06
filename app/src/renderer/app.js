@@ -94,23 +94,60 @@ let playbackSeeking = false;
 
 const $ = (id) => document.getElementById(id);
 
-let favoritePaths = new Set();
-try {
-  const saved = JSON.parse(localStorage.getItem("lumex.favorites"));
-  if (Array.isArray(saved)) favoritePaths = new Set(saved.filter((path) => typeof path === "string"));
-} catch {
-  // An unreadable preference should not prevent the library from opening.
-}
+let legacyFavoritesMigrated = false;
 
-function saveFavorites(paths) {
+async function migrateLegacyFavorites() {
+  if (legacyFavoritesMigrated || !allMovies.length || !lumex.setMovieFavorite) return;
+  let raw = null;
   try {
-    localStorage.setItem("lumex.favorites", JSON.stringify([...paths]));
-    favoritePaths = paths;
-    return true;
+    raw = localStorage.getItem("lumex.favorites");
   } catch {
-    showToast("Could not save favorites", "err");
-    return false;
+    legacyFavoritesMigrated = true;
+    return;
   }
+  if (raw === null) {
+    legacyFavoritesMigrated = true;
+    return;
+  }
+  let saved = null;
+  try {
+    saved = JSON.parse(raw);
+  } catch {
+    try { localStorage.removeItem("lumex.favorites"); } catch {}
+    legacyFavoritesMigrated = true;
+    return;
+  }
+  legacyFavoritesMigrated = true;
+  if (!Array.isArray(saved) || saved.length === 0) {
+    try { localStorage.removeItem("lumex.favorites"); } catch {}
+    return;
+  }
+  const byPath = new Map(allMovies.map((m) => [m.path, m]));
+  let changed = false;
+  let failed = false;
+  for (const moviePath of saved) {
+    if (typeof moviePath !== "string") continue;
+    const movie = byPath.get(moviePath);
+    if (!movie || movie.favorite) continue;
+    try {
+      const data = await lumex.setMovieFavorite(moviePath, true);
+      if (data && data.ok) {
+        movie.favorite = true;
+        movie.override = data.override || movie.override || { favorite: true };
+        changed = true;
+      } else {
+        failed = true;
+      }
+    } catch {
+      failed = true;
+    }
+  }
+  if (!failed) {
+    try { localStorage.removeItem("lumex.favorites"); } catch {}
+  } else {
+    legacyFavoritesMigrated = false;
+  }
+  if (changed) renderMovies({ keepContextMenu: true });
 }
 
 const savedSort = localStorage.getItem("lumex.sort");
@@ -135,6 +172,7 @@ function applyPreferences(preferences) {
   if (preferences.sort && ["title", "recent", "size", "duration", "watched"].includes(preferences.sort)) {
     $("sortSelect").value = preferences.sort;
     localStorage.setItem("lumex.sort", preferences.sort);
+    syncSortDropdown();
   }
 }
 
@@ -416,7 +454,7 @@ function renderFolders(now) {
 
   const libraryItems = [
     { id: "favorites", label: "Favorites", icon: ICONS.star,
-      count: activeAll.filter((m) => favoritePaths.has(m.path)).length },
+      count: activeAll.filter((m) => m.favorite).length },
     { id: "recent", label: "Recently Added", icon: ICONS.clock,
       count: activeAll.filter((m) => isRecentMovie(m, now)).length,
       title: `Movies with file dates in the past ${RECENT_MOVIE_DAYS} days` },
@@ -595,6 +633,19 @@ $("sidebarMoreItems").addEventListener("click", (event) => {
   refreshFolderLibrary();
 });
 
+function navigateHome() {
+  closeMoviePage(false);
+  setSidebarOpen(false);
+  activeFolder = null;
+  activeFilter = "all";
+  $("searchInput").value = "";
+  updateSearchControls();
+  refreshFolderLibrary();
+  if (mainPane) mainPane.scrollTop = 0;
+}
+
+$("sidebarHomeBtn")?.addEventListener("click", navigateHome);
+
 $("folderNav").addEventListener("click", (event) => {
   const button = event.target.closest("button");
   if (!button) return;
@@ -613,6 +664,10 @@ $("folderNav").addEventListener("click", (event) => {
     return;
   }
   if (button.hasAttribute("data-new-folder")) return openFolderEditor();
+  if (!button.dataset.sidebarFilter && !button.dataset.folderId) {
+    navigateHome();
+    return;
+  }
   closeMoviePage(false);
   setSidebarOpen(false);
   if (button.dataset.sidebarFilter) {
@@ -763,7 +818,7 @@ function getFilteredMovies(now) {
     } else {
       if (m.archived) return false;
       if (activeFilter === "recent" && !isRecentMovie(m, now)) return false;
-      if (activeFilter === "favorites" && !favoritePaths.has(m.path)) return false;
+      if (activeFilter === "favorites" && !m.favorite) return false;
       if (activeFilter === "continue" && !hasResumeTimestamp(m)) return false;
       if (activeFilter === "cloud" && isLocalMovie(m)) return false;
       if (activeFilter === "local" && !isLocalMovie(m)) return false;
@@ -901,7 +956,7 @@ function movieLocation(movie) {
 
 function renderPosterStatus(movie) {
   const marks = [];
-  if (favoritePaths.has(movie.path)) {
+  if (movie.favorite) {
     marks.push(`<span class="card-favorite-mark" title="Favorite" aria-label="Favorite">${ICONS.star}</span>`);
   }
   if (isMovieCleaned(movie)) {
@@ -1312,7 +1367,7 @@ function renderMoviePage() {
   const facts = [escapeHtml(year || description?.year || ""), formatDuration(duration), resolutionText, dynamicRange]
     .filter(Boolean).join(" · ");
   const played = Boolean(movie.progress?.watched);
-  const favorite = favoritePaths.has(movie.path);
+  const favorite = Boolean(movie.favorite);
   const local = isLocalMovie(movie);
   const missing = isMovieMissing(movie);
   const action = (name, label, icon, variant = "", pressed) =>
@@ -1591,11 +1646,12 @@ async function reprobeMovie(movie, btn) {
   finally { if (btn) btn.disabled = false; }
 }
 
-function toggleMovieFavorite(movie) {
-  const paths = new Set(favoritePaths);
-  if (!paths.delete(movie.path)) paths.add(movie.path);
-  if (!saveFavorites(paths)) return;
+async function toggleMovieFavorite(movie) {
+  if (!movie) return;
+  const prevFavorite = Boolean(movie.favorite);
+  const nextFavorite = !prevFavorite;
   const keyboardFocus = document.activeElement?.matches(".movie-card, .movie-row");
+  movie.favorite = nextFavorite;
   renderMovies();
   if (keyboardFocus) {
     const index = window._renderedMovies.findIndex((entry) => entry.path === movie.path);
@@ -1603,6 +1659,16 @@ function toggleMovieFavorite(movie) {
       ? $("movieList").querySelector(`:is(.movie-card, .movie-row)[data-idx="${index}"]`)
       : $("folderNav").querySelector('[data-sidebar-filter="favorites"]');
     focusTarget?.focus({ preventScroll: true });
+  }
+  try {
+    const data = await lumex.setMovieFavorite(movie.path, nextFavorite);
+    if (!data || !data.ok) throw new Error((data && data.error) || "Could not save favorites");
+    movie.favorite = Boolean(data.favorite);
+    movie.override = data.override || null;
+  } catch (err) {
+    movie.favorite = prevFavorite;
+    renderMovies();
+    showToast(err.message || "Could not save favorites", "err");
   }
 }
 
@@ -1647,7 +1713,7 @@ function openMovieContextMenu(item, x, y) {
   movieContextTarget = item;
   const moviePath = movie.path;
   const isWatched = Boolean(movie.progress?.watched);
-  const isFavorite = favoritePaths.has(moviePath);
+  const isFavorite = Boolean(movie.favorite);
   const resume = resumePosition(movie.progress);
   const actions = resume
     ? [
@@ -1851,8 +1917,14 @@ function renderHomeRow(id, title, movies, rendered) {
 function renderMovies(opts = {}) {
   const keepContextMenu = Boolean(opts.keepContextMenu && movieContextMenu);
   if (!keepContextMenu) closeMovieContextMenu();
+  if (openCustomSelect && $("libraryControls")?.contains?.(openCustomSelect.trigger)) {
+    closeCustomSelect(false);
+  }
   const focusedControlId = document.activeElement?.id;
-  const restoreControlFocus = focusedControlId === "sortSelect" || focusedControlId === "homeFilterSelect";
+  const restoreControlFocus = focusedControlId === "sortSelect"
+    || focusedControlId === "homeFilterSelect"
+    || focusedControlId === "sortSelectTrigger"
+    || focusedControlId === "homeFilterTrigger";
   dockLibraryControlsToTop();
 
   const now = Date.now();
@@ -1872,7 +1944,7 @@ function renderMovies(opts = {}) {
         .filter((m) => hasResumeTimestamp(m))
         .sort((a, b) => ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || ""));
       const favoriteMovies = activeAll
-        .filter((m) => favoritePaths.has(m.path))
+        .filter((m) => m.favorite)
         .sort((a, b) => (a.originalTitle || a._parsed.title).localeCompare(b.originalTitle || b._parsed.title, undefined, { sensitivity: "base", numeric: true }));
       const allFiltered = getFilteredMovies(now);
       const rendered = [];
@@ -2105,7 +2177,8 @@ function positionCustomSelectMenu(trigger, menu) {
   const gap = 6;
   const minWidth = Number(menu.dataset?.minWidth) || 0;
   const width = Math.min(Math.max(rect.width, minWidth), window.innerWidth - margin * 2);
-  const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+  const preferredLeft = menu.dataset?.align === "end" ? rect.right - width : rect.left;
+  const left = Math.max(margin, Math.min(preferredLeft, window.innerWidth - width - margin));
   menu.style.left = `${Math.round(left)}px`;
   menu.style.width = `${Math.round(width)}px`;
   const menuHeight = menu.offsetHeight || 220;
@@ -2152,9 +2225,11 @@ function wireCustomSelect({ triggerId, menuId, onSelect }) {
   trigger.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
       e.preventDefault();
+      e.stopPropagation();
       openCustomSelectMenu(trigger, menu, "selected");
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
+      e.stopPropagation();
       openCustomSelectMenu(trigger, menu, "last");
     } else if (e.key === "Escape" && openCustomSelect?.menu === menu) {
       e.preventDefault();
@@ -2177,15 +2252,19 @@ function wireCustomSelect({ triggerId, menuId, onSelect }) {
     const currentIdx = options.indexOf(document.activeElement);
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      e.stopPropagation();
       options[(currentIdx + 1 + options.length) % options.length].focus({ preventScroll: true });
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
+      e.stopPropagation();
       options[(currentIdx - 1 + options.length) % options.length].focus({ preventScroll: true });
     } else if (e.key === "Home") {
       e.preventDefault();
+      e.stopPropagation();
       options[0].focus({ preventScroll: true });
     } else if (e.key === "End") {
       e.preventDefault();
+      e.stopPropagation();
       options[options.length - 1].focus({ preventScroll: true });
     } else if (e.key === "Escape") {
       e.preventDefault();
@@ -2197,6 +2276,7 @@ function wireCustomSelect({ triggerId, menuId, onSelect }) {
       const focused = options[currentIdx];
       if (focused) {
         e.preventDefault();
+        e.stopPropagation();
         focused.click();
       }
     }
@@ -2219,6 +2299,42 @@ function syncAddModeDropdown() {
       if (iconEl) triggerIcon.innerHTML = iconEl.innerHTML;
     }
   }
+}
+
+function syncSelectDropdown(selectId, triggerId, triggerTextId, menuId) {
+  const select = $(selectId);
+  const trigger = $(triggerId);
+  const triggerText = $(triggerTextId);
+  const menu = $(menuId);
+  if (!select || !trigger || !triggerText || !menu) return;
+  const options = Array.from(select.options || []);
+  const selected = options.find((opt) => opt.value === select.value) || options[0];
+  if (selected) triggerText.textContent = selected.textContent;
+  trigger.disabled = Boolean(select.disabled || !options.length);
+  if (typeof menu.replaceChildren !== "function") return;
+  menu.replaceChildren();
+  for (const opt of options) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "custom-select-option";
+    btn.setAttribute("role", "option");
+    btn.dataset.value = opt.value;
+    btn.setAttribute("aria-selected", String(opt.value === select.value));
+    const title = document.createElement("span");
+    title.className = "custom-select-option-title";
+    title.textContent = opt.textContent;
+    btn.appendChild(title);
+    btn.insertAdjacentHTML("beforeend", '<svg class="custom-select-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>');
+    menu.appendChild(btn);
+  }
+}
+
+function syncHomeFilterDropdown() {
+  syncSelectDropdown("homeFilterSelect", "homeFilterTrigger", "homeFilterTriggerText", "homeFilterMenu");
+}
+
+function syncSortDropdown() {
+  syncSelectDropdown("sortSelect", "sortSelectTrigger", "sortSelectTriggerText", "sortSelectMenu");
 }
 
 function syncCloudRemoteDropdown() {
@@ -3122,16 +3238,11 @@ async function saveEditModal() {
     const oldPath = editingMovie.path;
     if (data.path) editingMovie.path = data.path;
     if (moviePage?.path === oldPath) moviePage.path = editingMovie.path;
-    if (editingMovie.path !== oldPath && favoritePaths.has(oldPath)) {
-      const paths = new Set(favoritePaths);
-      paths.delete(oldPath);
-      paths.add(editingMovie.path);
-      saveFavorites(paths);
-    }
     if (data.name) editingMovie.name = data.name;
     if (data.localPath) editingMovie.localPath = data.localPath;
     editingMovie.override = data.override || null;
     editingMovie.archived = Boolean(editingMovie.override && editingMovie.override.archived);
+    editingMovie.favorite = Boolean(editingMovie.override && editingMovie.override.favorite);
     editingMovie.posterKey = data.posterKey || editingMovie.posterKey;
     editingMovie.poster = data.poster || null;
     editingMovie.posterPending = Boolean(data.posterPending);
@@ -3247,6 +3358,7 @@ async function loadLibrary(refresh = false, opts = {}) {
     allMovies = (data.files || []).map((m) => ({
       ...m,
       archived: Boolean(m.archived || (m.override && m.override.archived)),
+      favorite: Boolean(m.favorite || (m.override && m.override.favorite)),
       _parsed: resolveDisplay(m),
     }));
     totalBytes = data.totalBytes || 0;
@@ -3269,6 +3381,7 @@ async function loadLibrary(refresh = false, opts = {}) {
 
     validateLibrarySelection();
     renderMovies({ keepContextMenu: Boolean(opts.keepContextMenu) });
+    void migrateLegacyFavorites();
 
     if (!driveSpace) {
       refreshCachedSpace(false);
@@ -3418,11 +3531,6 @@ async function confirmDeleteMovie() {
     const data = await lumex.deleteMovie(target.path, permanent);
     if (!data || !data.ok) throw new Error((data && data.error) || "Failed to delete movie");
 
-    if (favoritePaths.has(target.path)) {
-      const paths = new Set(favoritePaths);
-      paths.delete(target.path);
-      saveFavorites(paths);
-    }
     allMovies = allMovies.filter((m) => m.path !== target.path);
     totalBytes = allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
     if (expandedPath === target.path) expandedPath = null;
@@ -4565,6 +4673,7 @@ $("movieList").addEventListener("click", (e) => {
     }
     if (action === "reset-home-filter") {
       if ($("homeFilterSelect")) $("homeFilterSelect").value = "all";
+      syncHomeFilterDropdown();
       selectedIdx = -1;
       renderMovies();
       return;
@@ -4607,6 +4716,7 @@ $("clearSearchBtn").addEventListener("click", () => {
 });
 
 $("sortSelect").addEventListener("change", () => {
+  syncSortDropdown();
   localStorage.setItem("lumex.sort", $("sortSelect").value);
   if (lumex.setPreferences) lumex.setPreferences({ sort: $("sortSelect").value }).catch(() => showToast("Could not save sort order", "err"));
   selectedIdx = -1;
@@ -4614,9 +4724,42 @@ $("sortSelect").addEventListener("change", () => {
 });
 
 $("homeFilterSelect").addEventListener("change", () => {
+  syncHomeFilterDropdown();
   selectedIdx = -1;
   renderMovies();
 });
+
+wireCustomSelect({
+  triggerId: "homeFilterTrigger",
+  menuId: "homeFilterMenu",
+  onSelect: (value) => {
+    const select = $("homeFilterSelect");
+    if (!select) return;
+    if (select.value !== value) {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    } else {
+      syncHomeFilterDropdown();
+    }
+  },
+});
+
+wireCustomSelect({
+  triggerId: "sortSelectTrigger",
+  menuId: "sortSelectMenu",
+  onSelect: (value) => {
+    const select = $("sortSelect");
+    if (!select) return;
+    if (select.value !== value) {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    } else {
+      syncSortDropdown();
+    }
+  },
+});
+syncHomeFilterDropdown();
+syncSortDropdown();
 
 
 
@@ -4662,6 +4805,7 @@ document.addEventListener("pointerdown", (e) => {
 }, true);
 window.addEventListener("resize", () => closeCustomSelect(false));
 document.querySelector(".add-movie-body")?.addEventListener("scroll", () => closeCustomSelect(false), { passive: true });
+document.querySelector(".main-pane")?.addEventListener("scroll", () => closeCustomSelect(false), { passive: true });
 wireAddOptions("transferOptionsToggle", "transferOptions");
 wireAddOptions("uploadOptionsToggle", "uploadOptions");
 wireAddOptions("cloudImportOptionsToggle", "cloudImportOptions");
@@ -4835,7 +4979,10 @@ document.addEventListener("keydown", (e) => {
   }
 
   if (e.key === "Escape") {
-    if (deleteModalOpen) {
+    if (openCustomSelect) {
+      e.preventDefault();
+      closeCustomSelect(true);
+    } else if (deleteModalOpen) {
       closeDeleteModal();
     } else if (stopModalOpen) {
       closeStopConfirm();
@@ -4858,7 +5005,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
-  if (modalOpen) return;
+  if (modalOpen || openCustomSelect) return;
 
   if (e.key === "/" && !inInput && !e.metaKey && !e.ctrlKey) {
     e.preventDefault();

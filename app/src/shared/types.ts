@@ -75,6 +75,7 @@ export interface MovieOverride {
   year?: string;
   poster?: string;
   archived?: boolean;
+  favorite?: boolean;
 }
 
 export interface PosterCacheEntry {
@@ -179,6 +180,7 @@ export interface LibraryFilePayload {
   meta: MediaMeta | null;
   override: MovieOverride | null;
   archived: boolean;
+  favorite: boolean;
   probing: boolean;
   posterKey: string;
   poster: string | null;
@@ -308,6 +310,14 @@ export interface ArchiveResponse {
   ok: boolean;
   path?: string;
   archived?: boolean;
+  override?: MovieOverride | null;
+  error?: string;
+}
+
+export interface FavoriteResponse {
+  ok: boolean;
+  path?: string;
+  favorite?: boolean;
   override?: MovieOverride | null;
   error?: string;
 }
@@ -587,6 +597,7 @@ export interface LumexBridge {
   prewarmStream: () => Promise<void>;
   removeFromCache: (relPath: string) => Promise<CacheRemoveResponse>;
   archiveMovie: (relPath: string, archived: boolean) => Promise<ArchiveResponse>;
+  setMovieFavorite: (relPath: string, favorite: boolean) => Promise<FavoriteResponse>;
   deleteMovie: (relPath: string, permanent?: boolean) => Promise<DeleteResponse>;
   cleanMovie: (relPath: string, deepClean?: boolean) => Promise<{ ok: boolean; jobId?: string; queued?: boolean; error?: string }>;
   getDeepCleanQueue: () => Promise<DeepCleanQueueState>;

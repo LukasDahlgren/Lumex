@@ -27,6 +27,18 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 
 ## Recent verification (2026-12-05 – 2026-12-06)
 
+### Sidebar brand Lumex logo and text Home link (2026-12-06)
+
+- **Change:** `app/src/renderer/index.html`, `app/src/renderer/styles.css`, and `app/src/renderer/app.js` wrap the sidebar Lumex icon and wordmark in a `no-drag` button (`#sidebarHomeBtn`) that navigates to Home (closing any open movie page or overlay sidebar, clearing search/folder/filter, and resetting pane scroll to the top).
+- **macOS (`macOS`, this machine):** Verified in Electron that `#sidebarHomeBtn` has `appRegion: "no-drag"`, clicking either the logo image or the `Lumex` text navigates back to Home from filtered/searched and movie-page views, and scroll resets to `0`.
+- **Windows check:** Launch Lumex on Windows, verify clicking the Lumex logo or text navigates to Home from a movie page or folder, and confirm dragging the empty space to the right of `Lumex` in the sidebar brand row still moves the window.
+
+### Windows library header in topbar caption strip (2026-12-06)
+
+- **Change:** `app/src/renderer/styles.css` (`body.platform-win32 .container > header`) moves the library header (version/update pill, stats bar, drive activity toggle, TV Sharing status pill, and `Sync` button) into the `36px` Windows `titleBarOverlay` caption strip above `.main-pane`, keeping it single-row (`nowrap`) and clearing both the caption buttons (`env(titlebar-area-width)`) and the collapsed `.sidebar-rail`. `design.md` updated to match.
+- **macOS (`macOS 27.3`, this machine):** `npm run build` passed. CSS rules are scoped to `body.platform-win32`; macOS layout is unchanged.
+- **Windows check:** Run `npm run start` (or `npm run dev`) on Windows 11 and verify in the library view: (1) `v2.0.7`, library stats, and `Sync` sit vertically centered in the 36px topbar without overlapping the minimize/maximize/close buttons, (2) dragging the empty space between stats and `Sync` moves the window, (3) collapsing the sidebar below `960px` slides the header clear of the sidebar toggle button, and (4) opening a movie page hides the topbar header cleanly.
+
 ### Playback proxy head cache and Matroska Cues prefetch (2026-12-06)
 
 - **Change:** `app/src/main/playback-range-cache.ts`, used by `handlePlaybackProxyRequest` in `rclone.ts`. After `playMovie` confirms a play (`allowPlaybackPrefetch`), the loopback proxy keeps the first 4 MiB of the two most recent targets in memory, holds the upstream stream that continues it, and requests a Matroska file's Cues as soon as the SeekHead names them. `matroskaCuesOffset` moved to `matroska.ts` and is shared with the Windows broker. Memory only, no disk cache. Metadata probes and Copy URL still stream straight from the backend.

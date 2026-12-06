@@ -397,9 +397,14 @@ class SyncTests(unittest.TestCase):
         self.seed()
         self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "title": "Custom"}))
         result = self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "archived": True}),
+            self.op("/api/overrides", {"path": "Movie.mkv", "favorite": True}),
             self.op("/api/preferences", {"layout": "list"}), self.op("/api/preferences/seed", {"layout": "grid", "sort": "size"}))["state"]
-        self.assertEqual(result["overrides"]["Movie.mkv"], {"title": "Custom", "archived": True})
+        self.assertEqual(result["overrides"]["Movie.mkv"], {"title": "Custom", "archived": True, "favorite": True})
         self.assertEqual(result["preferences"], {"layout": "list", "sort": "size"})
+        renamed = self.exchange(self.op("/api/movies/rename", {"oldPath": "Movie.mkv", "newPath": "Renamed.mkv"}))["state"]
+        self.assertEqual(renamed["overrides"]["Renamed.mkv"], {"title": "Custom", "archived": True, "favorite": True})
+        cleared = self.exchange(self.op("/api/overrides", {"path": "Renamed.mkv", "favorite": False}))["state"]
+        self.assertEqual(cleared["overrides"]["Renamed.mkv"], {"title": "Custom", "archived": True})
 
     def test_transaction_rollback_includes_receipts(self):
         self.seed()

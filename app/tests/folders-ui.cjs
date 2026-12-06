@@ -65,6 +65,14 @@ const methods = {
     movies.find((movie) => movie.path === moviePath).archived = archived;
     return { ok: true, archived };
   },
+  setMovieFavorite: (moviePath, favorite) => {
+    const movie = movies.find((entry) => entry.path === moviePath);
+    movie.favorite = favorite;
+    movie.override = { ...(movie.override || {}), ...(favorite ? { favorite: true } : {}) };
+    if (!favorite) delete movie.override.favorite;
+    if (!Object.keys(movie.override).length) movie.override = null;
+    return { ok: true, favorite, override: movie.override };
+  },
   setMovieWatched: (moviePath, watched) => {
     const movie = movies.find((movie) => movie.path === moviePath);
     movie.progress = { positionSec: watchedFixturePosition, durationSec: 1000, playCount: 0, watched };
@@ -167,11 +175,27 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
     assert.ok(await run("document.querySelector('.movie-card .card-favorite-mark')"));
     assert.equal(await run("document.querySelector('[data-sidebar-filter=favorites] .chip-count').textContent"), "1");
-    await run("const s = document.getElementById('homeFilterSelect'); s.value = 'watched'; s.dispatchEvent(new Event('change', { bubbles: true }));");
+    await click("#homeFilterTrigger");
+    assert.equal(await run("document.getElementById('homeFilterMenu').hidden"), false, "Clicking Filter trigger opens custom dropdown menu");
+    assert.equal(await run("document.getElementById('homeFilterTrigger').getAttribute('aria-expanded')"), "true");
+    await click('#homeFilterMenu [data-value="watched"]');
+    assert.equal(await run("document.getElementById('homeFilterMenu').hidden"), true, "Selecting a filter option closes the custom menu");
+    assert.equal(await run("document.getElementById('homeFilterSelect').value"), "watched");
+    assert.equal(await run("document.getElementById('homeFilterTriggerText').textContent"), "Watched");
     assert.equal(await run("document.querySelectorAll('[data-home-row=favorites] .movie-card').length"), 1, "Home filter does not filter the Favorites row");
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 0, "Home filter filters the All Movies row");
     await click('[data-action="reset-home-filter"]');
+    assert.equal(await run("document.getElementById('homeFilterTriggerText').textContent"), "All", "Resetting home filter updates the custom trigger label");
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
+    await click("#sortSelectTrigger");
+    assert.equal(await run("document.getElementById('sortSelectMenu').hidden"), false, "Clicking Sort trigger opens custom dropdown menu");
+    await click('#sortSelectMenu [data-value="recent"]');
+    assert.equal(await run("document.getElementById('sortSelectMenu').hidden"), true);
+    assert.equal(await run("document.getElementById('sortSelect').value"), "recent");
+    assert.equal(await run("document.getElementById('sortSelectTriggerText').textContent"), "Newest");
+    await click("#sortSelectTrigger");
+    await click('#sortSelectMenu [data-value="title"]');
+    assert.equal(await run("document.getElementById('sortSelectTriggerText').textContent"), "Title");
     await click('[data-sidebar-filter="favorites"]');
     assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[0].path]);
     await context();
@@ -751,6 +775,24 @@ app.whenReady().then(async () => {
       assert.equal(await run("document.querySelector('.main-pane').scrollTop"), position.top, "Back restores the exact library scroll position");
       assert.equal(await run("document.activeElement.dataset.idx"), position.index);
     }
+
+    // Sidebar Lumex logo and text link to Home.
+    assert.equal(await run("getComputedStyle(document.getElementById('sidebarHomeBtn')).appRegion"), "no-drag");
+    assert.equal(await run("document.querySelector('#sidebarHomeBtn span').textContent"), "Lumex");
+    await click('[data-sidebar-filter="favorites"]');
+    await run("(() => { const input = document.getElementById('searchInput'); input.value = 'Arrival'; input.dispatchEvent(new Event('input', { bubbles: true })); })()");
+    assert.equal(await run("document.getElementById('searchInput').value"), "Arrival");
+    await click("#sidebarHomeBtn img");
+    assert.equal(await run("document.getElementById('searchInput').value"), "");
+    assert.equal(await run("document.querySelector('#folderNav [data-folder-id=\"\"]').getAttribute('aria-pressed')"), "true");
+    assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), movies.length);
+    await run("(() => { const pane = document.querySelector('.main-pane'); pane.scrollTo(0, 200); document.querySelector('[data-home-row=all] .card-poster').click(); })()");
+    await until("!document.getElementById('moviePage').hidden");
+    await click("#sidebarHomeBtn span");
+    await until("document.getElementById('moviePage').hidden");
+    assert.equal(await run("document.querySelector('.main-pane').scrollTop"), 0);
+    assert.equal(await run("document.querySelector('#folderNav [data-folder-id=\"\"]').getAttribute('aria-pressed')"), "true");
+
     assert.deepEqual(errors, []);
     console.log("Movie page, poster context menu, and folder UI passed.");
   } finally { win.destroy(); }

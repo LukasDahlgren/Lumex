@@ -561,8 +561,8 @@ export function updateOverride(
   const before = { ...current };
   const next = updater(current);
   const patch: Record<string, unknown> = { path: cleanPath };
-  for (const key of ["title", "year", "poster", "archived"] as const) {
-    if (before[key] !== next?.[key]) patch[key] = next?.[key] ?? (key === "archived" ? false : null);
+  for (const key of ["title", "year", "poster", "archived", "favorite"] as const) {
+    if (before[key] !== next?.[key]) patch[key] = next?.[key] ?? (key === "archived" || key === "favorite" ? false : null);
   }
   if (Object.keys(patch).length > 1) queueSync("/api/overrides", patch);
 
@@ -627,6 +627,7 @@ function sanitizeSharedOverrides(raw: unknown): Record<string, MovieOverride> {
     if (typeof item.year === "string") clean.year = item.year;
     if (isSafeHttpPosterUrl(item.poster)) clean.poster = item.poster.trim();
     if (typeof item.archived === "boolean") clean.archived = item.archived;
+    if (typeof item.favorite === "boolean") clean.favorite = item.favorite;
     if (Object.keys(clean).length > 0) out[key] = clean;
   }
   return out;
@@ -731,6 +732,17 @@ export function setMovieArchived(relPath: string, archived: boolean): MovieOverr
       ov.archived = true;
     } else {
       delete ov.archived;
+    }
+    return ov;
+  });
+}
+
+export function setMovieFavorite(relPath: string, favorite: boolean): MovieOverride | null {
+  return updateOverride(relPath, (ov) => {
+    if (favorite) {
+      ov.favorite = true;
+    } else {
+      delete ov.favorite;
     }
     return ov;
   });

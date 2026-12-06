@@ -26,6 +26,7 @@ import type {
   DlnaDeviceDecision,
   DlnaSettings,
   DlnaStartOptions,
+  FavoriteResponse,
   ImportCloudRequest,
   LibraryFilePayload,
   LibraryResponse,
@@ -129,6 +130,7 @@ import {
   renameLocalLibraryItem,
   renameOverridePath,
   setMovieArchived,
+  setMovieFavorite,
   updateOverride,
   upsertLocalLibraryItem,
 } from "./store";
@@ -819,6 +821,28 @@ export function registerIpcHandlers(
           ok: true,
           path: cleanPath,
           archived: flag,
+          override,
+        };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  handleTrusted(
+    "lumex:setMovieFavorite",
+    async (_event, relPath: string, favorite: boolean): Promise<FavoriteResponse> => {
+      try {
+        const cleanPath = sanitizeRelPath(relPath);
+        if (!cleanPath) {
+          return { ok: false, error: "Invalid path" };
+        }
+        const flag = Boolean(favorite);
+        const override = setMovieFavorite(cleanPath, flag);
+        return {
+          ok: true,
+          path: cleanPath,
+          favorite: flag,
           override,
         };
       } catch (err) {

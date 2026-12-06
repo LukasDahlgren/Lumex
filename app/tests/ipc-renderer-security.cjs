@@ -190,6 +190,7 @@ function createIpcFixture({ getMainWindow } = {}) {
       renameLocalLibraryItem: () => null,
       renameOverridePath: () => {},
       setMovieArchived: (p, archived) => { calls.push(["setMovieArchived", p, archived]); return { archived }; },
+      setMovieFavorite: (p, favorite) => { calls.push(["setMovieFavorite", p, favorite]); return { favorite }; },
       updateOverride: (_p, fn) => fn({}),
       upsertLocalLibraryItem: () => null,
     },
@@ -285,6 +286,7 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
     assert.equal((await handlers.get("lumex:cleanMovie")(trusted, bad)).ok, false, `cleanMovie should reject ${String(bad)}`);
     assert.equal((await handlers.get("lumex:deleteMovie")(trusted, bad)).ok, false, `deleteMovie should reject ${String(bad)}`);
     assert.equal((await handlers.get("lumex:archiveMovie")(trusted, bad, true)).ok, false, `archiveMovie should reject ${String(bad)}`);
+    assert.equal((await handlers.get("lumex:setMovieFavorite")(trusted, bad, true)).ok, false, `setMovieFavorite should reject ${String(bad)}`);
     assert.equal((await handlers.get("lumex:removeFromCache")(trusted, bad)).ok, false, `removeFromCache should reject ${String(bad)}`);
     assert.equal((await handlers.get("lumex:renameMovie")(trusted, { path: bad, displayTitle: "X" })).ok, false, `renameMovie should reject ${String(bad)}`);
     assert.equal((await handlers.get("lumex:setMovieWatched")(trusted, bad, true)).ok, false, `setMovieWatched should reject ${String(bad)}`);

@@ -245,15 +245,22 @@ test("store sync excludes local paths and emits field patches without cloud echo
   assert.deepEqual(sent.at(-1).payload, { path: "Movie.mkv", archived: true });
   store.setMovieArchived("Movie.mkv", false);
   assert.deepEqual(sent.at(-1).payload, { path: "Movie.mkv", archived: false });
+  store.setMovieFavorite("Movie.mkv", true);
+  assert.deepEqual(sent.at(-1).payload, { path: "Movie.mkv", favorite: true });
+  store.setMovieFavorite("Movie.mkv", false);
+  assert.deepEqual(sent.at(-1).payload, { path: "Movie.mkv", favorite: false });
   const count = sent.length;
   store.setMovieArchived("@local/device/Local.mkv", true);
+  store.setMovieFavorite("@local/device/Local.mkv", true);
   store.setMetaEntry("@local/device/Local.mkv|10|2026", { duration: 5 });
   assert.equal(sent.length, count);
-  const snapshot = state({ "Movie.mkv": { year: "2026" } });
+  const snapshot = state({ "Movie.mkv": { year: "2026", favorite: true } });
   store.applySharedState(snapshot);
   assert.equal(sent.length, count);
   assert.equal(store.getOverride("Movie.mkv").year, "2026");
+  assert.equal(store.getOverride("Movie.mkv").favorite, true);
   assert.equal(store.getOverride("@local/device/Local.mkv").archived, true);
+  assert.equal(store.getOverride("@local/device/Local.mkv").favorite, true);
   assert.ok(!JSON.stringify(store.getSharedState()).includes("@local/"));
 });
 

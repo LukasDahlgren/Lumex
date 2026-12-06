@@ -1416,6 +1416,7 @@ export function buildLibraryFilePayload(
   const meta = lookupMetaCached(cacheKey, relPath, size);
   const override = getOverride(relPath);
   const archived = Boolean(override?.archived);
+  const favorite = Boolean(override?.favorite);
   const probing = isProbeInflight(cacheKey);
   const moviePoster = resolveMoviePoster(relPath, name, isVideo);
 
@@ -1430,6 +1431,7 @@ export function buildLibraryFilePayload(
       meta,
       override,
       archived,
+      favorite,
       probing,
       ...moviePoster,
       source: extras?.source ?? "drive",
