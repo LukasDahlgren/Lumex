@@ -569,6 +569,13 @@ function trackTitlebarHover(win: BrowserWindow): void {
   win.webContents.on("did-finish-load", () => updateHover(true));
 }
 
+// A load superseded by another navigation (e.g. the splash replaced by the library) rejects
+// with net error -3. Electron copies the failure description into `code`, which can be empty.
+function isAbortedNavigation(err: unknown): boolean {
+  const e = err as { code?: unknown; errno?: unknown } | null | undefined;
+  return e?.errno === -3 || e?.code === "ERR_ABORTED";
+}
+
 function createMainWindow(initialHtml?: string): BrowserWindow {
   const state = loadWindowState();
   const isMac = process.platform === "darwin";
@@ -711,7 +718,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
   win.show();
   void win.loadFile(initialHtml ?? rendererHtml).catch((err) => {
     // Electron aborts this navigation if the window closes or the page is reloaded.
-    if (win.isDestroyed() || err?.code === "ERR_ABORTED") return;
+    if (win.isDestroyed() || isAbortedNavigation(err)) return;
     console.error("[startup] Could not load the main window:", err);
     void dialog.showMessageBox(win, {
       type: "error",
@@ -839,7 +846,7 @@ if (!gotSingleInstanceLock) {
         if (timeLeft > 0) await new Promise((resolve) => setTimeout(resolve, timeLeft));
         if (!mainWindow.isDestroyed()) {
           void mainWindow.loadFile(rendererHtml).catch((err) => {
-            if (mainWindow?.isDestroyed() || err?.code === "ERR_ABORTED") return;
+            if (mainWindow?.isDestroyed() || isAbortedNavigation(err)) return;
             console.error("[startup] Could not load the main window:", err);
             void dialog.showMessageBox(mainWindow!, {
               type: "error",

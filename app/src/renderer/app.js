@@ -9,11 +9,13 @@ if (/Windows/i.test(navigator.userAgent)) {
   document.body.classList.add("platform-darwin");
 }
 
+const mainPane = document.querySelector(".main-pane");
+
 function updateTitlebarFade() {
-  document.body.classList.toggle("page-scrolled", window.scrollY > 0);
+  document.body.classList.toggle("page-scrolled", mainPane.scrollTop > 0);
 }
 
-window.addEventListener("scroll", updateTitlebarFade, { passive: true });
+mainPane.addEventListener("scroll", updateTitlebarFade, { passive: true });
 updateTitlebarFade();
 lumex?.onTitlebarHover?.((hovered) => {
   document.body.classList.toggle("titlebar-hovered", hovered);
@@ -885,20 +887,18 @@ function movieLocation(movie) {
   return streamBase ? `${streamBase}/${movie.path.split("/").map(encodeURIComponent).join("/")}` : "(starts on demand)";
 }
 
-function renderCleanedPosterBadge(m) {
-  if (!isMovieCleaned(m)) return "";
-  return `<span class="card-cleaned-mark" title="Cleaned for TV/DLNA" aria-label="Cleaned for TV/DLNA"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>`;
-}
-
-function renderWatchedPosterBadge(m) {
-  if (!m.progress?.watched) return "";
-  return `<span class="card-watched-mark" title="Watched" aria-label="Watched"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></span>`;
-}
-
-function renderFavoritePosterBadge(movie) {
-  return favoritePaths.has(movie.path)
-    ? `<span class="card-favorite-mark" title="Favorite" aria-label="Favorite">${ICONS.star}</span>`
-    : "";
+function renderPosterStatus(movie) {
+  const marks = [];
+  if (favoritePaths.has(movie.path)) {
+    marks.push(`<span class="card-favorite-mark" title="Favorite" aria-label="Favorite">${ICONS.star}</span>`);
+  }
+  if (isMovieCleaned(movie)) {
+    marks.push(`<span class="card-cleaned-mark" title="Cleaned for TV/DLNA" aria-label="Cleaned for TV/DLNA">${ICONS.shield}</span>`);
+  }
+  if (movie.progress?.watched) {
+    marks.push(`<span class="card-watched-mark" title="Watched" aria-label="Watched">${ICONS.check}</span>`);
+  }
+  return marks.length ? `<div class="card-status">${marks.join("")}</div>` : "";
 }
 
 function renderCardPills(m) {
@@ -996,6 +996,14 @@ function hasResumeTimestamp(movie) {
   return resumePosition(movie?.progress) > 0;
 }
 
+function formatResumeClock(sec) {
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
 function playbackLabel(movie) {
   const progress = movie.progress;
   const resume = resumePosition(progress);
@@ -1084,8 +1092,8 @@ function openMoviePage(movie) {
   prewarmStreamFor(movie);
   moviePage = {
     path: movie.path,
-    libraryScrollX: window.scrollX,
-    libraryScrollY: window.scrollY,
+    libraryScrollX: mainPane.scrollLeft,
+    libraryScrollY: mainPane.scrollTop,
     metadataKey: null,
     description: null,
     synopsisExpanded: false,
@@ -1101,7 +1109,7 @@ function openMoviePage(movie) {
   $("railBackBtn").hidden = false;
   renderMoviePage();
   $("moviePageTitle").focus({ preventScroll: true });
-  window.scrollTo(0, 0);
+  mainPane.scrollTo(0, 0);
 }
 
 function moviePagePlayLabel(movie) {
@@ -1206,7 +1214,7 @@ function closeMoviePage(restoreFocus = true) {
   if (!restoreFocus) return;
   const card = $("movieList").querySelector(`:is(.movie-card, .movie-row)[data-idx="${index}"]`);
   (card || $("searchInput")).focus({ preventScroll: true });
-  window.scrollTo(libraryScrollX, libraryScrollY);
+  mainPane.scrollTo(libraryScrollX, libraryScrollY);
 }
 
 function renderMoviePage() {
@@ -1626,51 +1634,44 @@ function openMovieContextMenu(item, x, y) {
   });
   movieContextTarget = item;
   const moviePath = movie.path;
-  const local = isLocalMovie(movie);
   const isWatched = Boolean(movie.progress?.watched);
-  const watchedLabel = isWatched ? "Mark as not watched" : "Mark as watched";
   const isFavorite = favoritePaths.has(moviePath);
-  const quickActions = [
-    ["folders", ICONS.folder, "Manage folders"],
-    ["watched", ICONS.eye, watchedLabel],
+  const resume = resumePosition(movie.progress);
+  const actions = resume
+    ? [
+      ["play", ICONS.play, `Resume from ${formatResumeClock(resume)}`],
+      ["play-start", ICONS.reset, "Play from start"],
+    ]
+    : [["play", ICONS.play, "Play"]];
+  actions.push(
+    ["watched", ICONS.eye, isWatched ? "Mark as not watched" : "Mark as watched"],
     ["favorite", ICONS.star, isFavorite ? "Remove from Favorites" : "Add to Favorites"],
-    ...(!local ? [["share-tv", ICONS.tv, "Share to TV"]] : []),
-    ["copy", ICONS.copy, local ? "Copy local file path" : "Copy stream URL"],
-  ];
-  const actions = [
-    ...(hasResumeTimestamp(movie) ? [["reset-progress", ICONS.reset, "Reset timestamp"]] : []),
-    ["edit", ICONS.edit, "Edit movie"],
-    ["details", ICONS.info, "File details"],
-    ["archive", movie.archived ? ICONS.unarchive : ICONS.archive, movie.archived ? "Restore from archive" : "Archive"],
-    ["delete", ICONS.trash, local ? "Remove local movie" : "Delete from cloud storage"],
-  ];
-  if (isMovieMissing(movie)) actions.push(["remove-cache", ICONS.trash, "Remove missing entry"]);
+  );
   const menu = document.createElement("div");
   menu.className = "movie-context-menu";
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", `Actions for ${movie._parsed.title}`);
-  menu.innerHTML = `
-    <div class="movie-menu-quick" role="group" aria-label="Quick actions">
-      ${quickActions.map(([action, icon, label]) => {
-        const pressed = { watched: isWatched, favorite: isFavorite }[action];
-        return `<button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-quick-btn${pressed ? ` is-${action}` : ""}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"${pressed === undefined ? "" : ` aria-pressed="${pressed}"`}>${icon}</button>`;
-      }).join("")}
-    </div>
-    <div class="movie-menu-divider" role="separator"></div>
-    ${actions.map(([action, icon, label]) => `
-      <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-item ${action === "delete" || action === "remove-cache" ? "danger" : ""}">${icon}<span>${label}</span></button>
-    `).join("")}
-  `;
-  menu.addEventListener("click", (e) => {
+  menu.innerHTML = actions.map(([action, icon, label]) => `
+      <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-item">${icon}<span>${escapeHtml(label)}</span></button>
+    `).join("");
+  menu.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-context-action]");
     if (!btn) return;
     const action = btn.dataset.contextAction;
     const currentMovie = allMovies.find((m) => m.path === moviePath) || movie;
-    if (action === "watched") {
-      runMovieAction(action, currentMovie, btn);
+    closeMovieContextMenu(true);
+    if (action === "play-start") {
+      try {
+        const result = await lumex.resetMovieProgress(currentMovie.path);
+        if (!result?.ok) throw new Error(result?.error || "Could not reset timestamp");
+        currentMovie.progress = result.progress;
+      } catch (err) {
+        showToast(err.message || "Could not reset timestamp", "err");
+        return;
+      }
+      runMovieAction("play", currentMovie);
       return;
     }
-    closeMovieContextMenu(true);
     runMovieAction(action, currentMovie);
   });
   menu.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -1831,9 +1832,7 @@ function renderMovies(opts = {}) {
           <div class="card-poster ${!posterUrl && m.posterPending ? "is-loading" : ""}">
             ${posterHtml}
             <div class="card-badges">${renderCardPills(m)}</div>
-            ${renderCleanedPosterBadge(m)}
-            ${renderWatchedPosterBadge(m)}
-            ${renderFavoritePosterBadge(m)}
+            ${renderPosterStatus(m)}
             <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
             ${detailsOverlay}
           </div>
@@ -3588,7 +3587,7 @@ function renderJobBody(j) {
     const posterUrl = safeImageUrl(movie?.poster || "");
     return `<button class="transfer-poster card-poster" type="button" data-job-action="play" data-job-id="${escapeHtml(j.id)}" aria-label="Play ${escapeHtml(title)}" ${movie ? "" : "disabled"}>
       ${posterUrl ? `<img src="${escapeHtml(posterUrl)}" alt="${escapeHtml(title)}" referrerpolicy="no-referrer">` : `<span class="transfer-poster-placeholder">${ICONS.film}</span>`}
-      ${movie ? `<div class="card-badges">${renderCardPills(movie)}</div>${renderCleanedPosterBadge(movie)}${renderWatchedPosterBadge(movie)}` : ""}
+      ${movie ? `<div class="card-badges">${renderCardPills(movie)}</div>${renderPosterStatus(movie)}` : ""}
       <span class="transfer-poster-play">▶</span>
     </button><div class="card-meta"><div class="card-title-row"><div class="card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>${renderCardResolution(movie)}</div><div class="card-sub"><span class="card-sub-text">${escapeHtml(metadata.join(" · "))}</span>${movie ? renderStorageIcon(movie) : ""}</div></div>`;
   }

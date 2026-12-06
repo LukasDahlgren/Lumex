@@ -23,6 +23,12 @@
   --radius-md: 10px;
   --radius-sm: 7px;
   --sidebar-width: 240px;
+  /* Base layer behind the sidebar and the inset main pane card. */
+  --base: var(--surface-2);
+  --pane-inset: 8px;
+  --pane-radius: 12px;
+  --pane-top: var(--pane-inset);
+  --pane-height: calc(100vh - var(--pane-top) - var(--pane-inset));
   --sidebar-duration: 0.32s;
   --sidebar-ease: cubic-bezier(0.32, 0.72, 0, 1);
 }
@@ -31,7 +37,8 @@
 
 html {
   color-scheme: dark;
-  background: var(--bg);
+  background: var(--base);
+  overflow: hidden;
 }
 
 body {
@@ -40,9 +47,10 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  background: var(--bg);
+  background: var(--base);
   color: var(--text);
   line-height: 1.5;
+  overflow: hidden;
 }
 
 /* Hide scrollbars throughout the app while preserving scrolling. */
@@ -63,8 +71,8 @@ html:has(
   .custom-select-menu:not([hidden]),
   .drop-overlay.visible,
   body.sidebar-open
-) {
-  overflow: hidden;
+) .main-pane {
+  overflow-y: hidden;
   overscroll-behavior: none;
 }
 
@@ -135,40 +143,38 @@ body.platform-win32 .window-titlebar {
   transition: left var(--sidebar-duration) var(--sidebar-ease);
 }
 
+/* Titlebar fades sit on the pane card, not the base-layer gap above it. */
+.window-titlebar::before {
+  position: absolute;
+  top: var(--pane-inset);
+  left: var(--titlebar-pane-left, 0px);
+  right: var(--pane-inset);
+  border-radius: var(--pane-radius) var(--pane-radius) 0 0;
+  pointer-events: none;
+}
+
+body.sidebar-collapsed .window-titlebar { --titlebar-pane-left: var(--pane-inset); }
+
 body.platform-darwin .window-titlebar {
+  height: 20px;
+}
+
+body.platform-darwin .window-titlebar::before {
+  content: "";
   height: 20px;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.92) 55%, transparent);
 }
 
 body.platform-darwin .container { padding-top: 16px; }
 
+/* Windows caption buttons can't move, so the card starts below them and the
+   caption strip belongs to the base layer. */
 body.platform-win32 {
-  --header-space: 46px;
+  --pane-top: env(titlebar-area-height, 36px);
 }
 
 body.platform-win32 .window-titlebar {
   height: env(titlebar-area-height, 36px);
-}
-
-body.platform-win32.page-scrolled .window-titlebar::before {
-  --titlebar-color: rgba(0, 0, 0, 0.88);
-
-  content: "";
-  position: absolute;
-  inset: 0 0 auto;
-  height: var(--header-space);
-  background: linear-gradient(
-    to bottom,
-    var(--titlebar-color) 45%,
-    color-mix(in srgb, var(--titlebar-color) 80%, transparent) 63%,
-    color-mix(in srgb, var(--titlebar-color) 35%, transparent) 82%,
-    transparent
-  );
-  pointer-events: none;
-}
-
-body.platform-win32.page-scrolled.titlebar-hovered .window-titlebar::before {
-  --titlebar-color: #000;
 }
 
 body.platform-win32 .container {
@@ -176,8 +182,7 @@ body.platform-win32 .container {
 }
 
 body.platform-win32 .container > header {
-  min-height: max(32px, calc(env(titlebar-area-height, 36px) - 8px));
-  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+  min-height: 32px;
   column-gap: 16px;
   row-gap: 6px;
 }
@@ -223,8 +228,8 @@ body.platform-win32 header a {
   z-index: 55;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
-  border-right: 1px solid var(--border);
+  background: var(--base);
+  border-right: 1px solid transparent;
   padding: 0 10px 12px;
   user-select: none;
   transition:
@@ -551,7 +556,7 @@ body.sidebar-collapsed.sidebar-open .sidebar {
     visibility 0s;
 }
 
-body.sidebar-collapsed .main-pane { margin-left: 0; }
+body.sidebar-collapsed .main-pane { margin-left: var(--pane-inset); }
 body.sidebar-collapsed .window-titlebar { left: 0; }
 
 .sidebar-brand .sidebar-toggle {
@@ -669,6 +674,8 @@ body.sidebar-collapsed .sidebar-rail {
 
 body.sidebar-collapsed .container > header { padding-left: 32px; }
 body.platform-darwin.sidebar-collapsed .container > header { padding-left: 100px; }
+/* On Windows the rail sits in the caption strip, above the card. */
+body.platform-win32.sidebar-collapsed .container > header { padding-left: 0; }
 
 body.sidebar-instant :is(.sidebar, .main-pane, .window-titlebar, .sidebar-rail, .sidebar-scrim, .container > header) {
   transition: none !important;
@@ -681,13 +688,19 @@ body.sidebar-instant :is(.sidebar, .main-pane, .window-titlebar, .sidebar-rail, 
   }
 }
 
+/* The main pane is a rounded card above the base layer and scrolls on its own. */
 .main-pane {
-  margin-left: var(--sidebar-width);
+  height: var(--pane-height);
+  margin: var(--pane-top) var(--pane-inset) var(--pane-inset) var(--sidebar-width);
   transition: margin-left var(--sidebar-duration) var(--sidebar-ease);
   min-width: 0;
-  min-height: 100vh;
   display: flex;
   flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--pane-radius);
 }
 
 .container {
@@ -2043,7 +2056,7 @@ header {
 }
 
 .movie-page-overview {
-  min-height: 100vh;
+  min-height: calc(var(--pane-height) - 2px);
   display: flex;
   flex-direction: column;
 }
@@ -2065,7 +2078,7 @@ header {
   /* Backdrops are 16:9: size the hero to match so none of the image is cropped. */
   aspect-ratio: 16 / 9;
   min-height: 400px;
-  max-height: 100vh;
+  max-height: calc(var(--pane-height) - 2px);
   background: #000;
 }
 
@@ -2094,7 +2107,7 @@ header {
 
 .movie-page-backdrop-nav {
   position: absolute;
-  top: max(46px, calc(env(titlebar-area-height, 36px) + 10px));
+  top: 46px;
   right: calc(var(--movie-page-gutter) + 42px);
   z-index: 1;
   display: flex;
@@ -2231,7 +2244,7 @@ header {
 .movie-page-favorite[aria-pressed="true"] svg { color: var(--yellow); fill: currentColor; }
 .movie-page-options-button {
   position: absolute;
-  top: max(46px, calc(env(titlebar-area-height, 36px) + 10px));
+  top: 46px;
   right: var(--movie-page-gutter);
   width: 34px;
   height: 34px;
@@ -2240,6 +2253,10 @@ header {
   anchor-name: --movie-page-options;
   -webkit-app-region: no-drag;
 }
+
+/* On Windows the card starts below the caption buttons, so artwork controls can sit near its top edge. */
+body.platform-win32 :is(.movie-page-backdrop-nav, .movie-page-options-button) { top: 16px; }
+
 .movie-page-detail-section {
   padding: 22px var(--movie-page-gutter) 26px;
   border-top: 1px solid var(--border);
@@ -3356,7 +3373,7 @@ body:has(.movie-context-menu) #movieList .movie-card * {
   position: absolute;
   top: 8px;
   left: 8px;
-  right: 40px;
+  right: 8px;
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
@@ -3395,57 +3412,46 @@ body:has(.movie-context-menu) #movieList .movie-card * {
   pointer-events: auto;
 }
 
-.card-cleaned-mark {
+.card-status {
   position: absolute;
-  top: 8px;
-  right: 8px;
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
-  display: inline-flex;
+  left: 9px;
+  bottom: 9px;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  background: rgba(6, 78, 59, 0.92);
-  border: 1px solid rgba(52, 211, 153, 0.72);
-  color: #a7f3d0;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  gap: 7px;
   z-index: 4;
-  pointer-events: auto;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
 }
 
-.card-watched-mark,
-.card-favorite-mark {
-  position: absolute;
-  bottom: 8px;
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
+:where(body:not(:has(.movie-context-menu))) .movie-card:hover .card-status,
+.movie-card.selected .card-status,
+.movie-card:focus-within .card-status,
+.transfer-poster:is(:hover, :focus-visible) .card-status {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.card-status > span {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(15, 23, 42, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.6);
-  color: #e2e8f0;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  z-index: 4;
   pointer-events: auto;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.8));
 }
 
-.card-watched-mark { right: 8px; }
-
-.card-favorite-mark {
-  left: 8px;
-  color: var(--yellow);
+.card-status svg {
+  width: 15px;
+  height: 15px;
 }
 
-.card-favorite-mark svg {
-  width: 11px;
-  height: 11px;
-  fill: currentColor;
+.card-favorite-mark { color: var(--yellow); }
+.card-favorite-mark svg { fill: currentColor; }
+.card-watched-mark { color: var(--green); }
+.card-cleaned-mark { color: #7dd3fc; }
+
+@media (prefers-reduced-motion: reduce) {
+  .card-status { transform: none; }
 }
 
 .card-pill.dv {
@@ -3541,51 +3547,6 @@ body:has(.movie-context-menu) #movieList .movie-card * {
 
 .movie-page-options [aria-pressed="true"] svg { color: var(--green); }
 
-.movie-menu-quick {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px;
-}
-
-.movie-menu-quick-btn {
-  flex: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 34px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.04);
-  color: inherit;
-  cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
-}
-
-.movie-menu-quick-btn svg { width: 16px; height: 16px; }
-
-.movie-menu-quick-btn:hover,
-.movie-menu-quick-btn:focus-visible { background: rgba(255, 255, 255, 0.1); outline: none; }
-
-.movie-menu-quick-btn.is-watched {
-  background: rgba(34, 197, 94, 0.18);
-  border-color: rgba(34, 197, 94, 0.48);
-  color: #4ade80;
-}
-
-.movie-menu-quick-btn.is-watched:hover,
-.movie-menu-quick-btn.is-watched:focus-visible { background: rgba(34, 197, 94, 0.26); }
-
-.movie-menu-quick-btn.is-favorite { color: var(--yellow); }
-.movie-menu-quick-btn.is-favorite svg { fill: currentColor; }
-
-.movie-menu-divider {
-  height: 1px;
-  margin: 4px 4px 5px;
-  background: rgba(255, 255, 255, 0.1);
-}
-
 .movie-menu-item {
   display: flex;
   align-items: center;
@@ -3609,7 +3570,6 @@ body:has(.movie-context-menu) #movieList .movie-card * {
 .movie-menu-item.danger { color: #fca5a5; }
 .movie-menu-item.danger:hover,
 .movie-menu-item.danger:focus-visible { background: rgba(239, 68, 68, 0.16); }
-.movie-menu-item[data-context-action="archive"] { margin-top: 4px; }
 
 .card-details-overlay {
   position: absolute;

@@ -116,6 +116,13 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 - **Windows (this machine):** compiled the new `preferredTrackLanguage`/`visibleTracks` checks from `app/tests/windows-track-menu.cpp` and they passed (`fra`/`fre` match `fr`, `jpn` matches `ja`, toggle label). `player-prototype.cpp` passes `-fsyntax-only`. Note that the rest of `windows-track-menu.cpp` is stale: it calls `layout(bool,bool)`, `popupAlpha`, and `paintBitmap`, which no longer exist.
 - **macOS pending:** run `npm run test:track-labels`, then play a French-original movie with English/French/German audio and subtitles in the native player. Confirm French shows without "Show all tracks", German stays hidden, and an English-original movie reusing the player hides French again.
 
+### Inset main pane card (2026-12-06)
+
+- **Change:** `app/src/renderer/styles.css` puts the sidebar on an opaque base layer and turns `.main-pane` into an inset, rounded, self-scrolling card. `app.js` reads and restores the library scroll position on the pane instead of the window. The titlebar fades moved to a `::before` on the card's top edge.
+- **Windows (this machine):** `npm run test:folders-ui` passes the updated layout, scroll restoration, and dialog scroll-lock checks. It then stops on the existing `activeElement.dataset.idx` focus assertion, which also failed before this change. Screenshots of the library and the movie page checked.
+- **Windows caption strip:** on Windows the card starts below the native caption buttons (`--pane-top: env(titlebar-area-height, 36px)`) so they sit on the base layer. Windows check: the buttons don't overlap the card's corner in windowed or maximized mode, at 100% and 150% display scale.
+- **macOS check:** with the sidebar docked, confirm the traffic lights sit on the base layer, the 20px titlebar fade follows the card's rounded top edge, and dragging the 8px strip above the card moves the window. Below 960px, confirm the traffic lights and the rail sit cleanly over the card's top-left corner.
+
 ## Remaining open platform checks
 
 | Area | Platform | Next check |

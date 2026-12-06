@@ -116,6 +116,20 @@ app.whenReady().then(async () => {
   const input = (id, value) => run(`document.getElementById(${JSON.stringify(id)}).value = ${JSON.stringify(value)}`);
   const submit = (id) => run(`document.getElementById(${JSON.stringify(id)}).requestSubmit()`);
   const context = (selector = ".movie-card") => run(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: innerWidth - 2, clientY: innerHeight - 2 }))`);
+  const closePage = async () => {
+    if (await run("document.getElementById('editModalBackdrop').classList.contains('open')")) await click("#closeEditModalBtn");
+    if (!(await run("document.getElementById('moviePage').hidden"))) await click("#moviePageBack");
+  };
+  const openPageOptions = async (selector = ".movie-card") => {
+    await closePage();
+    await click(`${selector} .card-poster`);
+    await until("!document.getElementById('moviePage').hidden");
+    await click("#moviePageOptionsButton");
+  };
+  const pageAction = async (action, selector) => {
+    await openPageOptions(selector);
+    await click(`#moviePageOptions [data-page-action="${action}"]`);
+  };
   const key = (value) => run(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(value)}, bubbles: true, cancelable: true }))`);
   try {
     const rendererDir = path.join(root, "renderer");
@@ -147,7 +161,7 @@ app.whenReady().then(async () => {
     await click('[data-sidebar-filter="favorites"]');
     assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[0].path]);
     await context();
-    assert.equal(await run("document.querySelector('[data-context-action=favorite]').getAttribute('aria-label')"), "Remove from Favorites");
+    assert.equal(await run("document.querySelector('[data-context-action=favorite]').textContent.trim()"), "Remove from Favorites");
     await click('[data-context-action="favorite"]');
     assert.match(await run("document.getElementById('movieList').textContent"), /No favorites yet/);
     await click('[data-folder-id=""]');
@@ -167,26 +181,22 @@ app.whenReady().then(async () => {
     await context();
     await click('[data-context-action="watched"]');
     await until("document.querySelectorAll('.movie-card').length === 2");
-    assert.ok(await run("document.querySelector('.movie-context-menu [data-context-action=watched].is-watched')"), "watched button stays open and turns green");
-    assert.equal(await run("document.querySelector('[data-context-action=watched]').getAttribute('aria-pressed')"), "true");
-    await key("Escape");
+    assert.equal(await run("document.querySelector('.movie-context-menu')"), null);
     assert.equal(await run("document.querySelector('[data-sidebar-filter=unwatched] .chip-count').textContent"), "2");
     await click('[data-folder-id=""]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
     assert.ok(await run("document.querySelector('.movie-card .card-watched-mark')"));
     await context();
-    assert.match(await run("document.querySelector('[data-context-action=watched]').getAttribute('aria-label')"), /Mark as not watched/);
+    assert.match(await run("document.querySelector('[data-context-action=watched]').textContent"), /Mark as not watched/);
     await click('[data-context-action="watched"]');
     await until("!document.querySelector('.movie-card .card-watched-mark')");
-    assert.equal(await run("document.querySelector('[data-context-action=watched]').classList.contains('is-watched')"), false);
-    await key("Escape");
     assert.equal(await run("document.querySelector('[data-sidebar-filter=unwatched] .chip-count').textContent"), "3");
     await click('[data-sidebar-filter="unwatched"]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
     await click('[data-folder-id=""]');
     await click("#toggleAddBtn");
     await until("document.getElementById('addMovieDialog').matches(':modal')");
-    assert.equal(await run("getComputedStyle(document.documentElement).overflow"), "hidden");
+    assert.equal(await run("getComputedStyle(document.querySelector('.main-pane')).overflowY"), "hidden");
     assert.equal(await run("document.activeElement.id"), "urlInput");
     assert.deepEqual(await run("Array.from(document.getElementById('addModeSelect').options, option => option.value)"), ["url", "local", "upload", "cloud"]);
     async function selectAddMode(mode) {
@@ -207,7 +217,7 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.getElementById('addMovieDialog').open"), true, "Escape with open dropdown keeps dialog open");
     await click("#cancelAddBtn");
     assert.equal(await run("document.getElementById('addMovieDialog').open"), false);
-    assert.equal(await run("getComputedStyle(document.documentElement).overflow"), "visible");
+    assert.equal(await run("getComputedStyle(document.querySelector('.main-pane')).overflowY"), "auto");
     assert.equal(await run("document.activeElement.id"), "toggleAddBtn");
     await click("#toggleAddBtn");
     await selectAddMode("cloud");
@@ -292,7 +302,7 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.getElementById('addMovieDialog').open"), false);
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
-    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "favorite", "share-tv", "copy", "edit", "details", "archive", "delete"]);
+    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["play", "watched", "favorite"]);
     assert.equal(await run("getComputedStyle(document.querySelector('.movie-card')).cursor"), "default");
     const bounds = await run(`(() => {
       const { left, top, right, bottom } = document.querySelector('.movie-context-menu').getBoundingClientRect();
@@ -301,9 +311,9 @@ app.whenReady().then(async () => {
     assert.ok(bounds.right <= bounds.width - 7 && bounds.bottom <= bounds.height - 7 &&
       bounds.left >= 8 && bounds.top >= 8, `Menu should fit the viewport: ${JSON.stringify(bounds)}`);
     await key("End");
-    assert.equal(await run("document.activeElement.dataset.contextAction"), "delete");
+    assert.equal(await run("document.activeElement.dataset.contextAction"), "favorite");
     await key("ArrowDown");
-    assert.equal(await run("document.activeElement.dataset.contextAction"), "folders");
+    assert.equal(await run("document.activeElement.dataset.contextAction"), "play");
     await key("Escape");
     assert.equal(await run("document.querySelector('.movie-context-menu')"), null);
     assert.equal(await run("document.activeElement.classList.contains('movie-card')"), true);
@@ -343,11 +353,14 @@ app.whenReady().then(async () => {
         back.getBoundingClientRect().right <= logo.getBoundingClientRect().left;
     })()`));
     assert.ok(await run(`(() => {
-      const sidebar = document.querySelector(".sidebar").getBoundingClientRect();
+      const pane = document.querySelector(".main-pane");
+      const box = pane.getBoundingClientRect();
       const hero = document.querySelector(".movie-page-hero").getBoundingClientRect();
+      const near = (a, b) => Math.abs(a - b) <= 1;
       return !document.querySelector(".container > header").getClientRects().length &&
         !document.getElementById("movieList").getClientRects().length &&
-        hero.top === 0 && hero.left === sidebar.right && hero.right === innerWidth;
+        near(hero.top, box.top + pane.clientTop) && near(hero.left, box.left + pane.clientLeft) &&
+        near(hero.right, box.left + pane.clientLeft + pane.clientWidth);
     })()`), "movie details fill the main pane while the library toolbar is hidden");
     assert.equal(await run("document.querySelector('.movie-page-facts').textContent"), "2021 · 2h 35m · 4K · ");
     await until(`document.querySelector('.movie-page-facts img[alt="Dolby Vision"]')?.naturalWidth > 0`);
@@ -377,10 +390,11 @@ app.whenReady().then(async () => {
       assert.ok(about.includes(value), `About the movie should contain ${value}`);
     }
     assert.ok(await run(`(() => {
-      window.scrollTo(0, 0);
+      const pane = document.querySelector(".main-pane");
+      pane.scrollTo(0, 0);
       const details = document.querySelector(".movie-page-file-details");
       return details.previousElementSibling.contains(document.querySelector(".movie-page-about")) &&
-        details.getBoundingClientRect().top >= innerHeight - 1;
+        details.getBoundingClientRect().top >= pane.getBoundingClientRect().bottom - 2;
     })()`), "File details follows About the movie below the first screen");
     await click("#moviePageOptionsButton");
     assert.ok(await run(`(() => {
@@ -474,33 +488,25 @@ app.whenReady().then(async () => {
     await until("document.getElementById('moviePage').hidden");
     await run("document.getElementById('sortSelect').dispatchEvent(new Event('change', {bubbles:true}))");
     assert.equal(await run("document.querySelectorAll('.movie-card.selected').length"), 0, "the dismissed highlight stays cleared after rendering");
-    await context();
-    await click('[data-context-action="copy"]');
-    await until(() => copiedText === "http://fixture/Arrival.2016.mkv");
-    assert.equal(copiedText, "http://fixture/Arrival.2016.mkv");
-    await context();
-    await click('[data-context-action="details"]');
+    await pageAction("details");
     await until("document.activeElement.id === 'moviePageDetailsTitle'");
     assert.equal(await run("document.getElementById('moviePageTitle').textContent"), "Arrival");
     await until("document.querySelector('.movie-page-hero:not(.has-backdrop)')");
     await until(`document.querySelector('.movie-page-facts img[alt="HDR"]')?.naturalWidth > 0`);
     await click("#moviePageBack");
-    await context();
-    await click('[data-context-action="edit"]');
+    await pageAction("edit");
     await click("#editCleanBtn");
     assert.equal(await run("document.querySelector('[data-clean-deep]').checked"), false);
     await click("[data-clean-cancel]");
     await until("!document.querySelector('.movie-clean-dialog')");
     assert.deepEqual(cleanRequests, []);
-    await context();
-    await click('[data-context-action="edit"]');
+    await pageAction("edit");
     await click("#editCleanBtn");
     await click("[data-clean-deep]");
     await click("[data-clean-confirm]");
     await until("!document.querySelector('.movie-clean-dialog')");
     assert.deepEqual(cleanRequests, [["Arrival.2016.mkv", true]]);
-    await context(".movie-card[data-idx='1']");
-    await click('[data-context-action="details"]');
+    await pageAction("details", ".movie-card[data-idx='1']");
     await click('.movie-page-file-details [data-page-action="edit"]');
     await click("#editCleanBtn");
     assert.equal(await run("document.querySelector('[data-clean-deep]:checked:disabled') !== null"), true);
@@ -509,16 +515,13 @@ app.whenReady().then(async () => {
     assert.deepEqual(cleanRequests.at(-1), ["Dune.2021.mkv", true]);
     await click("#closeEditModalBtn");
     await click("#moviePageBack");
-    await context(".movie-card[data-idx='2']");
-    await click('[data-context-action="edit"]');
+    await pageAction("edit", ".movie-card[data-idx='2']");
     assert.equal(await run("document.getElementById('editCleanBtn').hidden"), true);
     await click("#closeEditModalBtn");
-    await context(".movie-card[data-idx='2']");
-    await click('[data-context-action="details"]');
+    await pageAction("details", ".movie-card[data-idx='2']");
     assert.match(await run("document.querySelector('.movie-page-file-details').textContent"), /Deep Cleaned/);
     await click("#moviePageBack");
-    await context();
-    await click('[data-context-action="edit"]');
+    await pageAction("edit");
     assert.equal(await run("document.getElementById('editModalBackdrop').classList.contains('open')"), true);
     assert.equal(await run("document.getElementById('editMovieTitle').textContent"), "Arrival");
     assert.equal(await run("document.getElementById('editMovieYear').textContent"), "2016");
@@ -555,21 +558,21 @@ app.whenReady().then(async () => {
     await input("editTitleInput", "Arrival (test)");
     await run("document.getElementById('editTitleInput').dispatchEvent(new Event('input'))");
     await click("#cancelEditBtn");
-    await context();
-    await click('[data-context-action="delete"]');
+    await pageAction("delete");
     assert.equal(await run("document.getElementById('deleteModalBackdrop').classList.contains('open')"), true);
     assert.match(await run("document.getElementById('deleteTargetName').textContent"), /Arrival/);
     await click("#cancelDeleteBtn");
-    await context();
-    await click('[data-context-action="archive"]');
+    await pageAction("archive");
+    await closePage();
     await until("document.querySelectorAll('.movie-card').length === 2");
     assert.equal(await run("document.getElementById('sidebarMoreItems').hidden"), true, "Archived section should be collapsed by default");
     await click("#sidebarMoreToggle");
     assert.equal(await run("document.getElementById('sidebarMoreItems').hidden"), false);
     await click('[data-sidebar-filter="archived"]');
-    await context();
-    assert.equal(await run("document.querySelector('[data-context-action=archive]').textContent.trim()"), "Restore from archive");
-    await click('[data-context-action="archive"]');
+    await openPageOptions();
+    assert.equal(await run("document.querySelector('#moviePageOptions [data-page-action=archive]').textContent.trim()"), "Restore from archive");
+    await click('#moviePageOptions [data-page-action="archive"]');
+    await closePage();
     await until("document.querySelectorAll('.movie-card').length === 3");
     await click('[data-folder-id=""]');
     await until("document.querySelectorAll('.movie-card').length === 3");
@@ -596,7 +599,6 @@ app.whenReady().then(async () => {
     await context();
     watchedFixturePosition = 120;
     await click('[data-context-action="watched"]');
-    await key("Escape");
     await click(".movie-card .card-poster");
     await until("document.querySelector('[data-page-action=watched]')?.getAttribute('aria-pressed') === 'true'");
     assert.match(await run("document.querySelector('[data-page-action=play]').textContent"), /Resume 2:00/);
@@ -611,13 +613,13 @@ app.whenReady().then(async () => {
     await until("!document.getElementById('folderEditor').open");
     assert.equal(folders[id].name, "Watch next");
     // Add a movie to a second folder from its context menu.
-    await context();
-    await click('[data-context-action="folders"]');
+    await pageAction("folders");
     await input("folderPickerNewName", "Favorites");
     await click("#folderPickerCreateBtn");
     await until("document.querySelectorAll('#folderChoices input').length === 2");
     await submit("folderPickerForm");
     await until("!document.getElementById('folderPicker').open");
+    await closePage();
     const secondId = Object.keys(folders).find((key) => key !== id);
     assert.deepEqual(folders[secondId].paths, ["Arrival.2016.mkv"]);
     assert.ok(folders[id].paths.includes("Arrival.2016.mkv"));
@@ -708,23 +710,24 @@ app.whenReady().then(async () => {
     await until(`document.querySelectorAll('.movie-card').length === ${movies.length}`);
     for (const offset of [0, 97]) {
       const position = await run(`(() => {
-        window.scrollTo(0, document.scrollingElement.scrollHeight - innerHeight - ${offset});
+        const pane = document.querySelector('.main-pane');
+        pane.scrollTo(0, pane.scrollHeight - pane.clientHeight - ${offset});
         const poster = [...document.querySelectorAll('.card-poster')]
           .find((element) => element.getBoundingClientRect().top >= 0);
-        const top = window.scrollY;
+        const top = pane.scrollTop;
         const index = poster.closest('.movie-card').dataset.idx;
         poster.click();
         return { top, index };
       })()`);
       assert.ok(position.top > 0, "the fixture library must scroll");
-      assert.equal(await run("window.scrollY"), 0, "the movie page starts at the top");
+      assert.equal(await run("document.querySelector('.main-pane').scrollTop"), 0, "the movie page starts at the top");
       if (offset === 0) {
         await click("#moviePageBack");
       } else {
         win.webContents.send("lumex:navigate-back");
       }
       await until("document.getElementById('moviePage').hidden");
-      assert.equal(await run("window.scrollY"), position.top, "Back restores the exact library scroll position");
+      assert.equal(await run("document.querySelector('.main-pane').scrollTop"), position.top, "Back restores the exact library scroll position");
       assert.equal(await run("document.activeElement.dataset.idx"), position.index);
     }
     assert.deepEqual(errors, []);
