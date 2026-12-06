@@ -21,6 +21,7 @@ import { prioritizePlayback } from "./playback-bandwidth";
 import { remuxToStream, type RemuxStreamConsumer } from "./remux";
 import { MAX_TRANSFER_WORKERS } from "./remux-resources";
 import { diagnosticLog } from "./diagnostic-log";
+import { setFolderMembership } from "./folders";
 import { setTransferProcessPaused } from "./transfer-process";
 import { recordDriveCounter } from "./drive-activity";
 
@@ -65,6 +66,7 @@ type QueueItem =
       dest: string;
       cookie: string;
       deepClean?: boolean;
+      folderId?: string;
     }
   | {
       kind: "upload";
@@ -74,6 +76,7 @@ type QueueItem =
       dest: string;
       move: boolean;
       deepClean?: boolean;
+      folderId?: string;
     }
   | {
       kind: "import-cloud";
@@ -84,6 +87,7 @@ type QueueItem =
       dest: string;
       removeSource: boolean;
       deepClean?: boolean;
+      folderId?: string;
     }
   | {
       kind: "clean";
@@ -315,6 +319,7 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
   const dest = cleanSubdir(req.dest);
   const cookie = String(req.cookie || "").trim();
   const deepClean = Boolean(req.deepClean);
+  const folderId = typeof req.folderId === "string" && req.folderId ? req.folderId : undefined;
 
   const jobId = crypto.randomBytes(4).toString("hex");
   const baseRemote = dest ? `${REMOTE}${dest}/` : REMOTE;
@@ -337,6 +342,7 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
     dest,
     cookie,
     deepClean,
+    folderId,
   });
 
   notifyJobsChanged();
@@ -351,6 +357,7 @@ export function enqueueImportCloudJobs(req: ImportCloudRequest): string[] {
   const dest = cleanSubdir(req.dest);
   const removeSource = Boolean(req.removeSource);
   const deepClean = Boolean(req.deepClean);
+  const folderId = typeof req.folderId === "string" && req.folderId ? req.folderId : undefined;
   const baseRemote = dest ? `${REMOTE}${dest}/` : REMOTE;
   const jobIds: string[] = [];
 
@@ -378,6 +385,7 @@ export function enqueueImportCloudJobs(req: ImportCloudRequest): string[] {
       dest,
       removeSource,
       deepClean,
+      folderId,
     });
     jobIds.push(jobId);
   }
@@ -394,6 +402,7 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
   const dest = cleanSubdir(req.dest);
   const move = Boolean(req.move);
   const deepClean = Boolean(req.deepClean);
+  const folderId = typeof req.folderId === "string" && req.folderId ? req.folderId : undefined;
   const baseRemote = dest ? `${REMOTE}${dest}/` : REMOTE;
   const jobIds: string[] = [];
 
@@ -430,6 +439,7 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
       dest,
       move,
       deepClean,
+      folderId,
     });
     jobIds.push(jobId);
   }
@@ -1099,6 +1109,10 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     markStreamDirty(target);
     // Analyze the new upload even when background Drive probes are suppressed.
     scheduleProbe(cacheKey, target, { force: true });
+    if (item.folderId) {
+      try { setFolderMembership(item.folderId, target, true); }
+      catch (error) { diagnosticLog("app", `Uploaded ${target}, but could not add it to the chosen folder: ${String(error)}`); }
+    }
 
 
     if (item.kind === "upload" && item.move && localStat && isSameLocalFile(item.localPath, localStat)) {

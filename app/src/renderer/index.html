@@ -670,15 +670,10 @@
 
   <dialog class="add-movie-dialog" id="addMovieDialog" aria-labelledby="addMovieTitle">
     <header class="add-movie-head">
-      <h2 id="addMovieTitle">Add Movie</h2>
-      <button class="btn btn-icon" id="closeAddBtn" type="button" title="Close (Esc)" aria-label="Close">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-      </button>
-    </header>
-    <div class="add-movie-body">
-      <div class="field add-source-field">
-        <label id="addModeLabel" for="addModeTrigger">Source</label>
-        <div class="custom-select" id="addModeDropdown" data-select-for="addModeSelect">
+      <div class="add-movie-head-main">
+        <h2 id="addMovieTitle">Add Movie</h2>
+        <span class="sr-only" id="addModeLabel">Source</span>
+        <div class="custom-select add-source-switch" id="addModeDropdown" data-select-for="addModeSelect">
           <select id="addModeSelect" class="sr-only" tabindex="-1" aria-hidden="true">
             <option value="url">Direct URL</option>
             <option value="local">Keep Local</option>
@@ -692,7 +687,7 @@
             </span>
             <svg class="custom-select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
-          <div class="custom-select-menu" id="addModeMenu" role="listbox" aria-labelledby="addModeLabel" hidden>
+          <div class="custom-select-menu" id="addModeMenu" data-min-width="300" role="listbox" aria-labelledby="addModeLabel" hidden>
             <button class="custom-select-option" type="button" role="option" data-value="url" aria-selected="true">
               <span class="custom-select-option-icon" aria-hidden="true">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
@@ -736,7 +731,11 @@
           </div>
         </div>
       </div>
-
+      <button class="btn btn-icon" id="closeAddBtn" type="button" title="Close (Esc)" aria-label="Close">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </header>
+    <div class="add-movie-body">
       <div class="add-pane" id="addPaneUrl">
         <div class="add-pane-fields">
           <div class="field">
@@ -774,11 +773,37 @@
             <svg class="add-options-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
             <span>Transfer options</span>
           </button>
-          <div class="transfer-options" id="transferOptions" hidden>
+          <div class="add-options-collapse" id="transferOptions" inert>
+            <div class="add-options-collapse-inner">
             <div class="add-options-stack">
-              <div class="field">
-                <label for="destInput">Subfolder (optional)</label>
-                <input id="destInput" type="text" placeholder="e.g. Sci-Fi" />
+<div class="field dest-picker" data-dest-picker="destInput">
+                <span class="dest-picker-label" id="destLabel">Drive location</span>
+                <input id="destInput" type="hidden" value="" />
+                <div class="dest-picker-row">
+                  <div class="custom-select custom-select-compact" data-dest-select>
+                    <button class="custom-select-trigger" id="destTrigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="destMenu" aria-labelledby="destLabel destTriggerText">
+                      <span class="custom-select-trigger-main">
+                        <span class="custom-select-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span>
+                        <span class="custom-select-label" id="destTriggerText">Top level</span>
+                      </span>
+                      <svg class="custom-select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
+                    <div class="custom-select-menu" id="destMenu" role="listbox" aria-labelledby="destLabel" hidden></div>
+                  </div>
+                  <div class="dest-new-folder" data-new-folder-form hidden>
+                    <input type="text" data-new-folder-input aria-label="New folder name" autocomplete="off" spellcheck="false" />
+                    <button class="btn btn-icon dest-new-folder-confirm" type="button" data-new-folder-confirm title="Create folder" aria-label="Create folder">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                    </button>
+                    <button class="btn btn-icon" type="button" data-new-folder-cancel title="Cancel" aria-label="Cancel new folder">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                    </button>
+                  </div>
+                  <button class="btn dest-new-folder-btn" type="button" data-new-folder-btn title="New Drive folder inside the selected one">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10v6M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+                    <span>New folder</span>
+                  </button>
+                </div>
               </div>
               <div class="field">
                 <label for="cookieInput">Cookie header (optional)</label>
@@ -788,6 +813,7 @@
                 <input id="urlDeepCleanCheck" type="checkbox" />
                 <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
               </label>
+            </div>
             </div>
           </div>
         </div>
@@ -831,11 +857,38 @@
             <svg class="add-options-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
             <span>Transfer options</span>
           </button>
-          <div class="upload-options-grid add-options-stack" id="uploadOptions" hidden>
-            <div class="field">
-              <label for="uploadDestInput">Subfolder (optional)</label>
-              <input id="uploadDestInput" type="text" placeholder="e.g. Sci-Fi" />
-            </div>
+          <div class="add-options-collapse" id="uploadOptions" inert>
+            <div class="add-options-collapse-inner">
+            <div class="add-options-stack">
+<div class="field dest-picker" data-dest-picker="uploadDestInput">
+                <span class="dest-picker-label" id="uploadDestLabel">Drive location</span>
+                <input id="uploadDestInput" type="hidden" value="" />
+                <div class="dest-picker-row">
+                  <div class="custom-select custom-select-compact" data-dest-select>
+                    <button class="custom-select-trigger" id="uploadDestTrigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="uploadDestMenu" aria-labelledby="uploadDestLabel uploadDestTriggerText">
+                      <span class="custom-select-trigger-main">
+                        <span class="custom-select-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span>
+                        <span class="custom-select-label" id="uploadDestTriggerText">Top level</span>
+                      </span>
+                      <svg class="custom-select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
+                    <div class="custom-select-menu" id="uploadDestMenu" role="listbox" aria-labelledby="uploadDestLabel" hidden></div>
+                  </div>
+                  <div class="dest-new-folder" data-new-folder-form hidden>
+                    <input type="text" data-new-folder-input aria-label="New folder name" autocomplete="off" spellcheck="false" />
+                    <button class="btn btn-icon dest-new-folder-confirm" type="button" data-new-folder-confirm title="Create folder" aria-label="Create folder">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                    </button>
+                    <button class="btn btn-icon" type="button" data-new-folder-cancel title="Cancel" aria-label="Cancel new folder">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                    </button>
+                  </div>
+                  <button class="btn dest-new-folder-btn" type="button" data-new-folder-btn title="New Drive folder inside the selected one">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10v6M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+                    <span>New folder</span>
+                  </button>
+                </div>
+              </div>
             <label class="confirm-check upload-move-check">
               <input id="uploadMoveCheck" type="checkbox" />
               <span>Delete local file after verified upload (<code>rclone move</code>)</span>
@@ -844,6 +897,8 @@
               <input id="uploadDeepCleanCheck" type="checkbox" />
               <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
             </label>
+          </div>
+          </div>
           </div>
         </div>
       </div>
@@ -881,11 +936,38 @@
             <svg class="add-options-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
             <span>Transfer options</span>
           </button>
-          <div class="upload-options-grid add-options-stack" id="cloudImportOptions" hidden>
-            <div class="field">
-              <label for="cloudImportDestInput">Destination subfolder in encrypted remote (optional)</label>
-              <input id="cloudImportDestInput" type="text" placeholder="e.g. Sci-Fi" />
-            </div>
+          <div class="add-options-collapse" id="cloudImportOptions" inert>
+            <div class="add-options-collapse-inner">
+            <div class="add-options-stack">
+<div class="field dest-picker" data-dest-picker="cloudImportDestInput">
+                <span class="dest-picker-label" id="cloudImportDestLabel">Drive location</span>
+                <input id="cloudImportDestInput" type="hidden" value="" />
+                <div class="dest-picker-row">
+                  <div class="custom-select custom-select-compact" data-dest-select>
+                    <button class="custom-select-trigger" id="cloudImportDestTrigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="cloudImportDestMenu" aria-labelledby="cloudImportDestLabel cloudImportDestTriggerText">
+                      <span class="custom-select-trigger-main">
+                        <span class="custom-select-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span>
+                        <span class="custom-select-label" id="cloudImportDestTriggerText">Top level</span>
+                      </span>
+                      <svg class="custom-select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
+                    <div class="custom-select-menu" id="cloudImportDestMenu" role="listbox" aria-labelledby="cloudImportDestLabel" hidden></div>
+                  </div>
+                  <div class="dest-new-folder" data-new-folder-form hidden>
+                    <input type="text" data-new-folder-input aria-label="New folder name" autocomplete="off" spellcheck="false" />
+                    <button class="btn btn-icon dest-new-folder-confirm" type="button" data-new-folder-confirm title="Create folder" aria-label="Create folder">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                    </button>
+                    <button class="btn btn-icon" type="button" data-new-folder-cancel title="Cancel" aria-label="Cancel new folder">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                    </button>
+                  </div>
+                  <button class="btn dest-new-folder-btn" type="button" data-new-folder-btn title="New Drive folder inside the selected one">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10v6M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+                    <span>New folder</span>
+                  </button>
+                </div>
+              </div>
             <label class="confirm-check upload-move-check">
               <input id="cloudImportRemoveCheck" type="checkbox" />
               <span>Remove unencrypted original from source remote after verified encryption</span>
@@ -895,10 +977,40 @@
               <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
             </label>
           </div>
+          </div>
+          </div>
         </div>
       </div>
     </div>
     <footer class="add-movie-foot">
+      <div class="add-folder-picker" data-dest-picker="addFolderInput">
+        <span class="sr-only" id="addFolderLabel">Add to folder</span>
+        <input id="addFolderInput" type="hidden" value="" />
+        <div class="dest-picker-row">
+          <div class="custom-select custom-select-compact" data-dest-select>
+            <button class="custom-select-trigger" id="addFolderTrigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="addFolderMenu" aria-labelledby="addFolderLabel addFolderTriggerText">
+              <span class="custom-select-trigger-main">
+                <span class="custom-select-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span>
+                <span class="custom-select-label" id="addFolderTriggerText">No folder</span>
+              </span>
+              <svg class="custom-select-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="custom-select-menu" id="addFolderMenu" data-min-width="220" role="listbox" aria-labelledby="addFolderLabel" hidden></div>
+          </div>
+          <div class="dest-new-folder" data-new-folder-form hidden>
+            <input type="text" data-new-folder-input aria-label="New folder name" maxlength="100" autocomplete="off" spellcheck="false" />
+            <button class="btn btn-icon dest-new-folder-confirm" type="button" data-new-folder-confirm title="Create folder" aria-label="Create folder">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+            </button>
+            <button class="btn btn-icon" type="button" data-new-folder-cancel title="Cancel" aria-label="Cancel new folder">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+          <button class="btn btn-icon dest-new-folder-btn" type="button" data-new-folder-btn title="New folder" aria-label="New folder">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10v6M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+          </button>
+        </div>
+      </div>
       <button class="btn" id="cancelAddBtn" type="button">Cancel</button>
       <button class="btn btn-primary" id="startCopyBtn" type="button">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>

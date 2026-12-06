@@ -341,6 +341,8 @@ export interface CopyUrlRequest {
   dest?: string;
   cookie?: string;
   deepClean?: boolean;
+  /** App library folder (sidebar collection) to add the finished movie to. */
+  folderId?: string;
 }
 
 export interface UploadFilesRequest {
@@ -348,6 +350,7 @@ export interface UploadFilesRequest {
   dest?: string;
   move?: boolean;
   deepClean?: boolean;
+  folderId?: string;
 }
 
 export interface SourceRemoteFile {
@@ -363,6 +366,7 @@ export interface ImportCloudRequest {
   dest?: string;
   removeSource?: boolean;
   deepClean?: boolean;
+  folderId?: string;
 }
 
 export interface RenameRequest {

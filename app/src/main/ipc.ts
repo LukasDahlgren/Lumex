@@ -158,6 +158,13 @@ function sanitizeOptionalSubdir(raw: unknown): string | null {
   return s;
 }
 
+/** "" for no folder, null when the requested app folder no longer exists. */
+function sanitizeOptionalFolderId(raw: unknown): string | null {
+  if (raw === undefined || raw === null || raw === "") return "";
+  if (typeof raw !== "string") return null;
+  return Object.hasOwn(getFolders(), raw) ? raw : null;
+}
+
 function isValidFilename(name: unknown): boolean {
   if (typeof name !== "string" || !name) return false;
   if (name === "." || name === "..") return false;
@@ -902,7 +909,9 @@ export function registerIpcHandlers(
           return { ok: false, error: "Invalid cookie" };
         }
         const cookie = typeof req.cookie === "string" ? req.cookie.trim() : "";
-        const jobId = enqueueCopyUrlJob({ url, filename, dest, cookie, deepClean: Boolean(req.deepClean) });
+        const folderId = sanitizeOptionalFolderId(req.folderId);
+        if (folderId === null) return { ok: false, error: "That folder no longer exists" };
+        const jobId = enqueueCopyUrlJob({ url, filename, dest, cookie, deepClean: Boolean(req.deepClean), folderId });
         return { ok: true, jobId };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };
@@ -966,11 +975,14 @@ export function registerIpcHandlers(
         if (dest === null) {
           return { ok: false, error: "Invalid destination folder" };
         }
+        const folderId = sanitizeOptionalFolderId(req?.folderId);
+        if (folderId === null) return { ok: false, error: "That folder no longer exists" };
         const jobIds = enqueueUploadFilesJobs({
           paths: rawPaths,
           dest,
           move: Boolean(req?.move),
           deepClean: Boolean(req?.deepClean),
+          folderId,
         });
         if (jobIds.length === 0) {
           return { ok: false, error: "No valid local files found to upload" };
@@ -1034,12 +1046,15 @@ export function registerIpcHandlers(
         if (dest === null) {
           return { ok: false, error: "Invalid destination folder" };
         }
+        const folderId = sanitizeOptionalFolderId(req?.folderId);
+        if (folderId === null) return { ok: false, error: "That folder no longer exists" };
         const jobIds = enqueueImportCloudJobs({
           sourceRemote: remote,
           paths: rawPaths,
           dest,
           removeSource: Boolean(req?.removeSource),
           deepClean: Boolean(req?.deepClean),
+          folderId,
         });
         if (jobIds.length === 0) {
           return { ok: false, error: "No valid cloud files found to import" };

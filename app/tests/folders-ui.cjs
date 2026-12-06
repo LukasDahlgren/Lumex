@@ -31,6 +31,7 @@ let copiedText = "";
 let playbackRequests = 0;
 let watchedFixturePosition = 0;
 const cleanRequests = [];
+const copyRequests = [];
 const backdropUrls = [1, 2, 3].map((index) => `https://fixture.invalid/backdrop-${index}.png`);
 const methods = {
   getLibrary: () => ({ files: movies, hasMpv: true, syncedAt: "2026-11-29T00:00:00Z" }),
@@ -57,6 +58,7 @@ const methods = {
   setPreferences: (patch) => patch,
   ensureStream: (moviePath) => ({ ok: true, url: `http://fixture/${moviePath}` }),
   copyText: (value) => { copiedText = value; },
+  copyUrl: (req) => { copyRequests.push(req); return { ok: true, jobId: "fixture" }; },
   cleanMovie: (...args) => { cleanRequests.push(args); return { ok: true }; },
   playMovie: () => { playbackRequests += 1; return { ok: true }; },
   archiveMovie: (moviePath, archived) => {
@@ -84,6 +86,7 @@ contextBridge.exposeInMainWorld('lumex', {
     [name, (...args) => ipcRenderer.invoke('test:call', name, args)])),
   onDlnaState: (callback) => ipcRenderer.on('test:dlna-state', (_event, state) => callback(state)),
   onNavigateBack: (callback) => ipcRenderer.on('lumex:navigate-back', () => callback()),
+  onCloudState: (callback) => ipcRenderer.on('test:cloud-state', () => callback()),
 });`, "utf8");
 ipcMain.handle("test:call", (_event, name, args) => {
   assert.ok(Object.hasOwn(methods, name), `Forbidden operation: ${name}`);
@@ -230,12 +233,60 @@ app.whenReady().then(async () => {
       await click(`#${prefix}DeepCleanCheck`);
       assert.equal(await run(`document.getElementById('${prefix}DeepCleanCheck').checked`), false);
     }
+    await selectAddMode("url");
+    assert.equal(await run("document.getElementById('transferOptions').inert"), false, "open transfer options are interactive");
+    assert.equal(await run("document.getElementById('destInput').value"), "");
+    assert.equal(await run("document.getElementById('destTriggerText').textContent"), "Top level");
+    await click("#addPaneUrl [data-new-folder-btn]");
+    assert.equal(await run("document.activeElement.matches('#addPaneUrl [data-new-folder-input]')"), true);
+    await key("Escape");
+    assert.equal(await run("document.getElementById('addMovieDialog').open"), true, "Escape cancels new folder before closing the dialog");
+    assert.equal(await run("document.querySelector('#addPaneUrl [data-new-folder-form]').hidden"), true);
+    await click("#addPaneUrl [data-new-folder-btn]");
+    await run("document.activeElement.value = '..'");
+    await key("Enter");
+    assert.equal(await run("document.getElementById('destInput').value"), "", "invalid folder names are rejected");
+    await run("document.activeElement.value = 'Sci-Fi'");
+    await key("Enter");
+    assert.equal(await run("document.getElementById('destInput').value"), "Sci-Fi");
+    await click("#destTrigger");
+    await until("document.getElementById('destMenu').hidden === false");
+    assert.deepEqual(await run("[...document.querySelectorAll('#destMenu [role=option]')].map(o => o.dataset.value)"), ["", "Sci-Fi"]);
+    await click('#destMenu [role="option"][data-value=""]');
+    assert.equal(await run("document.getElementById('destInput').value"), "");
+    assert.ok(await run("[...document.querySelectorAll('#uploadDestMenu [role=option]')].some(o => o.dataset.value === 'Sci-Fi')"), "new folders are shared across panes");
+    await click("#destTrigger");
+    await click('#destMenu [role="option"][data-value="Sci-Fi"]');
+    // The footer picker adds the finished movie to one of the app's own folders.
+    assert.equal(await run("document.getElementById('addFolderTriggerText').textContent"), "No folder");
+    await click(".add-folder-picker [data-new-folder-btn]");
+    assert.equal(await run("document.activeElement.matches('.add-folder-picker [data-new-folder-input]')"), true);
+    await run("document.activeElement.value = 'Weekend picks'");
+    await key("Enter");
+    await until("document.getElementById('addFolderInput').value !== ''");
+    const addFolderId = await run("document.getElementById('addFolderInput').value");
+    assert.equal(folders[addFolderId]?.name, "Weekend picks");
+    assert.equal(await run("document.getElementById('addFolderTriggerText').textContent"), "Weekend picks");
+    await click("#addFolderTrigger");
+    assert.deepEqual(await run("[...document.querySelectorAll('#addFolderMenu [role=option]')].map(o => o.dataset.value)"), ["", addFolderId]);
+    await key("Escape");
+    await run("document.getElementById('urlInput').value = 'https://fixture.invalid/Movie.2020.mkv'");
+    await click("#startCopyBtn");
+    await until(() => copyRequests.length === 1);
+    assert.equal(copyRequests[0].folderId, addFolderId, "Stream to Cloud sends the chosen app folder");
+    assert.equal(copyRequests[0].dest, "Sci-Fi", "and the chosen Drive location");
     if (process.env.LUMEX_UI_SNAPSHOT) {
       win.showInactive();
       await new Promise(resolve => setTimeout(resolve, 500));
       fs.writeFileSync(process.env.LUMEX_UI_SNAPSHOT, (await win.webContents.capturePage()).toPNG());
       win.hide();
     }
+    await click("#transferOptionsToggle");
+    assert.equal(await run("document.getElementById('transferOptions').inert"), true, "collapsed transfer options leave the tab order");
+    // Remove the fixture folder so the later folder tests start from an empty sidebar.
+    delete folders[addFolderId];
+    win.webContents.send("test:cloud-state");
+    await until(`!document.querySelector('[data-folder-id="${addFolderId}"]')`);
 
     await run("document.getElementById('addMovieDialog').dispatchEvent(new Event('cancel', { cancelable: true }))");
     assert.equal(await run("document.getElementById('addMovieDialog').open"), false);
