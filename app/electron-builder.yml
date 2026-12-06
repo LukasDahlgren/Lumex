@@ -1,12 +1,14 @@
 appId: com.lukasdahlgren.lumex
 productName: Lumex
 beforePack: scripts/verify-native-player.cjs
+afterPack: scripts/brand-mac-helpers.cjs
 afterSign: scripts/verify-mac-signature.cjs
 directories:
   output: release
 files:
   - dist/**/*
   - assets/**/*
+  - "!assets/mac-native/**/*"
   - package.json
 asar: true
 asarUnpack:
@@ -54,6 +56,9 @@ mac:
   notarize: false
   category: public.app-category.video
   icon: build/icons/icon-mac.png
+  extraFiles:
+    - from: assets/mac-native/Lumex Player.app
+      to: Helpers/Lumex Player.app
   target:
     - target: dmg
       arch:

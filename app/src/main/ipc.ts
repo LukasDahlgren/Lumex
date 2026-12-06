@@ -91,6 +91,7 @@ import {
   scheduleProbe,
   searchPosters,
   getMovieDescription,
+  getMovieAudioLanguage,
 } from "./media";
 import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback, prestartWindowsPlayer, discardPrestartedPlayer } from "./player";
 import { getResumePosition } from "./resume-position";
@@ -628,14 +629,15 @@ export function registerIpcHandlers(
 
         await assertMediaSource(current.localPath, current.name);
         timing("local file check");
-        const { title } = resolveDisplay(cleanPath, file.name);
+        const { title, year } = resolveDisplay(cleanPath, file.name);
         const start = await choosePlaybackStart(getMainWindow(), cleanPath, title);
         if (start === null) return { ok: false, cancelled: true };
         const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow(), "hdr-capable");
         timing("HDR preparation (including any user prompt)");
         if (!ready) return { ok: false, cancelled: true };
         _event.sender.send("lumex:playback-opening", cleanPath);
-        const launched = await launchPlayer(current.localPath, cleanPath, title, undefined, start);
+        const audioLanguage = await getMovieAudioLanguage(title, year, file.poster || undefined);
+        const launched = await launchPlayer(current.localPath, cleanPath, title, undefined, start, audioLanguage);
         timing("player launch");
         if (!launched.ok) {
           return { ok: false, error: launched.error || "Failed to launch media player" };
@@ -661,7 +663,7 @@ export function registerIpcHandlers(
       timing("cached library lookup");
 
       const { file } = buildLibraryFilePayload(updatedItem);
-      const { title } = resolveDisplay(cleanPath, file.name);
+      const { title, year } = resolveDisplay(cleanPath, file.name);
       // Start the local stream server while any resume or HDR prompt is open. No movie is registered
       // or read until playback is confirmed, and the idle watchdog stops the server after a cancel.
       void ensureStreamServer("", 60);
@@ -675,6 +677,7 @@ export function registerIpcHandlers(
       tracePlayback("final playback confirmation accepted");
       traceDrivePlayConfirmed();
       _event.sender.send("lumex:playback-opening", cleanPath);
+      const audioLanguage = getMovieAudioLanguage(title, year, file.poster || undefined);
       const serve = await ensureStreamServer(cleanPath, 60);
       timing("stream server preparation");
       if (!serve.ok || !serve.url) {
@@ -693,7 +696,7 @@ export function registerIpcHandlers(
         await assertMediaSource(url, updatedItem.Name);
         timing("remote header check");
       }
-      const launched = await launchPlayer(url, cleanPath, title, undefined, start);
+      const launched = await launchPlayer(url, cleanPath, title, undefined, start, await audioLanguage);
       timing("player launch");
       tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);
       if (!launched.ok) {
@@ -888,7 +891,7 @@ export function registerIpcHandlers(
           return { ok: false, error: "Invalid cookie" };
         }
         const cookie = typeof req.cookie === "string" ? req.cookie.trim() : "";
-        const jobId = enqueueCopyUrlJob({ url, filename, dest, cookie, deepClean: Boolean(req.deepClean), remux: req.remux === true });
+        const jobId = enqueueCopyUrlJob({ url, filename, dest, cookie, deepClean: Boolean(req.deepClean) });
         return { ok: true, jobId };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };
@@ -957,7 +960,6 @@ export function registerIpcHandlers(
           dest,
           move: Boolean(req?.move),
           deepClean: Boolean(req?.deepClean),
-          remux: req?.remux === true,
         });
         if (jobIds.length === 0) {
           return { ok: false, error: "No valid local files found to upload" };
@@ -1027,7 +1029,6 @@ export function registerIpcHandlers(
           dest,
           removeSource: Boolean(req?.removeSource),
           deepClean: Boolean(req?.deepClean),
-          remux: req?.remux === true,
         });
         if (jobIds.length === 0) {
           return { ok: false, error: "No valid cloud files found to import" };

@@ -184,6 +184,7 @@ export interface LibraryFilePayload {
   poster: string | null;
   posterPending: boolean;
   originalTitle?: string;
+  searchText?: string;
   source?: LibrarySource;
   localPath?: string;
   missingOnDisk?: boolean;
@@ -340,7 +341,6 @@ export interface CopyUrlRequest {
   dest?: string;
   cookie?: string;
   deepClean?: boolean;
-  remux?: boolean;
 }
 
 export interface UploadFilesRequest {
@@ -348,7 +348,6 @@ export interface UploadFilesRequest {
   dest?: string;
   move?: boolean;
   deepClean?: boolean;
-  remux?: boolean;
 }
 
 export interface SourceRemoteFile {
@@ -364,7 +363,6 @@ export interface ImportCloudRequest {
   dest?: string;
   removeSource?: boolean;
   deepClean?: boolean;
-  remux?: boolean;
 }
 
 export interface RenameRequest {

@@ -118,7 +118,8 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
     },
   });
 
-  assert.equal(mod.nativeMacPlayerPath(), '/Applications/Lumex.app/Contents/Resources/app.asar.unpacked/assets/mac-native/LumexPlayerHelper');
+  const helper = '/Applications/Lumex.app/Contents/Helpers/Lumex Player.app/Contents/MacOS/Lumex Player';
+  assert.equal(mod.nativeMacPlayerPath(), helper);
   const session = new mod.NativePlayerSession(socketPath, 'http://127.0.0.1:41234/stream/tok/movie.mp4', 'Movie', 12.5);
   t.after(() => session.kill());
   await new Promise((resolve) => session.once('spawn', resolve));
@@ -131,7 +132,10 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
     assert.equal(spawned[0].args[0], '-p');
     assert.match(spawned[0].args[1], /\(deny default\)/);
     assert.match(spawned[0].args[1], /\(remote tcp "localhost:41234"\)/);
-    assert.equal(spawned[0].args[2], '/Applications/Lumex.app/Contents/Resources/app.asar.unpacked/assets/mac-native/LumexPlayerHelper');
+    assert.equal(spawned[0].args[2], helper);
+    assert.match(spawned[0].args[1], /Helpers\/Lumex Player\.app\/Contents/);
+    assert.equal(spawned[0].options.env.VK_DRIVER_FILES,
+      '/Applications/Lumex.app/Contents/Helpers/Lumex Player.app/Contents/Resources/MoltenVK_icd.json');
   }
   assert.equal(spawned[0].options.env.LUMEX_SYNC_TOKEN, undefined, 'parent secrets must be stripped');
   assert.ok(!spawned[0].args.some((a) => a.includes('/stream/tok/')), 'stream token must not leak into argv');
@@ -144,6 +148,7 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
   const methods = receivedRequests.map((r) => r.method);
   assert.deepEqual(methods, ['load', 'focus', 'setAudioTrack', 'setSubtitleTrack', 'seek']);
   assert.equal(receivedRequests[0].params.start, 12.5);
+  assert.equal(receivedRequests[0].params.audioLanguage, 'en');
   assert.equal(receivedRequests[0].params.title, 'Movie');
   assert.equal(receivedRequests[0].params.url, 'http://127.0.0.1:41234/stream/tok/movie.mp4');
 

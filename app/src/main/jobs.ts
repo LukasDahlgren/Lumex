@@ -65,7 +65,6 @@ type QueueItem =
       dest: string;
       cookie: string;
       deepClean?: boolean;
-      remux?: boolean;
     }
   | {
       kind: "upload";
@@ -75,7 +74,6 @@ type QueueItem =
       dest: string;
       move: boolean;
       deepClean?: boolean;
-      remux?: boolean;
     }
   | {
       kind: "import-cloud";
@@ -86,7 +84,6 @@ type QueueItem =
       dest: string;
       removeSource: boolean;
       deepClean?: boolean;
-      remux?: boolean;
     }
   | {
       kind: "clean";
@@ -341,7 +338,6 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
     dest,
     cookie,
     deepClean,
-    remux: req.remux === true,
   });
 
   notifyJobsChanged();
@@ -383,7 +379,6 @@ export function enqueueImportCloudJobs(req: ImportCloudRequest): string[] {
       dest,
       removeSource,
       deepClean,
-      remux: req.remux === true,
     });
     jobIds.push(jobId);
   }
@@ -436,7 +431,6 @@ export function enqueueUploadFilesJobs(req: UploadFilesRequest): string[] {
       dest,
       move,
       deepClean,
-      remux: req.remux === true,
     });
     jobIds.push(jobId);
   }
@@ -977,7 +971,6 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
 
 async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promise<void> {
   const { jobId, dest } = item;
-  const clean = item.remux === true || item.deepClean === true;
   const job = jobs.get(jobId);
   if (!job || job.status !== "queued") return;
   const { rclone: rcloneBin, ffprobe: ffprobeBin } = getResolvedBins();
@@ -996,7 +989,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
   let deepCleanAfter: string | undefined;
   try {
     if (!rcloneBin) throw new Error("rclone was not found. Install rclone and configure movies-crypt:.");
-    if (clean && (!ffmpegBin || !ffprobeBin)) throw new Error("Install FFmpeg and ffprobe to clean movies.");
+    if (!ffmpegBin || !ffprobeBin) throw new Error("Install FFmpeg and ffprobe to clean movies.");
 
     job.status = "running";
     job.startedAt = Date.now() / 1000;
@@ -1071,7 +1064,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     }
 
     assertVideoFilename(input.filename);
-    const finalName = clean ? path.parse(input.filename).name + ".mkv" : input.filename;
+    const finalName = path.parse(input.filename).name + ".mkv";
     const prefix = dest ? dest + "/" : "";
     const target = prefix + finalName;
     await cleanRecovery;
@@ -1089,7 +1082,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
     job.log = "Remuxing and uploading to cloud storage...";
     const stage = `${prefix}.lumex-ingest-${crypto.randomUUID()}.partial`;
     stagedPath = stage;
-    const outputBytes = await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, false, clean);
+    const outputBytes = await streamRemuxToStage(jobId, job, rcloneBin, ffmpegBin, ffprobeBin, input, stage, signal, false);
 
     if (fileHandle) {
       const afterRemux = await fileHandle.stat();
@@ -1126,7 +1119,7 @@ async function runIngestJob(item: Exclude<QueueItem, { kind: "clean" }>): Promis
 
     const file = upsertLibraryItem(target, { size: published.Size, modTime: published.ModTime, mimeType: published.MimeType });
     const cacheKey = `${file.Path}|${file.Size}|${file.ModTime}`;
-    if (clean) setMetaEntry(cacheKey, { sanitized: { version: 1, mode: "remux", cleanedAt: utcNowIso() } });
+    setMetaEntry(cacheKey, { sanitized: { version: 1, mode: "remux", cleanedAt: utcNowIso() } });
     markStreamDirty(target);
     // Analyze the new upload even when background Drive probes are suppressed.
     scheduleProbe(cacheKey, target, { force: true });

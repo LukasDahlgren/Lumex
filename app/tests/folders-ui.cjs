@@ -31,10 +31,11 @@ let copiedText = "";
 let playbackRequests = 0;
 let watchedFixturePosition = 0;
 const cleanRequests = [];
+const backdropUrls = [1, 2, 3].map((index) => `https://fixture.invalid/backdrop-${index}.png`);
 const methods = {
   getLibrary: () => ({ files: movies, hasMpv: true, syncedAt: "2026-11-29T00:00:00Z" }),
   getMovieDescription: (title) => title === "Dune" ? {
-    source: "TMDB", originalTitle: "Dune: Part One", backdropUrl: "",
+    source: "TMDB", originalTitle: "Dune: Part One", backdropUrls,
     overview: "A young heir travels to a desert planet. His family takes charge of mining operations in a place where water is scarce and rival houses have competing plans. The landscape, its people, and their resources force him to reconsider what he knows about his family's role. The full synopsis ends here.",
     year: "2021", runtime: 9300, genres: ["Science Fiction"], cast: ["Rebecca Ferguson"],
     imdbId: "tt1160419",
@@ -91,6 +92,10 @@ ipcMain.handle("test:call", (_event, name, args) => {
 
 app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false, width: 1250, height: 920, webPreferences: { preload, backgroundThrottling: false } });
+  const backdropImage = fs.readFileSync(path.resolve(__dirname, "../build/icons/icon.png"));
+  win.webContents.session.protocol.handle("https", ({ url }) => backdropUrls.includes(url)
+    ? new Response(backdropImage, { headers: { "content-type": "image/png" } })
+    : new Response(null, { status: 404 }));
   const errors = [];
   win.webContents.on("console-message", (_event, level, message) => { if (level >= 3 && !message.includes("ERR_FILE_NOT_FOUND")) errors.push(message); });
   const run = (code) => win.webContents.executeJavaScript(code).catch((error) => {
@@ -177,24 +182,54 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
     await click('[data-folder-id=""]');
     await click("#toggleAddBtn");
-    await click("#addModeSelect");
-    await click('[data-add-mode="local"]');
-    await click("#addModeSelect");
-    await until("getComputedStyle(document.getElementById('addDrawer')).opacity === '1'");
-    assert.deepEqual(await run(`Array.from(document.querySelectorAll('#addModeOptions button'), button => {
-      const { left, width, bottom } = button.getBoundingClientRect();
-      return document.elementFromPoint(left + width / 2, bottom - 2)?.closest('button')?.dataset.addMode;
-    })`), ["url", "local", "upload", "cloud"], "All add modes should be clickable when Keep Local is selected");
-    await click('[data-add-mode="upload"]');
-    assert.equal(await run("document.getElementById('addPaneUpload').hidden"), false);
-    for (const prefix of ["url", "upload", "cloudImport"]) {
-      assert.equal(await run(`document.getElementById('${prefix}RemuxCheck').checked`), false);
-      await click(`#${prefix}DeepCleanCheck`);
-      assert.deepEqual(await run(`[document.getElementById('${prefix}RemuxCheck').checked, document.getElementById('${prefix}RemuxCheck').disabled]`), [true, true]);
-      await click(`#${prefix}DeepCleanCheck`);
-      await click(`#${prefix}RemuxCheck`);
+    await until("document.getElementById('addMovieDialog').matches(':modal')");
+    assert.equal(await run("getComputedStyle(document.documentElement).overflow"), "hidden");
+    assert.equal(await run("document.activeElement.id"), "urlInput");
+    assert.deepEqual(await run("Array.from(document.getElementById('addModeSelect').options, option => option.value)"), ["url", "local", "upload", "cloud"]);
+    async function selectAddMode(mode) {
+      await click("#addModeTrigger");
+      await until("document.getElementById('addModeTrigger').getAttribute('aria-expanded') === 'true'");
+      await click(`#addModeMenu [role="option"][data-value="${mode}"]`);
+      await until("document.getElementById('addModeTrigger').getAttribute('aria-expanded') === 'false'");
     }
-    await click("#uploadOptionsToggle");
+    const modeHeights = {};
+    modeHeights.url = await run("Math.round(document.getElementById('addMovieDialog').getBoundingClientRect().height)");
+    await selectAddMode("local");
+    assert.equal(await run("document.getElementById('addPaneLocal').hidden"), false);
+    modeHeights.local = await run("Math.round(document.getElementById('addMovieDialog').getBoundingClientRect().height)");
+    await click("#addModeTrigger");
+    await until("document.getElementById('addModeMenu').hidden === false");
+    await key("Escape");
+    assert.equal(await run("document.getElementById('addModeMenu').hidden"), true, "Escape closes the custom dropdown first");
+    assert.equal(await run("document.getElementById('addMovieDialog').open"), true, "Escape with open dropdown keeps dialog open");
+    await click("#cancelAddBtn");
+    assert.equal(await run("document.getElementById('addMovieDialog').open"), false);
+    assert.equal(await run("getComputedStyle(document.documentElement).overflow"), "visible");
+    assert.equal(await run("document.activeElement.id"), "toggleAddBtn");
+    await click("#toggleAddBtn");
+    await selectAddMode("cloud");
+    assert.equal(await run("document.getElementById('addPaneCloud').hidden"), false);
+    modeHeights.cloud = await run("Math.round(document.getElementById('addMovieDialog').getBoundingClientRect().height)");
+    await selectAddMode("upload");
+    assert.equal(await run("document.getElementById('addPaneUpload').hidden"), false);
+    modeHeights.upload = await run("Math.round(document.getElementById('addMovieDialog').getBoundingClientRect().height)");
+    const heightSpan = Math.max(...Object.values(modeHeights)) - Math.min(...Object.values(modeHeights));
+    assert.ok(heightSpan <= 4, `Add Movie dialog height should stay consistent across modes, got ${JSON.stringify(modeHeights)}`);
+    for (const [mode, prefix, toggle] of [
+      ["url", "url", "transferOptionsToggle"],
+      ["cloud", "cloudImport", "cloudImportOptionsToggle"],
+      ["upload", "upload", "uploadOptionsToggle"],
+    ]) {
+      await selectAddMode(mode);
+      await click(`#${toggle}`);
+      assert.equal(await run(`document.getElementById('${toggle}').getAttribute('aria-expanded')`), "true");
+      assert.equal(await run(`document.getElementById('${prefix}RemuxCheck')`), null);
+      assert.equal(await run(`document.getElementById('${prefix}DeepCleanCheck').checked`), false);
+      await click(`#${prefix}DeepCleanCheck`);
+      assert.equal(await run(`document.getElementById('${prefix}DeepCleanCheck').checked`), true);
+      await click(`#${prefix}DeepCleanCheck`);
+      assert.equal(await run(`document.getElementById('${prefix}DeepCleanCheck').checked`), false);
+    }
     if (process.env.LUMEX_UI_SNAPSHOT) {
       win.showInactive();
       await new Promise(resolve => setTimeout(resolve, 500));
@@ -202,7 +237,8 @@ app.whenReady().then(async () => {
       win.hide();
     }
 
-    await click("#closeAddBtn");
+    await run("document.getElementById('addMovieDialog').dispatchEvent(new Event('cancel', { cancelable: true }))");
+    assert.equal(await run("document.getElementById('addMovieDialog').open"), false);
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
     assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["folders", "watched", "favorite", "share-tv", "copy", "edit", "details", "archive", "delete"]);
@@ -228,8 +264,26 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelectorAll('.movie-card.selected').length"), 0, "clicking outside clears the context movie highlight");
     assert.equal(await run("document.activeElement.closest('.movie-card')"), null, "clicking outside does not leave the poster focused");
     assert.equal(playbackRequests, 0, "the dismissal click does not start playback");
-    await click(poster);
+    const opening = await run(`(async () => {
+      document.querySelector(${JSON.stringify(poster)}).click();
+      const content = document.getElementById('moviePageContent');
+      const hero = content.querySelector('.movie-page-hero');
+      const reservesBackdrop = hero.classList.contains('has-backdrop') && !hero.querySelector('.movie-page-backdrop');
+      const [animation] = content.getAnimations();
+      if (!animation) return { reservesBackdrop, entrance: null };
+      const transforms = animation.effect.getKeyframes().map(frame => frame.transform);
+      await animation.finished;
+      const entrance = Math.abs(new DOMMatrixReadOnly(transforms[0]).m42 - innerHeight) < 1 && transforms[1] === "none";
+      return { reservesBackdrop, entrance };
+    })()`);
+    assert.equal(opening.reservesBackdrop, true, "reserve the backdrop layout before metadata arrives");
+    assert.equal(opening.entrance, await run("matchMedia('(prefers-reduced-motion: reduce)').matches")
+      ? null : true);
     await until("document.querySelector('.movie-page-synopsis')?.textContent.includes('desert planet')");
+    const activeBackdrop = "document.querySelector('.movie-page-backdrop.is-active')?.src";
+    await until("document.querySelector('.movie-page-backdrop.is-active')?.naturalWidth > 0");
+    const firstOpeningBackdrop = await run(activeBackdrop);
+    assert.deepEqual(await run("Array.from(document.querySelectorAll('.movie-page-backdrop'), (img) => img.src).sort()"), backdropUrls);
     assert.equal(await run("document.getElementById('moviePageTitle').textContent"), "Dune: Part One");
     assert.ok(await run(`(() => {
       const back = document.querySelector('.sidebar-brand #moviePageBack');
@@ -256,6 +310,7 @@ app.whenReady().then(async () => {
     const synopsisMore = '[data-page-action="toggle-synopsis"]';
     assert.equal(await run("document.getElementById('moviePageSynopsis').textContent.endsWith('…')"), true);
     await click(synopsisMore);
+    assert.equal(await run(activeBackdrop), firstOpeningBackdrop);
     assert.equal(await run("document.getElementById('moviePageSynopsis').textContent.endsWith('The full synopsis ends here.')"), true);
     assert.equal(await run(`document.querySelector(${JSON.stringify(synopsisMore)}).getAttribute("aria-expanded")`), "true");
     await click(synopsisMore);
@@ -348,6 +403,13 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.activeElement.querySelector('.card-title').textContent.trim()"), "Dune: Part One");
     await key("Enter");
     await until("document.getElementById('moviePageTitle').textContent === 'Dune: Part One'");
+    await until(activeBackdrop);
+    const reopenedBackdrop = await run(activeBackdrop);
+    assert.notEqual(reopenedBackdrop, firstOpeningBackdrop);
+    await key("ArrowRight");
+    assert.notEqual(await run(activeBackdrop), reopenedBackdrop);
+    await key("ArrowLeft");
+    assert.equal(await run(activeBackdrop), reopenedBackdrop);
     assert.equal(playbackRequests, 1, "Enter opens details without starting playback");
     await click("#moviePageBack");
     assert.equal(await run("document.getElementById('moviePageBack').disabled"), true);
@@ -369,6 +431,7 @@ app.whenReady().then(async () => {
     await click('[data-context-action="details"]');
     await until("document.activeElement.id === 'moviePageDetailsTitle'");
     assert.equal(await run("document.getElementById('moviePageTitle').textContent"), "Arrival");
+    await until("document.querySelector('.movie-page-hero:not(.has-backdrop)')");
     await until(`document.querySelector('.movie-page-facts img[alt="HDR"]')?.naturalWidth > 0`);
     await click("#moviePageBack");
     await context();
@@ -387,11 +450,13 @@ app.whenReady().then(async () => {
     assert.deepEqual(cleanRequests, [["Arrival.2016.mkv", true]]);
     await context(".movie-card[data-idx='1']");
     await click('[data-context-action="details"]');
-    await click('.movie-page-file-details [data-page-action="clean"]');
+    await click('.movie-page-file-details [data-page-action="edit"]');
+    await click("#editCleanBtn");
     assert.equal(await run("document.querySelector('[data-clean-deep]:checked:disabled') !== null"), true);
     await click("[data-clean-confirm]");
     await until("!document.querySelector('.movie-clean-dialog')");
     assert.deepEqual(cleanRequests.at(-1), ["Dune.2021.mkv", true]);
+    await click("#closeEditModalBtn");
     await click("#moviePageBack");
     await context(".movie-card[data-idx='2']");
     await click('[data-context-action="edit"]');

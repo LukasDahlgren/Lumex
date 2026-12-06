@@ -138,7 +138,7 @@ function createPlayer(
   url: string,
   assetRoot: string,
   windowsControls: string,
-  native?: { url: string; title: string; start: number; prewarm?: boolean },
+  native?: { url: string; title: string; start: number; prewarm?: boolean; audioLanguage?: string },
   windowsLibrary?: string,
 ): Player {
   const socketDir = ipc && process.platform !== "win32" ? createShortSocketDir("gw-") : null;
@@ -151,7 +151,10 @@ function createPlayer(
   let windows: Player["windows"];
   try {
     if (native) {
-      proc = new NativePlayerSession(socketPath, native.url, native.title, native.start, { prewarm: native.prewarm });
+      proc = new NativePlayerSession(socketPath, native.url, native.title, native.start, {
+        prewarm: native.prewarm,
+        audioLanguage: native.audioLanguage,
+      });
       proc.on("quit-requested", () => quitApp());
     } else if (usesWindowsPlayerSandbox()) {
       windows = launchWindowsPlayer(bin, args, windowsLibrary!, assetRoot);
@@ -289,12 +292,10 @@ function trackPlayback(
   };
   const savedSettings = relPath ? readMoviePlaybackSettings(relPath) : {};
   const restoreSettings = async () => {
-    const settings = { audioTrack: "auto", subtitleTrack: "auto", subScale: 1, subBrightness: 100, ...savedSettings };
+    const settings = { subtitleTrack: "auto", subScale: 1, subBrightness: 100, ...savedSettings };
     try {
       if (player.proc instanceof NativePlayerSession) {
         const track = (id: string): number | "auto" | "no" => id === "auto" || id === "no" ? id : Number(id);
-        if (!observing) return;
-        await player.proc.setAudioTrack(track(settings.audioTrack));
         if (!observing) return;
         await player.proc.setSubtitleTrack(track(settings.subtitleTrack));
         if (!observing) return;
@@ -302,8 +303,6 @@ function trackPlayback(
         if (!observing) return;
         await player.proc.setSubBrightness(settings.subBrightness);
       } else {
-        if (!observing) return;
-        await sendPlayerCommand(player, ["set_property", "aid", settings.audioTrack]);
         if (!observing) return;
         await sendPlayerCommand(player, ["set_property", "sid", settings.subtitleTrack]);
         if (!observing) return;
@@ -425,10 +424,11 @@ interface PlayerLaunchOptions {
   url: string;
   title?: string;
   start: number;
+  audioLanguage?: string;
   hidden?: boolean;
 }
 
-function buildPlayerLaunch({ mpvBin, native, windows, windowsNative, supportsIpc, url, title, start, hidden }: PlayerLaunchOptions) {
+function buildPlayerLaunch({ mpvBin, native, windows, windowsNative, supportsIpc, url, title, start, hidden, audioLanguage = "en" }: PlayerLaunchOptions) {
   const appDir = path.resolve(__dirname, "../..");
   // mpv opens this file itself, so packaged launches must use the unpacked path.
   const assetRoot = path.basename(appDir) === "app.asar" ? `${appDir}.unpacked` : appDir;
@@ -459,8 +459,8 @@ function buildPlayerLaunch({ mpvBin, native, windows, windowsNative, supportsIpc
     "--demuxer-max-bytes=512MiB", "--demuxer-max-back-bytes=192MiB", "--demuxer-donate-buffer=no",
   ];
   const args = supportsIpc
-    ? [...MPV_SAFETY_ARGS, "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, "--idle=yes", ...(windowsNative ? [] : ["--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%"]), ...controlsArgs, ...titleArgs, ...hiddenArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
-    : [url];
+    ? [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, "--idle=yes", ...(windowsNative ? [] : ["--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%"]), ...controlsArgs, ...titleArgs, ...hiddenArgs, `--start=${start}`, "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
+    : [`--mpv-alang=${audioLanguage}`, "--mpv-aid=auto", url];
   return {
     args,
     assetDir: path.join(assetRoot, "assets"),
@@ -545,7 +545,7 @@ export function launchPlayer(...args: Parameters<typeof launchPlayerInternal>): 
   launchQueue = result.catch(() => {});
   return result;
 }
-async function launchPlayerInternal(url: string, relPath?: string, title?: string, onLoaded?: () => void, startOverride?: number): Promise<LaunchPlayerResult> {
+async function launchPlayerInternal(url: string, relPath?: string, title?: string, onLoaded?: () => void, startOverride?: number, audioLanguage = "en"): Promise<LaunchPlayerResult> {
   const native = usesNativeMacPlayer();
   const windows = usesWindowsPlayerSandbox();
   const windowsNative = windows ? nativeWindowsPlayer() : null;
@@ -580,7 +580,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       activePlayers.add(warm);
       try {
         await trackPlayback(warm, relPath, title, start, started, "reused", notifyLoaded, networkPlayback);
-        await warmProc.load(url, title || relPath || "Movie", start, warm.abort.signal);
+        await warmProc.load(url, title || relPath || "Movie", start, warm.abort.signal, audioLanguage);
         return { ok: true, pid: warmProc.pid ?? undefined };
       } catch {
         discardPlayer(warm);
@@ -598,6 +598,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         await trackPlayback(prestarted, relPath, title, start, started, "prestarted", notifyLoaded, networkPlayback);
         await sendPlayerCommand(prestarted, ["set_property", "options/start", String(start)]);
         await sendPlayerCommand(prestarted, ["set_property", "options/force-media-title", title || ""]);
+        await sendPlayerCommand(prestarted, ["set_property", "options/alang", audioLanguage]);
         // A background player may have started before the volume last changed.
         const volume = readPlaybackVolume();
         if (volume !== undefined) await sendPlayerCommand(prestarted, ["set_property", "volume", volume]);
@@ -621,7 +622,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         if (current.proc instanceof NativePlayerSession) {
           await current.proc.stop(current.abort.signal);
           await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback);
-          await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal);
+          await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal, audioLanguage);
           return { ok: true, pid: current.proc.pid };
         }
         current.windows?.broker.releaseSource();
@@ -629,13 +630,15 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback);
         await sendPlayerCommand(current, ["set_property", "options/start", String(start)]);
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
+        await sendPlayerCommand(current, ["set_property", "options/alang", audioLanguage]);
+        await sendPlayerCommand(current, ["set_property", "options/aid", "auto"]);
         await sendPlayerCommand(current, ["loadfile", current.windows?.broker.select(url) ?? url, "replace"]);
         tracePlayback(`loadfile accepted by reused player after ${Math.round(performance.now() - started)}ms`);
         await sendPlayerCommand(current, ["set_property", "pause", false]);
         return { ok: true, pid: playerPid(current) };
       } catch { discardPlayer(current); }
     } else if (current) { discardPlayer(current); }
-    const launch = buildPlayerLaunch({ mpvBin, native, windows, windowsNative, supportsIpc, url, title, start });
+    const launch = buildPlayerLaunch({ mpvBin, native, windows, windowsNative, supportsIpc, url, title, start, audioLanguage });
     const player = createPlayer(
       mpvBin,
       launch.args,
@@ -643,7 +646,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       url,
       launch.assetDir,
       launch.windowsControls,
-      native ? { url, title: title || relPath || "Movie", start } : undefined,
+      native ? { url, title: title || relPath || "Movie", start, audioLanguage } : undefined,
       windowsNative?.library,
     );
     if (!await player.spawned || !isAlive(player)) return { ok: false, error: "Failed to launch media player" };

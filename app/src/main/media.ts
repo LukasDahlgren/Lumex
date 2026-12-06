@@ -459,9 +459,13 @@ function imdbDescription(match: ScoredPosterCandidate | undefined): MovieDescrip
   };
 }
 
-export async function getMovieDescription(title: string, year: string, posterUrl?: string): Promise<MovieDescription | null> {
+function resolveMoviePosterIdentity(title: string, year: string, posterUrl?: string): string {
   const poster = getPosterEntry(makePosterKey(title, year));
-  const posterIdentity = moviePosterIdentity(posterUrl || poster?.posterUrl || poster?.url);
+  return moviePosterIdentity(posterUrl || poster?.posterUrl || poster?.url);
+}
+
+export async function getMovieDescription(title: string, year: string, posterUrl?: string): Promise<MovieDescription | null> {
+  const posterIdentity = resolveMoviePosterIdentity(title, year, posterUrl);
   const key = movieDescriptionKey(title, year, posterIdentity);
   const cached = movieDescriptions.get(key);
   if (cached && cached.expires > Date.now()) return cached.result;
@@ -501,6 +505,24 @@ export async function getMovieDescription(title: string, year: string, posterUrl
   });
   movieDescriptions.set(key, { expires: Date.now() + 60 * 60 * 1000, result });
   return result;
+}
+
+export async function getMovieAudioLanguage(title: string, year: string, posterUrl?: string): Promise<string> {
+  const key = movieDescriptionKey(title, year, resolveMoviePosterIdentity(title, year, posterUrl));
+  const cached = readCachedDescription(key)?.details?.originalLanguage;
+  if (cached) return cached;
+
+  // Reuse the movie page's lookup and allow playback to start if metadata is slow.
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const description = await Promise.race([
+      getMovieDescription(title, year, posterUrl),
+      new Promise<null>((resolve) => { timeout = setTimeout(resolve, 750, null); }),
+    ]);
+    return description?.details?.originalLanguage || readCachedDescription(key)?.details?.originalLanguage || "en";
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 async function searchTmdbPosters(
@@ -781,6 +803,33 @@ export interface ResolveMoviePosterResult {
   poster: string | null;
   posterPending: boolean;
   originalTitle?: string;
+  searchText?: string;
+}
+
+function buildDescriptionSearchText(description: MovieDescription | null | undefined): string | undefined {
+  if (!description) return undefined;
+  const parts: string[] = [];
+  if (description.overview) parts.push(description.overview);
+  if (description.genres?.length) parts.push(...description.genres);
+  if (description.cast?.length) parts.push(...description.cast);
+  if (description.imdbId) parts.push(description.imdbId);
+  const d = description.details;
+  if (d) {
+    if (d.directors?.length) parts.push(...d.directors);
+    if (d.writers?.length) parts.push(...d.writers);
+    if (d.roles?.length) {
+      for (const role of d.roles) {
+        if (role.name) parts.push(role.name);
+        if (role.character) parts.push(role.character);
+      }
+    }
+    if (d.studios?.length) parts.push(...d.studios);
+    if (d.originalLanguage) parts.push(d.originalLanguage);
+    if (d.swedishCertification) parts.push(d.swedishCertification);
+    if (d.releaseDate) parts.push(d.releaseDate);
+  }
+  const text = parts.join(" ").trim();
+  return text ? text.toLowerCase() : undefined;
 }
 
 export function resolveMoviePoster(
@@ -793,10 +842,12 @@ export function resolveMoviePoster(
   const cached = getPosterEntry(posterKey);
   const poster = ovPoster || (isVideo ? cached?.posterUrl || cached?.url : null) || null;
   const posterPending = isVideo && !poster && schedulePoster(posterKey, title, year);
-  const originalTitle = isVideo
-    ? readCachedDescription(movieDescriptionKey(title, year, moviePosterIdentity(poster)))?.originalTitle
-    : undefined;
-  return { posterKey, poster, posterPending, originalTitle };
+  const cachedDescription = isVideo
+    ? readCachedDescription(movieDescriptionKey(title, year, moviePosterIdentity(poster)))
+    : null;
+  const originalTitle = cachedDescription?.originalTitle;
+  const searchText = buildDescriptionSearchText(cachedDescription);
+  return { posterKey, poster, posterPending, originalTitle, searchText };
 }
 
 export function getPendingPosterCount(): number {

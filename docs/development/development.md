@@ -1,6 +1,6 @@
 # Development and releases
 
-The desktop app lives in [`app/`](../app/), with test suites and their runners in [`app/tests/`](../app/tests/), and the optional self-hosted sync backend is in [`server/`](../server/). Playback proposals live under [`docs/design/`](design/).
+The desktop app lives in [`app/`](../../app/), with test suites and their runners in [`app/tests/`](../../app/tests/), and the optional self-hosted sync backend is in [`server/`](../../server/).
 
 ## Run from source
 
@@ -12,13 +12,13 @@ npm ci
 npm run dev
 ```
 
-Use a small local video for routine player and UI checks. Run `npm run test:stream` from `app/` to check authenticated streaming, byte ranges, and cache behavior against a local encrypted fixture. For a Drive smoke test, reuse the same file. For warm restarts, enable playback disk caching and reuse the same cache directory. With caching disabled, repeated Drive starts can fetch the opening ranges again. [Development playback and cache settings](rclone-setup.md#development-playback).
+Use a small local video for routine player and UI checks. For streaming tests, Drive smoke tests, and playback traces, see [Development playback](playback.md).
 
 On the next source launch from a writable checkout, Lumex moves existing local state, sync configuration, outboxes, and diagnostics into the ignored `.lumex-dev/` directory. **Data folder** opens that directory. If a name already exists there, Lumex uses that copy and leaves the original in the root. Installed builds continue to use their platform app-data directory.
 
 ### Local development video
 
-[`app/fixtures/development-60s.mp4`](../app/fixtures/development-60s.mp4) is a reusable 60-second synthetic clip with a moving test pattern and a quiet 440 Hz tone (640×360, 30 fps, H.264/AAC). In the app, use **Add → Keep Local** to select it, or drag the file into the library. Play and seek through it to check local playback without Drive access.
+[`app/fixtures/development-60s.mp4`](../../app/fixtures/development-60s.mp4) is a reusable 60-second synthetic clip with a moving test pattern and a quiet 440 Hz tone (640×360, 30 fps, H.264/AAC). In the app, use **Add → Keep Local** to select it, or drag the file into the library. Play and seek through it to check local playback without Drive access.
 
 The clip is included in the repository. To regenerate it, install `ffmpeg` with the `libx264` encoder and run `npm run fixture:video` from `app/`. This replaces only the development clip. Keep the fixture in place so the app's local library entry continues to work across restarts.
 
@@ -33,7 +33,7 @@ Run these commands from `app/`. Packaging cleans the previous build output in `a
 | `npm run dist:store` | Windows x64 Microsoft Store MSIX under `app/release/store/` |
 | `npm run dist:mac` | macOS Apple Silicon (arm64) DMG and ZIP bundles |
 
-The release command `npm run ship -- patch` builds the app, bumps the version, commits release files, tags the commit, and pushes to GitHub. The [release workflow](../.github/workflows/release.yml) publishes the Windows and macOS assets. Verify the downloads and update feeds on the release after the workflow finishes.
+The release command `npm run ship -- patch` builds the app, bumps the version, commits release files, tags the commit, and pushes to GitHub. The [release workflow](../../.github/workflows/release.yml) publishes the Windows and macOS assets. Verify the downloads and update feeds on the release after the workflow finishes.
 
 ### Private Microsoft Store release
 

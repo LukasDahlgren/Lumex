@@ -45,6 +45,10 @@
       </div>
     </div>
     <div class="sidebar-scroll">
+      <button class="sidebar-item sidebar-movie-add" id="toggleAddBtn" type="button" aria-haspopup="dialog" aria-controls="addMovieDialog" aria-expanded="false" title="Add movie from URL or local files (N)">
+        <svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+        <span class="sidebar-item-label">Add Movie</span>
+      </button>
       <nav id="folderNav" class="sidebar-nav" aria-label="Library and folders"></nav>
     </div>
     <div class="sidebar-footer">
@@ -102,10 +106,6 @@
           <button class="btn btn-ghost" id="refreshBtn" type="button" title="Sync library from cloud storage">
             <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
             <span>Sync</span>
-          </button>
-          <button class="btn btn-primary btn-add" id="toggleAddBtn" type="button" aria-expanded="false" title="Add movie from URL or local files (N)">
-            <svg class="btn-add-icon" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
-            <span>Add</span>
           </button>
         </div>
       </header>
@@ -180,184 +180,6 @@
     </div>
   </section>
 
-  <section class="add-drawer" id="addDrawer" aria-hidden="true">
-    <div class="add-drawer-inner">
-      <div class="add-panel">
-        <div class="add-panel-head">
-          <div>
-            <h3 id="addPanelHeading">Stream URL to Encrypted Cloud</h3>
-            <p id="addPanelSub">Transfers directly through RAM via rclone copyurl — 0 GB local disk</p>
-          </div>
-          <div class="add-head-right">
-            <div class="add-mode-menu" id="addModeMenu">
-              <button class="btn add-mode-trigger" id="addModeSelect" type="button" aria-haspopup="menu" aria-expanded="false"><span id="addModeLabel">Direct URL</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></button>
-              <div class="add-mode-options" id="addModeOptions" role="menu" aria-label="Add movie method" hidden>
-                <button type="button" role="menuitemradio" data-add-mode="url" aria-checked="true">Direct URL<span>✓</span></button>
-                <button type="button" role="menuitemradio" data-add-mode="local" aria-checked="false">Keep Local<span>✓</span></button>
-                <button type="button" role="menuitemradio" data-add-mode="upload" aria-checked="false">Upload Local Files<span>✓</span></button>
-                <button type="button" role="menuitemradio" data-add-mode="cloud" aria-checked="false">Encrypt from Cloud<span>✓</span></button>
-              </div>
-            </div>
-            <button class="btn btn-icon" id="closeAddBtn" type="button" title="Close (Esc)" aria-label="Close" style="opacity:1;">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-            </button>
-          </div>
-        </div>
-
-        <div class="add-pane" id="addPaneUrl" >
-          <div class="url-row">
-            <div class="field url-field-box" id="urlFieldBox">
-              <input id="urlInput" type="url" placeholder="Paste direct URL (long tokens are hidden automatically)..." autocomplete="off" />
-              <div class="url-chip" id="urlChip">
-                <span class="url-chip-icon" aria-hidden="true">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-                </span>
-                <span class="url-chip-text" id="urlChipTitle">
-                  <span class="url-chip-host" id="urlChipHost"></span>
-                  <span class="url-chip-path" id="urlChipPath"></span>
-                </span>
-                <span class="url-chip-meta" id="urlChipMeta"></span>
-                <span class="url-chip-actions">
-                  <button class="url-chip-btn" id="editUrlChipBtn" type="button" title="Edit raw URL" aria-label="Edit raw URL">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
-                  </button>
-                  <button class="url-chip-btn" id="clearUrlChipBtn" type="button" title="Clear URL" aria-label="Clear URL">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-                  </button>
-                </span>
-              </div>
-            </div>
-            <div class="field filename-field">
-              <label for="nameInput">Filename (optional)</label>
-              <input id="nameInput" type="text" placeholder="Auto-detect from URL" />
-            </div>
-            <button class="btn" id="transferOptionsToggle" type="button" aria-expanded="false" aria-controls="transferOptions">Options</button>
-            <button class="btn btn-primary" id="startCopyBtn" type="button">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
-              <span>Stream to Cloud</span>
-            </button>
-          </div>
-          <div class="transfer-options" id="transferOptions" hidden>
-            <div class="form-grid">
-
-            <div class="field">
-              <label for="destInput">Subfolder (optional)</label>
-              <input id="destInput" type="text" placeholder="e.g. Sci-Fi" />
-            </div>
-            <div class="field">
-              <label for="cookieInput">Cookie header (optional)</label>
-              <input id="cookieInput" type="text" placeholder="session=..." />
-            </div>
-            <label class="confirm-check upload-move-check">
-              <input id="urlRemuxCheck" type="checkbox" />
-              <span>Clean container (lossless remux to MKV)</span>
-            </label>
-            <label class="confirm-check upload-move-check deep-clean-check">
-              <input id="urlDeepCleanCheck" type="checkbox" />
-              <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
-            </label>
-          </div>
-          </div>
-        </div>
-
-        <div class="add-pane" id="addPaneLocal"  hidden>
-          <div class="upload-picker-row">
-            <button class="upload-dropzone" id="pickLocalFilesBtn" type="button">
-              <span class="upload-dropzone-icon" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
-              </span>
-              <span class="upload-dropzone-text">
-                <strong>Choose local movie files</strong>
-                <span>Play from their current location. Files stay on this computer and are never uploaded.</span>
-              </span>
-            </button>
-            <button class="btn" id="pickLocalFolderBtn" type="button">Add Folder</button>
-          </div>
-        </div>
-
-        <div class="add-pane" id="addPaneUpload"  hidden>
-          <div class="upload-picker-row">
-            <button class="upload-dropzone" id="pickUploadFilesBtn" type="button">
-              <span class="upload-dropzone-icon" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-              </span>
-              <span class="upload-dropzone-text">
-                <strong>Choose local movie files</strong>
-                <span>or drag &amp; drop video files anywhere onto the window</span>
-              </span>
-            </button>
-            <button class="btn" id="uploadOptionsToggle" type="button" aria-expanded="false" aria-controls="uploadOptions">Options</button>
-            <button class="btn btn-primary" id="startUploadBtn" type="button" disabled>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
-              <span id="startUploadBtnLabel">Encrypt &amp; Upload</span>
-            </button>
-          </div>
-
-          <div class="upload-queue" id="uploadFileQueue" hidden></div>
-
-          <div class="upload-options-grid" id="uploadOptions" hidden>
-            <div class="field">
-              <label for="uploadDestInput">Subfolder (optional)</label>
-              <input id="uploadDestInput" type="text" placeholder="e.g. Sci-Fi" />
-            </div>
-            <label class="confirm-check upload-move-check">
-              <input id="uploadMoveCheck" type="checkbox" />
-              <span>Delete local file after verified upload (<code>rclone move</code>)</span>
-            </label>
-            <label class="confirm-check upload-move-check">
-              <input id="uploadRemuxCheck" type="checkbox" />
-              <span>Clean container (lossless remux to MKV)</span>
-            </label>
-            <label class="confirm-check upload-move-check deep-clean-check">
-              <input id="uploadDeepCleanCheck" type="checkbox" />
-              <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
-            </label>
-          </div>
-        </div>
-
-        <div class="add-pane" id="addPaneCloud" hidden>
-          <div class="url-row">
-            <div class="field" style="min-width:170px;flex:0 0 190px;">
-              <label for="cloudImportRemote">Source cloud remote</label>
-              <select id="cloudImportRemote" class="sort-select" style="width:100%;height:38px;"></select>
-            </div>
-            <div class="field" style="flex:1;">
-              <label for="cloudImportSubpath">Source folder (optional)</label>
-              <input id="cloudImportSubpath" type="text" placeholder="e.g. Movies (leave blank for entire remote)" autocomplete="off" />
-            </div>
-            <button class="btn" id="scanCloudRemoteBtn" type="button">Scan</button>
-            <button class="btn" id="cloudImportOptionsToggle" type="button" aria-expanded="false" aria-controls="cloudImportOptions">Options</button>
-            <button class="btn btn-primary" id="startCloudImportBtn" type="button" disabled>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
-              <span id="startCloudImportBtnLabel">Encrypt &amp; Import</span>
-            </button>
-          </div>
-
-          <div class="upload-queue" id="cloudImportList" hidden></div>
-
-          <div class="upload-options-grid" id="cloudImportOptions" hidden>
-            <div class="field">
-              <label for="cloudImportDestInput">Destination subfolder in encrypted remote (optional)</label>
-              <input id="cloudImportDestInput" type="text" placeholder="e.g. Sci-Fi" />
-            </div>
-            <label class="confirm-check upload-move-check">
-              <input id="cloudImportRemoveCheck" type="checkbox" />
-              <span>Remove unencrypted original from source remote after verified encryption</span>
-            </label>
-            <label class="confirm-check upload-move-check">
-              <input id="cloudImportRemuxCheck" type="checkbox" />
-              <span>Clean container (lossless remux to MKV)</span>
-            </label>
-            <label class="confirm-check upload-move-check deep-clean-check">
-              <input id="cloudImportDeepCleanCheck" type="checkbox" />
-              <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
-            </label>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
   <section class="folder-library" aria-label="Movie folders">
     <div class="folder-toolbar" id="folderToolbar" hidden>
       <strong id="activeFolderName"></strong>
@@ -405,16 +227,6 @@
     <main id="moviePage" class="movie-page" aria-labelledby="moviePageTitle" hidden>
       <div id="moviePageContent"></div>
     </main>
-  </div>
-</div>
-
-<div class="drop-overlay" id="dropOverlay" aria-hidden="true">
-  <div class="drop-overlay-card">
-    <div class="drop-overlay-icon" aria-hidden="true">
-      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-    </div>
-    <strong id="dropHeading">Drop movies to add to your local library</strong>
-    <span id="dropHint">Files stay on this computer. No cloud upload.</span>
   </div>
 </div>
 
@@ -855,6 +667,263 @@
     </div>
   </div>
 </section>
+
+  <dialog class="add-movie-dialog" id="addMovieDialog" aria-labelledby="addMovieTitle">
+    <header class="add-movie-head">
+      <h2 id="addMovieTitle">Add Movie</h2>
+      <button class="btn btn-icon" id="closeAddBtn" type="button" title="Close (Esc)" aria-label="Close">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </header>
+    <div class="add-movie-body">
+      <div class="field add-source-field">
+        <label id="addModeLabel" for="addModeTrigger">Source</label>
+        <div class="custom-select" id="addModeDropdown" data-select-for="addModeSelect">
+          <select id="addModeSelect" class="sr-only" tabindex="-1" aria-hidden="true">
+            <option value="url">Direct URL</option>
+            <option value="local">Keep Local</option>
+            <option value="upload">Upload Local Files</option>
+            <option value="cloud">Encrypt from Cloud</option>
+          </select>
+          <button class="custom-select-trigger" id="addModeTrigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="addModeMenu" aria-labelledby="addModeLabel addModeTriggerText">
+            <span class="custom-select-trigger-main">
+              <span class="custom-select-icon" id="addModeTriggerIcon" aria-hidden="true"></span>
+              <span class="custom-select-label" id="addModeTriggerText">Direct URL</span>
+            </span>
+            <svg class="custom-select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div class="custom-select-menu" id="addModeMenu" role="listbox" aria-labelledby="addModeLabel" hidden>
+            <button class="custom-select-option" type="button" role="option" data-value="url" aria-selected="true">
+              <span class="custom-select-option-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              </span>
+              <span class="custom-select-option-copy">
+                <span class="custom-select-option-title">Direct URL</span>
+                <span class="custom-select-option-desc">Stream a video link directly to encrypted cloud</span>
+              </span>
+              <svg class="custom-select-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+            </button>
+            <button class="custom-select-option" type="button" role="option" data-value="local" aria-selected="false">
+              <span class="custom-select-option-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+              </span>
+              <span class="custom-select-option-copy">
+                <span class="custom-select-option-title">Keep Local</span>
+                <span class="custom-select-option-desc">Play files from this computer without uploading</span>
+              </span>
+              <svg class="custom-select-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+            </button>
+            <button class="custom-select-option" type="button" role="option" data-value="upload" aria-selected="false">
+              <span class="custom-select-option-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              </span>
+              <span class="custom-select-option-copy">
+                <span class="custom-select-option-title">Upload Local Files</span>
+                <span class="custom-select-option-desc">Encrypt and upload local videos to cloud storage</span>
+              </span>
+              <svg class="custom-select-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+            </button>
+            <button class="custom-select-option" type="button" role="option" data-value="cloud" aria-selected="false">
+              <span class="custom-select-option-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a5 5 0 1 1 .8-9.94A7 7 0 0 1 21 11a3.5 3.5 0 0 1-1.5 7Z"/></svg>
+              </span>
+              <span class="custom-select-option-copy">
+                <span class="custom-select-option-title">Encrypt from Cloud</span>
+                <span class="custom-select-option-desc">Import and encrypt videos from another cloud remote</span>
+              </span>
+              <svg class="custom-select-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="add-pane" id="addPaneUrl">
+        <div class="add-pane-fields">
+          <div class="field">
+            <label for="urlInput">Movie URL</label>
+            <div class="url-field-box" id="urlFieldBox">
+              <input id="urlInput" type="url" placeholder="Paste direct URL (long tokens are hidden automatically)..." autocomplete="off" />
+              <div class="url-chip" id="urlChip">
+                <span class="url-chip-icon" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                </span>
+                <span class="url-chip-text" id="urlChipTitle">
+                  <span class="url-chip-host" id="urlChipHost"></span>
+                  <span class="url-chip-path" id="urlChipPath"></span>
+                </span>
+                <span class="url-chip-meta" id="urlChipMeta"></span>
+                <span class="url-chip-actions">
+                  <button class="url-chip-btn" id="editUrlChipBtn" type="button" title="Edit raw URL" aria-label="Edit raw URL">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                  </button>
+                  <button class="url-chip-btn" id="clearUrlChipBtn" type="button" title="Clear URL" aria-label="Clear URL">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                  </button>
+                </span>
+              </div>
+            </div>
+            <p class="add-source-hint">Streams directly to encrypted cloud storage.</p>
+          </div>
+          <div class="field filename-field">
+            <label for="nameInput">Filename (optional)</label>
+            <input id="nameInput" type="text" placeholder="Auto-detect from URL" />
+          </div>
+        </div>
+        <div class="add-options-section">
+          <button class="add-options-toggle" id="transferOptionsToggle" type="button" aria-expanded="false" aria-controls="transferOptions">
+            <svg class="add-options-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+            <span>Transfer options</span>
+          </button>
+          <div class="transfer-options" id="transferOptions" hidden>
+            <div class="add-options-stack">
+              <div class="field">
+                <label for="destInput">Subfolder (optional)</label>
+                <input id="destInput" type="text" placeholder="e.g. Sci-Fi" />
+              </div>
+              <div class="field">
+                <label for="cookieInput">Cookie header (optional)</label>
+                <input id="cookieInput" type="text" placeholder="session=..." />
+              </div>
+              <label class="confirm-check upload-move-check deep-clean-check">
+                <input id="urlDeepCleanCheck" type="checkbox" />
+                <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="add-pane" id="addPaneLocal" hidden>
+        <div class="add-pane-fields add-pane-drop-layout">
+          <button class="upload-dropzone add-dropzone" id="pickLocalFilesBtn" type="button">
+            <span class="upload-dropzone-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+            </span>
+            <span class="upload-dropzone-text">
+              <strong>Choose local movie files</strong>
+              <span>Play from their current location. Files stay on this computer and are never uploaded.</span>
+            </span>
+          </button>
+        </div>
+        <div class="add-local-folder-row">
+          <button class="btn add-local-folder-btn" id="pickLocalFolderBtn" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+            <span>Add Folder</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="add-pane" id="addPaneUpload" hidden>
+        <div class="add-pane-fields add-pane-drop-layout">
+          <button class="upload-dropzone add-dropzone" id="pickUploadFilesBtn" type="button">
+            <span class="upload-dropzone-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            </span>
+            <span class="upload-dropzone-text">
+              <strong>Choose local movie files</strong>
+              <span>or drag &amp; drop video files anywhere onto the window</span>
+            </span>
+          </button>
+          <div class="upload-queue" id="uploadFileQueue" hidden></div>
+        </div>
+        <div class="add-options-section">
+          <button class="add-options-toggle" id="uploadOptionsToggle" type="button" aria-expanded="false" aria-controls="uploadOptions">
+            <svg class="add-options-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+            <span>Transfer options</span>
+          </button>
+          <div class="upload-options-grid add-options-stack" id="uploadOptions" hidden>
+            <div class="field">
+              <label for="uploadDestInput">Subfolder (optional)</label>
+              <input id="uploadDestInput" type="text" placeholder="e.g. Sci-Fi" />
+            </div>
+            <label class="confirm-check upload-move-check">
+              <input id="uploadMoveCheck" type="checkbox" />
+              <span>Delete local file after verified upload (<code>rclone move</code>)</span>
+            </label>
+            <label class="confirm-check upload-move-check deep-clean-check">
+              <input id="uploadDeepCleanCheck" type="checkbox" />
+              <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="add-pane" id="addPaneCloud" hidden>
+        <div class="add-pane-fields">
+          <div class="field">
+            <label id="cloudImportRemoteLabel" for="cloudImportRemoteTrigger">Source cloud remote</label>
+            <div class="custom-select custom-select-compact" id="cloudImportRemoteDropdown" data-select-for="cloudImportRemote">
+              <select id="cloudImportRemote" class="sr-only" tabindex="-1" aria-hidden="true"></select>
+              <button class="custom-select-trigger" id="cloudImportRemoteTrigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="cloudImportRemoteMenu" aria-labelledby="cloudImportRemoteLabel cloudImportRemoteTriggerText">
+                <span class="custom-select-trigger-main">
+                  <span class="custom-select-icon" aria-hidden="true">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a5 5 0 1 1 .8-9.94A7 7 0 0 1 21 11a3.5 3.5 0 0 1-1.5 7Z"/></svg>
+                  </span>
+                  <span class="custom-select-label" id="cloudImportRemoteTriggerText">Loading remotes…</span>
+                </span>
+                <svg class="custom-select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <div class="custom-select-menu" id="cloudImportRemoteMenu" role="listbox" aria-labelledby="cloudImportRemoteLabel" hidden></div>
+            </div>
+          </div>
+          <div class="field">
+            <label for="cloudImportSubpath">Source folder (optional)</label>
+            <div class="add-cloud-scan-row">
+              <input id="cloudImportSubpath" type="text" placeholder="e.g. Movies (blank for entire remote)" autocomplete="off" />
+              <button class="btn add-scan-btn" id="scanCloudRemoteBtn" type="button">Scan</button>
+            </div>
+            <p class="add-source-hint">Scan a remote to pick unencrypted video files.</p>
+          </div>
+          <div class="upload-queue" id="cloudImportList" hidden></div>
+        </div>
+        <div class="add-options-section">
+          <button class="add-options-toggle" id="cloudImportOptionsToggle" type="button" aria-expanded="false" aria-controls="cloudImportOptions">
+            <svg class="add-options-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+            <span>Transfer options</span>
+          </button>
+          <div class="upload-options-grid add-options-stack" id="cloudImportOptions" hidden>
+            <div class="field">
+              <label for="cloudImportDestInput">Destination subfolder in encrypted remote (optional)</label>
+              <input id="cloudImportDestInput" type="text" placeholder="e.g. Sci-Fi" />
+            </div>
+            <label class="confirm-check upload-move-check">
+              <input id="cloudImportRemoveCheck" type="checkbox" />
+              <span>Remove unencrypted original from source remote after verified encryption</span>
+            </label>
+            <label class="confirm-check upload-move-check deep-clean-check">
+              <input id="cloudImportDeepCleanCheck" type="checkbox" />
+              <span>Deep clean (clean the container at full speed, then re-encode in the background — maximum safety, may drop Dolby Vision / Atmos)</span>
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+    <footer class="add-movie-foot">
+      <button class="btn" id="cancelAddBtn" type="button">Cancel</button>
+      <button class="btn btn-primary" id="startCopyBtn" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
+        <span>Stream to Cloud</span>
+      </button>
+      <button class="btn btn-primary" id="startUploadBtn" type="button" disabled hidden>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
+        <span id="startUploadBtnLabel">Encrypt &amp; Upload</span>
+      </button>
+      <button class="btn btn-primary" id="startCloudImportBtn" type="button" disabled hidden>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg>
+        <span id="startCloudImportBtnLabel">Encrypt &amp; Import</span>
+      </button>
+    </footer>
+  </dialog>
+
+<div class="drop-overlay" id="dropOverlay" aria-hidden="true">
+  <div class="drop-overlay-card">
+    <div class="drop-overlay-icon" aria-hidden="true">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+    </div>
+    <strong id="dropHeading">Drop movies to add to your local library</strong>
+    <span id="dropHint">Files stay on this computer. No cloud upload.</span>
+  </div>
+</div>
 
 <div class="toast" id="toast" role="status" aria-live="polite">
   <span class="toast-dot"></span>

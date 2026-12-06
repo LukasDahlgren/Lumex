@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import bundles from './mac-helper-bundle.cjs';
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export function buildMacPlayer() {
@@ -11,14 +12,23 @@ export function buildMacPlayer() {
   // Remove the retired Lua adapter left by earlier source builds.
   rmSync(path.join(appRoot, 'assets/host-controls.lua'), { force: true });
   const output = path.join(appRoot, 'assets/mac-native');
-  const libraries = path.join(output, 'lib');
+  const playerApp = path.join(output, 'Lumex Player.app');
+  const contents = path.join(playerApp, 'Contents');
+  const libraries = path.join(contents, 'Frameworks');
   rmSync(output, { recursive: true, force: true });
+  const png = readFileSync(path.join(appRoot, 'build/icons/icon-mac.png'));
+  // ic09 stores a 512 × 512 PNG in an ICNS container.
+  const header = Buffer.from('icns\0\0\0\0ic09\0\0\0\0');
+  header.writeUInt32BE(png.length + 16, 4);
+  header.writeUInt32BE(png.length + 8, 12);
+  bundles.createMacHelperBundle(contents, 'Lumex Player', 'com.lukasdahlgren.lumex.player',
+    Buffer.concat([header, png]), 'LSUIElement');
   mkdirSync(libraries, { recursive: true });
-  const binary = path.join(output, 'LumexPlayerHelper');
+  const binary = path.join(contents, 'MacOS', 'Lumex Player');
   const run = (command, args) => execFileSync(command, args, { stdio: 'pipe', encoding: 'utf8' });
   run('xcrun', ['clang', '-fobjc-arc', '-fblocks',
     '-Wall', '-Wextra', '-Wno-unused-parameter', '-framework', 'Cocoa', '-framework', 'QuartzCore',
-    `-I${prefix}/include`, `-L${prefix}/lib`, '-lmpv',
+    '-Wl,-headerpad_max_install_names', `-I${prefix}/include`, `-L${prefix}/lib`, '-lmpv',
     path.join(appRoot, 'native/mac/main.m'), '-o', binary]);
   // Bundle the complete non-system dependency graph, so normal app launches do
   // not depend on Homebrew paths or an installed mpv executable.
@@ -61,20 +71,20 @@ export function buildMacPlayer() {
   for (const dependency of dependencies(binary)) {
     if (dependency.startsWith('/System/') || dependency.startsWith('/usr/lib/')) continue;
     bundle(dependency);
-    run('/usr/bin/install_name_tool', ['-change', dependency, `@executable_path/lib/${path.basename(dependency)}`, binary]);
+    run('/usr/bin/install_name_tool', ['-change', dependency, `@executable_path/../Frameworks/${path.basename(dependency)}`, binary]);
   }
   const moltenVk = path.join(prefix, 'lib/libMoltenVK.dylib');
   if (!existsSync(moltenVk)) throw new Error('libMoltenVK.dylib is missing; install molten-vk or set MPV_PREFIX.');
   bundle(moltenVk);
-  writeFileSync(path.join(output, 'MoltenVK_icd.json'), JSON.stringify({
+  writeFileSync(path.join(contents, 'Resources', 'MoltenVK_icd.json'), JSON.stringify({
     file_format_version: '1.0.0',
     ICD: {
-      library_path: './lib/libMoltenVK.dylib',
+      library_path: '../Frameworks/libMoltenVK.dylib',
       api_version: '1.2.0',
       is_portability_driver: true,
     },
   }, null, 2) + '\n');
-  run('/usr/bin/codesign', ['--force', '--sign', '-', binary]);
-  console.log(`[native-player] Built ${process.arch} LumexPlayerHelper with ${seen.size} bundled libraries.`);
+  run('/usr/bin/codesign', ['--force', '--sign', '-', playerApp]);
+  console.log(`[native-player] Built ${process.arch} Lumex Player with ${seen.size} bundled libraries.`);
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) buildMacPlayer();

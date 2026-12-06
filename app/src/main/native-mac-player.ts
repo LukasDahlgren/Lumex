@@ -301,7 +301,11 @@ export function nativeMacAssets(): string {
 }
 
 export function nativeMacPlayerPath(): string {
-  return path.join(nativeMacAssets(), "mac-native", "LumexPlayerHelper");
+  const root = path.resolve(__dirname, "../..");
+  const helpers = path.basename(root) === "app.asar"
+    ? path.resolve(root, "../../Helpers")
+    : path.join(root, "assets", "mac-native");
+  return path.join(helpers, "Lumex Player.app", "Contents", "MacOS", "Lumex Player");
 }
 
 let activeSession: NativePlayerSession | null = null;
@@ -338,7 +342,7 @@ export class NativePlayerSession extends EventEmitter {
   readonly sandboxScope: SandboxScope;
 
   private readonly socketPath: string;
-  private readonly initialLoad: { url: string; title: string; start: number };
+  private readonly initialLoad: { url: string; title: string; start: number; audioLanguage: string };
   private readonly prewarmOnly: boolean;
   private readonly sandboxTempDir: string;
   private readonly server: net.Server;
@@ -365,10 +369,10 @@ export class NativePlayerSession extends EventEmitter {
   private lastSave = 0;
   private observer: NativeObserveCallbacks | null = null;
 
-  constructor(socketPath: string, url: string, title: string, start: number, options?: { prewarm?: boolean }) {
+  constructor(socketPath: string, url: string, title: string, start: number, options?: { prewarm?: boolean; audioLanguage?: string }) {
     super();
     this.socketPath = socketPath;
-    this.initialLoad = { url, title, start };
+    this.initialLoad = { url, title, start, audioLanguage: options?.audioLanguage ?? "en" };
     this.prewarmOnly = Boolean(options?.prewarm);
     this.sandboxTempDir = createSandboxTempDir("lumex-player-home-");
 
@@ -386,6 +390,7 @@ export class NativePlayerSession extends EventEmitter {
 
     const assetsDir = nativeMacAssets();
     const helperBin = nativeMacPlayerPath();
+    const helperContents = path.dirname(path.dirname(helperBin));
     const snapshotPath = process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT || "";
     const cacheDir = path.join(os.homedir(), "Library", "Caches", "Lumex", "player-cache");
     const shaderCacheDir = path.join(cacheDir, "shaders");
@@ -396,7 +401,7 @@ export class NativePlayerSession extends EventEmitter {
       socketDir,
       tempDir: this.sandboxTempDir,
       cacheDir: canonCacheDir,
-      readOnlyDirs: [assetsDir],
+      readOnlyDirs: [assetsDir, helperContents],
       localFilePath,
       allowLoopbackTcp: isLoopback,
       loopbackPort,
@@ -418,7 +423,7 @@ export class NativePlayerSession extends EventEmitter {
       tmpDir: this.sandboxTempDir,
     });
 
-    const icdPath = canonicalizePath(path.join(assetsDir, "mac-native", "MoltenVK_icd.json"));
+    const icdPath = canonicalizePath(path.join(helperContents, "Resources", "MoltenVK_icd.json"));
     env.VK_DRIVER_FILES = icdPath;
     env.VK_ICD_FILENAMES = icdPath;
     env.XDG_CACHE_HOME = canonCacheDir;
@@ -501,7 +506,7 @@ export class NativePlayerSession extends EventEmitter {
     if (this.cleanedUp) return Promise.reject(new Error("Native player session closed"));
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        reject(new Error("LumexPlayerHelper did not become ready"));
+        reject(new Error("Lumex Player did not become ready"));
       }, timeoutMs);
       timer.unref();
       this.readyResolvers.push(() => {
@@ -743,14 +748,14 @@ export class NativePlayerSession extends EventEmitter {
     return this.sendRpcDirect(method, params, timeoutMs, signal);
   }
 
-  async load(url: string, title: string, start: number, signal?: AbortSignal): Promise<void> {
+  async load(url: string, title: string, start: number, signal?: AbortSignal, audioLanguage = "en"): Promise<void> {
     this.openingFocusPending = true;
     this.loaded = false;
     this.ended = false;
     this.finished = false;
     this.position = null;
     this.duration = null;
-    await this.callRpc("load", { url, title, start }, 5000, signal);
+    await this.callRpc("load", { url, title, start, audioLanguage }, 5000, signal);
   }
 
   async play(signal?: AbortSignal): Promise<void> {

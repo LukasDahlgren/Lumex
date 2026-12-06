@@ -1439,6 +1439,12 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         NSString *startStr = [NSString stringWithFormat:@"%g", start];
         mpv_set_property_string(self.mpv, "options/start", startStr.UTF8String);
         mpv_set_property_string(self.mpv, "options/force-media-title", title.UTF8String);
+        NSString *audioLanguage = [params[@"audioLanguage"] isKindOfClass:NSString.class] ? params[@"audioLanguage"] : nil;
+        if (!audioLanguage || [audioLanguage rangeOfString:@"^[a-z]{2,3}$" options:NSRegularExpressionSearch].location == NSNotFound) {
+            audioLanguage = @"en";
+        }
+        mpv_set_property_string(self.mpv, "options/alang", audioLanguage.UTF8String);
+        mpv_set_property_string(self.mpv, "options/aid", "auto");
         // Pause before loading so no audio/video can escape the startup gate.
         int flag = 1;
         mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);

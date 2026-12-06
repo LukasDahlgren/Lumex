@@ -2,7 +2,7 @@
 
 Cross-device sync is **completely optional and not needed to stream movies**—either locally or from encrypted cloud storage. On a single computer, Lumex streams directly from local disk or `rclone` and keeps your library cache, watch history, resume positions, virtual folders, custom titles/posters, and preferences locally as JSON files in its data folder.
 
-Only set this up if you want to share that library metadata across multiple computers. You can run the included [`server/`](../server/) service (Python + PostgreSQL, packaged as a standard Dockerfile) anywhere you like—on a home server/NAS, VPS, Fly.io, Render, Coolify, or Railway. Each device still streams and decrypts video directly from your cloud storage provider through its own `rclone` setup.
+Only set this up if you want to share that library metadata across multiple computers. You can run the included [`server/`](../../server/) service (Python + PostgreSQL, packaged as a standard Dockerfile) anywhere you like—on a home server/NAS, VPS, Fly.io, Render, Coolify, or Railway. Each device still streams and decrypts video directly from your cloud storage provider through its own `rclone` setup.
 
 **Privacy boundary:** Local-only movies, `rclone` encryption keys, credentials, DLNA device approvals, window placement, and transfer jobs never leave your device. The synced library metadata and playback error diagnostics listed above are transmitted over HTTPS with a bearer token and stored in your PostgreSQL database—they are not client-side encrypted.
 
@@ -47,11 +47,11 @@ $endpoint = $sync.url.TrimEnd('/') + '/api/diagnostics/playback?limit=20'
 
 ## Deploy a sync server
 
-The sync server in [`server/`](../server/) has no vendor lock-in. It only needs a PostgreSQL database (`DATABASE_URL`), a random bearer token (`LUMEX_SYNC_TOKEN`), and HTTPS in front of port `8080` (or `PORT`).
+The sync server in [`server/`](../../server/) has no vendor lock-in. It only needs a PostgreSQL database (`DATABASE_URL`), a random bearer token (`LUMEX_SYNC_TOKEN`), and HTTPS in front of port `8080` (or `PORT`).
 
 ### Option A: Self-host with Docker (NAS, VPS, or any Docker host)
 
-Build and run [`server/Dockerfile`](../server/Dockerfile) next to any PostgreSQL instance, and terminate HTTPS with Caddy, Nginx, Tailscale, or a reverse proxy:
+Build and run [`server/Dockerfile`](../../server/Dockerfile) next to any PostgreSQL instance, and terminate HTTPS with Caddy, Nginx, Tailscale, or a reverse proxy:
 
 ```bash
 docker build -t lumex-sync ./server

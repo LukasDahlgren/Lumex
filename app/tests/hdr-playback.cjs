@@ -144,6 +144,7 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     },
     "./media": {
       buildLibraryFilePayload: () => ({ file }),
+      getMovieAudioLanguage: async () => "fr",
       resolveDisplay: (moviePath, name) => {
         assert.equal(moviePath, item.Path);
         assert.equal(name, item.Name);
@@ -153,8 +154,9 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     "./hdr": { prepareHdrPlayback: async (name, meta) => {
       events.push("hdr"); assert.equal(name, item.Name); assert.equal(meta.hdr, "HDR10"); return allowPlayback;
     } },
-    "./player": { prestartWindowsPlayer: () => events.push("prestart"), discardPrestartedPlayer: () => events.push("discard"), launchPlayer: async (_url, _path, title, onLoaded, start) => {
+    "./player": { prestartWindowsPlayer: () => events.push("prestart"), discardPrestartedPlayer: () => events.push("discard"), launchPlayer: async (_url, _path, title, onLoaded, start, audioLanguage) => {
       assert.equal(title, "Film");
+      assert.equal(audioLanguage, "fr");
       onPlayerLoaded = onLoaded;
       startPosition = start;
       events.push("player");

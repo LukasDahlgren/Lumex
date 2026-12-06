@@ -305,7 +305,7 @@ test("transfer cleans the container inline, marks Cleaned, then a queued Deep Cl
   const world = createWorld(t);
   const { jobs, cloud, log, finished } = world;
   // A transfer asked for Deep Clean: the inline step must be the fast container clean only.
-  const jobId = jobs.enqueueCopyUrlJob({ url: "https://downloads.example/Movie.mp4", filename: "Movie.mp4", deepClean: true, remux: true });
+  const jobId = jobs.enqueueCopyUrlJob({ url: "https://downloads.example/Movie.mp4", filename: "Movie.mp4", deepClean: true });
   await finished(jobId);
   assert.equal((await jobs.getMergedJobs())[jobId].status, "done");
   assert.equal(log.remux[0].deepClean, false, "downloads never deep clean inline");
@@ -327,7 +327,7 @@ test("transfer cleans the container inline, marks Cleaned, then a queued Deep Cl
 test("a failed container clean uploads nothing and queues no Deep Clean", async (t) => {
   const world = createWorld(t);
   world.behaviors.clean.push(async () => { throw new Error("Sandboxed FFmpeg could not remux this video."); });
-  const jobId = world.jobs.enqueueCopyUrlJob({ url: "https://downloads.example/Bad.mp4", filename: "Bad.mp4", deepClean: true, remux: true });
+  const jobId = world.jobs.enqueueCopyUrlJob({ url: "https://downloads.example/Bad.mp4", filename: "Bad.mp4", deepClean: true });
   await world.finished(jobId);
   assert.equal((await world.jobs.getMergedJobs())[jobId].status, "error");
   assert.deepEqual([...world.cloud.keys()], [], "nothing raw reaches the cloud");

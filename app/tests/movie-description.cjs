@@ -13,7 +13,7 @@ let cacheFile = 0;
 config.getDescriptionCachePath = () => path.join(root, `description-${cacheFile}.json`);
 test.beforeEach(() => { cacheFile++; });
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
-const { getMovieDescription, searchPosters } = require("../dist/main/media");
+const { getMovieAudioLanguage, getMovieDescription, searchPosters } = require("../dist/main/media");
 
 const sith = {
   id: 1895,
@@ -171,7 +171,7 @@ test("a fetched description is written to the on-disk cache", async (t) => {
       { iso_3166_1: "US", release_dates: [{ type: 3, certification: "R" }] },
       { iso_3166_1: "SE", release_dates: [{ type: 4, certification: "15" }, { type: 3, certification: "11" }] },
     ] },
-    imdb_id: "tt1234567", original_language: "en",
+    imdb_id: "tt1234567", original_language: "fr",
     production_companies: [{ name: "Fixture Studio" }],
   };
   const requests = mockProviders(t, { movies: [film2], details, images: { backdrops: [backdrop("x", null, 5)] } });
@@ -186,8 +186,15 @@ test("a fetched description is written to the on-disk cache", async (t) => {
     directors: ["Director Name"], writers: ["Writer Name"],
     roles: [{ name: "Cast Name", character: "Character" }],
     releaseDate: film2.release_date, swedishCertification: "11",
-    studios: ["Fixture Studio"], originalLanguage: "en",
+    studios: ["Fixture Studio"], originalLanguage: "fr",
   });
+  assert.equal(await getMovieAudioLanguage("Second Backdrop Film", "2011"), "fr");
+  assert.equal(requests.length, 2, "audio preference uses the existing description cache");
+});
+
+test("audio defaults to English when the movie has no original language metadata", async (t) => {
+  mockProviders(t);
+  assert.equal(await getMovieAudioLanguage("Unknown audio language", ""), "en");
 });
 
 test("a shared Railway description skips TMDB, and a malformed one is ignored", async (t) => {

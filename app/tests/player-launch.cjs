@@ -118,8 +118,26 @@ test("starts no player until playback is requested", async (t) => {
   assert.equal(f.processes.length, 1);
   assert.ok(f.processes[0].args.includes("http://fixture/movie"));
   assert.ok(f.processes[0].args.includes("--start=42"));
+  assert.ok(f.processes[0].args.includes("--alang=en"));
   await f.ready(f.processes[0]);
   assert.equal(f.processes.length, 1, "no spare player is started");
+});
+
+test("reused player applies the next movie's audio language before loading", async (t) => {
+  const f = fixture(t);
+  const french = "http://127.0.0.1:41234/stream/token/french.mkv";
+  const english = "http://127.0.0.1:41234/stream/token/english.mkv";
+  assert.equal((await f.player.launchPlayer(french, "french", "French", undefined, 0, "fr")).ok, true);
+  const proc = f.processes[0];
+  assert.ok(proc.args.includes("--alang=fr"));
+  await f.ready(proc);
+  assert.equal((await f.player.launchPlayer(english, "english", "English")).ok, true);
+  assert.equal(f.processes.length, 1);
+  const load = proc.commands.findIndex((command) => command[0] === "loadfile" && command[1] === english);
+  assert.deepEqual(proc.commands.slice(load - 2, load), [
+    ["set_property", "options/alang", "en"],
+    ["set_property", "options/aid", "auto"],
+  ]);
 });
 
 test("reports player spawn failure", async (t) => {

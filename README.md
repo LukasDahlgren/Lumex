@@ -6,7 +6,7 @@
 
 A strictly personal media library—no accounts, no remote sharing, and zero local storage required. Stream your own videos and movies directly from any `rclone`-encrypted cloud storage (Hetzner Storage Box/SFTP, Cloudflare R2, Backblaze B2, Dropbox, OneDrive, pCloud, Google Drive, S3, WebDAV, and more)—or play local files—with `mpv`. Files, filenames, and folder names are encrypted with your own keys before upload, decrypted locally on the fly, and handled inside OS-level sandboxes so untrusted media stays isolated.
 
-[Build Lumex](#build-and-run) · [Adding & uploading videos](#adding-and-uploading-videos) · [Privacy & safe streaming](#privacy-and-safe-streaming) · [Set up cloud storage](docs/rclone-setup.md) · [Sync across devices](docs/cloud-sync.md)
+[Build Lumex](#build-and-run) · [Adding & uploading videos](#adding-and-uploading-videos) · [Privacy & safe streaming](#privacy-and-safe-streaming) · [Set up cloud storage](docs/setup/rclone-setup.md) · [Sync across devices](docs/setup/cloud-sync.md)
 
 > **Intended use:** Lumex is a personal media library and player for video files you own or are legally authorized to store and stream—such as home videos, personal recordings, DRM-free purchases, and public-domain or open-license films. Do not use Lumex to download, store, or stream copyrighted material without permission, and always follow applicable copyright laws and your cloud provider’s terms of service.
 
@@ -17,7 +17,7 @@ A strictly personal media library—no accounts, no remote sharing, and zero loc
 - **OS-level media sandboxing**: `mpv`/`libmpv`, `ffprobe`, and `ffmpeg` run isolated from your files, credentials, and network using macOS Seatbelt (`sandbox-exec`) and Windows AppContainer + Job Objects.
 - **Optional container cleaning**: Cloud transfers preserve the original file by default after HTTPS/DNS and 4 KiB container-header checks. Enable **Clean container** in transfer Options to losslessly remux inside the sandbox into clean `.mkv` files—preserving 4K, HDR, Dolby Vision, and lossless audio while stripping attachments, embedded fonts, data streams, and untrusted metadata before bytes reach cloud storage. Existing cloud videos can be cleaned on demand from the UI.
 - **Hardened TV Sharing (DLNA)**: Local TV streaming runs behind a default-deny LAN approval proxy with scoped sharing (`cleaned-only`, single movie, or all), idle auto-stop, network-change kill-switch, and media header gating.
-- **Clear trust boundaries**: No sync server is needed to play local files or stream encrypted cloud videos—everything stays local as JSON files by default. If you opt into [cross-device sync](docs/cloud-sync.md) to share watch history and organization across multiple computers, your own self-hosted sync server (Docker/PostgreSQL on your own machine, VPS, or any PaaS) stores library metadata (paths, watch history, custom titles, diagnostics) over HTTPS with a bearer token—it is not client-side encrypted, and it never sees your video files or `rclone` keys.
+- **Clear trust boundaries**: No sync server is needed to play local files or stream encrypted cloud videos—everything stays local as JSON files by default. If you opt into [cross-device sync](docs/setup/cloud-sync.md) to share watch history and organization across multiple computers, your own self-hosted sync server (Docker/PostgreSQL on your own machine, VPS, or any PaaS) stores library metadata (paths, watch history, custom titles, diagnostics) over HTTPS with a bearer token—it is not client-side encrypted, and it never sees your video files or `rclone` keys.
 
 See [Media safety & sandboxing](docs/media-safety.md) for the full threat model and implementation details.
 
@@ -55,7 +55,7 @@ Once Lumex opens, choose **Add → Keep Local** to add a video or folder. FFmpeg
 
 ## Connect encrypted cloud storage
 
-Install `rclone` and configure an encrypted `crypt` remote named `movies-crypt:` wrapping any `rclone`-supported storage backend (such as Hetzner Storage Box/SFTP, Cloudflare R2, Backblaze B2, Dropbox, OneDrive, pCloud, Google Drive, or S3), then choose **Library → Sync Library from Cloud** to load or refresh your library. Lumex streams the original video directly through local decryption without requiring a full local download or cloud transcoding. [Cloud storage setup](docs/rclone-setup.md).
+Configure an encrypted `crypt` remote named `movies-crypt:` wrapping any `rclone`-supported storage backend (such as Hetzner Storage Box/SFTP, Cloudflare R2, Backblaze B2, Dropbox, OneDrive, pCloud, Google Drive, or S3), then choose **Library → Sync Library from Cloud** to load or refresh your library. The Apple Silicon package includes the rclone worker as **Lumex Drive**. The setup guide covers installing the terminal tool and configuring the remote. Lumex streams the original video directly through local decryption without requiring a full local download or cloud transcoding. [Cloud storage setup](docs/setup/rclone-setup.md).
 
 ## Adding and uploading videos
 
@@ -80,11 +80,13 @@ Click **Add** (or press `N`) to choose how a video enters your library. All clou
 - Browse posters, filter by format, resume playback where you left off, and track watched titles.
 - Upload local files or direct HTTPS links in the background—encrypted by default, with optional container cleaning and Deep Clean.
 - Share videos to a smart TV over a hardened, approval-gated DLNA proxy on your local network.
-- Optionally sync your cloud library index, watch history, playback position, and virtual folders across computers using a self-hosted sync server (not required for streaming—single-device playback works without any server). [Cross-device sync](docs/cloud-sync.md).
+- Optionally sync your cloud library index, watch history, playback position, and virtual folders across computers using a self-hosted sync server (not required for streaming—single-device playback works without any server). [Cross-device sync](docs/setup/cloud-sync.md).
 
 ## More guides
 
-- [Cloud storage setup](docs/rclone-setup.md) for configuring `rclone crypt` with any cloud provider.
+Browse the [documentation index](docs/README.md) for setup guides and development notes.
+
+- [Cloud storage setup](docs/setup/rclone-setup.md) for configuring `rclone crypt` with any cloud provider.
 - [Media safety & sandboxing](docs/media-safety.md) for isolation, ingest sanitization, and DLNA protections.
-- [rclone cheat sheet](docs/rclone-cheatsheet.md) for direct `rclone` commands.
-- [Development and releases](docs/development.md) for source builds, tests, and packaging.
+- [rclone cheat sheet](docs/setup/rclone-cheatsheet.md) for direct `rclone` commands.
+- [Development and releases](docs/development/development.md) for source builds, tests, and packaging.

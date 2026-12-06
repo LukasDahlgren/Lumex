@@ -3,7 +3,6 @@ import path from "node:path";
 import { getDataDir } from "./config";
 
 export interface MoviePlaybackSettings {
-  audioTrack?: string;
   subtitleTrack?: string;
   subScale?: number;
   subBrightness?: number;
@@ -12,8 +11,8 @@ export function validMovieSettings(raw: unknown): MoviePlaybackSettings {
   const out: MoviePlaybackSettings = {};
   if (!raw || typeof raw !== "object") return out;
   const value = raw as Record<string, unknown>;
-  for (const key of ["audioTrack", "subtitleTrack"] as const) {
-    if (typeof value[key] === "string" && /^(no|auto|[0-9]{1,6})$/.test(value[key])) out[key] = value[key];
+  if (typeof value.subtitleTrack === "string" && /^(no|auto|[0-9]{1,6})$/.test(value.subtitleTrack)) {
+    out.subtitleTrack = value.subtitleTrack;
   }
   for (const [key, min, max] of [["subScale", 0.25, 4], ["subBrightness", 10, 500]] as const) {
     const n = value[key];

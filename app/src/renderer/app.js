@@ -60,6 +60,7 @@ let driveSpace = null;
 let totalBytes = 0;
 let activeFilter = "all";
 let moviePage = null;
+const lastOpeningBackdropByPath = new Map();
 let selectedIdx = -1;
 let expandedPath = null;
 let pendingUrl = "";
@@ -75,6 +76,8 @@ let cloudRefreshTimer = null;
 let movieFolders = {};
 let activeFolder = null;
 let sidebarMoreExpanded = false;
+let libraryExpanded = true;
+let foldersExpanded = true;
 let folderEditorMode = "create";
 let folderEditorId = null;
 let folderPickerTarget = null;
@@ -419,20 +422,29 @@ function renderFolders(now) {
     { id: "unwatched", label: "Unwatched", icon: ICONS.eye, count: unwatchedCount },
   ].filter((item) => item.id === "favorites" || item.count > 0 || (item.id === "recent" && !activeFolder && activeFilter === item.id));
 
+  if (!activeFolder && libraryItems.some((item) => activeFilter === item.id)) libraryExpanded = true;
   const libraryHtml = libraryItems.length > 0 ? `
     <div class="sidebar-section">
-      <div class="sidebar-section-head"><span>Library</span></div>
-      ${libraryItems.map((item) => {
-        const active = !activeFolder && activeFilter === item.id;
-        return `<button class="sidebar-item ${active ? "active" : ""}" type="button" data-sidebar-filter="${item.id}" aria-pressed="${active}"${item.title ? ` title="${escapeHtml(item.title)}"` : ""}>
-          ${item.icon}
-          <span class="sidebar-item-label">${item.label}</span>
-          <span class="chip-count">${item.count}</span>
-        </button>`;
-      }).join("")}
+      <div class="sidebar-section-head">
+        <button class="sidebar-section-toggle" type="button" data-toggle-library aria-expanded="${libraryExpanded}" aria-label="Toggle Library">
+          <svg class="sidebar-section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+          <span>Library</span>
+        </button>
+      </div>
+      <div class="sidebar-section-items"${libraryExpanded ? "" : " hidden"}>
+        ${libraryItems.map((item) => {
+          const active = !activeFolder && activeFilter === item.id;
+          return `<button class="sidebar-item ${active ? "active" : ""}" type="button" data-sidebar-filter="${item.id}" aria-pressed="${active}"${item.title ? ` title="${escapeHtml(item.title)}"` : ""}>
+            ${item.icon}
+            <span class="sidebar-item-label">${item.label}</span>
+            <span class="chip-count">${item.count}</span>
+          </button>`;
+        }).join("")}
+      </div>
     </div>
   ` : "";
 
+  if (activeFolder) foldersExpanded = true;
   const folders = sortedFolders();
   const folderRowsHtml = folders.map(([id, folder]) => {
     const active = activeFolder === id;
@@ -447,12 +459,17 @@ function renderFolders(now) {
   const foldersHtml = `
     <div class="sidebar-section">
       <div class="sidebar-section-head">
-        <span>Folders</span>
+        <button class="sidebar-section-toggle" type="button" data-toggle-folders aria-expanded="${foldersExpanded}" aria-label="Toggle Folders">
+          <svg class="sidebar-section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+          <span>Folders</span>
+        </button>
         <button class="sidebar-add-btn" type="button" data-new-folder title="New folder" aria-label="New folder">
           ${ICONS.plus}
         </button>
       </div>
-      ${folderRowsHtml || `<div class="sidebar-empty">No folders yet</div>`}
+      <div class="sidebar-section-items"${foldersExpanded ? "" : " hidden"}>
+        ${folderRowsHtml || `<div class="sidebar-empty">No folders yet</div>`}
+      </div>
     </div>
   `;
 
@@ -582,6 +599,20 @@ $("sidebarMoreItems").addEventListener("click", (event) => {
 $("folderNav").addEventListener("click", (event) => {
   const button = event.target.closest("button");
   if (!button) return;
+  if (button.hasAttribute("data-toggle-library")) {
+    libraryExpanded = !libraryExpanded;
+    button.setAttribute("aria-expanded", String(libraryExpanded));
+    const items = button.closest(".sidebar-section")?.querySelector(".sidebar-section-items");
+    if (items) items.hidden = !libraryExpanded;
+    return;
+  }
+  if (button.hasAttribute("data-toggle-folders")) {
+    foldersExpanded = !foldersExpanded;
+    button.setAttribute("aria-expanded", String(foldersExpanded));
+    const items = button.closest(".sidebar-section")?.querySelector(".sidebar-section-items");
+    if (items) items.hidden = !foldersExpanded;
+    return;
+  }
   if (button.hasAttribute("data-new-folder")) return openFolderEditor();
   closeMoviePage(false);
   setSidebarOpen(false);
@@ -747,7 +778,7 @@ function getFilteredMovies(now) {
       ? [m.meta.resolution, m.meta.hdr, getMetaVideoCodec(m.meta), getMetaAudio(m.meta)].filter(Boolean).join(" ").toLowerCase()
       : "";
     const folderNames = Object.values(movieFolders).filter((folder) => folder.paths.includes(m.path)).map((folder) => folder.name).join(" ");
-    const hay = `${m.originalTitle || ""} ${title} ${year || ""} ${m.path} ${metaText} ${isImax(m) ? "IMAX" : ""} ${folderNames}`.toLowerCase();
+    const hay = `${m.originalTitle || ""} ${title} ${year || ""} ${m.path} ${metaText} ${isImax(m) ? "IMAX" : ""} ${folderNames} ${m.searchText || ""}`.toLowerCase();
     return q.split(/\s+/).every((tok) => hay.includes(tok));
   });
 
@@ -1048,11 +1079,11 @@ function openMoviePage(movie) {
     synopsisExpanded: false,
     markup: "",
     backdropIndex: 0,
-    backdropCount: 0,
+    backdrops: [],
     backdropPaused: false,
     backdropTimer: 0,
-    failedBackdrops: new Set(),
   };
+  $("moviePage").classList.add("slide-in");
   $("moviePage").hidden = false;
   $("moviePageBack").disabled = false;
   $("railBackBtn").hidden = false;
@@ -1178,10 +1209,43 @@ function renderMoviePage() {
     page.metadataKey = metadataKey;
     page.description = null;
     page.imdbRating = null;
-    lumex.getMovieDescription?.(title, year, poster).then((description) => {
+    page.backdrops = [];
+    page.backdropIndex = 0;
+    const descriptionRequest = lumex.getMovieDescription?.(title, year, poster);
+    page.descriptionPending = Boolean(descriptionRequest);
+    descriptionRequest?.catch(() => null).then((description) => {
       if (moviePage !== page || page.metadataKey !== metadataKey) return;
+      page.descriptionPending = false;
       page.description = description;
+      const urls = description?.backdropUrls?.length ? description.backdropUrls : [description?.backdropUrl];
+      const backdrops = [...new Set(urls.map(safeImageUrl).filter(Boolean))];
+      for (let i = backdrops.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [backdrops[i], backdrops[j]] = [backdrops[j], backdrops[i]];
+      }
+      if (backdrops.length > 1 && backdrops[0] === lastOpeningBackdropByPath.get(page.path)) {
+        const j = 1 + Math.floor(Math.random() * (backdrops.length - 1));
+        [backdrops[0], backdrops[j]] = [backdrops[j], backdrops[0]];
+      }
+      page.backdrops = backdrops;
+      if (backdrops.length) lastOpeningBackdropByPath.set(page.path, backdrops[0]);
       const currentMovie = allMovies.find((entry) => entry.path === page.path);
+      if (currentMovie && description) {
+        const nextSearchText = [
+          description.overview,
+          ...(description.genres || []),
+          ...(description.cast || []),
+          description.imdbId,
+          ...(description.details?.directors || []),
+          ...(description.details?.writers || []),
+          ...(description.details?.roles || []).flatMap((r) => [r.name, r.character]),
+          ...(description.details?.studios || []),
+          description.details?.originalLanguage,
+          description.details?.swedishCertification,
+          description.details?.releaseDate,
+        ].filter(Boolean).join(" ").toLowerCase();
+        if (nextSearchText) currentMovie.searchText = nextSearchText;
+      }
       if (currentMovie && description?.originalTitle && currentMovie.originalTitle !== description.originalTitle) {
         currentMovie.originalTitle = description.originalTitle;
         renderMovies();
@@ -1198,11 +1262,8 @@ function renderMoviePage() {
     }).catch(() => {});
   }
   const description = page.description;
-  const backdrops = [...new Set((description?.backdropUrls?.length ? description.backdropUrls : [description?.backdropUrl])
-    .map(safeImageUrl).filter((url) => url && !page.failedBackdrops.has(url)))];
-  page.backdropCount = backdrops.length;
-  page.backdropIndex = Math.min(page.backdropIndex, Math.max(0, backdrops.length - 1));
-  const backdrop = backdrops.length > 0;
+  const backdrops = page.backdrops;
+  const useBackdropLayout = page.descriptionPending || backdrops.length > 0;
   const duration = movie.meta?.duration || description?.runtime;
   const genres = description?.genres.join(" · ");
   const overview = description?.overview.trim() || "";
@@ -1237,7 +1298,7 @@ function renderMoviePage() {
   ];
   const markup = `
     <div class="movie-page-overview">
-    <div class="movie-page-hero${backdrop ? " has-backdrop" : ""}">
+    <div class="movie-page-hero${useBackdropLayout ? " has-backdrop" : ""}">
       ${backdrops.map((url, i) => `<img class="movie-page-backdrop${i === page.backdropIndex ? " is-active" : ""}" src="${escapeHtml(url)}" alt="" referrerpolicy="no-referrer">`).join("")}
       ${backdrops.length > 1 ? `<div class="movie-page-backdrop-nav" role="group" aria-label="Backdrops">
         <button class="movie-page-backdrop-step" type="button" data-page-action="backdrop-prev" aria-label="Previous backdrop">${ICONS.chevronLeft}</button>
@@ -1302,14 +1363,14 @@ const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 /** Rotates on a timer that restarts after every change, so a manual step gets a full interval. */
 function scheduleBackdropRotation(page) {
   clearTimeout(page.backdropTimer);
-  if (moviePage !== page || page.backdropCount < 2 || page.backdropPaused || document.hidden || reducedMotion?.matches) return;
+  if (moviePage !== page || page.backdrops.length < 2 || page.backdropPaused || document.hidden || reducedMotion?.matches) return;
   page.backdropTimer = setTimeout(() => {
     if (moviePage === page) showBackdrop(page, page.backdropIndex + 1);
   }, BACKDROP_INTERVAL_MS);
 }
 
 function showBackdrop(page, index) {
-  const count = page.backdropCount;
+  const count = page.backdrops.length;
   if (count < 2) return false;
   page.backdropIndex = ((index % count) + count) % count;
   const content = $("moviePageContent");
@@ -1427,8 +1488,14 @@ $("moviePageContent").addEventListener("click", (event) => {
 $("moviePageContent").addEventListener("error", (event) => {
   if (event.target.matches(".movie-page-backdrop")) {
     // Drop only the broken image; the hero keeps rotating through the rest.
-    if (!moviePage) return;
-    moviePage.failedBackdrops.add(event.target.getAttribute("src"));
+    const page = moviePage;
+    if (!page) return;
+    const index = page.backdrops.indexOf(event.target.getAttribute("src"));
+    if (index < 0) return;
+    page.backdrops.splice(index, 1);
+    if (index < page.backdropIndex) page.backdropIndex--;
+    page.backdropIndex = Math.min(page.backdropIndex, Math.max(0, page.backdrops.length - 1));
+    if (index === 0 && page.backdrops.length) lastOpeningBackdropByPath.set(page.path, page.backdrops[0]);
     renderMoviePage();
     return;
   }
@@ -1525,6 +1592,8 @@ function runMovieAction(action, movie, btn = null) {
   else if (action === "details") {
     if (moviePage?.path !== movie.path) openMoviePage(movie);
     if (moviePage?.path !== movie.path) return;
+    // Scroll to the heading after removing the entrance transform.
+    $("moviePage").classList.remove("slide-in");
     requestAnimationFrame(() => {
       if (moviePage?.path !== movie.path) return;
       const heading = $("moviePageDetailsTitle");
@@ -1857,32 +1926,183 @@ function renderMovies(opts = {}) {
 let cloudImportFiles = [];
 let cloudImportSelected = new Set();
 let cloudImportRemotesLoaded = false;
+let openCustomSelect = null;
+
+function closeCustomSelect(restoreFocus = false) {
+  if (!openCustomSelect) return;
+  const { trigger, menu } = openCustomSelect;
+  openCustomSelect = null;
+  menu.hidden = true;
+  trigger.setAttribute("aria-expanded", "false");
+  if (restoreFocus && typeof trigger.focus === "function") {
+    trigger.focus({ preventScroll: true });
+  }
+}
+
+function positionCustomSelectMenu(trigger, menu) {
+  if (typeof trigger.getBoundingClientRect !== "function") return;
+  const rect = trigger.getBoundingClientRect();
+  const margin = 8;
+  const gap = 6;
+  const width = Math.min(rect.width, window.innerWidth - margin * 2);
+  const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.width = `${Math.round(width)}px`;
+  const menuHeight = menu.offsetHeight || 220;
+  const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
+  const spaceAbove = rect.top - margin - gap;
+  if (spaceBelow < menuHeight && spaceAbove > spaceBelow) {
+    const top = Math.max(margin, rect.top - gap - Math.min(menuHeight, spaceAbove));
+    menu.style.top = `${Math.round(top)}px`;
+    menu.style.maxHeight = `${Math.max(120, Math.floor(spaceAbove))}px`;
+  } else {
+    menu.style.top = `${Math.round(rect.bottom + gap)}px`;
+    menu.style.maxHeight = `${Math.max(120, Math.min(280, Math.floor(spaceBelow)))}px`;
+  }
+}
+
+function openCustomSelectMenu(trigger, menu, focusMode = "selected") {
+  if (trigger.disabled) return;
+  if (openCustomSelect && openCustomSelect.menu !== menu) {
+    closeCustomSelect(false);
+  }
+  const options = [...menu.querySelectorAll('[role="option"]:not(:disabled)')];
+  if (!options.length) return;
+  menu.hidden = false;
+  trigger.setAttribute("aria-expanded", "true");
+  positionCustomSelectMenu(trigger, menu);
+  openCustomSelect = { trigger, menu };
+  let target = options.find((opt) => opt.getAttribute("aria-selected") === "true") || options[0];
+  if (focusMode === "first") target = options[0];
+  else if (focusMode === "last") target = options[options.length - 1];
+  target?.focus({ preventScroll: true });
+}
+
+function wireCustomSelect({ triggerId, menuId, onSelect }) {
+  const trigger = $(triggerId);
+  const menu = $(menuId);
+  if (!trigger || !menu) return;
+
+  trigger.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (openCustomSelect?.menu === menu) closeCustomSelect(false);
+    else openCustomSelectMenu(trigger, menu, "selected");
+  });
+
+  trigger.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      openCustomSelectMenu(trigger, menu, "selected");
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      openCustomSelectMenu(trigger, menu, "last");
+    } else if (e.key === "Escape" && openCustomSelect?.menu === menu) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCustomSelect(true);
+    }
+  });
+
+  menu.addEventListener("click", (e) => {
+    const option = e.target.closest?.('[role="option"]');
+    if (!option || option.disabled) return;
+    const value = option.dataset.value ?? "";
+    closeCustomSelect(true);
+    onSelect(value);
+  });
+
+  menu.addEventListener("keydown", (e) => {
+    const options = [...menu.querySelectorAll('[role="option"]:not(:disabled)')];
+    if (!options.length) return;
+    const currentIdx = options.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      options[(currentIdx + 1 + options.length) % options.length].focus({ preventScroll: true });
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      options[(currentIdx - 1 + options.length) % options.length].focus({ preventScroll: true });
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      options[0].focus({ preventScroll: true });
+    } else if (e.key === "End") {
+      e.preventDefault();
+      options[options.length - 1].focus({ preventScroll: true });
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCustomSelect(true);
+    } else if (e.key === "Tab") {
+      closeCustomSelect(false);
+    } else if (e.key === "Enter" || e.key === " ") {
+      const focused = options[currentIdx];
+      if (focused) {
+        e.preventDefault();
+        focused.click();
+      }
+    }
+  });
+}
+
+function syncAddModeDropdown() {
+  const menu = $("addModeMenu");
+  const triggerText = $("addModeTriggerText");
+  const triggerIcon = $("addModeTriggerIcon");
+  if (!menu || !triggerText || !triggerIcon) return;
+  const options = [...menu.querySelectorAll('[role="option"]')];
+  for (const opt of options) {
+    const active = opt.dataset?.value === addMode;
+    opt.setAttribute("aria-selected", String(active));
+    if (active) {
+      const titleEl = opt.querySelector?.(".custom-select-option-title");
+      const iconEl = opt.querySelector?.(".custom-select-option-icon");
+      if (titleEl) triggerText.textContent = titleEl.textContent;
+      if (iconEl) triggerIcon.innerHTML = iconEl.innerHTML;
+    }
+  }
+}
+
+function syncCloudRemoteDropdown() {
+  const select = $("cloudImportRemote");
+  const trigger = $("cloudImportRemoteTrigger");
+  const triggerText = $("cloudImportRemoteTriggerText");
+  const menu = $("cloudImportRemoteMenu");
+  if (!select || !trigger || !triggerText || !menu) return;
+  const options = Array.from(select.options || []);
+  const selected = options.find((opt) => opt.value === select.value) || options[0];
+  triggerText.textContent = selected ? selected.textContent : "Select remote";
+  const hasChoices = options.some((opt) => opt.value);
+  trigger.disabled = Boolean(select.disabled || !hasChoices);
+  if (typeof menu.replaceChildren !== "function") return;
+  menu.replaceChildren();
+  for (const opt of options) {
+    if (!opt.value) continue;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "custom-select-option";
+    btn.setAttribute("role", "option");
+    btn.dataset.value = opt.value;
+    btn.setAttribute("aria-selected", String(opt.value === select.value));
+    const title = document.createElement("span");
+    title.className = "custom-select-option-title";
+    title.textContent = opt.textContent;
+    btn.appendChild(title);
+    btn.insertAdjacentHTML("beforeend", '<svg class="custom-select-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>');
+    menu.appendChild(btn);
+  }
+}
 
 function setAddMode(mode) {
   addMode = ["url", "local", "upload", "cloud"].includes(mode) ? mode : "url";
+  closeCustomSelect(false);
   for (const [key, suffix] of [["url", "Url"], ["local", "Local"], ["upload", "Upload"], ["cloud", "Cloud"]]) {
     const active = key === addMode;
     $(`addPane${suffix}`).hidden = !active;
   }
-  $("addModeLabel").textContent = {
-    url: "Direct URL",
-    local: "Keep Local",
-    upload: "Upload Local Files",
-    cloud: "Encrypt from Cloud",
-  }[addMode];
-  $("addModeOptions").querySelectorAll("[data-add-mode]").forEach(button => button.setAttribute("aria-checked", String(button.dataset.addMode === addMode)));
-  $("addPanelHeading").textContent = {
-    url: "Stream URL to Encrypted Cloud",
-    local: "Add Movies from This Computer",
-    upload: "Upload Local Files to Encrypted Cloud",
-    cloud: "Encrypt Existing Cloud Videos",
-  }[addMode];
-  $("addPanelSub").textContent = {
-    url: "Encrypts the original through RAM directly to your cloud remote — 0 GB local disk",
-    local: "Files stay in place and play directly from disk. No cloud upload or extra copy.",
-    upload: `Encrypts on the fly and uploads straight to ${remoteName}`,
-    cloud: `Streams unencrypted videos from another rclone remote through RAM into ${remoteName} — 0 GB local disk`,
-  }[addMode];
+  $("addModeSelect").value = addMode;
+  syncAddModeDropdown();
+  $("startCopyBtn").hidden = addMode !== "url";
+  $("startUploadBtn").hidden = addMode !== "upload";
+  $("startCloudImportBtn").hidden = addMode !== "cloud";
   if (addMode === "cloud" && !cloudImportRemotesLoaded) {
     void loadCloudImportRemotes();
   }
@@ -1897,6 +2117,7 @@ async function loadCloudImportRemotes() {
   loadingOpt.value = "";
   loadingOpt.textContent = "Loading remotes…";
   select.appendChild(loadingOpt);
+  syncCloudRemoteDropdown();
   try {
     const res = await lumex.listSourceRemotes();
     select.replaceChildren();
@@ -1924,6 +2145,7 @@ async function loadCloudImportRemotes() {
     select.appendChild(errOpt);
   } finally {
     select.disabled = false;
+    syncCloudRemoteDropdown();
   }
 }
 
@@ -2062,7 +2284,7 @@ async function startCloudImport() {
   const btn = $("startCloudImportBtn");
   btn.disabled = true;
   try {
-    const res = await lumex.importFromCloud({ sourceRemote, paths, dest, removeSource, deepClean, remux: Boolean($("cloudImportRemuxCheck")?.checked) });
+    const res = await lumex.importFromCloud({ sourceRemote, paths, dest, removeSource, deepClean });
     if (!res?.ok) throw new Error(res?.error || "Could not start cloud import");
     showToast(`Queued ${paths.length} ${paths.length === 1 ? "video" : "videos"} to encrypt into ${remoteName}`, "ok");
     cloudImportFiles = cloudImportFiles.filter((f) => !cloudImportSelected.has(f.path));
@@ -2077,17 +2299,25 @@ async function startCloudImport() {
   }
 }
 
-function setAddDrawer(open) {
-  if (open) closeMoviePage();
-  const drawer = $("addDrawer");
-  drawer.classList.toggle("open", open);
-  drawer.setAttribute("aria-hidden", String(!open));
-  const toggleBtn = $("toggleAddBtn");
-  toggleBtn.classList.toggle("is-active", open);
-  toggleBtn.setAttribute("aria-expanded", String(open));
-  if (open && addMode === "url" && !$("urlFieldBox").classList.contains("has-chip")) {
-    setTimeout(() => $("urlInput").focus(), 60);
+function setAddMovieDialog(open) {
+  const dialog = $("addMovieDialog");
+  if (dialog.open === open) return;
+  closeCustomSelect(false);
+  if (open) {
+    closeMoviePage();
+    dialog.append($("dropOverlay"), $("toast"));
+    dialog.showModal();
+    const focusTarget = addMode === "url" && !$("urlFieldBox").classList.contains("has-chip")
+      ? $("urlInput")
+      : $("addModeTrigger");
+    focusTarget.focus();
+  } else {
+    dialog.close();
+    dialog.after($("dropOverlay"), $("toast"));
+    const trigger = $("sidebar").inert ? $("sidebarOpenBtn") : $("toggleAddBtn");
+    trigger.focus({ preventScroll: true });
   }
+  $("toggleAddBtn").setAttribute("aria-expanded", String(open));
 }
 
 async function addLocalMovies(paths) {
@@ -2124,8 +2354,10 @@ function renderUploadQueue() {
   const queueEl = $("uploadFileQueue");
   const startBtn = $("startUploadBtn");
   const labelEl = $("startUploadBtnLabel");
+  const uploadPane = $("addPaneUpload");
 
   if (!queuedUploadPaths.length) {
+    uploadPane?.classList.remove("has-files");
     queueEl.hidden = true;
     queueEl.innerHTML = "";
     startBtn.disabled = true;
@@ -2133,6 +2365,7 @@ function renderUploadQueue() {
     return;
   }
 
+  uploadPane?.classList.add("has-files");
   queueEl.hidden = false;
   startBtn.disabled = false;
   labelEl.textContent = queuedUploadPaths.length === 1
@@ -2183,13 +2416,13 @@ async function pickUploadFiles() {
   }
 }
 
-async function startLocalUpload(paths, dest = "", move = false, deepClean = false, remux = false) {
+async function startLocalUpload(paths, dest = "", move = false, deepClean = false) {
   if (!paths || !paths.length) {
     showToast("Select at least one video file first", "err");
     return false;
   }
   try {
-    const data = await lumex.uploadFiles({ paths, dest, move, deepClean, remux });
+    const data = await lumex.uploadFiles({ paths, dest, move, deepClean });
     if (!data || !data.ok) {
       throw new Error((data && data.error) || "Failed to start upload");
     }
@@ -2570,9 +2803,6 @@ async function loadLibrary(refresh = false, opts = {}) {
     }
 
     remoteName = data.remote || remoteName || "movies-crypt:";
-    if (addMode === "upload") {
-      $("addPanelSub").textContent = `Encrypts on the fly and uploads straight to ${remoteName}`;
-    }
 
     const syncNote = lastSyncedAt
       ? `Last synced: ${formatDate(lastSyncedAt)}`
@@ -3676,7 +3906,7 @@ function hasFileDrag(e) {
 }
 
 function setDropOverlay(visible) {
-  const upload = $("addDrawer").classList.contains("open") && addMode === "upload";
+  const upload = $("addMovieDialog").open && addMode === "upload";
   $("dropHeading").textContent = upload ? `Drop movies to encrypt & upload to ${remoteName}` : "Drop movies to add to your local library";
   $("dropHint").textContent = upload ? "Encrypted on the fly via rclone directly to your cloud storage" : "Files stay on this computer. No cloud upload.";
   const el = $("dropOverlay");
@@ -3732,12 +3962,12 @@ window.addEventListener("drop", async (e) => {
   const allPaths = extractDroppedFilePaths(rawFiles);
   if (!allPaths.length) {
     setAddMode("local");
-    setAddDrawer(true);
+    setAddMovieDialog(true);
     showToast("Could not read dropped file paths — use Choose local movie files", "info");
     return;
   }
 
-  const uploadPaneActive = $("addDrawer").classList.contains("open") && addMode === "upload";
+  const uploadPaneActive = $("addMovieDialog").open && addMode === "upload";
   if (!uploadPaneActive) {
     await addLocalMovies(allPaths);
     return;
@@ -3907,39 +4137,43 @@ $("sortSelect").addEventListener("change", () => {
 
 
 $("refreshBtn").addEventListener("click", () => loadLibrary(true));
-$("toggleAddBtn").addEventListener("click", () => setAddDrawer(!$("addDrawer").classList.contains("open")));
-$("closeAddBtn").addEventListener("click", () => setAddDrawer(false));
+$("toggleAddBtn").addEventListener("click", () => setAddMovieDialog(!$("addMovieDialog").open));
+$("closeAddBtn").addEventListener("click", () => setAddMovieDialog(false));
 
-function closeAddModeMenu(restoreFocus = false) {
-  $("addModeOptions").hidden = true;
-  $("addModeSelect").setAttribute("aria-expanded", "false");
-  if (restoreFocus) $("addModeSelect").focus();
-}
-$("addModeSelect").addEventListener("click", () => {
-  const open = $("addModeOptions").hidden;
-  $("addModeOptions").hidden = !open;
-  $("addModeSelect").setAttribute("aria-expanded", String(open));
-  if (open) $("addModeOptions").querySelector('[aria-checked="true"]').focus();
-});
-$("addModeOptions").addEventListener("click", event => {
-  const button = event.target.closest("[data-add-mode]");
-  if (!button) return;
-  setAddMode(button.dataset.addMode);
-  closeAddModeMenu(true);
-});
-$("addModeMenu").addEventListener("keydown", event => {
-  if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeAddModeMenu(true); }
-  if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-    event.preventDefault();
-    const buttons = [...$("addModeOptions").querySelectorAll("button")];
-    $("addModeOptions").hidden = false;
-    $("addModeSelect").setAttribute("aria-expanded", "true");
-    const index = buttons.indexOf(document.activeElement);
-    buttons[event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length].focus();
+$("cancelAddBtn").addEventListener("click", () => setAddMovieDialog(false));
+$("addMovieDialog").addEventListener("cancel", event => {
+  event.preventDefault();
+  if (openCustomSelect) {
+    closeCustomSelect(true);
+    return;
   }
-  if (event.key === "Tab") closeAddModeMenu();
+  setAddMovieDialog(false);
 });
-document.addEventListener("click", event => { if (!$("addModeMenu").contains(event.target)) closeAddModeMenu(); });
+$("addModeSelect").addEventListener("change", event => setAddMode(event.target.value));
+$("cloudImportRemote").addEventListener("change", () => syncCloudRemoteDropdown());
+wireCustomSelect({
+  triggerId: "addModeTrigger",
+  menuId: "addModeMenu",
+  onSelect: (value) => setAddMode(value),
+});
+wireCustomSelect({
+  triggerId: "cloudImportRemoteTrigger",
+  menuId: "cloudImportRemoteMenu",
+  onSelect: (value) => {
+    const select = $("cloudImportRemote");
+    if (!select) return;
+    select.value = value;
+    syncCloudRemoteDropdown();
+  },
+});
+document.addEventListener("pointerdown", (e) => {
+  if (!openCustomSelect) return;
+  const { trigger, menu } = openCustomSelect;
+  if (trigger.contains?.(e.target) || menu.contains?.(e.target)) return;
+  closeCustomSelect(false);
+}, true);
+window.addEventListener("resize", () => closeCustomSelect(false));
+document.querySelector(".add-movie-body")?.addEventListener("scroll", () => closeCustomSelect(false), { passive: true });
 $("uploadOptionsToggle").addEventListener("click", () => {
   const panel = $("uploadOptions");
   panel.hidden = !panel.hidden;
@@ -3983,15 +4217,6 @@ $("uploadFileQueue").addEventListener("click", (e) => {
   }
 });
 
-for (const prefix of ["url", "upload", "cloudImport"]) {
-  const deep = $(`${prefix}DeepCleanCheck`);
-  const remux = $(`${prefix}RemuxCheck`);
-  deep.addEventListener("change", () => {
-    if (deep.checked) remux.checked = true;
-    remux.disabled = deep.checked;
-  });
-}
-
 $("startUploadBtn").addEventListener("click", async () => {
   const dest = $("uploadDestInput").value.trim();
   const move = $("uploadMoveCheck").checked;
@@ -3999,7 +4224,7 @@ $("startUploadBtn").addEventListener("click", async () => {
   const btn = $("startUploadBtn");
   btn.disabled = true;
   try {
-    const ok = await startLocalUpload([...queuedUploadPaths], dest, move, deepClean, Boolean($("uploadRemuxCheck")?.checked));
+    const ok = await startLocalUpload([...queuedUploadPaths], dest, move, deepClean);
     if (ok) {
       queuedUploadPaths = [];
       renderUploadQueue();
@@ -4081,7 +4306,6 @@ $("startCopyBtn").addEventListener("click", async () => {
     dest: $("destInput").value.trim(),
     cookie: $("cookieInput").value.trim(),
     deepClean: Boolean($("urlDeepCleanCheck")?.checked),
-    remux: Boolean($("urlRemuxCheck")?.checked),
   };
   $("cookieInput").value = "";
   try {
@@ -4118,7 +4342,7 @@ document.addEventListener("keydown", (e) => {
   const stopModalOpen = $("stopModalBackdrop").classList.contains("open");
   const deleteModalOpen = $("deleteModalBackdrop").classList.contains("open");
   const modalOpen = editModalOpen || stopModalOpen || deleteModalOpen;
-  if (moviePage && document.querySelector("dialog[open]")) return;
+  if ($("addMovieDialog").open || (moviePage && document.querySelector("dialog[open]"))) return;
 
   if (moviePage && e.key === "BrowserBack") {
     e.preventDefault();
@@ -4143,8 +4367,6 @@ document.addEventListener("keydown", (e) => {
       setSidebarOpen(false);
     } else if (moviePage) {
       if (!closeMoviePageOptions()) closeMoviePage();
-    } else if ($("addDrawer").classList.contains("open")) {
-      setAddDrawer(false);
     } else if ($("searchInput").value) {
       $("searchInput").value = "";
       updateSearchControls();
@@ -4168,7 +4390,7 @@ document.addEventListener("keydown", (e) => {
 
   if ((e.key === "n" || e.key === "N") && !inInput && !e.metaKey && !e.ctrlKey) {
     e.preventDefault();
-    setAddDrawer(Boolean(moviePage) || !$("addDrawer").classList.contains("open"));
+    setAddMovieDialog(Boolean(moviePage) || !$("addMovieDialog").open);
     return;
   }
 
@@ -4323,14 +4545,14 @@ if (lumex && typeof lumex.onMenuAction === "function") {
       loadLibrary(true);
     } else if (action === "add-url") {
       setAddMode("url");
-      setAddDrawer(true);
+      setAddMovieDialog(true);
     } else if (action === "add-local") {
       setAddMode("local");
-      setAddDrawer(true);
+      setAddMovieDialog(true);
       pickLocalMovies();
     } else if (action === "upload-files") {
       setAddMode("upload");
-      setAddDrawer(true);
+      setAddMovieDialog(true);
       pickUploadFiles();
     } else if (action === "focus-search") {
       focusSearch();

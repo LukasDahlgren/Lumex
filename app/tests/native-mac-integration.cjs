@@ -1,4 +1,4 @@
-// Run with Electron: exercises the actual out-of-process sandboxed macOS LumexPlayerHelper.
+// Run with Electron: exercises the actual out-of-process sandboxed macOS Lumex Player.
 const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -48,11 +48,11 @@ app.whenReady().then(async () => {
     const initialStarted = Date.now();
     const initial = await player.launchPlayer(fixture, 'fixture.mp4', 'Native integration');
     assert.equal(initial.ok, true, initial.error);
-    assert.equal(typeof initial.pid, 'number', 'LumexPlayerHelper must report a child PID');
-    assert.notEqual(initial.pid, process.pid, 'LumexPlayerHelper must run as a separate PID from Electron Main');
+    assert.equal(typeof initial.pid, 'number', 'Lumex Player must report a child PID');
+    assert.notEqual(initial.pid, process.pid, 'Lumex Player must run as a separate PID from Electron Main');
 
     await until(() => player.getActivePlayback()[0]?.controllable, 'Native IPC did not become ready');
-    await until(() => fs.existsSync(process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT), 'No video pixels rendered in LumexPlayerHelper');
+    await until(() => fs.existsSync(process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT), 'No video pixels rendered in Lumex Player');
     await until(() => player.getActivePlayback()[0]?.status === 'playing', 'Startup buffer did not release');
     assert.ok(Date.now() - initialStarted >= 2000, 'Initial loading phase was shorter than two seconds');
     assert.ok(player.getActivePlayback()[0].positionSec >= 12, 'resume position was lost');
@@ -145,7 +145,7 @@ app.whenReady().then(async () => {
     const output = path.join(root, 'release-native/electron-frame.png');
     fs.mkdirSync(path.dirname(output), { recursive: true });
     fs.copyFileSync(process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT, output);
-    console.log('PASS: out-of-process sandboxed LumexPlayerHelper separate PID, fullscreen, visible pixels, resume, pause, seek, restore, HTTP loopback sandbox & reuse, stale IDs, progress, and recovery.');
+    console.log('PASS: out-of-process sandboxed Lumex Player separate PID, fullscreen, visible pixels, resume, pause, seek, restore, HTTP loopback sandbox & reuse, stale IDs, progress, and recovery.');
   } catch (error) {
     console.error(error);
     player?.stopAllPlayers();

@@ -14,15 +14,17 @@ test('movie preferences survive reload, merge changes and stay isolated', () => 
   const file = require.resolve('../dist/main/movie-playback-settings');
   try {
     let settings = require(file);
-    settings.saveMoviePlaybackSettings('movie-a', { audioTrack: '2', subtitleTrack: 'no', subScale: 1.5, subBrightness: 80 });
+    fs.writeFileSync(path.join(dir, 'movie-playback-settings.json'), JSON.stringify({
+      'movie-a': { audioTrack: '2', subtitleTrack: 'no', subScale: 1.5, subBrightness: 80 },
+    }));
     settings.saveMoviePlaybackSettings('movie-b', { subtitleTrack: '3' });
     settings.saveMoviePlaybackSettings('movie-a', { subScale: 2 });
     delete require.cache[file];
     settings = require(file);
-    assert.deepEqual(settings.readMoviePlaybackSettings('movie-a'), { audioTrack: '2', subtitleTrack: 'no', subScale: 2, subBrightness: 80 });
+    assert.deepEqual(settings.readMoviePlaybackSettings('movie-a'), { subtitleTrack: 'no', subScale: 2, subBrightness: 80 });
     assert.deepEqual(settings.readMoviePlaybackSettings('movie-b'), { subtitleTrack: '3' });
     assert.deepEqual(settings.readMoviePlaybackSettings('new-movie'), {});
-    assert.deepEqual(settings.validMovieSettings({ audioTrack: '../invalid', subScale: Infinity, subBrightness: -1 }), {});
+    assert.deepEqual(settings.validMovieSettings({ audioTrack: '2', subScale: Infinity, subBrightness: -1 }), {});
   } finally {
     Module._load = original;
     delete require.cache[file];
