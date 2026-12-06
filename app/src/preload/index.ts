@@ -21,6 +21,11 @@ const api: LumexBridge = {
     ipcRenderer.on("lumex:window-fullscreen", handler);
     return () => ipcRenderer.removeListener("lumex:window-fullscreen", handler);
   },
+  onWindowMoving: (cb) => {
+    const handler = (_event: IpcRendererEvent, moving: boolean) => cb(moving);
+    ipcRenderer.on("lumex:window-moving", handler);
+    return () => ipcRenderer.removeListener("lumex:window-moving", handler);
+  },
   getDlnaState: () => ipcRenderer.invoke("lumex:getDlnaState"),
   setDlnaRunning: (running: boolean, options?: string | DlnaStartOptions) =>
     ipcRenderer.invoke("lumex:setDlnaRunning", running, options),

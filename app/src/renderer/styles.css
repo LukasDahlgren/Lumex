@@ -72,6 +72,81 @@ body {
   overflow: hidden;
 }
 
+/* Ambient glow on the base layer: soft color fields drifting behind the sidebar.
+   Gemini-like cool tones on library views; colors sampled from the current
+   backdrop on a movie page. Radial gradients only (no filter blur), and only
+   transform is animated, so it stays on the compositor. The pane card is opaque,
+   so the glow shows only on the base around it. */
+@property --ambient-1 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --ambient-2 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --ambient-3 { syntax: "<color>"; inherits: true; initial-value: transparent; }
+
+.ambient-glow {
+  --ambient-1: rgb(70 110 255);
+  --ambient-2: rgb(150 80 255);
+  --ambient-3: rgb(255 100 140);
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0.16;
+  transition:
+    --ambient-1 1.6s ease,
+    --ambient-2 1.6s ease,
+    --ambient-3 1.6s ease,
+    opacity 1.6s ease;
+}
+
+body.platform-darwin .ambient-glow { opacity: 0.13; }
+
+.ambient-glow.is-artwork { opacity: 0.3; }
+body.platform-darwin .ambient-glow.is-artwork { opacity: 0.24; }
+
+.ambient-glow span {
+  position: absolute;
+  width: 520px;
+  height: 520px;
+  border-radius: 50%;
+  will-change: transform;
+  animation: ambient-drift-1 19s ease-in-out infinite alternate;
+}
+
+.ambient-glow span:nth-child(1) {
+  left: -260px;
+  bottom: -300px;
+  background: radial-gradient(closest-side, var(--ambient-1), transparent);
+}
+
+.ambient-glow span:nth-child(2) {
+  left: -120px;
+  bottom: -340px;
+  background: radial-gradient(closest-side, var(--ambient-2), transparent);
+  animation-name: ambient-drift-2;
+  animation-duration: 23s;
+}
+
+.ambient-glow span:nth-child(3) {
+  left: -300px;
+  top: -320px;
+  background: radial-gradient(closest-side, var(--ambient-3), transparent);
+  animation-name: ambient-drift-3;
+  animation-duration: 29s;
+}
+
+@keyframes ambient-drift-1 { to { transform: translate(140px, -90px) scale(1.15); } }
+@keyframes ambient-drift-2 { to { transform: translate(-90px, -140px) scale(0.85); } }
+@keyframes ambient-drift-3 { to { transform: translate(160px, 80px) scale(1.1); } }
+
+/* Hold the glow still while the window is hidden, or dragged or resized (on Windows
+   acrylic, frames painted mid-drag leave colored trails behind the window). */
+body.window-hidden .ambient-glow span,
+body.window-moving .ambient-glow span { animation-play-state: paused; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-glow span { animation: none; }
+}
+
 /* Hide scrollbars throughout the app while preserving scrolling. */
 * {
   scrollbar-width: none;

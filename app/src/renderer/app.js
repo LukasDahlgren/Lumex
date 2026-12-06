@@ -1405,6 +1405,7 @@ function closeMoviePage(restoreFocus = true) {
   animateMoviePageExit();
   moviePage = null;
   $("moviePage").hidden = true;
+  updateAmbientGlow();
   playEnter(document.querySelector(".main-pane > .container"), "view-return");
   $("moviePageBack").disabled = true;
   $("railBackBtn").hidden = true;
@@ -1561,6 +1562,7 @@ function renderMoviePage() {
     ${renderMovieAbout(description, page.imdbRating, reveal)}
     </div>
     ${renderMovieFileDetails(movie, page.fileDetailsExpanded, action)}`;
+  updateAmbientGlow();
   if (markup === page.markup) return;
   const content = $("moviePageContent");
   const focused = document.activeElement;
@@ -1617,8 +1619,88 @@ function showBackdrop(page, index) {
     if (i === page.backdropIndex) dot.setAttribute("aria-current", "true"); else dot.removeAttribute("aria-current");
   });
   scheduleBackdropRotation(page);
+  updateAmbientGlow();
   return true;
 }
+
+/* Ambient base-layer glow: tinted by the visible backdrop on a movie page, Gemini-like tones elsewhere. */
+const ambientColorCache = new Map();
+
+function ambientSampleUrl(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname === "image.tmdb.org") parsed.pathname = parsed.pathname.replace(/^\/t\/p\/[^/]+\//, "/t/p/w300/");
+    return parsed.href;
+  } catch { return url; }
+}
+
+/** Lifts a sampled color to a glow-friendly saturation and lightness, keeping its hue. */
+function ambientTone([r, g, b]) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), delta = max - min;
+  let h = 0;
+  if (delta) h = max === r ? ((g - b) / delta) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+  const l = (max + min) / 2;
+  const s = delta ? delta / (1 - Math.abs(2 * l - 1)) : 0;
+  const sat = Math.min(0.9, s * 1.35);
+  return `hsl(${Math.round(((h * 60) + 360) % 360)} ${Math.round(sat * 100)}% ${Math.round(Math.min(0.62, Math.max(0.46, l)) * 100)}%)`;
+}
+
+function sampleAmbientColors(url) {
+  if (ambientColorCache.has(url)) return ambientColorCache.get(url);
+  const request = new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.referrerPolicy = "no-referrer";
+    img.onload = () => {
+      try {
+        const w = 24, h = 14;
+        const ctx = Object.assign(document.createElement("canvas"), { width: w, height: h }).getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h).data;
+        const regions = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
+        let vivid = null, vividScore = -1;
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = (y * w + x) * 4, px = [data[i], data[i + 1], data[i + 2]];
+            const region = x < w / 2 && y >= h / 2 ? 0 : y < h / 2 ? 2 : 1;
+            regions[region][0] += px[0]; regions[region][1] += px[1]; regions[region][2] += px[2]; regions[region][3]++;
+            const score = (Math.max(...px) - Math.min(...px)) * (Math.max(...px) > 40 ? 1 : 0.2);
+            if (score > vividScore) { vividScore = score; vivid = px; }
+          }
+        }
+        const [lowerLeft, rest, top] = regions.map(([r, g, b, n]) => [r / n, g / n, b / n]);
+        // The vivid accent sits in the middle blob so the artwork's signature color always shows.
+        resolve([ambientTone(lowerLeft), ambientTone(vivid || rest), ambientTone(top)]);
+      } catch (error) { reject(error); }
+    };
+    img.onerror = reject;
+    img.src = ambientSampleUrl(url);
+  });
+  request.catch(() => ambientColorCache.delete(url));
+  ambientColorCache.set(url, request);
+  return request;
+}
+
+function updateAmbientGlow() {
+  const glow = $("ambientGlow");
+  const url = moviePage?.backdrops[moviePage.backdropIndex];
+  if (glow.dataset.source === (url || "")) return;
+  glow.dataset.source = url || "";
+  if (!url) {
+    glow.classList.remove("is-artwork");
+    ["--ambient-1", "--ambient-2", "--ambient-3"].forEach((name) => glow.style.removeProperty(name));
+    return;
+  }
+  sampleAmbientColors(url).then((colors) => {
+    if (glow.dataset.source !== url) return;
+    colors.forEach((color, i) => glow.style.setProperty(`--ambient-${i + 1}`, color));
+    glow.classList.add("is-artwork");
+  }).catch(() => {});
+}
+
+document.addEventListener("visibilitychange", () => document.body.classList.toggle("window-hidden", document.hidden));
+lumex.onWindowMoving?.((moving) => document.body.classList.toggle("window-moving", moving));
 
 function setBackdropPaused(paused) {
   if (!moviePage || moviePage.backdropPaused === paused) return;

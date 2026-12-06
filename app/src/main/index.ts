@@ -655,6 +655,23 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
   win.on("maximize", () => scheduleSaveWindowState(win));
   win.on("unmaximize", () => scheduleSaveWindowState(win));
 
+  // Tell the renderer while the window is being dragged or resized so it can pause the
+  // ambient glow: on Windows acrylic, frames submitted mid-drag leave colored trails.
+  let movingTimer: ReturnType<typeof setTimeout> | undefined;
+  const markMoving = () => {
+    if (win.isDestroyed()) return;
+    if (!movingTimer) win.webContents.send("lumex:window-moving", true);
+    clearTimeout(movingTimer);
+    movingTimer = setTimeout(() => {
+      movingTimer = undefined;
+      if (!win.isDestroyed()) win.webContents.send("lumex:window-moving", false);
+    }, 300);
+  };
+  win.on("will-move", markMoving);
+  win.on("move", markMoving);
+  win.on("will-resize", markMoving);
+  win.on("resize", markMoving);
+
   win.on("close", (event) => {
     if (!SMOKE_SCREENSHOT_PATH) {
       saveWindowState(win);

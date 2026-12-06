@@ -174,6 +174,13 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 - **Windows (this machine):** `node --test tests/matroska-index.cjs` (11/11) and `tests/process-isolation.cjs` pass. Eight mock movies (H.264/HEVC 10-bit, AAC, AC3, E-AC3, TrueHD laced and unlaced, DTS, FLAC, PCM, SRT/ASS, a 20 MB font, chapters; MKV, MP4, MPEG-TS) went through the real `remuxToStream`; all got the reserved index, with filler of 1.3–5.9 MB, plus 21 MB for the dropped font. On a 30-minute 2.8 GB result served over HTTP, a seek to 25:00 read 13 MB in FFmpeg and 16 MB in the bundled mpv, against about 2,330 MB for the appended layout. Not yet checked: a real Drive upload and DLNA.
 - **macOS check:** upload a short local clip with Clean, download it decrypted with `rclone copy`, and run `ffprobe -v debug` on it: the Cues should be read from the header's SeekHead. Then seek to 90% in the native Mac player and in IINA or VLC, and confirm each jump opens one range near the target.
 
+### Ambient base-layer glow (2026-12-06)
+
+- **Change:** `app/src/renderer/index.html`, `styles.css`, and `app.js` add `.ambient-glow`, three slowly drifting radial color fields on the base layer behind the sidebar. Library views use faint blue/violet/rose; a movie page samples three colors from the visible TMDB backdrop (a w300 copy drawn into a 24×14 canvas, which needs TMDB's `Access-Control-Allow-Origin: *`) and crossfades as the hero rotates.
+- **Windows (this machine):** `npm run build` and `npm run test:folders-ui` pass. Offscreen captures show the glow only on the base around the card (the pane stays opaque), and sampling a TMDB image returns the expected hues. The glow sits above the DWM acrylic tint, so it is not dimmed by the 85% base tint.
+- **Window drag trails:** on Windows acrylic, the drifting glow left colored trails while the window was dragged. The main process now sends `lumex:window-moving` (from `will-move`/`move`/`will-resize`/`resize`, cleared 300ms after the last event) and the renderer pauses the drift. Needs a manual drag check on Windows; if trails remain with the drift paused, hide the glow during the drag instead.
+- **macOS check:** over vibrancy, confirm that the glow stays subtle (13% on library views, 24% on movie pages) and doesn't wash out the sidebar labels, and that it shifts color when a movie's backdrop rotates. Then turn on Reduce Motion and confirm the fields stop drifting.
+
 ## Remaining open platform checks
 
 | Area | Platform | Next check |
@@ -183,3 +190,4 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 | macOS HDR display prompt & playback | macOS | On an HDR-capable Mac display, verify the Displays settings prompt, cancel/continue flow, HDR output, and subtitle readability. |
 | macOS English/Swedish track filtering | macOS | Run `npm run test:track-labels` and `npm run test:mac-player`, then test English/Swedish/French/unknown tracks with Show all tracks toggle in windowed and fullscreen modes. |
 | macOS collapsible sidebar & movie page | macOS | Narrow window below 960px, verify rail toggle clears traffic lights, overlay sidebar slides under traffic lights, and Back / scroll restoration work on the movie page. |
+| Ambient base glow | macOS | Over vibrancy, confirm the glow stays subtle behind the sidebar labels and follows backdrop rotation on the movie page. |
