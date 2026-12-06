@@ -100,43 +100,90 @@ body {
 
 body.platform-darwin .ambient-glow { opacity: 0.13; }
 
-.ambient-glow.is-artwork { opacity: 0.3; }
-body.platform-darwin .ambient-glow.is-artwork { opacity: 0.24; }
+.ambient-glow.is-artwork { opacity: 0.26; }
+body.platform-darwin .ambient-glow.is-artwork { opacity: 0.2; }
 
+/* Each field is a soft disc whose center tours the whole base layer: down the sidebar,
+   along the bottom gap, up the right gap and back across the top bar. The pane card
+   hides the middle, so the glow shows in the sidebar and the thin gaps around the card.
+   The three fields take different, long loops (190s, 230s reversed, 270s) from spread-out
+   starting points, and each hue drifts ±18°, so the pattern never visibly repeats. */
 .ambient-glow span {
+  --sw: var(--sidebar-width);
   position: absolute;
-  width: 520px;
-  height: 520px;
+  left: -300px;
+  top: -300px;
+  width: 600px;
+  height: 600px;
   border-radius: 50%;
-  will-change: transform;
-  animation: ambient-drift-1 19s ease-in-out infinite alternate;
+  /* Eased (roughly Gaussian) falloff: a straight fade to transparent ends in a visible ring. */
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--c) 100%, transparent) 0%,
+    color-mix(in srgb, var(--c) 95%, transparent) 12%,
+    color-mix(in srgb, var(--c) 84%, transparent) 24%,
+    color-mix(in srgb, var(--c) 68%, transparent) 36%,
+    color-mix(in srgb, var(--c) 50%, transparent) 48%,
+    color-mix(in srgb, var(--c) 33%, transparent) 60%,
+    color-mix(in srgb, var(--c) 19%, transparent) 72%,
+    color-mix(in srgb, var(--c) 8%, transparent) 84%,
+    color-mix(in srgb, var(--c) 0%, transparent) 100%
+  );
+  will-change: transform, filter;
+  transform: translate(calc(var(--sw) * 0.3), 50vh);
+  animation:
+    ambient-tour 190s linear infinite,
+    ambient-hue 71s ease-in-out infinite alternate;
 }
 
 .ambient-glow span:nth-child(1) {
-  left: -260px;
-  bottom: -300px;
-  background: radial-gradient(closest-side, var(--ambient-1), transparent);
+  --c: var(--ambient-1);
 }
 
 .ambient-glow span:nth-child(2) {
-  left: -120px;
-  bottom: -340px;
-  background: radial-gradient(closest-side, var(--ambient-2), transparent);
-  animation-name: ambient-drift-2;
-  animation-duration: 23s;
+  --c: var(--ambient-2);
+  transform: translate(100vw, 100vh);
+  animation:
+    ambient-tour 230s linear -90s infinite reverse,
+    ambient-hue 83s ease-in-out -30s infinite alternate;
 }
 
 .ambient-glow span:nth-child(3) {
-  left: -300px;
-  top: -320px;
-  background: radial-gradient(closest-side, var(--ambient-3), transparent);
-  animation-name: ambient-drift-3;
-  animation-duration: 29s;
+  --c: var(--ambient-3);
+  transform: translate(50vw, -2vh);
+  animation:
+    ambient-tour 270s linear -200s infinite,
+    ambient-hue 97s ease-in-out -55s infinite alternate;
 }
 
-@keyframes ambient-drift-1 { to { transform: translate(140px, -90px) scale(1.15); } }
-@keyframes ambient-drift-2 { to { transform: translate(-90px, -140px) scale(0.85); } }
-@keyframes ambient-drift-3 { to { transform: translate(160px, 80px) scale(1.1); } }
+/* Linear timing with evenly spaced stops keeps the speed steady around the loop. */
+@keyframes ambient-tour {
+  0%, 100% { transform: translate(calc(var(--sw) * 0.3), 50vh) scale(1); }
+  10% { transform: translate(calc(var(--sw) * 0.6), 96vh) scale(1.1); }
+  24% { transform: translate(55vw, 102vh) scale(0.95); }
+  36% { transform: translate(100vw, 100vh) scale(1.05); }
+  48% { transform: translate(101vw, 50vh) scale(0.9); }
+  60% { transform: translate(100vw, 0) scale(1.05); }
+  74% { transform: translate(50vw, -2vh) scale(1.1); }
+  88% { transform: translate(calc(var(--sw) * 0.5), 6vh) scale(0.95); }
+}
+
+@keyframes ambient-hue {
+  from { filter: hue-rotate(-18deg); }
+  to { filter: hue-rotate(18deg); }
+}
+
+/* Static grain over the base layer dithers the glow: at this strength the gradient only
+   spans a few dozen 8-bit levels, which otherwise show as visible color steps. The
+   texture is generated at startup (app.js) and adds about ±1 level. */
+.ambient-grain {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-size: 128px 128px;
+  opacity: 0.012;
+}
 
 /* Hold the glow still while the window is hidden, or dragged or resized (on Windows
    acrylic, frames painted mid-drag leave colored trails behind the window). */

@@ -1722,6 +1722,22 @@ function updateAmbientGlow() {
   }).catch(() => {});
 }
 
+/** Fills the grain layer with a 128px tile of random black and white speckles (see .ambient-grain). */
+function paintAmbientGrain() {
+  const size = 128;
+  const canvas = Object.assign(document.createElement("canvas"), { width: size, height: size });
+  const ctx = canvas.getContext("2d");
+  const image = ctx.createImageData(size, size);
+  for (let i = 0; i < image.data.length; i += 4) {
+    const value = Math.random() < 0.5 ? 0 : 255;
+    image.data[i] = image.data[i + 1] = image.data[i + 2] = value;
+    image.data[i + 3] = Math.round(Math.random() * 255);
+  }
+  ctx.putImageData(image, 0, 0);
+  $("ambientGrain").style.backgroundImage = `url(${canvas.toDataURL("image/png")})`;
+}
+paintAmbientGrain();
+
 document.addEventListener("visibilitychange", () => document.body.classList.toggle("window-hidden", document.hidden));
 lumex.onWindowMoving?.((moving) => document.body.classList.toggle("window-moving", moving));
 
