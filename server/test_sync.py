@@ -221,7 +221,22 @@ class ConditionalReadTests(unittest.TestCase):
         self.assertEqual(stored["originalTitle"], "Le titre original")
         self.assertEqual(stored["details"], {"directors": ["Director"]})
         self.assertNotIn("extra", stored)
+        self.assertNotIn("cardBackdropUrl", stored)
+        card_art = {"cardBackdropUrl": "https://image.tmdb.org/t/p/w780/card.jpg",
+                    "logoUrl": "https://image.tmdb.org/t/p/w500/logo.png"}
+        self.assertEqual(post({"key": '["Movie","2005",""]', "description": {**description, **card_art}}).status_code, 200)
+        stored = self.client.get(lookup, headers=self.headers).json()["description"]
+        self.assertEqual({key: stored[key] for key in card_art}, card_art)
+        no_art = {"cardBackdropUrl": "", "logoUrl": ""}
+        self.assertEqual(post({"key": '["Movie","2005",""]', "description": {**description, **no_art}}).status_code, 200)
+        stored = self.client.get(lookup, headers=self.headers).json()["description"]
+        self.assertEqual({key: stored[key] for key in no_art}, no_art)
         for bad in (
+            {**description, "cardBackdropUrl": "https://image.tmdb.org/t/p/w1280/card.jpg"},
+            {**description, "cardBackdropUrl": "https://example.com/t/p/w780/card.jpg"},
+            {**description, "logoUrl": "https://image.tmdb.org/t/p/w500/logo.jpg"},
+            {**description, "logoUrl": "http://image.tmdb.org/t/p/w500/logo.png"},
+            {**description, "logoUrl": None},
             {**description, "backdropUrls": [backdrop(str(i)) for i in range(6)]},
             {**description, "backdropUrls": ["https://example.com/a.jpg"]},
             {**description, "source": "IMDb"},

@@ -137,6 +137,18 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 - **Windows check (translucent base, pending after `0.85` tint update; edited on macOS):** on Windows 11, open Lumex over a bright window and over the desktop, in windowed and maximized mode, and confirm the sidebar and caption strip match macOS darkness (at or darker than the `#0e0e0e` main pane card) while still showing subtle acrylic blur, readable sidebar text, no flash on resize, crisp native caption buttons, and that expanding `More` shows `Archived` directly on the translucent sidebar with no opaque dark backing and translucent hover highlights.
 - **macOS check:** with the sidebar docked, confirm the traffic lights sit on the subtly blurred dark base layer, the card's lit top border is crisp all the way across with no dark titlebar fade over it, and dragging the 10px strip above the card moves the window. Below 960px, confirm the traffic lights and the rail sit cleanly over the card's top-left corner and the overlay sidebar blurs cleanly.
 
+### Navigation and loading motion (2026-12-06)
+
+- **Change:** `app/src/renderer/app.js` and `styles.css` add a movie-page exit (a cloned snapshot drops out of the pane in a fixed, clipped overlay), library view fade-ins, first-load poster/backdrop fades with shimmer, a description skeleton, dialog entry/exit via `@starting-style` and `allow-discrete`, and menu scale-ins. All are gated on `prefers-reduced-motion`.
+- **Windows (this machine):** `npm run build` passes. In the current shared working tree, `npm run test:folders-ui` reaches the folder plus-icon alignment assertion and fails there with or without the motion CSS; HEAD stops earlier, on the `activeElement.dataset.idx` focus assertion, which stays intermittent. Offscreen captures checked: the Back snapshot is clipped to the card, the fixed caption header holds its place, the backdrop fades up from black, and Settings fades in.
+- **macOS check:** over the vibrancy base, open a movie and press Back. Confirm that the snapshot stays clipped inside the card's rounded corners, with no flash of the translucent base around it, and that the library fades in underneath. Then open and close Settings, and confirm the backdrop blur fades in and out. Finally, turn on Reduce Motion and confirm that every transition is instant.
+
+### Movie page File details scroll (2026-12-06)
+
+- **Change:** `app/src/renderer/app.js` makes **File details** smoothly scroll only `.main-pane` (instant under Reduce Motion) instead of using `scrollIntoView`. That call also scrolled the clipped document and pushed the hero controls under the native window controls.
+- **Windows (this machine):** `npm run test:folders-ui` now waits for the details section and asserts that the document scroll stays at 0. With the old code, it fails on that assertion. The suite still stops later at the existing folder plus-icon alignment check.
+- **macOS check:** open a movie, choose ⋯ → File details, and confirm that the page glides down to the details. Then scroll back up and confirm that the backdrop arrows and ⋯ button sit in their usual place, clear of the traffic lights.
+
 ## Remaining open platform checks
 
 | Area | Platform | Next check |
@@ -145,4 +157,5 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 | Packaged DMG install & update check | macOS | On `v2.0.7` (or next published release), verify fresh arm64 DMG install and update check on macOS. |
 | macOS HDR display prompt & playback | macOS | On an HDR-capable Mac display, verify the Displays settings prompt, cancel/continue flow, HDR output, and subtitle readability. |
 | macOS English/Swedish track filtering | macOS | Run `npm run test:track-labels` and `npm run test:mac-player`, then test English/Swedish/French/unknown tracks with Show all tracks toggle in windowed and fullscreen modes. |
+| Navigation and loading motion | Windows & macOS | Back from a movie page: the snapshot stays clipped to the card; dialogs fade in and out; Reduce Motion makes it all instant. |
 | macOS collapsible sidebar & movie page | macOS | Narrow window below 960px, verify rail toggle clears traffic lights, overlay sidebar slides under traffic lights, and Back / scroll restoration work on the movie page. |

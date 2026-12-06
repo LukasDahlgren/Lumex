@@ -509,6 +509,8 @@ def lookup_meta(cacheKey: str = Query(min_length=1)):
 
 
 TMDB_BACKDROP_URL = re.compile(r"^https://image\.tmdb\.org/t/p/w1280/[\w.-]+$")
+TMDB_CARD_BACKDROP_URL = re.compile(r"^https://image\.tmdb\.org/t/p/w780/\w[\w.-]*$")
+TMDB_LOGO_URL = re.compile(r"^https://image\.tmdb\.org/t/p/w500/\w[\w.-]*\.(?:png|svg)$")
 
 
 def _clean_description(value: Any) -> dict[str, Any]:
@@ -534,6 +536,14 @@ def _clean_description(value: Any) -> dict[str, Any]:
         cleaned["originalTitle"] = original_title.strip()[:200]
     cleaned["backdropUrls"] = backdrops
     cleaned["backdropUrl"] = backdrops[0] if backdrops else ""
+    # Card art is optional; "" records that TMDB has none.
+    for field, pattern in (("cardBackdropUrl", TMDB_CARD_BACKDROP_URL), ("logoUrl", TMDB_LOGO_URL)):
+        if field not in value:
+            continue
+        url = value[field]
+        if not isinstance(url, str) or (url and not pattern.fullmatch(url)):
+            raise HTTPException(400, f"Invalid {field}")
+        cleaned[field] = url
     imdb_id = value.get("imdbId")
     if "imdbId" in value and (imdb_id is None or isinstance(imdb_id, str) and re.fullmatch(r"tt[0-9]{7,12}", imdb_id)):
         cleaned["imdbId"] = imdb_id

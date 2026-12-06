@@ -94,8 +94,12 @@ export interface MovieDescription {
   originalTitle?: string;
   /** The first entry of backdropUrls, kept for callers that show one image. */
   backdropUrl: string;
-  /** Up to five TMDB backdrops, best first. */
+  /** Up to five TMDB backdrops for the movie page hero, best first. Leaves out cardBackdropUrl when TMDB has others. */
   backdropUrls: string[];
+  /** The single best textless 16:9 TMDB backdrop (w780) for landscape cards; "" when TMDB has none. Absent on older cached entries. */
+  cardBackdropUrl?: string;
+  /** The best transparent TMDB title logo (w500, PNG or SVG); "" when TMDB has none. */
+  logoUrl?: string;
   overview: string;
   year: string;
   runtime: number;

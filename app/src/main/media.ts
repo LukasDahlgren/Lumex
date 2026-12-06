@@ -344,18 +344,74 @@ function movieDescriptionKey(title: string, year: string, posterIdentity: string
   return JSON.stringify([title, year, posterIdentity]);
 }
 
-/** The top backdrops: textless first, then by community votes, falling back to the default one. */
-function tmdbBackdropUrls(movie: Record<string, unknown>): string[] {
-  const valid = (value: unknown): value is string => typeof value === "string" && /^\/[\w.-]+$/.test(value);
-  const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
-  const images = tmdbRecords((movie.images as { backdrops?: unknown } | undefined)?.backdrops)
-    .filter((entry) => valid(entry.file_path))
+const TMDB_IMAGE_PATH_RE = /^\/\w[\w.-]*$/;
+const tmdbImagePath = (value: unknown): value is string => typeof value === "string" && TMDB_IMAGE_PATH_RE.test(value);
+const tmdbNumber = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+/** TMDB marks textless art with a null (or "xx", no language) iso_639_1. */
+const isTextlessImage = (entry: Record<string, unknown>) =>
+  entry.iso_639_1 == null || entry.iso_639_1 === "" || entry.iso_639_1 === "xx";
+
+function tmdbImageEntries(movie: Record<string, unknown>, kind: "backdrops" | "logos"): Record<string, unknown>[] {
+  const images = movie.images as Record<string, unknown> | undefined;
+  return tmdbRecords(images?.[kind]).filter((entry) => tmdbImagePath(entry.file_path));
+}
+
+function isSixteenByNine(entry: Record<string, unknown>): boolean {
+  const width = tmdbNumber(entry.width);
+  const height = tmdbNumber(entry.height);
+  const ratio = tmdbNumber(entry.aspect_ratio) || (width && height ? width / height : 0);
+  return Math.abs(ratio - 16 / 9) < 0.01;
+}
+
+/**
+ * The single landscape-card backdrop: TMDB's main key art when it is textless,
+ * otherwise the best textless 16:9 image. Vote count ranks before the average
+ * so one 10.0 vote cannot outrank widely voted key art.
+ */
+function tmdbCardBackdropPath(movie: Record<string, unknown>): string {
+  const backdrops = tmdbImageEntries(movie, "backdrops");
+  const main = tmdbImagePath(movie.backdrop_path) ? movie.backdrop_path : "";
+  const mainEntry = main ? backdrops.find((entry) => entry.file_path === main) : undefined;
+  if (mainEntry && isTextlessImage(mainEntry)) return main;
+  const [best] = backdrops.filter(isTextlessImage).sort((a, b) =>
+    Number(isSixteenByNine(b)) - Number(isSixteenByNine(a)) ||
+    Number(tmdbNumber(b.width) >= 1920) - Number(tmdbNumber(a.width) >= 1920) ||
+    tmdbNumber(b.vote_count) - tmdbNumber(a.vote_count) ||
+    tmdbNumber(b.vote_average) - tmdbNumber(a.vote_average));
+  return (best?.file_path as string | undefined) || main || (backdrops[0]?.file_path as string | undefined) || "";
+}
+
+/** The transparent title logo: English, then the original language, then language-neutral; PNG before SVG. */
+function tmdbLogoUrl(movie: Record<string, unknown>): string {
+  const original = typeof movie.original_language === "string" ? movie.original_language : "";
+  const languageRank = (entry: Record<string, unknown>) =>
+    entry.iso_639_1 === "en" ? 0 : (original && entry.iso_639_1 === original) ? 1 : isTextlessImage(entry) ? 2 : 3;
+  const isSvg = (entry: Record<string, unknown>) => /\.svg$/.test(entry.file_path as string);
+  const [best] = tmdbImageEntries(movie, "logos")
+    .filter((entry) => /\.(?:png|svg)$/.test(entry.file_path as string))
     .sort((a, b) =>
-      Number(a.iso_639_1 != null) - Number(b.iso_639_1 != null) ||
-      num(b.vote_average) - num(a.vote_average) ||
-      num(b.vote_count) - num(a.vote_count));
-  const paths = [...new Set(images.map((entry) => entry.file_path as string))];
-  if (!paths.length && valid(movie.backdrop_path)) paths.push(movie.backdrop_path);
+      languageRank(a) - languageRank(b) ||
+      Number(isSvg(a)) - Number(isSvg(b)) ||
+      tmdbNumber(b.vote_count) - tmdbNumber(a.vote_count) ||
+      tmdbNumber(b.vote_average) - tmdbNumber(a.vote_average));
+  return best ? `https://image.tmdb.org/t/p/w500${best.file_path}` : "";
+}
+
+/**
+ * The movie page hero backdrops: textless first, then by community votes, falling
+ * back to the default one. The card image is left out so the hero shows different
+ * art, unless it is the only backdrop TMDB has.
+ */
+function tmdbBackdropUrls(movie: Record<string, unknown>, cardPath: string): string[] {
+  const images = tmdbImageEntries(movie, "backdrops")
+    .sort((a, b) =>
+      Number(!isTextlessImage(a)) - Number(!isTextlessImage(b)) ||
+      tmdbNumber(b.vote_average) - tmdbNumber(a.vote_average) ||
+      tmdbNumber(b.vote_count) - tmdbNumber(a.vote_count));
+  let paths = [...new Set(images.map((entry) => entry.file_path as string))];
+  if (!paths.length && tmdbImagePath(movie.backdrop_path)) paths.push(movie.backdrop_path);
+  const scenic = paths.filter((file) => file !== cardPath);
+  if (scenic.length) paths = scenic;
   return paths.slice(0, MAX_BACKDROPS).map((file) => `https://image.tmdb.org/t/p/w1280${file}`);
 }
 
@@ -402,7 +458,8 @@ async function lookupMovieDescription(
   const names = (value: unknown) => tmdbRecords(value)
     .map((entry) => entry.name)
     .filter((name): name is string => typeof name === "string" && Boolean(name));
-  const backdropUrls = tmdbBackdropUrls(movie);
+  const cardBackdropPath = tmdbCardBackdropPath(movie);
+  const backdropUrls = tmdbBackdropUrls(movie, cardBackdropPath);
   const credits = movie.credits as { cast?: unknown; crew?: unknown } | undefined;
   const crew = tmdbRecords(credits?.crew);
   const releases = tmdbRecords((movie.release_dates as { results?: unknown } | undefined)?.results);
@@ -416,6 +473,9 @@ async function lookupMovieDescription(
       .find((value) => typeof value === "string" && value.trim()),
     backdropUrl: backdropUrls[0] || "",
     backdropUrls,
+    // "" records that TMDB has no such art, so the cache does not refetch it.
+    cardBackdropUrl: cardBackdropPath ? `https://image.tmdb.org/t/p/w780${cardBackdropPath}` : "",
+    logoUrl: tmdbLogoUrl(movie),
     overview: typeof movie.overview === "string" ? movie.overview : "",
     year: typeof movie.release_date === "string" ? movie.release_date.slice(0, 4) : "",
     runtime: typeof movie.runtime === "number" && movie.runtime > 0 ? movie.runtime * 60 : 0,
@@ -484,9 +544,12 @@ export async function getMovieDescription(title: string, year: string, posterUrl
   const fetchTmdb = async (): Promise<MovieDescription | null> => {
     // Disk first, then Railway (which also serves devices without a TMDB key), then TMDB.
     const local = readCachedDescription(key);
-    if (local?.originalTitle && ((local.details && local.imdbId !== undefined) || !TMDB_API_KEY)) return local;
+    // Entries cached before card art existed lack cardBackdropUrl and are refreshed once.
+    const complete = (entry: MovieDescription | null) => Boolean(entry?.originalTitle && entry.details &&
+      entry.imdbId !== undefined && entry.cardBackdropUrl !== undefined);
+    if (local?.originalTitle && (complete(local) || !TMDB_API_KEY)) return local;
     const shared = sanitizeDescription(await lookupCloudDescription(key));
-    if (shared && ((shared.originalTitle && shared.details && shared.imdbId !== undefined)
+    if (shared && (complete(shared)
       || (!TMDB_API_KEY && (shared.originalTitle || !local)))) {
       writeCachedDescription(key, shared);
       return shared;

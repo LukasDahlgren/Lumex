@@ -78,6 +78,11 @@ const methods = {
     movie.progress = { positionSec: watchedFixturePosition, durationSec: 1000, playCount: 0, watched };
     return { ok: true, progress: movie.progress };
   },
+  resetMovieProgress: (moviePath) => {
+    const movie = movies.find((entry) => entry.path === moviePath);
+    movie.progress = { ...(movie.progress || {}), positionSec: 0 };
+    return { ok: true, progress: movie.progress };
+  },
   getCloudState: () => ({ folders, preferences: {}, sync: { enabled: true, connected: true, pending: 0 } }),
   createFolder: (name) => { const id = randomUUID(); folders[id] = { name, paths: [] }; return folderResult(id); },
   renameFolder: (id, name) => { folders[id].name = name; return folderResult(); },
@@ -173,6 +178,17 @@ app.whenReady().then(async () => {
     assert.deepEqual(await run("Array.from(document.querySelectorAll('#movieList [data-home-row]'), el => el.dataset.homeRow)"), ["favorites", "all"]);
     assert.equal(await run("document.querySelectorAll('[data-home-row=favorites] .movie-card').length"), 1);
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
+    // Home shelves use 16:9 landscape cards; All Movies keeps posters.
+    assert.equal(await run("document.querySelectorAll('[data-home-row=favorites] .movie-card.is-landscape').length"), 1);
+    assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card.is-landscape').length"), 0);
+    assert.equal(await run(`(() => {
+      const box = document.querySelector('[data-home-row=favorites] .card-poster').getBoundingClientRect();
+      return Math.abs(box.width / box.height - 16 / 9) < 0.03;
+    })()`), true, "Shelf card artwork is 16:9");
+    // Arrival has no TMDB description: the card falls back to its text title, never an empty frame.
+    await until("document.querySelector('[data-home-row=favorites] .card-art-title-text')?.textContent === 'Arrival'");
+    assert.equal(await run("document.querySelector('[data-home-row=favorites] .card-art').classList.contains('is-loading')"), false);
+    assert.equal(await run("Boolean(document.querySelector('[data-home-row=favorites] .card-art-backdrop'))"), false);
     assert.ok(await run("document.querySelector('.movie-card .card-favorite-mark')"));
     assert.equal(await run("document.querySelector('[data-sidebar-filter=favorites] .chip-count').textContent"), "1");
     assert.equal(await run("getComputedStyle(document.getElementById('homeFilterMenu')).display"), "none", "Filter menu is hidden by default");
@@ -438,6 +454,12 @@ app.whenReady().then(async () => {
       return details.previousElementSibling.contains(document.querySelector(".movie-page-about")) &&
         details.getBoundingClientRect().top >= pane.getBoundingClientRect().bottom - 2;
     })()`), "File details follows About the movie below the first screen");
+    assert.deepEqual(await run(`(() => {
+      const toggle = document.getElementById("moviePageDetailsTitle");
+      return [toggle.getAttribute("aria-expanded"), document.getElementById("moviePageFileSpecs").hidden,
+        toggle.querySelector(".movie-page-file-summary").textContent.includes("TrueHD Atmos 7.1"),
+        /Released|Genres/.test(document.querySelector(".movie-page-file-details").textContent)];
+    })()`), ["false", true, true, false], "File details starts collapsed to a format summary without movie facts");
     await click("#moviePageOptionsButton");
     assert.ok(await run(`(() => {
       const button = document.getElementById("moviePageOptionsButton").getBoundingClientRect();
@@ -487,7 +509,9 @@ app.whenReady().then(async () => {
     assert.equal(fields["Video codec"], "HEVC");
     assert.equal(fields["Subtitle tracks"], "2");
     assert.equal(fields.Location, "Dune.2021.mkv");
-    assert.ok(await run("document.querySelector('.movie-page-file-details').getBoundingClientRect().top < innerHeight"));
+    await until("document.querySelector('.movie-page-file-details').getBoundingClientRect().top < innerHeight");
+    // Only the pane scrolls; the clipped document must stay put under the window controls.
+    assert.equal(await run("document.scrollingElement.scrollTop + document.body.scrollTop"), 0);
     await click("#moviePageOptionsButton");
     assert.deepEqual(await run(`[...document.querySelectorAll('#moviePageOptions [data-page-action="archive"], #moviePageOptions [data-page-action="delete"]')]
       .map(button => button.textContent.trim())`), ["Archive", "Delete from cloud storage"]);
@@ -507,7 +531,7 @@ app.whenReady().then(async () => {
     await key("Escape");
     assert.equal(await run("document.getElementById('moviePage').hidden"), true);
     assert.equal(await run("document.activeElement.dataset.idx"), "1");
-    assert.equal(await run("document.activeElement.querySelector('.card-title').textContent.trim()"), "Dune: Part One");
+    assert.equal(await run("document.activeElement.querySelector('.poster-fallback-title').textContent.trim()"), "Dune: Part One");
     await key("Enter");
     await until("document.getElementById('moviePageTitle').textContent === 'Dune: Part One'");
     await until(activeBackdrop);
@@ -748,6 +772,17 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelectorAll('[data-home-row=continue] .movie-card').length"), 1);
     assert.equal(await run("document.querySelectorAll('[data-home-row=favorites] .movie-card').length"), 1);
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
+    // Library posters carry no text below the art; a partly watched movie shows a progress bar.
+    assert.equal(await run("document.querySelectorAll('#movieList .movie-card:not(.is-landscape) .card-meta').length"), 0);
+    assert.equal(await run("document.querySelectorAll('[data-home-row=all] .card-poster-progress').length"), 1);
+    assert.equal(await run("document.querySelectorAll('#movieList .card-reset-btn').length"), 0, "resume resets live in menus, not on cards");
+    await context("[data-home-row=favorites] .movie-card");
+    assert.equal(await run("document.querySelector('[data-context-action=remove-continue]')"), null, "only Continue Watching offers removal");
+    await key("Escape");
+    await context("[data-home-row=continue] .movie-card");
+    await click('[data-context-action="remove-continue"]');
+    await until("!document.querySelector('[data-home-row=continue]')");
+    assert.equal(await run("document.querySelectorAll('[data-home-row=all] .card-poster-progress').length"), 0);
     await click('[data-sidebar-filter="favorites"]');
     assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[0].path]);
 

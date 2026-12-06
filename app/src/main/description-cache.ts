@@ -7,6 +7,13 @@ export const MAX_BACKDROPS = 5;
 const TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 500;
 const TMDB_BACKDROP_RE = /^https:\/\/image\.tmdb\.org\/t\/p\/w1280\/[\w.-]+$/;
+const TMDB_CARD_BACKDROP_RE = /^https:\/\/image\.tmdb\.org\/t\/p\/w780\/\w[\w.-]*$/;
+const TMDB_LOGO_RE = /^https:\/\/image\.tmdb\.org\/t\/p\/w500\/\w[\w.-]*\.(?:png|svg)$/;
+
+/** A valid TMDB image URL, "" (TMDB has none), or undefined (absent or invalid, so it is fetched again). */
+function tmdbArtUrl(value: unknown, pattern: RegExp): string | undefined {
+  return typeof value === "string" && (value === "" || pattern.test(value)) ? value : undefined;
+}
 
 const isStrings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((entry) => typeof entry === "string");
@@ -55,12 +62,16 @@ export function sanitizeDescription(value: unknown): MovieDescription | null {
     .slice(0, MAX_BACKDROPS);
   const details = sanitizeEditorialDetails(d.details);
   const originalTitle = detailText(d.originalTitle);
+  const cardBackdropUrl = tmdbArtUrl(d.cardBackdropUrl, TMDB_CARD_BACKDROP_RE);
+  const logoUrl = tmdbArtUrl(d.logoUrl, TMDB_LOGO_RE);
   const imdbId = typeof d.imdbId === "string" && /^tt\d{7,12}$/.test(d.imdbId) ? d.imdbId : null;
   return {
     source: "TMDB",
     ...(originalTitle ? { originalTitle } : {}),
     backdropUrl: backdropUrls[0] || "",
     backdropUrls,
+    ...(cardBackdropUrl !== undefined ? { cardBackdropUrl } : {}),
+    ...(logoUrl !== undefined ? { logoUrl } : {}),
     overview: d.overview,
     year: d.year,
     runtime: d.runtime,

@@ -227,7 +227,7 @@ test("renderer routes local actions separately from cloud uploads", async () => 
   const api = context.window.testApi;
   await api.loadLibrary(false);
   const cards = nodes.get("movieList").innerHTML;
-  assert.match(cards, /class="card-sub"[^\n]*class="storage-icon"/);
+  assert.match(cards, /class="card-status"[^\n]*class="storage-icon"/);
   assert.match(cards, /aria-label="Stored locally on this computer"/);
   assert.equal((cards.match(/class="storage-icon"/g) || []).length, 1);
   await api.copyUrl(local);
