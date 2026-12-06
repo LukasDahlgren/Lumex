@@ -80,7 +80,8 @@ test("native mpv starts on demand, resumes and reports EOF", {
   const result = await player.launchPlayer(wavPath, "@local/native-test.wav", "Native test");
   assert.equal(result.ok, true);
   const spare = processes[0];
-  await until(() => records.length === 1 && Math.abs((player.getActivePlayback()[0]?.positionSec ?? 0) - 12.5) < 0.1);
+  // Saved at 12.5 s; resume rewinds 10 s.
+  await until(() => records.length === 1 && Math.abs((player.getActivePlayback()[0]?.positionSec ?? 0) - 2.5) < 0.1);
   await until(() => player.getActivePlayback()[0]?.status === "paused");
   assert.equal(player.getActivePlayback()[0].durationSec, 90);
   await sendMpvCommand(spare.socketPath, ["seek", 89.99, "absolute+exact"]);

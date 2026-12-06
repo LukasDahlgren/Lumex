@@ -728,18 +728,25 @@ function openFolderEditor(mode = "create") {
   folderReturnFocus = document.activeElement;
   folderEditorMode = mode;
   folderEditorId = mode === "create" ? null : activeFolder;
-  $("folderEditorHeading").textContent = mode === "rename" ? "Rename folder" : "New folder";
+  const deleting = mode === "delete";
+  $("folderEditorHeading").textContent = deleting ? "Delete folder?" : mode === "rename" ? "Rename folder" : "New folder";
   $("folderNameInput").value = folderEditorId ? movieFolders[folderEditorId].name : "";
-  $("folderEditorSaveBtn").textContent = mode === "rename" ? "Save name" : "Create folder";
+  $("folderNameInput").required = !deleting;
+  $("folderNameField").hidden = deleting;
+  $("folderEditorHint").textContent = deleting
+    ? `Delete “${movieFolders[folderEditorId].name}”? Your movies will stay in your library and any other folders.`
+    : "Organize your movies without moving any files.";
+  $("folderEditorSaveBtn").textContent = deleting ? "Delete folder" : mode === "rename" ? "Save name" : "Create folder";
   $("folderEditorError").textContent = "";
   $("folderEditor").showModal();
-  $("folderNameInput").focus();
+  (deleting ? $("folderEditorSaveBtn") : $("folderNameInput")).focus();
 }
 
 /*
- * Deleting a folder never touches movies, and Undo restores its name and members, so it
- * skips the confirm dialog. The cloud tombstones deleted folder IDs; the restored folder
- * gets a new ID, and any movie deleted in the meantime is left out.
+ * Deleting a folder never touches movies. It still asks for confirmation (the folder editor
+ * in "delete" mode) because Undo is not a perfect restore: the cloud tombstones deleted
+ * folder IDs, so the restored folder gets a new ID, and any movie deleted in the meantime
+ * is left out. Undo is offered afterwards as a safety net.
  */
 let folderDeleteBusy = false;
 async function deleteActiveFolder() {
@@ -894,7 +901,7 @@ $("folderNav").addEventListener("click", (event) => {
 });
 $("folderAddMoviesBtn").addEventListener("click", () => openFolderPicker({ id: activeFolder }));
 $("folderRenameBtn").addEventListener("click", () => openFolderEditor("rename"));
-$("folderDeleteBtn").addEventListener("click", () => { void deleteActiveFolder(); });
+$("folderDeleteBtn").addEventListener("click", () => openFolderEditor("delete"));
 
 for (const id of ["folderEditor", "folderPicker"]) {
   const dialog = $(id);
@@ -911,6 +918,11 @@ for (const id of ["folderEditor", "folderPicker"]) {
 $("folderEditorForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (folderDialogBusy) return;
+  if (folderEditorMode === "delete") {
+    $("folderEditor").close();
+    await deleteActiveFolder();
+    return;
+  }
   setFolderBusy($("folderEditor"), true);
   try {
     const name = $("folderNameInput").value.trim();
@@ -2967,7 +2979,7 @@ function syncHomeFilterDropdown() {
   if (!select || !chip) return;
   const active = select.value !== "all";
   chip.hidden = !active;
-  if (active) $("homeFilterChipText").textContent = select.selectedOptions[0]?.textContent || select.value;
+  if (active) $("homeFilterChipText").textContent = select.options?.[select.selectedIndex]?.textContent || select.value;
 }
 
 const POSTER_SIZE_MIN = 110;

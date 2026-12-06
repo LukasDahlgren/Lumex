@@ -125,6 +125,7 @@ function createIpcFixture({ getMainWindow } = {}) {
     "./playback-trace": { tracePlayback: () => {}, markPlaybackRequested: () => {} },
     "./hdr-prompt": { showHdrPrompt: async () => 0 },
     "./resume-position": { getResumePoint: () => 0, getResumeStart: () => 0 },
+    "./sidecar-subtitles": { findSidecarSubtitles: () => [] },
     "./hdr": { prepareHdrPlayback: async () => true },
     "./native-mac-player": { usesNativeMacPlayer: () => false },
     "./player": {
@@ -516,7 +517,6 @@ function createRendererFixture(bridgeOverrides = {}) {
         renderSidebarJobRow,
         renderMovieFileDetails,
         shareMovieToTv,
-        setViewMode,
         setState: (s) => {
           if ("movieFolders" in s) movieFolders = s.movieFolders;
           if ("allMovies" in s) allMovies = s.allMovies;
@@ -688,10 +688,6 @@ test("renderer escapes XSS payloads and rejects unsafe poster URL schemes across
   const gridHtml = nodes.get("movieList").innerHTML;
   const folderNavHtml = nodes.get("folderNav").innerHTML;
 
-  // Also test list view
-  api.setViewMode("list", true, false);
-  const listHtml = nodes.get("movieList").innerHTML;
-
   // Test poster search modal
   nodes.get("editTitleInput").value = xssTag;
   await api.searchPostersForModal();
@@ -755,7 +751,6 @@ ${xssTag}${xssAttr}`,
 
   const allRendered = [
     ["grid", gridHtml],
-    ["list", listHtml],
     ["folderNav", folderNavHtml],
     ["posterPicker", pickerHtml],
     ["badPreview", badPreviewHtml],
@@ -778,7 +773,6 @@ ${xssTag}${xssAttr}`,
 
   // Legitimate https:// posters are still rendered properly
   assert.ok(gridHtml.includes('src="https://image.tmdb.org/t/p/w500/good.jpg"'), "Valid https poster should render in grid");
-  assert.ok(listHtml.includes('src="https://image.tmdb.org/t/p/w500/good.jpg"'), "Valid https poster should render in list");
   assert.ok(pickerHtml.includes('src="https://image.tmdb.org/t/p/w500/safe.jpg"'), "Valid https poster should fall back from unsafe thumb in picker");
   assert.ok(goodPreviewHtml.includes('src="https://image.tmdb.org/t/p/w500/preview.jpg"'), "Valid https poster should render in edit preview");
   assert.ok(!badPreviewHtml.includes("<img"), "javascript: poster preview must fall back to icon");

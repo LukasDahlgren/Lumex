@@ -341,8 +341,11 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.getElementById('homeFilterTriggerText').textContent"), "Watched");
     assert.equal(await run("document.querySelectorAll('[data-home-row=favorites] .movie-card').length"), 1, "Home filter does not filter the Favorites row");
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 0, "Home filter filters the All Movies row");
-    await click('[data-action="reset-home-filter"]');
+    assert.equal(await run("document.getElementById('homeFilterChip').hidden"), false, "An active filter shows the chip");
+    await click('[data-action="clear-filter"]');
     assert.equal(await run("document.getElementById('homeFilterTriggerText').textContent"), "All", "Resetting home filter updates the custom trigger label");
+    assert.equal(await run("document.getElementById('homeFilterChip').hidden"), true, "Clearing the filter hides the chip");
+    assert.equal(await run("localStorage.getItem('lumex.homeFilter')"), "all", "Clearing the filter persists All");
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
     await click("#sortSelectTrigger");
     assert.equal(await run("document.getElementById('sortSelectMenu').hidden"), false, "Clicking Sort trigger opens custom dropdown menu");
@@ -942,9 +945,13 @@ app.whenReady().then(async () => {
     win.webContents.send("test:dlna-state", { status: "stopped" });
     await until("document.getElementById('dlnaStatusPill').hidden");
 
-    // Deleting a folder needs no confirmation: it applies at once and the toast offers Undo.
+    // Deleting a folder asks for confirmation; once confirmed, the toast also offers Undo.
     const deletedFolder = structuredClone(folders[id]);
     await click("#folderDeleteBtn");
+    await until("document.getElementById('folderEditor').open");
+    assert.equal(await run("document.getElementById('folderEditorHeading').textContent"), "Delete folder?");
+    assert.ok(folders[id], "nothing is deleted before confirming");
+    await click("#folderEditorSaveBtn");
     await until(`!document.querySelector('[data-folder-id="${id}"]')`);
     assert.equal(await run("document.getElementById('folderEditor').open"), false);
     assert.equal(folders[id], undefined);
@@ -957,6 +964,8 @@ app.whenReady().then(async () => {
     assert.deepEqual(folders[restoredId], deletedFolder);
     assert.equal(await run("document.getElementById('toastAction').hidden"), true, "the result toast offers no second undo");
     await click("#folderDeleteBtn");
+    await until("document.getElementById('folderEditor').open");
+    await click("#folderEditorSaveBtn");
     await until(`!document.querySelector('[data-folder-id="${restoredId}"]')`);
     assert.equal(folders[restoredId], undefined);
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
