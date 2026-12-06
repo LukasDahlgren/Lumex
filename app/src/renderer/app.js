@@ -78,7 +78,6 @@ let editingMovie = null;
 let editDisplayTouched = false;
 let editPosterTouched = false;
 let isQuitting = false;
-let viewMode = "grid";
 let preferencesReady = false;
 let cloudRefreshTimer = null;
 let movieFolders = {};
@@ -242,19 +241,6 @@ const savedSort = localStorage.getItem("lumex.sort");
 if (savedSort && ["title", "recent", "size", "duration", "watched"].includes(savedSort)) {
   $("sortSelect").value = savedSort;
 }
-
-function setViewMode(mode, rerender = true, persist = true) {
-  viewMode = "grid";
-  if (preferencesReady && persist && lumex.setPreferences) {
-    lumex.setPreferences({ layout: viewMode }).catch(() => showToast("Could not save layout", "err"));
-  }
-  document.querySelector(".container").classList.toggle("view-grid", viewMode === "grid");
-  $("movieList").classList.toggle("is-grid", viewMode === "grid");
-  if (rerender && allMovies.length) renderMovies();
-}
-
-setViewMode(viewMode, false);
-
 
 function applyPreferences(preferences) {
   if (preferences.sort && ["title", "recent", "size", "duration", "watched"].includes(preferences.sort)) {
@@ -982,34 +968,11 @@ function dockLibraryControlsToTop() {
 function renderSkeleton() {
   dockLibraryControlsToTop();
   $("movieList").classList.remove("is-home");
-  if (viewMode === "grid") {
-    $("movieList").innerHTML = Array.from({ length: 10 }, () => `
-      <div class="movie-card" style="pointer-events:none;">
-        <div class="card-poster is-loading"></div>
-        <div class="skel" style="height:14px; width:78%; margin-top:2px;"></div>
-        <div class="skel" style="height:11px; width:48%;"></div>
-      </div>
-    `).join("");
-    return;
-  }
-  const widths = [34, 48, 28, 42, 36, 44];
-  $("movieList").innerHTML = widths.map((w) => `
-    <div class="skeleton-row">
-      <div style="display:flex; align-items:center; gap:14px; flex:1;">
-        <div class="skel" style="width:40px; height:60px; border-radius:6px; flex-shrink:0;"></div>
-        <div style="flex:1; display:flex; flex-direction:column; gap:8px;">
-          <div class="skel" style="height:15px; width:${w}%;"></div>
-          <div style="display:flex; gap:6px;">
-            <div class="skel" style="height:18px; width:34px;"></div>
-            <div class="skel" style="height:18px; width:64px;"></div>
-            <div class="skel" style="height:18px; width:90px;"></div>
-          </div>
-        </div>
-      </div>
-      <div style="display:flex; align-items:center; gap:12px;">
-        <div class="skel" style="height:26px; width:56px;"></div>
-        <div class="skel" style="height:31px; width:72px; border-radius:8px;"></div>
-      </div>
+  $("movieList").innerHTML = Array.from({ length: 10 }, () => `
+    <div class="movie-card" style="pointer-events:none;">
+      <div class="card-poster is-loading"></div>
+      <div class="skel" style="height:14px; width:78%; margin-top:2px;"></div>
+      <div class="skel" style="height:11px; width:48%;"></div>
     </div>
   `).join("");
 }
@@ -2546,7 +2509,7 @@ function renderMovies(opts = {}) {
   const libraryControls = $("libraryControls");
   const filterWrap = $("homeFilterWrap");
   const hasSearch = Boolean($("searchInput").value.trim());
-  const isHome = viewMode === "grid" && !activeFolder && activeFilter === "all" && !hasSearch;
+  const isHome = !activeFolder && activeFilter === "all" && !hasSearch;
 
   if (isHome) {
     const activeAll = allMovies.filter((m) => !m.archived);
@@ -2578,7 +2541,7 @@ function renderMovies(opts = {}) {
             <div class="empty-icon">${ICONS.film}</div>
             <strong>No matching movies</strong>
             <span>Try changing the filter.</span>
-            <div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="reset-home-filter">Show all movies</button></div>
+            <div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="clear-filter">Clear filter</button></div>
           </div>`;
 
       sections.push(`
@@ -2620,7 +2583,7 @@ function renderMovies(opts = {}) {
 
   list.classList.remove("is-home");
   // The Continue Watching page uses the same landscape cards as the Home shelf.
-  const isContinuePage = viewMode === "grid" && !activeFolder && activeFilter === "continue";
+  const isContinuePage = !activeFolder && activeFilter === "continue";
   list.classList.toggle("is-continue-page", isContinuePage);
   topStrip.hidden = false;
   filterWrap.hidden = !(activeFolder || activeFilter === "all");
@@ -2658,107 +2621,17 @@ function renderMovies(opts = {}) {
             : (needsFirstSync
               ? "Add local movies with Add → Keep Local, or sync your encrypted cloud library."
               : "Click Add above or drop video files onto this window to keep them local."))}</span>
+        ${isFiltered ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="clear-filter">Clear filter</button></div>` : ""}
         ${allArchived ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="view-archived">View Archived (${archivedCount})</button></div>` : ""}
-        ${needsFirstSync && !activeFolder ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="sync-now">Sync from Cloud</button></div>` : ""}
+        ${!isFiltered && !allArchived && !emptyFolder ? `<div style="margin-top:14px; display:flex; gap:8px; justify-content:center;">
+          <button class="btn btn-primary" type="button" data-action="add-movie">Add movie</button>
+          ${needsFirstSync && !activeFolder ? `<button class="btn" type="button" data-action="sync-now">Sync from Cloud</button>` : ""}
+        </div>` : ""}
       </div>`;
     return;
   }
 
-  if (viewMode === "grid") {
-    list.innerHTML = filtered.map((m, idx) => renderMovieCard(m, idx, { landscape: isContinuePage })).join("");
-    if (keepContextMenu) {
-      movieContextTarget = selectedIdx >= 0
-        ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
-        : null;
-      if (movieContextTarget) movieContextTarget.classList.add("selected");
-    }
-    return;
-  }
-
-  list.innerHTML = filtered.map((m, idx) => {
-    const { year } = m._parsed;
-    const title = m.originalTitle || m._parsed.title;
-    const yearHtml = year ? `<span class="movie-year">${escapeHtml(year)}</span>` : "";
-    const displayPath = (m.localPath || m.path).replace(/\\/g, "/");
-    const folderName = displayPath.includes("/") ? displayPath.slice(0, displayPath.lastIndexOf("/")) : "";
-    const folderHtml = folderName ? `<span class="folder-tag" title="${escapeHtml(folderName)}">${ICONS.folder} ${escapeHtml(folderName)}</span>` : "";
-    const badges = renderBadges(m);
-    const dur = m.meta && m.meta.duration ? formatDuration(m.meta.duration) : "";
-    const sizeText = humanSize(m.size);
-    const isExpanded = expandedPath === m.path;
-    const isSelected = selectedIdx === idx;
-    const streamUrl = movieLocation(m);
-    const playTitle = playbackLabel(m).startsWith("Resume") ? `${playbackLabel(m)} in mpv` : (hasMpv ? "Play in mpv" : "Play");
-    const archiveTitle = m.archived ? "Restore from archive (A)" : "Archive movie (A)";
-    const posterUrl = safeImageUrl(m.poster);
-    const thumbHtml = posterUrl
-      ? `<img class="poster-img${imageLoadedClass(posterUrl)}" src="${escapeHtml(posterUrl)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
-         <div class="poster-fallback" style="display:none; padding:0;">${ICONS.film}</div>`
-      : (m.posterPending ? "" : `${ICONS.film}`);
-
-    return `
-      <div class="movie-row ${isSelected ? "selected" : ""} ${isExpanded ? "expanded" : ""}" data-idx="${idx}">
-        <div class="movie-row-main">
-          <div class="movie-thumb ${!posterUrl && m.posterPending ? "is-loading" : ""}">${thumbHtml}</div>
-          <div class="movie-info">
-            <div class="movie-title-line">
-              <div class="movie-title" title="${escapeHtml(m.path)}">${escapeHtml(title)}</div>
-              ${yearHtml}
-              ${folderHtml}
-            </div>
-            <div class="movie-specs">
-              ${badges}
-              <span class="movie-inline-stats">${dur ? `${dur} · ` : ""}${sizeText}</span>
-              ${m.progress?.watched && hasResumeTimestamp(m) ? '<span class="badge">Watched</span>' : ""}
-              ${playbackLabel(m) ? `<span class="badge">${escapeHtml(playbackLabel(m))}</span>` : ""}
-              ${hasResumeTimestamp(m) ? `<button class="badge-reset-btn" type="button" data-action="reset-progress" data-idx="${idx}" title="Reset resume timestamp" aria-label="Reset resume timestamp">${ICONS.reset}<span>Reset</span></button>` : ""}
-              ${renderStorageIcon(m)}
-              ${isMovieMissing(m) ? `<span class="card-pill missing">Missing</span>` : ""}
-            </div>
-          </div>
-          <div class="movie-right">
-            <div class="movie-numbers">
-              <span class="movie-size">${sizeText}</span>
-              ${dur ? `<span class="movie-dur">${dur}</span>` : ""}
-            </div>
-            <div class="movie-actions">
-              <button class="btn btn-icon" type="button" data-action="folders" data-idx="${idx}" title="Add to folders" aria-label="Manage movie folders">${ICONS.folder}</button>
-              ${!isLocalMovie(m) ? `<button class="btn btn-icon" type="button" data-action="share-tv" data-idx="${idx}" title="Share to TV" aria-label="Share to TV">${ICONS.tv}</button>` : ""}
-              <button class="btn btn-icon ${isExpanded ? "is-active" : ""}" type="button" data-action="details" data-idx="${idx}" title="File details" aria-label="File details" aria-expanded="${isExpanded}">
-                ${ICONS.info}
-              </button>
-              <button class="btn btn-icon" type="button" data-action="edit" data-idx="${idx}" title="Edit title, poster &amp; filename (E)" aria-label="Edit movie">
-                ${ICONS.edit}
-              </button>
-              <button class="btn btn-icon" type="button" data-action="copy" data-idx="${idx}" title="${isLocalMovie(m) ? "Copy local file path" : "Copy stream URL"}" aria-label="${isLocalMovie(m) ? "Copy local file path" : "Copy stream URL"}">
-                ${ICONS.copy}
-              </button>
-              <button class="btn btn-icon ${m.archived ? "is-active" : ""}" type="button" data-action="archive" data-idx="${idx}" title="${archiveTitle}" aria-label="${archiveTitle}">
-                ${m.archived ? ICONS.unarchive : ICONS.archive}
-              </button>
-              <button class="btn btn-icon btn-icon-danger" type="button" data-action="delete" data-idx="${idx}" title="${isLocalMovie(m) ? "Remove local movie" : "Delete from cloud storage"}" aria-label="${isLocalMovie(m) ? "Remove local movie" : "Delete movie"}">
-                ${ICONS.trash}
-              </button>
-              ${isMovieMissing(m) ? `<button class="btn-stop" type="button" data-action="remove-cache" data-idx="${idx}" title="Remove missing entry from library">Remove</button>` : ""}
-              <button class="btn btn-play" type="button" data-action="play" data-idx="${idx}" title="${escapeHtml(playTitle)}">
-                ${ICONS.play}
-                <span>Play</span>
-              </button>
-            </div>
-          </div>
-        </div>
-        <div class="movie-details">
-          <div class="details-box">
-            <span class="details-k">File</span>
-            <span class="details-v">${escapeHtml(m.localPath || m.path)}</span>
-            <span class="details-k">Added</span>
-            <span class="details-v">${escapeHtml(formatDate(m.modTime))}</span>
-            <span class="details-k">${isLocalMovie(m) ? "Location" : "Stream"}</span>
-            <span class="details-v">${escapeHtml(streamUrl)}</span>
-          </div>
-        </div>
-      </div>`;
-  }).join("");
+  list.innerHTML = filtered.map((m, idx) => renderMovieCard(m, idx, { landscape: isContinuePage })).join("");
   if (keepContextMenu) {
     movieContextTarget = selectedIdx >= 0
       ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
@@ -4046,6 +3919,7 @@ async function loadLibrary(refresh = false, opts = {}) {
         <div class="empty-icon">${ICONS.film}</div>
         <strong>Couldn't load library</strong>
         <span>${escapeHtml(err.message || "Unexpected error")}</span>
+        <div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="retry-load">Retry</button></div>
       </div>`;
   } finally {
     refreshBtn.classList.remove("spin");
@@ -5999,11 +5873,22 @@ $("movieList").addEventListener("click", (e) => {
       loadLibrary(true);
       return;
     }
-    if (action === "reset-home-filter") {
+    if (action === "retry-load") {
+      loadLibrary(true);
+      return;
+    }
+    if (action === "add-movie") {
+      setAddMovieDialog(true);
+      return;
+    }
+    if (action === "clear-filter") {
+      $("searchInput").value = "";
+      updateSearchControls();
       if ($("homeFilterSelect")) $("homeFilterSelect").value = "all";
       syncHomeFilterDropdown();
       selectedIdx = -1;
-      renderMovies();
+      if (activeFilter !== "all") navigateToView(activeFolder, "all");
+      else renderMovies();
       return;
     }
     if (action === "view-archived") {
@@ -6401,8 +6286,8 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
-  const navNext = (e.key === "ArrowDown" || (viewMode === "grid" && e.key === "ArrowRight" && !inInput));
-  const navPrev = (e.key === "ArrowUp" || (viewMode === "grid" && e.key === "ArrowLeft" && !inInput));
+  const navNext = (e.key === "ArrowDown" || (e.key === "ArrowRight" && !inInput));
+  const navPrev = (e.key === "ArrowUp" || (e.key === "ArrowLeft" && !inInput));
   if (navNext && (!inInput || document.activeElement === $("searchInput"))) {
     e.preventDefault();
     document.body.classList.add("keyboard-nav");
