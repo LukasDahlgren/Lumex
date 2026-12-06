@@ -142,6 +142,7 @@ function sanitizeTracks(raw: unknown): OverlayTrack[] | undefined {
     if (typeof item.selected === "boolean") track.selected = item.selected;
     if (typeof item.default === "boolean") track.default = item.default;
     if (typeof item.forced === "boolean") track.forced = item.forced;
+    if (item.external === true) track.external = true;
     out.push(track);
   }
   return out;
@@ -829,6 +830,11 @@ export class NativePlayerSession extends EventEmitter {
 
   async setSubtitleTrack(trackId: number | "no" | "auto", signal?: AbortSignal): Promise<void> {
     await this.callRpc("setSubtitleTrack", { trackId }, 3000, signal);
+  }
+
+  /** Adds a sidecar subtitle from the loopback stream without selecting it. */
+  async addSubtitle(url: string, title: string, lang?: string, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("addSubtitle", { url, title, ...(lang ? { lang } : {}) }, 3000, signal);
   }
 
   async setFullscreen(fullscreen: boolean, signal?: AbortSignal): Promise<void> {

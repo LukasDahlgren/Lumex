@@ -15,7 +15,7 @@ export type ExternalOverlayPatch = Partial<HelperStatus> & {
   maximized?: boolean;
 };
 
-function parseMpvTrackList(raw: unknown): OverlayTrack[] {
+export function parseMpvTrackList(raw: unknown): OverlayTrack[] {
   if (!Array.isArray(raw)) return [];
   const out: OverlayTrack[] = [];
   for (const item of raw.slice(0, 128)) {
@@ -31,6 +31,7 @@ function parseMpvTrackList(raw: unknown): OverlayTrack[] {
     if (typeof rec.selected === "boolean") track.selected = rec.selected;
     if (typeof rec.default === "boolean") track.default = rec.default;
     if (typeof rec.forced === "boolean") track.forced = rec.forced;
+    if (rec.external === true) track.external = true;
     out.push(track);
   }
   return out;

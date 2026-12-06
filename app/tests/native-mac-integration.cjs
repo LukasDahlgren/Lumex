@@ -35,6 +35,7 @@ app.whenReady().then(async () => {
     const mocks = {
       // Restore tracks while the video output is creating its Cocoa window.
       './movie-playback-settings': {
+        ...require(path.join(root, 'dist/main/movie-playback-settings.js')),
         readMoviePlaybackSettings: () => ({ audioTrack: '1', subtitleTrack: 'no' }),
         saveMoviePlaybackSettings: () => {},
       },

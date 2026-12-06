@@ -108,6 +108,7 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
   let onPlayerLoaded;
   let progress = null;
   let startPosition;
+  let launchedSubtitles;
   let destroyed = false;
   const playbackWindow = { ...window, isDestroyed: () => destroyed, minimize: () => events.push("minimize") };
   const item = { Path: "Film.mkv", Name: "Film.mkv", Size: 100, ModTime: "v1" };
@@ -133,7 +134,7 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     } },
     electron: { ipcMain: { handle: (name, handler) => handlers.set(name, handler) } },
     "./config": { getResolvedBins: () => ({ mpv: "fixture-player" }) },
-    "./store": { getLibrarySnapshot: () => ({ files: [item] }), getLocalLibraryEntry: () => null, upsertLibraryItem: () => item, getOverride: () => null },
+    "./store": { getLibrarySnapshot: () => ({ files: [item, { Path: "Film.en.srt", Name: "Film.en.srt", Size: 10 }, { Path: "Other.srt", Name: "Other.srt", Size: 10 }] }), getLocalLibraryEntry: () => null, upsertLibraryItem: () => item, getOverride: () => null },
     "./rclone": {
       verifyRemoteFile: async () => ({ status: "ok", info: item }),
       allowPlaybackPrefetch: () => {},
@@ -142,7 +143,10 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
         events.push(relPath ? "stream" : "server");
         return { ok: true, ...(relPath ? { url: "http://fixture/movie" } : {}) };
       },
+      allowPlaybackPrefetch: () => {},
+      registerSidecarStream: (relPath) => `http://fixture/sub/${relPath}`,
     },
+    "./sidecar-subtitles": require(path.join(distRoot, "main/sidecar-subtitles.js")),
     "./media": {
       buildLibraryFilePayload: () => ({ file }),
       getMovieAudioLanguage: async () => "fr",
@@ -155,7 +159,8 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     "./hdr": { prepareHdrPlayback: async (name, meta) => {
       events.push("hdr"); assert.equal(name, item.Name); assert.equal(meta.hdr, "HDR10"); return allowPlayback;
     } },
-    "./player": { prestartWindowsPlayer: () => events.push("prestart"), discardPrestartedPlayer: () => events.push("discard"), launchPlayer: async (_url, _path, title, onLoaded, start, audioLanguage) => {
+    "./player": { prestartWindowsPlayer: () => events.push("prestart"), discardPrestartedPlayer: () => events.push("discard"), launchPlayer: async (_url, _path, title, onLoaded, start, audioLanguage, subtitles) => {
+      launchedSubtitles = subtitles;
       assert.equal(title, "Film");
       assert.equal(audioLanguage, "fr");
       onPlayerLoaded = onLoaded;
@@ -189,6 +194,8 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
   assert.equal((await play({ sender: { send: () => {} } }, item.Path)).ok, true);
   assert.deepEqual(events, ["prestart", "server", "resume", "hdr", "stream", "header", "player"]);
   assert.equal(startPosition, 110, "the prompt shows the saved point; playback rewinds 10 s");
+  // Sidecar subtitles come from the library snapshot and stream through the loopback proxy.
+  assert.deepEqual(launchedSubtitles, [{ url: "http://fixture/sub/Film.en.srt", name: "Film.en.srt", title: "English", lang: "en" }]);
 });
 
 function macFixture({ version = "24.0.0", failOpen = false, display = null } = {}) {

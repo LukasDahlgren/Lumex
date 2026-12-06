@@ -702,6 +702,8 @@ export interface OverlayTrack {
   selected?: boolean;
   default?: boolean;
   forced?: boolean;
+  /** Loaded from a separate file, such as a sidecar subtitle. */
+  external?: boolean;
 }
 
 export interface OverlayPlaybackState {

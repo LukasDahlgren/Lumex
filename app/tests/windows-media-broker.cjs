@@ -170,6 +170,64 @@ test("WindowsMediaBroker rejects a remote file whose header is not a video", asy
   assert.match(rejected[0], /File blocked/);
 });
 
+test("WindowsMediaBroker serves sidecar subtitles from memory until the movie is released", async (t) => {
+  const movie = mkvPayload(64 * 1024);
+  const subtitle = Buffer.from("1\n00:00:01,000 --> 00:00:02,000\nHello\n");
+  const requested = [];
+  const server = http.createServer((req, res) => {
+    requested.push(req.url);
+    const start = Number(/^bytes=(\d+)-$/.exec(String(req.headers.range || ""))[1]);
+    const body = req.url.endsWith(".srt") ? (req.url.includes("huge") ? Buffer.alloc(9 * 1024 * 1024, 0x41) : subtitle) : movie;
+    res.writeHead(206, { "Content-Range": `bytes ${start}-${body.length - 1}/${body.length}`, "Content-Length": String(body.length - start) });
+    res.end(body.subarray(start));
+  });
+  const { broker, request } = await openBroker(t, server, "Movie.mkv");
+  const base = `http://127.0.0.1:${server.address().port}/stream`;
+  assert.throws(() => broker.addSubtitle("http://example.com/stream/tok/Movie.srt"), /Lumex stream/);
+  const source = broker.addSubtitle(`${base}/sub1/Movie.en.srt`);
+  const huge = broker.addSubtitle(`${base}/sub2/Movie.huge.srt`);
+  assert.equal(source, "lumex://2");
+  assert.equal(huge, "lumex://3");
+  assert.equal(broker.addSubtitle(`${base}/sub1/Movie.en.srt`), source, "adding the same sidecar again reuses its source");
+  // A text file is not checked as a video header.
+  assert.equal((await request(2, 0, 0)).result, subtitle.length);
+  const all = await request(2, 65536, 0);
+  assert.ok(all.data.equals(subtitle));
+  const tail = await request(2, 4, subtitle.length - 4);
+  assert.ok(tail.data.equals(subtitle.subarray(-4)));
+  assert.equal((await request(2, 16, subtitle.length)).result, 0);
+  assert.equal((await request(3, 0, 0)).result, -1, "an oversized file is refused");
+  assert.equal(requested.filter((url) => url.endsWith("Movie.en.srt")).length, 1, "the subtitle is read once");
+  // The movie is unaffected, and choosing another movie releases its subtitles.
+  assert.equal((await request(1, 0, 0)).result, movie.length);
+  broker.select(`${base}/tok456/Other.mkv`);
+  assert.equal((await request(2, 0, 0)).result, -1);
+});
+
+test("WindowsMediaBroker ends a stalled subtitle download on a deadline and keeps the movie readable", async (t) => {
+  const movie = mkvPayload(64 * 1024);
+  const server = http.createServer((req, res) => {
+    const start = Number(/^bytes=(\d+)-$/.exec(String(req.headers.range || ""))[1]);
+    if (req.url.endsWith(".srt")) {
+      // Headers, then nothing: the body never arrives.
+      res.writeHead(206, { "Content-Range": "bytes 0-99/100", "Content-Length": "100" });
+      res.write("1\n");
+      return;
+    }
+    res.writeHead(206, { "Content-Range": `bytes ${start}-${movie.length - 1}/${movie.length}`, "Content-Length": String(movie.length - start) });
+    res.end(movie.subarray(start));
+  });
+  const { broker, request } = await openBroker(t, server, "Movie.mkv");
+  broker.subtitleDeadlineMs = 200;
+  broker.addSubtitle(`http://127.0.0.1:${server.address().port}/stream/sub1/Movie.en.srt`);
+  const started = Date.now();
+  assert.equal((await request(2, 0, 0)).result, -1);
+  assert.ok(Date.now() - started < 5000, "the stalled read ended on the deadline");
+  assert.equal((await request(1, 0, 0)).result, movie.length);
+  const head = await request(1, 4096, 0);
+  assert.ok(head.data.equals(movie.subarray(0, 4096)));
+});
+
 test("WindowsMediaBroker reopens a dropped remote range stream after pause", async (t) => {
   const payload = mkvPayload(32 * 1024);
 

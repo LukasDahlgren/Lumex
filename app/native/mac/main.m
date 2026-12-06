@@ -1229,7 +1229,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             const char *k = item->u.list->keys[j];
             const mpv_node *v = &item->u.list->values[j];
             if (!k) continue;
-            if ((!strcmp(k, "hearing-impaired") || !strcmp(k, "visual-impaired") || !strcmp(k, "commentary")) && v->format == MPV_FORMAT_FLAG)
+            if ((!strcmp(k, "hearing-impaired") || !strcmp(k, "visual-impaired") || !strcmp(k, "commentary") || !strcmp(k, "external")) && v->format == MPV_FORMAT_FLAG)
                 details[[NSString stringWithUTF8String:k]] = @(v->u.flag != 0);
             if (!strcmp(k, "codec-profile") && v->format == MPV_FORMAT_STRING && v->u.string)
                 details[@"codec-profile"] = [NSString stringWithUTF8String:v->u.string];
@@ -1541,6 +1541,26 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             mpv_set_property_async(self.mpv, 0, "sub-visibility", MPV_FORMAT_FLAG, &vis);
         }
         int res = setStringPropertyAsync(self.mpv, "sid", val.UTF8String);
+        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"addSubtitle"]) {
+        // Sidecar subtitles come only from Lumex's loopback stream; nothing is read from disk.
+        NSString *url = [params[@"url"] isKindOfClass:NSString.class] ? params[@"url"] : nil;
+        NSString *title = [params[@"title"] isKindOfClass:NSString.class] ? params[@"title"] : @"External";
+        NSString *lang = [params[@"lang"] isKindOfClass:NSString.class] ? params[@"lang"] : nil;
+        if (!url || url.length > 4096 ||
+            [url rangeOfString:@"^http://127\\.0\\.0\\.1:[0-9]{1,5}/stream/[A-Za-z0-9_-]+/[^/?#]+$" options:NSRegularExpressionSearch].location == NSNotFound) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid subtitle url"];
+            return;
+        }
+        if (title.length > 160) title = [title substringToIndex:160];
+        if (lang && [lang rangeOfString:@"^[a-z]{2,3}$" options:NSRegularExpressionSearch].location == NSNotFound) lang = nil;
+        // "auto" adds the track without selecting it; Lumex selects the remembered track afterwards.
+        const char *args[] = { "sub-add", url.UTF8String, "auto", title.UTF8String, lang ? lang.UTF8String : NULL, NULL };
+        int res = mpv_command_async(self.mpv, 0, args);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;

@@ -122,10 +122,12 @@ import {
   listRemoteStorage,
   listSourceRemoteVideos,
   normalizeSourceRemote,
+  registerSidecarStream,
   renameRemoteMovie,
   statRemoteEntry,
   syncLibraryFromDrive,
 } from "./rclone";
+import { findSidecarSubtitles } from "./sidecar-subtitles";
 import {
   getCachedSpace,
   getLibrarySnapshot,
@@ -702,7 +704,8 @@ export function registerIpcHandlers(
       }
 
       // Trust the library snapshot; stream errors handle missing remote files.
-      const updatedItem = getLibrarySnapshot().files.find((item) => item.Path === cleanPath);
+      const libraryFiles = getLibrarySnapshot().files;
+      const updatedItem = libraryFiles.find((item) => item.Path === cleanPath);
       if (!updatedItem) return { ok: false, error: "Movie not found in library", path: cleanPath };
       timing("cached library lookup");
 
@@ -741,7 +744,13 @@ export function registerIpcHandlers(
         await assertMediaSource(url, updatedItem.Name);
         timing("remote header check");
       }
-      const launched = await launchPlayer(url, cleanPath, title, undefined, start, await audioLanguage);
+      // Sidecar subtitles come from the last library scan, so Play makes no extra cloud listing.
+      const subtitles = findSidecarSubtitles(cleanPath, libraryFiles).flatMap((sub) => {
+        const subUrl = registerSidecarStream(sub.relPath);
+        return subUrl ? [{ url: subUrl, name: sub.name, title: sub.title, ...(sub.lang ? { lang: sub.lang } : {}) }] : [];
+      });
+      if (subtitles.length) tracePlayback(`sidecar subtitles: ${subtitles.length}`);
+      const launched = await launchPlayer(url, cleanPath, title, undefined, start, await audioLanguage, subtitles);
       timing("player launch");
       tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);
       if (!launched.ok) {

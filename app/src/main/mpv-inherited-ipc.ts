@@ -18,7 +18,8 @@ export class MpvInheritedIpc extends EventEmitter {
     pipe.on("close", () => this.close());
   }
 
-  command(command: unknown[], timeoutMs = 750, signal?: AbortSignal): Promise<Reply> {
+  /** `async` lets mpv answer other requests while a slow command, such as sub-add, runs. */
+  command(command: unknown[], timeoutMs = 750, signal?: AbortSignal, async = false): Promise<Reply> {
     return new Promise((resolve, reject) => {
       if (this.closed || signal?.aborted) {
         reject(new Error("mpv IPC is unavailable"));
@@ -37,7 +38,7 @@ export class MpvInheritedIpc extends EventEmitter {
       this.pending.set(requestId, finish);
       signal?.addEventListener("abort", abort, { once: true });
       try {
-        this.pipe.write(JSON.stringify({ command, request_id: requestId }) + "\n");
+        this.pipe.write(JSON.stringify({ command, request_id: requestId, ...(async ? { async: true } : {}) }) + "\n");
       } catch {
         finish(new Error("mpv IPC write failed"));
       }

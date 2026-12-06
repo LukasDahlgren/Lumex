@@ -274,9 +274,55 @@ class MediaSource {
   }
 }
 
-/** Only the currently selected source is available through this connected pipe. */
+/** Subtitle files are small text files: read once into memory, never written to disk. */
+export const MAX_SUBTITLE_SOURCE_BYTES = 8 * 1024 * 1024;
+
+/** A sidecar subtitle served from memory. It skips the video header check: mpv parses it as text. */
+class SubtitleSource {
+  private readonly abort = new AbortController();
+  private readonly data: Promise<Buffer>;
+
+  constructor(url: string, deadlineMs: number) {
+    this.data = this.fetch(url, AbortSignal.any([this.abort.signal, AbortSignal.timeout(deadlineMs)]));
+    // A failed fetch reaches mpv as a read error; it must not be an unhandled rejection.
+    this.data.catch(() => {});
+  }
+
+  // mpv holds the shared pipe while it waits for a read, so a stalled download must end on a deadline.
+  private async fetch(url: string, signal: AbortSignal): Promise<Buffer> {
+    const response = await openRange(url, 0, signal);
+    try {
+      const status = response.statusCode ?? 0;
+      if (status !== 200 && status !== 206) throw new Error(`Subtitle request failed (HTTP ${status})`);
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for await (const chunk of response as AsyncIterable<Buffer>) {
+        total += chunk.length;
+        if (total > MAX_SUBTITLE_SOURCE_BYTES) throw new Error("Subtitle file is too large");
+        chunks.push(chunk);
+      }
+      return Buffer.concat(chunks, total);
+    } finally {
+      response.destroy();
+    }
+  }
+
+  close(): void { this.abort.abort(); }
+
+  async read(offset: number, length: number): Promise<number | Buffer> {
+    const data = await this.data;
+    if (!length) return data.length;
+    return data.subarray(Math.min(offset, data.length), Math.min(offset + length, data.length));
+  }
+}
+
+/** Only the currently selected source, and the subtitles added for it, are available through this connected pipe. */
 export class WindowsMediaBroker {
   private selected?: { id: number; source: MediaSource };
+  private readonly subtitles = new Map<number, SubtitleSource>();
+  private readonly subtitleIds = new Map<string, number>();
+  /** How long a sidecar subtitle may take to download before mpv gets a read error. */
+  subtitleDeadlineMs = 10_000;
   private nextId = 0;
   private buffer: Buffer = Buffer.alloc(0);
   private busy = false;
@@ -326,6 +372,27 @@ export class WindowsMediaBroker {
     return `lumex://${id}`;
   }
 
+  /**
+   * Makes a sidecar subtitle of the selected movie readable by mpv, until the movie is released.
+   * The fetch starts now, so the file is usually in memory by the time mpv opens it. Adding the
+   * same URL again returns the same source.
+   */
+  addSubtitle(url: string): string {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || !parsed.port || parsed.username || parsed.password ||
+        !/^\/stream\/[A-Za-z0-9_-]+\/.+/.test(parsed.pathname)) {
+      throw new Error("Windows subtitles require a Lumex stream");
+    }
+    if (!this.selected) throw new Error("No movie is selected");
+    const existing = this.subtitleIds.get(url);
+    if (existing !== undefined) return `lumex://${existing}`;
+    const id = ++this.nextId;
+    if (this.closed || id > 0xffffffff) throw new Error("The Windows media broker is unavailable");
+    this.subtitles.set(id, new SubtitleSource(url, this.subtitleDeadlineMs));
+    this.subtitleIds.set(url, id);
+    return `lumex://${id}`;
+  }
+
   traceStats(label: string): void {
     const source = this.selected?.source;
     if (!source || !isPlaybackTraceEnabled()) return;
@@ -339,6 +406,9 @@ export class WindowsMediaBroker {
   releaseSource(): void {
     this.selected?.source.close();
     this.selected = undefined;
+    for (const subtitle of this.subtitles.values()) subtitle.close();
+    this.subtitles.clear();
+    this.subtitleIds.clear();
   }
 
   close(): void {
@@ -370,6 +440,10 @@ export class WindowsMediaBroker {
       } else if (id === selected?.id && length <= maxRead && offset <= maxOffset && (length || !offset)) {
         result = await selected.source.read(Number(offset), length);
         if (selected !== this.selected) result = -1;
+      } else if (this.subtitles.has(id) && length <= maxRead && offset <= maxOffset && (length || !offset)) {
+        const subtitle = this.subtitles.get(id)!;
+        result = await subtitle.read(Number(offset), length);
+        if (this.subtitles.get(id) !== subtitle) result = -1;
       }
     } catch (error) {
       // Invalid, cancelled, and failed reads return a media error.

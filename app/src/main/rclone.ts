@@ -374,6 +374,14 @@ function registerPlaybackTarget(relPath: string): string | null {
   return `http://127.0.0.1:${streamPort}/stream/${token}/${encodedName}`;
 }
 
+/**
+ * A loopback URL for a sidecar subtitle of the movie being played. The proxy streams it like a
+ * movie (nothing is written to disk); call only after ensureStreamServer succeeded.
+ */
+export function registerSidecarStream(relPath: string): string | null {
+  return registerPlaybackTarget(relPath);
+}
+
 function revokePlaybackTarget(relPath: string): void {
   const clean = normalizePlaybackRelPath(relPath);
   if (!clean) return;

@@ -14,12 +14,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { getProgress, recordPlayback, savePlaybackProgress } from "./cloud-sync";
-import { readMoviePlaybackSettings, saveMoviePlaybackSettings, MoviePlaybackSettings } from "./movie-playback-settings";
+import {
+  describeTrack,
+  KnownTrack,
+  readMoviePlaybackSettings,
+  resolveTrackChoice,
+  saveMoviePlaybackSettings,
+} from "./movie-playback-settings";
+import type { HelperStatus } from "./native-mac-player";
 import { createResumeAnchor, getResumePoint, getResumeStart } from "./resume-position";
 import { readPlaybackVolume, savePlaybackVolume } from "./playback-volume";
-import { observePlayback } from "./playback-ipc";
+import { observePlayback, parseMpvTrackList } from "./playback-ipc";
 import { holdDownloadsForPlayback } from "./playback-bandwidth";
-import { sendMpvCommand } from "./mpv-command";
+import { requestMpv, sendMpvCommand } from "./mpv-command";
 import { launchWindowsPlayer, nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
 import { focusPlayerWindow } from "./player-focus";
 import { playerOverlay, usesGpuPlayerOverlay } from "./player-overlay";
@@ -34,7 +41,22 @@ import {
   isLoopbackHttpUrl,
   wrapMacSandbox,
 } from "./sandbox";
-import type { ActivePlayback, PlaybackAction } from "../shared/types";
+import type { ActivePlayback, OverlayTrack, PlaybackAction } from "../shared/types";
+
+/** A sidecar subtitle file of the movie, streamed from the loopback proxy. */
+export interface PlayerSubtitle {
+  url: string;
+  /** File name, which remembers the track between plays. */
+  name: string;
+  /** Unique among the movie's sidecars; identifies the track in mpv's track list. */
+  title: string;
+  lang?: string;
+}
+
+// mpv waits for a sidecar to download before it answers sub-add.
+const SUBTITLE_ADD_TIMEOUT_MS = 15_000;
+// Track changes this soon after restoring are mpv settling, not the viewer choosing.
+const TRACK_MEMORY_GRACE_MS = 1500;
 
 type PlayerSandboxScope =
   | { kind: "loopback"; port?: number }
@@ -130,11 +152,12 @@ function playerPid(player: Player): number | undefined {
   return player.windows ? player.windows.pid : player.proc.pid;
 }
 
-async function sendPlayerCommand(player: Player, command: unknown[]): Promise<void> {
+/** `slow` commands may take `timeoutMs`; on Windows they run async so the shared connection stays free for the controls. */
+async function sendPlayerCommand(player: Player, command: unknown[], { timeoutMs = 3000, slow = false } = {}): Promise<void> {
   if (player.windows) {
-    await player.windows.ipc.command(command, 3000, player.abort.signal);
+    await player.windows.ipc.command(command, timeoutMs, player.abort.signal, slow);
   } else {
-    await sendMpvCommand(player.socketPath, command, 3000, player.abort.signal);
+    await sendMpvCommand(player.socketPath, command, timeoutMs, player.abort.signal);
   }
 }
 
@@ -258,6 +281,13 @@ function discardPlayer(player: Player): void {
   player.dispose();
 }
 
+/** On Windows, start downloading the sidecars into memory while mpv opens the movie. */
+function preloadSubtitles(player: Player, subtitles: readonly PlayerSubtitle[]): void {
+  for (const sub of subtitles) {
+    try { player.windows?.broker.addSubtitle(sub.url); } catch { /* addSidecars reports it. */ }
+  }
+}
+
 export interface LaunchPlayerResult {
   ok: boolean;
   pid?: number;
@@ -272,7 +302,8 @@ function trackPlayback(
   started: number,
   mode: string,
   onLoaded: () => void,
-  networkPlayback: boolean
+  networkPlayback: boolean,
+  subtitles: readonly PlayerSubtitle[] = [],
 ): Promise<void> {
   player.stopObserving?.();
   player.ended = false;
@@ -303,20 +334,77 @@ function trackPlayback(
       observing && playbackActive && (buffering || (!cacheEof && lowBuffer)));
   };
   const savedSettings = relPath ? readMoviePlaybackSettings(relPath) : {};
+  // The latest track list, and waiters for a list that satisfies them.
+  let tracks: OverlayTrack[] = [];
+  const trackWaiters = new Set<() => void>();
+  const sidecarByTitle = new Map(subtitles.map((sub) => [sub.title.toLowerCase(), sub.name]));
+  const knownTracks = (): KnownTrack[] => tracks.map((t) => t.type === "sub" && t.external && t.title
+    ? { ...t, externalName: sidecarByTitle.get(t.title.toLowerCase()) } : t);
+  const setTracks = (list: OverlayTrack[]) => {
+    tracks = list;
+    for (const check of [...trackWaiters]) check();
+  };
+  // Ask the player directly: a track-list change can arrive before file-loaded, when it is not forwarded.
+  const refreshTracks = async () => {
+    try {
+      const list = player.proc instanceof NativePlayerSession
+        ? (await player.proc.getStatus(player.abort.signal)).tracks
+        : parseMpvTrackList(player.windows
+          ? (await player.windows.ipc.command(["get_property", "track-list"], 3000, player.abort.signal)).data
+          : await requestMpv(player.socketPath, ["get_property", "track-list"], 3000, player.abort.signal));
+      if (list?.length) setTracks(list);
+    } catch { /* Status updates still deliver the list. */ }
+  };
+  const waitForTracks = (done: (list: KnownTrack[]) => boolean, timeoutMs: number) => new Promise<void>((resolve) => {
+    const check = () => {
+      if (observing && !done(knownTracks())) return;
+      clearTimeout(timer);
+      trackWaiters.delete(check);
+      resolve();
+    };
+    const timer = setTimeout(() => { trackWaiters.delete(check); resolve(); }, timeoutMs);
+    timer.unref();
+    trackWaiters.add(check);
+    check();
+  });
+  // Track choices are remembered from this time on, compared with the last values seen.
+  let trackMemoryFrom = Infinity;
+  const seenTrack: { audio?: string; sub?: string } = {};
+  const setTrack = async (type: "audio" | "sub", id: string) => {
+    if (player.proc instanceof NativePlayerSession) {
+      const value = id === "auto" || id === "no" ? id : Number(id);
+      await (type === "audio" ? player.proc.setAudioTrack(value) : player.proc.setSubtitleTrack(value));
+    } else {
+      await sendPlayerCommand(player, ["set_property", type === "audio" ? "aid" : "sid", id]);
+    }
+  };
+  const addSidecars = async () => {
+    const proc = player.proc;
+    // Register every Windows source first so their downloads overlap; mpv then opens them in order.
+    const sources = subtitles.map((sub) => {
+      try { return player.windows ? player.windows.broker.addSubtitle(sub.url) : sub.url; } catch { return null; }
+    });
+    for (const [index, sub] of subtitles.entries()) {
+      const source = sources[index];
+      if (!observing || !source) continue;
+      try {
+        if (proc instanceof NativePlayerSession) await proc.addSubtitle(source, sub.title, sub.lang);
+        else await sendPlayerCommand(player, ["sub-add", source, "auto", sub.title, ...(sub.lang ? [sub.lang] : [])],
+          { timeoutMs: SUBTITLE_ADD_TIMEOUT_MS, slow: true });
+      } catch (error) {
+        diagnosticLog("app", `[playback] ${new Date().toISOString()} sidecar subtitle not added: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  };
   const restoreSettings = async () => {
-    const settings = { subtitleTrack: "auto", subScale: 1, subBrightness: 100, ...savedSettings };
+    const settings = { subScale: 1, subBrightness: 100, ...savedSettings };
     try {
       if (player.proc instanceof NativePlayerSession) {
-        const track = (id: string): number | "auto" | "no" => id === "auto" || id === "no" ? id : Number(id);
-        if (!observing) return;
-        await player.proc.setSubtitleTrack(track(settings.subtitleTrack));
         if (!observing) return;
         await player.proc.setSubScale(settings.subScale);
         if (!observing) return;
         await player.proc.setSubBrightness(settings.subBrightness);
       } else {
-        if (!observing) return;
-        await sendPlayerCommand(player, ["set_property", "sid", settings.subtitleTrack]);
         if (!observing) return;
         if (!player.windows?.native) {
           await sendPlayerCommand(player, ["script-message", "lumex-sub-scale", String(settings.subScale)]);
@@ -327,8 +415,48 @@ function trackPlayback(
           await sendPlayerCommand(player, ["script-message", "lumex-sub-brightness", String(settings.subBrightness)]);
         }
       }
+      await refreshTracks();
+      await waitForTracks((list) => list.length > 0, 2000);
+      if (!observing) return;
+      // A remembered audio track that is gone leaves the language preference (alang) in charge.
+      const audio = resolveTrackChoice(knownTracks(), "audio", settings.audio);
+      if (audio !== undefined) await setTrack("audio", audio);
+      if (subtitles.length) {
+        await addSidecars();
+        await refreshTracks();
+        // The macOS helper adds sidecars asynchronously. Wait longer only when one of them is the remembered track.
+        await waitForTracks((list) => subtitles.every((sub) => list.some((t) => t.externalName === sub.name)),
+          settings.subtitle?.external ? SUBTITLE_ADD_TIMEOUT_MS : 3000);
+      }
+      if (!observing) return;
+      const legacy = settings.subtitleTrack;
+      const sid = resolveTrackChoice(knownTracks(), "sub", settings.subtitle)
+        ?? (!settings.subtitle && legacy && (legacy === "no" || tracks.some((t) => t.type === "sub" && String(t.id) === legacy)) ? legacy : "auto");
+      // Setting sid also resets a choice a reused player carried over from the previous movie.
+      await setTrack("sub", sid);
       settingsReady = observing;
+      trackMemoryFrom = Date.now() + TRACK_MEMORY_GRACE_MS;
     } catch { /* Leave saved preferences intact if restoration fails. */ }
+  };
+  const rememberSettings = (status: Partial<HelperStatus>) => {
+    if (status.tracks) setTracks(status.tracks);
+    // Status updates repeat the selected tracks; only a change can be the viewer's choice.
+    const changed: Array<["audio" | "sub", string]> = [];
+    for (const [type, id] of [["audio", status.audioTrack], ["sub", status.subtitleTrack]] as const) {
+      if (id === undefined || id === seenTrack[type]) continue;
+      seenTrack[type] = id;
+      changed.push([type, id]);
+    }
+    const target = player.playback?.path || relPath;
+    if (!settingsReady || !observing || !target || player.ended) return;
+    const patch: Parameters<typeof saveMoviePlaybackSettings>[1] = {};
+    if (status.subScale !== undefined) patch.subScale = status.subScale;
+    if (status.subBrightness !== undefined) patch.subBrightness = status.subBrightness;
+    for (const [type, id] of Date.now() < trackMemoryFrom ? [] : changed) {
+      const choice = describeTrack(knownTracks(), type, id);
+      if (choice) patch[type === "audio" ? "audio" : "subtitle"] = choice;
+    }
+    if (Object.keys(patch).length) saveMoviePlaybackSettings(target, patch);
   };
   player.playback = {
     id: randomUUID(),
@@ -361,9 +489,7 @@ function trackPlayback(
     timer.unref();
     const callbacks = {
       volume: savePlaybackVolume,
-      settings: (patch: MoviePlaybackSettings) => {
-        if (settingsReady && observing && relPath && !player.ended) saveMoviePlaybackSettings(player.playback?.path || relPath, patch);
-      },
+      settings: rememberSettings,
       ...(networkPlayback ? {
         cache: (seconds: number | undefined, eof: boolean) => {
           bufferSeconds = seconds;
@@ -557,7 +683,10 @@ export function launchPlayer(...args: Parameters<typeof launchPlayerInternal>): 
   launchQueue = result.catch(() => {});
   return result;
 }
-async function launchPlayerInternal(url: string, relPath?: string, title?: string, onLoaded?: () => void, startOverride?: number, audioLanguage = "en"): Promise<LaunchPlayerResult> {
+async function launchPlayerInternal(
+  url: string, relPath?: string, title?: string, onLoaded?: () => void, startOverride?: number, audioLanguage = "en",
+  subtitles: readonly PlayerSubtitle[] = [],
+): Promise<LaunchPlayerResult> {
   const native = usesNativeMacPlayer();
   const windows = usesWindowsPlayerSandbox();
   const windowsNative = windows ? nativeWindowsPlayer() : null;
@@ -591,7 +720,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       prewarmedPlayer = null;
       activePlayers.add(warm);
       try {
-        await trackPlayback(warm, relPath, title, start, started, "reused", notifyLoaded, networkPlayback);
+        await trackPlayback(warm, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles);
         await warmProc.load(url, title || relPath || "Movie", start, warm.abort.signal, audioLanguage);
         return { ok: true, pid: warmProc.pid ?? undefined };
       } catch {
@@ -607,7 +736,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       try {
         await prestarted.windows!.ready;
         tracePlayback(`hidden windows player ready after ${Math.round(performance.now() - started)}ms`);
-        await trackPlayback(prestarted, relPath, title, start, started, "prestarted", notifyLoaded, networkPlayback);
+        await trackPlayback(prestarted, relPath, title, start, started, "prestarted", notifyLoaded, networkPlayback, subtitles);
         await sendPlayerCommand(prestarted, ["set_property", "options/start", String(start)]);
         await sendPlayerCommand(prestarted, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(prestarted, ["set_property", "options/alang", audioLanguage]);
@@ -615,6 +744,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
         const volume = readPlaybackVolume();
         if (volume !== undefined) await sendPlayerCommand(prestarted, ["set_property", "volume", volume]);
         const source = prestarted.windows!.broker.select(url);
+        preloadSubtitles(prestarted, subtitles);
         await sendPlayerCommand(prestarted, ["script-message", "lumex-native-show"]);
         // Hand focus over now rather than at file-loaded, so the loading player is in front of the library.
         focusPlayerWindow(playerPid(prestarted));
@@ -633,18 +763,20 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       try {
         if (current.proc instanceof NativePlayerSession) {
           await current.proc.stop(current.abort.signal);
-          await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback);
+          await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles);
           await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal, audioLanguage);
           return { ok: true, pid: current.proc.pid };
         }
         current.windows?.broker.releaseSource();
         await sendPlayerCommand(current, ["stop"]);
-        await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback);
+        await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles);
         await sendPlayerCommand(current, ["set_property", "options/start", String(start)]);
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(current, ["set_property", "options/alang", audioLanguage]);
         await sendPlayerCommand(current, ["set_property", "options/aid", "auto"]);
-        await sendPlayerCommand(current, ["loadfile", current.windows?.broker.select(url) ?? url, "replace"]);
+        const source = current.windows?.broker.select(url) ?? url;
+        preloadSubtitles(current, subtitles);
+        await sendPlayerCommand(current, ["loadfile", source, "replace"]);
         tracePlayback(`loadfile accepted by reused player after ${Math.round(performance.now() - started)}ms`);
         await sendPlayerCommand(current, ["set_property", "pause", false]);
         return { ok: true, pid: playerPid(current) };
@@ -667,9 +799,10 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       try {
         await player.windows.ready;
         tracePlayback(`windows player ready for commands after ${Math.round(performance.now() - started)}ms`);
-        await trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback);
+        await trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles);
         tracePlayback(`player property observers registered after ${Math.round(performance.now() - started)}ms`);
         const source = player.windows.broker.select(url);
+        preloadSubtitles(player, subtitles);
         await sendPlayerCommand(player, ["loadfile", source, "replace"]);
         tracePlayback(`loadfile accepted after ${Math.round(performance.now() - started)}ms`);
       } catch (error) {
@@ -678,7 +811,7 @@ async function launchPlayerInternal(url: string, relPath?: string, title?: strin
       }
     } else if (supportsIpc) {
       // Cold starts must not wait for IPC; observation keeps retrying independently.
-      const tracking = trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback);
+      const tracking = trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles);
       if (launch.loadViaIpc) {
         void tracking
           .then(() => sendPlayerCommand(player, ["loadfile", url, "replace"]))
