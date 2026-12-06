@@ -694,7 +694,8 @@ function mergeSharedMetaEntry(localMeta: MediaMeta | undefined, remoteMeta: Medi
     : remoteMeta;
 }
 
-export function applySharedState(state: Record<string, unknown>): void {
+/** Returns whether any library, override, metadata, or poster data changed. */
+export function applySharedState(state: Record<string, unknown>): boolean {
   const before = [libraryCache, overrides, metaCache, posterCache].map((value) => JSON.stringify(value));
   const remote = state.library as LibraryCacheFile;
   if (remote && Array.isArray(remote.files)) libraryCache = {
@@ -721,9 +722,11 @@ export function applySharedState(state: Record<string, unknown>): void {
   }
   if (state.posters) posterCache = sanitizeSharedPosters(state.posters);
   const after = [libraryCache, overrides, metaCache, posterCache];
+  let changed = false;
   [saveLibraryCache, saveOverrides, saveMetaCache, savePosterCache].forEach((save, i) => {
-    if (before[i] !== JSON.stringify(after[i])) save();
+    if (before[i] !== JSON.stringify(after[i])) { save(); changed = true; }
   });
+  return changed;
 }
 
 export function setMovieArchived(relPath: string, archived: boolean): MovieOverride | null {

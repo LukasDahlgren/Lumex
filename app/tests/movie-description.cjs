@@ -382,3 +382,20 @@ test("sanitizeDescription accepts only strict TMDB card and logo URLs", () => {
     assert.ok(!("logoUrl" in clean({ logoUrl })), String(logoUrl));
   }
 });
+
+test("the library payload carries cached card art so Home cards skip the lookup", async (t) => {
+  const film = { id: 790, title: "Card Payload Film", original_title: "Card Payload Film", release_date: "2014-01-01" };
+  const requests = mockProviders(t, { movies: [film], details: film });
+  const { makePosterKey, resolveMoviePoster } = require("../dist/main/media");
+  const { setPosterEntry } = require("../dist/main/store");
+  // A settled "no poster" entry, so resolving the card does not start a poster search.
+  setPosterEntry(makePosterKey("Card Payload Film", "2014"), { posterUrl: null, ts: Math.floor(Date.now() / 1000) }, false);
+  const file = "Card Payload Film (2014).mkv";
+  assert.equal(resolveMoviePoster(file, file, true).cardArt, undefined, "no art before the description is cached");
+  await getMovieDescription("Card Payload Film", "2014");
+  assert.deepEqual(resolveMoviePoster(file, file, true).cardArt, {
+    title: "Card Payload Film", year: "2014", poster: "", backdrop: card("fixture"), logo: "",
+  });
+  assert.equal(resolveMoviePoster(file, file, false).cardArt, undefined, "only videos carry card art");
+  assert.deepEqual(requests, ["/3/search/movie", "/3/movie/790"]);
+});

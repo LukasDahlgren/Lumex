@@ -124,7 +124,9 @@ test("metadata reuses Railway and persists exact-version results without cloud m
     media.scheduleProbe(key, "Offline.mkv");
     await settled();
     const before = lookups;
-    store.applySharedState({ library: { version: 1, files: [{ Path: "Offline.mkv", Name: "Offline.mkv", Size: 300, ModTime: "version1", MimeType: "" }] }, meta: {} });
+    const offlineLibrary = { library: { version: 1, files: [{ Path: "Offline.mkv", Name: "Offline.mkv", Size: 300, ModTime: "version1", MimeType: "" }] }, meta: {} };
+    store.applySharedState(offlineLibrary);
+    assert.equal(store.applySharedState(offlineLibrary), false, "re-applying the same snapshot reports no change");
     store.loadAllCaches();
     media.scheduleProbe(key, "Offline.mkv");
     await settled();
@@ -147,7 +149,7 @@ test("metadata reuses Railway and persists exact-version results without cloud m
     };
     media.scheduleProbe(key, "Race.mkv");
     await settled();
-    store.applySharedState({ progress: {} });
+    assert.equal(store.applySharedState({ progress: {} }), false, "a progress-only state leaves the library unchanged");
     assert.equal(store.lookupMetaCached(key).hdr, "HDR10+");
     assert.equal(probes, 1);
   });

@@ -184,7 +184,7 @@ body.controls-hidden .center-transport [data-interactive="true"] {
   color: var(--text);
   display: grid;
   place-items: center;
-  cursor: pointer;
+  cursor: default;
   transition: transform 150ms var(--ease-out), background-color 150ms var(--ease-out), border-color 150ms var(--ease-out);
   will-change: transform;
 }
@@ -293,7 +293,7 @@ body.controls-hidden .bottom-controls {
   height: 22px;
   display: flex;
   align-items: center;
-  cursor: pointer;
+  cursor: default;
   margin-bottom: 6px;
 }
 
@@ -376,7 +376,7 @@ body.controls-hidden .bottom-controls {
   color: var(--text);
   display: grid;
   place-items: center;
-  cursor: pointer;
+  cursor: default;
   transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 120ms var(--ease-out);
 }
 
@@ -405,7 +405,7 @@ body.controls-hidden .bottom-controls {
   height: 4px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.22);
-  cursor: pointer;
+  cursor: default;
 }
 
 .range-slider::-webkit-slider-thumb {
@@ -498,7 +498,7 @@ body.controls-hidden .bottom-controls {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  cursor: pointer;
+  cursor: default;
   transition: background-color 120ms var(--ease-out);
 }
 

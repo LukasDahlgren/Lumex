@@ -278,9 +278,16 @@ async function initPreferences() {
   await refreshCloudState();
 }
 
-if (lumex.onCloudState) lumex.onCloudState(() => {
+let cloudRefreshReload = false;
+if (lumex.onCloudState) lumex.onCloudState((change) => {
+  // A status-only update (queue length, last sync time) refreshes the footer, not the library.
+  cloudRefreshReload ||= change?.reload !== false;
   clearTimeout(cloudRefreshTimer);
-  cloudRefreshTimer = setTimeout(() => refreshCloudState(true), 250);
+  cloudRefreshTimer = setTimeout(() => {
+    const reload = cloudRefreshReload;
+    cloudRefreshReload = false;
+    refreshCloudState(reload);
+  }, 250);
 });
 
 function showToast(msg, tone = "info") {
@@ -551,6 +558,9 @@ function renderFolders(now) {
           <svg class="sidebar-section-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
           <span>Library</span>
         </button>
+        <button class="sidebar-add-btn" id="toggleAddBtn" type="button" aria-haspopup="dialog" aria-controls="addMovieDialog" aria-expanded="${$("addMovieDialog").open}" title="Add movie from URL or local files (N)" aria-label="Add movie">
+          ${ICONS.plus}
+        </button>
       </div>
       <div class="sidebar-section-items"${libraryExpanded ? "" : " hidden"}>
         ${libraryItems.map((item) => {
@@ -745,6 +755,7 @@ $("folderNav").addEventListener("click", (event) => {
     return;
   }
   if (button.hasAttribute("data-new-folder")) return openFolderEditor();
+  if (button.id === "toggleAddBtn") return setAddMovieDialog(!$("addMovieDialog").open);
   if (!button.dataset.sidebarFilter && !button.dataset.folderId) {
     navigateHome();
     return;
@@ -1252,9 +1263,27 @@ function prewarmStreamFor(movie) {
   lumex.prewarmStream?.().catch(() => {});
 }
 
-/** Continue Watching cards resume playback directly; every other card opens the movie page. */
+/** Brings an already-open player for `movie` to the front. Returns false when none is live. */
+function focusLivePlayback(movie) {
+  const session = activePlayback.slice().reverse().find((entry) => entry.path === movie.path);
+  if (!session?.controllable) return false;
+  lumex.controlPlayback(session.id, "focus")
+    .then((result) => { if (!result?.ok) throw new Error(result?.error || "Could not show the player"); })
+    .catch((err) => showToast(err.message || "Could not show the player", "err"));
+  return true;
+}
+
+/** A card in the Home Continue Watching shelf or on the Continue Watching page. */
+function isContinueWatchingItem(item) {
+  return Boolean(item?.closest('[data-home-row="continue"], #movieList.is-continue-page'));
+}
+
+/** Continue Watching cards resume playback directly (or raise the open player); every other card opens the movie page. */
 function activateMovieItem(item, movie, idx) {
-  if (item?.closest('[data-home-row="continue"]') && resumePosition(movie.progress)) {
+  if (isContinueWatchingItem(item) && resumePosition(movie.progress)) {
+    if (launchingMoviePath === movie.path || focusLivePlayback(movie)) return;
+    // An external player we cannot raise: show the movie page rather than starting a second copy.
+    if (activePlayback.some((entry) => entry.path === movie.path)) { openMoviePage(movie, idx); return; }
     playMovie(movie, null, { resume: true });
     return;
   }
@@ -2029,7 +2058,7 @@ function openMovieContextMenu(item, x, y) {
     ["watched", ICONS.eye, isWatched ? "Mark as not watched" : "Mark as watched"],
     ["favorite", ICONS.star, isFavorite ? "Remove from Favorites" : "Add to Favorites"],
   );
-  if (resume && item.closest('[data-home-row="continue"]')) {
+  if (resume && isContinueWatchingItem(item)) {
     actions.push(["remove-continue", ICONS.closeSm, "Remove from Continue Watching"]);
   }
   const menu = document.createElement("div");
@@ -2182,6 +2211,7 @@ function renderMovieCard(m, idx, opts = {}) {
         </div>
         <div class="card-badges">${renderCardPills(m)}</div>
         ${renderPosterStatus(m, { details: true })}
+        ${resume ? `<button type="button" class="card-info-btn" data-action="open-page" data-idx="${idx}" title="Movie details" aria-label="Movie details for ${escapeHtml(title)}">${ICONS.info}</button>` : ""}
         <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
         ${detailsOverlay}
       </div>
@@ -2245,6 +2275,15 @@ function cardArtFor(m) {
   // A poster that is still being matched changes the key, so wait for it before looking up art.
   if (!canLookUp || m.posterPending) return entry;
   cardArtByPath.set(m.path, entry);
+  // The library payload carries art already in the description cache for this exact title, year, and poster.
+  const seeded = m.cardArt;
+  if (seeded && seeded.title === title && seeded.year === (/^\d{4}$/.test(year || "") ? year : "")
+    && safeImageUrl(seeded.poster) === poster) {
+    entry.status = "ready";
+    entry.backdrop = safeImageUrl(seeded.backdrop);
+    entry.logo = safeImageUrl(seeded.logo);
+    return entry;
+  }
   cardArtQueue.push({ path: m.path, entry, title, year, poster });
   pumpCardArt();
   return entry;
@@ -2449,6 +2488,9 @@ function renderMovies(opts = {}) {
   }
 
   list.classList.remove("is-home");
+  // The Continue Watching page uses the same landscape cards as the Home shelf.
+  const isContinuePage = viewMode === "grid" && !activeFolder && activeFilter === "continue";
+  list.classList.toggle("is-continue-page", isContinuePage);
   topStrip.hidden = false;
   filterWrap.hidden = !(activeFolder || activeFilter === "all");
   if (restoreControlFocus) $(focusedControlId)?.focus({ preventScroll: true });
@@ -2492,7 +2534,7 @@ function renderMovies(opts = {}) {
   }
 
   if (viewMode === "grid") {
-    list.innerHTML = filtered.map((m, idx) => renderMovieCard(m, idx)).join("");
+    list.innerHTML = filtered.map((m, idx) => renderMovieCard(m, idx, { landscape: isContinuePage })).join("");
     if (keepContextMenu) {
       movieContextTarget = selectedIdx >= 0
         ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
@@ -3220,7 +3262,7 @@ function renderCloudImportList(statusMessage = "") {
     row.style.gap = "8px";
     row.style.padding = "5px 8px";
     row.style.borderRadius = "6px";
-    row.style.cursor = "pointer";
+    row.style.cursor = "default";
     row.style.fontSize = "12.5px";
     const cb = document.createElement("input");
     cb.type = "checkbox";
@@ -3320,10 +3362,11 @@ function setAddMovieDialog(open) {
   } else {
     dialog.close();
     dialog.after($("dropOverlay"), $("toast"));
+    // The add trigger lives in the re-rendered sidebar nav, so look it up fresh.
     const trigger = $("sidebar").inert ? $("sidebarOpenBtn") : $("toggleAddBtn");
-    trigger.focus({ preventScroll: true });
+    trigger?.focus({ preventScroll: true });
   }
-  $("toggleAddBtn").setAttribute("aria-expanded", String(open));
+  $("toggleAddBtn")?.setAttribute("aria-expanded", String(open));
 }
 
 async function addLocalMovies(paths) {
@@ -5215,6 +5258,12 @@ $("movieList").addEventListener("click", (e) => {
     }
     const movie = (window._renderedMovies || [])[Number(btn.dataset.idx)];
     if (!movie) return;
+    if (action === "open-page") {
+      // Continue Watching cards resume on click; their info button opens the movie page instead.
+      selectedIdx = Number(btn.dataset.idx);
+      openMoviePage(movie, selectedIdx);
+      return;
+    }
     runMovieAction(action, movie, btn);
     return;
   }
@@ -5300,7 +5349,6 @@ syncSortDropdown();
 
 
 $("refreshBtn").addEventListener("click", () => loadLibrary(true));
-$("toggleAddBtn").addEventListener("click", () => setAddMovieDialog(!$("addMovieDialog").open));
 $("closeAddBtn").addEventListener("click", () => setAddMovieDialog(false));
 
 $("cancelAddBtn").addEventListener("click", () => setAddMovieDialog(false));

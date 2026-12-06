@@ -19,6 +19,7 @@ import { closeSync, openSync, fstatSync, readSync } from "node:fs";
 import { diagnosticLog } from "./diagnostic-log";
 import { prepareWindowsMediaSandbox } from "./windows-media-sandbox";
 import {
+  LibraryCardArt,
   LibraryFilePayload,
   LibraryRawItem,
   LibrarySource,
@@ -270,7 +271,19 @@ interface ScoredPosterCandidate {
   cast?: string[];
 }
 
+const TMDB_RESPONSE_TTL_MS = 10 * 60 * 1000;
+const tmdbResponses = new Map<string, { expires: number; result: Promise<Record<string, unknown>> }>();
+
+/**
+ * The poster match and the movie page search TMDB for the same title, often at the same time.
+ * Identical requests share one response for a few minutes; failures are not kept.
+ */
 function getTmdbJson(endpoint: string, params: Record<string, string>) {
+  const cacheKey = `${endpoint}?${new URLSearchParams(params)}`;
+  const cached = tmdbResponses.get(cacheKey);
+  if (cached && cached.expires > Date.now()) return cached.result;
+  tmdbResponses.delete(cacheKey);
+  while (tmdbResponses.size >= 200) tmdbResponses.delete(tmdbResponses.keys().next().value as string);
   const query = new URLSearchParams(params);
   const headers: Record<string, string> = {};
   if (TMDB_API_KEY.length > 40 && TMDB_API_KEY.includes(".")) {
@@ -278,7 +291,10 @@ function getTmdbJson(endpoint: string, params: Record<string, string>) {
   } else {
     query.set("api_key", TMDB_API_KEY);
   }
-  return httpGetJson(`https://api.themoviedb.org/3/${endpoint}?${query}`, headers);
+  const result = httpGetJson(`https://api.themoviedb.org/3/${endpoint}?${query}`, headers);
+  tmdbResponses.set(cacheKey, { expires: Date.now() + TMDB_RESPONSE_TTL_MS, result });
+  result.catch(() => { if (tmdbResponses.get(cacheKey)?.result === result) tmdbResponses.delete(cacheKey); });
+  return result;
 }
 
 function tmdbRecords(value: unknown): Record<string, unknown>[] {
@@ -521,6 +537,12 @@ function resolveMoviePosterIdentity(title: string, year: string, posterUrl?: str
   return moviePosterIdentity(posterUrl || poster?.posterUrl || poster?.url);
 }
 
+/** Entries cached under older art-ranking rules are refreshed once from TMDB. */
+function isCompleteDescription(entry: MovieDescription | null | undefined): boolean {
+  return Boolean(entry?.originalTitle && entry.details &&
+    entry.imdbId !== undefined && entry.cardBackdropUrl !== undefined && entry.artVersion === ART_VERSION);
+}
+
 export async function getMovieDescription(title: string, year: string, posterUrl?: string): Promise<MovieDescription | null> {
   const posterIdentity = resolveMoviePosterIdentity(title, year, posterUrl);
   const key = movieDescriptionKey(title, year, posterIdentity);
@@ -535,9 +557,7 @@ export async function getMovieDescription(title: string, year: string, posterUrl
   const fetchTmdb = async (): Promise<MovieDescription | null> => {
     // Disk first, then Railway (which also serves devices without a TMDB key), then TMDB.
     const local = readCachedDescription(key);
-    // Entries cached under older art-ranking rules are refreshed once from TMDB.
-    const complete = (entry: MovieDescription | null) => Boolean(entry?.originalTitle && entry.details &&
-      entry.imdbId !== undefined && entry.cardBackdropUrl !== undefined && entry.artVersion === ART_VERSION);
+    const complete = isCompleteDescription;
     if (local?.originalTitle && (complete(local) || !TMDB_API_KEY)) return local;
     const shared = sanitizeDescription(await lookupCloudDescription(key));
     if (shared && (complete(shared)
@@ -864,6 +884,7 @@ export interface ResolveMoviePosterResult {
   posterPending: boolean;
   originalTitle?: string;
   searchText?: string;
+  cardArt?: LibraryCardArt;
 }
 
 function buildDescriptionSearchText(description: MovieDescription | null | undefined): string | undefined {
@@ -902,12 +923,22 @@ export function resolveMoviePoster(
   const cached = getPosterEntry(posterKey);
   const poster = ovPoster || (isVideo ? cached?.posterUrl || cached?.url : null) || null;
   const posterPending = isVideo && !poster && schedulePoster(posterKey, title, year);
+  const posterIdentity = moviePosterIdentity(poster);
   const cachedDescription = isVideo
-    ? readCachedDescription(movieDescriptionKey(title, year, moviePosterIdentity(poster)))
+    ? readCachedDescription(movieDescriptionKey(title, year, posterIdentity))
     : null;
   const originalTitle = cachedDescription?.originalTitle;
   const searchText = buildDescriptionSearchText(cachedDescription);
-  return { posterKey, poster, posterPending, originalTitle, searchText };
+  // Home cards show this art on first paint instead of asking for each description over IPC.
+  // It is the entry getMovieDescription would return from disk for the same request.
+  const releaseYear = /^\d{4}$/.test(year) ? year : "";
+  const artDescription = !isVideo || posterPending ? null
+    : releaseYear === year ? cachedDescription
+    : readCachedDescription(movieDescriptionKey(title, releaseYear, posterIdentity));
+  const cardArt = artDescription && isCompleteDescription(artDescription)
+    ? { title, year: releaseYear, poster: poster || "", backdrop: artDescription.cardBackdropUrl || "", logo: artDescription.logoUrl || "" }
+    : undefined;
+  return { posterKey, poster, posterPending, originalTitle, searchText, ...(cardArt ? { cardArt } : {}) };
 }
 
 export function getPendingPosterCount(): number {

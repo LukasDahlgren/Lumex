@@ -470,7 +470,7 @@ body.platform-win32 .sidebar-brand {
   font-weight: inherit;
   letter-spacing: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition: background 0.14s ease, color 0.14s ease;
   -webkit-app-region: no-drag;
 }
@@ -518,12 +518,10 @@ body.keyboard-nav .sidebar-section-toggle:focus-visible {
   font-size: var(--sidebar-label-size);
   font-weight: 500;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition: background 0.14s ease, color 0.14s ease;
   -webkit-app-region: no-drag;
 }
-
-.sidebar-movie-add { flex-shrink: 0; }
 
 .sidebar-item:hover,
 body.keyboard-nav .sidebar-item:focus-visible {
@@ -583,7 +581,7 @@ body.keyboard-nav .sidebar-item:focus-visible svg {
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  cursor: pointer;
+  cursor: default;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
@@ -664,7 +662,7 @@ body.keyboard-nav .sidebar-add-btn:focus-visible {
 }
 
 button.sidebar-job-open {
-  cursor: pointer;
+  cursor: default;
   transition: background 0.14s ease;
 }
 
@@ -782,7 +780,7 @@ button.sidebar-job-open:focus-visible {
   border-radius: 7px;
   background: transparent;
   color: var(--text-2);
-  cursor: pointer;
+  cursor: default;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
@@ -799,7 +797,6 @@ body.keyboard-nav .sidebar-job-btn.is-danger:focus-visible {
 
 .sidebar-job-btn:disabled {
   opacity: 0.35;
-  cursor: default;
   background: transparent;
   color: var(--muted);
 }
@@ -894,7 +891,7 @@ body.keyboard-nav .sidebar-job-btn.is-danger:focus-visible {
   font-family: inherit;
   font-size: 12px;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition: background 0.14s ease, color 0.14s ease;
   -webkit-app-region: no-drag;
 }
@@ -1155,7 +1152,7 @@ body.sidebar-collapsed .sidebar-rail {
   border-radius: 8px;
   background: transparent;
   color: var(--text-2);
-  cursor: pointer;
+  cursor: default;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
@@ -1300,7 +1297,7 @@ header {
   background: transparent;
   color: inherit;
   font: inherit;
-  cursor: pointer;
+  cursor: default;
   -webkit-app-region: no-drag;
   transition: background 0.14s ease, opacity 0.14s ease;
 }
@@ -1367,7 +1364,7 @@ body.keyboard-nav .sidebar-brand-link:focus-visible {
   border-radius: 6px;
   background: transparent;
   border: 1px solid transparent;
-  cursor: pointer;
+  cursor: default;
   transition: color 0.15s ease, opacity 0.15s ease, background 0.15s ease;
   -webkit-app-region: no-drag;
 }
@@ -1417,7 +1414,7 @@ body.keyboard-nav .sidebar-brand-link:focus-visible {
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  cursor: pointer;
+  cursor: default;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
@@ -1473,16 +1470,12 @@ body.keyboard-nav .sidebar-brand-link:focus-visible {
   font: inherit;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
+  cursor: default;
   -webkit-app-region: no-drag;
 }
 
 .update-action:hover:not(:disabled) {
   background: rgba(56, 189, 248, 0.22);
-}
-
-.update-action:disabled {
-  cursor: default;
 }
 
 .update-action[hidden],
@@ -1582,7 +1575,7 @@ body.keyboard-nav .sidebar-brand-link:focus-visible {
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 550;
-  cursor: pointer;
+  cursor: default;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1874,7 +1867,7 @@ body.keyboard-nav .btn-danger-ghost:focus-visible:not(:disabled) {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  cursor: pointer;
+  cursor: default;
 }
 
 .settings-check-row input[type="checkbox"] {
@@ -1938,7 +1931,7 @@ body.keyboard-nav .btn-danger-ghost:focus-visible:not(:disabled) {
   width: 100%;
   margin: 2px 0 0;
   accent-color: var(--accent);
-  cursor: pointer;
+  cursor: default;
 }
 
 .settings-range-scale {
@@ -1997,7 +1990,7 @@ body.keyboard-nav .btn-danger-ghost:focus-visible:not(:disabled) {
   gap: 8px;
   font-size: 12.5px;
   color: var(--text);
-  cursor: pointer;
+  cursor: default;
   padding: 2px 0;
 }
 
@@ -2124,7 +2117,7 @@ body.keyboard-nav .btn-danger-ghost:focus-visible:not(:disabled) {
   border-radius: var(--radius-sm);
   background: var(--surface);
   border: 1px solid var(--border);
-  cursor: pointer;
+  cursor: default;
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 
@@ -2151,7 +2144,7 @@ body.keyboard-nav .btn-danger-ghost:focus-visible:not(:disabled) {
   background: transparent !important;
   accent-color: var(--accent);
   flex-shrink: 0;
-  cursor: pointer;
+  cursor: default;
 }
 
 .dlna-share-radio-text {
@@ -2255,7 +2248,7 @@ body.keyboard-nav .btn-icon-danger:focus-visible {
   gap: 9px;
   font-size: 12.5px;
   color: var(--text-2);
-  cursor: pointer;
+  cursor: default;
   user-select: none;
   line-height: 1.4;
 }
@@ -2263,7 +2256,7 @@ body.keyboard-nav .btn-icon-danger:focus-visible {
 .confirm-check input {
   margin-top: 2px;
   accent-color: #dc2626;
-  cursor: pointer;
+  cursor: default;
   flex-shrink: 0;
 }
 
@@ -2318,7 +2311,7 @@ body.keyboard-nav .btn-icon-danger:focus-visible {
   color: var(--text);
   font-family: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -2521,7 +2514,7 @@ body.keyboard-nav .btn-icon-danger:focus-visible {
   border: none;
   background: transparent;
   color: var(--muted);
-  cursor: pointer;
+  cursor: default;
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -2698,7 +2691,7 @@ body.keyboard-nav .btn-icon-danger:focus-visible {
   border: 0;
   background: none;
   color: #fffc;
-  cursor: pointer;
+  cursor: default;
 }
 
 .movie-page-backdrop-step { width: 26px; height: 26px; padding: 0; border-radius: 50%; }
@@ -2927,7 +2920,7 @@ body.platform-win32 :is(.movie-page-backdrop-nav, .movie-page-options-button) { 
   border-radius: var(--radius-md);
   font-family: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition: background 0.14s ease;
 }
 .movie-page-file-toggle:hover,
@@ -3018,7 +3011,7 @@ body.keyboard-nav .movie-page-file-toggle:focus-visible { background: var(--surf
 .folder-error { color: var(--red); font-size: 13px; margin: 0; }
 .folder-error:empty { display: none; }
 .folder-choices { max-height: min(420px, 42vh); overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
-.folder-choice { display: flex; align-items: center; gap: 12px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; }
+.folder-choice { display: flex; align-items: center; gap: 12px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: default; }
 .folder-choice:hover { background: var(--surface-hover); }
 .folder-choice input { flex: 0 0 auto; width: 16px; height: 16px; accent-color: var(--accent); }
 .folder-choice span { min-width: 0; overflow-wrap: anywhere; }
@@ -3155,6 +3148,9 @@ body.keyboard-nav .movie-page-file-toggle:focus-visible { background: var(--surf
 
 .link-btn:hover { text-decoration: underline; }
 
+/* Desktop convention: controls keep the arrow; only links show the hand. */
+a[href] { cursor: pointer; }
+
 .field-hint {
   font-size: 11.5px;
   color: var(--muted);
@@ -3277,7 +3273,7 @@ body.keyboard-nav .movie-page-file-toggle:focus-visible { background: var(--surf
   font-family: inherit;
   font-size: 11px;
   font-weight: 550;
-  cursor: pointer;
+  cursor: default;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -3411,7 +3407,7 @@ body.keyboard-nav .btn-stop:focus-visible {
   border: none;
   background: rgba(255, 255, 255, 0.07);
   color: var(--text-2);
-  cursor: pointer;
+  cursor: default;
   padding: 0;
   align-items: center;
   justify-content: center;
@@ -3446,7 +3442,7 @@ body.keyboard-nav .btn-stop:focus-visible {
   font-size: 12px;
   font-weight: 550;
   line-height: 1;
-  cursor: pointer;
+  cursor: default;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -3552,7 +3548,7 @@ body.keyboard-nav .btn-stop:focus-visible {
 }
 
 .sort-wrap label {
-  cursor: pointer;
+  cursor: default;
 }
 
 .sort-wrap[hidden] {
@@ -3626,7 +3622,7 @@ body.keyboard-nav .sort-custom-select .sort-select-trigger:focus-visible:not(:di
   height: 22px;
   border-radius: 5px;
   padding: 0;
-  cursor: pointer;
+  cursor: default;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3725,7 +3721,7 @@ body.keyboard-nav .view-btn:focus-visible {
   align-items: center;
   justify-content: center;
   padding: 0;
-  cursor: pointer;
+  cursor: default;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
 }
 
@@ -3743,7 +3739,6 @@ body.keyboard-nav .home-row-scroll-btn:focus-visible:not(:disabled) {
 
 .home-row-scroll-btn:disabled {
   opacity: 0.3;
-  cursor: default;
 }
 
 .home-row-strip {
@@ -3856,7 +3851,7 @@ body.keyboard-nav .home-row-scroll-btn:focus-visible:not(:disabled) {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  cursor: pointer;
+  cursor: default;
   position: relative;
 }
 
@@ -3873,10 +3868,6 @@ body.keyboard-nav .home-row-scroll-btn:focus-visible:not(:disabled) {
 }
 
 body:has(.movie-context-menu) #movieList .movie-card,
-body:has(.movie-context-menu) #movieList .movie-card * {
-  cursor: default;
-}
-
 :where(body:not(:has(.movie-context-menu))) .movie-card:hover .card-poster {
   border-color: var(--border-strong);
   transform: translateY(-2px);
@@ -4039,7 +4030,7 @@ body.keyboard-nav .movie-card.selected .card-poster {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
+  cursor: default;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
   transition: transform 0.14s ease, background 0.14s ease;
   padding-left: 2px;
@@ -4095,7 +4086,7 @@ body.keyboard-nav .movie-card.selected .card-poster {
   font: inherit;
   font-size: 12px;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 
 .movie-menu-item svg { width: 16px; height: 16px; flex-shrink: 0; }
@@ -4270,7 +4261,7 @@ body.keyboard-nav .movie-card.selected .card-poster {
   font: inherit;
   text-align: left;
   overflow-wrap: inherit;
-  cursor: pointer;
+  cursor: default;
 }
 
 .edit-movie-trigger:hover,
@@ -4357,7 +4348,7 @@ body.keyboard-nav .edit-movie-poster:focus-visible .poster-edit-preview { border
   border-radius: 7px;
   padding: 0;
   overflow: hidden;
-  cursor: pointer;
+  cursor: default;
   display: flex;
   flex-direction: column;
   text-align: left;
@@ -4560,7 +4551,7 @@ body.keyboard-nav .edit-movie-poster:focus-visible .poster-edit-preview { border
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(255, 255, 255, 0.09);
   color: var(--muted);
-  cursor: pointer;
+  cursor: default;
   transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
 }
 
@@ -4572,7 +4563,6 @@ body.keyboard-nav .edit-movie-poster:focus-visible .poster-edit-preview { border
 
 .badge-reset-btn:disabled {
   opacity: 0.45;
-  cursor: default;
 }
 
 .pulse-dot {
@@ -4800,7 +4790,7 @@ footer {
   margin: 0;
   color: var(--muted);
   font: inherit;
-  cursor: pointer;
+  cursor: default;
   transition: color 0.14s ease;
 }
 
@@ -4914,7 +4904,7 @@ body.has-mini-player::after {
   border-radius: 8px;
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
   z-index: 60;
-  cursor: pointer;
+  cursor: default;
   transition: background 150ms;
 }
 .mini-player:hover,
@@ -5223,7 +5213,7 @@ body.keyboard-nav .add-folder-picker .dest-new-folder-btn:focus-visible {
   font-size: 13px;
   font-weight: 500;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
 }
 
@@ -5326,7 +5316,7 @@ body.keyboard-nav .custom-select-trigger:focus-visible:not(:disabled) .custom-se
   color: var(--text-2);
   font-family: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition: background 0.1s ease, color 0.1s ease;
 }
 
@@ -5414,7 +5404,6 @@ body.keyboard-nav .custom-select-trigger:focus-visible:not(:disabled) .custom-se
 
 .custom-select-option:disabled {
   opacity: 0.5;
-  cursor: default;
 }
 
 /* Uniform Add Movie mode panes so switching modes never jumps in size */
@@ -5580,7 +5569,7 @@ body.keyboard-nav .add-movie-body .add-dropzone:focus-visible .upload-dropzone-i
   font-size: 12.5px;
   font-weight: 550;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition: color 0.14s ease;
 }
 
@@ -5833,6 +5822,11 @@ body.keyboard-nav .add-movie-body .add-options-stack .confirm-check:focus-visibl
   grid-auto-columns: minmax(256px, 288px);
 }
 
+/* The Continue Watching page wraps the same landscape cards into a grid. */
+.movie-sheet.is-grid.is-continue-page {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 256px), 1fr));
+}
+
 .movie-card.is-landscape .card-poster {
   aspect-ratio: 16 / 9;
   background: #000;
@@ -5974,6 +5968,52 @@ body.keyboard-nav .add-movie-body .add-options-stack .confirm-check:focus-visibl
   transform: translateY(0);
 }
 
+/* Continue Watching cards resume on click, so a hover info button opens the movie page. */
+.card-info-btn {
+  display: none;
+  position: absolute;
+  right: 10px;
+  bottom: 20px;
+  z-index: 5;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.5);
+  color: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 0.16s ease, transform 0.16s ease, background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.card-info-btn svg { width: 16px; height: 16px; }
+
+:is([data-home-row="continue"], #movieList.is-continue-page) .card-info-btn {
+  display: inline-flex;
+}
+
+:where(body:not(:has(.movie-context-menu))) .movie-card.is-landscape:hover .card-info-btn,
+.movie-card.is-landscape.selected .card-info-btn,
+.movie-card.is-landscape:focus-within .card-info-btn {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.card-info-btn:hover,
+body.keyboard-nav .card-info-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(255, 255, 255, 0.92);
+  color: #000;
+}
+
+.card-info-btn:focus-visible { outline: none; }
+
 /* Only the artwork zooms on hover; the logo and poster frame stay put. */
 :where(body:not(:has(.movie-context-menu))) .movie-card.is-landscape:hover .card-poster img:not(.card-art-backdrop) {
   transform: none;
@@ -5981,12 +6021,14 @@ body.keyboard-nav .add-movie-body .add-options-stack .confirm-check:focus-visibl
 
 @media (max-width: 640px) {
   .home-row-strip.is-landscape { grid-auto-columns: 224px; }
+  .movie-sheet.is-grid.is-continue-page { grid-template-columns: repeat(auto-fill, minmax(min(100%, 224px), 1fr)); }
   .card-art-title { max-width: 70%; }
   .movie-card.is-landscape .card-poster .card-art-logo { max-height: 38px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .movie-card.is-landscape .card-status { transform: none; }
+  .movie-card.is-landscape .card-status,
+  .card-info-btn { transform: none; }
 }
 
 /* ==========================================================================

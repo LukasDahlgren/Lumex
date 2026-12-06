@@ -180,10 +180,13 @@ function showMainWindow(): void {
   if (mainWindow.isMinimized()) {
     mainWindow.restore();
   }
+  // While a movie plays it stays in front and the library sits just behind it.
+  const playing = hasActivePlayers();
   if (!mainWindow.isVisible()) {
-    mainWindow.show();
+    if (playing) mainWindow.showInactive();
+    else mainWindow.show();
   }
-  mainWindow.focus();
+  if (!playing) mainWindow.focus();
   void restoreActivePlayerWindows();
   refreshTrayMenu();
 }
@@ -226,10 +229,18 @@ function restoreMainWindowAfterPlayback(): void {
   refreshTrayMenu();
 }
 
+let lastRaiseBehindPlayer = 0;
+
+/** Windows: puts the library window directly behind the movie and leaves the movie in front. */
 function restoreMinimizedMainWindowForPlayback(): void {
   if (process.platform !== "win32" || isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
-  if (!mainWindow.isMinimized()) return;
-  mainWindow.restore();
+  if (!hasActivePlayers()) return;
+  // Re-focusing the player fires another focus event; don't chase our own tail.
+  if (Date.now() - lastRaiseBehindPlayer < 1500) return;
+  lastRaiseBehindPlayer = Date.now();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  else if (!mainWindow.isVisible()) mainWindow.showInactive();
+  mainWindow.moveTop();
   void restoreActivePlayerWindows();
 }
 
@@ -633,7 +644,12 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
   win.on("focus", refreshCloudOnFocus);
   win.on("show", () => refreshTrayMenu());
   win.on("hide", () => refreshTrayMenu());
-  win.on("minimize", () => refreshTrayMenu());
+  win.on("minimize", () => {
+    refreshTrayMenu();
+    // The library is hidden from the taskbar during playback, so a minimized one would make the
+    // first taskbar click minimize the movie instead. Keep it open behind the movie.
+    if (hiddenForPlayback) setImmediate(restoreMinimizedMainWindowForPlayback);
+  });
   win.on("restore", () => refreshTrayMenu());
 
   if (isWin) {
@@ -770,23 +786,22 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
-    let splashShownAt = 0;
     const rendererHtml = path.join(__dirname, "..", "renderer", "index.html");
     const startupHtml = path.join(__dirname, "..", "renderer", "startup.html");
     nativeTheme.themeSource = "dark";
     if (!SMOKE_SCREENSHOT_PATH) {
       createMainWindow(startupHtml);
-      splashShownAt = Date.now();
     }
     try {
       if (!SMOKE_SCREENSHOT_PATH) {
-        protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
+        // The checks run in parallel off the main thread; caches are read only after they finish.
+        await protectWindowsStartupPaths(app.isPackaged ? getDataDir() : null, process.env.APPDATA);
       }
       loadAllCaches();
       if (!SMOKE_SCREENSHOT_PATH) { startCleanRecovery(); startDeepCleanQueue(); }
       setPlaybackDiagnosticVersion(app.getVersion());
-      startCloudSync(() => {
-        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state");
+      startCloudSync((reload = true) => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state", { reload });
       });
       setPlaybackStreamErrorListener((relPath, message) => {
         if (!stopFailedPlayback(relPath)) return; // Ignore metadata probes and duplicate failures.
@@ -878,21 +893,18 @@ if (!gotSingleInstanceLock) {
       }
     } finally {
       starting = false;
+      // index.html shows the same splash until the library has loaded, so no minimum is needed here.
       if (!SMOKE_SCREENSHOT_PATH && mainWindow && !mainWindow.isDestroyed()) {
-        const timeLeft = 500 - (Date.now() - splashShownAt);
-        if (timeLeft > 0) await new Promise((resolve) => setTimeout(resolve, timeLeft));
-        if (!mainWindow.isDestroyed()) {
-          void mainWindow.loadFile(rendererHtml).catch((err) => {
-            if (mainWindow?.isDestroyed() || isAbortedNavigation(err)) return;
-            console.error("[startup] Could not load the main window:", err);
-            void dialog.showMessageBox(mainWindow!, {
-              type: "error",
-              title: "Lumex could not load",
-              message: "The Lumex interface could not be loaded.",
-              detail: err instanceof Error ? err.message : String(err),
-            });
+        void mainWindow.loadFile(rendererHtml).catch((err) => {
+          if (mainWindow?.isDestroyed() || isAbortedNavigation(err)) return;
+          console.error("[startup] Could not load the main window:", err);
+          void dialog.showMessageBox(mainWindow!, {
+            type: "error",
+            title: "Lumex could not load",
+            message: "The Lumex interface could not be loaded.",
+            detail: err instanceof Error ? err.message : String(err),
           });
-        }
+        });
       }
     }
   }).catch((err) => {
@@ -904,7 +916,8 @@ if (!gotSingleInstanceLock) {
   app.on("activate", () => {
     if (starting) return;
     if (hasActivePlayers()) {
-      void restoreActivePlayerWindows();
+      // Dock click during playback: library second, movie in front.
+      showMainWindow();
       return;
     }
     if (mainWindow && !mainWindow.isDestroyed()) {

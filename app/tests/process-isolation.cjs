@@ -161,7 +161,7 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
 
 test("Windows private ACLs replace explicit grants and protect replacement config files", {
   skip: process.platform !== "win32" && "Windows NTFS ACL test",
-}, (t) => {
+}, async (t) => {
   const launcher = path.join(appRoot, "resources-bin", "LumexMediaSandbox.exe");
   if (!fs.existsSync(launcher) && !process.execArgv.includes("--test-name-pattern=Windows")) {
     return t.skip("Build the native launcher with npm run test:win-sandbox");
@@ -204,8 +204,8 @@ test("Windows private ACLs replace explicit grants and protect replacement confi
       Set-Acl -LiteralPath $target -AclObject $acl
     }`);
 
-  protectWindowsStartupPaths(data, appData);
-  protectWindowsStartupPaths(data, appData);
+  await protectWindowsStartupPaths(data, appData);
+  await protectWindowsStartupPaths(data, appData);
   const hardLink = path.join(temp, "linked.conf");
   fs.linkSync(config, hardLink);
   assert.throws(() => protectWindowsPrivatePath(hardLink, "file"), /Windows ACL protection failed/);

@@ -15,7 +15,8 @@ let engine: SyncEngine | null = null;
 let preferences: Preferences = {};
 let progress: Record<string, MovieProgress> = {};
 let history: WatchHistoryItem[] = [];
-let notify: (() => void) | undefined;
+/** reload=false: only sync status changed, so the renderer can keep its library as is. */
+let notify: ((reload?: boolean) => void) | undefined;
 let disabledError: string | null = null;
 let cloudConnection: { url: string; token: string } | null = null;
 const sessionPaths = new Map<string, string>();
@@ -181,8 +182,15 @@ export function renamePlayback(oldPath: string, newPath: string): void {
 }
 export function deletePlayback(relPath: string): void { latestSessions.delete(relPath); delete progress[relPath]; saveHistory(); }
 
-export function startCloudSync(changed: () => void): void {
+export function startCloudSync(changed: (reload?: boolean) => void): void {
   notify = changed;
+  // Set when an exchange applies new shared data; status-only exchanges skip the library reload.
+  let sharedDataChanged = false;
+  const engineChanged = () => {
+    const reload = sharedDataChanged;
+    sharedDataChanged = false;
+    changed(reload);
+  };
   preferences = read<Preferences>(dataFile("preferences.json"), {});
   const saved = read<{ progress: Record<string, MovieProgress>; history: WatchHistoryItem[] }>(dataFile("watch-history.json"), { progress: {}, history: [] });
   progress = saved.progress || {}; history = saved.history || [];
@@ -215,20 +223,20 @@ export function startCloudSync(changed: () => void): void {
     }
     const scope = createHash("sha256").update(`${url}|${REMOTE}`).digest("hex").slice(0, 16);
     engine = new SyncEngine({
-      filename: dataFile(`sync-outbox-${scope}.json`), url, token, changed,
+      filename: dataFile(`sync-outbox-${scope}.json`), url, token, changed: engineChanged,
       bootstrap: () => ({ ...getSharedState(), preferences, progress: Object.fromEntries(Object.entries(progress).filter(([key]) => isSharedPath(key))),
         history: history.filter((item) => isSharedPath(item.path)) }),
       apply: (state) => {
         const oldPreferences = JSON.stringify(preferences);
         const oldPlayback = JSON.stringify({ progress, history });
-        applySharedState(state);
+        if (applySharedState(state)) sharedDataChanged = true;
         if (state.folders) applyFolders(state.folders);
         if (state.preferences) preferences = state.preferences as Preferences;
         if (state.progress) progress = { ...Object.fromEntries(Object.entries(progress).filter(([key]) => !isSharedPath(key))), ...state.progress as Record<string, MovieProgress> };
         if (state.history) history = [...history.filter((item) => !isSharedPath(item.path)), ...state.history as WatchHistoryItem[]]
           .sort((a, b) => b.playedAt.localeCompare(a.playedAt)).slice(0, 200);
         if (oldPreferences !== JSON.stringify(preferences)) writeAtomic(dataFile("preferences.json"), preferences);
-        if (oldPlayback !== JSON.stringify({ progress, history })) saveHistory();
+        if (oldPlayback !== JSON.stringify({ progress, history })) { saveHistory(); sharedDataChanged = true; }
       },
     });
     cloudConnection = { url, token };

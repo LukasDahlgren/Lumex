@@ -56,7 +56,7 @@ const api: LumexBridge = {
   getCloudState: () => ipcRenderer.invoke("lumex:getCloudState"),
   syncNow: () => ipcRenderer.invoke("lumex:syncNow"),
   onCloudState: (cb) => {
-    const handler = () => cb();
+    const handler = (_event: IpcRendererEvent, change?: { reload?: unknown }) => cb({ reload: change?.reload !== false });
     ipcRenderer.on("lumex:cloud-state", handler);
     return () => ipcRenderer.removeListener("lumex:cloud-state", handler);
   },

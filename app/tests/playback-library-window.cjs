@@ -19,14 +19,14 @@ function fixture(platform, initiallyVisible = true) {
     mainWindow: {
       isDestroyed: () => false, isMinimized: () => minimized, isFocused: () => true,
       isVisible: () => visible, hide: () => { visible = false; },
-      show: () => { visible = true; }, focus: () => { focused++; },
+      show: () => { visible = true; }, showInactive: () => { visible = true; }, focus: () => { focused++; },
       restore: () => { minimized = false; },
       setSkipTaskbar: (flag) => { skippedTaskbar = flag; },
       setAlwaysOnTop: (flag) => { topMost = flag; },
       moveTop: () => { movedTop++; },
     },
     tray_1: { refreshTrayMenu() {} }, rclone_1: { getStreamPort: () => 0 },
-    player_1: { restoreActivePlayerWindows() { activatedPlayer++; }, prewarmNativePlayer() {}, prewarmWindowsPlayer() {} },
+    player_1: { hasActivePlayers: () => true, restoreActivePlayerWindows() { activatedPlayer++; }, prewarmNativePlayer() {}, prewarmWindowsPlayer() {} },
   };
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf('function showMainWindow()'), source.indexOf('function toggleMainWindow()')), context);

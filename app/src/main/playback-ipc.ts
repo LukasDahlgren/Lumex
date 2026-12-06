@@ -105,6 +105,14 @@ export function observePlayback(socketPath: string, callbacks: {
   const observers = [...baseObservers, ...overlayObservers];
   if (callbacks.cache) observers.push([19, "demuxer-cache-state"]);
   if (callbacks.buffering && !overlayObservers.length) observers.push([13, "paused-for-cache"]);
+  // The player coming to the front (taskbar click, Alt-Tab) also brings the library up behind it.
+  let windowFocused = false;
+  const noteWindowFocus = (focused: boolean) => {
+    if (focused && !windowFocused) {
+      try { callbacks.playerRestored?.(); } catch { /* Window changes must not interrupt playback. */ }
+    }
+    windowFocused = focused;
+  };
   const handleEvent = (event: Record<string, unknown>) => {
     if (typeof event.event === "string" && ["start-file", "file-loaded", "seek", "playback-restart", "video-reconfig", "audio-reconfig", "end-file"].includes(event.event)) {
       const reason = typeof event.reason === "string" ? ` (${event.reason})` : "";
@@ -157,7 +165,11 @@ export function observePlayback(socketPath: string, callbacks: {
         patch.visible = !event.data;
         hasOverlayPatch = true;
       }
-      if (event.name === "focused" && typeof event.data === "boolean") { patch.focused = event.data; hasOverlayPatch = true; }
+      if (event.name === "focused" && typeof event.data === "boolean") {
+        patch.focused = event.data;
+        hasOverlayPatch = true;
+        noteWindowFocus(event.data);
+      }
       if (process.platform === "win32" && event.name === "window-maximized" && typeof event.data === "boolean") {
         patch.maximized = event.data;
         hasOverlayPatch = true;
@@ -167,6 +179,7 @@ export function observePlayback(socketPath: string, callbacks: {
           ? event.data.split(",").map(Number)
           : [];
         const [x, y, width, height, focused] = bounds;
+        if (width > 0 && height > 0) noteWindowFocus(focused === 1);
         callbacks.overlay?.({
           clientWindow: width > 0 && height > 0 && bounds.every((value) => Math.abs(value) <= 0x7fffffff)
             ? { bounds: { x, y, width, height }, focused: focused === 1 } : null,

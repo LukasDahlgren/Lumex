@@ -175,6 +175,15 @@ export interface LocalLibraryFile {
   files: LocalLibraryItem[];
 }
 
+/** The title, year, and poster the art was looked up for, so a stale entry is ignored. */
+export interface LibraryCardArt {
+  title: string;
+  year: string;
+  poster: string;
+  backdrop: string;
+  logo: string;
+}
+
 export interface LibraryFilePayload {
   progress?: MovieProgress | null;
   path: string;
@@ -193,6 +202,8 @@ export interface LibraryFilePayload {
   posterPending: boolean;
   originalTitle?: string;
   searchText?: string;
+  /** Cached TMDB card art, when the description cache already holds a complete entry. */
+  cardArt?: LibraryCardArt;
   source?: LibrarySource;
   localPath?: string;
   missingOnDisk?: boolean;
@@ -589,7 +600,7 @@ export interface LumexBridge {
   setMovieWatched: (path: string, watched: boolean) => Promise<{ ok: boolean; progress?: MovieProgress; error?: string }>;
   resetMovieProgress: (path: string) => Promise<{ ok: boolean; progress?: MovieProgress; error?: string }>;
   syncNow: () => Promise<void>;
-  onCloudState: (cb: () => void) => () => void;
+  onCloudState: (cb: (change: { reload: boolean }) => void) => () => void;
   getAppInfo: () => Promise<AppInfo>;
   onTitlebarHover: (cb: (hovered: boolean) => void) => () => void;
   getLibrary: () => Promise<LibraryResponse>;
