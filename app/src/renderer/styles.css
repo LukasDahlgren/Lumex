@@ -4970,6 +4970,31 @@ body.keyboard-nav .mini-player:focus-visible { background: var(--surface-active)
 .toast.ok .toast-dot { background: var(--green); }
 .toast.err .toast-dot { background: var(--red); }
 
+/* Undo-style action: the toast takes clicks only while it is showing one. */
+.toast.has-action { padding: 5px 5px 5px 15px; gap: 10px; }
+.toast.show.has-action { pointer-events: auto; }
+.toast-action {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-active);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: default;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.toast-action:hover,
+body.keyboard-nav .toast-action:focus-visible {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  outline: none;
+}
+.toast-action:focus { outline: none; }
+
 .sr-only {
   position: absolute;
   width: 1px;

@@ -108,6 +108,7 @@ const methods = {
   createFolder: (name) => { const id = randomUUID(); folders[id] = { name, paths: [] }; return folderResult(id); },
   renameFolder: (id, name) => { folders[id].name = name; return folderResult(); },
   deleteFolder: (id) => { delete folders[id]; return folderResult(); },
+  restoreFolder: (name, paths) => { const id = randomUUID(); folders[id] = { name, paths: [...paths] }; return folderResult(id); },
   setFolderMembership: (id, moviePath, included) => {
     folders[id].paths = included ? [...new Set([...folders[id].paths, moviePath])] : folders[id].paths.filter((p) => p !== moviePath);
     return folderResult();
@@ -941,14 +942,52 @@ app.whenReady().then(async () => {
     win.webContents.send("test:dlna-state", { status: "stopped" });
     await until("document.getElementById('dlnaStatusPill').hidden");
 
+    // Deleting a folder needs no confirmation: it applies at once and the toast offers Undo.
+    const deletedFolder = structuredClone(folders[id]);
     await click("#folderDeleteBtn");
-    assert.equal(await run("document.getElementById('folderNameField').hidden"), true);
-    await submit("folderEditorForm");
-    await until("!document.getElementById('folderEditor').open");
+    await until(`!document.querySelector('[data-folder-id="${id}"]')`);
+    assert.equal(await run("document.getElementById('folderEditor').open"), false);
     assert.equal(folders[id], undefined);
+    assert.equal(await run("document.getElementById('toastAction').hidden"), false);
+    assert.equal(await run("document.getElementById('toastAction').textContent"), "Undo");
+    await click("#toastAction");
+    await until("document.getElementById('activeFolderName').textContent === " + JSON.stringify(deletedFolder.name));
+    const restoredId = Object.keys(folders).find((key) => key !== secondId);
+    assert.notEqual(restoredId, id, "the cloud tombstones the old ID, so the folder returns under a new one");
+    assert.deepEqual(folders[restoredId], deletedFolder);
+    assert.equal(await run("document.getElementById('toastAction').hidden"), true, "the result toast offers no second undo");
+    await click("#folderDeleteBtn");
+    await until(`!document.querySelector('[data-folder-id="${restoredId}"]')`);
+    assert.equal(folders[restoredId], undefined);
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), 3);
     assert.deepEqual(folders[secondId].paths, ["Arrival.2016.mkv"]);
     assert.equal(movies.length, 3);
+    // Undo reverts the favorite through the same setter; the result toast has no further Undo.
+    await context("[data-home-row=all] .movie-card");
+    await click('[data-context-action="favorite"]');
+    await until("document.querySelector('[data-home-row=favorites]')");
+    const undoFavoritePath = movies.find((m) => m.favorite)?.path;
+    assert.ok(undoFavoritePath);
+    assert.equal(await run("document.getElementById('toastAction').textContent"), "Undo");
+    await click("#toastAction");
+    await until("!document.querySelector('[data-home-row=favorites]')");
+    assert.equal(movies.find((m) => m.path === undoFavoritePath).favorite, false);
+    assert.equal(await run("document.getElementById('toastAction').hidden"), true);
+    // The A hotkey archives the selected movie and offers Undo; keys on the Undo button stay with it.
+    await run("document.activeElement.blur()");
+    await key("ArrowDown");
+    const archivePath = await run("window._renderedMovies[Number(document.querySelector('#movieList .selected[data-idx]').dataset.idx)].path");
+    const archiveTarget = movies.find((m) => m.path === archivePath);
+    await key("a");
+    await until(() => archiveTarget.archived === true);
+    assert.match(await run("document.getElementById('toastText').textContent"), /^Archived /);
+    await run("document.getElementById('toastAction').focus()");
+    await key("a");
+    assert.equal(archiveTarget.archived, true, "A on the Undo button must not toggle the selected movie");
+    await click("#toastAction");
+    await until(() => archiveTarget.archived === false);
+    await until("/^Restored /.test(document.getElementById('toastText').textContent)");
+    assert.notEqual(await run("document.activeElement.id"), "toastAction", "focus leaves the hidden Undo button");
     await context("[data-home-row=all] .movie-card");
     await click('[data-context-action="favorite"]');
     await win.loadFile(path.join(rendererDir, "index.html"));

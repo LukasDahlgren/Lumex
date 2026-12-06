@@ -76,6 +76,24 @@ export function deleteFolder(id: string): void {
   delete folders[id];
   save();
 }
+/**
+ * Undo for deleteFolder. The cloud tombstones deleted folder IDs, so the folder comes back under
+ * a new ID with its name and the given members (callers pass only paths still in the library).
+ */
+export function restoreFolder(name: string, paths: unknown): string {
+  name = cleanName(name);
+  if (!Array.isArray(paths)) throw new Error("Invalid folder members");
+  const members = [...new Set(paths.filter((p): p is string => typeof p === "string" && Boolean(p) && !p.includes("\0")
+    && !p.split("/").some((part) => part === ".." || part === ".")))];
+  const id = randomUUID();
+  queue("/api/folders/create", { id, name });
+  for (const moviePath of members) {
+    if (isSharedPath(moviePath)) queue("/api/folders/member", { id, path: moviePath, included: true });
+  }
+  folders[id] = { name, paths: members };
+  save();
+  return id;
+}
 export function setFolderMembership(id: string, moviePath: string, included: boolean): void {
   const folder = requireFolder(id);
   if (typeof moviePath !== "string" || !moviePath || moviePath.includes("\0") || moviePath.split("/").some((p) => p === ".." || p === ".")) {

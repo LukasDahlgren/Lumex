@@ -152,6 +152,7 @@ function createIpcFixture({ getMainWindow } = {}) {
     "./folders": {
       createFolder: (name) => { calls.push(["createFolder", name]); return "folder-1"; },
       deleteFolder: (id) => calls.push(["deleteFolder", id]),
+      restoreFolder: (name, paths) => { calls.push(["restoreFolder", name, paths]); return "folder-2"; },
       getFolders: () => ({}),
       renameFolder: (id, name) => calls.push(["renameFolder", id, name]),
       setFolderMembership: (id, p, inc) => calls.push(["setFolderMembership", id, p, inc]),

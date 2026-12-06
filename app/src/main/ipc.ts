@@ -107,7 +107,7 @@ import { nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player"
 import { prepareHdrPlayback } from "./hdr";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, resetMovieProgress, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
 import type { Preferences } from "../shared/types";
-import { createFolder, deleteFolder, getFolders, renameFolder, setFolderMembership } from "./folders";
+import { createFolder, deleteFolder, getFolders, renameFolder, restoreFolder, setFolderMembership } from "./folders";
 import {
   deleteRemoteFolder,
   deleteRemoteMovie,
@@ -412,6 +412,14 @@ export function registerIpcHandlers(
   handleTrusted("lumex:createFolder", (_event, name: string) => folderAction(() => createFolder(name)));
   handleTrusted("lumex:renameFolder", (_event, id: string, name: string) => folderAction(() => renameFolder(id, name)));
   handleTrusted("lumex:deleteFolder", (_event, id: string) => folderAction(() => deleteFolder(id)));
+  handleTrusted("lumex:restoreFolder", (_event, name: string, paths: unknown) => folderAction(() => {
+    if (!Array.isArray(paths) || paths.length > 10_000) throw new Error("Invalid folder members");
+    const library = new Set(getLibrarySnapshot().files.map((file) => file.Path));
+    // Movies deleted while the folder was gone are left out; everything else returns.
+    const members = paths.map((p) => (typeof p === "string" ? sanitizeRelPath(p) : null))
+      .filter((p): p is string => Boolean(p) && (library.has(p as string) || Boolean(getLocalLibraryEntry(p as string))));
+    return restoreFolder(name, members);
+  }));
   handleTrusted("lumex:setFolderMembership", (_event, id: string, moviePath: string, included: boolean) => folderAction(() => {
     const clean = sanitizeRelPath(moviePath);
     if (!clean || (typeof included !== "boolean") || (!getLocalLibraryEntry(clean) && !getLibrarySnapshot().files.some((file) => file.Path === clean))) {

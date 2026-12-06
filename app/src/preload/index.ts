@@ -44,6 +44,7 @@ const api: LumexBridge = {
   createFolder: (name) => ipcRenderer.invoke("lumex:createFolder", name),
   renameFolder: (id, name) => ipcRenderer.invoke("lumex:renameFolder", id, name),
   deleteFolder: (id) => ipcRenderer.invoke("lumex:deleteFolder", id),
+  restoreFolder: (name, paths) => ipcRenderer.invoke("lumex:restoreFolder", name, paths),
   setFolderMembership: (id, path, included) => ipcRenderer.invoke("lumex:setFolderMembership", id, path, included),
   onHdrPrompt: (cb) => {
     const handler = (_event: IpcRendererEvent, prompt: HdrPrompt) => cb(prompt);

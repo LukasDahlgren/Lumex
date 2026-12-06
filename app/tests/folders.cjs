@@ -45,6 +45,23 @@ test("folders persist multiple memberships, rename and safe deletion without Dri
   assert.deepEqual(fs.readdirSync(root), ["movie-folders.json"]);
 });
 
+test("restoring a deleted folder recreates it under a new ID with its members", (t) => {
+  const { sent } = fixture(t);
+  const id = folders.createFolder("Weekend");
+  folders.setFolderMembership(id, "Movie.mkv", true);
+  folders.setFolderMembership(id, "@local/device/Local.mkv", true);
+  const snapshot = folders.getFolders()[id];
+  folders.deleteFolder(id);
+  sent.length = 0;
+  const restored = folders.restoreFolder(snapshot.name, [...snapshot.paths, "Movie.mkv", "../escape.mkv"]);
+  assert.notEqual(restored, id, "the cloud tombstones deleted IDs");
+  assert.deepEqual(folders.getFolders()[restored], { name: "Weekend", paths: ["Movie.mkv", "@local/device/Local.mkv"] });
+  assert.deepEqual(sent.map((op) => op.endpoint), ["/api/folders/create", "/api/folders/member"]);
+  assert.deepEqual(sent[1].payload, { id: restored, path: "Movie.mkv", included: true });
+  folders.loadFolders();
+  assert.deepEqual(folders.getFolders()[restored].paths, ["Movie.mkv", "@local/device/Local.mkv"]);
+});
+
 test("cloud pulls preserve local movie membership and do not echo sync mutations", (t) => {
   const { sent } = fixture(t);
   const id = folders.createFolder("Favorites");

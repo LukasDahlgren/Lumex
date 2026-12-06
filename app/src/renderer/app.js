@@ -280,12 +280,104 @@ if (lumex.onCloudState) lumex.onCloudState((change) => {
   }, 250);
 });
 
-function showToast(msg, tone = "info") {
+/*
+ * Toasts. `showToast(msg, tone, { actionLabel, onAction, duration })` adds one action button
+ * (Undo). Actions only offer a way back from a change that is already saved, so a toast that
+ * replaces or outlives an action simply drops it: nothing is pending, nothing is committed late.
+ * The timer pauses while the pointer or focus is on the toast.
+ */
+const TOAST_MS = 3200;
+const TOAST_ACTION_MS = 6000;
+const toastState = { action: null, remaining: 0, startedAt: 0, timer: 0, returnFocus: null };
+
+function toastHeld() {
+  return Boolean($("toast").matches?.(":hover, :focus-within"));
+}
+
+function hideToast() {
   const t = $("toast");
+  clearTimeout(toastState.timer);
+  const hadFocus = Boolean(t.contains?.(document.activeElement));
+  t.classList.remove("show");
+  toastState.action = null;
+  $("toastAction").hidden = true;
+  if (hadFocus) {
+    if (toastState.returnFocus?.isConnected) toastState.returnFocus.focus({ preventScroll: true });
+    else document.activeElement?.blur?.();
+  }
+  toastState.returnFocus = null;
+}
+
+function runToastTimer() {
+  clearTimeout(toastState.timer);
+  toastState.startedAt = Date.now();
+  toastState.timer = setTimeout(hideToast, toastState.remaining);
+}
+
+function pauseToastTimer() {
+  if (!$("toast").classList.contains("show") || !toastState.startedAt) return;
+  clearTimeout(toastState.timer);
+  toastState.remaining = Math.max(0, toastState.remaining - (Date.now() - toastState.startedAt));
+  toastState.startedAt = 0;
+}
+
+function resumeToastTimer() {
+  if (!$("toast").classList.contains("show") || toastState.startedAt || toastHeld()) return;
+  // Leave a moment to read the message again after the pointer or focus moves away.
+  toastState.remaining = Math.max(toastState.remaining, 1500);
+  runToastTimer();
+}
+
+function showToast(msg, tone = "info", options = {}) {
+  const t = $("toast");
+  const actionBtn = $("toastAction");
+  const action = typeof options.onAction === "function" ? options.onAction : null;
+  const focusInToast = Boolean(t.contains?.(document.activeElement));
   $("toastText").textContent = msg;
-  t.className = `toast show ${tone}`;
-  clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => t.classList.remove("show"), 3200);
+  toastState.action = action;
+  if (!action && focusInToast) {
+    // The old action button had focus; hand focus back before the button hides.
+    if (toastState.returnFocus?.isConnected) toastState.returnFocus.focus({ preventScroll: true });
+    else document.activeElement?.blur?.();
+  }
+  actionBtn.hidden = !action;
+  actionBtn.textContent = action ? (options.actionLabel || "Undo") : "";
+  if (!focusInToast) toastState.returnFocus = document.activeElement;
+  t.className = `toast show ${tone}${action ? " has-action" : ""}`;
+  toastState.remaining = Number(options.duration) > 0 ? Number(options.duration) : (action ? TOAST_ACTION_MS : TOAST_MS);
+  toastState.startedAt = 0;
+  clearTimeout(toastState.timer);
+  if (!toastHeld()) runToastTimer();
+}
+
+$("toastAction").addEventListener("click", () => {
+  const action = toastState.action;
+  hideToast();
+  if (action) action();
+});
+$("toast").addEventListener("pointerenter", pauseToastTimer);
+$("toast").addEventListener("pointerleave", () => setTimeout(resumeToastTimer));
+$("toast").addEventListener("focusin", pauseToastTimer);
+$("toast").addEventListener("focusout", () => setTimeout(resumeToastTimer));
+
+/**
+ * Show a success toast with Undo. `undo` runs at most once; it should re-check the current
+ * state and show its own toast for the result.
+ */
+function showUndoToast(msg, undo) {
+  let used = false;
+  showToast(msg, "ok", {
+    actionLabel: "Undo",
+    onAction: () => {
+      if (used) return;
+      used = true;
+      Promise.resolve().then(undo).catch((err) => showToast(err?.message || "Could not undo", "err"));
+    },
+  });
+}
+
+function currentMovie(path) {
+  return allMovies.find((entry) => entry.path === path) || null;
 }
 
 function humanSize(bytes) {
@@ -636,18 +728,41 @@ function openFolderEditor(mode = "create") {
   folderReturnFocus = document.activeElement;
   folderEditorMode = mode;
   folderEditorId = mode === "create" ? null : activeFolder;
-  const deleting = mode === "delete";
-  $("folderEditorHeading").textContent = deleting ? "Delete folder?" : mode === "rename" ? "Rename folder" : "New folder";
+  $("folderEditorHeading").textContent = mode === "rename" ? "Rename folder" : "New folder";
   $("folderNameInput").value = folderEditorId ? movieFolders[folderEditorId].name : "";
-  $("folderNameInput").required = !deleting;
-  $("folderNameField").hidden = deleting;
-  $("folderEditorHint").textContent = deleting
-    ? `Delete “${movieFolders[folderEditorId].name}”? Your movies will stay in your library and any other folders.`
-    : "Organize your movies without moving any files.";
-  $("folderEditorSaveBtn").textContent = deleting ? "Delete folder" : mode === "rename" ? "Save name" : "Create folder";
+  $("folderEditorSaveBtn").textContent = mode === "rename" ? "Save name" : "Create folder";
   $("folderEditorError").textContent = "";
   $("folderEditor").showModal();
-  (deleting ? $("folderEditorSaveBtn") : $("folderNameInput")).focus();
+  $("folderNameInput").focus();
+}
+
+/*
+ * Deleting a folder never touches movies, and Undo restores its name and members, so it
+ * skips the confirm dialog. The cloud tombstones deleted folder IDs; the restored folder
+ * gets a new ID, and any movie deleted in the meantime is left out.
+ */
+let folderDeleteBusy = false;
+async function deleteActiveFolder() {
+  const id = activeFolder;
+  const folder = movieFolders[id];
+  if (!folder || folderDeleteBusy) return;
+  const snapshot = { name: folder.name, paths: [...folder.paths] };
+  folderDeleteBusy = true;
+  try {
+    acceptFolderResult(await lumex.deleteFolder(id));
+  } catch (err) {
+    showToast(err.message || "Could not delete folder", "err");
+    return;
+  } finally { folderDeleteBusy = false; }
+  // Leave the deleted folder for the library, unless the user already moved on.
+  if (activeFolder === id) navigateHome();
+  else refreshFolderLibrary();
+  showUndoToast(`Deleted folder “${snapshot.name}”. Movies kept in your library.`, async () => {
+    const result = acceptFolderResult(await lumex.restoreFolder(snapshot.name, snapshot.paths));
+    if (!movieFolders[result.id]) return;
+    navigateToView(result.id, "all");
+    showToast(`Restored folder “${snapshot.name}”`, "ok");
+  });
 }
 
 function pickerChoice(key, name, included, detail = "") {
@@ -779,7 +894,7 @@ $("folderNav").addEventListener("click", (event) => {
 });
 $("folderAddMoviesBtn").addEventListener("click", () => openFolderPicker({ id: activeFolder }));
 $("folderRenameBtn").addEventListener("click", () => openFolderEditor("rename"));
-$("folderDeleteBtn").addEventListener("click", () => openFolderEditor("delete"));
+$("folderDeleteBtn").addEventListener("click", () => { void deleteActiveFolder(); });
 
 for (const id of ["folderEditor", "folderPicker"]) {
   const dialog = $(id);
@@ -800,11 +915,11 @@ $("folderEditorForm").addEventListener("submit", async (event) => {
   try {
     const name = $("folderNameInput").value.trim();
     const result = acceptFolderResult(await (folderEditorMode === "create" ? lumex.createFolder(name)
-      : folderEditorMode === "rename" ? lumex.renameFolder(folderEditorId, name) : lumex.deleteFolder(folderEditorId)));
+      : lumex.renameFolder(folderEditorId, name)));
     if (folderEditorMode === "create") { activeFolder = result.id; activeFilter = "all"; }
     refreshFolderLibrary();
     $("folderEditor").close();
-    showToast(folderEditorMode === "delete" ? "Folder deleted. Movies kept in your library." : "Folder saved", "ok");
+    showToast("Folder saved", "ok");
   } catch (err) { $("folderEditorError").textContent = err.message; }
   finally { setFolderBusy($("folderEditor"), false); }
 });
@@ -2018,9 +2133,22 @@ async function toggleMovieWatched(movie, btn) {
     }
     validateLibrarySelection();
     renderMovies({ keepContextMenu: inContextMenu });
-    showToast(watched ? "Marked as watched" : "Marked as not watched", "ok");
+    const path = movie.path;
+    showUndoToast(watched ? "Marked as watched" : "Marked as not watched", () => undoMovieWatched(path, watched));
   } catch (err) { showToast(err.message || "Could not save watched status", "err"); }
   finally { if (btn) btn.disabled = false; }
+}
+
+/** Restore the watched flag; resume position and play count were never touched. */
+async function undoMovieWatched(path, watched) {
+  const movie = currentMovie(path);
+  if (!movie || Boolean(movie.progress?.watched) !== watched) return;
+  const result = await lumex.setMovieWatched(path, !watched);
+  if (!result?.ok) throw new Error(result?.error || "Could not save watched status");
+  (currentMovie(path) || movie).progress = result.progress;
+  validateLibrarySelection();
+  renderMovies();
+  showToast(watched ? "Marked as not watched" : "Marked as watched", "ok");
 }
 
 async function resetMovieTimestamp(movie, btn, message = "Timestamp reset") {
@@ -2060,8 +2188,22 @@ async function reprobeMovie(movie, btn) {
 
 async function toggleMovieFavorite(movie) {
   if (!movie) return;
+  const nextFavorite = !movie.favorite;
+  const path = movie.path;
+  const label = movie._parsed ? movie._parsed.title : movie.name;
+  if (!await setMovieFavoriteState(movie, nextFavorite)) return;
+  showUndoToast(nextFavorite ? `Added "${label}" to Favorites` : `Removed "${label}" from Favorites`, async () => {
+    const current = currentMovie(path);
+    if (!current || Boolean(current.favorite) !== nextFavorite) return;
+    if (await setMovieFavoriteState(current, !nextFavorite)) {
+      showToast(nextFavorite ? `Removed "${label}" from Favorites` : `Added "${label}" to Favorites`, "ok");
+    }
+  });
+}
+
+/** Optimistically set the favorite flag, then save it. Resolves false (and reverts) on failure. */
+async function setMovieFavoriteState(movie, nextFavorite) {
   const prevFavorite = Boolean(movie.favorite);
-  const nextFavorite = !prevFavorite;
   const keyboardFocus = document.activeElement?.matches(".movie-card, .movie-row");
   movie.favorite = nextFavorite;
   renderMovies();
@@ -2080,10 +2222,12 @@ async function toggleMovieFavorite(movie) {
     if (!data || !data.ok) throw new Error((data && data.error) || "Could not save favorites");
     movie.favorite = Boolean(data.favorite);
     movie.override = data.override || null;
+    return true;
   } catch (err) {
     movie.favorite = prevFavorite;
     renderMovies();
     showToast(err.message || "Could not save favorites", "err");
+    return false;
   }
 }
 
@@ -3964,19 +4108,35 @@ async function toggleArchiveMovie(movie, btnEl) {
   if (!movie) return;
   const nextArchived = !Boolean(movie.archived);
   const label = movie._parsed ? movie._parsed.title : movie.name;
+  const path = movie.path;
   if (btnEl) btnEl.disabled = true;
+  if (!await setMovieArchivedState(movie, nextArchived)) {
+    if (btnEl) btnEl.disabled = false;
+    return;
+  }
+  showUndoToast(nextArchived ? `Archived "${label}"` : `Restored "${label}" to library`, async () => {
+    const current = currentMovie(path);
+    if (!current || Boolean(current.archived) !== nextArchived) return;
+    if (await setMovieArchivedState(current, !nextArchived)) {
+      showToast(nextArchived ? `Restored "${label}" to library` : `Archived "${label}"`, "ok");
+    }
+  });
+}
+
+/** Save the archive flag through the override store (synced via /api/overrides). */
+async function setMovieArchivedState(movie, archived) {
   try {
-    const data = await lumex.archiveMovie(movie.path, nextArchived);
+    const data = await lumex.archiveMovie(movie.path, archived);
     if (!data || !data.ok) throw new Error((data && data.error) || "Failed to update archive state");
     movie.archived = Boolean(data.archived);
     movie.override = data.override || null;
     if (expandedPath === movie.path) expandedPath = null;
     validateLibrarySelection();
     renderMovies();
-    showToast(nextArchived ? `Archived "${label}"` : `Restored "${label}" to library`, "ok");
+    return true;
   } catch (err) {
     showToast(err.message || "Failed to update archive state", "err");
-    if (btnEl) btnEl.disabled = false;
+    return false;
   }
 }
 
@@ -6235,6 +6395,14 @@ document.addEventListener("keydown", (e) => {
   const deleteModalOpen = $("deleteModalBackdrop").classList.contains("open");
   const modalOpen = editModalOpen || stopModalOpen || deleteModalOpen;
   if ($("addMovieDialog").open || ((moviePage || storagePage) && document.querySelector("dialog[open]"))) return;
+  // Keys on the toast's Undo button belong to it, not to the selected movie (A would re-archive).
+  if (e.target?.closest?.("#toast")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      hideToast();
+    }
+    return;
+  }
 
   if (e.key === "BrowserBack") {
     e.preventDefault();

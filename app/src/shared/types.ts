@@ -623,6 +623,7 @@ export interface LumexBridge {
   createFolder: (name: string) => Promise<FolderResponse>;
   renameFolder: (id: string, name: string) => Promise<FolderResponse>;
   deleteFolder: (id: string) => Promise<FolderResponse>;
+  restoreFolder: (name: string, paths: string[]) => Promise<FolderResponse>;
   setFolderMembership: (id: string, path: string, included: boolean) => Promise<FolderResponse>;
   getActivePlayback: () => Promise<ActivePlayback[]>;
   controlPlayback: (id: string, action: PlaybackAction, positionSec?: number) => Promise<{ ok: boolean; error?: string }>;
