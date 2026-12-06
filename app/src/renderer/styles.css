@@ -288,7 +288,14 @@ body.platform-darwin .window-titlebar {
   height: 20px;
 }
 
-body.platform-darwin .container { padding-top: 16px; }
+body.platform-darwin .container {
+  padding-top: 16px;
+  transition: max-width 0.18s ease, padding-top var(--sidebar-duration) var(--sidebar-ease);
+}
+
+body.platform-darwin.sidebar-collapsed .container {
+  padding-top: 2px;
+}
 
 /* Windows caption buttons can't move, so the card starts below them and the
    library header sits in the caption strip on the base layer. */
@@ -1071,6 +1078,10 @@ body.sidebar-collapsed .sidebar {
 }
 body.sidebar-collapsed .main-pane { margin-left: var(--pane-inset); }
 body.sidebar-collapsed .window-titlebar { left: 0; }
+body.platform-darwin.sidebar-collapsed .window-titlebar { left: 128px; }
+body.platform-darwin.sidebar-collapsed:has(.movie-page:not([hidden])) .window-titlebar { left: 164px; }
+body.platform-win32.sidebar-collapsed .window-titlebar { left: 46px; }
+body.platform-win32.sidebar-collapsed:has(.movie-page:not([hidden])) .window-titlebar { left: 82px; }
 
 .sidebar-brand .sidebar-toggle {
   display: none;
@@ -1125,8 +1136,8 @@ body.sidebar-collapsed.sidebar-open .sidebar-scrim {
 }
 
 body.platform-darwin .sidebar-rail {
-  top: 10px;
-  left: 78px;
+  top: 13px;
+  left: 92px;
 }
 
 body.sidebar-collapsed .sidebar-rail {
@@ -1153,6 +1164,7 @@ body.sidebar-collapsed .sidebar-rail {
   background: transparent;
   color: var(--text-2);
   cursor: default;
+  -webkit-app-region: no-drag;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
@@ -1184,23 +1196,26 @@ body.keyboard-nav .app-shell:has(.movie-page:not([hidden])) .sidebar-rail-btn:fo
 }
 
 .container > header {
-  transition: padding-left var(--sidebar-duration) var(--sidebar-ease);
+  transition: padding-left var(--sidebar-duration) var(--sidebar-ease), margin-left var(--sidebar-duration) var(--sidebar-ease);
 }
 
 body.sidebar-collapsed .container > header { padding-left: 32px; }
-body.platform-darwin.sidebar-collapsed .container > header { padding-left: 100px; }
+body.platform-darwin.sidebar-collapsed .container > header {
+  padding-left: 0;
+  margin-left: 102px;
+}
 /* On Windows the rail sits at the left of the caption strip, so the header slides clear of it. */
 body.platform-win32.sidebar-collapsed .container > header {
-  left: 0;
-  padding-left: 48px;
+  left: 48px;
+  padding-left: 0;
 }
 
-body.sidebar-instant :is(.sidebar, .main-pane, .window-titlebar, .sidebar-rail, .sidebar-scrim, .container > header) {
+body.sidebar-instant :is(.sidebar, .main-pane, .window-titlebar, .sidebar-rail, .sidebar-scrim, .container, .container > header) {
   transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.sidebar, .main-pane, .window-titlebar, .sidebar-rail, .sidebar-scrim, .container > header) {
+  :is(.sidebar, .main-pane, .window-titlebar, .sidebar-rail, .sidebar-scrim, .container, .container > header) {
     transition-duration: 0s !important;
     transition-delay: 0s !important;
   }
@@ -4689,7 +4704,12 @@ body.keyboard-nav .btn-play:focus-visible {
 
 @media (max-width: 640px) {
   .container { padding: 20px 14px 48px; }
-  body.platform-darwin .container { padding-top: 44px; }
+  body.platform-darwin .container,
+  body.platform-darwin.sidebar-collapsed .container { padding-top: 44px; }
+  body.platform-darwin.sidebar-collapsed .container > header {
+    padding-left: 0;
+    margin-left: 0;
+  }
   .movie-row-main { padding: 10px 12px; gap: 10px; }
   .movie-thumb { width: 34px; height: 51px; }
   .movie-sheet.is-grid,

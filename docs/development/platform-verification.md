@@ -27,6 +27,12 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 
 ## Recent verification (2026-12-05 – 2026-12-06)
 
+### Collapsed sidebar expand button alignment and clickability (2026-12-06)
+
+- **Change:** `app/src/renderer/styles.css` aligns `.sidebar-rail` (`top: 13px; left: 92px`) and the collapsed macOS header (`padding-top: 2px; margin-left: 102px`) with the native macOS traffic lights, sets `-webkit-app-region: no-drag` directly on `.sidebar-rail-btn`, and shifts `.window-titlebar` and the collapsed `<header>` (`margin-left: 102px` on macOS, `left: 48px` on Windows) past `.sidebar-rail` (and `#railBackBtn` on the movie page) so no `-webkit-app-region: drag` layer overlaps the rail buttons on either platform.
+- **macOS (`Apple Silicon`, this machine):** `npm run build:renderer` and `npm run test:window-controls` passed. Verified in Electron (`0.92` zoom, `hiddenInset`) that `#sidebarOpenBtn` and `#railBackBtn` have zero `drag` overlap in both library and movie views for `platform-darwin` and `platform-win32`, that `#sidebarOpenBtn` aligns vertically (`cy: 28px`) with the traffic lights and collapsed header (`cy: 28.5px`), and that a real mouse click at `#sidebarOpenBtn` fires its click handler.
+- **Windows check:** Resize the window below `960px` on Windows 11, click the top-left expand-sidebar button in both the library view and a movie page (plus the Back button on the movie page) to confirm they open the sidebar / navigate back instead of starting a window drag, and confirm dragging the empty titlebar space between stats and `Sync` still moves the window.
+
 ### Download movie from the details menu (2026-12-06)
 
 - **Change:** `app/src/main/ipc.ts` (`lumex:downloadMovie`) shows a native `dialog.showSaveDialog` parented to the main window, defaulting to `app.getPath("downloads")` plus the movie's original filename, then `app/src/main/jobs.ts` (`enqueueDownloadJob`, `runDownloadJob`) runs `rclone copyto <remote>:<path> <chosen file>` with an args array (no shell), so the crypt remote decrypts straight into the chosen file with no staging copy. The job appears in the sidebar as "Download" with progress, ETA, pause, and stop; URL imports are now labelled "Import".
