@@ -1726,7 +1726,9 @@ function updateAmbientGlow() {
 function paintAmbientGrain() {
   const size = 128;
   const canvas = Object.assign(document.createElement("canvas"), { width: size, height: size });
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext?.("2d");
+  const grain = $("ambientGrain");
+  if (!ctx || !grain) return;
   const image = ctx.createImageData(size, size);
   for (let i = 0; i < image.data.length; i += 4) {
     const value = Math.random() < 0.5 ? 0 : 255;
@@ -1734,7 +1736,7 @@ function paintAmbientGrain() {
     image.data[i + 3] = Math.round(Math.random() * 255);
   }
   ctx.putImageData(image, 0, 0);
-  $("ambientGrain").style.backgroundImage = `url(${canvas.toDataURL("image/png")})`;
+  grain.style.backgroundImage = `url(${canvas.toDataURL("image/png")})`;
 }
 paintAmbientGrain();
 
