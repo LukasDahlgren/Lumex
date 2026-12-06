@@ -714,6 +714,11 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
     win.webContents.send("lumex:navigate-back");
   });
 
+  // macOS three-finger "Swipe between pages". Two-finger swipes arrive in the renderer as wheel events.
+  win.on("swipe", (_event, direction) => {
+    if (direction === "left") win.webContents.send("lumex:navigate-back");
+  });
+
   // Prevent in-app navigation to external or arbitrary local file:// URLs; open http(s) links in default browser
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("http://") || url.startsWith("https://")) {

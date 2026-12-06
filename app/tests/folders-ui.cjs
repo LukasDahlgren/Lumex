@@ -273,6 +273,21 @@ app.whenReady().then(async () => {
     assert.equal(await run(activeSidebarItem), "home");
     await run(mouseBack);
     assert.equal(await run(activeSidebarItem), "home");
+    // A two-finger touchpad swipe right arrives as negative deltaX wheel events.
+    const swipe = (dx, dy = 0) => run(`(async () => {
+      for (let i = 0; i < 5; i++) document.getElementById('movieList').dispatchEvent(new WheelEvent('wheel', { deltaX: ${dx}, deltaY: ${dy}, bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 300));
+    })()`);
+    await click('[data-sidebar-filter="recent"]');
+    await click('[data-sidebar-filter="favorites"]');
+    await swipe(-20, -60);
+    assert.equal(await run(activeSidebarItem), "favorites", "a mostly vertical scroll is not a swipe");
+    await swipe(-40);
+    assert.equal(await run(activeSidebarItem), "recent");
+    await swipe(40);
+    assert.equal(await run(activeSidebarItem), "recent", "swiping left does not go back");
+    await swipe(-40);
+    assert.equal(await run(activeSidebarItem), "home");
     await click('[data-folder-id=""]');
     await context();
     await click('[data-context-action="favorite"]');

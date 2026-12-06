@@ -1863,6 +1863,42 @@ document.addEventListener("auxclick", (event) => {
   event.preventDefault();
   navigateBack("mouse");
 });
+
+/* Two-finger touchpad swipe right = Back. Touchpads report it as horizontal wheel
+   deltas (negative deltaX) on both Windows and macOS. */
+const SWIPE_BACK_DISTANCE = 150;
+let swipeGesture = null;
+
+/** A swipe that starts over something that can still scroll left scrolls it instead. */
+function canScrollLeft(target) {
+  for (let el = target instanceof Element ? target : null; el && el !== document.body; el = el.parentElement) {
+    if (el.scrollLeft > 0 && el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) return true;
+  }
+  return false;
+}
+
+document.addEventListener("wheel", (event) => {
+  // Ctrl is a pinch-zoom; Shift turns a mouse wheel horizontal.
+  if (event.ctrlKey || event.shiftKey) return;
+  const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerWidth : 1;
+  if (!swipeGesture) {
+    swipeGesture = {
+      eligible: (moviePage || activeFolder || activeFilter !== "all") && !canScrollLeft(event.target),
+      dx: 0, dy: 0, done: false, timer: 0,
+    };
+  }
+  const gesture = swipeGesture;
+  // A pause ends the gesture, including any momentum that follows the fingers lifting.
+  clearTimeout(gesture.timer);
+  gesture.timer = setTimeout(() => { if (swipeGesture === gesture) swipeGesture = null; }, 220);
+  gesture.dx += event.deltaX * scale;
+  gesture.dy += Math.abs(event.deltaY * scale);
+  if (!gesture.eligible || gesture.done) return;
+  if (-gesture.dx >= SWIPE_BACK_DISTANCE && -gesture.dx > gesture.dy * 2) {
+    gesture.done = true;
+    navigateBack("swipe");
+  }
+}, { passive: true });
 function closeMoviePageOptions() {
   const options = $("moviePageOptions");
   if (!options?.matches(":popover-open")) return false;
