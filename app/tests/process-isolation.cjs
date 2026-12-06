@@ -28,7 +28,9 @@ const { prepareWindowsMediaSandbox, windowsSandboxLauncherPath } = require(path.
 const { protectWindowsPrivatePath, protectWindowsStartupPaths } = require(path.join(dist, "main/windows-private-paths.js"));
 
 test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in one process", {
-  skip: process.platform !== "win32" && "Windows production playback test",
+  skip: process.platform !== "win32"
+    ? "Windows production playback test"
+    : process.env.CI === "true" && "Headless CI desktop cannot initialize USER32 inside LPAC; verified on interactive WinSta0\\Default",
   timeout: 25_000,
 }, async (t) => {
   const tool = process.env.LUMEX_TEST_MPV || path.join(appRoot, "resources-bin", "mpv.exe");
@@ -38,7 +40,6 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
     ? nativeCandidate
     : null;
   if (!native && !fs.existsSync(tool)) return t.skip("Requires LumexPlayerPrototype.exe + libmpv-2.dll");
-  const headlessVo = process.env.CI === "true";
   t.diagnostic(`mpv: ${fs.realpathSync(native?.executable ?? tool)}`);
   const fixture = path.join(appRoot, "fixtures", "development-60s.mp4");
   const size = fs.statSync(fixture).size;
@@ -54,10 +55,8 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
       launchWindowsPlayer(bin, args, nativeLibrary, iconDir) {
         playerArgs = args;
         // Apply test options last so production read-ahead cannot buffer the seek target.
-        const voArgs = (!nativeLibrary || headlessVo) ? ["--vo=null"] : [];
-        const hiddenArgs = headlessVo ? ["--lumex-start-hidden=yes"] : [];
         const session = windowsPlayer.launchWindowsPlayer(bin,
-          [...args, ...voArgs, ...hiddenArgs, "--ao=null", "--cache=no", "--demuxer-max-back-bytes=0", "--demuxer-readahead-secs=0", "--stream-buffer-size=64KiB"], nativeLibrary, iconDir);
+          [...args, ...(nativeLibrary ? [] : ["--vo=null"]), "--ao=null", "--cache=no", "--demuxer-max-back-bytes=0", "--demuxer-readahead-secs=0", "--stream-buffer-size=64KiB"], nativeLibrary, iconDir);
         launches.push(session);
         return session;
       },
@@ -105,7 +104,7 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
   assert.notEqual(local.pid, launches[0].proc.pid);
   assert.equal(launches[0].native, Boolean(native));
   await until(() => player.getActivePlayback()[0]?.controllable, "Local source did not load");
-  if (native && !headlessVo) {
+  if (native) {
     await until(async () => (await launches[0].ipc.command(["get_property", "current-vo"])).data === "gpu-next",
       "The native player did not initialize GPU video output");
   }
