@@ -28,7 +28,7 @@ import {
   restoreActivePlayerWindows,
 } from "./player";
 import { playerOverlay } from "./player-overlay";
-import { getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
+import { closePlaybackProxy, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
 import { loadAllCaches } from "./store";
 import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync";
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
@@ -345,6 +345,7 @@ function cleanupBeforeQuit(): void {
   try {
     stopDlnaServer();
     stopStreamServer();
+    closePlaybackProxy();
   } catch {
     // Ignore cleanup errors
   }

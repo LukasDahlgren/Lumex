@@ -563,7 +563,7 @@ export class NativePlayerSession extends EventEmitter {
         // Dispatch the initial load before waking queued RPC callers so load always goes first.
         if (!this.prewarmOnly) {
           this.openingFocusPending = true;
-          void this.sendRpcDirect("load", this.initialLoad, 5000).catch(() => {
+          void this.sendRpcDirect("load", this.initialLoad, 5000).then(() => this.focusOpeningWindow(), () => {
             if (!this.cleanedUp) this.kill();
           });
         }
@@ -765,6 +765,17 @@ export class NativePlayerSession extends EventEmitter {
     this.position = null;
     this.duration = null;
     await this.callRpc("load", { url, title, start, audioLanguage }, 5000, signal);
+    this.focusOpeningWindow();
+  }
+
+  /**
+   * A prewarmed helper may otherwise open behind the library, for example after the HDR prompt.
+   * Activation must originate in the foreground library, outside Seatbelt, so Lumex does it as soon
+   * as the helper accepts the movie. The window is activated again once it reaches fullscreen.
+   */
+  private focusOpeningWindow(): void {
+    if (this.cleanedUp || this.killed) return;
+    focusPlayerWindow(this.pid);
   }
 
   async play(signal?: AbortSignal): Promise<void> {

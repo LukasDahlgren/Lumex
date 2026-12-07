@@ -586,6 +586,7 @@ test("the playback proxy serves the file start from memory and prefetches the Ma
   const rclone = require(modulePath);
   t.after(() => {
     rclone.stopStreamServer();
+    rclone.closePlaybackProxy();
     delete require.cache[require.resolve(modulePath)];
     fs.rmSync(tmp, { recursive: true, force: true });
   });
@@ -656,6 +657,15 @@ test("the playback proxy serves the file start from memory and prefetches the Ma
   await get(fresh.url, "bytes=0-4095");
   await settle();
   assert.equal(opens[0], "bytes=0-", "a changed file refills the start");
+
+  // The proxy keeps its port while rclone is stopped, so the macOS helper can start before rclone.
+  rclone.stopStreamServer();
+  const idle = await fetch(fresh.url, { signal: AbortSignal.timeout(5_000) });
+  assert.equal(idle.status, 404, "the proxy still listens but serves no movie without rclone");
+  const restarted = await rclone.ensureStreamServer("Movie.mkv");
+  assert.equal(restarted.ok, true, restarted.error);
+  assert.equal(restarted.port, fresh.port);
+  await get(restarted.url, "bytes=0-4095");
 });
 
 // A fake `rclone serve http` that serves `fixture` with ranges. "crash" exits once a body has been
@@ -820,6 +830,7 @@ test("rclone exiting while nothing plays is not restarted", { timeout: 15_000 },
   while (rclone.isStreamServerRunning()) await new Promise(resolve => setTimeout(resolve, 20));
   await new Promise(resolve => setTimeout(resolve, 1000));
   assert.equal(spawnMock.mock.callCount(), 1);
-  const refused = await fetch(stream.url, { signal: AbortSignal.timeout(5000) }).then(() => "served", () => "refused");
-  assert.equal(refused, "refused", "the proxy closed with rclone");
+  // The proxy keeps its port for the app's lifetime, but the old playback URL is gone.
+  const status = await fetch(stream.url, { signal: AbortSignal.timeout(5000) }).then((res) => res.status, () => 0);
+  assert.ok(status === 0 || status >= 400, `the playback URL stopped serving (status ${status})`);
 });

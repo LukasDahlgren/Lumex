@@ -159,8 +159,10 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     "./hdr": { prepareHdrPlayback: async (name, meta) => {
       events.push("hdr"); assert.equal(name, item.Name); assert.equal(meta.hdr, "HDR10"); return allowPlayback;
     } },
-    "./player": { prestartWindowsPlayer: () => events.push("prestart"), discardPrestartedPlayer: () => events.push("discard"), launchPlayer: async (_url, _path, title, onLoaded, start, audioLanguage, subtitles) => {
+    "./player": { prestartWindowsPlayer: () => events.push("prestart"), discardPrestartedPlayer: () => events.push("discard"), launchPlayer: async (_url, _path, title, onLoaded, start, audioLanguage, subtitles, sourceCheck) => {
       launchedSubtitles = subtitles;
+      // The player may start during the header check but gets the URL only once it passes.
+      try { await sourceCheck; } catch (error) { return { ok: false, error: error.message }; }
       assert.equal(title, "Film");
       assert.equal(audioLanguage, "fr");
       onPlayerLoaded = onLoaded;

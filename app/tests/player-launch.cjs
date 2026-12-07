@@ -140,6 +140,27 @@ test("reused player applies the next movie's audio language before loading", asy
   ]);
 });
 
+test("a reused player gets no URL until the header check passes, and a play from the start does not seek", async (t) => {
+  const f = fixture(t);
+  const resumed = "http://127.0.0.1:41234/stream/token/resumed.mkv";
+  const blocked = "http://127.0.0.1:41234/stream/token/blocked.mkv";
+  assert.equal((await f.player.launchPlayer(resumed, "resumed", "Resumed", undefined, 120)).ok, true);
+  const proc = f.processes[0];
+  assert.ok(proc.args.includes("--start=120"));
+  await f.ready(proc);
+  const rejected = await f.player.launchPlayer(blocked, "blocked", "Blocked", undefined, 0, "en", [],
+    Promise.reject(new Error("File blocked: invalid video header")));
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.error, /File blocked/);
+  assert.ok(!proc.commands.some((command) => command.includes(blocked)), "the blocked URL never reaches the player");
+  assert.equal(f.processes.length, 1);
+  assert.equal((await f.player.launchPlayer(blocked, "blocked", "Blocked", undefined, 0, "en", [], Promise.resolve())).ok, true);
+  const load = proc.commands.findIndex((command) => command[0] === "loadfile" && command[1] === blocked);
+  assert.ok(load > 0);
+  assert.ok(proc.commands.slice(0, load).some((command) => command[1] === "options/start" && command[2] === "none"),
+    "a play from the start clears the previous resume position instead of seeking to 0");
+});
+
 test("reports player spawn failure", async (t) => {
   const f = fixture(t, { spawnError: true });
   assert.equal((await f.player.launchPlayer("http://fixture/movie")).ok, false);

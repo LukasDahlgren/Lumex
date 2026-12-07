@@ -744,13 +744,15 @@ export function registerIpcHandlers(
 
       const url = serve.url;
       allowPlaybackPrefetch(cleanPath);
+      let sourceCheck: Promise<void> | undefined;
       if (usesWindowsPlayerSandbox()) {
         // The Windows media broker checks the header on the first bytes mpv reads, before mpv
         // receives any of them, which saves a separate cloud round trip.
         assertVideoFilename(updatedItem.Name);
       } else {
-        await assertMediaSource(url, updatedItem.Name);
-        timing("remote header check");
+        // The check fills the proxy's head cache. The player starts meanwhile and gets the URL once it passes.
+        sourceCheck = assertMediaSource(url, updatedItem.Name);
+        sourceCheck.catch(() => {});
       }
       // Sidecar subtitles come from the last library scan, so Play makes no extra cloud listing.
       const subtitles = findSidecarSubtitles(cleanPath, libraryFiles).flatMap((sub) => {
@@ -758,7 +760,7 @@ export function registerIpcHandlers(
         return subUrl ? [{ url: subUrl, name: sub.name, title: sub.title, ...(sub.lang ? { lang: sub.lang } : {}) }] : [];
       });
       if (subtitles.length) tracePlayback(`sidecar subtitles: ${subtitles.length}`);
-      const launched = await launchPlayer(url, cleanPath, title, undefined, start, await audioLanguage, subtitles);
+      const launched = await launchPlayer(url, cleanPath, title, undefined, start, await audioLanguage, subtitles, sourceCheck);
       timing("player launch");
       tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);
       if (!launched.ok) {
@@ -786,7 +788,7 @@ export function registerIpcHandlers(
     }
   };
 
-  // Starts rclone (and, through the server-started listener, the macOS player helper) when a Drive
+  // Starts rclone and, as soon as the playback proxy has its port, the macOS player helper, when a Drive
   // play looks likely, so Play does not wait about a second for it. No movie is registered or read;
   // the idle watchdog stops the server again if nothing plays.
   handleTrusted("lumex:prewarmStream", async (): Promise<void> => {
