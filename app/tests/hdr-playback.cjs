@@ -116,7 +116,7 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
   const mocks = {
     "./native-mac-player": { usesNativeMacPlayer: () => false },
     // The Windows broker checks the header on the bytes mpv reads; windows-media-broker.cjs covers it.
-    "./windows-player": { usesWindowsPlayerSandbox: () => false, nativeWindowsPlayer: () => null },
+    "./windows-player": { usesWindowsPlayerSandbox: () => false, nativeWindowsPlayer: () => ({ executable: "fixture-player", library: "fixture-library" }) },
     "./media-safety": { assertMediaSource: async (url, name) => {
       events.push("header");
       assert.equal(url, "http://fixture/movie");
@@ -133,7 +133,7 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
       return 0;
     } },
     electron: { ipcMain: { handle: (name, handler) => handlers.set(name, handler) } },
-    "./config": { getResolvedBins: () => ({ mpv: "fixture-player" }) },
+    "./config": { getResolvedBins: () => ({ rclone: null, ffprobe: null }) },
     "./store": { getLibrarySnapshot: () => ({ files: [item, { Path: "Film.en.srt", Name: "Film.en.srt", Size: 10 }, { Path: "Other.srt", Name: "Other.srt", Size: 10 }] }), getLocalLibraryEntry: () => null, upsertLibraryItem: () => item, getOverride: () => null },
     "./rclone": {
       verifyRemoteFile: async () => ({ status: "ok", info: item }),

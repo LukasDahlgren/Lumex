@@ -39,20 +39,16 @@ function assertStreamedCues(file) {
   assert.equal(data[segment + 4], 0x01, "the Segment keeps its unknown size");
 }
 
-test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in one process", {
+test("Windows playback uses the sandboxed native player for local and seekable HTTP movies in one process", {
   skip: process.platform !== "win32"
     ? "Windows production playback test"
     : process.env.CI === "true" && "Headless CI desktop cannot initialize USER32 inside LPAC; verified on interactive WinSta0\\Default",
   timeout: 25_000,
 }, async (t) => {
-  const tool = process.env.LUMEX_TEST_MPV || path.join(appRoot, "resources-bin", "mpv.exe");
   const windowsPlayer = require(path.join(dist, "main/windows-player.js"));
-  const nativeCandidate = windowsPlayer.nativeWindowsPlayer();
-  const native = nativeCandidate && fs.existsSync(nativeCandidate.executable) && fs.existsSync(nativeCandidate.library)
-    ? nativeCandidate
-    : null;
-  if (!native && !fs.existsSync(tool)) return t.skip("Requires LumexPlayerPrototype.exe + libmpv-2.dll");
-  t.diagnostic(`mpv: ${fs.realpathSync(native?.executable ?? tool)}`);
+  const native = windowsPlayer.nativeWindowsPlayer();
+  if (!fs.existsSync(native.executable) || !fs.existsSync(native.library)) return t.skip("Requires LumexPlayerPrototype.exe + libmpv-2.dll");
+  t.diagnostic(`player: ${fs.realpathSync(native.executable)}`);
   const fixture = path.join(appRoot, "fixtures", "development-60s.mp4");
   const size = fs.statSync(fixture).size;
   const launches = [];
@@ -68,12 +64,11 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
         playerArgs = args;
         // Apply test options last so production read-ahead cannot buffer the seek target.
         const session = windowsPlayer.launchWindowsPlayer(bin,
-          [...args, ...(nativeLibrary ? [] : ["--vo=null"]), "--ao=null", "--cache=no", "--demuxer-max-back-bytes=0", "--demuxer-readahead-secs=0", "--stream-buffer-size=64KiB"], nativeLibrary, iconDir);
+          [...args, "--ao=null", "--cache=no", "--demuxer-max-back-bytes=0", "--demuxer-readahead-secs=0", "--stream-buffer-size=64KiB"], nativeLibrary, iconDir);
         launches.push(session);
         return session;
       },
     },
-    "./config": { getResolvedBins: () => ({ mpv: tool }) },
     "./cloud-sync": { getProgress: () => null, recordPlayback: () => "s", savePlaybackProgress() {} },
     "./player-focus": { focusPlayerWindow() {} },
   };
@@ -114,12 +109,10 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
   assert.equal(local.ok, true, local.error);
   assert.ok(local.pid > 0);
   assert.notEqual(local.pid, launches[0].proc.pid);
-  assert.equal(launches[0].native, Boolean(native));
+  assert.equal(launches[0].native, true);
   await until(() => player.getActivePlayback()[0]?.controllable, "Local source did not load");
-  if (native) {
-    await until(async () => (await launches[0].ipc.command(["get_property", "current-vo"], 5000)).data === "gpu-next",
-      "The native player did not initialize GPU video output");
-  }
+  await until(async () => (await launches[0].ipc.command(["get_property", "current-vo"], 5000)).data === "gpu-next",
+    "The native player did not initialize GPU video output");
   assert.deepEqual(ranges, []);
   assert.ok(!playerArgs.includes(fixture));
   const remote = await player.launchPlayer(url, "remote.mp4", "Remote");
@@ -1741,7 +1734,7 @@ test("Loopback proxy rejects non-loopback Host headers with 403 (DNS-rebinding d
   assert.notEqual(await sendWithHost(`localhost:${port}`), 403);
 });
 
-test("Child process env strips LUMEX_SYNC_TOKEN and all parent secrets across helper, mpv, and ffprobe", async (t) => {
+test("Child process env strips LUMEX_SYNC_TOKEN and all parent secrets across helper and ffprobe", async (t) => {
   const secretVars = {
     LUMEX_SYNC_TOKEN: "secret-sync-token-123",
     RCLONE_CONFIG_PASS: "secret-rclone-pass-456",
@@ -1773,50 +1766,7 @@ test("Child process env strips LUMEX_SYNC_TOKEN and all parent secrets across he
   assert.equal(sanitized[homeKey], isolatedHome);
   assert.equal(sanitized[tempKey], isolatedHome);
 
-  // 2. External mpv spawn env check
-  const mpvEnvs = [];
-  const playerFile = path.join(dist, "main/player.js");
-  const playerMod = new Module(playerFile, module);
-  playerMod.filename = playerFile;
-  playerMod.paths = Module._nodeModulePaths(path.dirname(playerFile));
-  const playerMocks = {
-    "./windows-player": { usesWindowsPlayerSandbox: () => false },
-    child_process: {
-      spawn(_bin, _args, opts) {
-        mpvEnvs.push(opts.env);
-        const proc = new EventEmitter();
-        proc.pid = 424242;
-        proc.exitCode = null;
-        proc.signalCode = null;
-        proc.killed = false;
-        proc.unref = () => {};
-        proc.kill = () => { proc.killed = true; proc.exitCode = 0; proc.emit("exit", 0); return true; };
-        setImmediate(() => proc.emit("spawn"));
-        return proc;
-      },
-    },
-    "./config": { getResolvedBins: () => ({ mpv: "/opt/homebrew/bin/mpv" }) },
-    "./cloud-sync": { getProgress: () => null, recordPlayback: () => "s", savePlaybackProgress() {} },
-    "./playback-ipc": { observePlayback: () => () => {} },
-    "./native-mac-player": {
-      NativePlayerSession: class {},
-      usesNativeMacPlayer: () => false,
-      nativeMacPlayerPath: () => "",
-    },
-  };
-  playerMod.require = (req) => req in playerMocks ? playerMocks[req] : Module.prototype.require.call(playerMod, req);
-  playerMod._compile(fs.readFileSync(playerFile, "utf8"), playerFile);
-  const launched = await playerMod.exports.launchPlayer("http://127.0.0.1:50000/stream/tok/m.mp4", "m.mp4", "Movie");
-  assert.equal(launched.ok, true);
-  playerMod.exports.stopAllPlayers();
-  assert.equal(mpvEnvs.length, 1);
-  for (const key of Object.keys(secretVars)) {
-    assert.equal(mpvEnvs[0][key], undefined, `mpv child env must not contain ${key}`);
-  }
-  assert.ok(mpvEnvs[0][homeKey]);
-  assert.notEqual(mpvEnvs[0][homeKey], os.homedir(), "mpv home must point to an isolated temp dir");
-
-  // 3. ffprobe spawn env check
+  // 2. ffprobe spawn env check
   const ffprobeEnvs = [];
   const tmpFile = path.join(os.tmpdir(), `gw-env-probe-${process.pid}.mp4`);
   fs.writeFileSync(tmpFile, Buffer.from("000000186674797069736f6d0000000069736f6d6d703432", "hex"));
@@ -1940,65 +1890,6 @@ test("Seatbelt pins loopback TCP to the exact proxy port and blocks other localh
   const results = Object.fromEntries(JSON.parse(res.stdout.trim()));
   assert.notEqual(results[allowedPort], "EPERM", "Pinned proxy port must be reachable");
   assert.equal(results[blockedPort], "EPERM", "Unrelated localhost port must be blocked with EPERM");
-});
-
-test("External mpv keeps loopback stream tokens out of process argv and loads via IPC", async (t) => {
-  const spawnedArgs = [];
-  const sentCommands = [];
-  const playerFile = path.join(dist, "main/player.js");
-  const playerMod = new Module(playerFile, module);
-  playerMod.filename = playerFile;
-  playerMod.paths = Module._nodeModulePaths(path.dirname(playerFile));
-  const mocks = {
-    "./windows-player": { usesWindowsPlayerSandbox: () => false },
-    child_process: {
-      spawn(_bin, args) {
-        spawnedArgs.push(args);
-        const proc = new EventEmitter();
-        proc.pid = 515151;
-        proc.exitCode = null;
-        proc.signalCode = null;
-        proc.killed = false;
-        proc.unref = () => {};
-        proc.kill = () => { proc.killed = true; proc.exitCode = 0; proc.emit("exit", 0); return true; };
-        setImmediate(() => proc.emit("spawn"));
-        return proc;
-      },
-    },
-    "./config": { getResolvedBins: () => ({ mpv: "/opt/homebrew/bin/mpv" }) },
-    "./cloud-sync": { getProgress: () => null, recordPlayback: () => "s", savePlaybackProgress() {} },
-    "./playback-ipc": {
-      observePlayback: (_sock, callbacks) => {
-        queueMicrotask(() => callbacks.ready?.());
-        return () => {};
-      },
-    },
-    "./mpv-command": {
-      sendMpvCommand: async (_sock, command) => {
-        sentCommands.push(command);
-      },
-    },
-    "./native-mac-player": {
-      NativePlayerSession: class {},
-      usesNativeMacPlayer: () => false,
-      nativeMacPlayerPath: () => "",
-    },
-  };
-  playerMod.require = (req) => (req in mocks ? mocks[req] : Module.prototype.require.call(playerMod, req));
-  playerMod._compile(fs.readFileSync(playerFile, "utf8"), playerFile);
-  t.after(() => playerMod.exports.stopAllPlayers());
-
-  const tokenUrl = "http://127.0.0.1:43210/stream/secretToken123456/Movie.mkv";
-  const launched = await playerMod.exports.launchPlayer(tokenUrl, "Movie.mkv", "Movie");
-  assert.equal(launched.ok, true);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(spawnedArgs.length, 1);
-  assert.ok(!spawnedArgs[0].some((arg) => arg.includes("secretToken123456")), "Stream token must not appear in external mpv argv");
-  // Video quality options are set over IPC before loadfile (player.ts applies them first on purpose).
-  const loads = sentCommands.filter((command) => command[0] === "loadfile");
-  assert.deepEqual(loads, [["loadfile", tokenUrl, "replace"]]);
-  assert.ok(sentCommands.slice(0, sentCommands.indexOf(loads[0])).every((command) => command[0] === "set"),
-    "only option changes may precede loadfile");
 });
 
 test("Renderer URL allowlist, diagnostic log permissions, DLNA LAN selection, and sync sanitization", async (t) => {

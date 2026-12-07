@@ -68,7 +68,7 @@ function createIpcFixture({ getMainWindow } = {}) {
       VIDEO_EXTS: new Set([".mkv", ".mp4"]),
       encodeRemotePath: (p) => p,
       getDataDir: () => "/tmp/lumex-test",
-      getResolvedBins: () => ({ rclone: "rclone", mpv: "mpv", ffprobe: null }),
+      getResolvedBins: () => ({ rclone: "rclone", ffprobe: null }),
     },
     "./dlna": {
       getDlnaState: () => { calls.push(["getDlnaState"]); return { status: "stopped", name: "Lumex" }; },
@@ -188,7 +188,7 @@ function createIpcFixture({ getMainWindow } = {}) {
       },
       syncLibraryFromDrive: async () => { calls.push(["syncLibraryFromDrive"]); return { files: [item], syncedAt: "now", space: null }; },
     },
-    "./windows-player": { nativeWindowsPlayer: () => null, usesWindowsPlayerSandbox: () => false },
+    "./windows-player": { nativeWindowsPlayer: () => ({ executable: "player", library: "libmpv" }), usesWindowsPlayerSandbox: () => false },
     "./drive-request-trace": { traceDrivePlayConfirmed: () => {} },
     "./store": {
       getCachedSpace: () => ({ free: 1000 }),

@@ -1,15 +1,8 @@
-import {
-  watchMacWorkerMemory,
-  MAC_WORKER_MEMORY_MIB,
-  MAC_WORKER_CPU_PERCENT,
-  MAC_WORKER_KERNEL_MEMORY_MIB,
-} from "./mac-worker-limits";
 import { validateLocalPlaybackStreams } from "./media";
 import { MPV_SAFETY_ARGS } from "./media-safety";
 import { diagnosticLog } from "./diagnostic-log";
 import { tracePlayback } from "./playback-trace";
-import { spawn, ChildProcess } from "child_process";
-import { getResolvedBins } from "./config";
+import type { ChildProcess } from "child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -28,21 +21,10 @@ import { HIGH_QUALITY_OPTIONS, NEUTRAL_PICTURE, PICTURE_KEYS, readHighQualityVid
 import { debugLaunchArgs, readDebugOptions } from "./video-debug-options";
 import { observePlayback, parseMpvTrackList } from "./playback-ipc";
 import { holdDownloadsForPlayback } from "./playback-bandwidth";
-import { requestMpv, sendMpvCommand } from "./mpv-command";
 import { launchWindowsPlayer, nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
 import { focusPlayerWindow } from "./player-focus";
-import { playerOverlay, usesGpuPlayerOverlay } from "./player-overlay";
 import { NativePlayerSession, usesNativeMacPlayer, nativeMacPlayerPath } from "./native-mac-player";
-import {
-  buildPlayerSandboxProfile,
-  canonicalizePath,
-  createSandboxTempDir,
-  createSanitizedEnv,
-  createShortSocketDir,
-  extractLoopbackPort,
-  isLoopbackHttpUrl,
-  wrapMacSandbox,
-} from "./sandbox";
+import { canonicalizePath, createShortSocketDir, extractLoopbackPort } from "./sandbox";
 import type { ActivePlayback, OverlayTrack, PlaybackAction } from "../shared/types";
 
 /** A sidecar subtitle file of the movie, streamed from the loopback proxy. */
@@ -68,7 +50,6 @@ type PlayerSandboxScope =
 interface Player {
   bin: string;
   proc: ChildProcess | NativePlayerSession;
-  socketPath: string;
   windows?: ReturnType<typeof launchWindowsPlayer>;
   sandboxScope: PlayerSandboxScope;
   spawned: Promise<boolean>;
@@ -121,7 +102,7 @@ export function prewarmNativePlayer(port: number): void {
   try {
     const url = `http://127.0.0.1:${port}/`;
     const assetRoot = path.resolve(__dirname, "../../assets");
-    const player = createPlayer(mpvBin, [], true, url, assetRoot, "", { url, title: "Lumex", start: 0, prewarm: true });
+    const player = createPlayer(mpvBin, [], url, assetRoot, { url, title: "Lumex", start: 0, prewarm: true });
     prewarmedPlayer = player;
     tracePlayback(`macOS player helper prewarm started for port ${port}`);
     player.proc.once("exit", () => {
@@ -172,11 +153,8 @@ function playerPid(player: Player): number | undefined {
 
 /** `slow` commands may take `timeoutMs`; on Windows they run async so the shared connection stays free for the controls. */
 async function sendPlayerCommand(player: Player, command: unknown[], { timeoutMs = 3000, slow = false } = {}): Promise<void> {
-  if (player.windows) {
-    await player.windows.ipc.command(command, timeoutMs, player.abort.signal, slow);
-  } else {
-    await sendMpvCommand(player.socketPath, command, timeoutMs, player.abort.signal);
-  }
+  if (!player.windows) throw new Error("mpv commands go to the Windows player only");
+  await player.windows.ipc.command(command, timeoutMs, player.abort.signal, slow);
 }
 
 /**
@@ -187,9 +165,8 @@ async function sendPlayerCommand(player: Player, command: unknown[], { timeoutMs
 const RESTORE_TIMEOUT_MS = 10_000;
 
 async function getPlayerProperty(player: Player, name: string): Promise<unknown> {
-  return player.windows
-    ? (await player.windows.ipc.command(["get_property", name], 3000, player.abort.signal)).data
-    : await requestMpv(player.socketPath, ["get_property", name], 3000, player.abort.signal);
+  if (!player.windows) throw new Error("mpv commands go to the Windows player only");
+  return (await player.windows.ipc.command(["get_property", name], 3000, player.abort.signal)).data;
 }
 
 /**
@@ -328,18 +305,14 @@ async function applyPicture(player: Player, picture: PictureSettings): Promise<v
 function createPlayer(
   bin: string,
   args: string[],
-  ipc: boolean,
   url: string,
   assetRoot: string,
-  windowsControls: string,
   native?: { url: string; title: string; start: number; prewarm?: boolean; audioLanguage?: string },
   windowsLibrary?: string,
 ): Player {
-  const socketDir = ipc && process.platform !== "win32" ? createShortSocketDir("gw-") : null;
-  const socketPath = socketDir
-    ? path.join(socketDir, native ? "rpc.sock" : "mpv.sock")
-    : `\\\\.\\pipe\\lumex-${randomUUID()}`;
-  const sandboxTempDir = native || usesWindowsPlayerSandbox() ? null : createSandboxTempDir("lumex-mpv-home-");
+  // The macOS helper connects back to Lumex over this socket; the Windows player uses inherited pipes.
+  const socketDir = native ? createShortSocketDir("gw-") : null;
+  const socketPath = socketDir ? path.join(socketDir, "rpc.sock") : "";
   const sandboxScope = resolveSandboxScope(url);
   let proc: ChildProcess | NativePlayerSession;
   let windows: Player["windows"];
@@ -350,49 +323,18 @@ function createPlayer(
         audioLanguage: native.audioLanguage,
       });
       proc.on("quit-requested", () => quitApp());
-    } else if (usesWindowsPlayerSandbox()) {
+    } else {
       windows = launchWindowsPlayer(bin, args, windowsLibrary!, assetRoot);
       proc = windows.proc;
-    } else {
-      const mpvArgs = [...(ipc ? [`--input-ipc-server=${socketPath}`] : []), ...args];
-      const isHttp = isLoopbackHttpUrl(url) || /^https?:\/\//i.test(url);
-      const loopbackPort = extractLoopbackPort(url);
-      const localFilePath = !isHttp && path.isAbsolute(url) ? canonicalizePath(url) : undefined;
-      const readOnlyDirs = [assetRoot];
-      if (path.isAbsolute(bin)) readOnlyDirs.push(path.dirname(bin));
-      const profile = buildPlayerSandboxProfile({
-        executable: bin,
-        socketDir: socketDir || undefined,
-        tempDir: sandboxTempDir || undefined,
-        readOnlyDirs,
-        localFilePath,
-        allowLoopbackTcp: isHttp,
-        loopbackPort,
-      });
-      const wrapped = wrapMacSandbox(bin, mpvArgs, profile, { memoryMiB: MAC_WORKER_KERNEL_MEMORY_MIB.player });
-      const env = createSanitizedEnv({
-        homeDir: sandboxTempDir || undefined,
-        tmpDir: sandboxTempDir || undefined,
-      });
-      proc = spawn(wrapped.command, wrapped.args, {
-        detached: true,
-        stdio: "ignore",
-        windowsHide: true,
-        env,
-      });
-      watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.player, MAC_WORKER_CPU_PERCENT.player);
     }
   } catch (error) {
     if (socketDir) {
       try { fs.rmSync(socketDir, { recursive: true, force: true }); } catch { /* Best effort. */ }
     }
-    if (sandboxTempDir) {
-      try { fs.rmSync(sandboxTempDir, { recursive: true, force: true }); } catch { /* Best effort. */ }
-    }
     throw error;
   }
   const player: Player = {
-    bin, proc, socketPath, windows, sandboxScope, abort: new AbortController(), disposed: false,
+    bin, proc, windows, sandboxScope, abort: new AbortController(), disposed: false,
     // The macOS helper reads the preference from its environment before its first load.
     highQuality: proc instanceof NativePlayerSession ? proc.highQuality : undefined,
     picture: { ...NEUTRAL_PICTURE }, // mpv starts with a neutral picture.
@@ -409,14 +351,10 @@ function createPlayer(
       windows?.broker.close();
       const wasActive = activePlayers.delete(player);
       if (socketDir) {
-        try { fs.unlinkSync(socketPath); } catch { /* mpv may already have removed the socket. */ }
+        try { fs.unlinkSync(socketPath); } catch { /* The helper may already have removed the socket. */ }
         try { fs.rmdirSync(socketDir); } catch { /* Best effort. */ }
       }
-      if (sandboxTempDir) {
-        try { fs.rmSync(sandboxTempDir, { recursive: true, force: true }); } catch { /* Best effort. */ }
-      }
       if (wasActive && activePlayers.size === 0 && activeLaunches === 0) {
-        playerOverlay.detach();
         try { windowHandlers.onPlaybackClosed?.(); } catch { /* Window changes must not interrupt cleanup. */ }
       }
     },
@@ -518,9 +456,9 @@ function trackPlayback(
     try {
       const list = player.proc instanceof NativePlayerSession
         ? (await player.proc.getStatus(player.abort.signal)).tracks
-        : parseMpvTrackList(player.windows
-          ? (await player.windows.ipc.command(["get_property", "track-list"], RESTORE_TIMEOUT_MS, player.abort.signal)).data
-          : await requestMpv(player.socketPath, ["get_property", "track-list"], RESTORE_TIMEOUT_MS, player.abort.signal));
+        : player.windows
+          ? parseMpvTrackList((await player.windows.ipc.command(["get_property", "track-list"], RESTORE_TIMEOUT_MS, player.abort.signal)).data)
+          : [];
       if (list?.length) setTracks(list);
     } catch { /* Status updates still deliver the list. */ }
   };
@@ -591,14 +529,7 @@ function trackPlayback(
         await player.proc.setSubBrightness(settings.subBrightness);
       } else {
         if (!observing) return;
-        if (!player.windows?.native) {
-          await sendPlayerCommand(player, ["script-message", "lumex-sub-scale", String(settings.subScale)], { timeoutMs: RESTORE_TIMEOUT_MS });
-          if (!observing) return;
-        }
         await sendPlayerCommand(player, ["set_property", "sub-scale", settings.subScale], { timeoutMs: RESTORE_TIMEOUT_MS });
-        if (!player.windows?.native && observing) {
-          await sendPlayerCommand(player, ["script-message", "lumex-sub-brightness", String(settings.subBrightness)], { timeoutMs: RESTORE_TIMEOUT_MS });
-        }
       }
       await refreshTracks();
       await waitForTracks((list) => list.length > 0, 2000);
@@ -670,22 +601,6 @@ function trackPlayback(
     durationSec: null,
     controllable: false,
   };
-  const externalOverlay = !(player.proc instanceof NativePlayerSession) && !player.windows?.native && usesGpuPlayerOverlay()
-    ? playerOverlay.attachExternalMpv(
-        {
-          sendMpvCommand: (command) => sendPlayerCommand(player, command),
-          getMpvProperty: player.windows
-            ? (name) => player.windows!.ipc.command(["get_property", name], 2000, player.abort.signal).then((r) => (r as { data?: unknown })?.data)
-            : undefined,
-          quitApp: () => quitApp(),
-          closePlayer: () => discardPlayer(player),
-        },
-        { relPath, title }
-      )
-    : null;
-  if (player.proc instanceof NativePlayerSession) {
-    playerOverlay.attachNativeSession(player.proc, { relPath, title, quitApp: () => quitApp() });
-  }
   return new Promise((resolve, reject) => {
     const timeoutMs = player.proc instanceof NativePlayerSession || mode !== "reused" ? 5000 : 750;
     const timer = setTimeout(() => reject(new Error("mpv observer timed out")), timeoutMs);
@@ -738,78 +653,45 @@ function trackPlayback(
         updateDownloadHold();
         if (state.ended) player.windows?.broker.releaseSource();
       },
-      ...(externalOverlay ? {
-        overlay: externalOverlay.updateState,
-        toggleStats: externalOverlay.toggleStats,
-      } : {}),
     };
     const stopBase = player.proc instanceof NativePlayerSession
       ? player.proc.observe(callbacks)
-      : observePlayback(player.socketPath, callbacks, undefined, player.windows?.ipc);
+      : observePlayback(player.windows!.ipc, callbacks);
     player.stopObserving = () => {
       observing = false;
       holdDownloadsForPlayback(bandwidthOwner, false);
       settingsReady = false;
       stopBase();
-      externalOverlay?.detach();
     };
   });
 }
 
 interface PlayerLaunchOptions {
-  mpvBin: string;
-  native: boolean;
-  windows: boolean;
-  windowsNative: ReturnType<typeof nativeWindowsPlayer>;
-  supportsIpc: boolean;
-  url: string;
   title?: string;
   start: number;
   audioLanguage?: string;
   hidden?: boolean;
 }
 
-function buildPlayerLaunch({ mpvBin, native, windows, windowsNative, supportsIpc, url, title, start, hidden, audioLanguage = "en" }: PlayerLaunchOptions) {
+/** Arguments for the Windows player, which receives the movie over IPC so stream tokens stay out of argv. */
+function buildPlayerLaunch({ title, start, hidden, audioLanguage = "en" }: PlayerLaunchOptions) {
   const appDir = path.resolve(__dirname, "../..");
-  // mpv opens this file itself, so packaged launches must use the unpacked path.
+  // The player opens these files itself, so packaged launches must use the unpacked path.
   const assetRoot = path.basename(appDir) === "app.asar" ? `${appDir}.unpacked` : appDir;
-  const controls = path.join(assetRoot, "assets", "lumex-controls.lua");
-  const hasControls = !native && !windowsNative && supportsIpc && fs.existsSync(controls);
-  const gpuOverlay = usesGpuPlayerOverlay();
-  const overlayOptArgs = gpuOverlay ? ["--script-opts-append=lumex_overlay=1"] : [];
-  const windowArgs = windows
-    ? ["--title-bar=no", "--window-dragging=yes"]
-    : process.platform === "darwin" ? ["--border=yes", "--title-bar=yes", "--window-dragging=yes"] : [];
-  const controlsArgs = hasControls
-    ? ["--osc=no", "--osd-bar=no", ...overlayOptArgs, ...(windows ? [] : [`--script=${controls}`]), ...windowArgs]
-    : [];
-  const titleArgs = [
-    ...(title ? [`--force-media-title=${title}`] : []),
-    ...(windowsNative ? [] : ["--title=${?media-title:${media-title}}${!media-title:Lumex}"]),
-  ];
-  // Never expose loopback stream bearer tokens in external mpv process argv; send via IPC once ready.
-  const loadViaIpc = !native && supportsIpc &&
-    (windows || (isLoopbackHttpUrl(url) && /\/stream\/[A-Za-z0-9_-]+/.test(url)));
+  const titleArgs = title ? [`--force-media-title=${title}`] : [];
   const volume = readPlaybackVolume();
   const volumeArgs = volume === undefined ? [] : [`--volume=${volume}`];
-  // The native Windows player stays hidden until Lumex sends lumex-native-show.
-  const hiddenArgs = hidden && windowsNative ? ["--lumex-start-hidden=yes"] : [];
-  // Diagnostic overrides mpv only reads when it creates the video output (Windows only, opt-in).
-  const debugArgs = windowsNative ? debugLaunchArgs() : [];
+  // The Windows player stays hidden until Lumex sends lumex-native-show.
+  const hiddenArgs = hidden ? ["--lumex-start-hidden=yes"] : [];
+  // Diagnostic overrides mpv only reads when it creates the video output (opt-in).
+  const debugArgs = debugLaunchArgs();
   const bufferArgs = [
     "--cache=yes", "--cache-on-disk=no", "--cache-secs=50", "--demuxer-readahead-secs=50",
     // mpv limits rewind by bytes. 192 MiB holds about 30 seconds at 54 Mbps.
     "--demuxer-max-bytes=512MiB", "--demuxer-max-back-bytes=192MiB", "--demuxer-donate-buffer=no",
   ];
-  const args = supportsIpc
-    ? [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, ...debugArgs, "--idle=yes", ...(windowsNative ? [] : ["--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%"]), ...controlsArgs, ...titleArgs, ...hiddenArgs, ...(start > 0 ? [`--start=${start}`] : []), "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
-    : [`--mpv-alang=${audioLanguage}`, "--mpv-aid=auto", url];
-  return {
-    args,
-    assetDir: path.join(assetRoot, "assets"),
-    windowsControls: windows && hasControls ? controls : "",
-    loadViaIpc,
-  };
+  const args = [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, ...debugArgs, "--idle=yes", ...titleArgs, ...hiddenArgs, ...(start > 0 ? [`--start=${start}`] : []), "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4"];
+  return { args, assetDir: path.join(assetRoot, "assets") };
 }
 
 // A hidden Windows player, so a movie does not wait for the sandboxed player to start. One is
@@ -843,11 +725,8 @@ function startHiddenWindowsPlayer(keepWarm: boolean): void {
   const windowsNative = nativeWindowsPlayer();
   if (!windowsNative || !fs.existsSync(windowsNative.executable) || !fs.existsSync(windowsNative.library)) return;
   try {
-    const launch = buildPlayerLaunch({
-      mpvBin: windowsNative.executable, native: false, windows: true, windowsNative,
-      supportsIpc: true, url: "", start: 0, hidden: true,
-    });
-    const player = createPlayer(windowsNative.executable, launch.args, true, "", launch.assetDir, launch.windowsControls, undefined, windowsNative.library);
+    const launch = buildPlayerLaunch({ start: 0, hidden: true });
+    const player = createPlayer(windowsNative.executable, launch.args, "", launch.assetDir, undefined, windowsNative.library);
     const timer = keepWarm ? undefined
       : setTimeout(() => { if (prestartedPlayer?.player === player) discardPrestartedPlayer(true); }, PRESTARTED_PLAYER_MS);
     timer?.unref();
@@ -899,8 +778,8 @@ async function launchPlayerInternal(
   const native = usesNativeMacPlayer();
   const windows = usesWindowsPlayerSandbox();
   const windowsNative = windows ? nativeWindowsPlayer() : null;
-  const mpvBin = native ? nativeMacPlayerPath() : windowsNative?.executable ?? getResolvedBins().mpv;
-  if (!mpvBin) return { ok: false, error: "mpv was not found. Install mpv or place mpv.exe in the app folder." };
+  if (!native && !windowsNative) return { ok: false, error: "Lumex plays movies on Windows and macOS only." };
+  const mpvBin = native ? nativeMacPlayerPath() : windowsNative!.executable;
   if (windowsNative && (!fs.existsSync(windowsNative.executable) || !fs.existsSync(windowsNative.library))) {
     return { ok: false, error: "The Windows native player is missing. Launch Lumex with npm run dev:win-player." };
   }
@@ -918,7 +797,6 @@ async function launchPlayerInternal(
       await validateLocalPlaybackStreams(url);
     }
     const start = startOverride ?? (relPath ? getResumeStart(getProgress(relPath)) : 0);
-    const supportsIpc = windows || !path.basename(mpvBin).toLowerCase().includes("iina");
     const nextScope = resolveSandboxScope(url);
     const networkPlayback = /^https?:\/\//i.test(url);
     if (sourceCheck) {
@@ -975,7 +853,7 @@ async function launchPlayerInternal(
         discardPlayer(prestarted);
       }
     }
-    if (current && supportsIpc && current.bin === mpvBin &&
+    if (current && current.bin === mpvBin &&
         (current.windows || canReuseSandboxScope(current.sandboxScope, nextScope))) {
       // Source rejection must reach the caller without discarding a healthy player.
       current.windows?.broker.validate(url);
@@ -987,14 +865,14 @@ async function launchPlayerInternal(
           await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal, audioLanguage);
           return { ok: true, pid: current.proc.pid };
         }
-        current.windows?.broker.releaseSource();
+        current.windows!.broker.releaseSource();
         await sendPlayerCommand(current, ["stop"]);
         await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles);
         await sendPlayerCommand(current, ["set_property", "options/start", mpvStartOption(start)]);
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(current, ["set_property", "options/alang", audioLanguage]);
         await sendPlayerCommand(current, ["set_property", "options/aid", "auto"]);
-        const source = current.windows?.broker.select(url) ?? url;
+        const source = current.windows!.broker.select(url);
         preloadSubtitles(current, subtitles);
         await prepareRendering(current, relPath);
         await sendPlayerCommand(current, ["loadfile", source, "replace"]);
@@ -1003,14 +881,12 @@ async function launchPlayerInternal(
         return { ok: true, pid: playerPid(current) };
       } catch { discardPlayer(current); }
     } else if (current) { discardPlayer(current); }
-    const launch = buildPlayerLaunch({ mpvBin, native, windows, windowsNative, supportsIpc, url, title, start, audioLanguage });
+    const launch = native ? null : buildPlayerLaunch({ title, start, audioLanguage });
     const player = createPlayer(
       mpvBin,
-      launch.args,
-      supportsIpc,
+      launch?.args ?? [],
       url,
-      launch.assetDir,
-      launch.windowsControls,
+      launch?.assetDir ?? path.resolve(__dirname, "../../assets"),
       native ? { url, title: title || relPath || "Movie", start, audioLanguage } : undefined,
       windowsNative?.library,
     );
@@ -1031,22 +907,9 @@ async function launchPlayerInternal(
         discardPlayer(player);
         throw error;
       }
-    } else if (supportsIpc) {
-      // Cold starts must not wait for IPC; observation keeps retrying independently.
-      const tracking = trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles);
-      if (launch.loadViaIpc) {
-        void tracking
-          .then(() => prepareRendering(player, relPath))
-          .then(() => sendPlayerCommand(player, ["loadfile", url, "replace"]))
-          .catch(() => { if (isAlive(player)) discardPlayer(player); });
-      } else {
-        void tracking.catch(() => {});
-      }
     } else {
-      player.playback = { id: randomUUID(), path: relPath || "", title: title || relPath || "Movie", status: "playing", positionSec: 0, durationSec: null, controllable: false };
-      // IINA has no mpv IPC load event; hand over the window after a successful spawn.
-      notifyLoaded();
-      if (relPath) recordPlayback(relPath, title || relPath, 0);
+      // Cold starts must not wait for the helper; observation keeps retrying independently.
+      void trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles).catch(() => {});
     }
     tracePlayback(`cold mpv launch in ${Math.round(performance.now() - started)}ms`);
     return { ok: true, pid: playerPid(player) };
@@ -1121,9 +984,7 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
   }
 
   let command: unknown[];
-  if (action === "focus") command = player.windows?.native
-    ? ["script-message", "lumex-native-restore"]
-    : ["set_property", "window-minimized", false];
+  if (action === "focus") command = ["script-message", "lumex-native-restore"];
   else if (action === "toggle-pause") command = ["cycle", "pause"];
   else if (action === "stop") command = ["quit"];
   else if (action === "seek" && typeof positionSec === "number" && Number.isFinite(positionSec) && positionSec >= 0) {
@@ -1131,13 +992,7 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
   } else return { ok: false, error: "Invalid player control" };
   try {
     await sendPlayerCommand(player, command);
-    if (action === "focus") {
-      focusPlayerWindow(playerPid(player));
-      if (!player.windows?.native) {
-        await sendPlayerCommand(player, ["set_property", "ontop", true]);
-        await sendPlayerCommand(player, ["set_property", "ontop", false]);
-      }
-    }
+    if (action === "focus") focusPlayerWindow(playerPid(player));
     return { ok: true };
   }
   catch (err) {
@@ -1148,7 +1003,6 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
 
 export function stopAllPlayers(): void {
   discardPrestartedPlayer(true);
-  playerOverlay.detach();
   for (const player of activePlayers) discardPlayer(player);
   if (prewarmedPlayer) {
     const warm = prewarmedPlayer;

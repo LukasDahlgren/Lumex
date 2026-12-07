@@ -39,6 +39,7 @@ const ICONS = {
   tv: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>`,
   shield: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
   reset: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
+  stop: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
   closeSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
   chevronLeft: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>`,
   chevronRight: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`,
@@ -1384,10 +1385,15 @@ function prewarmStreamFor(movie) {
   lumex.prewarmStream?.().catch(() => {});
 }
 
+function liveControllablePlayback(movie) {
+  const session = activePlayback.slice().reverse().find((entry) => entry.path === movie?.path);
+  return session?.controllable ? session : null;
+}
+
 /** Brings an already-open player for `movie` to the front. Returns false when none is live. */
 function focusLivePlayback(movie) {
-  const session = activePlayback.slice().reverse().find((entry) => entry.path === movie.path);
-  if (!session?.controllable) return false;
+  const session = liveControllablePlayback(movie);
+  if (!session) return false;
   lumex.controlPlayback(session.id, "focus")
     .then((result) => { if (!result?.ok) throw new Error(result?.error || "Could not show the player"); })
     .catch((err) => showToast(err.message || "Could not show the player", "err"));
@@ -1452,6 +1458,7 @@ function openMoviePage(movie, returnIdx = -1, transfer = null) {
 }
 
 function moviePagePlayLabel(movie) {
+  if (liveControllablePlayback(movie)) return "Show player";
   return hasResumeTimestamp(movie) ? playbackLabel(movie) : "Play";
 }
 
@@ -2284,7 +2291,8 @@ async function setMovieFavoriteState(movie, nextFavorite) {
 }
 
 function runMovieAction(action, movie, btn = null) {
-  if (action === "play") playMovie(movie, btn);
+  // Play on a movie that is already open raises its player instead of restarting it.
+  if (action === "play") { if (!focusLivePlayback(movie)) playMovie(movie, btn); }
   else if (action === "share-tv") shareMovieToTv(movie, btn);
   else if (action === "toggle-tv-pick") toggleTvPickMovie(movie);
   else if (action === "clean") openCleanConfirmModal(movie);
@@ -2338,9 +2346,13 @@ function openMovieContextMenu(item, x, y) {
   const isWatched = Boolean(movie.progress?.watched);
   const isFavorite = Boolean(movie.favorite);
   const resume = resumePosition(movie.progress);
+  // A movie that is already open in a player can only be stopped, not started again.
+  const liveSession = activePlayback.slice().reverse().find((entry) => entry.path === moviePath);
   // Each inner array is one group; groups are split by a divider.
   const groups = [
-    resume
+    liveSession
+      ? [{ action: "stop-playback", icon: ICONS.stop, label: "Stop playing" }]
+      : resume
       ? [
         { action: "play", icon: ICONS.play, label: "Resume", hint: formatResumeClock(resume), cls: "primary", aria: `Resume from ${formatResumeClock(resume)}` },
         { action: "play-start", icon: ICONS.reset, label: "Play from start" },
@@ -2351,7 +2363,7 @@ function openMovieContextMenu(item, x, y) {
       { action: "favorite", icon: ICONS.star, label: isFavorite ? "Remove from Favorites" : "Add to Favorites", cls: isFavorite ? "is-on" : "" },
     ],
   ];
-  if (resume && isContinueWatchingItem(item)) {
+  if (resume && !liveSession && isContinueWatchingItem(item)) {
     groups.push([{ action: "remove-continue", icon: ICONS.closeSm, label: "Remove from Continue Watching", cls: "subtle" }]);
   }
   const menu = document.createElement("div");
@@ -2367,6 +2379,16 @@ function openMovieContextMenu(item, x, y) {
     const action = btn.dataset.contextAction;
     const currentMovie = allMovies.find((m) => m.path === moviePath) || movie;
     closeMovieContextMenu(true);
+    if (action === "stop-playback") {
+      try {
+        const result = await lumex.controlPlayback(liveSession.id, "stop");
+        if (!result?.ok) throw new Error(result?.error || "Could not stop the player");
+      } catch (err) {
+        showToast(err.message || "Could not stop the player", "err");
+      }
+      refreshPlayback();
+      return;
+    }
     if (action === "remove-continue") {
       resetMovieTimestamp(currentMovie, null, "Removed from Continue Watching");
       return;
@@ -4985,9 +5007,21 @@ function renderMiniPlayer() {
   const item = currentPlayback();
   const card = $("miniPlayer");
   card.hidden = !item;
-  document.body.classList.toggle("has-mini-player", Boolean(item));
-  if (!item) { selectedPlaybackId = null; return; }
+  document.body.classList.toggle("has-now-playing", Boolean(item));
+  const railLabel = item ? "Show sidebar (movie playing)" : "Show sidebar";
+  if ($("sidebarOpenBtn").title !== railLabel) {
+    $("sidebarOpenBtn").title = railLabel;
+    $("sidebarOpenBtn").setAttribute("aria-label", railLabel);
+  }
+  if (!item) { selectedPlaybackId = null; card.dataset.playbackId = ""; return; }
   selectedPlaybackId = item.id;
+  // Animate in only for a new session, never on the 1s poll.
+  if (card.dataset.playbackId !== item.id) {
+    card.dataset.playbackId = item.id;
+    card.classList.remove("is-entering");
+    void card.offsetWidth;
+    card.classList.add("is-entering");
+  }
   const movie = allMovies.find((movie) => movie.path === item.path);
   const title = movie?._parsed?.title || item.title;
   const poster = $("miniPlayerPoster");
@@ -4996,11 +5030,23 @@ function renderMiniPlayer() {
     poster.dataset.poster = posterKey;
     poster.innerHTML = posterKey ? `<img src="${escapeHtml(posterKey)}" alt="" referrerpolicy="no-referrer" />` : ICONS.film;
   }
-  $("miniPlayerTitle").textContent = title;
-  $("miniPlayerTitle").title = title;
-  $("miniPlayerStatus").textContent = livePlaybackLabel(item);
-  card.classList.toggle("is-paused", item.status === "paused");
+  if ($("miniPlayerTitle").textContent !== title) $("miniPlayerTitle").textContent = title;
+  $("miniPlayerOpen").title = `Show player: ${title}`;
+  const status = livePlaybackLabel(item);
+  if ($("miniPlayerStatus").textContent !== status) $("miniPlayerStatus").textContent = status;
+  const paused = item.status === "paused";
+  card.classList.toggle("is-paused", paused);
   card.classList.toggle("is-live", item.status === "playing");
+  const pauseBtn = $("miniPlayerPauseBtn");
+  const pauseLabel = paused ? "Resume" : "Pause";
+  if (pauseBtn.title !== pauseLabel) {
+    pauseBtn.title = pauseLabel;
+    pauseBtn.setAttribute("aria-label", pauseLabel);
+    pauseBtn.innerHTML = paused ? SIDEBAR_JOB_ICONS.resume : SIDEBAR_JOB_ICONS.pause;
+  }
+  const controllable = Boolean(item.controllable);
+  pauseBtn.disabled = playbackControlInFlight || !controllable || item.status === "opening";
+  $("miniPlayerStopBtn").disabled = playbackControlInFlight || !controllable;
   const progress = item.durationSec > 0 ? item.positionSec / item.durationSec : 0;
   $("miniPlayerProgress").style.width = `${Math.min(1, Math.max(0, progress || 0)) * 100}%`;
   $("miniPlayerElapsed").textContent = playbackTime(item.positionSec);
@@ -5030,14 +5076,13 @@ async function sendPlaybackControl(action, positionSec) {
   try {
     const result = await lumex.controlPlayback(item.id, action, positionSec);
     if (!result?.ok) throw new Error(result?.error || "Player control failed");
-  } catch (err) { window.alert(err.message || "Player control failed"); }
+  } catch (err) { showToast(err.message || "Player control failed", "err"); }
   finally { playbackControlInFlight = false; await refreshPlayback(); }
 }
 
-$("miniPlayer").addEventListener("click", () => sendPlaybackControl("focus"));
-$("miniPlayer").addEventListener("keydown", (event) => {
- if (event.key === "Enter" || event.key === " ") { event.preventDefault(); sendPlaybackControl("focus"); }
-});
+$("miniPlayerOpen").addEventListener("click", () => sendPlaybackControl("focus"));
+$("miniPlayerPauseBtn").addEventListener("click", () => sendPlaybackControl("toggle-pause"));
+$("miniPlayerStopBtn").addEventListener("click", () => sendPlaybackControl("stop"));
 
 let playbackLaunchInFlight = false;
 let launchingMoviePath = null;

@@ -23,14 +23,13 @@ See [Media safety & sandboxing](docs/media-safety.md) for the full threat model 
 
 ## Build and run
 
-Git clones the source, Node.js 22 builds it, and `mpv` plays your videos. Install any of these tools you’re missing.
+Git clones the source and Node.js 22 builds it. On macOS, Homebrew’s `mpv` supplies the player library for source builds. Install any of these tools you’re missing.
 
 **Windows with WinGet**
 
 ```powershell
 winget install --id Git.Git -e
 winget install --id OpenJS.NodeJS.22 -e
-winget install --id shinchiro.mpv -e
 ```
 
 Open a new PowerShell window after installing the tools.

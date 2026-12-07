@@ -2,11 +2,10 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const net = require("node:net");
 const Module = require("node:module");
 const { EventEmitter } = require("node:events");
 const { test } = require("node:test");
-const { randomUUID } = require("node:crypto");
+const { createMpvPipe } = require("./helpers/fake-windows-player.cjs");
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const { SyncEngine } = require(path.join(dist, "main/sync-engine"));
 
@@ -265,24 +264,26 @@ test("store sync excludes local paths and emits field patches without cloud echo
 });
 
 test("mpv IPC handles partial messages, pause and EOF without resetting completion", { timeout: 10_000 }, async (t) => {
-  const root = fixture(t);
-  const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\lumex-test-${randomUUID()}` : path.join(root, "mpv.sock");
-  let connection;
-  const server = net.createServer((client) => {
-    connection = client;
-    client.on("error", () => {});
-    client.once("data", () => {
-      client.write('{"event":"property-change","name":"duration","data":100}\n{"event":"property-change","name":"playback-');
-      setImmediate(() => client.write('time","data":50}\n{"event":"property-change","name":"pause","data":true}\n{"event":"end-file","reason":"eof"}\n'));
+  fixture(t);
+  const { MpvInheritedIpc } = require(path.join(dist, "main/mpv-inherited-ipc"));
+  let subscribed = false;
+  const pipe = createMpvPipe((request, reply) => {
+    reply.reply(request);
+    if (subscribed) return;
+    subscribed = true;
+    // Every subscription is requested in one tick, so no reply lands inside the split event below.
+    setImmediate(() => {
+      reply.send('{"event":"start-file"}\n{"event":"file-loaded"}\n{"event":"property-change","name":"duration","data":100}\n{"event":"property-change","name":"playback-');
+      setImmediate(() => reply.send('time","data":50}\n{"event":"property-change","name":"pause","data":true}\n{"event":"end-file","reason":"eof"}\n'));
     });
   });
-  await new Promise((resolve) => server.listen(endpoint, resolve));
+  const ipc = new MpvInheritedIpc(pipe);
   let loaded = 0; const saves = [];
   const { observePlayback } = require(path.join(dist, "main/playback-ipc"));
   let end;
   const ended = new Promise((resolve) => { end = resolve; });
-  const stop = observePlayback(endpoint, { loaded: () => loaded++, progress: (position, duration, eof, final) => { saves.push({ position, duration, eof, final }); if (eof) end(); } });
-  t.after(async () => { stop(); connection?.destroy(); await new Promise((resolve) => server.close(resolve)); });
+  const stop = observePlayback(ipc, { loaded: () => loaded++, progress: (position, duration, eof, final) => { saves.push({ position, duration, eof, final }); if (eof) end(); } });
+  t.after(() => { stop(); ipc.close(); });
   await ended; stop();
   assert.equal(loaded, 1); assert.equal(saves.at(-1).position, 50); assert.equal(saves.at(-1).duration, 100);
   assert.equal(saves.at(-1).eof, true);

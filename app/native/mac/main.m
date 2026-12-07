@@ -2124,6 +2124,11 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             [weakKeySelf.hud toggleInspector];
             return nil;
         }
+        if ([key isEqualToString:@"UP"] || [key isEqualToString:@"DOWN"]) {
+            [weakKeySelf command:@[@"add", @"volume", [key isEqualToString:@"UP"] ? @"5" : @"-5"]];
+            if (weakKeySelf.hosted) [weakKeySelf.hud wake];
+            return nil;
+        }
         if (key.length) {
             [weakKeySelf command:@[@"keypress", key]];
             return nil;
@@ -2147,6 +2152,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     const char *volume = self.testing ? "3" : (savedVolume ?: "15");
     self.volume = strtod(volume, NULL);
     check(mpv_set_option_string(self.mpv, "volume", volume), "volume");
+    check(mpv_set_option_string(self.mpv, "volume-max", "100"), "cap volume at the slider range");
     NSString *resources = self.resourcesPath ?: NSBundle.mainBundle.resourcePath;
     check(mpv_set_option_string(self.mpv, "sub-font", "Inter"), "subtitle font");
     if (resources.length) {

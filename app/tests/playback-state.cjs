@@ -3,54 +3,44 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const Module = require("node:module");
-const { EventEmitter } = require("node:events");
 const { test } = require("node:test");
-const net = require("node:net");
-const os = require("node:os");
-const { randomUUID } = require("node:crypto");
+const { createMpvPipe, fakeWindowsPlayer } = require("./helpers/fake-windows-player.cjs");
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 
 function fixture(t, saved = null) {
-  const processes = [];
+  const commands = [];
+  const windowsPlayer = fakeWindowsPlayer(dist, { onCommand: (command, record) => { commands.push({ record, command }); } });
+  t.after(windowsPlayer.cleanup);
   const recorded = [];
   const saves = [];
   const observers = [];
-  const commands = [];
   const focused = [];
   const filename = path.join(dist, "main/player.js");
   const instance = new Module(filename, module);
   instance.filename = filename;
   instance.paths = Module._nodeModulePaths(path.dirname(filename));
   const mocks = {
-    "./windows-player": { usesWindowsPlayerSandbox: () => false },
-    child_process: { spawn: () => {
-      const proc = new EventEmitter();
-      Object.assign(proc, { pid: processes.length + 1, exitCode: null, signalCode: null, killed: false, unref() {},
-        kill() { this.killed = true; this.exitCode = 0; this.emit("exit", 0); } });
-      processes.push(proc);
-      setImmediate(() => proc.emit("spawn"));
-      return proc;
-    } },
+    "./windows-player": windowsPlayer.module,
     "./player-focus": { focusPlayerWindow: (pid) => focused.push(pid) },
-    "./config": { getResolvedBins: () => ({ mpv: "mpvnet.exe" }) },
     "./cloud-sync": {
       getProgress: () => saved && { ...saved },
       recordPlayback: (_path, _title, position) => { recorded.push(position); return "session"; },
       savePlaybackProgress: (_path, _session, position, _duration, ended, final) => saves.push({ position, ended, final }),
     },
-    "./playback-ipc": { observePlayback: (_socket, callbacks) => {
+    "./playback-ipc": { observePlayback: (_ipc, callbacks) => {
       observers.push(callbacks);
       queueMicrotask(() => callbacks.ready?.());
       return () => {};
     } },
-    "./mpv-command": { sendMpvCommand: async (socket, command) => { commands.push({ socket, command }); } },
   };
   instance.require = (request) => request in mocks ? mocks[request] : Module.prototype.require.call(instance, request);
   vm.runInThisContext(Module.wrap(fs.readFileSync(filename, "utf8")), { filename })(instance.exports, instance.require, instance, filename, path.dirname(filename));
   const player = instance.exports;
   t.after(() => player.stopAllPlayers());
   const state = (index, changes = {}) => observers[index].state({ positionSec: 42, durationSec: 300, loaded: true, connected: true, paused: false, ended: false, ...changes });
-  return { player, processes, observers, commands, state, focused, recorded, saves };
+  const processes = { get length() { return windowsPlayer.players.length; } };
+  const proc = (index) => windowsPlayer.players[index].proc;
+  return { player, processes, proc, observers, commands, state, focused, recorded, saves };
 }
 
 test("live sessions track opening, play, pause, rename, EOF and process exit", async (t) => {
@@ -77,7 +67,7 @@ test("live sessions track opening, play, pause, rename, EOF and process exit", a
   assert.equal(second.ok, true);
   assert.equal(f.processes.length, 1);
   assert.equal(f.player.getActivePlayback()[0].path, "Second.mkv");
-  f.processes[0].kill();
+  f.proc(0).kill();
   assert.deepEqual(f.player.getActivePlayback(), []);
 });
 
@@ -108,46 +98,42 @@ test("controls target the current movie after player reuse and reject stale or d
   assert.equal((await f.player.controlPlayback(second.id, "seek", 9999)).ok, true);
   assert.equal((await f.player.controlPlayback(second.id, "stop")).ok, true);
   assert.deepEqual(f.commands.map((item) => item.command), [["cycle", "pause"], ["seek", 300, "absolute"], ["quit"]]);
-  assert.equal(new Set(f.commands.map((item) => item.socket)).size, 1);
+  assert.equal(new Set(f.commands.map((item) => item.record)).size, 1);
   for (const [id, action, position] of [["missing", "stop"], [second.id, "seek", -1], [second.id, "seek", NaN], [second.id, "seek", "10"], [second.id, "arbitrary"]]) {
     assert.equal((await f.player.controlPlayback(id, action, position)).ok, false);
   }
   f.state(1, { connected: false });
   assert.equal(f.player.getActivePlayback()[0].controllable, false);
   assert.equal((await f.player.controlPlayback(second.id, "stop")).ok, false);
-  f.processes[0].kill();
+  f.proc(0).kill();
   assert.equal((await f.player.controlPlayback(second.id, "stop")).ok, false);
 });
 
 test("mpv property events report live pause, resume, EOF and disconnection", { timeout: 10000 }, async (t) => {
-  const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\lumex-live-test-${randomUUID()}` : path.join(os.tmpdir(), `lumex-live-${randomUUID()}.sock`);
-  let client;
-  let accept;
-  const connected = new Promise((resolve) => { accept = resolve; });
-  const server = net.createServer((socket) => { client = socket; socket.on("error", () => {}); accept(); });
-  await new Promise((resolve) => server.listen(endpoint, resolve));
+  const { MpvInheritedIpc } = require(path.join(dist, "main/mpv-inherited-ipc"));
+  const pipe = createMpvPipe((request, reply) => reply.reply(request));
+  const ipc = new MpvInheritedIpc(pipe);
   const states = [];
   const { observePlayback } = require(path.join(dist, "main/playback-ipc"));
-  const stop = observePlayback(endpoint, { loaded() {}, progress() {}, state: (state) => states.push(state) });
-  t.after(async () => { stop(); client?.destroy(); await new Promise((resolve) => server.close(resolve)); });
-  await connected;
+  const stop = observePlayback(ipc, { loaded() {}, progress() {}, state: (state) => states.push(state) });
+  t.after(() => { stop(); ipc.close(); });
   async function event(value, predicate) {
-    client.write(JSON.stringify(value) + "\n");
+    pipe.send(value);
     const deadline = Date.now() + 1000;
     while (!predicate(states.at(-1))) {
       if (Date.now() > deadline) throw new Error("Live playback state did not arrive");
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
   }
+  await event({ event: "start-file" }, (state) => state?.loaded === false);
+  await event({ event: "file-loaded" }, (state) => state?.loaded === true);
   await event({ event: "property-change", name: "playback-time", data: 70 }, (state) => state?.positionSec === 70);
   await event({ event: "property-change", name: "duration", data: 300 }, (state) => state?.durationSec === 300);
   await event({ event: "property-change", name: "pause", data: true }, (state) => state?.paused === true);
   await event({ event: "property-change", name: "pause", data: false }, (state) => state?.paused === false);
-  assert.equal(states.at(-1).loaded, true);
+  assert.equal(states.at(-1).connected, true);
   await event({ event: "end-file", reason: "eof" }, (state) => state?.ended === true);
-  stop();
-  const deadline = Date.now() + 1000;
-  while (states.at(-1).connected && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+  ipc.close();
   assert.equal(states.at(-1).connected, false);
   assert.equal(states.at(-1).ended, true);
 });
@@ -157,18 +143,15 @@ test("reopening restores only the active movie without launching or resuming pla
   await f.player.restoreActivePlayerWindows();
   assert.equal(f.processes.length, 0);
   await f.player.launchPlayer("Film.mkv", "Film.mkv");
+  f.commands.length = 0;
   await f.player.restoreActivePlayerWindows();
   assert.deepEqual(f.commands, []);
   f.state(0, { paused: true });
   await f.player.restoreActivePlayerWindows();
   assert.equal(f.processes.length, 1);
-  assert.deepEqual(f.commands.map((item) => item.command), [
-    ["set_property", "window-minimized", false],
-    ["set_property", "ontop", true],
-    ["set_property", "ontop", false],
-  ]);
+  assert.deepEqual(f.commands.map((item) => item.command), [["script-message", "lumex-native-restore"]]);
   assert.equal(f.player.getActivePlayback()[0].status, "paused");
-  assert.deepEqual(f.focused, [f.processes[0].pid]);
+  assert.deepEqual(f.focused, [f.proc(0).pid]);
   f.commands.length = 0;
   f.state(0, { ended: true });
   await f.player.restoreActivePlayerWindows();

@@ -82,6 +82,6 @@ macOS uses an out-of-process native libmpv helper with AppKit controls and a Vul
 
 Run `npm run test:mac-player` to exercise the real native host inside an isolated Electron process using the reusable local fixture. It checks rendered pixels, resume, pause, seek, restoring paused playback, local-to-HTTP core reuse, stale session IDs, progress persistence and closing playback without closing the library. It does not restart installed apps or scan Drive. Run `npm run test:player` and `npm run test:stream` for the surrounding regression coverage.
 
-The native helper owns HDR output and its AppKit HUD. macOS no longer supports external mpv, Electron overlay, or Lua control overrides; a native-player startup failure is reported directly.
+The native helper owns HDR output and its AppKit HUD. Lumex plays only through its built-in players (Lumex Player on macOS, `LumexPlayerPrototype.exe` on Windows): there is no external mpv, Electron overlay, or Lua control path, and a native-player startup failure is reported directly.
 
 The native Mac player enters fullscreen when each movie loads, including when reusing the core for another title. Exiting fullscreen restores a centered 16:9 window fitted within 75% of the current display’s usable width and height; moving the window to another display recalculates that size. The native integration test checks fullscreen startup, restored bounds and fullscreen on title changes.

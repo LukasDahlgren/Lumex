@@ -3987,8 +3987,8 @@ body.keyboard-nav .home-row-scroll-btn:focus-visible:not(:disabled) {
   transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
 
-body:has(.movie-context-menu) #movieList .movie-card,
-:where(body:not(:has(.movie-context-menu))) .movie-card:hover .card-poster {
+:where(body:not(:has(.movie-context-menu))) .movie-card:hover .card-poster,
+:where(body:has(.movie-context-menu)) .movie-card.selected .card-poster {
   border-color: var(--border-strong);
   transform: translateY(-2px);
   box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
@@ -4010,7 +4010,8 @@ body.keyboard-nav .movie-card.selected .card-poster {
   transition: transform 0.25s ease, filter 0.2s ease;
 }
 
-:where(body:not(:has(.movie-context-menu))) .movie-card:hover .card-poster img {
+:where(body:not(:has(.movie-context-menu))) .movie-card:hover .card-poster img,
+:where(body:has(.movie-context-menu)) .movie-card.selected .card-poster img {
   transform: scale(1.03);
 }
 
@@ -4905,64 +4906,55 @@ footer kbd,
     0 8px 22px rgba(0, 0, 0, 0.4);
 }
 
+/* Now playing: a sidebar card above the jobs, styled like a job card. */
 .mini-player[hidden] { display: none; }
-.mini-player:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.has-mini-player :is(.container, .movie-page) { padding-bottom: 120px; }
-.has-mini-player .toast { bottom: 116px; }
-/* Shade the library beneath the floating status card without blocking clicks. */
-body.has-mini-player::after {
-  content: "";
-  position: fixed;
-  inset: auto 0 0;
-  height: 170px;
-  background: linear-gradient(to bottom, transparent, rgba(0, 0, 0, 0.28) 55%, rgba(0, 0, 0, 0.62));
-  pointer-events: none;
-  z-index: 59;
-}
-.mini-player {
-  position: fixed;
-  bottom: 18px;
-  right: 18px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 310px;
-  max-width: calc(100% - 36px);
-  padding: 12px 14px;
-  background: var(--surface-hover);
-  color: var(--text);
-  border-radius: 8px;
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
-  z-index: 60;
-  cursor: default;
-  transition: background 150ms;
-}
-.mini-player:hover,
-body.keyboard-nav .mini-player:focus-visible { background: var(--surface-active); }
-.mini-player-poster { width: 38px; height: 57px; border-radius: 4px; overflow: hidden; flex-shrink: 0; background: var(--surface-active); display: grid; place-items: center; color: var(--muted); }
-.mini-player-poster img { width: 100%; height: 100%; object-fit: cover; }
-.mini-player-body { flex: 1; min-width: 0; }
-.mini-player-heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.mini-player-status { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #c8c8c8; white-space: nowrap; }
+.mini-player { margin-bottom: 6px; }
+.mini-player.is-entering { animation: sidebar-job-enter 0.26s var(--sidebar-ease); }
+.mini-player .sidebar-job-type { color: var(--text-2); }
 .mini-player-status::before {
   content: "";
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--green);
+}
+.mini-player.is-paused .mini-player-status::before { background: var(--yellow); }
+.mini-player-timeline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--text-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.mini-player-track { flex: 1; min-width: 0; height: 4px; overflow: hidden; border-radius: 999px; background: rgba(255, 255, 255, 0.09); }
+.mini-player-track > div { height: 100%; width: 0; border-radius: inherit; background: var(--green); transition: width 0.5s linear; }
+.mini-player.is-paused .mini-player-track > div { background: var(--yellow); opacity: 0.8; }
+/* With a job card too, show two job rows instead of three so the nav keeps its room. */
+.sidebar-footer:has(.mini-player:not([hidden])) .sidebar-job-rows { max-height: calc(30px * 2 + 1px); }
+/* A collapsed sidebar hides the card, so its open button carries a playing dot. */
+#sidebarOpenBtn { position: relative; }
+body.has-now-playing #sidebarOpenBtn::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--green);
 }
 @media (prefers-reduced-motion: no-preference) {
   .mini-player.is-live .mini-player-status::before { animation: mini-player-pulse 1.6s ease-in-out infinite; }
 }
+@media (prefers-reduced-motion: reduce) {
+  .mini-player.is-entering { animation: none; }
+  .mini-player-track > div { transition: none; }
+}
 @keyframes mini-player-pulse {
   50% { opacity: 0.45; }
-}
-.mini-player-title { display: block; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 2px 0 5px; }
-.mini-player-timeline { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #bcbcbc; font-variant-numeric: tabular-nums; }
-.mini-player-track { flex: 1; min-width: 0; height: 4px; background: var(--border-strong); border-radius: 2px; }
-.mini-player-track > div { height: 100%; width: 0; background: var(--green); border-radius: inherit; }
-@media (max-width: 520px) {
-  .mini-player { bottom: 10px; right: 10px; max-width: calc(100% - 20px); }
 }
 
 /* Toast */
@@ -6066,7 +6058,8 @@ body.keyboard-nav .card-info-btn:focus-visible {
 .card-info-btn:focus-visible { outline: none; }
 
 /* Only the artwork zooms on hover; the logo and poster frame stay put. */
-:where(body:not(:has(.movie-context-menu))) .movie-card.is-landscape:hover .card-poster img:not(.card-art-backdrop) {
+:where(body:not(:has(.movie-context-menu))) .movie-card.is-landscape:hover .card-poster img:not(.card-art-backdrop),
+:where(body:has(.movie-context-menu)) .movie-card.is-landscape.selected .card-poster img:not(.card-art-backdrop) {
   transform: none;
 }
 

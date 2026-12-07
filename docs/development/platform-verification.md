@@ -24,7 +24,7 @@ LUMEX_REQUIRE_NATIVE_REMUX=1 node --test --test-name-pattern="strict remux retai
 LUMEX_REQUIRE_NATIVE_REMUX=1 node --test --test-name-pattern="Native ingest and on-demand Deep Clean" tests/rclone-rc-auth.cjs
 ```
 
-On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLEAN = "1"` / `$env:LUMEX_REQUIRE_NATIVE_REMUX = "1"`. AppContainer tests that launch `mpv.exe`, `LumexPlayerPrototype.exe`, or `hevc_nvenc` (`tests/gpu-encode.cjs`) must run from a normal interactive desktop (`WinSta0\Default`).
+On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLEAN = "1"` / `$env:LUMEX_REQUIRE_NATIVE_REMUX = "1"`. AppContainer tests that launch `LumexPlayerPrototype.exe` or `hevc_nvenc` (`tests/gpu-encode.cjs`) must run from a normal interactive desktop (`WinSta0\Default`).
 
 ## Remaining open platform checks
 
@@ -43,3 +43,6 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 | Touchpad swipe back through sidebar views | Windows | Test a two-finger precision touchpad swipe right and confirm it steps back exactly one view and ends at Home. |
 | rclone restart during playback | Windows & macOS | During a Drive play, end only the dev instance's `rclone serve http` child. Confirm playback resumes within a few seconds and the diagnostics log shows `rclone stream restarted`. |
 | Resume rewind & crash/logoff flush | Windows & macOS | Resume a fixture at 0:40, confirm it starts at ~0:30, close within 5 s and confirm the point stays 0:40. On macOS, `kill -9` the helper mid-play; on Windows, sign out with the player open. Confirm the last position was saved. |
+| Up/Down arrow volume in the native player | Windows (build only) | On macOS, run `npm run build:mac-sandbox`, play the fixture, press Up/Down and confirm volume moves in steps of 5, stops at 0 and 100, the HUD slider follows, and playback position does not jump. |
+| Sidebar Now Playing card | Windows & macOS | With the sidebar visible and with it collapsed (window under 960px), play the fixture; confirm Show player, Pause/Resume and Stop on the card respond to clicks under the `hiddenInset` titlebar, and the green dot shows on the collapsed sidebar button. |
+| Native-player-only playback (external mpv, Electron overlay and Lua controls removed) | Windows | Verified on Windows: `test:player`, `test:sync` and the real sandboxed player test in `process-isolation.cjs` pass. On macOS, play the fixture with `npm run dev`; confirm the HUD controls, resume, remembered audio/subtitle tracks and the sidebar Now Playing card work, no overlay window appears, and the footer status reads "mpv ready" without Homebrew `mpv` on `PATH`. |

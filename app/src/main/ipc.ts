@@ -103,7 +103,7 @@ import {
 import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback, prestartWindowsPlayer, discardPrestartedPlayer, setHighQualityVideo } from "./player";
 import { readHighQualityVideo } from "./video-picture";
 import { getResumePoint, getResumeStart } from "./resume-position";
-import { usesNativeMacPlayer } from "./native-mac-player";
+import { nativeMacPlayerPath, usesNativeMacPlayer } from "./native-mac-player";
 import { nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
 import { prepareHdrPlayback } from "./hdr";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, resetMovieProgress, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
@@ -150,6 +150,11 @@ import {
   updateOverride,
   upsertLocalLibraryItem,
 } from "./store";
+
+/** The built-in player for this platform; Lumex has no other player. */
+function playerBin(): string | null {
+  return nativeWindowsPlayer()?.executable ?? (usesNativeMacPlayer() ? nativeMacPlayerPath() : null);
+}
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -438,7 +443,7 @@ export function registerIpcHandlers(
       remote: REMOTE,
       driveRemote: DRIVE_REMOTE,
       rcloneBin: bins.rclone,
-      mpvBin: nativeWindowsPlayer()?.executable ?? bins.mpv,
+      mpvBin: playerBin(),
       ffprobeBin: bins.ffprobe,
       hasTmdbKey: Boolean(TMDB_API_KEY),
     };
@@ -500,7 +505,7 @@ export function registerIpcHandlers(
       remote: REMOTE,
       streamBase: port ? `http://127.0.0.1:${port}` : "",
       streamRunning: isStreamServerRunning(),
-      hasMpv: Boolean(nativeWindowsPlayer() || bins.mpv),
+      hasMpv: Boolean(playerBin()),
       hasFfprobe: bins.ffprobe !== null,
       hasRclone: bins.rclone !== null,
       pendingProbes: getPendingProbeCount(),
@@ -639,13 +644,10 @@ export function registerIpcHandlers(
       }
 
 
-      const bins = getResolvedBins();
-      if (!bins.mpv && !usesNativeMacPlayer() && !nativeWindowsPlayer()) {
-        return {
-          ok: false,
-          error: "mpv was not found. Install mpv or place mpv.exe in the repo root.",
-        };
+      if (!playerBin()) {
+        return { ok: false, error: "Lumex plays movies on Windows and macOS only." };
       }
+      const bins = getResolvedBins();
 
       const localEntry = getLocalLibraryEntry(cleanPath);
       if (localEntry) {

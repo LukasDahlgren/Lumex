@@ -101,8 +101,8 @@ constexpr Shortcut shortcuts[] = {
     {VK_SPACE, "SPACE", "no-osd cycle pause"},
     {VK_LEFT, "LEFT", "no-osd seek -5 relative+exact", true},
     {VK_RIGHT, "RIGHT", "no-osd seek 5 relative+exact", true},
-    {VK_DOWN, "DOWN", "no-osd seek -60 relative+exact", true},
-    {VK_UP, "UP", "no-osd seek 60 relative+exact", true},
+    {VK_DOWN, "DOWN", "no-osd add volume -5", true},
+    {VK_UP, "UP", "no-osd add volume 5", true},
     {'I', "I", "script-message lumex-native-inspector", false, true},
 };
 
@@ -1241,7 +1241,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto wid = std::to_string(static_cast<uint32_t>(reinterpret_cast<UINT_PTR>(player.video)));
     const char* options[][2] = {{"wid", wid.c_str()}, {"config", "no"}, {"load-scripts", "no"},
         {"osc", "no"}, {"input-default-bindings", "no"}, {"input-vo-keyboard", "yes"}, {"vo", "gpu-next"}, {"gpu-api", "d3d11"},
-        {"gpu-context", "d3d11"}, {"hwdec", "auto-safe"}, {"cursor-autohide", "no"}};
+        {"gpu-context", "d3d11"}, {"hwdec", "auto-safe"}, {"cursor-autohide", "no"}, {"volume-max", "100"}};
     for (const auto& option : options) {
         if (player.mpv.setOption(player.handle, option[0], option[1]) < 0) return fail(option[0]);
     }

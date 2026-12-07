@@ -54,6 +54,28 @@
       <nav id="folderNav" class="sidebar-nav" aria-label="Library and folders"></nav>
     </div>
     <div class="sidebar-footer">
+      <section class="sidebar-job-card mini-player" id="miniPlayer" aria-label="Now playing" hidden>
+        <div class="sidebar-job-top">
+          <button class="sidebar-job-open" id="miniPlayerOpen" type="button" aria-label="Show player" title="Show player">
+            <span class="transfer-thumbnail" id="miniPlayerPoster" aria-hidden="true"></span>
+            <span class="sidebar-job-info">
+              <span class="sidebar-job-type mini-player-status" id="miniPlayerStatus" role="status"></span>
+              <span class="sidebar-job-name" id="miniPlayerTitle"></span>
+            </span>
+          </button>
+          <div class="sidebar-job-actions">
+            <button class="sidebar-job-btn" id="miniPlayerPauseBtn" type="button" aria-label="Pause" title="Pause"></button>
+            <button class="sidebar-job-btn is-danger" id="miniPlayerStopBtn" type="button" aria-label="Stop playing" title="Stop playing">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="mini-player-timeline">
+          <span id="miniPlayerElapsed">0:00</span>
+          <div class="mini-player-track" aria-hidden="true"><div id="miniPlayerProgress"></div></div>
+          <span id="miniPlayerDuration">--:--</span>
+        </div>
+      </section>
       <section class="sidebar-jobs" id="sidebarJobs" aria-label="Jobs" hidden>
         <div class="sidebar-job-card" id="sidebarJobCard"></div>
         <div class="sidebar-job-rows" id="sidebarJobRows" hidden></div>
@@ -741,21 +763,6 @@
   <div class="hdr-dialog-actions" id="hdrActions"></div>
 </dialog>
 
-
-<section class="mini-player" id="miniPlayer" role="button" tabindex="0" aria-label="Show mpv window" title="Show mpv window" hidden>
-  <div class="mini-player-poster" id="miniPlayerPoster" aria-hidden="true"></div>
-  <div class="mini-player-body">
-    <div class="mini-player-heading">
-      <span class="mini-player-status" id="miniPlayerStatus" role="status"></span>
-    </div>
-    <strong class="mini-player-title" id="miniPlayerTitle"></strong>
-    <div class="mini-player-timeline">
-      <span id="miniPlayerElapsed">0:00</span>
-      <div class="mini-player-track" aria-hidden="true"><div id="miniPlayerProgress"></div></div>
-      <span id="miniPlayerDuration">--:--</span>
-    </div>
-  </div>
-</section>
 
   <dialog class="add-movie-dialog" id="addMovieDialog" aria-labelledby="addMovieTitle">
     <header class="add-movie-head">

@@ -234,8 +234,7 @@ async function checkPublishedRelease(manual: boolean): Promise<UpdateState | nul
   const assets = data.assets || [];
   const hasDownload = assets.some(({ name }) => {
     if (process.platform === "win32") return /-win-.*-setup\.exe$/i.test(name);
-    if (process.platform === "darwin") return /\.(dmg|zip)$/i.test(name);
-    return /\.AppImage$/i.test(name);
+    return process.platform === "darwin" && /\.(dmg|zip)$/i.test(name);
   });
   const hasWindowsMetadata = assets.some(({ name }) => name === "latest.yml");
   // A release is created before Actions finishes uploading its platform builds.

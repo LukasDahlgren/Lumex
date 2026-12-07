@@ -75,8 +75,3 @@ mac:
       arch:
         - arm64
   artifactName: "${productName}-${version}-mac-${arch}.${ext}"
-linux:
-  category: Video
-  icon: build/icons/icon.png
-  target:
-    - AppImage

@@ -40,7 +40,6 @@ app.whenReady().then(async () => {
         saveMoviePlaybackSettings: () => {},
       },
       './native-mac-player': nativeMod,
-      './config': { getResolvedBins: () => ({ mpv: null }) },
       './cloud-sync': {
         getProgress: () => ({ positionSec: 12.5, watched: false }),
         recordPlayback: () => 'test-session',

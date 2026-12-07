@@ -368,69 +368,6 @@ export function findRclone(): string | null {
   return findFirstExisting(["/opt/homebrew/bin/rclone", "/usr/local/bin/rclone", "/usr/bin/rclone"]);
 }
 
-export function findMpv(): string | null {
-  const envBin = (process.env.LUMEX_MPV_BIN || "").trim();
-  if (envBin && isExecutableFile(envBin)) {
-    return envBin;
-  }
-
-  if (process.platform === "darwin" && (process.env.GMOVIE_PLAYER || "").toLowerCase() === "iina") {
-    const iina = "/Applications/IINA.app/Contents/MacOS/iina-cli";
-    if (isExecutableFile(iina)) {
-      return iina;
-    }
-  }
-
-  const isWin = process.platform === "win32";
-  const exeName = isWin ? "mpv.exe" : "mpv";
-  const resBinDir = getResourcesBinDir();
-  const execDir = path.dirname(process.execPath);
-
-  const priorityCandidates: string[] = [];
-  if (resBinDir) priorityCandidates.push(path.join(resBinDir, exeName));
-  if (isWin) {
-    // Prefer portable mpv.exe in repo root, data dir, or app dir (avoids broken WinGet mpv.COM shims)
-    priorityCandidates.push(path.join(REPO_ROOT, "app", "resources-bin", "mpv.exe"));
-    priorityCandidates.push(path.join(REPO_ROOT, "mpv.exe"));
-    priorityCandidates.push(path.join(getDataDir(), "mpv.exe"));
-    priorityCandidates.push(path.join(execDir, "mpv.exe"));
-  }
-
-  const priorityHit = findFirstExisting(priorityCandidates);
-  if (priorityHit) return priorityHit;
-
-  // Explicit mpv.exe on Windows so we never pick up mpv.COM
-  const pathHit = findInPath([exeName]);
-  if (pathHit) return pathHit;
-
-  if (isWin) {
-    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-    const home = os.homedir();
-    const fallbacks = [
-      path.join(home, "Lumex", "mpv.exe"),
-      path.join(home, "scoop", "shims", "mpv.exe"),
-      path.join(home, "scoop", "apps", "mpv", "current", "mpv.exe"),
-      path.join(localAppData, "Microsoft", "WinGet", "Links", "mpv.exe"),
-      "C:\\ProgramData\\chocolatey\\bin\\mpv.exe",
-      "C:\\Program Files\\mpv\\mpv.exe",
-      "C:\\Program Files (x86)\\mpv\\mpv.exe",
-      "C:\\mpv\\mpv.exe",
-    ];
-    return (
-      findFirstExisting(fallbacks) ||
-      findInWingetPackages("shinchiro.mpv", "mpv.exe") ||
-      findInWingetPackages("mpv-player.mpv", "mpv.exe")
-    );
-  }
-
-  return findFirstExisting([
-    "/opt/homebrew/bin/mpv",
-    "/usr/local/bin/mpv",
-    "/usr/bin/mpv",
-    "/Applications/mpv.app/Contents/MacOS/mpv",
-  ]);
-}
-
 export function findFfprobe(): string | null {
   return findFfmpegTool("ffprobe");
 }
@@ -493,7 +430,6 @@ function findFfmpegTool(tool: "ffprobe" | "ffmpeg"): string | null {
 
 export interface ResolvedBins {
   rclone: string | null;
-  mpv: string | null;
   ffprobe: string | null;
 }
 
@@ -503,7 +439,6 @@ export function getResolvedBins(refresh = false): ResolvedBins {
   if (!cachedBins || refresh) {
     cachedBins = {
       rclone: findRclone(),
-      mpv: findMpv(),
       ffprobe: findFfprobe(),
     };
   }

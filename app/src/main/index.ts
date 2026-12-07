@@ -27,7 +27,6 @@ import {
   prewarmWindowsPlayer,
   restoreActivePlayerWindows,
 } from "./player";
-import { playerOverlay } from "./player-overlay";
 import { closePlaybackProxy, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
 import { loadAllCaches } from "./store";
 import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync";
@@ -321,7 +320,6 @@ function cleanupBeforeQuit(): void {
   stopPlaybackPowerSaveBlocker();
   flushDriveActivity();
   stopAllPlayers();
-  playerOverlay.destroy();
   stopCloudSync();
   if (saveBoundsTimer) {
     clearTimeout(saveBoundsTimer);
