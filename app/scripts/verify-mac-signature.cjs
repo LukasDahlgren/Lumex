@@ -1,5 +1,45 @@
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
+
+// Lumex never records audio or video. TCC attributes a sandboxed Lumex Player's
+// requests to Lumex.app, and refuses them without a prompt only while Lumex.app has
+// the hardened runtime and none of these entitlements. Seatbelt cannot block
+// microphone input for a process that also plays audio (security-roadmap.md).
+const MEDIA_CAPTURE_ENTITLEMENTS = [
+  "com.apple.security.device.audio-input",
+  "com.apple.security.device.microphone",
+  "com.apple.security.device.camera",
+];
+
+function codesignDetails(bundle) {
+  const res = spawnSync("/usr/bin/codesign", ["-dv", "--entitlements", "-", "--xml", bundle], { encoding: "utf8" });
+  if (res.status !== 0) throw new Error(`codesign could not read ${bundle}: ${res.stderr.trim()}`);
+  const flags = /^CodeDirectory .*flags=0x[0-9a-f]+\(([^)]*)\)/m.exec(res.stderr)?.[1] ?? "";
+  return { flags: flags.split(","), entitlements: res.stdout };
+}
+
+function nestedApps(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const child = path.join(dir, entry.name);
+    if (entry.name.endsWith(".app")) out.push(child);
+    nestedApps(child, out);
+  }
+  return out;
+}
+
+/** Throws unless `appPath` has the hardened runtime and no bundle in it may capture audio or video. */
+function verifyNoMediaCapture(appPath) {
+  if (!codesignDetails(appPath).flags.includes("runtime")) {
+    throw new Error(`${appPath} must be signed with the hardened runtime so TCC refuses microphone and camera access`);
+  }
+  for (const bundle of [appPath, ...nestedApps(path.join(appPath, "Contents"))]) {
+    const { entitlements } = codesignDetails(bundle);
+    const granted = MEDIA_CAPTURE_ENTITLEMENTS.filter((key) => entitlements.includes(`<key>${key}</key>`));
+    if (granted.length) throw new Error(`${bundle} must not have ${granted.join(", ")}`);
+  }
+}
 
 module.exports = async function verifyMacSignature(context) {
   if (context.electronPlatformName !== "darwin") return;
@@ -8,4 +48,6 @@ module.exports = async function verifyMacSignature(context) {
   execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", "--verbose=2", appPath], {
     stdio: "inherit",
   });
+  verifyNoMediaCapture(appPath);
 };
+module.exports.verifyNoMediaCapture = verifyNoMediaCapture;

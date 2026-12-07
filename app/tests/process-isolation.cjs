@@ -1346,8 +1346,8 @@ test("Lumex Player runs as a separate PID and fails with EPERM reading rclone.co
       s.once("error", (err) => resolve([host, err.code]));
       s.once("timeout", () => { s.destroy(); resolve([host, "TIMEOUT"]); });
     }))).then((out) => {
-      // TCC-protected folders: the player may stat them (file-read-metadata is still
-      // unrestricted, roadmap macOS item 1) but must not list or read them.
+      // TCC-protected folders: the player must not list or read them (stat is
+      // checked in "Lumex Player's Seatbelt profile hides file metadata").
       for (const dir of ${JSON.stringify(TCC_FOLDERS)}) {
         try { require("node:fs").readdirSync(dir); out.push(["readdir " + dir, "ALLOWED"]); }
         catch (err) { out.push(["readdir " + dir, err.code]); }
@@ -1369,6 +1369,92 @@ test("Lumex Player runs as a separate PID and fails with EPERM reading rclone.co
     assert.equal(netResults[`readdir ${dir}`], "EPERM", `Player must not list TCC-protected ${dir}`);
   }
   assert.doesNotMatch(profile, /tccd/, "The player must not reach tccd to raise a privacy prompt");
+});
+
+test("Lumex Player's Seatbelt profile hides file metadata and non-hardware sysctls", {
+  skip: process.platform !== "darwin" && "macOS Seatbelt isolation test",
+}, (t) => {
+  const workDir = fs.mkdtempSync(path.join("/tmp", "gw-player-meta-"));
+  const movieDir = path.join(workDir, "Movies");
+  fs.mkdirSync(movieDir);
+  const movie = path.join(movieDir, "movie.mkv");
+  const sibling = path.join(movieDir, "private-notes.txt");
+  fs.writeFileSync(movie, "movie");
+  fs.writeFileSync(sibling, "secret");
+  const secretDir = fs.mkdtempSync(path.join("/tmp", "gw-player-secret-"));
+  const secret = path.join(secretDir, "rclone.conf");
+  fs.writeFileSync(secret, "secret");
+  t.after(() => {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(secretDir, { recursive: true, force: true });
+  });
+  const env = createSanitizedEnv({ homeDir: workDir, tmpDir: workDir });
+  const profileFor = (executable) => buildPlayerSandboxProfile({
+    executable,
+    tempDir: path.join(workDir, "tmp"),
+    readOnlyDirs: [nativeMacAssets()],
+    localFilePath: movie,
+    allowLoopbackTcp: false,
+  });
+  assert.doesNotMatch(profileFor("/usr/bin/stat"), /^\(allow file-read-metadata\)$/m, "stat() must not be unrestricted");
+  assert.doesNotMatch(profileFor("/usr/bin/stat"), /^\(allow sysctl-read\)$/m, "sysctl reads must not be unrestricted");
+  assert.doesNotMatch(profileFor("/usr/bin/stat"), /kern\.(proc|hostname|boottime)|"net\./, "process list, hostname, boot time and interfaces stay hidden");
+
+  // stat() works for the movie, its folders and the system, and fails with EPERM
+  // anywhere else, so a compromised player cannot probe for file names or sizes.
+  const statUnder = (file) => {
+    const res = spawnSync(SANDBOX_EXEC_BIN, ["-p", profileFor("/usr/bin/stat"), "/usr/bin/stat", "-f", "%z", file],
+      { encoding: "utf8", env, timeout: 10_000 });
+    if (res.status === 0) return "ALLOWED";
+    return /Operation not permitted/.test(res.stderr) ? "EPERM" : res.stderr.trim();
+  };
+  for (const file of [movie, movieDir, "/System/Library/CoreServices/SystemVersion.plist", "/private/etc/localtime"]) {
+    assert.equal(statUnder(file), "ALLOWED", `The player must stat ${file}`);
+  }
+  for (const file of [sibling, secret, secretDir, path.join(os.homedir(), ".config"), ...TCC_FOLDERS]) {
+    if (fs.existsSync(file)) assert.equal(statUnder(file), "EPERM", `The player must not stat ${file}`);
+  }
+
+  // hw.* (CPU count and features for FFmpeg and Metal) still works; kern.hostname does not.
+  const underProfile = (bin, args) => spawnSync(SANDBOX_EXEC_BIN, ["-p", profileFor(bin), bin, ...args],
+    { encoding: "utf8", env, timeout: 10_000 });
+  const cpus = underProfile("/usr/bin/getconf", ["_NPROCESSORS_ONLN"]);
+  assert.equal(cpus.status, 0, cpus.stderr);
+  assert.equal(Number(cpus.stdout.trim()), os.availableParallelism());
+  const hostname = underProfile("/bin/hostname", []);
+  assert.notEqual(hostname.status, 0, `hostname must fail under the player profile, got ${hostname.stdout.trim()}`);
+  assert.match(hostname.stderr, /Operation not permitted/);
+});
+
+test("macOS packaging refuses a Lumex.app that TCC would let record audio or video", {
+  skip: process.platform !== "darwin" && "macOS code signing test",
+}, (t) => {
+  // A sandboxed Lumex Player that already plays audio can still open microphone
+  // input through coreaudiod; TCC refuses it only because Lumex.app is hardened
+  // and lacks the capture entitlements, so packaging must keep it that way.
+  const { verifyNoMediaCapture } = require(path.join(appRoot, "scripts", "verify-mac-signature.cjs"));
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-sign-"));
+  t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
+  const entitlementsFile = path.join(workDir, "audio-input.plist");
+  fs.writeFileSync(entitlementsFile, '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>\n');
+  const makeApp = (name, signArgs, helperSignArgs) => {
+    const app = path.join(workDir, name, "Lumex.app");
+    const bundles = [[app, signArgs]];
+    if (helperSignArgs) bundles.unshift([path.join(app, "Contents", "Helpers", "Lumex Player.app"), helperSignArgs]);
+    for (const [bundle] of bundles) {
+      fs.mkdirSync(path.join(bundle, "Contents", "MacOS"), { recursive: true });
+      fs.copyFileSync("/usr/bin/true", path.join(bundle, "Contents", "MacOS", path.basename(bundle, ".app")));
+      fs.writeFileSync(path.join(bundle, "Contents", "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>${path.basename(bundle, ".app")}</string><key>CFBundleIdentifier</key><string>local.test.${name}.${path.basename(bundle, ".app").replace(/ /g, "")}</string></dict></plist>\n`);
+    }
+    for (const [bundle, args] of bundles) execFileSync("/usr/bin/codesign", ["-s", "-", "-f", ...args, bundle], { stdio: "ignore" });
+    return app;
+  };
+  verifyNoMediaCapture(makeApp("ok", ["--options", "runtime"], ["--options", "runtime"]));
+  assert.throws(() => verifyNoMediaCapture(makeApp("no-runtime", [])), /hardened runtime/);
+  assert.throws(() => verifyNoMediaCapture(makeApp("mic", ["--options", "runtime", "--entitlements", entitlementsFile])),
+    /audio-input/);
+  assert.throws(() => verifyNoMediaCapture(makeApp("helper-mic", ["--options", "runtime"],
+    ["--options", "runtime", "--entitlements", entitlementsFile])), /Lumex Player\.app must not have com\.apple\.security\.device\.audio-input/);
 });
 
 test("Sandboxed ffprobe blocks external network connections and reads outside the target file", {

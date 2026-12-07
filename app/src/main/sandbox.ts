@@ -207,6 +207,52 @@ function uniqueCanonicalPaths(paths: Array<string | undefined>): string[] {
   return [...out];
 }
 
+/**
+ * The sysctls Lumex Player reads besides hw.* (CPU count and feature flags for
+ * FFmpeg and Metal), from a (with report) capture of the native player test with
+ * and without ASS subtitles on macOS 27.3: libSystem, dyld, AppKit and CoreAudio
+ * read the OS version and variant, boot args, the shutdown flag, the lockdown-mode
+ * and Rosetta/VM state. The process list (kern.proc.*), hostname, boot time and
+ * the network interface table (net.*, read by getifaddrs) stay denied.
+ */
+const PLAYER_SYSCTL_NAMES = [
+  "kern.bootargs",
+  "kern.hv_vmm_present",
+  "kern.iossupportversion",
+  "kern.osproductversion",
+  "kern.osrelease",
+  "kern.ostype",
+  "kern.osvariant_status",
+  "kern.osversion",
+  "kern.version",
+  "kern.willshutdown",
+  "security.mac.lockdown_mode_state",
+  "sysctl.proc_cputype",
+  "sysctl.proc_native",
+  "sysctl.proc_translated",
+];
+
+const PLAYER_SYSCTL_RULE = [
+  "(allow sysctl-read",
+  '  (sysctl-name-prefix "hw.")',
+  ...PLAYER_SYSCTL_NAMES.map((name) => `  (sysctl-name ${sbplQuote(name)})`),
+  ")",
+];
+
+/**
+ * Paths outside the player's readable set that it only stat()s: the root
+ * symlinks, the time zone, setup and Rosetta checks. Homebrew's Vulkan layer
+ * folder, /etc/passwd, input methods and the working directory stay hidden.
+ */
+const PLAYER_METADATA_LITERALS = [
+  "/etc",
+  "/tmp",
+  "/var",
+  "/private/etc/localtime",
+  "/private/var/db/.AppleSetupDone",
+  "/Library/Apple/usr/libexec/oah/libRosettaRuntime",
+];
+
 export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string {
   // Lumex Player bundles libmpv and every dylib it needs, so it reads nothing from
   // Homebrew; only an external Homebrew mpv (source builds) gets its prefix.
@@ -250,10 +296,15 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
     "(version 1)",
     "(deny default)",
     ...execRule(options.executable),
-    "(allow sysctl-read)",
-    // Still unrestricted for the GUI player: narrowing it is not yet verified with
-    // Lumex Player focus and rendering. See security-roadmap.md, macOS item 1.
-    "(allow file-read-metadata)",
+    ...PLAYER_SYSCTL_RULE,
+    // stat() only on what the player may open, their ancestors, and the system paths
+    // libSystem, ICU and AppKit check (from a (with report) capture of the native
+    // player test, source and packaged layouts, macOS 27.3). It cannot probe the
+    // user's folders or other volumes for file names, sizes or dates.
+    ...metadataRule(
+      [...readSubpaths, ...rwSubpaths, "/private/var/db/timezone"],
+      [...readLiterals, ...PLAYER_METADATA_LITERALS],
+    ),
     "(allow file-read*",
     ...readSubpaths.map((p) => `  ${subpathFilter(p)}`),
     ...readLiterals.map((p) => `  (literal ${sbplQuote(p)})`),
