@@ -5,23 +5,52 @@ set -euo pipefail
 # playback-only FFmpeg that is linked statically into libmpv.2.dylib, so the
 # player never loads Homebrew's full, unpinned libavcodec/libavformat.
 #
-# Pins: mpv below; FFmpeg from build-windows-ffmpeg.sh and dav1d from
-# build-mac-ffmpeg.sh, so each version has one place to update.
+# Pins: mpv and the subtitle stack below; FFmpeg from build-windows-ffmpeg.sh and
+# dav1d from build-mac-ffmpeg.sh, so each version has one place to update.
 # License: GPL-3.0-only (FFmpeg --enable-gpl --enable-version3, mpv -Dgpl=true).
 #
-# Still from Homebrew (none of them demux or decode the movie container): libass
-# and its font stack, libplacebo, vulkan-loader/headers, MoltenVK, uchardet,
-# little-cms2 and zimg. pkg-config only sees those; Homebrew's FFmpeg is hidden.
+# The libraries that parse movie-supplied data are built here from pinned
+# sources and linked statically into libmpv: libass (CoreText font provider, no
+# fontconfig) with FreeType, HarfBuzz, FriBidi and libunibreak, and uchardet for
+# sidecar subtitle encodings. FreeType has no PNG, brotli or bzip2 support, so
+# color bitmap (sbix/CBDT) glyphs and WOFF2 fonts do not load; zlib is macOS's.
+# FreeType uses macOS's libhvf (15.4+, weak-linked) for HVF system fonts such as
+# PingFang, which CoreText picks for CJK fallback.
+#
+# Still from Homebrew (they render frames and do not parse the movie or its
+# subtitles): libplacebo with shaderc, vulkan-loader/headers, MoltenVK,
+# little-cms2 (libplacebo links it too) and zimg. pkg-config only sees those;
+# Homebrew's FFmpeg and subtitle stack are hidden.
 # Needs Xcode command line tools (clang, swiftc), python3 and Homebrew.
 
 MPV_VERSION="0.42.0"
 MPV_URL="https://github.com/mpv-player/mpv/archive/refs/tags/v${MPV_VERSION}.tar.gz"
 MPV_SHA256="bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd"
+LIBASS_VERSION="0.17.5"
+LIBASS_SHA256="2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc"
+FREETYPE_VERSION="2.15.0"
+FREETYPE_SHA256="93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5"
+HARFBUZZ_VERSION="15.2.0"
+HARFBUZZ_SHA256="e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb"
+FRIBIDI_VERSION="1.0.18"
+FRIBIDI_SHA256="1de5e8073d035388b71d0b2d452b1da1f8caeea8a7702997b401fe1b6250727f"
+LIBUNIBREAK_VERSION="8.0.1"
+LIBUNIBREAK_SHA256="ac0dcc96c395bc86ff7f86f6b91d8b45bc8c39db775f3f1e73f947a11520737b"
+UCHARDET_VERSION="0.0.8"
+UCHARDET_SHA256="e97a60cfc00a1c147a674b097bb1422abd9fa78a2d9ce3f3fdcc2e78a34ac5f0"
+LIBASS_URL="https://github.com/libass/libass/releases/download/${LIBASS_VERSION}/libass-${LIBASS_VERSION}.tar.xz"
+FREETYPE_URL="https://download.savannah.gnu.org/releases/freetype/freetype-${FREETYPE_VERSION}.tar.xz"
+HARFBUZZ_URL="https://github.com/harfbuzz/harfbuzz/releases/download/${HARFBUZZ_VERSION}/harfbuzz-${HARFBUZZ_VERSION}.tar.xz"
+FRIBIDI_URL="https://github.com/fribidi/fribidi/releases/download/v${FRIBIDI_VERSION}/fribidi-${FRIBIDI_VERSION}.tar.xz"
+LIBUNIBREAK_URL="https://github.com/adah1972/libunibreak/releases/download/libunibreak_${LIBUNIBREAK_VERSION//./_}/libunibreak-${LIBUNIBREAK_VERSION}.tar.gz"
+UCHARDET_URL="https://www.freedesktop.org/software/uchardet/releases/uchardet-${UCHARDET_VERSION}.tar.xz"
 MACOS_MIN="13.0"
-BUILD_TOOLS="meson==1.12.1 ninja==1.13.2 pkgconf==3.0.7.post0"
+BUILD_TOOLS="meson==1.12.1 ninja==1.13.2 pkgconf==3.0.7.post0 cmake==4.4.5"
 # Homebrew formulas libmpv may link. Anything else showing up in libmpv's load
 # commands fails the build.
-HOMEBREW_DEPS="libass libplacebo vulkan-loader vulkan-headers molten-vk uchardet little-cms2 zimg"
+HOMEBREW_DEPS="libplacebo vulkan-loader vulkan-headers molten-vk little-cms2 zimg"
+# Libraries built above that must be linked into libmpv, never loaded from a dylib.
+STATIC_ONLY_LIBS="av(codec|format|filter|util|device)|sw(scale|resample)|postproc|dav1d|curl|ass|freetype|harfbuzz[-a-z]*|fribidi|unibreak|uchardet|png16|brotli[a-z]*|bz2|glib-2\.0|graphite2|pcre2-8|intl"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -81,11 +110,19 @@ fetch() { # url sha256 file
 FFMPEG_ARCHIVE="$(fetch "${FFMPEG_URL}" "${FFMPEG_SHA256}" "ffmpeg-${FFMPEG_VERSION}.tar.xz")"
 DAV1D_ARCHIVE="$(fetch "${DAV1D_URL}" "${DAV1D_SHA256}" "dav1d-${DAV1D_VERSION}.tar.bz2")"
 MPV_ARCHIVE="$(fetch "${MPV_URL}" "${MPV_SHA256}" "mpv-${MPV_VERSION}.tar.gz")"
+SUB_ARCHIVES=(
+  "$(fetch "${FREETYPE_URL}" "${FREETYPE_SHA256}" "freetype-${FREETYPE_VERSION}.tar.xz")"
+  "$(fetch "${HARFBUZZ_URL}" "${HARFBUZZ_SHA256}" "harfbuzz-${HARFBUZZ_VERSION}.tar.xz")"
+  "$(fetch "${FRIBIDI_URL}" "${FRIBIDI_SHA256}" "fribidi-${FRIBIDI_VERSION}.tar.xz")"
+  "$(fetch "${LIBUNIBREAK_URL}" "${LIBUNIBREAK_SHA256}" "libunibreak-${LIBUNIBREAK_VERSION}.tar.gz")"
+  "$(fetch "${LIBASS_URL}" "${LIBASS_SHA256}" "libass-${LIBASS_VERSION}.tar.xz")"
+  "$(fetch "${UCHARDET_URL}" "${UCHARDET_SHA256}" "uchardet-${UCHARDET_VERSION}.tar.xz")"
+)
 
 SRC="${WORK_DIR}/src"
 rm -rf "${SRC}" "${PREFIX}"
 mkdir -p "${SRC}" "${PREFIX}/lib/pkgconfig"
-for archive in "${FFMPEG_ARCHIVE}" "${DAV1D_ARCHIVE}" "${MPV_ARCHIVE}"; do
+for archive in "${FFMPEG_ARCHIVE}" "${DAV1D_ARCHIVE}" "${MPV_ARCHIVE}" "${SUB_ARCHIVES[@]}"; do
   tar -xf "${archive}" -C "${SRC}"
 done
 
@@ -101,7 +138,8 @@ export PATH="${VENV}/bin:${PATH}"
 PKG_CONFIG="$(command -v pkgconf)"
 
 # pkg-config sees our prefix first, then Homebrew's .pc files minus every FFmpeg
-# library (and the dav1d/codec libraries we build or do not want).
+# library, every library we build here (so a missing pin fails instead of falling
+# back to Homebrew) and the optional libraries we do not want.
 BREW_PC="${WORK_DIR}/brew-pkgconfig"
 rm -rf "${BREW_PC}"
 mkdir -p "${BREW_PC}"
@@ -112,6 +150,7 @@ for dir in "${BREW_PREFIX}/lib/pkgconfig" "${BREW_PREFIX}/share/pkgconfig" "${BR
   for pc in "${dir}"/*.pc; do
     case "$(basename "${pc}")" in
       libav*.pc|libsw*.pc|libpostproc.pc|dav1d.pc|libarchive.pc|libbluray.pc|mujs.pc|luajit.pc|lua*.pc|rubberband.pc|libcurl.pc) continue ;;
+      libass.pc|freetype2.pc|harfbuzz*.pc|fribidi.pc|libunibreak.pc|uchardet.pc|libpng*.pc|libbrotli*.pc|bzip2.pc|glib-*.pc|gobject-*.pc|graphite2.pc|libpcre2*.pc|fontconfig.pc) continue ;;
     esac
     ln -sf "${pc}" "${BREW_PC}/"
   done
@@ -127,6 +166,63 @@ echo "Building dav1d ${DAV1D_VERSION}..."
   ninja -C build >/dev/null
   ninja -C build install >/dev/null
 )
+
+# Subtitle stack, static, minimal features. --wrap-mode=nodownload keeps meson
+# from fetching unpinned subprojects if a dependency is not found.
+MESON_STATIC=(--prefix="${PREFIX}" --libdir=lib --buildtype=release --default-library=static --wrap-mode=nodownload)
+meson_build() { # dir, meson options...
+  local dir="$1"; shift
+  (
+    cd "${SRC}/${dir}"
+    CFLAGS="${HARDEN}" CXXFLAGS="${HARDEN}" LDFLAGS="-mmacosx-version-min=${MACOS_MIN}" \
+      meson setup build "${MESON_STATIC[@]}" "$@" >/dev/null
+    ninja -C build >/dev/null
+    ninja -C build install >/dev/null
+  )
+}
+echo "Building FreeType ${FREETYPE_VERSION}..."
+meson_build "freetype-${FREETYPE_VERSION}" -Dbrotli=disabled -Dbzip2=disabled -Dharfbuzz=disabled \
+  -Dpng=disabled -Dhvf=enabled -Dzlib=system -Dtests=disabled
+echo "Building HarfBuzz ${HARFBUZZ_VERSION}..."
+meson_build "harfbuzz-${HARFBUZZ_VERSION}" -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled \
+  -Dcairo=disabled -Dchafa=disabled -Dpng=disabled -Dzlib=disabled -Dicu=disabled -Dgraphite=disabled \
+  -Dgraphite2=disabled -Dcoretext=disabled -Draster=disabled -Dvector=disabled -Dgpu=disabled \
+  -Dgpu_demo=disabled -Dsubset=disabled -Dtests=disabled -Dintrospection=disabled -Ddocs=disabled \
+  -Dutilities=disabled -Dbenchmark=disabled
+echo "Building FriBidi ${FRIBIDI_VERSION}..."
+meson_build "fribidi-${FRIBIDI_VERSION}" -Ddocs=false -Dbin=false -Dtests=false
+echo "Building libunibreak ${LIBUNIBREAK_VERSION}..."
+(
+  cd "${SRC}/libunibreak-${LIBUNIBREAK_VERSION}"
+  CFLAGS="${HARDEN}" LDFLAGS="-mmacosx-version-min=${MACOS_MIN}" ./configure --prefix="${PREFIX}" \
+    --host=aarch64-apple-darwin --enable-static --disable-shared >/dev/null
+  make -j"${JOBS}" >/dev/null
+  make install >/dev/null
+)
+echo "Building libass ${LIBASS_VERSION}..."
+meson_build "libass-${LIBASS_VERSION}" -Dcoretext=enabled -Dfontconfig=disabled -Ddirectwrite=disabled \
+  -Dlibunibreak=enabled -Dasm=disabled -Drequire-system-font-provider=true \
+  -Dtest=disabled -Dcompare=disabled -Dprofile=disabled -Dfuzz=disabled -Dcheckasm=disabled
+echo "Building uchardet ${UCHARDET_VERSION}..."
+(
+  cd "${SRC}/uchardet-${UCHARDET_VERSION}"
+  cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+    -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOS_MIN}" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    -DCMAKE_C_FLAGS="${HARDEN}" -DCMAKE_CXX_FLAGS="${HARDEN}" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DBUILD_SHARED_LIBS=OFF -DBUILD_BINARY=OFF >/dev/null
+  ninja -C build >/dev/null
+  ninja -C build install >/dev/null
+)
+# uchardet's .pc names GNU libstdc++, which macOS does not ship.
+sed -i '' 's/-lstdc++/-lc++/' "${PREFIX}/lib/pkgconfig/uchardet.pc"
+for lib in libass.a libfreetype.a libharfbuzz.a libfribidi.a libunibreak.a libuchardet.a; do
+  [ -f "${PREFIX}/lib/${lib}" ] || { echo "ERROR: ${lib} was not built" >&2; exit 1; }
+done
+if ls "${PREFIX}"/lib/*.dylib >/dev/null 2>&1; then
+  echo "ERROR: a pinned dependency built a shared library:" >&2
+  ls "${PREFIX}"/lib/*.dylib >&2
+  exit 1
+fi
 
 # Playback allowlist. Containers follow the library's extensions (mkv, mp4, avi,
 # mov, m4v, webm, ts, m2ts, wmv, mpg, mpeg, flv) plus sidecar subtitles; http/tcp
@@ -179,9 +275,10 @@ echo "Configuring playback FFmpeg ${FFMPEG_VERSION} for libmpv..."
   make install >/dev/null
 )
 
-# libmpv links FFmpeg statically, so meson (which does not pass --static) needs
-# the private dependencies (frameworks, dav1d, zlib, iconv) in the public fields.
-for pc in "${PREFIX}"/lib/pkgconfig/lib{avcodec,avformat,avfilter,avutil,swscale,swresample}.pc; do
+# libmpv links FFmpeg and the subtitle stack statically, so meson (which does not
+# pass --static) needs the private dependencies (frameworks, dav1d, zlib, iconv,
+# libc++, FreeType for libass) in the public fields.
+for pc in "${PREFIX}"/lib/pkgconfig/*.pc; do
   awk '
     /^Libs\.private:/ { sub(/^Libs\.private:/, ""); priv_libs = priv_libs $0; next }
     /^Requires\.private:/ { sub(/^Requires\.private:/, ""); priv_req = priv_req $0; next }
@@ -190,9 +287,13 @@ for pc in "${PREFIX}"/lib/pkgconfig/lib{avcodec,avformat,avfilter,avutil,swscale
       for (i = 1; i <= n; i++) {
         line = lines[i]
         if (line ~ /^Libs:/) line = line priv_libs
-        if (line ~ /^Requires:/) line = line (priv_req != "" ? ", " priv_req : "")
+        if (line ~ /^Requires:/) {
+          has_req = 1
+          if (priv_req != "") line = line (line ~ /^Requires:[ \t]*$/ ? "" : ",") " " priv_req
+        }
         print line
       }
+      if (!has_req && priv_req != "") print "Requires:" priv_req
     }' "${pc}" > "${pc}.tmp"
   mv "${pc}.tmp" "${pc}"
 done
@@ -237,10 +338,21 @@ if printf '%s\n' ${libs} | grep -Ev "${allowed}" | grep -q .; then
   printf '%s\n' ${libs} | grep -Ev "${allowed}" >&2
   exit 1
 fi
-if printf '%s\n' ${libs} | grep -Eq '/lib(av(codec|format|filter|util|device)|sw(scale|resample)|postproc|dav1d|curl)[.0-9]*\.dylib$'; then
-  echo "ERROR: libmpv loads FFmpeg, dav1d or libcurl dynamically" >&2
+if printf '%s\n' ${libs} | grep -Eq "/lib(${STATIC_ONLY_LIBS})[.0-9]*\.dylib$"; then
+  echo "ERROR: libmpv loads FFmpeg, dav1d, libcurl or a subtitle library dynamically:" >&2
+  printf '%s\n' ${libs} | grep -E "/lib(${STATIC_ONLY_LIBS})[.0-9]*\.dylib$" >&2
   exit 1
 fi
+# libhvf exists only on macOS 15.4+; FreeType checks for it at run time.
+if grep -q '/libhvf\.' <<< "${libs}"; then
+  otool -l "${LIBMPV}" | grep -A2 LC_LOAD_WEAK_DYLIB | grep -q '/usr/lib/libhvf.dylib' \
+    || { echo "ERROR: libmpv must weak-link libhvf (macOS ${MACOS_MIN} lacks it)" >&2; exit 1; }
+fi
+# The pinned libass must be the one linked in (its version and CoreText provider).
+symbols="$(nm "${LIBMPV}")"
+for symbol in _ass_library_version _ass_set_fonts _hb_shape _FT_Init_FreeType _fribidi_get_par_embedding_levels_ex _uchardet_new; do
+  grep -q " [Tt] ${symbol}$" <<< "${symbols}" || { echo "ERROR: ${symbol} is not linked into libmpv" >&2; exit 1; }
+done
 nm -gU "${LIBMPV}" | grep -q ' _mpv_create$' || { echo "ERROR: libmpv does not export mpv_create" >&2; exit 1; }
 if strings "${LIBMPV}" | grep -q "${MPV_PREFIX_DIR}/etc"; then
   echo "ERROR: libmpv embeds the build directory as its config dir" >&2
@@ -308,6 +420,12 @@ codesign --force --sign - "${OUT_DIR}/lib/libmpv.2.dylib"
   echo "FFmpeg source: ${FFMPEG_URL}"
   echo "FFmpeg SHA-256: ${FFMPEG_SHA256}"
   echo "libdav1d: ${DAV1D_VERSION} (${DAV1D_URL}, SHA-256 ${DAV1D_SHA256})"
+  echo "libass: ${LIBASS_VERSION} (static, CoreText font provider, no fontconfig; ${LIBASS_URL}, SHA-256 ${LIBASS_SHA256})"
+  echo "FreeType: ${FREETYPE_VERSION} (static, no PNG/brotli/bzip2/HarfBuzz, HVF via macOS libhvf; ${FREETYPE_URL}, SHA-256 ${FREETYPE_SHA256})"
+  echo "HarfBuzz: ${HARFBUZZ_VERSION} (static, FreeType only, no glib/ICU/graphite/cairo; ${HARFBUZZ_URL}, SHA-256 ${HARFBUZZ_SHA256})"
+  echo "FriBidi: ${FRIBIDI_VERSION} (static; ${FRIBIDI_URL}, SHA-256 ${FRIBIDI_SHA256})"
+  echo "libunibreak: ${LIBUNIBREAK_VERSION} (static; ${LIBUNIBREAK_URL}, SHA-256 ${LIBUNIBREAK_SHA256})"
+  echo "uchardet: ${UCHARDET_VERSION} (static; ${UCHARDET_URL}, SHA-256 ${UCHARDET_SHA256})"
   echo "License: GPL-3.0-only"
   echo "Toolchain: $(${CC} --version | head -n 1), macOS SDK $(xcrun --show-sdk-version), minimum macOS ${MACOS_MIN}"
   echo "Hardening: stack protector, FORTIFY_SOURCE"

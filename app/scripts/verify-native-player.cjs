@@ -37,8 +37,9 @@ module.exports = async function verifyNativePlayer(context) {
     execFileSync('/usr/bin/lipo', [path.join(libDir, name), '-verify_arch', architecture]);
   }
   // Playback must use the pinned libmpv (scripts/build-mac-libmpv.sh), whose
-  // playback-only FFmpeg is linked in; bundled libav* means Homebrew's mpv was used.
-  const ffmpegDylibs = dylibs.filter((name) => /^lib(av(codec|format|filter|util|device)|sw(scale|resample)|postproc)\./.test(name));
+  // playback-only FFmpeg and subtitle stack are linked in; a bundled libav* or
+  // libass means Homebrew's mpv or an older libmpv build was used.
+  const ffmpegDylibs = dylibs.filter((name) => /^lib(av(codec|format|filter|util|device)|sw(scale|resample)|postproc|ass|freetype|harfbuzz|fribidi|unibreak|uchardet)\./.test(name));
   if (ffmpegDylibs.length || !fs.existsSync(path.join(nativeDir, 'Resources', 'MPV-PROVENANCE.txt'))) {
     throw new Error(`Lumex Player was not built against the pinned libmpv${ffmpegDylibs.length ? ` (bundles ${ffmpegDylibs.join(', ')})` : ''}; run npm run build:mac-libmpv, then npm run build`);
   }

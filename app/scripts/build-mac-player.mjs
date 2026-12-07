@@ -18,8 +18,9 @@ export function buildMacSandboxLauncher() {
 
 const pinnedLibmpvPrefix = path.join(appRoot, 'resources-libmpv-mac');
 const homebrewPrefix = existsSync('/opt/homebrew/lib') ? '/opt/homebrew' : '/usr/local';
-// FFmpeg libraries the pinned libmpv links statically; none may be bundled beside it.
-const ffmpegLibrary = /^lib(av(codec|format|filter|util|device)|sw(scale|resample)|postproc)\./;
+// Libraries the pinned libmpv links statically (FFmpeg, and libass with its font
+// and text stack plus uchardet); none may be bundled beside it.
+const staticallyLinkedLibrary = /^lib(av(codec|format|filter|util|device)|sw(scale|resample)|postproc|dav1d|ass|freetype|harfbuzz|fribidi|unibreak|uchardet|png16|brotli[a-z]*|glib-2\.0|graphite2|pcre2-8|intl)\./;
 
 /**
  * The libmpv prefix to build Lumex Player against: MPV_PREFIX, else the pinned
@@ -123,10 +124,10 @@ export function buildMacPlayer() {
     },
   }, null, 2) + '\n');
   if (pinned) {
-    // The pinned libmpv carries its own playback-only FFmpeg; a bundled libav*
-    // would mean some dependency pulled in Homebrew's full, unpinned build.
-    const strays = [...seen.keys()].filter(name => ffmpegLibrary.test(name));
-    if (strays.length) throw new Error(`Lumex Player must not bundle FFmpeg libraries: ${strays.join(', ')}`);
+    // The pinned libmpv carries its own playback-only FFmpeg and subtitle stack; a
+    // bundled copy would mean some dependency pulled in Homebrew's unpinned build.
+    const strays = [...seen.keys()].filter(name => staticallyLinkedLibrary.test(name));
+    if (strays.length) throw new Error(`Lumex Player must not bundle FFmpeg or subtitle libraries: ${strays.join(', ')}`);
     cpSync(path.join(prefix, 'MPV-PROVENANCE.txt'), path.join(contents, 'Resources', 'MPV-PROVENANCE.txt'));
   }
   // Ship the launcher inside this bundle so it is sealed by the same signature.

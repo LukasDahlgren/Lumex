@@ -27,6 +27,41 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 
 ## Recent verification (2026-12-05 – 2026-12-07)
 
+### macOS player: pinned subtitle and font libraries (2026-12-07)
+
+- **Change:** `build-mac-libmpv.sh` now builds the libraries that parse subtitles and fonts from SHA-256-pinned upstream tarballs and links them statically into `libmpv.2.dylib`. The hashes match Homebrew's formulas for the same versions.
+  - **Pinned:** libass 0.17.5, FreeType 2.15.0, HarfBuzz 15.2.0, FriBidi 1.0.18, libunibreak 8.0.1 and uchardet 0.0.8. CMake 4.4.5 for uchardet now comes from the script's pip venv.
+  - **Features:** libass uses the CoreText font provider, with no fontconfig and no asm (it has none for arm64). FreeType is built without PNG, brotli, bzip2 or HarfBuzz, so color bitmap glyphs and WOFF2 fonts do not load.
+    - FreeType keeps HVF support through macOS's `libhvf`, which is weak-linked because it only exists on macOS 15.4 and later.
+    - CoreText picks HVF PingFang for CJK fallback. With HVF disabled, Chinese and Japanese subtitles rendered as boxes, while the Homebrew build drew them. HarfBuzz is built with FreeType only: no glib, ICU, graphite, cairo, CoreText, or subset/raster libraries.
+  - **Still from Homebrew:** libplacebo (with shaderc), vulkan-loader/headers, MoltenVK, little-cms2 and zimg (roadmap item 3). The workflow's `brew install` list drops libass and uchardet.
+  - **Script checks:** Homebrew's `.pc` files for these libraries (and libpng, brotli, glib, graphite2, pcre2, fontconfig) are hidden from pkg-config, so a missing pin fails instead of falling back. Every meson build uses `--wrap-mode=nodownload`. The build fails if:
+    - any pin builds a dylib;
+    - `libhvf` is linked without `LC_LOAD_WEAK_DYLIB`;
+    - libmpv loads `libass`, `libfreetype`, `libharfbuzz`, `libfribidi`, `libunibreak`, `libuchardet` or their old Homebrew dependencies dynamically;
+    - `ass_library_version`, `hb_shape`, `FT_Init_FreeType`, `fribidi_get_par_embedding_levels_ex` or `uchardet_new` are not defined in libmpv.
+  - **Bundling:** `build-mac-player.mjs` and `verify-native-player.cjs` also refuse those libraries in `Frameworks/`. The bundle dropped from 20 to 7 libraries: `libmpv`, `libplacebo`, `libshaderc_shared`, `libvulkan`, `libMoltenVK`, `liblcms2` and `libzimg`.
+  - `MPV-PROVENANCE.txt` records each new pin's version, URL, SHA-256 and features.
+- **Verified on macOS 27.3 (M3):**
+  - **Headless libmpv checks:**
+    - An ASS track in MKV reports codec `ass` and its text.
+    - A CP1251 `.srt` sidecar is detected as `WINDOWS-1251` by uchardet and decodes to Cyrillic.
+  - **Rendering (`vo=image`):**
+    - An MKV with an attached `Inter.ttf` renders with `Inter-Regular` from the attachment, and with Helvetica when `embeddedfonts=no`.
+    - `sub-font=Inter` with `sub-fonts-dir` set to `assets/fonts` loads the bundled `Inter.ttf`.
+    - Arabic text falls back to Geeza Pro through CoreText and is shaped and joined.
+    - Chinese and Japanese fall back to PingFang (`PingFangUI.ttc`, HVF), Korean to Apple SD Gothic Neo, Thai to Thonburi and Devanagari to Kohinoor. The output matches the Homebrew-libass build. Emoji renders as a box in both builds, since neither loads color glyphs.
+  - **Sandboxed GUI player:** a copy of `native-mac-integration.cjs` passed with a 60 s MKV with a default ASS track and an attached font. It had subtitle track `1` and dropped only the resume assertion, which fails on this machine with any libmpv. A screen capture showed the subtitle rendered: Latin, Chinese and Japanese through PingFang, and shaped Arabic. The grey fill is probably Lumex's subtitle brightness (`sub-hdr-peak`, 100 nits by default). `log show` reported no Seatbelt denials for Lumex Player. One run failed at "Playback never acquired focus" while another app was in front; the retry passed.
+  - **Test suites:**
+    - `test:safety` (VideoToolbox, native remux and Deep Clean required): 106 passed, 8 skipped, 0 failed.
+    - `test:player`: 59 passed, 2 skipped.
+    - `test:stream`: 29 passed.
+    - The release unit tests: 12 passed.
+    - `typecheck` passed.
+    - Stock `test:mac-player`: the HUD test passed, then the integration test failed only at the known "resume position was lost".
+- **Not affected on Windows:** the Windows player uses the shinchiro `libmpv-2.dll`.
+- **Still to check:** the first macOS release run must build these libraries from a clean cache on the `macos` runner. It needs `pip install cmake==4.4.5` to succeed there, and the run must print "Built arm64 Lumex Player with 7 bundled libraries". After that, play a movie with styled ASS subtitles and embedded fonts from the packaged DMG and compare it with v2.0.10. On macOS 13 or 14, which have no `libhvf`, confirm that the player starts and that CJK subtitles fall back without crashing. The weekly upstream check (`media-provenance.mjs`) does not track these pins yet.
+
 ### Windows playback proxy: extra range after the cached start (2026-12-07)
 
 - **Finding:** the v2.0.8 release run (`windows-latest`) failed `the playback proxy serves the file start from memory and prefetches the Matroska Cues` in `tests/direct-stream.cjs`. That test was added by "Speed up macOS playback startup" and had not run on Windows before.
