@@ -33,7 +33,7 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
   - On the first play, the proxy opened `bytes=4194304-` in addition to `bytes=0-` and the Cues. The upstream stream held after the 4 MiB cached start (`continuation` in `playback-range-cache.ts`) was gone when the player read past it.
   - The bytes served were still correct. The cost is one extra Drive range request at startup.
   - macOS passed 8 runs out of 8.
-- **Change:** on `win32` only, the first-play assertion ignores that extra range, so the rest of the test (second play, changed-file refill, proxy port kept across an rclone restart) runs on Windows.
+- **Change:** on `win32` only, the test's open-range comparisons ignore `bytes=4194304-`. The second play reopened it twice on the v2.0.9 runner. The rest of the test (changed-file refill, proxy port kept across an rclone restart) still runs on Windows.
 - **Still to check on Windows:** run `node --test --test-name-pattern="prefetches the Matroska Cues" tests/direct-stream.cjs` after `npm run build:ts`. Then log `dropOnClose` in `playback-range-cache.ts` to see whether the held response emits `close` while paused. If it does, keep the continuation until its timer expires instead of dropping it on `close`.
 
 ### macOS player: pinned libmpv with a playback-only FFmpeg (2026-12-07)
