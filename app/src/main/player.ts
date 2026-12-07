@@ -25,6 +25,7 @@ import type { HelperStatus } from "./native-mac-player";
 import { createResumeAnchor, getResumePoint, getResumeStart } from "./resume-position";
 import { readPlaybackVolume, savePlaybackVolume } from "./playback-volume";
 import { HIGH_QUALITY_OPTIONS, NEUTRAL_PICTURE, PICTURE_KEYS, readHighQualityVideo, saveHighQualityVideo, type PictureSettings } from "./video-picture";
+import { debugLaunchArgs, readDebugOptions } from "./video-debug-options";
 import { observePlayback, parseMpvTrackList } from "./playback-ipc";
 import { holdDownloadsForPlayback } from "./playback-bandwidth";
 import { requestMpv, sendMpvCommand } from "./mpv-command";
@@ -83,6 +84,12 @@ interface Player {
   highQuality?: boolean;
   /** The picture adjustments the player has, as far as Lumex knows. */
   picture?: PictureSettings;
+  /** Diagnostic rendering overrides this player has (see video-debug-options.ts). */
+  debugOptions?: Map<string, string>;
+  /** Set when other settings may have replaced the overrides, so they are all sent again. */
+  debugResend?: boolean;
+  /** Windows: the current movie plays its Dolby Vision base layer only (see syncWindowsDolbyVision). */
+  dolbyVisionDropped?: boolean;
 }
 
 const activePlayers = new Set<Player>();
@@ -199,15 +206,12 @@ async function syncVideoQuality(player: Player): Promise<void> {
     await player.proc.setVideoQuality(high, player.abort.signal);
     return;
   }
+  // The quality options may have replaced diagnostic overrides; send those again.
+  if (player.debugOptions?.size) player.debugResend = true;
   for (const [name, value] of HIGH_QUALITY_OPTIONS) {
     try {
-      let target = value;
-      if (!high) {
-        const fallback = await getPlayerProperty(player, `option-info/${name}/default-value`);
-        if (typeof fallback === "boolean") target = fallback ? "yes" : "no";
-        else if (typeof fallback === "number" || typeof fallback === "string") target = String(fallback);
-        else continue;
-      }
+      const target = high ? value : await mpvDefaultValue(player, name);
+      if (target === undefined) continue;
       // "set" parses the value as text, the same way a command-line option would be.
       await sendPlayerCommand(player, ["set", name, target]);
     } catch (error) {
@@ -216,11 +220,88 @@ async function syncVideoQuality(player: Player): Promise<void> {
   }
 }
 
+/** mpv's built-in default for an option, as text for "set". */
+async function mpvDefaultValue(player: Player, name: string): Promise<string | undefined> {
+  const fallback = await getPlayerProperty(player, `option-info/${name}/default-value`);
+  if (typeof fallback === "boolean") return fallback ? "yes" : "no";
+  if (typeof fallback === "number" || typeof fallback === "string") return String(fallback);
+  return undefined;
+}
+
+/** The value Lumex itself uses for an option, for when a diagnostic override is removed. */
+async function lumexRenderingValue(player: Player, name: string): Promise<string | undefined> {
+  const quality = HIGH_QUALITY_OPTIONS.find(([option]) => option === name);
+  if (quality && readHighQualityVideo()) return quality[1];
+  if (name === "hwdec") return "auto-safe";
+  if (name === "vf") return "";
+  return mpvDefaultValue(player, name);
+}
+
+/**
+ * Applies the Windows diagnostic rendering overrides from mpv-debug-options.txt, and puts back
+ * Lumex's own values for overrides that were removed. Each change rebuilds mpv's shaders, so
+ * unchanged values are not sent. Logs what mpv reports back, to confirm each test took effect.
+ */
+async function syncDebugOptions(player: Player): Promise<void> {
+  if (!player.windows) return;
+  const wanted = readDebugOptions();
+  const applied = player.debugOptions ?? new Map<string, string>();
+  const resend = player.debugResend === true;
+  player.debugResend = false;
+  if (!resend && wanted.size === applied.size && [...wanted].every(([name, value]) => applied.get(name) === value)) return;
+  const changes: Array<[string, string | undefined]> = [
+    ...[...applied.keys()].filter((name) => !wanted.has(name)).map((name) => [name, undefined] as [string, undefined]),
+    ...[...wanted].filter(([name, value]) => resend || applied.get(name) !== value),
+  ];
+  const result = new Map(wanted);
+  const report: string[] = [];
+  for (const [name, override] of changes) {
+    try {
+      const value = override ?? await lumexRenderingValue(player, name);
+      if (value === undefined) continue;
+      await sendPlayerCommand(player, ["set", name, value]);
+      const now = await getPlayerProperty(player, name).catch(() => undefined);
+      report.push(`${name}=${override === undefined ? `${value} (restored)` : value} -> ${JSON.stringify(now)}`);
+    } catch (error) {
+      result.delete(name);
+      report.push(`${name} FAILED: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  player.debugOptions = result;
+  if (report.length) diagnosticLog("app", `[playback] ${new Date().toISOString()} debug video options applied: ${report.join("; ")}`);
+}
+
+/** The format filter that plays a Dolby Vision file's base layer without its per-shot metadata. */
+const DROP_DOLBY_VISION = "format=dolbyvision=no";
+
+/**
+ * Windows: with Dolby Vision's per-shot metadata, bright highlights flicker inside the Windows
+ * player (gpu-next on Direct3D 11, in both SDR and HDR desktop modes; the same file and display are
+ * steady on macOS, and target-colorspace-hint=yes does not help). Profiles 7 and 8 carry an HDR10,
+ * HLG or SDR base layer, so those play the base layer instead. Profile 5 (and 10, whose base layer
+ * may be incompatible) needs the metadata for correct colour, so it keeps it.
+ * Runs after the file loads, because the profile is only known then.
+ */
+async function syncWindowsDolbyVision(player: Player): Promise<void> {
+  if (!player.windows || player.debugOptions?.has("vf")) return;
+  const profile = await getPlayerProperty(player, "current-tracks/video/dolby-vision-profile").catch(() => undefined);
+  const drop = profile === 7 || profile === 8;
+  if (drop === Boolean(player.dolbyVisionDropped)) return;
+  await sendPlayerCommand(player, ["set", "vf", drop ? DROP_DOLBY_VISION : ""]);
+  player.dolbyVisionDropped = drop;
+  if (drop) diagnosticLog("app", `[playback] ${new Date().toISOString()} Dolby Vision profile ${profile}: playing the base layer without per-shot metadata`);
+}
+
 /** Sets everything about how the next movie is drawn, before it loads. Failures are cosmetic. */
 async function prepareRendering(player: Player, relPath: string | undefined): Promise<void> {
   await syncVideoQuality(player).catch(() => {});
   const saved = relPath ? readMoviePlaybackSettings(relPath).picture : undefined;
   await applyPicture(player, { ...NEUTRAL_PICTURE, ...saved }).catch(() => {});
+  await syncDebugOptions(player).catch(() => {});
+  // A reused player must not drop the next movie's metadata before its profile is known.
+  if (player.dolbyVisionDropped && !player.debugOptions?.has("vf")) {
+    await sendPlayerCommand(player, ["set", "vf", ""]).then(() => { player.dolbyVisionDropped = false; }, () => {});
+  }
 }
 
 /**
@@ -502,6 +583,7 @@ function trackPlayback(
       await syncVideoQuality(player).catch(() => {});
       if (!observing) return;
       await applyPicture(player, picture).catch(() => {});
+      await syncDebugOptions(player).catch(() => {});
       if (player.proc instanceof NativePlayerSession) {
         if (!observing) return;
         await player.proc.setSubScale(settings.subScale);
@@ -520,6 +602,10 @@ function trackPlayback(
       }
       await refreshTracks();
       await waitForTracks((list) => list.length > 0, 2000);
+      if (!observing) return;
+      await syncWindowsDolbyVision(player).catch((error) => {
+        diagnosticLog("app", `[playback] ${new Date().toISOString()} Dolby Vision base layer not selected: ${error instanceof Error ? error.message : String(error)}`);
+      });
       if (!observing) return;
       // A remembered audio track that is gone leaves the language preference (alang) in charge.
       const audio = resolveTrackChoice(knownTracks(), "audio", settings.audio);
@@ -708,13 +794,15 @@ function buildPlayerLaunch({ mpvBin, native, windows, windowsNative, supportsIpc
   const volumeArgs = volume === undefined ? [] : [`--volume=${volume}`];
   // The native Windows player stays hidden until Lumex sends lumex-native-show.
   const hiddenArgs = hidden && windowsNative ? ["--lumex-start-hidden=yes"] : [];
+  // Diagnostic overrides mpv only reads when it creates the video output (Windows only, opt-in).
+  const debugArgs = windowsNative ? debugLaunchArgs() : [];
   const bufferArgs = [
     "--cache=yes", "--cache-on-disk=no", "--cache-secs=50", "--demuxer-readahead-secs=50",
     // mpv limits rewind by bytes. 192 MiB holds about 30 seconds at 54 Mbps.
     "--demuxer-max-bytes=512MiB", "--demuxer-max-back-bytes=192MiB", "--demuxer-donate-buffer=no",
   ];
   const args = supportsIpc
-    ? [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, "--idle=yes", ...(windowsNative ? [] : ["--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%"]), ...controlsArgs, ...titleArgs, ...hiddenArgs, ...(start > 0 ? [`--start=${start}`] : []), "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
+    ? [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, ...debugArgs, "--idle=yes", ...(windowsNative ? [] : ["--fullscreen", "--ontop=no", "--keepaspect-window=no", "--autofit-larger=70%x70%"]), ...controlsArgs, ...titleArgs, ...hiddenArgs, ...(start > 0 ? [`--start=${start}`] : []), "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", ...(loadViaIpc ? [] : ["--", url])]
     : [`--mpv-alang=${audioLanguage}`, "--mpv-aid=auto", url];
   return {
     args,

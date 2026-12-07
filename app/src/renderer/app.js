@@ -836,6 +836,8 @@ $("sidebarMoreItems").addEventListener("click", (event) => {
  */
 const viewHistory = [];
 let lastBack = { source: "", at: -Infinity };
+/** Where the user was when the current search started; Back clears the search and returns there. */
+let searchOrigin = null;
 
 function showLibraryView(folder, filter, scrollTop = 0) {
   closeMoviePage(false);
@@ -843,6 +845,7 @@ function showLibraryView(folder, filter, scrollTop = 0) {
   setSidebarOpen(false);
   activeFolder = folder;
   activeFilter = filter;
+  searchOrigin = null;
   $("searchInput").value = "";
   updateSearchControls();
   refreshFolderLibrary();
@@ -1971,7 +1974,37 @@ function navigateBack(source = "ui") {
   lastBack = { source, at: now };
   if (moviePage) closeMoviePage();
   else if (storagePage) storageNavigateBack();
+  else if ($("searchInput").value) leaveSearch();
   else navigateViewBack();
+}
+
+/** Remembers the page and scroll position a search is leaving, once per search. */
+function rememberSearchOrigin() {
+  if (searchOrigin) return;
+  searchOrigin = {
+    scrollTop: moviePage ? moviePage.libraryScrollY : storagePage ? storagePage.returnScrollY : mainPane?.scrollTop || 0,
+    movie: moviePage && !moviePage.jobKey ? { path: moviePage.path, returnIdx: moviePage.returnIdx } : null,
+    storageDir: storagePage ? storagePage.dir : null,
+  };
+}
+
+/** Clears the search and returns to the view, movie page or storage folder it started from. */
+function leaveSearch() {
+  const origin = searchOrigin;
+  searchOrigin = null;
+  $("searchInput").value = "";
+  updateSearchControls();
+  selectedIdx = -1;
+  renderMovies();
+  if (mainPane) mainPane.scrollTop = origin?.scrollTop || 0;
+  if (document.activeElement === $("searchInput")) $("searchInput").blur();
+  if (origin?.movie) {
+    const movie = allMovies.find((entry) => entry.path === origin.movie.path);
+    if (movie) openMoviePage(movie, origin.movie.returnIdx);
+  } else if (origin && origin.storageDir !== null) {
+    openStoragePage();
+    if (origin.storageDir) setStorageDir(origin.storageDir);
+  }
 }
 
 $("moviePageBack").addEventListener("click", () => navigateBack());
@@ -2314,7 +2347,7 @@ function openMovieContextMenu(item, x, y) {
       ]
       : [{ action: "play", icon: ICONS.play, label: "Play", cls: "primary" }],
     [
-      { action: "watched", icon: ICONS.eye, label: isWatched ? "Mark as not watched" : "Mark as watched" },
+      { action: "watched", icon: ICONS.eye, label: isWatched ? "Mark as not watched" : "Mark as watched", cls: isWatched ? "is-watched" : "" },
       { action: "favorite", icon: ICONS.star, label: isFavorite ? "Remove from Favorites" : "Add to Favorites", cls: isFavorite ? "is-on" : "" },
     ],
   ];
@@ -6089,6 +6122,7 @@ $("movieList").addEventListener("click", (e) => {
       return;
     }
     if (action === "clear-filter") {
+      searchOrigin = null;
       $("searchInput").value = "";
       updateSearchControls();
       if ($("homeFilterSelect")) $("homeFilterSelect").value = "all";
@@ -6132,6 +6166,8 @@ document.addEventListener("keydown", (e) => {
 }, true);
 
 $("searchInput").addEventListener("input", () => {
+  if ($("searchInput").value) rememberSearchOrigin();
+  else searchOrigin = null;
   closeMoviePage(false);
   closeStoragePage(false);
   updateSearchControls();
@@ -6150,6 +6186,7 @@ function searchLibraryFor(text) {
 $("clearSearchBtn").addEventListener("click", () => {
   closeMoviePage(false);
   closeStoragePage(false);
+  searchOrigin = null;
   $("searchInput").value = "";
   updateSearchControls();
   selectedIdx = -1;
@@ -6465,6 +6502,7 @@ document.addEventListener("keydown", (e) => {
     } else if (storagePage) {
       storageNavigateBack();
     } else if ($("searchInput").value) {
+      searchOrigin = null;
       $("searchInput").value = "";
       updateSearchControls();
       renderMovies();

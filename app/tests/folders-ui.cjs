@@ -1058,6 +1058,21 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.getElementById('searchInput').value"), "");
     assert.equal(await run("document.querySelector('#folderNav [data-folder-id=\"\"]').getAttribute('aria-pressed')"), "true");
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), movies.length);
+    // Back during a search clears it and returns to the view (or movie page) the search started from.
+    await run("(() => { const input = document.getElementById('searchInput'); input.value = 'Arrival'; input.dispatchEvent(new Event('input', { bubbles: true })); })()");
+    win.webContents.send("lumex:navigate-back");
+    await until("document.getElementById('searchInput').value === ''");
+    assert.equal(await run("document.querySelectorAll('[data-home-row=all] .movie-card').length"), movies.length);
+    await run("document.querySelector('[data-home-row=all] .card-poster').click()");
+    await until("!document.getElementById('moviePage').hidden");
+    const searchedFromTitle = await run("document.getElementById('moviePageTitle').textContent");
+    await run("(() => { const input = document.getElementById('searchInput'); input.value = 'Arrival'; input.dispatchEvent(new Event('input', { bubbles: true })); })()");
+    assert.equal(await run("document.getElementById('moviePage').hidden"), true);
+    win.webContents.send("lumex:navigate-back");
+    await until("!document.getElementById('moviePage').hidden");
+    assert.equal(await run("document.getElementById('moviePageTitle').textContent"), searchedFromTitle);
+    assert.equal(await run("document.getElementById('searchInput').value"), "");
+    await click("#moviePageBack");
     await run("(() => { const pane = document.querySelector('.main-pane'); pane.scrollTo(0, 200); document.querySelector('[data-home-row=all] .card-poster').click(); })()");
     await until("!document.getElementById('moviePage').hidden");
     await click("#sidebarHomeBtn span");
