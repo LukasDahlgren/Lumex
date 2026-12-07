@@ -174,9 +174,9 @@ test("renderer routes local actions separately from cloud uploads", async () => 
   const html = fs.readFileSync(path.join(__dirname, "../src/renderer/index.html"), "utf8");
   const nodes = new Map();
   const events = new Map();
-  for (const match of html.matchAll(/id="([^"]+)"/g)) {
+  const makeNode = () => {
     const classes = new Set();
-    nodes.set(match[1], {
+    return {
       value: "", open: false, checked: false, style: {}, dataset: {}, textContent: "", innerHTML: "",
       classList: {
         add: (...names) => names.forEach((name) => classes.add(name)),
@@ -185,10 +185,15 @@ test("renderer routes local actions separately from cloud uploads", async () => 
         toggle: (name, on = !classes.has(name)) => on ? classes.add(name) : classes.delete(name),
       },
       addEventListener() {}, setAttribute() {}, focus() {}, select() {},
-      append() {}, after() {}, showModal() { this.open = true; }, close() { this.open = false; },
+      append() {}, after() {}, appendChild(child) { child.parentElement = this; return child; },
+      showModal() { this.open = true; }, close() { this.open = false; },
       contains: () => false, querySelectorAll: () => [],
-    });
-  }
+    };
+  };
+  for (const match of html.matchAll(/id="([^"]+)"/g)) nodes.set(match[1], makeNode());
+  // Elements app.js renders itself (e.g. Home's controls slot) exist once their view is rendered.
+  const rendered = new Set([...fs.readFileSync(path.join(__dirname, "../src/renderer/app.js"), "utf8")
+    .matchAll(/id="([A-Za-z][\w-]*)"/g)].map((match) => match[1]));
   const generic = { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, addEventListener() {}, style: {} };
   const copied = [];
   const added = [];
@@ -209,7 +214,11 @@ test("renderer routes local actions separately from cloud uploads", async () => 
     navigator: { userAgent: "Windows" },
     document: {
       body: generic, addEventListener() {}, createElement: () => ({}),
-      getElementById: (id) => { assert.ok(nodes.has(id), `Missing HTML element: ${id}`); return nodes.get(id); },
+      getElementById: (id) => {
+        if (!nodes.has(id) && rendered.has(id)) nodes.set(id, makeNode());
+        assert.ok(nodes.has(id), `Missing HTML element: ${id}`);
+        return nodes.get(id);
+      },
       querySelector: () => generic, querySelectorAll: () => [],
     },
     localStorage: { getItem: () => null, setItem() {} },
