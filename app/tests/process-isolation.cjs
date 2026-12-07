@@ -1908,7 +1908,11 @@ test("External mpv keeps loopback stream tokens out of process argv and loads vi
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(spawnedArgs.length, 1);
   assert.ok(!spawnedArgs[0].some((arg) => arg.includes("secretToken123456")), "Stream token must not appear in external mpv argv");
-  assert.deepEqual(sentCommands[0], ["loadfile", tokenUrl, "replace"]);
+  // Video quality options are set over IPC before loadfile (player.ts applies them first on purpose).
+  const loads = sentCommands.filter((command) => command[0] === "loadfile");
+  assert.deepEqual(loads, [["loadfile", tokenUrl, "replace"]]);
+  assert.ok(sentCommands.slice(0, sentCommands.indexOf(loads[0])).every((command) => command[0] === "set"),
+    "only option changes may precede loadfile");
 });
 
 test("Renderer URL allowlist, diagnostic log permissions, DLNA LAN selection, and sync sanitization", async (t) => {
