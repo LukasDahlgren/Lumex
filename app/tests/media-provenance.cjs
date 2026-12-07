@@ -382,3 +382,99 @@ test("macOS mpv source pin is read from build-mac-libmpv.sh and checked upstream
   assert.match(result.markdown, /\| mpv \(macOS player\) \| `0\.42\.0` \| `0\.43\.0` \| Update available \|/);
   assert.match(result.markdown, /MPV_VERSION/);
 });
+
+test("macOS player library pins are read from the build scripts and checked upstream", async () => {
+  const {
+    checkUpstreamMediaVersions,
+    readPinnedMediaVersions,
+    selectLatestLibraryRelease,
+    MAC_PLAYER_LIBRARIES,
+    FFMPEG_TAGS_URL,
+    LIBMPV_LATEST_RELEASE_URL,
+  } = await import("../scripts/media-provenance.mjs");
+
+  const pinned = readPinnedMediaVersions();
+  assert.deepEqual(
+    pinned.macLibraries.map((lib) => lib.id),
+    ["dav1d", "libass", "freetype", "harfbuzz", "fribidi", "libunibreak", "uchardet"],
+  );
+  for (const lib of pinned.macLibraries) {
+    assert.match(lib.version, /^\d+\.\d+(?:\.\d+)?$/, lib.id);
+    assert.match(lib.sha256, /^[0-9a-f]{64}$/, lib.id);
+  }
+
+  // Tag formats each upstream actually uses; release candidates and junk tags are ignored.
+  assert.equal(selectLatestLibraryRelease("libass", { tag_name: "0.17.5" }).version, "0.17.5");
+  assert.equal(selectLatestLibraryRelease("fribidi", { tag_name: "v1.0.18" }).version, "1.0.18");
+  assert.equal(
+    selectLatestLibraryRelease("libunibreak", { tag_name: "libunibreak_8_0_1" }).version,
+    "8.0.1",
+  );
+  assert.equal(selectLatestLibraryRelease("libunibreak", { tag_name: "libunibreak_6_1" }).version, "6.1.0");
+  assert.equal(selectLatestLibraryRelease("harfbuzz", { tag_name: "16.0.0-beta" }), null);
+  const freetype = selectLatestLibraryRelease("freetype", [
+    { name: "VER-2-BETA4" },
+    { name: "VER-2-14-3" },
+    { name: "VER-2-15-0" },
+    { name: "freetype2" },
+  ]);
+  assert.equal(freetype.version, "2.15.0");
+  assert.equal(freetype.url, "https://gitlab.freedesktop.org/freetype/freetype/-/tags/VER-2-15-0");
+  assert.equal(
+    selectLatestLibraryRelease("dav1d", [{ name: "1.6.0-rc1" }, { name: "1.5.10" }, { name: "1.5.9" }]).version,
+    "1.5.10",
+  );
+  assert.equal(selectLatestLibraryRelease("uchardet", [{ name: "v0.0.8" }, { name: "v0.0.7" }]).version, "0.0.8");
+
+  const lib = (id) => MAC_PLAYER_LIBRARIES.find((l) => l.id === id);
+  const pinnedLibs = [
+    { id: "libass", name: "libass", version: "0.17.5", sha256: "d".repeat(64), script: "build-mac-libmpv.sh", varPrefix: "LIBASS" },
+    { id: "freetype", name: "FreeType", version: "2.15.0", sha256: "e".repeat(64), script: "build-mac-libmpv.sh", varPrefix: "FREETYPE" },
+    { id: "dav1d", name: "dav1d", version: "1.5.5", sha256: "f".repeat(64), script: "build-mac-ffmpeg.sh", varPrefix: "DAV1D" },
+  ];
+  const responses = {
+    [FFMPEG_TAGS_URL]: [{ name: "n9.1" }],
+    [LIBMPV_LATEST_RELEASE_URL]: {
+      tag_name: "20261111",
+      assets: [{ name: "mpv-dev-x86_64-20261111-git-bcde6b93cc.7z" }],
+    },
+    [lib("libass").upstream.url]: { tag_name: "0.17.6", html_url: "https://github.com/libass/libass/releases/tag/0.17.6" },
+    [lib("freetype").upstream.url]: [{ name: "VER-2-15-0" }],
+  };
+  const requests = [];
+  const result = await checkUpstreamMediaVersions({
+    fetchImpl: async (url, init) => {
+      requests.push({ url, headers: init?.headers || {} });
+      if (!(url in responses)) return { ok: false, status: 502, async json() { return {}; } };
+      return { ok: true, status: 200, async json() { return responses[url]; } };
+    },
+    githubToken: "test-token-123",
+    pinned: {
+      ffmpeg: { version: "9.1", sha256: "a".repeat(64) },
+      libmpv: { tag: "20261111", sha256: "b".repeat(64) },
+      macLibraries: pinnedLibs,
+    },
+  });
+
+  // The GitHub token never goes to GitLab hosts.
+  for (const r of requests) {
+    const isGithub = new URL(r.url).hostname === "api.github.com";
+    assert.equal(Boolean(r.headers.Authorization), isGithub, r.url);
+  }
+
+  const byId = Object.fromEntries(result.macLibraries.map((l) => [l.id, l]));
+  assert.equal(byId.libass.outdated, true);
+  assert.equal(byId.libass.latest, "0.17.6");
+  assert.equal(byId.freetype.outdated, false);
+  // dav1d's host failed: reported, not fatal, and not counted as an update.
+  assert.equal(byId.dav1d.latest, null);
+  assert.match(byId.dav1d.error, /HTTP 502/);
+  assert.deepEqual(result.checkErrors, [`dav1d: ${byId.dav1d.error}`]);
+  assert.equal(result.hasUpdates, true);
+
+  assert.match(result.markdown, /\| libass \(macOS player\) \| `0\.17\.5` \| `0\.17\.6` \| Update available \|/);
+  assert.match(result.markdown, /\| FreeType \(macOS player\) \| `2\.15\.0` \| `2\.15\.0` \| Up to date \|/);
+  assert.match(result.markdown, /\| dav1d \(macOS player\) \| `1\.5\.5` \| `unknown` \| Check failed \|/);
+  assert.match(result.markdown, /LIBASS_VERSION.*LIBASS_SHA256.*app\/scripts\/build-mac-libmpv\.sh/);
+  assert.match(result.markdown, /### Upstream checks that failed\n\n- dav1d: HTTP 502/);
+});

@@ -45,6 +45,7 @@ jobs:
             fs.writeFileSync(process.argv[2], data.markdown, "utf8");
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, data.markdown + "\n");
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `has_updates=${data.hasUpdates ? "true" : "false"}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `has_errors=${data.checkErrors?.length ? "true" : "false"}\n`);
           ' "$REPORT_JSON" "$REPORT_MD"
 
       - name: Create or update tracking issue when updates are available
@@ -84,3 +85,10 @@ jobs:
               --label "security" \
               --body-file "$REPORT_MD"
           fi
+
+      # Runs after the issue step so updates found by the other checks are still filed.
+      - name: Fail when an upstream library check failed
+        if: steps.check.outputs.has_errors == 'true'
+        run: |
+          echo "::error::One or more macOS player library upstream checks failed; see the job summary."
+          exit 1

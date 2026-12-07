@@ -161,6 +161,169 @@ export function parsePinnedMpvFromBuildScript(text) {
 }
 
 /**
+ * Libraries built from pinned sources into the macOS player (libmpv) that parse
+ * movie-supplied data. Each one names the shell variables holding its pin, the
+ * build script they live in, and where to look for upstream releases.
+ *
+ * `upstream.kind`:
+ * - `github-release`: GitHub's latest-release endpoint (drafts and prereleases excluded).
+ * - `gitlab-tags`: a GitLab tags list; the highest tag matching `tagPattern` wins,
+ *   so release candidates and other non-release tags are ignored.
+ */
+export const MAC_PLAYER_LIBRARIES = [
+  {
+    id: "dav1d",
+    name: "dav1d",
+    varPrefix: "DAV1D",
+    script: "build-mac-ffmpeg.sh",
+    upstream: {
+      kind: "gitlab-tags",
+      url: "https://code.videolan.org/api/v4/projects/videolan%2Fdav1d/repository/tags?per_page=100",
+      tagPattern: /^(\d+)\.(\d+)\.(\d+)$/,
+      releaseUrl: (version) => `https://code.videolan.org/videolan/dav1d/-/tags/${version}`,
+    },
+  },
+  {
+    id: "libass",
+    name: "libass",
+    varPrefix: "LIBASS",
+    script: "build-mac-libmpv.sh",
+    upstream: {
+      kind: "github-release",
+      url: "https://api.github.com/repos/libass/libass/releases/latest",
+      tagPattern: /^(\d+)\.(\d+)\.(\d+)$/,
+    },
+  },
+  {
+    id: "freetype",
+    name: "FreeType",
+    varPrefix: "FREETYPE",
+    script: "build-mac-libmpv.sh",
+    upstream: {
+      kind: "gitlab-tags",
+      url: "https://gitlab.freedesktop.org/api/v4/projects/freetype%2Ffreetype/repository/tags?per_page=100",
+      tagPattern: /^VER-(\d+)-(\d+)-(\d+)$/,
+      releaseUrl: (version) =>
+        `https://gitlab.freedesktop.org/freetype/freetype/-/tags/VER-${version.replace(/\./g, "-")}`,
+    },
+  },
+  {
+    id: "harfbuzz",
+    name: "HarfBuzz",
+    varPrefix: "HARFBUZZ",
+    script: "build-mac-libmpv.sh",
+    upstream: {
+      kind: "github-release",
+      url: "https://api.github.com/repos/harfbuzz/harfbuzz/releases/latest",
+      tagPattern: /^(\d+)\.(\d+)\.(\d+)$/,
+    },
+  },
+  {
+    id: "fribidi",
+    name: "FriBidi",
+    varPrefix: "FRIBIDI",
+    script: "build-mac-libmpv.sh",
+    upstream: {
+      kind: "github-release",
+      url: "https://api.github.com/repos/fribidi/fribidi/releases/latest",
+      tagPattern: /^v(\d+)\.(\d+)\.(\d+)$/,
+    },
+  },
+  {
+    id: "libunibreak",
+    name: "libunibreak",
+    varPrefix: "LIBUNIBREAK",
+    script: "build-mac-libmpv.sh",
+    upstream: {
+      kind: "github-release",
+      url: "https://api.github.com/repos/adah1972/libunibreak/releases/latest",
+      tagPattern: /^libunibreak_(\d+)_(\d+)(?:_(\d+))?$/,
+    },
+  },
+  {
+    id: "uchardet",
+    name: "uchardet",
+    varPrefix: "UCHARDET",
+    script: "build-mac-libmpv.sh",
+    upstream: {
+      kind: "gitlab-tags",
+      url: "https://gitlab.freedesktop.org/api/v4/projects/uchardet%2Fuchardet/repository/tags?per_page=100",
+      tagPattern: /^v(\d+)\.(\d+)\.(\d+)$/,
+      releaseUrl: (version) => `https://gitlab.freedesktop.org/uchardet/uchardet/-/tags/v${version}`,
+    },
+  },
+];
+
+/**
+ * Extract the pinned version and SHA-256 of each `MAC_PLAYER_LIBRARIES` entry.
+ * `scriptTexts` maps a build script's file name to its contents.
+ */
+export function parsePinnedMacPlayerLibraries(scriptTexts) {
+  return MAC_PLAYER_LIBRARIES.map((lib) => {
+    const text = scriptTexts[lib.script];
+    if (typeof text !== "string") {
+      throw new Error(`Missing ${lib.script} for the ${lib.name} pin`);
+    }
+    const version = readShellVar(text, `${lib.varPrefix}_VERSION`);
+    const sha256 = readShellVar(text, `${lib.varPrefix}_SHA256`);
+    if (!version || !parseFfmpegVersion(version)) {
+      throw new Error(`Could not find a valid ${lib.varPrefix}_VERSION in ${lib.script}`);
+    }
+    if (!sha256 || !/^[0-9a-f]{64}$/i.test(sha256)) {
+      throw new Error(`Could not find a valid 64-hex ${lib.varPrefix}_SHA256 in ${lib.script}`);
+    }
+    return {
+      id: lib.id,
+      name: lib.name,
+      version,
+      sha256: sha256.toLowerCase(),
+      script: lib.script,
+      varPrefix: lib.varPrefix,
+    };
+  });
+}
+
+function versionFromTag(lib, tag) {
+  const match = lib.upstream.tagPattern.exec(String(tag ?? "").trim());
+  if (!match) return null;
+  return [match[1], match[2], match[3] ?? "0"].map(Number).join(".");
+}
+
+/**
+ * Pick the latest stable release of a `MAC_PLAYER_LIBRARIES` entry from its
+ * upstream payload (a GitHub release object or a GitLab tag list).
+ * Returns null when no tag matches the library's release pattern.
+ */
+export function selectLatestLibraryRelease(libOrId, payload) {
+  const lib =
+    typeof libOrId === "string" ? MAC_PLAYER_LIBRARIES.find((l) => l.id === libOrId) : libOrId;
+  if (!lib) throw new Error(`Unknown macOS player library: ${libOrId}`);
+
+  if (lib.upstream.kind === "github-release") {
+    if (!payload || typeof payload !== "object" || !payload.tag_name) {
+      throw new Error(`Invalid ${lib.name} release payload`);
+    }
+    const version = versionFromTag(lib, payload.tag_name);
+    if (!version) return null;
+    return { tag: payload.tag_name, version, url: payload.html_url || null };
+  }
+
+  if (!Array.isArray(payload)) {
+    throw new Error(`Expected a tag list for ${lib.name}`);
+  }
+  let best = null;
+  for (const item of payload) {
+    const tag = typeof item === "string" ? item : item?.name;
+    const version = versionFromTag(lib, tag);
+    if (version && (!best || compareSemver(best.version, version) < 0)) {
+      best = { tag, version };
+    }
+  }
+  if (!best) return null;
+  return { ...best, url: lib.upstream.releaseUrl ? lib.upstream.releaseUrl(best.version) : null };
+}
+
+/**
  * Extract pinned Windows libmpv release tag, asset, download URL, mpv commit,
  * and SHA-256 from `.github/workflows/release.yml`.
  */
@@ -203,6 +366,7 @@ export function readPinnedMediaVersions({
   ffmpegBuildScriptPath,
   releaseWorkflowPath,
   macLibmpvBuildScriptPath,
+  macFfmpegBuildScriptPath,
 } = {}) {
   const ffmpegPath =
     ffmpegBuildScriptPath || path.join(repoRoot, "app", "scripts", "build-windows-ffmpeg.sh");
@@ -213,8 +377,15 @@ export function readPinnedMediaVersions({
   const libmpv = parsePinnedLibmpvFromReleaseWorkflow(fs.readFileSync(workflowPath, "utf8"));
   const mpvPath =
     macLibmpvBuildScriptPath || path.join(repoRoot, "app", "scripts", "build-mac-libmpv.sh");
-  const macMpv = parsePinnedMpvFromBuildScript(fs.readFileSync(mpvPath, "utf8"));
-  return { ffmpeg, libmpv, macMpv };
+  const mpvScriptText = fs.readFileSync(mpvPath, "utf8");
+  const macMpv = parsePinnedMpvFromBuildScript(mpvScriptText);
+  const macFfmpegPath =
+    macFfmpegBuildScriptPath || path.join(repoRoot, "app", "scripts", "build-mac-ffmpeg.sh");
+  const macLibraries = parsePinnedMacPlayerLibraries({
+    "build-mac-libmpv.sh": mpvScriptText,
+    "build-mac-ffmpeg.sh": fs.readFileSync(macFfmpegPath, "utf8"),
+  });
+  return { ffmpeg, libmpv, macMpv, macLibraries };
 }
 
 /**
@@ -477,7 +648,13 @@ function normalizeLatestLibmpv(latestLibmpv) {
 /**
  * Compare pinned FFmpeg and libmpv versions against upstream releases.
  */
-export function compareMediaVersions({ pinned, latestFfmpeg, latestLibmpv, latestMpv }) {
+export function compareMediaVersions({
+  pinned,
+  latestFfmpeg,
+  latestLibmpv,
+  latestMpv,
+  latestLibraries = {},
+}) {
   if (!pinned?.ffmpeg?.version) {
     throw new Error("pinned.ffmpeg.version is required");
   }
@@ -512,9 +689,40 @@ export function compareMediaVersions({ pinned, latestFfmpeg, latestLibmpv, lates
     };
   }
 
+  // Libraries built into the macOS player. `latestLibraries[id]` is
+  // `{ release }` from selectLatestLibraryRelease, or `{ error }` when the upstream
+  // check failed; one unreachable host leaves that row unknown instead of
+  // hiding the other results.
+  const macLibraries = (pinned.macLibraries || []).map((lib) => {
+    const entry = latestLibraries[lib.id] || {};
+    const latest = entry.release?.version ?? null;
+    const cmp = latest ? compareSemver(lib.version, latest) : null;
+    return {
+      id: lib.id,
+      name: lib.name,
+      script: lib.script,
+      varPrefix: lib.varPrefix,
+      current: lib.version,
+      latest,
+      outdated: cmp !== null && cmp < 0,
+      comparison: cmp,
+      latestUrl: entry.release?.url ?? null,
+      error: entry.error ?? null,
+    };
+  });
+  const checkErrors = macLibraries
+    .filter((lib) => lib.error)
+    .map((lib) => `${lib.name}: ${lib.error}`);
+
   return {
-    hasUpdates: ffmpegOutdated || libmpvOutdated || Boolean(macMpv?.outdated),
+    hasUpdates:
+      ffmpegOutdated ||
+      libmpvOutdated ||
+      Boolean(macMpv?.outdated) ||
+      macLibraries.some((lib) => lib.outdated),
     macMpv,
+    macLibraries,
+    checkErrors,
     ffmpeg: {
       current: pinned.ffmpeg.version,
       latest: normalizedFfmpeg?.version ?? null,
@@ -561,6 +769,12 @@ export function formatUpdateReport(comparison, { checkedAt } = {}) {
       `| mpv (macOS player) | \`${comparison.macMpv.current}\` | \`${comparison.macMpv.latest || "unknown"}\` | ${status} |`,
     );
   }
+  for (const lib of comparison.macLibraries || []) {
+    const status = lib.error ? "Check failed" : lib.outdated ? "Update available" : "Up to date";
+    lines.push(
+      `| ${lib.name} (macOS player) | \`${lib.current}\` | \`${lib.latest || "unknown"}\` | ${status} |`,
+    );
+  }
   lines.push("");
 
   if (comparison.hasUpdates) {
@@ -585,9 +799,27 @@ export function formatUpdateReport(comparison, { checkedAt } = {}) {
         `- **mpv ${comparison.macMpv.current} → ${comparison.macMpv.latest}** (macOS Lumex Player): download \`https://github.com/mpv-player/mpv/archive/refs/tags/v${comparison.macMpv.latest}.tar.gz\`, verify its SHA-256, update \`MPV_VERSION\` and \`MPV_SHA256\` in \`app/scripts/build-mac-libmpv.sh\`, and run \`npm run build:mac-libmpv\` and \`npm run test:mac-player\`.`,
       );
     }
+    for (const lib of comparison.macLibraries || []) {
+      if (!lib.outdated) continue;
+      const rebuild =
+        lib.script === "build-mac-ffmpeg.sh"
+          ? "`npm run build:mac-ffmpeg` and `npm run build:mac-libmpv` (both link it)"
+          : "`npm run build:mac-libmpv`";
+      const link = lib.latestUrl ? ` (${lib.latestUrl})` : "";
+      lines.push(
+        `- **${lib.name} ${lib.current} → ${lib.latest}**${link} (macOS Lumex Player): update \`${lib.varPrefix}_VERSION\` and \`${lib.varPrefix}_SHA256\` in \`app/scripts/${lib.script}\` after verifying the new archive's SHA-256, then run ${rebuild} and \`npm run test:mac-player\`.`,
+      );
+    }
     lines.push("");
   } else {
     lines.push("All pinned media binaries are up to date.");
+    lines.push("");
+  }
+
+  if (comparison.checkErrors?.length) {
+    lines.push("### Upstream checks that failed");
+    lines.push("");
+    for (const error of comparison.checkErrors) lines.push(`- ${error}`);
     lines.push("");
   }
 
@@ -642,11 +874,36 @@ export async function checkUpstreamMediaVersions({
   }
   const latestLibmpv = selectLibmpvRelease(libmpvRelease);
   const latestMpv = selectMpvRelease(mpvRelease);
+
+  // The GitHub token goes only to api.github.com, never to GitLab hosts.
+  const plainHeaders = { "User-Agent": headers["User-Agent"] };
+  const latestLibraries = {};
+  await Promise.all(
+    (resolvedPinned.macLibraries || []).map(async (pin) => {
+      const lib = MAC_PLAYER_LIBRARIES.find((l) => l.id === pin.id);
+      if (!lib) {
+        latestLibraries[pin.id] = { error: "no upstream source configured" };
+        return;
+      }
+      const isGithub = new URL(lib.upstream.url).hostname === "api.github.com";
+      try {
+        const payload = await fetchJson(fetchImpl, lib.upstream.url, isGithub ? headers : plainHeaders);
+        const release = selectLatestLibraryRelease(lib, payload);
+        latestLibraries[pin.id] = release
+          ? { release }
+          : { error: "no stable release tag found upstream" };
+      } catch (err) {
+        latestLibraries[pin.id] = { error: err instanceof Error ? err.message : String(err) };
+      }
+    }),
+  );
+
   const comparison = compareMediaVersions({
     pinned: resolvedPinned,
     latestFfmpeg,
     latestLibmpv,
     latestMpv,
+    latestLibraries,
   });
   const checkedAt = new Date().toISOString();
   const markdown = formatUpdateReport(comparison, { checkedAt });
@@ -658,11 +915,14 @@ export async function checkUpstreamMediaVersions({
       ffmpeg: latestFfmpeg,
       libmpv: latestLibmpv,
       macMpv: latestMpv,
+      macLibraries: latestLibraries,
     },
     hasUpdates: comparison.hasUpdates,
+    checkErrors: comparison.checkErrors,
     ffmpeg: comparison.ffmpeg,
     libmpv: comparison.libmpv,
     macMpv: comparison.macMpv,
+    macLibraries: comparison.macLibraries,
     markdown,
   };
 }

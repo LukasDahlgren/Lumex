@@ -8,7 +8,7 @@ Status as of 2026-12-07.
 
 ### 1. Routine media binary updates
 
-`.github/workflows/check-media-binaries.yml` checks upstream FFmpeg, `shinchiro/mpv-winbuild-cmake` and mpv (the macOS player's source pin in `app/scripts/build-mac-libmpv.sh`) weekly and opens a tracking issue. Bump the pins when it does. The FFmpeg pin in `app/scripts/build-windows-ffmpeg.sh` also drives both macOS builds (the `ffmpeg`/`ffprobe` workers and the FFmpeg linked into libmpv). Release notes list only the Windows binaries; the macOS `FFMPEG-PROVENANCE.txt` and `MPV-PROVENANCE.txt` ship inside the app.
+`.github/workflows/check-media-binaries.yml` checks upstream FFmpeg, `shinchiro/mpv-winbuild-cmake`, and the macOS player's source pins (mpv, libass, FreeType, HarfBuzz, FriBidi, libunibreak and uchardet in `app/scripts/build-mac-libmpv.sh`, dav1d in `app/scripts/build-mac-ffmpeg.sh`) weekly and opens a tracking issue. The job fails if a library's upstream can't be reached, so a dead endpoint doesn't pass silently. Bump the pins when it does. The FFmpeg pin in `app/scripts/build-windows-ffmpeg.sh` also drives both macOS builds (the `ffmpeg`/`ffprobe` workers and the FFmpeg linked into libmpv). Release notes list only the Windows binaries; the macOS `FFMPEG-PROVENANCE.txt` and `MPV-PROVENANCE.txt` ship inside the app.
 
 ### 2. Hardware and manual verification
 
@@ -33,7 +33,7 @@ The kernel cap (2× each budget) stops runaway allocation, but the normal limit 
 
 ### 3. Player libraries still from Homebrew
 
-Lumex Player's libmpv, the FFmpeg inside it and everything that parses movie-supplied data are now pinned, built from source and linked into `libmpv.2.dylib` (`app/scripts/build-mac-libmpv.sh`): libass, FreeType, HarfBuzz, FriBidi, libunibreak and uchardet. Still copied from whatever Homebrew has at release time: libplacebo (with shaderc), vulkan-loader, MoltenVK, little-cms2 and zimg. They render and scale decoded frames and do not read the container, subtitles or fonts. Next: pin them too. libplacebo needs shaderc/glslang and the Vulkan headers built from source, and lcms2 has to move with it because libplacebo links it as well; zimg needs autotools. The release cache key includes their Homebrew versions, and `MPV-PROVENANCE.txt` records them. The weekly upstream check (`media-provenance.mjs`) covers mpv but not the new subtitle pins yet.
+Lumex Player's libmpv, the FFmpeg inside it and everything that parses movie-supplied data are now pinned, built from source and linked into `libmpv.2.dylib` (`app/scripts/build-mac-libmpv.sh`): libass, FreeType, HarfBuzz, FriBidi, libunibreak and uchardet. Still copied from whatever Homebrew has at release time: libplacebo (with shaderc), vulkan-loader, MoltenVK, little-cms2 and zimg. They render and scale decoded frames and do not read the container, subtitles or fonts. Next: pin them too. libplacebo needs shaderc/glslang and the Vulkan headers built from source, and lcms2 has to move with it because libplacebo links it as well; zimg needs autotools. The release cache key includes their Homebrew versions, and `MPV-PROVENANCE.txt` records them.
 
 ### 4. Manual verification
 
