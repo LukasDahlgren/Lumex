@@ -29,6 +29,7 @@ Untrusted media parsers and players (`mpv`/`libmpv`, `ffprobe`, and `ffmpeg`) ru
 - **Playback header gate**: Local and cloud playback inspect the file header before playing. Remote checks fetch only the first 4 KiB and cancel the response immediately, with a 15-second timeout.
 - **Hardened `ffprobe`**: Checks the header first, restricts input formats and protocols (`pipe,fd` over `stdin` for remote probes; read-only handle for local probes), caps JSON output at 2 MiB, and kills timed-out probes.
 - **Hardened `mpv` / `libmpv`**: Disables user configs, automatic scripts, `yt-dlp`, external media references, unsafe playlists, and automatic subtitle, audio, or cover-art sidecars. Bundled Lumex controls and embedded tracks remain enabled.
+- **Pinned macOS playback FFmpeg**: Lumex Player on macOS uses libmpv built from pinned mpv and FFmpeg sources, with FFmpeg linked in and limited to the containers, codecs and subtitle formats Lumex plays. Its only network protocol is plain HTTP for the loopback stream (no TLS; the Seatbelt profile pins the port), and Lua, JavaScript, archive, Blu-ray, DVD and libcurl support are left out.
 
 ## Hardened TV Sharing (DLNA)
 

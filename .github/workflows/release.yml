@@ -42,14 +42,34 @@ jobs:
         run: |
           node -e "const expected = 'v' + require('./app/package.json').version; if (process.env.GITHUB_REF_NAME !== expected) { console.error('Tag', process.env.GITHUB_REF_NAME, 'does not match', expected); process.exit(1); }"
 
+      # Lumex Player links a pinned libmpv built from source against a playback-only
+      # FFmpeg (build-mac-libmpv.sh). Homebrew supplies only the non-FFmpeg libraries;
+      # never install Homebrew's mpv or ffmpeg here.
       - name: Install native macOS player dependencies
         if: runner.os == 'macOS'
+        id: mac-player-deps
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
-          brew install mpv
-          echo "MPV_PREFIX=$(brew --prefix)" >> "$GITHUB_ENV"
+          deps="libass libplacebo vulkan-loader vulkan-headers molten-vk uchardet little-cms2 zimg"
+          brew install $deps
+          echo "LUMEX_REQUIRE_PINNED_LIBMPV=1" >> "$GITHUB_ENV"
+          # The cached libmpv links these dylibs by path, so their versions are part of the key.
+          echo "versions=$(brew list --versions $deps | tr ' \n' '-_')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pinned macOS libmpv
+        if: runner.os == 'macOS'
+        id: cache-mac-libmpv
+        uses: actions/cache@v4
+        with:
+          path: app/resources-libmpv-mac
+          key: mac-libmpv-${{ hashFiles('app/scripts/build-mac-libmpv.sh', 'app/scripts/build-mac-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.sh') }}-${{ steps.mac-player-deps.outputs.versions }}
+
+      - name: Build pinned macOS libmpv
+        if: runner.os == 'macOS' && steps.cache-mac-libmpv.outputs.cache-hit != 'true'
+        working-directory: app
+        run: bash scripts/build-mac-libmpv.sh
 
       - name: Cache Electron & electron-builder (Windows)
         if: runner.os == 'Windows'

@@ -27,6 +27,50 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 
 ## Recent verification (2026-12-05 – 2026-12-07)
 
+### macOS player: pinned libmpv with a playback-only FFmpeg (2026-12-07)
+
+- **Change:** `app/scripts/build-mac-libmpv.sh` (`npm run build:mac-libmpv`, about a minute on an M3) builds libmpv 0.42.0 from a SHA-256-pinned source tarball against FFmpeg 9.1 (the pin in `build-windows-ffmpeg.sh`) and dav1d 1.5.5 (the pin in `build-mac-ffmpeg.sh`). FFmpeg is linked statically into `libmpv.2.dylib`, so Lumex Player no longer loads Homebrew's `libav*`/`libsw*`.
+  - **FFmpeg allowlist:**
+    - Protocols: `file`, `pipe`, `fd`, `http` and `tcp`, with no TLS library.
+    - Demuxers: the library's containers plus sidecar `srt`/`ass`/`webvtt`.
+    - Hardware decoding: the VideoToolbox hwaccels.
+    - Subtitle decoders: text, PGS, DVD and DVB.
+    - Filters: deinterlacing (`bwdif`/`yadif`) and rotation.
+    - Encoders: `png` only, for screenshots.
+  - **mpv build options:**
+    - Disabled: Lua, JavaScript, libarchive, libbluray, dvdnav, cdda, libcurl, rubberband, vapoursynth, jpeg and libavdevice.
+    - Still from Homebrew: libass, libplacebo, Vulkan/MoltenVK, uchardet, lcms2 and zimg (roadmap item 3).
+    - mpv's system config dir is `/var/empty/mpv` instead of the build directory.
+  - **Script checks:** the build fails if libmpv:
+    - links anything outside those Homebrew formulas and the system;
+    - loads FFmpeg, dav1d or libcurl dynamically;
+    - lists protocols other than these five;
+    - lacks VideoToolbox;
+    - requires a macOS newer than 13.0.
+  - **Bundling (`build-mac-player.mjs`):** uses `app/resources-libmpv-mac/` when it exists. Otherwise it warns and falls back to Homebrew's mpv; the release sets `LUMEX_REQUIRE_PINNED_LIBMPV=1`, which turns the fallback into an error. With the pinned build, bundling fails if any `libav*`/`libsw*` ends up in `Frameworks/`, and it copies `MPV-PROVENANCE.txt` into the player's `Resources`. `verify-native-player.cjs` refuses to package a player without that file or with FFmpeg dylibs. The bundle dropped from 51 to 20 libraries.
+  - **`main.m`:** `load-scripts`, `ytdl` and `osc` do not exist without Lua, so `disableScriptOption` accepts `MPV_ERROR_OPTION_NOT_FOUND` for those three only.
+  - **Disc images:** without libbluray and dvdnav, `.iso` files cannot play as discs. Over the loopback HTTP stream they never could.
+  - **Release workflow:** `release.yml` installs only the needed Homebrew formulas (no `mpv`, no `ffmpeg`). It caches `resources-libmpv-mac` keyed on the three build scripts and the Homebrew dependency versions.
+  - **Update check:** `media-provenance.mjs` and the weekly check now report new mpv releases.
+- **macOS (M3, `macOS 27.3`):**
+  - **Headless libmpv probe** (`vo=null`, `hwdec=videotoolbox-copy`) on generated fixtures:
+    - Played: H.264/AAC MP4, HEVC 10-bit/E-AC-3 MKV, AV1/Opus and VP9/Vorbis WebM, ProRes/PCM MOV (all through VideoToolbox), H.264/TrueHD MKV, H.264/DTS M2TS, interlaced MPEG-2/AC-3 TS (`deinterlace-active` yes), WMV2/WMA, MPEG-4/MP3 AVI and FLV1.
+    - Subtitles: `mov_text` decoded, and so did a CP1252 sidecar `.srt` loaded over loopback HTTP alongside an HTTP-streamed MKV (`Hej världen`, so uchardet works). `https://` failed with "No protocol handler found".
+    - Same as Homebrew's libmpv: an MPEG-PS with MP2 audio gave "Header missing" errors, and interlaced H.264 fell back to software decoding.
+    - PGS, DVD and DVB decoders are present (looked up by name), but there was no PGS fixture to play.
+  - **Option audit:** 32 option, property and command names exist in Homebrew's libmpv and not in the pinned one: Lua/JavaScript script options, `bluray-*`, `curl-*` and `rar-list-all-volumes`. Of every string literal in `main.m` and `native-mac-player.ts`, only `load-scripts`, `ytdl` and `osc` are among them.
+  - **Native integration test:** `tests/native-mac-integration.cjs` fails at `resume position was lost` with both the pinned and the Homebrew libmpv (as in the entry below). A copy without that one assertion passed: separate PID, fullscreen, pixels, pause, seek, restore, HTTP loopback reuse, stale IDs, progress and recovery.
+    - It passed again with a 40-second 10-bit HEVC PQ/BT.2020 + E-AC-3 MKV and a default ASS track selected.
+    - The headless probe decoded that file through VideoToolbox, with the ASS text present.
+    - `log show` listed no Seatbelt denials for Lumex Player during the run.
+  - **Suites:**
+    - `LUMEX_TEST_VIDEOTOOLBOX=1 LUMEX_REQUIRE_NATIVE_REMUX=1 LUMEX_REQUIRE_NATIVE_DEEP_CLEAN=1 npm run test:safety`: 105 passed, 8 skipped, and the known `External mpv keeps loopback stream tokens out of process argv` failure.
+    - `npm run test:player` (59 passed, 2 skipped), `npm run test:stream` (29/29), `tests/media-provenance.cjs` and `npm run typecheck` passed.
+- **Windows:** not affected. `libmpv-2.dll` still comes from `shinchiro/mpv-winbuild-cmake` (Windows roadmap item 1).
+- **Still to check on macOS:**
+  - The first CI release build: build time against the 45-minute limit, and the DMG's `Lumex Player.app/Contents/Frameworks` holding no `libav*`.
+  - The packaged-playback checks in security roadmap item 4 ("Pinned libmpv in a packaged build").
+
 ### macOS Seatbelt: no Homebrew, `/usr/local` or network preferences (2026-12-07)
 
 - **Change:** `app/src/main/sandbox.ts` replaces `(subpath "/usr")` in the player and FFmpeg profiles (both `file-read*` and the FFmpeg `metadataRule`) with `(require-all (subpath "/usr") (require-not (subpath "/usr/local")))`. The player drops `/opt/homebrew`, `/usr/local` and `(subpath "/Library/Preferences")`; it keeps three literals in `/Library/Preferences`. A Homebrew `mpv` or FFmpeg (source builds only) still gets its own prefix. This supersedes the `/usr/local` note in the bundled FFmpeg entry below.

@@ -335,3 +335,50 @@ test("readPinnedMediaVersions extracts pinned FFmpeg and libmpv from repository 
     "c7d4ff6a67dd33659f71d81efa56335fea2213c7522fd67235f3abf0d9ea1dbd",
   );
 });
+
+test("macOS mpv source pin is read from build-mac-libmpv.sh and checked upstream", async () => {
+  const {
+    checkUpstreamMediaVersions,
+    readPinnedMediaVersions,
+    selectMpvRelease,
+    FFMPEG_TAGS_URL,
+    LIBMPV_LATEST_RELEASE_URL,
+    MPV_LATEST_RELEASE_URL,
+  } = await import("../scripts/media-provenance.mjs");
+
+  const pinned = readPinnedMediaVersions();
+  assert.match(pinned.macMpv.version, /^\d+\.\d+\.\d+$/);
+  assert.match(pinned.macMpv.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(
+    pinned.macMpv.url,
+    `https://github.com/mpv-player/mpv/archive/refs/tags/v${pinned.macMpv.version}.tar.gz`,
+  );
+
+  assert.equal(selectMpvRelease(null), null);
+  assert.equal(selectMpvRelease({ tag_name: "v0.43.0-rc1" }), null);
+  assert.equal(selectMpvRelease({ tag_name: "v0.43.0" }).version, "0.43.0");
+
+  const responses = {
+    [FFMPEG_TAGS_URL]: [{ name: "n9.1" }],
+    [LIBMPV_LATEST_RELEASE_URL]: {
+      tag_name: "20261111",
+      assets: [{ name: "mpv-dev-x86_64-20261111-git-bcde6b93cc.7z" }],
+    },
+    [MPV_LATEST_RELEASE_URL]: { tag_name: "v0.43.0", html_url: "https://github.com/mpv-player/mpv/releases/tag/v0.43.0" },
+  };
+  const result = await checkUpstreamMediaVersions({
+    fetchImpl: async (url) => ({ ok: true, status: 200, async json() { return responses[url]; } }),
+    githubToken: "",
+    pinned: {
+      ffmpeg: { version: "9.1", sha256: "a".repeat(64) },
+      libmpv: { tag: "20261111", sha256: "b".repeat(64) },
+      macMpv: { version: "0.42.0", sha256: "c".repeat(64) },
+    },
+  });
+  assert.equal(result.hasUpdates, true);
+  assert.equal(result.ffmpeg.outdated, false);
+  assert.equal(result.libmpv.outdated, false);
+  assert.equal(result.macMpv.outdated, true);
+  assert.match(result.markdown, /\| mpv \(macOS player\) \| `0\.42\.0` \| `0\.43\.0` \| Update available \|/);
+  assert.match(result.markdown, /MPV_VERSION/);
+});

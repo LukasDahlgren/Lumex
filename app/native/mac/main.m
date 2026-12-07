@@ -57,6 +57,13 @@ static void check(int result, const char *operation) {
     }
 }
 
+// Lua-only options (scripts, ytdl, OSC). The pinned libmpv is built without Lua or
+// JavaScript, so these options do not exist there and the feature is already gone.
+static void disableScriptOption(mpv_handle *mpv, const char *option, const char *operation) {
+    int result = mpv_set_option_string(mpv, option, "no");
+    if (result != MPV_ERROR_OPTION_NOT_FOUND) check(result, operation);
+}
+
 // A stable windowed size, fitted to the usable area of the current display.
 static NSRect windowedPlaybackFrame(NSScreen *screen) {
     NSRect available = screen.visibleFrame;
@@ -2028,7 +2035,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     if (!self.mpv) { fprintf(stderr, "Could not create libmpv\n"); exit(1); }
     check(mpv_set_option_string(self.mpv, "config", "no"), "disable user config");
     // Untrusted movies must not load scripts, sidecars, playlists or external references.
-    for (NSString *option in @[@"load-scripts", @"ytdl", @"access-references", @"load-unsafe-playlists", @"sub-auto", @"audio-file-auto", @"cover-art-auto"]) {
+    disableScriptOption(self.mpv, "load-scripts", "restrict media loading");
+    disableScriptOption(self.mpv, "ytdl", "restrict media loading");
+    for (NSString *option in @[@"access-references", @"load-unsafe-playlists", @"sub-auto", @"audio-file-auto", @"cover-art-auto"]) {
         check(mpv_set_option_string(self.mpv, option.UTF8String, "no"), "restrict media loading");
     }
     check(mpv_set_option_string(self.mpv, "vo", "gpu-next"), "select gpu-next VO");
@@ -2094,7 +2103,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         NSString *fonts = [resources stringByAppendingPathComponent:@"fonts"];
         check(mpv_set_option_string(self.mpv, "sub-fonts-dir", fonts.UTF8String), "bundled subtitle fonts");
     }
-    check(mpv_set_option_string(self.mpv, "osc", "no"), "disable native OSC");
+    disableScriptOption(self.mpv, "osc", "disable native OSC");
     check(mpv_set_option_string(self.mpv, "osd-bar", "no"), "disable native bars");
     check(mpv_set_option_string(self.mpv, "video-osd", "yes"), "enable video OSD");
     check(mpv_set_option_string(self.mpv, "input-default-bindings", "yes"), "keyboard bindings");

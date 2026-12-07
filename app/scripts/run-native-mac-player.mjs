@@ -3,6 +3,7 @@ import path from 'node:path';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { resolveLibmpvPrefix } from './build-mac-player.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (process.platform !== 'darwin') throw new Error('This integration test requires macOS.');
 const env = { ...process.env };
@@ -12,7 +13,7 @@ if (!existsSync(path.join(root, 'fixtures/development-60s.mp4')))
   execFileSync('npm', ['run', 'fixture:video'], { cwd: root, stdio: 'inherit' });
 const hudTest = mkdtempSync(path.join(os.tmpdir(), 'lumex-hud-test-'));
 try {
-  const prefix = process.env.MPV_PREFIX || (existsSync('/opt/homebrew/include/mpv/client.h') ? '/opt/homebrew' : '/usr/local');
+  const { prefix } = resolveLibmpvPrefix();
   const bufferTest = path.join(hudTest, 'buffer-test');
   execFileSync('xcrun', ['clang', '-Wall', '-Wextra', '-Werror', path.join(root, 'tests/startup-buffer.c'), '-o', bufferTest], { stdio: 'inherit' });
   execFileSync(bufferTest, [], { stdio: 'inherit' });

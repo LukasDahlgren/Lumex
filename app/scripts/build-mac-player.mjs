@@ -16,10 +16,37 @@ export function buildMacSandboxLauncher() {
   execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', launcherPath], { stdio: 'pipe' });
 }
 
+const pinnedLibmpvPrefix = path.join(appRoot, 'resources-libmpv-mac');
+const homebrewPrefix = existsSync('/opt/homebrew/lib') ? '/opt/homebrew' : '/usr/local';
+// FFmpeg libraries the pinned libmpv links statically; none may be bundled beside it.
+const ffmpegLibrary = /^lib(av(codec|format|filter|util|device)|sw(scale|resample)|postproc)\./;
+
+/**
+ * The libmpv prefix to build Lumex Player against: MPV_PREFIX, else the pinned
+ * build from build-mac-libmpv.sh, else (source builds only) Homebrew's mpv.
+ */
+export function resolveLibmpvPrefix() {
+  const requirePinned = process.env.LUMEX_REQUIRE_PINNED_LIBMPV === '1';
+  let choice;
+  if (process.env.MPV_PREFIX) {
+    const prefix = path.resolve(process.env.MPV_PREFIX);
+    choice = { prefix, pinned: prefix === pinnedLibmpvPrefix };
+  } else if (existsSync(path.join(pinnedLibmpvPrefix, 'lib/libmpv.2.dylib'))) {
+    choice = { prefix: pinnedLibmpvPrefix, pinned: true };
+  } else {
+    choice = { prefix: homebrewPrefix, pinned: false };
+  }
+  if (!choice.pinned) {
+    if (requirePinned) throw new Error('Pinned libmpv is missing; run npm run build:mac-libmpv.');
+    console.warn(`[native-player] Using libmpv from ${choice.prefix} with its unpinned FFmpeg; run npm run build:mac-libmpv for the pinned build.`);
+  }
+  return choice;
+}
+
 export function buildMacPlayer() {
   if (process.platform !== 'darwin') return;
-  const prefix = process.env.MPV_PREFIX || (existsSync('/opt/homebrew/include/mpv/client.h') ? '/opt/homebrew' : '/usr/local');
-  if (!existsSync(path.join(prefix, 'lib/libmpv.dylib'))) throw new Error('libmpv is missing; set MPV_PREFIX to its installation prefix.');
+  const { prefix, pinned } = resolveLibmpvPrefix();
+  if (!existsSync(path.join(prefix, 'lib/libmpv.dylib'))) throw new Error('libmpv is missing; run npm run build:mac-libmpv or set MPV_PREFIX.');
   // Remove the retired Lua adapter left by earlier source builds.
   rmSync(path.join(appRoot, 'assets/host-controls.lua'), { force: true });
   const output = path.join(appRoot, 'assets/mac-native');
@@ -73,7 +100,7 @@ export function buildMacPlayer() {
     const name = path.basename(dependency);
     const rpaths = [...run('/usr/bin/otool', ['-l', origin]).matchAll(/cmd LC_RPATH[\s\S]*?path (.+?) \(offset/g)]
       .map(match => match[1].replace('@loader_path', path.dirname(origin)));
-    const resolved = [...rpaths, path.dirname(origin), path.join(prefix, 'lib')]
+    const resolved = [...rpaths, path.dirname(origin), path.join(prefix, 'lib'), path.join(homebrewPrefix, 'lib')]
       .map(directory => path.join(directory, name)).find(existsSync);
     if (!resolved) throw new Error(`Unresolved native dependency: ${dependency} in ${origin}`);
     return resolved;
@@ -84,8 +111,8 @@ export function buildMacPlayer() {
     bundle(dependency);
     run('/usr/bin/install_name_tool', ['-change', dependency, `@executable_path/../Frameworks/${path.basename(dependency)}`, binary]);
   }
-  const moltenVk = path.join(prefix, 'lib/libMoltenVK.dylib');
-  if (!existsSync(moltenVk)) throw new Error('libMoltenVK.dylib is missing; install molten-vk or set MPV_PREFIX.');
+  const moltenVk = [prefix, homebrewPrefix].map(root => path.join(root, 'lib/libMoltenVK.dylib')).find(existsSync);
+  if (!moltenVk) throw new Error('libMoltenVK.dylib is missing; brew install molten-vk.');
   bundle(moltenVk);
   writeFileSync(path.join(contents, 'Resources', 'MoltenVK_icd.json'), JSON.stringify({
     file_format_version: '1.0.0',
@@ -95,11 +122,19 @@ export function buildMacPlayer() {
       is_portability_driver: true,
     },
   }, null, 2) + '\n');
+  if (pinned) {
+    // The pinned libmpv carries its own playback-only FFmpeg; a bundled libav*
+    // would mean some dependency pulled in Homebrew's full, unpinned build.
+    const strays = [...seen.keys()].filter(name => ffmpegLibrary.test(name));
+    if (strays.length) throw new Error(`Lumex Player must not bundle FFmpeg libraries: ${strays.join(', ')}`);
+    cpSync(path.join(prefix, 'MPV-PROVENANCE.txt'), path.join(contents, 'Resources', 'MPV-PROVENANCE.txt'));
+  }
   // Ship the launcher inside this bundle so it is sealed by the same signature.
   buildMacSandboxLauncher();
   run('/usr/bin/codesign', ['--force', '--sign', '-', playerApp]);
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', playerApp]);
-  console.log(`[native-player] Built ${process.arch} Lumex Player with ${seen.size} bundled libraries.`);
+  console.log(`[native-player] Built ${process.arch} Lumex Player with ${seen.size} bundled libraries`
+    + ` (${pinned ? 'pinned libmpv' : `libmpv from ${prefix}`}).`);
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv.includes('--launcher-only')) buildMacSandboxLauncher();

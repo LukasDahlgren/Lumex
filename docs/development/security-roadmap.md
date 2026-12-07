@@ -8,7 +8,7 @@ Status as of 2026-12-07.
 
 ### 1. Routine media binary updates
 
-`.github/workflows/check-media-binaries.yml` checks upstream FFmpeg and `shinchiro/mpv-winbuild-cmake` weekly and opens a tracking issue. Bump the pins when it does. The FFmpeg pin in `app/scripts/build-windows-ffmpeg.sh` also drives the macOS build. Release notes list only the Windows binaries; the macOS `FFMPEG-PROVENANCE.txt` ships inside the app.
+`.github/workflows/check-media-binaries.yml` checks upstream FFmpeg, `shinchiro/mpv-winbuild-cmake` and mpv (the macOS player's source pin in `app/scripts/build-mac-libmpv.sh`) weekly and opens a tracking issue. Bump the pins when it does. The FFmpeg pin in `app/scripts/build-windows-ffmpeg.sh` also drives both macOS builds (the `ffmpeg`/`ffprobe` workers and the FFmpeg linked into libmpv). Release notes list only the Windows binaries; the macOS `FFMPEG-PROVENANCE.txt` and `MPV-PROVENANCE.txt` ship inside the app.
 
 ### 2. Hardware and manual verification
 
@@ -30,13 +30,14 @@ Seatbelt profiles are built in `app/src/main/sandbox.ts`. Every worker starts th
 
 The kernel cap (2× each budget) stops runaway allocation, but the normal limit is still a `ps` poll every 500 ms (about 1 ms per call). A persistent `proc_pid_rusage` helper (about 10 µs per sample) would allow a 50–100 ms interval against `max(phys_footprint, rss)`; `phys_footprint` also counts compressed and IOSurface memory that `ps -o rss=` misses. Also confirm the 8 GiB player cap on a real 4K HDR remux playing from Drive.
 
-### 3. Playback still uses Homebrew's FFmpeg
+### 3. Player libraries still from Homebrew
 
-The `ffmpeg`/`ffprobe` workers use the bundled minimal build (`app/scripts/build-mac-ffmpeg.sh`), but Lumex Player's libmpv and its dylibs are copied from Homebrew (`brew install mpv` in the release workflow). Playback parses the movie with Homebrew's full, unpinned libavcodec and libavformat, which is the largest parser surface. Building libmpv against a pinned minimal FFmpeg needs a decision.
+Lumex Player's libmpv and the FFmpeg inside it are now pinned and built from source (`app/scripts/build-mac-libmpv.sh`), but its other libraries are still copied from whatever Homebrew has at release time: libass (with FreeType, HarfBuzz and FriBidi), libplacebo, vulkan-loader, MoltenVK, uchardet, little-cms2 and zimg. libass, FreeType and HarfBuzz parse movie-supplied data (ASS subtitles and embedded fonts); uchardet reads subtitle text. Next: build libass and its font stack from pinned sources the same way, then the rest. The release cache key already includes their Homebrew versions, and `MPV-PROVENANCE.txt` records them.
 
 ### 4. Manual verification
 
 - **TCC from a packaged app:** the test runs from the terminal, so the responsible process is the terminal host. With Lumex granted Downloads access, confirm a worker cannot read another file there.
 - **Deep Clean queue:** upload the fixture with Deep clean, confirm Cleaned then Deep Cleaned, VideoToolbox in the job log, RSS and CPU within budget, and Cmd+Q mid-run returning the entry to Queued.
 - **Packaged build without Homebrew FFmpeg:** install the CI DMG, Deep Clean the fixture and cast a movie over DLNA.
+- **Pinned libmpv in a packaged build:** from the CI DMG, play a 4K HDR HEVC remux and an AV1 file from Drive (the Info panel's Hardware decoder should read `videotoolbox`), a Blu-ray remux with PGS subtitles, and an interlaced DVD or TV recording (press `d` to deinterlace). The libmpv FFmpeg allowlist was checked with generated fixtures only; a movie that worked before but now fails with "decoder not found" or "Protocol not found" means the allowlist in `build-mac-libmpv.sh` needs that component.
 - **Player reads with Homebrew installed:** the player no longer reads Homebrew, `/usr/local` or most of `/Library/Preferences` (verified from source, see [platform verification](platform-verification.md)). From a packaged DMG, play a movie with subtitles, switch audio devices, and confirm the sandbox log shows no player denials in those folders.

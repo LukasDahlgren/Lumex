@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 export const FFMPEG_TAGS_URL = "https://api.github.com/repos/FFmpeg/FFmpeg/tags?per_page=100";
 export const LIBMPV_LATEST_RELEASE_URL =
   "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest";
+export const MPV_LATEST_RELEASE_URL = "https://api.github.com/repos/mpv-player/mpv/releases/latest";
 
 const FFMPEG_STATIC_LIBS = ["libx264", "libx265", "libdav1d", "zlib", "ffnvcodec"];
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -140,6 +141,26 @@ export function parsePinnedFfmpegFromBuildScript(text) {
 }
 
 /**
+ * Extract the pinned mpv source release (macOS Lumex Player) from
+ * `app/scripts/build-mac-libmpv.sh`.
+ */
+export function parsePinnedMpvFromBuildScript(text) {
+  const version = readShellVar(text, "MPV_VERSION");
+  const sha256 = readShellVar(text, "MPV_SHA256");
+  if (!version || !parseFfmpegVersion(version)) {
+    throw new Error("Could not find a valid MPV_VERSION in build-mac-libmpv.sh");
+  }
+  if (!sha256 || !/^[0-9a-f]{64}$/i.test(sha256)) {
+    throw new Error("Could not find a valid 64-hex MPV_SHA256 in build-mac-libmpv.sh");
+  }
+  return {
+    version,
+    url: `https://github.com/mpv-player/mpv/archive/refs/tags/v${version}.tar.gz`,
+    sha256: sha256.toLowerCase(),
+  };
+}
+
+/**
  * Extract pinned Windows libmpv release tag, asset, download URL, mpv commit,
  * and SHA-256 from `.github/workflows/release.yml`.
  */
@@ -181,6 +202,7 @@ export function readPinnedMediaVersions({
   repoRoot = DEFAULT_REPO_ROOT,
   ffmpegBuildScriptPath,
   releaseWorkflowPath,
+  macLibmpvBuildScriptPath,
 } = {}) {
   const ffmpegPath =
     ffmpegBuildScriptPath || path.join(repoRoot, "app", "scripts", "build-windows-ffmpeg.sh");
@@ -189,7 +211,10 @@ export function readPinnedMediaVersions({
 
   const ffmpeg = parsePinnedFfmpegFromBuildScript(fs.readFileSync(ffmpegPath, "utf8"));
   const libmpv = parsePinnedLibmpvFromReleaseWorkflow(fs.readFileSync(workflowPath, "utf8"));
-  return { ffmpeg, libmpv };
+  const mpvPath =
+    macLibmpvBuildScriptPath || path.join(repoRoot, "app", "scripts", "build-mac-libmpv.sh");
+  const macMpv = parsePinnedMpvFromBuildScript(fs.readFileSync(mpvPath, "utf8"));
+  return { ffmpeg, libmpv, macMpv };
 }
 
 /**
@@ -369,6 +394,25 @@ export function selectLibmpvRelease(releaseData) {
   };
 }
 
+/**
+ * Parse a stable `vX.Y.Z` release from the mpv-player/mpv latest-release payload.
+ * Returns null when there is no payload or the tag is not a stable release.
+ */
+export function selectMpvRelease(releaseData) {
+  if (!releaseData) return null;
+  if (typeof releaseData !== "object" || !releaseData.tag_name) {
+    throw new Error("Invalid mpv-player/mpv release payload");
+  }
+  const tag = String(releaseData.tag_name).trim();
+  const match = /^v(\d+\.\d+(?:\.\d+)?)$/.exec(tag);
+  if (!match) return null;
+  return {
+    tag,
+    version: match[1],
+    url: releaseData.html_url || `https://github.com/mpv-player/mpv/releases/tag/${tag}`,
+  };
+}
+
 function normalizeLatestFfmpeg(latestFfmpeg) {
   if (Array.isArray(latestFfmpeg)) {
     return selectLatestFfmpegTag(latestFfmpeg);
@@ -433,7 +477,7 @@ function normalizeLatestLibmpv(latestLibmpv) {
 /**
  * Compare pinned FFmpeg and libmpv versions against upstream releases.
  */
-export function compareMediaVersions({ pinned, latestFfmpeg, latestLibmpv }) {
+export function compareMediaVersions({ pinned, latestFfmpeg, latestLibmpv, latestMpv }) {
   if (!pinned?.ffmpeg?.version) {
     throw new Error("pinned.ffmpeg.version is required");
   }
@@ -454,8 +498,23 @@ export function compareMediaVersions({ pinned, latestFfmpeg, latestLibmpv }) {
   const ffmpegOutdated = ffmpegCmp !== null && ffmpegCmp < 0;
   const libmpvOutdated = libmpvCmp !== null && libmpvCmp < 0;
 
+  // The macOS player's mpv source pin (optional so callers can check Windows only).
+  let macMpv = null;
+  if (pinned.macMpv?.version) {
+    const latestVersion = latestMpv?.version ?? null;
+    const cmp = latestVersion ? compareSemver(pinned.macMpv.version, latestVersion) : null;
+    macMpv = {
+      current: pinned.macMpv.version,
+      latest: latestVersion,
+      outdated: cmp !== null && cmp < 0,
+      comparison: cmp,
+      latestUrl: latestMpv?.url ?? null,
+    };
+  }
+
   return {
-    hasUpdates: ffmpegOutdated || libmpvOutdated,
+    hasUpdates: ffmpegOutdated || libmpvOutdated || Boolean(macMpv?.outdated),
+    macMpv,
     ffmpeg: {
       current: pinned.ffmpeg.version,
       latest: normalizedFfmpeg?.version ?? null,
@@ -489,14 +548,20 @@ export function formatUpdateReport(comparison, { checkedAt } = {}) {
   const libmpvStatus = comparison.libmpv.outdated ? "Update available" : "Up to date";
 
   const lines = [
-    "## Windows media binary update check",
+    "## Media binary update check",
     "",
     "| Component | Pinned | Latest upstream | Status |",
     "| --- | --- | --- | --- |",
     `| FFmpeg | \`${comparison.ffmpeg.current}\` | \`${comparison.ffmpeg.latest || "unknown"}\` | ${ffmpegStatus} |`,
     `| libmpv (\`shinchiro/mpv-winbuild-cmake\`) | \`${comparison.libmpv.current}\` | \`${comparison.libmpv.latest || "unknown"}\` | ${libmpvStatus} |`,
-    "",
   ];
+  if (comparison.macMpv) {
+    const status = comparison.macMpv.outdated ? "Update available" : "Up to date";
+    lines.push(
+      `| mpv (macOS player) | \`${comparison.macMpv.current}\` | \`${comparison.macMpv.latest || "unknown"}\` | ${status} |`,
+    );
+  }
+  lines.push("");
 
   if (comparison.hasUpdates) {
     lines.push("### Action items");
@@ -515,9 +580,14 @@ export function formatUpdateReport(comparison, { checkedAt } = {}) {
         `- **libmpv ${comparison.libmpv.current} → ${comparison.libmpv.latest}**${assetNote}: download ${linkNote ? `\`${linkNote}\`` : "the latest archive"}, verify its SHA-256, and update \`.github/workflows/release.yml\` (and local \`app/resources-libmpv/PROVENANCE.txt\`).`,
       );
     }
+    if (comparison.macMpv?.outdated) {
+      lines.push(
+        `- **mpv ${comparison.macMpv.current} → ${comparison.macMpv.latest}** (macOS Lumex Player): download \`https://github.com/mpv-player/mpv/archive/refs/tags/v${comparison.macMpv.latest}.tar.gz\`, verify its SHA-256, update \`MPV_VERSION\` and \`MPV_SHA256\` in \`app/scripts/build-mac-libmpv.sh\`, and run \`npm run build:mac-libmpv\` and \`npm run test:mac-player\`.`,
+      );
+    }
     lines.push("");
   } else {
-    lines.push("All pinned Windows media binaries are up to date.");
+    lines.push("All pinned media binaries are up to date.");
     lines.push("");
   }
 
@@ -560,9 +630,10 @@ export async function checkUpstreamMediaVersions({
     headers.Authorization = `Bearer ${githubToken}`;
   }
 
-  const [ffmpegTags, libmpvRelease] = await Promise.all([
+  const [ffmpegTags, libmpvRelease, mpvRelease] = await Promise.all([
     fetchJson(fetchImpl, FFMPEG_TAGS_URL, headers),
     fetchJson(fetchImpl, LIBMPV_LATEST_RELEASE_URL, headers),
+    resolvedPinned.macMpv ? fetchJson(fetchImpl, MPV_LATEST_RELEASE_URL, headers) : null,
   ]);
 
   const latestFfmpeg = selectLatestFfmpegTag(ffmpegTags);
@@ -570,10 +641,12 @@ export async function checkUpstreamMediaVersions({
     throw new Error("Could not determine latest stable FFmpeg release from upstream tags");
   }
   const latestLibmpv = selectLibmpvRelease(libmpvRelease);
+  const latestMpv = selectMpvRelease(mpvRelease);
   const comparison = compareMediaVersions({
     pinned: resolvedPinned,
     latestFfmpeg,
     latestLibmpv,
+    latestMpv,
   });
   const checkedAt = new Date().toISOString();
   const markdown = formatUpdateReport(comparison, { checkedAt });
@@ -584,10 +657,12 @@ export async function checkUpstreamMediaVersions({
     latest: {
       ffmpeg: latestFfmpeg,
       libmpv: latestLibmpv,
+      macMpv: latestMpv,
     },
     hasUpdates: comparison.hasUpdates,
     ffmpeg: comparison.ffmpeg,
     libmpv: comparison.libmpv,
+    macMpv: comparison.macMpv,
     markdown,
   };
 }

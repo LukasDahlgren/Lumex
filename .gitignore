@@ -51,6 +51,7 @@ app/dist/
 app/release/
 app/assets/
 app/resources-bin/
+app/resources-libmpv-mac/
 /app/fixtures/inspector-smoke.log
 /macos/libmpv-prototype/build/
 
