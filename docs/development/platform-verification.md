@@ -63,6 +63,9 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
     - It passed again with a 40-second 10-bit HEVC PQ/BT.2020 + E-AC-3 MKV and a default ASS track selected.
     - The headless probe decoded that file through VideoToolbox, with the ASS text present.
     - `log show` listed no Seatbelt denials for Lumex Player during the run.
+  - **Real Drive movie (source build, not a packaged DMG):** a 4K Dolby Vision Profile 7 HEVC remux (59.8 Mbps, BT.2020/PQ, MaxCLL 787 nits, AC-3 5.1) streamed from Drive and played correctly.
+    - The Info panel showed `videotoolbox` as the hardware decoder, PQ/BT.2020 output and 0 decoder drops.
+    - It also showed 42 dropped frames and A/V sync of 0.000 s on a 100 Hz display.
   - **Suites:**
     - `LUMEX_TEST_VIDEOTOOLBOX=1 LUMEX_REQUIRE_NATIVE_REMUX=1 LUMEX_REQUIRE_NATIVE_DEEP_CLEAN=1 npm run test:safety`: 105 passed, 8 skipped, and the known `External mpv keeps loopback stream tokens out of process argv` failure.
     - `npm run test:player` (59 passed, 2 skipped), `npm run test:stream` (29/29), `tests/media-provenance.cjs` and `npm run typecheck` passed.
