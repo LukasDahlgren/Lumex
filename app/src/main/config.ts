@@ -444,9 +444,10 @@ function findFfmpegTool(tool: "ffprobe" | "ffmpeg"): string | null {
   const exeName = isWin ? `${tool}.exe` : tool;
   const resBinDir = getResourcesBinDir();
 
-  // Packaged Windows builds use only the pinned, minimal bundled FFmpeg binaries
-  // and ignore PATH, data-folder, and LUMEX_FFMPEG_BIN/LUMEX_FFPROBE_BIN overrides.
-  if (isWin && getElectronApp()?.isPackaged === true) {
+  // Packaged Windows and macOS builds use only the pinned, minimal bundled FFmpeg
+  // binaries (build-windows-ffmpeg.sh, build-mac-ffmpeg.sh) and ignore PATH,
+  // Homebrew, data-folder, and LUMEX_FFMPEG_BIN/LUMEX_FFPROBE_BIN overrides.
+  if ((isWin || process.platform === "darwin") && getElectronApp()?.isPackaged === true) {
     if (!resBinDir) return null;
     const bundled = path.join(resBinDir, exeName);
     return isExecutableFile(bundled) ? bundled : null;
@@ -461,7 +462,7 @@ function findFfmpegTool(tool: "ffprobe" | "ffmpeg"): string | null {
   const devResBinDir = path.resolve(__dirname, "..", "..", "resources-bin");
 
   const priorityCandidates: string[] = [];
-  if (isWin) priorityCandidates.push(path.join(devResBinDir, exeName));
+  if (isWin || process.platform === "darwin") priorityCandidates.push(path.join(devResBinDir, exeName));
   if (resBinDir) priorityCandidates.push(path.join(resBinDir, exeName));
   priorityCandidates.push(path.join(REPO_ROOT, exeName));
   priorityCandidates.push(path.join(getDataDir(), exeName));

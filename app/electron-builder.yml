@@ -59,6 +59,14 @@ mac:
   extraFiles:
     - from: assets/mac-native/Lumex Player.app
       to: Helpers/Lumex Player.app
+  # Pinned minimal FFmpeg from scripts/build-mac-ffmpeg.sh; packaged builds use nothing else.
+  extraResources:
+    - from: resources-bin
+      to: bin
+      filter:
+        - ffmpeg
+        - ffprobe
+        - FFMPEG-PROVENANCE.txt
   target:
     - target: dmg
       arch:

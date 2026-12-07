@@ -634,7 +634,10 @@ test("macOS remux worker enforces native file-size and CPU-time limits", {
     const output = path.join(dir, kind);
     const fd = fs.openSync(output, "wx", 0o600);
     const limit = kind === "file" ? 64 * 1024 : 64 * 1024 * 1024;
-    const args = ["-nostdin", "-nostats", "-v", "info", "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=30",
+    // Endless raw frames from /dev/urandom (readable in the profile): no lavfi, which
+    // the bundled minimal FFmpeg leaves out.
+    const args = ["-nostdin", "-nostats", "-v", "info", "-f", "rawvideo", "-video_size", "128x72",
+      "-pixel_format", "yuv420p", "-framerate", "30", "-i", "/dev/urandom",
       "-threads", "1", "-c:v", kind === "file" ? "rawvideo" : "libx264",
       "-f", kind === "file" ? "matroska" : "null", "pipe:1"];
     const launch = launchRemuxTool(ffmpeg, args, limit, kind === "cpu" ? 1 : 10);
@@ -1215,7 +1218,8 @@ test("Deep Clean uses VideoToolbox for one playable primary video track", {
   };
   instance._compile(fs.readFileSync(filename, "utf8"), filename);
   try {
-    execFileSync(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=255x253:rate=5:duration=1",
+    execFileSync(ffmpeg, ["-v", "error", "-f", "rawvideo", "-video_size", "255x253", "-pixel_format", "yuv444p",
+      "-framerate", "5", "-i", "/dev/urandom", "-frames:v", "5",
       "-map", "0:v", "-map", "0:v", "-c:v", "libx264", "-pix_fmt", "yuv444p", source],
     { timeout: 15_000 });
     await instance.exports.remuxToStaging({ filename: "source.mkv", localPath: source }, output,
@@ -1225,7 +1229,7 @@ test("Deep Clean uses VideoToolbox for one playable primary video track", {
       { timeout: 5_000 }));
     assert.deepEqual(streams.map(({ codec_name, width, height }) => [codec_name, width, height]),
       [["hevc", 256, 254]]);
-    execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", output, "-f", "null", "-"], { timeout: 10_000 });
+    execFileSync(ffmpeg, ["-v", "error", "-xerror", "-i", output, "-c:v", "rawvideo", "-f", "null", "-"], { timeout: 10_000 });
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true });
   }
@@ -1246,6 +1250,10 @@ function findBin(name) {
 }
 
 /** The profile allows exec of exactly `executable` (canonicalized) and denies any other binary. */
+// Folders macOS protects with TCC (security-roadmap.md, macOS item 5, packaged-app check). Sandboxed
+// workers must be refused by Seatbelt even when Lumex has been granted access.
+const TCC_FOLDERS = ["Downloads", "Desktop", "Documents"].map((name) => path.join(os.homedir(), name));
+
 function assertExecPinned(profile, executable, env) {
   assert.ok(!profile.includes("process-exec*"), "Seatbelt profile must not allow exec of any binary");
   const execRules = profile.split("\n").filter((line) => line.includes("process-exec"));
@@ -1337,7 +1345,15 @@ test("Lumex Player runs as a separate PID and fails with EPERM reading rclone.co
       s.once("connect", () => { s.destroy(); resolve([host, "CONNECTED"]); });
       s.once("error", (err) => resolve([host, err.code]));
       s.once("timeout", () => { s.destroy(); resolve([host, "TIMEOUT"]); });
-    }))).then((out) => console.log(JSON.stringify(out)));
+    }))).then((out) => {
+      // TCC-protected folders: the player may stat them (file-read-metadata is still
+      // unrestricted, roadmap macOS item 1) but must not list or read them.
+      for (const dir of ${JSON.stringify(TCC_FOLDERS)}) {
+        try { require("node:fs").readdirSync(dir); out.push(["readdir " + dir, "ALLOWED"]); }
+        catch (err) { out.push(["readdir " + dir, err.code]); }
+      }
+      console.log(JSON.stringify(out));
+    });
   `;
   const netRes = spawnSync(SANDBOX_EXEC_BIN, ["-p", profileFor(process.execPath), process.execPath, "-e", netProbeScript], {
     encoding: "utf8",
@@ -1349,6 +1365,10 @@ test("Lumex Player runs as a separate PID and fails with EPERM reading rclone.co
   assert.equal(netResults["1.1.1.1"], "EPERM", "External internet TCP must be blocked with EPERM");
   assert.equal(netResults["192.168.1.1"], "EPERM", "LAN TCP must be blocked with EPERM");
   assert.notEqual(netResults["127.0.0.1"], "EPERM", "Loopback TCP must be permitted for Drive proxy");
+  for (const dir of TCC_FOLDERS) {
+    assert.equal(netResults[`readdir ${dir}`], "EPERM", `Player must not list TCC-protected ${dir}`);
+  }
+  assert.doesNotMatch(profile, /tccd/, "The player must not reach tccd to raise a privacy prompt");
 });
 
 test("Sandboxed ffprobe blocks external network connections and reads outside the target file", {
@@ -1436,6 +1456,14 @@ test("Sandboxed ffprobe blocks external network connections and reads outside th
       try { fs.statSync(p); out[label] = "ALLOWED"; }
       catch (err) { out[label] = err.code; }
     }
+    // TCC-protected folders: Seatbelt must refuse them whatever Lumex has been granted.
+    out.tcc = {};
+    for (const dir of ${JSON.stringify(TCC_FOLDERS)}) {
+      for (const [op, fn] of [["stat", fs.statSync], ["readdir", fs.readdirSync]]) {
+        try { fn(dir); out.tcc[op + " " + dir] = "ALLOWED"; }
+        catch (err) { out.tcc[op + " " + dir] = err.code; }
+      }
+    }
     Promise.all([["1.1.1.1", 80], ["127.0.0.1", ${server.address().port}]].map(([host, port]) => new Promise((resolve) => {
       const s = net.connect({ host, port });
       s.setTimeout(500);
@@ -1463,8 +1491,36 @@ test("Sandboxed ffprobe blocks external network connections and reads outside th
     assert.equal(parsed.statTarget, "ALLOWED", "The target file's metadata must be readable");
     assert.equal(parsed.statSibling, "EPERM", "Sibling file metadata must fail with EPERM");
     assert.equal(parsed.statHome, "EPERM", "Home folder metadata must fail with EPERM");
+    for (const [check, result] of Object.entries(parsed.tcc)) {
+      assert.equal(result, "EPERM", `TCC-protected folder ${check} must fail with EPERM`);
+    }
+    assert.doesNotMatch(checkedProfile, /tccd/, "No worker may reach tccd to raise a privacy prompt");
     assert.equal(parsed.net["1.1.1.1"], "EPERM", "External network must fail with EPERM");
     assert.equal(parsed.net["127.0.0.1"], "EPERM", "Even loopback network must fail with EPERM inside ffprobe sandbox");
+  }
+
+  // The bundled minimal FFmpeg links only system libraries, so its profile gets no
+  // Homebrew access; a Homebrew FFmpeg (source builds) still needs its prefix.
+  assert.doesNotMatch(buildFfprobeSandboxProfile({ ffprobeBin: path.join(os.tmpdir(), "Lumex.app", "bin", "ffprobe") }),
+    /homebrew/, "The bundled FFmpeg profile must not read /opt/homebrew");
+  assert.match(buildFfprobeSandboxProfile({ ffprobeBin: "/opt/homebrew/bin/ffprobe" }), /\(subpath "\/opt\/homebrew"\)/);
+
+  // 5. Only hw.* sysctls: FFmpeg and its codecs still see the CPU count and arm64
+  // feature flags (a denied query silently drops to one thread), but kern.* (process
+  // list and arguments, hostname) is denied. Node aborts without kern.*, so check
+  // with getconf (sysconf -> hw.*) and hostname/uname (kern.hostname, kern.ostype).
+  const underProfile = (bin, args) => spawnSync(SANDBOX_EXEC_BIN, [
+    "-p", buildFfprobeSandboxProfile({ ffprobeBin, executable: bin, localFilePath: targetFile }), bin, ...args,
+  ], { encoding: "utf8", env, timeout: 10_000 });
+  for (const name of ["_NPROCESSORS_ONLN", "_NPROCESSORS_CONF"]) {
+    const res = underProfile("/usr/bin/getconf", [name]);
+    assert.equal(res.status, 0, `getconf ${name} must work: ${res.stderr}`);
+    assert.equal(Number(res.stdout.trim()), os.availableParallelism(), `getconf ${name} must report the real CPU count`);
+  }
+  for (const [bin, args] of [["/bin/hostname", []], ["/usr/bin/uname", ["-n"]]]) {
+    const res = underProfile(bin, args);
+    assert.notEqual(res.status, 0, `${bin} must fail without kern.* sysctls, got ${res.stdout.trim()}`);
+    assert.match(res.stderr, /Operation not permitted/);
   }
 });
 

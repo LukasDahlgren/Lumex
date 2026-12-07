@@ -36,4 +36,14 @@ module.exports = async function verifyNativePlayer(context) {
   for (const name of dylibs) {
     execFileSync('/usr/bin/lipo', [path.join(libDir, name), '-verify_arch', architecture]);
   }
+  // Packaged builds use only the bundled minimal FFmpeg (scripts/build-mac-ffmpeg.sh).
+  for (const tool of ['ffmpeg', 'ffprobe']) {
+    const bin = path.join(context.packager.projectDir, 'resources-bin', tool);
+    if (!fs.existsSync(bin)) throw new Error(`Bundled macOS ${tool} is missing; run npm run build:mac-ffmpeg`);
+    execFileSync('/usr/bin/lipo', [bin, '-verify_arch', architecture]);
+    const libs = execFileSync('/usr/bin/otool', ['-L', bin], { encoding: 'utf8' }).split('\n').slice(1)
+      .map((line) => line.trim().split(' ')[0]).filter(Boolean);
+    const foreign = libs.filter((lib) => !lib.startsWith('/usr/lib/') && !lib.startsWith('/System/Library/'));
+    if (foreign.length) throw new Error(`Bundled macOS ${tool} links non-system libraries: ${foreign.join(', ')}`);
+  }
 };

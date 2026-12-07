@@ -39,6 +39,7 @@
     "test:track-labels": "clang -fobjc-arc -fblocks -framework Foundation tests/native-track-labels.m -o /tmp/gwatch-track-label-tests && /tmp/gwatch-track-label-tests",
     "test:mac-player": "node scripts/run-native-mac-player.mjs",
     "build:mac-sandbox": "node scripts/build-mac-player.mjs --launcher-only",
+    "build:mac-ffmpeg": "bash scripts/build-mac-ffmpeg.sh",
     "test:headless:built": "node --test tests/local-library.cjs tests/direct-stream.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/matroska-index.cjs tests/updater.cjs tests/movie-description.cjs tests/imdb-ratings.cjs",
     "test:safety:built": "node --test tests/clean-swap.cjs tests/deep-clean-queue.cjs tests/media-safety.cjs tests/url-pipe.cjs tests/remux-stream.cjs tests/gpu-encode.cjs tests/process-isolation.cjs tests/rclone-rc-auth.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs"
   },

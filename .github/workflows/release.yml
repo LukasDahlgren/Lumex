@@ -26,7 +26,7 @@ jobs:
   build:
     name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -91,6 +91,22 @@ jobs:
       - name: Verify release and macOS signature hooks
         working-directory: app
         run: node --test tests/release-assets.cjs tests/mac-signature.cjs tests/ship.cjs tests/media-provenance.cjs
+
+      - name: Cache pinned minimal macOS FFmpeg
+        if: runner.os == 'macOS'
+        id: cache-mac-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/resources-bin/ffmpeg
+            app/resources-bin/ffprobe
+            app/resources-bin/FFMPEG-PROVENANCE.txt
+          key: mac-minimal-ffmpeg-${{ hashFiles('app/scripts/build-mac-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.sh') }}
+
+      - name: Build pinned minimal macOS FFmpeg
+        if: runner.os == 'macOS' && steps.cache-mac-ffmpeg.outputs.cache-hit != 'true'
+        working-directory: app
+        run: npm run build:mac-ffmpeg
 
       - name: Cache pinned minimal Windows FFmpeg
         if: runner.os == 'Windows'

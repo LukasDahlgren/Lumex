@@ -4,7 +4,7 @@ The desktop app lives in [`app/`](../../app/), with test suites and their runner
 
 ## Run from source
 
-Use Node.js 22 to match the release workflow. Install `rclone` for Drive or the streaming regression suite. On Windows, run `npm run build:win-sandbox` and `npm run build:win-ffmpeg` (MSYS2 UCRT64) to build the local sandbox launcher and pinned minimal `ffmpeg.exe`/`ffprobe.exe`, and place the x64 `libmpv` runtime in `app/resources-libmpv/` for the native player (`npm run dev:win-player`). On macOS, install `mpv` and `ffmpeg` via Homebrew.
+Use Node.js 22 to match the release workflow. Install `rclone` for Drive or the streaming regression suite. On Windows, run `npm run build:win-sandbox` and `npm run build:win-ffmpeg` (MSYS2 UCRT64) to build the local sandbox launcher and pinned minimal `ffmpeg.exe`/`ffprobe.exe`, and place the x64 `libmpv` runtime in `app/resources-libmpv/` for the native player (`npm run dev:win-player`). On macOS, install `mpv` and `ffmpeg` via Homebrew, and run `npm run build:mac-ffmpeg` (needs Xcode command line tools, `cmake` and `python3`; about five minutes) to build the pinned minimal `ffmpeg`/`ffprobe` that packaged builds ship. Once `app/resources-bin/ffmpeg` exists, source builds use it instead of Homebrew's. Homebrew's full `ffmpeg` is still needed for test fixtures that use `lavfi`.
 
 ```bash
 cd app

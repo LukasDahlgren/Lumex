@@ -227,7 +227,7 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
     ...execRule(options.executable),
     "(allow sysctl-read)",
     // Still unrestricted for the GUI player: narrowing it is not yet verified with
-    // Lumex Player focus and rendering. See security-roadmap.md, macOS item 3.
+    // Lumex Player focus and rendering. See security-roadmap.md, macOS item 1.
     "(allow file-read-metadata)",
     "(allow file-read*",
     ...readSubpaths.map((p) => `  (subpath ${sbplQuote(p)})`),
@@ -312,12 +312,16 @@ export function buildFfprobeSandboxProfile(options: FfprobeSandboxOptions): stri
     ? path.dirname(canonicalizePath(options.ffprobeBin))
     : undefined;
 
+  // The bundled FFmpeg (build-mac-ffmpeg.sh) links only system libraries, so it
+  // gets no /opt/homebrew access; a Homebrew or custom FFmpeg (source builds) needs
+  // its prefix for dylibs and data files. /usr/local stays readable through /usr
+  // (security-roadmap.md, macOS item 2).
+  const bundledFfmpeg = binDir !== undefined && !/^\/(opt\/homebrew|usr\/local)(\/|$)/.test(binDir);
   const readSubpaths = uniqueCanonicalPaths([
     "/usr",
     "/System",
     "/Library/Frameworks",
-    "/opt/homebrew",
-    "/usr/local",
+    ...(bundledFfmpeg ? [] : ["/opt/homebrew", "/usr/local"]),
     binDir,
   ]);
 
@@ -336,7 +340,11 @@ export function buildFfprobeSandboxProfile(options: FfprobeSandboxOptions): stri
     "(version 1)",
     "(deny default)",
     ...execRule(options.executable ?? options.ffprobeBin),
-    "(allow sysctl-read)",
+    // Hardware names only: CPU count (hw.logicalcpu/activecpu/ncpu) and the arm64
+    // feature flags (hw.optional.*) that FFmpeg, x264, x265 and dav1d query; denying
+    // them silently drops to one thread and generic code paths. Everything under
+    // kern.* (process list and arguments, hostname, boot time) stays denied.
+    '(allow sysctl-read (sysctl-name-prefix "hw."))',
     ...metadataRule(readSubpaths, readLiterals),
     "(allow file-read*",
     ...readSubpaths.map((p) => `  (subpath ${sbplQuote(p)})`),
