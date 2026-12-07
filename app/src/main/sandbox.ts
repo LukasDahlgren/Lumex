@@ -148,6 +148,25 @@ function execRule(executable: string | undefined): string[] {
 }
 
 /**
+ * Homebrew's Intel prefix sits inside /usr, so a plain (subpath "/usr") would hand
+ * workers its service data and configs (databases, passwords in etc/). Every other
+ * path under /usr is sealed by SIP.
+ */
+const SYSTEM_USR_FILTER = '(require-all (subpath "/usr") (require-not (subpath "/usr/local")))';
+const HOMEBREW_PREFIXES = ["/opt/homebrew", "/usr/local"];
+
+function subpathFilter(p: string): string {
+  return p === "/usr" ? SYSTEM_USR_FILTER : `(subpath ${sbplQuote(p)})`;
+}
+
+/** The Homebrew prefix holding `bin`, when a source build uses a Homebrew mpv or FFmpeg. */
+function homebrewPrefixOf(bin: string | undefined): string | undefined {
+  if (!bin || !path.isAbsolute(bin)) return undefined;
+  const dir = path.dirname(canonicalizePath(bin));
+  return HOMEBREW_PREFIXES.find((prefix) => dir === prefix || dir.startsWith(`${prefix}/`));
+}
+
+/**
  * stat()/lstat() only for paths the worker may already read or write, plus their
  * ancestor directories (path resolution and realpath() walk them). Without this, a
  * compromised worker could probe for any file name in the user's home folder.
@@ -159,7 +178,7 @@ function metadataRule(subpaths: string[], literals: string[]): string[] {
   }
   return [
     "(allow file-read-metadata",
-    ...subpaths.map((p) => `  (subpath ${sbplQuote(p)})`),
+    ...subpaths.map((p) => `  ${subpathFilter(p)}`),
     ...[...new Set([...literals, ...ancestors])].map((p) => `  (literal ${sbplQuote(p)})`),
     ")",
   ];
@@ -189,22 +208,28 @@ function uniqueCanonicalPaths(paths: Array<string | undefined>): string[] {
 }
 
 export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string {
+  // Lumex Player bundles libmpv and every dylib it needs, so it reads nothing from
+  // Homebrew; only an external Homebrew mpv (source builds) gets its prefix.
   const readSubpaths = uniqueCanonicalPaths([
     "/usr",
     "/System",
     "/Library/Frameworks",
     "/Library/Fonts",
     "/Library/Audio",
-    "/Library/Preferences",
     "/Library/ColorSync",
-    "/opt/homebrew",
-    "/usr/local",
+    homebrewPrefixOf(options.executable),
     ...(options.readOnlyDirs || []),
   ]);
 
   const readLiterals = [
     ...uniqueCanonicalPaths(options.readOnlyFiles || []),
     "/",
+    // The only /Library/Preferences files AppKit, networkd and logging read in the
+    // player (verified on macOS 27.3). The folder also holds VPN, Wi-Fi and login
+    // details, so it is not readable as a whole.
+    "/Library/Preferences/.GlobalPreferences.plist",
+    "/Library/Preferences/com.apple.networkd.plist",
+    "/Library/Preferences/Logging/com.apple.diagnosticd.filter.plist",
     "/private/etc/ssl/openssl.cnf",
     "/dev/null",
     "/dev/urandom",
@@ -230,7 +255,7 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
     // Lumex Player focus and rendering. See security-roadmap.md, macOS item 1.
     "(allow file-read-metadata)",
     "(allow file-read*",
-    ...readSubpaths.map((p) => `  (subpath ${sbplQuote(p)})`),
+    ...readSubpaths.map((p) => `  ${subpathFilter(p)}`),
     ...readLiterals.map((p) => `  (literal ${sbplQuote(p)})`),
     ")",
     "(allow file-read* file-write*",
@@ -313,15 +338,14 @@ export function buildFfprobeSandboxProfile(options: FfprobeSandboxOptions): stri
     : undefined;
 
   // The bundled FFmpeg (build-mac-ffmpeg.sh) links only system libraries, so it
-  // gets no /opt/homebrew access; a Homebrew or custom FFmpeg (source builds) needs
-  // its prefix for dylibs and data files. /usr/local stays readable through /usr
-  // (security-roadmap.md, macOS item 2).
-  const bundledFfmpeg = binDir !== undefined && !/^\/(opt\/homebrew|usr\/local)(\/|$)/.test(binDir);
+  // gets no Homebrew access and /usr excludes /usr/local. A Homebrew or custom
+  // FFmpeg (source builds) needs its prefix for dylibs and data files.
+  const bundledFfmpeg = binDir !== undefined && !homebrewPrefixOf(options.ffprobeBin);
   const readSubpaths = uniqueCanonicalPaths([
     "/usr",
     "/System",
     "/Library/Frameworks",
-    ...(bundledFfmpeg ? [] : ["/opt/homebrew", "/usr/local"]),
+    ...(bundledFfmpeg ? [] : HOMEBREW_PREFIXES),
     binDir,
   ]);
 
@@ -347,7 +371,7 @@ export function buildFfprobeSandboxProfile(options: FfprobeSandboxOptions): stri
     '(allow sysctl-read (sysctl-name-prefix "hw."))',
     ...metadataRule(readSubpaths, readLiterals),
     "(allow file-read*",
-    ...readSubpaths.map((p) => `  (subpath ${sbplQuote(p)})`),
+    ...readSubpaths.map((p) => `  ${subpathFilter(p)}`),
     ...readLiterals.map((p) => `  (literal ${sbplQuote(p)})`),
     ")",
     '(allow file-write* (literal "/dev/null"))',

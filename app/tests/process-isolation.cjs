@@ -1250,7 +1250,7 @@ function findBin(name) {
 }
 
 /** The profile allows exec of exactly `executable` (canonicalized) and denies any other binary. */
-// Folders macOS protects with TCC (security-roadmap.md, macOS item 5, packaged-app check). Sandboxed
+// Folders macOS protects with TCC (security-roadmap.md, macOS item 4, packaged-app check). Sandboxed
 // workers must be refused by Seatbelt even when Lumex has been granted access.
 const TCC_FOLDERS = ["Downloads", "Desktop", "Documents"].map((name) => path.join(os.homedir(), name));
 
@@ -1522,6 +1522,86 @@ test("Sandboxed ffprobe blocks external network connections and reads outside th
     assert.notEqual(res.status, 0, `${bin} must fail without kern.* sysctls, got ${res.stdout.trim()}`);
     assert.match(res.stderr, /Operation not permitted/);
   }
+});
+
+/** The first regular file found under `dir` (breadth-first, shallow), or undefined. */
+function findReadableFile(dir, depth = 3) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return undefined; }
+  for (const entry of entries) {
+    const p = path.join(dir, entry.name);
+    if (entry.isFile()) {
+      try { fs.accessSync(p, fs.constants.R_OK); return p; } catch { /* Try the next one. */ }
+    }
+  }
+  if (depth === 0) return undefined;
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const found = findReadableFile(path.join(dir, entry.name), depth - 1);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+test("Seatbelt keeps Homebrew data, /usr/local and network preferences away from bundled workers", {
+  skip: process.platform !== "darwin" && "macOS Seatbelt isolation test",
+}, (t) => {
+  // /bin/cat is a system binary, so neither profile grants it a Homebrew prefix.
+  const reader = "/bin/cat";
+  const workDir = fs.mkdtempSync(path.join("/tmp", "gw-system-read-"));
+  t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
+  const env = createSanitizedEnv({ homeDir: workDir, tmpDir: workDir });
+  const readUnder = (profile, file) => {
+    const res = spawnSync(SANDBOX_EXEC_BIN, ["-p", profile, reader, file], { encoding: "utf8", env, timeout: 10_000 });
+    if (res.status === 0) return "ALLOWED";
+    return /Operation not permitted/.test(res.stderr) ? "EPERM" : res.stderr.trim();
+  };
+
+  // Files that exist on this Mac; Homebrew, /usr/local and loginwindow are optional.
+  const denied = [
+    findReadableFile("/usr/local"),
+    findReadableFile("/opt/homebrew/etc"),
+    findReadableFile("/opt/homebrew/var"),
+  ].filter(Boolean);
+  const loginwindow = "/Library/Preferences/com.apple.loginwindow.plist";
+  const networkConfig = findReadableFile("/Library/Preferences/SystemConfiguration", 0);
+
+  const ffmpegProfile = buildFfprobeSandboxProfile({
+    ffprobeBin: path.join(workDir, "Lumex.app", "bin", "ffprobe"),
+    executable: reader,
+  });
+  const playerProfile = buildPlayerSandboxProfile({
+    executable: reader,
+    tempDir: workDir,
+    readOnlyDirs: [nativeMacAssets()],
+    allowLoopbackTcp: false,
+  });
+  for (const [name, profile] of [["FFmpeg", ffmpegProfile], ["player", playerProfile]]) {
+    assert.doesNotMatch(profile, /^\s*\(subpath "\/usr"\)$/m, `The ${name} profile must not read all of /usr`);
+    assert.ok(profile.includes('(require-all (subpath "/usr") (require-not (subpath "/usr/local")))'),
+      `The ${name} profile must read /usr without /usr/local`);
+    assert.doesNotMatch(profile, /^\s*\(subpath "\/(opt\/homebrew|usr\/local)"\)$/m, `The ${name} profile must not read a Homebrew prefix`);
+    assert.equal(readUnder(profile, "/usr/bin/true"), "ALLOWED", `The ${name} profile must still read /usr/bin`);
+    assert.equal(readUnder(profile, "/System/Library/CoreServices/SystemVersion.plist"), "ALLOWED");
+    for (const file of denied) {
+      assert.equal(readUnder(profile, file), "EPERM", `The ${name} profile must not read ${file}`);
+    }
+  }
+
+  // The player reads three files in /Library/Preferences, not VPN, Wi-Fi or login details.
+  assert.ok(!playerProfile.includes('(subpath "/Library/Preferences")'), "The player must not read all of /Library/Preferences");
+  assert.equal(readUnder(playerProfile, "/Library/Preferences/.GlobalPreferences.plist"), "ALLOWED");
+  for (const file of [loginwindow, networkConfig, "/Library/Preferences/com.apple.networkextension.plist"]) {
+    if (file && fs.existsSync(file)) assert.equal(readUnder(playerProfile, file), "EPERM", `The player must not read ${file}`);
+  }
+
+  // Source builds that run a Homebrew mpv or FFmpeg still get that prefix (and only it).
+  assert.match(buildPlayerSandboxProfile({ executable: "/opt/homebrew/bin/mpv", allowLoopbackTcp: false }),
+    /\(subpath "\/opt\/homebrew"\)/);
+  assert.doesNotMatch(buildPlayerSandboxProfile({ executable: "/opt/homebrew/bin/mpv", allowLoopbackTcp: false }),
+    /^\s*\(subpath "\/usr\/local"\)$/m);
+  assert.match(buildPlayerSandboxProfile({ executable: "/usr/local/bin/mpv", allowLoopbackTcp: false }),
+    /^\s*\(subpath "\/usr\/local"\)$/m);
 });
 
 test("Loopback proxy rejects non-loopback Host headers with 403 (DNS-rebinding defense)", async (t) => {

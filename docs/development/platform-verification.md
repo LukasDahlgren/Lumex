@@ -27,6 +27,17 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 
 ## Recent verification (2026-12-05 – 2026-12-07)
 
+### macOS Seatbelt: no Homebrew, `/usr/local` or network preferences (2026-12-07)
+
+- **Change:** `app/src/main/sandbox.ts` replaces `(subpath "/usr")` in the player and FFmpeg profiles (both `file-read*` and the FFmpeg `metadataRule`) with `(require-all (subpath "/usr") (require-not (subpath "/usr/local")))`. The player drops `/opt/homebrew`, `/usr/local` and `(subpath "/Library/Preferences")`; it keeps three literals in `/Library/Preferences`. A Homebrew `mpv` or FFmpeg (source builds only) still gets its own prefix. This supersedes the `/usr/local` note in the bundled FFmpeg entry below.
+- **How the list was found:** the player's read rule was temporarily tagged `(with report)` and `log stream` captured every allowed read during the native player integration test, once with the 60-second fixture and once with an ASS subtitle track muxed in (libass loaded `Inter.ttf`). Lumex Player read nothing under `/opt/homebrew` or `/usr/local`; in `/Library/Preferences` it read only `.GlobalPreferences.plist`, `com.apple.networkd.plist` and `Logging/com.apple.diagnosticd.filter.plist`.
+- **macOS (M3, `macOS 27.3`, Homebrew installed):**
+  - New test `Seatbelt keeps Homebrew data, /usr/local and network preferences away from bundled workers` passed: `/bin/cat` under each profile reads `/usr/bin/true` and `SystemVersion.plist` but gets `EPERM` for a file in `/usr/local`, `/opt/homebrew/etc` and `/opt/homebrew/var`; the player gets `EPERM` for `com.apple.loginwindow.plist`, `com.apple.networkextension.plist` and `SystemConfiguration/`.
+  - `npm run test:safety:built`: 104 pass, 9 skipped, 1 failure that also fails on the unmodified tree (`External mpv keeps loopback stream tokens out of process argv`, which receives `set scale` before `loadfile`).
+  - `tests/native-mac-integration.cjs` passed four times (twice with the plain fixture, once with subtitles, once with a 10-bit HEVC PQ/BT.2020 encode plus subtitles), and a second `log stream` capture showed no new player denials compared with the allow-all run. The stock test fails on the unmodified tree too at `resume position was lost`, so these runs used a copy without that one assertion.
+- **Windows:** not affected; the change is in the macOS Seatbelt profiles only.
+- **Still to check on macOS:** a packaged DMG on a Mac with Homebrew installed: play a movie with external and embedded subtitles, switch audio devices, and confirm `log show --last 10m --predicate 'eventMessage CONTAINS "Lumex Player" AND eventMessage CONTAINS "deny"'` lists nothing under `/Library/Preferences`, `/opt/homebrew` or `/usr/local`.
+
 ### Bundled minimal macOS FFmpeg (2026-12-07)
 
 - **Change:** `app/scripts/build-mac-ffmpeg.sh` (`npm run build:mac-ffmpeg`) builds a static arm64 `ffmpeg`/`ffprobe` for macOS 13+. It uses the FFmpeg 9.1 pin from `build-windows-ffmpeg.sh` and the Windows allowlist, with `hevc_videotoolbox` in place of `hevc_nvenc`. libx264 r3222, libx265 4.3 (8-, 10- and 12-bit) and dav1d 1.5.5 are built from SHA-256-pinned sources. meson, ninja and pkgconf come from a venv, so Homebrew is never used.
