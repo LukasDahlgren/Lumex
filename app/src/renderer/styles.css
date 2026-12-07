@@ -4190,7 +4190,7 @@ body.keyboard-nav .movie-card.selected .card-poster {
   margin: 0;
 }
 
-.movie-page-options [aria-pressed="true"] svg { color: var(--green); }
+.movie-page-options [aria-pressed="true"] svg { color: var(--green); opacity: 1; }
 
 .movie-menu-item {
   display: flex;
@@ -4209,12 +4209,45 @@ body.keyboard-nav .movie-card.selected .card-poster {
   cursor: default;
 }
 
-.movie-menu-item svg { width: 16px; height: 16px; flex-shrink: 0; }
+.movie-menu-item svg { width: 16px; height: 16px; flex-shrink: 0; opacity: 0.7; transition: opacity 0.12s; }
 .movie-menu-item:hover,
-.movie-menu-item:focus-visible { background: rgba(255, 255, 255, 0.09); outline: none; }
+.movie-menu-item:focus-visible {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  outline: none;
+}
+.movie-menu-item:hover svg,
+.movie-menu-item:focus-visible svg { opacity: 1; }
+
+/* Main action (Play / Resume): heavier label, full-strength icon. */
+.movie-menu-item.primary { font-weight: 600; }
+.movie-menu-item.primary svg { opacity: 1; }
+.movie-menu-hint {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--text-2);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Toggle that is currently on (e.g. already a favorite). */
+.movie-menu-item.is-on svg { opacity: 1; fill: currentColor; }
+
+/* Reversible removal: muted at rest, soft red only on hover. */
+.movie-menu-item.subtle { color: var(--text-2); }
+.movie-menu-item.subtle:hover,
+.movie-menu-item.subtle:focus-visible { color: #fca5a5; background: rgba(239, 68, 68, 0.12); }
+
 .movie-menu-item.danger { color: #fca5a5; }
+.movie-menu-item.danger svg { opacity: 1; }
 .movie-menu-item.danger:hover,
 .movie-menu-item.danger:focus-visible { background: rgba(239, 68, 68, 0.16); }
+
+.movie-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: rgba(255, 255, 255, 0.1);
+}
 
 .card-details-overlay {
   position: absolute;

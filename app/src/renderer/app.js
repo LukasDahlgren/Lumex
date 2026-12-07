@@ -1725,6 +1725,8 @@ function renderMoviePage() {
   const missing = isMovieMissing(movie);
   const action = (name, label, icon, variant = "", pressed) =>
     `<button class="btn ${variant}" type="button" data-page-action="${name}"${pressed === undefined ? "" : ` aria-pressed="${pressed}"`}>${icon}<span>${escapeHtml(label)}</span></button>`;
+  // A divider goes before each of these: organize / info / progress / destructive.
+  const PAGE_OPTION_GROUP_STARTS = new Set(["details", "watched", "delete"]);
   const options = [
     ["folders", "Manage folders", ICONS.folder],
     ["edit", "Edit movie", ICONS.edit],
@@ -1750,7 +1752,7 @@ function renderMoviePage() {
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
       </button>
       <div id="moviePageOptions" class="movie-page-options" popover="auto" role="group" aria-label="More movie actions">
-        ${options.map(([name, label, icon]) => `<button type="button" class="movie-menu-item${(name === "delete" || name === "remove-cache") ? " danger" : ""}" data-page-action="${name}"${name === "folders" ? " autofocus" : ""}${name === "watched" ? ` aria-pressed="${played}"` : ""}>${icon}${escapeHtml(label)}</button>`).join("")}
+        ${options.map(([name, label, icon]) => `${PAGE_OPTION_GROUP_STARTS.has(name) && name !== options[0][0] ? `<div class="movie-menu-sep" role="separator"></div>` : ""}<button type="button" class="movie-menu-item${(name === "delete" || name === "remove-cache") ? " danger" : ""}" data-page-action="${name}"${name === "folders" ? " autofocus" : ""}${name === "watched" ? ` aria-pressed="${played}"` : ""}>${icon}${escapeHtml(label)}</button>`).join("")}
       </div>`}
       <div class="movie-page-intro">
         ${poster ? `<img class="movie-page-poster${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" referrerpolicy="no-referrer">` : ""}
@@ -2303,26 +2305,29 @@ function openMovieContextMenu(item, x, y) {
   const isWatched = Boolean(movie.progress?.watched);
   const isFavorite = Boolean(movie.favorite);
   const resume = resumePosition(movie.progress);
-  const actions = resume
-    ? [
-      ["play", ICONS.play, `Resume from ${formatResumeClock(resume)}`],
-      ["play-start", ICONS.reset, "Play from start"],
-    ]
-    : [["play", ICONS.play, "Play"]];
-  actions.push(
-    ["watched", ICONS.eye, isWatched ? "Mark as not watched" : "Mark as watched"],
-    ["favorite", ICONS.star, isFavorite ? "Remove from Favorites" : "Add to Favorites"],
-  );
+  // Each inner array is one group; groups are split by a divider.
+  const groups = [
+    resume
+      ? [
+        { action: "play", icon: ICONS.play, label: "Resume", hint: formatResumeClock(resume), cls: "primary", aria: `Resume from ${formatResumeClock(resume)}` },
+        { action: "play-start", icon: ICONS.reset, label: "Play from start" },
+      ]
+      : [{ action: "play", icon: ICONS.play, label: "Play", cls: "primary" }],
+    [
+      { action: "watched", icon: ICONS.eye, label: isWatched ? "Mark as not watched" : "Mark as watched" },
+      { action: "favorite", icon: ICONS.star, label: isFavorite ? "Remove from Favorites" : "Add to Favorites", cls: isFavorite ? "is-on" : "" },
+    ],
+  ];
   if (resume && isContinueWatchingItem(item)) {
-    actions.push(["remove-continue", ICONS.closeSm, "Remove from Continue Watching"]);
+    groups.push([{ action: "remove-continue", icon: ICONS.closeSm, label: "Remove from Continue Watching", cls: "subtle" }]);
   }
   const menu = document.createElement("div");
   menu.className = "movie-context-menu";
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", `Actions for ${movie._parsed.title}`);
-  menu.innerHTML = actions.map(([action, icon, label]) => `
-      <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-item">${icon}<span>${escapeHtml(label)}</span></button>
-    `).join("");
+  menu.innerHTML = groups.map((group) => group.map(({ action, icon, label, hint, cls, aria }) => `
+      <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-item${cls ? ` ${cls}` : ""}"${aria ? ` aria-label="${escapeHtml(aria)}"` : ""}>${icon}<span>${escapeHtml(label)}</span>${hint ? `<span class="movie-menu-hint">${escapeHtml(hint)}</span>` : ""}</button>
+    `).join("")).join(`<div class="movie-menu-sep" role="separator"></div>`);
   menu.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-context-action]");
     if (!btn) return;
