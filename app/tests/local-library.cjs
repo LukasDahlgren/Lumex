@@ -31,7 +31,7 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
     ["getOverridesPath", "media-overrides.json"],
   ]) config[getter] = () => path.join(dataDir, filename);
   // No installed rclone is needed for any local operation.
-  config.getResolvedBins = () => ({ rclone: null, mpv: "test-player", ffprobe: null });
+  config.getResolvedBins = () => ({ rclone: null, ffprobe: null });
 
   const handlers = new Map();
   const played = [];
@@ -56,6 +56,9 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
       launchPlayer: (filename) => { played.push(filename); return { ok: true }; },
       renameActivePlayback() {}, getActivePlayback: () => [], controlPlayback: async () => ({ ok: false }),
     },
+    "./native-mac-player": { usesNativeMacPlayer: () => false, nativeMacPlayerPath: () => null },
+    // Stand in for the built-in player so playback is testable on any CI OS.
+    "./windows-player": { nativeWindowsPlayer: () => ({ executable: "test-player", library: "test-library" }), usesWindowsPlayerSandbox: () => false },
     "./hdr": { prepareHdrPlayback: (name, meta) => { hdrChecks.push({ name, meta }); return allowPlayback; } },
   };
   const originalLoad = Module._load;

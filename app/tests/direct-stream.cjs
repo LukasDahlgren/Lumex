@@ -660,8 +660,14 @@ test("the playback proxy serves the file start from memory and prefetches the Ma
 
   // The proxy keeps its port while rclone is stopped, so the macOS helper can start before rclone.
   rclone.stopStreamServer();
-  const idle = await fetch(fresh.url, { signal: AbortSignal.timeout(5_000) });
-  assert.equal(idle.status, 404, "the proxy still listens but serves no movie without rclone");
+  // Stopping ends every proxied connection, including fetch's pooled keep-alive socket, which Windows
+  // can hand back before reporting it closed (ECONNRESET). Ask on a new connection instead.
+  const idle = await new Promise((resolve, reject) => {
+    http.get(fresh.url, { agent: false, timeout: 5_000 }, (res) => { res.resume(); resolve(res); })
+      .on("timeout", function () { this.destroy(new Error("idle proxy request timed out")); })
+      .on("error", reject);
+  });
+  assert.equal(idle.statusCode, 404, "the proxy still listens but serves no movie without rclone");
   const restarted = await rclone.ensureStreamServer("Movie.mkv");
   assert.equal(restarted.ok, true, restarted.error);
   assert.equal(restarted.port, fresh.port);
