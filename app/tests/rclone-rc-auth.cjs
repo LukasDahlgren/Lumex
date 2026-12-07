@@ -200,13 +200,11 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
   assert.equal(uploaded.equals(payload), true, "Uploaded file bytes must match source exactly");
 });
 
-test("packaged playback ignores development flags and the development cache path override", (t) => {
+test("packaged playback ignores development flags", (t) => {
   const hadFlag = process.argv.includes("--dev-playback");
   const hadDirectFlag = process.argv.includes("--direct-playback");
-  const prevDevCacheEnv = process.env.LUMEX_DEV_CACHE_DIR;
   if (!hadFlag) process.argv.push("--dev-playback");
   if (!hadDirectFlag) process.argv.push("--direct-playback");
-  process.env.LUMEX_DEV_CACHE_DIR = path.join(os.tmpdir(), "untrusted-env-cache");
   t.after(() => {
     if (!hadFlag) {
       const idx = process.argv.indexOf("--dev-playback");
@@ -216,8 +214,6 @@ test("packaged playback ignores development flags and the development cache path
       const idx = process.argv.indexOf("--direct-playback");
       if (idx >= 0) process.argv.splice(idx, 1);
     }
-    if (prevDevCacheEnv === undefined) delete process.env.LUMEX_DEV_CACHE_DIR;
-    else process.env.LUMEX_DEV_CACHE_DIR = prevDevCacheEnv;
   });
 
   const configPath = path.join(dist, "main/config.js");
@@ -234,10 +230,6 @@ test("packaged playback ignores development flags and the development cache path
     packagedConfig.isDirectPlayback(),
     false,
     "isDirectPlayback() must return false when app.isPackaged === true even with --direct-playback",
-  );
-  assert.ok(
-    packagedConfig.getPlaybackCacheDir().endsWith(path.join("Lumex", "playback-cache")),
-    "getPlaybackCacheDir() must ignore LUMEX_DEV_CACHE_DIR when packaged",
   );
 
   const unpackagedConfig = loadIsolatedModule(configPath, {

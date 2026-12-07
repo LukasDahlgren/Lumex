@@ -8,7 +8,7 @@
 1. Need to look over the whole download look, its messy, also the upload look. upload form does not close after starting job. Maybe move jobs to sidebar? lots of empty space.
 
 
-3. ![alt text](docs/images/reported-issues/image.png) Metadata looks cluttered when long.
+3. Metadata looks cluttered when long.
 
 5. pressing watched and favorite behaves differently, and looks different.
 

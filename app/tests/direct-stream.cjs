@@ -490,12 +490,10 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
       if (rcloneMod.getStreamPid()) await restartBackend();
       const directIdx = process.argv.indexOf("--direct-playback");
       if (directIdx >= 0) process.argv.splice(directIdx, 1);
-      const previousCacheDir = process.env.LUMEX_DEV_CACHE_DIR;
       const previousLocalAppData = process.env.LOCALAPPDATA;
       const previousRcloneCacheMode = process.env.RCLONE_VFS_CACHE_MODE;
       const previousRcloneCacheDir = process.env.RCLONE_CACHE_DIR;
       const cacheDir = path.join(tmp, "vfs-cache");
-      process.env.LUMEX_DEV_CACHE_DIR = cacheDir;
       process.env.RCLONE_VFS_CACHE_MODE = "full";
       process.env.RCLONE_CACHE_DIR = cacheDir;
       try {
@@ -522,8 +520,6 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
         assert.equal(fs.existsSync(cacheDir), false);
       } finally {
         if (rcloneMod.getStreamPid()) await restartBackend();
-        if (previousCacheDir === undefined) delete process.env.LUMEX_DEV_CACHE_DIR;
-        else process.env.LUMEX_DEV_CACHE_DIR = previousCacheDir;
         if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA;
         else process.env.LOCALAPPDATA = previousLocalAppData;
         if (previousRcloneCacheMode === undefined) delete process.env.RCLONE_VFS_CACHE_MODE;

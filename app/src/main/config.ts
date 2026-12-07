@@ -110,19 +110,6 @@ function getCacheRoot(): string {
     : path.join(home, "Library", "Caches");
 }
 
-export function getDevPlaybackCacheDir(): string {
-  const override = process.env.LUMEX_DEV_CACHE_DIR?.trim();
-  if (override) return path.resolve(override);
-  return path.join(getCacheRoot(), "Lumex", "dev-playback");
-}
-
-export function getPlaybackCacheDir(): string {
-  if (isDevPlayback()) {
-    return getDevPlaybackCacheDir();
-  }
-  return path.join(getCacheRoot(), "Lumex", "playback-cache");
-}
-
 export function getDlnaCacheDir(): string {
   return path.join(getCacheRoot(), "Lumex", "dlna-cache");
 }
@@ -167,7 +154,7 @@ function migrateDevelopmentData(): void {
     ".gwatch-sync.json", ".lumex-sync.json", "github-token",
     "dlna-settings.json", "drive-activity.json", "library-cache.json",
     "local-library.json", "media-cache.json", "media-overrides.json",
-    "movie-folders.json", "movie-playback-settings.json", "playback-cache-settings.json",
+    "movie-folders.json", "movie-playback-settings.json",
     "playback-volume.json", "poster-cache.json", "preferences.json",
     "watch-history.json", "window-state.json",
   ]);

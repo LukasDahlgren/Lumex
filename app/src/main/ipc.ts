@@ -59,7 +59,6 @@ import {
 
 import {
   DRIVE_REMOTE,
-  encodeRemotePath,
   getDataDir,
   getResolvedBins,
   REMOTE,

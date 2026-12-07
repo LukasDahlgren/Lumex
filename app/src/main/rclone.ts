@@ -1,5 +1,4 @@
 import { diagnosticLog } from "./diagnostic-log";
-import { protectWindowsPrivatePath } from "./windows-private-paths";
 import { recordDriveCounter } from "./drive-activity";
 import { BACKEND_LOST_MESSAGE, MediaDenial, StreamErrors } from "./stream-errors";
 import { recordStreamFailure } from "./playback-diagnostics";
@@ -8,7 +7,6 @@ import { PlaybackRangeCache } from "./playback-range-cache";
 import { STREAM_RECONNECT_DELAYS_MS, pipeResumable, responseSpan } from "./playback-resume";
 import { spawn, ChildProcess } from "child_process";
 import * as crypto from "crypto";
-import * as fs from "fs";
 import * as http from "http";
 import * as net from "net";
 import { queueSync } from "./sync-events";
@@ -33,7 +31,6 @@ import {
   encodeRemotePath,
   findFreePort,
   getResolvedBins,
-  isDevPlayback,
   isDirectPlayback,
   utcNowIso,
 } from "./config";

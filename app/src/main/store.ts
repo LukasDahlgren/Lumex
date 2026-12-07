@@ -3,7 +3,6 @@ import * as fs from "fs";
 import * as path from "path";
 import { isSharedPath, queueSync } from "./sync-events";
 import { loadFolders, removeFolderMovie, renameFolderMovie } from "./folders";
-import { writeAtomic } from "./sync-engine";
 import {
   DlnaAllowedDevice,
   DlnaBlockedDevice,
@@ -20,7 +19,6 @@ import {
 import {
   REMOTE,
   VIDEO_EXTS,
-  getDataDir,
   getDlnaSettingsPath,
   getLibraryCachePath,
   getLocalLibraryPath,
