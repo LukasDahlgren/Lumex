@@ -20,6 +20,8 @@ function fixture() {
   const movie = { path: "Film.mkv", _parsed: { title: "Film" }, poster: "https://example.com/poster.jpg" };
   const context = vm.createContext({
     $: get, activePlayback: [], launchingMoviePath: null, moviePage: null,
+    // Launch-spinner scoping (app.js keeps these at top level, outside the evaluated slice).
+    launchScope: null, playbackLaunchInFlight: false, movieItemScope: () => "list",
     window: { _renderedMovies: [movie] },
   });
   const source = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");

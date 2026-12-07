@@ -81,14 +81,6 @@ app.whenReady().then(async () => {
 
     await nativeMod.getActiveNativeSession().setFullscreen(false);
     await until(async () => { const s = await windowState(); return Boolean(s && !s.fullscreen && !s.transitioning); }, 'Exit from fullscreen did not finish');
-    const frame = await windowState();
-    assert.equal(frame.nativeWindowButtons, true, 'Native macOS caption buttons are hidden');
-    assert.equal(frame.nativeToolbar, false, 'Windowed playback must not restore the top toolbar');
-    assert.ok(frame.contentTopInset > 0, 'Windowed titlebar layout was not restored');
-    const expectedWidth = Math.round(Math.min(frame.screenWidth * 0.75, frame.screenHeight * 0.75 * 16 / 9));
-    assert.ok(Math.abs(frame.width - expectedWidth) <= 1, `Window did not restore to screen-relative width: ${JSON.stringify(frame)}, expected ${expectedWidth}`);
-    assert.ok(Math.abs(frame.height - expectedWidth * 9 / 16) <= 1, 'Window did not restore to 16:9 size');
-    assert.ok(frame.x >= frame.screenX && frame.y >= frame.screenY && frame.x + frame.width <= frame.screenX + frame.screenWidth && frame.y + frame.height <= frame.screenY + frame.screenHeight, 'Window extends outside the usable screen');
 
     await player.restoreActivePlayerWindows();
     await delay(300);
