@@ -88,6 +88,12 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
 - **Windows:** not affected; Seatbelt and the macOS signature check apply to macOS only.
 - **Still to check on macOS:** on an idle Mac, run `npm run test:mac-player` (minus the resume assertion) five times with and without this change; `HTTP playback after core reuse failed` should not recur. Then, from the CI DMG, play a local movie with ASS subtitles and a Drive movie, switch audio output devices, toggle fullscreen, and confirm `log show --last 10m --predicate 'eventMessage CONTAINS "Lumex Player" AND eventMessage CONTAINS "deny"'` shows no `file-read-metadata` or `sysctl-read` denials beyond those listed above.
 
+### macOS player: first-subtitle and fullscreen-exit frame drops (2026-12-07)
+
+- **Change:** `app/native/mac/main.m`. During the paused startup hold, the player draws a near-invisible ASS glyph with `osd-overlay` for 0.6 s. This compiles gpu-next's text-overlay pipeline (Metal via MoltenVK) before playback starts, instead of when the first subtitle appears. Leaving fullscreen now keeps the movie paused behind the spinner until `osd-dimensions` has stopped changing for 0.4 s (0.6 s if no resize arrives, 2.5 s cap). Before, it resumed on a fixed 0.12 s timer. A gamma warm-up was tried and dropped: setting gamma while paused in the hold wedged the mpv core every time in `tests/native-mac-integration.cjs`.
+- **macOS (M3, `macOS 27.3`):** the warm-up overlay's commands succeeded, and fullscreen exit resumed after about 0.7 s once resizing settled. With logging added temporarily, `tests/native-mac-integration.cjs` passed end to end. In the final build, `npm run test:mac-player` fails only on the existing `resume position was lost` assertion, which fails on HEAD without this change too. `npm run test:stream` passed. Not yet checked: real movies with text subtitles, image subtitles (PGS/VobSub use the RGBA overlay path, which this doesn't warm), and the dropped-frame counter in the inspector.
+- **Windows check:** not changed. Play a movie with text subtitles in the Windows player (`player-prototype.cpp`). Note mpv's `frame-drop-count` before and after the first subtitle line and after leaving fullscreen. If either jumps, port the same warm-up and the wait for a settled resize.
+
 ### Windows playback proxy: extra range after the cached start (2026-12-07)
 
 - **Finding:** the v2.0.8 release run (`windows-latest`) failed `the playback proxy serves the file start from memory and prefetches the Matroska Cues` in `tests/direct-stream.cjs`. That test was added by "Speed up macOS playback startup" and had not run on Windows before.
@@ -140,9 +146,13 @@ On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLE
     - `LUMEX_TEST_VIDEOTOOLBOX=1 LUMEX_REQUIRE_NATIVE_REMUX=1 LUMEX_REQUIRE_NATIVE_DEEP_CLEAN=1 npm run test:safety`: 105 passed, 8 skipped, and the known `External mpv keeps loopback stream tokens out of process argv` failure.
     - `npm run test:player` (59 passed, 2 skipped), `npm run test:stream` (29/29), `tests/media-provenance.cjs` and `npm run typecheck` passed.
 - **Windows:** not affected. `libmpv-2.dll` still comes from `shinchiro/mpv-winbuild-cmake` (Windows roadmap item 1).
-- **Still to check on macOS:**
-  - The first CI release build: build time against the 45-minute limit, and the DMG's `Lumex Player.app/Contents/Frameworks` holding no `libav*`.
-  - The packaged-playback checks in security roadmap item 4 ("Pinned libmpv in a packaged build").
+- **Release build:** in the first CI release (v2.0.10, run 47815210381), `build-mac-libmpv.sh` took about 2.5 minutes uncached (v2.0.9 run). The whole macOS build job took 3.5 minutes with the cache.
+- **Packaged DMG (v2.0.10, M3, `macOS 27.3`):**
+  - Drive movies played with hardware decoding.
+  - PGS subtitles from a Blu-ray remux showed.
+  - Switching audio tracks mid-play worked.
+  - `d` toggled deinterlacing.
+  - AV1 was not tried on real files (none in the library); generated AV1 fixtures decoded through VideoToolbox above.
 
 ### macOS Seatbelt: no Homebrew, `/usr/local` or network preferences (2026-12-07)
 

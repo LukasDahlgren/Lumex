@@ -1396,13 +1396,18 @@ function isContinueWatchingItem(item) {
   return Boolean(item?.closest('[data-home-row="continue"], #movieList.is-continue-page'));
 }
 
+/** Which shelf a card sits in, so a launch spinner stays on the card that was pressed. */
+function movieItemScope(item) {
+  return item?.closest("[data-home-row]")?.dataset.homeRow || "list";
+}
+
 /** Continue Watching cards resume playback directly (or raise the open player); every other card opens the movie page. */
 function activateMovieItem(item, movie, idx) {
   if (isContinueWatchingItem(item) && resumePosition(movie.progress)) {
     if (launchingMoviePath === movie.path || focusLivePlayback(movie)) return;
     // An external player we cannot raise: show the movie page rather than starting a second copy.
     if (activePlayback.some((entry) => entry.path === movie.path)) { openMoviePage(movie, idx); return; }
-    playMovie(movie, null, { resume: true });
+    playMovie(movie, null, { resume: true, scope: movieItemScope(item) });
     return;
   }
   openMoviePage(movie, idx);
@@ -4916,18 +4921,24 @@ function updatePlaybackIndicators() {
       if (movie) pagePlay.querySelector("span").textContent = moviePagePlayLabel(movie);
     }
   }
+  if (launchScope && !playbackLaunchInFlight && launchingMoviePath !== launchScope.path
+    && !activePlayback.some((session) => session.path === launchScope.path && session.status === "opening")) {
+    launchScope = null;
+  }
   const movies = window._renderedMovies || [];
   $("movieList").querySelectorAll(".movie-card[data-idx], .movie-row[data-idx]").forEach((el) => {
     const movie = movies[Number(el.dataset.idx)];
     const item = activePlayback.slice().reverse().find((session) => session.path === movie?.path);
-    const opening = launchingMoviePath === movie?.path || item?.status === "opening";
+    const launching = launchingMoviePath === movie?.path || item?.status === "opening";
+    // A card launch spins only that card, not the same movie in other rows.
+    const opening = launching && (launchScope?.path !== movie?.path || movieItemScope(el) === launchScope.scope);
     el.classList.toggle("is-launching", opening);
     for (const button of el.querySelectorAll(".card-play-btn, .btn-play")) {
       button.classList.toggle("launching", opening);
       button.disabled = opening;
       button.setAttribute("aria-busy", String(opening));
     }
-    const playing = Boolean(item) && !opening;
+    const playing = Boolean(item) && !launching;
     el.classList.toggle("is-playing", playing);
   });
 }
@@ -4992,6 +5003,8 @@ $("miniPlayer").addEventListener("keydown", (event) => {
 
 let playbackLaunchInFlight = false;
 let launchingMoviePath = null;
+/** `{ path, scope }` of the card that started the current launch, if a card did. */
+let launchScope = null;
 lumex.onPlaybackOpening?.((path) => {
   launchingMoviePath = path;
   updatePlaybackIndicators();
@@ -4999,6 +5012,7 @@ lumex.onPlaybackOpening?.((path) => {
 async function playMovie(movie, btnEl, opts = {}) {
   if (playbackLaunchInFlight) return;
   playbackLaunchInFlight = true;
+  launchScope = opts.scope ? { path: movie.path, scope: opts.scope } : null;
   updatePlaybackIndicators();
   try {
     const data = await lumex.playMovie(movie.path, opts.resume ? { resume: true } : undefined);

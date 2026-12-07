@@ -21,7 +21,7 @@ Lumex is an Electron desktop media player/library (Windows and macOS) that strea
 
 ## Rules to remember
 
-- **UI work:** read `design.md` before changing UI, styling, layout, or branding. Update it when you introduce a new convention.
+- **UI work:** read `design.md` before changing UI, styling, layout, or branding. Only update it for theme-level changes, not per-feature details.
 - **Playback:** use a small local fixture for routine testing. Keep Drive library scans explicit.
 - **Don't disturb the user's machine:** leave installed app instances and active transfers running while verifying source changes.
 - **Cross-platform:** for any desktop change, consider how paths, permissions, native UI, media, subprocesses, and packaging differ on Windows and macOS. If a change can only be verified on one OS, add an entry to `docs/development/platform-verification.md` naming the platform tested and one concrete check for the other.

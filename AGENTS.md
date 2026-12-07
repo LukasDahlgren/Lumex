@@ -1,6 +1,6 @@
 # UI design
 
-- Read [design.md](design.md) before changing UI, styling, layout, or branding. Follow its theme, tokens, and component guidance, and update it when intentional design changes introduce new conventions.
+- Read [design.md](design.md) before changing UI, styling, layout, or branding. Keep it short: update it only for theme-level changes (tokens, colors, global interaction rules), never to document individual features or screens.
 
 # Playback development
 
