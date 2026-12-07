@@ -117,7 +117,7 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
   assert.equal(launches[0].native, Boolean(native));
   await until(() => player.getActivePlayback()[0]?.controllable, "Local source did not load");
   if (native) {
-    await until(async () => (await launches[0].ipc.command(["get_property", "current-vo"])).data === "gpu-next",
+    await until(async () => (await launches[0].ipc.command(["get_property", "current-vo"], 5000)).data === "gpu-next",
       "The native player did not initialize GPU video output");
   }
   assert.deepEqual(ranges, []);
@@ -129,7 +129,8 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
   await until(() => player.getActivePlayback()[0]?.controllable && ranges.length, "HTTP source did not load");
   const [active] = player.getActivePlayback();
   assert.equal(active.path, "remote.mp4");
-  const remoteSource = (await launches[0].ipc.command(["get_property", "path"])).data;
+  // The high-quality scaler compiles its shaders as the first frame renders, holding mpv's core.
+  const remoteSource = (await launches[0].ipc.command(["get_property", "path"], 5000)).data;
   assert.match(remoteSource, /^lumex:\/\/\d+$/);
   assert.equal((await player.controlPlayback(active.id, "seek", 42)).ok, true);
   await until(
@@ -144,7 +145,7 @@ test("Windows playback uses sandboxed mpv for local and seekable HTTP movies in 
   launches[0].ipc.on("event", (event) => {
     if (event.event === "end-file" && event.reason === "error") rejectedSource = true;
   });
-  await launches[0].ipc.command(["loadfile", remoteSource, "replace"]);
+  await launches[0].ipc.command(["loadfile", remoteSource, "replace"], 5000);
   await until(() => rejectedSource, "mpv reopened a revoked source");
   assert.equal(ranges.length, requestCount);
   const launcherClosed = once(launches[0].proc, "close");

@@ -20,6 +20,33 @@ static int setStringPropertyAsync(mpv_handle *mpv, const char *name, const char 
     return mpv_set_property_async(mpv, 0, name, MPV_FORMAT_STRING, &value);
 }
 
+// Picture adjustments (mpv's equalizer, -100..100). The HUD sliders cover a gentler range.
+static NSString *const PictureProperties[] = { @"brightness", @"contrast", @"gamma", @"saturation" };
+static NSString *const PictureLabels[] = { @"Brightness", @"Contrast", @"Gamma", @"Saturation" };
+static const NSInteger PictureCount = 4;
+static const NSInteger PictureSliderLimit = 30;
+
+// "High quality video": mpv's high-quality profile (v0.42) plus debanding, with the defaults it
+// returns to when turned off. Keep in step with HIGH_QUALITY_OPTIONS in src/main/video-picture.ts.
+// The defaults are fixed because reading option-info here would wait on the mpv core.
+static const char *const HighQualityOptions[][3] = {
+    { "scale", "ewa_lanczossharp", "lanczos" },
+    { "scale-antiring", "0.6", "0" },
+    { "hdr-peak-percentile", "99.995", "0" },
+    { "hdr-contrast-recovery", "0.30", "0" },
+    { "deband", "yes", "no" },
+};
+
+/** Before mpv_initialize this sets options; later it sets properties without waiting. Failures are cosmetic. */
+static void applyVideoQuality(mpv_handle *mpv, BOOL high, BOOL initializing) {
+    for (size_t i = 0; i < sizeof HighQualityOptions / sizeof HighQualityOptions[0]; i++) {
+        const char *value = HighQualityOptions[i][high ? 1 : 2];
+        int result = initializing ? mpv_set_option_string(mpv, HighQualityOptions[i][0], value)
+            : setStringPropertyAsync(mpv, HighQualityOptions[i][0], value);
+        if (result < 0) fprintf(stderr, "video option %s: %s\n", HighQualityOptions[i][0], mpv_error_string(result));
+    }
+}
+
 static int exitStatus = 0;
 static const NSUInteger kMaxRpcBufferBytes = 256 * 1024;
 
@@ -188,6 +215,7 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property NSInteger bufferPercent;
 @property double subScale;
 @property double subBrightness;
+@property NSMutableDictionary<NSString *, NSNumber *> *picture;
 @property NSString *mediaTitle;
 @property NSArray<NSDictionary *> *trackList;
 @property NSString *originalLanguage;
@@ -196,6 +224,8 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property BOOL windowMoving;
 @property (weak) NSWindow *observedWindow;
 - (NSDictionary *)currentStatsDictionary;
+- (NSInteger)pictureValue:(NSString *)property;
+- (void)setPicture:(NSString *)property value:(NSInteger)value;
 - (void)pause:(id)sender;
 - (void)fullscreen:(id)sender;
 @end
@@ -560,6 +590,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 @property NSProgressIndicator *spinner;
 @property NSPopover *popover;
 @property (weak) NSButton *activeTrackButton;
+@property NSArray<NSSlider *> *pictureSliders;
+@property NSArray<NSTextField *> *pictureLabels;
 @property BOOL showAllAudioTracks;
 @property BOOL showAllSubtitleTracks;
 @property NSTimeInterval activity;
@@ -651,6 +683,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         [self button:@"Subtitles" symbol:@"captions.bubble" action:@selector(tracks:) in:self.trackPanel.content].tag = 2;
         self.infoButton = [self button:@"Playback info" symbol:@"info.circle" action:@selector(showInspectorPopover:) in:self.trackPanel.content];
         self.infoButton.tag = 3;
+        [self button:@"Picture" symbol:@"circle.lefthalf.filled" action:@selector(showPicturePopover:) in:self.trackPanel.content].tag = 4;
         self.inspector = [[PlaybackInspectorView alloc] initWithFrame:NSZeroRect];
         self.inspector.hidden = YES;
         [self addSubview:self.inspector];
@@ -712,10 +745,12 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     self.remaining.frame = NSMakeRect(MAX(0,b-60*scale),8*scale,52*scale,12*scale);
     self.clock.font = self.remaining.font = [NSFont monospacedDigitSystemFontOfSize:9*scale weight:NSFontWeightMedium];
     self.clock.textColor = self.remaining.textColor = [NSColor colorWithWhite:0.66 alpha:1];
-    self.trackPanel.frame = NSMakeRect(MAX(0,b-100*scale),38*scale,100*scale,30*scale);
+    self.trackPanel.frame = NSMakeRect(MAX(0,b-132*scale),38*scale,132*scale,30*scale);
     self.trackPanel.cornerRadius = 15*scale;
-    for (NSView *v in self.trackPanel.content.subviews) if (v.tag >= 1 && v.tag <= 3) {
-        v.frame = NSMakeRect((3 + (v.tag - 1) * 32)*scale,0,30*scale,30*scale);
+    for (NSView *v in self.trackPanel.content.subviews) if (v.tag >= 1 && v.tag <= 4) {
+        // Audio, Subtitles, Picture (tag 4), Playback info (tag 3).
+        NSInteger slot = v.tag == 4 ? 2 : v.tag == 3 ? 3 : v.tag - 1;
+        v.frame = NSMakeRect((3 + slot * 32)*scale,0,30*scale,30*scale);
         ((NSButton *)v).symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:18*scale weight:NSFontWeightRegular];
     }
     if (self.activeTrackButton) {
@@ -836,6 +871,83 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     self.player.subBrightness = nits;
     NSString *value = [NSString stringWithFormat:@"%.0f", nits];
     for (NSString *property in @[@"sub-hdr-peak",@"image-subs-hdr-peak"]) [self.player command:@[@"set",property,value]];
+}
+- (void)showPicturePopover:(NSButton *)sender {
+    [self wake];
+    BOOL closeOnly = self.activeTrackButton == sender;
+    [self.popover close];
+    if (self.activeTrackButton) [self selectTrackButton:nil];
+    if (closeOnly) return;
+    NSViewController *vc = [NSViewController new];
+    NSStackView *stack = [NSStackView new]; stack.orientation = NSUserInterfaceLayoutOrientationVertical; stack.alignment = NSLayoutAttributeLeading; stack.spacing = 10;
+    CinemaMaterialPanel *container = [CinemaMaterialPanel new];
+    container.cornerRadius = 16; container.appearance = self.appearance; vc.view = container;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [container.content addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:container.content.leadingAnchor constant:12],
+        [stack.trailingAnchor constraintEqualToAnchor:container.content.trailingAnchor constant:-12],
+        [stack.topAnchor constraintEqualToAnchor:container.content.topAnchor constant:12],
+        [stack.bottomAnchor constraintEqualToAnchor:container.content.bottomAnchor constant:-12]
+    ]];
+    NSStackView *header = [NSStackView new]; header.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    NSTextField *heading = [NSTextField labelWithString:@"Picture"];
+    heading.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+    [heading setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSButton *reset = [NSButton buttonWithTitle:@"Reset" target:self action:@selector(resetPicture:)];
+    reset.bordered = NO; reset.font = [NSFont systemFontOfSize:13];
+    [reset setAccessibilityLabel:@"Reset picture"];
+    [header addArrangedSubview:heading]; [header addArrangedSubview:reset];
+    [header.widthAnchor constraintEqualToConstant:256].active = YES;
+    [stack addArrangedSubview:header];
+    NSMutableArray *sliders = [NSMutableArray array], *labels = [NSMutableArray array];
+    for (NSInteger i = 0; i < PictureCount; i++) {
+        NSTextField *label = [NSTextField labelWithString:@""];
+        [stack addArrangedSubview:label]; [labels addObject:label];
+        NSInteger value = [self.player pictureValue:PictureProperties[i]];
+        CinemaMaterialPanel *panel = [self subtitleSliderPanel:MAX(-PictureSliderLimit, MIN(PictureSliderLimit, value))
+            min:-PictureSliderLimit max:PictureSliderLimit label:PictureLabels[i] action:@selector(pictureSlider:)];
+        NSSlider *slider = (NSSlider *)panel.content.subviews.firstObject;
+        slider.tag = i;
+        [stack addArrangedSubview:panel]; [sliders addObject:slider];
+    }
+    self.pictureSliders = sliders; self.pictureLabels = labels;
+    [self updatePictureLabels];
+    self.popover = [NSPopover new];
+    self.popover.behavior = NSPopoverBehaviorTransient;
+    self.popover.delegate = self;
+    self.popover.contentViewController = vc;
+    self.popover.contentSize = NSMakeSize(280, MAX(100, stack.fittingSize.height + 24));
+    [self selectTrackButton:sender];
+    [self.popover showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSMaxYEdge];
+}
+- (void)updatePictureLabels {
+    for (NSInteger i = 0; i < (NSInteger)self.pictureLabels.count; i++) {
+        NSInteger value = [self.player pictureValue:PictureProperties[i]];
+        self.pictureLabels[i].stringValue = value ? [NSString stringWithFormat:@"%@  %+ld", PictureLabels[i], (long)value] : PictureLabels[i];
+    }
+}
+- (void)pictureSlider:(NSSlider *)s {
+    [self wake];
+    NSInteger value = lround(s.doubleValue);
+    if (labs(value) <= 1) value = 0; // Snap to neutral near the middle.
+    if (s.tag < 0 || s.tag >= PictureCount) return;
+    [self.player setPicture:PictureProperties[s.tag] value:value];
+    [self updatePictureLabels];
+    // Double-clicking a slider returns it to neutral.
+    if (NSApp.currentEvent.type == NSEventTypeLeftMouseDown && NSApp.currentEvent.clickCount == 2) {
+        s.doubleValue = 0;
+        [self.player setPicture:PictureProperties[s.tag] value:0];
+        [self updatePictureLabels];
+    }
+}
+- (void)resetPicture:(id)sender {
+    [self wake];
+    for (NSSlider *slider in self.pictureSliders) {
+        slider.doubleValue = 0;
+        if (slider.tag >= 0 && slider.tag < PictureCount) [self.player setPicture:PictureProperties[slider.tag] value:0];
+    }
+    [self updatePictureLabels];
 }
 - (void)track:(NSButton *)s {
     NSArray *value = s.identifier ? [s.identifier componentsSeparatedByString:@":"] : @[];
@@ -1017,6 +1129,19 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     return self;
 }
 
+- (void)refreshAudioTrackBuffer {
+    if (!self.mpv || self.stopping || !self.hasPosition || !isfinite(self.position) || self.position < 0) return;
+    // Work around mpv#18869 / mpv#18365: on DV Profile 7 / TrueHD MKVs with a large demuxer
+    // read-ahead, mpv's internal refresh seek fails and leaves audio silent until the read-ahead
+    // drains. Dropping buffers and seeking to the current position forces the demuxer to deliver
+    // packets for the newly selected audio track immediately.
+    const char *dropArgs[] = { "drop-buffers", NULL };
+    mpv_command_async(self.mpv, 0, dropArgs);
+    NSString *posStr = [NSString stringWithFormat:@"%.3f", self.position];
+    const char *seekArgs[] = { "seek", posStr.UTF8String, "absolute+exact", NULL };
+    mpv_command_async(self.mpv, 0, seekArgs);
+}
+
 - (void)sendJsonObject:(NSDictionary *)payload {
     if (self.rpcFd < 0 || !payload) return;
     NSError *error = nil;
@@ -1093,6 +1218,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     status[@"cacheEof"] = @(self.cacheAtEOF);
     if (isfinite(self.subScale) && self.subScale > 0) status[@"subScale"] = @(self.subScale);
     if (isfinite(self.subBrightness) && self.subBrightness > 0) status[@"subBrightness"] = @(self.subBrightness);
+    for (NSString *property in self.picture) status[property] = self.picture[property];
     if (self.mediaTitle.length) status[@"mediaTitle"] = self.mediaTitle;
     if (self.hasPosition && isfinite(self.position) && self.position >= 0) {
         status[@"positionSec"] = @(self.position);
@@ -1527,7 +1653,10 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         }
         int res = setStringPropertyAsync(self.mpv, "aid", val.UTF8String);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
-        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        else {
+            if (![val isEqualToString:@"no"] && ![val isEqualToString:@"auto"]) [self refreshAudioTrackBuffer];
+            [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        }
         return;
     }
 
@@ -1635,6 +1764,36 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         int res = mpv_command_async(self.mpv, 0, args);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"setPicture"]) {
+        // All four values are required, as integers in mpv's -100..100 range.
+        for (NSInteger i = 0; i < PictureCount; i++) {
+            NSNumber *value = params[PictureProperties[i]];
+            if (![value isKindOfClass:NSNumber.class] || value.doubleValue != floor(value.doubleValue) ||
+                value.doubleValue < -100 || value.doubleValue > 100) {
+                [self sendRpcError:requestId code:-32602 message:@"Invalid picture"];
+                return;
+            }
+        }
+        for (NSInteger i = 0; i < PictureCount; i++) {
+            NSInteger value = [params[PictureProperties[i]] integerValue];
+            // Setting a value, even an unchanged one, makes mpv rebuild its renderer. Unknown
+            // values are mpv's neutral 0.
+            if ([self pictureValue:PictureProperties[i]] != value) [self setPicture:PictureProperties[i] value:value];
+        }
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"setVideoQuality"]) {
+        if (![params[@"high"] isKindOfClass:NSNumber.class]) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid quality"];
+            return;
+        }
+        applyVideoQuality(self.mpv, [params[@"high"] boolValue], NO);
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
 
@@ -1766,6 +1925,15 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     [self shutdown];
     [NSApp terminate:nil];
 }
+- (NSInteger)pictureValue:(NSString *)property {
+    return self.picture[property].integerValue;
+}
+- (void)setPicture:(NSString *)property value:(NSInteger)value {
+    value = MAX(-100, MIN(100, value));
+    if (!self.picture) self.picture = [NSMutableDictionary dictionary];
+    self.picture[property] = @(value); // The observer confirms it; this keeps the HUD labels current.
+    [self command:@[@"set", property, [NSString stringWithFormat:@"%ld", (long)value]]];
+}
 - (void)command:(NSArray<NSString *> *)arguments {
     if (!self.mpv || self.stopping) return;
     const char **args = calloc(arguments.count + 1, sizeof(char *));
@@ -1773,6 +1941,10 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     int result = mpv_command_async(self.mpv, 0, args);
     free(args);
     if (result < 0) [self playbackFailed:[NSString stringWithUTF8String:mpv_error_string(result)]];
+    else if (arguments.count == 3 && [arguments[0] isEqualToString:@"set"] && [arguments[1] isEqualToString:@"aid"] &&
+             ![arguments[2] isEqualToString:@"no"]) {
+        [self refreshAudioTrackBuffer];
+    }
 }
 - (void)testPointerAt:(NSPoint)point type:(NSEventType)type {
     NSEvent *event = [NSEvent mouseEventWithType:type
@@ -1881,6 +2053,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     check(mpv_set_option_string(self.mpv, "input-vo-keyboard", "yes"), "enable VO keyboard input");
     check(mpv_set_option_string(self.mpv, "title", " "), "blank window title");
     check(mpv_set_option_string(self.mpv, "hwdec", "auto-safe"), "hardware decoder");
+    // Set before the first load: changing these while video shows makes mpv rebuild its shaders.
+    const char *highQuality = self.hosted ? getenv("LUMEX_HIGH_QUALITY_VIDEO") : NULL;
+    if (highQuality && strcmp(highQuality, "1") == 0) applyVideoQuality(self.mpv, YES, YES);
     __weak typeof(self) weakKeySelf = self;
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) return event;
@@ -1966,6 +2141,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         check(mpv_observe_property(self.mpv, 17, "user-data/lumex-sub-brightness", MPV_FORMAT_DOUBLE), "observe sub brightness");
         check(mpv_observe_property(self.mpv, 18, "demuxer-cache-duration", MPV_FORMAT_DOUBLE), "observe cache duration");
         check(mpv_observe_property(self.mpv, 19, "demuxer-cache-state", MPV_FORMAT_NODE), "observe cache state");
+        for (NSInteger i = 0; i < PictureCount; i++)
+            check(mpv_observe_property(self.mpv, 20 + i, PictureProperties[i].UTF8String, MPV_FORMAT_INT64), "observe picture");
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
         [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:NSApplicationDidBecomeActiveNotification object:NSApp];
         [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:NSApplicationDidResignActiveNotification object:NSApp];
@@ -2220,6 +2397,11 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             }
             if (event->reply_userdata == 17 && property->format == MPV_FORMAT_DOUBLE) {
                 self.subBrightness = *(double *)property->data;
+                [self sendStatusForce:NO];
+            }
+            if (event->reply_userdata >= 20 && event->reply_userdata < 20 + (uint64_t)PictureCount && property->format == MPV_FORMAT_INT64) {
+                if (!self.picture) self.picture = [NSMutableDictionary dictionary];
+                self.picture[PictureProperties[event->reply_userdata - 20]] = @(*(int64_t *)property->data);
                 [self sendStatusForce:NO];
             }
             if (event->reply_userdata == 19 && property->format == MPV_FORMAT_NODE) {

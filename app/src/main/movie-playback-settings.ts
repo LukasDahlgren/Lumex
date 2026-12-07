@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config";
 import type { OverlayTrack } from "../shared/types";
+import { validPicture, type PictureSettings } from "./video-picture";
 
 /** A track from mpv's list; a sidecar subtitle also carries the name of the file it came from. */
 export type KnownTrack = OverlayTrack & { externalName?: string };
@@ -32,6 +33,8 @@ export interface MoviePlaybackSettings {
   subBrightness?: number;
   audio?: TrackChoice;
   subtitle?: TrackChoice;
+  /** Brightness, contrast, gamma and saturation adjustments for this movie. */
+  picture?: PictureSettings;
 }
 
 function text(value: unknown, max: number): string | undefined {
@@ -69,6 +72,8 @@ export function validMovieSettings(raw: unknown): MoviePlaybackSettings {
   if (audio) out.audio = audio;
   const subtitle = validTrackChoice(value.subtitle);
   if (subtitle) out.subtitle = subtitle;
+  const picture = validPicture(value.picture);
+  if (picture) out.picture = picture;
   return out;
 }
 

@@ -138,7 +138,9 @@ function createIpcFixture({ getMainWindow } = {}) {
       getActivePlayback: () => { calls.push(["getActivePlayback"]); return storage.playing.map((p) => ({ id: p, path: p })); },
       controlPlayback: async () => { calls.push(["controlPlayback"]); return { ok: true }; },
       renameActivePlayback: () => {},
+      setHighQualityVideo: (high) => { calls.push(["setHighQualityVideo", high]); },
     },
+    "./video-picture": { readHighQualityVideo: () => true },
     "./cloud-sync": {
       deletePlayback: () => {},
       getHistory: () => [],
@@ -838,6 +840,10 @@ test("lumex:cleanMovie validates Drive paths and renderer exposes Phase 3 cleane
   assert.equal((await handlers.get("lumex:setDeepCleanIdleOnly")(trusted, "yes")).ok, false);
   assert.equal((await handlers.get("lumex:moveDeepClean")(trusted, "abc", "down")).ok, true);
   assert.equal((await handlers.get("lumex:setDeepCleanIdleOnly")(trusted, true)).ok, true);
+  assert.deepEqual(await handlers.get("lumex:getVideoQuality")(trusted), { high: true });
+  assert.equal((await handlers.get("lumex:setVideoQuality")(trusted, "no")).ok, false);
+  assert.equal((await handlers.get("lumex:setVideoQuality")(trusted, false)).ok, true);
+  assert.deepEqual(calls.filter(([name]) => name === "setHighQualityVideo"), [["setHighQualityVideo", false]]);
   const untrusted = { sender: {}, senderFrame: {} };
   await assert.rejects(() => handlers.get("lumex:getDeepCleanQueue")(untrusted), /Untrusted IPC sender/);
 

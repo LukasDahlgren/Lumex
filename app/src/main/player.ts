@@ -24,6 +24,7 @@ import {
 import type { HelperStatus } from "./native-mac-player";
 import { createResumeAnchor, getResumePoint, getResumeStart } from "./resume-position";
 import { readPlaybackVolume, savePlaybackVolume } from "./playback-volume";
+import { HIGH_QUALITY_OPTIONS, NEUTRAL_PICTURE, PICTURE_KEYS, readHighQualityVideo, saveHighQualityVideo, type PictureSettings } from "./video-picture";
 import { observePlayback, parseMpvTrackList } from "./playback-ipc";
 import { holdDownloadsForPlayback } from "./playback-bandwidth";
 import { requestMpv, sendMpvCommand } from "./mpv-command";
@@ -78,6 +79,10 @@ interface Player {
   /** Where this playback was asked to start, in seconds. */
   startSec?: number;
   ended?: boolean;
+  /** The high-quality rendering preference this player last applied. */
+  highQuality?: boolean;
+  /** The picture adjustments the player has, as far as Lumex knows. */
+  picture?: PictureSettings;
 }
 
 const activePlayers = new Set<Player>();
@@ -167,6 +172,78 @@ async function sendPlayerCommand(player: Player, command: unknown[], { timeoutMs
   }
 }
 
+/**
+ * Commands sent right after a movie loads. mpv's core can be busy for a few seconds then while it
+ * compiles shaders for the first frame (longer with High quality video on a slow GPU), and a
+ * timed-out restore would silently skip the remembered tracks.
+ */
+const RESTORE_TIMEOUT_MS = 10_000;
+
+async function getPlayerProperty(player: Player, name: string): Promise<unknown> {
+  return player.windows
+    ? (await player.windows.ipc.command(["get_property", name], 3000, player.abort.signal)).data
+    : await requestMpv(player.socketPath, ["get_property", name], 3000, player.abort.signal);
+}
+
+/**
+ * Applies the high-quality rendering preference, or mpv's defaults when it is off, when the player
+ * does not have it yet. Call it before loadfile: while video is showing, each option change makes
+ * mpv rebuild its shaders and stalls playback (about 2 s with Direct3D 11 on Windows). Before
+ * the video output exists, it costs nothing.
+ */
+async function syncVideoQuality(player: Player): Promise<void> {
+  const high = readHighQualityVideo();
+  if (player.highQuality === high) return;
+  player.highQuality = high;
+  if (player.proc instanceof NativePlayerSession) {
+    await player.proc.setVideoQuality(high, player.abort.signal);
+    return;
+  }
+  for (const [name, value] of HIGH_QUALITY_OPTIONS) {
+    try {
+      let target = value;
+      if (!high) {
+        const fallback = await getPlayerProperty(player, `option-info/${name}/default-value`);
+        if (typeof fallback === "boolean") target = fallback ? "yes" : "no";
+        else if (typeof fallback === "number" || typeof fallback === "string") target = String(fallback);
+        else continue;
+      }
+      // "set" parses the value as text, the same way a command-line option would be.
+      await sendPlayerCommand(player, ["set", name, target]);
+    } catch (error) {
+      diagnosticLog("app", `[playback] ${new Date().toISOString()} video option ${name} not set: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+/** Sets everything about how the next movie is drawn, before it loads. Failures are cosmetic. */
+async function prepareRendering(player: Player, relPath: string | undefined): Promise<void> {
+  await syncVideoQuality(player).catch(() => {});
+  const saved = relPath ? readMoviePlaybackSettings(relPath).picture : undefined;
+  await applyPicture(player, { ...NEUTRAL_PICTURE, ...saved }).catch(() => {});
+}
+
+/**
+ * Sets the picture adjustments that differ from what the player has. Setting one, even to its
+ * current value, makes mpv rebuild its renderer, so unchanged values are never sent.
+ */
+async function applyPicture(player: Player, picture: PictureSettings): Promise<void> {
+  const current = player.picture;
+  const changed = PICTURE_KEYS.filter((key) => current?.[key] !== picture[key]);
+  if (!changed.length) return;
+  player.picture = { ...picture };
+  try {
+    if (player.proc instanceof NativePlayerSession) {
+      await player.proc.setPicture(picture, player.abort.signal);
+      return;
+    }
+    for (const key of changed) await sendPlayerCommand(player, ["set_property", key, picture[key]]);
+  } catch (error) {
+    player.picture = undefined; // Unknown again; the next apply sends every value.
+    throw error;
+  }
+}
+
 function createPlayer(
   bin: string,
   args: string[],
@@ -235,6 +312,9 @@ function createPlayer(
   }
   const player: Player = {
     bin, proc, socketPath, windows, sandboxScope, abort: new AbortController(), disposed: false,
+    // The macOS helper reads the preference from its environment before its first load.
+    highQuality: proc instanceof NativePlayerSession ? proc.highQuality : undefined,
+    picture: { ...NEUTRAL_PICTURE }, // mpv starts with a neutral picture.
     spawned: new Promise<boolean>((resolve) => {
       proc.once("spawn", () => resolve(true));
       proc.once("error", () => resolve(false));
@@ -340,6 +420,8 @@ function trackPlayback(
       observing && playbackActive && (buffering || (!cacheEof && lowBuffer)));
   };
   const savedSettings = relPath ? readMoviePlaybackSettings(relPath) : {};
+  // The picture this movie was last shown with; neutral unless the viewer adjusted it.
+  let picture: PictureSettings = { ...NEUTRAL_PICTURE, ...savedSettings.picture };
   // The latest track list, and waiters for a list that satisfies them.
   let tracks: OverlayTrack[] = [];
   const trackWaiters = new Set<() => void>();
@@ -356,8 +438,8 @@ function trackPlayback(
       const list = player.proc instanceof NativePlayerSession
         ? (await player.proc.getStatus(player.abort.signal)).tracks
         : parseMpvTrackList(player.windows
-          ? (await player.windows.ipc.command(["get_property", "track-list"], 3000, player.abort.signal)).data
-          : await requestMpv(player.socketPath, ["get_property", "track-list"], 3000, player.abort.signal));
+          ? (await player.windows.ipc.command(["get_property", "track-list"], RESTORE_TIMEOUT_MS, player.abort.signal)).data
+          : await requestMpv(player.socketPath, ["get_property", "track-list"], RESTORE_TIMEOUT_MS, player.abort.signal));
       if (list?.length) setTracks(list);
     } catch { /* Status updates still deliver the list. */ }
   };
@@ -381,7 +463,16 @@ function trackPlayback(
       const value = id === "auto" || id === "no" ? id : Number(id);
       await (type === "audio" ? player.proc.setAudioTrack(value) : player.proc.setSubtitleTrack(value));
     } else {
-      await sendPlayerCommand(player, ["set_property", type === "audio" ? "aid" : "sid", id]);
+      await sendPlayerCommand(player, ["set_property", type === "audio" ? "aid" : "sid", id], { timeoutMs: RESTORE_TIMEOUT_MS });
+      if (type === "audio" && id !== "no" && id !== "auto") {
+        // Work around mpv#18869 / mpv#18365: force a demuxer seek after switching audio tracks
+        // so DV Profile 7 / TrueHD MKVs do not go silent until the read-ahead drains.
+        const pos = player.playback?.positionSec;
+        if (typeof pos === "number" && Number.isFinite(pos) && pos >= 0) {
+          await sendPlayerCommand(player, ["drop-buffers"]).catch(() => {});
+          await sendPlayerCommand(player, ["seek", pos, "absolute+exact"]).catch(() => {});
+        }
+      }
     }
   };
   const addSidecars = async () => {
@@ -405,6 +496,12 @@ function trackPlayback(
   const restoreSettings = async () => {
     const settings = { subScale: 1, subBrightness: 100, ...savedSettings };
     try {
+      if (!observing) return;
+      // Usually already applied before loadfile; this covers players that load from their argv.
+      // Rendering preferences are cosmetic: a player that rejects them still restores tracks.
+      await syncVideoQuality(player).catch(() => {});
+      if (!observing) return;
+      await applyPicture(player, picture).catch(() => {});
       if (player.proc instanceof NativePlayerSession) {
         if (!observing) return;
         await player.proc.setSubScale(settings.subScale);
@@ -413,12 +510,12 @@ function trackPlayback(
       } else {
         if (!observing) return;
         if (!player.windows?.native) {
-          await sendPlayerCommand(player, ["script-message", "lumex-sub-scale", String(settings.subScale)]);
+          await sendPlayerCommand(player, ["script-message", "lumex-sub-scale", String(settings.subScale)], { timeoutMs: RESTORE_TIMEOUT_MS });
           if (!observing) return;
         }
-        await sendPlayerCommand(player, ["set_property", "sub-scale", settings.subScale]);
+        await sendPlayerCommand(player, ["set_property", "sub-scale", settings.subScale], { timeoutMs: RESTORE_TIMEOUT_MS });
         if (!player.windows?.native && observing) {
-          await sendPlayerCommand(player, ["script-message", "lumex-sub-brightness", String(settings.subBrightness)]);
+          await sendPlayerCommand(player, ["script-message", "lumex-sub-brightness", String(settings.subBrightness)], { timeoutMs: RESTORE_TIMEOUT_MS });
         }
       }
       await refreshTracks();
@@ -453,11 +550,25 @@ function trackPlayback(
       seenTrack[type] = id;
       changed.push([type, id]);
     }
+    // Track what the player shows even before restore finishes, so a later apply diffs correctly.
+    for (const key of PICTURE_KEYS) {
+      const value = status[key];
+      if (value !== undefined) player.picture = { ...NEUTRAL_PICTURE, ...player.picture, [key]: value };
+    }
     const target = player.playback?.path || relPath;
     if (!settingsReady || !observing || !target || player.ended) return;
     const patch: Parameters<typeof saveMoviePlaybackSettings>[1] = {};
     if (status.subScale !== undefined) patch.subScale = status.subScale;
     if (status.subBrightness !== undefined) patch.subBrightness = status.subBrightness;
+    const nextPicture = { ...picture };
+    for (const key of PICTURE_KEYS) {
+      const value = status[key];
+      if (value !== undefined) nextPicture[key] = value;
+    }
+    if (PICTURE_KEYS.some((key) => nextPicture[key] !== picture[key])) {
+      picture = nextPicture;
+      patch.picture = picture;
+    }
     for (const [type, id] of Date.now() < trackMemoryFrom ? [] : changed) {
       const choice = describeTrack(knownTracks(), type, id);
       if (choice) patch[type === "audio" ? "audio" : "subtitle"] = choice;
@@ -739,6 +850,7 @@ async function launchPlayerInternal(
       activePlayers.add(warm);
       try {
         await trackPlayback(warm, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles);
+        await prepareRendering(warm, relPath);
         await warmProc.load(url, title || relPath || "Movie", start, warm.abort.signal, audioLanguage);
         return { ok: true, pid: warmProc.pid ?? undefined };
       } catch {
@@ -763,6 +875,7 @@ async function launchPlayerInternal(
         if (volume !== undefined) await sendPlayerCommand(prestarted, ["set_property", "volume", volume]);
         const source = prestarted.windows!.broker.select(url);
         preloadSubtitles(prestarted, subtitles);
+        await prepareRendering(prestarted, relPath);
         await sendPlayerCommand(prestarted, ["script-message", "lumex-native-show"]);
         // Hand focus over now rather than at file-loaded, so the loading player is in front of the library.
         focusPlayerWindow(playerPid(prestarted));
@@ -782,6 +895,7 @@ async function launchPlayerInternal(
         if (current.proc instanceof NativePlayerSession) {
           await current.proc.stop(current.abort.signal);
           await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles);
+          await prepareRendering(current, relPath);
           await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal, audioLanguage);
           return { ok: true, pid: current.proc.pid };
         }
@@ -794,6 +908,7 @@ async function launchPlayerInternal(
         await sendPlayerCommand(current, ["set_property", "options/aid", "auto"]);
         const source = current.windows?.broker.select(url) ?? url;
         preloadSubtitles(current, subtitles);
+        await prepareRendering(current, relPath);
         await sendPlayerCommand(current, ["loadfile", source, "replace"]);
         tracePlayback(`loadfile accepted by reused player after ${Math.round(performance.now() - started)}ms`);
         await sendPlayerCommand(current, ["set_property", "pause", false]);
@@ -821,6 +936,7 @@ async function launchPlayerInternal(
         tracePlayback(`player property observers registered after ${Math.round(performance.now() - started)}ms`);
         const source = player.windows.broker.select(url);
         preloadSubtitles(player, subtitles);
+        await prepareRendering(player, relPath);
         await sendPlayerCommand(player, ["loadfile", source, "replace"]);
         tracePlayback(`loadfile accepted after ${Math.round(performance.now() - started)}ms`);
       } catch (error) {
@@ -832,6 +948,7 @@ async function launchPlayerInternal(
       const tracking = trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles);
       if (launch.loadViaIpc) {
         void tracking
+          .then(() => prepareRendering(player, relPath))
           .then(() => sendPlayerCommand(player, ["loadfile", url, "replace"]))
           .catch(() => { if (isAlive(player)) discardPlayer(player); });
       } else {
@@ -871,6 +988,14 @@ export function getActivePlayback(): ActivePlayback[] {
 export async function restoreActivePlayerWindows(): Promise<void> {
   await Promise.all(getActivePlayback().filter((playback) => playback.controllable)
     .map((playback) => controlPlayback(playback.id, "focus")));
+}
+
+/**
+ * Saves the high-quality rendering preference. It applies from the next movie: changing it while
+ * one plays would stall the picture while mpv rebuilds its shaders.
+ */
+export function setHighQualityVideo(high: boolean): void {
+  saveHighQualityVideo(high);
 }
 
 export function renameActivePlayback(oldPath: string, newPath: string): void {

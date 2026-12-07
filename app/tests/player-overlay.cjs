@@ -24,6 +24,10 @@ test("validateHelperMessage parses extended status, tracks, window-state, and to
       mediaTitle: "Blade Runner 2049",
       subScale: 1.25,
       subBrightness: 140,
+      brightness: 4,
+      contrast: -3,
+      gamma: 12.5,
+      saturation: 101,
       buffering: true,
       bufferPercent: 80,
       audioTrack: "1",
@@ -42,6 +46,10 @@ test("validateHelperMessage parses extended status, tracks, window-state, and to
   assert.equal(parsedStatus.status.mediaTitle, "Blade Runner 2049");
   assert.equal(parsedStatus.status.subScale, 1.25);
   assert.equal(parsedStatus.status.subBrightness, 140);
+  assert.equal(parsedStatus.status.brightness, 4);
+  assert.equal(parsedStatus.status.contrast, -3);
+  assert.equal(parsedStatus.status.gamma, undefined, 'fractional picture values are rejected');
+  assert.equal(parsedStatus.status.saturation, undefined, 'out-of-range picture values are rejected');
   assert.equal(parsedStatus.status.buffering, true);
   assert.equal(parsedStatus.status.bufferPercent, 80);
   assert.equal(parsedStatus.status.tracks.length, 2);

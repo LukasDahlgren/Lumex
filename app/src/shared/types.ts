@@ -665,6 +665,8 @@ export interface LumexBridge {
   retryDeepClean: (id: string) => Promise<{ ok: boolean; error?: string }>;
   moveDeepClean: (id: string, direction: "up" | "down" | "top") => Promise<{ ok: boolean; error?: string }>;
   setDeepCleanIdleOnly: (idleOnly: boolean) => Promise<{ ok: boolean; error?: string }>;
+  getVideoQuality: () => Promise<{ high: boolean }>;
+  setVideoQuality: (high: boolean) => Promise<{ ok: boolean; error?: string }>;
   copyUrl: (req: CopyUrlRequest) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
   downloadMovie: (relPath: string) => Promise<{ ok: boolean; cancelled?: boolean; jobId?: string; error?: string }>;
   uploadFiles: (req: UploadFilesRequest) => Promise<{ ok: boolean; jobIds?: string[]; error?: string }>;

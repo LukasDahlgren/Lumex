@@ -772,6 +772,12 @@ struct Player {
                 case 15:
                     hud.setOriginalLanguage(hudLower(*static_cast<char* const*>(change->data)));
                     break;
+                case 16: case 17: case 18: case 19:
+                    if (change->format == MPV_FORMAT_INT64) {
+                        hud.setPicture(static_cast<int>(event->reply_userdata - 16),
+                            static_cast<int>(*static_cast<const int64_t*>(change->data)));
+                    }
+                    break;
                 }
             } else if (event->event_id == MPV_EVENT_SEEK && loaded) {
                 wakeControls();
@@ -1182,6 +1188,18 @@ int wmain(int argc, wchar_t** argv) {
         if (!player.handle) return;
         const char* args[] = {"set", "aid", id.c_str(), nullptr};
         player.mpv.command(player.handle, 0, args);
+        if (player.loaded && id != "no" && std::isfinite(player.position) && player.position >= 0) {
+            // Work around mpv#18869 / mpv#18365: on DV Profile 7 / TrueHD MKVs with a large
+            // demuxer read-ahead, mpv's internal refresh seek fails and leaves audio silent until
+            // the read-ahead drains. Dropping buffers and seeking to the current position forces
+            // the demuxer to immediately deliver packets for the newly selected audio track.
+            const char* dropArgs[] = {"drop-buffers", nullptr};
+            player.mpv.command(player.handle, 0, dropArgs);
+            char pos[32]{};
+            std::snprintf(pos, sizeof(pos), "%.3f", player.position);
+            const char* seekArgs[] = {"seek", pos, "absolute+exact", nullptr};
+            player.seekPending = player.mpv.command(player.handle, seekCommand, seekArgs) >= 0;
+        }
     };
     player.hud.callbacks.onSelectSubtitle = [&](const std::string& id) {
         if (!player.handle) return;
@@ -1203,6 +1221,13 @@ int wmain(int argc, wchar_t** argv) {
         const char* a2[] = {"set", "image-subs-hdr-peak", val, nullptr};
         player.mpv.command(player.handle, 0, a1);
         player.mpv.command(player.handle, 0, a2);
+    };
+    player.hud.callbacks.onPicture = [&](const char* property, int value) {
+        if (!player.handle) return;
+        char val[16]{};
+        std::snprintf(val, sizeof(val), "%d", std::clamp(value, -100, 100));
+        const char* args[] = {"set", property, val, nullptr};
+        player.mpv.command(player.handle, 0, args);
     };
     player.hud.callbacks.onActivity = [&] { player.wakeControls(); };
     player.hud.callbacks.onNeedFrame = [&] { player.driver.request(); };
@@ -1243,6 +1268,9 @@ int wmain(int argc, wchar_t** argv) {
     player.mpv.observe(player.handle, 14, "video-target-params/gamma", MPV_FORMAT_STRING);
     // Lumex sets alang to the title's original language; the track menus also show that language.
     player.mpv.observe(player.handle, 15, "alang", MPV_FORMAT_STRING);
+    // Picture adjustments, in PlayerHud::kPictureProps order (ids 16-19).
+    for (int i = 0; i < PlayerHud::kPictureCount; ++i)
+        player.mpv.observe(player.handle, 16 + i, PlayerHud::kPictureProps[i], MPV_FORMAT_INT64);
     player.toggleFullscreen();
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &player.animateSpinner, 0);
     player.hud.setReduceMotion(!player.animateSpinner);

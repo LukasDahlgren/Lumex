@@ -1149,6 +1149,13 @@ local function release()
             local row = layout.picker_rows[pressed]
             if row.item.id then
                 mp.set_property(row.property, tostring(row.item.id))
+                if row.property == "aid" and tostring(row.item.id) ~= "no" then
+                    local pos = mp.get_property_number("time-pos")
+                    if pos and pos >= 0 and mp.get_property_bool("seekable") then
+                        mp.commandv("drop-buffers")
+                        mp.commandv("seek", string.format("%.3f", pos), "absolute+exact")
+                    end
+                end
                 if row.property == "sid" and row.item.id ~= "no" then
                     -- An explicit selection must show subtitles, including
                     -- after mpv's visibility shortcut was used to hide them.
@@ -1238,6 +1245,13 @@ mp.set_key_bindings({
         local item = picker == "audio" and layout and layout.picker_items[picker_focus]
         if not item or not item.id then return end
         mp.set_property("aid", tostring(item.id))
+        if tostring(item.id) ~= "no" then
+            local pos = mp.get_property_number("time-pos")
+            if pos and pos >= 0 and mp.get_property_bool("seekable") then
+                mp.commandv("drop-buffers")
+                mp.commandv("seek", string.format("%.3f", pos), "absolute+exact")
+            end
+        end
         picker, picker_focus = nil, nil
         show()
     end },

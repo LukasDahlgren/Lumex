@@ -100,7 +100,8 @@ import {
   getMovieDescription,
   getMovieAudioLanguage,
 } from "./media";
-import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback, prestartWindowsPlayer, discardPrestartedPlayer } from "./player";
+import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback, prestartWindowsPlayer, discardPrestartedPlayer, setHighQualityVideo } from "./player";
+import { readHighQualityVideo } from "./video-picture";
 import { getResumePoint, getResumeStart } from "./resume-position";
 import { usesNativeMacPlayer } from "./native-mac-player";
 import { nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
@@ -1162,6 +1163,12 @@ export function registerIpcHandlers(
   handleTrusted("lumex:setDeepCleanIdleOnly", (_event, idleOnly: unknown) => {
     if (typeof idleOnly !== "boolean") return { ok: false, error: "Invalid setting" };
     setDeepCleanIdleOnly(idleOnly);
+    return { ok: true };
+  });
+  handleTrusted("lumex:getVideoQuality", () => ({ high: readHighQualityVideo() }));
+  handleTrusted("lumex:setVideoQuality", (_event, high: unknown) => {
+    if (typeof high !== "boolean") return { ok: false, error: "Invalid setting" };
+    setHighQualityVideo(high);
     return { ok: true };
   });
 

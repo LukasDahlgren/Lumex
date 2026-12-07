@@ -5402,6 +5402,7 @@ async function pollJobs() {
 
 let deepCleanItems = [];
 let deepCleanIdleOnly = false;
+let highQualityVideo = true;
 
 async function refreshDeepCleanQueue() {
   let state;
@@ -7492,6 +7493,8 @@ if (settingsDialog) {
     renderDlnaDeviceLists(settings);
     await refreshDeepCleanQueue();
     $("deepCleanIdleOnlyCheck").checked = deepCleanIdleOnly;
+    try { highQualityVideo = (await lumex.getVideoQuality())?.high !== false; } catch { /* Keep the last known value. */ }
+    $("highQualityVideoCheck").checked = highQualityVideo;
     settingsDialog.showModal();
     dlnaNameInput.select();
   });
@@ -7603,6 +7606,12 @@ if (settingsDialog) {
         const result = await lumex.setDeepCleanIdleOnly(idleOnly);
         if (!result?.ok) throw new Error(result?.error || "Could not save the Deep Clean setting");
         deepCleanIdleOnly = idleOnly;
+      }
+      const highQuality = $("highQualityVideoCheck").checked;
+      if (highQuality !== highQualityVideo) {
+        const result = await lumex.setVideoQuality(highQuality);
+        if (!result?.ok) throw new Error(result?.error || "Could not save the video quality setting");
+        highQualityVideo = highQuality;
       }
       localStorage.setItem(dlnaNameKey, name);
       dlnaName = name;

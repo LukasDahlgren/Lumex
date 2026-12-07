@@ -704,6 +704,10 @@ class PlayerOverlayManager {
             break;
           case "set-audio-track":
             await adapter.sendMpvCommand(["set_property", "aid", String(cmd.trackId)]);
+            if (String(cmd.trackId) !== "no" && Number.isFinite(this.state.positionSec) && this.state.positionSec >= 0) {
+              await adapter.sendMpvCommand(["drop-buffers"]).catch(() => {});
+              await adapter.sendMpvCommand(["seek", this.state.positionSec, "absolute+exact"]).catch(() => {});
+            }
             break;
           case "set-subtitle-track":
             await adapter.sendMpvCommand(["set_property", "sid", String(cmd.trackId)]);

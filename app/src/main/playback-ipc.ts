@@ -1,6 +1,7 @@
 import { diagnosticLog } from "./diagnostic-log";
 import { tracePlayback } from "./playback-trace";
 import { isPlaybackVolume } from "./playback-volume";
+import { isPictureValue, PICTURE_KEYS, type PictureKey } from "./video-picture";
 import net from "node:net";
 import type { MpvInheritedIpc } from "./mpv-inherited-ipc";
 import type { HelperStatus } from "./native-mac-player";
@@ -97,6 +98,10 @@ export function observePlayback(socketPath: string, callbacks: {
         [14, "media-title"],
         [15, "seekable"],
         [16, "user-data/lumex-sub-brightness"],
+        [20, "brightness"],
+        [21, "contrast"],
+        [22, "gamma"],
+        [23, "saturation"],
         ...(process.platform === "win32" ? [
           [17, "user-data/lumex-client-window"] as const,
           [18, "window-maximized"] as const,
@@ -209,6 +214,9 @@ export function observePlayback(socketPath: string, callbacks: {
         hasOverlayPatch = true;
       }
       if (event.name === "user-data/lumex-sub-brightness" && typeof event.data === "number") patch.subBrightness = event.data;
+      if ((PICTURE_KEYS as readonly string[]).includes(event.name as string) && isPictureValue(event.data)) {
+        patch[event.name as PictureKey] = event.data;
+      }
       if (started && loaded && !ended) callbacks.settings?.(patch);
       if (hasOverlayPatch) callbacks.overlay?.(patch);
       notify();

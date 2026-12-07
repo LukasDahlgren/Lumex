@@ -5,6 +5,7 @@ import {
   MAC_WORKER_KERNEL_MEMORY_MIB,
 } from "./mac-worker-limits";
 import { isPlaybackVolume, readPlaybackVolume } from "./playback-volume";
+import { isPictureValue, PICTURE_KEYS, readHighQualityVideo, type PictureSettings } from "./video-picture";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -42,6 +43,10 @@ export interface HelperStatus {
   mediaTitle?: string;
   subScale?: number;
   subBrightness?: number;
+  brightness?: number;
+  contrast?: number;
+  gamma?: number;
+  saturation?: number;
   buffering?: boolean;
   bufferPercent?: number;
   cacheSeconds?: number;
@@ -175,6 +180,9 @@ function sanitizeStatus(raw: unknown): HelperStatus | null {
   }
   if (typeof raw.subBrightness === "number" && Number.isFinite(raw.subBrightness) && raw.subBrightness >= 10 && raw.subBrightness <= 500) {
     status.subBrightness = raw.subBrightness;
+  }
+  for (const key of PICTURE_KEYS) {
+    if (isPictureValue(raw[key])) status[key] = raw[key];
   }
   if (typeof raw.buffering === "boolean") status.buffering = raw.buffering;
   if (typeof raw.cacheSeconds === "number" && Number.isFinite(raw.cacheSeconds)) status.cacheSeconds = raw.cacheSeconds;
@@ -346,6 +354,8 @@ export class NativePlayerSession extends EventEmitter {
   signalCode: NodeJS.Signals | null = null;
   killed = false;
   readonly sandboxScope: SandboxScope;
+  /** The high-quality rendering preference the helper starts with. */
+  readonly highQuality = readHighQualityVideo();
 
   private readonly socketPath: string;
   private readonly initialLoad: { url: string; title: string; start: number; audioLanguage: string };
@@ -439,6 +449,7 @@ export class NativePlayerSession extends EventEmitter {
     env.LUMEX_SHADER_CACHE_DIR = path.join(canonCacheDir, "shaders");
 
     if (volume !== undefined) env.GW_PLAYBACK_VOLUME = String(volume);
+    env.LUMEX_HIGH_QUALITY_VIDEO = this.highQuality ? "1" : "0";
 
     this.server = net.createServer((socket) => {
       if (this.client || this.cleanedUp) {
@@ -816,6 +827,16 @@ export class NativePlayerSession extends EventEmitter {
 
   async setSubBrightness(brightness: number, signal?: AbortSignal): Promise<void> {
     await this.callRpc("setSubBrightness", { brightness }, 3000, signal);
+  }
+
+  /** Sets mpv's brightness, contrast, gamma and saturation (-100..100). */
+  async setPicture(picture: PictureSettings, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setPicture", { ...picture }, 3000, signal);
+  }
+
+  /** Turns the fixed high-quality rendering options on, or back to mpv's defaults. */
+  async setVideoQuality(high: boolean, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setVideoQuality", { high }, 3000, signal);
   }
 
   async setCursorHidden(hidden: boolean, signal?: AbortSignal): Promise<void> {
