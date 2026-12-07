@@ -28,7 +28,8 @@ test("signature hook accepts a sealed app and rejects modified resources", {
 </dict></plist>`);
   const resource = path.join(contents, "Resources", "fixture.txt");
   fs.writeFileSync(resource, "original resource");
-  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", appPath]);
+  // Signed like Lumex.app (hardened runtime), which the hook now requires.
+  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", appPath]);
   const context = {
     electronPlatformName: "darwin", appOutDir: root,
     packager: { appInfo: { productFilename: "Fixture" } },
