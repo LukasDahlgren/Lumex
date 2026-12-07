@@ -1,7 +1,7 @@
 {
   "name": "lumex",
   "productName": "Lumex",
-  "version": "2.0.8",
+  "version": "2.0.9",
   "description": "Private, single-user encrypted cloud video library & sandboxed streaming desktop app",
   "main": "dist/main/index.js",
   "license": "GPL-3.0-only",
