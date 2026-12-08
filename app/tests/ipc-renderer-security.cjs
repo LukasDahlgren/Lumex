@@ -788,7 +788,6 @@ test("renderer DLNA UI uses XSS-safe DOM APIs and exposes Phase 4 security contr
   for (const id of [
     "dlnaApprovalBanner",
     "dlnaPendingList",
-    "dlnaStatusPill",
     "dlnaRequireApprovalCheck",
     "dlnaCleanedOnlyCheck",
     "dlnaIdleTimeoutSelect",

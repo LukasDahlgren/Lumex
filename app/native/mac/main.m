@@ -49,6 +49,17 @@ static NSString *SubtitleLanguage(NSString *lang) {
     return nil;
 }
 
+// Replies to render-sync reads carry this base plus a generation, so stale replies are ignored.
+static const uint64_t RenderSyncReply = 1000;
+// Sequential reads of a video-output property. Each one waits for the video thread, so the last
+// reply cannot arrive before a draw (and any shader compile it needs) that was pending is done.
+static const NSInteger RenderSyncReads = 3;
+// Used instead when the video output cannot answer the reads.
+static const NSTimeInterval RenderSyncFallbackSeconds = 0.6;
+// The output size counts as settled after this long without a resize.
+static const NSTimeInterval ResizeQuietSeconds = 0.25;
+static const NSTimeInterval FullscreenExitHoldMaxSeconds = 3.0;
+
 // "High quality video": mpv's high-quality profile (v0.42) plus debanding, with the defaults it
 // returns to when turned off. Keep in step with HIGH_QUALITY_OPTIONS in src/main/video-picture.ts.
 // The defaults are fixed because reading option-info here would wait on the mpv core.
@@ -244,7 +255,26 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 // The subtitle overlay compiles a Metal pipeline on the video thread the first time it draws.
 // It is drawn once during the paused startup hold so the first subtitle doesn't drop frames.
 @property NSInteger renderWarmup; // 0 pending, 1 drawing, 2 done
-@property NSTimeInterval renderWarmupStartedAt;
+// Startup hold: Lumex restores the remembered tracks while the movie is still held, because a
+// track switch after the start refetches media and freezes the picture. Set by each load.
+@property BOOL settingsPending;
+@property NSTimeInterval holdStartedAt;
+@property NSTimeInterval firstFrameAt;
+// The output size settles after the switch to fullscreen at file-loaded; a resize restarts the render sync.
+@property NSTimeInterval lastResizeAt;
+@property NSTimeInterval fullscreenChangedAt;
+// The viewer left fullscreen during the hold, so the windowed size is the one to draw first.
+@property BOOL startupLeftFullscreen;
+// A decoded frame for the current position; a seek during the hold (an audio track restore) clears it.
+@property BOOL holdFrameReady;
+// Render sync: sequential reads of a video-output property. Each one waits for the video thread,
+// so the last reply cannot arrive before a pending draw (and any shader compile it needs) is done.
+@property uint64_t renderSyncGeneration;
+@property NSInteger renderSyncLeft;
+@property BOOL renderSynced;
+@property NSTimeInterval renderSyncStartedAt;
+@property NSTimeInterval renderSyncedAt;
+@property BOOL renderSyncUnavailable;
 @property BOOL desiredFullscreen;
 @property NativeHUD *hud;
 @property BOOL mpvFullscreen;
@@ -273,6 +303,12 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property BOOL hotAssigned;            // the English and Swedish tracks have been placed
 @property NSString *originalLanguage;
 @property NSTimeInterval lastWindowStateSentAt;
+// Dropped and late frames, observed (never read synchronously) and reported when they change.
+@property int64_t frameDrops;
+@property int64_t decoderFrameDrops;
+@property int64_t delayedFrames;
+@property NSString *lastFrameReport;
+@property NSTimeInterval lastFrameReportAt;
 @property NSTimeInterval lastActivitySentAt;
 @property BOOL windowMoving;
 @property (weak) NSWindow *observedWindow;
@@ -1184,12 +1220,25 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     return self;
 }
 
-- (void)refreshAudioTrackBuffer {
+// A seek queued during the startup hold brings a new first frame and buffer to wait for. Re-arm
+// the hold now, before the SEEK event arrives, so a release that lands in between cannot start
+// the movie early.
+- (void)rearmStartupHold {
+    if (!self.startupTransition) return;
+    self.holdFrameReady = NO;
+    self.hasCacheDuration = NO;
+    self.cacheDuration = 0;
+    self.cacheAtEOF = NO;
+    [self cancelRenderSync];
+}
+
+- (void)refreshTrackBuffer {
     if (!self.mpv || self.stopping || !self.hasPosition || !isfinite(self.position) || self.position < 0) return;
     // Work around mpv#18869 / mpv#18365: on DV Profile 7 / TrueHD MKVs with a large demuxer
     // read-ahead, mpv's internal refresh seek fails and leaves audio silent until the read-ahead
     // drains. Dropping buffers and seeking to the current position forces the demuxer to deliver
     // packets for the newly selected audio track immediately.
+    [self rearmStartupHold];
     const char *dropArgs[] = { "drop-buffers", NULL };
     mpv_command_async(self.mpv, 0, dropArgs);
     NSString *posStr = [NSString stringWithFormat:@"%.3f", self.position];
@@ -1264,6 +1313,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     if (self.trackList.count) self.hotAssigned = YES;
     [self publishSubtitle];
     if (refresh) {
+        // During the startup hold the picture would otherwise wait on the subtitle packets after the start.
+        [self rearmStartupHold];
         const char *seekArgs[] = { "seek", "0", "relative+exact", NULL };
         mpv_command_async(self.mpv, 0, seekArgs);
     }
@@ -1747,6 +1798,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             if (isfinite(candidate) && candidate >= 0) start = candidate;
         }
         self.window.title = title;
+        // Lumex restores the remembered tracks once the file loads, then calls startupSettingsReady.
+        self.settingsPending = YES;
         self.hasPosition = NO;
         self.hasDuration = NO;
         self.position = start;
@@ -1781,6 +1834,12 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         [self.window deminiaturize:nil];
         [[self activeWindow] makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"startupSettingsReady"]) {
+        self.settingsPending = NO;
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
@@ -1843,7 +1902,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         int res = setStringPropertyAsync(self.mpv, "aid", val.UTF8String);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else {
-            if (![val isEqualToString:@"no"] && ![val isEqualToString:@"auto"]) [self refreshAudioTrackBuffer];
+            if (![val isEqualToString:@"no"] && ![val isEqualToString:@"auto"]) [self refreshTrackBuffer];
             [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         }
         return;
@@ -2110,6 +2169,16 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     [NSApp terminate:nil];
 }
 - (void)finishFullscreenExit {
+    [self finishFullscreenExit:nil];
+}
+/** Ends the fullscreen-exit hold; `reason` names why when the hold was waiting for a draw. */
+- (void)finishFullscreenExit:(NSString *)reason {
+    if (self.fsExitAwaitingRender && reason) {
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        [self reportHold:[NSString stringWithFormat:@"fullscreen exit released (%@) after %.0fms%@", reason,
+            (now - self.fsExitStartedAt) * 1000, self.renderSyncUnavailable ? @"; render sync unavailable" : @""]];
+    }
+    if (self.fsExitAwaitingRender && !self.startupTransition) [self cancelRenderSync];
     self.fsExitAwaitingRender = NO;
     self.fullscreenTransition = NO;
     if (self.resumeAfterFsTransition) {
@@ -2124,21 +2193,127 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
  * Draws a near-invisible subtitle-style glyph while the startup hold has the movie paused behind
  * the spinner. That compiles the text-overlay pipeline, which would otherwise be built mid-playback
  * the first time subtitles appear. Runs per file: a reused core may rebuild its video output.
+ * The glyph stays until the hold ends; the render sync confirms it has been drawn.
  * (A gamma warm-up was tried here too: changing gamma while paused in the hold wedged the core.)
  */
-- (void)advanceRenderWarmup {
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (self.renderWarmup == 0) {
-        if (!self.videoReady || !self.mpvFullscreen) return;
-        self.renderWarmup = 1;
-        self.renderWarmupStartedAt = now;
-        // Alpha FE, not FF: libass skips fully transparent glyphs, and nothing would be drawn.
-        const char *overlay[] = { "osd-overlay", WarmupOverlayId, "ass-events",
-            "{\\an5\\fnInter\\fs48\\alpha&HFE&}Lumex", NULL };
-        mpv_command_async(self.mpv, 0, overlay);
+- (void)showRenderWarmup {
+    if (self.renderWarmup != 0 || !self.mpv) return;
+    self.renderWarmup = 1;
+    // Alpha FE, not FF: libass skips fully transparent glyphs, and nothing would be drawn.
+    const char *overlay[] = { "osd-overlay", WarmupOverlayId, "ass-events",
+        "{\\an5\\fnInter\\fs48\\alpha&HFE&}Lumex", NULL };
+    mpv_command_async(self.mpv, 0, overlay);
+}
+- (void)startRenderSync {
+    if (!self.mpv) return;
+    self.renderSynced = NO;
+    self.renderSyncUnavailable = NO;
+    self.renderSyncLeft = RenderSyncReads;
+    self.renderSyncStartedAt = NSProcessInfo.processInfo.systemUptime;
+    self.renderSyncGeneration++;
+    mpv_get_property_async(self.mpv, RenderSyncReply + self.renderSyncGeneration, "vo-passes", MPV_FORMAT_NODE);
+}
+- (void)renderSyncReplied:(uint64_t)generation error:(int)error {
+    if (generation != self.renderSyncGeneration || self.renderSyncLeft <= 0) return;
+    if (error < 0) {
+        // Without a video output answering, fall back to a fixed wait (checked in -tick:).
+        self.renderSyncLeft = 0;
+        self.renderSyncUnavailable = YES;
         return;
     }
-    if (self.renderWarmup == 1 && now - self.renderWarmupStartedAt >= 0.6) [self completeRenderWarmup];
+    if (--self.renderSyncLeft > 0) {
+        mpv_get_property_async(self.mpv, RenderSyncReply + self.renderSyncGeneration, "vo-passes", MPV_FORMAT_NODE);
+        return;
+    }
+    self.renderSynced = YES;
+    self.renderSyncedAt = NSProcessInfo.processInfo.systemUptime;
+}
+/** Applies the fixed-wait fallback; call from each tick while a hold is waiting on a draw. */
+- (void)advanceRenderSyncFallback {
+    if (!self.renderSyncUnavailable || self.renderSynced) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (now - self.renderSyncStartedAt < RenderSyncFallbackSeconds) return;
+    self.renderSynced = YES;
+    self.renderSyncedAt = now;
+}
+- (void)cancelRenderSync {
+    self.renderSyncGeneration++;
+    self.renderSyncLeft = 0;
+    self.renderSynced = NO;
+    self.renderSyncUnavailable = NO;
+}
+/** Sends a line for Lumex's --trace-playback timeline (and stderr). */
+- (void)reportTrace:(NSString *)text {
+    fprintf(stderr, "[lumex] %s\n", text.UTF8String);
+    if (self.hosted) [self sendNotification:@"event" params:@{ @"type": @"trace", @"detail": text }];
+}
+- (void)reportHold:(NSString *)text {
+    [self reportTrace:[@"player hold: " stringByAppendingString:text]];
+}
+/** Reports dropped and late frames at most every 2 s, only when they change. */
+- (void)reportFrameHealth {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (now - self.lastFrameReportAt < 2) return;
+    self.lastFrameReportAt = now;
+    NSString *line = [NSString stringWithFormat:@"frames dropped=%lld decoder-dropped=%lld delayed=%lld",
+        (long long)self.frameDrops, (long long)self.decoderFrameDrops, (long long)self.delayedFrames];
+    if ([line isEqualToString:self.lastFrameReport ?: @""]) return;
+    BOOL first = self.lastFrameReport == nil;
+    self.lastFrameReport = line;
+    if (!first || self.frameDrops || self.decoderFrameDrops || self.delayedFrames) [self reportTrace:line];
+}
+/**
+ * Holds each movie paused behind the spinner until it can play smoothly: its first frame has been
+ * drawn at the settled output size (including any shader compile), about 3 s of media is buffered,
+ * and Lumex has restored the remembered tracks. Upper bounds keep a missing signal from blocking it.
+ */
+- (void)advanceStartupHold {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSTimeInterval sinceLoaded = now - self.startupLoadedAt;
+    if (!self.videoReady || !self.holdFrameReady) {
+        if (!self.videoReady && sinceLoaded >= 30) {
+            [self sendNotification:@"event" params:@{ @"type": @"end-file", @"reason": @"error",
+                @"error": @"Timed out waiting for the initial playback buffer" }];
+            self.failureCode = 1;
+            [self finish];
+            return;
+        }
+        if (self.videoReady && now - self.holdStartedAt >= STARTUP_HOLD_MAX_SECONDS) [self endStartupHold:@"timeout"];
+        return;
+    }
+    BOOL sizeSettled = (self.mpvFullscreen || self.startupLeftFullscreen) &&
+        now - MAX(self.lastResizeAt, self.fullscreenChangedAt) >= ResizeQuietSeconds;
+    if (sizeSettled && !self.renderSynced && self.renderSyncLeft == 0 && !self.renderSyncUnavailable) {
+        [self showRenderWarmup];
+        [self startRenderSync];
+    }
+    [self advanceRenderSyncFallback];
+    BOOL drawn = sizeSettled && self.renderSynced;
+    if (startupBufferReady(drawn, self.settingsPending, sinceLoaded, self.hasCacheDuration, self.cacheDuration, self.cacheAtEOF)) {
+        [self endStartupHold:@"ready"];
+    } else if (now - self.holdStartedAt >= STARTUP_HOLD_MAX_SECONDS) {
+        [self endStartupHold:@"timeout"];
+    }
+}
+- (void)endStartupHold:(NSString *)reason {
+    if (!self.startupTransition) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    NSString *text = [NSString stringWithFormat:
+        @"startup released (%@) after %.0fms; file loaded at %.0fms; frame drawn %.0fms after first playback-restart; buffer %.1fs%@%@%@",
+        reason, (now - self.holdStartedAt) * 1000,
+        self.startupLoadedAt > 0 ? (self.startupLoadedAt - self.holdStartedAt) * 1000 : -1.0,
+        self.firstFrameAt > 0 && self.renderSyncedAt >= self.firstFrameAt ? (self.renderSyncedAt - self.firstFrameAt) * 1000 : 0.0,
+        self.hasCacheDuration ? self.cacheDuration : 0.0, self.cacheAtEOF ? @" (eof)" : @"",
+        self.settingsPending ? @"; settings still pending" : @"",
+        self.renderSyncUnavailable ? @"; render sync unavailable" : @""];
+    [self cancelRenderSync];
+    [self completeRenderWarmup];
+    self.startupTransition = NO;
+    self.startupLoadedAt = 0;
+    int unpauseFlag = 0;
+    if (self.mpv) mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &unpauseFlag);
+    [self reportHold:text];
+    [self sendStatusForce:YES];
 }
 /** Removes the warm-up glyph; also used when a file ends before the warm-up finished. */
 - (void)completeRenderWarmup {
@@ -2166,7 +2341,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     if (result < 0) [self playbackFailed:[NSString stringWithUTF8String:mpv_error_string(result)]];
     else if (arguments.count == 3 && [arguments[0] isEqualToString:@"set"] && [arguments[1] isEqualToString:@"aid"] &&
              ![arguments[2] isEqualToString:@"no"]) {
-        [self refreshAudioTrackBuffer];
+        [self refreshTrackBuffer];
     }
 }
 - (void)testPointerAt:(NSPoint)point type:(NSEventType)type {
@@ -2186,7 +2361,10 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         if (response == NSModalResponseOK) [self command:@[@"loadfile", panel.URL.path]];
     }];
 }
-- (void)pause:(id)sender { [self command:@[@"cycle", @"pause"]]; }
+- (void)pause:(id)sender {
+    if (self.startupTransition) return; // The startup hold owns pause until the movie starts.
+    [self command:@[@"cycle", @"pause"]];
+}
 - (void)fullscreen:(id)sender { [self command:@[@"cycle", @"fullscreen"]]; }
 - (void)windowDidChangeScreen:(NSNotification *)notification {
     if (self.hosted && !self.fullscreenTransition && !(self.window.styleMask & NSWindowStyleMaskFullScreen))
@@ -2286,6 +2464,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) return event;
         NSDictionary *keys = @{@123:@"LEFT", @124:@"RIGHT", @125:@"DOWN", @126:@"UP", @53:@"ESC", @36:@"ENTER", @49:@"SPACE"};
         NSString *key = keys[@(event.keyCode)] ?: event.characters;
+        // The startup hold owns pause until the movie starts.
+        if ([key isEqualToString:@"SPACE"] && weakKeySelf.startupTransition) return nil;
         if (weakKeySelf.hosted && [key isEqualToString:@"I"]) {
             [weakKeySelf.hud toggleInspector];
             return nil;
@@ -2376,6 +2556,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         check(mpv_observe_property(self.mpv, 18, "demuxer-cache-duration", MPV_FORMAT_DOUBLE), "observe cache duration");
         check(mpv_observe_property(self.mpv, 19, "demuxer-cache-state", MPV_FORMAT_NODE), "observe cache state");
         check(mpv_observe_property(self.mpv, 30, "osd-dimensions", MPV_FORMAT_NODE), "observe render size");
+        check(mpv_observe_property(self.mpv, 31, "frame-drop-count", MPV_FORMAT_INT64), "observe dropped frames");
+        check(mpv_observe_property(self.mpv, 32, "decoder-frame-drop-count", MPV_FORMAT_INT64), "observe decoder drops");
+        check(mpv_observe_property(self.mpv, 33, "vo-delayed-frame-count", MPV_FORMAT_INT64), "observe late frames");
         for (NSInteger i = 0; i < PictureCount; i++)
             check(mpv_observe_property(self.mpv, 20 + i, PictureProperties[i].UTF8String, MPV_FORMAT_INT64), "observe picture");
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
@@ -2498,6 +2681,15 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             self.renderWarmup = 0;
             int startupPause = 1;
             mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &startupPause);
+            // A fullscreen-exit hold from the previous movie must not resume this one.
+            self.resumeAfterFsTransition = NO;
+            if (self.fsExitAwaitingRender) [self finishFullscreenExit];
+            [self cancelRenderSync];
+            self.holdStartedAt = NSProcessInfo.processInfo.systemUptime;
+            self.holdFrameReady = NO;
+            self.firstFrameAt = 0;
+            self.renderSyncedAt = 0;
+            self.startupLeftFullscreen = NO;
             self.startupLoadedAt = 0;
             self.startupTransition = YES;
             self.subSlotsKnown = NO;
@@ -2515,8 +2707,12 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             [self applyFullscreen];
             [self command:@[@"set", @"fullscreen", @"yes"]];
             {
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                if (!self.startupTransition) self.holdStartedAt = now;
                 self.startupTransition = YES;
-                self.startupLoadedAt = NSProcessInfo.processInfo.systemUptime;
+                self.startupLoadedAt = now;
+                // A reused core may already be fullscreen; the size still needs a quiet moment.
+                self.fullscreenChangedAt = now;
                 int pauseFlag = 1;
                 mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &pauseFlag);
             }
@@ -2535,6 +2731,20 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                 self.videoReady = YES;
                 mpv_free_node_contents(&params);
             }
+        }
+        if (self.hosted && event->event_id == MPV_EVENT_PLAYBACK_RESTART && self.startupTransition) {
+            if (self.firstFrameAt <= 0) self.firstFrameAt = NSProcessInfo.processInfo.systemUptime;
+            self.holdFrameReady = YES;
+        }
+        // A seek during the hold (restoring an audio track) brings a new first frame to draw.
+        if (self.hosted && event->event_id == MPV_EVENT_SEEK && self.startupTransition) {
+            self.holdFrameReady = NO;
+            [self cancelRenderSync];
+        }
+        // A changed video filter or format can need new shaders; draw again before starting.
+        if (self.hosted && event->event_id == MPV_EVENT_VIDEO_RECONFIG && self.startupTransition) [self cancelRenderSync];
+        if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY && event->reply_userdata > RenderSyncReply) {
+            [self renderSyncReplied:event->reply_userdata - RenderSyncReply error:event->error];
         }
         if (event->event_id == MPV_EVENT_SHUTDOWN) { [self finish]; return; }
         if (self.hosted && event->event_id == MPV_EVENT_GET_PROPERTY_REPLY &&
@@ -2565,11 +2775,17 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                 BOOL nextFs = (*(int *)property->data) != 0;
                 self.mpvFullscreen = nextFs;
                 self.desiredFullscreen = nextFs;
+                self.fullscreenChangedAt = NSProcessInfo.processInfo.systemUptime;
+                if (self.startupTransition) {
+                    self.startupLeftFullscreen = !nextFs;
+                    [self cancelRenderSync];
+                }
                 [self applyFullscreen];
                 NSWindow *win = [self activeWindow];
                 if (self.hosted && wasFs && !nextFs) {
                     self.fullscreenTransition = YES;
-                    if (!self.paused) {
+                    // The startup hold keeps the movie paused and redraws at the new size itself.
+                    if (!self.paused && !self.startupTransition) {
                         self.resumeAfterFsTransition = YES;
                         int pauseFlag = 1;
                         mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &pauseFlag);
@@ -2582,8 +2798,17 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                             [self styleWindow:w];
                             NSRect target = windowedPlaybackFrame(w.screen ?: NSScreen.mainScreen);
                             [w setFrame:target display:YES];
+                            if (self.startupTransition) {
+                                self.fullscreenTransition = NO;
+                                self.lastResizeAt = NSProcessInfo.processInfo.systemUptime;
+                                [self cancelRenderSync];
+                                [self sendStatusForce:YES];
+                                [self sendWindowStateForce:YES];
+                                return;
+                            }
                             // Stay paused behind the spinner until mpv has redrawn at the new size.
                             NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                            [self cancelRenderSync];
                             self.fsExitAwaitingRender = YES;
                             self.fsExitSawResize = NO;
                             self.fsExitStartedAt = now;
@@ -2659,9 +2884,21 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                 self.picture[PictureProperties[event->reply_userdata - 20]] = @(*(int64_t *)property->data);
                 [self sendStatusForce:NO];
             }
-            if (event->reply_userdata == 30 && self.fsExitAwaitingRender) {
-                self.fsExitSawResize = YES;
-                self.fsExitLastResizeAt = NSProcessInfo.processInfo.systemUptime;
+            if (event->reply_userdata >= 31 && event->reply_userdata <= 33 && property->format == MPV_FORMAT_INT64) {
+                int64_t count = *(int64_t *)property->data;
+                if (event->reply_userdata == 31) self.frameDrops = count;
+                else if (event->reply_userdata == 32) self.decoderFrameDrops = count;
+                else self.delayedFrames = count;
+            }
+            if (event->reply_userdata == 30) {
+                NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+                self.lastResizeAt = now;
+                // A draw at the old size says nothing about the new one.
+                if (self.startupTransition || self.fsExitAwaitingRender) [self cancelRenderSync];
+                if (self.fsExitAwaitingRender) {
+                    self.fsExitSawResize = YES;
+                    self.fsExitLastResizeAt = now;
+                }
             }
             if (event->reply_userdata == 19 && property->format == MPV_FORMAT_NODE) {
                 const mpv_node *node = property->data;
@@ -2683,6 +2920,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         }
         if (event->event_id == MPV_EVENT_END_FILE) {
             mpv_event_end_file *end = (mpv_event_end_file *)event->data;
+            // Not released: the player stays paused, and the next file holds again.
+            if (self.startupTransition) [self cancelRenderSync];
+            [self completeRenderWarmup];
             self.startupTransition = NO;
             self.subSlotsKnown = NO;
             self.subSlotReads = 0;
@@ -2716,34 +2956,22 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             }
         }
     }
-    if (self.fsExitAwaitingRender) {
+    if (self.fsExitAwaitingRender && !self.startupTransition) {
         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-        // Each resize rebuilds the swapchain and recompiles size-dependent passes; resume once
-        // resizes have stopped for a moment, or shortly if none arrive, and never hang.
-        BOOL settled = self.fsExitSawResize && now - self.fsExitLastResizeAt >= 0.4;
-        BOOL noResize = !self.fsExitSawResize && now - self.fsExitStartedAt >= 0.6;
-        if (settled || noResize || now - self.fsExitStartedAt >= 2.5) [self finishFullscreenExit];
+        // Each resize rebuilds the swapchain and can compile size-dependent passes. Once resizes
+        // have stopped for a moment (or none arrive), wait for a real draw at the new size; never hang.
+        NSTimeInterval quietSince = self.fsExitSawResize ? self.fsExitLastResizeAt : self.fsExitStartedAt;
+        NSTimeInterval quiet = self.fsExitSawResize ? ResizeQuietSeconds : 0.5;
+        [self advanceRenderSyncFallback];
+        if (self.renderSynced) [self finishFullscreenExit:@"drawn"];
+        else if (now - self.fsExitStartedAt >= FullscreenExitHoldMaxSeconds) [self finishFullscreenExit:@"timeout"];
+        else if (self.renderSyncLeft == 0 && !self.renderSyncUnavailable && now - quietSince >= quiet) [self startRenderSync];
     }
     if (self.hosted && self.startupTransition && self.startupLoadedAt > 0 && self.mpv) {
-        NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - self.startupLoadedAt;
-        [self advanceRenderWarmup];
-        BOOL ready = startupBufferReady(elapsed, self.videoReady, self.mpvFullscreen,
-            self.hasCacheDuration, self.cacheDuration, self.cacheAtEOF) && self.renderWarmup == 2;
-        if (!ready && elapsed >= 30) {
-            [self sendNotification:@"event" params:@{ @"type": @"end-file", @"reason": @"error",
-                @"error": @"Timed out waiting for the initial playback buffer" }];
-            self.failureCode = 1;
-            [self finish];
-            return;
-        }
-        if (ready) {
-            self.startupTransition = NO;
-            self.startupLoadedAt = 0;
-            int unpauseFlag = 0;
-            mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &unpauseFlag);
-            [self sendStatusForce:YES];
-        }
+        [self advanceStartupHold];
+        if (self.stopping) return;
     }
+    if (self.hosted) [self reportFrameHealth];
     if (self.mpv && self.videoReady) {
         NSWindow *win = [self activeWindow];
         if (win && win != self.styledWindow) {

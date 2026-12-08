@@ -136,7 +136,6 @@
           </div>
         </div>
         <div class="header-actions">
-          <span class="dlna-status-pill" id="dlnaStatusPill" hidden></span>
           <button class="btn btn-ghost" id="refreshBtn" type="button" title="Sync library from cloud storage">
             <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
             <span>Sync</span>
@@ -185,10 +184,6 @@
   <div class="controls-strip" id="topControlsStrip">
     <div class="meta-controls" id="libraryControls">
       <button class="filter-chip" id="homeFilterChip" type="button" hidden aria-label="Clear filter"><span id="homeFilterChipText"></span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-      <div class="sort-wrap">
-        <label for="posterSizeSlider">Size</label>
-        <input class="poster-size-slider" id="posterSizeSlider" type="range" min="110" max="260" step="6" value="152" aria-label="Poster size" />
-      </div>
       <div class="sort-wrap" id="homeFilterWrap">
         <label id="homeFilterLabel" for="homeFilterTrigger">Filter</label>
         <div class="custom-select custom-select-compact sort-custom-select" id="homeFilterDropdown" data-select-for="homeFilterSelect">
@@ -280,157 +275,240 @@
   </div>
 </div>
 
-<dialog class="folder-dialog settings-dialog" id="settingsDialog" aria-labelledby="settingsHeading">
-  <form id="settingsForm">
-    <div class="modal-head"><h3 id="settingsHeading">Settings</h3></div>
-    <div class="modal-body settings-body">
-      <div class="settings-section-head"><h4>TV Sharing</h4></div>
-      <label class="field">
-        <span>Name shown on your TV</span>
-        <input id="dlnaNameInput" maxlength="64" required autocomplete="off" aria-describedby="dlnaNameHint" />
-      </label>
-      <p class="folder-hint" id="dlnaNameHint">Changes apply the next time you start TV Sharing.</p>
+<dialog class="folder-dialog settings-dialog settings-shell" id="settingsDialog" aria-labelledby="settingsHeading">
+  <form id="settingsForm" class="settings-shell-form" novalidate>
+    <div class="settings-shell-layout">
+      <nav class="settings-nav" aria-labelledby="settingsHeading">
+        <h3 class="settings-nav-title" id="settingsHeading">Settings</h3>
+        <div class="settings-nav-list" id="settingsNav" role="tablist" aria-orientation="vertical" aria-labelledby="settingsHeading">
+          <div class="settings-nav-group" role="presentation">Library</div>
+          <button class="settings-nav-item" id="settingsTabPlayback" type="button" role="tab" aria-selected="true" aria-controls="settingsPanePlayback" data-settings-tab="playback">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4z"/></svg>
+            <span>Playback</span>
+          </button>
+          <button class="settings-nav-item" id="settingsTabDeepClean" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneDeepClean" data-settings-tab="deep-clean" tabindex="-1">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3z"/></svg>
+            <span>Deep Clean</span>
+          </button>
+          <button class="settings-nav-item" id="settingsTabMovieSearch" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneMovieSearch" data-settings-tab="movie-search" tabindex="-1">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <span>Movie search</span>
+          </button>
+          <div class="settings-nav-group" role="presentation">TV Sharing</div>
+          <button class="settings-nav-item" id="settingsTabTv" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTv" data-settings-tab="tv" tabindex="-1">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
+            <span>General</span>
+          </button>
+          <button class="settings-nav-item" id="settingsTabTvLibrary" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTvLibrary" data-settings-tab="tv-library" tabindex="-1">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/></svg>
+            <span>Shared movies</span>
+          </button>
+          <button class="settings-nav-item" id="settingsTabTvQuality" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTvQuality" data-settings-tab="tv-quality" tabindex="-1">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+            <span>Stream quality</span>
+          </button>
+          <button class="settings-nav-item" id="settingsTabTvDevices" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTvDevices" data-settings-tab="tv-devices" tabindex="-1">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></svg>
+            <span>Devices</span>
+          </button>
+        </div>
+      </nav>
 
-      <div class="settings-section">
-        <label class="settings-check-row">
-          <input id="dlnaRequireApprovalCheck" type="checkbox" checked />
-          <span class="settings-check-text">
-            <strong>Require device approval</strong>
-            <span class="folder-hint">New devices on your Wi-Fi must be approved before browsing.</span>
-          </span>
-        </label>
-
-        <label class="settings-check-row">
-          <input id="dlnaCleanedOnlyCheck" type="checkbox" />
-          <span class="settings-check-text">
-            <strong>Only share cleaned movies</strong>
-            <span class="folder-hint">Restricts TV Sharing to movies marked as cleaned.</span>
-          </span>
-        </label>
-
-        <label class="settings-check-row">
-          <input id="dlnaDeepCleanedOnlyCheck" type="checkbox" />
-          <span class="settings-check-text">
-            <strong>Deep Cleaned only</strong>
-            <span class="folder-hint">Only share re-encoded movies, including picked and single movies. Excludes remuxed movies and overrides the cleaned-only filter.</span>
-          </span>
-        </label>
-
-        <label class="settings-check-row">
-          <input id="dlnaSelectedOnlyCheck" type="checkbox" />
-          <span class="settings-check-text">
-            <strong>Only share picked movies</strong>
-            <span class="folder-hint">Restricts TV Sharing to movies you pick below or via right-click.</span>
-          </span>
-        </label>
-
-        <div class="dlna-picked-section" id="dlnaSelectedSection" hidden>
-          <div class="dlna-picked-head">
-            <span id="dlnaPickedCount">0 picked</span>
-            <button class="btn" id="dlnaClearPickedBtn" type="button">Clear</button>
+      <div class="settings-content" id="settingsContent">
+        <section class="settings-pane" id="settingsPanePlayback" role="tabpanel" aria-labelledby="settingsTabPlayback" data-settings-pane="playback">
+          <div class="settings-pane-head">
+            <h4>Playback</h4>
+            <p>How movies look when you play them on this computer.</p>
           </div>
-          <div class="dlna-picked-list" id="dlnaSelectedMoviesList"></div>
-        </div>
-
-        <label class="field settings-select-field">
-          <span>Auto-stop after idle</span>
-          <select id="dlnaIdleTimeoutSelect" class="settings-select">
-            <option value="15">15 minutes</option>
-            <option value="30">30 minutes</option>
-            <option value="60">60 minutes</option>
-            <option value="120">120 minutes</option>
-            <option value="0">Off</option>
-          </select>
-        </label>
-
-        <div class="field settings-range-field">
-          <div class="settings-range-head">
-            <label for="dlnaMaxBitrateSlider">Max TV bitrate (transcode above limit)</label>
-            <span id="dlnaMaxBitrateValue" class="settings-range-value">50 Mbps</span>
+          <div class="settings-card">
+            <label class="settings-check-row settings-card-row">
+              <input id="highQualityVideoCheck" type="checkbox" />
+              <span class="settings-check-text">
+                <strong>High quality video</strong>
+                <span class="folder-hint">Sharper scaling and smoother gradients without changing the movie. Applies from the next movie you play; turn it off if playback stutters on this computer.</span>
+              </span>
+            </label>
           </div>
-          <input id="dlnaMaxBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="50" aria-describedby="dlnaMaxBitrateHint" />
-          <div class="settings-range-scale" aria-hidden="true">
-            <span>8 Mbps</span>
-            <span>50 Mbps</span>
-            <span>100 Mbps</span>
-            <span>Original</span>
+        </section>
+
+        <section class="settings-pane" id="settingsPaneDeepClean" role="tabpanel" aria-labelledby="settingsTabDeepClean" data-settings-pane="deep-clean" hidden>
+          <div class="settings-pane-head">
+            <h4>Deep Clean</h4>
+            <p>When queued re-encodes are allowed to run.</p>
           </div>
-        </div>
-        <p class="folder-hint" id="dlnaMaxBitrateHint">Transcodes videos above 50 Mbps to fit TV bandwidth.</p>
-        <label class="field settings-select-field">
-          <span>Max TV resolution</span>
-          <select id="dlnaMaxResolutionSelect" class="settings-select" aria-describedby="dlnaMaxResolutionHint">
-            <option value="0">Original</option>
-            <option value="1080">1080p</option>
-            <option value="720">720p</option>
-          </select>
-        </label>
-        <p class="folder-hint" id="dlnaMaxResolutionHint">Scales video to fit the selected resolution. When Dolby Vision or HDR10+ is detected, both limits are bypassed to preserve the original HDR.</p>
+          <div class="settings-card">
+            <label class="settings-check-row settings-card-row">
+              <input id="deepCleanIdleOnlyCheck" type="checkbox" />
+              <span class="settings-check-text">
+                <strong>Only start when nothing is playing</strong>
+                <span class="folder-hint">Queued Deep Cleans wait until playback stops before they begin.</span>
+              </span>
+            </label>
+          </div>
+        </section>
 
-        <label class="field">
-          <span>Start stream at timepoint (optional)</span>
-          <input id="dlnaStartTimeInput" type="text" placeholder="00:00:00 (e.g. 01:23:45 or 90)" autocomplete="off" aria-describedby="dlnaStartTimeHint" />
-        </label>
-        <p class="folder-hint" id="dlnaStartTimeHint">Starts the next TV stream from this timestamp (remuxes or transcodes via ffmpeg). Leave blank for the beginning.</p>
+        <section class="settings-pane" id="settingsPaneMovieSearch" role="tabpanel" aria-labelledby="settingsTabMovieSearch" data-settings-pane="movie-search" hidden>
+          <div class="settings-pane-head">
+            <h4>Movie search</h4>
+            <p>Where Add Movie sends you after you pick a movie.</p>
+          </div>
+          <div class="settings-card">
+            <div class="settings-card-row">
+              <label class="field">
+                <span>Index search URL</span>
+                <input id="indexSearchUrlInput" type="url" maxlength="2048" placeholder="https://example.com/search?q={query}" autocomplete="off" spellcheck="false" aria-describedby="indexSearchUrlHint" />
+              </label>
+              <p class="folder-hint" id="indexSearchUrlHint">Opened in your browser when you pick a movie under Add Movie. {query} becomes "Title Year"; {title}, {year}, {imdb} and {tmdb} also work. Leave empty to only search TMDB.</p>
+            </div>
+          </div>
+        </section>
 
-        <label class="settings-check-row">
-          <input id="dlnaResumeProgressCheck" type="checkbox" />
-          <span class="settings-check-text">
-            <strong>Resume movies from saved progress</strong>
-            <span class="folder-hint">When no manual timepoint is set, movies picked on the TV start from their saved resume position.</span>
-          </span>
-        </label>
-      </div>
+        <section class="settings-pane" id="settingsPaneTv" role="tabpanel" aria-labelledby="settingsTabTv" data-settings-pane="tv" hidden>
+          <div class="settings-pane-head">
+            <h4>TV Sharing</h4>
+            <p>How Lumex appears and behaves on TVs on your network.</p>
+          </div>
+          <div class="settings-card">
+            <div class="settings-card-row">
+              <label class="field">
+                <span>Name shown on your TV</span>
+                <input id="dlnaNameInput" maxlength="64" required autocomplete="off" aria-describedby="dlnaNameHint" />
+              </label>
+              <p class="folder-hint" id="dlnaNameHint">Changes apply the next time you start TV Sharing.</p>
+            </div>
+            <label class="settings-check-row settings-card-row">
+              <input id="dlnaRequireApprovalCheck" type="checkbox" checked />
+              <span class="settings-check-text">
+                <strong>Require device approval</strong>
+                <span class="folder-hint">New devices on your Wi-Fi must be approved before browsing.</span>
+              </span>
+            </label>
+            <div class="settings-card-row">
+              <label class="field settings-select-field">
+                <span>Auto-stop after idle</span>
+                <select id="dlnaIdleTimeoutSelect" class="settings-select">
+                  <option value="15">15 minutes</option>
+                  <option value="30">30 minutes</option>
+                  <option value="60">60 minutes</option>
+                  <option value="120">120 minutes</option>
+                  <option value="0">Off</option>
+                </select>
+              </label>
+            </div>
+          </div>
 
-      <div class="settings-section" id="dlnaAllowedSection">
-        <div class="settings-section-head">
-          <h4>Allowed devices</h4>
-        </div>
-        <div class="dlna-device-list" id="dlnaAllowedList"></div>
-        <div class="dlna-add-device-row">
-          <input id="dlnaAddIpInput" type="text" placeholder="TV IP (e.g. 192.168.1.50)" autocomplete="off" aria-label="TV IP address" />
-          <input id="dlnaAddLabelInput" type="text" placeholder="Label (optional)" maxlength="64" autocomplete="off" aria-label="Device label" />
-          <button class="btn" id="dlnaAddDeviceBtn" type="button">Add</button>
-        </div>
-        <p class="folder-error" id="dlnaDeviceError" role="alert"></p>
-      </div>
+          <h5 class="settings-card-title">Starting point</h5>
+          <div class="settings-card">
+            <div class="settings-card-row">
+              <label class="field">
+                <span>Start stream at timepoint (optional)</span>
+                <input id="dlnaStartTimeInput" type="text" placeholder="00:00:00 (e.g. 01:23:45 or 90)" autocomplete="off" aria-describedby="dlnaStartTimeHint" />
+              </label>
+              <p class="folder-hint" id="dlnaStartTimeHint">Starts the next TV stream from this timestamp (remuxes or transcodes via ffmpeg). Leave blank for the beginning.</p>
+            </div>
+            <label class="settings-check-row settings-card-row">
+              <input id="dlnaResumeProgressCheck" type="checkbox" />
+              <span class="settings-check-text">
+                <strong>Resume movies from saved progress</strong>
+                <span class="folder-hint">When no manual timepoint is set, movies picked on the TV start from their saved resume position.</span>
+              </span>
+            </label>
+          </div>
+        </section>
 
-      <div class="settings-section" id="dlnaBlockedSection" hidden>
-        <div class="settings-section-head">
-          <h4>Blocked devices</h4>
-        </div>
-        <div class="dlna-device-list" id="dlnaBlockedList"></div>
-      </div>
+        <section class="settings-pane" id="settingsPaneTvLibrary" role="tabpanel" aria-labelledby="settingsTabTvLibrary" data-settings-pane="tv-library" hidden>
+          <div class="settings-pane-head">
+            <h4>Shared movies</h4>
+            <p>Choose which movies your TVs can browse.</p>
+          </div>
+          <div class="settings-card">
+            <label class="settings-check-row settings-card-row">
+              <input id="dlnaCleanedOnlyCheck" type="checkbox" />
+              <span class="settings-check-text">
+                <strong>Only share cleaned movies</strong>
+                <span class="folder-hint">Restricts TV Sharing to movies marked as cleaned.</span>
+              </span>
+            </label>
+            <label class="settings-check-row settings-card-row">
+              <input id="dlnaDeepCleanedOnlyCheck" type="checkbox" />
+              <span class="settings-check-text">
+                <strong>Deep Cleaned only</strong>
+                <span class="folder-hint">Only share re-encoded movies, including picked and single movies. Excludes remuxed movies and overrides the cleaned-only filter.</span>
+              </span>
+            </label>
+            <label class="settings-check-row settings-card-row">
+              <input id="dlnaSelectedOnlyCheck" type="checkbox" />
+              <span class="settings-check-text">
+                <strong>Only share picked movies</strong>
+                <span class="folder-hint">Restricts TV Sharing to movies you pick below or via right-click.</span>
+              </span>
+            </label>
+            <div class="dlna-picked-section" id="dlnaSelectedSection" hidden>
+              <div class="dlna-picked-head">
+                <span id="dlnaPickedCount">0 picked</span>
+                <button class="btn" id="dlnaClearPickedBtn" type="button">Clear</button>
+              </div>
+              <div class="dlna-picked-list" id="dlnaSelectedMoviesList"></div>
+            </div>
+          </div>
+        </section>
 
-      <div class="settings-section-head"><h4>Playback</h4></div>
-      <div class="settings-section">
-        <label class="settings-check-row">
-          <input id="highQualityVideoCheck" type="checkbox" />
-          <span class="settings-check-text">
-            <strong>High quality video</strong>
-            <span class="folder-hint">Sharper scaling and smoother gradients without changing the movie. Applies from the next movie you play; turn it off if playback stutters on this computer.</span>
-          </span>
-        </label>
-      </div>
+        <section class="settings-pane" id="settingsPaneTvQuality" role="tabpanel" aria-labelledby="settingsTabTvQuality" data-settings-pane="tv-quality" hidden>
+          <div class="settings-pane-head">
+            <h4>Stream quality</h4>
+            <p>Limits that keep playback smooth on slower TVs and networks.</p>
+          </div>
+          <div class="settings-card">
+            <div class="settings-card-row">
+              <div class="field settings-range-field">
+                <div class="settings-range-head">
+                  <label for="dlnaMaxBitrateSlider">Max TV bitrate (transcode above limit)</label>
+                  <span id="dlnaMaxBitrateValue" class="settings-range-value">50 Mbps</span>
+                </div>
+                <input id="dlnaMaxBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="50" aria-describedby="dlnaMaxBitrateHint" />
+                <div class="settings-range-scale" aria-hidden="true">
+                  <span>8 Mbps</span>
+                  <span>50 Mbps</span>
+                  <span>100 Mbps</span>
+                  <span>Original</span>
+                </div>
+              </div>
+              <p class="folder-hint" id="dlnaMaxBitrateHint">Transcodes videos above 50 Mbps to fit TV bandwidth.</p>
+            </div>
+            <div class="settings-card-row">
+              <label class="field settings-select-field">
+                <span>Max TV resolution</span>
+                <select id="dlnaMaxResolutionSelect" class="settings-select" aria-describedby="dlnaMaxResolutionHint">
+                  <option value="0">Original</option>
+                  <option value="1080">1080p</option>
+                  <option value="720">720p</option>
+                </select>
+              </label>
+              <p class="folder-hint" id="dlnaMaxResolutionHint">Scales video to fit the selected resolution. When Dolby Vision or HDR10+ is detected, both limits are bypassed to preserve the original HDR.</p>
+            </div>
+          </div>
+        </section>
 
-      <div class="settings-section-head"><h4>Movie search</h4></div>
-      <div class="settings-section">
-        <label class="field">
-          <span>Index search URL</span>
-          <input id="indexSearchUrlInput" type="url" maxlength="2048" placeholder="https://example.com/search?q={query}" autocomplete="off" spellcheck="false" aria-describedby="indexSearchUrlHint" />
-        </label>
-        <p class="folder-hint" id="indexSearchUrlHint">Opened in your browser when you pick a movie under Add Movie. {query} becomes "Title Year"; {title}, {year}, {imdb} and {tmdb} also work. Leave empty to only search TMDB.</p>
-      </div>
-
-      <div class="settings-section-head"><h4>Deep Clean</h4></div>
-      <div class="settings-section">
-        <label class="settings-check-row">
-          <input id="deepCleanIdleOnlyCheck" type="checkbox" />
-          <span class="settings-check-text">
-            <strong>Only start when nothing is playing</strong>
-            <span class="folder-hint">Queued Deep Cleans wait until playback stops before they begin.</span>
-          </span>
-        </label>
+        <section class="settings-pane" id="settingsPaneTvDevices" role="tabpanel" aria-labelledby="settingsTabTvDevices" data-settings-pane="tv-devices" hidden>
+          <div class="settings-pane-head">
+            <h4>Devices</h4>
+            <p>TVs allowed to browse your library without asking.</p>
+          </div>
+          <div class="settings-group" id="dlnaAllowedSection">
+            <h5 class="settings-card-title">Allowed devices</h5>
+            <div class="dlna-device-list" id="dlnaAllowedList"></div>
+            <div class="dlna-add-device-row">
+              <input id="dlnaAddIpInput" type="text" placeholder="TV IP (e.g. 192.168.1.50)" autocomplete="off" aria-label="TV IP address" />
+              <input id="dlnaAddLabelInput" type="text" placeholder="Label (optional)" maxlength="64" autocomplete="off" aria-label="Device label" />
+              <button class="btn" id="dlnaAddDeviceBtn" type="button">Add</button>
+            </div>
+            <p class="folder-error" id="dlnaDeviceError" role="alert"></p>
+          </div>
+          <div class="settings-group" id="dlnaBlockedSection" hidden>
+            <h5 class="settings-card-title">Blocked devices</h5>
+            <div class="dlna-device-list" id="dlnaBlockedList"></div>
+          </div>
+        </section>
       </div>
     </div>
     <div class="modal-foot"><button class="btn" id="settingsCancelBtn" type="button">Cancel</button><button class="btn btn-primary" type="submit">Save</button></div>
@@ -1152,7 +1230,11 @@
 </div>
 
 <div class="toast" id="toast">
-  <span class="toast-dot"></span>
+  <span class="toast-icon" aria-hidden="true">
+    <svg class="toast-icon-ok" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="m8 12.3 2.7 2.7L16 9.6"/></svg>
+    <svg class="toast-icon-err" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v5.5M12 16.4v.1"/></svg>
+    <svg class="toast-icon-info" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v5.5M12 7.6v.1"/></svg>
+  </span>
   <span id="toastText" role="status" aria-live="polite"></span>
   <button class="toast-action" id="toastAction" type="button" hidden></button>
 </div>
