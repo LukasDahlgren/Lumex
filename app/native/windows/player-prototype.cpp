@@ -85,6 +85,19 @@ constexpr int cursorSize = 32;
 constexpr int defaultWindowWidth = 1920;
 constexpr int defaultWindowHeight = 1200;
 constexpr uint64_t inspectorReply = 100;
+// Replies to render-sync reads carry this base plus a generation, so stale replies are ignored.
+constexpr uint64_t renderSyncReply = 1000;
+// Sequential reads of a video-output property. Each one waits for the output thread, so the last
+// reply cannot arrive before a draw (and any shader compile it needs) that was pending is done.
+constexpr int renderSyncReads = 3;
+// The startup hold wants this much buffered media before playback starts (or the whole file).
+constexpr double startupBufferSeconds = 3.0;
+// Upper bounds, so a missing signal can delay playback but never block it.
+constexpr ULONGLONG settingsWaitMs = 8000;
+constexpr ULONGLONG startupHoldMaxMs = 20000;
+constexpr ULONGLONG resizeHoldMaxMs = 3000;
+// osd-overlay id for the startup subtitle warm-up glyph.
+constexpr const char* warmupOverlayId = "4242";
 
 struct Shortcut {
     UINT key;
@@ -272,6 +285,32 @@ struct Player {
     float spinnerAngle = 0.0f;
     float spinnerClock = 0.0f;
     glass::Anim loadingFade;
+    bool paused = false;
+    // Startup hold: each file loads paused behind the loading screen and starts only once its first
+    // frame has been drawn, some media is buffered, and Lumex has restored the remembered tracks.
+    // Otherwise audio starts while the video output is still compiling shaders, and the picture
+    // freezes and then drops frames to catch up.
+    bool startupHold = false;
+    bool holdVideoReady = false;
+    bool warmupShown = false;
+    bool settingsPending = false; // user-data/lumex-settings-pending, set by Lumex before loadfile
+    double cacheSeconds = 0;
+    bool cacheIdle = false;
+    ULONGLONG holdStartedAt = 0;
+    ULONGLONG fileLoadedAt = 0;
+    ULONGLONG firstFrameAt = 0;
+    // Resize hold: the first draw at a new output size can compile new scaling shaders.
+    bool resizeHold = false;
+    bool resizeSawChange = false;
+    ULONGLONG resizeHoldStartedAt = 0;
+    ULONGLONG lastOsdResize = 0;
+    std::vector<uint64_t> drawnSizes;
+    // Render sync: a short chain of reads that each wait for the video output thread.
+    uint64_t renderSyncGeneration = 0;
+    int renderSyncLeft = 0;
+    bool renderSynced = false;
+    ULONGLONG renderSyncStartedAt = 0;
+    ULONGLONG renderSyncedAt = 0;
 
     ~Player() {
         driver.stop();
@@ -564,6 +603,8 @@ struct Player {
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         for (const auto& shortcut : shortcuts) {
             if (shortcut.key != message.wParam || shortcut.shift != shift) continue;
+            // The startup hold owns pause until the movie starts.
+            if (startupHold && shortcut.key == VK_SPACE) return true;
             if (message.message == WM_KEYDOWN && (shortcut.repeats || !(message.lParam & (1L << 30)))) {
                 const char* args[] = {"keypress", shortcut.mpvKey, nullptr};
                 mpv.command(handle, 0, args);
@@ -604,6 +645,171 @@ struct Player {
         const auto corners = full ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
         DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
         layout();
+        beginResizeHold();
+    }
+
+    void setPause(bool pause) {
+        if (!handle) return;
+        const char* args[] = {"set", "pause", pause ? "yes" : "no", nullptr};
+        mpv.command(handle, 0, args);
+    }
+
+    void report(const char* text) {
+        if (!handle) return;
+        const char* args[] = {"script-message", "lumex-hold", text, nullptr};
+        mpv.command(handle, 0, args);
+    }
+
+    uint64_t videoSize() const {
+        RECT area{};
+        GetClientRect(video, &area);
+        return (static_cast<uint64_t>(area.right) << 32) | static_cast<uint32_t>(area.bottom);
+    }
+
+    bool sizeDrawn(uint64_t size) const {
+        return std::find(drawnSizes.begin(), drawnSizes.end(), size) != drawnSizes.end();
+    }
+
+    void markSizeDrawn() {
+        const auto size = videoSize();
+        if (!sizeDrawn(size)) drawnSizes.push_back(size);
+    }
+
+    void startRenderSync() {
+        if (!handle) return;
+        renderSynced = false;
+        renderSyncLeft = renderSyncReads;
+        renderSyncStartedAt = GetTickCount64();
+        mpv.getAsync(handle, renderSyncReply + ++renderSyncGeneration, "vo-passes", MPV_FORMAT_NODE);
+    }
+
+    void onRenderSyncReply(uint64_t generation) {
+        if (generation != renderSyncGeneration || renderSyncLeft <= 0) return;
+        if (--renderSyncLeft > 0) {
+            mpv.getAsync(handle, renderSyncReply + renderSyncGeneration, "vo-passes", MPV_FORMAT_NODE);
+        } else {
+            renderSynced = true;
+            renderSyncedAt = GetTickCount64();
+            tickHolds();
+        }
+    }
+
+    void cancelRenderSync() {
+        ++renderSyncGeneration;
+        renderSyncLeft = 0;
+        renderSynced = false;
+    }
+
+    void showWarmup(bool show) {
+        if (!handle || warmupShown == show) return;
+        warmupShown = show;
+        // Draws a near-invisible subtitle-style glyph while the hold has the movie paused, so the
+        // text-overlay pipeline is built now instead of when the first subtitle appears. Alpha FE,
+        // not FF: libass skips fully transparent glyphs.
+        const char* draw[] = {"osd-overlay", warmupOverlayId, "ass-events",
+            "{\\an5\\fnInter\\fs48\\alpha&HFE&}Lumex", nullptr};
+        const char* clear[] = {"osd-overlay", warmupOverlayId, "none", "", nullptr};
+        mpv.command(handle, 0, show ? draw : clear);
+    }
+
+    void setStarting(bool starting) {
+        if (!handle) return;
+        const char* args[] = {"set", "user-data/lumex-starting", starting ? "yes" : "no", nullptr};
+        mpv.command(handle, 0, args);
+    }
+
+    void beginStartupHold() {
+        startupHold = true;
+        holdVideoReady = false;
+        cacheSeconds = 0;
+        cacheIdle = false;
+        holdStartedAt = GetTickCount64();
+        fileLoadedAt = 0;
+        firstFrameAt = 0;
+        renderSyncedAt = 0;
+        resizeHold = false;
+        cancelRenderSync();
+        setPause(true);
+        setStarting(true);
+    }
+
+    void endStartupHold(const char* reason) {
+        if (!startupHold) return;
+        startupHold = false;
+        cancelRenderSync();
+        showWarmup(false);
+        const ULONGLONG now = GetTickCount64();
+        char text[200]{};
+        std::snprintf(text, sizeof(text),
+            "startup released (%s) after %llums; frame drawn %llums after first playback-restart; buffer %.1fs%s%s",
+            reason, now - holdStartedAt, firstFrameAt && renderSyncedAt >= firstFrameAt
+                ? static_cast<unsigned long long>(renderSyncedAt - firstFrameAt) : 0ULL,
+            cacheSeconds, cacheIdle ? " (idle)" : "", settingsPending ? "; settings still pending" : "");
+        // Unpause before reporting, so the trace line follows the change it describes.
+        if (loaded) {
+            markSizeDrawn();
+            setPause(false);
+        }
+        setStarting(false);
+        report(text);
+        if (startupLoading && loaded) showLoadingScreen(false);
+    }
+
+    void beginResizeHold() {
+        if (!handle || !loaded || paused || startupHold || resizeHold || videoAspect <= 0) return;
+        if (sizeDrawn(videoSize())) return;
+        resizeHold = true;
+        resizeSawChange = false;
+        resizeHoldStartedAt = GetTickCount64();
+        cancelRenderSync();
+        setPause(true);
+    }
+
+    void endResizeHold(const char* reason) {
+        if (!resizeHold) return;
+        resizeHold = false;
+        cancelRenderSync();
+        markSizeDrawn();
+        // The viewer may have paused during the hold; only undo the hold's own pause.
+        if (paused) setPause(false);
+        RECT area{};
+        GetClientRect(video, &area);
+        char text[160]{};
+        std::snprintf(text, sizeof(text), "resize to %ldx%ld released (%s) after %llums", area.right, area.bottom,
+            reason, GetTickCount64() - resizeHoldStartedAt);
+        report(text);
+    }
+
+    void tickHolds() {
+        if (!handle) return;
+        const ULONGLONG now = GetTickCount64();
+        if (startupHold) {
+            if (!loaded || !holdVideoReady) {
+                // A file that never shows a frame still plays rather than waiting forever.
+                if (loaded && now - holdStartedAt >= startupHoldMaxMs) endStartupHold("timeout");
+                return;
+            }
+            if (!renderSynced && renderSyncLeft == 0) {
+                showWarmup(true);
+                startRenderSync();
+                return;
+            }
+            const bool buffered = cacheIdle || cacheSeconds >= startupBufferSeconds;
+            const bool settled = !settingsPending || now - fileLoadedAt >= settingsWaitMs;
+            if (renderSynced && buffered && settled) endStartupHold("ready");
+            else if (now - holdStartedAt >= startupHoldMaxMs) endStartupHold("timeout");
+            return;
+        }
+        if (resizeHold) {
+            if (now - resizeHoldStartedAt >= resizeHoldMaxMs) {
+                endResizeHold("timeout");
+                return;
+            }
+            // Wait for the video output to take the new size and settle, then for it to draw.
+            const bool settledResize = resizeSawChange ? now - lastOsdResize >= 150 : now - resizeHoldStartedAt >= 500;
+            if (!renderSynced && renderSyncLeft == 0 && settledResize) startRenderSync();
+            else if (renderSynced) endResizeHold("drawn");
+        }
     }
 
     void refresh() {
@@ -660,8 +866,10 @@ struct Player {
         for (auto event = mpv.wait(handle, 0); event->event_id != MPV_EVENT_NONE; event = mpv.wait(handle, 0)) {
             if (event->event_id == MPV_EVENT_START_FILE) {
                 if (!startupLoading) showLoadingScreen(true);
+                beginStartupHold();
             } else if (event->event_id == MPV_EVENT_FILE_LOADED) {
                 loaded = true;
+                fileLoadedAt = GetTickCount64();
                 pointerActivity = false;
                 GetCursorPos(&lastPointer);
                 wakeControls();
@@ -701,6 +909,8 @@ struct Player {
                     else if (inspectorWanted) toggleInspector();
                     else if (full) toggleFullscreen();
                 }
+            } else if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY && event->reply_userdata > renderSyncReply) {
+                onRenderSyncReply(event->reply_userdata - renderSyncReply);
             } else if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY &&
                 event->reply_userdata >= inspectorReply && event->reply_userdata < inspectorReply + infoValues.size()) {
                 updateInfo(*event);
@@ -709,7 +919,13 @@ struct Player {
                 if (!change->data) continue;
                 switch (event->reply_userdata) {
                 case 1:
-                    hud.setPaused(*static_cast<const int*>(change->data) != 0);
+                    paused = *static_cast<const int*>(change->data) != 0;
+                    // Something else resumed playback during a resize hold; the hold is over.
+                    if (resizeHold && !paused) {
+                        resizeHold = false;
+                        cancelRenderSync();
+                    }
+                    hud.setPaused(paused);
                     if (loaded) wakeControls();
                     break;
                 case 2:
@@ -778,17 +994,50 @@ struct Player {
                             static_cast<int>(*static_cast<const int64_t*>(change->data)));
                     }
                     break;
+                case 20:
+                    settingsPending = *static_cast<const int*>(change->data) != 0;
+                    break;
+                case 21:
+                    cacheSeconds = *static_cast<const double*>(change->data);
+                    break;
+                case 22:
+                    cacheIdle = *static_cast<const int*>(change->data) != 0;
+                    break;
+                case 23: case 24:
+                    resizeSawChange = true;
+                    lastOsdResize = GetTickCount64();
+                    break;
                 }
+                if (startupHold || resizeHold) tickHolds();
             } else if (event->event_id == MPV_EVENT_SEEK && loaded) {
                 wakeControls();
+                // A seek during the hold (Lumex restoring an audio track) brings a new first frame.
+                if (startupHold) {
+                    holdVideoReady = false;
+                    cancelRenderSync();
+                }
+            } else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG && startupHold && holdVideoReady) {
+                // A changed video filter or format can need new shaders; draw again before starting.
+                cancelRenderSync();
+                tickHolds();
             } else if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
                 seekPending = false;
-                if (startupLoading && loaded) showLoadingScreen(false);
+                if (startupHold && loaded) {
+                    if (!firstFrameAt) firstFrameAt = GetTickCount64();
+                    holdVideoReady = true;
+                    tickHolds();
+                } else if (startupLoading && loaded) {
+                    showLoadingScreen(false);
+                }
             } else if (event->event_id == MPV_EVENT_COMMAND_REPLY && event->reply_userdata == seekCommand && event->error < 0) {
                 seekPending = false;
             } else if (event->event_id == MPV_EVENT_END_FILE) {
                 const auto* end = static_cast<const mpv_event_end_file*>(event->data);
                 loaded = false;
+                // Not loaded any more, so this leaves the player paused; the next file holds again.
+                if (startupHold) endStartupHold("file ended");
+                resizeHold = false;
+                cancelRenderSync();
                 videoAspect = 0;
                 hud.setLoaded(false);
                 hud.closePopup();
@@ -1001,6 +1250,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_TIMER:
         if (wParam == inspectorTimer) player->sampleInspector();
         if (wParam == controlsTimer) {
+            if (player->startupHold || player->resizeHold) player->tickHolds();
             player->updateControls();
             if (player->hud.activePopup() == PlayerHud::PopupKind::Info && player->loaded) {
                 static ULONGLONG lastInfoSample = 0;
@@ -1151,7 +1401,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!player.caption.create(player.window, player.hud.hwnd(), instance)) return fail("Could not create the window caption.");
 
     player.hud.callbacks.onPlayPause = [&] {
-        if (!player.handle || !player.loaded) return;
+        if (!player.handle || !player.loaded || player.startupHold) return;
         const char* args[] = {"cycle", "pause", nullptr};
         player.mpv.command(player.handle, 0, args);
     };
@@ -1271,6 +1521,12 @@ int wmain(int argc, wchar_t** argv) {
     // Picture adjustments, in PlayerHud::kPictureProps order (ids 16-19).
     for (int i = 0; i < PlayerHud::kPictureCount; ++i)
         player.mpv.observe(player.handle, 16 + i, PlayerHud::kPictureProps[i], MPV_FORMAT_INT64);
+    // Startup and resize holds (ids 20-24).
+    player.mpv.observe(player.handle, 20, "user-data/lumex-settings-pending", MPV_FORMAT_FLAG);
+    player.mpv.observe(player.handle, 21, "demuxer-cache-duration", MPV_FORMAT_DOUBLE);
+    player.mpv.observe(player.handle, 22, "demuxer-cache-idle", MPV_FORMAT_FLAG);
+    player.mpv.observe(player.handle, 23, "osd-width", MPV_FORMAT_INT64);
+    player.mpv.observe(player.handle, 24, "osd-height", MPV_FORMAT_INT64);
     player.toggleFullscreen();
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &player.animateSpinner, 0);
     player.hud.setReduceMotion(!player.animateSpinner);

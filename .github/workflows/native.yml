@@ -1,0 +1,152 @@
+name: Native Smoke Tests
+
+# Runs on Windows and macOS runners, which bill at roughly 2x and 10x the Linux rate
+# on private repositories. Push and PR runs are limited to changes that can affect
+# the native sandbox, bundled FFmpeg, or remux pipeline; run it manually for anything else.
+on:
+  pull_request:
+    paths: &native-paths
+      - "app/native/**"
+      - "app/scripts/build-mac-ffmpeg.sh"
+      - "app/scripts/build-mac-player.mjs"
+      - "app/scripts/build-windows-ffmpeg.sh"
+      - "app/scripts/build-windows-ffmpeg.ps1"
+      - "app/scripts/build-windows-sandbox.ps1"
+      - "app/src/main/sandbox.ts"
+      - "app/src/main/native-mac-player.ts"
+      - "app/src/main/mac-worker-limits.ts"
+      - "app/src/main/windows-media-sandbox.ts"
+      - "app/src/main/windows-private-paths.ts"
+      - "app/src/main/windows-player.ts"
+      - "app/src/main/player.ts"
+      - "app/src/main/media.ts"
+      - "app/src/main/config.ts"
+      - "app/src/main/matroska*.ts"
+      - "app/src/main/remux*.ts"
+      - "app/src/main/gpu-encode.ts"
+      - "app/tests/process-isolation.cjs"
+      - "app/tests/remux-stream.cjs"
+      - "app/tests/gpu-encode.cjs"
+      - "app/tests/ffmpeg-fixtures.cjs"
+      - "app/package-lock.json"
+      - ".github/workflows/native.yml"
+  push:
+    branches:
+      - main
+    paths: *native-paths
+  workflow_dispatch:
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native smoke tests (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, macos-latest]
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies and compile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:ts
+
+      - name: Cache pinned minimal Windows FFmpeg
+        if: runner.os == 'Windows'
+        id: cache-win-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/resources-bin/ffmpeg.exe
+            app/resources-bin/ffprobe.exe
+            app/resources-bin/FFMPEG-PROVENANCE.txt
+          key: win-minimal-ffmpeg-${{ hashFiles('app/scripts/build-windows-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.ps1') }}
+
+      - name: Setup MSYS2 CLANG64 for Windows FFmpeg build
+        id: setup-msys2
+        if: runner.os == 'Windows' && steps.cache-win-ffmpeg.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: false
+          install: >-
+            make
+            diffutils
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-nasm
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-libx264
+            mingw-w64-clang-x86_64-x265
+            mingw-w64-clang-x86_64-dav1d
+            mingw-w64-clang-x86_64-zlib
+            mingw-w64-clang-x86_64-ffnvcodec-headers
+
+      - name: Build pinned minimal Windows FFmpeg and sandbox
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.setup-msys2.outputs.msys2-location }}
+        run: |
+          if (!(Test-Path -LiteralPath 'resources-bin/ffmpeg.exe' -PathType Leaf) -or !(Test-Path -LiteralPath 'resources-bin/ffprobe.exe' -PathType Leaf)) {
+            npm run build:win-ffmpeg
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          npm run build:win-sandbox -- -WithTest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Cache pinned minimal macOS FFmpeg
+        if: runner.os == 'macOS'
+        id: cache-mac-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/resources-bin/ffmpeg
+            app/resources-bin/ffprobe
+            app/resources-bin/FFMPEG-PROVENANCE.txt
+          key: mac-minimal-ffmpeg-${{ hashFiles('app/scripts/build-mac-ffmpeg.sh', 'app/scripts/build-windows-ffmpeg.sh') }}
+
+      # The native tests run the bundled minimal FFmpeg from resources-bin, as packaged
+      # builds do. Homebrew's full ffmpeg stays on PATH for tests that build fixtures with lavfi.
+      - name: Set up macOS media tools
+        if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg
+          if [ ! -x resources-bin/ffmpeg ] || [ ! -x resources-bin/ffprobe ]; then
+            npm run build:mac-ffmpeg
+          fi
+          npm run build:mac-sandbox
+
+      - name: Verify native Deep Clean
+        env:
+          LUMEX_REQUIRE_NATIVE_DEEP_CLEAN: "1"
+        run: node --test --test-name-pattern="Deep Clean|buildRemuxArgs" tests/process-isolation.cjs
+
+      - name: Verify native strict remux and macOS resource limits
+        env:
+          LUMEX_REQUIRE_NATIVE_REMUX: "1"
+        run: node --test --test-name-pattern="strict remux retains|macOS remux worker|lumex-sandbox applies" tests/process-isolation.cjs
+
+      - name: Verify concurrent remux upload lifecycle
+        env:
+          LUMEX_REQUIRE_NATIVE_REMUX: "1"
+        run: node --test tests/remux-stream.cjs tests/gpu-encode.cjs

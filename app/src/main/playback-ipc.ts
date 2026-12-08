@@ -39,7 +39,8 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
   playerRestored?: () => void;
   loaded: () => void;
   progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
-  state?: (state: { positionSec: number; durationSec: number | null; paused: boolean; connected: boolean; loaded: boolean; ended: boolean }) => void;
+  /** `starting` is true while the player holds a new movie paused until it can play smoothly. */
+  state?: (state: { positionSec: number; durationSec: number | null; paused: boolean; starting: boolean; connected: boolean; loaded: boolean; ended: boolean }) => void;
   cache?: (seconds: number | undefined, eof: boolean) => void;
   buffering?: (waiting: boolean) => void;
 }): () => void {
@@ -50,12 +51,13 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
   let loaded = false;
   let finished = false;
   let paused = false;
+  let starting = false;
   let connected = false;
   let ended = false;
   // The shared connection can still deliver state from the previous movie while switching.
   let started = false;
   const notify = () => {
-    try { callbacks.state?.({ positionSec: position ?? 0, durationSec: duration, paused, connected, loaded, ended }); } catch { /* UI must not interrupt playback. */ }
+    try { callbacks.state?.({ positionSec: position ?? 0, durationSec: duration, paused, starting, connected, loaded, ended }); } catch { /* UI must not interrupt playback. */ }
   };
   const save = (force = false, ended = false, final = false) => {
     if (position === null || (!force && Date.now() - lastSave < 10_000)) return;
@@ -68,7 +70,9 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
     loaded = true;
     try { callbacks.loaded(); } catch { /* Keep playback running if persistence fails. */ }
   };
-  const baseObservers: ReadonlyArray<readonly [number, string]> = [[1, "playback-time"], [2, "duration"], [3, "pause"], [4, "volume"]];
+  const baseObservers: ReadonlyArray<readonly [number, string]> = [
+    [1, "playback-time"], [2, "duration"], [3, "pause"], [4, "volume"], [24, "user-data/lumex-starting"],
+  ];
   const settingsObservers: ReadonlyArray<readonly [number, string]> = callbacks.settings
     ? [
         [9, "aid"],
@@ -97,6 +101,9 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
       if (event.args[0] === "lumex-quit-app") callbacks.quitRequested?.();
       if (event.args[0] === "lumex-player-restored") callbacks.playerRestored?.();
     }
+    if (event.event === "client-message" && Array.isArray(event.args) && event.args[0] === "lumex-hold" && typeof event.args[1] === "string") {
+      tracePlayback(`player hold: ${event.args[1].slice(0, 240)}`);
+    }
     if (event.event === "start-file") { started = true; ended = false; loaded = false; position = null; duration = null; notify(); }
     if (event.event === "file-loaded" && started) {
       markLoaded();
@@ -114,8 +121,9 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
       }
       if (event.name === "pause" && typeof event.data === "boolean") {
         paused = event.data;
-        if (paused) save(true);
+        if (paused && !starting) save(true);
       }
+      if (event.name === "user-data/lumex-starting") starting = event.data === true || event.data === "yes";
       if (event.name === "aid" && (typeof event.data === "string" || typeof event.data === "number" || typeof event.data === "boolean")) {
         patch.audioTrack = event.data === false ? "no" : String(event.data);
       }

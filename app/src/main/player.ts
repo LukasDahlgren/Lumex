@@ -1,7 +1,7 @@
 import { validateLocalPlaybackStreams } from "./media";
 import { MPV_SAFETY_ARGS } from "./media-safety";
 import { diagnosticLog } from "./diagnostic-log";
-import { tracePlayback } from "./playback-trace";
+import { isPlaybackTraceEnabled, tracePlayback } from "./playback-trace";
 import type { ChildProcess } from "child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -279,6 +279,13 @@ async function prepareRendering(player: Player, relPath: string | undefined): Pr
   if (player.dolbyVisionDropped && !player.debugOptions?.has("vf")) {
     await sendPlayerCommand(player, ["set", "vf", ""]).then(() => { player.dolbyVisionDropped = false; }, () => {});
   }
+  // The Windows player keeps the movie paused until this is cleared (or 8 s pass), so restoring
+  // the remembered audio track or the Dolby Vision filter after load cannot interrupt playback.
+  if (player.windows) await setSettingsPending(player, true);
+}
+
+async function setSettingsPending(player: Player, pending: boolean): Promise<void> {
+  await sendPlayerCommand(player, ["set_property", "user-data/lumex-settings-pending", pending]).catch(() => {});
 }
 
 /**
@@ -514,6 +521,12 @@ function trackPlayback(
   };
   const restoreSettings = async () => {
     const settings = { subScale: 1, subBrightness: 100, ...savedSettings };
+    let settingsPending = Boolean(player.windows);
+    const releaseStart = () => {
+      if (!settingsPending) return;
+      settingsPending = false;
+      void setSettingsPending(player, false);
+    };
     try {
       if (!observing) return;
       // Usually already applied before loadfile; this covers players that load from their argv.
@@ -540,7 +553,11 @@ function trackPlayback(
       if (!observing) return;
       // A remembered audio track that is gone leaves the language preference (alang) in charge.
       const audio = resolveTrackChoice(knownTracks(), "audio", settings.audio);
-      if (audio !== undefined) await setTrack("audio", audio);
+      // Switching tracks drops the buffered media, so skip it when mpv already picked this track.
+      const selectedAudio = tracks.find((t) => t.type === "audio" && t.selected);
+      if (audio !== undefined && (!selectedAudio || String(selectedAudio.id) !== audio)) await setTrack("audio", audio);
+      // Subtitles below may take seconds to download; they no longer hold the movie's start.
+      releaseStart();
       if (subtitles.length) {
         await addSidecars();
         await refreshTracks();
@@ -556,7 +573,9 @@ function trackPlayback(
       await setTrack("sub", sid);
       settingsReady = observing;
       trackMemoryFrom = Date.now() + TRACK_MEMORY_GRACE_MS;
-    } catch { /* Leave saved preferences intact if restoration fails. */ }
+    } catch { /* Leave saved preferences intact if restoration fails. */ } finally {
+      if (observing) releaseStart();
+    }
   };
   const rememberSettings = (status: Partial<HelperStatus>) => {
     if (status.tracks) setTracks(status.tracks);
@@ -642,14 +661,16 @@ function trackPlayback(
       progress: (position: number, duration: number | null, ended: boolean, final: boolean) => {
         if (relPath && session) savePlaybackProgress(relPath, session, resumeAnchor.persist(position, ended), duration, ended, final);
       },
-      state: (state: { positionSec: number; durationSec: number | null; paused: boolean; connected: boolean; loaded: boolean; ended: boolean }) => {
+      state: (state: { positionSec: number; durationSec: number | null; paused: boolean; starting?: boolean; connected: boolean; loaded: boolean; ended: boolean }) => {
         if (!player.playback) return;
         player.playback.positionSec = state.positionSec;
         player.playback.durationSec = state.durationSec;
-        player.playback.status = !state.loaded ? "opening" : state.paused ? "paused" : "playing";
+        // The startup hold pauses the movie while it buffers; that is still opening, not a viewer's pause.
+        player.playback.status = !state.loaded || state.starting ? "opening" : state.paused ? "paused" : "playing";
         player.playback.controllable = state.connected && state.loaded && !state.ended;
         player.ended = state.ended;
-        playbackActive = networkPlayback && state.connected && !state.paused && !state.ended;
+        // Downloads also yield while the startup hold buffers.
+        playbackActive = networkPlayback && state.connected && (!state.paused || state.starting === true) && !state.ended;
         updateDownloadHold();
         if (state.ended) player.windows?.broker.releaseSource();
       },
@@ -657,13 +678,38 @@ function trackPlayback(
     const stopBase = player.proc instanceof NativePlayerSession
       ? player.proc.observe(callbacks)
       : observePlayback(player.windows!.ipc, callbacks);
+    const stopFrameTrace = traceFrameHealth(player);
     player.stopObserving = () => {
+      stopFrameTrace();
       observing = false;
       holdDownloadsForPlayback(bandwidthOwner, false);
       settingsReady = false;
       stopBase();
     };
   });
+}
+
+const FRAME_HEALTH_PROPERTIES = ["frame-drop-count", "decoder-frame-drop-count", "vo-delayed-frame-count", "avsync"] as const;
+
+/**
+ * With --trace-playback, logs the Windows player's dropped and late frames every few seconds
+ * whenever they change, so stalls at start-up or on a fullscreen change show up in the timeline.
+ */
+function traceFrameHealth(player: Player): () => void {
+  if (!player.windows || !isPlaybackTraceEnabled()) return () => {};
+  let last = "";
+  const timer = setInterval(() => {
+    void Promise.all(FRAME_HEALTH_PROPERTIES.map((name) => getPlayerProperty(player, name).catch(() => undefined)))
+      .then(([drops, decoderDrops, delayed, avsync]) => {
+        if (typeof drops !== "number") return;
+        const line = `frames dropped=${drops} decoder-dropped=${decoderDrops ?? "?"} delayed=${delayed ?? "?"}`;
+        if (line === last) return;
+        last = line;
+        tracePlayback(`${line} avsync=${typeof avsync === "number" ? avsync.toFixed(3) : "?"}`);
+      });
+  }, 2000);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 interface PlayerLaunchOptions {
@@ -689,6 +735,9 @@ function buildPlayerLaunch({ title, start, hidden, audioLanguage = "en" }: Playe
     "--cache=yes", "--cache-on-disk=no", "--cache-secs=50", "--demuxer-readahead-secs=50",
     // mpv limits rewind by bytes. 192 MiB holds about 30 seconds at 54 Mbps.
     "--demuxer-max-bytes=512MiB", "--demuxer-max-back-bytes=192MiB", "--demuxer-donate-buffer=no",
+    // After running dry, refill 3 s before resuming instead of stuttering through each new packet.
+    // The player's startup hold waits for the same amount before the first frame plays.
+    "--cache-pause-initial=yes", "--cache-pause-wait=3",
   ];
   const args = [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, ...debugArgs, "--idle=yes", ...titleArgs, ...hiddenArgs, ...(start > 0 ? [`--start=${start}`] : []), "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4"];
   return { args, assetDir: path.join(assetRoot, "assets") };
@@ -872,12 +921,14 @@ async function launchPlayerInternal(
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(current, ["set_property", "options/alang", audioLanguage]);
         await sendPlayerCommand(current, ["set_property", "options/aid", "auto"]);
+        // Clear the previous movie's pause before loading: the player then holds the new one
+        // paused itself until it can play smoothly, and unpausing after loadfile would end that early.
+        await sendPlayerCommand(current, ["set_property", "pause", false]);
         const source = current.windows!.broker.select(url);
         preloadSubtitles(current, subtitles);
         await prepareRendering(current, relPath);
         await sendPlayerCommand(current, ["loadfile", source, "replace"]);
         tracePlayback(`loadfile accepted by reused player after ${Math.round(performance.now() - started)}ms`);
-        await sendPlayerCommand(current, ["set_property", "pause", false]);
         return { ok: true, pid: playerPid(current) };
       } catch { discardPlayer(current); }
     } else if (current) { discardPlayer(current); }

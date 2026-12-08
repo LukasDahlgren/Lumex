@@ -78,7 +78,8 @@ test("starts no player until playback is requested", async (t) => {
   }
   for (const option of ["--hwdec=auto-safe", "--cache=yes", "--cache-on-disk=no", "--cache-secs=50", "--demuxer-max-bytes=512MiB",
     "--demuxer-max-back-bytes=192MiB", "--demuxer-donate-buffer=no", "--demuxer-readahead-secs=50",
-    "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", "--sub-font=Inter"]) {
+    "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", "--sub-font=Inter",
+    "--cache-pause-initial=yes", "--cache-pause-wait=3"]) {
     assert.ok(args.includes(option), option);
   }
   assert.ok(args.some((arg) => arg.startsWith("--sub-fonts-dir=") && arg.endsWith(path.join("assets", "fonts"))));
@@ -98,10 +99,15 @@ test("reused player applies the next movie's audio language before loading", asy
   assert.equal((await f.player.launchPlayer(english, "english", "English")).ok, true);
   assert.equal(f.players.length, 1);
   const load = proc.commands.findIndex((command) => command[0] === "loadfile" && command[1] === english);
-  assert.deepEqual(proc.commands.slice(load - 2, load), [
+  const before = proc.commands.slice(proc.commands.findIndex((command) => command[0] === "stop"), load);
+  for (const command of [
     ["set_property", "options/alang", "en"],
     ["set_property", "options/aid", "auto"],
-  ]);
+    // Cleared before loading: the player holds the new movie paused until it can play smoothly.
+    ["set_property", "pause", false],
+    ["set_property", "user-data/lumex-settings-pending", true],
+  ]) assert.ok(before.some((sent) => JSON.stringify(sent) === JSON.stringify(command)), JSON.stringify(command));
+  assert.ok(!proc.commands.slice(load).some((command) => command[1] === "pause"), "nothing unpauses after loadfile");
 });
 
 test("a reused player gets no URL until the header check passes, and a play from the start does not seek", async (t) => {
