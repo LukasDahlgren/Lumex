@@ -26,6 +26,7 @@ Object.assign(movies[1].meta, {
 movies[2].meta.sanitized = { version: 1, mode: "reencode", cleanedAt: "2026-11-29T00:00:00Z" };
 const folderResult = (id) => ({ ok: true, id, folders });
 let testJobs = {};
+let testPlayback = [];
 let testDeepCleanQueue = { items: [], idleOnly: false };
 let testDlnaSettings = { name: "Fixture TV", deepCleanedOnly: false };
 let testCacheLimit = process.platform === "darwin" ? 0 : 10;
@@ -60,7 +61,7 @@ const methods = {
     },
   } : null,
   getImdbRating: (titleId) => titleId === "tt1160419" ? 8.0 : null,
-  getJobs: () => testJobs, getDeepCleanQueue: () => testDeepCleanQueue, getActivePlayback: () => [], getSpace: () => testSpace,
+  getJobs: () => testJobs, getDeepCleanQueue: () => testDeepCleanQueue, getActivePlayback: () => testPlayback, getSpace: () => testSpace,
   listStorage: () => ({ ok: true, entries: storageEntries }),
   deleteStorage: (paths, permanent) => {
     storageDeleteRequests.push([paths, permanent]);
@@ -1008,6 +1009,20 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelectorAll('#movieList .movie-card:not(.is-landscape) .card-meta').length"), 0);
     assert.equal(await run("document.querySelectorAll('[data-home-row=all] .card-poster-progress').length"), 1);
     assert.equal(await run("document.querySelectorAll('#movieList .card-reset-btn').length"), 0, "resume resets live in menus, not on cards");
+    // A movie open in the player is marked on every card, with the player's position in place of the saved one.
+    const livePath = await run("window._renderedMovies[Number(document.querySelector('[data-home-row=continue] .movie-card').dataset.idx)].path");
+    testPlayback = [{ id: "live", path: livePath, title: "Live", status: "playing", controllable: true, positionSec: 400, durationSec: 1000 }];
+    await until("document.querySelectorAll('.movie-card.is-playing .card-live-pill').length === 3");
+    assert.equal(await run("document.querySelector('[data-home-row=continue] .card-live-label').textContent"), "Now Playing");
+    assert.equal(await run("document.querySelector('[data-home-row=continue] .card-art-live .card-art-meta').textContent"), "Playing · 10m left");
+    assert.equal(await run("getComputedStyle(document.querySelector('[data-home-row=continue] .card-art-overlay > .card-art-row')).display"), "none", "the saved row hides while playing");
+    assert.equal(await run("document.querySelector('[data-home-row=all] .is-playing .card-live-progress > span').style.width"), "40%");
+    testPlayback = [{ ...testPlayback[0], status: "paused", positionSec: 700 }];
+    await until("document.querySelector('[data-home-row=continue] .card-art-live .card-art-meta')?.textContent === 'Paused · 5m left'");
+    assert.equal(await run("document.querySelector('[data-home-row=continue] .card-live-label').textContent"), "Paused");
+    testPlayback = [];
+    await until("!document.querySelector('.card-live-pill, .card-art-live, .card-live-progress, .movie-card.is-playing')");
+    assert.equal(await run("getComputedStyle(document.querySelector('[data-home-row=continue] .card-art-overlay > .card-art-row')).display"), "flex");
     await context("[data-home-row=favorites] .movie-card");
     assert.equal(await run("document.querySelector('[data-context-action=remove-continue]')"), null, "only Continue Watching offers removal");
     await key("Escape");

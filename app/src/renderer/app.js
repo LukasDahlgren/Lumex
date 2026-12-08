@@ -92,6 +92,8 @@ let folderPickerTarget = null;
 let folderDialogBusy = false;
 let folderReturnFocus = null;
 let activePlayback = [];
+// The paths with a live player at the last poll, so Home re-sorts when one starts or ends.
+let livePlaybackKey = "";
 let playbackPollTimer = null;
 let selectedPlaybackId = null;
 let playbackControlInFlight = false;
@@ -2735,9 +2737,12 @@ function renderMovies(opts = {}) {
   if (isHome) {
     const activeAll = allMovies.filter((m) => !m.archived);
     if (activeAll.length > 0) {
+      const livePaths = new Set(activePlayback.map((session) => session.path));
+      // The movie in the player leads the shelf; the rest follow the last time they played.
       const continueMovies = activeAll
         .filter((m) => hasResumeTimestamp(m))
-        .sort((a, b) => ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || ""));
+        .sort((a, b) => (livePaths.has(b.path) - livePaths.has(a.path))
+          || ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || ""));
       const favoriteMovies = activeAll
         .filter((m) => m.favorite)
         .sort((a, b) => (a.originalTitle || a._parsed.title).localeCompare(b.originalTitle || b._parsed.title, undefined, { sensitivity: "base", numeric: true }));
@@ -5001,7 +5006,76 @@ function updatePlaybackIndicators() {
     }
     const playing = Boolean(item) && !launching;
     el.classList.toggle("is-playing", playing);
+    syncLiveCard(el, movie, playing ? item : null);
   });
+}
+
+/**
+ * Marks the card of a movie that is open in the player: a Now Playing pill, and the
+ * player's position in place of the saved progress (which only updates on save).
+ * Elements are added once and then updated in place, so the 1s poll never rebuilds the card.
+ */
+function syncLiveCard(el, movie, session) {
+  const frame = el.querySelector(".card-poster");
+  if (!frame) return;
+  let pill = frame.querySelector(".card-live-pill");
+  let live = frame.querySelector(".card-live-progress");
+  if (!session) {
+    pill?.remove();
+    live?.remove();
+    frame.querySelector(".card-art-live")?.remove();
+    return;
+  }
+  const paused = session.status === "paused";
+  if (!pill) {
+    pill = document.createElement("span");
+    pill.className = "card-live-pill";
+    pill.setAttribute("role", "status");
+    pill.innerHTML = '<span class="card-live-bars" aria-hidden="true"><i></i><i></i><i></i></span><span class="card-live-label"></span>';
+    frame.appendChild(pill);
+  }
+  pill.classList.toggle("is-paused", paused);
+  const label = paused ? "Paused" : "Now Playing";
+  const labelEl = pill.querySelector(".card-live-label");
+  if (labelEl.textContent !== label) labelEl.textContent = label;
+
+  const total = Number(session.durationSec) || Number(movie?.meta?.duration) || Number(movie?.progress?.durationSec) || 0;
+  const position = Math.max(0, Number(session.positionSec) || 0);
+  const progress = total > 0 ? Math.min(1, position / total) : 0;
+  const width = `${(progress * 100).toFixed(1)}%`;
+
+  if (el.classList.contains("is-landscape")) {
+    const overlay = frame.querySelector(".card-art-overlay");
+    if (!overlay) return;
+    let block = overlay.querySelector(".card-art-live");
+    if (!block) {
+      block = document.createElement("div");
+      block.className = "card-art-live";
+      block.innerHTML = '<div class="card-art-row"><span class="card-art-meta"></span></div>'
+        + '<div class="card-art-progress" role="progressbar" aria-label="Playback position" aria-valuemin="0" aria-valuemax="100"><span></span></div>';
+      overlay.appendChild(block);
+    }
+    const left = total > position ? formatDuration(Math.max(60, total - position)) : "";
+    const text = `${paused ? "Paused" : "Playing"}${left ? ` · ${left} left` : ""}`;
+    const meta = block.querySelector(".card-art-meta");
+    if (meta.textContent !== text) meta.textContent = text;
+    const bar = block.querySelector(".card-art-progress");
+    bar.setAttribute("aria-valuenow", String(Math.round(progress * 100)));
+    bar.firstElementChild.style.width = width;
+    return;
+  }
+  if (!live) {
+    live = document.createElement("div");
+    live.className = "card-poster-progress card-live-progress";
+    live.setAttribute("role", "progressbar");
+    live.setAttribute("aria-label", "Playback position");
+    live.setAttribute("aria-valuemin", "0");
+    live.setAttribute("aria-valuemax", "100");
+    live.innerHTML = "<span></span>";
+    frame.appendChild(live);
+  }
+  live.setAttribute("aria-valuenow", String(Math.round(progress * 100)));
+  live.firstElementChild.style.width = width;
 }
 
 function renderMiniPlayer() {
@@ -5061,6 +5135,11 @@ async function refreshPlayback() {
   try {
     activePlayback = await lumex.getActivePlayback();
     renderMiniPlayer();
+    const liveKey = [...new Set(activePlayback.map((session) => session.path))].sort().join("|");
+    const liveChanged = liveKey !== livePlaybackKey;
+    livePlaybackKey = liveKey;
+    // A player opening or closing moves its movie to or from the front of Continue Watching.
+    if (liveChanged && $("movieList").querySelector('[data-home-row="continue"]')) renderMovies();
     updatePlaybackIndicators();
   } catch { /* Retain the last known state during a transient IPC failure. */ }
   finally {

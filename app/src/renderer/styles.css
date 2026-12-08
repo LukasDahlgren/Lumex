@@ -4887,12 +4887,101 @@ footer kbd,
 .shortcuts-list dd { margin: 0; color: var(--text-2); font-size: 13px; }
 .shortcuts-list dd kbd { margin: 0 1px; }
 
-/* Live playback stays visible while browsing the library. */
+/* Live playback stays visible while browsing the library: a green frame, a Now Playing
+   pill, and the player's position in place of the saved progress. */
 .movie-card.is-playing .card-poster {
   border-color: rgba(52, 211, 153, 0.65);
   box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.15),
     0 0 14px rgba(52, 211, 153, 0.25),
     0 8px 22px rgba(0, 0, 0, 0.4);
+}
+.card-live-pill {
+  position: absolute;
+  top: 9px;
+  left: 10px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px 0 8px;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  border-radius: 999px;
+  background: rgba(6, 20, 15, 0.82);
+  color: var(--green);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+.card-live-pill.is-paused {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(24, 18, 4, 0.82);
+  color: var(--yellow);
+}
+.card-live-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 10px;
+}
+.card-live-bars > i {
+  display: block;
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background: currentColor;
+  transform-origin: bottom;
+}
+.card-live-bars > i:nth-child(1) { transform: scaleY(0.55); }
+.card-live-bars > i:nth-child(3) { transform: scaleY(0.75); }
+.card-live-pill.is-paused .card-live-bars > i { transform: scaleY(0.4); }
+/* Poster cards are narrow: the pill keeps its bars and drops the label. */
+.movie-card:not(.is-landscape) .card-live-pill { padding: 0 7px; }
+.movie-card:not(.is-landscape) .card-live-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+/* Hover badges make room below the pill. */
+.movie-card.is-playing .card-badges { top: 37px; }
+/* The live row replaces the saved one until the player closes. */
+.movie-card.is-playing .card-art-overlay > .card-art-row,
+.movie-card.is-playing .card-art-overlay > .card-art-progress,
+.movie-card.is-playing .card-poster-progress:not(.card-live-progress) { display: none; }
+.card-art-live {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.card-art-live .card-art-meta { color: rgba(255, 255, 255, 0.92); }
+.card-art-live .card-art-progress > span,
+.card-live-progress > span {
+  background: var(--green);
+  transition: width 0.5s linear;
+}
+.movie-card.is-playing:has(.card-live-pill.is-paused) .card-art-live .card-art-progress > span,
+.movie-card.is-playing:has(.card-live-pill.is-paused) .card-live-progress > span { background: var(--yellow); }
+@media (prefers-reduced-motion: no-preference) {
+  .card-live-pill:not(.is-paused) .card-live-bars > i { animation: card-live-bars 1.1s ease-in-out infinite; }
+  .card-live-pill:not(.is-paused) .card-live-bars > i:nth-child(2) { animation-delay: -0.4s; }
+  .card-live-pill:not(.is-paused) .card-live-bars > i:nth-child(3) { animation-delay: -0.75s; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card-art-live .card-art-progress > span,
+  .card-live-progress > span { transition: none; }
+}
+@keyframes card-live-bars {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
 }
 
 /* Now playing: a sidebar card above the jobs, styled like a job card. */
@@ -6275,7 +6364,8 @@ body.keyboard-nav .card-info-btn:focus-visible {
   color: var(--text);
 }
 
-.card-poster.has-progress .card-status {
+.card-poster.has-progress .card-status,
+.movie-card.is-playing:not(.is-landscape) .card-status {
   bottom: 17px;
 }
 
