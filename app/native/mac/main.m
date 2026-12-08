@@ -281,6 +281,15 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property BOOL muted;
 @property BOOL seekable;
 @property BOOL buffering;
+// Seek in flight: from the moment Lumex (or mpv's own key bindings) asks for one until mpv
+// restarts playback. mpv keeps the old frame up meanwhile and paused-for-cache only turns on
+// later, if at all, so without this the player looks frozen while Drive serves the new spot.
+@property NSTimeInterval seekPendingSince;   // 0 when no seek is pending
+@property BOOL seekStarted;                  // mpv reported MPV_EVENT_SEEK for it
+@property BOOL seekUncached;                 // the target is outside what is already buffered
+@property double seekTarget;                 // NAN when unknown (relative key seeks, refresh seeks)
+@property NSArray<NSArray<NSNumber *> *> *cachedRanges; // demuxer seekable-ranges, [start, end]
+@property (readonly) BOOL seekLoading;
 @property NSInteger bufferPercent;
 @property double subScale;
 @property double subBrightness;
@@ -677,7 +686,16 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 @property PlaybackInspectorView *inspector;
 @property PlaybackInspectorView *popoverInspector;
 @property NSButton *infoButton;
-@property NSProgressIndicator *spinner;
+@property NSView *transportMerge;
+@property NSArray<CinemaSelectionGlass *> *loadingDrops;
+@property double dropProgress;      // 0 = drops gathered in the centre, 1 = out on their orbit
+@property double dropAngle;
+@property NSTimeInterval dropTickAt;
+@property NSTimeInterval loadingChangedAt;
+@property BOOL springOutPending;   // loading ended; spring the buttons out once the drops have gathered
+@property BOOL transportLoading;
+@property NSTimeInterval loadingSeenAt;
+@property CGFloat hudScale;
 @property NSPopover *popover;
 @property (weak) NSButton *activeTrackButton;
 @property NSArray<NSSlider *> *pictureSliders;
@@ -745,14 +763,37 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.play.frame = NSMakeRect(52, 5, 58, 40);
         [self button:@"Forward 10 seconds" symbol:@"goforward.10" action:@selector(forward:) in:self.transport].frame = NSMakeRect(113, 5, 44, 40);
         self.transportButtons = (NSArray<NSButton *> *)self.transport.subviews.copy;
+        // On macOS 26+, a glass container blends the three surfaces into one shape as the
+        // side buttons converge on play/pause for the loading state.
+        NSView *surfaceHost = self.transport;
+        if (@available(macOS 26.0, *)) {
+            NSGlassEffectContainerView *merge = [NSGlassEffectContainerView new];
+            merge.spacing = 6;
+            NSView *mergeContent = [NSView new];
+            merge.contentView = mergeContent;
+            merge.clipsToBounds = NO; mergeContent.clipsToBounds = NO;
+            [self.transport addSubview:merge];
+            self.transportMerge = merge; surfaceHost = mergeContent;
+        }
         NSMutableArray *surfaces = [NSMutableArray new];
         for (NSButton *button in self.transportButtons) {
             CinemaMaterialPanel *surface = [[CinemaMaterialPanel alloc] initWithFrame:button.frame];
             surface.clipsToBounds = NO; surface.material.clipsToBounds = NO; surface.content.clipsToBounds = NO;
             [button removeFromSuperview]; [surface.content addSubview:button];
-            [self.transport addSubview:surface]; [surfaces addObject:surface];
+            [surfaceHost addSubview:surface]; [surfaces addObject:surface];
         }
         self.transportSurfaces = surfaces;
+        // Loading: small glass drops that orbit where play/pause was. They share the glass
+        // container, so neighbours that drift close briefly melt together like liquid.
+        NSMutableArray *drops = [NSMutableArray new];
+        for (NSInteger i = 0; i < 6; i++) {
+            CinemaSelectionGlass *drop = [CinemaSelectionGlass new];
+            if (@available(macOS 26.0, *)) ((NSGlassEffectView *)drop.material).tintColor = [NSColor colorWithWhite:1 alpha:0.16];
+            drop.alphaValue = 0; drop.hidden = YES;
+            [surfaceHost addSubview:drop]; [drops addObject:drop];
+        }
+        self.loadingDrops = drops;
+        self.hudScale = 1;
         self.scrub = [CinemaSlider sliderWithValue:0 minValue:0 maxValue:1 target:self action:@selector(seek:)];
         self.scrub.cell = [CinemaSliderCell new];
         self.scrub.target = self; self.scrub.action = @selector(seek:); self.scrub.minValue = 0; self.scrub.maxValue = 1;
@@ -777,7 +818,6 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.inspector = [[PlaybackInspectorView alloc] initWithFrame:NSZeroRect];
         self.inspector.hidden = YES;
         [self addSubview:self.inspector];
-        self.spinner = [NSProgressIndicator new]; self.spinner.style = NSProgressIndicatorStyleSpinning; self.spinner.displayedWhenStopped = NO; [self addSubview:self.spinner];
         [self wake];
     } return self;
 }
@@ -795,6 +835,136 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 }
 - (void)dealloc { if (_ownsHiddenCursor) [NSCursor unhide]; }
 - (void)displayFrame:(id)sender { [self refresh]; }
+- (NSRect)transportRestFrame:(NSButton *)button {
+    CGFloat scale = self.hudScale;
+    if (button == self.play) return NSMakeRect(118*scale,16*scale,76*scale,76*scale);
+    return NSMakeRect((button.action == @selector(back:) ? 16 : 244)*scale,28*scale,52*scale,52*scale);
+}
+// Loading: the skip buttons slide into play/pause and the merged glass dissolves into
+// orbiting drops (tickDrops); when loading ends they gather back and the buttons spring out.
+- (void)applyTransportState:(BOOL)animated {
+    BOOL loading = self.transportLoading;
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    NSRect playRect = [self transportRestFrame:self.play];
+    for (NSButton *button in self.transportButtons) {
+        CinemaMaterialPanel *surface = self.transportSurfaces[[self.transportButtons indexOfObjectIdenticalTo:button]];
+        NSRect rect = [self transportRestFrame:button];
+        if (button != self.play && loading && !reduceMotion) {
+            rect.origin.x = NSMidX(playRect) - rect.size.width/2;
+            rect.origin.y = NSMidY(playRect) - rect.size.height/2;
+        }
+        CinemaMaterialPanel *target = animated ? surface.animator : surface;
+        target.frame = rect;
+        surface.cornerRadius = rect.size.height/2;
+        button.frame = (NSRect){NSZeroPoint, rect.size};
+        button.enabled = !loading;
+        surface.hidden = NO;
+        (animated ? button.animator : button).alphaValue = loading ? 0 : 1;
+    }
+}
+- (void)setTransportLoading:(BOOL)loading animated:(BOOL)animated {
+    if (loading == self.transportLoading) return;
+    self.transportLoading = loading;
+    self.loadingChangedAt = NSProcessInfo.processInfo.systemUptime;
+    [self.play setAccessibilityLabel:loading ? @"Loading" : @"Play / Pause"];
+    self.springOutPending = NO;
+    if (!animated || self.transport.hidden) { self.dropProgress = 0; [self applyTransportState:NO]; return; }
+    // The drops gather back first; tickDrops springs the buttons out when they're in.
+    if (!loading && self.dropProgress > 0) { self.springOutPending = YES; return; }
+    [self springTransport];
+}
+- (void)springTransport {
+    BOOL loading = self.transportLoading;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = loading ? 0.16 : 0.34;
+        ctx.timingFunction = loading
+            ? [CAMediaTimingFunction functionWithControlPoints:0.4 :0 :0.2 :1]
+            : [CAMediaTimingFunction functionWithControlPoints:0.2 :1.25 :0.4 :1];
+        ctx.allowsImplicitAnimation = YES;
+        [self applyTransportState:YES];
+    } completionHandler:nil];
+}
+// Shrinks the gathered transport glass toward the play/pause centre (0 = full, 1 = gone).
+// Glass ignores alphaValue, so it has to get smaller instead of fading.
+- (void)applyCollapse:(double)k {
+    NSRect playRect = [self transportRestFrame:self.play];
+    CGFloat maxSize = playRect.size.width * (1 - k);
+    for (NSButton *button in self.transportButtons) {
+        CinemaMaterialPanel *surface = self.transportSurfaces[[self.transportButtons indexOfObjectIdenticalTo:button]];
+        NSRect rest = [self transportRestFrame:button];
+        if (k <= 0) {
+            // Converged (loading) or at rest; applyTransportState/springTransport own the frame.
+            if (button == self.play || self.transportLoading || self.springOutPending) {
+                NSRect r = rest;
+                if (button != self.play && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+                    r.origin.x = NSMidX(playRect) - r.size.width/2; r.origin.y = NSMidY(playRect) - r.size.height/2;
+                }
+                surface.frame = r;
+                surface.cornerRadius = r.size.height/2;
+                button.frame = (NSRect){NSZeroPoint, r.size};
+            }
+            surface.hidden = NO;
+            continue;
+        }
+        CGFloat size = MIN(rest.size.width, maxSize);
+        surface.hidden = size < 2;
+        surface.frame = NSMakeRect(NSMidX(playRect) - size/2, NSMidY(playRect) - size/2, size, size);
+        surface.cornerRadius = size/2;
+        button.frame = (NSRect){NSZeroPoint, surface.frame.size};
+    }
+}
+// Driven every display frame from refresh: drops burst out of the centre, orbit, and wobble.
+- (void)tickDrops {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    double dt = MIN(0.05, MAX(0, now - self.dropTickAt)); self.dropTickAt = now;
+    // Wait for the skip buttons to finish sliding in before the glass dissolves.
+    BOOL out = self.transportLoading && now - self.loadingChangedAt > 0.12;
+    double p = self.dropProgress;
+    p = out ? MIN(1, p + dt/0.3) : MAX(0, p - dt/0.22);
+    self.dropProgress = p;
+    if (p <= 0) {
+        if (!self.loadingDrops.firstObject.hidden) {
+            for (CinemaSelectionGlass *drop in self.loadingDrops) { drop.hidden = YES; drop.alphaValue = 0; }
+            // Glass is back at full size in the centre; now the buttons can spring out.
+            [self applyCollapse:0];
+            if (self.springOutPending) { self.springOutPending = NO; [self springTransport]; }
+        }
+        self.dropAngle = 0;
+        return;
+    }
+    // The merged glass shrinks away into the centre as the drops leave it (and grows back as they return).
+    // The circle is gone in the first ~40% of the burst, so it never hides the drops.
+    double k = MIN(1, p/0.4);
+    [self applyCollapse:k*k*(3-2*k)];
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    if (!reduceMotion) self.dropAngle += dt;   // orbit clock, in seconds
+    // Ease out with a little overshoot, so the drops spring out to their orbit.
+    double q = p - 1, e = 1 + 2.4*q*q*q + 1.4*q*q;
+    CGFloat scale = self.hudScale;
+    NSRect playRect = [self transportRestFrame:self.play];
+    CGPoint c = CGPointMake(NSMidX(playRect), NSMidY(playRect));
+    NSUInteger n = self.loadingDrops.count;
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    for (NSUInteger i = 0; i < n; i++) {
+        CinemaSelectionGlass *drop = self.loadingDrops[i];
+        // Equal drops spaced evenly on a perfect circle. Speed is what flows: each turn speeds up
+        // and eases off, and each drop follows the one ahead a beat late, so the gaps tighten as
+        // they accelerate and open again as they slow, without the drops ever touching.
+        CGFloat size = (16 - 0.4*i) * scale * MIN(1, 0.35 + 0.65*e);
+        CGFloat radius = 30 * scale * e;
+        const double period = 1.6, surge = 0.75;   // surge < 1 keeps every drop moving forward
+        double t = self.dropAngle - i*0.035;
+        double travel = 2*M_PI*t/period - surge*sin(2*M_PI*t/period);
+        double a = M_PI/2 - travel - i * 2*M_PI/n;
+        drop.hidden = NO;
+        drop.frame = NSMakeRect(c.x + radius*cos(a) - size/2, c.y + radius*sin(a) - size/2, size, size);
+        drop.cornerRadius = size/2;
+        double alpha = MIN(1, p*2);
+        if (reduceMotion) alpha *= 0.45 + 0.55*(0.5 + 0.5*sin(now*4 - i*0.9));
+        drop.alphaValue = alpha;
+    }
+    [CATransaction commit];
+}
 - (void)layout {
     [super layout];
     [CATransaction begin]; [CATransaction setDisableActions:YES];
@@ -807,21 +977,16 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     // Extra bounds let the native glass press expansion and shadow overflow safely.
     self.transport.frame = NSMakeRect((w-312*scale)/2,(h-108*scale)/2,312*scale,108*scale);
     self.transport.clipsToBounds = NO; self.transport.layer.masksToBounds = NO;
-    self.play.frame = NSMakeRect(118*scale,16*scale,76*scale,76*scale);
+    self.hudScale = scale;
+    self.transportMerge.frame = self.transport.bounds;
     self.play.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:32*scale weight:NSFontWeightRegular];
     for (NSButton *button in self.transportButtons) {
-        if (button != self.play) {
-            BOOL back = button.action == @selector(back:);
-            button.frame = NSMakeRect((back ? 16 : 244)*scale,28*scale,52*scale,52*scale);
+        if (button != self.play)
             button.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:24*scale weight:NSFontWeightRegular];
-        }
         button.clipsToBounds = NO; button.layer.masksToBounds = NO;
-        CinemaMaterialPanel *surface = self.transportSurfaces[[self.transportButtons indexOfObjectIdenticalTo:button]];
-        surface.frame = button.frame;
-        surface.cornerRadius = surface.bounds.size.height/2;
-        button.frame = surface.bounds;
         button.bordered = NO;
     }
+    [self applyTransportState:NO];
     self.bottom.frame = NSMakeRect(inset,20*scale,MAX(0,w-2*inset),84*scale);
     CGFloat b = self.bottom.bounds.size.width;
     self.seekPanel.frame = NSMakeRect(0,0,b,28*scale);
@@ -857,7 +1022,6 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     CGFloat maxCardH = MAX(0, h - titleInset - 2*inset - 28*scale - 12);
     CGFloat cardH = MIN(406, maxCardH);
     self.inspector.frame = NSMakeRect(MAX(inset, w - inset - cardW), MAX(inset, h - titleInset - inset - 28*scale - 10 - cardH), cardW, cardH);
-    self.spinner.frame = NSMakeRect(w/2-16,h/2+45,32,32);
     [CATransaction commit];
 }
 - (NSView *)hitTest:(NSPoint)point {
@@ -876,8 +1040,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 - (void)wake { [self setPlaybackCursorHidden:NO]; [self setHUDOpacity:1]; self.activity = NSProcessInfo.processInfo.systemUptime; self.transport.hidden = NO; self.bottom.hidden = NO; self.volumePanel.hidden = NO; self.fade.hidden = NO; }
 - (NSString *)time:(double)t { NSInteger n = MAX(0,(NSInteger)t); return n >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld",(long)(n/3600),(long)(n/60%60),(long)(n%60)] : [NSString stringWithFormat:@"%ld:%02ld",(long)(n/60),(long)(n%60)]; }
 - (void)updateVisibilityAtPoint:(NSPoint)point now:(NSTimeInterval)now {
-    // Keep the existing loading spinner visible throughout startup/refilling.
-    if (self.player.startupTransition || self.player.buffering) { [self wake]; return; }
+    // Keep the loading ring visible throughout startup/refilling.
+    if (self.transportLoading) { [self wake]; return; }
     // Opening the movie beneath a stationary pointer is not a hover interaction.
     BOOL hover = self.popover.shown || (self.pointerActivity && !self.bottom.hidden &&
         (NSPointInRect(point,self.bottom.frame) || NSPointInRect(point,self.transport.frame) || NSPointInRect(point,self.volumePanel.frame)));
@@ -895,16 +1059,24 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     Prototype *p = self.player;
     NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     [self updateVisibilityAtPoint:point now:NSProcessInfo.processInfo.systemUptime];
-    if ([self.scrub acceptsPlaybackFeedback]) self.scrub.doubleValue = p.duration > 0 ? p.position/p.duration : 0;
+    // While a seek is pending, show where it is going rather than the frozen old position.
+    double position = p.seekPendingSince > 0 && isfinite(p.seekTarget) ? MIN(MAX(0, p.seekTarget), MAX(0, p.duration)) : p.position;
+    if ([self.scrub acceptsPlaybackFeedback]) self.scrub.doubleValue = p.duration > 0 ? position/p.duration : 0;
     self.scrub.enabled = p.seekable && p.duration > 0;
     if ([self.volumeSlider acceptsPlaybackFeedback]) self.volumeSlider.doubleValue = p.muted ? 0 : 1-sqrt(1-MIN(1,MAX(0,p.volume/100)));
-    self.clock.stringValue = [self time:p.position];
-    self.remaining.stringValue = p.duration > 0 ? [@"-" stringByAppendingString:[self time:MAX(0,p.duration-p.position)]] : @"--:--";
+    self.clock.stringValue = [self time:position];
+    self.remaining.stringValue = p.duration > 0 ? [@"-" stringByAppendingString:[self time:MAX(0,p.duration-position)]] : @"--:--";
     self.mediaLabel.stringValue = p.mediaTitle ?: @"";
     self.muteButton.image = [NSImage imageWithSystemSymbolName:p.muted ? @"speaker.slash" : @"speaker.wave.2" accessibilityDescription:p.muted ? @"Unmute" : @"Mute"];
     self.scrub.needsDisplay = YES; self.volumeSlider.needsDisplay = YES;
     self.play.image = [NSImage imageWithSystemSymbolName:p.paused ? @"play.fill" : @"pause.fill" accessibilityDescription:p.paused ? @"Play" : @"Pause"];
-    if (p.buffering || p.startupTransition || p.fullscreenTransition) [self.spinner startAnimation:nil]; else [self.spinner stopAnimation:nil];
+    // Short gaps (a seek landing just before paused-for-cache turns on) keep the merged state
+    // instead of springing the buttons out and straight back in.
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    BOOL loading = p.buffering || p.startupTransition || p.fullscreenTransition || p.seekLoading;
+    if (loading) self.loadingSeenAt = now;
+    [self setTransportLoading:loading || (self.transportLoading && now - self.loadingSeenAt < 0.15) animated:YES];
+    [self tickDrops];
     BOOL liveInspector = !self.inspector.hidden || (self.popover.shown && self.popoverInspector != nil);
     if (liveInspector && NSProcessInfo.processInfo.systemUptime - self.statsUpdated > 0.5) {
         self.statsUpdated = NSProcessInfo.processInfo.systemUptime;
@@ -1250,6 +1422,36 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     [self cancelRenderSync];
 }
 
+- (BOOL)isBuffered:(double)target {
+    for (NSArray<NSNumber *> *range in self.cachedRanges)
+        if (target >= range[0].doubleValue && target <= range[1].doubleValue - 0.5) return YES;
+    return NO;
+}
+// Called as Lumex issues a seek, so the loading state can show before mpv even starts it.
+// A target outside the buffered ranges, or a buffer drop, will need Drive: show it at once.
+- (void)anticipateSeekTo:(double)target uncached:(BOOL)uncached {
+    self.seekPendingSince = NSProcessInfo.processInfo.systemUptime;
+    self.seekStarted = NO;
+    self.seekTarget = target;
+    self.seekUncached = uncached || (isfinite(target) && ![self isBuffered:target]);
+}
+// mpv stacks relative seeks on the one still in flight, so start from its target.
+- (double)relativeSeekBase {
+    if (self.seekPendingSince > 0) return self.seekTarget;
+    return self.hasPosition ? self.position : NAN;
+}
+- (void)clearPendingSeek {
+    self.seekPendingSince = 0; self.seekStarted = NO; self.seekUncached = NO; self.seekTarget = NAN;
+}
+- (BOOL)seekLoading {
+    if (self.seekPendingSince <= 0) return NO;
+    NSTimeInterval age = NSProcessInfo.processInfo.systemUptime - self.seekPendingSince;
+    // A command mpv rejected or never started must not leave the ring spinning.
+    if (!self.seekStarted && age > 1.5) { [self clearPendingSeek]; return NO; }
+    // Seeks within the buffer usually land in well under 0.2 s; don't flash the ring for those.
+    return self.seekUncached || age > 0.2;
+}
+
 - (void)refreshTrackBuffer {
     if (!self.mpv || self.stopping || !self.hasPosition || !isfinite(self.position) || self.position < 0) return;
     // Work around mpv#18869 / mpv#18365: on DV Profile 7 / TrueHD MKVs with a large demuxer
@@ -1257,6 +1459,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     // drains. Dropping buffers and seeking to the current position forces the demuxer to deliver
     // packets for the newly selected audio track immediately.
     [self rearmStartupHold];
+    [self anticipateSeekTo:self.position uncached:YES];
     const char *dropArgs[] = { "drop-buffers", NULL };
     mpv_command_async(self.mpv, 0, dropArgs);
     NSString *posStr = [NSString stringWithFormat:@"%.3f", self.position];
@@ -1336,6 +1539,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     if (refresh) {
         // During the startup hold the picture would otherwise wait on the subtitle packets after the start.
         [self rearmStartupHold];
+        [self anticipateSeekTo:NAN uncached:YES];
         const char *dropArgs[] = { "drop-buffers", NULL };
         mpv_command_async(self.mpv, 0, dropArgs);
         // After drop-buffers a relative seek lands on 0 once playback has run, so seek to the
@@ -1472,7 +1676,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     status[@"paused"] = self.paused ? @YES : @NO;
     status[@"seekable"] = self.seekable ? @YES : @NO;
     status[@"fullscreen"] = [self isWindowFullscreen:win] ? @YES : @NO;
-    status[@"buffering"] = (self.buffering || self.fullscreenTransition || self.startupTransition) ? @YES : @NO;
+    status[@"buffering"] = (self.buffering || self.fullscreenTransition || self.startupTransition || self.seekLoading) ? @YES : @NO;
     // Lumex shows the movie as opening, not paused, while the startup hold keeps it paused.
     status[@"starting"] = self.startupTransition ? @YES : @NO;
     if (self.bufferPercent >= 0) status[@"bufferPercent"] = @(self.bufferPercent);
@@ -1915,6 +2119,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             return;
         }
         NSString *posStr = [NSString stringWithFormat:@"%g", target];
+        [self anticipateSeekTo:target uncached:NO];
         const char *args[] = { "seek", posStr.UTF8String, "absolute", NULL };
         int res = mpv_command_async(self.mpv, 0, args);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
@@ -2032,6 +2237,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             return;
         }
         NSString *deltaStr = [NSString stringWithFormat:@"%g", delta];
+        [self anticipateSeekTo:[self relativeSeekBase] + delta uncached:NO];
         const char *args[] = { "seek", deltaStr.UTF8String, "relative", NULL };
         int res = mpv_command_async(self.mpv, 0, args);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
@@ -2365,6 +2571,11 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 }
 - (void)command:(NSArray<NSString *> *)arguments {
     if (!self.mpv || self.stopping) return;
+    if (arguments.count >= 2 && [arguments[0] isEqualToString:@"seek"]) {
+        BOOL relative = arguments.count < 3 || [arguments[2] hasPrefix:@"relative"];
+        double base = relative ? [self relativeSeekBase] : 0;
+        [self anticipateSeekTo:base + arguments[1].doubleValue uncached:NO];
+    }
     const char **args = calloc(arguments.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < arguments.count; i++) args[i] = arguments[i].UTF8String;
     int result = mpv_command_async(self.mpv, 0, args);
@@ -2702,6 +2913,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             fprintf(stderr, "[%s] %s", log->prefix, log->text);
         }
         if (self.hosted && event->event_id == MPV_EVENT_START_FILE) {
+            [self clearPendingSeek];
+            self.cachedRanges = @[];
             self.hasPosition = NO;
             self.hasDuration = NO;
             self.hasCacheDuration = NO;
@@ -2766,6 +2979,15 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         if (self.hosted && event->event_id == MPV_EVENT_PLAYBACK_RESTART && self.startupTransition) {
             if (self.firstFrameAt <= 0) self.firstFrameAt = NSProcessInfo.processInfo.systemUptime;
             self.holdFrameReady = YES;
+        }
+        // Seeks Lumex didn't announce (mpv's own key bindings) start the pending state here.
+        if (self.hosted && event->event_id == MPV_EVENT_SEEK) {
+            if (self.seekPendingSince <= 0) [self anticipateSeekTo:NAN uncached:NO];
+            self.seekStarted = YES;
+        }
+        if (self.hosted && event->event_id == MPV_EVENT_PLAYBACK_RESTART && self.seekPendingSince > 0) {
+            [self clearPendingSeek];
+            [self sendStatusForce:YES];
         }
         // A seek during the hold (restoring an audio track) brings a new first frame to draw.
         if (self.hosted && event->event_id == MPV_EVENT_SEEK && self.startupTransition) {
@@ -2939,6 +3161,22 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                         const mpv_node *value = &node->u.list->values[i];
                         if (strcmp(node->u.list->keys[i], "eof") == 0 && value->format == MPV_FORMAT_FLAG)
                             self.cacheAtEOF = value->u.flag != 0;
+                        if (strcmp(node->u.list->keys[i], "seekable-ranges") == 0 && value->format == MPV_FORMAT_NODE_ARRAY && value->u.list) {
+                            NSMutableArray *ranges = [NSMutableArray new];
+                            for (int r = 0; r < value->u.list->num; r++) {
+                                const mpv_node *range = &value->u.list->values[r];
+                                if (range->format != MPV_FORMAT_NODE_MAP || !range->u.list) continue;
+                                double start = NAN, end = NAN;
+                                for (int k = 0; k < range->u.list->num; k++) {
+                                    const mpv_node *v = &range->u.list->values[k];
+                                    if (v->format != MPV_FORMAT_DOUBLE) continue;
+                                    if (!strcmp(range->u.list->keys[k], "start")) start = v->u.double_;
+                                    if (!strcmp(range->u.list->keys[k], "end")) end = v->u.double_;
+                                }
+                                if (isfinite(start) && isfinite(end)) [ranges addObject:@[@(start), @(end)]];
+                            }
+                            self.cachedRanges = ranges;
+                        }
                     }
                 }
             }
@@ -2954,6 +3192,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             // Not released: the player stays paused, and the next file holds again.
             if (self.startupTransition) [self cancelRenderSync];
             [self completeRenderWarmup];
+            [self clearPendingSeek];
             self.startupTransition = NO;
             self.subSlotsKnown = NO;
             self.subSlotReads = 0;
