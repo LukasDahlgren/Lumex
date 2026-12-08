@@ -1287,9 +1287,12 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 }
 
 // Puts the slots and their visibility in line with visibleSub. When a slot takes an embedded track
-// that was in neither slot, mpv would re-read the movie from 10 s back (on a resumed movie too, if
-// this happens at load); a seek to the current position replaces that with a read from the keyframe
-// before it plus the 4 s subtitle preroll, and the current line still shows.
+// that was in neither slot, mpv re-reads the movie from 10 s back (on a resumed movie too, if this
+// happens at load). On Dolby Vision profile 7 / TrueHD MKVs it cannot (mpv#18869, "can't issue
+// refresh seek"), and the new track only gets packets past the read-ahead; a plain seek is then
+// served from the cache without them, so the subtitles stay blank for up to 50 s. Dropping the
+// buffers and seeking to the current position works for both: one read from the keyframe before it
+// plus the 4 s subtitle preroll, and the current line still shows.
 - (void)syncSubtitles {
     if (!self.mpv || self.stopping || !self.subSlotsKnown) return;
     NSArray<NSString *> *hot = [self hotSubtitles];
@@ -1315,7 +1318,13 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     if (refresh) {
         // During the startup hold the picture would otherwise wait on the subtitle packets after the start.
         [self rearmStartupHold];
-        const char *seekArgs[] = { "seek", "0", "relative+exact", NULL };
+        const char *dropArgs[] = { "drop-buffers", NULL };
+        mpv_command_async(self.mpv, 0, dropArgs);
+        // After drop-buffers a relative seek lands on 0 once playback has run, so seek to the
+        // position; before this file has reported one (at load), a relative seek keeps the start.
+        BOOL known = self.hasPosition && isfinite(self.position) && self.position >= 0;
+        NSString *target = known ? [NSString stringWithFormat:@"%.3f", self.position] : @"0";
+        const char *seekArgs[] = { "seek", target.UTF8String, known ? "absolute+exact" : "relative+exact", NULL };
         mpv_command_async(self.mpv, 0, seekArgs);
     }
 }

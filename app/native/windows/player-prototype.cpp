@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <atomic>
 #include <chrono>
@@ -153,6 +154,8 @@ constexpr InfoRow infoRows[] = {
     {L"Source MaxCLL", "video-params/max-cll", L" nits"},
     {L"Source MaxFALL", "video-params/max-fall", L" nits"},
     {L"Output peak", "video-target-params/max-luma", L" nits"},
+    {L"Text subtitle peak (nits)", "sub-hdr-peak"},
+    {L"Image subtitle peak (nits)", "image-subs-hdr-peak"},
     {L"Audio"},
     {L"Codec", "audio-codec-name"},
     {L"Channels", "audio-params/hr-channels"},
@@ -207,6 +210,7 @@ struct Mpv {
     decltype(&mpv_set_option_string) setOption = nullptr;
     decltype(&mpv_observe_property) observe = nullptr;
     decltype(&mpv_get_property_async) getAsync = nullptr;
+    decltype(&mpv_set_property_async) setAsync = nullptr;
     decltype(&mpv_command_async) command = nullptr;
     decltype(&mpv_wait_event) wait = nullptr;
     decltype(&mpv_set_wakeup_callback) wakeup = nullptr;
@@ -224,13 +228,47 @@ struct Mpv {
         library = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         return library && resolve(create, "mpv_create") && resolve(initialize, "mpv_initialize")
             && resolve(setOption, "mpv_set_option_string") && resolve(observe, "mpv_observe_property")
-            && resolve(getAsync, "mpv_get_property_async")
+            && resolve(getAsync, "mpv_get_property_async") && resolve(setAsync, "mpv_set_property_async")
             && resolve(command, "mpv_command_async") && resolve(wait, "mpv_wait_event")
             && resolve(wakeup, "mpv_set_wakeup_callback") && resolve(destroy, "mpv_terminate_destroy");
     }
 
     ~Mpv() { if (library) FreeLibrary(library); }
 };
+
+// Subtitle brightness, in nits of subtitle white on an HDR output.
+constexpr double kDefaultSubBrightness = 200.0;
+constexpr double kMinSubBrightness = 80.0;
+constexpr double kMaxSubBrightness = 1000.0;
+// BT.2408 graphics white: the level HDR (PGS) subtitles are assumed to be authored at.
+constexpr double kAuthoredImageSubWhite = 203.0;
+
+// SMPTE ST 2084 (PQ) encode and decode, in nits.
+double pqFromNits(double nits) {
+    constexpr double m1 = 2610.0 / 16384, m2 = 2523.0 / 4096 * 128;
+    constexpr double c1 = 3424.0 / 4096, c2 = 2413.0 / 4096 * 32, c3 = 2392.0 / 4096 * 32;
+    const double y = std::pow(std::clamp(nits, 0.0, 10000.0) / 10000.0, m1);
+    return std::pow((c1 + c2 * y) / (1 + c3 * y), m2);
+}
+
+double nitsFromPq(double signal) {
+    constexpr double m1 = 2610.0 / 16384, m2 = 2523.0 / 4096 * 128;
+    constexpr double c1 = 3424.0 / 4096, c2 = 2413.0 / 4096 * 32, c3 = 2392.0 / 4096 * 32;
+    const double p = std::pow(std::clamp(signal, 0.0, 1.0), 1 / m2);
+    return 10000.0 * std::pow(std::max(p - c1, 0.0) / (c2 - c3 * p), 1 / m1);
+}
+
+// Image subtitles (PGS) on HDR video are coded in PQ, so mpv's image-subs-hdr-peak is a tone-mapping
+// ceiling, not a gain: below the display peak it changes nothing. A ceiling S above the display peak P
+// stretches PQ signals linearly by P/S, so this picks S to bring an authored 203-nit white to `nits`.
+// It can only dim: at or above the authored level the subtitles keep their own brightness.
+double imageSubtitlePeak(double nits, double displayPeak) {
+    const double peak = displayPeak > 0 ? displayPeak : 1000.0;
+    const double neutral = std::max(peak, 1000.0); // mpv's default, or the display peak if higher
+    if (nits >= kAuthoredImageSubWhite) return std::min(neutral, 10000.0);
+    const double ceiling = nitsFromPq(pqFromNits(kAuthoredImageSubWhite) * pqFromNits(peak) / pqFromNits(nits));
+    return std::clamp(ceiling, neutral, 10000.0);
+}
 
 struct Player {
     Mpv mpv;
@@ -269,7 +307,10 @@ struct Player {
     double volume = 100.0;
     bool muted = false;
     double subScale = 1.0;
-    double subBrightness = 200.0;
+    double subBrightness = kDefaultSubBrightness; // nits; published as user-data/lumex-sub-brightness
+    bool sourceHdr = false;                       // video-params/gamma is PQ or HLG
+    bool targetHdr = false;                       // video-target-params/gamma is PQ or HLG
+    double targetPeak = 0;                        // video-target-params/max-luma, 0 when unknown
     ULONGLONG lastTick = 0;
     WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
     LONG_PTR savedStyle = 0;
@@ -295,6 +336,7 @@ struct Player {
     ULONGLONG lastActivity = 0;
     int displayedSecond = -1;
     double position = 0;
+    bool positionCurrent = false;               // position has been reported for the file now loaded
     double duration = 0;
     const wchar_t* status = L"Loading…";
     FrameDriver driver;
@@ -933,6 +975,32 @@ struct Player {
         mpv.command(handle, 0, args);
     }
 
+    // Text subtitles are drawn at sub-hdr-peak nits. mpv applies both values only to HDR video, and they
+    // only show on an HDR output; elsewhere mpv's SDR handling keeps subtitles at reference white.
+    void applySubBrightness() {
+        char text[32]{};
+        std::snprintf(text, sizeof(text), "%.0f", std::round(subBrightness));
+        char image[32]{};
+        std::snprintf(image, sizeof(image), "%.0f",
+            std::round(targetHdr ? imageSubtitlePeak(subBrightness, targetPeak) : 1000.0));
+        const char* textArgs[] = {"set", "sub-hdr-peak", text, nullptr};
+        const char* imageArgs[] = {"set", "image-subs-hdr-peak", image, nullptr};
+        mpv.command(handle, 0, textArgs);
+        mpv.command(handle, 0, imageArgs);
+        hud.setSubtitleSettings(subScale, subBrightness);
+    }
+
+    // Lumex remembers this value per movie and sets it back on the next play.
+    void publishSubBrightness(double nits) {
+        double value = std::clamp(std::round(nits), kMinSubBrightness, kMaxSubBrightness);
+        mpv.setAsync(handle, 0, "user-data/lumex-sub-brightness", MPV_FORMAT_DOUBLE, &value);
+    }
+
+    void syncSubtitleHdr() {
+        hud.setSubtitleHdr(sourceHdr && targetHdr);
+        applySubBrightness();
+    }
+
     void publishSubtitle() {
         const char* args[] = {"set", "user-data/lumex-sub", visibleSub.c_str(), nullptr};
         mpv.command(handle, 0, args);
@@ -940,9 +1008,12 @@ struct Player {
     }
 
     // Puts the slots and their visibility in line with visibleSub. When a slot takes an embedded track
-    // that was in neither slot, mpv would re-read the movie from 10 s back (on a resumed movie too,
-    // if this happens at load); a seek to the current position replaces that with a read from the
-    // keyframe before it plus the 4 s subtitle preroll, and the current line still shows.
+    // that was in neither slot, mpv re-reads the movie from 10 s back (on a resumed movie too, if this
+    // happens at load). On Dolby Vision profile 7 / TrueHD MKVs it cannot (mpv#18869, "can't issue
+    // refresh seek"), and the new track only gets packets past the read-ahead; a plain seek is then
+    // served from the cache without them, so the subtitles stay blank for up to 50 s. Dropping the
+    // buffers and seeking to the current position works for both: one read from the keyframe before
+    // it plus the 4 s subtitle preroll, and the current line still shows.
     void syncSubtitles() {
         if (!handle || !subSlotsKnown) return;
         const auto [english, swedish] = hotSubtitles();
@@ -966,7 +1037,19 @@ struct Player {
         if (!subChoices.empty()) hotAssigned = true;
         publishSubtitle();
         if (refresh && loaded) {
-            const char* seekArgs[] = {"seek", "0", "relative+exact", nullptr};
+            // During the startup hold, wait for the frame after this seek, not one from before it.
+            if (startupHold) {
+                holdVideoReady = false;
+                cancelRenderSync();
+            }
+            const char* dropArgs[] = {"drop-buffers", nullptr};
+            mpv.command(handle, 0, dropArgs);
+            // After drop-buffers a relative seek lands on 0 once playback has run, so seek to the
+            // position; before this file has reported one (at load), a relative seek keeps --start.
+            char target[32]{};
+            const bool known = positionCurrent && std::isfinite(position) && position >= 0;
+            if (known) std::snprintf(target, sizeof(target), "%.3f", position);
+            const char* seekArgs[] = {"seek", known ? target : "0", known ? "absolute+exact" : "relative+exact", nullptr};
             seekPending = mpv.command(handle, seekCommand, seekArgs) >= 0;
         }
     }
@@ -1030,6 +1113,7 @@ struct Player {
                 subSlotReads = 0;
                 subResync = false;
                 hotAssigned = false;
+                positionCurrent = false;
                 requestedSub.clear();
                 visibleSub = "no";
             } else if (event->event_id == MPV_EVENT_FILE_LOADED) {
@@ -1102,7 +1186,7 @@ struct Player {
                     duration = *static_cast<const double*>(change->data);
                     displayedSecond = -1;
                     break;
-                case 3: position = *static_cast<const double*>(change->data); break;
+                case 3: position = *static_cast<const double*>(change->data); positionCurrent = true; break;
                 case 4: {
                     const auto title = wideString(*static_cast<char* const*>(change->data));
                     if (!title.empty()) {
@@ -1148,13 +1232,38 @@ struct Player {
                     mpv.command(handle, 0, args);
                     break;
                 }
-                case 13:
-                    subBrightness = *static_cast<const double*>(change->data);
-                    hud.setSubtitleSettings(subScale, subBrightness);
+                case 13: {
+                    // Lumex may send the restored value as a number or as text.
+                    const auto* node = static_cast<const mpv_node*>(change->data);
+                    double nits = 0;
+                    if (node->format == MPV_FORMAT_DOUBLE) nits = node->u.double_;
+                    else if (node->format == MPV_FORMAT_INT64) nits = static_cast<double>(node->u.int64);
+                    else if (node->format == MPV_FORMAT_STRING && node->u.string) nits = std::atof(node->u.string);
+                    if (std::isfinite(nits) && nits > 0) {
+                        subBrightness = std::clamp(nits, kMinSubBrightness, kMaxSubBrightness);
+                        applySubBrightness();
+                    }
                     break;
+                }
                 case 14: {
                     const std::string gamma = hudLower(*static_cast<char* const*>(change->data));
-                    hud.setHdrActive(gamma == "pq" || gamma == "hlg");
+                    targetHdr = gamma == "pq" || gamma == "hlg";
+                    hud.setHdrActive(targetHdr);
+                    syncSubtitleHdr();
+                    break;
+                }
+                case 25: {
+                    const double peak = *static_cast<const double*>(change->data);
+                    if (std::isfinite(peak) && peak > 0 && std::abs(peak - targetPeak) >= 1) {
+                        targetPeak = peak;
+                        applySubBrightness();
+                    }
+                    break;
+                }
+                case 26: {
+                    const std::string gamma = hudLower(*static_cast<char* const*>(change->data));
+                    sourceHdr = gamma == "pq" || gamma == "hlg";
+                    syncSubtitleHdr();
                     break;
                 }
                 case 15:
@@ -1648,12 +1757,7 @@ int wmain(int argc, wchar_t** argv) {
     };
     player.hud.callbacks.onSubBrightness = [&](double nits) {
         if (!player.handle) return;
-        char val[32]{};
-        std::snprintf(val, sizeof(val), "%.0f", std::round(nits));
-        const char* a1[] = {"set", "sub-hdr-peak", val, nullptr};
-        const char* a2[] = {"set", "image-subs-hdr-peak", val, nullptr};
-        player.mpv.command(player.handle, 0, a1);
-        player.mpv.command(player.handle, 0, a2);
+        player.publishSubBrightness(nits);
     };
     player.hud.callbacks.onPicture = [&](const char* property, int value) {
         if (!player.handle) return;
@@ -1696,8 +1800,11 @@ int wmain(int argc, wchar_t** argv) {
     player.mpv.observe(player.handle, 9, "track-list", MPV_FORMAT_NODE);
     player.mpv.observe(player.handle, 10, "aid", MPV_FORMAT_STRING);
     player.mpv.observe(player.handle, 12, "sub-scale", MPV_FORMAT_DOUBLE);
-    player.mpv.observe(player.handle, 13, "sub-hdr-peak", MPV_FORMAT_DOUBLE);
+    player.mpv.observe(player.handle, 13, "user-data/lumex-sub-brightness", MPV_FORMAT_NODE);
     player.mpv.observe(player.handle, 14, "video-target-params/gamma", MPV_FORMAT_STRING);
+    // Subtitle brightness needs an HDR video on an HDR output, and the output's peak (ids 25-26).
+    player.mpv.observe(player.handle, 25, "video-target-params/max-luma", MPV_FORMAT_DOUBLE);
+    player.mpv.observe(player.handle, 26, "video-params/gamma", MPV_FORMAT_STRING);
     // Lumex sets alang to the title's original language; the track menus also show that language.
     player.mpv.observe(player.handle, 15, "alang", MPV_FORMAT_STRING);
     // Picture adjustments, in PlayerHud::kPictureProps order (ids 16-19).
@@ -1709,6 +1816,7 @@ int wmain(int argc, wchar_t** argv) {
     player.mpv.observe(player.handle, 22, "demuxer-cache-idle", MPV_FORMAT_FLAG);
     player.mpv.observe(player.handle, 23, "osd-width", MPV_FORMAT_INT64);
     player.mpv.observe(player.handle, 24, "osd-height", MPV_FORMAT_INT64);
+    player.publishSubBrightness(kDefaultSubBrightness);
     player.toggleFullscreen();
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &player.animateSpinner, 0);
     player.hud.setReduceMotion(!player.animateSpinner);

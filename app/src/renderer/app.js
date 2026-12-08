@@ -47,7 +47,9 @@ const ICONS = {
   playCircle: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/></svg>`,
   clock: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
   star: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.5 6.3-.9Z"/></svg>`,
-  plus: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`
+  plus: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
+  external: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`,
+  link: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
 };
 
 const VIDEO_EXT_RE = /\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv|mpg|mpeg|flv|iso)$/i;
@@ -1125,6 +1127,12 @@ function resolveDisplay(m) {
 $("movieList").addEventListener("load", (e) => {
   if (e.target?.tagName === "IMG") markImageLoaded(e.target);
 }, true);
+$("discoverResults").addEventListener("load", (e) => {
+  if (e.target?.tagName === "IMG") markImageLoaded(e.target);
+}, true);
+$("discoverResults").addEventListener("error", (e) => {
+  if (e.target?.tagName === "IMG") e.target.classList.add("is-failed");
+}, true);
 
 $("movieList").addEventListener("error", (e) => {
   const img = e.target;
@@ -1425,12 +1433,15 @@ function activateMovieItem(item, movie, idx) {
 }
 
 /** `returnIdx` is the card that opened the page; Home can show one movie in several rows. */
-function openMoviePage(movie, returnIdx = -1, transfer = null) {
+function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null) {
   lastBack.at = -Infinity;
   closeStoragePage(false);
   prewarmStreamFor(movie);
   moviePage = {
     path: movie.path,
+    // Set while the page shows a TMDB search result the user does not own (see openDiscoverMoviePage).
+    discover,
+    discoverMovie: discover ? movie : null,
     // Set while the page shows a transfer that has no library movie yet.
     jobKey: transfer?.jobKey || null,
     jobPoster: transfer?.jobPoster || "",
@@ -1650,7 +1661,8 @@ function renderMoviePage() {
     page.imdbRating = null;
     page.backdrops = [];
     page.backdropIndex = 0;
-    const descriptionRequest = lumex.getMovieDescription?.(title, year, poster);
+    // Movies the user doesn't own are only browsed: their description stays in memory, never on disk.
+    const descriptionRequest = lumex.getMovieDescription?.(title, year, poster, Boolean(page.discover));
     page.descriptionPending = Boolean(descriptionRequest);
     descriptionRequest?.catch(() => null).then((description) => {
       if (moviePage !== page || page.metadataKey !== metadataKey) return;
@@ -1693,7 +1705,7 @@ function renderMoviePage() {
         renderMoviePage();
       }
       if (description?.imdbId) {
-        lumex.getImdbRating?.(description.imdbId).then((rating) => {
+        lumex.getImdbRating?.(description.imdbId, Boolean(page.discover)).then((rating) => {
           if (moviePage !== page || page.metadataKey !== metadataKey) return;
           page.imdbRating = rating;
           renderMoviePage();
@@ -1760,7 +1772,7 @@ function renderMoviePage() {
         <span class="movie-page-backdrop-dots">${backdrops.map((_, i) => `<button class="movie-page-backdrop-dot${i === page.backdropIndex ? " is-active" : ""}" type="button" data-page-action="backdrop-go" data-index="${i}" aria-label="Show backdrop ${i + 1} of ${backdrops.length}"${i === page.backdropIndex ? ' aria-current="true"' : ""}></button>`).join("")}</span>
         <button class="movie-page-backdrop-step" type="button" data-page-action="backdrop-next" aria-label="Next backdrop">${ICONS.chevronRight}</button>
       </div>` : ""}
-      ${transfer ? "" : `<button id="moviePageOptionsButton" class="btn movie-page-options-button" type="button" popovertarget="moviePageOptions" aria-label="More movie actions" title="More movie actions">
+      ${transfer || page.discover ? "" : `<button id="moviePageOptionsButton" class="btn movie-page-options-button" type="button" popovertarget="moviePageOptions" aria-label="More movie actions" title="More movie actions">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
       </button>
       <div id="moviePageOptions" class="movie-page-options" popover="auto" role="group" aria-label="More movie actions">
@@ -1777,8 +1789,9 @@ function renderMoviePage() {
             ${facts ? `<p class="movie-page-facts">${facts}</p>` : ""}
             <div class="movie-page-actions movie-page-hero-actions">
               ${movie.isVideo && !missing ? action("play", moviePagePlayLabel(movie), ICONS.play, "btn-primary") : ""}
-              ${transfer ? "" : `<button class="btn movie-page-favorite" type="button" data-page-action="favorite" aria-label="Favorite" aria-pressed="${favorite}" title="${favorite ? "Remove from Favorites" : "Add to Favorites"}">${ICONS.star}</button>`}
-              ${!local && !missing && !transfer ? action("share-tv", "Share to TV", ICONS.tv) : ""}
+              ${page.discover ? action("find-index", "Find on index", ICONS.external, "btn-primary") + action("add-link", "Add link…", ICONS.link) : ""}
+              ${transfer || page.discover ? "" : `<button class="btn movie-page-favorite" type="button" data-page-action="favorite" aria-label="Favorite" aria-pressed="${favorite}" title="${favorite ? "Remove from Favorites" : "Add to Favorites"}">${ICONS.star}</button>`}
+              ${!local && !missing && !transfer && !page.discover ? action("share-tv", "Share to TV", ICONS.tv) : ""}
               ${description?.imdbUrl ? `<a class="btn" href="${escapeHtml(description.imdbUrl)}" target="_blank" rel="noopener noreferrer">View on IMDb</a>` : ""}
             </div>
             ${transfer ? `<section id="moviePageTransfer" class="movie-page-transfer" aria-label="${escapeHtml(`${transfer.type.label} progress`)}">
@@ -1787,6 +1800,7 @@ function renderMoviePage() {
               <div class="movie-page-transfer-rest"></div>
               <div class="movie-page-actions movie-page-transfer-actions"></div>
             </section>` : ""}
+            ${page.discover ? '<p class="movie-page-meta">Not in your library</p>' : ""}
             ${missing ? '<p class="movie-page-meta">This file is missing.</p>' : ""}
             ${movie.progress?.lastPlayedAt ? `<p class="movie-page-meta movie-page-last-played">Last played ${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</p>` : ""}
           </div>
@@ -1796,7 +1810,7 @@ function renderMoviePage() {
     </div>
     ${renderMovieAbout(description, page.imdbRating, reveal, page)}
     </div>
-    ${renderMovieFileDetails(movie, page.fileDetailsExpanded, action)}`;
+    ${page.discover ? "" : renderMovieFileDetails(movie, page.fileDetailsExpanded, action)}`;
   updateAmbientGlow();
   if (markup === page.markup) {
     patchMoviePageTransfer();
@@ -2150,6 +2164,14 @@ $("moviePageContent").addEventListener("click", (event) => {
     if (action === "toggle-details") {
       moviePage.fileDetailsExpanded = !moviePage.fileDetailsExpanded;
       renderMoviePage();
+      return;
+    }
+    if (movie.discover) {
+      if (action === "find-index") void openMovieOnIndex(movie.discover);
+      if (action === "add-link") {
+        setAddMode("url");
+        setAddMovieDialog(true);
+      }
       return;
     }
     // A transfer page only shows the synopsis and file details toggles; its path is not a library path.
@@ -2723,6 +2745,7 @@ function renderMovies(opts = {}) {
     || focusedControlId === "homeFilterTrigger";
   dockLibraryControlsToTop();
   animateLibraryViewChange();
+  syncDiscoverVisibility();
 
   const now = Date.now();
   renderFolders(now);
@@ -2830,6 +2853,13 @@ function renderMovies(opts = {}) {
     }
     const hasHomeFilter = activeFilter === "all" && ($("homeFilterSelect")?.value || "all") !== "all";
     const isFiltered = hasSearch || activeFilter !== "all" || hasHomeFilter;
+    // A plain search that misses is an answer ("you don't have it"), not a filter problem:
+    // one quiet line, with the "Not in your library" row right below it.
+    if (hasSearch && !activeFolder && activeFilter === "all" && !hasHomeFilter) {
+      list.innerHTML = `<p class="search-no-match">No movies in your library match "${escapeHtml($("searchInput").value.trim())}"</p>`;
+      return;
+    }
+    const clearLabel = hasSearch && (hasHomeFilter || activeFilter !== "all") ? "Clear filters" : "Clear filter";
     const scoped = folderMovies();
     const archivedCount = scoped.filter((m) => m.archived).length;
     const allArchived = !isFiltered && scoped.length > 0 && archivedCount === scoped.length;
@@ -2847,7 +2877,7 @@ function renderMovies(opts = {}) {
             : (needsFirstSync
               ? "Add local movies with Add → Keep Local, or sync your encrypted cloud library."
               : "Click Add above or drop video files onto this window to keep them local."))}</span>
-        ${isFiltered ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="clear-filter">Clear filter</button></div>` : ""}
+        ${isFiltered ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="clear-filter">${clearLabel}</button></div>` : ""}
         ${allArchived ? `<div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="view-archived">View Archived (${archivedCount})</button></div>` : ""}
         ${!isFiltered && !allArchived && !emptyFolder ? `<div style="margin-top:14px; display:flex; gap:8px; justify-content:center;">
           <button class="btn btn-primary" type="button" data-action="add-movie">Add movie</button>
@@ -5366,6 +5396,7 @@ function openSidebarJob(entry) {
 /** Resolves the page's movie; a transfer page turns into the library movie once the upload lands. */
 function moviePageMovie(page = moviePage) {
   if (!page) return null;
+  if (page.discover) return page.discoverMovie;
   if (!page.jobKey) return allMovies.find((entry) => entry.path === page.path) || null;
   const entry = sidebarJobs.find((job) => job.key === page.jobKey);
   const finished = entry ? entry.state === "done" && sidebarJobMovie(entry) : page.lastJobEntry && sidebarJobMovie(page.lastJobEntry);
@@ -6023,7 +6054,6 @@ async function initAppInfo() {
     const info = await lumex.getAppInfo();
     if (!info) return;
     appInfo = info;
-    $("movieFinder").hidden = !info.hasTmdbKey;
     document.body.classList.toggle("platform-darwin", info.platform === "darwin");
     document.body.classList.toggle("platform-win32", info.platform === "win32");
     const verBtn = $("versionBtn");
@@ -6544,11 +6574,10 @@ editFields.forEach((id) => {
   });
 });
 
-/* Add Movie → Find a movie: search TMDB, then open the user's index search page in the browser.
-   The user grabs the download link there and pastes it into Movie URL; nothing is scraped. */
+/* Index search: the user's index search URL (Settings → Movie search), opened in the default browser.
+   The user grabs the download link there and pastes it into Add Movie → Direct URL; nothing is scraped. */
 const indexSearchUrlKey = "lumex.indexSearchUrl";
-let movieFinderResults = [];
-let movieFinderSeq = 0;
+const INDEX_PLACEHOLDER_RE = /\{(query|title|year|imdb|tmdb)\}/g;
 
 function getIndexSearchTemplate() {
   try { return localStorage.getItem(indexSearchUrlKey) || ""; } catch { return ""; }
@@ -6556,50 +6585,10 @@ function getIndexSearchTemplate() {
 
 function isValidIndexTemplate(template) {
   try {
-    const parsed = new URL(template.replace(/\{(query|title|year|imdb|tmdb)\}/g, "x"));
+    const parsed = new URL(template.replace(INDEX_PLACEHOLDER_RE, "x"));
     return parsed.protocol === "https:" || parsed.protocol === "http:";
   } catch {
     return false;
-  }
-}
-
-async function searchMovieFinder() {
-  const query = $("movieFinderInput").value.trim();
-  const grid = $("movieFinderGrid");
-  if (!query) {
-    $("movieFinderInput").focus();
-    return;
-  }
-  const seq = ++movieFinderSeq;
-  grid.hidden = false;
-  grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">Searching TMDB…</div>`;
-  $("movieFinderBtn").disabled = true;
-  try {
-    const data = await lumex.searchTmdbMovies(query);
-    if (seq !== movieFinderSeq) return;
-    if (data?.error) throw new Error(data.error);
-    movieFinderResults = data?.results || [];
-    if (!movieFinderResults.length) {
-      grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">No movies found for "${escapeHtml(query)}".</div>`;
-      return;
-    }
-    grid.innerHTML = movieFinderResults.map((item, index) => {
-      const poster = safeImageUrl(item.posterUrl || "");
-      const label = [item.title, item.year].filter(Boolean).join(" · ");
-      const art = poster
-        ? `<img src="${escapeHtml(poster)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
-        : `<span class="movie-finder-noart" aria-hidden="true"></span>`;
-      return `
-        <button class="poster-choice" type="button" data-finder-index="${index}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">
-          ${art}
-          <div class="poster-choice-meta">${escapeHtml(item.year || "")} ${escapeHtml(item.title || "")}</div>
-        </button>`;
-    }).join("");
-  } catch (err) {
-    if (seq !== movieFinderSeq) return;
-    grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">${escapeHtml(err.message || "TMDB search failed")}</div>`;
-  } finally {
-    if (seq === movieFinderSeq) $("movieFinderBtn").disabled = false;
   }
 }
 
@@ -6615,33 +6604,151 @@ async function openMovieOnIndex(item) {
   }
   const imdb = template.includes("{imdb}") ? await lumex.getTmdbImdbId(item.id).catch(() => "") : "";
   const values = {
-    query: [item.title, item.year].filter(Boolean).join(" "),
+    query: item.title || "",
     title: item.title || "",
     year: item.year || "",
     imdb,
     tmdb: String(item.id || ""),
   };
-  const url = template.replace(/\{(query|title|year|imdb|tmdb)\}/g, (_, key) => encodeURIComponent(values[key]));
+  const url = template.replace(INDEX_PLACEHOLDER_RE, (_, key) => encodeURIComponent(values[key]));
+  // Indexes whose search never shows up in the URL: open the page as-is and put the title on the clipboard.
+  if (!/\{(query|title|year|imdb|tmdb)\}/.test(template)) {
+    try {
+      await navigator.clipboard.writeText(values.query);
+      showToast(`Copied "${values.query}". Paste it into your index's search`, "ok");
+    } catch {
+      showToast(`Search your index for "${values.query}"`, "ok");
+    }
+  }
   // The main window's open handler sends http(s) URLs to the default browser.
   window.open(url, "_blank", "noopener");
-  $("urlInput").focus();
 }
 
-$("movieFinderBtn").addEventListener("click", () => void searchMovieFinder());
-$("movieFinderInput").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    void searchMovieFinder();
+/* Library search → "Not in your library": TMDB results for the same query, minus movies the user owns.
+   `var` because renderMovies can run before this part of the script has executed. */
+var discoverState = { query: "", items: [], seq: 0, timer: 0 };
+const DISCOVER_MIN_CHARS = 2;
+const DISCOVER_DELAY_MS = 300;
+
+function discoverEnabled() {
+  return Boolean(appInfo?.hasTmdbKey) && !activeFolder && activeFilter === "all";
+}
+
+function discoverQuery() {
+  return $("searchInput").value.trim();
+}
+
+function normalizeOwnedTitle(title) {
+  return String(title || "").toLowerCase().replace(/&/g, "and").normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+/** Title + year match against the whole library, archived included; years may differ by one (regional releases). */
+function isOwnedTmdbMovie(item) {
+  const keys = new Set([normalizeOwnedTitle(item.title), normalizeOwnedTitle(item.originalTitle)].filter(Boolean));
+  const year = Number(item.year) || 0;
+  return allMovies.some((m) => {
+    if (!keys.has(normalizeOwnedTitle(m._parsed?.title)) && !keys.has(normalizeOwnedTitle(m.originalTitle))) return false;
+    const ownedYear = Number(m._parsed?.year) || 0;
+    return !year || !ownedYear || Math.abs(ownedYear - year) <= 1;
+  });
+}
+
+/** Hides the section whenever it no longer matches the search; called from renderMovies on every render. */
+function syncDiscoverVisibility() {
+  const section = document.getElementById("discoverResults");
+  if (!section) return;
+  const query = discoverQuery();
+  const visible = discoverEnabled() && query.length >= DISCOVER_MIN_CHARS && query === discoverState.query;
+  if (!visible) {
+    section.hidden = true;
+    return;
   }
+  renderDiscoverResults();
+}
+
+function renderDiscoverResults() {
+  const section = $("discoverResults");
+  const items = discoverState.items.filter((item) => !isOwnedTmdbMovie(item));
+  if (!items.length) {
+    section.hidden = true;
+    return;
+  }
+  const cards = items.map((item) => {
+    const index = discoverState.items.indexOf(item);
+    const poster = safeImageUrl(item.posterUrl || "");
+    const label = [item.title, item.year].filter(Boolean).join(" (") + (item.year ? ")" : "");
+    return `
+      <button class="movie-card discover-card" type="button" data-discover-index="${index}" title="${escapeHtml(label)}" aria-label="${escapeHtml(`${label}, not in your library`)}">
+        <div class="card-poster">
+          ${poster
+            ? `<img class="poster-img${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
+            : `<div class="poster-fallback">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(label)}</span></div>`}
+          <span class="discover-card-badge">Not added</span>
+        </div>
+      </button>`;
+  }).join("");
+  const markup = `
+    <div class="home-section-head"><h2 class="home-row-title" id="discoverResultsTitle">Not in your library</h2></div>
+    <div class="movie-sheet is-grid discover-grid">${cards}</div>`;
+  if (section.dataset.markup !== markup) {
+    section.dataset.markup = markup;
+    section.innerHTML = markup;
+  }
+  section.hidden = false;
+}
+
+async function runDiscoverSearch() {
+  const query = discoverQuery();
+  if (!discoverEnabled() || query.length < DISCOVER_MIN_CHARS) {
+    discoverState.query = "";
+    syncDiscoverVisibility();
+    return;
+  }
+  if (query === discoverState.query) return syncDiscoverVisibility();
+  const seq = ++discoverState.seq;
+  let results = [];
+  try {
+    results = (await lumex.searchTmdbMovies(query))?.results || [];
+  } catch {
+    results = [];
+  }
+  // A newer keystroke or a cleared search wins over this response.
+  if (seq !== discoverState.seq || query !== discoverQuery()) return;
+  discoverState.query = query;
+  discoverState.items = results;
+  syncDiscoverVisibility();
+}
+
+$("searchInput").addEventListener("input", () => {
+  clearTimeout(discoverState.timer);
+  if (discoverQuery() !== discoverState.query) $("discoverResults").hidden = true;
+  discoverState.timer = setTimeout(() => void runDiscoverSearch(), DISCOVER_DELAY_MS);
 });
-$("movieFinderGrid").addEventListener("click", (e) => {
-  const choice = e.target.closest(".poster-choice[data-finder-index]");
-  const item = choice && movieFinderResults[Number(choice.dataset.finderIndex)];
-  if (!item) return;
-  $("movieFinderGrid").querySelectorAll(".poster-choice.active").forEach((el) => el.classList.remove("active"));
-  choice.classList.add("active");
-  void openMovieOnIndex(item);
+
+$("discoverResults").addEventListener("click", (e) => {
+  const card = e.target.closest(".discover-card[data-discover-index]");
+  const item = card && discoverState.items[Number(card.dataset.discoverIndex)];
+  if (item) openDiscoverMoviePage(item);
 });
+
+/** A stand-in library entry for a movie the user does not own; the movie page shows it in "discover" mode. */
+function discoverMovieFor(item) {
+  return {
+    path: `tmdb:${item.id}`,
+    name: item.title,
+    _parsed: { title: item.title, year: item.year || null },
+    originalTitle: "",
+    poster: item.posterUrl || "",
+    isVideo: false,
+    size: 0,
+    discover: item,
+  };
+}
+
+function openDiscoverMoviePage(item) {
+  openMoviePage(discoverMovieFor(item), -1, null, item);
+}
 
 $("startCopyBtn").addEventListener("click", async () => {
   const url = getActiveUrl();
@@ -6920,6 +7027,36 @@ if (lumex && typeof lumex.onUpdateState === "function") {
   lumex.onUpdateState((state) => {
     renderUpdateState(state);
   });
+}
+
+/* Quit confirmation while transfers run */
+let quitConfirmAnswered = true;
+
+function answerQuitConfirm(choice) {
+  if (quitConfirmAnswered) return;
+  quitConfirmAnswered = true;
+  const dialog = $("quitConfirmDialog");
+  if (dialog.open) dialog.close();
+  lumex?.answerQuitPrompt?.(choice).catch(() => {});
+}
+
+function showQuitConfirm({ canBackground }) {
+  const dialog = $("quitConfirmDialog");
+  quitConfirmAnswered = false;
+  $("quitConfirmKeepBtn").textContent = canBackground ? "Keep open" : "Keep running";
+  $("quitConfirmBackgroundBtn").hidden = !canBackground;
+  $("quitConfirmBackgroundHint").hidden = !canBackground;
+  if (!dialog.open) dialog.showModal();
+  $("quitConfirmKeepBtn").focus();
+}
+
+$("quitConfirmKeepBtn").addEventListener("click", () => answerQuitConfirm("keep"));
+$("quitConfirmQuitBtn").addEventListener("click", () => answerQuitConfirm("quit"));
+$("quitConfirmBackgroundBtn").addEventListener("click", () => answerQuitConfirm("background"));
+$("quitConfirmDialog").addEventListener("close", () => answerQuitConfirm("keep"));
+
+if (lumex && typeof lumex.onConfirmQuit === "function") {
+  lumex.onConfirmQuit(showQuitConfirm);
 }
 
 /* Native App Menu & Tray Actions */

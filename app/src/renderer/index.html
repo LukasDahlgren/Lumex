@@ -222,6 +222,7 @@
   </div>
 
   <main class="movie-sheet is-grid" id="movieList" aria-live="polite"></main>
+  <section class="discover-results" id="discoverResults" aria-labelledby="discoverResultsTitle" hidden></section>
 
   <footer>
     <div class="shortcuts">
@@ -358,7 +359,7 @@
                 <span>Index search URL</span>
                 <input id="indexSearchUrlInput" type="url" maxlength="2048" placeholder="https://example.com/search?q={query}" autocomplete="off" spellcheck="false" aria-describedby="indexSearchUrlHint" />
               </label>
-              <p class="folder-hint" id="indexSearchUrlHint">Opened in your browser when you pick a movie under Add Movie. {query} becomes "Title Year"; {title}, {year}, {imdb} and {tmdb} also work. Leave empty to only search TMDB.</p>
+              <p class="folder-hint" id="indexSearchUrlHint">Used by Find on index on movies you search for but don't have yet. {query} becomes the movie title; {year}, {imdb} and {tmdb} also work. If your index's search doesn't show in the address bar, enter its page without placeholders and the title is copied for you to paste. Leave empty to turn off Find on index.</p>
             </div>
           </div>
         </section>
@@ -681,6 +682,19 @@
   </form>
 </dialog>
 
+<dialog class="folder-dialog quit-confirm-dialog" id="quitConfirmDialog" aria-labelledby="quitConfirmHeading" aria-describedby="quitConfirmHint">
+  <div class="modal-head"><h3 id="quitConfirmHeading">Quit Lumex?</h3></div>
+  <div class="modal-body">
+    <p class="folder-hint" id="quitConfirmHint">Lumex has active downloads or uploads. Quitting will cancel active and queued transfers.</p>
+    <p class="folder-hint quit-confirm-background" id="quitConfirmBackgroundHint" hidden>Run in background to hide the window and keep transferring from the tray.</p>
+  </div>
+  <div class="modal-foot">
+    <button class="btn btn-danger quit-confirm-quit" id="quitConfirmQuitBtn" type="button">Quit and cancel transfers</button>
+    <button class="btn" id="quitConfirmBackgroundBtn" type="button" hidden>Run in background</button>
+    <button class="btn btn-primary" id="quitConfirmKeepBtn" type="button">Keep running</button>
+  </div>
+</dialog>
+
 <dialog class="folder-dialog" id="folderEditor" aria-labelledby="folderEditorHeading" aria-describedby="folderEditorHint">
   <form id="folderEditorForm">
     <div class="modal-head"><h3 id="folderEditorHeading">New folder</h3><button class="btn" type="button" data-close-folder-dialog="folderEditor" aria-label="Close folder editor">Close</button></div>
@@ -921,15 +935,6 @@
     <div class="add-movie-body">
       <div class="add-pane" id="addPaneUrl">
         <div class="add-pane-fields">
-          <div class="field movie-finder" id="movieFinder" hidden>
-            <label for="movieFinderInput">Find a movie</label>
-            <div class="movie-finder-row">
-              <input id="movieFinderInput" type="search" placeholder="Search TMDB, e.g. Heat 1995" autocomplete="off" spellcheck="false" />
-              <button class="btn" id="movieFinderBtn" type="button">Search</button>
-            </div>
-            <div class="poster-picker-grid movie-finder-grid" id="movieFinderGrid" hidden></div>
-            <p class="add-source-hint" id="movieFinderHint">Pick a movie to open it on your index in your browser, then paste the download link below.</p>
-          </div>
           <div class="field">
             <label for="urlInput">Movie URL</label>
             <div class="url-field-box" id="urlFieldBox">

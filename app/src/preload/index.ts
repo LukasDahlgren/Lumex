@@ -76,8 +76,9 @@ const api: LumexBridge = {
     ipcRenderer.invoke("lumex:searchPosters", query, year),
   searchTmdbMovies: (query: string) => ipcRenderer.invoke("lumex:searchTmdbMovies", query),
   getTmdbImdbId: (tmdbId: number) => ipcRenderer.invoke("lumex:getTmdbImdbId", tmdbId),
-  getMovieDescription: (title, year, poster) => ipcRenderer.invoke("lumex:getMovieDescription", title, year, poster),
-  getImdbRating: (titleId) => ipcRenderer.invoke("lumex:getImdbRating", titleId),
+  getMovieDescription: (title, year, poster, browseOnly) =>
+    ipcRenderer.invoke("lumex:getMovieDescription", title, year, poster, browseOnly === true),
+  getImdbRating: (titleId, browseOnly) => ipcRenderer.invoke("lumex:getImdbRating", titleId, browseOnly === true),
   getSpace: (refresh?: boolean) => ipcRenderer.invoke("lumex:getSpace", Boolean(refresh)),
   getJobs: () => ipcRenderer.invoke("lumex:getJobs"),
   getDriveActivity: () => ipcRenderer.invoke("lumex:getDriveActivity"),
@@ -131,6 +132,20 @@ const api: LumexBridge = {
   copyText: (text: string) => ipcRenderer.invoke("lumex:copyText", text),
   openDataDir: () => ipcRenderer.invoke("lumex:openDataDir"),
   quitApp: () => ipcRenderer.invoke("lumex:quitApp"),
+  answerQuitPrompt: (choice: "keep" | "quit" | "background") => ipcRenderer.invoke("lumex:answerQuitPrompt", choice),
+  onConfirmQuit: (cb: (request: { canBackground: boolean }) => void) => {
+    const handler = (_event: IpcRendererEvent, request: { canBackground?: unknown }) => {
+      try {
+        cb({ canBackground: Boolean(request?.canBackground) });
+      } catch {
+        // Ignore renderer callback errors
+      }
+    };
+    ipcRenderer.on("lumex:confirm-quit", handler);
+    return () => {
+      ipcRenderer.removeListener("lumex:confirm-quit", handler);
+    };
+  },
   getUpdateState: () => ipcRenderer.invoke("lumex:getUpdateState"),
   checkForUpdates: () => ipcRenderer.invoke("lumex:checkForUpdates"),
   downloadUpdate: () => ipcRenderer.invoke("lumex:downloadUpdate"),

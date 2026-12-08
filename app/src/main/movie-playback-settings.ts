@@ -30,6 +30,7 @@ export interface MoviePlaybackSettings {
   /** Legacy: the subtitle track id chosen before tracks were remembered by description. */
   subtitleTrack?: string;
   subScale?: number;
+  /** Subtitle white on HDR video, in nits (macOS slider 10-500, Windows 80-1000). */
   subBrightness?: number;
   audio?: TrackChoice;
   subtitle?: TrackChoice;
@@ -64,7 +65,7 @@ export function validMovieSettings(raw: unknown): MoviePlaybackSettings {
   if (typeof value.subtitleTrack === "string" && /^(no|auto|[0-9]{1,6})$/.test(value.subtitleTrack)) {
     out.subtitleTrack = value.subtitleTrack;
   }
-  for (const [key, min, max] of [["subScale", 0.25, 4], ["subBrightness", 10, 500]] as const) {
+  for (const [key, min, max] of [["subScale", 0.25, 4], ["subBrightness", 10, 1000]] as const) {
     const n = value[key];
     if (typeof n === "number" && Number.isFinite(n) && n >= min && n <= max) out[key] = n;
   }

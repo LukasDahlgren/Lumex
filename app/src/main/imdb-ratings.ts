@@ -102,7 +102,8 @@ function startRefresh(): Promise<void> {
   return refresh;
 }
 
-export async function getImdbRating(titleId: unknown): Promise<number | null> {
+/** persist=false is for movies the user only browses: a known rating is still used, but nothing new is saved. */
+export async function getImdbRating(titleId: unknown, persist = true): Promise<number | null> {
   if (typeof titleId !== "string" || !TITLE_ID_RE.test(titleId)) return null;
   const known = loadSaved().get(titleId);
   const age = known ? Date.now() - known.at : Infinity;
@@ -113,6 +114,7 @@ export async function getImdbRating(titleId: unknown): Promise<number | null> {
   if (Date.now() >= refreshAfter) await startRefresh();
   if (!ratings) return known?.rating ?? null;
   const rating = readRating(ratings, titleId);
+  if (!persist) return rating;
   const map = loadSaved();
   map.delete(titleId);
   map.set(titleId, { rating, at: Date.now() });

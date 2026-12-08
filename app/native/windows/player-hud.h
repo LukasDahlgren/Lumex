@@ -298,6 +298,12 @@ public:
         hdrActive = hdr;
         invalidateAll();
     }
+    // The subtitle brightness slider only changes anything for HDR video on an HDR output.
+    void setSubtitleHdr(bool hdr) {
+        if (subtitleHdr == hdr) return;
+        subtitleHdr = hdr;
+        if (shown == PopupKind::Subtitles) invalidatePopup();
+    }
     void setTitle(const std::wstring& value) {
         if (title == value) return;
         title = value;
@@ -579,6 +585,7 @@ private:
     bool resizing = false;
     bool reduceMotion = false;
     bool hdrActive = false;
+    bool subtitleHdr = false;
     bool loaded = false;
     bool paused = false;
     bool muted = false;
@@ -1454,12 +1461,12 @@ private:
                 wchar_t brightBuf[32]{};
                 std::swprintf(brightBuf, std::size(brightBuf), L"%.0f nits", subBrightness);
                 const float by = subSizeSliderRect.bottom + dp(8.0f);
-                g.DrawString(hdrActive ? L"HDR brightness" : L"HDR brightness (SDR)", -1, fonts.small.get(),
+                g.DrawString(subtitleHdr ? L"HDR brightness" : L"HDR brightness (SDR)", -1, fonts.small.get(),
                     RectF(box.X + pad + dp(4.0f), by, box.Width * 0.7f, dp(18.0f)), &leftFmt, &textSec);
                 g.DrawString(brightBuf, -1, fonts.small.get(),
                     RectF(box.X + pad, by, box.Width - pad * 2 - dp(4.0f), dp(18.0f)), &rightFmt, &textMut);
                 drawSlider(g, subBrightSliderRect, (subBrightness - 80.0) / 920.0, iSubBright,
-                    hdrActive ? ca : ca * 0.55f, true);
+                    subtitleHdr ? ca : ca * 0.55f, true);
             }
         } else if (shown == PopupKind::Picture) {
             g.DrawString(L"Picture", -1, fonts.heading.get(),

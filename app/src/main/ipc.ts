@@ -307,6 +307,7 @@ export function isAllowedRendererUrl(
 export function registerIpcHandlers(
   getMainWindow: () => BrowserWindow | null,
   requestQuit: () => void,
+  answerQuitPrompt: (choice: "keep" | "quit" | "background") => void = () => {},
 ): void {
   const isTrustedSender = (event: Electron.IpcMainInvokeEvent | null | undefined): boolean => {
     const win = getMainWindow();
@@ -569,13 +570,13 @@ export function registerIpcHandlers(
     };
   });
 
-  handleTrusted("lumex:getMovieDescription", async (_event, title: unknown, year: unknown, poster: unknown) => {
+  handleTrusted("lumex:getMovieDescription", async (_event, title: unknown, year: unknown, poster: unknown, browseOnly: unknown) => {
     if (typeof title !== "string" || !title.trim() || title.length > 240) return null;
     const releaseYear = typeof year === "string" && /^\d{4}$/.test(year) ? year : "";
     const posterUrl = typeof poster === "string" && poster.length <= 2048 ? poster : undefined;
-    return getMovieDescription(title.trim(), releaseYear, posterUrl);
+    return getMovieDescription(title.trim(), releaseYear, posterUrl, browseOnly !== true);
   });
-  handleTrusted("lumex:getImdbRating", (_event, titleId: unknown) => getImdbRating(titleId));
+  handleTrusted("lumex:getImdbRating", (_event, titleId: unknown, browseOnly: unknown) => getImdbRating(titleId, browseOnly !== true));
 
   handleTrusted(
     "lumex:searchPosters",
@@ -1654,6 +1655,10 @@ export function registerIpcHandlers(
       requestQuit();
     }, 50);
     return { ok: true };
+  });
+
+  handleTrusted("lumex:answerQuitPrompt", async (_event, choice: unknown): Promise<void> => {
+    answerQuitPrompt(choice === "quit" || choice === "background" ? choice : "keep");
   });
 
   handleTrusted("lumex:getUpdateState", async (): Promise<UpdateState> => {

@@ -263,30 +263,78 @@ function requestQuit(): void {
   app.quit();
 }
 
+type QuitChoice = "keep" | "quit" | "background";
+
+let resolveQuitPrompt: ((choice: QuitChoice) => void) | null = null;
+
+function isRendererReadyForPrompt(win: BrowserWindow | null): win is BrowserWindow {
+  return Boolean(win && !win.isDestroyed() && !win.webContents.isDestroyed()
+    && !win.webContents.isCrashed() && !win.webContents.isLoadingMainFrame());
+}
+
+/** Asks with Lumex's own in-app dialog; resolves "keep" if the window goes away first. */
+function askQuitInRenderer(win: BrowserWindow, canBackground: boolean): Promise<QuitChoice> {
+  return new Promise((resolve) => {
+    const settle = (choice: QuitChoice) => {
+      if (resolveQuitPrompt !== settle) return;
+      resolveQuitPrompt = null;
+      win.removeListener("closed", onGone);
+      win.webContents.removeListener("render-process-gone", onGone);
+      win.webContents.removeListener("did-start-navigation", onNavigate);
+      resolve(choice);
+    };
+    const onGone = () => settle("keep");
+    const onNavigate = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
+      if (details.isMainFrame && !details.isSameDocument) settle("keep");
+    };
+    resolveQuitPrompt = settle;
+    win.once("closed", onGone);
+    win.webContents.once("render-process-gone", onGone);
+    win.webContents.on("did-start-navigation", onNavigate);
+    win.webContents.send("lumex:confirm-quit", { canBackground });
+  });
+}
+
+async function askQuitNatively(parent: BrowserWindow | null, canBackground: boolean): Promise<QuitChoice> {
+  const options: Electron.MessageBoxOptions = {
+    type: "warning",
+    title: "Lumex transfers in progress",
+    message: "Lumex has active downloads or uploads.",
+    detail: "Quitting will cancel active and queued transfers managed by Lumex.",
+    buttons: canBackground
+      ? ["Keep Open", "Quit and Cancel Transfers", "Run in Background"]
+      : ["Keep Running", "Quit and Cancel Transfers"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  };
+  const { response } = parent && !parent.isDestroyed() && parent.isVisible()
+    ? await dialog.showMessageBox(parent, options)
+    : await dialog.showMessageBox(options);
+  return response === 1 ? "quit" : response === 2 && canBackground ? "background" : "keep";
+}
+
 async function confirmCloseDuringTransfers(windowToClose?: BrowserWindow): Promise<void> {
-  if (transferClosePromptOpen) return;
+  if (transferClosePromptOpen) {
+    // A second close/quit while the in-app prompt is up just brings it forward.
+    if (resolveQuitPrompt && mainWindow && !mainWindow.isDestroyed()) showMainWindow();
+    return;
+  }
   transferClosePromptOpen = true;
   try {
+    const canBackground = Boolean(windowToClose);
     const parent = windowToClose ?? mainWindow;
-    const options: Electron.MessageBoxOptions = {
-      type: "warning",
-      title: "Lumex transfers in progress",
-      message: "Lumex has active downloads or uploads.",
-      detail: "Quitting will cancel active and queued transfers managed by Lumex.",
-      buttons: windowToClose
-        ? ["Keep Open", "Quit and Cancel Transfers", "Run in Background"]
-        : ["Keep Running", "Quit and Cancel Transfers"],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-    };
-    const { response } = parent && !parent.isDestroyed() && parent.isVisible()
-      ? await dialog.showMessageBox(parent, options)
-      : await dialog.showMessageBox(options);
-    if (response === 1) {
+    let choice: QuitChoice;
+    if (isRendererReadyForPrompt(mainWindow) && (!windowToClose || windowToClose === mainWindow)) {
+      showMainWindow();
+      choice = await askQuitInRenderer(mainWindow, canBackground);
+    } else {
+      choice = await askQuitNatively(parent, canBackground);
+    }
+    if (choice === "quit") {
       isQuitting = true;
       requestQuit();
-    } else if (response === 2 && windowToClose && !windowToClose.isDestroyed()) {
+    } else if (choice === "background" && windowToClose && !windowToClose.isDestroyed()) {
       windowToClose.hide();
       refreshTrayMenu();
     }
@@ -847,7 +895,7 @@ if (!gotSingleInstanceLock) {
           void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback blocked", message, buttons: ["OK"] });
         },
       });
-      registerIpcHandlers(() => mainWindow, requestQuit);
+      registerIpcHandlers(() => mainWindow, requestQuit, (choice) => resolveQuitPrompt?.(choice));
       if (SMOKE_SCREENSHOT_PATH) {
         showMainWindow();
       }

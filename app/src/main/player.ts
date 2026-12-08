@@ -524,7 +524,7 @@ function trackPlayback(
     }
   };
   const restoreSettings = async () => {
-    const settings = { subScale: 1, subBrightness: 100, ...savedSettings };
+    const settings = { subScale: 1, ...savedSettings };
     const macHelper = player.proc instanceof NativePlayerSession ? player.proc : undefined;
     // Both players hold the movie paused until this releases them (or 8 s pass).
     let settingsPending = Boolean(player.windows || macHelper);
@@ -546,10 +546,15 @@ function trackPlayback(
         if (!observing) return;
         await player.proc.setSubScale(settings.subScale);
         if (!observing) return;
-        await player.proc.setSubBrightness(settings.subBrightness);
+        // The macOS slider spans 10-500 nits; a value saved on Windows may be higher.
+        await player.proc.setSubBrightness(Math.min(500, Math.max(10, settings.subBrightness ?? 100)));
       } else {
         if (!observing) return;
         await sendPlayerCommand(player, ["set_property", "sub-scale", settings.subScale], { timeoutMs: RESTORE_TIMEOUT_MS });
+        // The Windows player turns this into mpv's text and image subtitle peaks (80-1000 nits).
+        // Setting it also resets a value a reused player carried over from the previous movie.
+        await sendPlayerCommand(player, ["set_property", "user-data/lumex-sub-brightness",
+          Math.min(1000, Math.max(80, settings.subBrightness ?? 200))], { timeoutMs: RESTORE_TIMEOUT_MS }).catch(() => {});
       }
       await refreshTracks();
       await waitForTracks((list) => list.length > 0, 2000);

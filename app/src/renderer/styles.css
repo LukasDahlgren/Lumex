@@ -4035,6 +4035,13 @@ body.keyboard-nav .home-row-scroll-btn:focus-visible:not(:disabled) {
   gap: 22px 15px;
 }
 
+.movie-sheet.is-grid > .search-no-match {
+  grid-column: 1 / -1;
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
 .movie-sheet.is-grid > .empty,
 .home-grid > .empty {
   grid-column: 1 / -1;
@@ -4563,24 +4570,52 @@ body.keyboard-nav .edit-movie-poster:focus-visible .poster-edit-preview { border
   padding: 12px 6px;
 }
 
-/* Add Movie → Find a movie (TMDB search that opens the user's index). */
-.movie-finder[hidden],
-.movie-finder-grid[hidden] { display: none; }
-
-.movie-finder-row {
+/* Library search → "Not in your library": TMDB results the user doesn't own. */
+.discover-results {
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 32px;
 }
 
-.movie-finder-row input { flex: 1; min-width: 0; }
+.discover-results[hidden] { display: none; }
 
-.movie-finder-grid { margin-top: 8px; }
+.discover-card {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
 
-.movie-finder-noart {
-  display: block;
-  width: 100%;
-  aspect-ratio: 2 / 3;
-  background: var(--surface-2);
+/* Slightly dimmed so the grid still reads as "what you have" at a glance. */
+.discover-card .card-poster img { filter: saturate(0.7) brightness(0.82); }
+
+:where(body:not(:has(.movie-context-menu))) .discover-card:hover .card-poster,
+body.keyboard-nav .discover-card:focus-visible .card-poster {
+  border-color: var(--border-strong);
+  transform: translateY(-2px);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
+}
+
+.discover-card:hover .card-poster img,
+body.keyboard-nav .discover-card:focus-visible .card-poster img { filter: none; }
+
+.discover-card-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 4;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid var(--border);
+  pointer-events: none;
 }
 
 body.keyboard-nav .poster-choice:focus-visible {
@@ -6765,6 +6800,14 @@ body.keyboard-nav .storage-row-delete:focus-visible {
 }
 @media (prefers-reduced-motion: reduce) {
   .storage-spinner { animation: none; }
+}
+
+.quit-confirm-dialog { width: min(460px, calc(100vw - 32px)); }
+.quit-confirm-dialog .modal-body { gap: 10px; }
+.quit-confirm-dialog .quit-confirm-quit { margin-right: auto; }
+@media (max-width: 480px) {
+  .quit-confirm-dialog .modal-foot { flex-wrap: wrap; }
+  .quit-confirm-dialog .modal-foot .btn { flex: 1 1 auto; }
 }
 
 .storage-delete-items {

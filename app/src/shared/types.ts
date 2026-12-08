@@ -132,7 +132,7 @@ export interface PosterSearchResult {
   source: string;
 }
 
-/** A TMDB movie search hit for the Add Movie "Find a movie" search. posterUrl is "" when TMDB has no poster. */
+/** A TMDB movie search hit for the library search's "Not in your library" row. posterUrl is "" when TMDB has no poster. */
 export interface TmdbMovieResult {
   id: number;
   title: string;
@@ -655,8 +655,9 @@ export interface LumexBridge {
   searchPosters: (query: string, year?: string) => Promise<{ results: PosterSearchResult[]; error?: string }>;
   searchTmdbMovies: (query: string) => Promise<{ results: TmdbMovieResult[]; error?: string }>;
   getTmdbImdbId: (tmdbId: number) => Promise<string>;
-  getMovieDescription: (title: string, year: string, posterUrl?: string) => Promise<MovieDescription | null>;
-  getImdbRating: (titleId: string) => Promise<number | null>;
+  /** browseOnly: a movie the user does not own; its description is never saved to disk or the shared cache. */
+  getMovieDescription: (title: string, year: string, posterUrl?: string, browseOnly?: boolean) => Promise<MovieDescription | null>;
+  getImdbRating: (titleId: string, browseOnly?: boolean) => Promise<number | null>;
   getSpace: (refresh?: boolean) => Promise<SpaceInfo>;
   getJobs: () => Promise<Record<string, TransferJob>>;
   getDriveActivity: () => Promise<DriveActivity>;
@@ -696,6 +697,8 @@ export interface LumexBridge {
   copyText: (text: string) => Promise<{ ok: boolean }>;
   openDataDir: () => Promise<{ ok: boolean }>;
   quitApp: () => Promise<{ ok: boolean }>;
+  answerQuitPrompt: (choice: "keep" | "quit" | "background") => Promise<void>;
+  onConfirmQuit: (cb: (request: { canBackground: boolean }) => void) => () => void;
   getUpdateState: () => Promise<UpdateState>;
   checkForUpdates: () => Promise<UpdateState>;
   downloadUpdate: () => Promise<{ ok: boolean; error?: string }>;

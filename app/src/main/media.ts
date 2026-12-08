@@ -547,10 +547,21 @@ function isCompleteDescription(entry: MovieDescription | null | undefined): bool
     entry.imdbId !== undefined && entry.cardBackdropUrl !== undefined && entry.artVersion === ART_VERSION);
 }
 
-export async function getMovieDescription(title: string, year: string, posterUrl?: string): Promise<MovieDescription | null> {
+/**
+ * persist=false is for movies the user only browses (search results they don't own): the description is
+ * read from the disk and shared caches when present but never written to either, and is kept in memory only.
+ */
+export async function getMovieDescription(
+  title: string,
+  year: string,
+  posterUrl?: string,
+  persist = true,
+): Promise<MovieDescription | null> {
   const posterIdentity = resolveMoviePosterIdentity(title, year, posterUrl);
   const key = movieDescriptionKey(title, year, posterIdentity);
-  const cached = movieDescriptions.get(key);
+  // Separate memory slots, so adding a browsed movie later still fetches and saves it properly.
+  const memoryKey = persist ? key : `${key}#browse`;
+  const cached = movieDescriptions.get(memoryKey);
   if (cached && cached.expires > Date.now()) return cached.result;
   if (movieDescriptions.size >= 128 && !cached) {
     const oldest = movieDescriptions.keys().next().value;
@@ -566,12 +577,12 @@ export async function getMovieDescription(title: string, year: string, posterUrl
     const shared = sanitizeDescription(await lookupCloudDescription(key));
     if (shared && (complete(shared)
       || (!TMDB_API_KEY && (shared.originalTitle || !local)))) {
-      writeCachedDescription(key, shared);
+      if (persist) writeCachedDescription(key, shared);
       return shared;
     }
     if (!TMDB_API_KEY) return local || shared;
     const description = await lookupMovieDescription(title, year, posterIdentity, findImdbMatch).catch(() => null);
-    if (description) {
+    if (description && persist) {
       writeCachedDescription(key, description);
       void saveCloudDescription(key, description);
     }
@@ -584,10 +595,10 @@ export async function getMovieDescription(title: string, year: string, posterUrl
     const match = await findImdbMatch().catch(() => undefined);
     return match?.imdbId ? { ...description, imdbId: match.imdbId } : description;
   }).catch(() => {
-    if (movieDescriptions.get(key)?.result === result) movieDescriptions.delete(key);
+    if (movieDescriptions.get(memoryKey)?.result === result) movieDescriptions.delete(memoryKey);
     return null;
   });
-  movieDescriptions.set(key, { expires: Date.now() + 60 * 60 * 1000, result });
+  movieDescriptions.set(memoryKey, { expires: Date.now() + 60 * 60 * 1000, result });
   return result;
 }
 
@@ -770,7 +781,7 @@ async function searchItunesPosters(
   return results.slice(0, limit);
 }
 
-/** Plain TMDB movie search for the Add Movie dialog, in TMDB's relevance order. A trailing year narrows it. */
+/** Plain TMDB movie search for the library search's "Not in your library" row, in TMDB's relevance order. A trailing year narrows it. */
 export async function searchTmdbMovies(query: string, limit = 12): Promise<TmdbMovieResult[]> {
   if (!TMDB_API_KEY) return [];
   const match = query.trim().match(/^(.*?)[\s(]+((?:19|20)\d{2})\)?$/);
@@ -790,7 +801,7 @@ export async function searchTmdbMovies(query: string, limit = 12): Promise<TmdbM
       title: String(item.title ?? item.original_title ?? "").trim(),
       originalTitle: typeof item.original_title === "string" ? item.original_title.trim() : "",
       year: /^\d{4}/.test(release) ? release.slice(0, 4) : "",
-      posterUrl: tmdbImagePath(item.poster_path) ? `https://image.tmdb.org/t/p/w185${item.poster_path}` : "",
+      posterUrl: tmdbImagePath(item.poster_path) ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : "",
     };
   }).filter((item) => item.id > 0 && item.title);
 }
