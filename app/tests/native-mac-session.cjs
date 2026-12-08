@@ -177,6 +177,20 @@ test('helper quit request is distinct from playback ending', () => {
   assert.equal(requests, 1);
 });
 
+test('helper trace lines are bounded strings and never end playback', () => {
+  const { validateHelperMessage, NativePlayerSession } = loadModule();
+  const message = validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'trace', detail: 'player hold: startup released (ready) '.repeat(100) } }));
+  assert.equal(message.kind, 'event');
+  assert.equal(message.type, 'trace');
+  assert.ok(message.detail.length <= 512);
+  assert.equal(validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'trace' } })), null);
+  const session = Object.create(NativePlayerSession.prototype);
+  EventEmitter.call(session);
+  session.ended = false;
+  session.dispatchValidatedMessage(message);
+  assert.equal(session.ended, false);
+});
+
 test('opening playback hands focus from the library to the ready fullscreen helper once', () => {
   const activations = [];
   const { NativePlayerSession } = loadModule({ mocks: {

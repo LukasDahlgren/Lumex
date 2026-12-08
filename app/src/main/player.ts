@@ -521,11 +521,14 @@ function trackPlayback(
   };
   const restoreSettings = async () => {
     const settings = { subScale: 1, subBrightness: 100, ...savedSettings };
-    let settingsPending = Boolean(player.windows);
+    const macHelper = player.proc instanceof NativePlayerSession ? player.proc : undefined;
+    // Both players hold the movie paused until this releases them (or 8 s pass).
+    let settingsPending = Boolean(player.windows || macHelper);
     const releaseStart = () => {
       if (!settingsPending) return;
       settingsPending = false;
-      void setSettingsPending(player, false);
+      if (macHelper) void macHelper.startupSettingsReady(player.abort.signal).catch(() => {});
+      else void setSettingsPending(player, false);
     };
     try {
       if (!observing) return;
@@ -556,8 +559,11 @@ function trackPlayback(
       // Switching tracks drops the buffered media, so skip it when mpv already picked this track.
       const selectedAudio = tracks.find((t) => t.type === "audio" && t.selected);
       if (audio !== undefined && (!selectedAudio || String(selectedAudio.id) !== audio)) await setTrack("audio", audio);
-      // Subtitles below may take seconds to download; they no longer hold the movie's start.
-      releaseStart();
+      // Windows: sidecars below may take seconds to download; they no longer hold the movie's start.
+      // macOS keeps holding through the subtitle restore: its player reads sidecars directly from the
+      // loopback stream, and switching to a subtitle track after the start refetches media while the
+      // picture waits for it, so the first subtitle would otherwise stall playback.
+      if (!macHelper) releaseStart();
       if (subtitles.length) {
         await addSidecars();
         await refreshTracks();
@@ -694,6 +700,7 @@ const FRAME_HEALTH_PROPERTIES = ["frame-drop-count", "decoder-frame-drop-count",
 /**
  * With --trace-playback, logs the Windows player's dropped and late frames every few seconds
  * whenever they change, so stalls at start-up or on a fullscreen change show up in the timeline.
+ * The macOS helper reports its own (polling it would read mpv synchronously on its main queue).
  */
 function traceFrameHealth(player: Player): () => void {
   if (!player.windows || !isPlaybackTraceEnabled()) return () => {};

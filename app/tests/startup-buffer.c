@@ -2,15 +2,16 @@
 #include <assert.h>
 
 int main(void) {
-    assert(!startupBufferReady(3.9, true, true, true, 20, false));
-    assert(!startupBufferReady(4, true, true, false, 20, false));
-    assert(!startupBufferReady(2.5, true, true, true, 1.5, false));
-    assert(!startupBufferReady(10, false, true, true, 20, false));
-    assert(!startupBufferReady(10, true, false, true, 20, false));
-    assert(!startupBufferReady(10, true, true, true, NAN, false));
-    assert(startupBufferReady(4, true, true, true, 3, false));
-    assert(startupBufferReady(4, true, true, true, 0.5, true));
-    assert(!startupBufferReady(1, true, true, true, 0.5, true));
-    assert(!startupBufferReady(30, true, true, true, 0, false));
+    // Drawn, buffered and settled starts right away; there is no fixed minimum wait.
+    assert(startupBufferReady(true, false, 0.2, true, 3, false));
+    assert(startupBufferReady(true, false, 0.2, true, 0.5, true));
+    // Each requirement holds the start on its own.
+    assert(!startupBufferReady(false, false, 10, true, 20, false));
+    assert(!startupBufferReady(true, false, 10, true, 2.5, false));
+    assert(!startupBufferReady(true, false, 10, false, 20, false));
+    assert(!startupBufferReady(true, false, 10, true, NAN, false));
+    assert(!startupBufferReady(true, true, 1, true, 20, false));
+    // Lumex's track restore is waited for only so long.
+    assert(startupBufferReady(true, true, 8, true, 20, false));
     return 0;
 }

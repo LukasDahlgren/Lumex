@@ -28,7 +28,7 @@ import type { OverlayStats, OverlayTrack } from "../shared/types";
 const MAX_RPC_BUFFER_BYTES = 256 * 1024;
 const MAX_STRING_BYTES = 512;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "user-activity"]);
+const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "user-activity", "trace"]);
 const ALLOWED_END_REASONS = new Set(["eof", "stop", "quit", "error", "redirect", "unknown"]);
 
 export interface HelperStatus {
@@ -74,6 +74,8 @@ export type ValidatedHelperMessage =
   | { kind: "response"; id: number; result?: Record<string, unknown>; error?: { code: number; message: string } }
   | { kind: "ready"; pid: number }
   | { kind: "event"; type: "start-file" | "file-loaded" | "end-file" | "quit-requested" | "toggle-stats" | "user-activity"; reason?: string; error?: string }
+  /** A line for --trace-playback: the player's hold timings and dropped frames. */
+  | { kind: "event"; type: "trace"; detail: string }
   | { kind: "status"; status: HelperStatus }
   | { kind: "window-state"; state: HelperWindowState };
 
@@ -286,6 +288,10 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
         : "unknown";
       const err = typeof params.error === "string" ? params.error.slice(0, MAX_STRING_BYTES) : undefined;
       return { kind: "event", type: "end-file", reason, ...(err ? { error: err } : {}) };
+    }
+    if (type === "trace") {
+      if (typeof params.detail !== "string") return null;
+      return { kind: "event", type: "trace", detail: params.detail.slice(0, MAX_STRING_BYTES) };
     }
     return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" | "toggle-stats" | "user-activity" };
   }
@@ -588,6 +594,10 @@ export class NativePlayerSession extends EventEmitter {
     }
 
     if (msg.kind === "event") {
+      if (msg.type === "trace") {
+        tracePlayback(msg.detail);
+        return;
+      }
       tracePlayback(`helper ${msg.type}${msg.reason ? ` (${msg.reason})` : ""}`);
       if (msg.type === "quit-requested") {
         this.emit("quit-requested");
@@ -862,6 +872,11 @@ export class NativePlayerSession extends EventEmitter {
 
   async setSubtitleTrack(trackId: number | "no" | "auto", signal?: AbortSignal): Promise<void> {
     await this.callRpc("setSubtitleTrack", { trackId }, 3000, signal);
+  }
+
+  /** Lets the startup hold end: the remembered tracks for this movie are restored. */
+  async startupSettingsReady(signal?: AbortSignal): Promise<void> {
+    await this.callRpc("startupSettingsReady", {}, 3000, signal);
   }
 
   /** Adds a sidecar subtitle from the loopback stream without selecting it. */

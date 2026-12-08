@@ -2,9 +2,17 @@
 #include <stdbool.h>
 #include <math.h>
 
-// Wall-clock loading time and buffered media time are separate requirements.
-static inline bool startupBufferReady(double elapsed, bool videoReady, bool fullscreen,
+// The startup hold wants this much buffered media before playback starts (or the whole file).
+#define STARTUP_BUFFER_SECONDS 3.0
+// Upper bounds, so a missing signal can delay playback but never block it.
+#define STARTUP_SETTINGS_WAIT_SECONDS 8.0
+#define STARTUP_HOLD_MAX_SECONDS 20.0
+
+// The movie starts once its first fullscreen frame has been drawn, some media is buffered, and
+// Lumex has restored the remembered tracks (or stopped being waited for).
+static inline bool startupBufferReady(bool drawn, bool settingsPending, double sinceLoaded,
                                       bool hasDuration, double duration, bool eof) {
-    return elapsed >= 4.0 && videoReady && fullscreen &&
-        (eof || (hasDuration && isfinite(duration) && duration >= 3.0));
+    bool buffered = eof || (hasDuration && isfinite(duration) && duration >= STARTUP_BUFFER_SECONDS);
+    bool settled = !settingsPending || sinceLoaded >= STARTUP_SETTINGS_WAIT_SECONDS;
+    return drawn && buffered && settled;
 }
