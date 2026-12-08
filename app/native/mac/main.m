@@ -1117,10 +1117,18 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     BOOL updating = self.popover.shown && self.activeTrackButton == sender;
     BOOL sub = sender.tag == 2;
     BOOL showAll = sub ? self.showAllSubtitleTracks : self.showAllAudioTracks;
-    NSViewController *vc = [NSViewController new];
     NSStackView *stack = [NSStackView new]; stack.orientation = NSUserInterfaceLayoutOrientationVertical; stack.alignment = NSLayoutAttributeLeading; stack.spacing = 10;
-    CinemaMaterialPanel *container = [CinemaMaterialPanel new];
-    container.cornerRadius = 16; container.appearance = self.appearance; vc.view = container;
+    // When toggling, keep the shown panel and replace only its contents: swapping in a new view
+    // controller re-hosts the glass and leaves it stretched or offset inside the popover.
+    NSViewController *vc = updating ? self.popover.contentViewController : nil;
+    CinemaMaterialPanel *container = (CinemaMaterialPanel *)vc.view;
+    if (![container isKindOfClass:CinemaMaterialPanel.class]) {
+        updating = NO;
+        vc = [NSViewController new];
+        container = [CinemaMaterialPanel new];
+        container.cornerRadius = 16; container.appearance = self.appearance; vc.view = container;
+    }
+    for (NSView *old in container.content.subviews.copy) [old removeFromSuperview];
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     [container.content addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
@@ -1197,9 +1205,19 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.popover.behavior = NSPopoverBehaviorTransient;
         self.popover.delegate = self;
     }
+    NSSize size = NSMakeSize(280,MAX(100,stack.fittingSize.height + 24));
+    if (updating) {
+        // Resize in place, without NSPopover's animated transition (it smears the glass).
+        NSPopover *popover = self.popover;
+        popover.animates = NO;
+        popover.contentSize = size;
+        [container layoutSubtreeIfNeeded];
+        // Keep the native closing animation.
+        dispatch_async(dispatch_get_main_queue(), ^{ popover.animates = YES; });
+        return;
+    }
     self.popover.contentViewController = vc;
-    self.popover.contentSize = NSMakeSize(280,MAX(100,stack.fittingSize.height + 24));
-    if (updating) return;
+    self.popover.contentSize = size;
     [self selectTrackButton:sender];
     [self.popover showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSMaxYEdge];
 }
