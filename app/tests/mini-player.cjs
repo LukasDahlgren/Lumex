@@ -16,6 +16,8 @@ function fixture() {
   const movieCard = node();
   movieCard.dataset.idx = "0";
   movieCard.querySelectorAll = () => [];
+  // No poster frame, so the live pill and progress are left out (folders-ui covers them).
+  movieCard.querySelector = () => null;
   get("movieList").querySelectorAll = () => [movieCard];
   const movie = { path: "Film.mkv", _parsed: { title: "Film" }, poster: "https://example.com/poster.jpg" };
   const context = vm.createContext({
