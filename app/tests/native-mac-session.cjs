@@ -211,3 +211,22 @@ test('opening playback hands focus from the library to the ready fullscreen help
   assert.deepEqual(activations, [123]);
   assert.equal(focusRequests, 1);
 });
+
+test('the startup hold reports the movie as starting, not paused, until it plays', () => {
+  const { validateHelperMessage, NativePlayerSession } = loadModule();
+  const status = (params) => validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method: 'status', params }));
+  assert.equal(status({ paused: true, starting: true }).status.starting, true);
+  assert.equal(status({ paused: true, starting: 'yes' }).status.starting, undefined);
+  const session = Object.create(NativePlayerSession.prototype);
+  EventEmitter.call(session);
+  const states = [];
+  session.observer = { loaded() {}, progress() {}, state: (state) => states.push(state) };
+  session.connected = true;
+  session.loaded = true;
+  session.dispatchValidatedMessage(status({ paused: true, starting: true }));
+  session.dispatchValidatedMessage(status({ paused: false, starting: false }));
+  assert.deepEqual(states.map(({ paused, starting }) => ({ paused, starting })), [
+    { paused: true, starting: true },
+    { paused: false, starting: false },
+  ]);
+});

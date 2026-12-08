@@ -1473,6 +1473,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     status[@"seekable"] = self.seekable ? @YES : @NO;
     status[@"fullscreen"] = [self isWindowFullscreen:win] ? @YES : @NO;
     status[@"buffering"] = (self.buffering || self.fullscreenTransition || self.startupTransition) ? @YES : @NO;
+    // Lumex shows the movie as opening, not paused, while the startup hold keeps it paused.
+    status[@"starting"] = self.startupTransition ? @YES : @NO;
     if (self.bufferPercent >= 0) status[@"bufferPercent"] = @(self.bufferPercent);
     if (self.hasCacheDuration) status[@"cacheSeconds"] = @(self.cacheDuration);
     status[@"cacheEof"] = @(self.cacheAtEOF);
@@ -2339,6 +2341,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     self.startupLoadedAt = 0;
     int unpauseFlag = 0;
     if (self.mpv) mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &unpauseFlag);
+    // Report the unpause now so Lumex doesn't flash "Paused" before mpv confirms it.
+    if (self.mpv) self.paused = NO;
     [self reportHold:text];
     [self sendStatusForce:YES];
 }

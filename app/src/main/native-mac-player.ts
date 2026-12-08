@@ -36,6 +36,8 @@ export interface HelperStatus {
   positionSec?: number;
   durationSec?: number;
   paused?: boolean;
+  /** The helper's startup hold keeps the movie paused until it is fullscreen and buffered. */
+  starting?: boolean;
   volume?: number;
   mute?: boolean;
   seekable?: boolean;
@@ -91,6 +93,7 @@ export interface NativeObserveCallbacks {
     positionSec: number;
     durationSec: number | null;
     paused: boolean;
+    starting: boolean;
     connected: boolean;
     loaded: boolean;
     ended: boolean;
@@ -173,6 +176,7 @@ function sanitizeStatus(raw: unknown): HelperStatus | null {
   if (typeof raw.paused === "boolean") {
     status.paused = raw.paused;
   }
+  if (typeof raw.starting === "boolean") status.starting = raw.starting;
   if (typeof raw.fullscreen === "boolean") {
     status.fullscreen = raw.fullscreen;
   }
@@ -386,6 +390,7 @@ export class NativePlayerSession extends EventEmitter {
   private ended = false;
   private finished = false;
   private paused = false;
+  private starting = false;
   private position: number | null = null;
   private duration: number | null = null;
   private lastSave = 0;
@@ -645,6 +650,7 @@ export class NativePlayerSession extends EventEmitter {
         this.duration = s.durationSec;
       }
       if (s.volume !== undefined) this.observer?.volume?.(s.volume);
+      if (s.starting !== undefined) this.starting = s.starting;
       if (s.paused !== undefined) {
         this.paused = s.paused;
         if (this.paused) this.saveObserverProgress(true, false);
@@ -684,6 +690,7 @@ export class NativePlayerSession extends EventEmitter {
         positionSec: this.position ?? 0,
         durationSec: this.duration,
         paused: this.paused,
+        starting: this.starting,
         connected: this.connected,
         loaded: this.loaded,
         ended: this.ended,
