@@ -35,6 +35,7 @@ import type {
   PlayMovieOptions,
   PlayResponse,
   PosterSearchResult,
+  TmdbMovieResult,
   PostersResponse,
   RenameRequest,
   RenameResponse,
@@ -96,6 +97,8 @@ import {
   scheduleLocalProbe,
   scheduleProbe,
   searchPosters,
+  searchTmdbMovies,
+  getTmdbImdbId,
   getMovieDescription,
   getMovieAudioLanguage,
 } from "./media";
@@ -594,6 +597,24 @@ export function registerIpcHandlers(
       }
     },
   );
+
+  handleTrusted(
+    "lumex:searchTmdbMovies",
+    async (_event, query: unknown): Promise<{ results: TmdbMovieResult[]; error?: string }> => {
+      const cleanQuery = typeof query === "string" ? query.trim() : "";
+      if (!cleanQuery || cleanQuery.length > 200) return { results: [] };
+      try {
+        return { results: await searchTmdbMovies(cleanQuery) };
+      } catch (err) {
+        return { results: [], error: errorMessage(err) };
+      }
+    },
+  );
+
+  handleTrusted("lumex:getTmdbImdbId", async (_event, tmdbId: unknown): Promise<string> => {
+    if (typeof tmdbId !== "number") return "";
+    try { return await getTmdbImdbId(tmdbId); } catch { return ""; }
+  });
 
   handleTrusted("lumex:getSpace", async (_event, refresh = false): Promise<SpaceInfo> => {
     try {

@@ -79,9 +79,11 @@ test("starts no player until playback is requested", async (t) => {
   for (const option of ["--hwdec=auto-safe", "--cache=yes", "--cache-on-disk=no", "--cache-secs=50", "--demuxer-max-bytes=512MiB",
     "--demuxer-max-back-bytes=192MiB", "--demuxer-donate-buffer=no", "--demuxer-readahead-secs=50",
     "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", "--sub-font=Inter",
-    "--cache-pause-initial=yes", "--cache-pause-wait=3"]) {
+    "--secondary-sub-pos=100", "--secondary-sub-ass-override=scale"]) {
     assert.ok(args.includes(option), option);
   }
+  // These apply after every seek and subtitle switch, not just start-up, and lengthen each stall.
+  assert.ok(!args.some((arg) => arg.startsWith("--cache-pause-initial") || arg.startsWith("--cache-pause-wait")));
   assert.ok(args.some((arg) => arg.startsWith("--sub-fonts-dir=") && arg.endsWith(path.join("assets", "fonts"))));
   await f.ready(f.players[0]);
   assert.equal(f.players.length, 1, "no spare player is started");
@@ -103,11 +105,18 @@ test("reused player applies the next movie's audio language before loading", asy
   for (const command of [
     ["set_property", "options/alang", "en"],
     ["set_property", "options/aid", "auto"],
+    ["set_property", "options/secondary-sid", "no"],
+    ["set_property", "options/sid", "auto"],
+    ["set_property", "options/sub-visibility", true],
+    ["set_property", "options/secondary-sub-visibility", false],
     // Cleared before loading: the player holds the new movie paused until it can play smoothly.
     ["set_property", "pause", false],
     ["set_property", "user-data/lumex-settings-pending", true],
   ]) assert.ok(before.some((sent) => JSON.stringify(sent) === JSON.stringify(command)), JSON.stringify(command));
   assert.ok(!proc.commands.slice(load).some((command) => command[1] === "pause"), "nothing unpauses after loadfile");
+  // The secondary slot is freed before sid=auto, which could otherwise pick the track it holds.
+  const index = (name) => before.findIndex((sent) => sent[0] === "set_property" && sent[1] === name);
+  assert.ok(index("options/secondary-sid") < index("options/sid"));
 });
 
 test("a reused player gets no URL until the header check passes, and a play from the start does not seek", async (t) => {

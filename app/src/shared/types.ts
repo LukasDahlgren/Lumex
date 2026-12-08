@@ -132,6 +132,15 @@ export interface PosterSearchResult {
   source: string;
 }
 
+/** A TMDB movie search hit for the Add Movie "Find a movie" search. posterUrl is "" when TMDB has no poster. */
+export interface TmdbMovieResult {
+  id: number;
+  title: string;
+  originalTitle: string;
+  year: string;
+  posterUrl: string;
+}
+
 export interface LibraryRawItem {
   ID?: string;
   Path: string;
@@ -644,6 +653,8 @@ export interface LumexBridge {
   reprobeMovie: (relPath: string) => Promise<{ ok: boolean; probing?: boolean; cacheKey?: string; error?: string }>;
   getPosters: () => Promise<PostersResponse>;
   searchPosters: (query: string, year?: string) => Promise<{ results: PosterSearchResult[]; error?: string }>;
+  searchTmdbMovies: (query: string) => Promise<{ results: TmdbMovieResult[]; error?: string }>;
+  getTmdbImdbId: (tmdbId: number) => Promise<string>;
   getMovieDescription: (title: string, year: string, posterUrl?: string) => Promise<MovieDescription | null>;
   getImdbRating: (titleId: string) => Promise<number | null>;
   getSpace: (refresh?: boolean) => Promise<SpaceInfo>;

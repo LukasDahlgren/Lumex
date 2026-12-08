@@ -413,6 +413,15 @@
         </label>
       </div>
 
+      <div class="settings-section-head"><h4>Movie search</h4></div>
+      <div class="settings-section">
+        <label class="field">
+          <span>Index search URL</span>
+          <input id="indexSearchUrlInput" type="url" maxlength="2048" placeholder="https://example.com/search?q={query}" autocomplete="off" spellcheck="false" aria-describedby="indexSearchUrlHint" />
+        </label>
+        <p class="folder-hint" id="indexSearchUrlHint">Opened in your browser when you pick a movie under Add Movie. {query} becomes "Title Year"; {title}, {year}, {imdb} and {tmdb} also work. Leave empty to only search TMDB.</p>
+      </div>
+
       <div class="settings-section-head"><h4>Deep Clean</h4></div>
       <div class="settings-section">
         <label class="settings-check-row">
@@ -834,6 +843,15 @@
     <div class="add-movie-body">
       <div class="add-pane" id="addPaneUrl">
         <div class="add-pane-fields">
+          <div class="field movie-finder" id="movieFinder" hidden>
+            <label for="movieFinderInput">Find a movie</label>
+            <div class="movie-finder-row">
+              <input id="movieFinderInput" type="search" placeholder="Search TMDB, e.g. Heat 1995" autocomplete="off" spellcheck="false" />
+              <button class="btn" id="movieFinderBtn" type="button">Search</button>
+            </div>
+            <div class="poster-picker-grid movie-finder-grid" id="movieFinderGrid" hidden></div>
+            <p class="add-source-hint" id="movieFinderHint">Pick a movie to open it on your index in your browser, then paste the download link below.</p>
+          </div>
           <div class="field">
             <label for="urlInput">Movie URL</label>
             <div class="url-field-box" id="urlFieldBox">

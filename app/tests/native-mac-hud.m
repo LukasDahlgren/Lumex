@@ -10,6 +10,7 @@
 @end
 @implementation RecordingPlayer
 - (void)command:(NSArray<NSString *> *)arguments { self.lastCommand = arguments; if (!self.commands) self.commands = [NSMutableArray new]; [self.commands addObject:arguments]; }
+- (void)selectSubtitle:(NSString *)trackId { [self command:@[@"lumex-select-sub", trackId]]; }
 - (NSDictionary *)currentStatsDictionary { return self.mockStats ?: @{}; }
 @end
 
@@ -165,7 +166,8 @@ int main(void) {
             NSButton *choice = rows[1];
             NSString *expectedId = sub ? @"2" : @"1";
             [choice performClick:nil];
-            require([player.lastCommand isEqual:@[@"set", sub ? @"sid" : @"aid", expectedId]], @"Filtered row must select its original track ID");
+            NSArray *expectedCommand = sub ? @[@"lumex-select-sub", expectedId] : @[@"set", @"aid", expectedId];
+            require([player.lastCommand isEqual:expectedCommand], @"Filtered row must select its original track ID");
             [hud popoverWillClose:[NSNotification notificationWithName:NSPopoverWillCloseNotification object:originalPopover]];
             [hud popoverDidClose:[NSNotification notificationWithName:NSPopoverDidCloseNotification object:originalPopover]];
         }

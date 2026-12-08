@@ -4320,6 +4320,31 @@ body.keyboard-nav .edit-movie-poster:focus-visible .poster-edit-preview { border
   padding: 12px 6px;
 }
 
+/* Add Movie → Find a movie (TMDB search that opens the user's index). */
+.movie-finder[hidden],
+.movie-finder-grid[hidden] { display: none; }
+
+.movie-finder-row {
+  display: flex;
+  gap: 8px;
+}
+
+.movie-finder-row input { flex: 1; min-width: 0; }
+
+.movie-finder-grid { margin-top: 8px; }
+
+.movie-finder-noart {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  background: var(--surface-2);
+}
+
+body.keyboard-nav .poster-choice:focus-visible {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
 .movie-specs {
   display: flex;
   flex-wrap: wrap;

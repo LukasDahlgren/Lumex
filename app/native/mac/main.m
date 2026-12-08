@@ -27,6 +27,27 @@ static const NSInteger PictureCount = 4;
 static const NSInteger PictureSliderLimit = 30;
 // osd-overlay id for the startup subtitle warm-up glyph.
 static const char *const WarmupOverlayId = "4242";
+// Subtitle slots: reads of sid and secondary-sid after a file loads, and the writes that set them.
+static const uint64_t SubPrimaryReply = 50;
+static const uint64_t SubSecondaryReply = 51;
+static const uint64_t SubSlotCommand = 52;
+// The track list is read with the slots: observers only report changes, so replaying the same
+// movie may never deliver it.
+static const uint64_t SubTracksReply = 53;
+
+// "en" or "sv" for the two languages kept ready, from mpv's track language ("eng", "sv-SE", ...).
+static NSString *SubtitleLanguage(NSString *lang) {
+    NSMutableString *code = [NSMutableString string];
+    for (NSUInteger i = 0; i < lang.length; i++) {
+        unichar c = [lang characterAtIndex:i];
+        if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
+        if (c < 'a' || c > 'z') break;
+        [code appendFormat:@"%C", c];
+    }
+    if ([code isEqualToString:@"en"] || [code isEqualToString:@"eng"]) return @"en";
+    if ([code isEqualToString:@"sv"] || [code isEqualToString:@"swe"]) return @"sv";
+    return nil;
+}
 
 // "High quality video": mpv's high-quality profile (v0.42) plus debanding, with the defaults it
 // returns to when turned off. Keep in step with HIGH_QUALITY_OPTIONS in src/main/video-picture.ts.
@@ -236,6 +257,20 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property NSMutableDictionary<NSString *, NSNumber *> *picture;
 @property NSString *mediaTitle;
 @property NSArray<NSDictionary *> *trackList;
+// Subtitle chooser. Selecting an embedded subtitle track makes mpv's demuxer drop its whole
+// read-ahead and re-read the movie from 10 s back, a stall of seconds on Drive. So the English
+// track stays selected in the primary slot (sid) and the Swedish one in the secondary slot
+// (secondary-sid) from load on, and choosing English, Swedish or Off only changes which slot is
+// visible. Any other track still goes through the primary slot, with an exact seek. Mirrors
+// selectSubtitle in the Windows player.
+@property NSString *visibleSub;        // what the viewer sees; reported as subtitleTrack
+@property NSString *requestedSub;      // a choice that arrived before the slots were read
+@property NSString *primarySlot;       // sid, as last read or set
+@property NSString *secondarySlot;     // secondary-sid, as last read or set
+@property NSInteger subSlotReads;
+@property BOOL subSlotsKnown;
+@property BOOL subResync;              // re-reading the slots after a rejected change
+@property BOOL hotAssigned;            // the English and Swedish tracks have been placed
 @property NSString *originalLanguage;
 @property NSTimeInterval lastWindowStateSentAt;
 @property NSTimeInterval lastActivitySentAt;
@@ -246,6 +281,7 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 - (void)setPicture:(NSString *)property value:(NSInteger)value;
 - (void)pause:(id)sender;
 - (void)fullscreen:(id)sender;
+- (void)selectSubtitle:(NSString *)trackId;
 @end
 
 // Keep AppKit's slider tracking and keyboard accessibility with the Lua visual geometry.
@@ -969,7 +1005,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 }
 - (void)track:(NSButton *)s {
     NSArray *value = s.identifier ? [s.identifier componentsSeparatedByString:@":"] : @[];
-    if (value.count == 2) [self.player command:@[@"set",value[0],value[1]]];
+    if (value.count == 2 && [value[0] isEqualToString:@"sid"]) [self.player selectSubtitle:value[1]];
+    else if (value.count == 2) [self.player command:@[@"set",value[0],value[1]]];
     [self.popover close]; [self wake];
 }
 - (CinemaSlider *)subtitleSlider:(double)value min:(double)minimum max:(double)maximum label:(NSString *)label action:(SEL)action {
@@ -1158,6 +1195,133 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     NSString *posStr = [NSString stringWithFormat:@"%.3f", self.position];
     const char *seekArgs[] = { "seek", posStr.UTF8String, "absolute+exact", NULL };
     mpv_command_async(self.mpv, 0, seekArgs);
+}
+
+// The embedded English and Swedish tracks to keep ready (@"no" when there is none): the full
+// track, ahead of forced, commentary and hearing-impaired ones.
+- (NSArray<NSString *> *)hotSubtitles {
+    NSString *best[2] = { @"no", @"no" };
+    NSInteger bestScore[2] = { -1, -1 };
+    for (NSDictionary *t in self.trackList) {
+        if (![t[@"type"] isEqual:@"sub"] || [t[@"external"] boolValue]) continue;
+        NSString *language = SubtitleLanguage([t[@"lang"] isKindOfClass:NSString.class] ? t[@"lang"] : @"");
+        if (!language) continue;
+        NSInteger slot = [language isEqualToString:@"en"] ? 0 : 1;
+        NSInteger score = ([t[@"forced"] boolValue] ? 0 : 8) + ([t[@"commentary"] boolValue] ? 0 : 4) +
+            ([t[@"hearing-impaired"] boolValue] ? 0 : 2) + ([t[@"default"] boolValue] ? 1 : 0);
+        if (score > bestScore[slot]) { bestScore[slot] = score; best[slot] = [t[@"id"] description]; }
+    }
+    return @[best[0], best[1]];
+}
+
+- (BOOL)isExternalSub:(NSString *)trackId {
+    for (NSDictionary *t in self.trackList)
+        if ([t[@"type"] isEqual:@"sub"] && [[t[@"id"] description] isEqualToString:trackId]) return [t[@"external"] boolValue];
+    return NO;
+}
+
+- (void)setSubtitleSlot:(const char *)property track:(NSString *)trackId {
+    const char *value = trackId.UTF8String;
+    mpv_set_property_async(self.mpv, SubSlotCommand, property, MPV_FORMAT_STRING, &value);
+    if (!strcmp(property, "sid")) self.primarySlot = trackId;
+    else self.secondarySlot = trackId;
+}
+
+- (void)setSubtitleFlag:(const char *)property on:(BOOL)on {
+    int flag = on ? 1 : 0;
+    mpv_set_property_async(self.mpv, 0, property, MPV_FORMAT_FLAG, &flag);
+}
+
+- (void)publishSubtitle {
+    self.subtitleTrack = self.visibleSub;
+    [self sendStatusForce:YES];
+}
+
+// Puts the slots and their visibility in line with visibleSub. When a slot takes an embedded track
+// that was in neither slot, mpv would re-read the movie from 10 s back (on a resumed movie too, if
+// this happens at load); a seek to the current position replaces that with a read from the keyframe
+// before it plus the 4 s subtitle preroll, and the current line still shows.
+- (void)syncSubtitles {
+    if (!self.mpv || self.stopping || !self.subSlotsKnown) return;
+    NSArray<NSString *> *hot = [self hotSubtitles];
+    NSString *english = hot[0], *swedish = hot[1];
+    BOOL initial = !self.hotAssigned;
+    NSString *visible = self.visibleSub ?: @"no";
+    NSString *wantPrimary;
+    if (![visible isEqualToString:@"no"] && ![visible isEqualToString:swedish]) wantPrimary = visible;
+    // Off or Swedish keep whatever the primary slot holds: replacing it would re-read the movie.
+    else if (initial || [self.primarySlot isEqualToString:swedish]) wantPrimary = english;
+    else wantPrimary = self.primarySlot;
+    NSString *wantSecondary = ![swedish isEqualToString:wantPrimary] ? swedish : @"no";
+    BOOL refresh = [self newlySelectedSubtitle:wantPrimary] || [self newlySelectedSubtitle:wantSecondary];
+    // A track can be in only one slot, so free it before moving it to the other.
+    if (![wantPrimary isEqualToString:@"no"] && [self.secondarySlot isEqualToString:wantPrimary])
+        [self setSubtitleSlot:"secondary-sid" track:@"no"];
+    if (![self.primarySlot isEqualToString:wantPrimary]) [self setSubtitleSlot:"sid" track:wantPrimary];
+    if (![self.secondarySlot isEqualToString:wantSecondary]) [self setSubtitleSlot:"secondary-sid" track:wantSecondary];
+    [self setSubtitleFlag:"sub-visibility" on:![visible isEqualToString:@"no"] && [visible isEqualToString:self.primarySlot]];
+    [self setSubtitleFlag:"secondary-sub-visibility" on:![visible isEqualToString:@"no"] && [visible isEqualToString:self.secondarySlot]];
+    if (self.trackList.count) self.hotAssigned = YES;
+    [self publishSubtitle];
+    if (refresh) {
+        const char *seekArgs[] = { "seek", "0", "relative+exact", NULL };
+        mpv_command_async(self.mpv, 0, seekArgs);
+    }
+}
+
+- (BOOL)newlySelectedSubtitle:(NSString *)trackId {
+    return ![trackId isEqualToString:@"no"] && ![trackId isEqualToString:self.primarySlot] &&
+        ![trackId isEqualToString:self.secondarySlot] && ![self isExternalSub:trackId];
+}
+
+// The one way subtitles change: the HUD menu and Lumex's setSubtitleTrack.
+// "auto" keeps what mpv picked when the file loaded.
+- (void)selectSubtitle:(NSString *)trackId {
+    if (!self.mpv || self.stopping || !trackId.length) return;
+    if (!self.subSlotsKnown) {
+        self.requestedSub = trackId;
+        return;
+    }
+    if ([trackId isEqualToString:self.visibleSub]) return;
+    if (![trackId isEqualToString:@"auto"]) self.visibleSub = trackId;
+    [self syncSubtitles];
+}
+
+- (void)readSubtitleSlots {
+    self.subSlotsKnown = NO;
+    self.subSlotReads = 3;
+    mpv_get_property_async(self.mpv, SubPrimaryReply, "sid", MPV_FORMAT_STRING);
+    mpv_get_property_async(self.mpv, SubSecondaryReply, "secondary-sid", MPV_FORMAT_STRING);
+    mpv_get_property_async(self.mpv, SubTracksReply, "track-list", MPV_FORMAT_NODE);
+}
+
+- (void)onSubtitleSlotRead:(mpv_event *)event {
+    mpv_event_property *property = event->data;
+    if (event->reply_userdata == SubTracksReply && event->error >= 0 && property && property->format == MPV_FORMAT_NODE && property->data) {
+        self.trackList = [self parseTrackListNode:(const mpv_node *)property->data];
+        [self sendStatusForce:YES];
+    }
+    NSString *value = @"no";
+    if (event->error >= 0 && property && property->format == MPV_FORMAT_STRING && property->data && *(char **)property->data &&
+        **(char **)property->data)
+        value = [NSString stringWithUTF8String:*(char **)property->data];
+    if (event->reply_userdata == SubPrimaryReply) self.primarySlot = value;
+    else if (event->reply_userdata == SubSecondaryReply) self.secondarySlot = value;
+    if (self.subSlotReads <= 0 || --self.subSlotReads > 0) return;
+    self.subSlotsKnown = YES;
+    if (self.subResync) {
+        // A slot change was rejected: show what the primary slot holds rather than retry.
+        self.subResync = NO;
+        self.visibleSub = self.primarySlot;
+        [self setSubtitleFlag:"sub-visibility" on:![self.visibleSub isEqualToString:@"no"]];
+        [self setSubtitleFlag:"secondary-sub-visibility" on:NO];
+        [self publishSubtitle];
+        return;
+    }
+    // mpv's own pick at load, unless Lumex or the viewer chose before the slots were read.
+    self.visibleSub = self.requestedSub.length && ![self.requestedSub isEqualToString:@"auto"] ? self.requestedSub : self.primarySlot;
+    self.requestedSub = nil;
+    [self syncSubtitles];
 }
 
 - (void)sendJsonObject:(NSDictionary *)payload {
@@ -1598,6 +1762,13 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.originalLanguage = audioLanguage;
         setStringPropertyAsync(self.mpv, "options/alang", audioLanguage.UTF8String);
         setStringPropertyAsync(self.mpv, "options/aid", "auto");
+        // The subtitle slots are options that would carry into the next movie. Free the secondary
+        // slot first: with it still holding a track, sid=auto may pick that track and fail.
+        setStringPropertyAsync(self.mpv, "options/secondary-sid", "no");
+        setStringPropertyAsync(self.mpv, "options/sid", "auto");
+        int subVisible = 1, secondaryVisible = 0;
+        mpv_set_property_async(self.mpv, 0, "options/sub-visibility", MPV_FORMAT_FLAG, &subVisible);
+        mpv_set_property_async(self.mpv, 0, "options/secondary-sub-visibility", MPV_FORMAT_FLAG, &secondaryVisible);
         // Pause before loading so no audio/video can escape the startup gate.
         int flag = 1;
         mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
@@ -1684,13 +1855,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             [self sendRpcError:requestId code:-32602 message:@"Invalid subtitle trackId"];
             return;
         }
-        if (![val isEqualToString:@"no"]) {
-            int vis = 1;
-            mpv_set_property_async(self.mpv, 0, "sub-visibility", MPV_FORMAT_FLAG, &vis);
-        }
-        int res = setStringPropertyAsync(self.mpv, "sid", val.UTF8String);
-        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
-        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        [self selectSubtitle:val];
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
 
@@ -2160,6 +2326,10 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         check(mpv_set_option_string(self.mpv, "sub-fonts-dir", fonts.UTF8String), "bundled subtitle fonts");
     }
     disableScriptOption(self.mpv, "osc", "disable native OSC");
+    // Swedish is shown from the secondary subtitle slot; draw it like the primary one
+    // (mpv puts it at the top and strips its styling by default).
+    check(mpv_set_option_string(self.mpv, "secondary-sub-pos", "100"), "secondary subtitle position");
+    check(mpv_set_option_string(self.mpv, "secondary-sub-ass-override", "scale"), "secondary subtitle style");
     check(mpv_set_option_string(self.mpv, "osd-bar", "no"), "disable native bars");
     check(mpv_set_option_string(self.mpv, "video-osd", "yes"), "enable video OSD");
     check(mpv_set_option_string(self.mpv, "input-default-bindings", "yes"), "keyboard bindings");
@@ -2195,7 +2365,6 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         check(mpv_observe_property(self.mpv, 6, "duration", MPV_FORMAT_DOUBLE), "observe duration");
         check(mpv_observe_property(self.mpv, 7, "aid", MPV_FORMAT_STRING), "observe audio track");
         check(mpv_observe_property(self.mpv, 9, "volume", MPV_FORMAT_DOUBLE), "observe volume");
-        check(mpv_observe_property(self.mpv, 8, "sid", MPV_FORMAT_STRING), "observe subtitle track");
         check(mpv_observe_property(self.mpv, 10, "mute", MPV_FORMAT_FLAG), "observe mute");
         check(mpv_observe_property(self.mpv, 11, "seekable", MPV_FORMAT_FLAG), "observe seekable");
         check(mpv_observe_property(self.mpv, 12, "media-title", MPV_FORMAT_STRING), "observe media title");
@@ -2331,6 +2500,12 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &startupPause);
             self.startupLoadedAt = 0;
             self.startupTransition = YES;
+            self.subSlotsKnown = NO;
+            self.subSlotReads = 0;
+            self.subResync = NO;
+            self.hotAssigned = NO;
+            self.requestedSub = nil;
+            self.visibleSub = @"no";
             [self sendNotification:@"event" params:@{ @"type": @"start-file" }];
             [self sendStatusForce:YES];
         }
@@ -2345,6 +2520,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                 int pauseFlag = 1;
                 mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &pauseFlag);
             }
+            [self readSubtitleSlots];
             [self sendNotification:@"event" params:@{ @"type": @"file-loaded" }];
             [self sendStatusForce:YES];
             [self sendWindowStateForce:YES];
@@ -2361,6 +2537,16 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             }
         }
         if (event->event_id == MPV_EVENT_SHUTDOWN) { [self finish]; return; }
+        if (self.hosted && event->event_id == MPV_EVENT_GET_PROPERTY_REPLY &&
+            (event->reply_userdata == SubPrimaryReply || event->reply_userdata == SubSecondaryReply ||
+             event->reply_userdata == SubTracksReply)) {
+            [self onSubtitleSlotRead:event];
+        }
+        if (self.hosted && event->event_id == MPV_EVENT_SET_PROPERTY_REPLY && event->reply_userdata == SubSlotCommand &&
+            event->error < 0 && self.subSlotsKnown && self.subSlotReads == 0) {
+            self.subResync = YES;
+            [self readSubtitleSlots];
+        }
         if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
             mpv_event_property *property = event->data;
             if (event->reply_userdata == 1 && property->format == MPV_FORMAT_DOUBLE) {
@@ -2432,10 +2618,6 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                 self.volume = *(double *)property->data;
                 [self sendStatusForce:YES];
             }
-            if (event->reply_userdata == 8 && property->format == MPV_FORMAT_STRING && *(char **)property->data) {
-                self.subtitleTrack = [NSString stringWithUTF8String:*(char **)property->data];
-                [self sendStatusForce:YES];
-            }
             if (event->reply_userdata == 10 && property->format == MPV_FORMAT_FLAG) {
                 self.muted = (*(int *)property->data) != 0;
                 [self sendStatusForce:YES];
@@ -2450,10 +2632,14 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             }
             if (event->reply_userdata == 13 && property->format == MPV_FORMAT_DOUBLE) {
                 self.subScale = *(double *)property->data;
+                // Swedish is drawn from the secondary slot, which has its own size.
+                double secondaryScale = self.subScale;
+                mpv_set_property_async(self.mpv, 0, "secondary-sub-scale", MPV_FORMAT_DOUBLE, &secondaryScale);
                 [self sendStatusForce:NO];
             }
             if (event->reply_userdata == 14 && property->format == MPV_FORMAT_NODE) {
                 self.trackList = [self parseTrackListNode:(const mpv_node *)property->data];
+                if (self.subSlotsKnown) [self syncSubtitles];
                 [self sendStatusForce:YES];
             }
             if (event->reply_userdata == 15 && property->format == MPV_FORMAT_FLAG) {
@@ -2498,6 +2684,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         if (event->event_id == MPV_EVENT_END_FILE) {
             mpv_event_end_file *end = (mpv_event_end_file *)event->data;
             self.startupTransition = NO;
+            self.subSlotsKnown = NO;
+            self.subSlotReads = 0;
             self.startupLoadedAt = 0;
             if (self.hosted) {
                 NSString *reason = @"unknown";

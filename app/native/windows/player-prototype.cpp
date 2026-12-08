@@ -78,6 +78,13 @@ private:
     }
 };
 constexpr uint64_t seekCommand = 1;
+// Subtitle slots: reads of sid and secondary-sid after a file loads, and the commands that set them.
+constexpr uint64_t subPrimaryReply = 50;
+constexpr uint64_t subSecondaryReply = 51;
+constexpr uint64_t subSlotCommand = 52;
+// The track list is read with the slots: observers only report changes, so replaying the same
+// movie may never deliver it.
+constexpr uint64_t subTracksReply = 53;
 constexpr UINT_PTR inspectorTimer = 1;
 constexpr UINT_PTR controlsTimer = 2;
 constexpr ULONGLONG controlsIdleMs = 1500;
@@ -241,7 +248,24 @@ struct Player {
     std::vector<TrackItem> audioTracks;
     std::vector<TrackItem> subTracks;
     std::string currentAid = "no";
-    std::string currentSid = "no";
+    // Subtitle chooser. Selecting an embedded subtitle track makes mpv's demuxer drop its whole
+    // read-ahead and re-read the movie from 10 s back, a stall of seconds on Drive. So the English
+    // track stays selected in the primary slot (sid) and the Swedish one in the secondary slot
+    // (secondary-sid) from load on, and choosing English, Swedish or Off only changes which slot
+    // is visible. Any other track still goes through the primary slot, with an exact seek.
+    struct SubChoice {
+        std::string id, language;
+        bool external = false, forced = false, commentary = false, hearingImpaired = false, isDefault = false;
+    };
+    std::vector<SubChoice> subChoices;
+    std::string visibleSub = "no";              // what the viewer sees; published as user-data/lumex-sub
+    std::string requestedSub;                   // a choice that arrived before the slots were read
+    std::string primarySlot = "no";             // sid, as last read or set
+    std::string secondarySlot = "no";           // secondary-sid, as last read or set
+    int subSlotReads = 0;
+    bool subSlotsKnown = false;
+    bool subResync = false;                     // re-reading the slots after a rejected change
+    bool hotAssigned = false;                   // the English and Swedish tracks have been placed
     double volume = 100.0;
     bool muted = false;
     double subScale = 1.0;
@@ -821,6 +845,7 @@ struct Player {
     void parseTrackList(const mpv_node& node) {
         audioTracks.clear();
         subTracks.clear();
+        subChoices.clear();
         audioTracks.push_back({"no", "audio", L"Off", L"Off", false, ""});
         subTracks.push_back({"no", "sub", L"Off", L"Off", false, ""});
         std::vector<TrackItem> defaultSubs, otherSubs;
@@ -829,7 +854,7 @@ struct Player {
                 const auto& item = node.u.list->values[i];
                 if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list) continue;
                 std::string type, id, lang, codec, profile, channels, titleStr;
-                bool isDef = false, forced = false, sdh = false, visImp = false, commentary = false;
+                bool isDef = false, forced = false, sdh = false, visImp = false, commentary = false, external = false;
                 for (int k = 0; k < item.u.list->num; ++k) {
                     const char* key = item.u.list->keys[k];
                     const auto& val = item.u.list->values[k];
@@ -846,9 +871,11 @@ struct Player {
                     else if (std::strcmp(key, "hearing-impaired") == 0 && val.format == MPV_FORMAT_FLAG) sdh = val.u.flag != 0;
                     else if (std::strcmp(key, "visual-impaired") == 0 && val.format == MPV_FORMAT_FLAG) visImp = val.u.flag != 0;
                     else if (std::strcmp(key, "commentary") == 0 && val.format == MPV_FORMAT_FLAG) commentary = val.u.flag != 0;
+                    else if (std::strcmp(key, "external") == 0 && val.format == MPV_FORMAT_FLAG) external = val.u.flag != 0;
                 }
                 if (id.empty() || (type != "audio" && type != "sub")) continue;
                 const bool isSub = type == "sub";
+                if (isSub) subChoices.push_back({id, subtitleLanguage(lang), external, forced, commentary, sdh, isDef});
                 TrackItem t{id, type,
                     buildTrackLabel(id, isSub, lang, codec, profile, channels, forced, sdh, visImp, commentary),
                     wideString(titleStr.c_str()), isDef, lang};
@@ -859,7 +886,139 @@ struct Player {
         }
         for (auto& t : defaultSubs) subTracks.push_back(std::move(t));
         for (auto& t : otherSubs) subTracks.push_back(std::move(t));
-        hud.setTracks(audioTracks, subTracks, currentAid, currentSid);
+        hud.setTracks(audioTracks, subTracks, currentAid, visibleSub);
+        if (loaded && subSlotsKnown) syncSubtitles();
+    }
+
+    // "en" or "sv" for the two languages kept ready, from mpv's track language ("eng", "sv-SE", ...).
+    static std::string subtitleLanguage(const std::string& lang) {
+        std::string code;
+        for (const char c : lang) {
+            if (c >= 'A' && c <= 'Z') code += static_cast<char>(c - 'A' + 'a');
+            else if (c >= 'a' && c <= 'z') code += c;
+            else break;
+        }
+        if (code == "en" || code == "eng") return "en";
+        if (code == "sv" || code == "swe") return "sv";
+        return {};
+    }
+
+    // The embedded English and Swedish tracks to keep ready ("no" when there is none): the full
+    // track, ahead of forced, commentary and hearing-impaired ones.
+    std::pair<std::string, std::string> hotSubtitles() const {
+        std::string best[2] = {"no", "no"};
+        int bestScore[2] = {-1, -1};
+        for (const auto& track : subChoices) {
+            if (track.external || track.language.empty()) continue;
+            const int slot = track.language == "en" ? 0 : 1;
+            const int score = (track.forced ? 0 : 8) + (track.commentary ? 0 : 4) + (track.hearingImpaired ? 0 : 2) + (track.isDefault ? 1 : 0);
+            if (score > bestScore[slot]) { bestScore[slot] = score; best[slot] = track.id; }
+        }
+        return {best[0], best[1]};
+    }
+
+    bool isExternalSub(const std::string& id) const {
+        for (const auto& track : subChoices) if (track.id == id) return track.external;
+        return false;
+    }
+
+    void setSubtitleSlot(const char* property, const std::string& id, std::string& slot) {
+        const char* args[] = {"set", property, id.c_str(), nullptr};
+        mpv.command(handle, subSlotCommand, args);
+        slot = id;
+    }
+
+    void setSubtitleFlag(const char* property, bool on) {
+        const char* args[] = {"set", property, on ? "yes" : "no", nullptr};
+        mpv.command(handle, 0, args);
+    }
+
+    void publishSubtitle() {
+        const char* args[] = {"set", "user-data/lumex-sub", visibleSub.c_str(), nullptr};
+        mpv.command(handle, 0, args);
+        hud.setTracks(audioTracks, subTracks, currentAid, visibleSub);
+    }
+
+    // Puts the slots and their visibility in line with visibleSub. When a slot takes an embedded track
+    // that was in neither slot, mpv would re-read the movie from 10 s back (on a resumed movie too,
+    // if this happens at load); a seek to the current position replaces that with a read from the
+    // keyframe before it plus the 4 s subtitle preroll, and the current line still shows.
+    void syncSubtitles() {
+        if (!handle || !subSlotsKnown) return;
+        const auto [english, swedish] = hotSubtitles();
+        const bool initial = !hotAssigned;
+        std::string wantPrimary;
+        if (visibleSub != "no" && visibleSub != swedish) wantPrimary = visibleSub;
+        // Off or Swedish keep whatever the primary slot holds: replacing it would re-read the movie.
+        else if (initial || primarySlot == swedish) wantPrimary = english;
+        else wantPrimary = primarySlot;
+        const std::string wantSecondary = swedish != wantPrimary ? swedish : "no";
+        const auto newlySelected = [&](const std::string& id) {
+            return id != "no" && id != primarySlot && id != secondarySlot && !isExternalSub(id);
+        };
+        const bool refresh = newlySelected(wantPrimary) || newlySelected(wantSecondary);
+        // A track can be in only one slot, so free it before moving it to the other.
+        if (wantPrimary != "no" && secondarySlot == wantPrimary) setSubtitleSlot("secondary-sid", "no", secondarySlot);
+        if (primarySlot != wantPrimary) setSubtitleSlot("sid", wantPrimary, primarySlot);
+        if (secondarySlot != wantSecondary) setSubtitleSlot("secondary-sid", wantSecondary, secondarySlot);
+        setSubtitleFlag("sub-visibility", visibleSub != "no" && visibleSub == primarySlot);
+        setSubtitleFlag("secondary-sub-visibility", visibleSub != "no" && visibleSub == secondarySlot);
+        if (!subChoices.empty()) hotAssigned = true;
+        publishSubtitle();
+        if (refresh && loaded) {
+            const char* seekArgs[] = {"seek", "0", "relative+exact", nullptr};
+            seekPending = mpv.command(handle, seekCommand, seekArgs) >= 0;
+        }
+    }
+
+    // The one way subtitles change: the HUD menu and Lumex ("script-message lumex-select-sub <id>").
+    // "auto" keeps what mpv picked when the file loaded.
+    void selectSubtitle(const std::string& id) {
+        if (!handle) return;
+        if (!subSlotsKnown) {
+            requestedSub = id;
+            return;
+        }
+        if (id != "auto") visibleSub = id;
+        syncSubtitles();
+    }
+
+    void readSubtitleSlots() {
+        subSlotsKnown = false;
+        subSlotReads = 3;
+        mpv.getAsync(handle, subPrimaryReply, "sid", MPV_FORMAT_STRING);
+        mpv.getAsync(handle, subSecondaryReply, "secondary-sid", MPV_FORMAT_STRING);
+        mpv.getAsync(handle, subTracksReply, "track-list", MPV_FORMAT_NODE);
+    }
+
+    void onSubtitleSlotRead(const mpv_event& event) {
+        const auto* property = static_cast<const mpv_event_property*>(event.data);
+        if (event.reply_userdata == subTracksReply) {
+            if (event.error >= 0 && property && property->format == MPV_FORMAT_NODE && property->data)
+                parseTrackList(*static_cast<const mpv_node*>(property->data));
+        }
+        std::string value = "no";
+        if (event.error >= 0 && property && property->format == MPV_FORMAT_STRING && property->data) {
+            const char* text = *static_cast<char* const*>(property->data);
+            if (text && *text) value = text;
+        }
+        if (event.reply_userdata == subPrimaryReply) primarySlot = value;
+        else if (event.reply_userdata == subSecondaryReply) secondarySlot = value;
+        if (subSlotReads <= 0 || --subSlotReads > 0 || !loaded) return;
+        subSlotsKnown = true;
+        if (subResync) {
+            // A slot change was rejected: show what the primary slot holds rather than retry.
+            subResync = false;
+            visibleSub = primarySlot;
+            setSubtitleFlag("sub-visibility", visibleSub != "no");
+            setSubtitleFlag("secondary-sub-visibility", false);
+            publishSubtitle();
+            return;
+        }
+        // mpv's own pick at load, unless Lumex or the viewer chose before the slots were read.
+        visibleSub = !requestedSub.empty() && requestedSub != "auto" ? requestedSub : primarySlot;
+        requestedSub.clear();
+        syncSubtitles();
     }
 
     void events() {
@@ -867,9 +1026,16 @@ struct Player {
             if (event->event_id == MPV_EVENT_START_FILE) {
                 if (!startupLoading) showLoadingScreen(true);
                 beginStartupHold();
+                subSlotsKnown = false;
+                subSlotReads = 0;
+                subResync = false;
+                hotAssigned = false;
+                requestedSub.clear();
+                visibleSub = "no";
             } else if (event->event_id == MPV_EVENT_FILE_LOADED) {
                 loaded = true;
                 fileLoadedAt = GetTickCount64();
+                readSubtitleSlots();
                 pointerActivity = false;
                 GetCursorPos(&lastPointer);
                 wakeControls();
@@ -877,6 +1043,10 @@ struct Player {
                 if (inspectorWanted || hud.activePopup() == PlayerHud::PopupKind::Info) sampleInspector();
             } else if (event->event_id == MPV_EVENT_CLIENT_MESSAGE) {
                 const auto* message = static_cast<const mpv_event_client_message*>(event->data);
+                if (message && message->num_args == 2 && std::strcmp(message->args[0], "lumex-select-sub") == 0) {
+                    selectSubtitle(message->args[1]);
+                    continue;
+                }
                 if (!message || message->num_args != 1) continue;
                 const char* action = message->args[0];
                 if (std::strcmp(action, "lumex-native-show") == 0) {
@@ -966,16 +1136,18 @@ struct Player {
                     break;
                 case 10:
                     currentAid = *static_cast<char* const*>(change->data);
-                    hud.setTracks(audioTracks, subTracks, currentAid, currentSid);
+                    hud.setTracks(audioTracks, subTracks, currentAid, visibleSub);
                     break;
-                case 11:
-                    currentSid = *static_cast<char* const*>(change->data);
-                    hud.setTracks(audioTracks, subTracks, currentAid, currentSid);
-                    break;
-                case 12:
+                case 12: {
                     subScale = *static_cast<const double*>(change->data);
                     hud.setSubtitleSettings(subScale, subBrightness);
+                    // Swedish is drawn from the secondary slot, which has its own size.
+                    char scale[32]{};
+                    std::snprintf(scale, sizeof(scale), "%.4f", subScale);
+                    const char* args[] = {"set", "secondary-sub-scale", scale, nullptr};
+                    mpv.command(handle, 0, args);
                     break;
+                }
                 case 13:
                     subBrightness = *static_cast<const double*>(change->data);
                     hud.setSubtitleSettings(subScale, subBrightness);
@@ -1031,9 +1203,20 @@ struct Player {
                 }
             } else if (event->event_id == MPV_EVENT_COMMAND_REPLY && event->reply_userdata == seekCommand && event->error < 0) {
                 seekPending = false;
+            } else if (event->event_id == MPV_EVENT_COMMAND_REPLY && event->reply_userdata == subSlotCommand && event->error < 0) {
+                if (loaded && subSlotReads == 0) {
+                    subResync = true;
+                    readSubtitleSlots();
+                }
+            } else if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY &&
+                (event->reply_userdata == subPrimaryReply || event->reply_userdata == subSecondaryReply ||
+                 event->reply_userdata == subTracksReply)) {
+                onSubtitleSlotRead(*event);
             } else if (event->event_id == MPV_EVENT_END_FILE) {
                 const auto* end = static_cast<const mpv_event_end_file*>(event->data);
                 loaded = false;
+                subSlotsKnown = false;
+                subSlotReads = 0;
                 // Not loaded any more, so this leaves the player paused; the next file holds again.
                 if (startupHold) endStartupHold("file ended");
                 resizeHold = false;
@@ -1452,9 +1635,9 @@ int wmain(int argc, wchar_t** argv) {
         }
     };
     player.hud.callbacks.onSelectSubtitle = [&](const std::string& id) {
-        if (!player.handle) return;
-        const char* args[] = {"set", "sid", id.c_str(), nullptr};
-        player.mpv.command(player.handle, 0, args);
+        // Re-picking the visible track changes nothing, so it must not seek either.
+        if (!player.handle || (player.subSlotsKnown && id == player.visibleSub)) return;
+        player.selectSubtitle(id);
     };
     player.hud.callbacks.onSubScale = [&](double s) {
         if (!player.handle) return;
@@ -1512,7 +1695,6 @@ int wmain(int argc, wchar_t** argv) {
     player.mpv.observe(player.handle, 8, "mute", MPV_FORMAT_FLAG);
     player.mpv.observe(player.handle, 9, "track-list", MPV_FORMAT_NODE);
     player.mpv.observe(player.handle, 10, "aid", MPV_FORMAT_STRING);
-    player.mpv.observe(player.handle, 11, "sid", MPV_FORMAT_STRING);
     player.mpv.observe(player.handle, 12, "sub-scale", MPV_FORMAT_DOUBLE);
     player.mpv.observe(player.handle, 13, "sub-hdr-peak", MPV_FORMAT_DOUBLE);
     player.mpv.observe(player.handle, 14, "video-target-params/gamma", MPV_FORMAT_STRING);

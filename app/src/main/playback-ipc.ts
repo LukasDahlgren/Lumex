@@ -76,7 +76,8 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
   const settingsObservers: ReadonlyArray<readonly [number, string]> = callbacks.settings
     ? [
         [9, "aid"],
-        [10, "sid"],
+        // The Windows player publishes the visible subtitle here; sid is only one of its two slots.
+        [10, "user-data/lumex-sub"],
         [11, "sub-scale"],
         [12, "track-list"],
         [16, "user-data/lumex-sub-brightness"],
@@ -127,7 +128,7 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
       if (event.name === "aid" && (typeof event.data === "string" || typeof event.data === "number" || typeof event.data === "boolean")) {
         patch.audioTrack = event.data === false ? "no" : String(event.data);
       }
-      if (event.name === "sid" && (typeof event.data === "string" || typeof event.data === "number" || typeof event.data === "boolean")) {
+      if (event.name === "user-data/lumex-sub" && (typeof event.data === "string" || typeof event.data === "number" || typeof event.data === "boolean")) {
         patch.subtitleTrack = event.data === false ? "no" : String(event.data);
       }
       if (event.name === "sub-scale" && typeof event.data === "number" && Number.isFinite(event.data)) {

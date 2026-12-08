@@ -488,9 +488,13 @@ function trackPlayback(
     if (player.proc instanceof NativePlayerSession) {
       const value = id === "auto" || id === "no" ? id : Number(id);
       await (type === "audio" ? player.proc.setAudioTrack(value) : player.proc.setSubtitleTrack(value));
+    } else if (type === "sub") {
+      // The Windows player chooses subtitles itself: it keeps the English and Swedish tracks selected
+      // in mpv's two subtitle slots and switches by visibility (see selectSubtitle in the player).
+      await sendPlayerCommand(player, ["script-message", "lumex-select-sub", id], { timeoutMs: RESTORE_TIMEOUT_MS });
     } else {
-      await sendPlayerCommand(player, ["set_property", type === "audio" ? "aid" : "sid", id], { timeoutMs: RESTORE_TIMEOUT_MS });
-      if (type === "audio" && id !== "no" && id !== "auto") {
+      await sendPlayerCommand(player, ["set_property", "aid", id], { timeoutMs: RESTORE_TIMEOUT_MS });
+      if (id !== "no" && id !== "auto") {
         // Work around mpv#18869 / mpv#18365: force a demuxer seek after switching audio tracks
         // so DV Profile 7 / TrueHD MKVs do not go silent until the read-ahead drains.
         const pos = player.playback?.positionSec;
@@ -735,11 +739,14 @@ function buildPlayerLaunch({ title, start, hidden, audioLanguage = "en" }: Playe
     "--cache=yes", "--cache-on-disk=no", "--cache-secs=50", "--demuxer-readahead-secs=50",
     // mpv limits rewind by bytes. 192 MiB holds about 30 seconds at 54 Mbps.
     "--demuxer-max-bytes=512MiB", "--demuxer-max-back-bytes=192MiB", "--demuxer-donate-buffer=no",
-    // After running dry, refill 3 s before resuming instead of stuttering through each new packet.
-    // The player's startup hold waits for the same amount before the first frame plays.
-    "--cache-pause-initial=yes", "--cache-pause-wait=3",
+    // No --cache-pause-initial or longer --cache-pause-wait: a subtitle switch makes mpv re-read
+    // from Drive, and these make it wait for more of that before resuming. The native player's
+    // startup hold does its own 3 s buffering before the first frame.
   ];
-  const args = [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, ...debugArgs, "--idle=yes", ...titleArgs, ...hiddenArgs, ...(start > 0 ? [`--start=${start}`] : []), "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4"];
+  // The player shows Swedish from mpv's secondary subtitle slot; draw it like the primary one
+  // (mpv puts it at the top and strips its styling by default).
+  const subtitleArgs = ["--secondary-sub-pos=100", "--secondary-sub-ass-override=scale"];
+  const args = [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", "--sub-font=Inter", `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, ...subtitleArgs, ...debugArgs, "--idle=yes", ...titleArgs, ...hiddenArgs, ...(start > 0 ? [`--start=${start}`] : []), "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4"];
   return { args, assetDir: path.join(assetRoot, "assets") };
 }
 
@@ -921,6 +928,12 @@ async function launchPlayerInternal(
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
         await sendPlayerCommand(current, ["set_property", "options/alang", audioLanguage]);
         await sendPlayerCommand(current, ["set_property", "options/aid", "auto"]);
+        // The player's subtitle slots are options that would carry into the next movie. Free the
+        // secondary slot first: with it still holding a track, sid=auto may pick that track and fail.
+        await sendPlayerCommand(current, ["set_property", "options/secondary-sid", "no"]);
+        await sendPlayerCommand(current, ["set_property", "options/sid", "auto"]);
+        await sendPlayerCommand(current, ["set_property", "options/sub-visibility", true]);
+        await sendPlayerCommand(current, ["set_property", "options/secondary-sub-visibility", false]);
         // Clear the previous movie's pause before loading: the player then holds the new one
         // paused itself until it can play smoothly, and unpausing after loadfile would end that early.
         await sendPlayerCommand(current, ["set_property", "pause", false]);

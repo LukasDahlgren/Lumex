@@ -5943,6 +5943,7 @@ async function initAppInfo() {
     const info = await lumex.getAppInfo();
     if (!info) return;
     appInfo = info;
+    $("movieFinder").hidden = !info.hasTmdbKey;
     document.body.classList.toggle("platform-darwin", info.platform === "darwin");
     document.body.classList.toggle("platform-win32", info.platform === "win32");
     const verBtn = $("versionBtn");
@@ -5994,6 +5995,12 @@ function extractDroppedFilePaths(fileList) {
   }
   return resolved;
 }
+
+// Posters and other in-page images/links are not draggable. Chromium's default
+// image drag carries "Files", which would otherwise open the local-file drop overlay.
+window.addEventListener("dragstart", (e) => {
+  e.preventDefault();
+});
 
 window.addEventListener("dragenter", (e) => {
   if (!hasFileDrag(e)) return;
@@ -6456,6 +6463,105 @@ editFields.forEach((id) => {
       saveEditModal();
     }
   });
+});
+
+/* Add Movie → Find a movie: search TMDB, then open the user's index search page in the browser.
+   The user grabs the download link there and pastes it into Movie URL; nothing is scraped. */
+const indexSearchUrlKey = "lumex.indexSearchUrl";
+let movieFinderResults = [];
+let movieFinderSeq = 0;
+
+function getIndexSearchTemplate() {
+  try { return localStorage.getItem(indexSearchUrlKey) || ""; } catch { return ""; }
+}
+
+function isValidIndexTemplate(template) {
+  try {
+    const parsed = new URL(template.replace(/\{(query|title|year|imdb|tmdb)\}/g, "x"));
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+async function searchMovieFinder() {
+  const query = $("movieFinderInput").value.trim();
+  const grid = $("movieFinderGrid");
+  if (!query) {
+    $("movieFinderInput").focus();
+    return;
+  }
+  const seq = ++movieFinderSeq;
+  grid.hidden = false;
+  grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">Searching TMDB…</div>`;
+  $("movieFinderBtn").disabled = true;
+  try {
+    const data = await lumex.searchTmdbMovies(query);
+    if (seq !== movieFinderSeq) return;
+    if (data?.error) throw new Error(data.error);
+    movieFinderResults = data?.results || [];
+    if (!movieFinderResults.length) {
+      grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">No movies found for "${escapeHtml(query)}".</div>`;
+      return;
+    }
+    grid.innerHTML = movieFinderResults.map((item, index) => {
+      const poster = safeImageUrl(item.posterUrl || "");
+      const label = [item.title, item.year].filter(Boolean).join(" · ");
+      const art = poster
+        ? `<img src="${escapeHtml(poster)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
+        : `<span class="movie-finder-noart" aria-hidden="true"></span>`;
+      return `
+        <button class="poster-choice" type="button" data-finder-index="${index}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">
+          ${art}
+          <div class="poster-choice-meta">${escapeHtml(item.year || "")} ${escapeHtml(item.title || "")}</div>
+        </button>`;
+    }).join("");
+  } catch (err) {
+    if (seq !== movieFinderSeq) return;
+    grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">${escapeHtml(err.message || "TMDB search failed")}</div>`;
+  } finally {
+    if (seq === movieFinderSeq) $("movieFinderBtn").disabled = false;
+  }
+}
+
+async function openMovieOnIndex(item) {
+  const template = getIndexSearchTemplate();
+  if (!template) {
+    showToast("Add your index search URL in Settings → Movie search", "err");
+    return;
+  }
+  if (!isValidIndexTemplate(template)) {
+    showToast("The index search URL in Settings isn't a valid http(s) address", "err");
+    return;
+  }
+  const imdb = template.includes("{imdb}") ? await lumex.getTmdbImdbId(item.id).catch(() => "") : "";
+  const values = {
+    query: [item.title, item.year].filter(Boolean).join(" "),
+    title: item.title || "",
+    year: item.year || "",
+    imdb,
+    tmdb: String(item.id || ""),
+  };
+  const url = template.replace(/\{(query|title|year|imdb|tmdb)\}/g, (_, key) => encodeURIComponent(values[key]));
+  // The main window's open handler sends http(s) URLs to the default browser.
+  window.open(url, "_blank", "noopener");
+  $("urlInput").focus();
+}
+
+$("movieFinderBtn").addEventListener("click", () => void searchMovieFinder());
+$("movieFinderInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    void searchMovieFinder();
+  }
+});
+$("movieFinderGrid").addEventListener("click", (e) => {
+  const choice = e.target.closest(".poster-choice[data-finder-index]");
+  const item = choice && movieFinderResults[Number(choice.dataset.finderIndex)];
+  if (!item) return;
+  $("movieFinderGrid").querySelectorAll(".poster-choice.active").forEach((el) => el.classList.remove("active"));
+  choice.classList.add("active");
+  void openMovieOnIndex(item);
 });
 
 $("startCopyBtn").addEventListener("click", async () => {
@@ -7597,11 +7703,14 @@ if (settingsDialog) {
     $("deepCleanIdleOnlyCheck").checked = deepCleanIdleOnly;
     try { highQualityVideo = (await lumex.getVideoQuality())?.high !== false; } catch { /* Keep the last known value. */ }
     $("highQualityVideoCheck").checked = highQualityVideo;
+    $("indexSearchUrlInput").value = getIndexSearchTemplate();
+    $("indexSearchUrlInput").setCustomValidity("");
     settingsDialog.showModal();
     dlnaNameInput.select();
   });
   $("settingsCancelBtn").addEventListener("click", () => settingsDialog.close());
   dlnaNameInput.addEventListener("input", () => dlnaNameInput.setCustomValidity(""));
+  $("indexSearchUrlInput").addEventListener("input", () => $("indexSearchUrlInput").setCustomValidity(""));
   if (dlnaMaxBitrateSlider) {
     dlnaMaxBitrateSlider.addEventListener("input", () => {
       renderDlnaMaxBitrateReadout(dlnaBitrateSliderToMbps(dlnaMaxBitrateSlider.value));
@@ -7684,6 +7793,12 @@ if (settingsDialog) {
       }
       startAtSeconds = parsedStart;
     }
+    const indexSearchUrl = $("indexSearchUrlInput").value.trim();
+    if (indexSearchUrl && !isValidIndexTemplate(indexSearchUrl)) {
+      $("indexSearchUrlInput").setCustomValidity("Enter an http(s) address, e.g. https://example.com/search?q={query}");
+      $("indexSearchUrlInput").reportValidity();
+      return;
+    }
     const patch = {
       name,
       requireApproval: dlnaRequireApprovalCheck ? dlnaRequireApprovalCheck.checked : true,
@@ -7717,6 +7832,10 @@ if (settingsDialog) {
       }
       localStorage.setItem(dlnaNameKey, name);
       dlnaName = name;
+      try {
+        if (indexSearchUrl) localStorage.setItem(indexSearchUrlKey, indexSearchUrl);
+        else localStorage.removeItem(indexSearchUrlKey);
+      } catch { /* Storage can be unavailable; the search still works without an index. */ }
       settingsDialog.close();
       showToast("Settings saved", "ok");
     } catch (err) {

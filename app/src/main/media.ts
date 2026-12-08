@@ -27,6 +27,7 @@ import {
   MovieDescription,
   PosterCacheEntry,
   PosterSearchResult,
+  TmdbMovieResult,
 } from "../shared/types";
 import { TMDB_API_KEY, encodeRemotePath, getResolvedBins, isDevPlayback } from "./config";
 import { lookupCloudDescription, lookupCloudMeta, saveCloudDescription } from "./cloud-sync";
@@ -767,6 +768,38 @@ async function searchItunesPosters(
 
   results.sort((a, b) => b.score - a.score);
   return results.slice(0, limit);
+}
+
+/** Plain TMDB movie search for the Add Movie dialog, in TMDB's relevance order. A trailing year narrows it. */
+export async function searchTmdbMovies(query: string, limit = 12): Promise<TmdbMovieResult[]> {
+  if (!TMDB_API_KEY) return [];
+  const match = query.trim().match(/^(.*?)[\s(]+((?:19|20)\d{2})\)?$/);
+  const title = (match?.[1] || query).trim();
+  if (!title) return [];
+  let records = match
+    ? tmdbRecords((await getTmdbJson("search/movie", { query: title, year: match[2], include_adult: "false" })).results)
+    : [];
+  // "Blade Runner 2049": a trailing number can be part of the title, so fall back to the whole query.
+  if (!records.length) {
+    records = tmdbRecords((await getTmdbJson("search/movie", { query: query.trim(), include_adult: "false" })).results);
+  }
+  return records.slice(0, limit).map((item) => {
+    const release = typeof item.release_date === "string" ? item.release_date : "";
+    return {
+      id: tmdbNumber(item.id),
+      title: String(item.title ?? item.original_title ?? "").trim(),
+      originalTitle: typeof item.original_title === "string" ? item.original_title.trim() : "",
+      year: /^\d{4}/.test(release) ? release.slice(0, 4) : "",
+      posterUrl: tmdbImagePath(item.poster_path) ? `https://image.tmdb.org/t/p/w185${item.poster_path}` : "",
+    };
+  }).filter((item) => item.id > 0 && item.title);
+}
+
+/** The IMDb id (tt…) for a TMDB movie id, or "" when TMDB has none. */
+export async function getTmdbImdbId(tmdbId: number): Promise<string> {
+  if (!TMDB_API_KEY || !Number.isSafeInteger(tmdbId) || tmdbId <= 0) return "";
+  const data = await getTmdbJson(`movie/${tmdbId}/external_ids`, {});
+  return typeof data.imdb_id === "string" && /^tt\d{5,10}$/.test(data.imdb_id) ? data.imdb_id : "";
 }
 
 export async function searchPosters(

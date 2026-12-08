@@ -74,6 +74,8 @@ const api: LumexBridge = {
   getPosters: () => ipcRenderer.invoke("lumex:getPosters"),
   searchPosters: (query: string, year?: string) =>
     ipcRenderer.invoke("lumex:searchPosters", query, year),
+  searchTmdbMovies: (query: string) => ipcRenderer.invoke("lumex:searchTmdbMovies", query),
+  getTmdbImdbId: (tmdbId: number) => ipcRenderer.invoke("lumex:getTmdbImdbId", tmdbId),
   getMovieDescription: (title, year, poster) => ipcRenderer.invoke("lumex:getMovieDescription", title, year, poster),
   getImdbRating: (titleId) => ipcRenderer.invoke("lumex:getImdbRating", titleId),
   getSpace: (refresh?: boolean) => ipcRenderer.invoke("lumex:getSpace", Boolean(refresh)),
