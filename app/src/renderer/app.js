@@ -3049,10 +3049,11 @@ function syncHomeFilterDropdown() {
 
 const POSTER_SIZE_MIN = 110;
 const POSTER_SIZE_MAX = 260;
+let posterSize = 152;
 function applyPosterSize(value, persist) {
   const size = Math.min(POSTER_SIZE_MAX, Math.max(POSTER_SIZE_MIN, Math.round(Number(value)) || 152));
   document.documentElement.style.setProperty("--poster-min", `${size}px`);
-  $("posterSizeSlider").value = String(size);
+  posterSize = size;
   if (persist) { try { localStorage.setItem("lumex.posterSize", String(size)); } catch {} }
 }
 
@@ -6252,12 +6253,11 @@ $("homeFilterChip").addEventListener("click", () => {
   $("homeFilterSelect").dispatchEvent(new Event("change", { bubbles: true }));
 });
 
-$("posterSizeSlider").addEventListener("input", () => applyPosterSize($("posterSizeSlider").value, true));
 $("movieList").addEventListener("wheel", (event) => {
   // Ctrl/Cmd + wheel over the grid resizes posters; preventDefault stops Chromium's page zoom.
   if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
   event.preventDefault();
-  applyPosterSize(Number($("posterSizeSlider").value) + (event.deltaY < 0 ? 12 : -12), true);
+  applyPosterSize(posterSize + (event.deltaY < 0 ? 12 : -12), true);
 }, { passive: false });
 
 $("homeFilterSelect").addEventListener("change", () => {
@@ -6766,7 +6766,6 @@ if (lumex && typeof lumex.onMenuAction === "function") {
 /* Boot */
 const dlnaBtn = $("dlnaBtn");
 const dlnaBtnLabel = $("dlnaBtnLabel");
-const dlnaStatusPill = $("dlnaStatusPill");
 const dlnaApprovalBanner = $("dlnaApprovalBanner");
 const dlnaPendingList = $("dlnaPendingList");
 const settingsDialog = $("settingsDialog");
@@ -7131,29 +7130,6 @@ function renderDlnaState(state = dlnaState) {
     dlnaBtn.title = parts.join(" · ");
   } else {
     dlnaBtn.title = "Share your cloud movies with TVs on your network";
-  }
-
-  if (dlnaStatusPill) {
-    if (dlnaStatus === "running") {
-      const pillParts = [];
-      if (state.mode === "single-movie") {
-        pillParts.push(`Single movie: ${state.singleMovieTitle || state.singleMoviePath || ""}`);
-      } else if (["cleaned-only", "deep-cleaned-only"].includes(state.mode)) {
-        pillParts.push(state.mode === "deep-cleaned-only" ? "Deep Cleaned only" : "Cleaned only");
-      } else if (state.lanIp && state.port) {
-        pillParts.push(`${state.lanIp}:${state.port}`);
-      }
-      if (pendingCount > 0) {
-        pillParts.push(`${pendingCount} pending`);
-      }
-      dlnaStatusPill.textContent = pillParts.join(" · ");
-      dlnaStatusPill.hidden = pillParts.length === 0;
-      dlnaStatusPill.classList.toggle("has-pending", pendingCount > 0);
-    } else {
-      dlnaStatusPill.textContent = "";
-      dlnaStatusPill.hidden = true;
-      dlnaStatusPill.classList.remove("has-pending");
-    }
   }
 
   renderDlnaPendingBanner(state);
@@ -7566,6 +7542,75 @@ if (dlnaShareDialog && dlnaShareForm) {
 }
 
 if (settingsDialog) {
+  // Sections are driven by markup: each nav tab's data-settings-tab matches a pane's
+  // data-settings-pane, so adding a section needs no JS changes.
+  const settingsTabs = Array.from(settingsDialog.querySelectorAll("[data-settings-tab]"));
+  const settingsPanes = Array.from(settingsDialog.querySelectorAll("[data-settings-pane]"));
+  let settingsActivePane = settingsTabs[0]?.dataset.settingsTab || "";
+  const showSettingsPane = (name, { focusTab = false, animate = true } = {}) => {
+    if (!settingsPanes.some((pane) => pane.dataset.settingsPane === name)) return;
+    for (const tab of settingsTabs) {
+      const selected = tab.dataset.settingsTab === name;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      if (selected && focusTab) tab.focus();
+      // At narrow widths the nav is a horizontal strip; keep the selected tab visible.
+      if (selected) tab.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+    for (const pane of settingsPanes) {
+      const active = pane.dataset.settingsPane === name;
+      const appearing = active && pane.hidden;
+      pane.hidden = !active;
+      if (appearing && animate) {
+        pane.classList.remove("is-entering");
+        void pane.offsetWidth;
+        pane.classList.add("is-entering");
+      }
+    }
+    if (name !== settingsActivePane) {
+      const content = $("settingsContent");
+      if (content) content.scrollTop = 0;
+    }
+    settingsActivePane = name;
+  };
+  // Validation messages can't anchor to a field in a hidden pane, so bring its pane forward first.
+  const revealSettingsField = (field) => {
+    const pane = field?.closest?.("[data-settings-pane]");
+    if (pane && pane.hidden) showSettingsPane(pane.dataset.settingsPane, { animate: false });
+  };
+  for (const pane of settingsPanes) {
+    pane.addEventListener("animationend", () => pane.classList.remove("is-entering"));
+  }
+  for (const tab of settingsTabs) {
+    tab.addEventListener("click", () => showSettingsPane(tab.dataset.settingsTab));
+  }
+  $("settingsNav")?.addEventListener("keydown", (event) => {
+    const index = settingsTabs.indexOf(document.activeElement);
+    if (index < 0) return;
+    let next = -1;
+    if (event.key === "ArrowDown" || event.key === "ArrowRight") next = (index + 1) % settingsTabs.length;
+    else if (event.key === "ArrowUp" || event.key === "ArrowLeft") next = (index - 1 + settingsTabs.length) % settingsTabs.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = settingsTabs.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    showSettingsPane(settingsTabs[next].dataset.settingsTab, { focusTab: true });
+  });
+  $("settingsForm").addEventListener("invalid", (event) => revealSettingsField(event.target), true);
+  // Clicking the backdrop cancels, like the Cancel button. The press must also start on the
+  // backdrop, so dragging a slider or selecting text and releasing outside doesn't close it.
+  let settingsPressOnBackdrop = false;
+  const isSettingsBackdropEvent = (event) => {
+    if (event.target !== settingsDialog) return false;
+    const r = settingsDialog.getBoundingClientRect();
+    return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+  };
+  settingsDialog.addEventListener("pointerdown", (event) => { settingsPressOnBackdrop = isSettingsBackdropEvent(event); });
+  settingsDialog.addEventListener("click", (event) => {
+    if (settingsPressOnBackdrop && isSettingsBackdropEvent(event)) settingsDialog.close();
+    settingsPressOnBackdrop = false;
+  });
+
   $("settingsBtn").addEventListener("click", async () => {
     const settings = await loadDlnaSettings();
     dlnaNameInput.value = settings.name;
@@ -7597,8 +7642,11 @@ if (settingsDialog) {
     $("deepCleanIdleOnlyCheck").checked = deepCleanIdleOnly;
     try { highQualityVideo = (await lumex.getVideoQuality())?.high !== false; } catch { /* Keep the last known value. */ }
     $("highQualityVideoCheck").checked = highQualityVideo;
+    // Reopen on the section the user last viewed, without replaying its entry animation.
+    showSettingsPane(settingsActivePane, { animate: false });
     settingsDialog.showModal();
-    dlnaNameInput.select();
+    if (settingsActivePane === "tv") dlnaNameInput.select();
+    else settingsTabs.find((tab) => tab.dataset.settingsTab === settingsActivePane)?.focus();
   });
   $("settingsCancelBtn").addEventListener("click", () => settingsDialog.close());
   dlnaNameInput.addEventListener("input", () => dlnaNameInput.setCustomValidity(""));
@@ -7671,6 +7719,7 @@ if (settingsDialog) {
     const name = dlnaNameInput.value.trim();
     if (!name || /[\p{Cc}\p{Cs}\uFFFE\uFFFF]/u.test(name)) {
       dlnaNameInput.setCustomValidity("Enter a name without control characters.");
+      revealSettingsField(dlnaNameInput);
       dlnaNameInput.reportValidity();
       return;
     }
@@ -7679,6 +7728,7 @@ if (settingsDialog) {
       const parsedStart = parseDlnaStartTimeInput(dlnaStartTimeInput.value);
       if (parsedStart === null) {
         dlnaStartTimeInput.setCustomValidity("Enter seconds (e.g. 90) or HH:MM:SS (e.g. 01:23:45).");
+        revealSettingsField(dlnaStartTimeInput);
         dlnaStartTimeInput.reportValidity();
         return;
       }
