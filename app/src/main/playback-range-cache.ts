@@ -45,8 +45,8 @@ const TAIL_TIMEOUT_MS = 15_000;
 /** Include extra preroll before startSec so mpv's 4 s subtitle preroll lands inside the RAM window. */
 const RESUME_PREROLL_SEC = 5;
 const CUES_ID = 0x1c53bb6b;
-/** If trailing bytes after Cues (e.g. Tags/SeekHead) fit within this margin, keep them too. */
-const CUES_TRAILING_MARGIN_BYTES = 256 * 1024;
+/** If trailing bytes after Cues (e.g. Tags/Chapters/SeekHead) fit within this margin, keep them too. */
+const CUES_TRAILING_MARGIN_BYTES = 2 * 1024 * 1024;
 const FORWARDED_HEADERS = ["content-type", "last-modified", "etag", "accept-ranges", "cache-control", "content-disposition"];
 
 export type OpenUpstreamRange = (start: number, end?: number) => Promise<IncomingMessage>;
