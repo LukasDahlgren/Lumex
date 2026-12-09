@@ -120,6 +120,7 @@ const MAX_SIDECAR_TOTAL_BYTES = 24 * 1024 * 1024;
 const PREFETCH_SIDECAR_TIMEOUT_MS = 10_000;
 const MAX_PREFETCH_SIDECARS_PER_MOVIE = 4;
 const rangeCaches = new Map<string, PlaybackRangeCache>();
+const pinnedRangeCaches = new Set<string>();
 const sidecarCache = new Map<string, { data: Buffer; contentType: string }>();
 let sidecarCacheBytes = 0;
 let activePrefetches = 0;
@@ -155,20 +156,34 @@ export function getPrefetchCacheMemoryBytes(): number {
 function enforceRangeCacheBudget(protectRelPath?: string): void {
   const budgetBytes = prefetchMemoryPlan().budgetMiB * 1024 * 1024;
   let total = getPrefetchCacheMemoryBytes();
-  // Pass 1: evict large media windows from the oldest unused entries while keeping tiny header + Cues.
+  // Pass 1a: evict large media windows from non-pinned (browsed page/hover) entries first so
+  // Continue Watching resumes survive casual library browsing.
   if (total > budgetBytes) {
     for (const [relPath, cache] of rangeCaches) {
       if (total <= budgetBytes) break;
-      if (relPath === protectRelPath || cache.inUse) continue;
+      if (relPath === protectRelPath || cache.inUse || pinnedRangeCaches.has(relPath)) continue;
       total -= cache.evictMediaWindows();
     }
   }
-  // Pass 2: dispose oldest unused entries if still over budget or entry ceiling.
-  for (const [relPath, cache] of [...rangeCaches]) {
+  // Pass 1b: if still over budget, evict media windows from oldest pinned entries (keeping header + Cues).
+  if (total > budgetBytes) {
+    for (const [relPath, cache] of rangeCaches) {
+      if (total <= budgetBytes) break;
+      if (relPath === protectRelPath || cache.inUse || !pinnedRangeCaches.has(relPath)) continue;
+      total -= cache.evictMediaWindows();
+    }
+  }
+  // Pass 2: dispose oldest unused entries (non-pinned first) if still over budget or entry ceiling.
+  const ordered = [
+    ...[...rangeCaches].filter(([relPath]) => !pinnedRangeCaches.has(relPath)),
+    ...[...rangeCaches].filter(([relPath]) => pinnedRangeCaches.has(relPath)),
+  ];
+  for (const [relPath, cache] of ordered) {
     if (total <= budgetBytes && rangeCaches.size <= MAX_RANGE_CACHES) break;
     if (relPath === protectRelPath || cache.inUse) continue;
     total -= cache.memoryBytes();
     rangeCaches.delete(relPath);
+    pinnedRangeCaches.delete(relPath);
     cache.dispose();
   }
 }
@@ -212,11 +227,13 @@ function disposeRangeCache(relPath?: string): void {
     cache.dispose();
   }
   if (relPath === undefined) {
+    pinnedRangeCaches.clear();
     prefetchAllowedUntil.clear();
     sidecarCache.clear();
     sidecarCacheBytes = 0;
     if (idleCacheEvictTimer) { clearTimeout(idleCacheEvictTimer); idleCacheEvictTimer = null; }
   } else {
+    pinnedRangeCaches.delete(relPath);
     prefetchAllowedUntil.delete(relPath);
     const sidecar = sidecarCache.get(relPath);
     if (sidecar) {
@@ -287,6 +304,8 @@ export interface PrefetchTargetOptions {
   windowBytes?: number;
   /** Optional relative paths of sidecar subtitle files to cache alongside the movie. */
   sidecars?: readonly string[];
+  /** Prioritize keeping this movie's window ahead of casual browsed pages during eviction (e.g. Continue Watching). */
+  pinned?: boolean;
   /** Cancels speculative background work cleanly when preempted or leaving a page. */
   signal?: AbortSignal;
 }
@@ -304,6 +323,7 @@ export async function prefetchPlaybackTarget(relPath: string, options: PrefetchT
     const ensured = await ensureStreamServer("", 180);
     if (!ensured.ok || options.signal?.aborted) return false;
     const cache = rangeCacheFor({ relPath: clean, encodedName: "" });
+    if (options.pinned) pinnedRangeCaches.add(clean);
     const windowBytes = options.windowBytes ?? prefetchMemoryPlan().windowMiB * 1024 * 1024;
     const ok = await cache.prefetch({
       startSec: options.startSec ?? 0,

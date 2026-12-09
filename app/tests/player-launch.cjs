@@ -65,32 +65,32 @@ test("playback buffers scale with installed RAM and stay within the player caps"
   const { playbackMemoryPlan } = require(path.join(dist, "main/playback-memory.js"));
   const GiB = 1024 ** 3;
   assert.deepEqual(playbackMemoryPlan(8 * GiB, "win32"),
-    { forwardMiB: 512, backMiB: 192, readaheadSecs: 50, windowsPlayerLimitMiB: 4096 });
+    { forwardMiB: 192, backMiB: 96, readaheadSecs: 30, windowsPlayerLimitMiB: 4096 });
   // Macs and PCs report a little less than the installed size.
-  assert.equal(playbackMemoryPlan(15.8 * GiB, "win32").backMiB, 512);
-  assert.equal(playbackMemoryPlan(31.8 * GiB, "win32").backMiB, 1024);
-  // Macs keep 1.5 GiB of the player's RSS budget for 4K HDR playback (about 0.6 GiB) beside the buffers.
+  assert.equal(playbackMemoryPlan(15.8 * GiB, "win32").backMiB, 128);
+  assert.equal(playbackMemoryPlan(31.8 * GiB, "win32").backMiB, 128);
+  // Macs keep ample room in the 4 GiB player RSS budget beside the lean in-player buffers.
   const { MAC_WORKER_MEMORY_MIB } = require(path.join(dist, "main/mac-worker-limits.js"));
   for (const gib of [8, 16, 32, 64]) {
     const mac = playbackMemoryPlan(gib * GiB, "darwin");
     assert.ok(mac.forwardMiB + mac.backMiB + 1536 <= MAC_WORKER_MEMORY_MIB.player, `${gib} GB Mac`);
   }
-  assert.equal(playbackMemoryPlan(15.8 * GiB, "darwin").backMiB, 512);
-  assert.equal(playbackMemoryPlan(64 * GiB, "darwin").backMiB, 512);
+  assert.equal(playbackMemoryPlan(15.8 * GiB, "darwin").backMiB, 128);
+  assert.equal(playbackMemoryPlan(64 * GiB, "darwin").backMiB, 128);
   for (const gib of [8, 16, 32, 64]) {
     const plan = playbackMemoryPlan(gib * GiB, "win32");
-    // The native players accept 512-1024 MiB ahead, 192-1024 MiB back, 50-120 s and a 4-6 GiB Windows cap.
-    assert.ok(plan.forwardMiB >= 512 && plan.forwardMiB <= 1024);
-    assert.ok(plan.backMiB >= 192 && plan.backMiB <= 1024);
-    assert.ok(plan.readaheadSecs >= 50 && plan.readaheadSecs <= 120);
+    // The native players accept 192-1024 MiB ahead, 96-1024 MiB back, 30-120 s and a 4-6 GiB Windows cap.
+    assert.ok(plan.forwardMiB >= 192 && plan.forwardMiB <= 1024);
+    assert.ok(plan.backMiB >= 96 && plan.backMiB <= 1024);
+    assert.ok(plan.readaheadSecs >= 30 && plan.readaheadSecs <= 120);
     assert.ok(plan.windowsPlayerLimitMiB >= 4096 && plan.windowsPlayerLimitMiB <= 6144);
     // Buffers leave at least 3 GiB of the Windows cap for decoding and video output.
     assert.ok(plan.windowsPlayerLimitMiB - plan.forwardMiB - plan.backMiB >= 3072);
   }
   const { prefetchMemoryPlan } = require(path.join(dist, "main/playback-memory.js"));
   assert.deepEqual(prefetchMemoryPlan(8 * GiB), { budgetMiB: 128, windowMiB: 48, continueCount: 1 });
-  assert.deepEqual(prefetchMemoryPlan(15.8 * GiB), { budgetMiB: 320, windowMiB: 96, continueCount: 2 });
-  assert.deepEqual(prefetchMemoryPlan(31.8 * GiB), { budgetMiB: 768, windowMiB: 120, continueCount: 3 });
+  assert.deepEqual(prefetchMemoryPlan(15.8 * GiB), { budgetMiB: 384, windowMiB: 64, continueCount: 3 });
+  assert.deepEqual(prefetchMemoryPlan(31.8 * GiB), { budgetMiB: 512, windowMiB: 80, continueCount: 3 });
 });
 
 test("starts no player until playback is requested", async (t) => {

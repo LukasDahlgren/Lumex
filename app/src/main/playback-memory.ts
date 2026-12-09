@@ -15,19 +15,16 @@ export interface PlaybackMemoryPlan {
 }
 
 // Thresholds sit below the nominal size because the OS reports a little less than what is installed.
+// Keep in-player buffers lean (~384 MiB max on 16 GB+) so total app RAM stays steady near ~1 GiB
+// and more budget goes to instant multi-movie preloading rather than deep rewind buffers.
 const TIERS: Array<{ minBytes: number; plan: PlaybackMemoryPlan }> = [
-  // 32 GB: about 2.5 minutes of rewind at 54 Mbps.
-  { minBytes: 28 * GiB, plan: { forwardMiB: 1024, backMiB: 1024, readaheadSecs: 120, windowsPlayerLimitMiB: 6144 } },
-  // 16 GB: about 80 seconds of rewind at 54 Mbps.
-  { minBytes: 14 * GiB, plan: { forwardMiB: 1024, backMiB: 512, readaheadSecs: 120, windowsPlayerLimitMiB: 5120 } },
+  // 16 GB+ (PC & Mac): ~35 s ahead and ~20 s of instant rewind at 54 Mbps.
+  { minBytes: 14 * GiB, plan: { forwardMiB: 256, backMiB: 128, readaheadSecs: 35, windowsPlayerLimitMiB: 4096 } },
 ];
-const BASE_PLAN: PlaybackMemoryPlan = { forwardMiB: 512, backMiB: 192, readaheadSecs: 50, windowsPlayerLimitMiB: 4096 };
+const BASE_PLAN: PlaybackMemoryPlan = { forwardMiB: 192, backMiB: 96, readaheadSecs: 30, windowsPlayerLimitMiB: 4096 };
 
-export function playbackMemoryPlan(totalBytes = os.totalmem(), platform: NodeJS.Platform = process.platform): PlaybackMemoryPlan {
-  // The macOS player is stopped above a 4 GiB RSS budget (mac-worker-limits.ts). 4K HDR playback
-  // itself peaks near 0.6 GiB, so Macs stop at the 16 GB tier (1.5 GiB of buffers).
-  const tiers = platform === "darwin" ? TIERS.slice(1) : TIERS;
-  const tier = tiers.find((entry) => totalBytes >= entry.minBytes);
+export function playbackMemoryPlan(totalBytes = os.totalmem(), _platform: NodeJS.Platform = process.platform): PlaybackMemoryPlan {
+  const tier = TIERS.find((entry) => totalBytes >= entry.minBytes);
   return { ...(tier?.plan ?? BASE_PLAN) };
 }
 
@@ -42,11 +39,10 @@ export interface PrefetchMemoryPlan {
 }
 
 const PREFETCH_TIERS: Array<{ minBytes: number; plan: PrefetchMemoryPlan }> = [
-  // 32 GB+: 120 MiB plaintext fits cleanly inside one 128 MiB rclone crypt VFS chunk (avoiding a
-  // second 256 MiB chunk read for the final 32 KiB of crypt overhead), under a 768 MiB cap.
-  { minBytes: 28 * GiB, plan: { budgetMiB: 768, windowMiB: 120, continueCount: 3 } },
-  // 16 GB: 96 MiB window covers heavy 4K remux resumes inside one 128 MiB rclone VFS chunk.
-  { minBytes: 14 * GiB, plan: { budgetMiB: 320, windowMiB: 96, continueCount: 2 } },
+  // 32 GB+: 80 MiB windows keep 6+ movies warm under a 512 MiB cap (~1 GiB total steady app RAM).
+  { minBytes: 28 * GiB, plan: { budgetMiB: 512, windowMiB: 80, continueCount: 3 } },
+  // 16 GB: 64 MiB windows keep 3 Continue Watching + 3 browsed pages warm under a 384 MiB cap.
+  { minBytes: 14 * GiB, plan: { budgetMiB: 384, windowMiB: 64, continueCount: 3 } },
 ];
 const BASE_PREFETCH_PLAN: PrefetchMemoryPlan = { budgetMiB: 128, windowMiB: 48, continueCount: 1 };
 

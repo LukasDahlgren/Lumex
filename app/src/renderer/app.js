@@ -1386,7 +1386,7 @@ function openCleanConfirmModal(movie) {
 
 // Start the stream server when a Drive play looks likely, so Play skips rclone's ~1 s start-up.
 const STREAM_PREWARM_INTERVAL_MS = 15_000;
-const PAGE_PREFETCH_DWELL_MS = 600;
+const PAGE_PREFETCH_DWELL_MS = 350;
 const HOVER_PREFETCH_DWELL_MS = 250;
 let streamPrewarmedAt = 0;
 let pagePrefetchTimer = 0;

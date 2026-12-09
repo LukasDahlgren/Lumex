@@ -340,3 +340,46 @@ test("Windows HDR status query caches results, deduplicates concurrent calls, an
   pendingCallbacks.shift()(null, JSON.stringify({ name: "OLED", target: "1:0:2", supported: true, enabled: false }));
   assert.equal((await afterInvalidate).enabled, false);
 });
+
+test("macOS HDR status query caches results, deduplicates concurrent calls, and invalidates cleanly", async () => {
+  const macHdrPath = path.join(distRoot, "main/mac-hdr.js");
+  let spawns = 0;
+  let pendingCallbacks = [];
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(macHdrPath, "utf8"), {
+    exports: mod.exports, module: mod, process: { platform: "darwin" }, Date,
+    require: (request) => {
+      if (request === "node:child_process") return {
+        execFile: (_bin, _args, _opts, cb) => {
+          spawns += 1;
+          pendingCallbacks.push(cb);
+        },
+      };
+      if (request === "electron") return {
+        screen: {
+          getDisplayMatching: () => ({ id: 7 }),
+          getPrimaryDisplay: () => ({ id: 7 }),
+        },
+      };
+      return require(request);
+    },
+  }, { filename: macHdrPath });
+
+  const win = { isDestroyed: () => false, getBounds: () => ({ x: 0, y: 0, width: 1000, height: 700 }) };
+  const first = mod.exports.macHdr(win);
+  const second = mod.exports.macHdr(win);
+  assert.equal(spawns, 1, "concurrent macOS queries deduplicate");
+  pendingCallbacks.shift()(null, JSON.stringify({ name: "Built-in Retina", supported: true, automatic: true, active: true }));
+  assert.deepEqual({ ...(await first) }, { name: "Built-in Retina", supported: true, automatic: true, active: true });
+  assert.deepEqual({ ...(await second) }, { name: "Built-in Retina", supported: true, automatic: true, active: true });
+
+  const cached = await mod.exports.macHdr(win);
+  assert.equal(spawns, 1, "cached macOS hit avoids osascript spawn");
+  assert.equal(cached.active, true);
+
+  mod.exports.invalidateMacHdrCache();
+  const afterInvalidate = mod.exports.macHdr(win);
+  assert.equal(spawns, 2);
+  pendingCallbacks.shift()(null, JSON.stringify({ name: "Built-in Retina", supported: true, automatic: true, active: false }));
+  assert.equal((await afterInvalidate).active, false);
+});

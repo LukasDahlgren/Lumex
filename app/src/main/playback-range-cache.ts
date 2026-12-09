@@ -32,9 +32,9 @@ const CACHE_WRITE_CHUNK_BYTES = 256 * 1024;
  * continuation opens from Drive. Prevents mpv's demuxer from draining the whole RAM window in
  * ~40 ms and blocking FFmpeg's HTTP read on Drive before track/subtitle restore can run.
  */
-const WINDOW_BURST_BYTES = 24 * 1024 * 1024;
-/** Pacing interval per 256 KiB slice while waiting on the continuation (~16 MiB/s = 128 Mbps). */
-const WINDOW_PACE_MS = 16;
+const WINDOW_BURST_BYTES = 20 * 1024 * 1024;
+/** Pacing interval per 256 KiB slice while waiting on the continuation (~14 MiB/s = 112 Mbps). */
+const WINDOW_PACE_MS = 18;
 /** How far ahead of a held or filling stream a request may start and still reuse it. */
 const MAX_SKIP_BYTES = 1024 * 1024;
 /** Stop looking for a SeekHead after this many head bytes. */

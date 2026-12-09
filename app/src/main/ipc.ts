@@ -109,6 +109,7 @@ import { nativeMacPlayerPath, usesNativeMacPlayer } from "./native-mac-player";
 import { nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
 import { movieHdr, prepareHdrPlayback } from "./hdr";
 import { prewarmWindowsHdr } from "./windows-hdr";
+import { prewarmMacHdr } from "./mac-hdr";
 import {
   cancelAllSpeculativePrefetches,
   cancelSpeculativeMoviePrefetch,
@@ -842,7 +843,10 @@ export function registerIpcHandlers(
     const win = getMainWindow();
     if (win && !win.isDestroyed()) {
       const { file } = buildLibraryFilePayload(item);
-      if (movieHdr?.(item.Name, file.meta)) prewarmWindowsHdr?.(win.getNativeWindowHandle());
+      if (movieHdr?.(item.Name, file.meta)) {
+        prewarmWindowsHdr?.(win.getNativeWindowHandle());
+        prewarmMacHdr?.(win);
+      }
     }
   });
 
@@ -867,7 +871,10 @@ export function registerIpcHandlers(
         const { file } = buildLibraryFilePayload(item);
         return Boolean(movieHdr?.(item.Name, file.meta));
       });
-      if (hasContinueHdr) prewarmWindowsHdr?.(win.getNativeWindowHandle());
+      if (hasContinueHdr) {
+        prewarmWindowsHdr?.(win.getNativeWindowHandle());
+        prewarmMacHdr?.(win);
+      }
     }
   });
 

@@ -30,6 +30,7 @@ import {
 import { closePlaybackProxy, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
 import { cancelAllSpeculativePrefetches } from "./playback-prefetch";
 import { invalidateWindowsHdrCache } from "./windows-hdr";
+import { invalidateMacHdrCache } from "./mac-hdr";
 import { loadAllCaches } from "./store";
 import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync";
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
@@ -705,6 +706,14 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
     screen.on("display-added", () => invalidateWindowsHdrCache());
     screen.on("display-removed", () => invalidateWindowsHdrCache());
     screen.on("display-metrics-changed", () => invalidateWindowsHdrCache());
+  } else if (process.platform === "darwin") {
+    win.on("focus", () => {
+      if (!win.isDestroyed()) invalidateMacHdrCache(win);
+    });
+    win.on("moved", () => invalidateMacHdrCache());
+    screen.on("display-added", () => invalidateMacHdrCache());
+    screen.on("display-removed", () => invalidateMacHdrCache());
+    screen.on("display-metrics-changed", () => invalidateMacHdrCache());
   }
 
   win.on("resize", () => scheduleSaveWindowState(win));

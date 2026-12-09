@@ -57,7 +57,7 @@ static const NSInteger RenderSyncReads = 3;
 // Used instead when the video output cannot answer the reads.
 static const NSTimeInterval RenderSyncFallbackSeconds = 0.6;
 // The output size counts as settled after this long without a resize.
-static const NSTimeInterval ResizeQuietSeconds = 0.25;
+static const NSTimeInterval ResizeQuietSeconds = 0.12;
 static const NSTimeInterval FullscreenExitHoldMaxSeconds = 3.0;
 
 // "High quality video": mpv's high-quality profile (v0.42) plus debanding, with the defaults it
@@ -2822,11 +2822,11 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     check(mpv_set_option_string(self.mpv, "osd-bar", "no"), "disable native bars");
     check(mpv_set_option_string(self.mpv, "video-osd", "yes"), "enable video OSD");
     check(mpv_set_option_string(self.mpv, "input-default-bindings", "yes"), "keyboard bindings");
-    // mpv limits rewind by bytes. The 192 MiB minimum holds about 30 seconds at 54 Mbps.
+    // mpv limits rewind by bytes. Keep the in-player buffer lean so total RAM stays steady near ~1 GiB.
     char forwardBytes[24], backBytes[24], readaheadSecs[24];
-    snprintf(forwardBytes, sizeof forwardBytes, "%ldMiB", bufferSetting(self.hosted, "LUMEX_BUFFER_FORWARD_MIB", 512, 1024));
-    snprintf(backBytes, sizeof backBytes, "%ldMiB", bufferSetting(self.hosted, "LUMEX_BUFFER_BACK_MIB", 192, 1024));
-    snprintf(readaheadSecs, sizeof readaheadSecs, "%ld", bufferSetting(self.hosted, "LUMEX_BUFFER_READAHEAD_SECS", 50, 120));
+    snprintf(forwardBytes, sizeof forwardBytes, "%ldMiB", bufferSetting(self.hosted, "LUMEX_BUFFER_FORWARD_MIB", 192, 1024));
+    snprintf(backBytes, sizeof backBytes, "%ldMiB", bufferSetting(self.hosted, "LUMEX_BUFFER_BACK_MIB", 96, 1024));
+    snprintf(readaheadSecs, sizeof readaheadSecs, "%ld", bufferSetting(self.hosted, "LUMEX_BUFFER_READAHEAD_SECS", 30, 120));
     check(mpv_set_option_string(self.mpv, "demuxer-max-bytes", forwardBytes), "demuxer forward buffer");
     check(mpv_set_option_string(self.mpv, "demuxer-max-back-bytes", backBytes), "demuxer back buffer");
     check(mpv_set_option_string(self.mpv, "demuxer-donate-buffer", "no"), "keep buffer limits separate");

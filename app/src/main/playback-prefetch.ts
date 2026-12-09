@@ -85,6 +85,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
     startSec,
     windowBytes: plan.windowMiB * 1024 * 1024,
     sidecars,
+    pinned: priority === "continue",
     signal: abort.signal,
   }).then((ok) => {
     if (activeJob === job) activeJob = null;
