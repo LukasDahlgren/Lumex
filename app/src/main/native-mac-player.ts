@@ -23,6 +23,7 @@ import {
 } from "./sandbox";
 import { focusPlayerWindow } from "./player-focus";
 import { tracePlayback } from "./playback-trace";
+import { playbackMemoryPlan } from "./playback-memory";
 import type { OverlayStats, OverlayTrack } from "../shared/types";
 
 const MAX_RPC_BUFFER_BYTES = 256 * 1024;
@@ -461,6 +462,10 @@ export class NativePlayerSession extends EventEmitter {
 
     if (volume !== undefined) env.GW_PLAYBACK_VOLUME = String(volume);
     env.LUMEX_HIGH_QUALITY_VIDEO = this.highQuality ? "1" : "0";
+    const memory = playbackMemoryPlan();
+    env.LUMEX_BUFFER_FORWARD_MIB = String(memory.forwardMiB);
+    env.LUMEX_BUFFER_BACK_MIB = String(memory.backMiB);
+    env.LUMEX_BUFFER_READAHEAD_SECS = String(memory.readaheadSecs);
 
     this.server = net.createServer((socket) => {
       if (this.client || this.cleanedUp) {

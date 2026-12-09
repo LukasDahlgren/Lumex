@@ -1,5 +1,6 @@
 import { validateLocalPlaybackStreams } from "./media";
 import { MPV_SAFETY_ARGS } from "./media-safety";
+import { playbackMemoryPlan } from "./playback-memory";
 import { diagnosticLog } from "./diagnostic-log";
 import { isPlaybackTraceEnabled, tracePlayback } from "./playback-trace";
 import type { ChildProcess } from "child_process";
@@ -747,10 +748,11 @@ function buildPlayerLaunch({ title, start, hidden, audioLanguage = "en" }: Playe
   const hiddenArgs = hidden ? ["--lumex-start-hidden=yes"] : [];
   // Diagnostic overrides mpv only reads when it creates the video output (opt-in).
   const debugArgs = debugLaunchArgs();
+  // Buffer sizes scale with installed RAM (see playback-memory.ts); mpv limits rewind by bytes.
+  const memory = playbackMemoryPlan();
   const bufferArgs = [
-    "--cache=yes", "--cache-on-disk=no", "--cache-secs=50", "--demuxer-readahead-secs=50",
-    // mpv limits rewind by bytes. 192 MiB holds about 30 seconds at 54 Mbps.
-    "--demuxer-max-bytes=512MiB", "--demuxer-max-back-bytes=192MiB", "--demuxer-donate-buffer=no",
+    "--cache=yes", "--cache-on-disk=no", `--cache-secs=${memory.readaheadSecs}`, `--demuxer-readahead-secs=${memory.readaheadSecs}`,
+    `--demuxer-max-bytes=${memory.forwardMiB}MiB`, `--demuxer-max-back-bytes=${memory.backMiB}MiB`, "--demuxer-donate-buffer=no",
     // No --cache-pause-initial or longer --cache-pause-wait: a subtitle switch makes mpv re-read
     // from Drive, and these make it wait for more of that before resuming. The native player's
     // startup hold does its own 3 s buffering before the first frame.

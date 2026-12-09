@@ -7,6 +7,7 @@ import { MpvInheritedIpc } from "./mpv-inherited-ipc";
 import { tracePlayback } from "./playback-trace";
 import { WindowsMediaBroker } from "./windows-media-broker";
 import { prepareWindowsMediaSandbox, windowsMediaBinaryPath, windowsSandboxLauncherPath } from "./windows-media-sandbox";
+import { playbackMemoryPlan } from "./playback-memory";
 
 export function usesWindowsPlayerSandbox(): boolean {
   return process.platform === "win32";
@@ -32,6 +33,8 @@ export function launchWindowsPlayer(bin: string, args: string[], nativeLibrary: 
   const launchStarted = performance.now();
   const launchMs = () => Math.round(performance.now() - launchStarted);
   const sandbox = prepareWindowsMediaSandbox(bin, args);
+  // The launcher sizes the player's job memory cap from this; it must fit the RAM-scaled buffers.
+  sandbox.env.LUMEX_PLAYER_MEMORY_MIB = String(playbackMemoryPlan().windowsPlayerLimitMiB);
   const iconSrc = iconDir ? path.join(iconDir, "icon.ico") : "";
   if (iconSrc && fs.existsSync(iconSrc)) {
     const iconDst = path.join(sandbox.workspace, "lumex.ico");

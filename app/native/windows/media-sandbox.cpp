@@ -286,6 +286,20 @@ bool protectPath(const std::wstring& target, const SecurityIdentity& identity,
 }
 }
 
+// Lumex raises the player cap on machines with more RAM so the larger in-memory playback buffers
+// fit. Only 4-6 GiB is accepted; the variable is removed so the player does not inherit it.
+static SIZE_T playerMemoryLimitMiB() {
+    constexpr SIZE_T defaultMiB = 4096, maxMiB = 6144;
+    wchar_t value[16]{};
+    const DWORD length = GetEnvironmentVariableW(L"LUMEX_PLAYER_MEMORY_MIB", value, 16);
+    SetEnvironmentVariableW(L"LUMEX_PLAYER_MEMORY_MIB", nullptr);
+    if (!length || length >= 16) return defaultMiB;
+    wchar_t* end = nullptr;
+    const unsigned long requested = wcstoul(value, &end, 10);
+    if (*end || requested < defaultMiB || requested > maxMiB) return defaultMiB;
+    return requested;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring(argv[1]) == L"--version") {
         puts("Lumex media sandbox 1");
@@ -418,7 +432,7 @@ int wmain(int argc, wchar_t** argv) {
         JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
     limits.BasicLimitInformation.ActiveProcessLimit = 1;
     constexpr SIZE_T MiB = 1024 * 1024;
-    limits.ProcessMemoryLimit = (player ? 4096 : remux ? 2048 : 768) * MiB;
+    limits.ProcessMemoryLimit = (player ? playerMemoryLimitMiB() : remux ? 2048 : 768) * MiB;
     limits.JobMemoryLimit = limits.ProcessMemoryLimit;
     if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
         return failure(L"set job limits");

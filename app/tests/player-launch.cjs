@@ -61,6 +61,34 @@ function fixture(t, options = {}) {
   return { player, players, records, saves, ready, loads };
 }
 
+test("playback buffers scale with installed RAM and stay within the player caps", () => {
+  const { playbackMemoryPlan } = require(path.join(dist, "main/playback-memory.js"));
+  const GiB = 1024 ** 3;
+  assert.deepEqual(playbackMemoryPlan(8 * GiB, "win32"),
+    { forwardMiB: 512, backMiB: 192, readaheadSecs: 50, windowsPlayerLimitMiB: 4096 });
+  // Macs and PCs report a little less than the installed size.
+  assert.equal(playbackMemoryPlan(15.8 * GiB, "win32").backMiB, 512);
+  assert.equal(playbackMemoryPlan(31.8 * GiB, "win32").backMiB, 1024);
+  // Macs keep 1.5 GiB of the player's RSS budget for 4K HDR playback (about 0.6 GiB) beside the buffers.
+  const { MAC_WORKER_MEMORY_MIB } = require(path.join(dist, "main/mac-worker-limits.js"));
+  for (const gib of [8, 16, 32, 64]) {
+    const mac = playbackMemoryPlan(gib * GiB, "darwin");
+    assert.ok(mac.forwardMiB + mac.backMiB + 1536 <= MAC_WORKER_MEMORY_MIB.player, `${gib} GB Mac`);
+  }
+  assert.equal(playbackMemoryPlan(15.8 * GiB, "darwin").backMiB, 512);
+  assert.equal(playbackMemoryPlan(64 * GiB, "darwin").backMiB, 512);
+  for (const gib of [8, 16, 32, 64]) {
+    const plan = playbackMemoryPlan(gib * GiB, "win32");
+    // The native players accept 512-1024 MiB ahead, 192-1024 MiB back, 50-120 s and a 4-6 GiB Windows cap.
+    assert.ok(plan.forwardMiB >= 512 && plan.forwardMiB <= 1024);
+    assert.ok(plan.backMiB >= 192 && plan.backMiB <= 1024);
+    assert.ok(plan.readaheadSecs >= 50 && plan.readaheadSecs <= 120);
+    assert.ok(plan.windowsPlayerLimitMiB >= 4096 && plan.windowsPlayerLimitMiB <= 6144);
+    // Buffers leave at least 3 GiB of the Windows cap for decoding and video output.
+    assert.ok(plan.windowsPlayerLimitMiB - plan.forwardMiB - plan.backMiB >= 3072);
+  }
+});
+
 test("starts no player until playback is requested", async (t) => {
   const f = fixture(t, { previous: { positionSec: 42, watched: false } });
   await turn();
@@ -76,8 +104,10 @@ test("starts no player until playback is requested", async (t) => {
   for (const option of ["config", "load-scripts", "ytdl", "access-references", "load-unsafe-playlists", "sub-auto", "audio-file-auto", "cover-art-auto"]) {
     assert.ok(args.includes(`--${option}=no`), option);
   }
-  for (const option of ["--hwdec=auto-safe", "--cache=yes", "--cache-on-disk=no", "--cache-secs=50", "--demuxer-max-bytes=512MiB",
-    "--demuxer-max-back-bytes=192MiB", "--demuxer-donate-buffer=no", "--demuxer-readahead-secs=50",
+  const memory = require(path.join(dist, "main/playback-memory.js")).playbackMemoryPlan();
+  for (const option of ["--hwdec=auto-safe", "--cache=yes", "--cache-on-disk=no", `--cache-secs=${memory.readaheadSecs}`,
+    `--demuxer-max-bytes=${memory.forwardMiB}MiB`, `--demuxer-max-back-bytes=${memory.backMiB}MiB`, "--demuxer-donate-buffer=no",
+    `--demuxer-readahead-secs=${memory.readaheadSecs}`,
     "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", "--sub-font=Inter",
     "--secondary-sub-pos=100", "--secondary-sub-ass-override=scale"]) {
     assert.ok(args.includes(option), option);

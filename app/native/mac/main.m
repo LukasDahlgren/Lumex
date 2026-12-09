@@ -93,6 +93,18 @@ static void check(int result, const char *operation) {
 
 // Lua-only options (scripts, ytdl, OSC). The pinned libmpv is built without Lua or
 // JavaScript, so these options do not exist there and the feature is already gone.
+// Lumex sizes the in-memory playback buffers from installed RAM (playback-memory.ts) and passes
+// them in the environment. Missing or out-of-range values keep the smallest (default) sizes.
+static long bufferSetting(BOOL hosted, const char *name, long minValue, long maxValue) {
+    const char *raw = hosted ? getenv(name) : NULL;
+    if (!raw || !*raw) return minValue;
+    char *end = NULL;
+    errno = 0;
+    long value = strtol(raw, &end, 10);
+    if (errno || *end || value < minValue || value > maxValue) return minValue;
+    return value;
+}
+
 static void disableScriptOption(mpv_handle *mpv, const char *option, const char *operation) {
     int result = mpv_set_option_string(mpv, option, "no");
     if (result != MPV_ERROR_OPTION_NOT_FOUND) check(result, operation);
@@ -2760,13 +2772,17 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     check(mpv_set_option_string(self.mpv, "osd-bar", "no"), "disable native bars");
     check(mpv_set_option_string(self.mpv, "video-osd", "yes"), "enable video OSD");
     check(mpv_set_option_string(self.mpv, "input-default-bindings", "yes"), "keyboard bindings");
-    check(mpv_set_option_string(self.mpv, "demuxer-max-bytes", "512MiB"), "demuxer forward buffer");
-    // mpv limits rewind by bytes. 192 MiB holds about 30 seconds at 54 Mbps.
-    check(mpv_set_option_string(self.mpv, "demuxer-max-back-bytes", "192MiB"), "demuxer back buffer");
+    // mpv limits rewind by bytes. The 192 MiB minimum holds about 30 seconds at 54 Mbps.
+    char forwardBytes[24], backBytes[24], readaheadSecs[24];
+    snprintf(forwardBytes, sizeof forwardBytes, "%ldMiB", bufferSetting(self.hosted, "LUMEX_BUFFER_FORWARD_MIB", 512, 1024));
+    snprintf(backBytes, sizeof backBytes, "%ldMiB", bufferSetting(self.hosted, "LUMEX_BUFFER_BACK_MIB", 192, 1024));
+    snprintf(readaheadSecs, sizeof readaheadSecs, "%ld", bufferSetting(self.hosted, "LUMEX_BUFFER_READAHEAD_SECS", 50, 120));
+    check(mpv_set_option_string(self.mpv, "demuxer-max-bytes", forwardBytes), "demuxer forward buffer");
+    check(mpv_set_option_string(self.mpv, "demuxer-max-back-bytes", backBytes), "demuxer back buffer");
     check(mpv_set_option_string(self.mpv, "demuxer-donate-buffer", "no"), "keep buffer limits separate");
-    check(mpv_set_option_string(self.mpv, "demuxer-readahead-secs", "50"), "demuxer readahead");
+    check(mpv_set_option_string(self.mpv, "demuxer-readahead-secs", readaheadSecs), "demuxer readahead");
     check(mpv_set_option_string(self.mpv, "cache", "yes"), "enable buffering for local and remote media");
-    check(mpv_set_option_string(self.mpv, "cache-secs", "50"), "cache readahead");
+    check(mpv_set_option_string(self.mpv, "cache-secs", readaheadSecs), "cache readahead");
     check(mpv_set_option_string(self.mpv, "cache-on-disk", "no"), "keep the demuxer buffer in memory");
     if (self.hosted) check(mpv_set_option_string(self.mpv, "pause", "yes"), "hold initial load");
     check(mpv_set_option_string(self.mpv, "cache-pause-initial", "yes"), "wait for initial buffer before starting");
