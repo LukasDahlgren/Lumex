@@ -14,6 +14,11 @@ let gpuTail: Promise<void> = Promise.resolve();
 
 export class GpuEncodeError extends Error {}
 
+function isBrokenPipe(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "EPIPE" || code === "EOF" || code === "ECONNRESET" || code === "ERR_STREAM_PREMATURE_CLOSE";
+}
+
 /** FFmpeg input threads for the strict decoder only ("0" selects automatically). */
 export const DECODER_THREADS = "0";
 
@@ -130,7 +135,9 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     },
   });
   let lastOutput = performance.now();
-  const fail = (error: unknown) => { if (!failure && !opts.signal.aborted) failure = error; guard.abort(error); };
+  // Set when the GPU worker exits with its own non-zero code (not one we killed).
+  let encoderCrashed = false;
+  const fail =(error: unknown) => { if (!failure && !opts.signal.aborted) failure = error; guard.abort(error); };
   const start = (role: string, args: string[], extraPipe = false, gpu = false, local = false) => {
     const launch = gpu ? launchRawEncoder(opts.bin, args) : launchRemuxTool(opts.bin, args);
     if (extraPipe) launch.args[0] = "--remux-pipe";
@@ -142,7 +149,8 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     children.push(proc);
     proc.stderr?.resume();
     proc.on("error", error => fail(error));
-    proc.once("exit", code => {
+    proc.once("exit", (code, exitSignal) => {
+      if (gpu && code !== null && code !== 0 && exitSignal === null) encoderCrashed = true;
       if (code !== 0 && !signal.aborted) fail(role === "GPU encoder" ? new GpuEncodeError(`${role} failed.`) : new Error(`${role} failed.`));
     });
     const exited = new Promise<void>(resolve => proc.once("close", code => {
@@ -238,6 +246,11 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     opts.signal.throwIfAborted();
     if (failure instanceof Error && failure.message === "GPU Deep Clean output header check timed out.") {
       throw new Error(`${failure.message} Pipeline bytes: decoded=${progress.decoded}, encoded=${progress.encoded}, audio/subtitles=${progress.sidecar}, muxed=${progress.muxed}.`);
+    }
+    // A dead encoder usually surfaces first as a write error on its stdin
+    // (EPIPE, or EOF on Windows), which wins the race to fail(). Report the cause.
+    if (failure && encoderCrashed && !(failure instanceof GpuEncodeError) && isBrokenPipe(failure)) {
+      throw new GpuEncodeError("GPU encoder failed.", { cause: failure });
     }
     if (failure) throw failure;
     if (!outputBytes) throw new Error("GPU cleaning produced no movie.");

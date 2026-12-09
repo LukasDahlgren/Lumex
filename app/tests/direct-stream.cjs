@@ -588,10 +588,6 @@ test("the playback proxy serves the file start from memory and prefetches the Ma
   });
 
   const settle = () => new Promise(resolve => setTimeout(resolve, 100));
-  // On Windows the stream held after the cached start is sometimes gone by the time the player reads
-  // past it, so the proxy reopens bytes=HEAD_CACHE_BYTES- (seen on the release runner, not on macOS).
-  // Tracked in docs/development/platform-verification.md; the bytes served are still checked by get().
-  const ranges = (list) => process.platform === "win32" ? list.filter((range) => range !== `bytes=${HEAD_CACHE_BYTES}-`) : list;
   const get = async (url, range) => {
     const response = await fetch(url, { headers: { Range: range }, signal: AbortSignal.timeout(10_000) });
     assert.equal(response.status, 206, range);
@@ -637,12 +633,12 @@ test("the playback proxy serves the file start from memory and prefetches the Ma
   rclone.allowPlaybackPrefetch("Movie.mkv");
   await play(stream.url);
   await settle();
-  assert.deepEqual(ranges(opens), ranges(["bytes=0-", `bytes=${cues}-`]), "first play: one range for the start and one for the Cues");
+  assert.deepEqual(opens, ["bytes=0-", `bytes=${cues}-`], "first play: one range for the start and one for the Cues");
 
   opens.length = 0;
   await play(stream.url);
   await settle();
-  assert.deepEqual(ranges(opens).sort(), ranges([`bytes=${HEAD_CACHE_BYTES}-`]).sort(), "second play reuses both the cached start and the cached Matroska Cues");
+  assert.deepEqual(opens, [`bytes=${HEAD_CACHE_BYTES}-`], "second play reuses both the cached start and the cached Matroska Cues");
 
   opens.length = 0;
   await get(stream.url, `bytes=${HEAD_CACHE_BYTES - 100}-${HEAD_CACHE_BYTES + 100}`);
