@@ -1184,8 +1184,25 @@ export class PlaybackRangeCache {
         return true;
       }
 
-      // 5. Cold open-ended seek during active play: capture the first 16 MiB as it streams so an
-      // immediate drop-buffers + re-seek (e.g. subtitle/DV restore) hits RAM in 0 ms.
+      // 5. Cold open-ended seek during active play: abort any unused in-flight speculative window
+      // prefetch so it doesn't compete with the player's live Drive stream, then capture the first
+      // 16 MiB as it streams so an immediate drop-buffers + re-seek hits RAM in 0 ms.
+      let droppedSpeculative = false;
+      this.windows = this.windows.filter((win) => {
+        if (!win.fill?.bounded) return true;
+        destroyFill(win.fill);
+        destroyHeld(win.continuation);
+        win.fill = undefined;
+        win.continuation = undefined;
+        win.data = undefined;
+        win.length = 0;
+        droppedSpeculative = true;
+        return false;
+      });
+      if (droppedSpeculative) {
+        this.notify();
+        this.onMemoryChange?.();
+      }
       const seekWin = this.startWindowFill("seek", start, COLD_SEEK_CACHE_BYTES, false);
       if (seekWin?.fill && await seekWin.fill.ready && !this.disposed && !res.destroyed) {
         const end = this.size - 1;
