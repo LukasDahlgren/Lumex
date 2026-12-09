@@ -1075,9 +1075,10 @@ export class PlaybackRangeCache {
         const slice = head.subarray(position, next);
         position = next;
         // Open the stream after the head only once the reader has actually progressed into the
-        // second half (and no start window covers it), so resumed plays don't open bytes=4MiB-.
+        // second half (and no start or resume window is cached), so resumed plays don't open bytes=4MiB-.
         if (!headContinuationOpened && openEnded && this.headComplete && head.length < size &&
             !this.continuation && !this.fill && !this.findWindowFor(head.length) &&
+            !this.windows.some((w) => w.kind === "resume") &&
             position >= Math.floor(head.length / 2)) {
           headContinuationOpened = true;
           this.hold(

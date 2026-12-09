@@ -286,8 +286,12 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property NSInteger renderSyncLeft;
 @property BOOL renderSynced;
 @property NSTimeInterval renderSyncStartedAt;
+@property NSTimeInterval renderSyncLastSentAt;
 @property NSTimeInterval renderSyncedAt;
 @property BOOL renderSyncUnavailable;
+@property NSInteger renderSyncCancels;
+@property NSString *renderSyncCancelReason;
+@property NSMutableArray<NSString *> *renderSyncSteps;
 @property BOOL desiredFullscreen;
 @property NativeHUD *hud;
 @property BOOL mpvFullscreen;
@@ -1452,7 +1456,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     self.hasCacheDuration = NO;
     self.cacheDuration = 0;
     self.cacheAtEOF = NO;
-    [self cancelRenderSync];
+    [self cancelRenderSync:@"rearm"];
 }
 
 - (BOOL)isBuffered:(double)target {
@@ -2077,6 +2081,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         NSString *startStr = start > 0 ? [NSString stringWithFormat:@"%g", start] : @"none";
         setStringPropertyAsync(self.mpv, "options/start", startStr.UTF8String);
         setStringPropertyAsync(self.mpv, "options/force-media-title", title.UTF8String);
+        // Hosted mode uses borderless fullscreen (native-fs=no) owned by mpv; ask for it before
+        // loadfile so the VO creates the window at fullscreen size instead of resizing after load.
+        setStringPropertyAsync(self.mpv, "options/fullscreen", "yes");
         NSString *audioLanguage = [params[@"audioLanguage"] isKindOfClass:NSString.class] ? params[@"audioLanguage"] : nil;
         if (!audioLanguage || [audioLanguage rangeOfString:@"^[a-z]{2,3}$" options:NSRegularExpressionSearch].location == NSNotFound) {
             audioLanguage = @"en";
@@ -2103,13 +2110,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         [self.window deminiaturize:nil];
         [[self activeWindow] makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
-        // Start macOS's Space fullscreen animation now so it overlaps start-file, file-loaded,
-        // and first-frame decode instead of running sequentially after file-loaded.
         self.desiredFullscreen = YES;
-        [self applyFullscreen];
-        if ((self.window.styleMask & NSWindowStyleMaskFullScreen) && !self.fullscreenTransition) {
-            [self command:@[@"set", @"fullscreen", @"yes"]];
-        }
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
@@ -2453,10 +2454,16 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 - (void)finishFullscreenExit:(NSString *)reason {
     if (self.fsExitAwaitingRender && reason) {
         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-        [self reportHold:[NSString stringWithFormat:@"fullscreen exit released (%@) after %.0fms%@", reason,
-            (now - self.fsExitStartedAt) * 1000, self.renderSyncUnavailable ? @"; render sync unavailable" : @""]];
+        double syncWaitMs = self.renderSyncStartedAt >= self.fsExitStartedAt
+            ? (self.renderSyncStartedAt - self.fsExitStartedAt) * 1000.0 : -1.0;
+        NSString *steps = self.renderSyncSteps.count ? [self.renderSyncSteps componentsJoinedByString:@","] : @"";
+        [self reportHold:[NSString stringWithFormat:
+            @"fullscreen exit released (%@) after %.0fms; syncWait %.0fms; vo-passes [%@]ms; cancels %ld (%@)%@",
+            reason, (now - self.fsExitStartedAt) * 1000, syncWaitMs, steps,
+            (long)self.renderSyncCancels, self.renderSyncCancelReason ?: @"none",
+            self.renderSyncUnavailable ? @"; render sync unavailable" : @""]];
     }
-    if (self.fsExitAwaitingRender && !self.startupTransition) [self cancelRenderSync];
+    if (self.fsExitAwaitingRender && !self.startupTransition) [self cancelRenderSync:nil];
     self.fsExitAwaitingRender = NO;
     self.fullscreenTransition = NO;
     if (self.resumeAfterFsTransition) {
@@ -2484,27 +2491,33 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 }
 - (void)startRenderSync {
     if (!self.mpv) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     self.renderSynced = NO;
     self.renderSyncUnavailable = NO;
     self.renderSyncLeft = RenderSyncReads;
-    self.renderSyncStartedAt = NSProcessInfo.processInfo.systemUptime;
+    self.renderSyncStartedAt = now;
+    self.renderSyncLastSentAt = now;
+    self.renderSyncSteps = [NSMutableArray array];
     self.renderSyncGeneration++;
     mpv_get_property_async(self.mpv, RenderSyncReply + self.renderSyncGeneration, "vo-passes", MPV_FORMAT_NODE);
 }
 - (void)renderSyncReplied:(uint64_t)generation error:(int)error {
     if (generation != self.renderSyncGeneration || self.renderSyncLeft <= 0) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (error < 0) {
         // Without a video output answering, fall back to a fixed wait (checked in -tick:).
         self.renderSyncLeft = 0;
         self.renderSyncUnavailable = YES;
         return;
     }
+    [self.renderSyncSteps addObject:[NSString stringWithFormat:@"%.0f", (now - self.renderSyncLastSentAt) * 1000.0]];
+    self.renderSyncLastSentAt = now;
     if (--self.renderSyncLeft > 0) {
         mpv_get_property_async(self.mpv, RenderSyncReply + self.renderSyncGeneration, "vo-passes", MPV_FORMAT_NODE);
         return;
     }
     self.renderSynced = YES;
-    self.renderSyncedAt = NSProcessInfo.processInfo.systemUptime;
+    self.renderSyncedAt = now;
 }
 /** Applies the fixed-wait fallback; call from each tick while a hold is waiting on a draw. */
 - (void)advanceRenderSyncFallback {
@@ -2514,11 +2527,18 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     self.renderSynced = YES;
     self.renderSyncedAt = now;
 }
-- (void)cancelRenderSync {
+- (void)cancelRenderSync:(NSString *)reason {
+    if (reason && (self.renderSyncLeft > 0 || self.renderSynced)) {
+        self.renderSyncCancels++;
+        self.renderSyncCancelReason = reason;
+    }
     self.renderSyncGeneration++;
     self.renderSyncLeft = 0;
     self.renderSynced = NO;
     self.renderSyncUnavailable = NO;
+}
+- (void)cancelRenderSync {
+    [self cancelRenderSync:nil];
 }
 /** Sends a line for Lumex's --trace-playback timeline (and stderr). */
 - (void)reportTrace:(NSString *)text {
@@ -2576,11 +2596,15 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 - (void)endStartupHold:(NSString *)reason {
     if (!self.startupTransition) return;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    double syncWaitMs = self.firstFrameAt > 0 && self.renderSyncStartedAt >= self.firstFrameAt
+        ? (self.renderSyncStartedAt - self.firstFrameAt) * 1000.0 : -1.0;
+    NSString *steps = self.renderSyncSteps.count ? [self.renderSyncSteps componentsJoinedByString:@","] : @"";
     NSString *text = [NSString stringWithFormat:
-        @"startup released (%@) after %.0fms; file loaded at %.0fms; frame drawn %.0fms after first playback-restart; buffer %.1fs%@%@%@",
+        @"startup released (%@) after %.0fms; file loaded at %.0fms; frame drawn %.0fms after first playback-restart; syncWait %.0fms; vo-passes [%@]ms; cancels %ld (%@); buffer %.1fs%@%@%@",
         reason, (now - self.holdStartedAt) * 1000,
         self.startupLoadedAt > 0 ? (self.startupLoadedAt - self.holdStartedAt) * 1000 : -1.0,
         self.firstFrameAt > 0 && self.renderSyncedAt >= self.firstFrameAt ? (self.renderSyncedAt - self.firstFrameAt) * 1000 : 0.0,
+        syncWaitMs, steps, (long)self.renderSyncCancels, self.renderSyncCancelReason ?: @"none",
         self.hasCacheDuration ? self.cacheDuration : 0.0, self.cacheAtEOF ? @" (eof)" : @"",
         self.settingsPending ? @"; settings still pending" : @"",
         self.renderSyncUnavailable ? @"; render sync unavailable" : @""];
@@ -2977,6 +3001,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             self.resumeAfterFsTransition = NO;
             if (self.fsExitAwaitingRender) [self finishFullscreenExit];
             [self cancelRenderSync];
+            self.renderSyncCancels = 0;
+            self.renderSyncCancelReason = nil;
+            self.renderSyncSteps = nil;
             self.holdStartedAt = NSProcessInfo.processInfo.systemUptime;
             self.holdFrameReady = NO;
             self.firstFrameAt = 0;
@@ -3041,10 +3068,10 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         // A seek during the hold (restoring an audio track) brings a new first frame to draw.
         if (self.hosted && event->event_id == MPV_EVENT_SEEK && self.startupTransition) {
             self.holdFrameReady = NO;
-            [self cancelRenderSync];
+            [self cancelRenderSync:@"seek"];
         }
         // A changed video filter or format can need new shaders; draw again before starting.
-        if (self.hosted && event->event_id == MPV_EVENT_VIDEO_RECONFIG && self.startupTransition) [self cancelRenderSync];
+        if (self.hosted && event->event_id == MPV_EVENT_VIDEO_RECONFIG && self.startupTransition) [self cancelRenderSync:@"reconfig"];
         if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY && event->reply_userdata > RenderSyncReply) {
             [self renderSyncReplied:event->reply_userdata - RenderSyncReply error:event->error];
         }
@@ -3080,7 +3107,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                 self.fullscreenChangedAt = NSProcessInfo.processInfo.systemUptime;
                 if (self.startupTransition) {
                     self.startupLeftFullscreen = !nextFs;
-                    [self cancelRenderSync];
+                    [self cancelRenderSync:@"fs"];
                 }
                 [self applyFullscreen];
                 NSWindow *win = [self activeWindow];
@@ -3111,6 +3138,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                             // Stay paused behind the spinner until mpv has redrawn at the new size.
                             NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
                             [self cancelRenderSync];
+                            self.renderSyncCancels = 0;
+                            self.renderSyncCancelReason = nil;
+                            self.renderSyncSteps = nil;
                             self.fsExitAwaitingRender = YES;
                             self.fsExitSawResize = NO;
                             self.fsExitStartedAt = now;
@@ -3196,7 +3226,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
                 NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
                 self.lastResizeAt = now;
                 // A draw at the old size says nothing about the new one.
-                if (self.startupTransition || self.fsExitAwaitingRender) [self cancelRenderSync];
+                if (self.startupTransition || self.fsExitAwaitingRender) [self cancelRenderSync:@"resize"];
                 if (self.fsExitAwaitingRender) {
                     self.fsExitSawResize = YES;
                     self.fsExitLastResizeAt = now;
