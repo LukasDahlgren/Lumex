@@ -6,7 +6,7 @@ import {
 } from "./mac-worker-limits";
 import { isPlaybackVolume, readPlaybackVolume } from "./playback-volume";
 import { isPictureValue, PICTURE_KEYS, readHighQualityVideo, type PictureSettings } from "./video-picture";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
@@ -28,6 +28,30 @@ import type { OverlayStats, OverlayTrack } from "../shared/types";
 
 const MAX_RPC_BUFFER_BYTES = 256 * 1024;
 const MAX_STRING_BYTES = 512;
+const MAC_PLAYER_BUNDLE_ID = "com.lukasdahlgren.lumex.player";
+let cachedDarwinMetalCacheDir: string | null | undefined;
+
+function resolveDarwinMetalCacheDir(): string | undefined {
+  if (process.platform !== "darwin") return undefined;
+  if (cachedDarwinMetalCacheDir !== undefined) return cachedDarwinMetalCacheDir ?? undefined;
+  try {
+    const raw = execFileSync("/usr/bin/getconf", ["DARWIN_USER_CACHE_DIR"], {
+      encoding: "utf8",
+      timeout: 2000,
+    }).trim();
+    if (!raw || !path.isAbsolute(raw)) {
+      cachedDarwinMetalCacheDir = null;
+      return undefined;
+    }
+    const dir = path.join(raw, MAC_PLAYER_BUNDLE_ID);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    cachedDarwinMetalCacheDir = canonicalizePath(dir);
+    return cachedDarwinMetalCacheDir;
+  } catch {
+    cachedDarwinMetalCacheDir = null;
+    return undefined;
+  }
+}
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "user-activity", "trace"]);
 const ALLOWED_END_REASONS = new Set(["eof", "stop", "quit", "error", "redirect", "unknown"]);
@@ -424,12 +448,14 @@ export class NativePlayerSession extends EventEmitter {
     const shaderCacheDir = path.join(cacheDir, "shaders");
     try { fs.mkdirSync(shaderCacheDir, { recursive: true, mode: 0o700 }); } catch { /* Best effort. */ }
     const canonCacheDir = canonicalizePath(cacheDir);
+    const metalCacheDir = resolveDarwinMetalCacheDir();
 
     const profile = buildPlayerSandboxProfile({
       executable: helperBin,
       socketDir,
       tempDir: this.sandboxTempDir,
       cacheDir: canonCacheDir,
+      metalCacheDir,
       readOnlyDirs: [assetsDir, helperContents],
       localFilePath,
       allowLoopbackTcp: isLoopback,

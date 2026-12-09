@@ -190,6 +190,7 @@ export interface PlayerSandboxOptions {
   socketDir?: string;
   tempDir?: string;
   cacheDir?: string;
+  metalCacheDir?: string;
   readOnlyDirs?: string[];
   readOnlyFiles?: string[];
   localFilePath?: string;
@@ -289,6 +290,7 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
     options.socketDir,
     options.tempDir,
     options.cacheDir,
+    options.metalCacheDir,
     options.snapshotPath ? path.dirname(options.snapshotPath) : undefined,
   ]);
 
@@ -348,6 +350,9 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
     "com.apple.windowmanager.server",
     "com.apple.CARenderServer",
     "com.apple.MTLCompilerService",
+    // Allows confstr(_CS_DARWIN_USER_CACHE_DIR) so Metal persists compiled GPU shader binaries
+    // under the bundle-scoped metalCacheDir instead of recompiling on every play and resize.
+    "com.apple.bsd.dirhelper",
     "com.apple.coremedia.videodecoder",
     "com.apple.audio.audiohald",
     "com.apple.audio.AudioComponentRegistrar",
