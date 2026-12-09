@@ -31,6 +31,15 @@ app.whenReady().then(async () => {
     instance.paths = Module._nodeModulePaths(path.dirname(file));
     const saved = [];
     const nativeMod = require(path.join(root, 'dist/main/native-mac-player.js'));
+    // The helper reports each startup-hold release as a trace event. The hold has no fixed minimum,
+    // so record the releases instead of timing how long a movie took to start.
+    const traceMod = require(path.join(root, 'dist/main/playback-trace.js'));
+    const holdReleases = [];
+    const traceBase = traceMod.tracePlayback;
+    traceMod.tracePlayback = detail => {
+      if (detail.startsWith('player hold: startup released')) holdReleases.push(detail);
+      return traceBase(detail);
+    };
     const windowState = async () => await nativeMod.getActiveNativeWindowState();
     const mocks = {
       // Restore tracks while the video output is creating its Cocoa window.
@@ -50,7 +59,6 @@ app.whenReady().then(async () => {
     instance._compile(fs.readFileSync(file, 'utf8'), file);
     player = instance.exports;
 
-    const initialStarted = Date.now();
     const initial = await player.launchPlayer(fixture, 'fixture.mp4', 'Native integration');
     assert.equal(initial.ok, true, initial.error);
     assert.equal(typeof initial.pid, 'number', 'Lumex Player must report a child PID');
@@ -59,8 +67,10 @@ app.whenReady().then(async () => {
     await until(() => player.getActivePlayback()[0]?.controllable, 'Native IPC did not become ready');
     await until(() => fs.existsSync(process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT), 'No video pixels rendered in Lumex Player');
     await until(() => player.getActivePlayback()[0]?.status === 'playing', 'Startup buffer did not release');
-    assert.ok(Date.now() - initialStarted >= 2000, 'Initial loading phase was shorter than two seconds');
-    assert.ok(player.getActivePlayback()[0].positionSec >= 12, 'resume position was lost');
+    await until(() => holdReleases.length === 1, 'Initial playback skipped the startup hold');
+    // Resume starts RESUME_REWIND_SEC before the saved 12.5 s point.
+    const { RESUME_REWIND_SEC } = require(path.join(root, 'dist/main/resume-position.js'));
+    assert.ok(player.getActivePlayback()[0].positionSec >= 12 - RESUME_REWIND_SEC, 'resume position was lost');
     await until(async () => { const s = await windowState(); return Boolean(s?.fullscreen && !s.transitioning); }, 'Movie did not start fullscreen');
     await until(async () => { const s = await windowState(); return s?.keyWindow && s.applicationActive; }, 'Playback never acquired focus without a click');
     const fsState = await windowState();
@@ -110,12 +120,12 @@ app.whenReady().then(async () => {
     assert.notEqual(http1.pid, initial.pid, 'Switching from local file to loopback stream must respawn under loopback sandbox');
     await until(() => player.getActivePlayback()[0]?.controllable && player.getActivePlayback()[0].status === 'playing', 'HTTP playback 1 failed');
 
-    const reusedStarted = Date.now();
+    const releasesBeforeReuse = holdReleases.length;
     const http2 = await player.launchPlayer(`http://127.0.0.1:${server.address().port}/fixture-2.mp4`, 'stream2.mp4', 'HTTP stream 2', undefined, 5);
     assert.equal(http2.ok, true, http2.error);
     assert.equal(http2.pid, http1.pid, 'Switching between loopback streams should reuse the same sandboxed helper');
     await until(() => player.getActivePlayback()[0]?.controllable && player.getActivePlayback()[0].status === 'playing', 'HTTP playback after core reuse failed');
-    assert.ok(Date.now() - reusedStarted >= 2000, 'Reused core skipped the loading phase');
+    await until(() => holdReleases.length > releasesBeforeReuse, 'Reused core skipped the startup hold');
     await until(async () => { const s = await windowState(); return Boolean(s?.fullscreen && !s.transitioning); }, 'Switching movies did not reenter fullscreen');
     const fsState2 = await windowState();
     assert.equal(fsState2.fullscreenToolbarAutoHides, true, 'Toolbar must auto-hide after switching movies');

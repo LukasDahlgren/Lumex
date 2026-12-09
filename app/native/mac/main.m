@@ -213,6 +213,7 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property dispatch_source_t termSignalSource;
 @property NSMutableData *rpcReadBuffer;
 @property NSTimeInterval lastStatusSentAt;
+@property BOOL statusPending; // a throttled update still owed to Lumex
 @property NSWindow *window;
 @property (weak) NSWindow *styledWindow;
 @property NSView *surface;
@@ -1041,7 +1042,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 - (NSString *)time:(double)t { NSInteger n = MAX(0,(NSInteger)t); return n >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld",(long)(n/3600),(long)(n/60%60),(long)(n%60)] : [NSString stringWithFormat:@"%ld:%02ld",(long)(n/60),(long)(n%60)]; }
 - (void)updateVisibilityAtPoint:(NSPoint)point now:(NSTimeInterval)now {
     // Keep the loading ring visible throughout startup/refilling.
-    if (self.transportLoading) { [self wake]; return; }
+    Prototype *p = self.player;
+    if (self.transportLoading || p.buffering || p.startupTransition || p.fullscreenTransition || p.seekLoading) { [self wake]; return; }
     // Opening the movie beneath a stationary pointer is not a hover interaction.
     BOOL hover = self.popover.shown || (self.pointerActivity && !self.bottom.hidden &&
         (NSPointInRect(point,self.bottom.frame) || NSPointInRect(point,self.transport.frame) || NSPointInRect(point,self.volumePanel.frame)));
@@ -1701,8 +1703,11 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 - (void)sendStatusForce:(BOOL)force {
     if (!self.hosted || self.rpcFd < 0) return;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (!force && (now - self.lastStatusSentAt) < 0.06) return;
+    // A throttled update is sent from tick: once the window passes. Dropping it would leave Lumex
+    // with a stale position after a paused seek, when no later update follows.
+    if (!force && (now - self.lastStatusSentAt) < 0.06) { self.statusPending = YES; return; }
     self.lastStatusSentAt = now;
+    self.statusPending = NO;
     [self sendNotification:@"status" params:[self currentStatusDictionary]];
 }
 
@@ -2905,6 +2910,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 - (void)tick:(NSTimer *)timer {
     if (@available(macOS 14.0, *)) { } else [self.hud refresh];
     if (self.stopping) return;
+    if (self.statusPending && NSProcessInfo.processInfo.systemUptime - self.lastStatusSentAt >= 0.06) [self sendStatusForce:YES];
     for (;;) {
         mpv_event *event = mpv_wait_event(self.mpv, 0);
         if (event->event_id == MPV_EVENT_NONE) break;
