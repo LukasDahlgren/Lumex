@@ -27,6 +27,14 @@ const PARKED_STREAM_MS = 15_000;
 const PREFETCH_RANGE_TIMEOUT_MS = 30_000;
 /** Slice size when streaming from RAM so socket backpressure reflects real player reads. */
 const CACHE_WRITE_CHUNK_BYTES = 256 * 1024;
+/**
+ * Initial full-speed burst from a cached media window before pacing the remainder while the
+ * continuation opens from Drive. Prevents mpv's demuxer from draining the whole RAM window in
+ * ~40 ms and blocking FFmpeg's HTTP read on Drive before track/subtitle restore can run.
+ */
+const WINDOW_BURST_BYTES = 24 * 1024 * 1024;
+/** Pacing interval per 256 KiB slice while waiting on the continuation (~16 MiB/s = 128 Mbps). */
+const WINDOW_PACE_MS = 16;
 /** How far ahead of a held or filling stream a request may start and still reuse it. */
 const MAX_SKIP_BYTES = 1024 * 1024;
 /** Stop looking for a SeekHead after this many head bytes. */
@@ -48,6 +56,7 @@ interface HeldStream {
   position: number;
   leftover: Buffer;
   response: Promise<IncomingMessage | null>;
+  ready?: boolean;
   timer?: NodeJS.Timeout;
 }
 
@@ -354,15 +363,21 @@ export class PlaybackRangeCache {
     const held: HeldStream = {
       position,
       leftover: Buffer.alloc(0),
+      ready: false,
       response: this.open(position).then((response) => {
         response.on("error", () => {});
         if (validRange(response, position, this.size) === undefined) {
           response.destroy();
+          held.ready = true;
           return null;
         }
+        held.ready = true;
         this.dropHeldOnClose(() => { if (matches(held)) assign(undefined); }, response, held.timer);
         return response;
-      }, () => null),
+      }, () => {
+        held.ready = true;
+        return null;
+      }),
     };
     assign(held);
     held.timer = setTimeout(() => {
@@ -384,6 +399,7 @@ export class PlaybackRangeCache {
     const held: HeldStream = {
       position,
       leftover,
+      ready: true,
       response: Promise.resolve(response),
     };
     assign(held);
@@ -969,7 +985,13 @@ export class PlaybackRangeCache {
     const size = this.size!;
     const windowLimit = win.start + (win.complete ? win.length : win.capacity);
     const stop = Math.min(end + 1, windowLimit);
-    let continuationOpened = false;
+    const initialPosition = position;
+    const remainingFromStart = stop - initialPosition;
+    // Open-ended plays that will continue past this completed RAM window burst the first 24 MiB
+    // at full RAM speed (plenty for startup decode + 3 s buffer), then pace the remainder at
+    // ~16 MiB/s (128 Mbps) until the continuation from Drive responds.
+    const willContinue = openEnded && win.complete && win.start + win.length < size && remainingFromStart > WINDOW_BURST_BYTES;
+    const burstBytes = willContinue ? Math.min(WINDOW_BURST_BYTES, Math.floor(remainingFromStart / 2)) : Infinity;
     while (position < stop) {
       await this.waitUntil(() => win.start + win.length > position || !win.fill);
       if (this.disposed || res.destroyed) return position;
@@ -977,11 +999,12 @@ export class PlaybackRangeCache {
       const next = Math.min(win.start + win.length, stop, position + CACHE_WRITE_CHUNK_BYTES);
       const slice = win.data.subarray(position - win.start, next - win.start);
       position = next;
-      // Open the continuation past a completed window only once the player has actually read past
-      // halfway (avoids wasted requests when mpv only peeks at the start before seeking elsewhere).
-      if (!continuationOpened && openEnded && win.complete && win.start + win.length < size &&
-          !win.continuation && !win.fill && position - win.start >= Math.floor(win.length / 2)) {
-        continuationOpened = true;
+      const streamed = position - initialPosition;
+      // Open the continuation past a completed window once the player passes the burst (or halfway
+      // for smaller windows), reusing any continuation already opening from an earlier read.
+      const triggerAt = willContinue ? burstBytes : Math.floor(win.length / 2);
+      if (openEnded && win.complete && win.start + win.length < size &&
+          !win.continuation && !win.fill && streamed >= triggerAt) {
         this.hold(
           win.start + win.length,
           `the range after the cached ${win.kind} window`,
@@ -990,6 +1013,15 @@ export class PlaybackRangeCache {
         );
       }
       if (!(await this.writeAndDrain(res, slice, position <= end))) return position;
+      if (willContinue && streamed >= burstBytes && position < stop && win.continuation && !win.continuation.ready) {
+        await new Promise<void>((resolve) => {
+          const onClose = () => { clearTimeout(timer); resolve(); };
+          const timer = setTimeout(() => { res.off("close", onClose); resolve(); }, WINDOW_PACE_MS);
+          timer.unref();
+          res.once("close", onClose);
+        });
+        if (this.disposed || res.destroyed) return position;
+      }
     }
     return position;
   }
