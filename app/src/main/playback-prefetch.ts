@@ -138,7 +138,9 @@ export function requestMoviePrefetch(
   const startSec = startOverride !== undefined ? Math.max(0, startOverride) : getResumeStart(getProgress(relPath));
   const sidecars = findSidecarSubtitles(relPath, libraryFiles).map((sub) => sub.relPath);
   if (priority === "play") {
-    // Pause background Continue Watching while a confirmed Play is starting.
+    // Pause background Continue Watching while a confirmed Play is starting, and mark this movie
+    // as already handled so closing it does not trigger an immediate Continue Watching re-prefetch.
+    attemptedContinue.add(relPath);
     clearContinueTimer();
     continueQueue = [];
   }

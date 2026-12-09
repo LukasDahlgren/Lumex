@@ -25,6 +25,8 @@ const MAX_WINDOWS = 2;
 const PARKED_STREAM_MS = 15_000;
 /** Hard timeout on any speculative background prefetch range so nothing can ever fetch forever. */
 const PREFETCH_RANGE_TIMEOUT_MS = 30_000;
+/** Slice size when streaming from RAM so socket backpressure reflects real player reads. */
+const CACHE_WRITE_CHUNK_BYTES = 256 * 1024;
 /** How far ahead of a held or filling stream a request may start and still reuse it. */
 const MAX_SKIP_BYTES = 1024 * 1024;
 /** Stop looking for a SeekHead after this many head bytes. */
@@ -972,7 +974,7 @@ export class PlaybackRangeCache {
       await this.waitUntil(() => win.start + win.length > position || !win.fill);
       if (this.disposed || res.destroyed) return position;
       if (win.start + win.length <= position || !win.data) break;
-      const next = Math.min(win.start + win.length, stop);
+      const next = Math.min(win.start + win.length, stop, position + CACHE_WRITE_CHUNK_BYTES);
       const slice = win.data.subarray(position - win.start, next - win.start);
       position = next;
       // Open the continuation past a completed window only once the player has actually read past
@@ -1035,7 +1037,7 @@ export class PlaybackRangeCache {
         await this.waitForHead(position);
         if (this.disposed || res.destroyed) { res.destroy(); return true; }
         if (this.servable <= position) break; // The fill stopped early; continue from upstream.
-        const next = Math.min(this.servable, stop);
+        const next = Math.min(this.servable, stop, position + CACHE_WRITE_CHUNK_BYTES);
         const head = this.head;
         if (!head) { res.destroy(); return true; }
         const slice = head.subarray(position, next);

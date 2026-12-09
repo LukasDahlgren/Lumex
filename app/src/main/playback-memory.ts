@@ -42,8 +42,9 @@ export interface PrefetchMemoryPlan {
 }
 
 const PREFETCH_TIERS: Array<{ minBytes: number; plan: PrefetchMemoryPlan }> = [
-  // 32 GB+: up to 768 MiB in main process keeps total app RAM well inside 3-4 GiB beside mpv.
-  { minBytes: 28 * GiB, plan: { budgetMiB: 768, windowMiB: 128, continueCount: 3 } },
+  // 32 GB+: 120 MiB plaintext fits cleanly inside one 128 MiB rclone crypt VFS chunk (avoiding a
+  // second 256 MiB chunk read for the final 32 KiB of crypt overhead), under a 768 MiB cap.
+  { minBytes: 28 * GiB, plan: { budgetMiB: 768, windowMiB: 120, continueCount: 3 } },
   // 16 GB: room for 4-5 prefetched movies without crowding the player or OS.
   { minBytes: 14 * GiB, plan: { budgetMiB: 320, windowMiB: 64, continueCount: 2 } },
 ];
