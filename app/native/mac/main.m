@@ -2103,6 +2103,13 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         [self.window deminiaturize:nil];
         [[self activeWindow] makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
+        // Start macOS's Space fullscreen animation now so it overlaps start-file, file-loaded,
+        // and first-frame decode instead of running sequentially after file-loaded.
+        self.desiredFullscreen = YES;
+        [self applyFullscreen];
+        if ((self.window.styleMask & NSWindowStyleMaskFullScreen) && !self.fullscreenTransition) {
+            [self command:@[@"set", @"fullscreen", @"yes"]];
+        }
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
@@ -2552,7 +2559,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         if (self.videoReady && now - self.holdStartedAt >= STARTUP_HOLD_MAX_SECONDS) [self endStartupHold:@"timeout"];
         return;
     }
-    BOOL sizeSettled = (self.mpvFullscreen || self.startupLeftFullscreen) &&
+    BOOL sizeSettled = !self.fullscreenTransition && (self.mpvFullscreen || self.startupLeftFullscreen) &&
         now - MAX(self.lastResizeAt, self.fullscreenChangedAt) >= ResizeQuietSeconds;
     if (sizeSettled && !self.renderSynced && self.renderSyncLeft == 0 && !self.renderSyncUnavailable) {
         [self showRenderWarmup];
@@ -2990,14 +2997,15 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             [self applicationShouldHandleReopen:NSApp hasVisibleWindows:YES];
             self.desiredFullscreen = YES;
             [self applyFullscreen];
-            [self command:@[@"set", @"fullscreen", @"yes"]];
+            if (!self.fullscreenTransition) {
+                [self command:@[@"set", @"fullscreen", @"yes"]];
+            }
             {
                 NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
                 if (!self.startupTransition) self.holdStartedAt = now;
                 self.startupTransition = YES;
                 self.startupLoadedAt = now;
-                // A reused core may already be fullscreen; the size still needs a quiet moment.
-                self.fullscreenChangedAt = now;
+                if (!self.mpvFullscreen || self.fullscreenChangedAt <= 0) self.fullscreenChangedAt = now;
                 int pauseFlag = 1;
                 mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &pauseFlag);
             }

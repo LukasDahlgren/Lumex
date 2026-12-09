@@ -45,8 +45,8 @@ const PREFETCH_TIERS: Array<{ minBytes: number; plan: PrefetchMemoryPlan }> = [
   // 32 GB+: 120 MiB plaintext fits cleanly inside one 128 MiB rclone crypt VFS chunk (avoiding a
   // second 256 MiB chunk read for the final 32 KiB of crypt overhead), under a 768 MiB cap.
   { minBytes: 28 * GiB, plan: { budgetMiB: 768, windowMiB: 120, continueCount: 3 } },
-  // 16 GB: room for 4-5 prefetched movies without crowding the player or OS.
-  { minBytes: 14 * GiB, plan: { budgetMiB: 320, windowMiB: 64, continueCount: 2 } },
+  // 16 GB: 96 MiB window covers heavy 4K remux resumes inside one 128 MiB rclone VFS chunk.
+  { minBytes: 14 * GiB, plan: { budgetMiB: 320, windowMiB: 96, continueCount: 2 } },
 ];
 const BASE_PREFETCH_PLAN: PrefetchMemoryPlan = { budgetMiB: 128, windowMiB: 48, continueCount: 1 };
 
