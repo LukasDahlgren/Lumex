@@ -30,3 +30,26 @@ export function playbackMemoryPlan(totalBytes = os.totalmem(), platform: NodeJS.
   const tier = tiers.find((entry) => totalBytes >= entry.minBytes);
   return { ...(tier?.plan ?? BASE_PLAN) };
 }
+
+/** In-memory prefetch cache sizing for the loopback proxy (main process, never written to disk). */
+export interface PrefetchMemoryPlan {
+  /** Hard cap on total cached media bytes across all prefetched movies. */
+  budgetMiB: number;
+  /** Size of each prefetched start or resume media window. */
+  windowMiB: number;
+  /** How many Continue Watching Drive movies may be pre-warmed sequentially on library load. */
+  continueCount: number;
+}
+
+const PREFETCH_TIERS: Array<{ minBytes: number; plan: PrefetchMemoryPlan }> = [
+  // 32 GB+: up to 768 MiB in main process keeps total app RAM well inside 3-4 GiB beside mpv.
+  { minBytes: 28 * GiB, plan: { budgetMiB: 768, windowMiB: 128, continueCount: 3 } },
+  // 16 GB: room for 4-5 prefetched movies without crowding the player or OS.
+  { minBytes: 14 * GiB, plan: { budgetMiB: 320, windowMiB: 64, continueCount: 2 } },
+];
+const BASE_PREFETCH_PLAN: PrefetchMemoryPlan = { budgetMiB: 128, windowMiB: 48, continueCount: 1 };
+
+export function prefetchMemoryPlan(totalBytes = os.totalmem()): PrefetchMemoryPlan {
+  const tier = PREFETCH_TIERS.find((entry) => totalBytes >= entry.minBytes);
+  return { ...(tier?.plan ?? BASE_PREFETCH_PLAN) };
+}

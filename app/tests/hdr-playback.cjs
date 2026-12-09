@@ -299,3 +299,44 @@ test("Mac inactive external HDR display offers settings", async () => {
   fixture.answer(2);
   assert.equal(await result, false);
 });
+
+test("Windows HDR status query caches results, deduplicates concurrent calls, and invalidates cleanly", async () => {
+  const winHdrPath = path.join(distRoot, "main/windows-hdr.js");
+  let spawns = 0;
+  let pendingCallbacks = [];
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(winHdrPath, "utf8"), {
+    exports: mod.exports, module: mod, process: { platform: "win32", env: { SystemRoot: "C:\\Windows" } }, Buffer, Date,
+    require: (request) => {
+      if (request === "node:child_process") return {
+        execFile: (_bin, _args, _opts, cb) => {
+          spawns += 1;
+          pendingCallbacks.push(cb);
+        },
+      };
+      return require(request);
+    },
+  }, { filename: winHdrPath });
+
+  const handle = Buffer.alloc(8);
+  handle.writeBigUInt64LE(42n);
+  // Concurrent calls share a single PowerShell invocation.
+  const first = mod.exports.windowsHdr(handle);
+  const second = mod.exports.windowsHdr(handle);
+  assert.equal(spawns, 1, "concurrent queries deduplicate");
+  pendingCallbacks.shift()(null, JSON.stringify({ name: "OLED", target: "1:0:2", supported: true, enabled: true }));
+  assert.deepEqual({ ...(await first) }, { name: "OLED", target: "1:0:2", supported: true, enabled: true });
+  assert.deepEqual({ ...(await second) }, { name: "OLED", target: "1:0:2", supported: true, enabled: true });
+
+  // Cached hit returns immediately without spawning PowerShell.
+  const cached = await mod.exports.windowsHdr(handle);
+  assert.equal(spawns, 1);
+  assert.equal(cached.enabled, true);
+
+  // Invalidation forces a fresh check on the next query.
+  mod.exports.invalidateWindowsHdrCache();
+  const afterInvalidate = mod.exports.windowsHdr(handle);
+  assert.equal(spawns, 2);
+  pendingCallbacks.shift()(null, JSON.stringify({ name: "OLED", target: "1:0:2", supported: true, enabled: false }));
+  assert.equal((await afterInvalidate).enabled, false);
+});

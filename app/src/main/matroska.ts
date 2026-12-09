@@ -72,8 +72,147 @@ const SEEKHEAD_ID = 0x114d9b74;
 const SEEK_ID = 0x4dbb;
 const SEEK_ID_FIELD = 0x53ab;
 const SEEK_POSITION_FIELD = 0x53ac;
+const INFO_ID = 0x1549a966;
+const TIMESTAMP_SCALE_ID = 0x2ad7b1;
+const TRACKS_ID = 0x1654ae6b;
+const TRACK_ENTRY_ID = 0xae;
+const TRACK_NUMBER_ID = 0xd7;
+const TRACK_TYPE_ID = 0x83;
+const CLUSTER_ID = 0x1f43b675;
 const CUES_ID = 0x1c53bb6b;
+const CUE_POINT_ID = 0xbb;
+const CUE_TIME_ID = 0xb3;
+const CUE_TRACK_POSITIONS_ID = 0xb7;
+const CUE_TRACK_ID = 0xf7;
+const CUE_CLUSTER_POSITION_ID = 0xf1;
 const VOID_ID = 0xec;
+const DEFAULT_TIMESTAMP_SCALE = 1_000_000;
+
+function readUintBE(data: Buffer, start: number, end: number): number | undefined {
+  if (end <= start || end - start > 8 || end > data.length) return undefined;
+  let value = 0;
+  for (let i = start; i < end; i += 1) value = value * 256 + data[i];
+  return Number.isSafeInteger(value) ? value : undefined;
+}
+
+/** Exact byte length (header + body) of the EBML element at offset 0, when known and complete. */
+export function matroskaElementTotalSize(data: Buffer, expectedId?: number): number | undefined {
+  const header = headerAt(data, 0);
+  if (!header || header.size === undefined) return undefined;
+  if (expectedId !== undefined && header.id !== expectedId) return undefined;
+  const total = header.data + header.size;
+  return Number.isSafeInteger(total) ? total : undefined;
+}
+
+/** Reads the Segment data offset, TimestampScale, and video track numbers from a Matroska header. */
+export function matroskaSegmentInfo(head: Buffer): { segmentData: number; timestampScale: number; videoTracks: Set<number> } | undefined {
+  const ebml = headerAt(head, 0);
+  if (!ebml || ebml.id !== 0x1a45dfa3 || ebml.size === undefined) return undefined;
+  const segment = headerAt(head, ebml.data + ebml.size);
+  if (!segment || segment.id !== SEGMENT_ID) return undefined;
+  let timestampScale = DEFAULT_TIMESTAMP_SCALE;
+  const videoTracks = new Set<number>();
+  let offset = segment.data;
+  for (let count = 0; count < 32 && offset < head.length; count += 1) {
+    const child = headerAt(head, offset);
+    if (!child || child.size === undefined) break;
+    if (child.id === CLUSTER_ID) break;
+    const end = child.data + child.size;
+    if (end > head.length) break;
+    if (child.id === INFO_ID) {
+      for (let pos = child.data; pos < end;) {
+        const field = headerAt(head, pos);
+        if (!field || field.size === undefined || field.data + field.size > end) break;
+        if (field.id === TIMESTAMP_SCALE_ID) {
+          const parsed = readUintBE(head, field.data, field.data + field.size);
+          if (parsed && parsed > 0) timestampScale = parsed;
+        }
+        pos = field.data + field.size;
+      }
+    } else if (child.id === TRACKS_ID) {
+      for (let pos = child.data; pos < end;) {
+        const entry = headerAt(head, pos);
+        if (!entry || entry.size === undefined || entry.data + entry.size > end) break;
+        if (entry.id === TRACK_ENTRY_ID) {
+          let trackNumber: number | undefined;
+          let trackType: number | undefined;
+          for (let fieldPos = entry.data; fieldPos < entry.data + entry.size;) {
+            const field = headerAt(head, fieldPos);
+            if (!field || field.size === undefined || field.data + field.size > entry.data + entry.size) break;
+            if (field.id === TRACK_NUMBER_ID) trackNumber = readUintBE(head, field.data, field.data + field.size);
+            if (field.id === TRACK_TYPE_ID) trackType = readUintBE(head, field.data, field.data + field.size);
+            fieldPos = field.data + field.size;
+          }
+          if (trackNumber !== undefined && trackType === 1) videoTracks.add(trackNumber);
+        }
+        pos = entry.data + entry.size;
+      }
+    }
+    offset = end;
+  }
+  return { segmentData: segment.data, timestampScale, videoTracks };
+}
+
+/**
+ * Resolves the absolute Cluster byte offset for `targetSec` using the file's header and cached Cues.
+ * Returns the last keyframe cluster at or before `targetSec` (or the earliest cue if none precedes it).
+ */
+export function matroskaOffsetForTime(head: Buffer, cues: Buffer, targetSec: number): number | undefined {
+  if (!Number.isFinite(targetSec) || targetSec < 0) return undefined;
+  const info = matroskaSegmentInfo(head);
+  if (!info) return undefined;
+  const cuesHeader = headerAt(cues, 0);
+  if (!cuesHeader || cuesHeader.id !== CUES_ID) return undefined;
+  const cuesEnd = cuesHeader.size === undefined ? cues.length : Math.min(cuesHeader.data + cuesHeader.size, cues.length);
+  let bestAtOrBefore: { timeSec: number; position: number } | undefined;
+  let earliest: { timeSec: number; position: number } | undefined;
+  for (let offset = cuesHeader.data; offset < cuesEnd;) {
+    const point = headerAt(cues, offset);
+    if (!point || point.size === undefined || point.data + point.size > cuesEnd) break;
+    if (point.id === CUE_POINT_ID) {
+      let cueTime: number | undefined;
+      let preferredPos: number | undefined;
+      let fallbackPos: number | undefined;
+      const pointEnd = point.data + point.size;
+      for (let fieldPos = point.data; fieldPos < pointEnd;) {
+        const field = headerAt(cues, fieldPos);
+        if (!field || field.size === undefined || field.data + field.size > pointEnd) break;
+        if (field.id === CUE_TIME_ID) {
+          cueTime = readUintBE(cues, field.data, field.data + field.size);
+        } else if (field.id === CUE_TRACK_POSITIONS_ID) {
+          let track: number | undefined;
+          let clusterPos: number | undefined;
+          const posEnd = field.data + field.size;
+          for (let subPos = field.data; subPos < posEnd;) {
+            const sub = headerAt(cues, subPos);
+            if (!sub || sub.size === undefined || sub.data + sub.size > posEnd) break;
+            if (sub.id === CUE_TRACK_ID) track = readUintBE(cues, sub.data, sub.data + sub.size);
+            if (sub.id === CUE_CLUSTER_POSITION_ID) clusterPos = readUintBE(cues, sub.data, sub.data + sub.size);
+            subPos = sub.data + sub.size;
+          }
+          if (clusterPos !== undefined) {
+            if (fallbackPos === undefined) fallbackPos = clusterPos;
+            if (track !== undefined && info.videoTracks.has(track) && preferredPos === undefined) preferredPos = clusterPos;
+          }
+        }
+        fieldPos = field.data + field.size;
+      }
+      const chosenPos = preferredPos ?? fallbackPos;
+      if (cueTime !== undefined && chosenPos !== undefined) {
+        const timeSec = (cueTime * info.timestampScale) / 1e9;
+        if (!earliest || timeSec < earliest.timeSec) earliest = { timeSec, position: chosenPos };
+        if (timeSec <= targetSec && (!bestAtOrBefore || timeSec >= bestAtOrBefore.timeSec)) {
+          bestAtOrBefore = { timeSec, position: chosenPos };
+        }
+      }
+    }
+    offset = point.data + point.size;
+  }
+  const chosen = bestAtOrBefore ?? earliest;
+  if (!chosen) return undefined;
+  const absolute = info.segmentData + chosen.position;
+  return Number.isSafeInteger(absolute) ? absolute : undefined;
+}
 
 /** Where a streamed Matroska header can take a pointer to Cues appended after its last cluster. */
 export interface MatroskaIndexLayout {

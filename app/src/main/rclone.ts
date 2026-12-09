@@ -4,7 +4,8 @@ import { BACKEND_LOST_MESSAGE, MediaDenial, StreamErrors } from "./stream-errors
 import { recordStreamFailure } from "./playback-diagnostics";
 import { tracePlayback } from "./playback-trace";
 import { PlaybackRangeCache } from "./playback-range-cache";
-import { STREAM_RECONNECT_DELAYS_MS, pipeResumable, responseSpan } from "./playback-resume";
+import { prefetchMemoryPlan } from "./playback-memory";
+import { STREAM_RECONNECT_DELAYS_MS, pipeResumable, responseSpan, validRange } from "./playback-resume";
 import { spawn, ChildProcess } from "child_process";
 import * as crypto from "crypto";
 import * as http from "http";
@@ -111,12 +112,66 @@ interface PlaybackTarget {
 
 const tokenToTarget = new Map<string, PlaybackTarget>();
 const pathToToken = new Map<string, string>();
-// In-memory start-of-file caches for the most recently played targets only.
-const MAX_RANGE_CACHES = 2;
+// In-memory startup caches (header, Cues, start/resume windows) bounded by total RAM budget.
+const MAX_RANGE_CACHES = 16;
+const IDLE_MEDIA_WINDOW_EVICT_MS = 30 * 60 * 1000;
+const MAX_SIDECAR_CACHE_BYTES = 4 * 1024 * 1024;
+const MAX_SIDECAR_TOTAL_BYTES = 24 * 1024 * 1024;
+const PREFETCH_SIDECAR_TIMEOUT_MS = 10_000;
+const MAX_PREFETCH_SIDECARS_PER_MOVIE = 4;
 const rangeCaches = new Map<string, PlaybackRangeCache>();
-// Only a confirmed play may read ahead of the player; probes and copied URLs stream as before.
+const sidecarCache = new Map<string, { data: Buffer; contentType: string }>();
+let sidecarCacheBytes = 0;
+let activePrefetches = 0;
+let idleCacheEvictTimer: NodeJS.Timeout | null = null;
+// Only a confirmed play (or an explicit prefetch) uses the range cache; probes and copied URLs stream directly.
 const PLAYBACK_PREFETCH_WINDOW_MS = 60_000;
 const prefetchAllowedUntil = new Map<string, number>();
+
+function scheduleIdleMediaWindowEvict(): void {
+  if (idleCacheEvictTimer) clearTimeout(idleCacheEvictTimer);
+  idleCacheEvictTimer = setTimeout(() => {
+    idleCacheEvictTimer = null;
+    if (activePlayersChecker() || activePrefetches > 0 || activeProxyRequests.size > 0) {
+      scheduleIdleMediaWindowEvict();
+      return;
+    }
+    let freed = 0;
+    for (const cache of rangeCaches.values()) freed += cache.evictMediaWindows();
+    if (freed > 0) {
+      tracePlayback(`stream cache: evicted ${Math.round(freed / (1024 * 1024))} MiB of idle prefetch windows`);
+    }
+  }, IDLE_MEDIA_WINDOW_EVICT_MS);
+  idleCacheEvictTimer.unref();
+}
+
+/** Total Buffer bytes currently held across all in-memory movie and sidecar caches. */
+export function getPrefetchCacheMemoryBytes(): number {
+  let total = sidecarCacheBytes;
+  for (const cache of rangeCaches.values()) total += cache.memoryBytes();
+  return total;
+}
+
+function enforceRangeCacheBudget(protectRelPath?: string): void {
+  const budgetBytes = prefetchMemoryPlan().budgetMiB * 1024 * 1024;
+  let total = getPrefetchCacheMemoryBytes();
+  // Pass 1: evict large media windows from the oldest unused entries while keeping tiny header + Cues.
+  if (total > budgetBytes) {
+    for (const [relPath, cache] of rangeCaches) {
+      if (total <= budgetBytes) break;
+      if (relPath === protectRelPath || cache.inUse) continue;
+      total -= cache.evictMediaWindows();
+    }
+  }
+  // Pass 2: dispose oldest unused entries if still over budget or entry ceiling.
+  for (const [relPath, cache] of [...rangeCaches]) {
+    if (total <= budgetBytes && rangeCaches.size <= MAX_RANGE_CACHES) break;
+    if (relPath === protectRelPath || cache.inUse) continue;
+    total -= cache.memoryBytes();
+    rangeCaches.delete(relPath);
+    cache.dispose();
+  }
+}
 
 /** Lets the proxy cache the start of `relPath` and prefetch its index for a play that was just confirmed. */
 export function allowPlaybackPrefetch(relPath: string): void {
@@ -137,15 +192,16 @@ function rangeCacheFor(target: PlaybackTarget): PlaybackRangeCache {
     rangeCaches.delete(target.relPath);
   } else {
     const relPath = target.relPath;
-    cache = new PlaybackRangeCache((start, end) => openBackendRange(relPath, start, end), relPath,
-      () => unindexedPlaybackListener?.(relPath));
+    cache = new PlaybackRangeCache(
+      (start, end) => openBackendRange(relPath, start, end),
+      relPath,
+      () => unindexedPlaybackListener?.(relPath),
+      () => enforceRangeCacheBudget(relPath),
+    );
   }
   rangeCaches.set(target.relPath, cache);
-  for (const [relPath, old] of rangeCaches) {
-    if (rangeCaches.size <= MAX_RANGE_CACHES) break;
-    rangeCaches.delete(relPath);
-    old.dispose();
-  }
+  scheduleIdleMediaWindowEvict();
+  enforceRangeCacheBudget(target.relPath);
   return cache;
 }
 
@@ -155,8 +211,118 @@ function disposeRangeCache(relPath?: string): void {
     rangeCaches.delete(path);
     cache.dispose();
   }
-  if (relPath === undefined) prefetchAllowedUntil.clear();
-  else prefetchAllowedUntil.delete(relPath);
+  if (relPath === undefined) {
+    prefetchAllowedUntil.clear();
+    sidecarCache.clear();
+    sidecarCacheBytes = 0;
+    if (idleCacheEvictTimer) { clearTimeout(idleCacheEvictTimer); idleCacheEvictTimer = null; }
+  } else {
+    prefetchAllowedUntil.delete(relPath);
+    const sidecar = sidecarCache.get(relPath);
+    if (sidecar) {
+      sidecarCacheBytes = Math.max(0, sidecarCacheBytes - sidecar.data.length);
+      sidecarCache.delete(relPath);
+    }
+  }
+}
+
+function detachRangeCacheStreams(): void {
+  for (const cache of rangeCaches.values()) cache.detachBackendStreams();
+}
+
+async function prefetchSidecarFile(relPath: string, signal?: AbortSignal): Promise<void> {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (!clean || sidecarCache.has(clean) || signal?.aborted || playbackBackoffError()) return;
+  let response: http.IncomingMessage | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const onAbort = () => response?.destroy();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    response = await openBackendRange(clean, 0, MAX_SIDECAR_CACHE_BYTES - 1);
+    response.on("error", () => {});
+    const totalSize = validRange(response, 0, undefined);
+    if (signal?.aborted || totalSize === undefined || totalSize <= 0 || totalSize > MAX_SIDECAR_CACHE_BYTES) {
+      response.destroy();
+      return;
+    }
+    const contentType = typeof response.headers["content-type"] === "string"
+      ? response.headers["content-type"]
+      : "application/octet-stream";
+    timer = setTimeout(() => response?.destroy(), PREFETCH_SIDECAR_TIMEOUT_MS);
+    timer.unref();
+    const chunks: Buffer[] = [];
+    let received = 0;
+    for await (const chunk of response as AsyncIterable<Buffer>) {
+      if (signal?.aborted) { response.destroy(); return; }
+      received += chunk.length;
+      if (received > totalSize) { response.destroy(); return; }
+      chunks.push(chunk);
+    }
+    if (received !== totalSize || signal?.aborted) return;
+    const data = Buffer.concat(chunks, totalSize);
+    while (sidecarCacheBytes + data.length > MAX_SIDECAR_TOTAL_BYTES && sidecarCache.size > 0) {
+      const oldestKey = sidecarCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = sidecarCache.get(oldestKey);
+      sidecarCache.delete(oldestKey);
+      if (oldest) sidecarCacheBytes = Math.max(0, sidecarCacheBytes - oldest.data.length);
+    }
+    if (data.length <= MAX_SIDECAR_TOTAL_BYTES) {
+      sidecarCache.set(clean, { data, contentType });
+      sidecarCacheBytes += data.length;
+      tracePlayback(`stream cache: cached sidecar subtitle (${Math.round(data.length / 1024)} KiB) in memory`);
+    }
+  } catch {
+    response?.destroy();
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+export interface PrefetchTargetOptions {
+  /** Expected playback start position in seconds (0 for beginning). */
+  startSec?: number;
+  /** Override media window size in bytes (defaults to RAM-scaled prefetchMemoryPlan().windowMiB). */
+  windowBytes?: number;
+  /** Optional relative paths of sidecar subtitle files to cache alongside the movie. */
+  sidecars?: readonly string[];
+  /** Cancels speculative background work cleanly when preempted or leaving a page. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Proactively fetches a movie's header, Matroska Cues, bounded start/resume media window, and
+ * sidecar subtitles into the loopback proxy's RAM cache. Never registers a public URL or writes to disk.
+ */
+export async function prefetchPlaybackTarget(relPath: string, options: PrefetchTargetOptions = {}): Promise<boolean> {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (!clean || options.signal?.aborted || playbackBackoffError()) return false;
+  activePrefetches += 1;
+  try {
+    // Keep rclone warm for 3 minutes after a prefetch so a follow-up Play skips backend restart.
+    const ensured = await ensureStreamServer("", 180);
+    if (!ensured.ok || options.signal?.aborted) return false;
+    const cache = rangeCacheFor({ relPath: clean, encodedName: "" });
+    const windowBytes = options.windowBytes ?? prefetchMemoryPlan().windowMiB * 1024 * 1024;
+    const ok = await cache.prefetch({
+      startSec: options.startSec ?? 0,
+      windowBytes,
+      signal: options.signal,
+    });
+    if (ok && options.sidecars?.length && !options.signal?.aborted) {
+      for (const sidecar of options.sidecars.slice(0, MAX_PREFETCH_SIDECARS_PER_MOVIE)) {
+        if (options.signal?.aborted) break;
+        await prefetchSidecarFile(sidecar, options.signal);
+      }
+    }
+    enforceRangeCacheBudget(clean);
+    return ok;
+  } catch {
+    return false;
+  } finally {
+    activePrefetches = Math.max(0, activePrefetches - 1);
+  }
 }
 
 let startingPromise: Promise<EnsureStreamResult> | null = null;
@@ -645,9 +811,42 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     upstreamReq.end();
   };
 
-  // A plain single range can come from the in-memory start of the file or a held stream.
-  const range = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader);
+  // Serve cached sidecar subtitles straight from memory (zero Drive round-trip).
+  const cachedSidecar = sidecarCache.get(target.relPath);
   const conditional = ["if-range", "if-modified-since", "if-none-match"].some(h => req.headers[h] !== undefined);
+  if (cachedSidecar && !conditional) {
+    const data = cachedSidecar.data;
+    const sidecarRange = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader);
+    if (sidecarRange) {
+      const start = Number(sidecarRange[1]);
+      const end = sidecarRange[2] ? Math.min(data.length - 1, Number(sidecarRange[2])) : data.length - 1;
+      if (Number.isSafeInteger(start) && start < data.length && end >= start) {
+        res.writeHead(206, {
+          "content-type": cachedSidecar.contentType,
+          "accept-ranges": "bytes",
+          "content-range": `bytes ${start}-${end}/${data.length}`,
+          "content-length": String(end - start + 1),
+        });
+        tracePlayback(`stream cache: serving sidecar ${target.relPath} bytes=${start}-${end} from memory`);
+        if (method === "HEAD") res.end();
+        else res.end(data.subarray(start, end + 1));
+        return;
+      }
+    } else {
+      res.writeHead(200, {
+        "content-type": cachedSidecar.contentType,
+        "accept-ranges": "bytes",
+        "content-length": String(data.length),
+      });
+      tracePlayback(`stream cache: serving sidecar ${target.relPath} from memory`);
+      if (method === "HEAD") res.end();
+      else res.end(data);
+      return;
+    }
+  }
+
+  // A plain single range can come from the in-memory start of the file, Cues, or cached media window.
+  const range = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader);
   if (method === "GET" && range && !conditional && usesRangeCache(target.relPath)) {
     const start = Number(range[1]);
     const end = range[2] ? Number(range[2]) : undefined;
@@ -786,6 +985,23 @@ function dropProxyConnections(): void {
     streamProxyServer?.closeAllConnections();
   } catch {
     // Ignore
+  }
+}
+
+/** Stops rclone when idle while keeping completed RAM caches alive until eviction or invalidation. */
+function stopIdleStreamBackend(): void {
+  streamStartup?.abort();
+  backendRecovery?.abort.abort();
+  backendRecovery = null;
+  const proc = streamProc;
+  forgetBackend();
+  tokenToTarget.clear();
+  pathToToken.clear();
+  recentPlaybackPaths.clear();
+  detachRangeCacheStreams();
+  dropProxyConnections();
+  if (proc) {
+    terminateProc(proc);
   }
 }
 
@@ -1236,9 +1452,10 @@ export function startStreamIdleWatchdog(
       try {
         const probing = activeProbesChecker() || (hasActiveProbesFn ? hasActiveProbesFn() : false);
         const players = hasActivePlayersFn();
-        const conns = players || probing ? false : await hasActiveStreamConnections();
+        const prefetching = activePrefetches > 0;
+        const conns = players || probing || prefetching ? false : await hasActiveStreamConnections();
 
-        if (players || probing || conns) {
+        if (players || probing || prefetching || conns) {
           lastStreamActivityMs = Date.now();
           streamIdleGraceMs = STREAM_IDLE_GRACE_MS;
           return;
@@ -1246,7 +1463,7 @@ export function startStreamIdleWatchdog(
 
         const idleForMs = Date.now() - lastStreamActivityMs;
         if (idleForMs >= streamIdleGraceMs) {
-          stopStreamServer();
+          stopIdleStreamBackend();
         }
       } finally {
         idleWatchdogTicking = false;

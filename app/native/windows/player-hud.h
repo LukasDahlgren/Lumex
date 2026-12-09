@@ -337,14 +337,15 @@ public:
         wake();
     }
     void setTime(double pos, double dur) {
+        const double nextPos = activeDrag == ControlId::SeekSlider ? position : pos;
         const int oldSec = static_cast<int>(position);
-        const int newSec = static_cast<int>(pos);
+        const int newSec = static_cast<int>(nextPos);
         const int oldDur = static_cast<int>(duration);
         const int newDur = static_cast<int>(dur);
         const int trackW = std::max(1, static_cast<int>(seekSliderRect.right - seekSliderRect.left));
         const int oldPx = duration > 0 ? static_cast<int>((position / duration) * trackW) : 0;
-        const int newPx = dur > 0 ? static_cast<int>((pos / dur) * trackW) : 0;
-        position = pos;
+        const int newPx = dur > 0 ? static_cast<int>((nextPos / dur) * trackW) : 0;
+        position = nextPos;
         duration = dur;
         if (oldSec != newSec || oldDur != newDur || oldPx != newPx) {
             invalidate(seekRow);
@@ -1736,12 +1737,14 @@ private:
         return ControlId::None;
     }
 
-    void applyDrag(int x) {
+    void applyDrag(int x, bool commit = false) {
         mouseX = x;
         if (activeDrag == ControlId::SeekSlider && loaded && duration > 0) {
             const double f = sliderFractionAt(seekSliderRect, x);
             position = f * duration;
-            if (callbacks.onSeekAbsolute) callbacks.onSeekAbsolute(position);
+            // Preview the scrubber and time bubble during drags; commit the seek on mouse-up so
+            // dragging across a cloud stream does not fire a burst of cancelled range requests.
+            if (commit && callbacks.onSeekAbsolute) callbacks.onSeekAbsolute(position);
             invalidate(seekRow);
             invalidate(ctlRect(iSeek), dp(6.0f));
         } else if (activeDrag == ControlId::VolumeSlider) {
@@ -1886,7 +1889,7 @@ private:
             hud->pressed = ControlId::None;
             if (draggedControl != ControlId::None) {
                 hud->activeDrag = draggedControl;
-                hud->applyDrag(pt.x);
+                hud->applyDrag(pt.x, true);
                 hud->activeDrag = ControlId::None;
                 hud->wake();
                 return 0;

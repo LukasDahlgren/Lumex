@@ -372,6 +372,7 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 // Highlight state is not a reliable indication of NSSlider's mouse tracking loop.
 @interface CinemaSlider : NSSlider
 @property BOOL userTracking;
+@property BOOL commitOnMouseUp;
 @property NSTimeInterval feedbackAfter;
 @end
 @implementation CinemaSlider
@@ -381,6 +382,9 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
     @finally {
         self.userTracking = NO;
         self.feedbackAfter = NSProcessInfo.processInfo.systemUptime + 0.5;
+    }
+    if (self.commitOnMouseUp && self.target && self.action) {
+        [self sendAction:self.action to:self.target];
     }
 }
 - (BOOL)acceptsPlaybackFeedback {
@@ -811,7 +815,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.scrub.cell = [CinemaSliderCell new];
         self.scrub.target = self; self.scrub.action = @selector(seek:); self.scrub.minValue = 0; self.scrub.maxValue = 1;
         [self.scrub setAccessibilityLabel:@"Playback position"];
-        self.scrub.continuous = YES; [self.seekPanel.content addSubview:self.scrub];
+        self.scrub.continuous = YES;
+        self.scrub.commitOnMouseUp = YES;
+        [self.seekPanel.content addSubview:self.scrub];
         self.clock = [NSTextField labelWithString:@"0:00 / 0:00"]; self.clock.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular]; [self.seekPanel.content addSubview:self.clock];
         self.muteButton = [self button:@"Mute" symbol:@"speaker.wave.2" action:@selector(mute:) in:self.volumePanel.content];
         self.muteButton.frame = NSMakeRect(4,4,36,28);
@@ -1073,8 +1079,10 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     Prototype *p = self.player;
     NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     [self updateVisibilityAtPoint:point now:NSProcessInfo.processInfo.systemUptime];
-    // While a seek is pending, show where it is going rather than the frozen old position.
-    double position = p.seekPendingSince > 0 && isfinite(p.seekTarget) ? MIN(MAX(0, p.seekTarget), MAX(0, p.duration)) : p.position;
+    // While dragging the scrubber, preview the dragged clock; while a seek is pending, show where it is going.
+    double position = self.scrub.userTracking && p.duration > 0
+        ? MIN(MAX(0, self.scrub.doubleValue * p.duration), p.duration)
+        : (p.seekPendingSince > 0 && isfinite(p.seekTarget) ? MIN(MAX(0, p.seekTarget), MAX(0, p.duration)) : p.position);
     if ([self.scrub acceptsPlaybackFeedback]) self.scrub.doubleValue = p.duration > 0 ? position/p.duration : 0;
     self.scrub.enabled = p.seekable && p.duration > 0;
     if ([self.volumeSlider acceptsPlaybackFeedback]) self.volumeSlider.doubleValue = p.muted ? 0 : 1-sqrt(1-MIN(1,MAX(0,p.volume/100)));
@@ -1139,7 +1147,18 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 - (void)forward:(id)s { [self.player command:@[@"seek",@"10",@"relative"]]; }
 - (void)mute:(id)s { [self.player command:@[@"cycle",@"mute"]]; }
 - (void)volume:(CinemaSlider *)s { [self wake]; s.feedbackAfter = NSProcessInfo.processInfo.systemUptime + 0.5; [self.player command:@[@"set",@"volume",[NSString stringWithFormat:@"%f",s.doubleValue*(2-s.doubleValue)*100]]]; }
-- (void)seek:(CinemaSlider *)s { [self wake]; s.feedbackAfter = NSProcessInfo.processInfo.systemUptime + 0.5; [self.player command:@[@"seek",[NSString stringWithFormat:@"%f",s.doubleValue*self.player.duration],@"absolute"]]; }
+- (void)seek:(CinemaSlider *)s {
+    [self wake];
+    double target = s.doubleValue * self.player.duration;
+    // Preview the clock while dragging; send one keyframe seek on mouse-up (or keyboard adjustment).
+    if (s.userTracking) {
+        self.clock.stringValue = [self time:target];
+        self.remaining.stringValue = self.player.duration > 0 ? [@"-" stringByAppendingString:[self time:MAX(0, self.player.duration - target)]] : @"--:--";
+        return;
+    }
+    s.feedbackAfter = NSProcessInfo.processInfo.systemUptime + 0.5;
+    [self.player command:@[@"seek", [NSString stringWithFormat:@"%f", target], @"absolute+keyframes"]];
+}
 - (void)scale:(NSSlider *)s { [self.player command:@[@"set",@"sub-scale",s.stringValue]]; }
 - (void)brightness:(NSSlider *)s {
     // mpv accepts integer nits; fractional slider strings are rejected.

@@ -28,6 +28,8 @@ import {
   restoreActivePlayerWindows,
 } from "./player";
 import { closePlaybackProxy, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
+import { cancelAllSpeculativePrefetches } from "./playback-prefetch";
+import { invalidateWindowsHdrCache } from "./windows-hdr";
 import { loadAllCaches } from "./store";
 import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync";
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
@@ -389,6 +391,7 @@ function cleanupBeforeQuit(): void {
     // Ignore cleanup errors
   }
   try {
+    cancelAllSpeculativePrefetches();
     stopDlnaServer();
     stopStreamServer();
     closePlaybackProxy();
@@ -693,8 +696,15 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
         // Ignore if unsupported
       }
     };
-    win.on("focus", () => setOverlaySymbolColor("#a8a8a8"));
+    win.on("focus", () => {
+      setOverlaySymbolColor("#a8a8a8");
+      if (!win.isDestroyed()) invalidateWindowsHdrCache(win.getNativeWindowHandle());
+    });
     win.on("blur", () => setOverlaySymbolColor("#555555"));
+    win.on("moved", () => invalidateWindowsHdrCache());
+    screen.on("display-added", () => invalidateWindowsHdrCache());
+    screen.on("display-removed", () => invalidateWindowsHdrCache());
+    screen.on("display-metrics-changed", () => invalidateWindowsHdrCache());
   }
 
   win.on("resize", () => scheduleSaveWindowState(win));

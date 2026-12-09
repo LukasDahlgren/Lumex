@@ -642,7 +642,7 @@ test("the playback proxy serves the file start from memory and prefetches the Ma
   opens.length = 0;
   await play(stream.url);
   await settle();
-  assert.deepEqual(ranges(opens).sort(), ranges([`bytes=${cues}-`, `bytes=${HEAD_CACHE_BYTES}-`]).sort(), "second play reuses the cached start");
+  assert.deepEqual(ranges(opens).sort(), ranges([`bytes=${HEAD_CACHE_BYTES}-`]).sort(), "second play reuses both the cached start and the cached Matroska Cues");
 
   opens.length = 0;
   await get(stream.url, `bytes=${HEAD_CACHE_BYTES - 100}-${HEAD_CACHE_BYTES + 100}`);
@@ -839,4 +839,106 @@ test("rclone exiting while nothing plays is not restarted", { timeout: 15_000 },
   // The proxy keeps its port for the app's lifetime, but the old playback URL is gone.
   const status = await fetch(stream.url, { signal: AbortSignal.timeout(5000) }).then((res) => res.status, () => 0);
   assert.ok(status === 0 || status >= 400, `the playback URL stopped serving (status ${status})`);
+});
+
+test("proactive prefetch caches start window and sidecar subtitle in RAM with bounded ranges, and cold seeks reuse RAM on re-seek", { timeout: 30_000 }, async (t) => {
+  const config = require(path.join(dist, "main/config.js"));
+  const { HEAD_CACHE_BYTES } = require(path.join(dist, "main/playback-range-cache.js"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-prefetch-"));
+  const size = 12 * 1024 * 1024;
+  const cues = 10 * 1024 * 1024 + 12345;
+  const payload = matroskaWithCuesAt(size, cues);
+  const subtitleText = Buffer.from("1\n00:00:01,000 --> 00:00:04,000\nHello Lumex\n");
+  const movieFixture = path.join(tmp, "movie.bin");
+  const subFixture = path.join(tmp, "movie.en.srt");
+  fs.writeFileSync(movieFixture, payload);
+  fs.writeFileSync(subFixture, subtitleText);
+  t.mock.method(config, "getDataDir", () => tmp);
+  t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
+  t.mock.method(config, "isDirectPlayback", () => false);
+  const opens = [];
+  let child;
+  t.mock.method(require("node:child_process"), "spawn", (_bin, args) => {
+    const port = args[args.indexOf("--addr") + 1].split(":").at(-1);
+    child = spawn(process.execPath, ["-e", `
+      const { createServer } = require("node:http");
+      const movie = require("node:fs").readFileSync(${JSON.stringify(movieFixture)});
+      const sub = require("node:fs").readFileSync(${JSON.stringify(subFixture)});
+      createServer((req, res) => {
+        const data = req.url.endsWith(".srt") ? sub : movie;
+        process.send({ url: req.url, range: req.headers.range || "" });
+        const m = /^bytes=(\\d+)-(\\d*)$/.exec(req.headers.range || "");
+        const start = m ? Number(m[1]) : 0;
+        const end = m && m[2] ? Math.min(data.length - 1, Number(m[2])) : data.length - 1;
+        res.writeHead(m ? 206 : 200, {
+          "Content-Type": req.url.endsWith(".srt") ? "text/plain" : "video/x-matroska",
+          "Content-Length": end - start + 1,
+          "Accept-Ranges": "bytes",
+          ...(m ? { "Content-Range": "bytes " + start + "-" + end + "/" + data.length } : {}),
+        });
+        res.end(data.subarray(start, end + 1));
+      }).listen(${port}, "127.0.0.1");
+    `], { stdio: ["ignore", "ignore", "pipe", "ipc"], windowsHide: true });
+    child.on("message", entry => opens.push(entry));
+    return child;
+  });
+  const modulePath = path.join(dist, "main/rclone.js");
+  delete require.cache[require.resolve(modulePath)];
+  const rclone = require(modulePath);
+  t.after(() => {
+    rclone.stopStreamServer();
+    rclone.closePlaybackProxy();
+    delete require.cache[require.resolve(modulePath)];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  // 1. Proactively prefetch Movie.mkv (start window 8 MiB) + sidecar subtitle before Play.
+  const windowBytes = 8 * 1024 * 1024;
+  const ok = await rclone.prefetchPlaybackTarget("Movie.mkv", {
+    startSec: 0,
+    windowBytes,
+    sidecars: ["Movie.en.srt"],
+  });
+  assert.equal(ok, true);
+  assert.ok(rclone.getPrefetchCacheMemoryBytes() >= windowBytes, "start window and Cues sit in RAM");
+  // Every speculative upstream request must be strictly bounded (never open-ended).
+  for (const req of opens) {
+    assert.match(req.range, /^bytes=\d+-\d+$/, `speculative prefetch must use bounded ranges, got ${req.range}`);
+  }
+
+  // 2. Now play: reading bytes=0..(8 MiB - 1), Cues, and sidecar subtitle hit RAM with 0 new upstream reads.
+  const stream = await rclone.ensureStreamServer("Movie.mkv");
+  assert.equal(stream.ok, true, stream.error);
+  const subUrl = rclone.registerSidecarStream("Movie.en.srt");
+  assert.ok(subUrl);
+  rclone.allowPlaybackPrefetch("Movie.mkv");
+  opens.length = 0;
+
+  const startRes = await fetch(stream.url, { headers: { Range: `bytes=0-${windowBytes - 1}` }, signal: AbortSignal.timeout(10_000) });
+  assert.equal(startRes.status, 206);
+  assert.ok(Buffer.from(await startRes.arrayBuffer()).equals(payload.subarray(0, windowBytes)));
+
+  const cuesRes = await fetch(stream.url, { headers: { Range: `bytes=${cues}-` }, signal: AbortSignal.timeout(10_000) });
+  assert.equal(cuesRes.status, 206);
+  assert.ok(Buffer.from(await cuesRes.arrayBuffer()).equals(payload.subarray(cues)));
+
+  const subRes = await fetch(subUrl, { signal: AbortSignal.timeout(10_000) });
+  assert.equal(subRes.status, 200);
+  assert.ok(Buffer.from(await subRes.arrayBuffer()).equals(subtitleText));
+
+  assert.deepEqual(opens, [], "start window, Cues, and sidecar subtitle were all served from RAM without touching upstream");
+
+  // 3. Cold-seek bounce protection: two back-to-back open-ended seeks to the same mid-file offset open upstream only once.
+  const seekOffset = 8 * 1024 * 1024 + 50000;
+  const seekRes1 = await fetch(stream.url, { headers: { Range: `bytes=${seekOffset}-` }, signal: AbortSignal.timeout(10_000) });
+  assert.equal(seekRes1.status, 206);
+  assert.ok(Buffer.from(await seekRes1.arrayBuffer()).equals(payload.subarray(seekOffset)));
+
+  const seekRes2 = await fetch(stream.url, { headers: { Range: `bytes=${seekOffset}-` }, signal: AbortSignal.timeout(10_000) });
+  assert.equal(seekRes2.status, 206);
+  assert.ok(Buffer.from(await seekRes2.arrayBuffer()).equals(payload.subarray(seekOffset)));
+
+  const seekOpens = opens.filter((entry) => entry.range === `bytes=${seekOffset}-`);
+  assert.equal(seekOpens.length, 1, "immediate re-seek to the same offset reuses RAM instead of opening upstream twice");
+  assert.ok(HEAD_CACHE_BYTES > 0);
 });

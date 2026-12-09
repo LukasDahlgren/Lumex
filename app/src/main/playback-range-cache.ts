@@ -1,21 +1,42 @@
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
-import { matroskaAppendedCues, matroskaCuesOffset, matroskaIndexLayout, patchMatroskaIndex } from "./matroska";
+import {
+  matroskaAppendedCues,
+  matroskaCuesOffset,
+  matroskaElementTotalSize,
+  matroskaIndexLayout,
+  matroskaOffsetForTime,
+  patchMatroskaIndex,
+} from "./matroska";
 import { tracePlayback } from "./playback-trace";
 import { pipeResumable, validRange } from "./playback-resume";
 
 // mpv opens a movie as three cloud range requests in a row: the start of the file, the Matroska
-// Cues (seek index) near the end, then back near the start. Each costs about a second on Drive.
-// The proxy keeps the first bytes in memory with the upstream stream that continues them, and
-// requests the Cues as soon as the SeekHead names them, so the player's reads overlap. Memory only.
+// Cues (seek index) near the end, then either back near the start or to a resume cluster. Each
+// round-trip costs ~0.8-1.1 s on Drive, plus ~1 s to fill the startup buffer.
+// The proxy keeps the header, the Cues element, and bounded start/resume media windows in memory
+// (never written to disk), and supports proactive bounded prefetch before Play is clicked.
 export const HEAD_CACHE_BYTES = 4 * 1024 * 1024;
+/** Hard cap on a cached Matroska Cues element (typical remux Cues are 50 KiB - 1 MiB). */
+export const MAX_CUES_CACHE_BYTES = 8 * 1024 * 1024;
+/** Cold open-ended seeks during active play capture up to this much so track-restore re-seeks hit RAM. */
+const COLD_SEEK_CACHE_BYTES = 16 * 1024 * 1024;
+/** How many media windows one movie cache may keep at once (e.g. prefetched resume + active seek). */
+const MAX_WINDOWS = 2;
 const PARKED_STREAM_MS = 15_000;
-/** How far ahead of a held stream a request may start and still reuse it. */
+/** Hard timeout on any speculative background prefetch range so nothing can ever fetch forever. */
+const PREFETCH_RANGE_TIMEOUT_MS = 30_000;
+/** How far ahead of a held or filling stream a request may start and still reuse it. */
 const MAX_SKIP_BYTES = 1024 * 1024;
 /** Stop looking for a SeekHead after this many head bytes. */
 const SEEKHEAD_SCAN_BYTES = 256 * 1024;
 /** Enough of the end of a streamed upload to hold the SeekHead that names its appended Cues. */
 const TAIL_BYTES = 16 * 1024;
 const TAIL_TIMEOUT_MS = 15_000;
+/** Include extra preroll before startSec so mpv's 4 s subtitle preroll lands inside the RAM window. */
+const RESUME_PREROLL_SEC = 5;
+const CUES_ID = 0x1c53bb6b;
+/** If trailing bytes after Cues (e.g. Tags/SeekHead) fit within this margin, keep them too. */
+const CUES_TRAILING_MARGIN_BYTES = 256 * 1024;
 const FORWARDED_HEADERS = ["content-type", "last-modified", "etag", "accept-ranges", "cache-control", "content-disposition"];
 
 export type OpenUpstreamRange = (start: number, end?: number) => Promise<IncomingMessage>;
@@ -28,23 +49,96 @@ interface HeldStream {
   timer?: NodeJS.Timeout;
 }
 
+interface FillHandle {
+  response?: IncomingMessage;
+  ready: Promise<boolean>;
+  done: Promise<void>;
+  bounded: boolean;
+  timer?: NodeJS.Timeout;
+}
+
+interface CachedCues {
+  start: number;
+  maxBytes: number;
+  targetBytes: number;
+  sized: boolean;
+  chunks: Buffer[];
+  length: number;
+  data?: Buffer;
+  complete: boolean;
+  fill?: FillHandle;
+  continuation?: HeldStream;
+}
+
+interface CachedWindow {
+  kind: "start" | "resume" | "seek";
+  start: number;
+  capacity: number;
+  data?: Buffer;
+  length: number;
+  complete: boolean;
+  fill?: FillHandle;
+  continuation?: HeldStream;
+  lastUsedAt: number;
+}
+
+export interface PrefetchOptions {
+  /** Expected playback start position in seconds (0 for beginning). */
+  startSec: number;
+  /** Maximum media window size in bytes (bounded). */
+  windowBytes: number;
+  /** Cancels speculative background work if the user navigates away. */
+  signal?: AbortSignal;
+}
+
 function destroyHeld(held: HeldStream | undefined): void {
   if (!held) return;
   clearTimeout(held.timer);
   void held.response.then((response) => response?.destroy(), () => {});
 }
 
-/** In-memory start of one playback target, plus held range streams near where the player reads next. */
+function destroyFill(fill: FillHandle | undefined): void {
+  if (!fill) return;
+  clearTimeout(fill.timer);
+  fill.response?.destroy();
+}
+
+function sliceChunks(chunks: Buffer[], totalLength: number, offset: number, endOffset: number): Buffer {
+  const stop = Math.min(totalLength, endOffset);
+  if (offset >= stop) return Buffer.alloc(0);
+  const want = stop - offset;
+  const out = Buffer.allocUnsafe(want);
+  let cursor = 0;
+  let written = 0;
+  for (const chunk of chunks) {
+    const chunkEnd = cursor + chunk.length;
+    if (chunkEnd > offset && cursor < stop) {
+      const srcStart = Math.max(0, offset - cursor);
+      const srcEnd = Math.min(chunk.length, stop - cursor);
+      written += chunk.copy(out, written, srcStart, srcEnd);
+      if (written >= want) break;
+    }
+    cursor = chunkEnd;
+  }
+  return out.subarray(0, written);
+}
+
+/**
+ * In-memory startup cache for one playback target: header, Matroska Cues, and bounded start/resume
+ * media windows, plus held continuation streams when playback is active. Memory only.
+ */
 export class PlaybackRangeCache {
   private size?: number;
   private headers: OutgoingHttpHeaders = {};
   private head?: Buffer;
   private headLength = 0;
-  private fill?: { response?: IncomingMessage; ready: Promise<boolean> };
+  private fill?: FillHandle;
   private continuation?: HeldStream;
-  private cues?: HeldStream;
+  private cuesCache?: CachedCues;
   private cuesChecked = false;
+  private windows: CachedWindow[] = [];
   private disposed = false;
+  private activeReaders = 0;
   private readonly waiters = new Set<() => void>();
   private readonly matroska: boolean;
   /**
@@ -56,9 +150,125 @@ export class PlaybackRangeCache {
   /** The header names no Cues and the file has none appended: seeking reads through the file. */
   private unindexed = false;
 
-  constructor(private readonly open: OpenUpstreamRange, filename: string, private readonly onUnindexed?: () => void) {
+  private readonly headCapacity: number;
+
+  constructor(
+    private readonly open: OpenUpstreamRange,
+    filename: string,
+    private readonly onUnindexed?: () => void,
+    private readonly onMemoryChange?: () => void,
+    headBytes = HEAD_CACHE_BYTES,
+  ) {
     this.matroska = /\.(mkv|webm)$/i.test(filename);
     this.indexCheck = this.matroska ? "pending" : "settled";
+    this.headCapacity = Math.max(64 * 1024, headBytes);
+  }
+
+  /** Approximate total Buffer bytes currently held in memory by this movie cache. */
+  memoryBytes(): number {
+    let total = this.head?.length ?? 0;
+    if (this.cuesCache) {
+      total += this.cuesCache.data ? this.cuesCache.data.length : this.cuesCache.length;
+    }
+    for (const win of this.windows) {
+      total += win.data?.length ?? 0;
+    }
+    return total;
+  }
+
+  /** Whether any player HTTP response is currently being served by this cache. */
+  get inUse(): boolean {
+    return this.activeReaders > 0;
+  }
+
+  /** Drops large media windows (keeping tiny header + Cues) to reclaim RAM. Returns bytes freed. */
+  evictMediaWindows(): number {
+    if (!this.windows.length || this.activeReaders > 0) return 0;
+    const before = this.memoryBytes();
+    for (const win of this.windows) {
+      destroyFill(win.fill);
+      destroyHeld(win.continuation);
+      win.fill = undefined;
+      win.continuation = undefined;
+      win.data = undefined;
+      win.length = 0;
+    }
+    this.windows = [];
+    this.notify();
+    const freed = Math.max(0, before - this.memoryBytes());
+    if (freed > 0) this.onMemoryChange?.();
+    return freed;
+  }
+
+  /** Aborts speculative background fills (leaving any live player readers untouched). */
+  cancelSpeculativePrefetch(): void {
+    if (this.activeReaders > 0) return;
+    if (this.fill?.bounded) {
+      destroyFill(this.fill);
+      this.fill = undefined;
+    }
+    if (this.cuesCache?.fill?.bounded) {
+      destroyFill(this.cuesCache.fill);
+      this.cuesCache.fill = undefined;
+      if (!this.cuesCache.complete) {
+        this.cuesCache = undefined;
+        this.cuesChecked = false;
+      }
+    }
+    let changed = false;
+    this.windows = this.windows.filter((win) => {
+      if (!win.fill?.bounded) return true;
+      destroyFill(win.fill);
+      destroyHeld(win.continuation);
+      win.fill = undefined;
+      win.continuation = undefined;
+      if (!win.complete) {
+        win.data = undefined;
+        win.length = 0;
+        changed = true;
+        return false;
+      }
+      return true;
+    });
+    this.notify();
+    if (changed) this.onMemoryChange?.();
+  }
+
+  /**
+   * Closes live upstream sockets (fills and parked streams) when rclone stops while idle, keeping
+   * already-completed RAM buffers so a later play still starts instantly once rclone restarts.
+   */
+  detachBackendStreams(): void {
+    destroyFill(this.fill);
+    this.fill = undefined;
+    destroyHeld(this.continuation);
+    this.continuation = undefined;
+    if (this.cuesCache) {
+      destroyFill(this.cuesCache.fill);
+      destroyHeld(this.cuesCache.continuation);
+      this.cuesCache.fill = undefined;
+      this.cuesCache.continuation = undefined;
+      if (!this.cuesCache.complete) {
+        this.cuesCache = undefined;
+        this.cuesChecked = false;
+      }
+    }
+    let changed = false;
+    this.windows = this.windows.filter((win) => {
+      destroyFill(win.fill);
+      destroyHeld(win.continuation);
+      win.fill = undefined;
+      win.continuation = undefined;
+      if (!win.complete) {
+        win.data = undefined;
+        win.length = 0;
+        changed = true;
+        return false;
+      }
+      return true;
+    });
+    this.notify();
+    if (changed) this.onMemoryChange?.();
   }
 
   /** How much of the head may be sent to the player. */
@@ -69,14 +279,25 @@ export class PlaybackRangeCache {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.fill?.response?.destroy();
+    destroyFill(this.fill);
     this.fill = undefined;
     destroyHeld(this.continuation);
-    destroyHeld(this.cues);
-    this.continuation = this.cues = undefined;
+    this.continuation = undefined;
+    if (this.cuesCache) {
+      destroyFill(this.cuesCache.fill);
+      destroyHeld(this.cuesCache.continuation);
+      this.cuesCache = undefined;
+    }
+    for (const win of this.windows) {
+      destroyFill(win.fill);
+      destroyHeld(win.continuation);
+      win.data = undefined;
+    }
+    this.windows = [];
     this.head = undefined;
     this.headLength = 0;
     this.notify();
+    this.onMemoryChange?.();
   }
 
   private get headComplete(): boolean {
@@ -87,13 +308,12 @@ export class PlaybackRangeCache {
     for (const wake of [...this.waiters]) wake();
   }
 
-  /** Resolves once the head can serve byte `position`, or nothing more is arriving. */
-  private waitForHead(position: number): Promise<void> {
-    const ready = () => this.servable > position || this.disposed || (!this.fill && !this.indexing);
-    if (ready()) return Promise.resolve();
+  /** Resolves once `ready()` becomes true or the cache is disposed. */
+  private waitUntil(ready: () => boolean): Promise<void> {
+    if (ready() || this.disposed) return Promise.resolve();
     return new Promise((resolve) => {
       const wake = () => {
-        if (ready()) {
+        if (ready() || this.disposed) {
           this.waiters.delete(wake);
           resolve();
         }
@@ -102,13 +322,15 @@ export class PlaybackRangeCache {
     });
   }
 
-  /** A held stream that dies (for example, rclone exited) is dropped, so the player's request opens a fresh one. */
-  private dropOnClose(held: HeldStream, response: IncomingMessage): void {
+  /** Resolves once the head can serve byte `position`, or nothing more is arriving. */
+  private waitForHead(position: number): Promise<void> {
+    return this.waitUntil(() => this.servable > position || (!this.fill && !this.indexing));
+  }
+
+  private dropHeldOnClose(clear: () => void, response: IncomingMessage, timer?: NodeJS.Timeout): void {
     response.once("close", () => {
-      if (this.continuation !== held && this.cues !== held) return;
-      if (this.continuation === held) this.continuation = undefined;
-      if (this.cues === held) this.cues = undefined;
-      clearTimeout(held.timer);
+      clear();
+      clearTimeout(timer);
     });
   }
 
@@ -126,7 +348,7 @@ export class PlaybackRangeCache {
     });
   }
 
-  private hold(position: number, kind: string): HeldStream {
+  private hold(position: number, kind: string, assign: (held: HeldStream | undefined) => void, matches: (held: HeldStream) => boolean): HeldStream {
     const held: HeldStream = {
       position,
       leftover: Buffer.alloc(0),
@@ -136,13 +358,13 @@ export class PlaybackRangeCache {
           response.destroy();
           return null;
         }
-        this.dropOnClose(held, response);
+        this.dropHeldOnClose(() => { if (matches(held)) assign(undefined); }, response, held.timer);
         return response;
       }, () => null),
     };
+    assign(held);
     held.timer = setTimeout(() => {
-      if (this.continuation === held) this.continuation = undefined;
-      if (this.cues === held) this.cues = undefined;
+      if (matches(held)) assign(undefined);
       destroyHeld(held);
     }, PARKED_STREAM_MS);
     held.timer.unref();
@@ -150,20 +372,54 @@ export class PlaybackRangeCache {
     return held;
   }
 
+  private parkContinuation(
+    response: IncomingMessage,
+    position: number,
+    leftover: Buffer,
+    assign: (held: HeldStream | undefined) => void,
+    matches: (held: HeldStream) => boolean,
+  ): void {
+    const held: HeldStream = {
+      position,
+      leftover,
+      response: Promise.resolve(response),
+    };
+    assign(held);
+    this.dropHeldOnClose(() => { if (matches(held)) assign(undefined); }, response, held.timer);
+    held.timer = setTimeout(() => {
+      if (matches(held)) assign(undefined);
+      destroyHeld(held);
+    }, PARKED_STREAM_MS);
+    held.timer.unref();
+  }
+
   /** Starts (or resumes) filling the head from upstream. Resolves false when that fails. */
-  private startFill(): Promise<boolean> {
+  private startFill(bounded = false): Promise<boolean> {
     if (this.fill) return this.fill.ready;
     if (this.headComplete) return Promise.resolve(true);
     const start = this.headLength;
-    const fill: { response?: IncomingMessage; ready: Promise<boolean> } = { ready: Promise.resolve(false) };
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    const fill: FillHandle = { ready: Promise.resolve(false), done, bounded };
     this.fill = fill;
     const finish = () => {
-      if (this.fill !== fill) return;
+      if (this.fill !== fill) { resolveDone(); return; }
+      clearTimeout(fill.timer);
       this.fill = undefined;
       this.checkIndex(true);
       this.notify();
+      resolveDone();
     };
-    fill.ready = this.open(start).then((response) => {
+    if (bounded) {
+      fill.timer = setTimeout(() => {
+        if (this.fill !== fill || this.activeReaders > 0) return;
+        fill.response?.destroy();
+        finish();
+      }, PREFETCH_RANGE_TIMEOUT_MS);
+      fill.timer.unref();
+    }
+    const requestedEnd = bounded ? this.headCapacity - 1 : undefined;
+    fill.ready = this.open(start, requestedEnd).then((response) => {
       response.on("error", () => {});
       const size = validRange(response, start, this.size);
       if (this.disposed || this.fill !== fill || size === undefined) {
@@ -180,32 +436,30 @@ export class PlaybackRangeCache {
           if (value !== undefined) this.headers[name] = value;
         }
       }
-      this.head ??= Buffer.allocUnsafe(Math.min(HEAD_CACHE_BYTES, size));
+      if (!this.head) {
+        this.head = Buffer.allocUnsafe(Math.min(this.headCapacity, size));
+        this.onMemoryChange?.();
+      }
       const head = this.head;
       const onData = (chunk: Buffer) => {
         if (this.fill !== fill) return;
         const copied = chunk.copy(head, this.headLength, 0, Math.min(chunk.length, head.length - this.headLength));
         this.headLength += copied;
         this.checkIndex(false);
-        this.findCues();
+        this.findCues(bounded);
         if (this.headLength < head.length) { this.notify(); return; }
-        // The head is full: hold the rest of this stream for the player's next read past it.
+        // The head is full: hold the continuation for live plays, or close cleanly for bounded prefetch.
         response.off("data", onData);
-        response.pause();
-        if (this.headLength < size) {
+        if (!bounded && this.headLength < size) {
+          response.pause();
           destroyHeld(this.continuation);
-          this.continuation = {
-            position: this.headLength,
-            leftover: chunk.subarray(copied),
-            response: Promise.resolve(response),
-          };
-          const held = this.continuation;
-          this.dropOnClose(held, response);
-          held.timer = setTimeout(() => {
-            if (this.continuation === held) this.continuation = undefined;
-            destroyHeld(held);
-          }, PARKED_STREAM_MS);
-          held.timer.unref();
+          this.parkContinuation(
+            response,
+            this.headLength,
+            chunk.subarray(copied),
+            (held) => { this.continuation = held; },
+            (held) => this.continuation === held,
+          );
         } else {
           response.destroy();
         }
@@ -254,7 +508,7 @@ export class PlaybackRangeCache {
   private settleIndex(): void {
     this.indexCheck = "settled";
     this.indexing = undefined;
-    this.findCues();
+    this.findCues(this.fill?.bounded ?? false);
     this.notify();
   }
 
@@ -293,8 +547,8 @@ export class PlaybackRangeCache {
     }
   }
 
-  /** Requests a Matroska file's Cues as soon as the SeekHead in the head names them. */
-  private findCues(): void {
+  /** Requests and caches a Matroska file's Cues in memory as soon as the SeekHead names them. */
+  private findCues(bounded = false): void {
     if (this.cuesChecked || !this.matroska || this.size === undefined || !this.head) return;
     const offset = matroskaCuesOffset(this.head.subarray(0, this.headLength));
     if (offset === undefined) {
@@ -303,14 +557,357 @@ export class PlaybackRangeCache {
     }
     this.cuesChecked = true;
     if (offset < this.head.length || offset >= this.size) return;
-    destroyHeld(this.cues);
-    this.cues = this.hold(offset, "Matroska index");
+    if (this.cuesCache?.start === offset && (this.cuesCache.complete || this.cuesCache.fill)) return;
+    this.startCuesFill(offset, bounded);
   }
 
-  private takeHeld(position: number, which: "continuation" | "cues"): HeldStream | undefined {
-    const held = this[which];
+  private startCuesFill(offset: number, bounded: boolean): Promise<boolean> {
+    if (this.size === undefined || offset >= this.size) return Promise.resolve(false);
+    if (this.cuesCache && this.cuesCache.start === offset) {
+      if (this.cuesCache.complete) return Promise.resolve(true);
+      if (this.cuesCache.fill) return this.cuesCache.fill.ready;
+    }
+    if (this.cuesCache) {
+      destroyFill(this.cuesCache.fill);
+      destroyHeld(this.cuesCache.continuation);
+    }
+    const maxBytes = Math.min(MAX_CUES_CACHE_BYTES, this.size - offset);
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    const fill: FillHandle = { ready: Promise.resolve(false), done, bounded };
+    const cues: CachedCues = {
+      start: offset,
+      maxBytes,
+      targetBytes: maxBytes,
+      sized: false,
+      chunks: [],
+      length: 0,
+      complete: false,
+      fill,
+    };
+    this.cuesCache = cues;
+    const finish = (complete: boolean) => {
+      if (cues.fill !== fill) { resolveDone(); return; }
+      clearTimeout(fill.timer);
+      cues.fill = undefined;
+      if (complete && cues.length > 0) {
+        if (!cues.data) {
+          cues.data = Buffer.concat(cues.chunks, cues.length);
+          cues.chunks = [];
+        }
+        cues.complete = true;
+        this.onMemoryChange?.();
+      } else if (!cues.complete && cues.length === 0) {
+        if (this.cuesCache === cues) this.cuesCache = undefined;
+      }
+      this.notify();
+      resolveDone();
+    };
+    if (bounded) {
+      fill.timer = setTimeout(() => {
+        if (cues.fill !== fill || this.activeReaders > 0) return;
+        fill.response?.destroy();
+        finish(false);
+      }, PREFETCH_RANGE_TIMEOUT_MS);
+      fill.timer.unref();
+    }
+    tracePlayback(`stream cache: requesting Matroska index at byte ${offset} ahead of the player`);
+    const requestedEnd = bounded ? offset + maxBytes - 1 : undefined;
+    fill.ready = this.open(offset, requestedEnd).then((response) => {
+      response.on("error", () => {});
+      const size = validRange(response, offset, this.size);
+      if (this.disposed || cues.fill !== fill || size === undefined) {
+        response.destroy();
+        finish(false);
+        return false;
+      }
+      fill.response = response;
+      const onData = (chunk: Buffer) => {
+        if (cues.fill !== fill) return;
+        const remaining = cues.targetBytes - cues.length;
+        const take = Math.min(chunk.length, Math.max(0, remaining));
+        if (take > 0) {
+          cues.chunks.push(take === chunk.length ? chunk : chunk.subarray(0, take));
+          cues.length += take;
+        }
+        // Shrink target to the exact Matroska Cues element size once its header arrives.
+        if (!cues.sized && cues.length >= 12) {
+          cues.sized = true;
+          const prefix = sliceChunks(cues.chunks, cues.length, 0, Math.min(cues.length, 32));
+          const elementSize = matroskaElementTotalSize(prefix, CUES_ID);
+          if (elementSize !== undefined && elementSize > 0 && elementSize <= cues.maxBytes) {
+            const toEof = size - offset;
+            cues.targetBytes = toEof - elementSize <= CUES_TRAILING_MARGIN_BYTES
+              ? Math.min(cues.maxBytes, toEof)
+              : elementSize;
+            if (cues.length > cues.targetBytes) {
+              // Trim the excess into leftover for any live continuation.
+              const excess = cues.length - cues.targetBytes;
+              cues.data = sliceChunks(cues.chunks, cues.length, 0, cues.targetBytes);
+              const trimmedLeftover = Buffer.concat([
+                sliceChunks(cues.chunks, cues.length, cues.targetBytes, cues.length),
+                chunk.subarray(take),
+              ]);
+              cues.chunks = [];
+              cues.length = cues.targetBytes;
+              response.off("data", onData);
+              if (!bounded && offset + cues.length < size) {
+                response.pause();
+                this.parkContinuation(
+                  response,
+                  offset + cues.length,
+                  trimmedLeftover,
+                  (held) => { cues.continuation = held; },
+                  (held) => cues.continuation === held,
+                );
+              } else {
+                response.destroy();
+              }
+              fill.response = undefined;
+              cues.complete = true;
+              this.onMemoryChange?.();
+              finish(true);
+              return;
+            }
+          }
+        }
+        if (cues.length < cues.targetBytes) {
+          this.notify();
+          return;
+        }
+        response.off("data", onData);
+        if (!bounded && offset + cues.length < size) {
+          response.pause();
+          this.parkContinuation(
+            response,
+            offset + cues.length,
+            chunk.subarray(take),
+            (held) => { cues.continuation = held; },
+            (held) => cues.continuation === held,
+          );
+        } else {
+          response.destroy();
+        }
+        fill.response = undefined;
+        finish(true);
+      };
+      response.on("data", onData);
+      response.once("end", () => finish(offset + cues.length >= size || cues.length >= cues.targetBytes));
+      response.once("close", () => finish(offset + cues.length >= size || cues.length >= cues.targetBytes));
+      return true;
+    }, () => {
+      finish(false);
+      return false;
+    });
+    return fill.ready;
+  }
+
+  private findWindowFor(position: number): CachedWindow | undefined {
+    for (const win of this.windows) {
+      if (position < win.start) continue;
+      if (position < win.start + win.length) return win;
+      if (win.fill && position <= win.start + win.length + MAX_SKIP_BYTES && position < win.start + win.capacity) {
+        return win;
+      }
+    }
+    return undefined;
+  }
+
+  private hasSufficientWindow(start: number, minBytes: number): boolean {
+    for (const win of this.windows) {
+      if (start < win.start || start >= win.start + win.capacity) continue;
+      const available = (win.complete ? win.length : win.capacity) - (start - win.start);
+      if (available >= minBytes && (win.complete || win.fill)) return true;
+    }
+    return false;
+  }
+
+  private evictOldestWindowIfFull(): void {
+    while (this.windows.length >= MAX_WINDOWS) {
+      let victimIndex = -1;
+      let oldest = Infinity;
+      for (let i = 0; i < this.windows.length; i += 1) {
+        if (this.windows[i].lastUsedAt < oldest) {
+          oldest = this.windows[i].lastUsedAt;
+          victimIndex = i;
+        }
+      }
+      if (victimIndex < 0) break;
+      const [victim] = this.windows.splice(victimIndex, 1);
+      destroyFill(victim.fill);
+      destroyHeld(victim.continuation);
+      victim.data = undefined;
+      victim.length = 0;
+      this.onMemoryChange?.();
+    }
+  }
+
+  private startWindowFill(kind: CachedWindow["kind"], start: number, capacity: number, bounded: boolean): CachedWindow | undefined {
+    if (this.disposed || this.size === undefined || start >= this.size || capacity <= 0) return undefined;
+    const clampedCapacity = Math.min(capacity, this.size - start);
+    if (clampedCapacity <= 0) return undefined;
+    this.evictOldestWindowIfFull();
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    const fill: FillHandle = { ready: Promise.resolve(false), done, bounded };
+    const win: CachedWindow = {
+      kind,
+      start,
+      capacity: clampedCapacity,
+      length: 0,
+      complete: false,
+      fill,
+      lastUsedAt: Date.now(),
+    };
+    this.windows.push(win);
+    const finish = (completed: boolean) => {
+      if (win.fill !== fill) { resolveDone(); return; }
+      clearTimeout(fill.timer);
+      win.fill = undefined;
+      if (completed && win.length > 0) {
+        win.complete = true;
+      } else if (win.length === 0) {
+        const idx = this.windows.indexOf(win);
+        if (idx >= 0) this.windows.splice(idx, 1);
+        win.data = undefined;
+        this.onMemoryChange?.();
+      }
+      this.notify();
+      resolveDone();
+    };
+    if (bounded) {
+      fill.timer = setTimeout(() => {
+        if (win.fill !== fill || this.activeReaders > 0) return;
+        fill.response?.destroy();
+        finish(false);
+      }, PREFETCH_RANGE_TIMEOUT_MS);
+      fill.timer.unref();
+    }
+    const requestedEnd = bounded ? start + clampedCapacity - 1 : undefined;
+    tracePlayback(`stream cache: prefetching ${kind} window (${Math.round(clampedCapacity / (1024 * 1024))} MiB) at byte ${start}`);
+    fill.ready = this.open(start, requestedEnd).then((response) => {
+      response.on("error", () => {});
+      const size = validRange(response, start, this.size);
+      if (this.disposed || win.fill !== fill || size === undefined) {
+        response.destroy();
+        finish(false);
+        return false;
+      }
+      fill.response = response;
+      win.data = Buffer.allocUnsafe(clampedCapacity);
+      this.onMemoryChange?.();
+      const buf = win.data;
+      const onData = (chunk: Buffer) => {
+        if (win.fill !== fill) return;
+        const copied = chunk.copy(buf, win.length, 0, Math.min(chunk.length, buf.length - win.length));
+        win.length += copied;
+        if (win.length < buf.length) {
+          this.notify();
+          return;
+        }
+        response.off("data", onData);
+        if (!bounded && win.start + win.length < size) {
+          response.pause();
+          destroyHeld(win.continuation);
+          this.parkContinuation(
+            response,
+            win.start + win.length,
+            chunk.subarray(copied),
+            (held) => { win.continuation = held; },
+            (held) => win.continuation === held,
+          );
+        } else {
+          response.destroy();
+        }
+        fill.response = undefined;
+        finish(true);
+      };
+      response.on("data", onData);
+      response.once("end", () => finish(win.length >= buf.length || win.start + win.length >= size));
+      response.once("close", () => finish(win.length >= buf.length || win.start + win.length >= size));
+      return true;
+    }, () => {
+      finish(false);
+      return false;
+    });
+    return win;
+  }
+
+  /**
+   * Proactively fetches the header, Matroska Cues, and a bounded start or resume media window into
+   * RAM. Every upstream request is bounded and stops cleanly at `windowBytes` or on `signal` abort.
+   */
+  async prefetch({ startSec, windowBytes, signal }: PrefetchOptions): Promise<boolean> {
+    if (this.disposed || signal?.aborted) return false;
+    const onAbort = () => this.cancelSpeculativePrefetch();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      // 1. Header (bounded up to HEAD_CACHE_BYTES) + index check.
+      if (!this.headComplete) {
+        const ok = await this.startFill(true);
+        if (!ok || this.disposed || signal?.aborted) return false;
+        if (this.fill) await this.fill.done;
+      }
+      if (this.indexing) await this.indexing;
+      if (this.disposed || signal?.aborted || this.size === undefined || !this.head) return false;
+
+      // 2. Matroska Cues (cached in RAM, trimmed to exact element size).
+      if (this.matroska) {
+        this.findCues(true);
+        if (this.cuesCache?.fill) await this.cuesCache.fill.done;
+        if (this.disposed || signal?.aborted) return false;
+      }
+
+      // 3. Bounded start or resume media window.
+      const size = this.size;
+      const targetWindowBytes = Math.max(0, Math.floor(windowBytes));
+      if (targetWindowBytes <= 0) return true;
+
+      let winKind: "start" | "resume" = "start";
+      let winStart = this.headLength;
+      let winCapacity = Math.max(0, targetWindowBytes - this.headLength);
+
+      if (startSec > 0 && this.matroska && this.cuesCache?.data) {
+        const lookupSec = Math.max(0, startSec - RESUME_PREROLL_SEC);
+        const clusterOffset = matroskaOffsetForTime(this.head.subarray(0, this.headLength), this.cuesCache.data, lookupSec);
+        if (clusterOffset !== undefined && clusterOffset < size) {
+          if (clusterOffset < this.headLength) {
+            winKind = "start";
+            winStart = this.headLength;
+            winCapacity = Math.max(0, targetWindowBytes - (this.headLength - clusterOffset));
+          } else {
+            winKind = "resume";
+            winStart = clusterOffset;
+            winCapacity = targetWindowBytes;
+          }
+        } else {
+          // Resume requested, but Cues could not resolve an offset: skip guessing a media window.
+          return true;
+        }
+      } else if (startSec > 0) {
+        // Non-Matroska or unindexed resume: header is already cached; don't guess a mid-file offset.
+        return true;
+      }
+
+      if (winStart >= size || winCapacity <= 0) return true;
+      const needed = Math.min(winCapacity, size - winStart);
+      if (this.hasSufficientWindow(winStart, Math.floor(needed * 0.75))) return true;
+
+      const win = this.startWindowFill(winKind, winStart, needed, true);
+      if (!win?.fill) return false;
+      const ok = await win.fill.ready;
+      if (!ok || this.disposed || signal?.aborted) return false;
+      await win.fill.done;
+      return !this.disposed && !signal?.aborted && win.complete;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  private takeHeldFrom(position: number, get: () => HeldStream | undefined, clear: () => void): HeldStream | undefined {
+    const held = get();
     if (!held || position < held.position || position > held.position + MAX_SKIP_BYTES) return undefined;
-    this[which] = undefined;
+    clear();
     clearTimeout(held.timer);
     return held;
   }
@@ -326,9 +923,25 @@ export class PlaybackRangeCache {
     res.flushHeaders();
   }
 
+  private async writeAndDrain(res: ServerResponse, chunk: Buffer, moreAfter: boolean): Promise<boolean> {
+    if (res.destroyed) return false;
+    const flushed = res.write(chunk);
+    if (!flushed && moreAfter) {
+      await new Promise<void>((resolve) => {
+        const done = () => { res.off("drain", done); res.off("close", done); resolve(); };
+        res.once("drain", done);
+        res.once("close", done);
+      });
+    }
+    return !res.destroyed;
+  }
+
   /** Sends `start`..`end` (inclusive) from upstream, reusing a held stream when one is there. */
-  private async sendRemainder(res: ServerResponse, start: number, end: number, openEnded: boolean): Promise<void> {
-    const held = openEnded ? this.takeHeld(start, "continuation") ?? this.takeHeld(start, "cues") : undefined;
+  private async sendRemainder(res: ServerResponse, start: number, end: number, openEnded: boolean,
+    preferredHeld?: HeldStream): Promise<void> {
+    const held = openEnded
+      ? preferredHeld ?? this.takeHeldFrom(start, () => this.continuation, () => { this.continuation = undefined; })
+      : undefined;
     if (held) {
       const response = await held.response;
       if (response && !res.destroyed) {
@@ -348,37 +961,75 @@ export class PlaybackRangeCache {
     this.pipe(res, response, Buffer.alloc(0), 0, start, end);
   }
 
+  /** Streams bytes from a cached/filling media window starting at `position` up to `end`. */
+  private async streamFromWindow(res: ServerResponse, win: CachedWindow, position: number, end: number, openEnded: boolean): Promise<number> {
+    win.lastUsedAt = Date.now();
+    const size = this.size!;
+    const windowLimit = win.start + (win.complete ? win.length : win.capacity);
+    const stop = Math.min(end + 1, windowLimit);
+    let continuationOpened = false;
+    while (position < stop) {
+      await this.waitUntil(() => win.start + win.length > position || !win.fill);
+      if (this.disposed || res.destroyed) return position;
+      if (win.start + win.length <= position || !win.data) break;
+      const next = Math.min(win.start + win.length, stop);
+      const slice = win.data.subarray(position - win.start, next - win.start);
+      position = next;
+      // Open the continuation past a completed window only once the player has actually read past
+      // halfway (avoids wasted requests when mpv only peeks at the start before seeking elsewhere).
+      if (!continuationOpened && openEnded && win.complete && win.start + win.length < size &&
+          !win.continuation && !win.fill && position - win.start >= Math.floor(win.length / 2)) {
+        continuationOpened = true;
+        this.hold(
+          win.start + win.length,
+          `the range after the cached ${win.kind} window`,
+          (held) => { win.continuation = held; },
+          (held) => win.continuation === held,
+        );
+      }
+      if (!(await this.writeAndDrain(res, slice, position <= end))) return position;
+    }
+    return position;
+  }
+
   /**
    * Serves a single `bytes=start-[end]` GET. Returns false, before sending anything, when the
    * request should go straight to the backend instead.
    */
   async serve(res: ServerResponse, start: number, requestedEnd?: number): Promise<boolean> {
     if (this.disposed) return false;
+    this.activeReaders += 1;
+    try {
+      return await this.serveInternal(res, start, requestedEnd);
+    } finally {
+      this.activeReaders -= 1;
+    }
+  }
+
+  private async serveInternal(res: ServerResponse, start: number, requestedEnd?: number): Promise<boolean> {
+    if (this.disposed) return false;
     const openEnded = requestedEnd === undefined;
 
-    // Only a range inside the head that is cached, arriving, or starting it uses the head.
-    const inHead = start < HEAD_CACHE_BYTES &&
+    // 1. Range inside the cached/filling head.
+    const inHead = start < this.headCapacity &&
       (start < this.headLength || start === 0 || (this.fill !== undefined && start <= this.headLength + MAX_SKIP_BYTES));
     if (inHead) {
       // The head outlives a play; report again each time a player opens the file.
       if (start === 0 && this.unindexed && this.indexCheck === "settled") this.onUnindexed?.();
-      if (start === 0 && openEnded && this.headComplete && !this.cues) {
-        // The player opening a cached head: request the Cues straight away.
+      if (start === 0 && openEnded && this.headComplete && !this.cuesCache) {
+        // The player opening a cached head without cached Cues: request the Cues straight away.
         this.cuesChecked = false;
-        this.findCues();
+        this.findCues(false);
       }
-      if (!this.headComplete && !(await this.startFill())) return false;
+      if (!this.headComplete && !(await this.startFill(false))) return false;
       if (this.disposed || this.size === undefined || !this.head || start >= this.size) return false;
       const size = this.size;
       const end = Math.min(requestedEnd ?? size - 1, size - 1);
       if (end < start) return false;
-      // Open the stream after the head now, so it is ready when the player reads past it.
-      if (openEnded && this.headComplete && this.head.length < size && !this.continuation && !this.fill) {
-        this.continuation = this.hold(this.head.length, "the range after the cached start");
-      }
       this.writeHeaders(res, start, end);
       tracePlayback(`stream cache: serving bytes=${start}-${openEnded ? "" : end} from memory`);
       let position = start;
+      let headContinuationOpened = false;
       const stop = Math.min(end + 1, this.head.length);
       while (position < stop) {
         await this.waitForHead(position);
@@ -387,35 +1038,131 @@ export class PlaybackRangeCache {
         const next = Math.min(this.servable, stop);
         const head = this.head;
         if (!head) { res.destroy(); return true; }
-        const flushed = res.write(head.subarray(position, next));
+        const slice = head.subarray(position, next);
         position = next;
-        if (!flushed && position <= end) {
-          await new Promise<void>((resolve) => {
-            const done = () => { res.off("drain", done); res.off("close", done); resolve(); };
-            res.once("drain", done);
-            res.once("close", done);
-          });
+        // Open the stream after the head only once the reader has actually progressed into the
+        // second half (and no start window covers it), so resumed plays don't open bytes=4MiB-.
+        if (!headContinuationOpened && openEnded && this.headComplete && head.length < size &&
+            !this.continuation && !this.fill && !this.findWindowFor(head.length) &&
+            position >= Math.floor(head.length / 2)) {
+          headContinuationOpened = true;
+          this.hold(
+            head.length,
+            "the range after the cached start",
+            (held) => { this.continuation = held; },
+            (held) => this.continuation === held,
+          );
+        }
+        if (!(await this.writeAndDrain(res, slice, position <= end))) {
+          return true;
         }
       }
       if (res.destroyed) return true;
       if (position > end) { res.end(); return true; }
+      // Seamlessly bridge into a prefetched start window if one continues at `position`.
+      const nextWin = this.findWindowFor(position);
+      if (nextWin) {
+        tracePlayback(`stream cache: continuing bytes=${position}- from cached ${nextWin.kind} window`);
+        position = await this.streamFromWindow(res, nextWin, position, end, openEnded);
+        if (res.destroyed) return true;
+        if (position > end) { res.end(); return true; }
+        const winHeld = openEnded
+          ? this.takeHeldFrom(position, () => nextWin.continuation, () => { nextWin.continuation = undefined; })
+          : undefined;
+        await this.sendRemainder(res, position, end, openEnded, winHeld);
+        return true;
+      }
       await this.sendRemainder(res, position, end, openEnded);
       return true;
     }
 
-    // The Cues request, or a return to the stream held after the head.
-    if (openEnded && this.size !== undefined && start < this.size) {
-      const held = this.takeHeld(start, "cues") ?? this.takeHeld(start, "continuation");
-      if (!held) return false;
-      const response = await held.response;
-      if (!response || this.disposed || res.destroyed) {
-        response?.destroy();
-        return false;
+    // 2. Cached or in-flight Matroska Cues.
+    if (this.size !== undefined && start < this.size && this.cuesCache) {
+      const cues = this.cuesCache;
+      const inCues = start >= cues.start && (
+        start < cues.start + cues.length ||
+        (cues.fill !== undefined && start <= cues.start + cues.length + MAX_SKIP_BYTES && start < cues.start + cues.targetBytes)
+      );
+      if (inCues) {
+        const end = Math.min(requestedEnd ?? this.size - 1, this.size - 1);
+        if (end < start) return false;
+        this.writeHeaders(res, start, end);
+        tracePlayback(`stream cache: serving Matroska index bytes=${start}-${openEnded ? "" : end} from memory`);
+        let position = start;
+        const stop = Math.min(end + 1, cues.start + (cues.complete ? cues.length : cues.targetBytes));
+        while (position < stop) {
+          await this.waitUntil(() => cues.start + cues.length > position || !cues.fill);
+          if (this.disposed || res.destroyed) { res.destroy(); return true; }
+          if (cues.start + cues.length <= position) break;
+          const next = Math.min(cues.start + cues.length, stop);
+          const relStart = position - cues.start;
+          const relEnd = next - cues.start;
+          const slice = cues.data
+            ? cues.data.subarray(relStart, relEnd)
+            : sliceChunks(cues.chunks, cues.length, relStart, relEnd);
+          position = next;
+          if (!(await this.writeAndDrain(res, slice, position <= end))) return true;
+        }
+        if (res.destroyed) return true;
+        if (position > end) { res.end(); return true; }
+        const cuesHeld = openEnded
+          ? this.takeHeldFrom(position, () => cues.continuation, () => { cues.continuation = undefined; })
+          : undefined;
+        await this.sendRemainder(res, position, end, openEnded, cuesHeld);
+        return true;
       }
-      this.writeHeaders(res, start, this.size - 1);
-      tracePlayback(`stream cache: reused the held range at byte ${held.position} for bytes=${start}-`);
-      this.pipe(res, response, held.leftover, start - held.position, start, this.size - 1);
-      return true;
+    }
+
+    // 3. Cached or in-flight media window (start, resume, or previous seek).
+    if (this.size !== undefined && start < this.size) {
+      const win = this.findWindowFor(start);
+      if (win) {
+        const end = Math.min(requestedEnd ?? this.size - 1, this.size - 1);
+        if (end < start) return false;
+        this.writeHeaders(res, start, end);
+        tracePlayback(`stream cache: serving ${win.kind} window bytes=${start}-${openEnded ? "" : end} from memory`);
+        const position = await this.streamFromWindow(res, win, start, end, openEnded);
+        if (res.destroyed) return true;
+        if (position > end) { res.end(); return true; }
+        const winHeld = openEnded
+          ? this.takeHeldFrom(position, () => win.continuation, () => { win.continuation = undefined; })
+          : undefined;
+        await this.sendRemainder(res, position, end, openEnded, winHeld);
+        return true;
+      }
+    }
+
+    // 4. Held continuation stream (past head, cues, or window).
+    if (openEnded && this.size !== undefined && start < this.size) {
+      const held = this.takeHeldFrom(start, () => this.continuation, () => { this.continuation = undefined; })
+        ?? (this.cuesCache ? this.takeHeldFrom(start, () => this.cuesCache!.continuation, () => { this.cuesCache!.continuation = undefined; }) : undefined)
+        ?? this.windows.map((win) => this.takeHeldFrom(start, () => win.continuation, () => { win.continuation = undefined; })).find(Boolean);
+      if (held) {
+        const response = await held.response;
+        if (!response || this.disposed || res.destroyed) {
+          response?.destroy();
+          return false;
+        }
+        this.writeHeaders(res, start, this.size - 1);
+        tracePlayback(`stream cache: reused the held range at byte ${held.position} for bytes=${start}-`);
+        this.pipe(res, response, held.leftover, start - held.position, start, this.size - 1);
+        return true;
+      }
+
+      // 5. Cold open-ended seek during active play: capture the first 16 MiB as it streams so an
+      // immediate drop-buffers + re-seek (e.g. subtitle/DV restore) hits RAM in 0 ms.
+      const seekWin = this.startWindowFill("seek", start, COLD_SEEK_CACHE_BYTES, false);
+      if (seekWin?.fill && await seekWin.fill.ready && !this.disposed && !res.destroyed) {
+        const end = this.size - 1;
+        this.writeHeaders(res, start, end);
+        tracePlayback(`stream cache: caching cold seek bytes=${start}- in memory`);
+        const position = await this.streamFromWindow(res, seekWin, start, end, true);
+        if (res.destroyed) return true;
+        if (position > end) { res.end(); return true; }
+        const seekHeld = this.takeHeldFrom(position, () => seekWin.continuation, () => { seekWin.continuation = undefined; });
+        await this.sendRemainder(res, position, end, true, seekHeld);
+        return true;
+      }
     }
     return false;
   }

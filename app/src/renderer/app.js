@@ -1386,13 +1386,52 @@ function openCleanConfirmModal(movie) {
 
 // Start the stream server when a Drive play looks likely, so Play skips rclone's ~1 s start-up.
 const STREAM_PREWARM_INTERVAL_MS = 15_000;
+const PAGE_PREFETCH_DWELL_MS = 600;
+const HOVER_PREFETCH_DWELL_MS = 250;
 let streamPrewarmedAt = 0;
+let pagePrefetchTimer = 0;
+let pagePrefetchPath = "";
+let hoverPrefetchTimer = 0;
+let hoverPrefetchPath = "";
+function isPrefetchableDriveMovie(movie) {
+  return Boolean(movie && movie.isVideo && !isLocalMovie(movie) && !isMovieMissing(movie) && !movie.discover);
+}
 function prewarmStreamFor(movie) {
-  if (!movie || !movie.isVideo || isLocalMovie(movie) || isMovieMissing(movie)) return;
+  if (!isPrefetchableDriveMovie(movie)) return;
   const now = Date.now();
   if (now - streamPrewarmedAt < STREAM_PREWARM_INTERVAL_MS) return;
   streamPrewarmedAt = now;
   lumex.prewarmStream?.().catch(() => {});
+}
+function schedulePagePrefetch(movie) {
+  clearTimeout(pagePrefetchTimer);
+  pagePrefetchTimer = 0;
+  pagePrefetchPath = "";
+  if (!isPrefetchableDriveMovie(movie)) return;
+  const targetPath = movie.path;
+  pagePrefetchPath = targetPath;
+  pagePrefetchTimer = setTimeout(() => {
+    pagePrefetchTimer = 0;
+    if (moviePage?.path === targetPath) {
+      lumex.prefetchMovie?.(targetPath, "page").catch(() => {});
+    }
+  }, PAGE_PREFETCH_DWELL_MS);
+}
+function cancelHoverPrefetch() {
+  clearTimeout(hoverPrefetchTimer);
+  hoverPrefetchTimer = 0;
+  hoverPrefetchPath = "";
+}
+function scheduleHoverPrefetch(movie) {
+  if (!isPrefetchableDriveMovie(movie)) { cancelHoverPrefetch(); return; }
+  if (hoverPrefetchPath === movie.path && hoverPrefetchTimer) return;
+  cancelHoverPrefetch();
+  const targetPath = movie.path;
+  hoverPrefetchPath = targetPath;
+  hoverPrefetchTimer = setTimeout(() => {
+    hoverPrefetchTimer = 0;
+    lumex.prefetchMovie?.(targetPath, "hover").catch(() => {});
+  }, HOVER_PREFETCH_DWELL_MS);
 }
 
 function liveControllablePlayback(movie) {
@@ -1439,6 +1478,7 @@ function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null) 
   prewarmStreamFor(movie);
   moviePage = {
     path: movie.path,
+    openedAt: Date.now(),
     // Set while the page shows a TMDB search result the user does not own (see openDiscoverMoviePage).
     discover,
     discoverMovie: discover ? movie : null,
@@ -1466,6 +1506,7 @@ function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null) 
   $("moviePageBack").disabled = false;
   $("railBackBtn").hidden = false;
   renderMoviePage();
+  if (!discover && !transfer) schedulePagePrefetch(movie);
   $("moviePageTitle").focus({ preventScroll: true });
   mainPane.scrollTo(0, 0);
 }
@@ -1628,7 +1669,13 @@ function renderMovieFileDetails(movie, expanded, action) {
 
 function closeMoviePage(restoreFocus = true) {
   if (!moviePage) return;
-  const { path, returnIdx, libraryScrollX, libraryScrollY } = moviePage;
+  const { path, openedAt, returnIdx, libraryScrollX, libraryScrollY } = moviePage;
+  clearTimeout(pagePrefetchTimer);
+  pagePrefetchTimer = 0;
+  if (pagePrefetchPath === path) pagePrefetchPath = "";
+  if (openedAt && Date.now() - openedAt < 1500) {
+    lumex.cancelMoviePrefetch?.(path).catch(() => {});
+  }
   const rendered = window._renderedMovies || [];
   const index = rendered[returnIdx]?.path === path ? returnIdx : rendered.findIndex((movie) => movie.path === path);
   clearTimeout(moviePage.backdropTimer);
@@ -2443,7 +2490,26 @@ function openMovieContextMenu(item, x, y) {
 for (const type of ["pointerover", "focusin"]) {
   $("movieList").addEventListener(type, (e) => {
     const btn = e.target.closest?.('button[data-action="play"][data-idx]');
-    if (btn) prewarmStreamFor(window._renderedMovies?.[Number(btn.dataset.idx)]);
+    if (btn) {
+      const movie = window._renderedMovies?.[Number(btn.dataset.idx)];
+      prewarmStreamFor(movie);
+      scheduleHoverPrefetch(movie);
+      return;
+    }
+    const item = e.target.closest?.(".movie-card[data-idx], .movie-row[data-idx]");
+    if (item && isContinueWatchingItem(item)) {
+      const movie = window._renderedMovies?.[Number(item.dataset.idx)];
+      prewarmStreamFor(movie);
+      scheduleHoverPrefetch(movie);
+    }
+  });
+}
+for (const type of ["pointerout", "focusout"]) {
+  $("movieList").addEventListener(type, (e) => {
+    const target = e.target.closest?.('button[data-action="play"][data-idx], .movie-card[data-idx], .movie-row[data-idx]');
+    if (!target) return;
+    if (e.relatedTarget && target.contains(e.relatedTarget)) return;
+    cancelHoverPrefetch();
   });
 }
 
@@ -4168,6 +4234,7 @@ async function loadLibrary(refresh = false, opts = {}) {
     if (data.pendingPosters > 0) {
       window._posterPollTimer = setTimeout(pollPosters, 900);
     }
+    lumex.prefetchContinueWatching?.().catch(() => {});
     if (refresh) {
       const driveCount = allMovies.filter((m) => !isLocalMovie(m)).length;
       showToast(`Synced ${driveCount} ${driveCount === 1 ? "file" : "files"} from cloud storage`, "ok");

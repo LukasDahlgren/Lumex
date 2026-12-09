@@ -9,7 +9,14 @@ const { test } = require("node:test");
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const { MatroskaStreamIndexer, appendMatroskaIndex, reserveMatroskaIndex } = require(path.join(dist, "main/matroska-index.js"));
 const { reservedCuesOffset } = require(path.join(dist, "main/remux.js"));
-const { matroskaAppendedCues, matroskaCuesOffset, matroskaIndexLayout, patchMatroskaIndex } = require(path.join(dist, "main/matroska.js"));
+const {
+  matroskaAppendedCues,
+  matroskaCuesOffset,
+  matroskaElementTotalSize,
+  matroskaIndexLayout,
+  matroskaOffsetForTime,
+  patchMatroskaIndex,
+} = require(path.join(dist, "main/matroska.js"));
 const { PlaybackRangeCache } = require(path.join(dist, "main/playback-range-cache.js"));
 
 const hasFfmpeg = spawnSync("ffmpeg", ["-version"], { windowsHide: true }).status === 0;
@@ -221,7 +228,7 @@ async function backend(t, data) {
   const server = http.createServer((req, res) => {
     const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || "");
     const start = Number(match[1]);
-    const end = match[2] ? Number(match[2]) : data.length - 1;
+    const end = match[2] ? Math.min(data.length - 1, Number(match[2])) : data.length - 1;
     ranges.push(req.headers.range);
     res.writeHead(206, { "Content-Type": "video/x-matroska", "Content-Length": end - start + 1,
       "Content-Range": `bytes ${start}-${end}/${data.length}`, "Accept-Ranges": "bytes" });
@@ -295,4 +302,45 @@ test("the playback proxy serves a reserved index without reading the end of the 
   assert.ok(head.equals(reserved.subarray(0, 64 * 1024)), "the header is served as uploaded");
   assert.equal(matroskaCuesOffset(head), piped.length + 4096);
   assert.ok(!ranges.some(range => range === `bytes=${reserved.length - 16 * 1024}-${reserved.length - 1}`));
+});
+
+test("matroskaOffsetForTime resolves resume clusters and PlaybackRangeCache prefetches them into RAM", ffmpegOnly, async (t) => {
+  const { seekable } = remuxedFixture(t);
+  const cuesOffset = matroskaCuesOffset(seekable.subarray(0, 64 * 1024));
+  assert.ok(cuesOffset, "fixture has Cues");
+  const cuesSize = matroskaElementTotalSize(seekable.subarray(cuesOffset), 0x1c53bb6b);
+  assert.ok(cuesSize && cuesSize > 16, "Cues element size is parsed");
+  const clusterOffset = matroskaOffsetForTime(seekable.subarray(0, 64 * 1024), seekable.subarray(cuesOffset, cuesOffset + cuesSize), 15);
+  assert.ok(clusterOffset && clusterOffset > 0 && clusterOffset < cuesOffset, "resolved a mid-file Cluster offset");
+  assert.equal(seekable.readUInt32BE(clusterOffset), 0x1f43b675, "resolved offset points directly at a Cluster");
+
+  // Use a 64 KiB head cap so the 30 s FFmpeg fixture exercises all three separate RAM regions:
+  // header (0..64 KiB), Matroska Cues near EOF, and a distinct mid-file resume Cluster window.
+  const { open, ranges } = await backend(t, seekable);
+  const cache = new PlaybackRangeCache(open, "movie.mkv", undefined, undefined, 64 * 1024);
+  t.after(() => cache.dispose());
+  const ok = await cache.prefetch({ startSec: 20, windowBytes: 512 * 1024 });
+  assert.equal(ok, true);
+  assert.equal(ranges.length, 3, `expected bounded header, Cues, and resume window requests; got ${JSON.stringify(ranges)}`);
+  assert.ok(ranges.every((range) => /^bytes=\d+-\d+$/.test(range)), `all prefetch ranges must be bounded: ${JSON.stringify(ranges)}`);
+  assert.ok(cache.memoryBytes() > 64 * 1024 && cache.memoryBytes() <= seekable.length);
+
+  // Serving header, Cues, and the resume cluster now hit RAM with zero new backend requests.
+  ranges.length = 0;
+  const server = http.createServer((req, res) => {
+    const start = Number(new URL(req.url, "http://127.0.0.1").searchParams.get("start") || 0);
+    const endParam = new URL(req.url, "http://127.0.0.1").searchParams.get("end");
+    const end = endParam !== null ? Number(endParam) : undefined;
+    void cache.serve(res, start, end);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headBody = Buffer.from(await (await fetch(`${base}/?start=0&end=4095`)).arrayBuffer());
+  assert.ok(headBody.equals(seekable.subarray(0, 4096)));
+  const cuesBody = Buffer.from(await (await fetch(`${base}/?start=${cuesOffset}&end=${cuesOffset + cuesSize - 1}`)).arrayBuffer());
+  assert.ok(cuesBody.equals(seekable.subarray(cuesOffset, cuesOffset + cuesSize)));
+  const resumeBody = Buffer.from(await (await fetch(`${base}/?start=${clusterOffset}&end=${Math.min(seekable.length - 1, clusterOffset + 4095)}`)).arrayBuffer());
+  assert.ok(resumeBody.equals(seekable.subarray(clusterOffset, Math.min(seekable.length, clusterOffset + 4096))));
+  assert.deepEqual(ranges, [], "header, Cues, and resume cluster served purely from RAM");
 });

@@ -107,7 +107,14 @@ import { readHighQualityVideo } from "./video-picture";
 import { getResumePoint, getResumeStart } from "./resume-position";
 import { nativeMacPlayerPath, usesNativeMacPlayer } from "./native-mac-player";
 import { nativeWindowsPlayer, usesWindowsPlayerSandbox } from "./windows-player";
-import { prepareHdrPlayback } from "./hdr";
+import { movieHdr, prepareHdrPlayback } from "./hdr";
+import { prewarmWindowsHdr } from "./windows-hdr";
+import {
+  cancelAllSpeculativePrefetches,
+  cancelSpeculativeMoviePrefetch,
+  requestMoviePrefetch,
+  scheduleContinueWatchingPrefetch,
+} from "./playback-prefetch";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, resetMovieProgress, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
 import type { Preferences } from "../shared/types";
 import { createFolder, deleteFolder, getFolders, renameFolder, restoreFolder, setFolderMembership } from "./folders";
@@ -743,9 +750,10 @@ export function registerIpcHandlers(
 
       const { file } = buildLibraryFilePayload(updatedItem);
       const { title, year } = resolveDisplay(cleanPath, file.name);
-      // Start the local stream server while any resume or HDR prompt is open. No movie is registered
-      // or read until playback is confirmed, and the idle watchdog stops the server after a cancel.
+      // Start the local stream server and begin prefetching startup bytes into RAM while any resume
+      // or HDR prompt runs. No movie URL is registered or given to a player until playback is confirmed.
       void ensureStreamServer("", 60);
+      requestMoviePrefetch?.(cleanPath, "play", resumeDirectly ? getResumeStart(getProgress(cleanPath)) : undefined);
       const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly);
       if (start === null) { return { ok: false, cancelled: true }; }
       const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), "hdr-capable");
@@ -755,6 +763,7 @@ export function registerIpcHandlers(
       const confirmedAt = performance.now();
       tracePlayback("final playback confirmation accepted");
       traceDrivePlayConfirmed();
+      cancelAllSpeculativePrefetches?.();
       _event.sender.send("lumex:playback-opening", cleanPath);
       const audioLanguage = getMovieAudioLanguage(title, year, file.poster || undefined);
       const serve = await ensureStreamServer(cleanPath, 60);
@@ -819,6 +828,47 @@ export function registerIpcHandlers(
     if (isStreamServerRunning()) return;
     tracePlayback("stream server prewarm requested");
     await ensureStreamServer("", 60);
+  });
+
+  // Proactively fetches a Drive movie's header, Cues, bounded start/resume window, and sidecars into
+  // RAM (and warms the Windows HDR display check if the movie is HDR) ahead of a likely Play click.
+  handleTrusted("lumex:prefetchMovie", async (_event, relPath: string, reason?: "page" | "hover"): Promise<void> => {
+    const cleanPath = sanitizeRelPath(relPath);
+    if (!cleanPath || getLocalLibraryEntry(cleanPath)) return;
+    const item = getLibrarySnapshot().files.find((entry) => entry.Path === cleanPath);
+    if (!item) return;
+    const priority = reason === "page" ? "page" : "hover";
+    requestMoviePrefetch?.(cleanPath, priority);
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      const { file } = buildLibraryFilePayload(item);
+      if (movieHdr?.(item.Name, file.meta)) prewarmWindowsHdr?.(win.getNativeWindowHandle());
+    }
+  });
+
+  handleTrusted("lumex:cancelMoviePrefetch", async (_event, relPath?: string): Promise<void> => {
+    if (relPath === undefined || relPath === null) {
+      cancelSpeculativeMoviePrefetch?.();
+      return;
+    }
+    const cleanPath = sanitizeRelPath(relPath);
+    if (!cleanPath) return;
+    cancelSpeculativeMoviePrefetch?.(cleanPath);
+  });
+
+  // Schedules one-shot sequential RAM pre-warming for top Continue Watching Drive movies.
+  handleTrusted("lumex:prefetchContinueWatching", async (): Promise<void> => {
+    scheduleContinueWatchingPrefetch?.();
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      const files = getLibrarySnapshot().files;
+      const hasContinueHdr = files.some((item) => {
+        if (getLocalLibraryEntry(item.Path) || getResumeStart(getProgress(item.Path)) <= 0) return false;
+        const { file } = buildLibraryFilePayload(item);
+        return Boolean(movieHdr?.(item.Name, file.meta));
+      });
+      if (hasContinueHdr) prewarmWindowsHdr?.(win.getNativeWindowHandle());
+    }
   });
 
   handleTrusted(

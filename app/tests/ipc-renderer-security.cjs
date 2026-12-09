@@ -320,6 +320,13 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
   await handlers.get("lumex:prewarmStream")(trusted, "../escape.mkv");
   assert.equal(calls.length, callsBeforePrewarm, "prewarmStream must not register a movie or restart the server");
 
+  // prefetchMovie / cancelMoviePrefetch silently ignore traversal, NUL, and non-string paths.
+  for (const bad of ["../escape.mkv", "a\0b.mkv", 42, {}, ["Film.mkv"]]) {
+    await handlers.get("lumex:prefetchMovie")(trusted, bad, "page");
+    await handlers.get("lumex:cancelMoviePrefetch")(trusted, bad);
+  }
+  assert.equal(calls.length, callsBeforePrewarm, "prefetchMovie must ignore unsafe paths");
+
   // copyUrl dest / filename / url / cookie validation
   for (const badDest of ["../escape", "sub/../../x", "sub\0dir", 123, ["sub"], {}]) {
     assert.equal(

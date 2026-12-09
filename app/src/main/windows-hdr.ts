@@ -122,11 +122,31 @@ public static class LumexHdr {
 }
 `;
 
-/** Query the display containing Lumex, or enable the previously selected target. */
-export function windowsHdr(handle: Buffer, enableTarget?: string): Promise<HdrDisplay | null> {
-  if (process.platform !== "win32") return Promise.resolve(null);
-  if (enableTarget !== undefined && !/^\d+:-?\d+:\d+$/.test(enableTarget)) return Promise.resolve(null);
-  const hwnd = handle.length >= 8 ? handle.readBigUInt64LE().toString() : handle.readUInt32LE().toString();
+const HDR_ENABLED_CACHE_MS = 30_000;
+const HDR_DISABLED_CACHE_MS = 5_000;
+let cachedHdr: { hwnd: string; status: HdrDisplay; checkedAt: number } | null = null;
+let inFlightQuery: { hwnd: string; promise: Promise<HdrDisplay | null> } | null = null;
+
+function parseHwnd(handle: Buffer): string {
+  return handle.length >= 8 ? handle.readBigUInt64LE().toString() : handle.readUInt32LE().toString();
+}
+
+/** Drops the cached Windows display HDR state; optionally refreshes it in the background if one was warm. */
+export function invalidateWindowsHdrCache(reprewarmHandle?: Buffer): void {
+  const hadCache = cachedHdr !== null;
+  cachedHdr = null;
+  if (hadCache && reprewarmHandle && process.platform === "win32") {
+    prewarmWindowsHdr(reprewarmHandle);
+  }
+}
+
+/** Starts a background Windows HDR display query if none is fresh or in flight. */
+export function prewarmWindowsHdr(handle: Buffer): void {
+  if (process.platform !== "win32") return;
+  void windowsHdr(handle).catch(() => null);
+}
+
+function runWindowsHdrScript(hwnd: string, enableTarget?: string): Promise<HdrDisplay | null> {
   // Only numeric HWND/target values enter this script; movie names never do.
   const script = `$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\nAdd-Type -TypeDefinition @'\n${nativeSource}\n'@\n[LumexHdr]::Run(${hwnd}, '${enableTarget ?? ""}', $${enableTarget === undefined ? "false" : "true"}) | ConvertTo-Json -Compress`;
   const executable = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -141,4 +161,36 @@ export function windowsHdr(handle: Buffer, enableTarget?: string): Promise<HdrDi
         } catch { resolve(null); }
       });
   });
+}
+
+/** Query the display containing Lumex, or enable the previously selected target. */
+export function windowsHdr(handle: Buffer, enableTarget?: string): Promise<HdrDisplay | null> {
+  if (process.platform !== "win32") return Promise.resolve(null);
+  if (enableTarget !== undefined && !/^\d+:-?\d+:\d+$/.test(enableTarget)) return Promise.resolve(null);
+  const hwnd = parseHwnd(handle);
+
+  if (enableTarget !== undefined) {
+    cachedHdr = null;
+    return runWindowsHdrScript(hwnd, enableTarget).then((status) => {
+      if (status) cachedHdr = { hwnd, status, checkedAt: Date.now() };
+      return status;
+    });
+  }
+
+  const now = Date.now();
+  if (cachedHdr && cachedHdr.hwnd === hwnd) {
+    const ttl = cachedHdr.status.enabled ? HDR_ENABLED_CACHE_MS : HDR_DISABLED_CACHE_MS;
+    if (now - cachedHdr.checkedAt < ttl) return Promise.resolve(cachedHdr.status);
+  }
+
+  if (inFlightQuery && inFlightQuery.hwnd === hwnd) return inFlightQuery.promise;
+
+  const promise = runWindowsHdrScript(hwnd).then((status) => {
+    if (status) cachedHdr = { hwnd, status, checkedAt: Date.now() };
+    return status;
+  }).finally(() => {
+    if (inFlightQuery?.promise === promise) inFlightQuery = null;
+  });
+  inFlightQuery = { hwnd, promise };
+  return promise;
 }

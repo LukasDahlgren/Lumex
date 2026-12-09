@@ -1826,7 +1826,9 @@ int wmain(int argc, wchar_t** argv) {
         char val[32]{};
         std::snprintf(val, sizeof(val), "%.3f", target);
         player.anticipateSeek(target, false);
-        const char* args[] = {"seek", val, "absolute+exact", nullptr};
+        // Timeline clicks land on the nearest keyframe to avoid decoding a full GOP over Drive;
+        // relative arrow/button skips stay exact.
+        const char* args[] = {"seek", val, "absolute+keyframes", nullptr};
         player.seekPending = player.mpv.command(player.handle, seekCommand, args) >= 0;
         if (!player.seekPending) player.clearPendingSeek();
     };
