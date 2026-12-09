@@ -55,6 +55,7 @@ async function ioregSupportsHdr(displayName: string): Promise<boolean> {
 
 const MAC_HDR_READY_CACHE_MS = 30_000;
 const MAC_HDR_INACTIVE_CACHE_MS = 5_000;
+const FOCUS_REPREWARM_MIN_MS = 5_000;
 let cachedMacHdr: { displayId: number; status: MacHdrDisplay; checkedAt: number } | null = null;
 let inFlightMacQuery: { displayId: number; promise: Promise<MacHdrDisplay | null> } | null = null;
 
@@ -69,10 +70,11 @@ function resolveMacDisplayId(window: BrowserWindow | null): number | null {
 }
 
 /** Drops the cached macOS display HDR state; optionally refreshes it in the background if one was warm. */
-export function invalidateMacHdrCache(reprewarmWindow?: BrowserWindow | null): void {
-  const hadCache = cachedMacHdr !== null;
+export function invalidateMacHdrCache(reprewarmWindow?: BrowserWindow | null, options?: { fromFocus?: boolean }): void {
+  const prev = cachedMacHdr;
+  if (options?.fromFocus && prev && Date.now() - prev.checkedAt < FOCUS_REPREWARM_MIN_MS) return;
   cachedMacHdr = null;
-  if (hadCache && reprewarmWindow && !reprewarmWindow.isDestroyed() && process.platform === "darwin") {
+  if (prev && reprewarmWindow && !reprewarmWindow.isDestroyed() && process.platform === "darwin") {
     prewarmMacHdr(reprewarmWindow);
   }
 }

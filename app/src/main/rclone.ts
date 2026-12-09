@@ -121,7 +121,10 @@ const PREFETCH_SIDECAR_TIMEOUT_MS = 10_000;
 const MAX_PREFETCH_SIDECARS_PER_MOVIE = 4;
 const rangeCaches = new Map<string, PlaybackRangeCache>();
 const pinnedRangeCaches = new Set<string>();
-const sidecarCache = new Map<string, { data: Buffer; contentType: string }>();
+const activePrefetchCounts = new Map<string, number>();
+const recentPrefetchUntil = new Map<string, number>();
+const PREFETCH_DENIAL_GRACE_MS = 10_000;
+const sidecarCache = new Map<string, { data: Buffer; contentType: string; movieRelPath: string }>();
 let sidecarCacheBytes = 0;
 let activePrefetches = 0;
 let idleCacheEvictTimer: NodeJS.Timeout | null = null;
@@ -182,9 +185,7 @@ function enforceRangeCacheBudget(protectRelPath?: string): void {
     if (total <= budgetBytes && rangeCaches.size <= MAX_RANGE_CACHES) break;
     if (relPath === protectRelPath || cache.inUse) continue;
     total -= cache.memoryBytes();
-    rangeCaches.delete(relPath);
-    pinnedRangeCaches.delete(relPath);
-    cache.dispose();
+    disposeRangeCache(relPath);
   }
 }
 
@@ -194,11 +195,50 @@ export function allowPlaybackPrefetch(relPath: string): void {
   if (clean) prefetchAllowedUntil.set(clean, Date.now() + PLAYBACK_PREFETCH_WINDOW_MS);
 }
 
-function usesRangeCache(relPath: string): boolean {
-  if (rangeCaches.has(relPath)) return true;
+function isConfirmedPlayback(relPath: string): boolean {
   const until = prefetchAllowedUntil.get(relPath);
   if (until !== undefined && until <= Date.now()) prefetchAllowedUntil.delete(relPath);
-  return until !== undefined && until > Date.now();
+  if (until !== undefined && until > Date.now()) return true;
+  // Keep cold-seek capture working throughout an active play session (even after >60 s or pause).
+  return activePlayersChecker() && pathToToken.has(relPath);
+}
+
+/** Pins a cached movie (e.g. Continue Watching) so casual browsing evicts other pages first. */
+export function pinPrefetchTarget(relPath: string): void {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (clean && rangeCaches.has(clean)) pinnedRangeCaches.add(clean);
+}
+
+function usesRangeCache(relPath: string): boolean {
+  if (isConfirmedPlayback(relPath)) return true;
+  return rangeCaches.has(relPath);
+}
+
+/** True when a recent Drive/provider quota or rate-limit refusal has paused media reads globally. */
+export function isPlaybackBackedOff(): boolean {
+  return Boolean(playbackBackoffError());
+}
+
+/** True when header, Cues, window, and sidecars for `(relPath, startSec, windowBytes)` are already in RAM. */
+export function hasCachedPrefetchTarget(
+  relPath: string,
+  startSec = 0,
+  windowBytes?: number,
+  sidecars?: readonly string[],
+): boolean {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (!clean) return false;
+  const cache = rangeCaches.get(clean);
+  if (!cache) return false;
+  const targetBytes = windowBytes ?? prefetchMemoryPlan().windowMiB * 1024 * 1024;
+  if (!cache.hasCachedTarget(startSec, targetBytes)) return false;
+  if (sidecars?.length) {
+    for (const sub of sidecars.slice(0, MAX_PREFETCH_SIDECARS_PER_MOVIE)) {
+      const cleanSub = normalizePlaybackRelPath(sub);
+      if (cleanSub && !sidecarCache.has(cleanSub)) return false;
+    }
+  }
+  return true;
 }
 
 function rangeCacheFor(target: PlaybackTarget): PlaybackRangeCache {
@@ -208,7 +248,7 @@ function rangeCacheFor(target: PlaybackTarget): PlaybackRangeCache {
   } else {
     const relPath = target.relPath;
     cache = new PlaybackRangeCache(
-      (start, end) => openBackendRange(relPath, start, end),
+      (start, end, options) => openBackendRange(relPath, start, end, options),
       relPath,
       () => unindexedPlaybackListener?.(relPath),
       () => enforceRangeCacheBudget(relPath),
@@ -235,10 +275,11 @@ function disposeRangeCache(relPath?: string): void {
   } else {
     pinnedRangeCaches.delete(relPath);
     prefetchAllowedUntil.delete(relPath);
-    const sidecar = sidecarCache.get(relPath);
-    if (sidecar) {
-      sidecarCacheBytes = Math.max(0, sidecarCacheBytes - sidecar.data.length);
-      sidecarCache.delete(relPath);
+    for (const [subPath, sidecar] of [...sidecarCache]) {
+      if (subPath === relPath || sidecar.movieRelPath === relPath) {
+        sidecarCache.delete(subPath);
+        sidecarCacheBytes = Math.max(0, sidecarCacheBytes - sidecar.data.length);
+      }
     }
   }
 }
@@ -247,7 +288,7 @@ function detachRangeCacheStreams(): void {
   for (const cache of rangeCaches.values()) cache.detachBackendStreams();
 }
 
-async function prefetchSidecarFile(relPath: string, signal?: AbortSignal): Promise<void> {
+async function prefetchSidecarFile(relPath: string, movieRelPath: string, signal?: AbortSignal): Promise<void> {
   const clean = normalizePlaybackRelPath(relPath);
   if (!clean || sidecarCache.has(clean) || signal?.aborted || playbackBackoffError()) return;
   let response: http.IncomingMessage | undefined;
@@ -255,7 +296,10 @@ async function prefetchSidecarFile(relPath: string, signal?: AbortSignal): Promi
   const onAbort = () => response?.destroy();
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    response = await openBackendRange(clean, 0, MAX_SIDECAR_CACHE_BYTES - 1);
+    response = await openBackendRange(clean, 0, MAX_SIDECAR_CACHE_BYTES - 1, {
+      signal,
+      timeoutMs: PREFETCH_SIDECAR_TIMEOUT_MS,
+    });
     response.on("error", () => {});
     const totalSize = validRange(response, 0, undefined);
     if (signal?.aborted || totalSize === undefined || totalSize <= 0 || totalSize > MAX_SIDECAR_CACHE_BYTES) {
@@ -285,7 +329,7 @@ async function prefetchSidecarFile(relPath: string, signal?: AbortSignal): Promi
       if (oldest) sidecarCacheBytes = Math.max(0, sidecarCacheBytes - oldest.data.length);
     }
     if (data.length <= MAX_SIDECAR_TOTAL_BYTES) {
-      sidecarCache.set(clean, { data, contentType });
+      sidecarCache.set(clean, { data, contentType, movieRelPath });
       sidecarCacheBytes += data.length;
       tracePlayback(`stream cache: cached sidecar subtitle (${Math.round(data.length / 1024)} KiB) in memory`);
     }
@@ -317,23 +361,40 @@ export interface PrefetchTargetOptions {
 export async function prefetchPlaybackTarget(relPath: string, options: PrefetchTargetOptions = {}): Promise<boolean> {
   const clean = normalizePlaybackRelPath(relPath);
   if (!clean || options.signal?.aborted || playbackBackoffError()) return false;
+  const startSec = options.startSec ?? 0;
+  const windowBytes = options.windowBytes ?? prefetchMemoryPlan().windowMiB * 1024 * 1024;
+  // Already satisfied in RAM: return without waking an idled-out rclone or resetting idle timers.
+  if (hasCachedPrefetchTarget(clean, startSec, windowBytes, options.sidecars)) {
+    if (options.pinned) pinnedRangeCaches.add(clean);
+    return true;
+  }
   activePrefetches += 1;
+  const trackedPaths = [
+    clean,
+    ...(options.sidecars ?? [])
+      .slice(0, MAX_PREFETCH_SIDECARS_PER_MOVIE)
+      .map((s) => normalizePlaybackRelPath(s))
+      .filter((s): s is string => Boolean(s)),
+  ];
+  const cleanSidecars = trackedPaths.slice(1);
+  for (const p of trackedPaths) {
+    activePrefetchCounts.set(p, (activePrefetchCounts.get(p) ?? 0) + 1);
+  }
   try {
     // Keep rclone warm for 3 minutes after a prefetch so a follow-up Play skips backend restart.
     const ensured = await ensureStreamServer("", 180);
     if (!ensured.ok || options.signal?.aborted) return false;
     const cache = rangeCacheFor({ relPath: clean, encodedName: "" });
     if (options.pinned) pinnedRangeCaches.add(clean);
-    const windowBytes = options.windowBytes ?? prefetchMemoryPlan().windowMiB * 1024 * 1024;
     const ok = await cache.prefetch({
-      startSec: options.startSec ?? 0,
+      startSec,
       windowBytes,
       signal: options.signal,
     });
-    if (ok && options.sidecars?.length && !options.signal?.aborted) {
-      for (const sidecar of options.sidecars.slice(0, MAX_PREFETCH_SIDECARS_PER_MOVIE)) {
+    if (ok && cleanSidecars.length && !options.signal?.aborted) {
+      for (const sidecar of cleanSidecars) {
         if (options.signal?.aborted) break;
-        await prefetchSidecarFile(sidecar, options.signal);
+        await prefetchSidecarFile(sidecar, clean, options.signal);
       }
     }
     enforceRangeCacheBudget(clean);
@@ -342,6 +403,13 @@ export async function prefetchPlaybackTarget(relPath: string, options: PrefetchT
     return false;
   } finally {
     activePrefetches = Math.max(0, activePrefetches - 1);
+    const graceUntil = Date.now() + PREFETCH_DENIAL_GRACE_MS;
+    for (const p of trackedPaths) {
+      const next = (activePrefetchCounts.get(p) ?? 1) - 1;
+      if (next <= 0) activePrefetchCounts.delete(p);
+      else activePrefetchCounts.set(p, next);
+      recentPrefetchUntil.set(p, graceUntil);
+    }
   }
 }
 
@@ -602,7 +670,10 @@ function playbackBackoffError(): string | undefined {
 function pausePlaybackOnMediaDenial(denial: MediaDenial, backend: "vfs" | "direct"): void {
   const requests = [...activeProxyRequests.values()];
   const context = requests.find(request => request.path === denial.path && request.method === "GET");
-  if (!context && !pathToToken.has(denial.path)) return;
+  const recentUntil = recentPrefetchUntil.get(denial.path);
+  const isPrefetching = (activePrefetchCounts.get(denial.path) ?? 0) > 0 ||
+    (recentUntil !== undefined && recentUntil > Date.now());
+  if (!context && !pathToToken.has(denial.path) && !isPrefetching) return;
   playbackBackoff = { until: Date.now() + MEDIA_DENIAL_BACKOFF_MS, reason: denial.reason };
   stopStreamServer();
   recordStreamFailure({
@@ -866,12 +937,16 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
   }
 
   // A plain single range can come from the in-memory start of the file, Cues, or cached media window.
+  // Only confirmed playback may open cold-seek captures and held continuations; other valid tokens
+  // (e.g. probes or copied URLs) can read already-cached slices without allocating new fills.
   const range = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader);
   if (method === "GET" && range && !conditional && usesRangeCache(target.relPath)) {
     const start = Number(range[1]);
     const end = range[2] ? Number(range[2]) : undefined;
     if (Number.isSafeInteger(start) && (end === undefined || (Number.isSafeInteger(end) && end >= start))) {
-      void rangeCacheFor(target).serve(res, start, end).then(
+      const confirmed = isConfirmedPlayback(target.relPath);
+      if (confirmed) allowPlaybackPrefetch(target.relPath);
+      void rangeCacheFor(target).serve(res, start, end, confirmed).then(
         handled => { if (!handled && !res.destroyed && !res.headersSent) void forwardToBackend(); },
         () => { if (res.headersSent) res.destroy(); else if (!res.destroyed) void forwardToBackend(); },
       );
@@ -900,9 +975,16 @@ async function awaitBackend(): Promise<{ port: number; authorization: string } |
 }
 
 /** A range request the proxy makes itself, ahead of the player or to resume a dropped response. */
-async function openBackendRange(relPath: string, start: number, end?: number): Promise<http.IncomingMessage> {
+async function openBackendRange(
+  relPath: string,
+  start: number,
+  end?: number,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<http.IncomingMessage> {
+  if (options?.signal?.aborted) throw new Error("Range request aborted");
   const backend = await awaitBackend();
   if (!backend) throw new Error("Stream backend unavailable");
+  if (options?.signal?.aborted) throw new Error("Range request aborted");
   if (playbackBackoffError()) throw new Error("Playback is paused after a provider refusal");
   const { port, authorization } = backend;
   const range = `bytes=${start}-${end ?? ""}`;
@@ -916,11 +998,36 @@ async function openBackendRange(relPath: string, start: number, end?: number): P
       path: backendPathFor(relPath),
       headers: { Authorization: authorization, Range: range, "Accept-Encoding": "identity" },
     }, (response) => {
+      cleanup();
       tracePlayback(`stream cache GET ${range} response: ${Math.round(performance.now() - started)}ms (HTTP ${response.statusCode})`);
       lastStreamActivityMs = Date.now();
       resolve(response);
     });
-    req.once("error", reject);
+    const onAbort = () => {
+      cleanup();
+      req.destroy(new Error("Range request aborted"));
+    };
+    const cleanup = () => {
+      options?.signal?.removeEventListener("abort", onAbort);
+      req.setTimeout(0);
+    };
+    req.once("error", (err) => {
+      cleanup();
+      reject(err);
+    });
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+        return;
+      }
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    if (options?.timeoutMs && options.timeoutMs > 0) {
+      req.setTimeout(options.timeoutMs, () => {
+        cleanup();
+        req.destroy(new Error("Range request timed out"));
+      });
+    }
     req.end();
   });
 }

@@ -756,10 +756,16 @@ export function registerIpcHandlers(
       void ensureStreamServer("", 60);
       requestMoviePrefetch?.(cleanPath, "play", resumeDirectly ? getResumeStart(getProgress(cleanPath)) : undefined);
       const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly);
-      if (start === null) { return { ok: false, cancelled: true }; }
+      if (start === null) {
+        cancelAllSpeculativePrefetches?.(true);
+        return { ok: false, cancelled: true };
+      }
       const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), "hdr-capable");
       timing("HDR preparation (including any user prompt)");
-      if (!ready) { return { ok: false, cancelled: true }; }
+      if (!ready) {
+        cancelAllSpeculativePrefetches?.(true);
+        return { ok: false, cancelled: true };
+      }
 
       const confirmedAt = performance.now();
       tracePlayback("final playback confirmation accepted");

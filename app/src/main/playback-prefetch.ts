@@ -3,7 +3,7 @@ import { VIDEO_EXTS } from "./config";
 import { prefetchMemoryPlan } from "./playback-memory";
 import { tracePlayback } from "./playback-trace";
 import { hasActivePlayers } from "./player";
-import { prefetchPlaybackTarget } from "./rclone";
+import { hasCachedPrefetchTarget, isPlaybackBackedOff, pinPrefetchTarget, prefetchPlaybackTarget } from "./rclone";
 import { getResumeStart } from "./resume-position";
 import { findSidecarSubtitles } from "./sidecar-subtitles";
 import { getLibrarySnapshot, getLocalLibraryEntry, getOverride } from "./store";
@@ -23,6 +23,12 @@ const FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
 const CONTINUE_START_DELAY_MS = 1_500;
 /** Human-paced pause between sequential background Continue Watching prefetches. */
 const CONTINUE_GAP_MS = 900;
+/** Rolling cap on speculative prefetches (excluding confirmed "play") so rapid hovering can never burn quota. */
+const SPECULATIVE_WINDOW_MS = 10 * 60 * 1000;
+const MAX_SPECULATIVE_STARTS_PER_WINDOW = 12;
+const MAX_SPECULATIVE_BYTES_PER_WINDOW = 512 * 1024 * 1024;
+/** Minimum gap before re-starting a speculative prefetch for the same movie (blocks hover ping-pong). */
+const SPECULATIVE_REPREFETCH_MIN_MS = 30_000;
 
 interface ActiveJob {
   relPath: string;
@@ -36,7 +42,38 @@ let continueQueue: string[] = [];
 let continueTimer: NodeJS.Timeout | null = null;
 /** Background Continue Watching paths already attempted this session (prevents looping). */
 const attemptedContinue = new Set<string>();
+const playedInSession = new Set<string>();
 const failedUntil = new Map<string, number>();
+const lastSpeculativeStartAt = new Map<string, number>();
+const speculativeHistory: Array<{ at: number; bytes: number }> = [];
+
+function pruneSpeculativeHistory(now: number): void {
+  const cutoff = now - SPECULATIVE_WINDOW_MS;
+  while (speculativeHistory.length > 0 && speculativeHistory[0].at < cutoff) {
+    speculativeHistory.shift();
+  }
+}
+
+function canStartSpeculativePrefetch(relPath: string, estimatedBytes: number): boolean {
+  const now = Date.now();
+  const prev = lastSpeculativeStartAt.get(relPath);
+  if (prev !== undefined && now - prev < SPECULATIVE_REPREFETCH_MIN_MS) return false;
+  pruneSpeculativeHistory(now);
+  if (speculativeHistory.length >= MAX_SPECULATIVE_STARTS_PER_WINDOW) return false;
+  let totalBytes = 0;
+  for (const entry of speculativeHistory) totalBytes += entry.bytes;
+  if (totalBytes + estimatedBytes > MAX_SPECULATIVE_BYTES_PER_WINDOW) return false;
+  return true;
+}
+
+function recordSpeculativePrefetch(relPath: string, estimatedBytes: number): { at: number; bytes: number } {
+  const now = Date.now();
+  lastSpeculativeStartAt.set(relPath, now);
+  pruneSpeculativeHistory(now);
+  const entry = { at: now, bytes: estimatedBytes };
+  speculativeHistory.push(entry);
+  return entry;
+}
 
 function isVideoName(name: string): boolean {
   const dot = name.lastIndexOf(".");
@@ -61,8 +98,25 @@ function isCoolingDown(relPath: string): boolean {
 }
 
 function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriority, sidecars: string[]): void {
+  if (isPlaybackBackedOff()) {
+    clearContinueTimer();
+    continueQueue = [];
+    return;
+  }
   if (priority !== "play" && hasActivePlayers()) return;
   if (priority !== "play" && isCoolingDown(relPath)) return;
+
+  const plan = prefetchMemoryPlan();
+  const windowBytes = plan.windowMiB * 1024 * 1024;
+  // Already completely warm in RAM: pin if Continue Watching and skip without disturbing any active job.
+  if (hasCachedPrefetchTarget(relPath, startSec, windowBytes, sidecars)) {
+    if (priority === "continue") {
+      attemptedContinue.add(relPath);
+      pinPrefetchTarget(relPath);
+      if (continueQueue.length > 0) scheduleNextContinue(CONTINUE_GAP_MS);
+    }
+    return;
+  }
 
   if (activeJob) {
     // Already prefetching the exact same movie and region: upgrade priority and let it finish.
@@ -72,27 +126,52 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
     }
     // Never interrupt a higher-priority job (e.g. a live Play or open movie page).
     if (PRIORITY_RANK[priority] < PRIORITY_RANK[activeJob.priority]) return;
+  }
+
+  let historyEntry: { at: number; bytes: number } | undefined;
+  if (priority !== "play") {
+    const estimatedBytes = windowBytes + 5 * 1024 * 1024;
+    if (!canStartSpeculativePrefetch(relPath, estimatedBytes)) {
+      tracePlayback(`prefetch (${priority}): skipped ${relPath} (speculative quota guard)`);
+      return;
+    }
+    historyEntry = recordSpeculativePrefetch(relPath, estimatedBytes);
+  }
+
+  if (activeJob) {
     activeJob.abort.abort();
     activeJob = null;
   }
+  if (priority === "continue") attemptedContinue.add(relPath);
 
   const abort = new AbortController();
   const job: ActiveJob = { relPath, startSec, priority, abort };
   activeJob = job;
-  const plan = prefetchMemoryPlan();
   tracePlayback(`prefetch (${priority}): starting ${relPath} at ${Math.round(startSec)}s (window ${plan.windowMiB} MiB)`);
   void prefetchPlaybackTarget(relPath, {
     startSec,
-    windowBytes: plan.windowMiB * 1024 * 1024,
+    windowBytes,
     sidecars,
     pinned: priority === "continue",
     signal: abort.signal,
   }).then((ok) => {
     if (activeJob === job) activeJob = null;
+    if (abort.signal.aborted && historyEntry) {
+      // Aborted early: cap its budget charge rather than charging a full window.
+      historyEntry.bytes = Math.min(historyEntry.bytes, 16 * 1024 * 1024);
+    }
+    if (abort.signal.aborted && priority === "continue" && !playedInSession.has(relPath)) {
+      // Preempted by a page/hover/play before finishing: allow Continue Watching to finish warming it later.
+      attemptedContinue.delete(relPath);
+    }
     if (!ok && !abort.signal.aborted && priority !== "play") {
       failedUntil.set(relPath, Date.now() + FAILURE_COOLDOWN_MS);
+      // Stop the Continue Watching queue on any failure rather than retrying additional titles.
+      clearContinueTimer();
+      continueQueue = [];
+      return;
     }
-    if (!abort.signal.aborted && priority === "continue" && continueQueue.length > 0) {
+    if (!abort.signal.aborted && priority === "continue" && continueQueue.length > 0 && !isPlaybackBackedOff()) {
       scheduleNextContinue(CONTINUE_GAP_MS);
     }
   });
@@ -112,7 +191,6 @@ function scheduleNextContinue(delayMs: number): void {
       if (!item || getLocalLibraryEntry(nextPath) || getOverride(nextPath)?.archived) continue;
       const startSec = getResumeStart(getProgress(nextPath));
       if (startSec <= 0) continue;
-      attemptedContinue.add(nextPath);
       const sidecars = findSidecarSubtitles(nextPath, libraryFiles).map((sub) => sub.relPath);
       runPrefetch(nextPath, startSec, "continue", sidecars);
       return;
@@ -141,6 +219,7 @@ export function requestMoviePrefetch(
   if (priority === "play") {
     // Pause background Continue Watching while a confirmed Play is starting, and mark this movie
     // as already handled so closing it does not trigger an immediate Continue Watching re-prefetch.
+    playedInSession.add(relPath);
     attemptedContinue.add(relPath);
     clearContinueTimer();
     continueQueue = [];
@@ -153,7 +232,7 @@ export function requestMoviePrefetch(
  * one-shot sequential pre-warming in RAM. Safe to call repeatedly: each movie runs at most once per session.
  */
 export function scheduleContinueWatchingPrefetch(): void {
-  if (hasActivePlayers()) return;
+  if (hasActivePlayers() || isPlaybackBackedOff()) return;
   const limit = prefetchMemoryPlan().continueCount;
   if (limit <= 0) return;
   const libraryFiles = getLibrarySnapshot().files;
@@ -186,11 +265,11 @@ export function cancelSpeculativeMoviePrefetch(relPath?: string): void {
   activeJob = null;
 }
 
-/** Cancels every speculative prefetch and pending background queue (on playback start or app quit). */
-export function cancelAllSpeculativePrefetches(): void {
+/** Cancels every speculative prefetch and pending background queue (and optionally an in-flight play prefetch). */
+export function cancelAllSpeculativePrefetches(includePlay = false): void {
   clearContinueTimer();
   continueQueue = [];
-  if (activeJob && activeJob.priority !== "play") {
+  if (activeJob && (includePlay || activeJob.priority !== "play")) {
     activeJob.abort.abort();
     activeJob = null;
   }
@@ -201,7 +280,10 @@ export function resetPrefetchCoordinator(): void {
   clearContinueTimer();
   continueQueue = [];
   attemptedContinue.clear();
+  playedInSession.clear();
   failedUntil.clear();
+  lastSpeculativeStartAt.clear();
+  speculativeHistory.length = 0;
   if (activeJob) {
     activeJob.abort.abort();
     activeJob = null;

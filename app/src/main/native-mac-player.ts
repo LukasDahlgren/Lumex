@@ -6,7 +6,7 @@ import {
 } from "./mac-worker-limits";
 import { isPlaybackVolume, readPlaybackVolume } from "./playback-volume";
 import { isPictureValue, PICTURE_KEYS, readHighQualityVideo, type PictureSettings } from "./video-picture";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
@@ -29,28 +29,66 @@ import type { OverlayStats, OverlayTrack } from "../shared/types";
 const MAX_RPC_BUFFER_BYTES = 256 * 1024;
 const MAX_STRING_BYTES = 512;
 const MAC_PLAYER_BUNDLE_ID = "com.lukasdahlgren.lumex.player";
-let cachedDarwinMetalCacheDir: string | null | undefined;
+let cachedDarwinUserCacheDir: string | null | undefined;
+
+/**
+ * Verifies that `dir` is a real directory (not a symlink) directly under `expectedParent`, owned by
+ * the current user with private 0700 permissions. Refuses any symlinked or tampered directory so a
+ * compromised sandboxed player cannot widen its Seatbelt `(subpath ...)` grant on the next launch.
+ */
+export function verifyOwnedCacheDir(dir: string, expectedParent: string, expectedName: string): string | undefined {
+  try {
+    fs.mkdirSync(expectedParent, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const stat = fs.lstatSync(dir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return undefined;
+    if (process.platform !== "win32") {
+      if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return undefined;
+      if ((stat.mode & 0o077) !== 0) {
+        fs.chmodSync(dir, 0o700);
+        const recheck = fs.lstatSync(dir);
+        if (!recheck.isDirectory() || recheck.isSymbolicLink() || (recheck.mode & 0o077) !== 0) return undefined;
+      }
+    }
+    const realParent = fs.realpathSync(expectedParent);
+    const realDir = fs.realpathSync(dir);
+    if (realDir !== path.join(realParent, expectedName)) return undefined;
+    return realDir;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolves DARWIN_USER_CACHE_DIR asynchronously at app startup so player launch never blocks on getconf. */
+export function prewarmDarwinMetalCacheDir(): void {
+  if (process.platform !== "darwin" || cachedDarwinUserCacheDir !== undefined) return;
+  execFile("/usr/bin/getconf", ["DARWIN_USER_CACHE_DIR"], { encoding: "utf8", timeout: 2000 }, (err, stdout) => {
+    if (cachedDarwinUserCacheDir !== undefined) return;
+    const raw = !err && stdout ? stdout.trim() : "";
+    cachedDarwinUserCacheDir = raw && path.isAbsolute(raw) ? raw : null;
+  });
+}
 
 function resolveDarwinMetalCacheDir(): string | undefined {
   if (process.platform !== "darwin") return undefined;
-  if (cachedDarwinMetalCacheDir !== undefined) return cachedDarwinMetalCacheDir ?? undefined;
-  try {
-    const raw = execFileSync("/usr/bin/getconf", ["DARWIN_USER_CACHE_DIR"], {
-      encoding: "utf8",
-      timeout: 2000,
-    }).trim();
-    if (!raw || !path.isAbsolute(raw)) {
-      cachedDarwinMetalCacheDir = null;
+  if (cachedDarwinUserCacheDir === undefined) {
+    try {
+      const raw = execFileSync("/usr/bin/getconf", ["DARWIN_USER_CACHE_DIR"], {
+        encoding: "utf8",
+        timeout: 500,
+      }).trim();
+      if (raw && path.isAbsolute(raw)) cachedDarwinUserCacheDir = raw;
+    } catch {
+      // Transient timeout/error: leave undefined so a later launch or async prewarm can succeed.
       return undefined;
     }
-    const dir = path.join(raw, MAC_PLAYER_BUNDLE_ID);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    cachedDarwinMetalCacheDir = canonicalizePath(dir);
-    return cachedDarwinMetalCacheDir;
-  } catch {
-    cachedDarwinMetalCacheDir = null;
-    return undefined;
   }
+  if (!cachedDarwinUserCacheDir) return undefined;
+  return verifyOwnedCacheDir(
+    path.join(cachedDarwinUserCacheDir, MAC_PLAYER_BUNDLE_ID),
+    cachedDarwinUserCacheDir,
+    MAC_PLAYER_BUNDLE_ID,
+  );
 }
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "user-activity", "trace"]);
@@ -444,10 +482,11 @@ export class NativePlayerSession extends EventEmitter {
     const helperBin = nativeMacPlayerPath();
     const helperContents = path.dirname(path.dirname(helperBin));
     const snapshotPath = process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT || "";
-    const cacheDir = path.join(os.homedir(), "Library", "Caches", "Lumex", "player-cache");
-    const shaderCacheDir = path.join(cacheDir, "shaders");
-    try { fs.mkdirSync(shaderCacheDir, { recursive: true, mode: 0o700 }); } catch { /* Best effort. */ }
-    const canonCacheDir = canonicalizePath(cacheDir);
+    const cacheParent = path.join(os.homedir(), "Library", "Caches", "Lumex");
+    const canonCacheDir = verifyOwnedCacheDir(path.join(cacheParent, "player-cache"), cacheParent, "player-cache");
+    const verifiedShaderCacheDir = canonCacheDir
+      ? verifyOwnedCacheDir(path.join(canonCacheDir, "shaders"), canonCacheDir, "shaders")
+      : undefined;
     const metalCacheDir = resolveDarwinMetalCacheDir();
 
     const profile = buildPlayerSandboxProfile({
@@ -483,8 +522,8 @@ export class NativePlayerSession extends EventEmitter {
     const icdPath = canonicalizePath(path.join(helperContents, "Resources", "MoltenVK_icd.json"));
     env.VK_DRIVER_FILES = icdPath;
     env.VK_ICD_FILENAMES = icdPath;
-    env.XDG_CACHE_HOME = canonCacheDir;
-    env.LUMEX_SHADER_CACHE_DIR = path.join(canonCacheDir, "shaders");
+    if (canonCacheDir) env.XDG_CACHE_HOME = canonCacheDir;
+    if (verifiedShaderCacheDir) env.LUMEX_SHADER_CACHE_DIR = verifiedShaderCacheDir;
 
     if (volume !== undefined) env.GW_PLAYBACK_VOLUME = String(volume);
     env.LUMEX_HIGH_QUALITY_VIDEO = this.highQuality ? "1" : "0";

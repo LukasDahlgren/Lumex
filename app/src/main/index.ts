@@ -31,6 +31,7 @@ import { closePlaybackProxy, getStreamPort, sampleStreamDriveReads, startStreamI
 import { cancelAllSpeculativePrefetches } from "./playback-prefetch";
 import { invalidateWindowsHdrCache } from "./windows-hdr";
 import { invalidateMacHdrCache } from "./mac-hdr";
+import { prewarmDarwinMetalCacheDir } from "./native-mac-player";
 import { loadAllCaches } from "./store";
 import { refreshCloudOnFocus, startCloudSync, stopCloudSync } from "./cloud-sync";
 import { setPlaybackDiagnosticVersion } from "./playback-diagnostics";
@@ -59,6 +60,22 @@ let cleanedUp = false;
 let transferClosePromptOpen = false;
 let hiddenForPlayback = false;
 let saveBoundsTimer: NodeJS.Timeout | null = null;
+let displayHdrListenersRegistered = false;
+
+function ensureDisplayHdrListeners(): void {
+  if (displayHdrListenersRegistered) return;
+  displayHdrListenersRegistered = true;
+  if (process.platform === "win32") {
+    screen.on("display-added", () => invalidateWindowsHdrCache());
+    screen.on("display-removed", () => invalidateWindowsHdrCache());
+    screen.on("display-metrics-changed", () => invalidateWindowsHdrCache());
+  } else if (process.platform === "darwin") {
+    prewarmDarwinMetalCacheDir();
+    screen.on("display-added", () => invalidateMacHdrCache());
+    screen.on("display-removed", () => invalidateMacHdrCache());
+    screen.on("display-metrics-changed", () => invalidateMacHdrCache());
+  }
+}
 
 function parseSmokeScreenshotArg(argv: string[]): string | null {
   for (let i = 0; i < argv.length; i += 1) {
@@ -688,6 +705,7 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
 
   // Matches the drag strip: --drag-strip-height (28px) on macOS; Windows uses the 54px header space.
   trackTitlebarHover(win, isWin ? 54 : 28);
+  ensureDisplayHdrListeners();
   if (isWin) {
     const setOverlaySymbolColor = (symbolColor: string): void => {
       if (win.isDestroyed()) return;
@@ -699,21 +717,15 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
     };
     win.on("focus", () => {
       setOverlaySymbolColor("#a8a8a8");
-      if (!win.isDestroyed()) invalidateWindowsHdrCache(win.getNativeWindowHandle());
+      if (!win.isDestroyed()) invalidateWindowsHdrCache(win.getNativeWindowHandle(), { fromFocus: true });
     });
     win.on("blur", () => setOverlaySymbolColor("#555555"));
     win.on("moved", () => invalidateWindowsHdrCache());
-    screen.on("display-added", () => invalidateWindowsHdrCache());
-    screen.on("display-removed", () => invalidateWindowsHdrCache());
-    screen.on("display-metrics-changed", () => invalidateWindowsHdrCache());
   } else if (process.platform === "darwin") {
     win.on("focus", () => {
-      if (!win.isDestroyed()) invalidateMacHdrCache(win);
+      if (!win.isDestroyed()) invalidateMacHdrCache(win, { fromFocus: true });
     });
     win.on("moved", () => invalidateMacHdrCache());
-    screen.on("display-added", () => invalidateMacHdrCache());
-    screen.on("display-removed", () => invalidateMacHdrCache());
-    screen.on("display-metrics-changed", () => invalidateMacHdrCache());
   }
 
   win.on("resize", () => scheduleSaveWindowState(win));

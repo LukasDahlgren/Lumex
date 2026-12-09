@@ -124,6 +124,7 @@ public static class LumexHdr {
 
 const HDR_ENABLED_CACHE_MS = 30_000;
 const HDR_DISABLED_CACHE_MS = 5_000;
+const FOCUS_REPREWARM_MIN_MS = 5_000;
 let cachedHdr: { hwnd: string; status: HdrDisplay; checkedAt: number } | null = null;
 let inFlightQuery: { hwnd: string; promise: Promise<HdrDisplay | null> } | null = null;
 
@@ -132,10 +133,11 @@ function parseHwnd(handle: Buffer): string {
 }
 
 /** Drops the cached Windows display HDR state; optionally refreshes it in the background if one was warm. */
-export function invalidateWindowsHdrCache(reprewarmHandle?: Buffer): void {
-  const hadCache = cachedHdr !== null;
+export function invalidateWindowsHdrCache(reprewarmHandle?: Buffer, options?: { fromFocus?: boolean }): void {
+  const prev = cachedHdr;
+  if (options?.fromFocus && prev && Date.now() - prev.checkedAt < FOCUS_REPREWARM_MIN_MS) return;
   cachedHdr = null;
-  if (hadCache && reprewarmHandle && process.platform === "win32") {
+  if (prev && reprewarmHandle && process.platform === "win32") {
     prewarmWindowsHdr(reprewarmHandle);
   }
 }

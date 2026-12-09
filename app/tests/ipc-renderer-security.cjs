@@ -81,6 +81,12 @@ function createIpcFixture({ getMainWindow } = {}) {
     "./drive-activity": {
       getDriveActivity: () => { calls.push(["getDriveActivity"]); return { readPerSecond: 0, uploadPerSecond: 0, read24h: 0, upload24h: 0 }; },
     },
+    "./playback-prefetch": {
+      requestMoviePrefetch: (p, priority) => calls.push(["requestMoviePrefetch", p, priority]),
+      cancelSpeculativeMoviePrefetch: (p) => calls.push(["cancelSpeculativeMoviePrefetch", p]),
+      cancelAllSpeculativePrefetches: (includePlay) => calls.push(["cancelAllSpeculativePrefetches", includePlay]),
+      scheduleContinueWatchingPrefetch: () => calls.push(["scheduleContinueWatchingPrefetch"]),
+    },
     "./updater": {
       checkForUpdates: async () => { calls.push(["checkForUpdates"]); return { status: "idle", currentVersion: "1.0.0" }; },
       downloadUpdate: async () => { calls.push(["downloadUpdate"]); return { ok: true }; },
@@ -326,6 +332,17 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
     await handlers.get("lumex:cancelMoviePrefetch")(trusted, bad);
   }
   assert.equal(calls.length, callsBeforePrewarm, "prefetchMovie must ignore unsafe paths");
+  // Valid library path reaches requestMoviePrefetch with clamped priority.
+  await handlers.get("lumex:prefetchMovie")(trusted, "Sci-Fi/Film.mkv", "page");
+  assert.ok(
+    calls.some((c) => c[0] === "requestMoviePrefetch" && c[1] === "Sci-Fi/Film.mkv" && c[2] === "page"),
+    "valid library path reaches requestMoviePrefetch",
+  );
+  await handlers.get("lumex:prefetchMovie")(trusted, "Sci-Fi/Film.mkv", "play");
+  assert.ok(
+    calls.some((c) => c[0] === "requestMoviePrefetch" && c[1] === "Sci-Fi/Film.mkv" && c[2] === "hover"),
+    "unknown reasons clamp to hover",
+  );
 
   // copyUrl dest / filename / url / cookie validation
   for (const badDest of ["../escape", "sub/../../x", "sub\0dir", 123, ["sub"], {}]) {

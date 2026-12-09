@@ -941,4 +941,40 @@ test("proactive prefetch caches start window and sidecar subtitle in RAM with bo
   const seekOpens = opens.filter((entry) => entry.range === `bytes=${seekOffset}-`);
   assert.equal(seekOpens.length, 1, "immediate re-seek to the same offset reuses RAM instead of opening upstream twice");
   assert.ok(HEAD_CACHE_BYTES > 0);
+
+  // 4. Repeat prefetch of an already-cached target hits RAM with 0 upstream opens.
+  opens.length = 0;
+  assert.equal(rclone.hasCachedPrefetchTarget("Movie.mkv", 0, windowBytes, ["Movie.en.srt"]), true);
+  assert.equal(await rclone.prefetchPlaybackTarget("Movie.mkv", { startSec: 0, windowBytes, sidecars: ["Movie.en.srt"] }), true);
+  assert.deepEqual(opens, [], "already-cached target must not reopen upstream");
+});
+
+test("verifyOwnedCacheDir rejects symlinks and accepts real private directories", (t) => {
+  const { verifyOwnedCacheDir } = require(path.join(dist, "main/native-mac-player.js"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-cache-verify-"));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-cache-outside-"));
+  t.after(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  const goodDir = path.join(tmp, "com.lukasdahlgren.lumex.player");
+  const verified = verifyOwnedCacheDir(goodDir, tmp, "com.lukasdahlgren.lumex.player");
+  assert.equal(verified, fs.realpathSync(goodDir));
+
+  const symlinkDir = path.join(tmp, "symlinked-cache");
+  let symlinkCreated = false;
+  try {
+    fs.symlinkSync(outside, symlinkDir, process.platform === "win32" ? "junction" : "dir");
+    symlinkCreated = true;
+  } catch {
+    // Windows without Developer Mode may disallow symlinks; junction usually works.
+  }
+  if (symlinkCreated) {
+    assert.equal(
+      verifyOwnedCacheDir(symlinkDir, tmp, "symlinked-cache"),
+      undefined,
+      "symlinked cache folder must be refused to prevent Seatbelt sandbox widening",
+    );
+  }
 });
