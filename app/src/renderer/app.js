@@ -3082,16 +3082,6 @@ function syncHomeFilterDropdown() {
   if (active) $("homeFilterChipText").textContent = select.options?.[select.selectedIndex]?.textContent || select.value;
 }
 
-const POSTER_SIZE_MIN = 110;
-const POSTER_SIZE_MAX = 260;
-let posterSize = 152;
-function applyPosterSize(value, persist) {
-  const size = Math.min(POSTER_SIZE_MAX, Math.max(POSTER_SIZE_MIN, Math.round(Number(value)) || 152));
-  document.documentElement.style.setProperty("--poster-min", `${size}px`);
-  posterSize = size;
-  if (persist) { try { localStorage.setItem("lumex.posterSize", String(size)); } catch {} }
-}
-
 function syncSortDropdown() {
   syncSelectDropdown("sortSelect", "sortSelectTrigger", "sortSelectTriggerText", "sortSelectMenu");
 }
@@ -6369,13 +6359,6 @@ $("homeFilterChip").addEventListener("click", () => {
   $("homeFilterSelect").dispatchEvent(new Event("change", { bubbles: true }));
 });
 
-$("movieList").addEventListener("wheel", (event) => {
-  // Ctrl/Cmd + wheel over the grid resizes posters; preventDefault stops Chromium's page zoom.
-  if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
-  event.preventDefault();
-  applyPosterSize(posterSize + (event.deltaY < 0 ? 12 : -12), true);
-}, { passive: false });
-
 $("homeFilterSelect").addEventListener("change", () => {
   try { localStorage.setItem("lumex.homeFilter", $("homeFilterSelect").value); } catch {}
   syncHomeFilterDropdown();
@@ -6416,7 +6399,6 @@ try {
   const savedHomeFilter = localStorage.getItem("lumex.homeFilter");
   const filterSelect = $("homeFilterSelect");
   if (savedHomeFilter && [...filterSelect.options].some((o) => o.value === savedHomeFilter)) filterSelect.value = savedHomeFilter;
-  applyPosterSize(localStorage.getItem("lumex.posterSize") || 152, false);
 } catch {}
 syncHomeFilterDropdown();
 syncSortDropdown();

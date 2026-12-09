@@ -1,3 +1,13 @@
+/* Poster grid sizing: six All Movies posters span the same width as four
+   landscape shelf cards (Continue Watching / Favorites). */
+:root {
+  --shelf-card-w: 272px;
+  --shelf-gap: 15px;
+  --poster-gap: 22px;
+  --poster-row-gap: 32px;
+  --poster-w: calc((4 * var(--shelf-card-w) + 3 * var(--shelf-gap) - 5 * var(--poster-gap)) / 6);
+}
+
 :root {
   --bg: #000000;
   --surface: #0e0e0e;
@@ -45,6 +55,8 @@ html {
 
 body.platform-darwin {
   --base: rgba(0, 0, 0, 0.6);
+  /* Height of the window drag strip; keep in sync with trackTitlebarHover in main. */
+  --drag-strip-height: 28px;
 }
 
 /* Windows DWM acrylic has a brighter luminosity floor than macOS under-window
@@ -285,7 +297,7 @@ body.platform-win32 .window-titlebar {
 }
 
 body.platform-darwin .window-titlebar {
-  height: 20px;
+  height: var(--drag-strip-height);
 }
 
 body.platform-darwin .container {
@@ -1262,6 +1274,41 @@ body.sidebar-instant :is(.sidebar, .main-pane, .window-titlebar, .sidebar-rail, 
     0 0 0 1px rgba(0, 0, 0, 0.6),
     0 2px 6px rgba(0, 0, 0, 0.45),
     0 12px 40px rgba(0, 0, 0, 0.55);
+}
+
+/* Hovering the macOS drag strip over scrolled content dims that band so it reads as grabbable.
+   Zero-height and sticky so it never shifts layout; the pane's rounded overflow clips it. */
+.pane-drag-fade {
+  display: none;
+}
+
+body.platform-darwin .pane-drag-fade {
+  display: block;
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 52;
+  pointer-events: none;
+}
+
+body.platform-darwin .pane-drag-fade::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  /* The strip reaches --drag-strip-height from the window top; the card starts at --pane-top. */
+  height: calc(var(--drag-strip-height) - var(--pane-top) + 14px);
+  background: linear-gradient(
+    to bottom,
+    rgba(14, 14, 14, 0.6) 0,
+    rgba(14, 14, 14, 0.6) calc(var(--drag-strip-height) - var(--pane-top)),
+    transparent
+  );
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+body.platform-darwin.page-scrolled.titlebar-hovered .pane-drag-fade::before {
+  opacity: 1;
 }
 
 .container {
@@ -3926,8 +3973,8 @@ body.keyboard-nav .sort-custom-select .sort-select-trigger:focus-visible:not(:di
   border-radius: 0;
   overflow: visible;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--poster-min, 152px)), 1fr));
-  gap: 22px 15px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--poster-w)), 1fr));
+  gap: var(--poster-row-gap) var(--poster-gap);
 }
 
 .movie-sheet.is-grid.is-home {
@@ -4031,8 +4078,9 @@ body.keyboard-nav .home-row-scroll-btn:focus-visible:not(:disabled) {
 
 .home-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--poster-min, 152px)), 1fr));
-  gap: 22px 15px;
+  /* Roughly six posters per four shelf cards; posters stretch to fill the row. */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--poster-w)), 1fr));
+  gap: var(--poster-row-gap) var(--poster-gap);
 }
 
 .movie-sheet.is-grid > .search-no-match {
@@ -4775,8 +4823,7 @@ body.keyboard-nav .btn-play:focus-visible {
     padding-left: 0;
     margin-left: 0;
   }
-  .movie-sheet.is-grid,
-  .home-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 136px), 1fr)); gap: 18px 11px; }
+  .movie-sheet.is-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--poster-w)), 1fr)); }
   .home-row-strip { grid-auto-columns: 136px; gap: 11px; }
   .btn-play span { display: none; }
   .btn-play { width: 32px; padding: 0; }
@@ -6020,7 +6067,8 @@ body.keyboard-nav .add-movie-body .add-options-stack .confirm-check:focus-visibl
 /* Landscape (16:9) cards on the Home shelves: TMDB card backdrop, bottom scrim,
    title logo (or text) above the playback/metadata row. */
 .home-row-strip.is-landscape {
-  grid-auto-columns: minmax(256px, 288px);
+  grid-auto-columns: var(--shelf-card-w);
+  gap: var(--shelf-gap);
 }
 
 /* The Continue Watching page wraps the same landscape cards into a grid. */
@@ -6222,7 +6270,7 @@ body.keyboard-nav .card-info-btn:focus-visible {
 }
 
 @media (max-width: 640px) {
-  .home-row-strip.is-landscape { grid-auto-columns: 224px; }
+  :root { --shelf-card-w: 224px; --shelf-gap: 11px; --poster-gap: 14px; --poster-row-gap: 22px; }
   .movie-sheet.is-grid.is-continue-page { grid-template-columns: repeat(auto-fill, minmax(min(100%, 224px), 1fr)); }
   .card-art-title { max-width: 70%; }
   .movie-card.is-landscape .card-poster .card-art-logo { max-height: 38px; }
@@ -6663,6 +6711,8 @@ body.keyboard-nav .storage-mode button:focus-visible { color: var(--text); }
   position: sticky;
   top: 8px;
   z-index: 5;
+  /* Stuck at the pane top it sits under the macOS drag strip; keep its controls clickable. */
+  -webkit-app-region: no-drag;
   display: flex;
   align-items: center;
   justify-content: space-between;

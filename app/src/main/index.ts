@@ -588,7 +588,7 @@ function setupSmokeScreenshot(win: BrowserWindow, outPath: string): void {
   });
 }
 
-function trackTitlebarHover(win: BrowserWindow): void {
+function trackTitlebarHover(win: BrowserWindow, headerHeight: number): void {
   let hovered = false;
   let timer: NodeJS.Timeout | undefined;
 
@@ -596,7 +596,6 @@ function trackTitlebarHover(win: BrowserWindow): void {
     // Electron's native drag regions do not deliver DOM pointer events.
     const cursor = screen.getCursorScreenPoint();
     const { x, y, width } = win.getContentBounds();
-    const headerHeight = 54; // Matches --header-space in the Windows renderer.
     const next = win.isFocused() && cursor.x >= x && cursor.x < x + width &&
       cursor.y >= y && cursor.y < y + headerHeight;
     if (force || next !== hovered) {
@@ -683,8 +682,9 @@ function createMainWindow(initialHtml?: string): BrowserWindow {
   win.on("minimize", () => refreshTrayMenu());
   win.on("restore", () => refreshTrayMenu());
 
+  // Matches the drag strip: --drag-strip-height (28px) on macOS; Windows uses the 54px header space.
+  trackTitlebarHover(win, isWin ? 54 : 28);
   if (isWin) {
-    trackTitlebarHover(win);
     const setOverlaySymbolColor = (symbolColor: string): void => {
       if (win.isDestroyed()) return;
       try {
