@@ -113,6 +113,7 @@ struct Shortcut {
     const char* command;
     bool repeats = false;
     bool shift = false;
+    double seekBy = 0;  // relative seek in seconds, so the loading state can anticipate it
 };
 
 constexpr Shortcut shortcuts[] = {
@@ -120,8 +121,8 @@ constexpr Shortcut shortcuts[] = {
     {VK_F11, "F11", "script-message lumex-native-fullscreen"},
     {VK_ESCAPE, "ESC", "script-message lumex-native-escape"},
     {VK_SPACE, "SPACE", "no-osd cycle pause"},
-    {VK_LEFT, "LEFT", "no-osd seek -5 relative+exact", true},
-    {VK_RIGHT, "RIGHT", "no-osd seek 5 relative+exact", true},
+    {VK_LEFT, "LEFT", "no-osd seek -5 relative+exact", true, false, -5},
+    {VK_RIGHT, "RIGHT", "no-osd seek 5 relative+exact", true, false, 5},
     {VK_DOWN, "DOWN", "no-osd add volume -5", true},
     {VK_UP, "UP", "no-osd add volume 5", true},
     {'I', "I", "script-message lumex-native-inspector", false, true},
@@ -321,6 +322,16 @@ struct Player {
     bool loaded = false;
     bool minimized = false;
     bool buffering = false;
+    // Seek in flight: from the moment the player (or a seek Lumex sends) asks for one until mpv
+    // restarts playback. mpv keeps the old frame up meanwhile and paused-for-cache only turns on
+    // later, if at all, so without this the player looks frozen while Drive serves the new spot.
+    ULONGLONG seekPendingSince = 0;            // 0 when no seek is pending
+    bool seekStarted = false;                  // mpv reported MPV_EVENT_SEEK for it
+    bool seekUncached = false;                 // the target is outside what is already buffered
+    double seekTarget = NAN;                   // NAN when unknown (seeks Lumex sends over IPC)
+    std::vector<std::pair<double, double>> cachedRanges; // demuxer seekable-ranges
+    bool transportLoading = false;             // the HUD shows the loading spinner
+    ULONGLONG loadingSeenAt = 0;
     bool resizing = false;
     bool useDefaultWindowSize = true;
     RECT resizeStart{};
@@ -574,6 +585,7 @@ struct Player {
 
     void updateControls() {
         if (closing || resizing) return;
+        updateLoading();
         animate();
         if (startupLoading) return;
         POINT pointer{};
@@ -591,6 +603,11 @@ struct Player {
         if (inPlayer && (moved || clicked)) {
             pointerActivity = true;
             wakeControls();
+        }
+        // Keep the loading spinner on screen until the picture moves again.
+        if (transportLoading) {
+            wakeControls();
+            return;
         }
         if (leftPlayer && !hud.isDragging() && !hud.isPopupOpen()) {
             hideControls();
@@ -672,6 +689,7 @@ struct Player {
             // The startup hold owns pause until the movie starts.
             if (startupHold && shortcut.key == VK_SPACE) return true;
             if (message.message == WM_KEYDOWN && (shortcut.repeats || !(message.lParam & (1L << 30)))) {
+                if (shortcut.seekBy != 0 && loaded) anticipateSeek(relativeSeekBase() + shortcut.seekBy, false);
                 const char* args[] = {"keypress", shortcut.mpvKey, nullptr};
                 mpv.command(handle, 0, args);
             }
@@ -880,8 +898,91 @@ struct Player {
 
     void refresh() {
         hud.setLoaded(loaded);
-        if (!loaded || !handle || hud.isDragging() || seekPending || duration <= 0) return;
-        hud.setTime(std::clamp(position, 0.0, duration), duration);
+        if (!loaded || !handle || hud.isDragging() || duration <= 0) return;
+        // While a seek is pending, show where it is going rather than the frozen old position.
+        if (seekPendingSince && std::isfinite(seekTarget)) hud.setTime(std::clamp(seekTarget, 0.0, duration), duration);
+        else if (!seekPending) hud.setTime(std::clamp(position, 0.0, duration), duration);
+    }
+
+    bool isBuffered(double target) const {
+        for (const auto& range : cachedRanges)
+            if (target >= range.first && target <= range.second - 0.5) return true;
+        return false;
+    }
+
+    // Called as the player issues a seek, so the loading state can show before mpv even starts it.
+    // A target outside the buffered ranges, or a buffer drop, will need Drive: show it at once.
+    void anticipateSeek(double target, bool uncached) {
+        seekPendingSince = GetTickCount64();
+        seekStarted = false;
+        seekTarget = target;
+        seekUncached = uncached || (std::isfinite(target) && !isBuffered(target));
+        refresh();
+        updateLoading();
+    }
+
+    // mpv stacks relative seeks on the one still in flight, so start from its target.
+    double relativeSeekBase() const {
+        if (seekPendingSince) return seekTarget;
+        return positionCurrent ? position : NAN;
+    }
+
+    void clearPendingSeek() {
+        seekPendingSince = 0;
+        seekStarted = false;
+        seekUncached = false;
+        seekTarget = NAN;
+    }
+
+    bool seekLoading() {
+        if (!seekPendingSince) return false;
+        const ULONGLONG age = GetTickCount64() - seekPendingSince;
+        // A command mpv rejected or never started must not leave the spinner turning.
+        if (!seekStarted && age > 1500) {
+            clearPendingSeek();
+            return false;
+        }
+        // Seeks within the buffer usually land in well under 0.2 s; don't flash the spinner for those.
+        return seekUncached || age > 200;
+    }
+
+    // The startup hold has its own loading screen; this covers seeks and refills once playing.
+    void updateLoading() {
+        const ULONGLONG now = GetTickCount64();
+        const bool loading = loaded && !startupLoading && (buffering || seekLoading());
+        if (loading) loadingSeenAt = now;
+        // Short gaps (a seek landing just before paused-for-cache turns on) keep the spinner
+        // instead of flicking the buttons back and straight out again.
+        const bool show = loading || (transportLoading && now - loadingSeenAt < 150);
+        if (show == transportLoading) return;
+        transportLoading = show;
+        hud.setLoading(show);
+        if (show) wakeControls();
+        driver.request();
+    }
+
+    // demuxer-cache-state/seekable-ranges: what a seek can reach without going back to Drive.
+    void readCachedRanges(const mpv_node& node) {
+        if (node.format != MPV_FORMAT_NODE_MAP || !node.u.list) return;
+        for (int i = 0; i < node.u.list->num; ++i) {
+            const mpv_node& value = node.u.list->values[i];
+            if (std::strcmp(node.u.list->keys[i], "seekable-ranges") != 0) continue;
+            cachedRanges.clear();
+            if (value.format != MPV_FORMAT_NODE_ARRAY || !value.u.list) return;
+            for (int r = 0; r < value.u.list->num; ++r) {
+                const mpv_node& range = value.u.list->values[r];
+                if (range.format != MPV_FORMAT_NODE_MAP || !range.u.list) continue;
+                double start = NAN, end = NAN;
+                for (int k = 0; k < range.u.list->num; ++k) {
+                    const mpv_node& v = range.u.list->values[k];
+                    if (v.format != MPV_FORMAT_DOUBLE) continue;
+                    if (std::strcmp(range.u.list->keys[k], "start") == 0) start = v.u.double_;
+                    if (std::strcmp(range.u.list->keys[k], "end") == 0) end = v.u.double_;
+                }
+                if (std::isfinite(start) && std::isfinite(end)) cachedRanges.emplace_back(start, end);
+            }
+            return;
+        }
     }
 
     void parseTrackList(const mpv_node& node) {
@@ -1049,6 +1150,7 @@ struct Player {
             char target[32]{};
             const bool known = positionCurrent && std::isfinite(position) && position >= 0;
             if (known) std::snprintf(target, sizeof(target), "%.3f", position);
+            anticipateSeek(known ? position : NAN, true);
             const char* seekArgs[] = {"seek", known ? target : "0", known ? "absolute+exact" : "relative+exact", nullptr};
             seekPending = mpv.command(handle, seekCommand, seekArgs) >= 0;
         }
@@ -1108,6 +1210,8 @@ struct Player {
         for (auto event = mpv.wait(handle, 0); event->event_id != MPV_EVENT_NONE; event = mpv.wait(handle, 0)) {
             if (event->event_id == MPV_EVENT_START_FILE) {
                 if (!startupLoading) showLoadingScreen(true);
+                clearPendingSeek();
+                cachedRanges.clear();
                 beginStartupHold();
                 subSlotsKnown = false;
                 subSlotReads = 0;
@@ -1288,9 +1392,15 @@ struct Player {
                     resizeSawChange = true;
                     lastOsdResize = GetTickCount64();
                     break;
+                case 27:
+                    readCachedRanges(*static_cast<const mpv_node*>(change->data));
+                    break;
                 }
                 if (startupHold || resizeHold) tickHolds();
             } else if (event->event_id == MPV_EVENT_SEEK && loaded) {
+                // Seeks the player didn't announce (sent by Lumex) start the pending state here.
+                if (!seekPendingSince) anticipateSeek(NAN, false);
+                seekStarted = true;
                 wakeControls();
                 // A seek during the hold (Lumex restoring an audio track) brings a new first frame.
                 if (startupHold) {
@@ -1303,6 +1413,7 @@ struct Player {
                 tickHolds();
             } else if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
                 seekPending = false;
+                clearPendingSeek();
                 if (startupHold && loaded) {
                     if (!firstFrameAt) firstFrameAt = GetTickCount64();
                     holdVideoReady = true;
@@ -1312,6 +1423,7 @@ struct Player {
                 }
             } else if (event->event_id == MPV_EVENT_COMMAND_REPLY && event->reply_userdata == seekCommand && event->error < 0) {
                 seekPending = false;
+                clearPendingSeek();
             } else if (event->event_id == MPV_EVENT_COMMAND_REPLY && event->reply_userdata == subSlotCommand && event->error < 0) {
                 if (loaded && subSlotReads == 0) {
                     subResync = true;
@@ -1334,6 +1446,8 @@ struct Player {
                 hud.setLoaded(false);
                 hud.closePopup();
                 seekPending = false;
+                clearPendingSeek();
+                updateLoading();
                 infoValues.fill({});
                 inspectorDirty = true;
                 syncHudInspector();
@@ -1435,7 +1549,9 @@ LRESULT CALLBACK loadingProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam
     RECT area{};
     GetClientRect(window, &area);
     const float scale = GetDpiForWindow(window) / 96.0f;
-    const float radius = 14.0f * scale;
+    // Same ring as the HUD's seek/buffer spinner, so loading looks the same everywhere.
+    const float radius = player.hud.spinnerRadius();
+    const float stroke = player.hud.spinnerStroke();
     const float cx = area.right * 0.5f;
     const float cy = area.bottom * 0.5f;
     // Paint into a small buffer so the ring never flickers against the black fill.
@@ -1446,9 +1562,9 @@ LRESULT CALLBACK loadingProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam
         g.Clear(Gdiplus::Color(255, 0, 0, 0));
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         const float local = static_cast<float>(half);
-        Gdiplus::Pen track(Gdiplus::Color(40, 255, 255, 255), 2.6f * scale);
+        Gdiplus::Pen track(Gdiplus::Color(41, 255, 255, 255), stroke);
         g.DrawEllipse(&track, local - radius, local - radius, radius * 2, radius * 2);
-        Gdiplus::Pen arc(Gdiplus::Color(235, 243, 243, 243), 2.6f * scale);
+        Gdiplus::Pen arc(Gdiplus::Color(242, 245, 245, 245), stroke);
         arc.SetStartCap(Gdiplus::LineCapRound);
         arc.SetEndCap(Gdiplus::LineCapRound);
         // The arc breathes between short and long while it turns.
@@ -1701,15 +1817,18 @@ int wmain(int argc, wchar_t** argv) {
         if (!player.handle || !player.loaded) return;
         char val[32]{};
         std::snprintf(val, sizeof(val), "%.3f", delta);
+        player.anticipateSeek(player.relativeSeekBase() + delta, false);
         const char* args[] = {"seek", val, "relative+exact", nullptr};
-        player.mpv.command(player.handle, 0, args);
+        if (player.mpv.command(player.handle, seekCommand, args) < 0) player.clearPendingSeek();
     };
     player.hud.callbacks.onSeekAbsolute = [&](double target) {
         if (!player.handle || !player.loaded) return;
         char val[32]{};
         std::snprintf(val, sizeof(val), "%.3f", target);
+        player.anticipateSeek(target, false);
         const char* args[] = {"seek", val, "absolute+exact", nullptr};
         player.seekPending = player.mpv.command(player.handle, seekCommand, args) >= 0;
+        if (!player.seekPending) player.clearPendingSeek();
     };
     player.hud.callbacks.onVolume = [&](double vol) {
         if (!player.handle) return;
@@ -1739,6 +1858,7 @@ int wmain(int argc, wchar_t** argv) {
             player.mpv.command(player.handle, 0, dropArgs);
             char pos[32]{};
             std::snprintf(pos, sizeof(pos), "%.3f", player.position);
+            player.anticipateSeek(player.position, true);
             const char* seekArgs[] = {"seek", pos, "absolute+exact", nullptr};
             player.seekPending = player.mpv.command(player.handle, seekCommand, seekArgs) >= 0;
         }
@@ -1816,6 +1936,8 @@ int wmain(int argc, wchar_t** argv) {
     player.mpv.observe(player.handle, 22, "demuxer-cache-idle", MPV_FORMAT_FLAG);
     player.mpv.observe(player.handle, 23, "osd-width", MPV_FORMAT_INT64);
     player.mpv.observe(player.handle, 24, "osd-height", MPV_FORMAT_INT64);
+    // Buffered ranges, so a seek that needs Drive shows the loading spinner at once (id 27).
+    player.mpv.observe(player.handle, 27, "demuxer-cache-state", MPV_FORMAT_NODE);
     player.publishSubBrightness(kDefaultSubBrightness);
     player.toggleFullscreen();
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &player.animateSpinner, 0);

@@ -27,7 +27,7 @@
     "test:stream": "npm run build:ts && node --test tests/direct-stream.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/matroska-index.cjs",
     "test:win-sandbox": "npm run build:win-sandbox -- -WithTest && npm run build:ts && node --test --test-name-pattern=Windows tests/process-isolation.cjs",
     "start": "electron .",
-    "dev": "npm run build && electron . --dev-playback",
+    "dev": "npm run build && node scripts/ensure-native-player.mjs && electron . --dev-playback",
     "pack": "npm run clean && npm run build && electron-builder --dir",
     "dist:win": "npm run clean && npm run build && electron-builder --win",
     "dist:store": "powershell.exe -NoProfile -File scripts/build-store.ps1",

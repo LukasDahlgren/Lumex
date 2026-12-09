@@ -252,6 +252,7 @@ public:
         if (hudT != (wantVisible ? 1.0f : 0.0f)) return true;
         if (hasDirty || allDirty) return IsWindowVisible(window) != FALSE;
         for (const auto& c : ctl) if (c.hover.busy() || c.press.busy() || c.active.busy()) return true;
+        if (loading || loadT > 0.0f) return true;
         return playMorph.busy() || muteMorph.busy() || wave2.busy() || fsMorph.busy() ||
             popupOpen.busy() || contentFade.busy() || hlAlpha.busy() || tipAnim.busy() ||
             std::fabs(scrollCur - static_cast<float>(popupScroll)) > 0.5f || cardMoving() ||
@@ -264,7 +265,7 @@ public:
         ScreenToClient(window, &pt);
         if (popup != PopupKind::None && PtInRect(&popupRect, pt)) return true;
         if (fade() <= 0.01f) return false;
-        return PtInRect(&barHitRect, pt) != FALSE;
+        return PtInRect(&barHitRect, pt) != FALSE || PtInRect(&transportRect, pt) != FALSE;
     }
 
     void suspendForResize() {
@@ -293,6 +294,9 @@ public:
     }
 
     void setReduceMotion(bool reduced) { reduceMotion = reduced; }
+    // The loading ring's size, shared with the player's startup loading screen so both match.
+    float spinnerRadius() const { return sp(18.0f); }
+    float spinnerStroke() const { return sp(3.0f); }
     void setHdrActive(bool hdr) {
         if (hdrActive == hdr) return;
         hdrActive = hdr;
@@ -319,6 +323,18 @@ public:
         if (loaded == value) return;
         loaded = value;
         invalidateAll();
+    }
+    // Seeking or refilling: the skip buttons slide into play/pause, which turns into a spinner until
+    // the picture moves again; then the spinner goes and the buttons spring back out. Under reduced
+    // motion they fade in place instead. The transport buttons ignore clicks meanwhile.
+    void setLoading(bool value) {
+        if (loading == value) return;
+        loading = value;
+        if (loading && loadT <= 0.0f) spinClock = 0.0f;
+        if (loading && (pressed == ControlId::Back10 || pressed == ControlId::PlayPause || pressed == ControlId::Forward10))
+            pressed = ControlId::None;
+        invalidateTransport();
+        wake();
     }
     void setTime(double pos, double dur) {
         const int oldSec = static_cast<int>(position);
@@ -482,6 +498,19 @@ public:
         wave2.set(volume > 45.0 ? 1.0f : 0.0f, rm);
         fsMorph.set(fullscreen ? 1.0f : 0.0f, rm);
         if (playMorph.step(dt, 20.0f)) invalidate(playRect, dp(10.0f));
+        // Linear clock: the slide in takes the first ~0.15 s, the spinner fades in after it. Going
+        // out, the spinner fades first and the buttons spring out over the rest.
+        const float loadGoal = loading ? 1.0f : 0.0f;
+        if (loadT != loadGoal) {
+            const float step = rm ? 1.0f : dt / (loading ? 0.28f : 0.42f);
+            loadT = loading ? std::min(1.0f, loadT + step) : std::max(0.0f, loadT - step);
+            invalidateTransport();
+        }
+        if (loadT > 0.0f) {
+            spinClock += dt;
+            if (!rm) spinAngle = std::fmod(spinAngle + dt * 300.0f, 360.0f);
+            invalidate(playRect, dp(10.0f));
+        }
         const bool muteChanged = muteMorph.step(dt, 20.0f);
         const bool wave2Changed = wave2.step(dt, 20.0f);
         if (muteChanged || wave2Changed) invalidate(muteRect, dp(6.0f));
@@ -588,6 +617,12 @@ private:
     bool subtitleHdr = false;
     bool loaded = false;
     bool paused = false;
+    bool loading = false;
+    float loadT = 0.0f;          // 0 = transport buttons at rest, 1 = loading spinner
+    float spinAngle = 0.0f;
+    float spinClock = 0.0f;
+    float inkFade = 1.0f;        // multiplies ink() and button plates while the transport fades
+    bool inkShadow = false;      // ink() paints the soft drop shadow under the centre icons
     bool muted = false;
     double position = 0;
     double duration = 0;
@@ -660,6 +695,7 @@ private:
     float uiScale = 1.0f;
     RECT backRect{}, playRect{}, forwardRect{}, muteRect{}, volSliderRect{}, volumeCluster{};
     RECT audioBtnRect{}, subBtnRect{}, infoBtnRect{}, fsBtnRect{};
+    RECT transportRect{};
     RECT barRect{}, barHitRect{}, titleRect{}, elapsedRect{}, seekSliderRect{}, remainingRect{}, seekRow{};
     RECT popupRect{}, popupListRect{}, subSizeSliderRect{}, subBrightSliderRect{};
     RECT picBtnRect{}, picSliderRect[kPictureCount]{}, picResetRect{};
@@ -769,7 +805,7 @@ private:
     const wchar_t* tipText(ControlId id) const {
         switch (id) {
         case ControlId::Back10: return L"Back 10 seconds";
-        case ControlId::PlayPause: return paused ? L"Play" : L"Pause";
+        case ControlId::PlayPause: return loading ? L"Loading" : paused ? L"Play" : L"Pause";
         case ControlId::Forward10: return L"Forward 10 seconds";
         case ControlId::Mute: return (muted || volume <= 0.5) ? L"Unmute" : L"Mute";
         case ControlId::AudioBtn: return L"Audio";
@@ -792,14 +828,15 @@ private:
     void computeGeometry() {
         const float dipW = width * 96.0f / dpi;
         const float dipH = height * 96.0f / dpi;
-        // In a window, keep the controls at their compact size until the three
-        // button groups need to shrink to fit on one row.
+        // In a window, keep the controls at their compact size until the bottom row's
+        // button groups need to shrink to fit.
         uiScale = fullscreen
             ? std::clamp(std::min(dipW / 1600.0f, dipH / 900.0f), 0.8f, 1.2f)
             : std::min(0.8f, dipW / 600.0f);
         const int inset = isp(16);
 
-        // The control area (no visible surface): scrubber on top, then volume | transport | track tools.
+        // The control area (no visible surface): scrubber on top, then volume | track tools.
+        // Back / play-pause / forward sit in the middle of the picture.
         const int barMaxW = isp(1080);
         const int barW = std::min(width - inset * 2, barMaxW);
         const int barH = isp(96);
@@ -823,13 +860,20 @@ private:
         const auto square = [cy](int cx, int size) {
             return RECT{cx - size / 2, cy - size / 2, cx + size / 2, cy + size / 2};
         };
-        const int skipSize = isp(40);
-        const int playSize = isp(46);
-        const int tgap = isp(10);
-        const int mid = (barRect.left + barRect.right) / 2;
-        playRect = square(mid, playSize);
-        backRect = square(playRect.left - tgap - skipSize / 2, skipSize);
-        forwardRect = square(playRect.right + tgap + skipSize / 2, skipSize);
+        const int skipSize = isp(56);
+        const int playSize = isp(72);
+        const int tgap = isp(28);
+        // Centred in the window, but never lower than just above the title and scrubber.
+        const int titleTop = barRect.top - isp(8) - isp(30);
+        const int tcy = std::max(playSize / 2, std::min(height / 2, titleTop - isp(16) - playSize / 2));
+        const int tcx = width / 2;
+        const auto centred = [tcy](int cx, int size) {
+            return RECT{cx - size / 2, tcy - size / 2, cx + size / 2, tcy + size / 2};
+        };
+        playRect = centred(tcx, playSize);
+        backRect = centred(playRect.left - tgap - skipSize / 2, skipSize);
+        forwardRect = centred(playRect.right + tgap + skipSize / 2, skipSize);
+        transportRect = {backRect.left - isp(12), playRect.top - isp(12), forwardRect.right + isp(12), playRect.bottom + isp(12)};
 
         const int btn = isp(36);
         const int btnGap = isp(2);
@@ -841,7 +885,7 @@ private:
 
         const int minVolW = isp(60);
         const int volW = std::clamp(isp(96), minVolW,
-            std::max(minVolW, static_cast<int>(backRect.left - barRect.left) - pad - btn - isp(24)));
+            std::max(minVolW, static_cast<int>(audioBtnRect.left - barRect.left) - pad - btn - isp(24)));
         muteRect = square(barRect.left + pad - isp(4) + btn / 2, btn);
         volSliderRect = {muteRect.right + isp(4), cy - isp(13), muteRect.right + isp(4) + volW, cy + isp(13)};
         volumeCluster = {muteRect.left, muteRect.top, volSliderRect.right, muteRect.bottom};
@@ -929,8 +973,9 @@ private:
     }
 
     Gdiplus::Color ink(float alpha, BYTE sdr = 245) const {
+        if (inkShadow) return Gdiplus::Color(glass::alphaByte(alpha * inkFade * 0.5f), 0, 0, 0);
         const BYTE t = inkTone(sdr);
-        return Gdiplus::Color(glass::alphaByte(alpha), t, t, t);
+        return Gdiplus::Color(glass::alphaByte(alpha * inkFade), t, t, t);
     }
 
     // Rounded hover / pressed / active plate behind an icon button.
@@ -944,8 +989,43 @@ private:
         box.Inflate(-shrink, -shrink);
         GraphicsPath path;
         glass::addRoundedRect(path, box, circle ? box.Width * 0.5f : dp(8.0f));
-        const SolidBrush brush(Color(glass::alphaByte(strength * 1.5f), 255, 255, 255));
+        const SolidBrush brush(Color(glass::alphaByte(strength * 1.5f * inkFade), 255, 255, 255));
         g.FillPath(&brush, &path);
+    }
+
+    // The skip buttons travel through the gaps, so repaint the whole row.
+    void invalidateTransport() {
+        RECT row{};
+        UnionRect(&row, &backRect, &forwardRect);
+        UnionRect(&row, &row, &playRect);
+        invalidate(row, dp(16.0f));
+    }
+
+    // How far the skip buttons have moved toward play/pause: 0 at rest, 1 merged. Going out it
+    // overshoots below 0, so they spring past their spot and settle back.
+    float transportConverge() const {
+        const float u = std::clamp(loadT / 0.55f, 0.0f, 1.0f);
+        if (loading) return 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
+        const float q = -u;  // (1 - u) - 1
+        return 1.0f - (1.0f + 2.4f * q * q * q + 1.4f * q * q);
+    }
+
+    // The same ring as the startup loading screen, drawn where play/pause sits.
+    void drawLoadingSpinner(Gdiplus::Graphics& g, const RECT& r, float alpha) {
+        using namespace Gdiplus;
+        if (alpha <= 0.004f) return;
+        const float cx = (r.left + r.right) * 0.5f;
+        const float cy = (r.top + r.bottom) * 0.5f;
+        const float k = 0.82f + 0.18f * alpha;
+        const float rad = spinnerRadius() * k;
+        Pen track(Color(glass::alphaByte(0.16f * alpha), 255, 255, 255), spinnerStroke());
+        g.DrawEllipse(&track, cx - rad, cy - rad, rad * 2, rad * 2);
+        Pen arc(ink(0.95f * alpha), spinnerStroke());
+        arc.SetStartCap(LineCapRound);
+        arc.SetEndCap(LineCapRound);
+        // The arc breathes between short and long while it turns.
+        const float sweep = 110.0f + 70.0f * std::sin(spinClock * 3.2f);
+        g.DrawArc(&arc, cx - rad, cy - rad, rad * 2, rad * 2, spinAngle - 90.0f, sweep);
     }
 
     // Scales an icon around its centre when pressed.
@@ -1306,19 +1386,55 @@ private:
         const double volFrac = muted ? 0.0 : (1.0 - std::sqrt(1.0 - std::clamp(volume / 100.0, 0.0, 1.0)));
         drawSlider(g, volSliderRect, volFrac, iVol, 1.0f, false);
 
-        drawButtonPlate(g, backRect, iBack, true);
-        drawSkipIcon(g, backRect, false, ctl[iBack].press.v);
-        {
-            // The play button keeps a faint resting plate so the primary action is easy to find.
-            RectF box = glass::toRectF(playRect);
-            const float shrink = ctl[iPlay].press.v * dp(2.0f);
-            box.Inflate(-shrink, -shrink);
-            const SolidBrush rest(Color(glass::alphaByte(0.14f + 0.12f * ctl[iPlay].hover.v + 0.06f * ctl[iPlay].press.v), 255, 255, 255));
-            g.FillEllipse(&rest, box);
-            drawPlayPauseIcon(g, playRect, ctl[iPlay].press.v);
+        // Loading: in reduced motion everything fades in place; otherwise the skip buttons slide in.
+        const float converge = reduceMotion ? loadT : transportConverge();
+        const float spinner = reduceMotion ? loadT : glass::smoothstep(std::clamp((loadT - 0.45f) / 0.55f, 0.0f, 1.0f));
+        inkFade = 1.0f - std::clamp(converge, 0.0f, 1.0f);
+        const float playCx = (playRect.left + playRect.right) * 0.5f;
+        // Plain icons on the picture: no plate, just a soft drop shadow so they read over bright
+        // frames. Hovering brightens them a touch; pressing scales them down.
+        // The glyphs were drawn for the small bottom-row buttons; the centre ones are larger.
+        // Skip buttons a step smaller than play/pause.
+        constexpr float playScale = 1.6f;
+        constexpr float skipScale = 1.3f;
+        const auto plainIcon = [&](const RECT& r, float iconScale, const auto& draw) {
+            const float base = inkFade;
+            const auto scaled = g.Save();
+            const float icx = (r.left + r.right) * 0.5f;
+            const float icy = (r.top + r.bottom) * 0.5f;
+            g.TranslateTransform(icx, icy);
+            g.ScaleTransform(iconScale, iconScale);
+            g.TranslateTransform(-icx, -icy);
+            const auto state = g.Save();
+            g.TranslateTransform(0.0f, dp(1.5f));
+            inkShadow = true;
+            draw();
+            inkShadow = false;
+            g.Restore(state);
+            draw();
+            g.Restore(scaled);
+            inkFade = base;
+        };
+        const auto drawSkip = [&](const RECT& r, int i, bool forward) {
+            if (inkFade <= 0.004f) return;
+            const auto state = g.Save();
+            if (!reduceMotion) g.TranslateTransform((playCx - (r.left + r.right) * 0.5f) * converge, 0.0f);
+            const float fade = inkFade;
+            inkFade = fade * (0.86f + 0.14f * ctl[i].hover.v);
+            plainIcon(r, skipScale, [&] { drawSkipIcon(g, r, forward, ctl[i].press.v); });
+            inkFade = fade;
+            g.Restore(state);
+        };
+        drawSkip(backRect, iBack, false);
+        if (inkFade > 0.004f) {
+            const float fade = inkFade;
+            inkFade = fade * (0.86f + 0.14f * ctl[iPlay].hover.v);
+            plainIcon(playRect, playScale, [&] { drawPlayPauseIcon(g, playRect, ctl[iPlay].press.v); });
+            inkFade = fade;
         }
-        drawButtonPlate(g, forwardRect, iFwd, true);
-        drawSkipIcon(g, forwardRect, true, ctl[iFwd].press.v);
+        drawSkip(forwardRect, iFwd, true);
+        inkFade = 1.0f;
+        drawLoadingSpinner(g, playRect, spinner);
 
         drawButtonPlate(g, audioBtnRect, iAudio, true);
         drawAudioIcon(g, audioBtnRect, ctl[iAudio].press.v);
@@ -1602,9 +1718,9 @@ private:
             return ControlId::None;
         }
         if (fade() <= 0.05f) return ControlId::None;
-        if (PtInRect(&playRect, pt)) return ControlId::PlayPause;
-        if (PtInRect(&backRect, pt)) return ControlId::Back10;
-        if (PtInRect(&forwardRect, pt)) return ControlId::Forward10;
+        if (!loading && PtInRect(&playRect, pt)) return ControlId::PlayPause;
+        if (!loading && PtInRect(&backRect, pt)) return ControlId::Back10;
+        if (!loading && PtInRect(&forwardRect, pt)) return ControlId::Forward10;
         if (PtInRect(&muteRect, pt)) return ControlId::Mute;
         RECT volHit = volSliderRect;
         InflateRect(&volHit, 0, ip(6));
