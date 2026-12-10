@@ -92,8 +92,11 @@ int main(void) {
             require(fabs(NSMidX(hud.bottom.frame) - w/2) <= 1 && fabs(hud.bottom.frame.size.width - expectedBarW) <= 1,
                 @"Timeline column must be centred and capped like the Windows HUD");
             require(hud.scrub.frame.size.width > hud.bottom.frame.size.width*0.8, @"Timeline must span most of the bar");
-            require(fabs(NSMaxX(hud.volumePanel.frame) - NSMaxX(hud.bottom.frame)) <= 1 && NSMinY(hud.volumePanel.frame) > hud.bounds.size.height/2,
-                @"Volume must stay at the top, right-aligned with the timeline column");
+            require(fabs(NSMaxX(hud.trackPanel.frame) - hud.bottom.bounds.size.width) <= 1, @"Track pill must stay at the right edge of the timeline column");
+            require(fabs(hud.volumePanel.frame.size.width - hud.volumePanel.frame.size.height) <= 1, @"Volume must be a speaker circle");
+            require(NSMinX(hud.trackPanel.frame) - NSMaxX(hud.volumePanel.frame) >= 4*scale && fabs(NSMidY(hud.volumePanel.frame) - NSMidY(hud.trackPanel.frame)) <= 1,
+                @"Speaker circle must sit left of the track pill with a gap");
+            require(NSMaxX(hud.mediaLabel.frame) <= NSMinX(hud.volumePanel.frame), @"Title must not run under the volume control");
             require(NSMaxX(hud.inspector.frame) <= NSMaxX(hud.bottom.frame) + 1, @"Playback info card must not overhang the timeline column");
             require(NSMaxX(hud.clock.frame) <= NSMinX(hud.scrub.frame) && NSMinX(hud.remaining.frame) >= NSMaxX(hud.scrub.frame), @"Timestamp labels overlap the scrubber");
         }
@@ -106,13 +109,33 @@ int main(void) {
                 require([surface.material isKindOfClass:NSGlassEffectView.class] && ((NSGlassEffectView *)surface.material).style == NSGlassEffectViewStyleClear, @"Transport must use clear native glass");
         }
         require(hud.scrub.superview == hud.seekPanel.content && hud.volumeSlider.superview == hud.volumePanel.content, @"Sliders must remain inside glass content");
+        // Hovering the speaker stretches its circle over the track pill; leaving collapses it again.
+        require(hud.volumeSlider.hidden && hud.trackPanel.alphaValue == 1, @"Volume slider must start collapsed behind the speaker");
+        NSPoint speakerPoint = [hud convertPoint:NSMakePoint(NSMidX(hud.muteButton.bounds),NSMidY(hud.muteButton.bounds)) fromView:hud.muteButton];
+        hud.pointerActivity = YES; [hud wake];
+        [hud updateVolumeHoverAtPoint:speakerPoint now:hud.activity];
+        require(hud.volumeExpanded, @"Hovering the speaker must expand the volume slider");
+        [hud setVolumeExpanded:NO animated:NO]; [hud setVolumeExpanded:YES animated:NO];
+        require(!hud.volumeSlider.hidden && hud.trackPanel.alphaValue == 0 && NSMaxX(hud.volumePanel.frame) >= NSMaxX(hud.trackPanel.frame) - 1,
+            @"Expanded volume must cover the track pill");
+        require(NSContainsRect(hud.volumePanel.bounds, hud.volumeSlider.frame) && hud.volumeSlider.frame.size.width > 80
+            && NSMinX(hud.volumeSlider.frame) >= NSMaxX(hud.muteButton.frame) && NSMinX(hud.muteButton.frame) == 0,
+            @"Expanded slider must be fully revealed right of the speaker");
+        [hud updateVolumeHoverAtPoint:NSMakePoint(-1,-1) now:hud.activity+0.1];
+        require(hud.volumeExpanded, @"Volume must not collapse the instant the pointer leaves");
+        [hud updateVolumeHoverAtPoint:NSMakePoint(-1,-1) now:hud.activity+1];
+        require(!hud.volumeExpanded, @"Volume must collapse after the pointer leaves");
+        [hud setVolumeExpanded:YES animated:NO]; [hud setVolumeExpanded:NO animated:NO];   // settle without waiting on the animation
+        require(hud.volumeSlider.hidden && hud.trackPanel.alphaValue == 1 && NSMinX(hud.volumeSlider.frame) >= hud.volumePanel.bounds.size.width,
+            @"Collapsing must restore the track pill and tuck the slider away");
+        hud.pointerActivity = NO;
         NSPoint transportPoint = NSMakePoint(NSMidX(hud.transport.frame), NSMidY(hud.transport.frame));
         [hud wake];
         [hud updateVisibilityAtPoint:transportPoint now:hud.activity+2.375];
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion)
             require(fabs(hud.bottom.alphaValue-0.5)<0.01 && fabs(hud.fade.opacity-0.5)<0.01, @"HUD surfaces must fade together smoothly");
         [hud updateVisibilityAtPoint:transportPoint now:hud.activity+2.6];
-        require(hud.transport.hidden && hud.bottom.hidden && hud.volumePanel.hidden && hud.fade.hidden, @"Untouched startup must hide all HUD surfaces even beneath the pointer");
+        require(hud.transport.hidden && hud.bottom.hidden && hud.fade.hidden, @"Untouched startup must hide all HUD surfaces even beneath the pointer");
         hud.pointerActivity = YES; [hud wake];
         [hud updateVisibilityAtPoint:transportPoint now:hud.activity+2.6];
         require(!hud.transport.hidden, @"Actual pointer interaction must preserve control hover");

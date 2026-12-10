@@ -1012,13 +1012,13 @@ app.whenReady().then(async () => {
     // A movie open in the player is marked on every card, with the player's position in place of the saved one.
     const livePath = await run("window._renderedMovies[Number(document.querySelector('[data-home-row=continue] .movie-card').dataset.idx)].path");
     testPlayback = [{ id: "live", path: livePath, title: "Live", status: "playing", controllable: true, positionSec: 400, durationSec: 1000 }];
-    await until("document.querySelectorAll('.movie-card.is-playing .card-live-pill').length === 3");
-    assert.equal(await run("document.querySelector('[data-home-row=continue] .card-live-label').textContent"), "Now Playing");
-    assert.equal(await run("document.querySelector('[data-home-row=continue] .card-art-live .card-art-meta').textContent"), "Playing · 10m left");
+    await until("document.querySelectorAll('.movie-card.is-playing').length === 3 && document.querySelectorAll('.movie-card.is-playing:not(.is-landscape) .card-live-pill').length === document.querySelectorAll('.movie-card.is-playing:not(.is-landscape)').length && !document.querySelector('.movie-card.is-landscape .card-live-pill')");
+    assert.equal(await run("document.querySelector('[data-home-row=continue] .card-live-label').textContent"), "Playing");
+    assert.equal(await run("document.querySelector('[data-home-row=continue] .card-art-live .card-art-meta').textContent"), "· 10m left");
     assert.equal(await run("getComputedStyle(document.querySelector('[data-home-row=continue] .card-art-overlay > .card-art-row')).display"), "none", "the saved row hides while playing");
     assert.equal(await run("document.querySelector('[data-home-row=all] .is-playing .card-live-progress > span').style.width"), "40%");
     testPlayback = [{ ...testPlayback[0], status: "paused", positionSec: 700 }];
-    await until("document.querySelector('[data-home-row=continue] .card-art-live .card-art-meta')?.textContent === 'Paused · 5m left'");
+    await until("document.querySelector('[data-home-row=continue] .card-art-live .card-art-meta')?.textContent === '· 5m left'");
     assert.equal(await run("document.querySelector('[data-home-row=continue] .card-live-label').textContent"), "Paused");
     testPlayback = [];
     await until("!document.querySelector('.card-live-pill, .card-art-live, .card-live-progress, .movie-card.is-playing')");

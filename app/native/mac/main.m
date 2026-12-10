@@ -707,6 +707,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 @property NSButton *play;
 @property CinemaSlider *scrub;
 @property CinemaSlider *volumeSlider;
+@property BOOL volumeExpanded;          // hovering the speaker stretches its circle over the track pill
+@property NSTimeInterval volumeHoverAt;
 @property NSTextField *clock;
 @property PlaybackInspectorView *inspector;
 @property PlaybackInspectorView *popoverInspector;
@@ -770,9 +772,11 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.fade.locations = @[@0,@0.39,@1];
         [self.layer addSublayer:self.fade];
         self.transport = [self panel]; self.bottom = [self panel];
-        self.volumePanel = [CinemaMaterialPanel new]; [self addSubview:self.volumePanel];
         self.seekPanel = [CinemaMaterialPanel new]; [self.bottom addSubview:self.seekPanel];
         self.trackPanel = [CinemaMaterialPanel new]; [self.bottom addSubview:self.trackPanel];
+        // Added after the track pill so the expanded volume pill sits on top of it.
+        self.volumePanel = [CinemaMaterialPanel new]; [self.bottom addSubview:self.volumePanel];
+        self.volumePanel.content.clipsToBounds = YES;   // hides the slider until the circle stretches
         self.trackPanel.clipsToBounds = NO; self.trackPanel.material.clipsToBounds = NO; self.trackPanel.content.clipsToBounds = NO;
         setGlassEffectInteractive(self.trackPanel.material, YES);
         self.trackHighlight = [CinemaSelectionGlass new];
@@ -828,13 +832,15 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.scrub.commitOnMouseUp = YES;
         [self.seekPanel.content addSubview:self.scrub];
         self.clock = [NSTextField labelWithString:@"0:00 / 0:00"]; self.clock.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular]; [self.seekPanel.content addSubview:self.clock];
+        // Volume is a speaker circle left of the track pill; hovering it stretches the circle right over
+        // the pill and reveals the slider.
         self.muteButton = [self button:@"Mute" symbol:@"speaker.wave.2" action:@selector(mute:) in:self.volumePanel.content];
-        self.muteButton.frame = NSMakeRect(4,4,36,28);
         self.volumeSlider = [CinemaSlider sliderWithValue:15 minValue:0 maxValue:100 target:self action:@selector(volume:)];
         self.volumeSlider.cell = [CinemaSliderCell new];
         self.volumeSlider.target = self; self.volumeSlider.action = @selector(volume:); self.volumeSlider.minValue = 0; self.volumeSlider.maxValue = 1; self.volumeSlider.continuous = YES;
         [self.volumeSlider setAccessibilityLabel:@"Volume"];
-        self.volumeSlider.frame = NSMakeRect(46,5,90,26); [self.volumePanel.content addSubview:self.volumeSlider];
+        self.volumeSlider.hidden = YES; self.volumeSlider.alphaValue = 0;
+        [self.volumePanel.content addSubview:self.volumeSlider];
         self.mediaLabel = [NSTextField labelWithString:@""]; self.mediaLabel.font = [NSFont systemFontOfSize:23 weight:NSFontWeightBold];
         self.mediaLabel.lineBreakMode = NSLineBreakByTruncatingTail; [self.bottom addSubview:self.mediaLabel];
         self.remaining = [NSTextField labelWithString:@"--:--"]; self.remaining.font = self.clock.font; self.remaining.alignment = NSTextAlignmentRight; [self.seekPanel.content addSubview:self.remaining];
@@ -990,19 +996,21 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (NSUInteger i = 0; i < n; i++) {
         CinemaSelectionGlass *drop = self.loadingDrops[i];
-        // Equal drops spaced evenly on a perfect circle. Speed is what flows: each turn speeds up
-        // and eases off, and each drop follows the one ahead a beat late, so the gaps tighten as
-        // they accelerate and open again as they slow, without the drops ever touching.
-        CGFloat size = (16 - 0.4*i) * scale * MIN(1, 0.35 + 0.65*e);
+        // Equal-spaced drops on a 270° arc that turns as one piece, like a classic loader: each lap
+        // eases in, whips round, and eases off. The lead drop is full size and brightest; each drop
+        // behind it is a little smaller and fainter, so the arc reads as a comet tail.
+        double tail = n > 1 ? (double)i / (n - 1) : 0;   // 0 at the lead, 1 at the last drop
+        CGFloat size = 16 * (1 - 0.45*tail) * scale * MIN(1, 0.35 + 0.65*e);
         CGFloat radius = 30 * scale * e;
-        const double period = 1.6, surge = 0.75;   // surge < 1 keeps every drop moving forward
-        double t = self.dropAngle - i*0.035;
-        double travel = 2*M_PI*t/period - surge*sin(2*M_PI*t/period);
-        double a = M_PI/2 - travel - i * 2*M_PI/n;
+        const double period = 1.2, surge = 0.8;   // surge < 1 keeps the ring moving at the slowest point
+        double u = 2*M_PI*self.dropAngle/period;
+        double travel = u - surge*sin(u);
+        const double spacing = n > 1 ? (1.5*M_PI - 31*M_PI/180) / (n - 1) : 0;
+        double a = M_PI/2 - travel + i * spacing;   // clockwise orbit, so later drops sit behind the lead
         drop.hidden = NO;
         drop.frame = NSMakeRect(c.x + radius*cos(a) - size/2, c.y + radius*sin(a) - size/2, size, size);
         drop.cornerRadius = size/2;
-        double alpha = MIN(1, p*2);
+        double alpha = MIN(1, p*2) * (1 - 0.7*tail);
         if (reduceMotion) alpha *= 0.45 + 0.55*(0.5 + 0.5*sin(now*4 - i*0.9));
         drop.alphaValue = alpha;
     }
@@ -1040,12 +1048,13 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     self.scrub.frame = NSMakeRect(64*scale,2*scale,MAX(0,b-128*scale),24*scale);
     ((CinemaSliderCell *)self.scrub.cell).visualScale = scale;
     ((CinemaSliderCell *)self.volumeSlider.cell).visualScale = scale;
-    self.mediaLabel.frame = NSMakeRect(0,38*scale,MAX(0,b-116*scale),32*scale);
+    self.mediaLabel.frame = NSMakeRect(0,38*scale,MAX(0,b-182*scale),32*scale);
     self.mediaLabel.font = [NSFont systemFontOfSize:20*scale weight:NSFontWeightSemibold];
     self.clock.frame = NSMakeRect(8*scale,8*scale,52*scale,12*scale);
     self.remaining.frame = NSMakeRect(MAX(0,b-60*scale),8*scale,52*scale,12*scale);
     self.clock.font = self.remaining.font = [NSFont monospacedDigitSystemFontOfSize:9*scale weight:NSFontWeightMedium];
     self.clock.textColor = self.remaining.textColor = [NSColor colorWithWhite:0.66 alpha:1];
+    // Speaker circle, an 8pt gap, then the track pill at the right edge of the column.
     self.trackPanel.frame = NSMakeRect(MAX(0,b-132*scale),38*scale,132*scale,30*scale);
     self.trackPanel.cornerRadius = 15*scale;
     for (NSView *v in self.trackPanel.content.subviews) if (v.tag >= 1 && v.tag <= 4) {
@@ -1054,6 +1063,12 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         v.frame = NSMakeRect((3 + slot * 32)*scale,0,30*scale,30*scale);
         ((NSButton *)v).symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:18*scale weight:NSFontWeightRegular];
     }
+    self.volumePanel.frame = [self volumePanelFrame:self.volumeExpanded];
+    self.volumePanel.cornerRadius = 15*scale;
+    self.muteButton.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:17*scale weight:NSFontWeightRegular];
+    // The slider keeps its expanded frame; the collapsed circle simply clips it away.
+    self.muteButton.frame = NSMakeRect(0,0,30*scale,30*scale);
+    self.volumeSlider.frame = NSMakeRect(32*scale,3*scale,MAX(0,[self volumePanelFrame:YES].size.width-44*scale),24*scale);
     if (self.activeTrackButton) {
         self.trackHighlight.frame = [self.trackPanel.content convertRect:self.activeTrackButton.bounds fromView:self.activeTrackButton];
         self.trackHighlight.cornerRadius = self.trackHighlight.bounds.size.height/2;
@@ -1061,20 +1076,72 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     CGFloat titleInset = (self.window.styleMask & NSWindowStyleMaskFullScreen) || self.player.mpvFullscreen ? 0 : 52;
     // Right-aligned with the centred bottom bar rather than the window edge.
     CGFloat barRight = NSMaxX(self.bottom.frame);
-    self.volumePanel.frame = NSMakeRect(barRight-144*scale,h-titleInset-inset-28*scale,144*scale,28*scale);
-    self.volumePanel.cornerRadius = 14*scale;
-    self.volumeSlider.frame = NSMakeRect(10*scale,2*scale,96*scale,24*scale);
-    self.muteButton.frame = NSMakeRect(110*scale,0,28*scale,28*scale);
-    self.muteButton.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:16*scale weight:NSFontWeightRegular];
     CGFloat cardW = MIN(620, MAX(0, w - 2*inset));
-    CGFloat maxCardH = MAX(0, h - titleInset - 2*inset - 28*scale - 12);
+    CGFloat maxCardH = MAX(0, h - titleInset - 2*inset);
     CGFloat cardH = MIN(406, maxCardH);
-    self.inspector.frame = NSMakeRect(MAX(inset, barRight - cardW), MAX(inset, h - titleInset - inset - 28*scale - 10 - cardH), cardW, cardH);
+    self.inspector.frame = NSMakeRect(MAX(inset, barRight - cardW), MAX(inset, h - titleInset - inset - cardH), cardW, cardH);
     [CATransaction commit];
 }
 - (NSView *)hitTest:(NSPoint)point {
     NSView *hit = [super hitTest:point];
     return hit == self ? nil : hit;
+}
+/** Collapsed: a circle just left of the track pill. Expanded: a pill stretching right over it. */
+- (NSRect)volumePanelFrame:(BOOL)expanded {
+    CGFloat scale = self.hudScale > 0 ? self.hudScale : 1;
+    CGFloat left = MAX(0,NSMinX(self.trackPanel.frame)-38*scale);
+    return NSMakeRect(left,NSMinY(self.trackPanel.frame),expanded ? NSMaxX(self.trackPanel.frame)-left : 30*scale,30*scale);
+}
+/** Fades the track pill out of the way; glass sliding over its white icons smears them. */
+- (void)fadeTrackPanel:(CGFloat)alpha duration:(NSTimeInterval)duration delay:(NSTimeInterval)delay {
+    BOOL expanded = self.volumeExpanded;
+    void (^fade)(void) = ^{
+        if (self.volumeExpanded != expanded) return;   // reversed before the delay ran
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = duration; ctx.allowsImplicitAnimation = YES;
+            self.trackPanel.animator.alphaValue = alpha;
+        } completionHandler:nil];
+    };
+    if (delay <= 0) fade();
+    else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay*NSEC_PER_SEC)), dispatch_get_main_queue(), fade);
+}
+- (void)setVolumeExpanded:(BOOL)expanded animated:(BOOL)animated {
+    if (expanded == self.volumeExpanded) return;
+    self.volumeExpanded = expanded;
+    NSRect target = [self volumePanelFrame:expanded];
+    // Reduced motion: jump the size, keep a short crossfade.
+    BOOL resize = animated && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    self.volumeSlider.hidden = NO;
+    if (!resize) self.volumePanel.frame = target;
+    // The volume pill sits above the track pill, so it takes the clicks while open.
+    if (!animated) {
+        self.volumeSlider.alphaValue = expanded ? 1 : 0; self.trackPanel.alphaValue = expanded ? 0 : 1;
+        self.volumeSlider.hidden = !expanded; return;
+    }
+    const NSTimeInterval slide = expanded ? 0.45 : 0.4;
+    // Opening: the track pill is gone before the volume pill grows into its space.
+    // Closing: it returns once the volume pill has mostly retracted.
+    if (expanded) [self fadeTrackPanel:0 duration:0.12 delay:0];
+    else [self fadeTrackPanel:1 duration:0.2 delay:slide*0.55];
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = slide;
+        ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.25 :0.8 :0.25 :1];
+        ctx.allowsImplicitAnimation = YES;
+        if (resize) self.volumePanel.animator.frame = target;
+        self.volumeSlider.animator.alphaValue = expanded ? 1 : 0;
+    } completionHandler:^{
+        if (self.volumeExpanded == expanded) self.volumeSlider.hidden = !expanded;
+    }];
+}
+/** Hovering the speaker opens the slider; it stays open while the pointer is on the pill or dragging. */
+- (void)updateVolumeHoverAtPoint:(NSPoint)point now:(NSTimeInterval)now {
+    if (self.bottom.hidden) { [self setVolumeExpanded:NO animated:NO]; return; }
+    NSRect speaker = [self convertRect:self.muteButton.bounds fromView:self.muteButton];
+    NSRect pill = [self convertRect:self.volumePanel.bounds fromView:self.volumePanel];
+    BOOL hover = self.pointerActivity && (NSPointInRect(point,speaker) || (self.volumeExpanded && NSPointInRect(point,pill)));
+    if (hover || self.volumeSlider.userTracking) self.volumeHoverAt = now;
+    if (hover && !self.volumeExpanded) [self setVolumeExpanded:YES animated:YES];
+    else if (self.volumeExpanded && !self.volumeSlider.userTracking && now - self.volumeHoverAt > 0.35) [self setVolumeExpanded:NO animated:YES];
 }
 - (void)setPlaybackCursorHidden:(BOOL)hidden {
     if (hidden == self.ownsHiddenCursor) return;
@@ -1082,10 +1149,10 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     if (hidden) [NSCursor hide]; else [NSCursor unhide];
 }
 - (void)setHUDOpacity:(CGFloat)opacity {
-    self.transport.alphaValue = opacity; self.bottom.alphaValue = opacity; self.volumePanel.alphaValue = opacity;
+    self.transport.alphaValue = opacity; self.bottom.alphaValue = opacity;
     [CATransaction begin]; [CATransaction setDisableActions:YES]; self.fade.opacity = opacity; [CATransaction commit];
 }
-- (void)wake { [self resumeDisplay]; [self setPlaybackCursorHidden:NO]; [self setHUDOpacity:1]; self.activity = NSProcessInfo.processInfo.systemUptime; self.transport.hidden = NO; self.bottom.hidden = NO; self.volumePanel.hidden = NO; self.fade.hidden = NO; }
+- (void)wake { [self resumeDisplay]; [self setPlaybackCursorHidden:NO]; [self setHUDOpacity:1]; self.activity = NSProcessInfo.processInfo.systemUptime; self.transport.hidden = NO; self.bottom.hidden = NO; self.fade.hidden = NO; }
 - (NSString *)time:(double)t { NSInteger n = MAX(0,(NSInteger)t); return n >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld",(long)(n/3600),(long)(n/60%60),(long)(n%60)] : [NSString stringWithFormat:@"%ld:%02ld",(long)(n/60),(long)(n%60)]; }
 - (void)updateVisibilityAtPoint:(NSPoint)point now:(NSTimeInterval)now {
     // Keep the loading ring visible throughout startup/refilling.
@@ -1093,7 +1160,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     if (self.transportLoading || p.buffering || p.startupTransition || p.fullscreenTransition || p.seekLoading) { [self wake]; return; }
     // Opening the movie beneath a stationary pointer is not a hover interaction.
     BOOL hover = self.popover.shown || (self.pointerActivity && !self.bottom.hidden &&
-        (NSPointInRect(point,self.bottom.frame) || NSPointInRect(point,self.transport.frame) || NSPointInRect(point,self.volumePanel.frame)));
+        (NSPointInRect(point,self.bottom.frame) || NSPointInRect(point,self.transport.frame)));
     NSTimeInterval idle = now-self.activity;
     CGFloat progress = hover ? 0 : MIN(1, MAX(0, (idle-2.25)/0.25));
     if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) progress = idle >= 2.5 && !hover ? 1 : 0;
@@ -1101,13 +1168,14 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     BOOL hide = !hover && idle >= 2.5;
     [self setPlaybackCursorHidden:hide && NSApp.isActive && self.window.keyWindow && NSPointInRect(point,self.bounds)];
     if (hide) {
-        self.transport.hidden = YES; self.bottom.hidden = YES; self.volumePanel.hidden = YES; self.fade.hidden = YES;
+        self.transport.hidden = YES; self.bottom.hidden = YES; self.fade.hidden = YES;
     }
 }
 - (void)refresh {
     Prototype *p = self.player;
     NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     [self updateVisibilityAtPoint:point now:NSProcessInfo.processInfo.systemUptime];
+    [self updateVolumeHoverAtPoint:point now:NSProcessInfo.processInfo.systemUptime];
     // While dragging the scrubber, preview the dragged clock; while a seek is pending, show where it is going.
     double position = self.scrub.userTracking && p.duration > 0
         ? MIN(MAX(0, self.scrub.doubleValue * p.duration), p.duration)

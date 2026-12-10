@@ -5158,39 +5158,50 @@ function syncLiveCard(el, movie, session) {
     pill?.remove();
     live?.remove();
     frame.querySelector(".card-art-live")?.remove();
+    el.classList.remove("is-paused");
     return;
   }
   const paused = session.status === "paused";
-  if (!pill) {
+  el.classList.toggle("is-paused", paused);
+  const label = paused ? "Paused" : "Playing";
+  const landscape = el.classList.contains("is-landscape");
+  // Wide cards carry the status in their bottom row; narrow posters get a bars-only badge.
+  if (landscape) pill?.remove();
+  else if (!pill) {
     pill = document.createElement("span");
     pill.className = "card-live-pill";
     pill.setAttribute("role", "status");
     pill.innerHTML = '<span class="card-live-bars" aria-hidden="true"><i></i><i></i><i></i></span><span class="card-live-label"></span>';
     frame.appendChild(pill);
   }
-  pill.classList.toggle("is-paused", paused);
-  const label = paused ? "Paused" : "Now Playing";
-  const labelEl = pill.querySelector(".card-live-label");
-  if (labelEl.textContent !== label) labelEl.textContent = label;
+  if (!landscape) {
+    pill.classList.toggle("is-paused", paused);
+    const labelEl = pill.querySelector(".card-live-label");
+    if (labelEl.textContent !== label) labelEl.textContent = label;
+  }
 
   const total = Number(session.durationSec) || Number(movie?.meta?.duration) || Number(movie?.progress?.durationSec) || 0;
   const position = Math.max(0, Number(session.positionSec) || 0);
   const progress = total > 0 ? Math.min(1, position / total) : 0;
   const width = `${(progress * 100).toFixed(1)}%`;
 
-  if (el.classList.contains("is-landscape")) {
+  if (landscape) {
     const overlay = frame.querySelector(".card-art-overlay");
     if (!overlay) return;
     let block = overlay.querySelector(".card-art-live");
     if (!block) {
       block = document.createElement("div");
       block.className = "card-art-live";
-      block.innerHTML = '<div class="card-art-row"><span class="card-art-meta"></span></div>'
+      block.innerHTML = '<div class="card-art-row"><span class="card-live-status" role="status">'
+        + '<span class="card-live-bars" aria-hidden="true"><i></i><i></i><i></i></span><span class="card-live-label"></span></span>'
+        + '<span class="card-art-meta"></span></div>'
         + '<div class="card-art-progress" role="progressbar" aria-label="Playback position" aria-valuemin="0" aria-valuemax="100"><span></span></div>';
       overlay.appendChild(block);
     }
     const left = total > position ? formatDuration(Math.max(60, total - position)) : "";
-    const text = `${paused ? "Paused" : "Playing"}${left ? ` · ${left} left` : ""}`;
+    const labelEl = block.querySelector(".card-live-label");
+    if (labelEl.textContent !== label) labelEl.textContent = label;
+    const text = left ? `· ${left} left` : "";
     const meta = block.querySelector(".card-art-meta");
     if (meta.textContent !== text) meta.textContent = text;
     const bar = block.querySelector(".card-art-progress");
