@@ -8,6 +8,7 @@ import type {
   DlnaState,
   ImportCloudRequest,
   LumexBridge,
+  MovieProgress,
   HdrPrompt,
   RenameRequest,
   UpdateState,
@@ -57,7 +58,13 @@ const api: LumexBridge = {
   getCloudState: () => ipcRenderer.invoke("lumex:getCloudState"),
   syncNow: () => ipcRenderer.invoke("lumex:syncNow"),
   onCloudState: (cb) => {
-    const handler = (_event: IpcRendererEvent, change?: { reload?: unknown }) => cb({ reload: change?.reload !== false });
+    const handler = (_event: IpcRendererEvent, change?: { reload?: unknown; progress?: unknown }) => {
+      const progress = change?.progress;
+      cb({
+        reload: change?.reload !== false,
+        ...(progress && typeof progress === "object" && !Array.isArray(progress) ? { progress: progress as Record<string, MovieProgress | null> } : {}),
+      });
+    };
     ipcRenderer.on("lumex:cloud-state", handler);
     return () => ipcRenderer.removeListener("lumex:cloud-state", handler);
   },

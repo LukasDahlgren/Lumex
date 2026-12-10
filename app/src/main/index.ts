@@ -874,8 +874,8 @@ if (!gotSingleInstanceLock) {
       loadAllCaches();
       if (!SMOKE_SCREENSHOT_PATH) { startCleanRecovery(); startDeepCleanQueue(); }
       setPlaybackDiagnosticVersion(app.getVersion());
-      startCloudSync((reload = true) => {
-        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state", { reload });
+      startCloudSync((change = { reload: true }) => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state", change);
       });
       setPlaybackStreamErrorListener((relPath, message) => {
         if (!stopFailedPlayback(relPath)) return; // Ignore metadata probes and duplicate failures.

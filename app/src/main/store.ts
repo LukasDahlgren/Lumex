@@ -2,7 +2,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { isSharedPath, queueSync } from "./sync-events";
-import { loadFolders, removeFolderMovie, renameFolderMovie } from "./folders";
+import { loadFolders, removeFolderMovie, removeFolderMovies, renameFolderMovie } from "./folders";
 import {
   DlnaAllowedDevice,
   DlnaBlockedDevice,
@@ -365,7 +365,8 @@ export function setLibrarySnapshot(
   space: SpaceInfo | null,
   syncedAt: string | null
 ): LibraryCacheFile {
-  const removed = libraryCache.files.filter((old) => !files.some((item) => item.Path === old.Path)).map((item) => item.Path);
+  const nextPaths = new Set(files.map((item) => item.Path));
+  const removed = libraryCache.files.filter((old) => !nextPaths.has(old.Path)).map((item) => item.Path);
   libraryCache = {
     version: 1,
     remote: REMOTE,
@@ -375,7 +376,7 @@ export function setLibrarySnapshot(
     files: files.map((f) => ({ ...f })),
   };
   queueSync("/api/library/reconcile", { ...libraryCache, removed });
-  removed.forEach(removeFolderMovie);
+  removeFolderMovies(removed);
   saveLibraryCache();
   return getLibrarySnapshot();
 }
@@ -701,8 +702,14 @@ function mergeSharedMetaEntry(localMeta: MediaMeta | undefined, remoteMeta: Medi
 
 /** Returns whether any library, override, metadata, or poster data changed. */
 export function applySharedState(state: Record<string, unknown>): boolean {
-  const before = [libraryCache, overrides, metaCache, posterCache].map((value) => JSON.stringify(value));
   const remote = state.library as LibraryCacheFile;
+  const hasLibrary = Boolean(remote && Array.isArray(remote.files));
+  // Only domains present in this exchange are diffed: a progress-only update must not
+  // serialize the whole library, metadata and poster caches.
+  const touched = [hasLibrary, Boolean(state.overrides), Boolean(state.meta), Boolean(state.posters)];
+  if (!touched.some(Boolean)) return false;
+  const snapshot = (value: unknown, i: number) => touched[i] ? JSON.stringify(value) : "";
+  const before = [libraryCache, overrides, metaCache, posterCache].map(snapshot);
   if (remote && Array.isArray(remote.files)) libraryCache = {
     ...remote, version: 1, remote: REMOTE,
     files: remote.files.map(normalizeLibraryItem).filter((item): item is LibraryRawItem => Boolean(item && isSharedPath(item.Path))),
@@ -729,7 +736,7 @@ export function applySharedState(state: Record<string, unknown>): boolean {
   const after = [libraryCache, overrides, metaCache, posterCache];
   let changed = false;
   [saveLibraryCache, saveOverrides, saveMetaCache, savePosterCache].forEach((save, i) => {
-    if (before[i] !== JSON.stringify(after[i])) { save(); changed = true; }
+    if (touched[i] && before[i] !== snapshot(after[i], i)) { save(); changed = true; }
   });
   return changed;
 }

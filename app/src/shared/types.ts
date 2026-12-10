@@ -644,7 +644,7 @@ export interface LumexBridge {
   setMovieWatched: (path: string, watched: boolean) => Promise<{ ok: boolean; progress?: MovieProgress; error?: string }>;
   resetMovieProgress: (path: string) => Promise<{ ok: boolean; progress?: MovieProgress; error?: string }>;
   syncNow: () => Promise<void>;
-  onCloudState: (cb: (change: { reload: boolean }) => void) => () => void;
+  onCloudState: (cb: (change: { reload: boolean; progress?: Record<string, MovieProgress | null> }) => void) => () => void;
   getAppInfo: () => Promise<AppInfo>;
   onTitlebarHover: (cb: (hovered: boolean) => void) => () => void;
   getLibrary: () => Promise<LibraryResponse>;

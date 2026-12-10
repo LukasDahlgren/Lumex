@@ -456,6 +456,8 @@ export class NativePlayerSession extends EventEmitter {
   private starting = false;
   private position: number | null = null;
   private duration: number | null = null;
+  /** The helper only resends tracks when they change; status updates without them keep this list. */
+  private tracks: OverlayTrack[] = [];
   private lastSave = 0;
   private observer: NativeObserveCallbacks | null = null;
 
@@ -711,6 +713,7 @@ export class NativePlayerSession extends EventEmitter {
 
     if (msg.kind === "status") {
       const s = msg.status;
+      if (s.tracks) this.tracks = s.tracks;
       if (s.positionSec !== undefined) {
         this.position = s.positionSec;
         this.markObserverLoaded();
@@ -975,8 +978,14 @@ export class NativePlayerSession extends EventEmitter {
 
   async getStatus(signal?: AbortSignal): Promise<HelperStatus> {
     const res = await this.callRpc("getStatus", {}, 3000, signal);
-    return sanitizeStatus(res) || {};
+    // A reply always carries the full current list (absent means none), unlike notifications.
+    const status = sanitizeStatus(res) || {};
+    this.tracks = status.tracks ?? [];
+    return status;
   }
+
+  /** The last track list the helper reported. */
+  get knownTracks(): OverlayTrack[] { return this.tracks.map((track) => ({ ...track })); }
 
   async getWindowState(signal?: AbortSignal): Promise<Record<string, unknown> | null> {
     return await this.callRpc("getWindowState", {}, 3000, signal);

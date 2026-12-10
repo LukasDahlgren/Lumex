@@ -79,16 +79,22 @@ int main(void) {
         [hud updateVisibilityAtPoint:NSZeroPoint now:NSProcessInfo.processInfo.systemUptime + 10];
         require(!hud.transport.hidden, @"Startup loading spinner must remain visible after idle timeout");
         player.startupTransition = NO;
-        // Check edge layout at both a narrow window and the reference viewport.
-        for (NSValue *size in @[[NSValue valueWithSize:NSMakeSize(640,360)], [NSValue valueWithSize:NSMakeSize(1600,900)]]) {
+        // Check layout at a narrow window, the reference viewport, and a wide display where the bar is capped.
+        for (NSValue *size in @[[NSValue valueWithSize:NSMakeSize(640,360)], [NSValue valueWithSize:NSMakeSize(1600,900)],
+                                [NSValue valueWithSize:NSMakeSize(2560,1440)]]) {
             [hud setFrameSize:size.sizeValue]; [hud layout];
             for (CinemaMaterialPanel *surface in hud.transportSurfaces) {
                 require(NSContainsRect(hud.transport.bounds,NSInsetRect(surface.frame,-6,-6)), @"Transport must allow press animation overflow");
                 require(!surface.clipsToBounds && !hud.transport.clipsToBounds, @"Transport must not clip glass animation");
             }
-            require(NSMaxX(hud.bottom.frame) <= hud.bounds.size.width && hud.bottom.frame.origin.x < 20, @"Timeline must stay edge aligned");
-            require(hud.scrub.frame.size.width > hud.bounds.size.width*0.8, @"Timeline must span most of the window");
-            require(NSMaxX(hud.volumePanel.frame) <= hud.bounds.size.width && hud.volumePanel.frame.origin.x > hud.bounds.size.width/2, @"Volume must stay in the top-right corner");
+            CGFloat w = hud.bounds.size.width, scale = hud.hudScale;
+            CGFloat expectedBarW = MIN(w - 24*scale, 1080*scale);
+            require(fabs(NSMidX(hud.bottom.frame) - w/2) <= 1 && fabs(hud.bottom.frame.size.width - expectedBarW) <= 1,
+                @"Timeline column must be centred and capped like the Windows HUD");
+            require(hud.scrub.frame.size.width > hud.bottom.frame.size.width*0.8, @"Timeline must span most of the bar");
+            require(fabs(NSMaxX(hud.volumePanel.frame) - NSMaxX(hud.bottom.frame)) <= 1 && NSMinY(hud.volumePanel.frame) > hud.bounds.size.height/2,
+                @"Volume must stay at the top, right-aligned with the timeline column");
+            require(NSMaxX(hud.inspector.frame) <= NSMaxX(hud.bottom.frame) + 1, @"Playback info card must not overhang the timeline column");
             require(NSMaxX(hud.clock.frame) <= NSMinX(hud.scrub.frame) && NSMinX(hud.remaining.frame) >= NSMaxX(hud.scrub.frame), @"Timestamp labels overlap the scrubber");
         }
         if (@available(macOS 26.0, *)) {

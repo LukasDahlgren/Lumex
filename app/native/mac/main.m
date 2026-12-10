@@ -5,6 +5,7 @@
 #import <fcntl.h>
 #import <math.h>
 #import <signal.h>
+#import <stdatomic.h>
 #import <stdlib.h>
 #import <string.h>
 #import <sys/socket.h>
@@ -232,6 +233,7 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property VideoView *video;
 @property mpv_handle *mpv;
 @property NSTimer *timer;
+@property NSTimeInterval timerInterval;
 @property BOOL testing;
 @property NSString *reportPath;
 @property NSMutableDictionary *results;
@@ -312,7 +314,9 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property double subBrightness;
 @property NSMutableDictionary<NSString *, NSNumber *> *picture;
 @property NSString *mediaTitle;
-@property NSArray<NSDictionary *> *trackList;
+@property (nonatomic) NSArray<NSDictionary *> *trackList;
+@property NSUInteger trackListRevision;     // bumped when the parsed track list changes
+@property NSUInteger sentTrackListRevision; // the revision last pushed to Lumex in a status notification
 // Subtitle chooser. Selecting an embedded subtitle track makes mpv's demuxer drop its whole
 // read-ahead and re-read the movie from 10 s back, a stall of seconds on Drive. So the English
 // track stays selected in the primary slot (sid) and the Swedish one in the secondary slot
@@ -729,6 +733,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 @property NSTimeInterval statsUpdated;
 @property CADisplayLink *displayLink API_AVAILABLE(macos(14.0));
 - (void)wake;
+- (void)resumeDisplay;
 - (void)refresh;
 - (void)toggleInspector;
 @end
@@ -841,6 +846,11 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.inspector = [[PlaybackInspectorView alloc] initWithFrame:NSZeroRect];
         self.inspector.hidden = YES;
         [self addSubview:self.inspector];
+        // Focus changes decide whether the hidden HUD owns the cursor; let refresh settle it again.
+        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+        for (NSNotificationName name in @[NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification,
+                                          NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification])
+            [nc addObserver:self selector:@selector(resumeDisplay) name:name object:nil];
         [self wake];
     } return self;
 }
@@ -856,8 +866,18 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         }
     }
 }
-- (void)dealloc { if (_ownsHiddenCursor) [NSCursor unhide]; }
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; if (_ownsHiddenCursor) [NSCursor unhide]; }
 - (void)displayFrame:(id)sender { [self refresh]; }
+/** The display link pauses once the HUD is hidden and idle; any activity or loading resumes it. */
+- (void)resumeDisplay {
+    if (@available(macOS 14.0, *)) { if (self.displayLink.paused) self.displayLink.paused = NO; }
+}
+- (BOOL)displaySettled {
+    Prototype *p = self.player;
+    if (!self.transport.hidden || self.transportLoading || self.dropProgress > 0) return NO;
+    if (p.buffering || p.startupTransition || p.fullscreenTransition || p.seekLoading) return NO;
+    return self.inspector.hidden && !self.popover.shown && !self.scrub.userTracking;
+}
 - (NSRect)transportRestFrame:(NSButton *)button {
     CGFloat scale = self.hudScale;
     if (button == self.play) return NSMakeRect(118*scale,16*scale,76*scale,76*scale);
@@ -992,7 +1012,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     [super layout];
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
-    // Apple TV reference: edge-aligned timeline and generous, separate transport targets.
+    // Centred, width-capped timeline column (matching the Windows HUD) and generous, separate transport targets.
     // Bound the scale so small windows remain usable without oversized desktop controls.
     CGFloat scale = MIN(1.25,MAX(0.75,MIN(w/1600,h/900)));
     CGFloat inset = 12*scale;
@@ -1010,7 +1030,10 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         button.bordered = NO;
     }
     [self applyTransportState:NO];
-    self.bottom.frame = NSMakeRect(inset,20*scale,MAX(0,w-2*inset),84*scale);
+    // Like the Windows HUD, the timeline/title column is capped and centred under the transport
+    // instead of running edge to edge on wide windows.
+    CGFloat barW = MIN(MAX(0,w-2*inset), 1080*scale);
+    self.bottom.frame = NSMakeRect(round((w-barW)/2),20*scale,barW,84*scale);
     CGFloat b = self.bottom.bounds.size.width;
     self.seekPanel.frame = NSMakeRect(0,0,b,28*scale);
     self.seekPanel.cornerRadius = 14*scale;
@@ -1036,7 +1059,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.trackHighlight.cornerRadius = self.trackHighlight.bounds.size.height/2;
     }
     CGFloat titleInset = (self.window.styleMask & NSWindowStyleMaskFullScreen) || self.player.mpvFullscreen ? 0 : 52;
-    self.volumePanel.frame = NSMakeRect(w-inset-144*scale,h-titleInset-inset-28*scale,144*scale,28*scale);
+    // Right-aligned with the centred bottom bar rather than the window edge.
+    CGFloat barRight = NSMaxX(self.bottom.frame);
+    self.volumePanel.frame = NSMakeRect(barRight-144*scale,h-titleInset-inset-28*scale,144*scale,28*scale);
     self.volumePanel.cornerRadius = 14*scale;
     self.volumeSlider.frame = NSMakeRect(10*scale,2*scale,96*scale,24*scale);
     self.muteButton.frame = NSMakeRect(110*scale,0,28*scale,28*scale);
@@ -1044,7 +1069,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     CGFloat cardW = MIN(620, MAX(0, w - 2*inset));
     CGFloat maxCardH = MAX(0, h - titleInset - 2*inset - 28*scale - 12);
     CGFloat cardH = MIN(406, maxCardH);
-    self.inspector.frame = NSMakeRect(MAX(inset, w - inset - cardW), MAX(inset, h - titleInset - inset - 28*scale - 10 - cardH), cardW, cardH);
+    self.inspector.frame = NSMakeRect(MAX(inset, barRight - cardW), MAX(inset, h - titleInset - inset - 28*scale - 10 - cardH), cardW, cardH);
     [CATransaction commit];
 }
 - (NSView *)hitTest:(NSPoint)point {
@@ -1060,7 +1085,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     self.transport.alphaValue = opacity; self.bottom.alphaValue = opacity; self.volumePanel.alphaValue = opacity;
     [CATransaction begin]; [CATransaction setDisableActions:YES]; self.fade.opacity = opacity; [CATransaction commit];
 }
-- (void)wake { [self setPlaybackCursorHidden:NO]; [self setHUDOpacity:1]; self.activity = NSProcessInfo.processInfo.systemUptime; self.transport.hidden = NO; self.bottom.hidden = NO; self.volumePanel.hidden = NO; self.fade.hidden = NO; }
+- (void)wake { [self resumeDisplay]; [self setPlaybackCursorHidden:NO]; [self setHUDOpacity:1]; self.activity = NSProcessInfo.processInfo.systemUptime; self.transport.hidden = NO; self.bottom.hidden = NO; self.volumePanel.hidden = NO; self.fade.hidden = NO; }
 - (NSString *)time:(double)t { NSInteger n = MAX(0,(NSInteger)t); return n >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld",(long)(n/3600),(long)(n/60%60),(long)(n%60)] : [NSString stringWithFormat:@"%ld:%02ld",(long)(n/60),(long)(n%60)]; }
 - (void)updateVisibilityAtPoint:(NSPoint)point now:(NSTimeInterval)now {
     // Keep the loading ring visible throughout startup/refilling.
@@ -1110,6 +1135,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         if (!self.inspector.hidden) [self.inspector updateWithStats:stats];
         if (self.popover.shown && self.popoverInspector) [self.popoverInspector updateWithStats:stats];
     }
+    if (@available(macOS 14.0, *)) { if ([self displaySettled]) self.displayLink.paused = YES; }
 }
 - (void)toggleInspector {
     if (self.popover.shown && self.popoverInspector) {
@@ -1432,7 +1458,12 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 }
 @end
 
-@implementation Prototype
+/** mpv calls this from its own threads; it only queues one drain on the main queue. */
+static void mpvWakeup(void *ctx);
+
+@implementation Prototype {
+    atomic_bool _drainQueued;
+}
 - (instancetype)init {
     self = [super init];
     if (self) {
@@ -1704,7 +1735,17 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     return win ? !!(win.styleMask & NSWindowStyleMaskFullScreen) : NO;
 }
 
-- (NSDictionary *)currentStatusDictionary {
+- (void)setTrackList:(NSArray<NSDictionary *> *)trackList {
+    trackList = trackList ?: @[];
+    if (_trackList == trackList || [_trackList isEqualToArray:trackList]) return;
+    _trackList = [trackList copy];
+    self.trackListRevision++;
+}
+
+/** RPC status replies always carry the track list; notifications only when it changed. */
+- (NSDictionary *)currentStatusDictionary { return [self statusDictionaryWithTracks:YES]; }
+
+- (NSDictionary *)statusDictionaryWithTracks:(BOOL)withTracks {
     NSWindow *win = [self activeWindow];
     NSMutableDictionary *status = [NSMutableDictionary dictionary];
     status[@"pid"] = @(getpid());
@@ -1731,7 +1772,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     }
     if (self.audioTrack.length) status[@"audioTrack"] = self.audioTrack;
     if (self.subtitleTrack.length) status[@"subtitleTrack"] = self.subtitleTrack;
-    if (self.trackList.count > 0) status[@"tracks"] = self.trackList;
+    if (withTracks && self.trackList.count > 0) status[@"tracks"] = self.trackList;
     return status;
 }
 
@@ -1740,10 +1781,13 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     // A throttled update is sent from tick: once the window passes. Dropping it would leave Lumex
     // with a stale position after a paused seek, when no later update follows.
-    if (!force && (now - self.lastStatusSentAt) < 0.06) { self.statusPending = YES; return; }
+    if (!force && (now - self.lastStatusSentAt) < 0.06) { self.statusPending = YES; [self updateTickRate]; return; }
     self.lastStatusSentAt = now;
     self.statusPending = NO;
-    [self sendNotification:@"status" params:[self currentStatusDictionary]];
+    // Serializing every track each ~60 ms is wasted work; Lumex keeps the last list it was sent.
+    BOOL tracksChanged = self.trackListRevision != self.sentTrackListRevision;
+    self.sentTrackListRevision = self.trackListRevision;
+    [self sendNotification:@"status" params:[self statusDictionaryWithTracks:tracksChanged]];
 }
 
 - (NSWindow *)activeWindow {
@@ -2835,8 +2879,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     check(mpv_set_option_string(self.mpv, "cache-secs", readaheadSecs), "cache readahead");
     check(mpv_set_option_string(self.mpv, "cache-on-disk", "no"), "keep the demuxer buffer in memory");
     if (self.hosted) check(mpv_set_option_string(self.mpv, "pause", "yes"), "hold initial load");
-    check(mpv_set_option_string(self.mpv, "cache-pause-initial", "yes"), "wait for initial buffer before starting");
-    check(mpv_set_option_string(self.mpv, "cache-pause-wait", "3"), "initial buffer wait seconds");
+    // No cache-pause-initial/cache-pause-wait: like Windows, the startup hold (startupBufferReady)
+    // already waits for ~3 s of buffer at launch, and mpv's own initial pause would add a second
+    // multi-second stall to every cold seek.
     check(mpv_set_option_string(self.mpv, "demuxer-mkv-subtitle-preroll", "yes"), "subtitle preroll");
     check(mpv_set_option_string(self.mpv, "demuxer-mkv-subtitle-preroll-secs", "4"), "subtitle preroll secs");
     if (self.hosted) {
@@ -2879,8 +2924,9 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:NSApplicationDidResignActiveNotification object:NSApp];
     }
     self.started = NSDate.date;
-    self.timer = [NSTimer timerWithTimeInterval:0.03 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
-    [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
+    // Events are drained when mpv signals them; the timer only runs time-based holds and checks.
+    mpv_set_wakeup_callback(self.mpv, mpvWakeup, (__bridge void *)self);
+    [self updateTickRate];
     if (self.hosted) {
         [self sendNotification:@"ready" params:@{ @"pid": @(getpid()) }];
     }
@@ -2973,7 +3019,44 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     [self sendStatusForce:YES];
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { return YES; }
+- (void)mpvDidWakeUp {
+    if (atomic_exchange(&_drainQueued, true)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        atomic_store(&self->_drainQueued, false);
+        [self pump];
+        [self afterPump];
+    });
+}
+/**
+ * Startup and fullscreen holds, an owed status update, the self-test and the pre-macOS 14 HUD
+ * need ~30 Hz checks; otherwise a slow timer is enough for frame-health reports.
+ */
+- (BOOL)needsFastTick {
+    if (self.statusPending || self.fsExitAwaitingRender || self.testing || self.video.snapshotPath.length) return YES;
+    if (self.hosted && self.startupTransition) return YES;
+    if (@available(macOS 14.0, *)) return NO;
+    return self.hud != nil;
+}
+- (void)updateTickRate {
+    if (self.stopping) return;
+    NSTimeInterval interval = [self needsFastTick] ? 0.03 : 0.25;
+    if (self.timer && self.timerInterval == interval) return;
+    [self.timer invalidate];
+    self.timerInterval = interval;
+    self.timer = [NSTimer timerWithTimeInterval:interval target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+    self.timer.tolerance = interval * 0.1;
+    [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
+}
 - (void)tick:(NSTimer *)timer {
+    [self pump];
+    [self afterPump];
+}
+- (void)afterPump {
+    [self updateTickRate];
+    // The HUD stops redrawing while hidden; loading must bring back the spinner.
+    if (self.hud && (self.buffering || self.startupTransition || self.fullscreenTransition || self.seekLoading)) [self.hud resumeDisplay];
+}
+- (void)pump {
     if (@available(macOS 14.0, *)) { } else [self.hud refresh];
     if (self.stopping) return;
     if (self.statusPending && NSProcessInfo.processInfo.systemUptime - self.lastStatusSentAt >= 0.06) [self sendStatusForce:YES];
@@ -3457,6 +3540,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     }
     if (self.mpv) {
         mpv_handle *mpv = self.mpv;
+        mpv_set_wakeup_callback(mpv, NULL, NULL);
         self.mpv = NULL;
         // macvk/MoltenVK may dispatch layer teardown to the main queue during
         // mpv_terminate_destroy; run it off the main thread to avoid deadlocking.
@@ -3469,6 +3553,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     }
 }
 @end
+
+static void mpvWakeup(void *ctx) { [(__bridge Prototype *)ctx mpvDidWakeUp]; }
 
 int main(int argc, const char **argv) {
     signal(SIGPIPE, SIG_IGN);

@@ -16,8 +16,12 @@ let engine: SyncEngine | null = null;
 let preferences: Preferences = {};
 let progress: Record<string, MovieProgress> = {};
 let history: WatchHistoryItem[] = [];
-/** reload=false: only sync status changed, so the renderer can keep its library as is. */
-let notify: ((reload?: boolean) => void) | undefined;
+/**
+ * reload=false: the renderer keeps its library and only applies `progress` (per-movie
+ * playback state, null when cleared) and refreshes status, folders and preferences.
+ */
+export type CloudChange = { reload?: boolean; progress?: Record<string, MovieProgress | null> };
+let notify: ((change?: CloudChange) => void) | undefined;
 let disabledError: string | null = null;
 let cloudConnection: { url: string; token: string } | null = null;
 const sessionPaths = new Map<string, string>();
@@ -31,6 +35,8 @@ function saveHistory(): void { writeAtomic(dataFile("watch-history.json"), { pro
 
 export function getPreferences(): Preferences { return { ...preferences }; }
 export function getProgress(relPath: string): MovieProgress | null { return progress[relPath] ? { ...progress[relPath] } : null; }
+/** Playback saves update one movie's progress; they must not make the renderer reload the library. */
+function notifyProgress(relPath: string): void { notify?.({ reload: false, progress: { [relPath]: getProgress(relPath) } }); }
 export function getHistory(): WatchHistoryItem[] { return history.map((item) => ({ ...item })); }
 export function getSyncStatus(): SyncStatus {
   return engine?.getStatus() || { enabled: false, connected: false, pending: 0, lastSyncAt: null, error: disabledError };
@@ -112,7 +118,7 @@ export function setPreferences(patch: Preferences, seed = false): Preferences {
   queueSync(seed ? "/api/preferences/seed" : "/api/preferences", { ...valid });
   preferences = seed ? { ...valid, ...preferences } : { ...preferences, ...valid };
   writeAtomic(dataFile("preferences.json"), preferences);
-  notify?.();
+  notify?.({ reload: false });
   return getPreferences();
 }
 
@@ -128,7 +134,7 @@ export function recordPlayback(relPath: string, title: string, positionSec = 0):
   history.unshift({ id: sessionId, path: relPath, title, device, positionSec, playedAt });
   history = history.slice(0, 200);
   saveHistory();
-  notify?.();
+  notifyProgress(relPath);
   return sessionId;
 }
 
@@ -147,7 +153,7 @@ export function savePlaybackProgress(relPath: string, sessionId: string, positio
   const item = history.find((entry) => entry.id === sessionId);
   if (item) { item.positionSec = positionSec; item.durationSec = duration; }
   saveHistory();
-  notify?.();
+  notifyProgress(relPath);
 }
 
 /** A manual choice supersedes updates from the current playback session. */
@@ -158,7 +164,7 @@ export function setMovieWatched(relPath: string, watched: boolean): MovieProgres
   latestSessions.delete(relPath);
   progress[relPath] = { ...old, positionSec: old?.positionSec || 0, playCount: old?.playCount || 0, watched };
   saveHistory();
-  notify?.();
+  notifyProgress(relPath);
   return { ...progress[relPath] };
 }
 
@@ -169,7 +175,7 @@ export function resetMovieProgress(relPath: string): MovieProgress {
   latestSessions.delete(relPath);
   progress[relPath] = { ...old, positionSec: 0, watched: Boolean(old?.watched), playCount: old?.playCount || 0 };
   saveHistory();
-  notify?.();
+  notifyProgress(relPath);
   return { ...progress[relPath] };
 }
 
@@ -183,14 +189,18 @@ export function renamePlayback(oldPath: string, newPath: string): void {
 }
 export function deletePlayback(relPath: string): void { latestSessions.delete(relPath); delete progress[relPath]; saveHistory(); }
 
-export function startCloudSync(changed: (reload?: boolean) => void): void {
+export function startCloudSync(changed: (change?: CloudChange) => void): void {
   notify = changed;
   // Set when an exchange applies new shared data; status-only exchanges skip the library reload.
   let sharedDataChanged = false;
+  // Progress-only changes from an exchange reach the renderer as a patch, not a reload.
+  let progressPatch: Record<string, MovieProgress | null> = {};
   const engineChanged = () => {
     const reload = sharedDataChanged;
+    const patch = progressPatch;
     sharedDataChanged = false;
-    changed(reload);
+    progressPatch = {};
+    changed(reload ? { reload } : { reload: false, ...(Object.keys(patch).length ? { progress: patch } : {}) });
   };
   preferences = read<Preferences>(dataFile("preferences.json"), {});
   const saved = read<{ progress: Record<string, MovieProgress>; history: WatchHistoryItem[] }>(dataFile("watch-history.json"), { progress: {}, history: [] });
@@ -229,7 +239,8 @@ export function startCloudSync(changed: (reload?: boolean) => void): void {
         history: history.filter((item) => isSharedPath(item.path)) }),
       apply: (state) => {
         const oldPreferences = JSON.stringify(preferences);
-        const oldPlayback = JSON.stringify({ progress, history });
+        const oldProgress = progress;
+        const oldHistory = JSON.stringify(history);
         if (applySharedState(state)) sharedDataChanged = true;
         if (state.folders) applyFolders(state.folders);
         if (state.preferences) preferences = state.preferences as Preferences;
@@ -237,7 +248,15 @@ export function startCloudSync(changed: (reload?: boolean) => void): void {
         if (state.history) history = [...history.filter((item) => !isSharedPath(item.path)), ...state.history as WatchHistoryItem[]]
           .sort((a, b) => b.playedAt.localeCompare(a.playedAt)).slice(0, 200);
         if (oldPreferences !== JSON.stringify(preferences)) writeAtomic(dataFile("preferences.json"), preferences);
-        if (oldPlayback !== JSON.stringify({ progress, history })) { saveHistory(); sharedDataChanged = true; }
+        let playbackChanged = oldHistory !== JSON.stringify(history);
+        if (progress !== oldProgress) {
+          for (const key of new Set([...Object.keys(oldProgress), ...Object.keys(progress)])) {
+            if (JSON.stringify(oldProgress[key]) === JSON.stringify(progress[key])) continue;
+            progressPatch[key] = progress[key] ? { ...progress[key] } : null;
+            playbackChanged = true;
+          }
+        }
+        if (playbackChanged) saveHistory();
       },
     });
     cloudConnection = { url, token };
@@ -248,7 +267,7 @@ export function startCloudSync(changed: (reload?: boolean) => void): void {
   } catch (err) {
     disabledError = err instanceof Error ? err.message : "Could not initialize cloud sync";
     setSyncSink(() => { throw new Error(disabledError!); });
-    changed();
+    changed({ reload: true });
   }
 }
 

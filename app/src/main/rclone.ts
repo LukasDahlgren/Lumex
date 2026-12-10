@@ -1032,10 +1032,38 @@ async function openBackendRange(
   });
 }
 
+/** Open client sockets on the playback proxy (players keep these alive between range requests). */
+const proxySockets = new WeakMap<http.Server, Set<net.Socket>>();
+
+function trackProxySockets(server: http.Server): void {
+  const sockets = new Set<net.Socket>();
+  proxySockets.set(server, sockets);
+  server.on("connection", (socket: net.Socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+}
+
+/** Counts proxy sockets still able to carry a request; half-closed or destroyed ones do not count. */
+export function countOpenProxySockets(server: http.Server | null = streamProxyServer): number {
+  const sockets = server ? proxySockets.get(server) : undefined;
+  if (!sockets) return 0;
+  let open = 0;
+  for (const socket of sockets) {
+    if (socket.destroyed || !socket.readable || !socket.writable) {
+      sockets.delete(socket);
+      continue;
+    }
+    open += 1;
+  }
+  return open;
+}
+
 function startPlaybackProxyServer(preferredPort: number): Promise<{ server: http.Server; port: number }> {
   const tryListen = (port: number): Promise<{ server: http.Server; port: number }> =>
     new Promise((resolve, reject) => {
       const server = http.createServer(handlePlaybackProxyRequest);
+      trackProxySockets(server);
       server.once("error", (err) => {
         reject(err);
       });
@@ -1541,29 +1569,10 @@ export async function hasActiveStreamConnections(): Promise<boolean> {
     return true;
   }
 
-  const target = `127.0.0.1:${streamPort}`;
-  try {
-    if (process.platform === "win32") {
-      const res = await runProcess("netstat", ["-ano", "-p", "TCP"], 3000);
-      if (res.timedOut) return false;
-      for (const line of res.stdout.split(/\r?\n/)) {
-        const parts = line.trim().split(/\s+/);
-        if (parts.length >= 4 && parts[1] === target && parts[3].toUpperCase() === "ESTABLISHED") {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    const res = await runProcess(
-      "lsof",
-      ["-nP", `-iTCP:${streamPort}`, "-sTCP:ESTABLISHED"],
-      3000
-    );
-    return !res.timedOut && res.code === 0 && res.stdout.trim().length > 0;
-  } catch {
-    return false;
-  }
+  // Every player (including the direct-playback route) reaches rclone through this proxy, so its
+  // own socket set replaces polling lsof/netstat. An idle keep-alive socket still counts, as an
+  // ESTABLISHED row did before; a player that exits closes it.
+  return countOpenProxySockets() > 0;
 }
 
 export function startStreamIdleWatchdog(
@@ -1648,13 +1657,29 @@ export function syncLibraryFromDrive(): Promise<LibraryCacheFile> {
   return librarySyncFlight;
 }
 
+/** Reads the optional storage usage; a failure only leaves the cached value in place. */
+async function readDriveSpaceForSync(rcloneBin: string): Promise<SpaceInfo | null> {
+  try {
+    const spRes = await runProcess(rcloneBin, ["about", getAboutRemote(), "--json"], 15_000);
+    if (!spRes.timedOut && spRes.code === 0 && spRes.stdout.trim()) {
+      const parsedSp = JSON.parse(spRes.stdout) as unknown;
+      if (parsedSp && typeof parsedSp === "object" && !Array.isArray(parsedSp)) {
+        return parsedSp as SpaceInfo;
+      }
+    }
+  } catch {
+    // Non-fatal: space info is optional during library sync
+  }
+  return null;
+}
+
 async function readLibraryFromDrive(): Promise<LibraryCacheFile> {
   const rcloneBin = requireRcloneBin();
-  const res = await runProcess(
-    rcloneBin,
-    ["lsjson", "-R", "--files-only", "--fast-list", REMOTE],
-    120_000
-  );
+  // The listing and the usage query are independent remote calls; run them together.
+  const [res, space] = await Promise.all([
+    runProcess(rcloneBin, ["lsjson", "-R", "--files-only", "--fast-list", REMOTE], 120_000),
+    readDriveSpaceForSync(rcloneBin),
+  ]);
   if (res.timedOut) {
     throw new Error("Timed out syncing library from cloud storage");
   }
@@ -1670,19 +1695,6 @@ async function readLibraryFromDrive(): Promise<LibraryCacheFile> {
       const norm = normalizeLibraryItem(raw);
       if (norm) normalized.push(norm);
     }
-  }
-
-  let space: SpaceInfo | null = null;
-  try {
-    const spRes = await runProcess(rcloneBin, ["about", getAboutRemote(), "--json"], 15_000);
-    if (!spRes.timedOut && spRes.code === 0 && spRes.stdout.trim()) {
-      const parsedSp = JSON.parse(spRes.stdout) as unknown;
-      if (parsedSp && typeof parsedSp === "object" && !Array.isArray(parsedSp)) {
-        space = parsedSp as SpaceInfo;
-      }
-    }
-  } catch {
-    // Non-fatal: space info is optional during library sync
   }
 
   return setLibrarySnapshot(normalized, space, utcNowIso());

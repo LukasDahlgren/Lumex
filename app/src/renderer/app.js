@@ -255,33 +255,61 @@ function applyPreferences(preferences) {
   }
 }
 
-async function refreshCloudState(reload = false) {
+/** Applies per-movie progress from a cloud-state change; returns whether a movie's progress changed. */
+function applyProgressPatch(patch) {
+  if (!patch || typeof patch !== "object") return false;
+  let changed = false;
+  for (const [path, progress] of Object.entries(patch)) {
+    const movie = currentMovie(path);
+    if (!movie) continue;
+    const next = progress && typeof progress === "object" ? progress : null;
+    if (JSON.stringify(movie.progress || null) === JSON.stringify(next)) continue;
+    movie.progress = next;
+    changed = true;
+  }
+  return changed;
+}
+
+async function refreshCloudState(reload = false, progressPatch = null, forceRender = false) {
   if (!lumex.getCloudState) return;
   try {
     const state = await lumex.getCloudState();
+    const oldFolders = JSON.stringify(movieFolders);
+    const oldSort = $("sortSelect").value;
     movieFolders = state.folders || {};
     applyPreferences(state.preferences);
     footerSync = state.sync;
     renderFooterStatus();
-    if (reload) await loadLibrary(false, { keepContextMenu: true });
-    else { validateLibrarySelection(); renderMovies({ keepContextMenu: true }); }
+    if (reload) { await loadLibrary(false, { keepContextMenu: true }); return; }
+    const progressChanged = applyProgressPatch(progressPatch);
+    // A status-only update (queue length, last sync time) leaves the library DOM alone.
+    if (forceRender || progressChanged || oldFolders !== JSON.stringify(movieFolders) || oldSort !== $("sortSelect").value) {
+      validateLibrarySelection();
+      renderMovies({ keepContextMenu: true });
+    }
   } catch { /* Cached library remains usable offline. */ }
 }
 
 async function initPreferences() {
   preferencesReady = true;
-  await refreshCloudState();
+  // The first call renders even when the cloud state matches the defaults.
+  await refreshCloudState(false, null, true);
 }
 
 let cloudRefreshReload = false;
+let cloudProgressPatch = {};
 if (lumex.onCloudState) lumex.onCloudState((change) => {
   // A status-only update (queue length, last sync time) refreshes the footer, not the library.
+  // Playback progress saves arrive as a per-movie patch instead of a full library reload.
   cloudRefreshReload ||= change?.reload !== false;
+  if (change?.progress && typeof change.progress === "object") Object.assign(cloudProgressPatch, change.progress);
   clearTimeout(cloudRefreshTimer);
   cloudRefreshTimer = setTimeout(() => {
     const reload = cloudRefreshReload;
+    const patch = cloudProgressPatch;
     cloudRefreshReload = false;
-    refreshCloudState(reload);
+    cloudProgressPatch = {};
+    refreshCloudState(reload, patch);
   }, 250);
 });
 
@@ -406,9 +434,23 @@ $("driveActivityToggle").addEventListener("click", () => {
   toggle.setAttribute("aria-expanded", String(expanded));
   toggle.setAttribute("aria-label", expanded ? "Hide cloud activity" : "Show cloud activity");
   toggle.title = expanded ? "Hide cloud activity" : "Show cloud activity";
+  if (expanded) pollDriveActivity();
+  else clearTimeout(driveActivityTimer);
+});
+
+/** The rates only show while the details are expanded and the window is visible; one call at startup reveals the meter. */
+function driveActivityVisible() {
+  return !document.hidden && !$("driveActivityDetails").hidden;
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (isQuitting || document.hidden) return;
+  refreshPlayback();
+  if (driveActivityVisible()) pollDriveActivity();
 });
 
 async function pollDriveActivity() {
+  clearTimeout(driveActivityTimer);
   if (!lumex?.getDriveActivity || isQuitting) return;
   try {
     const activity = await lumex.getDriveActivity();
@@ -421,7 +463,7 @@ async function pollDriveActivity() {
   } catch {
     $("driveActivity").hidden = true;
   } finally {
-    if (!isQuitting) driveActivityTimer = setTimeout(pollDriveActivity, 2000);
+    if (!isQuitting && driveActivityVisible()) driveActivityTimer = setTimeout(pollDriveActivity, 2000);
   }
 }
 
@@ -5060,6 +5102,7 @@ function playbackTime(seconds) {
   return `${hours ? `${hours}:` : ""}${hours ? String(minutes).padStart(2, "0") : minutes}:${String(total % 60).padStart(2, "0")}`;
 }
 
+let playbackIndicatorsLive = false;
 function updatePlaybackIndicators() {
   const pagePlay = moviePage && $("moviePageContent").querySelector('[data-page-action="play"]');
   if (pagePlay) {
@@ -5078,6 +5121,10 @@ function updatePlaybackIndicators() {
     && !activePlayback.some((session) => session.path === launchScope.path && session.status === "opening")) {
     launchScope = null;
   }
+  // With nothing playing or launching now or on the last pass, every card is already idle.
+  const live = activePlayback.length > 0 || Boolean(launchingMoviePath) || Boolean(playbackLaunchInFlight) || Boolean(launchScope);
+  if (!live && !playbackIndicatorsLive) return;
+  playbackIndicatorsLive = live;
   const movies = window._renderedMovies || [];
   $("movieList").querySelectorAll(".movie-card[data-idx], .movie-row[data-idx]").forEach((el) => {
     const movie = movies[Number(el.dataset.idx)];
@@ -5231,7 +5278,8 @@ async function refreshPlayback() {
   } catch { /* Retain the last known state during a transient IPC failure. */ }
   finally {
     playbackPollInFlight = false;
-    if (!isQuitting) playbackPollTimer = setTimeout(refreshPlayback, 1000);
+    // A hidden window does not poll; visibilitychange refreshes it at once.
+    if (!isQuitting && !document.hidden) playbackPollTimer = setTimeout(refreshPlayback, 1000);
   }
 }
 

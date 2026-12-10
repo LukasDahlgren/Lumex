@@ -50,6 +50,26 @@ function persistSaved(): void {
   try { writeAtomic(savedFile(), Object.fromEntries(map)); } catch { /* The memory copy still serves this session. */ }
 }
 
+/** The ~30 MB dataset is dropped after this long without a lookup; a later miss downloads it again. */
+const RELEASE_AFTER_MS = 10 * 60 * 1000;
+let releaseTimer: NodeJS.Timeout | undefined;
+
+function keepRatings(dataset: Buffer): void {
+  ratings = dataset;
+  touchRatings();
+}
+
+function touchRatings(): void {
+  if (releaseTimer) clearTimeout(releaseTimer);
+  releaseTimer = setTimeout(() => {
+    releaseTimer = undefined;
+    ratings = null;
+    // The saved file still serves known titles; an unseen one may download again.
+    refreshAfter = 0;
+  }, RELEASE_AFTER_MS);
+  releaseTimer.unref?.();
+}
+
 async function refreshRatings(): Promise<void> {
   try {
     const response = await fetch(DATASET_URL, { signal: AbortSignal.timeout(30_000) });
@@ -61,7 +81,7 @@ async function refreshRatings(): Promise<void> {
     if (compressed.byteLength > MAX_COMPRESSED_BYTES) throw new Error("IMDb ratings download is too large");
     const dataset = await decompress(Buffer.from(compressed), { maxOutputLength: MAX_DATASET_BYTES });
     if (dataset.toString("utf8", 0, HEADER.length) !== HEADER) throw new Error("Unexpected IMDb ratings format");
-    ratings = dataset;
+    keepRatings(dataset);
     refreshAfter = Date.now() + DAY_MS;
     void refreshSaved(dataset);
   } catch {
@@ -69,32 +89,112 @@ async function refreshRatings(): Promise<void> {
   }
 }
 
-/**
- * One download refreshes every saved title. Each lookup scans the whole dataset, so this
- * runs detached and yields between titles to keep IPC and the playback proxy responsive.
- */
+const NEWLINE = 10;
+const TAB = 9;
+/** Lines scanned per slice before yielding, so IPC and the playback proxy stay responsive. */
+const SCAN_SLICE_LINES = 50_000;
+
+/** One download refreshes every saved title in a single pass over the dataset. */
 async function refreshSaved(dataset: Buffer): Promise<void> {
   const map = loadSaved();
   const now = Date.now();
-  for (const id of [...map.keys()]) {
-    await new Promise((resolve) => setImmediate(resolve));
+  const wanted = new Set<string>();
+  for (const [id, entry] of map) if (entry.at < now) wanted.add(id);
+  if (!wanted.size) return;
+  const found = new Map<string, number | null>();
+  let lineStart = dataset.indexOf(NEWLINE) + 1;
+  let lines = 0;
+  while (lineStart > 0 && lineStart < dataset.length && found.size < wanted.size) {
+    const tab = dataset.indexOf(TAB, lineStart);
+    let next = dataset.indexOf(NEWLINE, lineStart);
+    if (next < 0) next = dataset.length;
+    if (tab > lineStart && tab < next && tab - lineStart <= 14) {
+      const id = dataset.toString("ascii", lineStart, tab);
+      if (wanted.has(id) && !found.has(id)) found.set(id, parseScore(dataset, tab + 1));
+    }
+    lineStart = next + 1;
+    if (++lines % SCAN_SLICE_LINES === 0) await new Promise((resolve) => setImmediate(resolve));
+  }
+  for (const id of wanted) {
     const entry = map.get(id);
-    if (entry && entry.at < now) map.set(id, { rating: readRating(dataset, id), at: now });
+    if (entry && entry.at < now) map.set(id, { rating: found.get(id) ?? null, at: now });
   }
   persistSaved();
 }
 
-function readRating(dataset: Buffer, titleId: string): number | null {
-  const key = `\n${titleId}\t`;
-  const match = dataset.indexOf(key);
-  if (match < 0) return null;
-  const start = match + key.length;
-  const end = dataset.indexOf(9, start);
+function parseScore(dataset: Buffer, start: number): number | null {
+  const end = dataset.indexOf(TAB, start);
   if (end < 0 || end - start > 4) return null;
   const text = dataset.toString("ascii", start, end);
   if (!/^\d{1,2}\.\d$/.test(text)) return null;
   const score = Number(text);
   return score >= 1 && score <= 10 ? score : null;
+}
+
+/** Title IDs order numerically (tt9999999 < tt10000000): shorter IDs first, then bytewise. */
+function compareIds(a: Buffer, b: Buffer): number {
+  return a.length - b.length || Buffer.compare(a, b);
+}
+
+function lineId(dataset: Buffer, lineStart: number): Buffer | null {
+  const tab = dataset.indexOf(TAB, lineStart);
+  const next = dataset.indexOf(NEWLINE, lineStart);
+  if (tab < 0 || (next >= 0 && tab > next) || tab - lineStart > 14) return null;
+  return dataset.subarray(lineStart, tab);
+}
+
+/** Whether every line is in title order, so binary search can be trusted. Checked once per download. */
+const sortedDatasets = new WeakMap<Buffer, boolean>();
+function isSorted(dataset: Buffer): boolean {
+  const known = sortedDatasets.get(dataset);
+  if (known !== undefined) return known;
+  let sorted = true;
+  let prev: Buffer | null = null;
+  let lineStart = dataset.indexOf(NEWLINE) + 1;
+  while (lineStart > 0 && lineStart < dataset.length) {
+    const id = lineId(dataset, lineStart);
+    if (!id || (prev && compareIds(prev, id) >= 0)) { sorted = false; break; }
+    prev = id;
+    lineStart = dataset.indexOf(NEWLINE, lineStart) + 1;
+  }
+  sortedDatasets.set(dataset, sorted);
+  return sorted;
+}
+
+/** IMDb publishes the dataset sorted by title; binary search over byte offsets, snapping to line starts. */
+function findLine(dataset: Buffer, titleId: string): number {
+  const key = Buffer.from(titleId, "ascii");
+  let lo = dataset.indexOf(NEWLINE) + 1;
+  let hi = dataset.length;
+  if (lo <= 0) return -1;
+  while (lo < hi) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    const lineStart = Math.max(dataset.lastIndexOf(NEWLINE, mid - 1) + 1, lo);
+    const id = lineId(dataset, lineStart);
+    if (!id) return -1;
+    const cmp = compareIds(id, key);
+    if (cmp === 0) return lineStart;
+    if (cmp < 0) {
+      const next = dataset.indexOf(NEWLINE, lineStart);
+      lo = next < 0 ? hi : next + 1;
+    } else {
+      hi = lineStart;
+    }
+  }
+  return -1;
+}
+
+function readRating(dataset: Buffer, titleId: string): number | null {
+  let lineStart = findLine(dataset, titleId);
+  if (lineStart < 0 && !isSorted(dataset)) {
+    // Out-of-order data must not hide a rating: fall back to a scan.
+    const key = `\n${titleId}\t`;
+    const match = dataset.indexOf(key);
+    if (match < 0) return null;
+    lineStart = match + 1;
+  }
+  if (lineStart < 0) return null;
+  return parseScore(dataset, lineStart + titleId.length + 1);
 }
 
 function startRefresh(): Promise<void> {
@@ -113,6 +213,7 @@ export async function getImdbRating(titleId: unknown, persist = true): Promise<n
   }
   if (Date.now() >= refreshAfter) await startRefresh();
   if (!ratings) return known?.rating ?? null;
+  touchRatings();
   const rating = readRating(ratings, titleId);
   if (!persist) return rating;
   const map = loadSaved();

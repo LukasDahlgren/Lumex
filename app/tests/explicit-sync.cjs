@@ -72,5 +72,36 @@ test("concurrent explicit scans share one operation and a later request can retr
   await assert.rejects(api.syncLibraryFromDrive());
   fail = false;
   await api.syncLibraryFromDrive();
-  assert.deepEqual(commands, ["lsjson", "about", "lsjson", "lsjson", "about"]);
+  // The listing and the usage query run together, so a failed scan still asked for usage once.
+  assert.deepEqual(commands, ["lsjson", "about", "lsjson", "about", "lsjson", "about"]);
+});
+
+test("a library scan runs the listing and the usage query concurrently and tolerates a failed usage query", async () => {
+  const started = [];
+  const pending = [];
+  const api = loadModule(path.join(dist, "main/rclone.js"), {
+    child_process: { spawn: (_bin, args) => {
+      started.push(args[0]);
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter(); proc.stderr = new EventEmitter();
+      pending.push(() => {
+        proc.stdout.emit("data", Buffer.from(args[0] === "lsjson" ? "[]" : "not json"));
+        proc.emit("close", args[0] === "about" ? 1 : 0);
+      });
+      return proc;
+    } },
+    "./config": { getResolvedBins: () => ({ rclone: "mock" }), utcNowIso: () => "fixture" },
+    "./sync-events": {},
+    "./drive-trace": { traceDrive() {} },
+    "./diagnostic-log": { diagnosticLog() {} },
+    "./playback-trace": { tracePlayback() {}, markPlaybackRequested() {} },
+    "./store": { setLibrarySnapshot: (files, space) => ({ files, space }) },
+  });
+  const scan = api.syncLibraryFromDrive();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(started, ["lsjson", "about"], "both commands start before either finishes");
+  for (const finish of pending) finish();
+  const result = await scan;
+  assert.equal(result.files.length, 0);
+  assert.equal(result.space, null);
 });

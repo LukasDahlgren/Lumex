@@ -118,10 +118,16 @@ export function renameFolderMovie(oldPath: string, newPath: string): void {
   if (changed) save();
 }
 export function removeFolderMovie(moviePath: string): void {
+  removeFolderMovies([moviePath]);
+}
+/** Removes many movies from every folder with at most one write. */
+export function removeFolderMovies(moviePaths: Iterable<string>): void {
+  const removed = new Set(moviePaths);
+  if (!removed.size) return;
   let changed = false;
   for (const folder of Object.values(folders)) {
-    if (!folder.paths.includes(moviePath)) continue;
-    folder.paths = folder.paths.filter((p) => p !== moviePath);
+    if (!folder.paths.some((p) => removed.has(p))) continue;
+    folder.paths = folder.paths.filter((p) => !removed.has(p));
     changed = true;
   }
   if (changed) save();
