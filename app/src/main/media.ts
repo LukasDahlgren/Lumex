@@ -20,6 +20,7 @@ import { diagnosticLog } from "./diagnostic-log";
 import { prepareWindowsMediaSandbox } from "./windows-media-sandbox";
 import {
   LibraryCardArt,
+  LibraryFacets,
   LibraryFilePayload,
   LibraryRawItem,
   LibrarySource,
@@ -46,6 +47,7 @@ import {
   setActiveProbesChecker,
 } from "./rclone";
 import { traceDrive } from "./drive-trace";
+import { peekSavedImdbRating } from "./imdb-ratings";
 import {
   getLocalLibraryEntry,
   getOverride,
@@ -1145,6 +1147,17 @@ export interface ResolveMoviePosterResult {
   originalTitle?: string;
   searchText?: string;
   cardArt?: LibraryCardArt;
+  facets?: LibraryFacets;
+}
+
+function buildLibraryFacets(description: MovieDescription | null | undefined): LibraryFacets | undefined {
+  if (!description) return undefined;
+  const genres = (description.genres || []).filter((g) => typeof g === "string" && g).slice(0, 8);
+  const directors = (description.details?.directors || []).filter((d) => typeof d === "string" && d).slice(0, 4);
+  const runtimeMin = Number.isFinite(description.runtime) && description.runtime > 0 ? Math.round(description.runtime) : 0;
+  const rating = peekSavedImdbRating(description.imdbId);
+  if (!genres.length && !directors.length && !runtimeMin && rating === null) return undefined;
+  return { genres, directors, runtimeMin, ...(rating !== null ? { imdbRating: rating } : {}) };
 }
 
 function buildDescriptionSearchText(description: MovieDescription | null | undefined): string | undefined {
@@ -1215,6 +1228,7 @@ export function resolveMoviePoster(
     : null;
   const originalTitle = cachedDescription?.originalTitle;
   const searchText = buildDescriptionSearchText(cachedDescription);
+  const facets = buildLibraryFacets(cachedDescription);
   // Home cards show this art on first paint instead of asking for each description over IPC.
   // It is the entry getMovieDescription would return from disk for the same request.
   const releaseYear = /^\d{4}$/.test(year) ? year : "";
@@ -1224,7 +1238,7 @@ export function resolveMoviePoster(
   const cardArt = artDescription && isCompleteDescription(artDescription)
     ? { title, year: releaseYear, poster: poster || "", backdrop: artDescription.cardBackdropUrl || "", logo: artDescription.logoUrl || "" }
     : undefined;
-  return { posterKey, poster, posterPending, originalTitle, searchText, ...(cardArt ? { cardArt } : {}) };
+  return { posterKey, poster, posterPending, originalTitle, searchText, ...(cardArt ? { cardArt } : {}), ...(facets ? { facets } : {}) };
 }
 
 export function getPendingPosterCount(): number {

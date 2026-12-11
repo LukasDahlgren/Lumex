@@ -2987,6 +2987,11 @@ function renderMovies(opts = {}) {
       const showsRow = LumexShows.homeRowHtml();
       if (showsRow) sections.push(showsRow);
       const onlyShows = showsRow && allFiltered.length === 0 && !activeAll.some((m) => !LumexShows.isEpisode(m));
+      // Generated shelves (home-shelves.js): memoized, and never repeating the two shelves above.
+      // Their row ids are prefixed so none can match "continue", whose cards resume on click.
+      for (const shelf of window.LumexHomeShelves?.compute(activeAll, [...continueMovies, ...favoriteMovies]) || []) {
+        sections.push(renderHomeRow(`shelf-${shelf.id}`, shelf.title, shelf.items, rendered));
+      }
 
       const allCardsHtml = allFiltered.length > 0
         ? allFiltered.map((m) => {
@@ -8328,6 +8333,7 @@ if (settingsDialog) {
         if (indexSearchUrl) localStorage.setItem(indexSearchUrlKey, indexSearchUrl);
         else localStorage.removeItem(indexSearchUrlKey);
       } catch { /* Storage can be unavailable; the search still works without an index. */ }
+      if (window.LumexHomeShelves?.commitEdit()) renderMovies();
       settingsDialog.close();
       showToast("Settings saved", "ok");
     } catch (err) {

@@ -2175,6 +2175,31 @@ body.keyboard-nav .settings-nav-item:focus-visible svg {
   gap: 10px;
 }
 
+/* Home shelves settings: a checkbox row per shelf with up/down arrows to reorder. */
+.settings-card-row.shelf-settings-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 10px;
+}
+
+.shelf-settings-row .settings-check-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.shelf-settings-moves {
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.shelf-settings-moves .btn-icon:disabled {
+  opacity: 0.2;
+  cursor: default;
+}
+
 .settings-card .folder-hint {
   font-size: 12px;
   line-height: 1.5;

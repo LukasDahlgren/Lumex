@@ -12,6 +12,8 @@
   <link rel="stylesheet" href="./styles.css" />
   <script src="./hdr-dialog.js" defer></script>
   <script src="./shows.js" defer></script>
+  <script src="./home-shelves.js" defer></script>
+  <script src="./home-shelves-ui.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -290,6 +292,10 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4z"/></svg>
             <span>Playback</span>
           </button>
+          <button class="settings-nav-item" id="settingsTabHome" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneHome" data-settings-tab="home" tabindex="-1">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/></svg>
+            <span>Home shelves</span>
+          </button>
           <button class="settings-nav-item" id="settingsTabDeepClean" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneDeepClean" data-settings-tab="deep-clean" tabindex="-1">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3z"/></svg>
             <span>Deep Clean</span>
@@ -333,6 +339,14 @@
               </span>
             </label>
           </div>
+        </section>
+
+        <section class="settings-pane" id="settingsPaneHome" role="tabpanel" aria-labelledby="settingsTabHome" data-settings-pane="home" hidden>
+          <div class="settings-pane-head">
+            <h4>Home shelves</h4>
+            <p>Shelves Lumex builds from your library and what you've watched. A shelf only shows when it has at least three movies, and a movie appears in one of them at most. Saved on this computer only.</p>
+          </div>
+          <div class="settings-card shelf-settings-list" id="homeShelfSettingsList" role="list" aria-label="Home shelves"></div>
         </section>
 
         <section class="settings-pane" id="settingsPaneDeepClean" role="tabpanel" aria-labelledby="settingsTabDeepClean" data-settings-pane="deep-clean" hidden>

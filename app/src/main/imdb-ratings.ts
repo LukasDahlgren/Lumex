@@ -202,6 +202,13 @@ function startRefresh(): Promise<void> {
   return refresh;
 }
 
+/** A rating saved from an earlier lookup, without ever downloading or refreshing the dataset. */
+export function peekSavedImdbRating(titleId: unknown): number | null {
+  if (typeof titleId !== "string" || !TITLE_ID_RE.test(titleId)) return null;
+  const known = loadSaved().get(titleId);
+  return known && Date.now() - known.at < MAX_SAVED_AGE_MS ? known.rating : null;
+}
+
 /** persist=false is for movies the user only browses: a known rating is still used, but nothing new is saved. */
 export async function getImdbRating(titleId: unknown, persist = true): Promise<number | null> {
   if (typeof titleId !== "string" || !TITLE_ID_RE.test(titleId)) return null;
