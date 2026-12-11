@@ -169,6 +169,15 @@ class ConditionalReadTests(unittest.TestCase):
         # The invalid classification is dropped; with no other fields the empty override row is deleted.
         self.assertTrue(any("DELETE FROM overrides" in query and params == ("Movie.mkv",) for query, params in self.db.queries))
 
+    def test_show_poster_keys_sync_like_movie_keys(self):
+        # Show art is cached under "tv:<show>" keys (no "|" when the show has no year).
+        ops = [{"id": str(uuid.uuid4()), "endpoint": "/api/posters",
+                "payload": {"posterKey": key, "entry": {"posterUrl": None, "ts": 1765400000}}}
+               for key in ("tv:breaking bad", "tv:doctor who|2005")]
+        response = self.request(self.db.revisions.copy(), ops)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["acknowledged"], [op["id"] for op in ops])
+
     def test_idle_exchange_reads_only_revision_rows(self):
         response = self.request(self.db.revisions.copy())
         self.assertEqual(response.status_code, 200, response.text)

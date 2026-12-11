@@ -438,34 +438,66 @@ window.createLumexShows = (app) => {
 
   /* ---------- Up Next ---------- */
 
+  // Episodes started from this window, and the last position their player reported.
   const launchedHere = new Set();
+  const liveSessions = new Map();
+  const awaitingProgress = new Set();
 
-  function noteLaunch(path) { launchedHere.add(path); }
+  function noteLaunch(path) {
+    launchedHere.add(path);
+    awaitingProgress.delete(path);
+  }
 
-  /** After an episode started here finishes, offer the next one. Progress from other devices is ignored. */
-  function onProgressPatch(patch, before) {
-    if (!patch) return;
-    invalidate();
-    for (const [path, progress] of Object.entries(patch)) {
-      if (!launchedHere.has(path) || !progress?.watched) continue;
-      const old = before.get(path);
-      const finishedNow = !old?.watched || (Number(old.positionSec) > 0 && !Number(progress.positionSec));
-      if (!finishedNow) continue;
-      const movie = app.currentMovie(path);
-      if (!isEpisode(movie)) continue;
+  function offerUpNext(path) {
+    const movie = app.currentMovie(path);
+    if (!isEpisode(movie)) return;
+    const show = showForMovie(movie);
+    const next = show && nextEpisode(show);
+    if (!next || next.movie === movie) return;
+    const ep = next.movie.episode;
+    app.showToast(`Up next: ${[episodeCode(ep), ep.episodeTitle].filter(Boolean).join(" · ")}`, "info", {
+      actionLabel: "Play",
+      duration: 15000,
+      onAction: () => {
+        const target = app.currentMovie(next.movie.path);
+        if (target && !app.focusLivePlayback(target)) app.playMovie(target, null, next.resume ? { resume: true } : {});
+      },
+    });
+  }
+
+  /**
+   * Called with every active-playback poll. Up Next is offered when the player of an episode
+   * started here closes at its end (the credits count), never while it is still open and
+   * never for players on other devices.
+   */
+  function onPlaybackSessions(sessions) {
+    const live = new Map((sessions || []).map((session) => [session.path, session]));
+    for (const [path, session] of live) {
+      if (launchedHere.has(path)) {
+        liveSessions.set(path, { positionSec: Number(session.positionSec) || 0, durationSec: Number(session.durationSec) || 0 });
+      }
+    }
+    for (const [path, last] of [...liveSessions]) {
+      if (live.has(path)) continue;
+      liveSessions.delete(path);
       launchedHere.delete(path);
-      const show = showForMovie(movie);
-      const next = show && nextEpisode(show);
-      if (!next || next.movie === movie) continue;
-      const ep = next.movie.episode;
-      app.showToast(`Up next: ${[episodeCode(ep), ep.episodeTitle].filter(Boolean).join(" · ")}`, "info", {
-        actionLabel: "Play",
-        duration: 15000,
-        onAction: () => {
-          const target = app.currentMovie(next.movie.path);
-          if (target && !app.focusLivePlayback(target)) app.playMovie(target, null, next.resume ? { resume: true } : {});
-        },
-      });
+      invalidate();
+      if (last.durationSec > 0) {
+        if (app.isPlaybackFinished(last.positionSec, last.durationSec)) offerUpNext(path);
+      } else if (app.currentMovie(path)?.progress?.watched) {
+        offerUpNext(path);
+      } else {
+        // No duration from the player: let the final progress save decide.
+        awaitingProgress.add(path);
+      }
+    }
+  }
+
+  function onProgressPatch(patch) {
+    invalidate();
+    for (const [path, progress] of Object.entries(patch || {})) {
+      if (!awaitingProgress.delete(path)) continue;
+      if (progress?.watched) offerUpNext(path);
     }
   }
 
@@ -658,6 +690,7 @@ window.createLumexShows = (app) => {
     handleListClick,
     handleListKeydown,
     noteLaunch,
+    onPlaybackSessions,
     onProgressPatch,
     openClassifyDialog,
     wire,

@@ -114,25 +114,48 @@ test("movie lists leave episodes to TV Shows except in folders, search, history 
   assert.equal(shows.isShowView("all"), false);
 });
 
-test("Up Next is offered only for episodes started on this device that just finished", () => {
+test("Up Next is offered when an episode started here closes at its end, not during the credits", () => {
   const e1 = ep("Show", 1, 1, { watched: false, positionSec: 2000, lastPlayedAt: "2026-03-01" });
   const e2 = ep("Show", 1, 2);
   const other = ep("Other", 1, 1, { watched: false, positionSec: 100 });
   const movies = [e1, e2, other];
-  const { shows, toasts } = load(movies);
-  const before = new Map([[e1.path, e1.progress], [other.path, other.progress]]);
-  // Another device finishing an episode does not prompt here.
-  other.progress = watched("2026-03-01");
-  shows.onProgressPatch({ [other.path]: other.progress }, before);
+  const isPlaybackFinished = (pos, dur) => dur - pos <= Math.min(480, Math.max(5, dur * 0.06));
+  const { shows, toasts } = load(movies, { isPlaybackFinished });
+  const session = (path, positionSec) => ({ path, positionSec, durationSec: 2700, status: "playing" });
+  // A player on another device (not launched here) never prompts.
+  shows.onPlaybackSessions([session(other.path, 2690)]);
+  shows.onPlaybackSessions([]);
   assert.equal(toasts.length, 0);
   shows.noteLaunch(e1.path);
+  shows.onPlaybackSessions([session(e1.path, 2650)]);
+  // The credits save marks it watched while the player is still open: no prompt yet.
   e1.progress = watched("2026-03-01");
-  shows.onProgressPatch({ [e1.path]: e1.progress }, before);
+  shows.onProgressPatch({ [e1.path]: e1.progress });
+  assert.equal(toasts.length, 0);
+  shows.onPlaybackSessions([]);
   assert.equal(toasts.length, 1);
   assert.match(toasts[0].msg, /^Up next: S01E02/);
   assert.equal(toasts[0].options.actionLabel, "Play");
-  // A later patch for the same file does not prompt again.
-  shows.onProgressPatch({ [e1.path]: e1.progress }, before);
+  shows.onPlaybackSessions([]);
+  assert.equal(toasts.length, 1, "one prompt per play");
+  // Stopping halfway does not prompt.
+  shows.noteLaunch(e2.path);
+  shows.onPlaybackSessions([session(e2.path, 900)]);
+  shows.onPlaybackSessions([]);
+  assert.equal(toasts.length, 1);
+});
+
+test("without a player duration, Up Next waits for the final progress save", () => {
+  const e1 = ep("Show", 1, 1);
+  const e2 = ep("Show", 1, 2);
+  const movies = [e1, e2];
+  const { shows, toasts } = load(movies, { isPlaybackFinished: () => false });
+  shows.noteLaunch(e1.path);
+  shows.onPlaybackSessions([{ path: e1.path, positionSec: 10, durationSec: null }]);
+  shows.onPlaybackSessions([]);
+  assert.equal(toasts.length, 0);
+  e1.progress = watched("2026-03-02");
+  shows.onProgressPatch({ [e1.path]: e1.progress });
   assert.equal(toasts.length, 1);
 });
 

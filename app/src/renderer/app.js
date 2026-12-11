@@ -117,7 +117,7 @@ const LumexShows = window.createLumexShows({
   get moviePage() { return moviePage; },
   get lumex() { return lumex; },
   get ICONS() { return ICONS; },
-  $, escapeHtml, safeImageUrl, imageLoadedClass, hasResumeTimestamp, resumePosition, formatDuration,
+  $, escapeHtml, safeImageUrl, imageLoadedClass, hasResumeTimestamp, resumePosition, isPlaybackFinished, formatDuration,
   navigateToView, renderMovies, updateStatsBar, playMovie, focusLivePlayback, showToast, showUndoToast,
   currentMovie, refreshCloudState, loadLibrary, folderMovies,
 });
@@ -277,8 +277,7 @@ function applyPreferences(preferences) {
 function applyProgressPatch(patch) {
   if (!patch || typeof patch !== "object") return false;
   let changed = false;
-  const before = new Map(Object.keys(patch).map((path) => [path, currentMovie(path)?.progress || null]));
-  queueMicrotask(() => LumexShows.onProgressPatch(patch, before));
+  queueMicrotask(() => LumexShows.onProgressPatch(patch));
   for (const [path, progress] of Object.entries(patch)) {
     const movie = currentMovie(path);
     if (!movie) continue;
@@ -5380,6 +5379,7 @@ async function refreshPlayback() {
   clearTimeout(playbackPollTimer);
   try {
     activePlayback = await lumex.getActivePlayback();
+    LumexShows.onPlaybackSessions(activePlayback);
     renderMiniPlayer();
     const liveKey = [...new Set(activePlayback.map((session) => session.path))].sort().join("|");
     const liveChanged = liveKey !== livePlaybackKey;

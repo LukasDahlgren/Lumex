@@ -629,14 +629,24 @@ export async function getMovieDescription(
 
 /** The best TMDB TV match for a show name; exact titles first, then the most voted. */
 async function findTmdbShow(show: string, year: string): Promise<Record<string, unknown> | null> {
-  const search = async (withYear: boolean) => tmdbRecords((await getTmdbJson("search/tv", {
-    query: show, include_adult: "false", ...(withYear && year ? { first_air_date_year: year } : {}),
-  })).results).filter((entry) => Number.isSafeInteger(entry.id));
-  let candidates = await search(true);
-  if (!candidates.length && year) candidates = await search(false);
-  const matches = bestMovieTitleMatches(candidates, show, (entry) => [entry.name, entry.original_name]);
+  const lookup = async (name: string) => {
+    const search = async (withYear: boolean) => tmdbRecords((await getTmdbJson("search/tv", {
+      query: name, include_adult: "false", ...(withYear && year ? { first_air_date_year: year } : {}),
+    })).results).filter((entry) => Number.isSafeInteger(entry.id));
+    let candidates = await search(true);
+    if (!candidates.length && year) candidates = await search(false);
+    return bestMovieTitleMatches(candidates, name, (entry) => [entry.name, entry.original_name]);
+  };
+  let matches = await lookup(show);
+  // Release names add a country to tell remakes apart ("The.Office.US"); TMDB titles leave it out.
+  const withoutCountry = show.replace(/\s+\(?(?:US|UK|AU|CA|NZ)\)?$/i, "");
+  if (!matches.length && withoutCountry !== show && withoutCountry) matches = await lookup(withoutCountry);
   if (!matches.length) return null;
-  return [...matches].sort((a, b) => tmdbNumber(b.vote_count) - tmdbNumber(a.vote_count))[0];
+  const country = /(US|UK|AU|CA|NZ)\)?$/i.exec(show)?.[1]?.toUpperCase().replace("UK", "GB");
+  return [...matches].sort((a, b) =>
+    Number(Array.isArray(b.origin_country) && b.origin_country.includes(country))
+      - Number(Array.isArray(a.origin_country) && a.origin_country.includes(country))
+    || tmdbNumber(b.vote_count) - tmdbNumber(a.vote_count))[0];
 }
 
 async function lookupBestShowPoster(show: string, year: string): Promise<PosterCacheEntry> {
