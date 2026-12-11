@@ -7,7 +7,9 @@ import type { ChildProcess } from "child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { getProgress, recordPlayback, savePlaybackProgress } from "./cloud-sync";
+import { getProgress, recordPlayback, savePlaybackProgress, setMovieWatched } from "./cloud-sync";
+import { getOverride, setMovieMarkers } from "./store";
+import { PlaybackSkipController, type SkipPlayerAdapter } from "./playback-skip";
 import {
   describeTrack,
   KnownTrack,
@@ -72,6 +74,8 @@ interface Player {
   debugResend?: boolean;
   /** Windows: the current movie plays its Dolby Vision base layer only (see syncWindowsDolbyVision). */
   dolbyVisionDropped?: boolean;
+  /** Skip Intro / Skip Credits and the credits window for the current movie. */
+  skip?: PlaybackSkipController;
 }
 
 const activePlayers = new Set<Player>();
@@ -82,6 +86,8 @@ let windowHandlers: {
   onPlaybackClosed?: () => void;
   onPlayerRestored?: () => void;
   onPlaybackRejected?: (message: string) => void;
+  /** The player shrank into its credits window (true) or went back to full screen (false). */
+  onCompactChange?: (compact: boolean, playback: ActivePlayback) => void;
 } = {};
 let activeLaunches = 0;
 
@@ -407,6 +413,68 @@ export interface LaunchPlayerResult {
   error?: string;
 }
 
+/** How Lumex shows skip prompts and the credits window in each native player. */
+function skipAdapter(player: Player): SkipPlayerAdapter {
+  const report = (what: string) => (error: unknown) => {
+    if (!isAlive(player)) return;
+    diagnosticLog("app", `[playback] ${new Date().toISOString()} ${what} failed: ${error instanceof Error ? error.message : String(error)}`);
+  };
+  return {
+    showPrompt: (prompt) => {
+      const kind = prompt?.kind ?? "none";
+      const label = prompt?.label ?? "";
+      if (player.proc instanceof NativePlayerSession) void player.proc.setSkipPrompt(kind, label, player.abort.signal).catch(report("skip prompt"));
+      else if (player.windows) void sendPlayerCommand(player, ["script-message", "lumex-skip-prompt", kind, label]).catch(report("skip prompt"));
+    },
+    seek: (positionSec) => {
+      if (player.proc instanceof NativePlayerSession) void player.proc.seek(positionSec, player.abort.signal).catch(report("skip seek"));
+      else if (player.windows) void sendPlayerCommand(player, ["seek", positionSec, "absolute"]).catch(report("skip seek"));
+    },
+    setCompact: (compact) => {
+      tracePlayback(`credits window ${compact ? "opened" : "closed"}`);
+      const proc = player.proc;
+      if (proc instanceof NativePlayerSession) {
+        void proc.setCompact(compact, player.abort.signal).then(() => {
+          // Activation has to come from Lumex, outside the helper's sandbox.
+          if (!compact) { focusPlayerWindow(proc.pid); return proc.focus(player.abort.signal); }
+        }).catch(report("credits window"));
+      } else if (player.windows) {
+        void sendPlayerCommand(player, ["script-message", "lumex-compact", compact ? "on" : "off"]).then(() => {
+          if (!compact) focusPlayerWindow(playerPid(player));
+        }).catch(report("credits window"));
+      }
+    },
+  };
+}
+
+/** Saves a manual marker at the player's position; it syncs with the movie's override. */
+function markPlayback(player: Player, kind: "intro-end" | "credits-start"): boolean {
+  const target = player.playback?.path;
+  const next = player.skip?.markHere(kind);
+  if (!target || !next) return false;
+  try {
+    setMovieMarkers(target, next);
+  } catch (error) {
+    diagnosticLog("app", `[playback] ${new Date().toISOString()} marker not saved: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+  if (player.playback) player.playback.markers = player.skip?.markers;
+  return true;
+}
+
+/**
+ * Closing the credits window ends the movie. Reaching the credits counts as having watched it, on
+ * top of the usual rule (the end, or the last few minutes), because credits can be longer than that.
+ */
+async function finishPlayback(player: Player): Promise<void> {
+  const target = player.playback?.path;
+  if (target && (player.skip?.reachedCredits || player.skip?.compact)) {
+    try { setMovieWatched(target, true); } catch { /* Stopping matters more than the flag. */ }
+  }
+  if (player.proc instanceof NativePlayerSession) await player.proc.quit(player.abort.signal);
+  else await sendPlayerCommand(player, ["quit"]);
+}
+
 function trackPlayback(
   player: Player,
   relPath: string | undefined,
@@ -636,6 +704,17 @@ function trackPlayback(
     durationSec: null,
     controllable: false,
   };
+  player.skip?.dispose();
+  const skip = new PlaybackSkipController(skipAdapter(player), {
+    onCompactChange: (compact) => {
+      if (!player.playback) return;
+      player.playback.compact = compact;
+      try { windowHandlers.onCompactChange?.(compact, { ...player.playback }); } catch { /* Window changes must not interrupt playback. */ }
+    },
+  });
+  player.skip = skip;
+  skip.setManualMarkers(relPath ? getOverride(relPath)?.markers : null);
+  player.playback.markers = skip.markers;
   return new Promise((resolve, reject) => {
     const timeoutMs = player.proc instanceof NativePlayerSession || mode !== "reused" ? 5000 : 750;
     const timer = setTimeout(() => reject(new Error("mpv observer timed out")), timeoutMs);
@@ -655,6 +734,26 @@ function trackPlayback(
         },
       } : {}),
       quitRequested: () => quitApp(),
+      chapters: (chapters: unknown) => {
+        skip.setChapters(chapters, player.playback?.durationSec);
+        if (player.playback) player.playback.markers = skip.markers;
+        const detected = skip.detectedMarkers;
+        if (detected.introEnd !== undefined || detected.creditsStart !== undefined) {
+          tracePlayback(`chapter markers: intro ${detected.introStart ?? "-"}-${detected.introEnd ?? "-"}s, credits ${detected.creditsStart ?? "-"}s`);
+        }
+      },
+      skip: (kind: string) => {
+        if (observing) skip.requestSkip(kind);
+      },
+      mark: (kind: "intro-end" | "credits-start") => {
+        if (observing) markPlayback(player, kind);
+      },
+      compactExpand: () => {
+        if (observing) skip.expand();
+      },
+      compactClose: () => {
+        if (observing) void finishPlayback(player).catch(() => {});
+      },
       playerRestored: () => {
         try { windowHandlers.onPlayerRestored?.(); } catch { /* Window changes must not interrupt playback. */ }
       },
@@ -685,6 +784,8 @@ function trackPlayback(
         player.playback.status = !state.loaded || state.starting ? "opening" : state.paused ? "paused" : "playing";
         player.playback.controllable = state.connected && state.loaded && !state.ended;
         player.ended = state.ended;
+        skip.update(state);
+        player.playback.markers = skip.markers;
         // Downloads also yield while the startup hold buffers.
         playbackActive = networkPlayback && state.connected && (!state.paused || state.starting === true) && !state.ended;
         updateDownloadHold();
@@ -698,6 +799,7 @@ function trackPlayback(
     player.stopObserving = () => {
       stopFrameTrace();
       observing = false;
+      skip.dispose();
       holdDownloadsForPlayback(bandwidthOwner, false);
       settingsReady = false;
       stopBase();
@@ -1015,7 +1117,8 @@ export function getActivePlayback(): ActivePlayback[] {
 
 /** Reopening Lumex also brings back its current movie, without starting playback. */
 export async function restoreActivePlayerWindows(): Promise<void> {
-  await Promise.all(getActivePlayback().filter((playback) => playback.controllable)
+  // The credits window stays where it is while the library shows what to watch next.
+  await Promise.all(getActivePlayback().filter((playback) => playback.controllable && !playback.compact)
     .map((playback) => controlPlayback(playback.id, "focus")));
 }
 
@@ -1027,6 +1130,15 @@ export function setHighQualityVideo(high: boolean): void {
   saveHighQualityVideo(high);
 }
 
+/** Applies markers edited in the library to a movie that is playing now. */
+export function refreshPlaybackMarkers(relPath: string): void {
+  for (const player of activePlayers) {
+    if (player.playback?.path !== relPath || !player.skip) continue;
+    player.skip.setManualMarkers(getOverride(relPath)?.markers);
+    player.playback.markers = player.skip.markers;
+  }
+}
+
 export function renameActivePlayback(oldPath: string, newPath: string): void {
   for (const player of activePlayers) if (player.playback?.path === oldPath) player.playback.path = newPath;
 }
@@ -1035,6 +1147,23 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
   hasActivePlayers();
   const player = [...activePlayers].find((player) => player.playback?.id === id && !player.ended);
   if (!player?.playback?.controllable) return { ok: false, error: "Player controls are not available" };
+
+  // Skip and credits actions are the same on both platforms; the controller talks to the player.
+  try {
+    if (action === "expand") return { ok: Boolean(player.skip?.expand()) || !player.skip?.compact };
+    if (action === "skip-credits") return { ok: Boolean(player.skip?.enterCompact()) || Boolean(player.skip?.compact) };
+    if (action === "mark-intro-end" || action === "mark-credits-start") {
+      return markPlayback(player, action === "mark-intro-end" ? "intro-end" : "credits-start")
+        ? { ok: true } : { ok: false, error: "The marker could not be set here" };
+    }
+    if (action === "finish") {
+      await finishPlayback(player);
+      return { ok: true };
+    }
+  } catch (err) {
+    if (action === "finish" && !isAlive(player)) return { ok: true };
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 
   if (player.proc instanceof NativePlayerSession) {
     try {

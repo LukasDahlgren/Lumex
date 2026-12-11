@@ -654,6 +654,7 @@ export interface LumexBridge {
   updateDlnaSettings: (patch: Partial<DlnaSettings>) => Promise<DlnaSettings>;
   respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision, label?: string) => Promise<DlnaState>;
   onPlaybackOpening: (cb: (path: string) => void) => () => void;
+  onCreditsWindow: (cb: (playback: ActivePlayback) => void) => () => void;
   onNavigateBack: (cb: () => void) => void;
   createFolder: (name: string) => Promise<FolderResponse>;
   renameFolder: (id: string, name: string) => Promise<FolderResponse>;
@@ -702,6 +703,8 @@ export interface LumexBridge {
   removeFromCache: (relPath: string) => Promise<CacheRemoveResponse>;
   archiveMovie: (relPath: string, archived: boolean) => Promise<ArchiveResponse>;
   setMovieFavorite: (relPath: string, favorite: boolean) => Promise<FavoriteResponse>;
+  /** Saves the viewer's intro/credits markers for a movie (null clears them); they sync with its override. */
+  setMovieMarkers: (relPath: string, markers: SkipMarkers | null) => Promise<{ ok: boolean; path?: string; override?: MovieOverride | null; error?: string }>;
   deleteMovie: (relPath: string, permanent?: boolean) => Promise<DeleteResponse>;
   listStorage: () => Promise<StorageListResponse>;
   deleteStorage: (paths: string[], permanent?: boolean) => Promise<StorageDeleteResponse>;

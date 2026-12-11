@@ -4,6 +4,7 @@ import { isPlaybackVolume } from "./playback-volume";
 import { isPictureValue, PICTURE_KEYS, type PictureKey } from "./video-picture";
 import type { MpvInheritedIpc } from "./mpv-inherited-ipc";
 import type { HelperStatus } from "./native-mac-player";
+import { sanitizeChapters, type ChapterEntry } from "./skip-markers";
 import type { OverlayTrack } from "../shared/types";
 
 export function parseMpvTrackList(raw: unknown): OverlayTrack[] {
@@ -37,6 +38,14 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
   restarted?: () => void;
   quitRequested?: () => void;
   playerRestored?: () => void;
+  /** mpv's chapter-list, read once the file opened. */
+  chapters?: (chapters: ChapterEntry[]) => void;
+  /** The viewer pressed Skip Intro / Skip Credits / Up Next in the player. */
+  skip?: (kind: "intro" | "credits" | "up-next") => void;
+  /** The viewer asked to set a marker at the current position. */
+  mark?: (kind: "intro-end" | "credits-start") => void;
+  compactExpand?: () => void;
+  compactClose?: () => void;
   loaded: () => void;
   progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
   /** `starting` is true while the player holds a new movie paused until it can play smoothly. */
@@ -90,6 +99,7 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
   const observers = [...baseObservers, ...settingsObservers];
   if (callbacks.cache) observers.push([19, "demuxer-cache-state"]);
   if (callbacks.buffering) observers.push([13, "paused-for-cache"]);
+  if (callbacks.chapters) observers.push([25, "chapter-list"]);
   const handleEvent = (event: Record<string, unknown>) => {
     if (typeof event.event === "string" && ["start-file", "file-loaded", "seek", "playback-restart", "video-reconfig", "audio-reconfig", "end-file"].includes(event.event)) {
       const reason = typeof event.reason === "string" ? ` (${event.reason})` : "";
@@ -101,6 +111,17 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
     if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 1) {
       if (event.args[0] === "lumex-quit-app") callbacks.quitRequested?.();
       if (event.args[0] === "lumex-player-restored") callbacks.playerRestored?.();
+      try {
+        if (event.args[0] === "lumex-compact-expand") callbacks.compactExpand?.();
+        if (event.args[0] === "lumex-compact-close") callbacks.compactClose?.();
+      } catch { /* UI must not interrupt playback. */ }
+    }
+    if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 2 && started && loaded) {
+      const [name, value] = event.args;
+      try {
+        if (name === "lumex-skip" && (value === "intro" || value === "credits" || value === "up-next")) callbacks.skip?.(value);
+        if (name === "lumex-mark" && (value === "intro-end" || value === "credits-start")) callbacks.mark?.(value);
+      } catch { /* UI must not interrupt playback. */ }
     }
     if (event.event === "client-message" && Array.isArray(event.args) && event.args[0] === "lumex-hold" && typeof event.args[1] === "string") {
       tracePlayback(`player hold: ${event.args[1].slice(0, 240)}`);
@@ -136,6 +157,9 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
       }
       if (event.name === "track-list") {
         patch.tracks = parseMpvTrackList(event.data);
+      }
+      if (event.name === "chapter-list" && started) {
+        try { callbacks.chapters?.(sanitizeChapters(event.data).slice(0, 256)); } catch { /* UI must not interrupt playback. */ }
       }
       if (event.name === "paused-for-cache" && typeof event.data === "boolean") {
         if (started && !ended) callbacks.buffering?.(event.data);

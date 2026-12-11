@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
 import type {
+  ActivePlayback,
   AddLocalMoviesRequest,
   CopyUrlRequest,
   DlnaDeviceDecision,
@@ -96,6 +97,12 @@ const api: LumexBridge = {
     ipcRenderer.on("lumex:playback-opening", handler);
     return () => ipcRenderer.removeListener("lumex:playback-opening", handler);
   },
+  /** The player shrank into its credits window (compact) or went back to full screen. */
+  onCreditsWindow: (cb: (playback: ActivePlayback) => void) => {
+    const handler = (_event: IpcRendererEvent, playback: ActivePlayback) => cb(playback);
+    ipcRenderer.on("lumex:credits-window", handler);
+    return () => ipcRenderer.removeListener("lumex:credits-window", handler);
+  },
   onNavigateBack: (cb: () => void) => {
     ipcRenderer.on("lumex:navigate-back", () => cb());
   },
@@ -113,6 +120,8 @@ const api: LumexBridge = {
     ipcRenderer.invoke("lumex:archiveMovie", relPath, archived),
   setMovieFavorite: (relPath: string, favorite: boolean) =>
     ipcRenderer.invoke("lumex:setMovieFavorite", relPath, favorite),
+  setMovieMarkers: (relPath: string, markers: unknown) =>
+    ipcRenderer.invoke("lumex:setMovieMarkers", relPath, markers),
   deleteMovie: (relPath: string, permanent?: boolean) =>
     ipcRenderer.invoke("lumex:deleteMovie", relPath, Boolean(permanent)),
   listStorage: () => ipcRenderer.invoke("lumex:listStorage"),
