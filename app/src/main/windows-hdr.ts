@@ -74,7 +74,7 @@ public static class LumexHdr {
     return new Result { name = name, target = Key(target),
       supported = (info.Flags & 1) != 0 && (info.Flags & 8) == 0, enabled = (info.Flags & 2) != 0 };
   }
-  public static Result Run(long window, string selectedTarget, bool enable) {
+  public static Result Run(long window, string selectedTarget, int action) {
     var monitor = new MonitorInfo { Size = (uint)Marshal.SizeOf(typeof(MonitorInfo)) };
     if (!GetMonitorInfo(MonitorFromWindow(new IntPtr(window), 1), ref monitor)) throw new Exception("Display not found");
     // A topology change between the sizing and query calls requires a fresh buffer.
@@ -105,15 +105,18 @@ public static class LumexHdr {
       string label = GetTarget(ref name) == 0 && !String.IsNullOrWhiteSpace(name.FriendlyName) ? name.FriendlyName : monitor.Device;
       bool modern;
       var result = Read(target, label, out modern);
-      if (!enable || result.enabled || !result.supported) return result;
-      var state = new ColorState { Header = MakeHeader(modern ? 16u : 10u, typeof(ColorState), target.Adapter, target.Id), Enabled = 1 };
+      if (action == 0) return result;
+      bool wantEnabled = action > 0;
+      if (wantEnabled && (result.enabled || !result.supported)) return result;
+      if (!wantEnabled && !result.enabled) return result;
+      var state = new ColorState { Header = MakeHeader(modern ? 16u : 10u, typeof(ColorState), target.Adapter, target.Id), Enabled = wantEnabled ? 1u : 0u };
       error = SetColor(ref state);
-      if (error != 0) throw new Exception("Enabling HDR failed: " + error);
+      if (error != 0) throw new Exception((wantEnabled ? "Enabling" : "Disabling") + " HDR failed: " + error);
       // Verify actual HDR output, including policy/driver restrictions.
       for (int poll = 0; poll < 20; poll++) {
         Thread.Sleep(100);
         result = Read(target, label, out modern);
-        if (result.enabled) break;
+        if (result.enabled == wantEnabled) break;
       }
       return result;
     }
@@ -148,9 +151,10 @@ export function prewarmWindowsHdr(handle: Buffer): void {
   void windowsHdr(handle).catch(() => null);
 }
 
-function runWindowsHdrScript(hwnd: string, enableTarget?: string): Promise<HdrDisplay | null> {
+function runWindowsHdrScript(hwnd: string, target?: string, mode: "enable" | "disable" = "enable"): Promise<HdrDisplay | null> {
   // Only numeric HWND/target values enter this script; movie names never do.
-  const script = `$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\nAdd-Type -TypeDefinition @'\n${nativeSource}\n'@\n[LumexHdr]::Run(${hwnd}, '${enableTarget ?? ""}', $${enableTarget === undefined ? "false" : "true"}) | ConvertTo-Json -Compress`;
+  const action = target === undefined ? 0 : mode === "disable" ? -1 : 1;
+  const script = `$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\nAdd-Type -TypeDefinition @'\n${nativeSource}\n'@\n[LumexHdr]::Run(${hwnd}, '${target ?? ""}', ${action}) | ConvertTo-Json -Compress`;
   const executable = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   return new Promise((resolve) => {
     execFile(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
@@ -165,15 +169,15 @@ function runWindowsHdrScript(hwnd: string, enableTarget?: string): Promise<HdrDi
   });
 }
 
-/** Query the display containing Lumex, or enable the previously selected target. */
-export function windowsHdr(handle: Buffer, enableTarget?: string): Promise<HdrDisplay | null> {
+/** Query the display containing Lumex, or enable/disable HDR on the previously selected target. */
+export function windowsHdr(handle: Buffer, target?: string, mode: "enable" | "disable" = "enable"): Promise<HdrDisplay | null> {
   if (process.platform !== "win32") return Promise.resolve(null);
-  if (enableTarget !== undefined && !/^\d+:-?\d+:\d+$/.test(enableTarget)) return Promise.resolve(null);
+  if (target !== undefined && !/^\d+:-?\d+:\d+$/.test(target)) return Promise.resolve(null);
   const hwnd = parseHwnd(handle);
 
-  if (enableTarget !== undefined) {
+  if (target !== undefined) {
     cachedHdr = null;
-    return runWindowsHdrScript(hwnd, enableTarget).then((status) => {
+    return runWindowsHdrScript(hwnd, target, mode).then((status) => {
       if (status) cachedHdr = { hwnd, status, checkedAt: Date.now() };
       return status;
     });

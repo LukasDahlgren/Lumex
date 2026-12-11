@@ -26,47 +26,61 @@ export function resetSdrOnHdrWarning(): void {
 async function prepareSdrPlayback(window: BrowserWindow | null): Promise<boolean> {
   if (sdrOnHdrAcknowledged) return true;
   const ask = (options: Omit<HdrPromptOptions, "format">) => showHdrPrompt(window, { ...options, format: "SDR" });
-  let displayName: string;
-  let settingsUrl: string;
-  let settingsLabel: string;
-  let fix: string;
   if (process.platform === "darwin") {
     const display = await macHdr(window);
     // Built-in displays map SDR automatically; only a manually enabled external HDR mode matters.
     if (!display || display.automatic || !display.active) return true;
-    displayName = display.name;
-    settingsUrl = "x-apple.systempreferences:com.apple.Displays-Settings.extension";
-    settingsLabel = "Open Displays settings";
-    fix = "Turn off High Dynamic Range for this screen in System Settings > Displays";
-  } else if (process.platform === "win32") {
-    const handle = window && !window.isDestroyed() ? window.getNativeWindowHandle() : Buffer.alloc(8);
-    const status = await windowsHdr(handle);
-    if (!status?.enabled) return true;
-    displayName = status.name;
-    settingsUrl = "ms-settings:display";
-    settingsLabel = "Open display settings";
-    fix = "Turn off Use HDR in Windows display settings, or raise SDR content brightness there";
-  } else {
-    return true;
+    const choice = await ask({
+      type: "info", title: "SDR movie", message: "Turn off HDR for this movie?",
+      detail: `HDR output is on for ${display.name}, but this movie is SDR, so it may look dim or washed out. Turn off High Dynamic Range in System Settings > Displays for the screen you'll watch on.\n\nPlay anyway hides this reminder until Lumex restarts.`,
+      buttons: ["Open Displays settings", "Play anyway", "Cancel"], defaultId: 0, cancelId: 2,
+    });
+    if (choice === 2) return false;
+    if (choice === 1) {
+      sdrOnHdrAcknowledged = true;
+      return true;
+    }
+    let opened = true;
+    try { await shell.openExternal("x-apple.systempreferences:com.apple.Displays-Settings.extension"); }
+    catch { opened = false; }
+    return (await ask({
+      type: "info", title: "SDR movie", message: "Ready to play?",
+      detail: opened
+        ? "Turn off HDR for your playback display in Displays settings, then start the movie when you're ready."
+        : "Lumex couldn't open Displays settings. Open System Settings (or System Preferences) > Displays manually and turn off HDR before starting the movie.",
+      buttons: ["Play movie", "Cancel"], defaultId: 0, cancelId: 1,
+    })) === 0;
   }
+  if (process.platform !== "win32") return true;
+  const handle = window && !window.isDestroyed() ? window.getNativeWindowHandle() : Buffer.alloc(8);
+  const status = await windowsHdr(handle);
+  if (!status?.enabled) return true;
   const choice = await ask({
-    type: "info", title: "SDR movie", message: "HDR is on for an SDR movie",
-    detail: `HDR is on for ${displayName}, but this movie is SDR, so it may look dim or washed out. ${fix} for the best picture.\n\nPlay anyway hides this reminder until Lumex restarts.`,
-    buttons: ["Play anyway", settingsLabel, "Cancel"], defaultId: 0, cancelId: 2,
+    type: "info", title: "SDR movie", message: "Turn off HDR for this movie?",
+    detail: `Windows HDR is on on ${status.name}, but this movie is SDR, so it may look dim or washed out. Turn it off before starting this SDR movie. HDR will stay off after playback.\n\nThis is the display containing Lumex. If mpv opens on another display, check HDR there too. Play anyway hides this reminder until Lumex restarts.`,
+    buttons: ["Disable HDR & play", "Play anyway", "Cancel"], defaultId: 0, cancelId: 2,
   });
   if (choice === 2) return false;
-  if (choice === 0) {
+  if (choice === 1) {
     sdrOnHdrAcknowledged = true;
     return true;
   }
-  let opened = true;
-  try { await shell.openExternal(settingsUrl); }
-  catch { opened = false; }
+  const disabled = await windowsHdr(handle, status.target, "disable");
+  if (disabled && !disabled.enabled) return true;
+  const fallback = await ask({
+    type: "warning", title: "HDR couldn't be disabled", message: "Windows didn't confirm that HDR is off.",
+    detail: "You can turn off HDR in Windows display settings, or continue playing with HDR on.",
+    buttons: ["Open display settings", "Play anyway", "Cancel"], defaultId: 0, cancelId: 2,
+  });
+  if (fallback === 2) return false;
+  if (fallback === 1) {
+    sdrOnHdrAcknowledged = true;
+    return true;
+  }
+  await shell.openExternal("ms-settings:display");
   return (await ask({
     type: "info", title: "SDR movie", message: "Ready to play?",
-    detail: opened
-      ? "Change the HDR setting for your playback display, then start the movie when you're ready."
-      : "Lumex couldn't open display settings. Open them manually to change HDR, then start the movie.",
+    detail: "Turn off HDR for your playback display in Windows settings, then start the movie.",
     buttons: ["Play movie", "Cancel"], defaultId: 0, cancelId: 1,
   })) === 0;
 }
