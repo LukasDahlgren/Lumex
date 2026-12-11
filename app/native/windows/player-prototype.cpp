@@ -89,6 +89,8 @@ constexpr uint64_t subTracksReply = 53;
 constexpr UINT_PTR inspectorTimer = 1;
 constexpr UINT_PTR controlsTimer = 2;
 constexpr ULONGLONG controlsIdleMs = 1500;
+// A new Skip Intro / Skip Credits prompt keeps the controls up this long before they idle out.
+constexpr ULONGLONG skipPromptShowMs = 6000;
 constexpr int cursorSize = 32;
 constexpr int defaultWindowWidth = 1920;
 constexpr int defaultWindowHeight = 1200;
@@ -126,6 +128,8 @@ constexpr Shortcut shortcuts[] = {
     {VK_DOWN, "DOWN", "no-osd add volume -5", true},
     {VK_UP, "UP", "no-osd add volume 5", true},
     {'I', "I", "script-message lumex-native-inspector", false, true},
+    // Presses Skip Intro / Skip Credits / Up Next while one is offered.
+    {'S', "s", "script-message lumex-native-skip"},
 };
 
 struct InfoRow {
@@ -316,6 +320,11 @@ struct Player {
     WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
     LONG_PTR savedStyle = 0;
     bool full = false;
+    // The credits window: a small topmost corner window while Lumex shows what to watch next.
+    bool compact = false;
+    bool compactFromFull = false;
+    WINDOWPLACEMENT compactReturnPlacement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
+    LONG_PTR compactReturnStyle = 0;
     bool dragging = false;
     bool seekPending = false;
     int dragOffset = 0;
@@ -680,6 +689,13 @@ struct Player {
     }
 
     bool keyboardMessage(const MSG& message) {
+        // [ and ] mark where the intro ends and the credits start. Matched by character, so layouts
+        // that type them with AltGr (Swedish, German) work too. Lumex saves them and confirms.
+        if (handle && message.message == WM_CHAR && (message.wParam == L'[' || message.wParam == L']')) {
+            notifyLumex("lumex-mark", message.wParam == L'[' ? "intro-end" : "credits-start");
+            wakeControls();
+            return true;
+        }
         if (!handle || (message.message != WM_KEYDOWN && message.message != WM_KEYUP)) return false;
         if (message.message == WM_KEYDOWN) wakeControls();
         if ((GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU)) & 0x8000) return false;
@@ -704,7 +720,66 @@ struct Player {
         return true;
     }
 
+    void notifyLumex(const char* name, const char* value = nullptr) {
+        if (!handle) return;
+        const char* args[] = {"script-message", name, value, nullptr};
+        mpv.command(handle, 0, args);
+    }
+
+    /**
+     * Shrinks into the credits window, or goes back to full screen. From fullscreen this goes straight
+     * to the corner in one SetWindowPos; restoring the windowed placement first would resize twice.
+     * The usual resize hold covers the new size. The earlier windowed placement is kept for a later
+     * fullscreen exit.
+     */
+    void setCompact(bool on) {
+        if (on == compact || !window) return;
+        compact = on;
+        hud.setCompact(on);
+        if (on) {
+            MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
+            if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+            const RECT work = monitor.rcWork;
+            const int dpi = GetDpiForWindow(window);
+            const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
+            const int w = std::clamp(static_cast<int>(work.right - work.left) * 28 / 100, px(360), px(560));
+            const int h = w * 9 / 16;
+            const int margin = px(24);
+            const auto style = GetWindowLongPtrW(window, GWL_STYLE);
+            compactFromFull = full;
+            if (full) {
+                compactReturnPlacement = savedPlacement;
+                compactReturnStyle = savedStyle;
+                SetWindowLongPtrW(window, GWL_STYLE, (savedStyle & ~static_cast<LONG_PTR>(WS_VISIBLE)) | (style & WS_VISIBLE));
+                full = false;
+                const auto corners = DWMWCP_ROUND;
+                DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+            } else {
+                compactReturnPlacement.length = sizeof(WINDOWPLACEMENT);
+                GetWindowPlacement(window, &compactReturnPlacement);
+                compactReturnStyle = style;
+            }
+            SetWindowPos(window, HWND_TOPMOST, work.right - margin - w, work.bottom - margin - h, w, h,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            layout();
+            beginResizeHold();
+        } else {
+            SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (!full) toggleFullscreen();
+            // A later fullscreen exit returns to where the window was before the credits.
+            savedPlacement = compactReturnPlacement;
+            savedStyle = compactReturnStyle;
+        }
+        wakeControls();
+    }
+
     void toggleFullscreen() {
+        // Full screen from the credits window (F, double-click) leaves it; Lumex closes its panel.
+        if (compact) {
+            setCompact(false);
+            notifyLumex("lumex-compact-expand");
+            return;
+        }
         const auto style = GetWindowLongPtrW(window, GWL_STYLE);
         const auto visible = style & WS_VISIBLE;
         if (full) {
@@ -1235,6 +1310,26 @@ struct Player {
                     selectSubtitle(message->args[1]);
                     continue;
                 }
+                // Lumex: "lumex-skip-prompt <intro|credits|up-next|notice|none> <label>".
+                if (message && message->num_args == 3 && std::strcmp(message->args[0], "lumex-skip-prompt") == 0) {
+                    const std::string kind = message->args[1];
+                    if (kind == "intro" || kind == "credits" || kind == "up-next" || kind == "notice" || kind == "none") {
+                        std::wstring label = wideString(message->args[2]);
+                        if (label.size() > 80) label.resize(80);
+                        hud.setSkipPrompt(kind, label);
+                        if (kind != "none") {
+                            wakeControls();
+                            // Keep the controls, and with them the pill, up for a few seconds.
+                            lastActivity = GetTickCount64() + skipPromptShowMs - controlsIdleMs;
+                        }
+                    }
+                    continue;
+                }
+                // Lumex: "lumex-compact on|off" opens or closes the credits window.
+                if (message && message->num_args == 2 && std::strcmp(message->args[0], "lumex-compact") == 0) {
+                    setCompact(std::strcmp(message->args[1], "on") == 0);
+                    continue;
+                }
                 if (!message || message->num_args != 1) continue;
                 const char* action = message->args[0];
                 if (std::strcmp(action, "lumex-native-show") == 0) {
@@ -1257,6 +1352,10 @@ struct Player {
                         SetForegroundWindow(window);
                     }
                     wakeControls();
+                    continue;
+                }
+                if (std::strcmp(action, "lumex-native-skip") == 0) {
+                    if (hud.skipActionable()) notifyLumex("lumex-skip", hud.skipPromptKind().c_str());
                     continue;
                 }
                 wakeControls();
@@ -1889,6 +1988,11 @@ int wmain(int argc, wchar_t** argv) {
         player.mpv.command(player.handle, 0, args);
     };
     player.hud.callbacks.onActivity = [&] { player.wakeControls(); };
+    player.hud.callbacks.onSkip = [&] {
+        if (player.hud.skipActionable()) player.notifyLumex("lumex-skip", player.hud.skipPromptKind().c_str());
+    };
+    player.hud.callbacks.onCompactExpand = [&] { player.notifyLumex("lumex-compact-expand"); };
+    player.hud.callbacks.onCompactClose = [&] { player.notifyLumex("lumex-compact-close"); };
     player.hud.callbacks.onNeedFrame = [&] { player.driver.request(); };
     player.caption.onNeedFrame = [&] { player.driver.request(); };
     player.driver.start(player.window);

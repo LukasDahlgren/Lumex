@@ -317,6 +317,12 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property (nonatomic) NSArray<NSDictionary *> *trackList;
 @property NSUInteger trackListRevision;     // bumped when the parsed track list changes
 @property NSUInteger sentTrackListRevision; // the revision last pushed to Lumex in a status notification
+// mpv's chapter-list, sent to Lumex when it changes; Lumex finds intro and credits markers in it.
+@property (nonatomic) NSArray<NSDictionary *> *chapterList;
+@property NSUInteger chapterListRevision;
+@property NSUInteger sentChapterListRevision;
+// The small floating credits window (Lumex shows what to watch next while the credits play).
+@property BOOL compactMode;
 // Subtitle chooser. Selecting an embedded subtitle track makes mpv's demuxer drop its whole
 // read-ahead and re-read the movie from 10 s back, a stall of seconds on Drive. So the English
 // track stays selected in the primary slot (sid) and the Swedish one in the secondary slot
@@ -348,6 +354,7 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 - (void)pause:(id)sender;
 - (void)fullscreen:(id)sender;
 - (void)selectSubtitle:(NSString *)trackId;
+- (void)sendNotification:(NSString *)method params:(NSDictionary *)params;
 @end
 
 // Keep AppKit's slider tracking and keyboard accessibility with the Lua visual geometry.
@@ -734,10 +741,25 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 @property BOOL ownsHiddenCursor;
 @property NSTimeInterval statsUpdated;
 @property CADisplayLink *displayLink API_AVAILABLE(macos(14.0));
+// Skip Intro / Skip Credits / Up Next, or a short notice from Lumex. Lumex decides when it applies;
+// the pill shows for a few seconds, then only with the rest of the HUD. S activates it.
+@property CinemaMaterialPanel *skipPanel;
+@property NSButton *skipButton;
+@property NSString *skipKind;
+@property NSString *skipLabel;
+@property NSTimeInterval skipShownAt;
+// The credits window: the regular controls give way to Back to full screen and Close.
+@property (nonatomic) BOOL compact;
+@property CinemaMaterialPanel *compactPanel;
+@property NSButton *expandButton;
+@property NSButton *closeButton;
 - (void)wake;
 - (void)resumeDisplay;
 - (void)refresh;
 - (void)toggleInspector;
+- (void)setSkipPrompt:(NSString *)kind label:(NSString *)label;
+- (void)setCompact:(BOOL)compact;
+- (BOOL)activateSkipPrompt;
 @end
 
 @implementation NativeHUD
@@ -849,6 +871,15 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         self.infoButton = [self button:@"Playback info" symbol:@"info.circle" action:@selector(showInspectorPopover:) in:self.trackPanel.content];
         self.infoButton.tag = 3;
         [self button:@"Picture" symbol:@"circle.lefthalf.filled" action:@selector(showPicturePopover:) in:self.trackPanel.content].tag = 4;
+        self.skipPanel = [CinemaMaterialPanel new];
+        self.skipPanel.hidden = YES;
+        [self addSubview:self.skipPanel];
+        self.skipButton = [self button:@"Skip" symbol:nil action:@selector(skipPressed:) in:self.skipPanel.content];
+        self.compactPanel = [CinemaMaterialPanel new];
+        self.compactPanel.hidden = YES;
+        [self addSubview:self.compactPanel];
+        self.expandButton = [self button:@"Back to full screen" symbol:@"arrow.up.left.and.arrow.down.right" action:@selector(compactExpand:) in:self.compactPanel.content];
+        self.closeButton = [self button:@"Close" symbol:@"xmark" action:@selector(compactClose:) in:self.compactPanel.content];
         self.inspector = [[PlaybackInspectorView alloc] initWithFrame:NSZeroRect];
         self.inspector.hidden = YES;
         [self addSubview:self.inspector];
@@ -882,6 +913,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     Prototype *p = self.player;
     if (!self.transport.hidden || self.transportLoading || self.dropProgress > 0) return NO;
     if (p.buffering || p.startupTransition || p.fullscreenTransition || p.seekLoading) return NO;
+    if (!self.skipPanel.hidden || !self.compactPanel.hidden) return NO;
     return self.inspector.hidden && !self.popover.shown && !self.scrub.userTracking;
 }
 - (NSRect)transportRestFrame:(NSButton *)button {
@@ -1083,6 +1115,21 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     CGFloat maxCardH = MAX(0, h - titleInset - 2*inset);
     CGFloat cardH = MIN(406, maxCardH);
     self.inspector.frame = NSMakeRect(MAX(inset, barRight - cardW), MAX(inset, h - titleInset - inset - cardH), cardW, cardH);
+    // The skip pill sits right-aligned just above the timeline column.
+    CGFloat skipH = 38*scale;
+    CGFloat skipW = MAX(132*scale, ceil(self.skipButton.attributedTitle.size.width) + 40*scale);
+    self.skipPanel.frame = NSMakeRect(MAX(inset, barRight - skipW), NSMaxY(self.bottom.frame) + 12*scale, skipW, skipH);
+    self.skipPanel.cornerRadius = skipH/2;
+    self.skipButton.frame = NSMakeRect(0, 0, skipW, skipH);
+    // Credits window: two round buttons in the top-right corner.
+    CGFloat cb = 28, pad = 4;
+    NSSize compactSize = NSMakeSize(2*cb + 2*pad + 4, cb + 2*pad);
+    self.compactPanel.frame = NSMakeRect(MAX(0, w - compactSize.width - 10), MAX(0, h - compactSize.height - 10), compactSize.width, compactSize.height);
+    self.compactPanel.cornerRadius = compactSize.height/2;
+    self.expandButton.frame = NSMakeRect(pad, pad, cb, cb);
+    self.closeButton.frame = NSMakeRect(pad + cb + 4, pad, cb, cb);
+    for (NSButton *b in @[self.expandButton, self.closeButton])
+        b.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightSemibold];
     [CATransaction commit];
 }
 - (NSView *)hitTest:(NSPoint)point {
@@ -1152,10 +1199,17 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     if (hidden) [NSCursor hide]; else [NSCursor unhide];
 }
 - (void)setHUDOpacity:(CGFloat)opacity {
-    self.transport.alphaValue = opacity; self.bottom.alphaValue = opacity;
+    self.transport.alphaValue = opacity; self.bottom.alphaValue = opacity; self.compactPanel.alphaValue = opacity;
     [CATransaction begin]; [CATransaction setDisableActions:YES]; self.fade.opacity = opacity; [CATransaction commit];
 }
-- (void)wake { [self resumeDisplay]; [self setPlaybackCursorHidden:NO]; [self setHUDOpacity:1]; self.activity = NSProcessInfo.processInfo.systemUptime; self.transport.hidden = NO; self.bottom.hidden = NO; self.fade.hidden = NO; }
+- (void)wake {
+    [self resumeDisplay]; [self setPlaybackCursorHidden:NO]; [self setHUDOpacity:1];
+    self.activity = NSProcessInfo.processInfo.systemUptime;
+    // The credits window only offers Back to full screen and Close.
+    BOOL compact = self.compact;
+    self.transport.hidden = compact; self.bottom.hidden = compact; self.fade.hidden = compact;
+    self.compactPanel.hidden = !compact;
+}
 - (NSString *)time:(double)t { NSInteger n = MAX(0,(NSInteger)t); return n >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld",(long)(n/3600),(long)(n/60%60),(long)(n%60)] : [NSString stringWithFormat:@"%ld:%02ld",(long)(n/60),(long)(n%60)]; }
 - (void)updateVisibilityAtPoint:(NSPoint)point now:(NSTimeInterval)now {
     // Keep the loading ring visible throughout startup/refilling.
@@ -1163,7 +1217,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     if (self.transportLoading || p.buffering || p.startupTransition || p.fullscreenTransition || p.seekLoading) { [self wake]; return; }
     // Opening the movie beneath a stationary pointer is not a hover interaction.
     BOOL hover = self.popover.shown || (self.pointerActivity && !self.bottom.hidden &&
-        (NSPointInRect(point,self.bottom.frame) || NSPointInRect(point,self.transport.frame)));
+        (NSPointInRect(point,self.bottom.frame) || NSPointInRect(point,self.transport.frame) || NSPointInRect(point,self.skipPanel.frame)))
+        || (self.compact && !self.compactPanel.hidden && NSPointInRect(point,self.compactPanel.frame));
     NSTimeInterval idle = now-self.activity;
     CGFloat progress = hover ? 0 : MIN(1, MAX(0, (idle-2.25)/0.25));
     if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) progress = idle >= 2.5 && !hover ? 1 : 0;
@@ -1171,13 +1226,57 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     BOOL hide = !hover && idle >= 2.5;
     [self setPlaybackCursorHidden:hide && NSApp.isActive && self.window.keyWindow && NSPointInRect(point,self.bounds)];
     if (hide) {
-        self.transport.hidden = YES; self.bottom.hidden = YES; self.fade.hidden = YES;
+        self.transport.hidden = YES; self.bottom.hidden = YES; self.fade.hidden = YES; self.compactPanel.hidden = YES;
     }
+}
+/** The pill shows for a few seconds after it appears, then only while the rest of the HUD does. */
+- (void)updateSkipVisibility:(NSTimeInterval)now {
+    BOOL notice = [self.skipKind isEqualToString:@"notice"];
+    BOOL fresh = now - self.skipShownAt < 6;
+    BOOL hudShown = !self.bottom.hidden;
+    BOOL show = self.skipKind != nil && !self.compact && (notice || fresh || hudShown);
+    if (self.skipPanel.hidden == !show) return;
+    self.skipPanel.hidden = !show;
+}
+- (void)setSkipPrompt:(NSString *)kind label:(NSString *)label {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    BOOL changed = !(kind == self.skipKind || [kind isEqualToString:self.skipKind]) || ![label isEqualToString:self.skipLabel];
+    self.skipKind = kind;
+    self.skipLabel = label ?: @"";
+    if (kind) {
+        CGFloat scale = self.hudScale > 0 ? self.hudScale : 1;
+        NSDictionary *attrs = @{ NSFontAttributeName: [NSFont systemFontOfSize:14*scale weight:NSFontWeightSemibold],
+                                 NSForegroundColorAttributeName: [NSColor colorWithWhite:0.97 alpha:1] };
+        self.skipButton.attributedTitle = [[NSAttributedString alloc] initWithString:self.skipLabel attributes:attrs];
+        BOOL notice = [kind isEqualToString:@"notice"];
+        self.skipButton.toolTip = notice ? nil : [self.skipLabel stringByAppendingString:@" (S)"];
+        [self.skipButton setAccessibilityLabel:self.skipLabel];
+        if (changed) self.skipShownAt = now;
+        self.needsLayout = YES;
+    }
+    [self resumeDisplay];
+    [self updateSkipVisibility:now];
+}
+- (BOOL)activateSkipPrompt {
+    if (!self.skipKind || [self.skipKind isEqualToString:@"notice"] || self.compact) return NO;
+    [self.player sendNotification:@"event" params:@{ @"type": @"skip", @"kind": self.skipKind }];
+    return YES;
+}
+- (void)skipPressed:(id)sender { [self wake]; [self activateSkipPrompt]; }
+- (void)compactExpand:(id)sender { [self.player sendNotification:@"event" params:@{ @"type": @"compact-expand" }]; }
+- (void)compactClose:(id)sender { [self.player sendNotification:@"event" params:@{ @"type": @"compact-close" }]; }
+- (void)setCompact:(BOOL)compact {
+    if (compact == _compact) return;
+    _compact = compact;
+    if (compact) { [self.popover close]; self.inspector.hidden = YES; }
+    [self wake];
+    [self updateSkipVisibility:NSProcessInfo.processInfo.systemUptime];
 }
 - (void)refresh {
     Prototype *p = self.player;
     NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     [self updateVisibilityAtPoint:point now:NSProcessInfo.processInfo.systemUptime];
+    [self updateSkipVisibility:NSProcessInfo.processInfo.systemUptime];
     [self updateVolumeHoverAtPoint:point now:NSProcessInfo.processInfo.systemUptime];
     // While dragging the scrubber, preview the dragged clock; while a seek is pending, show where it is going.
     double position = self.scrub.userTracking && p.duration > 0
@@ -1844,6 +1943,7 @@ static void mpvWakeup(void *ctx);
     if (self.audioTrack.length) status[@"audioTrack"] = self.audioTrack;
     if (self.subtitleTrack.length) status[@"subtitleTrack"] = self.subtitleTrack;
     if (withTracks && self.trackList.count > 0) status[@"tracks"] = self.trackList;
+    if (withTracks && self.chapterList.count > 0) status[@"chapters"] = self.chapterList;
     return status;
 }
 
@@ -1858,7 +1958,11 @@ static void mpvWakeup(void *ctx);
     // Serializing every track each ~60 ms is wasted work; Lumex keeps the last list it was sent.
     BOOL tracksChanged = self.trackListRevision != self.sentTrackListRevision;
     self.sentTrackListRevision = self.trackListRevision;
-    [self sendNotification:@"status" params:[self statusDictionaryWithTracks:tracksChanged]];
+    BOOL chaptersChanged = self.chapterListRevision != self.sentChapterListRevision;
+    self.sentChapterListRevision = self.chapterListRevision;
+    NSMutableDictionary *status = [[self statusDictionaryWithTracks:tracksChanged] mutableCopy];
+    if (chaptersChanged) status[@"chapters"] = self.chapterList ?: @[];
+    [self sendNotification:@"status" params:status];
 }
 
 - (NSWindow *)activeWindow {
@@ -1958,6 +2062,34 @@ static void mpvWakeup(void *ctx);
         [nc addObserver:self selector:@selector(onObservedWindowChanged:) name:name object:win];
     }
     [self sendWindowStateForce:YES];
+}
+
+/** Chapter titles and start times, for Lumex's intro/credits detection. */
+- (NSArray<NSDictionary *> *)parseChapterListNode:(const mpv_node *)node {
+    if (!node || node->format != MPV_FORMAT_NODE_ARRAY || !node->u.list) return @[];
+    NSMutableArray<NSDictionary *> *chapters = [NSMutableArray array];
+    int count = MIN(node->u.list->num, 256);
+    for (int i = 0; i < count; i++) {
+        const mpv_node *item = &node->u.list->values[i];
+        if (item->format != MPV_FORMAT_NODE_MAP || !item->u.list) continue;
+        NSString *title = @"";
+        double time = -1;
+        for (int j = 0; j < item->u.list->num; j++) {
+            const char *k = item->u.list->keys[j];
+            const mpv_node *v = &item->u.list->values[j];
+            if (!k) continue;
+            if (!strcmp(k, "title") && v->format == MPV_FORMAT_STRING && v->u.string)
+                title = [NSString stringWithUTF8String:v->u.string] ?: @"";
+            else if (!strcmp(k, "time") && v->format == MPV_FORMAT_DOUBLE)
+                time = v->u.double_;
+            else if (!strcmp(k, "time") && v->format == MPV_FORMAT_INT64)
+                time = (double)v->u.int64;
+        }
+        if (!isfinite(time) || time < 0) continue;
+        if (title.length > 200) title = [title substringToIndex:200];
+        [chapters addObject:@{ @"title": title, @"time": @(time) }];
+    }
+    return chapters;
 }
 
 - (NSArray<NSDictionary *> *)parseTrackListNode:(const mpv_node *)node {
@@ -2329,6 +2461,30 @@ static void mpvWakeup(void *ctx);
         int res = mpv_command_async(self.mpv, 0, args);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"setSkipPrompt"]) {
+        NSString *kind = [params[@"kind"] isKindOfClass:NSString.class] ? params[@"kind"] : nil;
+        NSString *label = [params[@"label"] isKindOfClass:NSString.class] ? params[@"label"] : @"";
+        NSSet *kinds = [NSSet setWithObjects:@"intro", @"credits", @"up-next", @"notice", @"none", nil];
+        if (!kind || ![kinds containsObject:kind]) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid skip prompt"];
+            return;
+        }
+        if (label.length > 80) label = [label substringToIndex:80];
+        [self.hud setSkipPrompt:[kind isEqualToString:@"none"] ? nil : kind label:label];
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"setCompact"]) {
+        if (![params[@"compact"] isKindOfClass:NSNumber.class]) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid compact"];
+            return;
+        }
+        [self applyCompact:[params[@"compact"] boolValue]];
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
 
@@ -2792,7 +2948,46 @@ static void mpvWakeup(void *ctx);
 - (void)fullscreen:(id)sender { [self command:@[@"cycle", @"fullscreen"]]; }
 - (void)windowDidChangeScreen:(NSNotification *)notification {
     if (self.hosted && !self.fullscreenTransition && !(self.window.styleMask & NSWindowStyleMaskFullScreen))
-        [self.window setFrame:windowedPlaybackFrame(self.window.screen ?: NSScreen.mainScreen) display:YES];
+        [self.window setFrame:[self windowedFrameForScreen:self.window.screen] display:YES];
+}
+/** Where the window goes when it leaves fullscreen: the usual windowed frame, or the credits corner. */
+- (NSRect)windowedFrameForScreen:(NSScreen *)screen {
+    screen = screen ?: NSScreen.mainScreen;
+    if (!self.compactMode) return windowedPlaybackFrame(screen);
+    NSRect visible = screen.visibleFrame;
+    CGFloat width = round(MIN(560, MAX(360, visible.size.width * 0.28)));
+    CGFloat height = round(width * 9 / 16);
+    CGFloat margin = 24;
+    return NSMakeRect(NSMaxX(visible) - width - margin, NSMinY(visible) + margin, width, height);
+}
+/** The credits window floats above the library and hides the traffic lights; Close goes through Lumex. */
+- (void)applyCompactChrome:(NSWindow *)win {
+    if (!win) return;
+    win.level = self.compactMode ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    for (NSNumber *kind in @[@(NSWindowCloseButton), @(NSWindowMiniaturizeButton), @(NSWindowZoomButton)])
+        [win standardWindowButton:(NSWindowButton)kind.integerValue].hidden = self.compactMode;
+}
+/**
+ * Shrinks into the credits window, or goes back to fullscreen. Leaving fullscreen lands straight on
+ * the corner frame (windowedFrameForScreen), so the video is resized once, under the usual
+ * fullscreen-exit hold.
+ */
+- (void)applyCompact:(BOOL)compact {
+    if (!self.hosted || compact == self.compactMode) return;
+    NSWindow *win = [self activeWindow];
+    self.compactMode = compact;
+    [self applyCompactChrome:win];
+    [self.hud setCompact:compact];
+    BOOL fullscreen = [self isWindowFullscreen:win];
+    if (compact && !fullscreen) {
+        if (win) [win setFrame:[self windowedFrameForScreen:win.screen] display:YES];
+    } else if (compact != !fullscreen) {
+        int flag = compact ? 0 : 1;
+        self.fullscreenTransition = YES;
+        if (mpv_set_property_async(self.mpv, 0, "fullscreen", MPV_FORMAT_FLAG, &flag) < 0) self.fullscreenTransition = NO;
+    }
+    [self sendStatusForce:YES];
+    [self sendWindowStateForce:YES];
 }
 - (void)applyFullscreen {
     if (!self.fullscreenTransition && self.desiredFullscreen != !!(self.window.styleMask & NSWindowStyleMaskFullScreen))
@@ -2894,6 +3089,17 @@ static void mpvWakeup(void *ctx);
             [weakKeySelf.hud toggleInspector];
             return nil;
         }
+        // S presses Skip Intro / Skip Credits / Up Next while one is offered (shown or not).
+        if (weakKeySelf.hosted && ([key isEqualToString:@"s"] || [key isEqualToString:@"S"]) && [weakKeySelf.hud activateSkipPrompt]) {
+            [weakKeySelf.hud wake];
+            return nil;
+        }
+        // [ and ] mark where the intro ends and the credits start; Lumex saves them and confirms.
+        if (weakKeySelf.hosted && ([key isEqualToString:@"["] || [key isEqualToString:@"]"])) {
+            [weakKeySelf sendNotification:@"event" params:@{ @"type": @"mark",
+                @"kind": [key isEqualToString:@"["] ? @"intro-end" : @"credits-start" }];
+            return nil;
+        }
         if ([key isEqualToString:@"UP"] || [key isEqualToString:@"DOWN"]) {
             [weakKeySelf command:@[@"add", @"volume", [key isEqualToString:@"UP"] ? @"5" : @"-5"]];
             if (weakKeySelf.hosted) [weakKeySelf.hud wake];
@@ -2979,6 +3185,7 @@ static void mpvWakeup(void *ctx);
         check(mpv_observe_property(self.mpv, 12, "media-title", MPV_FORMAT_STRING), "observe media title");
         check(mpv_observe_property(self.mpv, 13, "sub-scale", MPV_FORMAT_DOUBLE), "observe sub scale");
         check(mpv_observe_property(self.mpv, 14, "track-list", MPV_FORMAT_NODE), "observe track list");
+        check(mpv_observe_property(self.mpv, 34, "chapter-list", MPV_FORMAT_NODE), "observe chapters");
         check(mpv_observe_property(self.mpv, 15, "paused-for-cache", MPV_FORMAT_FLAG), "observe buffering");
         check(mpv_observe_property(self.mpv, 16, "cache-buffering-state", MPV_FORMAT_INT64), "observe buffer percent");
         check(mpv_observe_property(self.mpv, 17, "user-data/lumex-sub-brightness", MPV_FORMAT_DOUBLE), "observe sub brightness");
@@ -3085,7 +3292,7 @@ static void mpvWakeup(void *ctx);
     self.surface.layer.cornerRadius = 0;
     self.leftFullscreen = YES;
     self.fullscreenTransition = NO;
-    if (self.hosted) [self.window setFrame:windowedPlaybackFrame(self.window.screen ?: NSScreen.mainScreen) display:YES];
+    if (self.hosted) [self.window setFrame:[self windowedFrameForScreen:self.window.screen] display:YES];
     [self command:@[@"set", @"fullscreen", @"no"]];
     [self sendStatusForce:YES];
 }
@@ -3265,6 +3472,13 @@ static void mpvWakeup(void *ctx);
                 }
                 [self applyFullscreen];
                 NSWindow *win = [self activeWindow];
+                if (self.hosted && nextFs && self.compactMode) {
+                    // The viewer went fullscreen from the credits window; tell Lumex it was left.
+                    self.compactMode = NO;
+                    [self applyCompactChrome:win];
+                    [self.hud setCompact:NO];
+                    [self sendNotification:@"event" params:@{ @"type": @"compact-expand" }];
+                }
                 if (self.hosted && wasFs && !nextFs) {
                     self.fullscreenTransition = YES;
                     // The startup hold keeps the movie paused and redraws at the new size itself.
@@ -3279,7 +3493,7 @@ static void mpvWakeup(void *ctx);
                         NSWindow *w = [self activeWindow];
                         if (w && !self.mpvFullscreen) {
                             [self styleWindow:w];
-                            NSRect target = windowedPlaybackFrame(w.screen ?: NSScreen.mainScreen);
+                            NSRect target = [self windowedFrameForScreen:w.screen];
                             [w setFrame:target display:YES];
                             if (self.startupTransition) {
                                 self.fullscreenTransition = NO;
@@ -3347,6 +3561,14 @@ static void mpvWakeup(void *ctx);
                 double secondaryScale = self.subScale;
                 mpv_set_property_async(self.mpv, 0, "secondary-sub-scale", MPV_FORMAT_DOUBLE, &secondaryScale);
                 [self sendStatusForce:NO];
+            }
+            if (event->reply_userdata == 34 && property->format == MPV_FORMAT_NODE) {
+                NSArray<NSDictionary *> *chapters = [self parseChapterListNode:(const mpv_node *)property->data];
+                if (![chapters isEqualToArray:self.chapterList ?: @[]]) {
+                    self.chapterList = chapters;
+                    self.chapterListRevision++;
+                    [self sendStatusForce:YES];
+                }
             }
             if (event->reply_userdata == 14 && property->format == MPV_FORMAT_NODE) {
                 self.trackList = [self parseTrackListNode:(const mpv_node *)property->data];

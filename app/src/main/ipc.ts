@@ -105,7 +105,8 @@ import {
   getPlaybackAudioLanguage,
   getShowDescription,
 } from "./media";
-import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback, prestartWindowsPlayer, discardPrestartedPlayer, setHighQualityVideo } from "./player";
+import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback, prestartWindowsPlayer, discardPrestartedPlayer, setHighQualityVideo, refreshPlaybackMarkers } from "./player";
+import { sanitizeSkipMarkers } from "./skip-markers";
 import { readHighQualityVideo } from "./video-picture";
 import { getResumePoint, getResumeStart } from "./resume-position";
 import { nativeMacPlayerPath, usesNativeMacPlayer } from "./native-mac-player";
@@ -121,7 +122,7 @@ import {
 } from "./playback-prefetch";
 import { getDriveThroughputEstimate } from "./drive-throughput";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, resetMovieProgress, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
-import type { MediaClassificationResponse, Preferences } from "../shared/types";
+import type { MediaClassificationResponse, PlaybackAction, Preferences, SkipMarkers } from "../shared/types";
 import { sanitizeMediaClassification, type MediaClassification } from "../shared/episodes";
 import { createFolder, deleteFolder, getFolders, renameFolder, restoreFolder, setFolderMembership } from "./folders";
 import {
@@ -180,6 +181,8 @@ import {
   setMediaClassification,
   setMovieArchived,
   setMovieFavorite,
+  setMovieMarkers,
+  getOverride,
   updateOverride,
   upsertLocalLibraryItem,
 } from "./store";
@@ -840,7 +843,7 @@ export function registerIpcHandlers(
   });
 
   handleTrusted("lumex:getActivePlayback", () => getActivePlayback());
-  handleTrusted("lumex:controlPlayback", (_event, id: string, action: "toggle-pause" | "stop" | "seek" | "focus", positionSec?: number) => controlPlayback(id, action, positionSec));
+  handleTrusted("lumex:controlPlayback", (_event, id: string, action: PlaybackAction, positionSec?: number) => controlPlayback(id, action, positionSec));
 
   handleTrusted("lumex:playMovie", async (event, relPath: string, opts?: PlayMovieOptions): Promise<PlayResponse> => {
     markPlaybackRequested();
@@ -1160,6 +1163,28 @@ export function registerIpcHandlers(
           archived: flag,
           override,
         };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  handleTrusted("lumex:getMovieMarkers", (_event, relPath: string): SkipMarkers | null => {
+    const cleanPath = sanitizeRelPath(relPath);
+    return cleanPath ? sanitizeSkipMarkers(getOverride(cleanPath)?.markers) : null;
+  });
+
+  handleTrusted(
+    "lumex:setMovieMarkers",
+    async (_event, relPath: string, markers: unknown): Promise<{ ok: boolean; path?: string; override?: MovieOverride | null; error?: string }> => {
+      try {
+        const cleanPath = sanitizeRelPath(relPath);
+        if (!cleanPath) return { ok: false, error: "Invalid path" };
+        const clean = markers === null ? null : sanitizeSkipMarkers(markers);
+        if (markers !== null && !clean) return { ok: false, error: "Invalid markers" };
+        const override = setMovieMarkers(cleanPath, clean);
+        refreshPlaybackMarkers(cleanPath);
+        return { ok: true, path: cleanPath, override };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };
       }

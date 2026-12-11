@@ -73,6 +73,13 @@ export interface MediaMeta {
   };
 }
 
+/** Intro and credits positions in seconds. Manual ones are stored with the movie's override and synced. */
+export interface SkipMarkers {
+  introStart?: number;
+  introEnd?: number;
+  creditsStart?: number;
+}
+
 export interface MovieOverride {
   title?: string;
   year?: string;
@@ -84,6 +91,8 @@ export interface MovieOverride {
    * Synced as one JSONB value; older clients and servers ignore it (see store.applySharedState).
    */
   media?: MediaClassification;
+  /** The viewer's own intro/credits markers; they override markers detected from chapters. */
+  markers?: SkipMarkers;
 }
 
 export interface PosterCacheEntry {
@@ -369,6 +378,9 @@ export interface LibraryFilePayload {
   /** Cached TMDB card art, when the description cache already holds a complete entry. */
   cardArt?: LibraryCardArt;
   facets?: LibraryFacets;
+  /** Genres and directors from the cached description, for Up Next suggestions. */
+  genres?: string[];
+  directors?: string[];
   source?: LibrarySource;
   localPath?: string;
   missingOnDisk?: boolean;
@@ -694,9 +706,24 @@ export interface ActivePlayback {
   positionSec: number;
   durationSec: number | null;
   controllable: boolean;
+  /** The player has shrunk to a small corner window for the credits; the library shows what to watch next. */
+  compact?: boolean;
+  /** The intro and credits markers in effect for this movie (manual over detected). */
+  markers?: ResolvedPlaybackMarkers;
 }
 
-export type PlaybackAction = "toggle-pause" | "stop" | "seek" | "focus";
+export interface ResolvedPlaybackMarkers extends SkipMarkers {
+  introSource?: "manual" | "chapters";
+  creditsSource?: "manual" | "chapters";
+}
+
+/**
+ * expand: back to full screen from the credits window. finish: stop and mark the movie watched.
+ * skip-credits: shrink to the credits window now. mark-intro-end / mark-credits-start: set a manual
+ * marker at the current position.
+ */
+export type PlaybackAction = "toggle-pause" | "stop" | "seek" | "focus" | "expand" | "finish" | "skip-credits"
+  | "mark-intro-end" | "mark-credits-start";
 
 export type DlnaShareMode = "all" | "deep-cleaned-only" | "cleaned-only" | "selected" | "single-movie";
 export type DlnaStopReason = "user" | "idle" | "network-changed" | "error";
@@ -798,6 +825,7 @@ export interface LumexBridge {
   updateDlnaSettings: (patch: Partial<DlnaSettings>) => Promise<DlnaSettings>;
   respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision, label?: string) => Promise<DlnaState>;
   onPlaybackOpening: (cb: (path: string) => void) => () => void;
+  onCreditsWindow: (cb: (playback: ActivePlayback) => void) => () => void;
   onNavigateBack: (cb: () => void) => void;
   createFolder: (name: string) => Promise<FolderResponse>;
   renameFolder: (id: string, name: string) => Promise<FolderResponse>;
@@ -862,6 +890,10 @@ export interface LumexBridge {
   removeFromCache: (relPath: string) => Promise<CacheRemoveResponse>;
   archiveMovie: (relPath: string, archived: boolean) => Promise<ArchiveResponse>;
   setMovieFavorite: (relPath: string, favorite: boolean) => Promise<FavoriteResponse>;
+  /** The viewer's saved intro/credits markers for a movie, as stored now (also those set from the player). */
+  getMovieMarkers: (relPath: string) => Promise<SkipMarkers | null>;
+  /** Saves the viewer's intro/credits markers for a movie (null clears them); they sync with its override. */
+  setMovieMarkers: (relPath: string, markers: SkipMarkers | null) => Promise<{ ok: boolean; path?: string; override?: MovieOverride | null; error?: string }>;
   deleteMovie: (relPath: string, permanent?: boolean) => Promise<DeleteResponse>;
   listStorage: () => Promise<StorageListResponse>;
   deleteStorage: (paths: string[], permanent?: boolean) => Promise<StorageDeleteResponse>;

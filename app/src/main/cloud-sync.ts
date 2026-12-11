@@ -266,7 +266,7 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
         const oldPreferences = JSON.stringify(preferences);
         const oldProgress = progress;
         const oldHistory = JSON.stringify(history);
-        if (applySharedState(state, features)) sharedDataChanged = true;
+        if (applySharedState(state, { ...features, overrideMarkers: features.overrideMarkers === true })) sharedDataChanged = true;
         if (state.folders) applyFolders(state.folders);
         if (state.watchlist && applySyncedWatchlist(state.watchlist)) watchlistChanged = true;
         if (state.discover && applySyncedDiscoverFeedback(state.discover)) watchlistChanged = true;

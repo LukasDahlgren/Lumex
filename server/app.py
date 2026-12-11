@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS overrides (
 ALTER TABLE overrides ADD COLUMN IF NOT EXISTS favorite BOOLEAN NOT NULL DEFAULT FALSE;
 -- Manual movie/episode classification ({"kind": "movie"} or a full episode). NULL means auto-detect.
 ALTER TABLE overrides ADD COLUMN IF NOT EXISTS media JSONB;
+ALTER TABLE overrides ADD COLUMN IF NOT EXISTS markers JSONB;
 
 CREATE TABLE IF NOT EXISTS movie_folders (
     id UUID PRIMARY KEY,
@@ -460,6 +461,29 @@ def _clean_media(raw: Any) -> dict | None:
     return out
 
 
+MARKER_KEYS = ("introStart", "introEnd", "creditsStart")
+# Capabilities let newer clients tell this server from an older one (see SyncEngine.parseFeatures).
+SYNC_FEATURES = ["override-media", "override-markers"]
+
+
+def _clean_markers(raw: Any) -> dict | None:
+    """Intro/credits positions in seconds; anything else is dropped."""
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, float] = {}
+    for key in MARKER_KEYS:
+        value = raw.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        value = float(value)
+        if value != value or value < 0 or value > 1e7 or (key != "introStart" and value <= 0):
+            continue
+        out[key] = round(value, 3)
+    if "introStart" in out and ("introEnd" not in out or out["introStart"] >= out["introEnd"]):
+        del out["introStart"]
+    return out or None
+
+
 def _row_to_override(row: dict) -> dict | None:
     ov: dict[str, Any] = {}
     if row.get("title") is not None:
@@ -475,6 +499,9 @@ def _row_to_override(row: dict) -> dict | None:
     media = _clean_media(row.get("media"))
     if media:
         ov["media"] = media
+    markers = _clean_markers(row.get("markers"))
+    if markers:
+        ov["markers"] = markers
     return ov or None
 
 
@@ -525,7 +552,7 @@ def _read_state(domains: set[str], history_limit: int = 200) -> dict:
                 }
 
             if "overrides" in domains:
-                cur.execute("SELECT path, title, year, poster, archived, favorite, media FROM overrides")
+                cur.execute("SELECT path, title, year, poster, archived, favorite, media, markers FROM overrides")
                 state["overrides"] = {}
                 for r in cur.fetchall():
                     ov = _row_to_override(r)
@@ -784,13 +811,14 @@ def sync_bootstrap(payload: dict[str, Any]):
                 archived = bool(ov.get("archived", False))
                 favorite = bool(ov.get("favorite", False))
                 media = _clean_media(ov.get("media"))
+                markers = _clean_markers(ov.get("markers"))
                 cur.execute(
                     """
-                    INSERT INTO overrides (path, title, year, poster, archived, favorite, media)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO overrides (path, title, year, poster, archived, favorite, media, markers)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (path) DO NOTHING
                     """,
-                    (rel, title, year, poster, archived, favorite, Jsonb(media) if media else None),
+                    (rel, title, year, poster, archived, favorite, Jsonb(media) if media else None, Jsonb(markers) if markers else None),
                 )
                 inserted["overrides"] += cur.rowcount
 
@@ -935,8 +963,8 @@ def patch_override(payload: dict[str, Any]):
     rel = _clean_path(payload.get("path"))
     with db_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT title, year, poster, archived, favorite, media FROM overrides WHERE path = %s", (rel,))
-            row = cur.fetchone() or {"title": None, "year": None, "poster": None, "archived": False, "favorite": False, "media": None}
+            cur.execute("SELECT title, year, poster, archived, favorite, media, markers FROM overrides WHERE path = %s", (rel,))
+            row = cur.fetchone() or {"title": None, "year": None, "poster": None, "archived": False, "favorite": False, "media": None, "markers": None}
 
             title = row["title"]
             year = row["year"]
@@ -944,6 +972,7 @@ def patch_override(payload: dict[str, Any]):
             archived = bool(row["archived"])
             favorite = bool(row["favorite"])
             media = _clean_media(row.get("media"))
+            markers = _clean_markers(row.get("markers"))
 
             if "override" in payload:
                 ov = payload["override"]
@@ -953,14 +982,17 @@ def patch_override(payload: dict[str, Any]):
                     poster = ov.get("poster") if isinstance(ov.get("poster"), str) else None
                     archived = bool(ov.get("archived", False))
                     favorite = bool(ov.get("favorite", False))
-                    # Older clients send full overrides without media; they must not erase it.
+                    # Older clients send full overrides without media/markers; they must not erase them.
                     if "media" in ov:
                         media = _clean_media(ov.get("media"))
+                    if "markers" in ov:
+                        markers = _clean_markers(ov.get("markers"))
                 else:
                     title = year = poster = None
                     archived = False
                     favorite = False
                     media = None
+                    markers = None
             else:
                 if "title" in payload:
                     title = payload["title"] if isinstance(payload["title"], str) else None
@@ -974,6 +1006,8 @@ def patch_override(payload: dict[str, Any]):
                     favorite = bool(payload["favorite"])
                 if "media" in payload:
                     media = _clean_media(payload["media"])
+                if "markers" in payload:
+                    markers = _clean_markers(payload["markers"])
 
             final_ov = _row_to_override({
                 "title": title,
@@ -982,13 +1016,14 @@ def patch_override(payload: dict[str, Any]):
                 "archived": archived,
                 "favorite": favorite,
                 "media": media,
+                "markers": markers,
             })
 
             if final_ov:
                 cur.execute(
                     """
-                    INSERT INTO overrides (path, title, year, poster, archived, favorite, media, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
+                    INSERT INTO overrides (path, title, year, poster, archived, favorite, media, markers, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
                     ON CONFLICT (path) DO UPDATE SET
                         title = EXCLUDED.title,
                         year = EXCLUDED.year,
@@ -996,9 +1031,10 @@ def patch_override(payload: dict[str, Any]):
                         archived = EXCLUDED.archived,
                         favorite = EXCLUDED.favorite,
                         media = EXCLUDED.media,
+                        markers = EXCLUDED.markers,
                         updated_at = NOW()
                     """,
-                    (rel, title, year, poster, archived, favorite, Jsonb(media) if media else None),
+                    (rel, title, year, poster, archived, favorite, Jsonb(media) if media else None, Jsonb(markers) if markers else None),
                 )
             else:
                 cur.execute("DELETE FROM overrides WHERE path = %s", (rel,))
@@ -1021,15 +1057,16 @@ def rename_movie(payload: dict[str, Any]):
                     (new_path, new_name, old_path),
                 )
 
-                cur.execute("SELECT title, year, poster, archived, favorite, media FROM overrides WHERE path = %s", (old_path,))
+                cur.execute("SELECT title, year, poster, archived, favorite, media, markers FROM overrides WHERE path = %s", (old_path,))
                 old_ov = cur.fetchone()
                 if old_ov:
                     old_media = _clean_media(old_ov.get("media"))
+                    old_markers = _clean_markers(old_ov.get("markers"))
                     cur.execute("DELETE FROM overrides WHERE path = %s", (old_path,))
                     cur.execute(
                         """
-                        INSERT INTO overrides (path, title, year, poster, archived, favorite, media, updated_at)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
+                        INSERT INTO overrides (path, title, year, poster, archived, favorite, media, markers, updated_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
                         ON CONFLICT (path) DO UPDATE SET
                             title = EXCLUDED.title,
                             year = EXCLUDED.year,
@@ -1037,10 +1074,11 @@ def rename_movie(payload: dict[str, Any]):
                             archived = EXCLUDED.archived,
                             favorite = EXCLUDED.favorite,
                             media = EXCLUDED.media,
+                            markers = EXCLUDED.markers,
                             updated_at = NOW()
                         """,
                         (new_path, old_ov["title"], old_ov["year"], old_ov["poster"], old_ov["archived"], old_ov["favorite"],
-                         Jsonb(old_media) if old_media else None),
+                         Jsonb(old_media) if old_media else None, Jsonb(old_markers) if old_markers else None),
                     )
 
                 cur.execute("SELECT cache_key, meta FROM media_meta WHERE path = %s", (old_path,))
@@ -1849,8 +1887,7 @@ def exchange(payload: dict[str, Any]):
                 state = _read_state(set(domains))
         finally:
             transaction_connection.reset(context)
-    # Capabilities let newer clients tell this server from an older one (see SyncEngine.parseFeatures).
-    result = {"acknowledged": acknowledged, "state": state, "progressPolling": True, "features": ["override-media"]}
+    result = {"acknowledged": acknowledged, "state": state, "progressPolling": True, "features": SYNC_FEATURES}
     if conditional:
         result.update(partial=True, revisions=revisions)
     return result

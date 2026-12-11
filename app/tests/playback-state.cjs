@@ -193,3 +193,35 @@ test("a start chosen away from the saved point is not anchored", async (t) => {
   f.observers[0].progress(3, 3600, false, true);
   assert.equal(f.saves.at(-1).position, 3);
 });
+
+test("credits from chapters open the credits window, and closing it saves the movie as finished", async (t) => {
+  const f = fixture(t);
+  await f.player.launchPlayer("Film.mkv", "Film.mkv", "Film");
+  f.observers[0].loaded();
+  f.observers[0].chapters([{ title: "Story", time: 0 }, { title: "End Credits", time: 250 }]);
+  f.state(0, { positionSec: 200 });
+  const [playing] = f.player.getActivePlayback();
+  assert.deepEqual(playing.markers, { creditsStart: 250, creditsSource: "chapters" });
+  f.commands.length = 0;
+  f.state(0, { positionSec: 252 });
+  assert.deepEqual(f.commands.map((item) => item.command), [["script-message", "lumex-skip-prompt", "credits", "Skip Credits"]]);
+  assert.equal((await f.player.controlPlayback(playing.id, "skip-credits")).ok, true);
+  assert.equal(f.player.getActivePlayback()[0].compact, true);
+  assert.deepEqual(f.commands.at(-1).command, ["script-message", "lumex-compact", "on"]);
+  assert.equal((await f.player.controlPlayback(playing.id, "finish")).ok, true);
+  assert.deepEqual(f.commands.at(-1).command, ["quit"]);
+  // The stop's final save is recorded like a played-out file: watched, with no resume point.
+  f.observers[0].progress(255, 300, false, true);
+  assert.deepEqual(f.saves.at(-1), { position: 255, ended: true, final: true });
+});
+
+test("stopping before the credits keeps the resume point", async (t) => {
+  const f = fixture(t);
+  await f.player.launchPlayer("Film.mkv", "Film.mkv", "Film");
+  f.observers[0].loaded();
+  f.state(0, { positionSec: 100 });
+  const [playing] = f.player.getActivePlayback();
+  assert.equal((await f.player.controlPlayback(playing.id, "finish")).ok, true);
+  f.observers[0].progress(100, 300, false, true);
+  assert.deepEqual(f.saves.at(-1), { position: 100, ended: false, final: true });
+});

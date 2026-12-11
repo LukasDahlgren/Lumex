@@ -31,6 +31,18 @@ function loadIpcModule(mocks) {
   return instance.exports;
 }
 
+/** A dependency-free main module, used for real instead of a stub (validation must not be mocked away). */
+function loadPlainTsModule(relative) {
+  const filename = path.join(appRoot, relative);
+  const output = ts.transpileModule(fs.readFileSync(filename, "utf8"), {
+    fileName: filename, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  instance._compile(output, filename);
+  return instance.exports;
+}
+
 function createIpcFixture({ getMainWindow } = {}) {
   const handlers = new Map();
   const calls = [];
@@ -153,8 +165,10 @@ function createIpcFixture({ getMainWindow } = {}) {
     "./sidecar-subtitles": { findSidecarSubtitles: () => [] },
     "./hdr": { prepareHdrPlayback: async () => true },
     "./native-mac-player": { usesNativeMacPlayer: () => false },
+    "./skip-markers": loadPlainTsModule("src/main/skip-markers.ts"),
     "./player": {
       prestartWindowsPlayer: () => {},
+      refreshPlaybackMarkers: (p) => calls.push(["refreshPlaybackMarkers", p]),
       discardPrestartedPlayer: () => {},
       launchPlayer: async (url, relPath, title) => {
         calls.push(["launchPlayer", url, relPath, title]);
@@ -233,6 +247,8 @@ function createIpcFixture({ getMainWindow } = {}) {
       renameOverridePath: () => {},
       setMovieArchived: (p, archived) => { calls.push(["setMovieArchived", p, archived]); return { archived }; },
       setMovieFavorite: (p, favorite) => { calls.push(["setMovieFavorite", p, favorite]); return { favorite }; },
+      setMovieMarkers: (p, markers) => { calls.push(["setMovieMarkers", p, markers]); return { markers }; },
+      getOverride: () => ({ markers: { introEnd: 90, junk: true } }),
       updateOverride: (_p, fn) => fn({}),
       upsertLocalLibraryItem: () => null,
     },
@@ -333,7 +349,13 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
     assert.equal((await handlers.get("lumex:renameMovie")(trusted, { path: bad, displayTitle: "X" })).ok, false, `renameMovie should reject ${String(bad)}`);
     assert.equal((await handlers.get("lumex:setMovieWatched")(trusted, bad, true)).ok, false, `setMovieWatched should reject ${String(bad)}`);
     assert.equal((await handlers.get("lumex:setFolderMembership")(trusted, "f1", bad, true)).ok, false, `setFolderMembership should reject ${String(bad)}`);
+    assert.equal((await handlers.get("lumex:setMovieMarkers")(trusted, bad, { introEnd: 90 })).ok, false, `setMovieMarkers should reject ${String(bad)}`);
+    assert.equal(await handlers.get("lumex:getMovieMarkers")(trusted, bad), null, `getMovieMarkers should reject ${String(bad)}`);
   }
+  // Markers are sanitized both ways: junk is refused on save and dropped on read.
+  assert.equal((await handlers.get("lumex:setMovieMarkers")(trusted, "Sci-Fi/Film.mkv", { introEnd: "90" })).ok, false);
+  assert.equal((await handlers.get("lumex:setMovieMarkers")(trusted, "Sci-Fi/Film.mkv", null)).ok, true);
+  assert.deepEqual(await handlers.get("lumex:getMovieMarkers")(trusted, "Sci-Fi/Film.mkv"), { introEnd: 90 });
 
   // ensureStream allows undefined/null/empty, but rejects traversal, NUL, and non-string
   for (const bad of ["../escape.mkv", "a\0b.mkv", 42, {}, ["Film.mkv"]]) {

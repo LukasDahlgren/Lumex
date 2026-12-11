@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { isSharedPath, queueSync } from "./sync-events";
 import { sameMediaClassification, sanitizeMediaClassification, type MediaClassification } from "../shared/episodes";
+import { sanitizeSkipMarkers } from "./skip-markers";
 import { loadFolders, removeFolderMovie, removeFolderMovies, renameFolderMovie } from "./folders";
 import { loadWatchlistState } from "./watchlist-store";
 import {
@@ -16,6 +17,7 @@ import {
   MediaMeta,
   MovieOverride,
   PosterCacheEntry,
+  SkipMarkers,
   SpaceInfo,
 } from "../shared/types";
 import {
@@ -578,6 +580,7 @@ export function updateOverride(
     if (media) next.media = media; else delete next.media;
   }
   if (!sameMediaClassification(before.media, next?.media)) patch.media = next?.media ?? null;
+  if (JSON.stringify(before.markers ?? null) !== JSON.stringify(next?.markers ?? null)) patch.markers = next?.markers ?? null;
   if (Object.keys(patch).length > 1) queueSync("/api/overrides", patch);
 
   if (next && typeof next === "object" && Object.keys(next).length > 0) {
@@ -644,6 +647,8 @@ function sanitizeSharedOverrides(raw: unknown): Record<string, MovieOverride> {
     if (typeof item.favorite === "boolean") clean.favorite = item.favorite;
     const media = sanitizeMediaClassification(item.media);
     if (media) clean.media = media;
+    const markers = sanitizeSkipMarkers(item.markers);
+    if (markers) clean.markers = markers;
     if (Object.keys(clean).length > 0) out[key] = clean;
   }
   return out;
@@ -714,6 +719,8 @@ function mergeSharedMetaEntry(localMeta: MediaMeta | undefined, remoteMeta: Medi
 export interface SharedStateFeatures {
   /** The server stores and returns the override `media` classification. */
   overrideMedia?: boolean;
+  /** False for a sync server that does not store skip markers yet; this device then keeps its own markers. */
+  overrideMarkers?: boolean;
 }
 
 const overrideMediaSyncPath = () => path.join(path.dirname(getOverridesPath()), "override-media-sync.json");
@@ -758,8 +765,16 @@ export function applySharedState(state: Record<string, unknown>, features: Share
     ...remote, version: 1, remote: REMOTE,
     files: remote.files.map(normalizeLibraryItem).filter((item): item is LibraryRawItem => Boolean(item && isSharedPath(item.Path))),
   };
-  if (state.overrides) overrides = { ...Object.fromEntries(Object.entries(overrides).filter(([key]) => !isSharedPath(key))),
-    ...mergeOverrideMedia(sanitizeSharedOverrides(state.overrides), features) };
+  if (state.overrides) {
+    const mergedRemote = mergeOverrideMedia(sanitizeSharedOverrides(state.overrides), features);
+    if (features.overrideMarkers === false) {
+      for (const [key, local] of Object.entries(overrides)) {
+        if (!isSharedPath(key) || !local.markers) continue;
+        mergedRemote[key] = { ...mergedRemote[key], markers: local.markers };
+      }
+    }
+    overrides = { ...Object.fromEntries(Object.entries(overrides).filter(([key]) => !isSharedPath(key))), ...mergedRemote };
+  }
   if (state.meta) {
     const libraryKeys = new Set(libraryCache.files.map((item) => `${item.Path}|${item.Size}|${item.ModTime}`));
     const merged: Record<string, MediaMeta> = {};
@@ -793,6 +808,17 @@ export function setMediaClassification(relPath: string, media: MediaClassificati
     if (clean) ov.media = clean;
     else delete ov.media;
     return ov;
+  });
+}
+
+/** Saves (or with null clears) the viewer's intro/credits markers for a movie; they sync with its override. */
+export function setMovieMarkers(relPath: string, markers: SkipMarkers | null): MovieOverride | null {
+  const clean = sanitizeSkipMarkers(markers);
+  return updateOverride(relPath, (ov) => {
+    const next = { ...ov };
+    if (clean) next.markers = clean;
+    else delete next.markers;
+    return next;
   });
 }
 

@@ -24,6 +24,7 @@ import {
 import { focusPlayerWindow } from "./player-focus";
 import { tracePlayback } from "./playback-trace";
 import { playbackMemoryPlan } from "./playback-memory";
+import { sanitizeChapters, type ChapterEntry } from "./skip-markers";
 import type { OverlayStats, OverlayTrack } from "../shared/types";
 
 const MAX_RPC_BUFFER_BYTES = 256 * 1024;
@@ -91,7 +92,10 @@ function resolveDarwinMetalCacheDir(): string | undefined {
   );
 }
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "user-activity", "trace"]);
+const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "user-activity", "trace",
+  "skip", "mark", "compact-expand", "compact-close"]);
+const ALLOWED_SKIP_KINDS = new Set(["intro", "credits", "up-next"]);
+const ALLOWED_MARK_KINDS = new Set(["intro-end", "credits-start"]);
 const ALLOWED_END_REASONS = new Set(["eof", "stop", "quit", "error", "redirect", "unknown"]);
 
 export interface HelperStatus {
@@ -119,6 +123,8 @@ export interface HelperStatus {
   audioTrack?: string;
   subtitleTrack?: string;
   tracks?: OverlayTrack[];
+  /** mpv's chapter-list, parsed when the file opened (no extra reads). */
+  chapters?: ChapterEntry[];
 }
 
 export interface HelperWindowState {
@@ -141,6 +147,12 @@ export type ValidatedHelperMessage =
   | { kind: "event"; type: "start-file" | "file-loaded" | "end-file" | "quit-requested" | "toggle-stats" | "user-activity"; reason?: string; error?: string }
   /** A line for --trace-playback: the player's hold timings and dropped frames. */
   | { kind: "event"; type: "trace"; detail: string }
+  /** The viewer pressed Skip Intro / Skip Credits / Up Next (button or key). */
+  | { kind: "event"; type: "skip"; skip: "intro" | "credits" | "up-next" }
+  /** The viewer asked to set a marker at the current position. */
+  | { kind: "event"; type: "mark"; mark: "intro-end" | "credits-start" }
+  /** The credits window's Back to full screen / Close buttons. */
+  | { kind: "event"; type: "compact-expand" | "compact-close" }
   | { kind: "status"; status: HelperStatus }
   | { kind: "window-state"; state: HelperWindowState };
 
@@ -151,6 +163,11 @@ export interface NativeObserveCallbacks {
   volume?: (value: number) => void;
   ready?: () => void;
   loaded: () => void;
+  chapters?: (chapters: ChapterEntry[]) => void;
+  skip?: (kind: "intro" | "credits" | "up-next") => void;
+  mark?: (kind: "intro-end" | "credits-start") => void;
+  compactExpand?: () => void;
+  compactClose?: () => void;
   progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
   state?: (state: {
     positionSec: number;
@@ -265,6 +282,7 @@ function sanitizeStatus(raw: unknown): HelperStatus | null {
   if (subtitleTrack !== undefined) status.subtitleTrack = subtitleTrack;
   const tracks = sanitizeTracks(raw.tracks);
   if (tracks !== undefined) status.tracks = tracks;
+  if (Array.isArray(raw.chapters)) status.chapters = sanitizeChapters(raw.chapters).slice(0, 256);
   return status;
 }
 
@@ -360,6 +378,15 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
       if (typeof params.detail !== "string") return null;
       return { kind: "event", type: "trace", detail: params.detail.slice(0, MAX_STRING_BYTES) };
     }
+    if (type === "skip") {
+      if (typeof params.kind !== "string" || !ALLOWED_SKIP_KINDS.has(params.kind)) return null;
+      return { kind: "event", type: "skip", skip: params.kind as "intro" | "credits" | "up-next" };
+    }
+    if (type === "mark") {
+      if (typeof params.kind !== "string" || !ALLOWED_MARK_KINDS.has(params.kind)) return null;
+      return { kind: "event", type: "mark", mark: params.kind as "intro-end" | "credits-start" };
+    }
+    if (type === "compact-expand" || type === "compact-close") return { kind: "event", type };
     return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" | "toggle-stats" | "user-activity" };
   }
 
@@ -675,13 +702,21 @@ export class NativePlayerSession extends EventEmitter {
         tracePlayback(msg.detail);
         return;
       }
-      tracePlayback(`helper ${msg.type}${msg.reason ? ` (${msg.reason})` : ""}`);
+      tracePlayback(`helper ${msg.type}${"reason" in msg && msg.reason ? ` (${msg.reason})` : ""}`);
       if (msg.type === "quit-requested") {
         this.emit("quit-requested");
       } else if (msg.type === "toggle-stats") {
         this.emit("toggle-stats");
       } else if (msg.type === "user-activity") {
         this.emit("user-activity");
+      } else if (msg.type === "skip") {
+        try { this.observer?.skip?.(msg.skip); } catch { /* UI must not interrupt playback. */ }
+      } else if (msg.type === "mark") {
+        try { this.observer?.mark?.(msg.mark); } catch { /* UI must not interrupt playback. */ }
+      } else if (msg.type === "compact-expand") {
+        try { this.observer?.compactExpand?.(); } catch { /* UI must not interrupt playback. */ }
+      } else if (msg.type === "compact-close") {
+        try { this.observer?.compactClose?.(); } catch { /* UI must not interrupt playback. */ }
       } else if (msg.type === "start-file") {
         this.ended = false;
         this.loaded = false;
@@ -714,6 +749,9 @@ export class NativePlayerSession extends EventEmitter {
     if (msg.kind === "status") {
       const s = msg.status;
       if (s.tracks) this.tracks = s.tracks;
+      if (s.chapters) {
+        try { this.observer?.chapters?.(s.chapters); } catch { /* UI must not interrupt playback. */ }
+      }
       if (s.positionSec !== undefined) {
         this.position = s.positionSec;
         this.markObserverLoaded();
@@ -962,6 +1000,16 @@ export class NativePlayerSession extends EventEmitter {
   /** Adds a sidecar subtitle from the loopback stream without selecting it. */
   async addSubtitle(url: string, title: string, lang?: string, signal?: AbortSignal): Promise<void> {
     await this.callRpc("addSubtitle", { url, title, ...(lang ? { lang } : {}) }, 3000, signal);
+  }
+
+  /** Shows Skip Intro / Skip Credits / Up Next or a short notice; "none" hides it. */
+  async setSkipPrompt(kind: "intro" | "credits" | "up-next" | "notice" | "none", label = "", signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setSkipPrompt", { kind, label: label.slice(0, 80) }, 3000, signal);
+  }
+
+  /** Shrinks the player into a small floating corner window for the credits, or restores full screen. */
+  async setCompact(compact: boolean, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setCompact", { compact }, 3000, signal);
   }
 
   async setFullscreen(fullscreen: boolean, signal?: AbortSignal): Promise<void> {

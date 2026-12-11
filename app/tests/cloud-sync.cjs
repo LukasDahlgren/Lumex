@@ -261,6 +261,22 @@ test("store sync excludes local paths and emits field patches without cloud echo
   assert.equal(store.getOverride("@local/device/Local.mkv").archived, true);
   assert.equal(store.getOverride("@local/device/Local.mkv").favorite, true);
   assert.ok(!JSON.stringify(store.getSharedState()).includes("@local/"));
+
+  // Skip markers sync with the override and are cleared with null.
+  store.setMovieMarkers("Movie.mkv", { introEnd: 90, creditsStart: 5400, junk: 1 });
+  assert.deepEqual(sent.at(-1).payload, { path: "Movie.mkv", markers: { introEnd: 90, creditsStart: 5400 } });
+  assert.deepEqual(store.getOverride("Movie.mkv").markers, { introEnd: 90, creditsStart: 5400 });
+  // A server without marker support keeps this device's markers through a pull...
+  store.applySharedState(state({ "Movie.mkv": { year: "2026" } }), { overrideMarkers: false });
+  assert.deepEqual(store.getOverride("Movie.mkv").markers, { introEnd: 90, creditsStart: 5400 });
+  // ...while one that supports them is authoritative, and remote markers are sanitized.
+  store.applySharedState(state({ "Movie.mkv": { year: "2026", markers: { introEnd: 80, creditsStart: "x" } } }));
+  assert.deepEqual(store.getOverride("Movie.mkv").markers, { introEnd: 80 });
+  store.applySharedState(state({ "Movie.mkv": { year: "2026" } }));
+  assert.equal(store.getOverride("Movie.mkv").markers, undefined);
+  store.setMovieMarkers("Movie.mkv", { introEnd: 70 });
+  store.setMovieMarkers("Movie.mkv", null);
+  assert.deepEqual(sent.at(-1).payload, { path: "Movie.mkv", markers: null });
 });
 
 test("sync engine hands server capabilities to apply", async (t) => {

@@ -185,6 +185,9 @@ public:
         InfoBtn,
         FullscreenBtn,
         PictureBtn,
+        SkipBtn,
+        CompactExpandBtn,
+        CompactCloseBtn,
         PopupTrackBase = 100,
         PopupSubSizeSlider = 500,
         PopupSubBrightSlider = 501,
@@ -215,6 +218,10 @@ public:
         std::function<void(const char*, int)> onPicture;
         std::function<void()> onActivity;
         std::function<void()> onNeedFrame;
+        // Skip Intro / Skip Credits / Up Next, and the credits window's two buttons.
+        std::function<void()> onSkip;
+        std::function<void()> onCompactExpand;
+        std::function<void()> onCompactClose;
     };
 
     using InspectorEntry = glass::InfoEntry;
@@ -265,8 +272,36 @@ public:
         ScreenToClient(window, &pt);
         if (popup != PopupKind::None && PtInRect(&popupRect, pt)) return true;
         if (fade() <= 0.01f) return false;
-        return PtInRect(&barHitRect, pt) != FALSE || PtInRect(&transportRect, pt) != FALSE;
+        if (compact) return PtInRect(&compactPillRect, pt) != FALSE;
+        return PtInRect(&barHitRect, pt) != FALSE || PtInRect(&transportRect, pt) != FALSE ||
+            (!skipKind.empty() && PtInRect(&skipRect, pt) != FALSE);
     }
+
+    // Lumex decides what is offered; "none" (or empty) hides the pill. "notice" is a confirmation
+    // with no action. The pill is part of the HUD and shows and hides with it.
+    void setSkipPrompt(const std::string& kind, const std::wstring& label) {
+        skipKind = (kind == "none") ? std::string() : kind;
+        skipLabel = label;
+        if (hovered == ControlId::SkipBtn && skipKind.empty()) hovered = ControlId::None;
+        computeGeometry();
+        allDirty = true;
+        wake();
+    }
+    bool skipActionable() const { return !compact && !skipKind.empty() && skipKind != "notice"; }
+    const std::string& skipPromptKind() const { return skipKind; }
+
+    // The credits window: only Back to full screen and Close are shown.
+    void setCompact(bool on) {
+        if (compact == on) return;
+        compact = on;
+        if (on) closePopup();
+        hovered = ControlId::None;
+        pressed = ControlId::None;
+        computeGeometry();
+        allDirty = true;
+        wake();
+    }
+    bool isCompact() const { return compact; }
 
     void suspendForResize() {
         resizing = true;
@@ -585,16 +620,16 @@ public:
     }
 
 private:
-    static constexpr int kCount = 18;
+    static constexpr int kCount = 21;
     enum Idx { iBack, iPlay, iFwd, iMute, iVol, iSeek, iAudio, iSub, iInfo, iFull, iSubSize, iSubBright,
-        iPic, iPicSlider0, iPicSlider1, iPicSlider2, iPicSlider3, iPicReset };
+        iPic, iPicSlider0, iPicSlider1, iPicSlider2, iPicSlider3, iPicReset, iSkip, iCompactExpand, iCompactClose };
     static constexpr ControlId kIds[kCount] = {
         ControlId::Back10, ControlId::PlayPause, ControlId::Forward10, ControlId::Mute,
         ControlId::VolumeSlider, ControlId::SeekSlider, ControlId::AudioBtn, ControlId::SubBtn,
         ControlId::InfoBtn, ControlId::FullscreenBtn, ControlId::PopupSubSizeSlider,
         ControlId::PopupSubBrightSlider, ControlId::PictureBtn, ControlId::PopupPicSlider0,
         ControlId::PopupPicSlider1, ControlId::PopupPicSlider2, ControlId::PopupPicSlider3,
-        ControlId::PopupPicReset};
+        ControlId::PopupPicReset, ControlId::SkipBtn, ControlId::CompactExpandBtn, ControlId::CompactCloseBtn};
     static ControlId picSliderId(int index) {
         return static_cast<ControlId>(static_cast<int>(ControlId::PopupPicSlider0) + index);
     }
@@ -700,6 +735,10 @@ private:
     RECT barRect{}, barHitRect{}, titleRect{}, elapsedRect{}, seekSliderRect{}, remainingRect{}, seekRow{};
     RECT popupRect{}, popupListRect{}, subSizeSliderRect{}, subBrightSliderRect{};
     RECT picBtnRect{}, picSliderRect[kPictureCount]{}, picResetRect{};
+    RECT skipRect{}, compactExpandRect{}, compactCloseRect{}, compactPillRect{};
+    std::string skipKind;
+    std::wstring skipLabel;
+    bool compact = false;
 
     // --- units -----------------------------------------------------------------------------
     float dp(float v) const { return v * (dpi / 96.0f); }
@@ -779,6 +818,9 @@ private:
         case iSubBright: return subBrightSliderRect;
         case iPic: return picBtnRect;
         case iPicReset: return picResetRect;
+        case iSkip: return skipRect;
+        case iCompactExpand: return compactExpandRect;
+        case iCompactClose: return compactCloseRect;
         default: return picSliderRect[std::clamp(i - iPicSlider0, 0, kPictureCount - 1)];
         }
     }
@@ -798,7 +840,7 @@ private:
         switch (id) {
         case ControlId::Back10: case ControlId::PlayPause: case ControlId::Forward10: case ControlId::Mute:
         case ControlId::AudioBtn: case ControlId::SubBtn: case ControlId::InfoBtn: case ControlId::FullscreenBtn:
-        case ControlId::PictureBtn:
+        case ControlId::PictureBtn: case ControlId::CompactExpandBtn: case ControlId::CompactCloseBtn:
             return id;
         default: return ControlId::None;
         }
@@ -814,6 +856,8 @@ private:
         case ControlId::PictureBtn: return L"Picture";
         case ControlId::InfoBtn: return L"Playback info";
         case ControlId::FullscreenBtn: return fullscreen ? L"Exit full screen" : L"Full screen";
+        case ControlId::CompactExpandBtn: return L"Back to full screen";
+        case ControlId::CompactCloseBtn: return L"Close";
         default: return L"";
         }
     }
@@ -894,6 +938,31 @@ private:
         // In fullscreen the title sits just above the bar, left-aligned with it; windowed mode shows it in the caption.
         const int titleH = isp(30);
         titleRect = {barRect.left + isp(6), barRect.top - isp(8) - titleH, barRect.right - isp(6), barRect.top - isp(8)};
+
+        // The skip pill sits right-aligned above the title row. Its width follows the label
+        // (about 8 px per character of Segoe UI Semibold at this size).
+        skipRect = {};
+        if (!skipKind.empty()) {
+            const int skipW = std::min(barW, std::max(isp(132), static_cast<int>(skipLabel.size()) * isp(8) + isp(44)));
+            const int skipH = isp(40);
+            const int skipBottom = titleRect.top - isp(10);
+            skipRect = {barRect.right - skipW, skipBottom - skipH, barRect.right, skipBottom};
+        }
+        // The credits window: two round buttons in the bottom-right corner, clear of the caption bar.
+        {
+            const int b = ip(32);
+            const int m = ip(12);
+            compactCloseRect = {width - m - b, height - m - b, width - m, height - m};
+            compactExpandRect = {compactCloseRect.left - ip(6) - b, compactCloseRect.top, compactCloseRect.left - ip(6), compactCloseRect.bottom};
+            compactPillRect = {compactExpandRect.left - ip(5), compactExpandRect.top - ip(5), compactCloseRect.right + ip(5), compactCloseRect.bottom + ip(5)};
+        }
+        if (compact) {
+            // Nothing else is drawn or clickable, so clicks reach the picture (double-click: full screen).
+            barRect = {};
+            barHitRect = {};
+            transportRect = {};
+            skipRect = {};
+        }
 
         popupRect = {};
         popupListRect = {};
@@ -1338,9 +1407,70 @@ private:
         g.DrawString(text, -1, fonts.tip.get(), box, &fmt, &brush);
     }
 
+    // Credits window controls: a small glass pill with Back to full screen and Close.
+    void paintCompact(Gdiplus::Graphics& g) {
+        using namespace Gdiplus;
+        glass::GlassStyle style;
+        style.fill = 0.86f;
+        style.shadow = 0.8f;
+        const RectF pill = glass::toRectF(compactPillRect);
+        glass::paintGlass(g, pill, pill.Height * 0.5f, dpiScale(), style);
+        drawButtonPlate(g, compactExpandRect, iCompactExpand, true);
+        drawButtonPlate(g, compactCloseRect, iCompactClose, true);
+        Pen pen(ink(0.96f), dp(1.7f));
+        pen.SetStartCap(LineCapRound);
+        pen.SetEndCap(LineCapRound);
+        pen.SetLineJoin(LineJoinRound);
+        {
+            // Two arrows pointing out to opposite corners.
+            const float cx = (compactExpandRect.left + compactExpandRect.right) * 0.5f;
+            const float cy = (compactExpandRect.top + compactExpandRect.bottom) * 0.5f;
+            const float o = dp(6.0f), arm = dp(3.6f), in = dp(1.6f);
+            for (int s = -1; s <= 1; s += 2) {
+                const PointF head[3] = {PointF(cx + s * (o - arm), cy - s * o), PointF(cx + s * o, cy - s * o), PointF(cx + s * o, cy - s * (o - arm))};
+                g.DrawLines(&pen, head, 3);
+                g.DrawLine(&pen, PointF(cx + s * o, cy - s * o), PointF(cx + s * in, cy - s * in));
+            }
+        }
+        {
+            const float cx = (compactCloseRect.left + compactCloseRect.right) * 0.5f;
+            const float cy = (compactCloseRect.top + compactCloseRect.bottom) * 0.5f;
+            const float o = dp(5.0f);
+            g.DrawLine(&pen, PointF(cx - o, cy - o), PointF(cx + o, cy + o));
+            g.DrawLine(&pen, PointF(cx - o, cy + o), PointF(cx + o, cy - o));
+        }
+        if (tipAnim.v > 0.01f && (tipLabel == ControlId::CompactExpandBtn || tipLabel == ControlId::CompactCloseBtn)) {
+            const RECT r = ctlRect(idxOf(tipLabel));
+            drawBubble(g, tipText(tipLabel), (r.left + r.right) * 0.5f, static_cast<float>(compactPillRect.top) - dp(6.0f), tipAnim.v);
+        }
+    }
+
+    // Skip Intro / Skip Credits / Up Next (or a notice): a glass pill above the title row.
+    void paintSkip(Gdiplus::Graphics& g) {
+        using namespace Gdiplus;
+        if (skipKind.empty() || skipRect.right <= skipRect.left) return;
+        const RectF box = glass::toRectF(skipRect);
+        glass::GlassStyle style;
+        style.fill = 0.86f;
+        style.shadow = 0.8f;
+        style.lift = skipKind == "notice" ? 0.0f : 0.10f * ctl[iSkip].hover.v + 0.07f * ctl[iSkip].press.v;
+        glass::paintGlass(g, box, box.Height * 0.5f, dpiScale(), style);
+        StringFormat fmt;
+        fmt.SetFormatFlags(StringFormatFlagsNoWrap);
+        fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+        fmt.SetAlignment(StringAlignmentCenter);
+        fmt.SetLineAlignment(StringAlignmentCenter);
+        const SolidBrush brush(ink(1.0f));
+        g.DrawString(skipLabel.c_str(), -1, fonts.item.get(), box, &fmt, &brush);
+    }
+
     void paintContent(Gdiplus::Graphics& g) {
         using namespace Gdiplus;
         ensureFonts();
+        if (compact) {
+            paintCompact(g);
+            return;
+        }
 
         // No control surface: the controls sit straight on a deep bottom scrim whose
         // edge eases to zero so no line shows across the picture.
@@ -1451,6 +1581,7 @@ private:
         drawActiveDot(g, infoBtnRect, iInfo);
         drawButtonPlate(g, fsBtnRect, iFull, true);
         drawFullscreenIcon(g, fsBtnRect, ctl[iFull].press.v);
+        paintSkip(g);
 
         // Scrub-time bubble above the pointer while hovering or dragging the timeline.
         if (loaded && duration > 0 && ctl[iSeek].hover.v > 0.02f) {
@@ -1719,6 +1850,12 @@ private:
             return ControlId::None;
         }
         if (fade() <= 0.05f) return ControlId::None;
+        if (compact) {
+            if (PtInRect(&compactExpandRect, pt)) return ControlId::CompactExpandBtn;
+            if (PtInRect(&compactCloseRect, pt)) return ControlId::CompactCloseBtn;
+            return ControlId::None;
+        }
+        if (skipActionable() && PtInRect(&skipRect, pt)) return ControlId::SkipBtn;
         if (!loading && PtInRect(&playRect, pt)) return ControlId::PlayPause;
         if (!loading && PtInRect(&backRect, pt)) return ControlId::Back10;
         if (!loading && PtInRect(&forwardRect, pt)) return ControlId::Forward10;
@@ -1903,6 +2040,9 @@ private:
                 case ControlId::Forward10: if (hud->callbacks.onSeekRelative) hud->callbacks.onSeekRelative(10.0); break;
                 case ControlId::Mute: if (hud->callbacks.onMuteToggle) hud->callbacks.onMuteToggle(); break;
                 case ControlId::FullscreenBtn: if (hud->callbacks.onFullscreenToggle) hud->callbacks.onFullscreenToggle(); break;
+                case ControlId::SkipBtn: if (hud->callbacks.onSkip) hud->callbacks.onSkip(); break;
+                case ControlId::CompactExpandBtn: if (hud->callbacks.onCompactExpand) hud->callbacks.onCompactExpand(); break;
+                case ControlId::CompactCloseBtn: if (hud->callbacks.onCompactClose) hud->callbacks.onCompactClose(); break;
                 case ControlId::AudioBtn: hud->togglePopup(PopupKind::Audio); break;
                 case ControlId::SubBtn: hud->togglePopup(PopupKind::Subtitles); break;
                 case ControlId::PictureBtn: hud->togglePopup(PopupKind::Picture); break;

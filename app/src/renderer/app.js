@@ -1760,6 +1760,8 @@ function renderMovieFileDetails(movie, expanded, action) {
       ["Subtitle tracks", meta.subtitleTracks],
       ["TV compatibility", isMovieCleaned(movie) ? (movie.meta.sanitized.mode === "reencode" ? "Deep Cleaned" : "Cleaned") : ""],
     ]],
+    ["Skip markers", transfer || !window.LumexSkipMarkers ? []
+      : window.LumexSkipMarkers.summaryRows(movie, activePlayback.slice().reverse().find((entry) => entry.path === movie.path))],
     ["File", [
       ...(transfer ? [
         ["Source", { text: transfer.job.localPath || transfer.job.url || movie.name, mono: true }],
@@ -1796,7 +1798,7 @@ function renderMovieFileDetails(movie, expanded, action) {
     </h2>
     <div id="moviePageFileSpecs" class="movie-page-file-body"${expanded ? "" : " hidden"}>
       <div class="movie-spec-grid">${specs}</div>
-      ${transfer ? "" : `<div class="movie-page-file-footer">${action("edit", "Edit movie", ICONS.edit)}</div>`}
+      ${transfer ? "" : `<div class="movie-page-file-footer">${action("edit", "Edit movie", ICONS.edit)}${movie.isVideo && window.LumexSkipMarkers ? action("skip-markers", "Skip markers", ICONS.clock) : ""}</div>`}
     </div>
   </section>`;
 }
@@ -2522,6 +2524,7 @@ function runMovieAction(action, movie, btn = null) {
   else if (action === "download") downloadMovie(movie);
   else if (action === "edit") openEditModal(movie, Boolean(btn?.closest(".movie-page-file-details")));
   else if (action === "classify") LumexShows.openClassifyDialog([movie]);
+  else if (action === "skip-markers") void skipMarkersEditor()?.open(movie);
   else if (action === "watched") toggleMovieWatched(movie, btn);
   else if (action === "favorite") toggleMovieFavorite(movie);
   else if (action === "watchlist") void window.LumexDiscoverWatchlist?.toggleWatchlistForLibraryMovie(movie);
@@ -5442,8 +5445,14 @@ async function refreshPlayback() {
     activePlayback = await lumex.getActivePlayback();
     LumexShows.onPlaybackSessions(activePlayback);
     renderMiniPlayer();
+    upNextPanel()?.sync(activePlayback);
     const liveKey = [...new Set(activePlayback.map((session) => session.path))].sort().join("|");
     const liveChanged = liveKey !== livePlaybackKey;
+    // Markers set in the player ([ and ]) are saved by Lumex; pick them up once the movie closes.
+    if (liveChanged) {
+      const live = new Set(activePlayback.map((session) => session.path));
+      for (const path of livePlaybackKey.split("|").filter((path) => path && !live.has(path))) void refreshMovieMarkers(path);
+    }
     livePlaybackKey = liveKey;
     // A player opening or closing moves its movie to or from the front of Continue Watching.
     if (liveChanged && $("movieList").querySelector('[data-home-row="continue"]')) renderMovies();
@@ -5466,6 +5475,56 @@ async function sendPlaybackControl(action, positionSec) {
     if (!result?.ok) throw new Error(result?.error || "Player control failed");
   } catch (err) { showToast(err.message || "Player control failed", "err"); }
   finally { playbackControlInFlight = false; await refreshPlayback(); }
+}
+
+/** The Up Next panel shown while the player plays the credits in its corner window (up-next.js). */
+function upNextPanel() {
+  if (upNextPanel.instance !== undefined) return upNextPanel.instance;
+  upNextPanel.instance = window.LumexUpNext?.createPanel({
+    getMovies: () => allMovies,
+    getFolders: () => movieFolders,
+    play: (movie) => playMovie(movie),
+    control: (id, action) => lumex.controlPlayback(id, action),
+    posterUrl: (movie) => safeImageUrl(movie?.poster || ""),
+    escapeHtml,
+    formatTime: playbackTime,
+    icons: { film: ICONS.film },
+  }) || null;
+  return upNextPanel.instance;
+}
+lumex.onCreditsWindow?.((playback) => {
+  upNextPanel()?.handleCreditsWindow(playback);
+  void refreshPlayback();
+});
+
+async function refreshMovieMarkers(path) {
+  const movie = allMovies.find((entry) => entry.path === path);
+  if (!movie || !lumex.getMovieMarkers) return;
+  try {
+    const markers = await lumex.getMovieMarkers(path);
+    const next = { ...(movie.override || {}) };
+    if (markers) next.markers = markers; else delete next.markers;
+    movie.override = Object.keys(next).length ? next : null;
+    if (moviePage?.path === path) renderMoviePage();
+  } catch { /* The next library load brings them. */ }
+}
+
+/** The movie page's skip marker editor (skip-markers-ui.js). */
+function skipMarkersEditor() {
+  if (skipMarkersEditor.instance !== undefined) return skipMarkersEditor.instance;
+  skipMarkersEditor.instance = window.LumexSkipMarkers?.createEditor({
+    getMarkers: (path) => lumex.getMovieMarkers(path),
+    setMarkers: (path, markers) => lumex.setMovieMarkers(path, markers),
+    control: (id, action) => lumex.controlPlayback(id, action),
+    getActivePlayback: () => lumex.getActivePlayback(),
+    escapeHtml,
+    onSaved: (movie, override) => {
+      movie.override = override;
+      if (moviePage?.path === movie.path) renderMoviePage();
+      showToast("Skip markers saved");
+    },
+  }) || null;
+  return skipMarkersEditor.instance;
 }
 
 $("miniPlayerOpen").addEventListener("click", () => sendPlaybackControl("focus"));

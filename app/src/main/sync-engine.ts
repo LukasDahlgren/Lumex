@@ -37,11 +37,15 @@ function validState(state: unknown, required: readonly string[]): state is Recor
 /** Optional server capabilities. Unknown names are ignored, so either side can be older. */
 export interface SyncFeatures {
   overrideMedia?: boolean;
+  overrideMarkers?: boolean;
 }
 
 function parseFeatures(raw: unknown): SyncFeatures {
-  const names = Array.isArray(raw) ? raw.filter((name): name is string => typeof name === "string") : [];
-  return names.includes("override-media") ? { overrideMedia: true } : {};
+  const names = Array.isArray(raw) ? raw.filter((name): name is string => typeof name === "string").slice(0, 32) : [];
+  const features: SyncFeatures = {};
+  if (names.includes("override-media")) features.overrideMedia = true;
+  if (names.includes("override-markers")) features.overrideMarkers = true;
+  return features;
 }
 
 export function writeAtomic(filename: string, value: unknown): void {
