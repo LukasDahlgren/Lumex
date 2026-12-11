@@ -197,6 +197,14 @@ test("testRemote turns rclone failures into actionable errors", async (t) => {
     if (command) assert.match(result.commands.join("\n"), command, stderr);
   }
 
+  // Real rclone (checked with v1.76) exits 0 when the crypt key is wrong and only prints NOTICEs.
+  const wrongKey = fixture(t, { responses: { listremotes: LIST_WITH_CRYPT, lsf: { code: 0, stdout: "", stderr:
+    "2026/12/11 13:42:35 NOTICE: 8s2ep8tbs1tuk020hatrotd9pk: Skipping undecryptable file name: bad PKCS#7 padding - too long\n" } } });
+  const wrongKeyResult = await wizard.testRemote(wrongKey.deps);
+  assert.equal(wrongKeyResult.ok, false);
+  assert.equal(wrongKeyResult.kind, "decrypt");
+  assert.match(wrongKeyResult.detail, /undecryptable/);
+
   const slow = fixture(t, { responses: { listremotes: LIST_WITH_CRYPT, lsf: { code: null, timedOut: true } } });
   assert.equal((await wizard.testRemote(slow.deps)).kind, "timeout");
 });

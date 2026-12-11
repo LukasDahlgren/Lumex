@@ -140,7 +140,7 @@ import {
   syncLibraryFromDrive,
 } from "./rclone";
 import { findSidecarSubtitles } from "./sidecar-subtitles";
-import { checkRemote, detectRclone, getSetupState, markSetupDone, testRemote } from "./setup-wizard";
+import { checkRemote, detectRclone, getSetupState, markSetupDone, readSetupState, testRemote } from "./setup-wizard";
 import {
   getCachedSpace,
   getLibrarySnapshot,
@@ -1313,6 +1313,8 @@ export function registerIpcHandlers(
   );
 
   handleTrusted("lumex:getSetupState", () => {
+    // Once setup was seen, skip the library scan below (it stats every local file).
+    if (readSetupState()) return getSetupState({ driveFiles: 0, localFiles: 0, syncedAt: null });
     const snapshot = getLibrarySnapshot();
     return getSetupState({
       driveFiles: snapshot.files.length,

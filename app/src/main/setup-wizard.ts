@@ -215,7 +215,7 @@ export function classifyRcloneError(text: string): SetupRemoteTestKind {
   // Google reports rate limits as 403s, so check them before permission errors.
   if (/rate ?limit|quota|429|too many requests|userratelimitexceeded/.test(t)) return "rate-limit";
   if (/permission denied|403|forbidden|access denied|accessdenied|signaturedoesnotmatch|invalidaccesskeyid/.test(t)) return "permission";
-  if (/failed to decrypt|bad password|not an encrypted file|decryption failed|cipher/.test(t)) return "decrypt";
+  if (/undecryptable|failed to decrypt|bad password|not an encrypted file|decryption failed|cipher/.test(t)) return "decrypt";
   if (/no such host|dial tcp|connection refused|network is unreachable|i\/o timeout|tls handshake|context deadline exceeded|connection reset|timeout/.test(t)) return "network";
   return "unknown";
 }
@@ -251,8 +251,8 @@ export function friendlyError(kind: SetupRemoteTestKind, remoteName: string): { 
       return { message: "Your cloud provider is rate limiting requests or a quota was reached.", hint: "Wait a few minutes and test again.", commands: [] };
     case "decrypt":
       return {
-        message: "rclone reached the storage but couldn't decrypt it.",
-        hint: "The crypt password or salt probably differs from the one used to upload. Copy rclone.conf from the computer that created the library.",
+        message: "rclone reached the storage but couldn't decrypt what's there.",
+        hint: "The crypt password or salt differs from the one used to upload, or the crypt remote points at a folder with other data. Copy rclone.conf from the computer that created the library, and don't upload until this passes.",
         commands: ["rclone config file"],
       };
     case "network":
@@ -305,6 +305,9 @@ export async function testRemote(overrides?: Partial<SetupDeps>): Promise<SetupR
     // The crypt remote itself exists (checked above), so a missing section is the remote it wraps.
     return fail(kind === "remote-missing" ? "base-missing" : kind, excerpt(text));
   }
+  // A wrong crypt password still exits 0: rclone skips names it can't decrypt with a NOTICE.
+  // Treat that as a key mismatch so nobody uploads into the same folder with different keys.
+  if (/skipping undecryptable/i.test(res.stderr || "")) return fail("decrypt", excerpt(res.stderr));
   const entries = (res.stdout || "").split(/\r?\n/).filter((line) => line.trim()).length;
   return { ok: true, kind: "ok", message: `Connected to ${remote}`, hint: "", commands: [], detail: "", entries, elapsedMs: Date.now() - started };
 }
