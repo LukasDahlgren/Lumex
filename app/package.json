@@ -17,7 +17,7 @@
     "build": "tsc -p tsconfig.json && node scripts/copy-renderer.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "fixture:video": "node scripts/generate-dev-video.mjs",
-    "test:local": "npm run build:ts && node --test tests/local-library.cjs",
+    "test:local": "npm run build:ts && node --test tests/local-library.cjs tests/episodes.cjs",
     "test:sync": "node tests/run-sync.mjs",
     "test:updater": "node tests/run-updater.mjs",
     "test:folders-ui": "node tests/run-folders-ui.mjs",
@@ -41,7 +41,7 @@
     "build:mac-sandbox": "node scripts/build-mac-player.mjs --launcher-only",
     "build:mac-ffmpeg": "bash scripts/build-mac-ffmpeg.sh",
     "build:mac-libmpv": "bash scripts/build-mac-libmpv.sh",
-    "test:headless:built": "node --test tests/local-library.cjs tests/direct-stream.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/drive-throughput.cjs tests/matroska-index.cjs tests/updater.cjs tests/movie-description.cjs tests/imdb-ratings.cjs",
+    "test:headless:built": "node --test tests/local-library.cjs tests/episodes.cjs tests/direct-stream.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/drive-throughput.cjs tests/matroska-index.cjs tests/updater.cjs tests/movie-description.cjs tests/imdb-ratings.cjs",
     "test:safety:built": "node --test tests/clean-swap.cjs tests/deep-clean-queue.cjs tests/media-safety.cjs tests/url-pipe.cjs tests/remux-stream.cjs tests/gpu-encode.cjs tests/process-isolation.cjs tests/rclone-rc-auth.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs"
   },
   "dependencies": {
