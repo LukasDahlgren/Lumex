@@ -67,7 +67,8 @@ export class PlaybackSkipController {
   private chapters: ChapterEntry[] = [];
   private duration: number | null = null;
   private position: number | null = null;
-  private shownKind: NativePromptKind | null = null;
+  // "unset" until the first prompt goes out, so a reused player drops the previous movie's pill.
+  private shownKind: NativePromptKind | null | "unset" = "unset";
   private noticeUntil = 0;
   private noticeTimer: NodeJS.Timeout | null = null;
   private autoCompactTimer: NodeJS.Timeout | null = null;
@@ -178,7 +179,7 @@ export class PlaybackSkipController {
     this.noticeTimer = setTimeout(() => {
       this.noticeTimer = null;
       this.noticeUntil = 0;
-      this.shownKind = null;
+      this.shownKind = "unset";
       this.refreshPrompt();
     }, ms);
     this.noticeTimer.unref?.();

@@ -120,6 +120,7 @@ const api: LumexBridge = {
     ipcRenderer.invoke("lumex:archiveMovie", relPath, archived),
   setMovieFavorite: (relPath: string, favorite: boolean) =>
     ipcRenderer.invoke("lumex:setMovieFavorite", relPath, favorite),
+  getMovieMarkers: (relPath: string) => ipcRenderer.invoke("lumex:getMovieMarkers", relPath),
   setMovieMarkers: (relPath: string, markers: unknown) =>
     ipcRenderer.invoke("lumex:setMovieMarkers", relPath, markers),
   deleteMovie: (relPath: string, permanent?: boolean) =>

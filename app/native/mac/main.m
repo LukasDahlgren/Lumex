@@ -749,7 +749,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 @property NSString *skipLabel;
 @property NSTimeInterval skipShownAt;
 // The credits window: the regular controls give way to Back to full screen and Close.
-@property BOOL compact;
+@property (nonatomic) BOOL compact;
 @property CinemaMaterialPanel *compactPanel;
 @property NSButton *expandButton;
 @property NSButton *closeButton;
@@ -1266,8 +1266,8 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 - (void)compactExpand:(id)sender { [self.player sendNotification:@"event" params:@{ @"type": @"compact-expand" }]; }
 - (void)compactClose:(id)sender { [self.player sendNotification:@"event" params:@{ @"type": @"compact-close" }]; }
 - (void)setCompact:(BOOL)compact {
-    if (compact == self.compact) return;
-    self.compact = compact;
+    if (compact == _compact) return;
+    _compact = compact;
     if (compact) { [self.popover close]; self.inspector.hidden = YES; }
     [self wake];
     [self updateSkipVisibility:NSProcessInfo.processInfo.systemUptime];

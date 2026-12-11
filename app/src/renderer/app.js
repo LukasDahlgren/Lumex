@@ -5324,6 +5324,11 @@ async function refreshPlayback() {
     upNextPanel()?.sync(activePlayback);
     const liveKey = [...new Set(activePlayback.map((session) => session.path))].sort().join("|");
     const liveChanged = liveKey !== livePlaybackKey;
+    // Markers set in the player ([ and ]) are saved by Lumex; pick them up once the movie closes.
+    if (liveChanged) {
+      const live = new Set(activePlayback.map((session) => session.path));
+      for (const path of livePlaybackKey.split("|").filter((path) => path && !live.has(path))) void refreshMovieMarkers(path);
+    }
     livePlaybackKey = liveKey;
     // A player opening or closing moves its movie to or from the front of Continue Watching.
     if (liveChanged && $("movieList").querySelector('[data-home-row="continue"]')) renderMovies();
@@ -5368,10 +5373,23 @@ lumex.onCreditsWindow?.((playback) => {
   void refreshPlayback();
 });
 
+async function refreshMovieMarkers(path) {
+  const movie = allMovies.find((entry) => entry.path === path);
+  if (!movie || !lumex.getMovieMarkers) return;
+  try {
+    const markers = await lumex.getMovieMarkers(path);
+    const next = { ...(movie.override || {}) };
+    if (markers) next.markers = markers; else delete next.markers;
+    movie.override = Object.keys(next).length ? next : null;
+    if (moviePage?.path === path) renderMoviePage();
+  } catch { /* The next library load brings them. */ }
+}
+
 /** The movie page's skip marker editor (skip-markers-ui.js). */
 function skipMarkersEditor() {
   if (skipMarkersEditor.instance !== undefined) return skipMarkersEditor.instance;
   skipMarkersEditor.instance = window.LumexSkipMarkers?.createEditor({
+    getMarkers: (path) => lumex.getMovieMarkers(path),
     setMarkers: (path, markers) => lumex.setMovieMarkers(path, markers),
     control: (id, action) => lumex.controlPlayback(id, action),
     getActivePlayback: () => lumex.getActivePlayback(),

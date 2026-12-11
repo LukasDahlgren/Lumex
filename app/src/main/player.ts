@@ -7,7 +7,7 @@ import type { ChildProcess } from "child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { getProgress, recordPlayback, savePlaybackProgress, setMovieWatched } from "./cloud-sync";
+import { getProgress, recordPlayback, savePlaybackProgress } from "./cloud-sync";
 import { getOverride, setMovieMarkers } from "./store";
 import { PlaybackSkipController, type SkipPlayerAdapter } from "./playback-skip";
 import {
@@ -76,6 +76,8 @@ interface Player {
   dolbyVisionDropped?: boolean;
   /** Skip Intro / Skip Credits and the credits window for the current movie. */
   skip?: PlaybackSkipController;
+  /** The viewer closed the credits window: the final save records the movie as finished. */
+  finishing?: boolean;
 }
 
 const activePlayers = new Set<Player>();
@@ -464,13 +466,11 @@ function markPlayback(player: Player, kind: "intro-end" | "credits-start"): bool
 
 /**
  * Closing the credits window ends the movie. Reaching the credits counts as having watched it, on
- * top of the usual rule (the end, or the last few minutes), because credits can be longer than that.
+ * top of the usual rule (the end, or the last few minutes), because credits can be longer than that:
+ * the final progress save is recorded like a played-out file (watched, no resume point).
  */
 async function finishPlayback(player: Player): Promise<void> {
-  const target = player.playback?.path;
-  if (target && (player.skip?.reachedCredits || player.skip?.compact)) {
-    try { setMovieWatched(target, true); } catch { /* Stopping matters more than the flag. */ }
-  }
+  if (player.skip?.reachedCredits || player.skip?.compact) player.finishing = true;
   if (player.proc instanceof NativePlayerSession) await player.proc.quit(player.abort.signal);
   else await sendPlayerCommand(player, ["quit"]);
 }
@@ -488,6 +488,7 @@ function trackPlayback(
 ): Promise<void> {
   player.stopObserving?.();
   player.ended = false;
+  player.finishing = false;
   player.startSec = start;
   if (player.windows) {
     player.windows.broker.onSourceRejected = (message) => {
@@ -704,6 +705,8 @@ function trackPlayback(
     durationSec: null,
     controllable: false,
   };
+  // A reused player may still be the previous movie's credits window.
+  if (player.skip?.compact) skipAdapter(player).setCompact(false);
   player.skip?.dispose();
   const skip = new PlaybackSkipController(skipAdapter(player), {
     onCompactChange: (compact) => {
@@ -774,7 +777,9 @@ function trackPlayback(
         if (relPath) session = recordPlayback(relPath, title || relPath, resumeAnchor.startPosition);
       },
       progress: (position: number, duration: number | null, ended: boolean, final: boolean) => {
-        if (relPath && session) savePlaybackProgress(relPath, session, resumeAnchor.persist(position, ended), duration, ended, final);
+        // Closing the credits window counts as reaching the end (see finishPlayback).
+        const done = ended || player.finishing === true;
+        if (relPath && session) savePlaybackProgress(relPath, session, resumeAnchor.persist(position, done), duration, done, final);
       },
       state: (state: { positionSec: number; durationSec: number | null; paused: boolean; starting?: boolean; connected: boolean; loaded: boolean; ended: boolean }) => {
         if (!player.playback) return;

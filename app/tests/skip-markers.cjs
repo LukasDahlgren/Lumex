@@ -109,8 +109,9 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 test("the controller offers Skip Intro and seeks to the intro end", () => {
   const f = controllerFixture();
   f.controller.setChapters([{ title: "Intro", time: 0 }, { title: "Story", time: 90 }], 3000);
+  // The first update clears any pill a reused player still shows; nothing is offered during the hold.
   f.at(5, { starting: true });
-  assert.deepEqual(f.calls, [], "nothing is offered during the startup hold");
+  assert.deepEqual(f.calls, [["prompt", null]]);
   f.at(5);
   assert.deepEqual(f.calls.at(-1), ["prompt", { kind: "intro", label: "Skip Intro" }]);
   assert.equal(f.controller.requestSkip("credits"), false);

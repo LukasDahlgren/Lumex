@@ -119,7 +119,7 @@ import {
 } from "./playback-prefetch";
 import { getDriveThroughputEstimate } from "./drive-throughput";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, resetMovieProgress, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
-import type { PlaybackAction, Preferences } from "../shared/types";
+import type { PlaybackAction, Preferences, SkipMarkers } from "../shared/types";
 import { createFolder, deleteFolder, getFolders, renameFolder, restoreFolder, setFolderMembership } from "./folders";
 import {
   deleteRemoteFolder,
@@ -160,6 +160,7 @@ import {
   setMovieArchived,
   setMovieFavorite,
   setMovieMarkers,
+  getOverride,
   updateOverride,
   upsertLocalLibraryItem,
 } from "./store";
@@ -974,6 +975,11 @@ export function registerIpcHandlers(
       }
     },
   );
+
+  handleTrusted("lumex:getMovieMarkers", (_event, relPath: string): SkipMarkers | null => {
+    const cleanPath = sanitizeRelPath(relPath);
+    return cleanPath ? sanitizeSkipMarkers(getOverride(cleanPath)?.markers) : null;
+  });
 
   handleTrusted(
     "lumex:setMovieMarkers",

@@ -706,6 +706,8 @@ export interface LumexBridge {
   removeFromCache: (relPath: string) => Promise<CacheRemoveResponse>;
   archiveMovie: (relPath: string, archived: boolean) => Promise<ArchiveResponse>;
   setMovieFavorite: (relPath: string, favorite: boolean) => Promise<FavoriteResponse>;
+  /** The viewer's saved intro/credits markers for a movie, as stored now (also those set from the player). */
+  getMovieMarkers: (relPath: string) => Promise<SkipMarkers | null>;
   /** Saves the viewer's intro/credits markers for a movie (null clears them); they sync with its override. */
   setMovieMarkers: (relPath: string, markers: SkipMarkers | null) => Promise<{ ok: boolean; path?: string; override?: MovieOverride | null; error?: string }>;
   deleteMovie: (relPath: string, permanent?: boolean) => Promise<DeleteResponse>;

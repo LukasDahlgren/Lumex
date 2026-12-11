@@ -54,8 +54,8 @@
   }
 
   /**
-   * The editor dialog. `deps`: setMarkers(path, markers|null), control(id, action),
-   * getActivePlayback(), escapeHtml(text), onSaved(movie, override), toast(message, tone).
+   * The editor dialog. `deps`: getMarkers(path), setMarkers(path, markers|null), control(id, action),
+   * getActivePlayback(), escapeHtml(text), onSaved(movie, override).
    */
   function createEditor(deps) {
     let dialog = null;
@@ -143,6 +143,12 @@
     async function open(movie) {
       ensureDialog();
       target = movie;
+      // Markers set with [ and ] in the player are saved by Lumex without reaching this copy.
+      try {
+        const stored = await deps.getMarkers(movie.path);
+        movie.override = { ...(movie.override || {}), markers: stored || undefined };
+        if (!stored) delete movie.override.markers;
+      } catch { /* Fall back to the library's copy. */ }
       const playback = await livePlayback(movie.path);
       const { introEnd, creditsStart } = describe(movie, playback);
       // Only the viewer's own markers are prefilled; detected ones are shown in the hint.
