@@ -2925,6 +2925,11 @@ function renderMovies(opts = {}) {
       if (favoriteMovies.length > 0) {
         sections.push(renderHomeRow("favorites", "Favorites", favoriteMovies, rendered));
       }
+      // Generated shelves (home-shelves.js): memoized, and never repeating Continue Watching.
+      // Their row ids are prefixed so none can match "continue", whose cards resume on click.
+      for (const shelf of window.LumexHomeShelves?.compute(activeAll, continueMovies) || []) {
+        sections.push(renderHomeRow(`shelf-${shelf.id}`, shelf.title, shelf.items, rendered));
+      }
 
       const allCardsHtml = allFiltered.length > 0
         ? allFiltered.map((m) => {
@@ -8262,6 +8267,7 @@ if (settingsDialog) {
         if (indexSearchUrl) localStorage.setItem(indexSearchUrlKey, indexSearchUrl);
         else localStorage.removeItem(indexSearchUrlKey);
       } catch { /* Storage can be unavailable; the search still works without an index. */ }
+      if (window.LumexHomeShelves?.commitEdit()) renderMovies();
       settingsDialog.close();
       showToast("Settings saved", "ok");
     } catch (err) {

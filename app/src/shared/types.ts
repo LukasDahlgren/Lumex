@@ -196,6 +196,18 @@ export interface LibraryCardArt {
   logo: string;
 }
 
+/**
+ * Cached, offline-only facts used by the Home shelves. Built from the description cache and the
+ * saved IMDb ratings, never from a network lookup, so a title nobody has opened yet has none.
+ */
+export interface LibraryFacets {
+  genres: string[];
+  directors: string[];
+  /** TMDB runtime in minutes; 0 when unknown. meta.duration (seconds) is preferred when probed. */
+  runtimeMin: number;
+  imdbRating?: number;
+}
+
 export interface LibraryFilePayload {
   progress?: MovieProgress | null;
   path: string;
@@ -216,6 +228,7 @@ export interface LibraryFilePayload {
   searchText?: string;
   /** Cached TMDB card art, when the description cache already holds a complete entry. */
   cardArt?: LibraryCardArt;
+  facets?: LibraryFacets;
   source?: LibrarySource;
   localPath?: string;
   missingOnDisk?: boolean;
