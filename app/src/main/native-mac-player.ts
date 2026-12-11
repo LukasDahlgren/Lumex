@@ -477,6 +477,7 @@ export class NativePlayerSession extends EventEmitter {
   // Tracked playback state for observers.
   private connected = false;
   private loaded = false;
+  private awaitingStartFile = false;
   private ended = false;
   private finished = false;
   private paused = false;
@@ -718,6 +719,7 @@ export class NativePlayerSession extends EventEmitter {
       } else if (msg.type === "compact-close") {
         try { this.observer?.compactClose?.(); } catch { /* UI must not interrupt playback. */ }
       } else if (msg.type === "start-file") {
+        this.awaitingStartFile = false;
         this.ended = false;
         this.loaded = false;
         this.finished = false;
@@ -725,9 +727,11 @@ export class NativePlayerSession extends EventEmitter {
         this.duration = null;
         this.notifyObserverState();
       } else if (msg.type === "file-loaded") {
+        if (this.awaitingStartFile) return;
         this.markObserverLoaded();
         this.notifyObserverState();
       } else if (msg.type === "end-file") {
+        if (this.awaitingStartFile) return;
         this.ended = true;
         this.saveObserverProgress(true, msg.reason === "eof", true);
         this.notifyObserverState();
@@ -747,6 +751,7 @@ export class NativePlayerSession extends EventEmitter {
     }
 
     if (msg.kind === "status") {
+      if (this.awaitingStartFile) return;
       const s = msg.status;
       if (s.tracks) this.tracks = s.tracks;
       if (s.chapters) {
@@ -813,6 +818,9 @@ export class NativePlayerSession extends EventEmitter {
 
   observe(callbacks: NativeObserveCallbacks): () => void {
     this.observer = callbacks;
+    // On a reused/prewarmed helper, ignore stale status and end-file events from the
+    // previous movie until the new movie's start-file arrives.
+    this.awaitingStartFile = this.ready;
     this.loaded = false;
     this.ended = false;
     this.finished = false;
