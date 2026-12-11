@@ -85,6 +85,8 @@ const api: LumexBridge = {
   getTmdbImdbId: (tmdbId: number) => ipcRenderer.invoke("lumex:getTmdbImdbId", tmdbId),
   getMovieDescription: (title, year, poster, browseOnly) =>
     ipcRenderer.invoke("lumex:getMovieDescription", title, year, poster, browseOnly === true),
+  getShowDescription: (show, year) => ipcRenderer.invoke("lumex:getShowDescription", show, year),
+  setMediaClassification: (entries) => ipcRenderer.invoke("lumex:setMediaClassification", entries),
   getImdbRating: (titleId, browseOnly) => ipcRenderer.invoke("lumex:getImdbRating", titleId, browseOnly === true),
   getSpace: (refresh?: boolean) => ipcRenderer.invoke("lumex:getSpace", Boolean(refresh)),
   getJobs: () => ipcRenderer.invoke("lumex:getJobs"),

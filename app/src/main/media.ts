@@ -29,6 +29,7 @@ import {
   PosterSearchResult,
   TmdbMovieResult,
 } from "../shared/types";
+import { formatEpisodeCode, makeShowKey, resolveEpisode, type EpisodeInfo } from "../shared/episodes";
 import { TMDB_API_KEY, encodeRemotePath, getResolvedBins, isDevPlayback } from "./config";
 import { lookupCloudDescription, lookupCloudMeta, saveCloudDescription } from "./cloud-sync";
 import {
@@ -46,6 +47,7 @@ import {
 } from "./rclone";
 import { traceDrive } from "./drive-trace";
 import {
+  getLocalLibraryEntry,
   getOverride,
   getPosterEntry,
   isVideoItem,
@@ -146,7 +148,30 @@ export interface ResolvedDisplay {
   poster: string;
 }
 
+/**
+ * The file's episode identity: the manual classification when set, else detection.
+ * Local files are detected from their real path so their folders count; separators may be / or \\.
+ */
+export function episodeForPath(relPath: string, localPath?: string): EpisodeInfo | null {
+  const clean = (relPath || "").replace(/^\/+/, "");
+  const source = localPath || (clean.startsWith("@local/") ? getLocalLibraryEntry(clean)?.localPath : "") || clean;
+  return resolveEpisode(source, getOverride(clean)?.media);
+}
+
+/** "Show – S01E02 – Episode Title", used for player windows, history and TV sharing. */
+export function episodeDisplayTitle(info: EpisodeInfo): string {
+  return [info.show, formatEpisodeCode(info), info.episodeTitle].filter(Boolean).join(" – ");
+}
+
 export function resolveDisplay(relPath: string, name: string): ResolvedDisplay {
+  const episode = episodeForPath(relPath);
+  if (episode) {
+    const ov = getOverride(relPath);
+    const custom = typeof ov?.title === "string" ? ov.title.trim() : "";
+    const poster = typeof ov?.poster === "string" ? ov.poster.trim() : "";
+    // Episodes carry no movie year: a year here would send movie lookups after the show name.
+    return { title: custom || episodeDisplayTitle(episode), year: "", poster };
+  }
   const auto = parseTitle(name);
   const ov = getOverride(relPath);
   if (!ov) {
@@ -602,6 +627,132 @@ export async function getMovieDescription(
   return result;
 }
 
+/** The best TMDB TV match for a show name; exact titles first, then the most voted. */
+async function findTmdbShow(show: string, year: string): Promise<Record<string, unknown> | null> {
+  const search = async (withYear: boolean) => tmdbRecords((await getTmdbJson("search/tv", {
+    query: show, include_adult: "false", ...(withYear && year ? { first_air_date_year: year } : {}),
+  })).results).filter((entry) => Number.isSafeInteger(entry.id));
+  let candidates = await search(true);
+  if (!candidates.length && year) candidates = await search(false);
+  const matches = bestMovieTitleMatches(candidates, show, (entry) => [entry.name, entry.original_name]);
+  if (!matches.length) return null;
+  return [...matches].sort((a, b) => tmdbNumber(b.vote_count) - tmdbNumber(a.vote_count))[0];
+}
+
+async function lookupBestShowPoster(show: string, year: string): Promise<PosterCacheEntry> {
+  const ts = Math.floor(Date.now() / 1000);
+  // Without a TMDB key there is no TV art source; the entry records the miss so it retries later.
+  if (!TMDB_API_KEY) return { posterUrl: null, ts };
+  const match = await findTmdbShow(show, year);
+  if (!match || !tmdbImagePath(match.poster_path)) return { posterUrl: null, ts };
+  return {
+    posterUrl: `https://image.tmdb.org/t/p/w342${match.poster_path}`,
+    title: typeof match.name === "string" ? match.name : show,
+    year: String(match.first_air_date || "").slice(0, 4),
+    source: "TMDB",
+    ts,
+  };
+}
+
+async function lookupShowDescription(show: string, year: string): Promise<MovieDescription | null> {
+  const match = await findTmdbShow(show, year);
+  if (!match) return null;
+  const tv = await getTmdbJson(`tv/${match.id}`, {
+    append_to_response: "credits,images,external_ids,content_ratings",
+    include_image_language: "null,en",
+  });
+  const names = (value: unknown) => tmdbRecords(value)
+    .map((entry) => entry.name)
+    .filter((name): name is string => typeof name === "string" && Boolean(name));
+  const cardBackdropPath = tmdbCardBackdropPath(tv);
+  const backdropUrls = tmdbBackdropUrls(tv, cardBackdropPath);
+  const credits = tv.credits as { cast?: unknown } | undefined;
+  const runtimes = Array.isArray(tv.episode_run_time) ? tv.episode_run_time.filter((n) => typeof n === "number" && n > 0) : [];
+  const ratings = tmdbRecords((tv.content_ratings as { results?: unknown } | undefined)?.results);
+  const externalIds = tv.external_ids as { imdb_id?: unknown } | undefined;
+  const firstAired = typeof tv.first_air_date === "string" ? tv.first_air_date : "";
+  return sanitizeDescription({
+    source: "TMDB",
+    originalTitle: [tv.original_name, tv.name].find((value) => typeof value === "string" && value.trim()),
+    backdropUrl: backdropUrls[0] || "",
+    backdropUrls,
+    cardBackdropUrl: cardBackdropPath ? `https://image.tmdb.org/t/p/w780${cardBackdropPath}` : "",
+    artVersion: ART_VERSION,
+    logoUrl: tmdbLogoUrl(tv),
+    overview: typeof tv.overview === "string" ? tv.overview : "",
+    year: firstAired.slice(0, 4),
+    runtime: runtimes.length ? runtimes[0] * 60 : 0,
+    genres: names(tv.genres),
+    cast: names(credits?.cast),
+    imdbId: externalIds?.imdb_id || null,
+    details: {
+      // Show creators fill the director slot on the show page.
+      directors: names(tv.created_by),
+      writers: [],
+      roles: tmdbRecords(credits?.cast).slice(0, MAX_ROLES).map(({ name, character, profile_path }) => ({
+        name, character, ...(tmdbImagePath(profile_path) ? { photoUrl: `https://image.tmdb.org/t/p/w185${profile_path}` } : {}),
+      })),
+      releaseDate: firstAired,
+      swedishCertification: ratings.find((entry) => entry.iso_3166_1 === "SE")?.rating,
+      studios: names(tv.networks),
+      originalLanguage: tv.original_language,
+    },
+  });
+}
+
+const showDescriptions = new Map<string, { expires: number; result: Promise<MovieDescription | null> }>();
+
+/**
+ * Show-level TMDB TV description (overview, art, cast). Cached on disk and shared through Railway
+ * under a ["tv", showKey] key, which never collides with the [title, year, poster] movie keys.
+ */
+export async function getShowDescription(show: string, year = ""): Promise<MovieDescription | null> {
+  const name = (show || "").trim().slice(0, 200);
+  const showYear = /^(?:19|20)\d{2}$/.test(year) ? year : "";
+  if (!name) return null;
+  const key = showDescriptionKey(makeShowKey(name, showYear));
+  const cached = showDescriptions.get(key);
+  if (cached && cached.expires > Date.now()) return cached.result;
+  while (showDescriptions.size >= 64) showDescriptions.delete(showDescriptions.keys().next().value as string);
+  const result = (async () => {
+    const local = readCachedDescription(key);
+    if (local && (isCompleteDescription(local) || !TMDB_API_KEY)) return local;
+    const shared = sanitizeDescription(await lookupCloudDescription(key));
+    if (shared && (isCompleteDescription(shared) || !TMDB_API_KEY)) {
+      writeCachedDescription(key, shared);
+      return shared;
+    }
+    if (!TMDB_API_KEY) return local || shared;
+    const description = await lookupShowDescription(name, showYear).catch(() => null);
+    if (description) {
+      writeCachedDescription(key, description);
+      void saveCloudDescription(key, description);
+    }
+    return description || local || shared;
+  })().catch(() => null);
+  showDescriptions.set(key, { expires: Date.now() + 60 * 60 * 1000, result });
+  return result;
+}
+
+/** Audio language for a play: the show's original language for episodes, the movie's otherwise. */
+export async function getPlaybackAudioLanguage(relPath: string, title: string, year: string, posterUrl?: string): Promise<string> {
+  const episode = episodeForPath(relPath);
+  if (!episode) return getMovieAudioLanguage(title, year, posterUrl);
+  const key = showDescriptionKey(episode.showKey);
+  const cached = readCachedDescription(key)?.details?.originalLanguage;
+  if (cached) return cached;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const description = await Promise.race([
+      getShowDescription(episode.show, episode.showYear),
+      new Promise<null>((resolve) => { timeout = setTimeout(resolve, 750, null); }),
+    ]);
+    return description?.details?.originalLanguage || "en";
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function getMovieAudioLanguage(title: string, year: string, posterUrl?: string): Promise<string> {
   const key = movieDescriptionKey(title, year, resolveMoviePosterIdentity(title, year, posterUrl));
   const cached = readCachedDescription(key)?.details?.originalLanguage;
@@ -935,7 +1086,12 @@ export async function lookupBestPoster(title: string, year = ""): Promise<Poster
   return { posterUrl: null, ts: Math.floor(Date.now() / 1000) };
 }
 
-export function schedulePoster(posterKey: string, title: string, year: string): boolean {
+export function schedulePoster(
+  posterKey: string,
+  title: string,
+  year: string,
+  lookup: (title: string, year: string) => Promise<PosterCacheEntry> = lookupBestPoster,
+): boolean {
   const keyTitle = posterKey.split("|", 1)[0];
   if (!title || !keyTitle) return false;
 
@@ -956,7 +1112,7 @@ export function schedulePoster(posterKey: string, title: string, year: string): 
   posterInflight.add(posterKey);
   void (async () => {
     try {
-      const result = await posterSem.run(() => lookupBestPoster(title, year));
+      const result = await posterSem.run(() => lookup(title, year));
       setPosterEntry(posterKey, result, true);
     } catch {
       setPosterEntry(
@@ -1007,11 +1163,37 @@ function buildDescriptionSearchText(description: MovieDescription | null | undef
   return text ? text.toLowerCase() : undefined;
 }
 
+/** Show art is looked up once per show, never per episode file, and under its own key space. */
+export function showPosterKey(info: Pick<EpisodeInfo, "showKey">): string {
+  return `tv:${info.showKey}`;
+}
+
+function showDescriptionKey(showKey: string): string {
+  return JSON.stringify(["tv", showKey]);
+}
+
+function resolveEpisodePoster(relPath: string, isVideo: boolean, episode: EpisodeInfo): ResolveMoviePosterResult {
+  const ov = getOverride(relPath);
+  const ovPoster = typeof ov?.poster === "string" ? ov.poster.trim() : "";
+  const posterKey = showPosterKey(episode);
+  const cached = getPosterEntry(posterKey);
+  const poster = ovPoster || (isVideo ? cached?.posterUrl || cached?.url : null) || null;
+  const posterPending = isVideo && !poster && schedulePoster(posterKey, episode.show, episode.showYear, lookupBestShowPoster);
+  const description = isVideo ? readCachedDescription(showDescriptionKey(episode.showKey)) : null;
+  const searchText = [episode.show, episode.episodeTitle, buildDescriptionSearchText(description)].filter(Boolean).join(" ").toLowerCase();
+  const cardArt = description && isCompleteDescription(description) && !posterPending
+    ? { title: episode.show, year: "", poster: poster || "", backdrop: description.cardBackdropUrl || "", logo: description.logoUrl || "" }
+    : undefined;
+  return { posterKey, poster, posterPending, searchText, ...(cardArt ? { cardArt } : {}) };
+}
+
 export function resolveMoviePoster(
   relPath: string,
   name: string,
-  isVideo: boolean
+  isVideo: boolean,
+  episode: EpisodeInfo | null = episodeForPath(relPath),
 ): ResolveMoviePosterResult {
+  if (episode) return resolveEpisodePoster(relPath, isVideo, episode);
   const { title, year, poster: ovPoster } = resolveDisplay(relPath, name);
   const posterKey = makePosterKey(title, year);
   const cached = getPosterEntry(posterKey);
@@ -1597,7 +1779,8 @@ export function buildLibraryFilePayload(
   const archived = Boolean(override?.archived);
   const favorite = Boolean(override?.favorite);
   const probing = isProbeInflight(cacheKey);
-  const moviePoster = resolveMoviePoster(relPath, name, isVideo);
+  const episode = isVideo ? episodeForPath(relPath, extras?.localPath) : null;
+  const moviePoster = resolveMoviePoster(relPath, name, isVideo, episode);
 
   return {
     file: {
@@ -1614,6 +1797,7 @@ export function buildLibraryFilePayload(
       probing,
       ...moviePoster,
       source: extras?.source ?? "drive",
+      episode,
       ...(extras?.localPath ? { localPath: extras.localPath } : {}),
       ...(extras?.missingOnDisk ? { missingOnDisk: true } : {}),
     },

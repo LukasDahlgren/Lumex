@@ -29,6 +29,16 @@ function validState(state: unknown, required: readonly string[]): state is Recor
   });
 }
 
+/** Optional server capabilities. Unknown names are ignored, so either side can be older. */
+export interface SyncFeatures {
+  overrideMedia?: boolean;
+}
+
+function parseFeatures(raw: unknown): SyncFeatures {
+  const names = Array.isArray(raw) ? raw.filter((name): name is string => typeof name === "string") : [];
+  return names.includes("override-media") ? { overrideMedia: true } : {};
+}
+
 export function writeAtomic(filename: string, value: unknown): void {
   fs.mkdirSync(path.dirname(filename), { recursive: true });
   const tmp = `${filename}.${process.pid}.tmp`;
@@ -57,13 +67,15 @@ export class SyncEngine {
   // a fresh snapshot instead of trusting tokens whose cache writes may have failed.
   private revisions: Revisions = {};
   private deferredState: Record<string, unknown> = {};
+  // Capabilities of the server that produced deferredState. Older servers send none.
+  private features: SyncFeatures = {};
 
   constructor(private options: {
     filename: string;
     url: string;
     token: string;
     bootstrap: () => Record<string, unknown>;
-    apply: (state: Record<string, unknown>) => void;
+    apply: (state: Record<string, unknown>, features: SyncFeatures) => void;
     changed?: () => void;
     request?: typeof fetch;
   }) {
@@ -171,7 +183,7 @@ export class SyncEngine {
       if (!response.ok) throw new Error(`Cloud sync returned HTTP ${response.status}${response.status === 400 && batch.some((op) => op.endpoint.startsWith("/api/folders/")) ? "; Railway may need the folder update" : ""}`);
       const result = await response.json() as {
         acknowledged?: string[]; state?: Record<string, unknown>; partial?: boolean; revisions?: Revisions;
-        progressPolling?: boolean;
+        progressPolling?: boolean; features?: unknown;
       };
       if (progressOnly && result.progressPolling !== true) {
         this.progressPolling = false;
@@ -201,8 +213,9 @@ export class SyncEngine {
       // Only changed domains reach the store: a playback update must not replace
       // newly fetched metadata with an older in-memory snapshot.
       this.deferredState = { ...this.deferredState, ...result.state };
+      if (!progressOnly) this.features = parseFeatures(result.features);
       if (this.pending.length === 0 && Object.keys(this.deferredState).length) {
-        this.options.apply(this.deferredState);
+        this.options.apply(this.deferredState, this.features);
         this.deferredState = {};
         notify = true;
       }
