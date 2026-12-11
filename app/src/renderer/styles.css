@@ -3987,6 +3987,11 @@ body.keyboard-nav .sort-custom-select .sort-select-trigger:focus-visible:not(:di
 /* View Mode Segmented Toggle */
 
 /* Unified Movie List & Poster Thumbnails */
+.movie-sheet[hidden],
+.dw-page[hidden] {
+  display: none !important;
+}
+
 .movie-sheet {
   background: var(--surface);
   border: 1px solid var(--border);
