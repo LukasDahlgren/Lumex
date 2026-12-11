@@ -10,7 +10,9 @@
   <link rel="icon" type="image/x-icon" href="./icon.ico" />
   <link rel="apple-touch-icon" href="./icon.png" />
   <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./discover-watchlist.css" />
   <script src="./hdr-dialog.js" defer></script>
+  <script src="./discover-watchlist.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -224,6 +226,8 @@
 
   <main class="movie-sheet is-grid" id="movieList" aria-live="polite"></main>
   <section class="discover-results" id="discoverResults" aria-labelledby="discoverResultsTitle" hidden></section>
+  <section class="dw-page" id="discoverPage" aria-label="Discover movies" hidden></section>
+  <section class="dw-page" id="watchlistPage" aria-label="Watchlist" hidden></section>
 
   <footer>
     <div class="shortcuts">
@@ -296,6 +300,10 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
             <span>Movie search</span>
           </button>
+          <button class="settings-nav-item" id="settingsTabDiscover" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneDiscover" data-settings-tab="discover" tabindex="-1">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+            <span>Discover</span>
+          </button>
           <div class="settings-nav-group" role="presentation">TV Sharing</div>
           <button class="settings-nav-item" id="settingsTabTv" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTv" data-settings-tab="tv" tabindex="-1">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
@@ -361,6 +369,33 @@
                 <input id="indexSearchUrlInput" type="url" maxlength="2048" placeholder="https://example.com/search?q={query}" autocomplete="off" spellcheck="false" aria-describedby="indexSearchUrlHint" />
               </label>
               <p class="folder-hint" id="indexSearchUrlHint">Used by Find on index on movies you search for but don't have yet. {query} becomes the movie title; {year}, {imdb} and {tmdb} also work. If your index's search doesn't show in the address bar, enter its page without placeholders and the title is copied for you to paste. Leave empty to turn off Find on index.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-pane" id="settingsPaneDiscover" role="tabpanel" aria-labelledby="settingsTabDiscover" data-settings-pane="discover" hidden>
+          <div class="settings-pane-head">
+            <h4>Discover &amp; Watchlist</h4>
+            <p>Opt-in movie recommendations and legal where-to-watch availability.</p>
+          </div>
+          <div class="settings-card">
+            <label class="settings-check-row settings-card-row">
+              <input id="discoverEnabledCheck" type="checkbox" />
+              <span class="settings-check-text">
+                <strong>Enable Discover recommendations</strong>
+                <span class="folder-hint">Off by default. Sends the TMDB IDs of up to 20 of your top-weighted movies to TMDB to fetch recommendations. Your taste profile and suggestions are computed and stored locally. Your Watchlist always works even when Discover is off.</span>
+              </span>
+            </label>
+            <div class="settings-card-row">
+              <label class="field settings-select-field">
+                <span>Watch providers region</span>
+                <select id="discoverRegionSelect" class="settings-select" aria-describedby="discoverRegionHint"></select>
+              </label>
+              <p class="folder-hint" id="discoverRegionHint">Used for legal streaming, rent, and buy availability (powered by JustWatch).</p>
+            </div>
+            <div class="settings-card-row">
+              <p class="folder-hint" id="discoverTmdbStatus" style="margin:0 0 8px;"></p>
+              <button class="btn" id="settingsManageFeedbackBtn" type="button">Manage hidden &amp; seen movies…</button>
             </div>
           </div>
         </section>
@@ -515,6 +550,17 @@
     </div>
     <div class="modal-foot"><button class="btn" id="settingsCancelBtn" type="button">Cancel</button><button class="btn btn-primary" type="submit">Save</button></div>
   </form>
+</dialog>
+
+<dialog class="folder-dialog" id="discoverFeedbackDialog" aria-labelledby="discoverFeedbackHeading">
+  <div class="modal-head">
+    <h3 id="discoverFeedbackHeading">Hidden &amp; seen movies</h3>
+    <button class="btn btn-icon" id="closeDiscoverFeedbackBtn" type="button" aria-label="Close">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <p class="folder-hint" style="margin:0;">Movies you marked as Not interested or Seen it are excluded from Discover. Undo any entry below.</p>
+  <div class="dw-feedback-list" id="discoverFeedbackList"></div>
 </dialog>
 
 <dialog class="folder-dialog settings-dialog dlna-share-dialog" id="dlnaShareDialog" aria-labelledby="dlnaShareHeading">
