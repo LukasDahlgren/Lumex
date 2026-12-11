@@ -1345,6 +1345,32 @@ header {
   min-width: 0;
 }
 
+/* Home shows library stats in the header; every other page shows its title there instead. */
+.page-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.page-title:empty,
+body.library-home .page-title,
+body:not(.library-home) .header-status > :not(.page-title) {
+  display: none;
+}
+body.platform-win32 .page-title { font-size: 14px; }
+
+.header-controls-slot { display: flex; align-items: center; }
+.header-controls-slot:empty { display: none; }
+.header-controls-slot .meta-controls { margin-left: 0; flex-wrap: nowrap; }
+
+/* The header title replaces the in-page duplicates. */
+#activeFolderName { visibility: hidden; }
+
 .sidebar-brand {
   display: flex;
   align-items: center;
@@ -2913,6 +2939,8 @@ body.keyboard-nav .btn-icon:focus-visible {
 
 .movie-page {
   --movie-page-gutter: clamp(16px, 3.2vw, 48px);
+  /* Hero controls line up with the sidebar search field: 56px macOS brand row + 8px search margin from the window top. */
+  --movie-page-controls-top: calc(64px - var(--pane-top));
   min-width: 0;
 }
 
@@ -2923,9 +2951,10 @@ body.keyboard-nav .btn-icon:focus-visible {
     animation: movie-page-enter var(--sidebar-duration) var(--sidebar-ease);
   }
 
+  /* Pushed in from the right, like a level deeper; the exit ghost leaves the same way. */
   @keyframes movie-page-enter {
-    from { transform: translateY(100vh); }
-    to { transform: none; }
+    from { transform: translateX(56px); opacity: 0; }
+    to { transform: none; opacity: 1; }
   }
 }
 
@@ -2980,52 +3009,50 @@ body.keyboard-nav .btn-icon:focus-visible {
   .movie-page-backdrop { transition: none; }
 }
 
+/* Quiet backdrop indicator on the artwork's top-right, level with the macOS Back button. */
 .movie-page-backdrop-nav {
   position: absolute;
-  top: 46px;
-  right: calc(var(--movie-page-gutter) + 42px);
+  top: var(--movie-page-controls-top);
+  right: var(--movie-page-gutter);
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 2px;
   height: 34px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: #0008;
   -webkit-app-region: no-drag;
 }
 
-.movie-page-backdrop-step,
 .movie-page-backdrop-dot {
   display: grid;
   place-items: center;
+  width: 16px;
+  height: 24px;
+  padding: 0;
   border: 0;
   background: none;
-  color: #fffc;
+  color: #fff;
   cursor: default;
+  outline: none;
 }
-
-.movie-page-backdrop-step { width: 26px; height: 26px; padding: 0; border-radius: 50%; }
-.movie-page-backdrop-step:hover,
-body.keyboard-nav .movie-page-backdrop-step:focus-visible { background: #fff2; color: #fff; }
-.movie-page-backdrop-dots { display: flex; align-items: center; }
-.movie-page-backdrop-dot { width: 14px; height: 26px; padding: 0; }
 
 .movie-page-backdrop-dot::before {
   content: "";
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  border-radius: 999px;
   background: currentColor;
-  opacity: 0.45;
+  opacity: 0.4;
+  box-shadow: 0 0 6px #0009;
+  transition: width 200ms var(--sidebar-ease), opacity 0.14s ease;
 }
 
 .movie-page-backdrop-dot:hover::before,
-.movie-page-backdrop-dot.is-active::before,
-body.keyboard-nav .movie-page-backdrop-dot:focus-visible::before { opacity: 1; }
+body.keyboard-nav .movie-page-backdrop-dot:focus-visible::before { opacity: 0.75; }
+.movie-page-backdrop-dot.is-active::before { width: 14px; opacity: 1; }
+.movie-page-backdrop-dot.is-active { width: 24px; }
 
-.movie-page-backdrop-step:focus-visible,
-.movie-page-backdrop-dot:focus-visible { outline: 2px solid var(--accent, #fff); outline-offset: -2px; border-radius: 50%; }
+@media (prefers-reduced-motion: reduce) {
+  .movie-page-backdrop-dot::before { transition: none; }
+}
 
 .movie-page-hero.has-backdrop::after {
   content: "";
@@ -3160,20 +3187,48 @@ body.keyboard-nav .movie-page-backdrop-dot:focus-visible::before { opacity: 1; }
 .movie-page-hero-actions .movie-page-favorite { width: 34px; padding: 0; }
 .movie-page-favorite svg { color: var(--text-2); }
 .movie-page-favorite[aria-pressed="true"] svg { color: var(--yellow); fill: currentColor; }
-.movie-page-options-button {
+.movie-page-hero-actions .movie-page-icon-button { width: 34px; padding: 0; }
+.movie-page-options-button { anchor-name: --movie-page-options; }
+
+/* macOS puts Back on the artwork's top-left corner, level with the backdrop dots, instead of in the sidebar. */
+.movie-page-back-button { display: none; }
+
+body.platform-darwin .movie-page-back-button {
   position: absolute;
-  top: 46px;
-  right: var(--movie-page-gutter);
+  top: var(--movie-page-controls-top);
+  left: var(--movie-page-gutter);
+  display: inline-flex;
   width: 34px;
   height: 34px;
   padding: 0;
+  border-color: rgba(255, 255, 255, 0.12);
   border-radius: 50%;
-  anchor-name: --movie-page-options;
+  background: rgba(0, 0, 0, 0.22);
+  color: #fff;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   -webkit-app-region: no-drag;
 }
 
+body.platform-darwin .movie-page-back-button:hover,
+body.platform-darwin.keyboard-nav .movie-page-back-button:focus-visible {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.14);
+}
+
+body.platform-darwin .app-shell:has(.movie-page:not([hidden])) #railBackBtn { display: none; }
+
+body.platform-darwin .app-shell:has(.movie-page:not([hidden])) .sidebar-brand .sidebar-back {
+  width: 0;
+  margin-right: -8px;
+  border-width: 0;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* On Windows the card starts below the caption buttons, so artwork controls can sit near its top edge. */
-body.platform-win32 :is(.movie-page-backdrop-nav, .movie-page-options-button) { top: 16px; }
+body.platform-win32 .movie-page-backdrop-nav { top: 16px; }
 
 .movie-page-detail-section {
   padding: 22px var(--movie-page-gutter) 26px;
@@ -4257,47 +4312,6 @@ body.keyboard-nav .movie-card.selected .card-poster {
   pointer-events: auto;
 }
 
-.card-status {
-  position: absolute;
-  left: 9px;
-  bottom: 9px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  z-index: 4;
-  pointer-events: none;
-  opacity: 0;
-  transform: translateY(2px);
-  transition: opacity 0.16s ease, transform 0.16s ease;
-}
-
-:where(body:not(:has(.movie-context-menu))) .movie-card:hover .card-status,
-.movie-card.selected .card-status,
-.movie-card:focus-within .card-status {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.card-status > span {
-  display: inline-flex;
-  pointer-events: auto;
-  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.8));
-}
-
-.card-status svg {
-  width: 15px;
-  height: 15px;
-}
-
-.card-favorite-mark { color: var(--yellow); }
-.card-favorite-mark svg { fill: currentColor; }
-.card-watched-mark { color: var(--green); }
-.card-cleaned-mark { color: #7dd3fc; }
-
-@media (prefers-reduced-motion: reduce) {
-  .card-status { transform: none; }
-}
-
 .card-pill.dv {
   background: rgba(59, 7, 100, 0.94);
   border-color: rgba(192, 132, 252, 0.75);
@@ -4363,12 +4377,14 @@ body.keyboard-nav .movie-card.selected .card-poster {
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
 }
 
+/* Opens above the action row's ⋯ button, flipping below when there is no room. */
 .movie-page-options {
   position-anchor: --movie-page-options;
   inset: auto;
-  top: calc(anchor(bottom) + 6px);
-  right: anchor(right);
+  bottom: calc(anchor(top) + 6px);
+  left: anchor(left);
   margin: 0;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
 }
 
 .movie-page-options [aria-pressed="true"] svg { color: var(--green); opacity: 1; }
@@ -4463,14 +4479,6 @@ body.keyboard-nav .movie-card.selected .card-poster {
   flex-direction: column;
   gap: 2px;
 }
-.card-resolution {
-  flex: none;
-  color: var(--text);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.card-resolution.uhd,
 .movie-page-uhd {
   color: #a4c6e7;
 }
@@ -4702,6 +4710,14 @@ body.keyboard-nav .discover-card:focus-visible .card-poster {
 
 .discover-card:hover .card-poster img,
 body.keyboard-nav .discover-card:focus-visible .card-poster img { filter: none; }
+
+/* Movie page "More like this": one scrollable row of posters (a Home shelf strip with portrait cards). */
+.movie-similar-list {
+  grid-auto-columns: 150px;
+  gap: 12px;
+  list-style: none;
+}
+.movie-similar-card { width: 100%; }
 
 .discover-card-badge {
   position: absolute;
@@ -6260,21 +6276,6 @@ body.keyboard-nav .add-movie-body .add-options-stack .confirm-check:focus-visibl
   background: var(--text);
 }
 
-/* Badges stay top-left; status marks move top-right, clear of the title and row. */
-.movie-card.is-landscape .card-status {
-  top: 9px;
-  right: 10px;
-  bottom: auto;
-  left: auto;
-  transform: translateY(-2px);
-}
-
-:where(body:not(:has(.movie-context-menu))) .movie-card.is-landscape:hover .card-status,
-.movie-card.is-landscape.selected .card-status,
-.movie-card.is-landscape:focus-within .card-status {
-  transform: translateY(0);
-}
-
 /* Continue Watching cards resume on click, so a hover info button opens the movie page. */
 .card-info-btn {
   display: none;
@@ -6335,7 +6336,6 @@ body.keyboard-nav .card-info-btn:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .movie-card.is-landscape .card-status,
   .card-info-btn { transform: none; }
 }
 
@@ -6346,7 +6346,7 @@ body.keyboard-nav .card-info-btn:focus-visible {
    navigation code and removed on animationend, so polls never replay them.
    ========================================================================== */
 
-/* Returning from a movie page: a snapshot of the page drops away inside the pane. */
+/* Returning from a movie page: a snapshot of the page slides off to the right inside the pane. */
 .movie-page-ghost {
   position: fixed;
   z-index: 49;
@@ -6404,7 +6404,7 @@ body.keyboard-nav .card-info-btn:focus-visible {
   }
 
   @keyframes motion-view-return-rise {
-    from { transform: translateY(-14px); }
+    from { transform: translateX(-14px); }
     to { transform: none; }
   }
 
@@ -6469,8 +6469,13 @@ body.keyboard-nav .card-info-btn:focus-visible {
   }
 
   .movie-page-options:popover-open:not(.no-enter) {
-    transform-origin: top right;
-    animation: motion-menu-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    transform-origin: bottom left;
+    animation: motion-menu-rise 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  @keyframes motion-menu-rise {
+    from { opacity: 0; transform: scale(0.96) translateY(4px); }
+    to { opacity: 1; transform: none; }
   }
 
   @keyframes motion-menu-in {
@@ -6515,24 +6520,6 @@ body.keyboard-nav .card-info-btn:focus-visible {
     :is(.folder-dialog, .add-movie-dialog, .hdr-dialog, .movie-clean-dialog)[open]::backdrop { opacity: 0; }
   }
 
-}
-
-/* Library poster cards have no text below the art: resolution and storage join the
-   hover marks, and a thin bar along the bottom edge marks a partly watched movie. */
-.card-status .card-resolution {
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 15px;
-  letter-spacing: 0.02em;
-}
-
-.card-status .storage-icon {
-  color: var(--text);
-}
-
-.card-poster.has-progress .card-status,
-.movie-card.is-playing:not(.is-landscape) .card-status {
-  bottom: 17px;
 }
 
 .card-poster-progress {

@@ -128,6 +128,7 @@ import { createFolder, deleteFolder, getFolders, renameFolder, restoreFolder, se
 import {
   addToWatchlistResolved,
   getDiscoverSuggestions,
+  getSimilarMovies,
   getWatchlistWithStatus,
 } from "./discover";
 import {
@@ -706,6 +707,17 @@ export function registerIpcHandlers(
   handleTrusted("lumex:getDiscoverSuggestions", async (_event, opts?: unknown) => {
     const refresh = Boolean(opts && typeof opts === "object" && (opts as { refresh?: unknown }).refresh === true);
     return await getDiscoverSuggestions({ refresh });
+  });
+
+  handleTrusted("lumex:getSimilarMovies", async (_event, tmdbId: unknown) => {
+    if (typeof tmdbId !== "number" || !Number.isSafeInteger(tmdbId) || tmdbId <= 0) {
+      return { ok: false, error: "Invalid TMDB ID", items: [] };
+    }
+    try {
+      return { ok: true, items: await getSimilarMovies(tmdbId) };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err), items: [] };
+    }
   });
 
   handleTrusted("lumex:getDiscoverFeedback", () => getDiscoverFeedback());

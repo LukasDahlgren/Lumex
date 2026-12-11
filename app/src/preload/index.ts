@@ -92,6 +92,7 @@ const api: LumexBridge = {
     ipcRenderer.invoke("lumex:updateDiscoverSettings", patch),
   getDiscoverSuggestions: (opts?: { refresh?: boolean }) =>
     ipcRenderer.invoke("lumex:getDiscoverSuggestions", opts),
+  getSimilarMovies: (tmdbId: number) => ipcRenderer.invoke("lumex:getSimilarMovies", tmdbId),
   getDiscoverFeedback: () => ipcRenderer.invoke("lumex:getDiscoverFeedback"),
   setDiscoverFeedback: (req: DiscoverFeedbackRequest) =>
     ipcRenderer.invoke("lumex:setDiscoverFeedback", req),

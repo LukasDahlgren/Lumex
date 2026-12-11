@@ -672,6 +672,105 @@ export function scoreSingleSeedRecommendations(options: {
   });
 }
 
+export const SIMILAR_CONFIG = {
+  /** TMDB recommendations (co-watched) are the stronger signal; similar (genre/keyword overlap) is noisier. */
+  RECOMMENDATIONS_WEIGHT: 1.0,
+  SIMILAR_WEIGHT: 0.6,
+  /** Rank decay inside each TMDB list: rank 0 counts fully, rank 19 about a quarter. */
+  RANK_DECAY: 0.15,
+  MIN_VOTE_AVERAGE: 6.0,
+  MIN_VOTE_COUNT: 100,
+  /** Bayesian prior: ratings from few votes are pulled towards PRIOR_RATING. */
+  PRIOR_VOTES: 400,
+  PRIOR_RATING: 6.4,
+  MAX_RESULTS: 12,
+} as const;
+
+/** IMDb-style weighted rating, so a 7.9 from 150 votes does not beat a 7.6 from 20,000. */
+export function weightedRating(voteAverage: number, voteCount: number): number {
+  const v = Math.max(0, voteCount);
+  const m = SIMILAR_CONFIG.PRIOR_VOTES;
+  return (v / (v + m)) * voteAverage + (m / (v + m)) * SIMILAR_CONFIG.PRIOR_RATING;
+}
+
+/**
+ * Ranks "More like this" for one movie page from TMDB's recommendations and similar lists.
+ * Movies in both lists, near the top of either, and with a solid weighted rating come first.
+ * Owned, dismissed, seen, unreleased, and the movie itself are left out.
+ */
+export function rankSimilarMovies(options: {
+  seedTmdbId: number;
+  recommendations: TmdbRecommendationCandidate[];
+  similar: TmdbRecommendationCandidate[];
+  libraryMovies: OwnedMovieIdentity[];
+  feedback?: DiscoverFeedbackState;
+  /** Release years after this are unreleased (defaults to the current year). */
+  currentYear?: number;
+  limit?: number;
+}): DiscoverSuggestion[] {
+  const {
+    seedTmdbId,
+    libraryMovies,
+    feedback = { dismissed: {}, seen: {} },
+    currentYear = new Date().getUTCFullYear(),
+    limit = SIMILAR_CONFIG.MAX_RESULTS,
+  } = options;
+
+  const excluded = new Set<number>([seedTmdbId]);
+  for (const entry of Object.values(feedback.dismissed || {})) if (Number.isSafeInteger(entry?.tmdbId)) excluded.add(entry.tmdbId);
+  for (const entry of Object.values(feedback.seen || {})) if (Number.isSafeInteger(entry?.tmdbId)) excluded.add(entry.tmdbId);
+
+  const relevance = new Map<number, { candidate: TmdbRecommendationCandidate; score: number }>();
+  const addList = (list: TmdbRecommendationCandidate[], weight: number) => {
+    const seen = new Set<number>();
+    list.forEach((candidate, rank) => {
+      if (!candidate || !Number.isSafeInteger(candidate.id) || seen.has(candidate.id)) return;
+      seen.add(candidate.id);
+      const entry = relevance.get(candidate.id) || { candidate, score: 0 };
+      entry.score += weight / (1 + SIMILAR_CONFIG.RANK_DECAY * rank);
+      relevance.set(candidate.id, entry);
+    });
+  };
+  addList(options.recommendations || [], SIMILAR_CONFIG.RECOMMENDATIONS_WEIGHT);
+  addList(options.similar || [], SIMILAR_CONFIG.SIMILAR_WEIGHT);
+
+  const ranked: DiscoverSuggestion[] = [];
+  for (const { candidate, score } of relevance.values()) {
+    if (excluded.has(candidate.id)) continue;
+    if (candidate.adult === true || (candidate.mediaType && candidate.mediaType !== "movie")) continue;
+    if (!/^\d{4}$/.test(candidate.year) || Number(candidate.year) > currentYear) continue;
+    if (candidate.voteAverage < SIMILAR_CONFIG.MIN_VOTE_AVERAGE || candidate.voteCount < SIMILAR_CONFIG.MIN_VOTE_COUNT) continue;
+    if (findMatchingLibraryMovie({
+      tmdbId: candidate.id,
+      title: candidate.title,
+      originalTitle: candidate.originalTitle,
+      year: candidate.year,
+    }, libraryMovies)) continue;
+
+    // Quality scales relevance between 0.6x (weighted 5.0) and 1.0x (weighted 8.0+).
+    const quality = Math.min(1, Math.max(0, (weightedRating(candidate.voteAverage, candidate.voteCount) - 5) / 3));
+    ranked.push({
+      tmdbId: candidate.id,
+      title: candidate.title,
+      originalTitle: candidate.originalTitle,
+      year: candidate.year,
+      posterUrl: candidate.posterUrl,
+      backdropUrl: candidate.backdropUrl,
+      overview: candidate.overview,
+      voteAverage: Math.round(candidate.voteAverage * 10) / 10,
+      voteCount: candidate.voteCount,
+      genreIds: candidate.genreIds || [],
+      genres: genreNamesFromIds(candidate.genreIds || []),
+      score: Math.round(score * (0.6 + 0.4 * quality) * 1000) / 1000,
+      seedReasons: [],
+      explanation: "",
+    });
+  }
+
+  ranked.sort((a, b) => b.score - a.score || b.voteCount - a.voteCount || a.tmdbId - b.tmdbId);
+  return ranked.slice(0, Math.max(0, limit));
+}
+
 /**
  * Matches watchlist items against the current library (by path, TMDB ID, or normalized title+year).
  * Safe to run after every library sync or local library change.

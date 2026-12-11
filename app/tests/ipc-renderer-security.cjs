@@ -1029,6 +1029,7 @@ test("Discover and Watchlist IPC handlers enforce sender trust and input validat
 
   for (const ch of [
     "lumex:getDiscoverSettings", "lumex:updateDiscoverSettings", "lumex:getDiscoverSuggestions",
+    "lumex:getSimilarMovies",
     "lumex:getDiscoverFeedback", "lumex:setDiscoverFeedback", "lumex:clearDiscoverFeedback",
     "lumex:getWatchlist", "lumex:addToWatchlist",
     "lumex:removeFromWatchlist", "lumex:updateWatchlistNote", "lumex:reorderWatchlist",
@@ -1040,6 +1041,8 @@ test("Discover and Watchlist IPC handlers enforce sender trust and input validat
   assert.equal((await handlers.get("lumex:setDiscoverFeedback")(trusted, { tmdbId: -1, kind: "dismissed" })).ok, false);
   assert.equal((await handlers.get("lumex:setDiscoverFeedback")(trusted, { tmdbId: 10, kind: "invalid" })).ok, false);
   assert.equal((await handlers.get("lumex:clearDiscoverFeedback")(trusted, "10")).ok, false);
+  assert.equal((await handlers.get("lumex:getSimilarMovies")(trusted, "10")).ok, false);
+  assert.equal((await handlers.get("lumex:getSimilarMovies")(trusted, -1)).ok, false);
   assert.equal((await handlers.get("lumex:addToWatchlist")(trusted, { title: "X", libraryPath: "../escape.mkv" })).ok, false);
   assert.equal((await handlers.get("lumex:removeFromWatchlist")(trusted, "")).ok, false);
   assert.equal((await handlers.get("lumex:updateWatchlistNote")(trusted, "tmdb:1", 123)).ok, false);

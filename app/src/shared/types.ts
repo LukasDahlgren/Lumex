@@ -883,6 +883,7 @@ export interface LumexBridge {
   getDiscoverSettings: () => Promise<DiscoverSettings>;
   updateDiscoverSettings: (patch: { enabled?: boolean }) => Promise<{ ok: boolean; settings?: DiscoverSettings; error?: string }>;
   getDiscoverSuggestions: (opts?: { refresh?: boolean }) => Promise<DiscoverResponse>;
+  getSimilarMovies: (tmdbId: number) => Promise<{ ok: boolean; items: DiscoverSuggestion[]; error?: string }>;
   getDiscoverFeedback: () => Promise<DiscoverFeedbackState>;
   setDiscoverFeedback: (req: DiscoverFeedbackRequest) => Promise<{ ok: boolean; feedback?: DiscoverFeedbackState; error?: string }>;
   clearDiscoverFeedback: (tmdbId: number) => Promise<{ ok: boolean; feedback?: DiscoverFeedbackState; error?: string }>;

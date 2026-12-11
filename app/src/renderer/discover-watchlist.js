@@ -322,72 +322,33 @@
     }
 
     const suggestions = discoverData?.suggestions || [];
-    const watchlistIds = new Set((watchlistData.items || []).map((i) => i.tmdbId).filter(Boolean));
-    const subtitleParts = [];
-    if (discoverLoading && !suggestions.length) subtitleParts.push("Finding recommendations…");
-    else if (discoverData?.seedsUsed) subtitleParts.push(`Based on ${discoverData.seedsUsed} movie${discoverData.seedsUsed === 1 ? "" : "s"} in your taste profile`);
-    else subtitleParts.push("Suggestions for movies not in your library");
-    if (discoverData?.offline) subtitleParts.push("Offline · showing cached data");
-    else if (discoverData?.rateLimited) subtitleParts.push("TMDB rate limit reached · showing cached data");
-
-    const noticeHtml = discoverData?.error
-      ? `<div class="dw-notice" data-tone="warn"><span>${escapeHtml(discoverData.error)}</span></div>`
-      : "";
-
     let bodyHtml = "";
-    if (discoverLoading && !suggestions.length) {
-      bodyHtml = `<div class="dw-panel"><p>Loading suggestions from cached TMDB recommendations…</p></div>`;
-    } else if (!suggestions.length) {
-      bodyHtml = `
-        <div class="dw-panel">
-          <h3>No suggestions yet</h3>
-          <p>${!hasKey
-            ? "No TMDB API key is configured. Set TMDB_API_KEY to fetch recommendations, or browse cached results once available."
-            : "Favorite or finish watching a few movies in your library—or mark movies you've seen via search—to build your local taste profile."}</p>
-          <div class="dw-panel-actions">
-            <button class="btn" type="button" data-dw-action="refresh-discover">Refresh</button>
-            <button class="btn" type="button" data-dw-action="manage-feedback">Hidden &amp; seen</button>
-          </div>
-        </div>`;
-    } else {
+    if (suggestions.length) {
       const cardsHtml = suggestions.map((s) => {
         const poster = safeUrl(s.posterUrl);
-        const inWatchlist = watchlistIds.has(s.tmdbId);
         const label = s.year ? `${s.title} (${s.year})` : s.title;
-        const tooltip = [label, s.explanation].filter(Boolean).join(" — ");
         return `
-          <div class="movie-card dw-poster-card" role="button" tabindex="0" data-dw-card="${s.tmdbId}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(label)}">
+          <button class="movie-card discover-card" type="button" data-dw-card="${s.tmdbId}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">
             <div class="card-poster">
               ${poster
                 ? `<img class="poster-img is-loaded" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
                 : `<div class="poster-fallback">${SVG.film}<span class="poster-fallback-title">${escapeHtml(label)}</span></div>`}
-              <div class="dw-card-top-actions${inWatchlist ? " has-pinned" : ""}">
-                <button class="dw-card-icon-btn${inWatchlist ? " is-active is-pinned" : ""}" type="button" data-dw-action="toggle-watchlist" data-tmdb-id="${s.tmdbId}" aria-pressed="${inWatchlist}" aria-label="${escapeHtml(inWatchlist ? `Remove ${s.title} from Watchlist` : `Add ${s.title} to Watchlist`)}" title="${inWatchlist ? "In Watchlist" : "Add to Watchlist"}">${inWatchlist ? SVG.bookmarkFill : SVG.bookmark}</button>
-                <button class="dw-card-icon-btn is-danger" type="button" data-dw-action="dismiss" data-tmdb-id="${s.tmdbId}" aria-label="${escapeHtml(`Not interested in ${s.title}`)}" title="Not interested">${SVG.close}</button>
-              </div>
-              <div class="dw-card-bottom-actions">
-                <button class="dw-card-pill-btn" type="button" data-dw-action="find-index" data-tmdb-id="${s.tmdbId}" title="Find on index">${SVG.external}<span>Find on index</span></button>
-              </div>
             </div>
-          </div>`;
+          </button>`;
       }).join("");
-
-      bodyHtml = `<div class="movie-sheet is-grid">${cardsHtml}</div>`;
+      bodyHtml = `<div class="movie-sheet is-grid discover-grid">${cardsHtml}</div>`;
+    } else {
+      const message = discoverLoading
+        ? "Finding movies…"
+        : discoverData?.error
+          || (!hasKey
+            ? "No TMDB API key is configured."
+            : "Favorite or finish a few movies in your library to get suggestions.");
+      bodyHtml = `<p class="dw-empty">${escapeHtml(message)}</p>`;
     }
 
     page.innerHTML = `
-      <div class="dw-head">
-        <div class="dw-head-text">
-          <h2>Discover</h2>
-          <p>${escapeHtml(subtitleParts.join(" · "))}</p>
-        </div>
-        <div class="dw-head-actions">
-          <button class="btn btn-ghost" type="button" data-dw-action="refresh-discover"${discoverLoading ? " disabled" : ""}>${SVG.refresh}<span>${discoverLoading ? "Refreshing…" : "Refresh"}</span></button>
-          <button class="btn" type="button" data-dw-action="manage-feedback">Hidden &amp; seen</button>
-          <button class="btn" type="button" data-dw-action="open-discover-settings">Settings</button>
-        </div>
-      </div>
-      ${noticeHtml}
+      <div class="home-section-head"><h2 class="home-row-title">Discover</h2></div>
       ${bodyHtml}`;
   }
 
@@ -604,13 +565,12 @@
       if (btn) {
         event.stopPropagation();
         const action = btn.dataset.dwAction;
-        const tmdbId = Number(btn.dataset.tmdbId || 0);
-        const suggestion = (discoverData?.suggestions || []).find((s) => s.tmdbId === tmdbId);
 
         if (action === "enable-discover") {
           const res = await lumex.updateDiscoverSettings({ enabled: true });
           if (res?.ok && res.settings) {
             discoverSettings = res.settings;
+            host?.onDiscoverSettingsChanged?.();
             await refreshDiscover(false);
           } else {
             host?.showToast?.(res?.error || "Could not enable Discover", "err");
@@ -619,26 +579,6 @@
         }
         if (action === "open-discover-settings") {
           host?.openSettingsToTab?.("discover");
-          return;
-        }
-        if (action === "refresh-discover") {
-          void refreshDiscover(true);
-          return;
-        }
-        if (action === "manage-feedback") {
-          void openFeedbackDialog();
-          return;
-        }
-        if (action === "toggle-watchlist" && suggestion) {
-          void toggleWatchlistForDiscoverItem(suggestion);
-          return;
-        }
-        if (action === "dismiss" && suggestion) {
-          void recordDiscoverFeedback(suggestion, "dismissed", false);
-          return;
-        }
-        if (action === "find-index" && suggestion) {
-          void host?.openMovieOnIndex?.({ id: suggestion.tmdbId, title: suggestion.title, year: suggestion.year });
           return;
         }
         return;
@@ -650,16 +590,6 @@
         const suggestion = (discoverData?.suggestions || []).find((s) => s.tmdbId === tmdbId);
         if (suggestion) openDiscoverSuggestion(suggestion);
       }
-    });
-
-    discoverPage?.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
-      const card = event.target.closest("[data-dw-card]");
-      if (!card || event.target !== card) return;
-      event.preventDefault();
-      const tmdbId = Number(card.dataset.dwCard || 0);
-      const suggestion = (discoverData?.suggestions || []).find((s) => s.tmdbId === tmdbId);
-      if (suggestion) openDiscoverSuggestion(suggestion);
     });
 
     const watchlistPage = el("watchlistPage");
@@ -802,6 +732,7 @@
       if (lumex.getDiscoverSettings) {
         lumex.getDiscoverSettings().then((settings) => {
           if (settings) discoverSettings = settings;
+          host?.onDiscoverSettingsChanged?.();
         }).catch(() => {});
       }
       void refreshWatchlist(true);
@@ -822,6 +753,9 @@
     },
     isCustomView(filterName) {
       return filterName === "discover" || filterName === "watchlist";
+    },
+    isDiscoverEnabled() {
+      return Boolean(discoverSettings.enabled);
     },
     getWatchlistCount() {
       return (watchlistData.items || []).length;
@@ -860,6 +794,7 @@
       discoverSettings = res.settings;
       if (prevEnabled !== discoverSettings.enabled) {
         discoverData = null;
+        host?.onDiscoverSettingsChanged?.();
         if (activeView === "discover") void refreshDiscover(false);
       }
     },

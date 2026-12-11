@@ -241,9 +241,7 @@ test("renderer routes local actions separately from cloud uploads", async () => 
   const api = context.window.testApi;
   await api.loadLibrary(false);
   const cards = nodes.get("movieList").innerHTML;
-  assert.match(cards, /class="card-status"[^\n]*class="storage-icon"/);
-  assert.match(cards, /aria-label="Stored locally on this computer"/);
-  assert.equal((cards.match(/class="storage-icon"/g) || []).length, 1);
+  assert.doesNotMatch(cards, /class="card-status"|class="storage-icon"/, "cards leave storage details to the movie page");
   await api.copyUrl(local);
   assert.deepEqual(copied, [local.localPath]);
   api.openDeleteModal(local);

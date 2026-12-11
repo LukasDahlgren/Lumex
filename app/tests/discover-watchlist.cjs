@@ -450,3 +450,89 @@ test("SyncEngine tolerates older servers without watchlist/discover domains and 
   assert.ok(appliedStates.some((st) => st.watchlist && st.discover));
   engine.stop();
 });
+
+// ---------------------------------------------------------------------------
+// Movie page "More like this"
+// ---------------------------------------------------------------------------
+function similarCandidate(id, title, extra = {}) {
+  return {
+    id, title, originalTitle: title, year: "2015", posterUrl: "", backdropUrl: "", overview: "",
+    voteAverage: 7.2, voteCount: 2000, genreIds: [18], popularity: 10, mediaType: "movie", ...extra,
+  };
+}
+
+test("rankSimilarMovies favors movies in both lists and near the top, and filters owned, seen, unreleased, and weak picks", () => {
+  const recommendations = [
+    similarCandidate(1, "Top Pick"),
+    similarCandidate(2, "Owned Movie"),
+    similarCandidate(3, "Both Lists"),
+    similarCandidate(4, "Upcoming", { year: "2031" }),
+    similarCandidate(5, "Weak", { voteAverage: 5.4 }),
+    similarCandidate(6, "Obscure", { voteCount: 40 }),
+    similarCandidate(7, "Dismissed"),
+    similarCandidate(99, "The Seed Itself"),
+  ];
+  const similar = [similarCandidate(3, "Both Lists"), similarCandidate(8, "Similar Only")];
+  const ranked = recs.rankSimilarMovies({
+    seedTmdbId: 99,
+    recommendations,
+    similar,
+    libraryMovies: [{ path: "Owned Movie (2015).mkv", tmdbId: null, title: "Owned Movie", year: "2015" }],
+    feedback: { dismissed: { 7: { tmdbId: 7, title: "Dismissed", year: "2015", updatedAt: "" } }, seen: {} },
+    currentYear: 2026,
+  });
+  assert.deepEqual(ranked.map((s) => s.title), ["Both Lists", "Top Pick", "Similar Only"]);
+});
+
+test("rankSimilarMovies breaks equal relevance with weighted rating, not raw average", () => {
+  const ranked = recs.rankSimilarMovies({
+    seedTmdbId: 99,
+    recommendations: [],
+    similar: [],
+    libraryMovies: [],
+    currentYear: 2026,
+  });
+  assert.deepEqual(ranked, []);
+  assert.ok(recs.weightedRating(7.8, 20000) > recs.weightedRating(8.2, 120));
+  const both = recs.rankSimilarMovies({
+    seedTmdbId: 99,
+    recommendations: [similarCandidate(1, "Few Votes", { voteAverage: 8.2, voteCount: 120 })],
+    similar: [],
+    libraryMovies: [],
+    currentYear: 2026,
+  }).concat(recs.rankSimilarMovies({
+    seedTmdbId: 99,
+    recommendations: [similarCandidate(2, "Many Votes", { voteAverage: 7.8, voteCount: 20000 })],
+    similar: [],
+    libraryMovies: [],
+    currentYear: 2026,
+  }));
+  assert.ok(both[1].score > both[0].score, "same rank: the widely-voted movie scores higher");
+});
+
+test("getSimilarMovies makes one TMDB request, caches it on disk, and works without Discover enabled", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    requests.push(`${url.pathname}?${url.searchParams.get("append_to_response")}`);
+    if (url.pathname === "/3/movie/406") {
+      return Response.json({
+        id: 406,
+        recommendations: { results: [{ id: 501, title: "Les Misérables", release_date: "2019-11-20", vote_average: 7.6, vote_count: 1658 }] },
+        similar: { results: [{ id: 502, title: "Divines", release_date: "2016-08-31", vote_average: 7.6, vote_count: 702 }] },
+      });
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  assert.equal(watchlistStore.getDiscoverSettings().enabled, false);
+  const first = await discover.getSimilarMovies(406);
+  assert.deepEqual(first.map((s) => s.tmdbId), [501, 502]);
+  assert.deepEqual(requests, ["/3/movie/406?recommendations,similar"]);
+
+  discoverCache.resetDiscoverCacheMemory();
+  media.clearTmdbResponseCache();
+  const cached = await discover.getSimilarMovies(406);
+  assert.deepEqual(cached.map((s) => s.tmdbId), [501, 502]);
+  assert.equal(requests.length, 1, "second call must hit the on-disk cache");
+});

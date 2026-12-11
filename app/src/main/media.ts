@@ -611,7 +611,8 @@ export async function getMovieDescription(
   const fetchTmdb = async (): Promise<MovieDescription | null> => {
     // Disk first, then Railway (which also serves devices without a TMDB key), then TMDB.
     const local = readCachedDescription(key);
-    const complete = isCompleteDescription;
+    // Movie entries cached before tmdbId was stored refetch once; "More like this" and Discover need the ID.
+    const complete = (entry: MovieDescription | null | undefined) => isCompleteDescription(entry) && Boolean(entry?.tmdbId);
     if (local?.originalTitle && (complete(local) || !TMDB_API_KEY)) return local;
     const shared = sanitizeDescription(await lookupCloudDescription(key));
     if (shared && (complete(shared)

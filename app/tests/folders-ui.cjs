@@ -276,7 +276,9 @@ app.whenReady().then(async () => {
     assert.deepEqual(await run("Array.from(document.querySelectorAll('#movieList [data-home-row]'), el => el.dataset.homeRow)"), ["all"]);
     assert.equal(await run("document.querySelector('[data-sidebar-filter=recent] .chip-count').textContent"), "2");
     await click('[data-sidebar-filter="recent"]');
-    assert.equal(await run("document.getElementById('topControlsStrip').hidden"), false, "Non-Home views show the top controls strip");
+    assert.equal(await run("document.getElementById('topControlsStrip').hidden"), true, "Non-Home views move controls into the header");
+    assert.equal(await run("Boolean(document.querySelector('#headerControlsSlot #sortSelect'))"), true, "Sort sits beside Sync on non-Home views");
+    assert.equal(await run("document.getElementById('pageTitle').textContent"), "Recently Added");
     assert.deepEqual(await run("window._renderedMovies.map(movie => movie.path)"), [movies[2].path, movies[0].path]);
     await click('[data-folder-id=""]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
@@ -314,6 +316,23 @@ app.whenReady().then(async () => {
     assert.equal(await run(activeSidebarItem), "recent", "swiping left does not go back");
     await swipe(-40);
     assert.equal(await run(activeSidebarItem), "home");
+    // A search started from Home is something to go back from too.
+    const typeSearch = (text) => run(`(() => {
+      const input = document.getElementById('searchInput');
+      input.value = ${JSON.stringify(text)};
+      input.dispatchEvent(new Event('input'));
+    })()`);
+    await typeSearch("a");
+    await swipe(-40);
+    assert.equal(await run("document.getElementById('searchInput').value"), "", "swiping back from a Home search clears it");
+    assert.equal(await run(activeSidebarItem), "home");
+    await click('[data-sidebar-filter="favorites"]');
+    await typeSearch("a");
+    await swipe(-40);
+    assert.equal(await run("document.getElementById('searchInput').value"), "", "swiping back from a search clears it");
+    assert.equal(await run(activeSidebarItem), "favorites", "swiping back from a search returns to the page it started on");
+    await swipe(-40);
+    assert.equal(await run(activeSidebarItem), "home");
     await click('[data-folder-id=""]');
     await context();
     await click('[data-context-action="favorite"]');
@@ -331,7 +350,7 @@ app.whenReady().then(async () => {
     await until("document.querySelector('[data-home-row=favorites] .card-art-title-text')?.textContent === 'Arrival'");
     assert.equal(await run("document.querySelector('[data-home-row=favorites] .card-art').classList.contains('is-loading')"), false);
     assert.equal(await run("Boolean(document.querySelector('[data-home-row=favorites] .card-art-backdrop'))"), false);
-    assert.ok(await run("document.querySelector('.movie-card .card-favorite-mark')"));
+    assert.equal(await run("document.querySelector('.movie-card .card-status')"), null, "cards keep favorite, watched, and resolution marks off the art");
     assert.equal(await run("document.querySelector('[data-sidebar-filter=favorites] .chip-count').textContent"), "1");
     assert.equal(await run("getComputedStyle(document.getElementById('homeFilterMenu')).display"), "none", "Filter menu is hidden by default");
     assert.equal(await run("getComputedStyle(document.getElementById('sortSelectMenu')).display"), "none", "Sort menu is hidden by default");
@@ -425,11 +444,10 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelector('[data-sidebar-filter=unwatched] .chip-count').textContent"), "2");
     await click('[data-folder-id=""]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
-    assert.ok(await run("document.querySelector('.movie-card .card-watched-mark')"));
     await context();
     assert.match(await run("document.querySelector('[data-context-action=watched]').textContent"), /Mark as not watched/);
     await click('[data-context-action="watched"]');
-    await until("!document.querySelector('.movie-card .card-watched-mark')");
+    await until("document.querySelector('[data-sidebar-filter=unwatched] .chip-count').textContent === '3'");
     assert.equal(await run("document.querySelector('[data-sidebar-filter=unwatched] .chip-count').textContent"), "3");
     await click('[data-sidebar-filter="unwatched"]');
     assert.equal(await run("document.querySelectorAll('.movie-card').length"), 3);
@@ -587,10 +605,18 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.getElementById('moviePageTitle').textContent"), "Dune: Part One");
     assert.ok(await run(`(() => {
       const back = document.querySelector('.sidebar-brand #moviePageBack');
+      const heroBack = document.querySelector('.movie-page-hero .movie-page-back-button');
+      if (document.body.classList.contains("platform-darwin")) {
+        const hero = document.querySelector('.movie-page-hero').getBoundingClientRect();
+        const box = heroBack.getBoundingClientRect();
+        return getComputedStyle(back).visibility === "hidden" && box.width === 34 &&
+          box.left > hero.left && box.left < hero.left + 64 && box.top > hero.top && box.top < hero.top + 64;
+      }
       const logo = document.querySelector('.sidebar-brand img');
-      return !back.disabled && back.querySelector("svg").getBoundingClientRect().width === 16 &&
+      return !back.disabled && !heroBack.getClientRects().length &&
+        back.querySelector("svg").getBoundingClientRect().width === 16 &&
         back.getBoundingClientRect().right <= logo.getBoundingClientRect().left;
-    })()`));
+    })()`), "macOS shows Back on the hero artwork; other platforms keep it in the sidebar");
     assert.ok(await run(`(() => {
       const pane = document.querySelector(".main-pane");
       const box = pane.getBoundingClientRect();
@@ -607,9 +633,8 @@ app.whenReady().then(async () => {
     await until(`document.querySelector('.movie-page-facts img[alt="Dolby Vision"]')?.naturalWidth > 0`);
     assert.ok(await run(`(() => {
       const label = document.querySelector(".movie-page-facts .movie-page-uhd");
-      const posterLabel = document.querySelector(".card-resolution.uhd");
       return label.textContent === "4K" &&
-        getComputedStyle(label).color === getComputedStyle(posterLabel).color &&
+        getComputedStyle(label).color === "rgb(164, 198, 231)" &&
         getComputedStyle(label).backgroundColor === "rgba(0, 0, 0, 0)";
     })()`));
     const synopsisMore = '[data-page-action="toggle-synopsis"]';
@@ -622,7 +647,7 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.getElementById('moviePageSynopsis').textContent.endsWith('…')"), true);
     assert.equal(playbackRequests, 0, "opening a movie page only loads metadata");
     assert.deepEqual(await run(`[...document.querySelector(".movie-page-hero-actions").children].map(el => el.dataset.pageAction || el.tagName)`), [
-      "play", "favorite", "share-tv",
+      "play", "favorite", "watchlist", "share-tv",
     ]);
     assert.ok(await run(`document.querySelector('.movie-page-hero').nextElementSibling.matches('.movie-page-about')`));
     await until("Boolean(document.querySelector('.movie-page-about .movie-about-rating'))");
@@ -658,9 +683,11 @@ app.whenReady().then(async () => {
       const button = document.getElementById("moviePageOptionsButton").getBoundingClientRect();
       const menu = document.getElementById("moviePageOptions");
       const bounds = menu.getBoundingClientRect();
-      return menu.matches(":popover-open") && bounds.top > button.bottom &&
-        Math.abs(bounds.right - button.right) < 1;
-    })()`), "the menu opens below and aligned with its top-right button");
+      const row = document.querySelector(".movie-page-hero-actions");
+      return menu.matches(":popover-open") && row.contains(document.getElementById("moviePageOptionsButton")) &&
+        (bounds.bottom < button.top || bounds.top > button.bottom) &&
+        bounds.top >= 0 && bounds.bottom <= innerHeight && bounds.left >= 0 && bounds.right <= innerWidth;
+    })()`), "the menu opens from the ⋯ button in the hero action row, fully on-screen");
     await key("Escape");
     assert.equal(await run("document.getElementById('moviePageOptions').matches(':popover-open')"), false);
     assert.equal(await run("document.activeElement.id"), "moviePageOptionsButton");
@@ -1004,7 +1031,7 @@ app.whenReady().then(async () => {
     await context("[data-home-row=all] .movie-card");
     await click('[data-context-action="favorite"]');
     await win.loadFile(path.join(rendererDir, "index.html"));
-    await until("document.querySelectorAll('[data-home-row=favorites] .movie-card .card-favorite-mark').length === 1");
+    await until("document.querySelectorAll('[data-home-row=favorites] .movie-card').length === 1");
     assert.deepEqual(await run("Array.from(document.querySelectorAll('#movieList [data-home-row]'), el => el.dataset.homeRow)"), ["continue", "favorites", "all"]);
     assert.equal(await run("document.querySelectorAll('[data-home-row=continue] .movie-card').length"), 1);
     assert.equal(await run("document.querySelectorAll('[data-home-row=favorites] .movie-card').length"), 1);

@@ -285,7 +285,7 @@ test("audio defaults to English when the movie has no original language metadata
 test("a shared Railway description skips TMDB, and a malformed one is ignored", async (t) => {
   const requests = mockProviders(t, { movies: [sith] });
   const shared = {
-    source: "TMDB", overview: "Shared", year: "2005", runtime: 100, genres: [], cast: [],
+    source: "TMDB", tmdbId: 1895, overview: "Shared", year: "2005", runtime: 100, genres: [], cast: [],
     backdropUrls: ["https://image.tmdb.org/t/p/w1280/r.jpg", "https://evil.example/x.jpg"],
     details: { directors: ["Fixture Director"] },
     imdbId: "tt1234567",
@@ -401,4 +401,17 @@ test("the library payload carries cached card art so Home cards skip the lookup"
   });
   assert.equal(resolveMoviePoster(file, file, false).cardArt, undefined, "only videos carry card art");
   assert.deepEqual(requests, ["/3/search/movie", "/3/movie/790"]);
+});
+
+test("a cached movie description without a TMDB ID is refreshed once so More like this can use it", async (t) => {
+  const film = { id: 4242, title: "Idless Film", release_date: "2012-01-01" };
+  const requests = mockProviders(t, { movies: [film], details: film });
+  t.mock.method(cloud, "lookupCloudDescription", async () => ({
+    source: "TMDB", overview: "Old", year: "2012", runtime: 0, genres: [], cast: [], backdropUrls: [],
+    details: { directors: [] }, imdbId: "tt7654321", originalTitle: "Idless Film",
+    cardBackdropUrl: "", logoUrl: "", artVersion: ART_VERSION,
+  }));
+  const description = await getMovieDescription("Idless Film", "2012");
+  assert.equal(description.tmdbId, 4242);
+  assert.ok(requests.includes("/3/search/movie"));
 });

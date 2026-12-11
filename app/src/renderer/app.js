@@ -37,7 +37,6 @@ const ICONS = {
   folder: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`,
   film: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/></svg>`,
   tv: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>`,
-  shield: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
   reset: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
   stop: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
   closeSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
@@ -163,7 +162,7 @@ document.addEventListener("animationend", clearOneShotMotion);
 // A view hidden mid-animation (e.g. a card opened during a fade) cancels it; clear it so it can't replay later.
 document.addEventListener("animationcancel", clearOneShotMotion);
 
-/** Slides a snapshot of the movie page down and away while the library appears beneath it. */
+/** Slides a snapshot of the movie page off to the right while the library returns beneath it. */
 function animateMoviePageExit() {
   const page = $("moviePage");
   if (!motionAllowed() || !page || page.hidden || !$("moviePageContent").firstElementChild) return;
@@ -196,9 +195,9 @@ function animateMoviePageExit() {
   ghost.append(mover);
   document.body.append(ghost);
   const animation = mover.animate([
-    { transform: "translateY(0)", opacity: 1 },
-    { transform: "translateY(18%)", opacity: 0.85, offset: 0.55 },
-    { transform: "translateY(42%)", opacity: 0 },
+    { transform: "translateX(0)", opacity: 1 },
+    { transform: "translateX(5%)", opacity: 0.85, offset: 0.55 },
+    { transform: "translateX(14%)", opacity: 0 },
   ], { duration: 280, easing: "cubic-bezier(0.4, 0, 0.9, 0.6)", fill: "forwards" });
   const cleanup = () => ghost.remove();
   animation.finished.then(cleanup, cleanup);
@@ -694,11 +693,12 @@ function renderFolders(now) {
         <span class="sidebar-item-label">Continue Watching</span>
         <span class="chip-count">${continueCount}</span>
       </button>` : "";
-  const discoverNavHtml = dwIcons ? `
-      <button class="sidebar-item ${isDiscoverActive ? "active" : ""}" type="button" data-sidebar-filter="discover" aria-pressed="${isDiscoverActive}" title="Opt-in recommendations for movies not in your library">
+  const showDiscoverNav = Boolean(window.LumexDiscoverWatchlist?.isDiscoverEnabled?.());
+  const discoverNavHtml = dwIcons ? `${showDiscoverNav ? `
+      <button class="sidebar-item ${isDiscoverActive ? "active" : ""}" type="button" data-sidebar-filter="discover" aria-pressed="${isDiscoverActive}" title="Recommendations for movies not in your library">
         ${dwIcons.compass}
         <span class="sidebar-item-label">Discover</span>
-      </button>
+      </button>` : ""}
       <button class="sidebar-item ${isWatchlistActive ? "active" : ""}" type="button" data-sidebar-filter="watchlist" aria-pressed="${isWatchlistActive}" title="Movies you want to watch">
         ${dwIcons.bookmark}
         <span class="sidebar-item-label">Watchlist</span>
@@ -1084,7 +1084,9 @@ function validateLibrarySelection() {
     if (activeMovies.some((m) => isLocalMovie(m))) validIds.push("local");
     if (activeMovies.some((m) => !m.progress?.watched)) validIds.push("unwatched");
     if (scoped.some((movie) => movie.archived)) validIds.push("archived");
-    if (window.LumexDiscoverWatchlist?.isCustomView(activeFilter)) validIds.push(activeFilter);
+    if (activeFilter === "watchlist" || (activeFilter === "discover" && window.LumexDiscoverWatchlist?.isDiscoverEnabled?.())) {
+      validIds.push(activeFilter);
+    }
     if (LumexShows.isShowView(activeFilter) && LumexShows.buildShows(activeMovies).size > 0) validIds.push(activeFilter);
   }
   if (!validIds.includes(activeFilter)) activeFilter = "all";
@@ -1195,6 +1197,31 @@ function dockLibraryControlsToTop() {
   }
 }
 
+// Non-Home list pages keep Sort/Filter in the header row beside Sync, so content starts higher.
+function dockLibraryControlsToHeader() {
+  const controls = $("libraryControls");
+  const slot = $("headerControlsSlot");
+  if (controls && slot && controls.parentElement !== slot) slot.appendChild(controls);
+  $("topControlsStrip").hidden = true;
+}
+
+const LIBRARY_PAGE_TITLES = {
+  continue: "Continue Watching",
+  favorites: "Favorites",
+  recent: "Recently Added",
+  unwatched: "Unwatched",
+  archived: "Archived",
+  discover: "Discover",
+  watchlist: "Watchlist",
+};
+
+function libraryPageTitle() {
+  if (activeFolder) return movieFolders[activeFolder]?.name || "";
+  if (activeFilter === "local") return appInfo?.platform === "darwin" ? "On This Mac" : appInfo?.platform === "win32" ? "On This PC" : "Local Files";
+  if (activeFilter === LumexShows.SHOW_FILTER) return "TV Shows";
+  return LIBRARY_PAGE_TITLES[activeFilter] || "";
+}
+
 function renderSkeleton() {
   dockLibraryControlsToTop();
   $("movieList").classList.remove("is-home");
@@ -1263,36 +1290,9 @@ function isMovieMissing(movie) {
   return isLocalMovie(movie) ? movie.missingOnDisk : movie.missingOnDrive;
 }
 
-function renderStorageIcon(movie) {
-  if (!isLocalMovie(movie)) return "";
-  const label = "Stored locally on this computer";
-  return `<span class="storage-icon" role="img" title="${label}" aria-label="${label}">${ICONS.local}</span>`;
-}
-
 function movieLocation(movie) {
   if (isLocalMovie(movie)) return movie.localPath || "(local file unavailable)";
   return streamBase ? `${streamBase}/${movie.path.split("/").map(encodeURIComponent).join("/")}` : "(starts on demand)";
-}
-
-function renderPosterStatus(movie, opts = {}) {
-  const marks = [];
-  if (movie.favorite) {
-    marks.push(`<span class="card-favorite-mark" title="Favorite" aria-label="Favorite">${ICONS.star}</span>`);
-  }
-  if (isMovieCleaned(movie)) {
-    marks.push(`<span class="card-cleaned-mark" title="Cleaned for TV/DLNA" aria-label="Cleaned for TV/DLNA">${ICONS.shield}</span>`);
-  }
-  if (movie.progress?.watched) {
-    marks.push(`<span class="card-watched-mark" title="Watched" aria-label="Watched">${ICONS.check}</span>`);
-  }
-  // Library cards carry no text below the art, so their resolution and storage join the hover marks.
-  if (opts.details) {
-    const resolution = renderCardResolution(movie);
-    if (resolution) marks.push(resolution);
-    const storage = renderStorageIcon(movie);
-    if (storage) marks.push(storage);
-  }
-  return marks.length ? `<div class="card-status">${marks.join("")}</div>` : "";
 }
 
 function renderCardPills(m) {
@@ -1311,12 +1311,6 @@ function movieResolutionLabel(movie) {
   if (!meta || meta.error) return "";
   if (meta.resolution === "4K") return "4K";
   return meta.resolution === "1080p" || meta.resolution === "720p" ? "HD" : "";
-}
-
-function renderCardResolution(movie) {
-  const resolution = movieResolutionLabel(movie);
-  if (resolution === "4K") return '<span class="card-resolution uhd">4K</span>';
-  return resolution ? `<span class="card-resolution" title="${movie.meta.resolution}">HD</span>` : "";
 }
 
 function summarizeUrl(rawUrl) {
@@ -1732,6 +1726,43 @@ function renderMovieAbout(description, imdbRating, reveal = "", { castExpanded =
   </section>`;
 }
 
+/** "More like this": TMDB recommendations + similar for the open movie, minus what the library already has. */
+function loadSimilarMovies(page, tmdbId) {
+  if (page.similarFor === tmdbId) return;
+  page.similarFor = tmdbId;
+  page.similar = null;
+  lumex.getSimilarMovies?.(tmdbId).then((res) => {
+    if (moviePage !== page || page.similarFor !== tmdbId) return;
+    page.similar = res?.ok ? res.items : [];
+    if (page.similar.length) renderMoviePage();
+  }).catch(() => {});
+}
+
+function renderSimilarMovies(items) {
+  if (!items?.length) return "";
+  const cards = items.map((item) => {
+    const poster = safeImageUrl(item.posterUrl || "");
+    const label = item.year ? `${item.title} (${item.year})` : item.title;
+    return `<li><button class="movie-card discover-card movie-similar-card" type="button" data-page-action="open-similar" data-tmdb-id="${item.tmdbId}" title="${escapeHtml(label)}" aria-label="${escapeHtml(`${label}, not in your library`)}">
+      <div class="card-poster">
+        ${poster
+          ? `<img class="poster-img${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
+          : `<div class="poster-fallback">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(label)}</span></div>`}
+      </div>
+    </button></li>`;
+  }).join("");
+  return `<section class="movie-page-similar movie-page-detail-section" aria-labelledby="moviePageSimilarTitle">
+    <div class="movie-page-detail-heading">
+      <h2 id="moviePageSimilarTitle">More like this</h2>
+      <div class="home-row-nav" hidden>
+        <button class="home-row-scroll-btn" type="button" data-row-scroll="prev" aria-label="Scroll More like this left" title="Scroll left">${ICONS.chevronLeft}</button>
+        <button class="home-row-scroll-btn" type="button" data-row-scroll="next" aria-label="Scroll More like this right" title="Scroll right">${ICONS.chevronRight}</button>
+      </div>
+    </div>
+    <ul class="movie-similar-list home-row-strip">${cards}</ul>
+  </section>`;
+}
+
 // File details is a collapsible spec sheet: a one-line format summary at rest,
 // compact label/value rows when expanded. Movie facts (year, runtime, genres)
 // live in the hero and About the movie, so they are not repeated here.
@@ -1858,6 +1889,7 @@ function renderMoviePage() {
       page.descriptionPending = false;
       page.description = description;
       page.revealDescription = true;
+      if (description?.tmdbId && !LumexShows.isEpisode(movie) && !movie.transfer) loadSimilarMovies(page, description.tmdbId);
       const urls = description?.backdropUrls?.length ? description.backdropUrls : [description?.backdropUrl];
       const backdrops = [...new Set(urls.map(safeImageUrl).filter(Boolean))];
       for (let i = backdrops.length - 1; i > 0; i--) {
@@ -1958,15 +1990,11 @@ function renderMoviePage() {
     <div class="movie-page-overview">
     <div class="movie-page-hero${useBackdropLayout ? " has-backdrop" : ""}${page.descriptionPending ? " is-pending" : ""}" aria-busy="${Boolean(page.descriptionPending)}">
       ${backdrops.map((url, i) => `<img class="movie-page-backdrop${i === page.backdropIndex ? " is-active" : ""}${imageLoadedClass(url)}" src="${escapeHtml(url)}" alt="" referrerpolicy="no-referrer">`).join("")}
-      ${backdrops.length > 1 ? `<div class="movie-page-backdrop-nav" role="group" aria-label="Backdrops">
-        <button class="movie-page-backdrop-step" type="button" data-page-action="backdrop-prev" aria-label="Previous backdrop">${ICONS.chevronLeft}</button>
-        <span class="movie-page-backdrop-dots">${backdrops.map((_, i) => `<button class="movie-page-backdrop-dot${i === page.backdropIndex ? " is-active" : ""}" type="button" data-page-action="backdrop-go" data-index="${i}" aria-label="Show backdrop ${i + 1} of ${backdrops.length}"${i === page.backdropIndex ? ' aria-current="true"' : ""}></button>`).join("")}</span>
-        <button class="movie-page-backdrop-step" type="button" data-page-action="backdrop-next" aria-label="Next backdrop">${ICONS.chevronRight}</button>
-      </div>` : ""}
-      ${transfer || page.discover ? "" : `<button id="moviePageOptionsButton" class="btn movie-page-options-button" type="button" popovertarget="moviePageOptions" aria-label="More movie actions" title="More movie actions">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+      ${backdrops.length > 1 ? `<div class="movie-page-backdrop-nav" role="group" aria-label="Backdrops">${backdrops.map((_, i) => `<button class="movie-page-backdrop-dot${i === page.backdropIndex ? " is-active" : ""}" type="button" data-page-action="backdrop-go" data-index="${i}" aria-label="Show backdrop ${i + 1} of ${backdrops.length}"${i === page.backdropIndex ? ' aria-current="true"' : ""}></button>`).join("")}</div>` : ""}
+      <button class="btn movie-page-back-button" type="button" data-page-action="back" aria-label="Back to library" title="Back to library">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
       </button>
-      <div id="moviePageOptions" class="movie-page-options" popover="auto" role="group" aria-label="More movie actions">
+      ${transfer || page.discover ? "" : `<div id="moviePageOptions" class="movie-page-options" popover="auto" role="group" aria-label="More movie actions">
         ${options.map(([name, label, icon]) => `${PAGE_OPTION_GROUP_STARTS.has(name) && name !== options[0][0] ? `<div class="movie-menu-sep" role="separator"></div>` : ""}<button type="button" class="movie-menu-item${(name === "delete" || name === "remove-cache") ? " danger" : ""}" data-page-action="${name}"${name === "folders" ? " autofocus" : ""}${name === "watched" ? ` aria-pressed="${played}"` : ""}>${icon}${escapeHtml(label)}</button>`).join("")}
       </div>`}
       <div class="movie-page-intro">
@@ -1980,13 +2008,14 @@ function renderMoviePage() {
             ${facts ? `<p class="movie-page-facts">${facts}</p>` : ""}
             <div class="movie-page-actions movie-page-hero-actions">
               ${movie.isVideo && !missing ? action("play", moviePagePlayLabel(movie), ICONS.play, "btn-primary") : ""}
-              ${page.discover && dwSvg ? action("discover-watchlist", inWatchlist ? "In Watchlist" : "Add to Watchlist", inWatchlist ? dwSvg.bookmarkFill : dwSvg.bookmark, inWatchlist ? "" : "btn-primary", inWatchlist) : ""}
-              ${page.discover && dwSvg ? action("discover-seen-liked", "Seen · Liked", dwSvg.thumbsUp) + action("discover-seen", "Seen", dwSvg.eye) + action("discover-dismiss", "Not interested", dwSvg.close) : ""}
-              ${page.discover ? action("find-index", "Find on index", ICONS.external) + action("add-link", "Add link…", ICONS.link) : ""}
+              ${page.discover ? action("find-index", "Find on index", ICONS.external, "btn-primary") + action("add-link", "Add link…", ICONS.link) : ""}
               ${transfer || page.discover ? "" : `<button class="btn movie-page-favorite" type="button" data-page-action="favorite" aria-label="Favorite" aria-pressed="${favorite}" title="${favorite ? "Remove from Favorites" : "Add to Favorites"}">${ICONS.star}</button>`}
-              ${!transfer && !page.discover && dwSvg ? `<button class="btn movie-page-favorite" type="button" data-page-action="watchlist" aria-label="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}" aria-pressed="${inWatchlist}" title="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}">${inWatchlist ? dwSvg.bookmarkFill : dwSvg.bookmark}</button>` : ""}
+              ${!transfer && dwSvg ? `<button class="btn movie-page-favorite" type="button" data-page-action="${page.discover ? "discover-watchlist" : "watchlist"}" aria-label="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}" aria-pressed="${inWatchlist}" title="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}">${inWatchlist ? dwSvg.bookmarkFill : dwSvg.bookmark}</button>` : ""}
               ${!local && !missing && !transfer && !page.discover ? action("share-tv", "Share to TV", ICONS.tv) : ""}
               ${description?.imdbUrl ? `<a class="btn" href="${escapeHtml(description.imdbUrl)}" target="_blank" rel="noopener noreferrer">View on IMDb</a>` : ""}
+              ${transfer || page.discover ? "" : `<button id="moviePageOptionsButton" class="btn movie-page-icon-button movie-page-options-button" type="button" popovertarget="moviePageOptions" aria-label="More movie actions" title="More movie actions">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+              </button>`}
             </div>
             ${transfer ? `<section id="moviePageTransfer" class="movie-page-transfer" aria-label="${escapeHtml(`${transfer.type.label} progress`)}">
               <div class="movie-page-transfer-head"></div>
@@ -2005,7 +2034,8 @@ function renderMoviePage() {
     </div>
     ${renderMovieAbout(description, page.imdbRating, reveal, page)}
     </div>
-    ${page.discover ? "" : renderMovieFileDetails(movie, page.fileDetailsExpanded, action)}`;
+    ${page.discover ? "" : renderMovieFileDetails(movie, page.fileDetailsExpanded, action)}
+    ${renderSimilarMovies(page.similar)}`;
   updateAmbientGlow();
   if (markup === page.markup) {
     patchMoviePageTransfer();
@@ -2042,6 +2072,11 @@ function renderMoviePage() {
   }
   updatePlaybackIndicators();
   scheduleBackdropRotation(page);
+  const similarStrip = content.querySelector(".movie-page-similar .home-row-strip");
+  if (similarStrip) {
+    similarStrip.addEventListener("scroll", syncHomeRowScrollButtons, { passive: true });
+    queueMicrotask(syncHomeRowScrollButtons);
+  }
 }
 
 const BACKDROP_INTERVAL_MS = 8000;
@@ -2183,6 +2218,11 @@ $("moviePageContent").addEventListener("focusout", (event) => {
 document.addEventListener("visibilitychange", () => { if (moviePage) scheduleBackdropRotation(moviePage); });
 reducedMotion?.addEventListener("change", () => { if (moviePage) scheduleBackdropRotation(moviePage); });
 
+/** Whether navigateBack has somewhere to go; touchpad swipes only fire Back when it does. */
+function hasBackTarget() {
+  return Boolean(moviePage || storagePage || $("searchInput").value || activeFolder || activeFilter !== "all");
+}
+
 function navigateBack(source = "ui") {
   if (document.querySelector("dialog[open], .modal-backdrop.open")) return;
   // On Windows one mouse Back press arrives twice: as a DOM auxclick and as the
@@ -2299,7 +2339,7 @@ document.addEventListener("wheel", (event) => {
   const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerWidth : 1;
   if (!swipeGesture) {
     swipeGesture = {
-      eligible: (moviePage || activeFolder || activeFilter !== "all") && !canScrollLeft(event.target),
+      eligible: hasBackTarget() && !canScrollLeft(event.target),
       dx: 0, dy: 0, done: false, timer: 0,
     };
   }
@@ -2330,12 +2370,20 @@ $("moviePageContent").addEventListener("click", (event) => {
     if (entry && !jobButton.disabled) void runSidebarJobAction(jobButton.dataset.sjAction, entry, jobButton);
     return;
   }
+  const scrollBtn = event.target.closest("button[data-row-scroll]");
+  if (scrollBtn) {
+    scrollRowStrip(scrollBtn);
+    return;
+  }
   const button = event.target.closest("[data-page-action]");
   const movie = moviePageMovie();
+  if (button && moviePage && button.dataset.pageAction === "back") {
+    navigateBack();
+    return;
+  }
   if (button && moviePage && button.dataset.pageAction.startsWith("backdrop-")) {
     const { pageAction, index } = button.dataset;
-    showBackdrop(moviePage, pageAction === "backdrop-go" ? Number(index)
-      : moviePage.backdropIndex + (pageAction === "backdrop-next" ? 1 : -1));
+    if (pageAction === "backdrop-go") showBackdrop(moviePage, Number(index));
     return;
   }
   if (button && movie) {
@@ -2352,6 +2400,19 @@ $("moviePageContent").addEventListener("click", (event) => {
       renderMoviePage();
       return;
     }
+    if (action === "open-similar") {
+      const item = moviePage.similar?.find((entry) => entry.tmdbId === Number(button.dataset.tmdbId));
+      if (item) openDiscoverMoviePage({
+        id: item.tmdbId,
+        title: item.title,
+        originalTitle: item.originalTitle,
+        year: item.year,
+        posterUrl: item.posterUrl,
+        voteAverage: item.voteAverage,
+        wellKnown: true,
+      });
+      return;
+    }
     if (action === "search-person") {
       searchLibraryFor(button.dataset.person || "");
       return;
@@ -2363,9 +2424,6 @@ $("moviePageContent").addEventListener("click", (event) => {
     }
     if (movie.discover) {
       if (action === "discover-watchlist") void window.LumexDiscoverWatchlist?.toggleWatchlistForDiscoverItem(movie.discover);
-      else if (action === "discover-seen-liked") void window.LumexDiscoverWatchlist?.recordDiscoverFeedback(movie.discover, "seen", true);
-      else if (action === "discover-seen") void window.LumexDiscoverWatchlist?.recordDiscoverFeedback(movie.discover, "seen", false);
-      else if (action === "discover-dismiss") void window.LumexDiscoverWatchlist?.recordDiscoverFeedback(movie.discover, "dismissed", false);
       else if (action === "find-index") void openMovieOnIndex(movie.discover);
       else if (action === "add-link") {
         setAddMode("url");
@@ -2783,7 +2841,6 @@ function renderMovieCard(m, idx, opts = {}) {
           ${progress ? `<div class="card-art-progress" role="progressbar" aria-label="Watched" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}"><span style="width:${(progress * 100).toFixed(1)}%"></span></div>` : ""}
         </div>
         <div class="card-badges">${renderCardPills(m)}</div>
-        ${renderPosterStatus(m, { details: true })}
         ${resume ? `<button type="button" class="card-info-btn" data-action="open-page" data-idx="${idx}" title="Movie details" aria-label="Movie details for ${escapeHtml(title)}">${ICONS.info}</button>` : ""}
         <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
         ${detailsOverlay}
@@ -2791,7 +2848,7 @@ function renderMovieCard(m, idx, opts = {}) {
     </div>`;
   }
 
-  // Poster cards are art only: the poster carries the title, the hover marks the details,
+  // Poster cards are art only: the poster carries the title, the movie page carries the details,
   // and a thin bar along the bottom edge marks a movie that is partly watched.
   const resume = resumePosition(m.progress);
   const total = Number(m.meta?.duration) || Number(m.progress?.durationSec) || 0;
@@ -2803,7 +2860,6 @@ function renderMovieCard(m, idx, opts = {}) {
         ${posterHtml}
         ${!posterUrl && m.posterPending ? `<span class="sr-only">${escapeHtml(title)}</span>` : ""}
         <div class="card-badges">${renderCardPills(m)}</div>
-        ${renderPosterStatus(m, { details: true })}
         ${progress ? `<div class="card-poster-progress" role="progressbar" aria-label="Watched" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}"><span style="width:${(progress * 100).toFixed(1)}%"></span></div>` : ""}
         <div class="poster-launch-spinner" aria-label="Opening movie" role="status"></div>
         ${detailsOverlay}
@@ -2811,8 +2867,17 @@ function renderMovieCard(m, idx, opts = {}) {
     </div>`;
 }
 
+/** Pages a shelf strip by most of its visible width; shared by Home rows and the movie page's More like this. */
+function scrollRowStrip(scrollBtn) {
+  const strip = scrollBtn.closest(".home-row, .movie-page-similar")?.querySelector(".home-row-strip");
+  if (!strip) return;
+  const delta = Math.max(240, Math.round(strip.clientWidth * 0.8));
+  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  strip.scrollBy({ left: scrollBtn.dataset.rowScroll === "next" ? delta : -delta, behavior: reducedMotion ? "auto" : "smooth" });
+}
+
 function syncHomeRowScrollButtons() {
-  $("movieList").querySelectorAll(".home-row").forEach((section) => {
+  document.querySelectorAll("#movieList .home-row, #moviePageContent .movie-page-similar").forEach((section) => {
     const strip = section.querySelector(".home-row-strip");
     const nav = section.querySelector(".home-row-nav");
     if (!strip || !nav) return;
@@ -2996,6 +3061,9 @@ function renderMovies(opts = {}) {
   const libraryControls = $("libraryControls");
   const filterWrap = $("homeFilterWrap");
   const hasSearch = Boolean($("searchInput").value.trim());
+  // Library stats and cloud activity belong to the Home page only; other pages show their title there.
+  document.body.classList.toggle("library-home", !activeFolder && activeFilter === "all");
+  $("pageTitle").textContent = libraryPageTitle();
   if (!activeFolder && !hasSearch && window.LumexDiscoverWatchlist?.isCustomView(activeFilter)) {
     window._renderedMovies = [];
     renderMoviePage();
@@ -3008,7 +3076,8 @@ function renderMovies(opts = {}) {
 
   if (!activeFolder && LumexShows.isShowView(activeFilter)) {
     const isShowPage = activeFilter !== LumexShows.SHOW_FILTER;
-    topStrip.hidden = isShowPage;
+    if (isShowPage) topStrip.hidden = true;
+    else dockLibraryControlsToHeader();
     filterWrap.hidden = true;
     list.classList.toggle("is-show-page", isShowPage);
     LumexShows.render(list);
@@ -3104,7 +3173,7 @@ function renderMovies(opts = {}) {
   // The Continue Watching page uses the same landscape cards as the Home shelf.
   const isContinuePage = !activeFolder && activeFilter === "continue";
   list.classList.toggle("is-continue-page", isContinuePage);
-  topStrip.hidden = false;
+  dockLibraryControlsToHeader();
   filterWrap.hidden = !(activeFolder || activeFilter === "all");
   if (restoreControlFocus) $(focusedControlId)?.focus({ preventScroll: true });
 
@@ -6598,12 +6667,7 @@ $("movieList").addEventListener("click", (e) => {
   if (LumexShows.handleListClick(e)) return;
   const scrollBtn = e.target.closest("button[data-row-scroll]");
   if (scrollBtn) {
-    const strip = scrollBtn.closest(".home-row")?.querySelector(".home-row-strip");
-    if (strip) {
-      const delta = Math.max(240, Math.round(strip.clientWidth * 0.8));
-      const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-      strip.scrollBy({ left: scrollBtn.dataset.rowScroll === "next" ? delta : -delta, behavior: reducedMotion ? "auto" : "smooth" });
-    }
+    scrollRowStrip(scrollBtn);
     return;
   }
 
@@ -8559,6 +8623,10 @@ window.LumexDiscoverWatchlist?.init({
       const tab = $("settingsDialog")?.querySelector(`[data-settings-tab="${tabName}"]`);
       tab?.click();
     }, 0);
+  },
+  onDiscoverSettingsChanged: () => {
+    validateLibrarySelection();
+    renderMovies();
   },
   onWatchlistChanged: () => {
     renderFolders(Date.now());

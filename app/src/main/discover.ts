@@ -3,8 +3,10 @@ import { getProgress } from "./cloud-sync";
 import { readCachedDescription } from "./description-cache";
 import {
   readCachedRecommendations,
+  readCachedSimilar,
   readCachedTmdbId,
   writeCachedRecommendations,
+  writeCachedSimilar,
   writeCachedTmdbId,
 } from "./discover-cache";
 import {
@@ -18,6 +20,7 @@ import {
 import {
   buildTasteProfile,
   matchWatchlistWithLibrary,
+  rankSimilarMovies,
   rankWeightedLibraryCandidates,
   scoreRecommendations,
   scoreSingleSeedRecommendations,
@@ -460,6 +463,48 @@ export async function getCreditsSuggestionsForMovie(relPath: string, limit = 6):
     ...s,
     inWatchlist: watchlistTmdbIds.has(s.tmdbId),
   }));
+}
+
+/**
+ * "More like this" for a movie page. Uses the TMDB ID the movie's description lookup already resolved,
+ * so it reveals nothing new to TMDB and does not depend on the Discover opt-in.
+ * One request (recommendations + similar appended), cached on disk for a week; stale cache serves offline.
+ */
+export async function getSimilarMovies(tmdbId: number, limit?: number): Promise<DiscoverSuggestion[]> {
+  if (!Number.isSafeInteger(tmdbId) || tmdbId <= 0) return [];
+  let lists = readCachedSimilar(tmdbId);
+  if (!lists && TMDB_API_KEY) {
+    try {
+      const data = await tmdbSem.run(() =>
+        getTmdbJson(`movie/${tmdbId}`, { language: "en-US", append_to_response: "recommendations,similar" }),
+      );
+      const parse = (value: unknown) => tmdbRecords((value as { results?: unknown } | undefined)?.results)
+        .map(parseTmdbRecommendation)
+        .filter((item): item is TmdbRecommendationCandidate => Boolean(item));
+      const fetched = { recommendations: parse(data.recommendations), similar: parse(data.similar) };
+      writeCachedSimilar(tmdbId, fetched);
+      lists = { ...fetched, stale: false };
+    } catch {
+      lists = readCachedSimilar(tmdbId, { allowStale: true });
+    }
+  }
+  if (!lists) lists = readCachedSimilar(tmdbId, { allowStale: true });
+  if (!lists) return [];
+
+  const { owned } = buildLibrarySignals();
+  const watchlistTmdbIds = new Set(
+    getWatchlistItems()
+      .map((item) => item.tmdbId)
+      .filter((id): id is number => typeof id === "number" && id > 0),
+  );
+  return rankSimilarMovies({
+    seedTmdbId: tmdbId,
+    recommendations: lists.recommendations,
+    similar: lists.similar,
+    libraryMovies: owned,
+    feedback: getDiscoverFeedback(),
+    ...(limit ? { limit } : {}),
+  }).map((s) => ({ ...s, inWatchlist: watchlistTmdbIds.has(s.tmdbId) }));
 }
 
 /**

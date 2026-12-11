@@ -18,6 +18,12 @@ interface RecommendationCacheEntry {
   items: TmdbRecommendationCandidate[];
 }
 
+interface SimilarCacheEntry {
+  fetchedAt: number;
+  recommendations: TmdbRecommendationCandidate[];
+  similar: TmdbRecommendationCandidate[];
+}
+
 interface TmdbIdCacheEntry {
   tmdbId: number | null;
   fetchedAt: number;
@@ -26,6 +32,8 @@ interface TmdbIdCacheEntry {
 interface DiscoverCacheFile {
   version: number;
   recommendations: Record<string, RecommendationCacheEntry>;
+  /** Per-movie "More like this" lists: TMDB recommendations and similar results, kept separately. */
+  similar: Record<string, SimilarCacheEntry>;
   tmdbIds: Record<string, TmdbIdCacheEntry>;
 }
 
@@ -33,6 +41,7 @@ let loadedFrom = "";
 let cache: DiscoverCacheFile = {
   version: 1,
   recommendations: {},
+  similar: {},
   tmdbIds: {},
 };
 
@@ -72,11 +81,17 @@ function sanitizeCandidate(raw: unknown): TmdbRecommendationCandidate | null {
   };
 }
 
+function sanitizeCandidates(value: unknown): TmdbRecommendationCandidate[] {
+  return Array.isArray(value)
+    ? value.map(sanitizeCandidate).filter((item): item is TmdbRecommendationCandidate => Boolean(item))
+    : [];
+}
+
 function load(): DiscoverCacheFile {
   const file = getDiscoverCachePath();
   if (loadedFrom === file) return cache;
   loadedFrom = file;
-  cache = { version: 1, recommendations: {}, tmdbIds: {} };
+  cache = { version: 1, recommendations: {}, similar: {}, tmdbIds: {} };
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<DiscoverCacheFile> | null;
     if (!parsed || typeof parsed !== "object") return cache;
@@ -85,6 +100,16 @@ function load(): DiscoverCacheFile {
         if (!/^\d+$/.test(key) || !entry || typeof entry.fetchedAt !== "number" || !Array.isArray(entry.items)) continue;
         const items = entry.items.map(sanitizeCandidate).filter((item): item is TmdbRecommendationCandidate => Boolean(item));
         cache.recommendations[key] = { fetchedAt: entry.fetchedAt, items };
+      }
+    }
+    if (parsed.similar && typeof parsed.similar === "object") {
+      for (const [key, entry] of Object.entries(parsed.similar)) {
+        if (!/^\d+$/.test(key) || !entry || typeof entry.fetchedAt !== "number") continue;
+        cache.similar[key] = {
+          fetchedAt: entry.fetchedAt,
+          recommendations: sanitizeCandidates(entry.recommendations),
+          similar: sanitizeCandidates(entry.similar),
+        };
       }
     }
     if (parsed.tmdbIds && typeof parsed.tmdbIds === "object") {
@@ -112,6 +137,7 @@ function trimRecord<T extends { fetchedAt: number }>(record: Record<string, T>, 
 function persist(): void {
   const data = load();
   trimRecord(data.recommendations, MAX_REC_ENTRIES);
+  trimRecord(data.similar, MAX_REC_ENTRIES);
   trimRecord(data.tmdbIds, MAX_ID_ENTRIES);
   const file = getDiscoverCachePath();
   const tmp = `${file}.${process.pid}.tmp`;
@@ -127,7 +153,7 @@ function persist(): void {
 
 export function resetDiscoverCacheMemory(): void {
   loadedFrom = "";
-  cache = { version: 1, recommendations: {}, tmdbIds: {} };
+  cache = { version: 1, recommendations: {}, similar: {}, tmdbIds: {} };
 }
 
 export function readCachedRecommendations(
@@ -146,6 +172,30 @@ export function writeCachedRecommendations(tmdbId: number, items: TmdbRecommenda
   const clean = items.map(sanitizeCandidate).filter((item): item is TmdbRecommendationCandidate => Boolean(item));
   const data = load();
   data.recommendations[String(tmdbId)] = { fetchedAt: Date.now(), items: clean };
+  persist();
+}
+
+export function readCachedSimilar(
+  tmdbId: number,
+  opts?: { allowStale?: boolean },
+): { recommendations: TmdbRecommendationCandidate[]; similar: TmdbRecommendationCandidate[]; stale: boolean } | null {
+  const entry = load().similar[String(tmdbId)];
+  if (!entry) return null;
+  const stale = Date.now() - entry.fetchedAt > RECOMMENDATIONS_TTL_MS;
+  if (stale && !opts?.allowStale) return null;
+  return { recommendations: entry.recommendations, similar: entry.similar, stale };
+}
+
+export function writeCachedSimilar(
+  tmdbId: number,
+  lists: { recommendations: TmdbRecommendationCandidate[]; similar: TmdbRecommendationCandidate[] },
+): void {
+  const data = load();
+  data.similar[String(tmdbId)] = {
+    fetchedAt: Date.now(),
+    recommendations: sanitizeCandidates(lists.recommendations),
+    similar: sanitizeCandidates(lists.similar),
+  };
   persist();
 }
 
