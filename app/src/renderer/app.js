@@ -105,6 +105,23 @@ let playbackSeeking = false;
 
 const $ = (id) => document.getElementById(id);
 
+/* TV shows live in shows.js. This closure hands it state and helpers through getters, so it
+   always sees current values without reaching into globals. */
+const LumexShows = window.createLumexShows({
+  get allMovies() { return allMovies; },
+  get activeFilter() { return activeFilter; },
+  get activeFolder() { return activeFolder; },
+  get movieFolders() { return movieFolders; },
+  get selectedIdx() { return selectedIdx; },
+  setSelectedIdx(value) { selectedIdx = value; },
+  get moviePage() { return moviePage; },
+  get lumex() { return lumex; },
+  get ICONS() { return ICONS; },
+  $, escapeHtml, safeImageUrl, imageLoadedClass, hasResumeTimestamp, resumePosition, isPlaybackFinished, formatDuration,
+  navigateToView, renderMovies, updateStatsBar, playMovie, focusLivePlayback, showToast, showUndoToast,
+  currentMovie, refreshCloudState, loadLibrary, folderMovies,
+});
+
 /* Motion. Library and movie-page markup is rebuilt with innerHTML on every poll, so entry
    animations run only from navigation entry points, as one-shot classes on persistent
    containers. Images fade in on their first load only: URLs that have loaded once are
@@ -260,6 +277,7 @@ function applyPreferences(preferences) {
 function applyProgressPatch(patch) {
   if (!patch || typeof patch !== "object") return false;
   let changed = false;
+  queueMicrotask(() => LumexShows.onProgressPatch(patch));
   for (const [path, progress] of Object.entries(patch)) {
     const movie = currentMovie(path);
     if (!movie) continue;
@@ -647,9 +665,9 @@ function renderFolders(now) {
   const knownPaths = new Set(allMovies.map((movie) => movie.path));
   const activeAll = allMovies.filter((m) => !m.archived);
   const archivedCount = allMovies.filter((m) => m.archived).length;
-  const continueCount = activeAll.filter((m) => hasResumeTimestamp(m)).length;
+  const continueCount = LumexShows.continueWatching(activeAll).length;
   const localCount = activeAll.filter((m) => isLocalMovie(m)).length;
-  const unwatchedCount = activeAll.filter((m) => !m.progress?.watched).length;
+  const unwatchedCount = activeAll.filter((m) => !m.progress?.watched && !LumexShows.isEpisode(m)).length;
   const localLabel = appInfo?.platform === "darwin" ? "On This Mac" : appInfo?.platform === "win32" ? "On This PC" : "Local Files";
 
   const isHomeActive = !activeFolder && activeFilter === "all";
@@ -665,16 +683,16 @@ function renderFolders(now) {
       <button class="sidebar-item ${isHomeActive ? "active" : ""}" type="button" data-folder-id="" aria-pressed="${isHomeActive}" title="Home">
         ${ICONS.home}
         <span class="sidebar-item-label">Home</span>
-        <span class="chip-count">${activeAll.length}</span>
-      </button>${continueHtml}
+        <span class="chip-count">${activeAll.filter((m) => !LumexShows.isEpisode(m)).length}</span>
+      </button>${continueHtml}${LumexShows.sidebarItemHtml()}
     </div>
   `;
 
   const libraryItems = [
     { id: "favorites", label: "Favorites", icon: ICONS.star,
-      count: activeAll.filter((m) => m.favorite).length },
+      count: activeAll.filter((m) => m.favorite && !LumexShows.isEpisode(m)).length },
     { id: "recent", label: "Recently Added", icon: ICONS.clock,
-      count: activeAll.filter((m) => isRecentMovie(m, now)).length,
+      count: activeAll.filter((m) => isRecentMovie(m, now) && !LumexShows.isEpisode(m)).length,
       title: `Movies with file dates in the past ${RECENT_MOVIE_DAYS} days` },
     { id: "local", label: localLabel, icon: ICONS.local, count: localCount },
     { id: "unwatched", label: "Unwatched", icon: ICONS.eye, count: unwatchedCount },
@@ -951,6 +969,7 @@ $("folderNav").addEventListener("click", (event) => {
   else navigateToView(button.dataset.folderId, "all");
 });
 $("folderAddMoviesBtn").addEventListener("click", () => openFolderPicker({ id: activeFolder }));
+LumexShows.wire();
 $("folderRenameBtn").addEventListener("click", () => openFolderEditor("rename"));
 $("folderDeleteBtn").addEventListener("click", () => openFolderEditor("delete"));
 
@@ -1082,15 +1101,19 @@ function getFilteredMovies(now) {
   const q = $("searchInput").value.trim().toLowerCase();
   const sortBy = $("sortSelect").value;
   const homeFilter = activeFilter === "all" ? ($("homeFilterSelect")?.value || "all") : "all";
+  const listsEpisodes = LumexShows.listsEpisode(activeFilter, activeFolder, Boolean(q));
+  const continuePaths = activeFilter === "continue"
+    ? new Set(LumexShows.continueWatching(allMovies.filter((m) => !m.archived)).map((m) => m.path)) : null;
 
   const filtered = folderMovies().filter((m) => {
+    if (!listsEpisodes && LumexShows.isEpisode(m)) return false;
     if (activeFilter === "archived") {
       if (!m.archived) return false;
     } else {
       if (m.archived) return false;
       if (activeFilter === "recent" && !isRecentMovie(m, now)) return false;
       if (activeFilter === "favorites" && !m.favorite) return false;
-      if (activeFilter === "continue" && !hasResumeTimestamp(m)) return false;
+      if (continuePaths && !continuePaths.has(m.path)) return false;
       if (activeFilter === "cloud" && isLocalMovie(m)) return false;
       if (activeFilter === "local" && !isLocalMovie(m)) return false;
       if (activeFilter === "unwatched" && m.progress?.watched) return false;
@@ -1117,7 +1140,8 @@ function getFilteredMovies(now) {
     if (activeFilter === "recent") {
       return Date.parse(b.modTime) - Date.parse(a.modTime);
     }
-    if (sortBy === "watched" || activeFilter === "history" || activeFilter === "continue") {
+    if (activeFilter === "continue") return (b._continueAt || "").localeCompare(a._continueAt || "");
+    if (sortBy === "watched" || activeFilter === "history") {
       return ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || "");
     }
     if (sortBy === "recent") {
@@ -1156,6 +1180,11 @@ function renderSkeleton() {
 }
 
 function resolveDisplay(m) {
+  if (LumexShows.isEpisode(m)) {
+    const custom = typeof m.override?.title === "string" ? m.override.title.trim() : "";
+    const title = custom || LumexShows.episodeDisplayTitle(m.episode);
+    return { title, year: null, isCustom: Boolean(custom), auto: { title: LumexShows.episodeDisplayTitle(m.episode), year: null } };
+  }
   const auto = parseTitle(m.name);
   const ov = m.override || null;
   if (!ov) return { title: auto.title, year: auto.year, isCustom: false, auto };
@@ -1504,11 +1533,12 @@ function movieItemScope(item) {
 
 /** Continue Watching cards resume playback directly (or raise the open player); every other card opens the movie page. */
 function activateMovieItem(item, movie, idx) {
-  if (isContinueWatchingItem(item) && resumePosition(movie.progress)) {
+  // An "Up next" episode in Continue Watching starts playing, like a resumable card.
+  if (isContinueWatchingItem(item) && (resumePosition(movie.progress) || (LumexShows.isEpisode(movie) && movie._upNext))) {
     if (launchingMoviePath === movie.path || focusLivePlayback(movie)) return;
     // An external player we cannot raise: show the movie page rather than starting a second copy.
     if (activePlayback.some((entry) => entry.path === movie.path)) { openMoviePage(movie, idx); return; }
-    playMovie(movie, null, { resume: true, scope: movieItemScope(item) });
+    playMovie(movie, null, { resume: Boolean(resumePosition(movie.progress)), scope: movieItemScope(item) });
     return;
   }
   openMoviePage(movie, idx);
@@ -1788,7 +1818,10 @@ function renderMoviePage() {
     page.backdrops = [];
     page.backdropIndex = 0;
     // Movies the user doesn't own are only browsed: their description stays in memory, never on disk.
-    const descriptionRequest = lumex.getMovieDescription?.(title, year, poster, Boolean(page.discover));
+    // An episode page describes its show; episode titles never go to the movie lookup.
+    const descriptionRequest = LumexShows.isEpisode(movie)
+      ? lumex.getShowDescription?.(movie.episode.show, movie.episode.showYear)
+      : lumex.getMovieDescription?.(title, year, poster, Boolean(page.discover));
     page.descriptionPending = Boolean(descriptionRequest);
     descriptionRequest?.catch(() => null).then((description) => {
       if (moviePage !== page || page.metadataKey !== metadataKey) return;
@@ -2450,6 +2483,7 @@ function runMovieAction(action, movie, btn = null) {
   else if (action === "copy") copyUrl(movie, btn);
   else if (action === "download") downloadMovie(movie);
   else if (action === "edit") openEditModal(movie, Boolean(btn?.closest(".movie-page-file-details")));
+  else if (action === "classify") LumexShows.openClassifyDialog([movie]);
   else if (action === "watched") toggleMovieWatched(movie, btn);
   else if (action === "favorite") toggleMovieFavorite(movie);
   else if (action === "reset-progress") resetMovieTimestamp(movie, btn);
@@ -2514,6 +2548,9 @@ function openMovieContextMenu(item, x, y) {
       { action: "favorite", icon: ICONS.star, label: isFavorite ? "Remove from Favorites" : "Add to Favorites", cls: isFavorite ? "is-on" : "" },
     ],
   ];
+  if (movie.isVideo !== false) {
+    groups.push([{ action: "classify", icon: LumexShows.TV_ICON, label: LumexShows.isEpisode(movie) ? "Edit episode info…" : "Movie or TV episode…" }]);
+  }
   if (resume && !liveSession && isContinueWatchingItem(item)) {
     groups.push([{ action: "remove-continue", icon: ICONS.closeSm, label: "Remove from Continue Watching", cls: "subtle" }]);
   }
@@ -2653,7 +2690,8 @@ document.addEventListener("keydown", (e) => {
 }, true);
 
 function renderMovieCard(m, idx, opts = {}) {
-  const title = m.originalTitle || m._parsed.title;
+  // Landscape episode cards show the show's art and name; the episode is on its own line.
+  const title = opts.landscape && LumexShows.isEpisode(m) ? m.episode.show : m.originalTitle || m._parsed.title;
   const isExpanded = expandedPath === m.path;
   const isSelected = selectedIdx === idx;
   const streamUrl = movieLocation(m);
@@ -2691,6 +2729,7 @@ function renderMovieCard(m, idx, opts = {}) {
         <div class="card-art-media">${renderCardArtMedia(m, art)}</div>
         <div class="card-art-overlay">
           <div class="card-art-title">${renderCardArtTitle(art, title)}</div>
+          ${LumexShows.landscapeMetaHtml(m)}
           ${timeLeft ? `<div class="card-art-row"><span class="card-art-meta">${escapeHtml(timeLeft)}</span></div>` : ""}
           ${progress ? `<div class="card-art-progress" role="progressbar" aria-label="Watched" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}"><span style="width:${(progress * 100).toFixed(1)}%"></span></div>` : ""}
         </div>
@@ -2750,7 +2789,10 @@ const cardArtQueue = [];
 let cardArtActive = 0;
 
 function cardArtFor(m) {
-  const { title, year } = m._parsed;
+  // Episodes use their show's art, which the main process looks up by show, not by file.
+  const episode = LumexShows.isEpisode(m) ? m.episode : null;
+  const title = episode ? episode.show : m._parsed.title;
+  const year = episode ? "" : m._parsed.year;
   const poster = safeImageUrl(m.poster);
   const key = JSON.stringify([title, year, poster]);
   const existing = cardArtByPath.get(m.path);
@@ -2769,7 +2811,7 @@ function cardArtFor(m) {
     entry.logo = safeImageUrl(seeded.logo);
     return entry;
   }
-  cardArtQueue.push({ path: m.path, entry, title, year, poster });
+  cardArtQueue.push({ path: m.path, entry, title, year, poster, episode });
   pumpCardArt();
   return entry;
 }
@@ -2780,7 +2822,9 @@ function pumpCardArt() {
     if (cardArtByPath.get(job.path) !== job.entry) continue;
     cardArtActive++;
     Promise.resolve()
-      .then(() => lumex.getMovieDescription(job.title, job.year, job.poster || undefined))
+      .then(() => (job.episode
+        ? lumex.getShowDescription?.(job.episode.show, job.episode.showYear)
+        : lumex.getMovieDescription(job.title, job.year, job.poster || undefined)))
       .catch(() => null)
       .then((description) => {
         cardArtActive--;
@@ -2828,7 +2872,7 @@ function patchLandscapeCards(path) {
     const titleSlot = card.querySelector(".card-art-title");
     frame?.classList.toggle("is-loading", art.status === "pending");
     if (media) media.innerHTML = renderCardArtMedia(m, art);
-    if (titleSlot) titleSlot.innerHTML = renderCardArtTitle(art, m.originalTitle || m._parsed.title);
+    if (titleSlot) titleSlot.innerHTML = renderCardArtTitle(art, LumexShows.isEpisode(m) ? m.episode.show : m.originalTitle || m._parsed.title);
   });
 }
 
@@ -2892,6 +2936,8 @@ function renderMovies(opts = {}) {
   dockLibraryControlsToTop();
   animateLibraryViewChange();
   syncDiscoverVisibility();
+  // Progress and override edits change movies in place; regroup shows on every render.
+  LumexShows.invalidate();
 
   const now = Date.now();
   renderFolders(now);
@@ -2903,17 +2949,30 @@ function renderMovies(opts = {}) {
   const hasSearch = Boolean($("searchInput").value.trim());
   const isHome = !activeFolder && activeFilter === "all" && !hasSearch;
 
+  if (!activeFolder && LumexShows.isShowView(activeFilter)) {
+    const isShowPage = activeFilter !== LumexShows.SHOW_FILTER;
+    topStrip.hidden = isShowPage;
+    filterWrap.hidden = true;
+    list.classList.toggle("is-show-page", isShowPage);
+    LumexShows.render(list);
+    renderMoviePage();
+    if (selectedIdx >= (window._renderedMovies || []).length) selectedIdx = -1;
+    if (restoreControlFocus && !isShowPage) $(focusedControlId)?.focus({ preventScroll: true });
+    return;
+  }
+  list.classList.remove("is-show-page");
+
   if (isHome) {
     const activeAll = allMovies.filter((m) => !m.archived);
     if (activeAll.length > 0) {
       const livePaths = new Set(activePlayback.map((session) => session.path));
       // The movie in the player leads the shelf; the rest follow the last time they played.
-      const continueMovies = activeAll
-        .filter((m) => hasResumeTimestamp(m))
+      // One entry per show (its resumable or next episode) alongside movies with a resume point.
+      const continueMovies = LumexShows.continueWatching(activeAll)
         .sort((a, b) => (livePaths.has(b.path) - livePaths.has(a.path))
-          || ((b.progress && b.progress.lastPlayedAt) || "").localeCompare((a.progress && a.progress.lastPlayedAt) || ""));
+          || (b._continueAt || "").localeCompare(a._continueAt || ""));
       const favoriteMovies = activeAll
-        .filter((m) => m.favorite)
+        .filter((m) => m.favorite && !LumexShows.isEpisode(m))
         .sort((a, b) => (a.originalTitle || a._parsed.title).localeCompare(b.originalTitle || b._parsed.title, undefined, { sensitivity: "base", numeric: true }));
       const allFiltered = getFilteredMovies(now);
       const rendered = [];
@@ -2925,6 +2984,9 @@ function renderMovies(opts = {}) {
       if (favoriteMovies.length > 0) {
         sections.push(renderHomeRow("favorites", "Favorites", favoriteMovies, rendered));
       }
+      const showsRow = LumexShows.homeRowHtml();
+      if (showsRow) sections.push(showsRow);
+      const onlyShows = showsRow && allFiltered.length === 0 && !activeAll.some((m) => !LumexShows.isEpisode(m));
 
       const allCardsHtml = allFiltered.length > 0
         ? allFiltered.map((m) => {
@@ -2939,7 +3001,7 @@ function renderMovies(opts = {}) {
             <div style="margin-top:14px;"><button class="btn btn-primary" type="button" data-action="clear-filter">Clear filter</button></div>
           </div>`;
 
-      sections.push(`
+      if (!onlyShows) sections.push(`
         <section class="home-section" data-home-row="all" aria-labelledby="homeRowTitle-all">
           <div class="home-section-head">
             <h2 class="home-row-title" id="homeRowTitle-all">All Movies</h2>
@@ -5317,6 +5379,7 @@ async function refreshPlayback() {
   clearTimeout(playbackPollTimer);
   try {
     activePlayback = await lumex.getActivePlayback();
+    LumexShows.onPlaybackSessions(activePlayback);
     renderMiniPlayer();
     const liveKey = [...new Set(activePlayback.map((session) => session.path))].sort().join("|");
     const liveChanged = liveKey !== livePlaybackKey;
@@ -5374,6 +5437,7 @@ async function playMovie(movie, btnEl, opts = {}) {
     }
     movie.missingOnDrive = false;
     movie.missingOnDisk = false;
+    LumexShows.noteLaunch(movie.path);
     if (data.streamBase) streamBase = data.streamBase;
     if (!isLocalMovie(movie)) streamRunning = true;
     renderFooterStatus();
@@ -6410,7 +6474,9 @@ function updateSearchControls() {
   $("searchKbd").style.display = hasText ? "none" : "";
 }
 
+$("movieList").addEventListener("keydown", (e) => { LumexShows.handleListKeydown(e); }, true);
 $("movieList").addEventListener("click", (e) => {
+  if (LumexShows.handleListClick(e)) return;
   const scrollBtn = e.target.closest("button[data-row-scroll]");
   if (scrollBtn) {
     const strip = scrollBtn.closest(".home-row")?.querySelector(".home-row-strip");

@@ -2,6 +2,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { isSharedPath, queueSync } from "./sync-events";
+import { sameMediaClassification, sanitizeMediaClassification, type MediaClassification } from "../shared/episodes";
 import { loadFolders, removeFolderMovie, removeFolderMovies, renameFolderMovie } from "./folders";
 import {
   DlnaAllowedDevice,
@@ -570,6 +571,11 @@ export function updateOverride(
   for (const key of ["title", "year", "poster", "archived", "favorite"] as const) {
     if (before[key] !== next?.[key]) patch[key] = next?.[key] ?? (key === "archived" || key === "favorite" ? false : null);
   }
+  if (next?.media !== undefined) {
+    const media = sanitizeMediaClassification(next.media);
+    if (media) next.media = media; else delete next.media;
+  }
+  if (!sameMediaClassification(before.media, next?.media)) patch.media = next?.media ?? null;
   if (Object.keys(patch).length > 1) queueSync("/api/overrides", patch);
 
   if (next && typeof next === "object" && Object.keys(next).length > 0) {
@@ -634,6 +640,8 @@ function sanitizeSharedOverrides(raw: unknown): Record<string, MovieOverride> {
     if (isSafeHttpPosterUrl(item.poster)) clean.poster = item.poster.trim();
     if (typeof item.archived === "boolean") clean.archived = item.archived;
     if (typeof item.favorite === "boolean") clean.favorite = item.favorite;
+    const media = sanitizeMediaClassification(item.media);
+    if (media) clean.media = media;
     if (Object.keys(clean).length > 0) out[key] = clean;
   }
   return out;
@@ -700,8 +708,42 @@ function mergeSharedMetaEntry(localMeta: MediaMeta | undefined, remoteMeta: Medi
     : remoteMeta;
 }
 
+/** Server capabilities reported with a sync exchange. */
+export interface SharedStateFeatures {
+  /** The server stores and returns the override `media` classification. */
+  overrideMedia?: boolean;
+}
+
+const overrideMediaSyncPath = () => path.join(path.dirname(getOverridesPath()), "override-media-sync.json");
+
+function overrideMediaUploaded(): boolean {
+  return readJsonFile<{ uploaded?: boolean }>(overrideMediaSyncPath())?.uploaded === true;
+}
+
+/**
+ * Keeps classifications that the server could not have stored.
+ * - Old server (no capability): every local `media` on a shared path is kept, since its
+ *   snapshot never carries one and would otherwise erase them.
+ * - First exchange with a capable server: local values the server has no value for are
+ *   kept and uploaded once. After that, the server's snapshot is authoritative, so a value
+ *   another device cleared stays cleared.
+ */
+function mergeOverrideMedia(remote: Record<string, MovieOverride>, features: SharedStateFeatures): Record<string, MovieOverride> {
+  const capable = features.overrideMedia === true;
+  if (capable && overrideMediaUploaded()) return remote;
+  const merged = { ...remote };
+  for (const [key, local] of Object.entries(overrides)) {
+    if (!isSharedPath(key) || !local.media || merged[key]?.media) continue;
+    merged[key] = { ...merged[key], media: local.media };
+    if (capable) queueSync("/api/overrides", { path: key, media: local.media });
+  }
+  if (capable) writeJsonAtomic(overrideMediaSyncPath(), { uploaded: true });
+  else if (overrideMediaUploaded()) writeJsonAtomic(overrideMediaSyncPath(), { uploaded: false });
+  return merged;
+}
+
 /** Returns whether any library, override, metadata, or poster data changed. */
-export function applySharedState(state: Record<string, unknown>): boolean {
+export function applySharedState(state: Record<string, unknown>, features: SharedStateFeatures = {}): boolean {
   const remote = state.library as LibraryCacheFile;
   const hasLibrary = Boolean(remote && Array.isArray(remote.files));
   // Only domains present in this exchange are diffed: a progress-only update must not
@@ -715,7 +757,7 @@ export function applySharedState(state: Record<string, unknown>): boolean {
     files: remote.files.map(normalizeLibraryItem).filter((item): item is LibraryRawItem => Boolean(item && isSharedPath(item.Path))),
   };
   if (state.overrides) overrides = { ...Object.fromEntries(Object.entries(overrides).filter(([key]) => !isSharedPath(key))),
-    ...sanitizeSharedOverrides(state.overrides) };
+    ...mergeOverrideMedia(sanitizeSharedOverrides(state.overrides), features) };
   if (state.meta) {
     const libraryKeys = new Set(libraryCache.files.map((item) => `${item.Path}|${item.Size}|${item.ModTime}`));
     const merged: Record<string, MediaMeta> = {};
@@ -739,6 +781,17 @@ export function applySharedState(state: Record<string, unknown>): boolean {
     if (touched[i] && before[i] !== snapshot(after[i], i)) { save(); changed = true; }
   });
   return changed;
+}
+
+/** Sets (or with null clears) a file's manual movie/episode classification. */
+export function setMediaClassification(relPath: string, media: MediaClassification | null): MovieOverride | null {
+  const clean = media === null ? null : sanitizeMediaClassification(media);
+  if (media !== null && !clean) throw new Error("Invalid classification.");
+  return updateOverride(relPath, (ov) => {
+    if (clean) ov.media = clean;
+    else delete ov.media;
+    return ov;
+  });
 }
 
 export function setMovieArchived(relPath: string, archived: boolean): MovieOverride | null {

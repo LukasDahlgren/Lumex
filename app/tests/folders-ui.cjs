@@ -537,7 +537,7 @@ app.whenReady().then(async () => {
 
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
-    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["play", "watched", "favorite"]);
+    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["play", "watched", "favorite", "classify"]);
     assert.equal(await run("getComputedStyle(document.querySelector('.movie-card')).cursor"), "default");
     const bounds = await run(`(() => {
       const { left, top, right, bottom } = document.querySelector('.movie-context-menu').getBoundingClientRect();
@@ -546,7 +546,7 @@ app.whenReady().then(async () => {
     assert.ok(bounds.right <= bounds.width - 7 && bounds.bottom <= bounds.height - 7 &&
       bounds.left >= 8 && bounds.top >= 8, `Menu should fit the viewport: ${JSON.stringify(bounds)}`);
     await key("End");
-    assert.equal(await run("document.activeElement.dataset.contextAction"), "favorite");
+    assert.equal(await run("document.activeElement.dataset.contextAction"), "classify");
     await key("ArrowDown");
     assert.equal(await run("document.activeElement.dataset.contextAction"), "play");
     await key("Escape");

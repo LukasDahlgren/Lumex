@@ -11,6 +11,7 @@
   <link rel="apple-touch-icon" href="./icon.png" />
   <link rel="stylesheet" href="./styles.css" />
   <script src="./hdr-dialog.js" defer></script>
+  <script src="./shows.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -177,6 +178,7 @@
     <div class="folder-toolbar" id="folderToolbar" hidden>
       <strong id="activeFolderName"></strong>
       <button class="btn" id="folderAddMoviesBtn" type="button">Add / remove movies</button>
+      <button class="btn" id="folderShowBtn" type="button" title="Treat this folder's files as episodes of one TV show">Set as TV show</button>
       <button class="btn" id="folderRenameBtn" type="button">Rename</button>
       <button class="btn" id="folderDeleteBtn" type="button">Delete folder</button>
     </div>
@@ -719,6 +721,47 @@
       <p class="folder-error" id="folderPickerError" role="alert"></p>
     </div>
     <div class="modal-foot"><button class="btn" type="button" data-close-folder-dialog="folderPicker">Cancel</button><button class="btn btn-primary" id="folderPickerSaveBtn" type="submit">Save folders</button></div>
+  </form>
+</dialog>
+
+<dialog class="folder-dialog classify-dialog" id="classifyDialog" aria-labelledby="classifyHeading" aria-describedby="classifyHint">
+  <form id="classifyForm" novalidate>
+    <div class="modal-head"><h3 id="classifyHeading">Movie or TV episode</h3><button class="btn" type="button" data-close-classify aria-label="Close">Close</button></div>
+    <div class="modal-body">
+      <p class="folder-hint" id="classifyHint"></p>
+      <fieldset class="classify-mode" id="classifyModeRow">
+        <legend class="sr-only">Type</legend>
+        <label><input type="radio" name="classifyMode" value="auto" data-classify-mode /> <span>Detect automatically</span></label>
+        <label><input type="radio" name="classifyMode" value="movie" data-classify-mode /> <span>Movie</span></label>
+        <label><input type="radio" name="classifyMode" value="episode" data-classify-mode /> <span>TV episode</span></label>
+      </fieldset>
+      <p class="classify-note" id="classifyAutoNote"></p>
+      <div class="classify-fields" id="classifyEpisodeFields">
+        <div class="classify-grid">
+          <label class="classify-field classify-wide"><span>Show</span><input id="classifyShowInput" maxlength="200" autocomplete="off" list="classifyShowOptions" placeholder="e.g. Breaking Bad" /></label>
+          <label class="classify-field"><span>Year <small>(optional)</small></span><input id="classifyYearInput" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="2008" /></label>
+          <label class="classify-field" id="classifySeasonField"><span>Season</span><input id="classifySeasonInput" inputmode="numeric" maxlength="4" autocomplete="off" aria-describedby="classifySeasonHint" /></label>
+        </div>
+        <p class="classify-note" id="classifySeasonHint">Use season 0 for specials.</p>
+        <div class="classify-grid" id="classifySingleFields">
+          <label class="classify-field"><span>Episode</span><input id="classifyEpisodeInput" inputmode="numeric" maxlength="4" autocomplete="off" /></label>
+          <label class="classify-field"><span>Last episode <small>(multi-episode file)</small></span><input id="classifyEpisodeEndInput" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="—" /></label>
+          <label class="classify-field classify-wide"><span>Episode title <small>(optional)</small></span><input id="classifyTitleInput" maxlength="200" autocomplete="off" /></label>
+        </div>
+        <div class="classify-grid" id="classifyBulkFields">
+          <label class="classify-field classify-wide"><span>Episode numbers</span>
+            <select id="classifyNumbering">
+              <option value="detected">From file names, otherwise file order</option>
+              <option value="order">In file-name order</option>
+            </select>
+          </label>
+          <label class="classify-field"><span>Start at</span><input id="classifyStartInput" inputmode="numeric" maxlength="4" autocomplete="off" /></label>
+        </div>
+        <datalist id="classifyShowOptions"></datalist>
+      </div>
+      <p class="folder-error" id="classifyError" role="alert"></p>
+    </div>
+    <div class="modal-foot"><button class="btn" type="button" data-close-classify>Cancel</button><button class="btn btn-primary" id="classifySaveBtn" type="submit">Save</button></div>
   </form>
 </dialog>
 

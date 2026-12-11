@@ -116,6 +116,8 @@ function createIpcFixture({ getMainWindow } = {}) {
     "./media": {
       buildLibraryFilePayload: () => ({ file: { ...filePayload }, posterPending: false }),
       getMovieAudioLanguage: async () => null,
+      getPlaybackAudioLanguage: async () => null,
+      getShowDescription: async () => null,
       getPendingPosterCount: () => 0,
       getPendingProbeCount: () => 0,
       resolveDisplay: () => ({ title: "Film", year: "2026" }),
@@ -528,6 +530,8 @@ function createRendererFixture(bridgeOverrides = {}) {
   });
 
   const source = fs.readFileSync(path.join(appRoot, "src/renderer/app.js"), "utf8");
+  // shows.js loads before app.js in index.html and defines window.createLumexShows.
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/renderer/shows.js"), "utf8"), context);
   vm.runInContext(
     source.slice(0, source.indexOf("\ninitPreferences();")) + `
       window.testApi = {

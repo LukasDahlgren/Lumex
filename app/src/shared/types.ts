@@ -1,3 +1,6 @@
+import type { EpisodeInfo, MediaClassification } from "./episodes";
+export type { EpisodeInfo, MediaClassification } from "./episodes";
+
 export interface MovieFolder {
   name: string;
   paths: string[];
@@ -76,6 +79,11 @@ export interface MovieOverride {
   poster?: string;
   archived?: boolean;
   favorite?: boolean;
+  /**
+   * Manual movie/episode classification. Absent means auto-detect from the path.
+   * Synced as one JSONB value; older clients and servers ignore it (see store.applySharedState).
+   */
+  media?: MediaClassification;
 }
 
 export interface PosterCacheEntry {
@@ -219,6 +227,8 @@ export interface LibraryFilePayload {
   source?: LibrarySource;
   localPath?: string;
   missingOnDisk?: boolean;
+  /** Set when the file is a TV episode (manual classification, else detection); null for movies. */
+  episode?: EpisodeInfo | null;
 }
 
 export interface LibraryResponse {
@@ -353,6 +363,19 @@ export interface FavoriteResponse {
   path?: string;
   favorite?: boolean;
   override?: MovieOverride | null;
+  error?: string;
+}
+
+export interface MediaClassificationEntry {
+  path: string;
+  /** null clears the manual choice so detection applies again. */
+  media: MediaClassification | null;
+}
+
+export interface MediaClassificationResponse {
+  ok: boolean;
+  /** The updated files, with their resolved episode identity and show art. */
+  files?: LibraryFilePayload[];
   error?: string;
 }
 
@@ -659,6 +682,10 @@ export interface LumexBridge {
   getTmdbImdbId: (tmdbId: number) => Promise<string>;
   /** browseOnly: a movie the user does not own; its description is never saved to disk or the shared cache. */
   getMovieDescription: (title: string, year: string, posterUrl?: string, browseOnly?: boolean) => Promise<MovieDescription | null>;
+  /** TMDB TV description and art for a show page; null when unknown or without a TMDB key. */
+  getShowDescription: (show: string, year?: string) => Promise<MovieDescription | null>;
+  /** Sets or clears the manual movie/episode classification for up to 2000 files at once. */
+  setMediaClassification: (entries: MediaClassificationEntry[]) => Promise<MediaClassificationResponse>;
   getImdbRating: (titleId: string, browseOnly?: boolean) => Promise<number | null>;
   getSpace: (refresh?: boolean) => Promise<SpaceInfo>;
   getJobs: () => Promise<Record<string, TransferJob>>;

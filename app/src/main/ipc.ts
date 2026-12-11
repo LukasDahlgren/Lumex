@@ -100,7 +100,8 @@ import {
   searchTmdbMovies,
   getTmdbImdbId,
   getMovieDescription,
-  getMovieAudioLanguage,
+  getPlaybackAudioLanguage,
+  getShowDescription,
 } from "./media";
 import { launchPlayer, getActivePlayback, controlPlayback, renameActivePlayback, prestartWindowsPlayer, discardPrestartedPlayer, setHighQualityVideo } from "./player";
 import { readHighQualityVideo } from "./video-picture";
@@ -118,7 +119,8 @@ import {
 } from "./playback-prefetch";
 import { getDriveThroughputEstimate } from "./drive-throughput";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, resetMovieProgress, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
-import type { Preferences } from "../shared/types";
+import type { MediaClassificationResponse, Preferences } from "../shared/types";
+import { sanitizeMediaClassification, type MediaClassification } from "../shared/episodes";
 import { createFolder, deleteFolder, getFolders, renameFolder, restoreFolder, setFolderMembership } from "./folders";
 import {
   deleteRemoteFolder,
@@ -156,6 +158,7 @@ import {
   removeOverridePath,
   renameLocalLibraryItem,
   renameOverridePath,
+  setMediaClassification,
   setMovieArchived,
   setMovieFavorite,
   updateOverride,
@@ -585,6 +588,41 @@ export function registerIpcHandlers(
     const posterUrl = typeof poster === "string" && poster.length <= 2048 ? poster : undefined;
     return getMovieDescription(title.trim(), releaseYear, posterUrl, browseOnly !== true);
   });
+  handleTrusted("lumex:getShowDescription", async (_event, show: unknown, year: unknown) => {
+    if (typeof show !== "string" || !show.trim() || show.length > 240) return null;
+    return getShowDescription(show.trim(), typeof year === "string" && /^\d{4}$/.test(year) ? year : "");
+  });
+  handleTrusted("lumex:setMediaClassification", async (_event, entries: unknown): Promise<MediaClassificationResponse> => {
+    try {
+      if (!Array.isArray(entries) || entries.length === 0 || entries.length > 2000) return { ok: false, error: "Invalid selection" };
+      const valid: { path: string; media: MediaClassification | null }[] = [];
+      for (const entry of entries) {
+        const cleanPath = sanitizeRelPath(entry?.path);
+        if (!cleanPath) return { ok: false, error: "Invalid path" };
+        if (entry.media === null) { valid.push({ path: cleanPath, media: null }); continue; }
+        const media = sanitizeMediaClassification(entry.media);
+        if (!media) return { ok: false, error: "Enter a show name, season and episode number." };
+        valid.push({ path: cleanPath, media });
+      }
+      // Validate everything first so a bad entry never leaves a half-applied bulk edit.
+      for (const { path: relPath, media } of valid) setMediaClassification(relPath, media);
+      const wanted = new Set(valid.map((entry) => entry.path));
+      const files: LibraryFilePayload[] = [];
+      for (const item of getLibrarySnapshot().files) {
+        if (wanted.has(item.Path)) files.push(buildLibraryFilePayload(item, { source: "drive" }).file);
+      }
+      for (const item of getLocalLibraryItemsWithStatus()) {
+        if (!wanted.has(item.path)) continue;
+        files.push(buildLibraryFilePayload(
+          { Path: item.path, Name: item.name, Size: item.size, ModTime: item.modTime, MimeType: item.mimeType },
+          { source: "local", localPath: item.localPath, missingOnDisk: item.missingOnDisk },
+        ).file);
+      }
+      return { ok: true, files };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+  });
   handleTrusted("lumex:getImdbRating", (_event, titleId: unknown, browseOnly: unknown) => getImdbRating(titleId, browseOnly !== true));
 
   handleTrusted(
@@ -723,7 +761,7 @@ export function registerIpcHandlers(
         timing("HDR preparation (including any user prompt)");
         if (!ready) return { ok: false, cancelled: true };
         _event.sender.send("lumex:playback-opening", cleanPath);
-        const audioLanguage = await getMovieAudioLanguage(title, year, file.poster || undefined);
+        const audioLanguage = await getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
         const launched = await launchPlayer(current.localPath, cleanPath, title, undefined, start, audioLanguage);
         timing("player launch");
         if (!launched.ok) {
@@ -773,7 +811,7 @@ export function registerIpcHandlers(
       traceDrivePlayConfirmed();
       cancelAllSpeculativePrefetches?.();
       _event.sender.send("lumex:playback-opening", cleanPath);
-      const audioLanguage = getMovieAudioLanguage(title, year, file.poster || undefined);
+      const audioLanguage = getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
       const serve = await ensureStreamServer(cleanPath, 60);
       timing("stream server preparation");
       if (!serve.ok || !serve.url) {

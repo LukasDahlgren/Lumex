@@ -136,6 +136,48 @@ class ConditionalReadTests(unittest.TestCase):
         self.assertEqual(response.json()["acknowledged"], [event_id])
         self.assertTrue(any("INSERT INTO drive_activity " in query for query, _ in self.db.queries))
 
+    def test_media_classification_is_validated_without_raising(self):
+        clean = backend._clean_media
+        self.assertEqual(clean({"kind": "movie", "show": "x"}), {"kind": "movie"})
+        self.assertEqual(clean({"kind": "episode", "show": " A\x00B ", "season": "2", "episode": 3, "episodeEnd": 2, "extra": 1}),
+                         {"kind": "episode", "show": "A B", "season": 2, "episode": 3})
+        self.assertEqual(clean({"kind": "episode", "show": "A", "season": 1, "episode": 3, "episodeEnd": 4,
+                                "episodeTitle": "T", "showYear": "2005"}),
+                         {"kind": "episode", "show": "A", "season": 1, "episode": 3, "episodeEnd": 4, "episodeTitle": "T", "showYear": "2005"})
+        for bad in (None, [], "episode", {"kind": "show"}, {"kind": "episode", "show": "", "season": 1, "episode": 1},
+                    {"kind": "episode", "show": "S", "season": True, "episode": 1},
+                    {"kind": "episode", "show": "S", "season": -1, "episode": 1},
+                    {"kind": "episode", "show": "S", "season": 1.5, "episode": 1}):
+            self.assertIsNone(clean(bad), bad)
+        self.assertEqual(backend._row_to_override({"media": {"kind": "movie"}}), {"media": {"kind": "movie"}})
+        self.assertIsNone(backend._row_to_override({"media": {"kind": "bogus"}}))
+
+    def test_exchange_advertises_override_media_and_drops_invalid_values(self):
+        good = {"id": str(uuid.uuid4()), "endpoint": "/api/overrides",
+                "payload": {"path": "Show.S01E01.mkv", "media": {"kind": "episode", "show": "Show", "season": 1, "episode": 1}}}
+        bad = {"id": str(uuid.uuid4()), "endpoint": "/api/overrides",
+               "payload": {"path": "Movie.mkv", "media": {"kind": "episode", "show": "", "season": "x"}}}
+        response = self.request(self.db.revisions.copy(), [good, bad])
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertIn("override-media", body["features"])
+        self.assertEqual(body["acknowledged"], [good["id"], bad["id"]])
+        inserts = [params for query, params in self.db.queries if "INSERT INTO overrides" in query]
+        self.assertEqual(len(inserts), 1)
+        self.assertEqual(inserts[0][0], "Show.S01E01.mkv")
+        self.assertEqual(inserts[0][6].obj, {"kind": "episode", "show": "Show", "season": 1, "episode": 1})
+        # The invalid classification is dropped; with no other fields the empty override row is deleted.
+        self.assertTrue(any("DELETE FROM overrides" in query and params == ("Movie.mkv",) for query, params in self.db.queries))
+
+    def test_show_poster_keys_sync_like_movie_keys(self):
+        # Show art is cached under "tv:<show>" keys (no "|" when the show has no year).
+        ops = [{"id": str(uuid.uuid4()), "endpoint": "/api/posters",
+                "payload": {"posterKey": key, "entry": {"posterUrl": None, "ts": 1765400000}}}
+               for key in ("tv:breaking bad", "tv:doctor who|2005")]
+        response = self.request(self.db.revisions.copy(), ops)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["acknowledged"], [op["id"] for op in ops])
+
     def test_idle_exchange_reads_only_revision_rows(self):
         response = self.request(self.db.revisions.copy())
         self.assertEqual(response.status_code, 200, response.text)
@@ -323,6 +365,29 @@ class SyncTests(unittest.TestCase):
             "library": {"remote": "movies-crypt:", "files": [{"Path": "Movie.mkv", "Size": 123}]},
             "overrides": {"Movie.mkv": {"title": "Original"}}, "meta": {}, "posters": {}, "preferences": {"layout": "grid"},
         }))
+
+    def overrides_state(self):
+        return self.client.get("/api/state", headers=self.headers).json()["overrides"]
+
+    def test_media_classification_round_trips_and_survives_older_clients(self):
+        self.seed()
+        episode = {"kind": "episode", "show": "Show", "season": 1, "episode": 2, "episodeTitle": "Two"}
+        self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "media": episode}))
+        self.assertEqual(self.overrides_state()["Movie.mkv"], {"title": "Original", "media": episode})
+        # An older client patches only the fields it knows; media stays.
+        self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "title": None, "archived": True}))
+        self.assertEqual(self.overrides_state()["Movie.mkv"], {"archived": True, "media": episode})
+        self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "archived": False}))
+        self.assertEqual(self.overrides_state()["Movie.mkv"], {"media": episode}, "a media-only row is kept")
+        self.exchange(self.op("/api/movies/rename", {"oldPath": "Movie.mkv", "newPath": "Show/Season 1/Two.mkv"}))
+        self.assertEqual(self.overrides_state()["Show/Season 1/Two.mkv"], {"media": episode})
+        self.exchange(self.op("/api/overrides", {"path": "Show/Season 1/Two.mkv", "media": None}))
+        self.assertNotIn("Show/Season 1/Two.mkv", self.overrides_state())
+        # Bootstrap carries a desktop's classifications into an empty cloud.
+        with backend.db_connection() as conn:
+            conn.execute("TRUNCATE overrides, kv_state")
+        self.exchange(self.op("/api/sync/migrate", {"library": {"files": []}, "overrides": {"A.mkv": {"media": {"kind": "movie"}}}}))
+        self.assertEqual(self.overrides_state()["A.mkv"], {"media": {"kind": "movie"}})
 
     def test_folders_sync_independent_memberships_and_safe_deletion(self):
         self.seed()

@@ -263,6 +263,73 @@ test("store sync excludes local paths and emits field patches without cloud echo
   assert.ok(!JSON.stringify(store.getSharedState()).includes("@local/"));
 });
 
+test("sync engine hands server capabilities to apply", async (t) => {
+  const root = fixture(t); const seen = []; let calls = 0;
+  const item = engine(t, root, async (_url, options) => {
+    const batch = JSON.parse(options.body);
+    const body = { acknowledged: batch.operations.map((op) => op.id), state: state() };
+    if (calls++) body.features = ["override-media", "future-thing"];
+    return { ok: true, json: async () => body };
+  }, (_patch, features) => seen.push(features));
+  await item.flush(); await item.flush();
+  assert.deepEqual(seen, [{}, { overrideMedia: true }]);
+});
+
+test("media classifications sync as one value and survive servers that cannot store them", (t) => {
+  const root = fixture(t);
+  const config = require(path.join(dist, "main/config"));
+  config.getDataDir = () => root;
+  for (const [getter, name] of [["getLibraryCachePath", "library-cache.json"], ["getLocalLibraryPath", "local-library.json"],
+    ["getMetaCachePath", "media-cache.json"], ["getPosterCachePath", "poster-cache.json"], ["getOverridesPath", "media-overrides.json"]]) {
+    config[getter] = () => path.join(root, name);
+  }
+  fs.writeFileSync(path.join(root, "media-cache.json"), "{}");
+  const store = require(path.join(dist, "main/store"));
+  const events = require(path.join(dist, "main/sync-events"));
+  store.loadAllCaches();
+  const sent = [];
+  events.setSyncSink((endpoint, payload) => sent.push({ endpoint, payload }));
+  t.after(() => events.setSyncSink(null));
+  const episode = { kind: "episode", show: "Show", season: 1, episode: 2 };
+
+  store.setMediaClassification("Show.S01E02.mkv", episode);
+  assert.deepEqual(sent.at(-1), { endpoint: "/api/overrides", payload: { path: "Show.S01E02.mkv", media: episode } });
+  store.setMediaClassification("Show.S01E02.mkv", { ...episode });
+  assert.equal(sent.length, 1, "an equal classification is not re-sent");
+  store.setMovieFavorite("Show.S01E02.mkv", true);
+  assert.deepEqual(sent.at(-1).payload, { path: "Show.S01E02.mkv", favorite: true }, "other edits do not resend media");
+  store.setMediaClassification("Fake.S01E01.mkv", { kind: "movie" });
+  store.setMediaClassification("@local/device/Local.S01E01.mkv", episode);
+  assert.throws(() => store.setMediaClassification("Bad.mkv", { kind: "episode", show: "" }));
+  const count = sent.length;
+
+  // An older server's snapshot has no media at all: local classifications must survive it.
+  store.applySharedState(state({ "Show.S01E02.mkv": { favorite: true } }));
+  assert.deepEqual(store.getOverride("Show.S01E02.mkv"), { favorite: true, media: episode });
+  assert.deepEqual(store.getOverride("Fake.S01E01.mkv"), { media: { kind: "movie" } });
+  assert.deepEqual(store.getOverride("@local/device/Local.S01E01.mkv"), { media: episode });
+  assert.equal(sent.length, count, "an old server is never sent the values again");
+
+  // The first snapshot from an upgraded server keeps and uploads values it is missing.
+  const remoteEpisode = { kind: "episode", show: "Other", season: 3, episode: 4 };
+  store.applySharedState(state({ "Show.S01E02.mkv": { favorite: true, media: remoteEpisode } }), { overrideMedia: true });
+  assert.deepEqual(store.getOverride("Show.S01E02.mkv").media, remoteEpisode, "the server's value wins where it has one");
+  assert.deepEqual(store.getOverride("Fake.S01E01.mkv"), { media: { kind: "movie" } });
+  assert.deepEqual(sent.slice(count), [{ endpoint: "/api/overrides", payload: { path: "Fake.S01E01.mkv", media: { kind: "movie" } } }]);
+
+  // After that upload the server is authoritative: a value cleared on another device stays cleared.
+  store.applySharedState(state({ "Show.S01E02.mkv": { favorite: true } }), { overrideMedia: true });
+  assert.deepEqual(store.getOverride("Show.S01E02.mkv"), { favorite: true });
+  assert.equal(store.getOverride("Fake.S01E01.mkv"), null);
+  assert.deepEqual(store.getOverride("@local/device/Local.S01E01.mkv"), { media: episode }, "local files never sync");
+  // Invalid remote values are dropped, never applied.
+  store.applySharedState(state({ "X.mkv": { media: { kind: "episode", show: "", season: 1, episode: 1 } } }), { overrideMedia: true });
+  assert.equal(store.getOverride("X.mkv"), null);
+  // Persisted across restarts.
+  store.loadAllCaches();
+  assert.deepEqual(store.getOverride("@local/device/Local.S01E01.mkv"), { media: episode });
+});
+
 test("mpv IPC handles partial messages, pause and EOF without resetting completion", { timeout: 10_000 }, async (t) => {
   fixture(t);
   const { MpvInheritedIpc } = require(path.join(dist, "main/mpv-inherited-ipc"));
