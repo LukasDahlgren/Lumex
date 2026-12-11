@@ -1,0 +1,728 @@
+/* Discover & Watchlist views — reuses design tokens from styles.css per design.md. */
+
+.dw-page {
+  width: 100%;
+  padding: 6px 0 32px;
+}
+
+.dw-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+}
+
+.dw-head-text h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+
+.dw-head-text p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.dw-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Privacy opt-in & empty state panels */
+.dw-panel {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 24px 26px;
+  max-width: 640px;
+}
+
+.dw-panel-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+  margin-bottom: 14px;
+}
+
+.dw-panel h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dw-panel p {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.dw-panel-points {
+  margin: 12px 0 18px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dw-panel-points li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.dw-panel-points svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--green);
+}
+
+.dw-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dw-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--text-2);
+  margin-bottom: 16px;
+}
+
+.dw-notice[data-tone="warn"] {
+  border-color: rgba(251, 191, 36, 0.25);
+  color: var(--yellow);
+}
+
+/* Discover suggestions grid */
+.discover-suggestions-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 14px;
+}
+
+.discover-suggestion-card {
+  display: flex;
+  gap: 14px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  transition: background-color 0.16s var(--sidebar-ease), border-color 0.16s var(--sidebar-ease);
+}
+
+.discover-suggestion-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.dw-poster-btn {
+  position: relative;
+  flex: 0 0 88px;
+  width: 88px;
+  height: 132px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: default;
+  outline: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dw-poster-btn:hover,
+body.keyboard-nav .dw-poster-btn:focus-visible {
+  border-color: var(--border-strong);
+}
+
+.dw-poster-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.dw-card-body {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dw-card-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dw-title-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: default;
+  outline: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.dw-title-btn:hover,
+body.keyboard-nav .dw-title-btn:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dw-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dw-rating-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.dw-reason {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.4;
+}
+
+.dw-overview {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.dw-card-actions {
+  margin-top: auto;
+  padding-top: 4px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dw-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: default;
+  outline: none;
+  transition: background-color 0.14s var(--sidebar-ease), border-color 0.14s var(--sidebar-ease), color 0.14s var(--sidebar-ease);
+}
+
+.dw-action-btn:hover,
+body.keyboard-nav .dw-action-btn:focus-visible {
+  background: var(--surface-active);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.dw-action-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--text);
+}
+
+.dw-action-btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.dw-action-btn.is-primary:hover,
+body.keyboard-nav .dw-action-btn.is-primary:focus-visible {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--on-accent);
+}
+
+.dw-action-btn.is-danger:hover,
+body.keyboard-nav .dw-action-btn.is-danger:focus-visible {
+  color: var(--red);
+  border-color: rgba(248, 113, 113, 0.3);
+}
+
+.dw-seen-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+}
+
+/* Where to watch providers */
+.dw-providers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.dw-provider-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.dw-provider-group-label {
+  color: var(--muted);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.dw-provider-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 3px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.dw-provider-chip img {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  object-fit: cover;
+  display: block;
+}
+
+.dw-attribution {
+  margin-top: 14px;
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dw-attribution a {
+  color: var(--text-2);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.dw-attribution a:hover,
+body.keyboard-nav .dw-attribution a:focus-visible {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+/* Watchlist toolbar & add search */
+.watchlist-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.watchlist-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+}
+
+.watchlist-filter-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: default;
+  outline: none;
+}
+
+.watchlist-filter-btn:hover,
+body.keyboard-nav .watchlist-filter-btn:focus-visible {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.watchlist-filter-btn[aria-pressed="true"] {
+  background: var(--surface-active);
+  color: var(--text);
+}
+
+.watchlist-sort-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.watchlist-sort-select {
+  height: 28px;
+  padding: 0 24px 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: default;
+  outline: none;
+}
+
+.watchlist-sort-select:hover,
+body.keyboard-nav .watchlist-sort-select:focus-visible {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.watchlist-add-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  margin-bottom: 16px;
+}
+
+.watchlist-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.watchlist-add-input {
+  flex: 1 1 auto;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.watchlist-add-input:hover,
+.watchlist-add-input:focus {
+  border-color: var(--border-strong);
+}
+
+.watchlist-search-results {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.watchlist-search-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.watchlist-search-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.watchlist-search-thumb {
+  width: 28px;
+  height: 42px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: var(--surface-2);
+  flex: 0 0 auto;
+}
+
+.watchlist-search-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.watchlist-search-year {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Watchlist items list */
+.watchlist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.watchlist-row {
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  transition: background-color 0.15s var(--sidebar-ease), border-color 0.15s var(--sidebar-ease);
+}
+
+.watchlist-row:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.watchlist-row.is-dragging {
+  opacity: 0.55;
+}
+
+.watchlist-row.is-drag-over {
+  border-color: var(--accent-border);
+}
+
+.watchlist-row-poster {
+  flex: 0 0 64px;
+  width: 64px;
+  height: 96px;
+}
+
+.dw-library-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--green);
+  background: rgba(52, 211, 153, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.25);
+}
+
+.watchlist-note-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.watchlist-note-text {
+  font-size: 12px;
+  color: var(--text-2);
+  font-style: italic;
+}
+
+.watchlist-note-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 460px;
+}
+
+.watchlist-note-input {
+  flex: 1 1 auto;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.watchlist-row-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.watchlist-reorder-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dw-icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  outline: none;
+}
+
+.dw-icon-btn:hover:not(:disabled),
+body.keyboard-nav .dw-icon-btn:focus-visible:not(:disabled) {
+  background: var(--surface-active);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.dw-icon-btn:disabled {
+  opacity: 0.35;
+}
+
+.dw-icon-btn.is-danger:hover:not(:disabled),
+body.keyboard-nav .dw-icon-btn.is-danger:focus-visible:not(:disabled) {
+  color: var(--red);
+  border-color: rgba(248, 113, 113, 0.3);
+}
+
+/* Movie detail page Where-to-watch block */
+.movie-page-providers {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: rgba(14, 14, 14, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.movie-page-providers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+/* Feedback manager dialog */
+.dw-feedback-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  margin-top: 10px;
+}
+
+.dw-feedback-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.dw-feedback-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.dw-feedback-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .discover-suggestion-card,
+  .dw-action-btn,
+  .watchlist-row {
+    transition: none;
+  }
+}

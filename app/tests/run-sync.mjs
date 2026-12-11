@@ -8,7 +8,7 @@ const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const output = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lumex-sync-test-")));
 try {
   execFileSync(process.execPath, [path.join(appRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json", "--outDir", output], { cwd: appRoot, stdio: "inherit" });
-  const suites = ["local-library.cjs", "episodes.cjs", "cloud-sync.cjs", "explicit-sync.cjs", "media-cache.cjs", "folders.cjs"]
+  const suites = ["local-library.cjs", "episodes.cjs", "cloud-sync.cjs", "explicit-sync.cjs", "media-cache.cjs", "folders.cjs", "discover-watchlist.cjs"]
     .map((name) => path.join("tests", name));
   execFileSync(process.execPath, ["--test", ...suites], {
     cwd: appRoot, stdio: "inherit", env: { ...process.env, LUMEX_TEST_DIST: output, NODE_PATH: path.join(appRoot, "node_modules") },

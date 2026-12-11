@@ -28,7 +28,7 @@ SYNC_TOKEN = (os.environ.get("LUMEX_SYNC_TOKEN") or os.environ.get("GWATCH_SYNC_
 pool: ConnectionPool | None = None
 transaction_connection = ContextVar("sync_transaction", default=None)
 LEGACY_SYNC_DOMAINS = ("library", "overrides", "meta", "posters", "preferences", "progress", "history")
-SYNC_DOMAINS = (*LEGACY_SYNC_DOMAINS, "folders")
+SYNC_DOMAINS = (*LEGACY_SYNC_DOMAINS, "folders", "watchlist", "discover")
 
 
 @contextmanager
@@ -99,6 +99,34 @@ CREATE TABLE IF NOT EXISTS movie_folder_members (
     PRIMARY KEY (folder_id, path)
 );
 CREATE INDEX IF NOT EXISTS idx_movie_folder_members_path ON movie_folder_members(path);
+
+CREATE TABLE IF NOT EXISTS watchlist_items (
+    id TEXT PRIMARY KEY,
+    tmdb_id INTEGER,
+    title TEXT NOT NULL,
+    original_title TEXT NOT NULL DEFAULT '',
+    year TEXT NOT NULL DEFAULT '',
+    poster_url TEXT NOT NULL DEFAULT '',
+    rating DOUBLE PRECISION,
+    note TEXT NOT NULL DEFAULT '',
+    added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    event_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS discover_feedback (
+    tmdb_id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    liked BOOLEAN NOT NULL DEFAULT FALSE,
+    title TEXT NOT NULL DEFAULT '',
+    year TEXT NOT NULL DEFAULT '',
+    poster_url TEXT NOT NULL DEFAULT '',
+    deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    event_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 CREATE TABLE IF NOT EXISTS media_meta (
     cache_key TEXT PRIMARY KEY,
@@ -187,7 +215,8 @@ $$ LANGUAGE plpgsql;
 
 REVISION_TABLES = {"library_files": "library", "overrides": "overrides", "media_meta": "meta",
                    "posters": "posters", "movie_progress": "progress", "watch_history": "history",
-                   "movie_folders": "folders", "movie_folder_members": "folders"}
+                   "movie_folders": "folders", "movie_folder_members": "folders",
+                   "watchlist_items": "watchlist", "discover_feedback": "discover"}
 
 
 def _init_db():
@@ -512,6 +541,53 @@ def _read_state(domains: set[str], history_limit: int = 200) -> dict:
                     if folder:
                         folder["paths"].append(r["path"])
 
+            if "watchlist" in domains:
+                cur.execute(
+                    """SELECT id, tmdb_id, title, original_title, year, poster_url, rating, note, added_at, sort_order, event_at
+                       FROM watchlist_items WHERE NOT deleted ORDER BY sort_order ASC, added_at DESC, id ASC"""
+                )
+                state["watchlist"] = {
+                    "items": [
+                        {
+                            "id": r["id"],
+                            "tmdbId": int(r["tmdb_id"]) if r["tmdb_id"] is not None else None,
+                            "title": r["title"],
+                            **({"originalTitle": r["original_title"]} if r.get("original_title") else {}),
+                            "year": r.get("year") or "",
+                            "posterUrl": r.get("poster_url") or "",
+                            "rating": float(r["rating"]) if r["rating"] is not None else None,
+                            "note": r.get("note") or "",
+                            "addedAt": _iso(r["added_at"]),
+                            "sortOrder": int(r["sort_order"] or 0),
+                            "updatedAt": _iso(r["event_at"]),
+                        }
+                        for r in cur.fetchall()
+                    ]
+                }
+
+            if "discover" in domains:
+                cur.execute(
+                    """SELECT tmdb_id, kind, liked, title, year, poster_url, event_at
+                       FROM discover_feedback WHERE NOT deleted ORDER BY event_at DESC"""
+                )
+                dismissed: dict[str, Any] = {}
+                seen: dict[str, Any] = {}
+                for r in cur.fetchall():
+                    entry = {
+                        "tmdbId": int(r["tmdb_id"]),
+                        "kind": r["kind"],
+                        "liked": bool(r["liked"]) if r["kind"] == "seen" else False,
+                        "title": r.get("title") or "",
+                        "year": r.get("year") or "",
+                        "posterUrl": r.get("poster_url") or "",
+                        "updatedAt": _iso(r["event_at"]),
+                    }
+                    if r["kind"] == "seen":
+                        seen[str(r["tmdb_id"])] = entry
+                    elif r["kind"] == "dismissed":
+                        dismissed[str(r["tmdb_id"])] = entry
+                state["discover"] = {"dismissed": dismissed, "seen": seen}
+
             if "meta" in domains:
                 cur.execute("SELECT cache_key, meta FROM media_meta")
                 state["meta"] = {r["cache_key"]: r["meta"] for r in cur.fetchall()}
@@ -585,6 +661,9 @@ def _clean_description(value: Any) -> dict[str, Any]:
             or isinstance(runtime, bool) or not isinstance(runtime, (int, float))):
         raise HTTPException(400, "Invalid description")
     cleaned = {key: value[key] for key in ("source", "overview", "year", "runtime", "genres", "cast")}
+    tmdb_id = value.get("tmdbId")
+    if isinstance(tmdb_id, int) and not isinstance(tmdb_id, bool) and 0 < tmdb_id < 2_147_483_647:
+        cleaned["tmdbId"] = tmdb_id
     original_title = value.get("originalTitle")
     if isinstance(original_title, str) and original_title.strip():
         cleaned["originalTitle"] = original_title.strip()[:200]
@@ -1368,6 +1447,8 @@ def _migrate_desktop(payload):
                    ON CONFLICT DO NOTHING""",
                 (rel, item.get("title"), device, item.get("positionSec"), item.get("durationSec"), played, session, rel, played, device),
             )
+        if payload.get("watchlist") or payload.get("discover"):
+            _migrate_watchlist(payload)
         conn.execute("INSERT INTO kv_state (key, value) VALUES ('desktopMigrationV1', 'true'::jsonb)")
 
 
@@ -1449,6 +1530,254 @@ def folder_member(payload: dict[str, Any]):
     return {"ok": True}
 
 
+WATCHLIST_ID_RE = re.compile(r"^(?:tmdb:[1-9]\d{0,9}|lib:[0-9a-f]{16})$")
+HTTP_URL_RE = re.compile(r"^https?://[^\s\x00-\x1f]{1,2040}$")
+
+
+def _watchlist_id(raw: Any) -> str:
+    value = str(raw or "").strip()
+    if not WATCHLIST_ID_RE.fullmatch(value):
+        raise HTTPException(400, "Invalid watchlist ID")
+    return value
+
+
+def _clean_watchlist_text(raw: Any, max_len: int, required: bool = False) -> str:
+    if raw is None:
+        text = ""
+    elif isinstance(raw, str):
+        text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", raw).strip()
+    else:
+        raise HTTPException(400, "Invalid text field")
+    if required and not text:
+        raise HTTPException(400, "Missing required text field")
+    return text[:max_len]
+
+
+def _clean_poster_url(raw: Any) -> str:
+    if not raw:
+        return ""
+    if not isinstance(raw, str):
+        raise HTTPException(400, "Invalid poster URL")
+    value = raw.strip()
+    if value and not HTTP_URL_RE.fullmatch(value):
+        raise HTTPException(400, "Invalid poster URL")
+    return value
+
+
+def _clean_year(raw: Any) -> str:
+    if not raw:
+        return ""
+    value = str(raw).strip()
+    return value if re.fullmatch(r"\d{4}", value) else ""
+
+
+def _clean_tmdb_id(raw: Any, required: bool = False) -> int | None:
+    if raw is None:
+        if required:
+            raise HTTPException(400, "Invalid TMDB ID")
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or not 0 < raw < 2_147_483_647:
+        raise HTTPException(400, "Invalid TMDB ID")
+    return raw
+
+
+def _clean_rating(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise HTTPException(400, "Invalid rating")
+    val = float(raw)
+    if val <= 0 or val > 10:
+        return None
+    return round(val, 1)
+
+
+@app.post("/api/watchlist/upsert", dependencies=[Depends(require_auth)])
+def upsert_watchlist_item(payload: dict[str, Any]):
+    item_id = _watchlist_id(payload.get("id"))
+    tmdb_id = _clean_tmdb_id(payload.get("tmdbId"), required=item_id.startswith("tmdb:"))
+    if item_id.startswith("tmdb:") and tmdb_id != int(item_id.split(":", 1)[1]):
+        raise HTTPException(400, "Mismatched TMDB ID")
+    title = _clean_watchlist_text(payload.get("title"), 240, required=True)
+    original_title = _clean_watchlist_text(payload.get("originalTitle"), 240)
+    year = _clean_year(payload.get("year"))
+    poster_url = _clean_poster_url(payload.get("posterUrl"))
+    rating = _clean_rating(payload.get("rating"))
+    note = _clean_watchlist_text(payload.get("note"), 500)
+    added_at = _event_time(payload.get("addedAt") or payload.get("updatedAt"))
+    event_at = _event_time(payload.get("updatedAt") or payload.get("addedAt"))
+    sort_order = payload.get("sortOrder", 0)
+    if isinstance(sort_order, bool) or not isinstance(sort_order, int) or abs(sort_order) > 1_000_000:
+        raise HTTPException(400, "Invalid sortOrder")
+    with db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO watchlist_items
+                (id, tmdb_id, title, original_title, year, poster_url, rating, note, added_at, sort_order, deleted, event_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, FALSE, %s, NOW())
+            ON CONFLICT (id) DO UPDATE SET
+                tmdb_id = EXCLUDED.tmdb_id,
+                title = EXCLUDED.title,
+                original_title = EXCLUDED.original_title,
+                year = EXCLUDED.year,
+                poster_url = EXCLUDED.poster_url,
+                rating = EXCLUDED.rating,
+                note = EXCLUDED.note,
+                added_at = LEAST(watchlist_items.added_at, EXCLUDED.added_at),
+                sort_order = EXCLUDED.sort_order,
+                deleted = FALSE,
+                event_at = EXCLUDED.event_at,
+                updated_at = NOW()
+            WHERE watchlist_items.event_at <= EXCLUDED.event_at
+            """,
+            (item_id, tmdb_id, title, original_title, year, poster_url, rating, note, added_at, sort_order, event_at),
+        )
+    return {"ok": True, "id": item_id}
+
+
+@app.post("/api/watchlist/remove", dependencies=[Depends(require_auth)])
+def remove_watchlist_item(payload: dict[str, Any]):
+    item_id = _watchlist_id(payload.get("id"))
+    event_at = _event_time(payload.get("updatedAt"))
+    with db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO watchlist_items (id, title, deleted, event_at, updated_at)
+            VALUES (%s, '', TRUE, %s, NOW())
+            ON CONFLICT (id) DO UPDATE SET
+                deleted = TRUE,
+                event_at = EXCLUDED.event_at,
+                updated_at = NOW()
+            WHERE watchlist_items.event_at <= EXCLUDED.event_at
+            """,
+            (item_id, event_at),
+        )
+    return {"ok": True, "id": item_id}
+
+
+@app.post("/api/watchlist/reorder", dependencies=[Depends(require_auth)])
+def reorder_watchlist(payload: dict[str, Any]):
+    order = payload.get("order")
+    if not isinstance(order, list) or len(order) > 2000:
+        raise HTTPException(400, "Invalid watchlist order")
+    event_at = _event_time(payload.get("updatedAt"))
+    pairs: list[tuple[int, datetime, str, datetime]] = []
+    for entry in order:
+        if not isinstance(entry, dict):
+            raise HTTPException(400, "Invalid watchlist order item")
+        item_id = _watchlist_id(entry.get("id"))
+        sort_order = entry.get("sortOrder")
+        if isinstance(sort_order, bool) or not isinstance(sort_order, int) or abs(sort_order) > 1_000_000:
+            raise HTTPException(400, "Invalid sortOrder")
+        pairs.append((sort_order, event_at, item_id, event_at))
+    with db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.executemany(
+                """
+                UPDATE watchlist_items
+                SET sort_order = %s, event_at = %s, updated_at = NOW()
+                WHERE id = %s AND NOT deleted AND event_at <= %s
+                """,
+                pairs,
+            )
+    return {"ok": True}
+
+
+@app.post("/api/discover/feedback", dependencies=[Depends(require_auth)])
+def upsert_discover_feedback(payload: dict[str, Any]):
+    tmdb_id = _clean_tmdb_id(payload.get("tmdbId"), required=True)
+    kind = payload.get("kind")
+    if kind not in ("dismissed", "seen"):
+        raise HTTPException(400, "Invalid feedback kind")
+    liked = bool(payload.get("liked", False)) if kind == "seen" else False
+    deleted = bool(payload.get("deleted", False))
+    title = _clean_watchlist_text(payload.get("title"), 240)
+    year = _clean_year(payload.get("year"))
+    poster_url = _clean_poster_url(payload.get("posterUrl"))
+    event_at = _event_time(payload.get("updatedAt"))
+    with db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO discover_feedback (tmdb_id, kind, liked, title, year, poster_url, deleted, event_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+            ON CONFLICT (tmdb_id) DO UPDATE SET
+                kind = EXCLUDED.kind,
+                liked = EXCLUDED.liked,
+                title = CASE WHEN EXCLUDED.deleted THEN discover_feedback.title ELSE EXCLUDED.title END,
+                year = CASE WHEN EXCLUDED.deleted THEN discover_feedback.year ELSE EXCLUDED.year END,
+                poster_url = CASE WHEN EXCLUDED.deleted THEN discover_feedback.poster_url ELSE EXCLUDED.poster_url END,
+                deleted = EXCLUDED.deleted,
+                event_at = EXCLUDED.event_at,
+                updated_at = NOW()
+            WHERE discover_feedback.event_at <= EXCLUDED.event_at
+            """,
+            (tmdb_id, kind, liked, title, year, poster_url, deleted, event_at),
+        )
+    return {"ok": True, "tmdbId": tmdb_id}
+
+
+def _migrate_watchlist(payload: dict[str, Any]):
+    """Idempotently seeds watchlist & discover feedback from local JSON without clobbering existing cloud rows."""
+    with db_connection() as conn:
+        if conn.execute("SELECT 1 FROM kv_state WHERE key = 'watchlistMigrationV1'").fetchone():
+            return
+        raw_watchlist = payload.get("watchlist")
+        if isinstance(raw_watchlist, list):
+            for item in raw_watchlist[:2000]:
+                if not isinstance(item, dict):
+                    continue
+                raw_id = str(item.get("id") or "").strip()
+                if not WATCHLIST_ID_RE.fullmatch(raw_id):
+                    continue
+                tmdb_id = _clean_tmdb_id(item.get("tmdbId"), required=raw_id.startswith("tmdb:"))
+                title = _clean_watchlist_text(item.get("title"), 240)
+                if not title:
+                    continue
+                original_title = _clean_watchlist_text(item.get("originalTitle"), 240)
+                year = _clean_year(item.get("year"))
+                poster_url = _clean_poster_url(item.get("posterUrl"))
+                rating = _clean_rating(item.get("rating"))
+                note = _clean_watchlist_text(item.get("note"), 500)
+                added_at = _event_time(item.get("addedAt") or item.get("updatedAt"))
+                event_at = _event_time(item.get("updatedAt") or item.get("addedAt"))
+                sort_order = int(item.get("sortOrder") or 0)
+                conn.execute(
+                    """
+                    INSERT INTO watchlist_items
+                        (id, tmdb_id, title, original_title, year, poster_url, rating, note, added_at, sort_order, deleted, event_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, FALSE, %s, NOW())
+                    ON CONFLICT (id) DO NOTHING
+                    """,
+                    (raw_id, tmdb_id, title, original_title, year, poster_url, rating, note, added_at, sort_order, event_at),
+                )
+        raw_discover = payload.get("discover")
+        if isinstance(raw_discover, dict):
+            for kind_key, kind_val in (("dismissed", "dismissed"), ("seen", "seen")):
+                bucket = raw_discover.get(kind_key)
+                if not isinstance(bucket, dict):
+                    continue
+                for entry in list(bucket.values())[:2000]:
+                    if not isinstance(entry, dict):
+                        continue
+                    tmdb_id = _clean_tmdb_id(entry.get("tmdbId"))
+                    if not tmdb_id:
+                        continue
+                    liked = bool(entry.get("liked", False)) if kind_val == "seen" else False
+                    title = _clean_watchlist_text(entry.get("title"), 240)
+                    year = _clean_year(entry.get("year"))
+                    poster_url = _clean_poster_url(entry.get("posterUrl"))
+                    event_at = _event_time(entry.get("updatedAt"))
+                    conn.execute(
+                        """
+                        INSERT INTO discover_feedback (tmdb_id, kind, liked, title, year, poster_url, deleted, event_at, updated_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, FALSE, %s, NOW())
+                        ON CONFLICT (tmdb_id) DO NOTHING
+                        """,
+                        (tmdb_id, kind_val, liked, title, year, poster_url, event_at),
+                    )
+        conn.execute("INSERT INTO kv_state (key, value) VALUES ('watchlistMigrationV1', 'true'::jsonb) ON CONFLICT DO NOTHING")
+
+
 @app.post("/api/sync/exchange", dependencies=[Depends(require_auth)])
 def exchange(payload: dict[str, Any]):
     operations = payload.get("operations")
@@ -1459,8 +1788,13 @@ def exchange(payload: dict[str, Any]):
     progress_only = payload.get("progressOnly") is True
     if progress_only and (operations or not conditional):
         raise HTTPException(400, "Progress polls require revisions and no operations")
-    # Older desktop clients reject unknown snapshot sections. Folders are opt-in.
-    domains = SYNC_DOMAINS if payload.get("includeFolders") is True or (isinstance(known, dict) and "folders" in known) else LEGACY_SYNC_DOMAINS
+    # Older desktop clients reject unknown snapshot sections. Folders and watchlist/discover are opt-in.
+    domain_list = list(LEGACY_SYNC_DOMAINS)
+    if payload.get("includeFolders") is True or (isinstance(known, dict) and "folders" in known):
+        domain_list.append("folders")
+    if payload.get("includeWatchlist") is True or (isinstance(known, dict) and ("watchlist" in known or "discover" in known)):
+        domain_list.extend(["watchlist", "discover"])
+    domains = tuple(domain_list)
     if progress_only:
         domains = ("progress",)
     if conditional and (not isinstance(known, dict) or any(
@@ -1470,6 +1804,7 @@ def exchange(payload: dict[str, Any]):
         raise HTTPException(400, "Invalid sync revisions")
     routes = {
         "/api/sync/migrate": _migrate_desktop,
+        "/api/watchlist/migrate": _migrate_watchlist,
         "/api/preferences": patch_preferences, "/api/preferences/seed": seed_preferences,
         "/api/library": replace_library, "/api/library/upsert": upsert_library_file,
         "/api/library/reconcile": _reconcile_library,
@@ -1481,6 +1816,8 @@ def exchange(payload: dict[str, Any]):
         "/api/progress/reset": _sync_reset_progress,
         "/api/folders/create": create_folder, "/api/folders/rename": rename_folder,
         "/api/folders/delete": delete_folder, "/api/folders/member": folder_member,
+        "/api/watchlist/upsert": upsert_watchlist_item, "/api/watchlist/remove": remove_watchlist_item,
+        "/api/watchlist/reorder": reorder_watchlist, "/api/discover/feedback": upsert_discover_feedback,
     }
     acknowledged = []
     with db_connection() as conn:

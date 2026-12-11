@@ -81,6 +81,23 @@ function createIpcFixture({ getMainWindow } = {}) {
     "./drive-activity": {
       getDriveActivity: () => { calls.push(["getDriveActivity"]); return { readPerSecond: 0, uploadPerSecond: 0, read24h: 0, upload24h: 0 }; },
     },
+    "./discover": {
+      getDiscoverSuggestions: async (opts) => { calls.push(["getDiscoverSuggestions", opts]); return { enabled: false, hasTmdbKey: false, region: "US", suggestions: [], seedsUsed: 0, fromCache: true, offline: false, rateLimited: false, updatedAt: null }; },
+      getWatchProviders: async (tmdbId, region) => { calls.push(["getWatchProviders", tmdbId, region]); return null; },
+      getWatchlistWithStatus: () => ({ ok: true, items: [], region: "US", hasTmdbKey: false }),
+      addToWatchlistResolved: async (req) => { calls.push(["addToWatchlistResolved", req]); return { ok: true, items: [], region: "US", hasTmdbKey: false }; },
+    },
+    "./watchlist-store": {
+      getDiscoverSettings: () => ({ enabled: false, watchRegion: "", effectiveRegion: "US" }),
+      updateDiscoverSettings: (patch) => { calls.push(["updateDiscoverSettings", patch]); return { enabled: Boolean(patch.enabled), watchRegion: patch.watchRegion || "", effectiveRegion: patch.watchRegion || "US" }; },
+      getDiscoverFeedback: () => ({ dismissed: {}, seen: {} }),
+      setDiscoverFeedback: (req) => { calls.push(["setDiscoverFeedback", req]); return { dismissed: {}, seen: {} }; },
+      clearDiscoverFeedback: (id) => { calls.push(["clearDiscoverFeedback", id]); return { dismissed: {}, seen: {} }; },
+      getWatchlistCount: () => 0,
+      removeFromWatchlist: (id) => { calls.push(["removeFromWatchlist", id]); return true; },
+      updateWatchlistNote: (id, note) => { calls.push(["updateWatchlistNote", id, note]); return { id, note }; },
+      reorderWatchlist: (ids) => { calls.push(["reorderWatchlist", ids]); return []; },
+    },
     "./playback-prefetch": {
       requestMoviePrefetch: (p, priority) => calls.push(["requestMoviePrefetch", p, priority]),
       cancelSpeculativeMoviePrefetch: (p) => calls.push(["cancelSpeculativeMoviePrefetch", p]),
@@ -982,4 +999,30 @@ test("lumex:deleteStorage keeps every file an unfinished clean swap still needs"
   assert.equal((await del(trusted, [leftover])).ok, false);
   storage.stats["notes.txt"] = { status: "ok", isDir: false, error: null };
   assert.equal((await del(trusted, ["notes.txt"])).ok, true);
+});
+
+test("Discover and Watchlist IPC handlers enforce sender trust and input validation", async () => {
+  const { handlers, mainWebContents, mainFrame } = createIpcFixture();
+  const trusted = { sender: mainWebContents, senderFrame: mainFrame };
+  const untrusted = { sender: { id: "foreign" }, senderFrame: mainFrame };
+
+  for (const ch of [
+    "lumex:getDiscoverSettings", "lumex:updateDiscoverSettings", "lumex:getDiscoverSuggestions",
+    "lumex:getDiscoverFeedback", "lumex:setDiscoverFeedback", "lumex:clearDiscoverFeedback",
+    "lumex:getWatchProviders", "lumex:getWatchlist", "lumex:addToWatchlist",
+    "lumex:removeFromWatchlist", "lumex:updateWatchlistNote", "lumex:reorderWatchlist",
+  ]) {
+    await assert.rejects(() => handlers.get(ch)(untrusted), /Untrusted IPC sender/, `${ch} must reject untrusted senders`);
+  }
+
+  assert.equal((await handlers.get("lumex:updateDiscoverSettings")(trusted, "bad")).ok, false);
+  assert.equal((await handlers.get("lumex:setDiscoverFeedback")(trusted, { tmdbId: -1, kind: "dismissed" })).ok, false);
+  assert.equal((await handlers.get("lumex:setDiscoverFeedback")(trusted, { tmdbId: 10, kind: "invalid" })).ok, false);
+  assert.equal((await handlers.get("lumex:clearDiscoverFeedback")(trusted, "10")).ok, false);
+  assert.equal(await handlers.get("lumex:getWatchProviders")(trusted, -5), null);
+  assert.equal((await handlers.get("lumex:addToWatchlist")(trusted, { title: "X", libraryPath: "../escape.mkv" })).ok, false);
+  assert.equal((await handlers.get("lumex:removeFromWatchlist")(trusted, "")).ok, false);
+  assert.equal((await handlers.get("lumex:updateWatchlistNote")(trusted, "tmdb:1", 123)).ok, false);
+  assert.equal((await handlers.get("lumex:reorderWatchlist")(trusted, [123])).ok, false);
+  assert.equal((await handlers.get("lumex:addToWatchlist")(trusted, { tmdbId: 27205, title: "Inception" })).ok, true);
 });

@@ -289,7 +289,7 @@ function applyProgressPatch(patch) {
   return changed;
 }
 
-async function refreshCloudState(reload = false, progressPatch = null, forceRender = false) {
+async function refreshCloudState(reload = false, progressPatch = null, forceRender = false, watchlistChanged = false) {
   if (!lumex.getCloudState) return;
   try {
     const state = await lumex.getCloudState();
@@ -299,7 +299,14 @@ async function refreshCloudState(reload = false, progressPatch = null, forceRend
     applyPreferences(state.preferences);
     footerSync = state.sync;
     renderFooterStatus();
-    if (reload) { await loadLibrary(false, { keepContextMenu: true }); return; }
+    if (reload) {
+      await loadLibrary(false, { keepContextMenu: true });
+      window.LumexDiscoverWatchlist?.onLibraryOrCloudChanged({ reload: true, watchlistChanged });
+      return;
+    }
+    if (watchlistChanged) {
+      window.LumexDiscoverWatchlist?.onLibraryOrCloudChanged({ reload: false, watchlistChanged: true });
+    }
     const progressChanged = applyProgressPatch(progressPatch);
     // A status-only update (queue length, last sync time) leaves the library DOM alone.
     if (forceRender || progressChanged || oldFolders !== JSON.stringify(movieFolders) || oldSort !== $("sortSelect").value) {
@@ -316,19 +323,23 @@ async function initPreferences() {
 }
 
 let cloudRefreshReload = false;
+let cloudWatchlistChanged = false;
 let cloudProgressPatch = {};
 if (lumex.onCloudState) lumex.onCloudState((change) => {
   // A status-only update (queue length, last sync time) refreshes the footer, not the library.
   // Playback progress saves arrive as a per-movie patch instead of a full library reload.
   cloudRefreshReload ||= change?.reload !== false;
+  cloudWatchlistChanged ||= change?.watchlistChanged === true;
   if (change?.progress && typeof change.progress === "object") Object.assign(cloudProgressPatch, change.progress);
   clearTimeout(cloudRefreshTimer);
   cloudRefreshTimer = setTimeout(() => {
     const reload = cloudRefreshReload;
+    const wlChanged = cloudWatchlistChanged;
     const patch = cloudProgressPatch;
     cloudRefreshReload = false;
+    cloudWatchlistChanged = false;
     cloudProgressPatch = {};
-    refreshCloudState(reload, patch);
+    refreshCloudState(reload, patch, false, wlChanged);
   }, 250);
 });
 
@@ -672,11 +683,25 @@ function renderFolders(now) {
 
   const isHomeActive = !activeFolder && activeFilter === "all";
   const isContinueActive = !activeFolder && activeFilter === "continue";
+  const isDiscoverActive = !activeFolder && activeFilter === "discover";
+  const isWatchlistActive = !activeFolder && activeFilter === "watchlist";
+  const watchlistCount = window.LumexDiscoverWatchlist?.getWatchlistCount?.() || 0;
+  const dwIcons = window.LumexDiscoverWatchlist?.SVG;
   const continueHtml = continueCount > 0 ? `
       <button class="sidebar-item ${isContinueActive ? "active" : ""}" type="button" data-sidebar-filter="continue" aria-pressed="${isContinueActive}" title="Movies with saved resume progress">
         ${ICONS.playCircle}
         <span class="sidebar-item-label">Continue Watching</span>
         <span class="chip-count">${continueCount}</span>
+      </button>` : "";
+  const discoverNavHtml = dwIcons ? `
+      <button class="sidebar-item ${isDiscoverActive ? "active" : ""}" type="button" data-sidebar-filter="discover" aria-pressed="${isDiscoverActive}" title="Opt-in recommendations for movies not in your library">
+        ${dwIcons.compass}
+        <span class="sidebar-item-label">Discover</span>
+      </button>
+      <button class="sidebar-item ${isWatchlistActive ? "active" : ""}" type="button" data-sidebar-filter="watchlist" aria-pressed="${isWatchlistActive}" title="Movies you want to watch">
+        ${dwIcons.bookmark}
+        <span class="sidebar-item-label">Watchlist</span>
+        ${watchlistCount > 0 ? `<span class="chip-count">${watchlistCount}</span>` : ""}
       </button>` : "";
   const topHtml = `
     <div class="sidebar-group">
@@ -684,7 +709,7 @@ function renderFolders(now) {
         ${ICONS.home}
         <span class="sidebar-item-label">Home</span>
         <span class="chip-count">${activeAll.filter((m) => !LumexShows.isEpisode(m)).length}</span>
-      </button>${continueHtml}${LumexShows.sidebarItemHtml()}
+      </button>${continueHtml}${LumexShows.sidebarItemHtml()}${discoverNavHtml}
     </div>
   `;
 
@@ -1904,6 +1929,8 @@ function renderMoviePage() {
     .filter(Boolean).join(" · ");
   const played = Boolean(movie.progress?.watched);
   const favorite = Boolean(movie.favorite);
+  const inWatchlist = Boolean(window.LumexDiscoverWatchlist?.isMovieInWatchlist?.(movie));
+  const dwSvg = window.LumexDiscoverWatchlist?.SVG;
   const local = isLocalMovie(movie);
   const missing = isMovieMissing(movie);
   const action = (name, label, icon, variant = "", pressed) =>
@@ -1948,11 +1975,15 @@ function renderMoviePage() {
             ${facts ? `<p class="movie-page-facts">${facts}</p>` : ""}
             <div class="movie-page-actions movie-page-hero-actions">
               ${movie.isVideo && !missing ? action("play", moviePagePlayLabel(movie), ICONS.play, "btn-primary") : ""}
-              ${page.discover ? action("find-index", "Find on index", ICONS.external, "btn-primary") + action("add-link", "Add link…", ICONS.link) : ""}
+              ${page.discover && dwSvg ? action("discover-watchlist", inWatchlist ? "In Watchlist" : "Add to Watchlist", inWatchlist ? dwSvg.bookmarkFill : dwSvg.bookmark, inWatchlist ? "" : "btn-primary", inWatchlist) : ""}
+              ${page.discover && dwSvg ? action("discover-seen-liked", "Seen · Liked", dwSvg.thumbsUp) + action("discover-seen", "Seen", dwSvg.eye) + action("discover-dismiss", "Not interested", dwSvg.close) : ""}
+              ${page.discover ? action("find-index", "Find on index", ICONS.external) + action("add-link", "Add link…", ICONS.link) : ""}
               ${transfer || page.discover ? "" : `<button class="btn movie-page-favorite" type="button" data-page-action="favorite" aria-label="Favorite" aria-pressed="${favorite}" title="${favorite ? "Remove from Favorites" : "Add to Favorites"}">${ICONS.star}</button>`}
+              ${!transfer && !page.discover && dwSvg ? `<button class="btn movie-page-favorite" type="button" data-page-action="watchlist" aria-label="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}" aria-pressed="${inWatchlist}" title="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}">${inWatchlist ? dwSvg.bookmarkFill : dwSvg.bookmark}</button>` : ""}
               ${!local && !missing && !transfer && !page.discover ? action("share-tv", "Share to TV", ICONS.tv) : ""}
               ${description?.imdbUrl ? `<a class="btn" href="${escapeHtml(description.imdbUrl)}" target="_blank" rel="noopener noreferrer">View on IMDb</a>` : ""}
             </div>
+            ${page.discover ? `<div id="moviePageProviders" class="movie-page-providers" hidden></div>` : ""}
             ${transfer ? `<section id="moviePageTransfer" class="movie-page-transfer" aria-label="${escapeHtml(`${transfer.type.label} progress`)}">
               <div class="movie-page-transfer-head"></div>
               <div class="movie-page-transfer-progress"></div>
@@ -1985,6 +2016,9 @@ function renderMoviePage() {
   const restoreFocus = content.contains(focused);
   page.markup = markup;
   content.innerHTML = markup;
+  if (page.discover?.id) {
+    window.LumexDiscoverWatchlist?.mountMoviePageProviders(page.discover.id, $("moviePageProviders"));
+  }
   patchMoviePageTransfer();
   if (optionsOpen) {
     // Reopen the rebuilt menu in place, without replaying its entrance.
@@ -2327,8 +2361,12 @@ $("moviePageContent").addEventListener("click", (event) => {
       return;
     }
     if (movie.discover) {
-      if (action === "find-index") void openMovieOnIndex(movie.discover);
-      if (action === "add-link") {
+      if (action === "discover-watchlist") void window.LumexDiscoverWatchlist?.toggleWatchlistForDiscoverItem(movie.discover);
+      else if (action === "discover-seen-liked") void window.LumexDiscoverWatchlist?.recordDiscoverFeedback(movie.discover, "seen", true);
+      else if (action === "discover-seen") void window.LumexDiscoverWatchlist?.recordDiscoverFeedback(movie.discover, "seen", false);
+      else if (action === "discover-dismiss") void window.LumexDiscoverWatchlist?.recordDiscoverFeedback(movie.discover, "dismissed", false);
+      else if (action === "find-index") void openMovieOnIndex(movie.discover);
+      else if (action === "add-link") {
         setAddMode("url");
         setAddMovieDialog(true);
       }
@@ -2486,6 +2524,7 @@ function runMovieAction(action, movie, btn = null) {
   else if (action === "classify") LumexShows.openClassifyDialog([movie]);
   else if (action === "watched") toggleMovieWatched(movie, btn);
   else if (action === "favorite") toggleMovieFavorite(movie);
+  else if (action === "watchlist") void window.LumexDiscoverWatchlist?.toggleWatchlistForLibraryMovie(movie);
   else if (action === "reset-progress") resetMovieTimestamp(movie, btn);
   else if (action === "reprobe") reprobeMovie(movie, btn);
   else if (action === "folders") openFolderPicker({ movie });
@@ -2546,6 +2585,14 @@ function openMovieContextMenu(item, x, y) {
     [
       { action: "watched", icon: ICONS.eye, label: isWatched ? "Mark as not watched" : "Mark as watched", cls: isWatched ? "is-watched" : "" },
       { action: "favorite", icon: ICONS.star, label: isFavorite ? "Remove from Favorites" : "Add to Favorites", cls: isFavorite ? "is-on" : "" },
+      ...(window.LumexDiscoverWatchlist?.SVG ? [{
+        action: "watchlist",
+        icon: window.LumexDiscoverWatchlist.isMovieInWatchlist(movie)
+          ? window.LumexDiscoverWatchlist.SVG.bookmarkFill
+          : window.LumexDiscoverWatchlist.SVG.bookmark,
+        label: window.LumexDiscoverWatchlist.isMovieInWatchlist(movie) ? "Remove from Watchlist" : "Add to Watchlist",
+        cls: window.LumexDiscoverWatchlist.isMovieInWatchlist(movie) ? "is-on" : "",
+      }] : []),
     ],
   ];
   if (movie.isVideo !== false) {
@@ -2947,6 +2994,14 @@ function renderMovies(opts = {}) {
   const libraryControls = $("libraryControls");
   const filterWrap = $("homeFilterWrap");
   const hasSearch = Boolean($("searchInput").value.trim());
+  if (!activeFolder && !hasSearch && window.LumexDiscoverWatchlist?.isCustomView(activeFilter)) {
+    window._renderedMovies = [];
+    renderMoviePage();
+    updateStatsBar(allMovies.filter((m) => !m.archived).length);
+    window.LumexDiscoverWatchlist.renderView(activeFilter);
+    return;
+  }
+  window.LumexDiscoverWatchlist?.renderView(null);
   const isHome = !activeFolder && activeFilter === "all" && !hasSearch;
 
   if (!activeFolder && LumexShows.isShowView(activeFilter)) {
@@ -4370,6 +4425,7 @@ async function loadLibrary(refresh = false, opts = {}) {
 
     validateLibrarySelection();
     renderMovies({ keepContextMenu: Boolean(opts.keepContextMenu) });
+    window.LumexDiscoverWatchlist?.onLibraryOrCloudChanged({ reload: true });
     void migrateLegacyFavorites();
 
     if (!driveSpace) {
@@ -8197,6 +8253,7 @@ if (settingsDialog) {
     $("highQualityVideoCheck").checked = highQualityVideo;
     $("indexSearchUrlInput").value = getIndexSearchTemplate();
     $("indexSearchUrlInput").setCustomValidity("");
+    await window.LumexDiscoverWatchlist?.loadSettingsIntoForm?.();
     // Reopen on the section the user last viewed, without replaying its entry animation.
     showSettingsPane(settingsActivePane, { animate: false });
     settingsDialog.showModal();
@@ -8334,6 +8391,7 @@ if (settingsDialog) {
         else localStorage.removeItem(indexSearchUrlKey);
       } catch { /* Storage can be unavailable; the search still works without an index. */ }
       if (window.LumexHomeShelves?.commitEdit()) renderMovies();
+      await window.LumexDiscoverWatchlist?.saveSettingsFromForm?.();
       settingsDialog.close();
       showToast("Settings saved", "ok");
     } catch (err) {
@@ -8416,6 +8474,31 @@ if (dlnaBtn && lumex.getDlnaState) {
 $("cloudSyncStatus").addEventListener("click", async () => {
   if (lumex.syncNow) await lumex.syncNow();
   await refreshCloudState(true);
+});
+window.LumexDiscoverWatchlist?.init({
+  showToast,
+  showUndoToast,
+  hasTmdbKey: () => Boolean(appInfo?.hasTmdbKey),
+  openDiscoverMoviePage,
+  openLibraryMovieByPath: (relPath) => {
+    const movie = allMovies.find((m) => m.path === relPath);
+    if (movie) openMoviePage(movie);
+  },
+  playMovieByPath: (relPath, btn) => {
+    const movie = allMovies.find((m) => m.path === relPath);
+    if (movie) runMovieAction("play", movie, btn);
+  },
+  openSettingsToTab: (tabName) => {
+    $("settingsBtn")?.click();
+    setTimeout(() => {
+      const tab = $("settingsDialog")?.querySelector(`[data-settings-tab="${tabName}"]`);
+      tab?.click();
+    }, 0);
+  },
+  onWatchlistChanged: () => {
+    renderFolders(Date.now());
+    if (moviePage) renderMoviePage();
+  },
 });
 initPreferences();
 setAddMode("url");

@@ -99,6 +99,7 @@ export interface PosterCacheEntry {
 
 export interface MovieDescription {
   source: "TMDB" | "IMDb";
+  tmdbId?: number;
   originalTitle?: string;
   /** The first entry of backdropUrls, kept for callers that show one image. */
   backdropUrl: string;
@@ -147,8 +148,139 @@ export interface TmdbMovieResult {
   originalTitle: string;
   year: string;
   posterUrl: string;
+  /** TMDB community average vote (0–10), when available. */
+  voteAverage?: number;
   /** False for obscure titles (few votes, little current interest); the row hides them behind "Show all". */
   wellKnown: boolean;
+}
+
+export interface WatchProviderItem {
+  providerId: number;
+  name: string;
+  logoUrl: string;
+}
+
+export interface WatchProvidersResult {
+  tmdbId: number;
+  region: string;
+  /** TMDB / JustWatch attribution URL for this region, if available. */
+  link: string;
+  flatrate: WatchProviderItem[];
+  free: WatchProviderItem[];
+  rent: WatchProviderItem[];
+  buy: WatchProviderItem[];
+  attribution: string;
+  fetchedAt: number;
+}
+
+export interface DiscoverSeedReason {
+  tmdbId: number;
+  title: string;
+  year: string;
+  weight: number;
+  source: "library" | "seen";
+}
+
+export interface DiscoverSuggestion {
+  tmdbId: number;
+  title: string;
+  originalTitle: string;
+  year: string;
+  posterUrl: string;
+  backdropUrl: string;
+  overview: string;
+  voteAverage: number;
+  voteCount: number;
+  genreIds: number[];
+  genres: string[];
+  score: number;
+  seedReasons: DiscoverSeedReason[];
+  explanation: string;
+  inWatchlist?: boolean;
+  watchProviders?: WatchProvidersResult | null;
+}
+
+export interface DiscoverSettings {
+  enabled: boolean;
+  watchRegion: string;
+  effectiveRegion: string;
+}
+
+export interface DiscoverFeedbackEntry {
+  tmdbId: number;
+  kind: "dismissed" | "seen";
+  liked: boolean;
+  title: string;
+  year: string;
+  posterUrl: string;
+  updatedAt: string;
+}
+
+export interface DiscoverFeedbackState {
+  dismissed: Record<string, DiscoverFeedbackEntry>;
+  seen: Record<string, DiscoverFeedbackEntry>;
+}
+
+export interface DiscoverResponse {
+  enabled: boolean;
+  hasTmdbKey: boolean;
+  region: string;
+  suggestions: DiscoverSuggestion[];
+  seedsUsed: number;
+  fromCache: boolean;
+  offline: boolean;
+  rateLimited: boolean;
+  updatedAt: string | null;
+  error?: string;
+}
+
+export interface WatchlistItem {
+  id: string;
+  tmdbId: number | null;
+  title: string;
+  originalTitle?: string;
+  year: string;
+  posterUrl: string;
+  rating: number | null;
+  note: string;
+  addedAt: string;
+  sortOrder: number;
+  updatedAt: string;
+  libraryPath?: string | null;
+}
+
+export interface WatchlistEntryView extends WatchlistItem {
+  inLibrary: boolean;
+  matchedLibraryPath: string | null;
+  watchProviders?: WatchProvidersResult | null;
+}
+
+export interface WatchlistResponse {
+  ok: boolean;
+  items: WatchlistEntryView[];
+  region: string;
+  hasTmdbKey: boolean;
+  error?: string;
+}
+
+export interface WatchlistAddRequest {
+  tmdbId?: number | null;
+  libraryPath?: string | null;
+  title: string;
+  originalTitle?: string;
+  year?: string;
+  posterUrl?: string;
+  rating?: number | null;
+  note?: string;
+}
+
+export interface DiscoverFeedbackRequest {
+  tmdbId: number;
+  kind: "dismissed" | "seen";
+  liked?: boolean;
+  title: string;
+  year?: string;
+  posterUrl?: string;
 }
 
 export interface LibraryRawItem {
@@ -678,11 +810,11 @@ export interface LumexBridge {
   respondHdrPrompt: (id: string, choice: number) => void;
   getPreferences: () => Promise<Preferences>;
   setPreferences: (patch: Preferences, seed?: boolean) => Promise<Preferences>;
-  getCloudState: () => Promise<{ preferences: Preferences; folders: MovieFolders; progress: Record<string, MovieProgress>; history: WatchHistoryItem[]; sync: SyncStatus }>;
+  getCloudState: () => Promise<{ preferences: Preferences; folders: MovieFolders; progress: Record<string, MovieProgress>; history: WatchHistoryItem[]; sync: SyncStatus; watchlistCount?: number }>;
   setMovieWatched: (path: string, watched: boolean) => Promise<{ ok: boolean; progress?: MovieProgress; error?: string }>;
   resetMovieProgress: (path: string) => Promise<{ ok: boolean; progress?: MovieProgress; error?: string }>;
   syncNow: () => Promise<void>;
-  onCloudState: (cb: (change: { reload: boolean; progress?: Record<string, MovieProgress | null> }) => void) => () => void;
+  onCloudState: (cb: (change: { reload: boolean; progress?: Record<string, MovieProgress | null>; watchlistChanged?: boolean }) => void) => () => void;
   getAppInfo: () => Promise<AppInfo>;
   onTitlebarHover: (cb: (hovered: boolean) => void) => () => void;
   getLibrary: () => Promise<LibraryResponse>;
@@ -693,6 +825,18 @@ export interface LumexBridge {
   searchPosters: (query: string, year?: string) => Promise<{ results: PosterSearchResult[]; error?: string }>;
   searchTmdbMovies: (query: string) => Promise<{ results: TmdbMovieResult[]; error?: string }>;
   getTmdbImdbId: (tmdbId: number) => Promise<string>;
+  getDiscoverSettings: () => Promise<DiscoverSettings>;
+  updateDiscoverSettings: (patch: { enabled?: boolean; watchRegion?: string }) => Promise<{ ok: boolean; settings?: DiscoverSettings; error?: string }>;
+  getDiscoverSuggestions: (opts?: { refresh?: boolean }) => Promise<DiscoverResponse>;
+  getDiscoverFeedback: () => Promise<DiscoverFeedbackState>;
+  setDiscoverFeedback: (req: DiscoverFeedbackRequest) => Promise<{ ok: boolean; feedback?: DiscoverFeedbackState; error?: string }>;
+  clearDiscoverFeedback: (tmdbId: number) => Promise<{ ok: boolean; feedback?: DiscoverFeedbackState; error?: string }>;
+  getWatchProviders: (tmdbId: number, region?: string) => Promise<WatchProvidersResult | null>;
+  getWatchlist: () => Promise<WatchlistResponse>;
+  addToWatchlist: (req: WatchlistAddRequest) => Promise<WatchlistResponse & { item?: WatchlistEntryView }>;
+  removeFromWatchlist: (id: string) => Promise<WatchlistResponse>;
+  updateWatchlistNote: (id: string, note: string) => Promise<WatchlistResponse>;
+  reorderWatchlist: (orderedIds: string[]) => Promise<WatchlistResponse>;
   /** browseOnly: a movie the user does not own; its description is never saved to disk or the shared cache. */
   getMovieDescription: (title: string, year: string, posterUrl?: string, browseOnly?: boolean) => Promise<MovieDescription | null>;
   /** TMDB TV description and art for a show page; null when unknown or without a TMDB key. */

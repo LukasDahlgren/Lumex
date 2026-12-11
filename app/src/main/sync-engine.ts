@@ -11,7 +11,7 @@ export interface SyncOperation {
 }
 
 const LEGACY_SYNC_DOMAINS = ["library", "overrides", "meta", "posters", "preferences", "progress", "history"] as const;
-const SYNC_DOMAINS = [...LEGACY_SYNC_DOMAINS, "folders"] as const;
+const SYNC_DOMAINS = [...LEGACY_SYNC_DOMAINS, "folders", "watchlist", "discover"] as const;
 const FULL_SYNC_INTERVAL = 15_000;
 const PROGRESS_POLL_INTERVAL = 2_000;
 type SyncDomain = typeof SYNC_DOMAINS[number];
@@ -19,12 +19,17 @@ type Revisions = Partial<Record<SyncDomain, string>>;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
+const isWatchlistSyncEndpoint = (endpoint: string): boolean =>
+  endpoint.startsWith("/api/watchlist/") || endpoint.startsWith("/api/discover/");
+
 function validState(state: unknown, required: readonly string[]): state is Record<string, unknown> {
   if (!isRecord(state) || required.some((key) => !(key in state))) return false;
   return Object.entries(state).every(([key, value]) => {
     if (!SYNC_DOMAINS.includes(key as SyncDomain)) return false;
     if (key === "history") return Array.isArray(value);
     if (key === "library") return isRecord(value) && Array.isArray(value.files);
+    if (key === "watchlist") return isRecord(value) && Array.isArray(value.items);
+    if (key === "discover") return isRecord(value) && isRecord(value.dismissed) && isRecord(value.seen);
     return isRecord(value);
   });
 }
@@ -54,6 +59,8 @@ export function writeAtomic(filename: string, value: unknown): void {
 export class SyncEngine {
   private pending: SyncOperation[];
   private migrated: boolean;
+  private watchlistMigrated: boolean;
+  private watchlistSupported: boolean | null = null;
   private flight: Promise<void> | null = null;
   private progressFlight = false;
   private progressPolling = false;
@@ -75,29 +82,51 @@ export class SyncEngine {
     url: string;
     token: string;
     bootstrap: () => Record<string, unknown>;
+    watchlistBootstrap?: () => Record<string, unknown> | null;
     apply: (state: Record<string, unknown>, features: SyncFeatures) => void;
     changed?: () => void;
     request?: typeof fetch;
   }) {
     // Fail closed on a damaged outbox: silently starting over would lose offline edits.
     const saved = fs.existsSync(options.filename)
-      ? JSON.parse(fs.readFileSync(options.filename, "utf8")) : { pending: [], migrated: false };
+      ? JSON.parse(fs.readFileSync(options.filename, "utf8")) : { pending: [], migrated: false, watchlistMigrated: false };
     if (!saved || !Array.isArray(saved.pending) || saved.pending.some((op: SyncOperation) =>
       !op || typeof op.id !== "string" || typeof op.endpoint !== "string" || !op.payload || typeof op.payload !== "object")) {
       throw new Error("Cloud sync queue is damaged; restore it from backup before syncing.");
     }
     this.pending = saved.pending;
     this.migrated = Boolean(saved.migrated);
+    this.watchlistMigrated = Boolean(saved.watchlistMigrated);
     this.status = { enabled: true, connected: false, pending: this.pending.length, lastSyncAt: null, error: null };
     if (!this.migrated && !this.pending.some((op) => op.endpoint === "/api/sync/migrate")) {
       this.enqueue("/api/sync/migrate", options.bootstrap());
+    } else if (this.migrated && !this.watchlistMigrated && options.watchlistBootstrap
+      && !this.pending.some((op) => op.endpoint === "/api/watchlist/migrate")) {
+      const seed = options.watchlistBootstrap();
+      if (seed) {
+        this.enqueue("/api/watchlist/migrate", seed);
+      } else {
+        this.watchlistMigrated = true;
+      }
     }
   }
 
   getStatus(): SyncStatus { return { ...this.status, pending: this.pending.length }; }
 
+  private sendablePending(): SyncOperation[] {
+    // Wait until a server confirms watchlist/discover support before sending those ops,
+    // so older servers keep syncing library/progress/folders without failing the batch.
+    if (this.watchlistSupported === true) return this.pending;
+    return this.pending.filter((op) => !isWatchlistSyncEndpoint(op.endpoint));
+  }
+
   private persist(): void {
-    writeAtomic(this.options.filename, { version: 1, migrated: this.migrated, pending: this.pending });
+    writeAtomic(this.options.filename, {
+      version: 1,
+      migrated: this.migrated,
+      watchlistMigrated: this.watchlistMigrated,
+      pending: this.pending,
+    });
   }
 
   enqueue(endpoint: string, payload: Record<string, unknown>, immediate = false): void {
@@ -136,7 +165,7 @@ export class SyncEngine {
     this.timerDue = due;
     this.timer = setTimeout(() => {
       this.timer = null;
-      const progressOnly = this.progressPolling && this.status.connected && !this.pending.length &&
+      const progressOnly = this.progressPolling && this.status.connected && !this.sendablePending().length &&
         Date.now() < this.nextFullSyncAt;
       void this.runExchange(progressOnly);
     }, ms);
@@ -156,7 +185,7 @@ export class SyncEngine {
     this.flight = this.exchange(progressOnly).finally(() => {
       this.flight = null;
       if (!progressOnly) this.nextFullSyncAt = Date.now() + FULL_SYNC_INTERVAL;
-      if (this.status.connected && this.pending.length) {
+      if (this.status.connected && this.sendablePending().length) {
         this.schedule(this.immediatePending ? 0 : 750);
       } else if (this.status.connected && this.progressPolling) {
         this.schedule(Math.min(PROGRESS_POLL_INTERVAL, Math.max(0, this.nextFullSyncAt - Date.now())));
@@ -170,14 +199,14 @@ export class SyncEngine {
   private async exchange(progressOnly: boolean): Promise<void> {
     let notify = !progressOnly;
     try {
-      const batch = progressOnly ? [] : this.pending.slice(0, 100);
+      const batch = progressOnly ? [] : this.sendablePending().slice(0, 100);
       const revisions = progressOnly ? { progress: this.revisions.progress } : this.revisions;
       const response = await (this.options.request || fetch)(`${this.options.url}/api/sync/exchange`, {
         method: "POST",
         headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
         body: JSON.stringify(progressOnly
           ? { operations: batch, revisions, progressOnly: true }
-          : { operations: batch, revisions, includeFolders: true }),
+          : { operations: batch, revisions, includeFolders: true, includeWatchlist: true }),
         signal: AbortSignal.timeout(15_000),
       });
       if (!response.ok) throw new Error(`Cloud sync returned HTTP ${response.status}${response.status === 400 && batch.some((op) => op.endpoint.startsWith("/api/folders/")) ? "; Railway may need the folder update" : ""}`);
@@ -191,8 +220,19 @@ export class SyncEngine {
       }
       const partial = result.partial === true;
       // Keep existing library sync working until an older Railway server is updated.
-      const hasFolders = (isRecord(result.state) && "folders" in result.state) || (isRecord(result.revisions) && "folders" in result.revisions);
-      const domains: readonly SyncDomain[] = progressOnly ? ["progress"] : hasFolders ? SYNC_DOMAINS : LEGACY_SYNC_DOMAINS;
+      const hasDomain = (name: SyncDomain) =>
+        (isRecord(result.state) && name in result.state) || (isRecord(result.revisions) && name in result.revisions);
+      const hasFolders = hasDomain("folders");
+      const hasWatchlist = hasDomain("watchlist");
+      const hasDiscover = hasDomain("discover");
+      const domains: SyncDomain[] = progressOnly
+        ? ["progress"]
+        : [
+            ...LEGACY_SYNC_DOMAINS,
+            ...(hasFolders ? (["folders"] as const) : []),
+            ...(hasWatchlist ? (["watchlist"] as const) : []),
+            ...(hasDiscover ? (["discover"] as const) : []),
+          ];
       const validRevisions = isRecord(result.revisions) && domains.every((domain) =>
         typeof result.revisions![domain] === "string" && /^\d+$/.test(result.revisions![domain]!));
       const required = partial && validRevisions
@@ -203,18 +243,33 @@ export class SyncEngine {
         || batch.some((op) => !result.acknowledged!.includes(op.id))) {
         throw new Error("Invalid cloud sync response; queued changes were retained.");
       }
+      if (!progressOnly) {
+        this.watchlistSupported = hasWatchlist && hasDiscover;
+      }
       // New edits can be appended while the request is in flight. Leave their optimistic state
       // untouched until the next exchange has acknowledged them too.
       const old = this.pending;
       const migrated = this.migrated;
-      this.pending = this.pending.filter((op) => !batch.some((sent) => sent.id === op.id));
+      const watchlistMigrated = this.watchlistMigrated;
+      const sentIds = new Set(batch.map((sent) => sent.id));
+      this.pending = this.pending.filter((op) => !sentIds.has(op.id));
       this.migrated = true;
-      try { if (batch.length || !migrated) this.persist(); } catch (err) { this.pending = old; this.migrated = migrated; throw err; }
+      if (this.watchlistSupported && (!this.pending.some((op) => op.endpoint === "/api/watchlist/migrate"))) {
+        this.watchlistMigrated = true;
+      }
+      try {
+        if (batch.length || !migrated || watchlistMigrated !== this.watchlistMigrated) this.persist();
+      } catch (err) {
+        this.pending = old;
+        this.migrated = migrated;
+        this.watchlistMigrated = watchlistMigrated;
+        throw err;
+      }
       // Only changed domains reach the store: a playback update must not replace
       // newly fetched metadata with an older in-memory snapshot.
       this.deferredState = { ...this.deferredState, ...result.state };
       if (!progressOnly) this.features = parseFeatures(result.features);
-      if (this.pending.length === 0 && Object.keys(this.deferredState).length) {
+      if (this.sendablePending().length === 0 && Object.keys(this.deferredState).length) {
         this.options.apply(this.deferredState, this.features);
         this.deferredState = {};
         notify = true;

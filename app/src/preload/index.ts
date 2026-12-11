@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "ele
 import type {
   AddLocalMoviesRequest,
   CopyUrlRequest,
+  DiscoverFeedbackRequest,
   DlnaDeviceDecision,
   DlnaSettings,
   DlnaStartOptions,
@@ -13,6 +14,7 @@ import type {
   RenameRequest,
   UpdateState,
   UploadFilesRequest,
+  WatchlistAddRequest,
 } from "../shared/types";
 
 const api: LumexBridge = {
@@ -58,11 +60,12 @@ const api: LumexBridge = {
   getCloudState: () => ipcRenderer.invoke("lumex:getCloudState"),
   syncNow: () => ipcRenderer.invoke("lumex:syncNow"),
   onCloudState: (cb) => {
-    const handler = (_event: IpcRendererEvent, change?: { reload?: unknown; progress?: unknown }) => {
+    const handler = (_event: IpcRendererEvent, change?: { reload?: unknown; progress?: unknown; watchlistChanged?: unknown }) => {
       const progress = change?.progress;
       cb({
         reload: change?.reload !== false,
         ...(progress && typeof progress === "object" && !Array.isArray(progress) ? { progress: progress as Record<string, MovieProgress | null> } : {}),
+        ...(change?.watchlistChanged === true ? { watchlistChanged: true } : {}),
       });
     };
     ipcRenderer.on("lumex:cloud-state", handler);
@@ -83,6 +86,24 @@ const api: LumexBridge = {
     ipcRenderer.invoke("lumex:searchPosters", query, year),
   searchTmdbMovies: (query: string) => ipcRenderer.invoke("lumex:searchTmdbMovies", query),
   getTmdbImdbId: (tmdbId: number) => ipcRenderer.invoke("lumex:getTmdbImdbId", tmdbId),
+  getDiscoverSettings: () => ipcRenderer.invoke("lumex:getDiscoverSettings"),
+  updateDiscoverSettings: (patch: { enabled?: boolean; watchRegion?: string }) =>
+    ipcRenderer.invoke("lumex:updateDiscoverSettings", patch),
+  getDiscoverSuggestions: (opts?: { refresh?: boolean }) =>
+    ipcRenderer.invoke("lumex:getDiscoverSuggestions", opts),
+  getDiscoverFeedback: () => ipcRenderer.invoke("lumex:getDiscoverFeedback"),
+  setDiscoverFeedback: (req: DiscoverFeedbackRequest) =>
+    ipcRenderer.invoke("lumex:setDiscoverFeedback", req),
+  clearDiscoverFeedback: (tmdbId: number) =>
+    ipcRenderer.invoke("lumex:clearDiscoverFeedback", tmdbId),
+  getWatchProviders: (tmdbId: number, region?: string) =>
+    ipcRenderer.invoke("lumex:getWatchProviders", tmdbId, region),
+  getWatchlist: () => ipcRenderer.invoke("lumex:getWatchlist"),
+  addToWatchlist: (req: WatchlistAddRequest) => ipcRenderer.invoke("lumex:addToWatchlist", req),
+  removeFromWatchlist: (id: string) => ipcRenderer.invoke("lumex:removeFromWatchlist", id),
+  updateWatchlistNote: (id: string, note: string) =>
+    ipcRenderer.invoke("lumex:updateWatchlistNote", id, note),
+  reorderWatchlist: (orderedIds: string[]) => ipcRenderer.invoke("lumex:reorderWatchlist", orderedIds),
   getMovieDescription: (title, year, poster, browseOnly) =>
     ipcRenderer.invoke("lumex:getMovieDescription", title, year, poster, browseOnly === true),
   getShowDescription: (show, year) => ipcRenderer.invoke("lumex:getShowDescription", show, year),

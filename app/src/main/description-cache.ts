@@ -75,8 +75,10 @@ export function sanitizeDescription(value: unknown): MovieDescription | null {
   const cardBackdropUrl = tmdbArtUrl(d.cardBackdropUrl, TMDB_CARD_BACKDROP_RE);
   const logoUrl = tmdbArtUrl(d.logoUrl, TMDB_LOGO_RE);
   const imdbId = typeof d.imdbId === "string" && /^tt\d{7,12}$/.test(d.imdbId) ? d.imdbId : null;
+  const tmdbId = Number.isSafeInteger(d.tmdbId) && (d.tmdbId as number) > 0 ? (d.tmdbId as number) : undefined;
   return {
     source: "TMDB",
+    ...(tmdbId !== undefined ? { tmdbId } : {}),
     ...(originalTitle ? { originalTitle } : {}),
     backdropUrl: backdropUrls[0] || "",
     backdropUrls,

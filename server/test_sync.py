@@ -335,7 +335,7 @@ class SyncTests(unittest.TestCase):
 
     def setUp(self):
         with backend.db_connection() as conn:
-            conn.execute("TRUNCATE library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders, playback_diagnostics")
+            conn.execute("TRUNCATE library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders, playback_diagnostics, watchlist_items, discover_feedback")
 
     def op(self, endpoint, payload):
         return {"id": str(uuid.uuid4()), "endpoint": endpoint, "payload": payload}
@@ -459,6 +459,63 @@ class SyncTests(unittest.TestCase):
         self.exchange(self.op("/api/folders/create", {"id": folder_id, "name": "Rolled back"}),
                       self.op("/api/folders/member", {"id": folder_id, "path": "@local/device/Movie.mkv", "included": True}), status=400)
         self.assertEqual(self.exchange()["state"]["folders"], {})
+
+    def test_watchlist_and_discover_sync_backward_compatible(self):
+        self.seed()
+        # Older clients omitting includeWatchlist never receive watchlist or discover domains.
+        legacy_snapshot = self.exchange()["state"]
+        self.assertNotIn("watchlist", legacy_snapshot)
+        self.assertNotIn("discover", legacy_snapshot)
+
+        # Upgraded clients opt into watchlist & discover domains and migrate local entries once.
+        migrate = self.op("/api/watchlist/migrate", {
+            "watchlist": [{
+                "id": "tmdb:27205", "tmdbId": 27205, "title": "Inception", "year": "2010",
+                "posterUrl": "https://image.tmdb.org/t/p/w342/a.jpg", "rating": 8.4,
+                "note": "Weekend watch", "addedAt": "2026-12-01T10:00:00Z", "sortOrder": 0, "updatedAt": "2026-12-01T10:00:00Z",
+            }],
+            "discover": {
+                "dismissed": {"550": {"tmdbId": 550, "kind": "dismissed", "liked": False, "title": "Fight Club", "year": "1999", "posterUrl": "", "updatedAt": "2026-12-01T10:00:00Z"}},
+                "seen": {"157336": {"tmdbId": 157336, "kind": "seen", "liked": True, "title": "Interstellar", "year": "2014", "posterUrl": "", "updatedAt": "2026-12-01T10:00:00Z"}},
+            },
+        })
+        resp = self.client.post("/api/sync/exchange", headers=self.headers, json={
+            "operations": [migrate], "revisions": {}, "includeFolders": True, "includeWatchlist": True,
+        })
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertEqual(len(body["state"]["watchlist"]["items"]), 1)
+        self.assertEqual(body["state"]["watchlist"]["items"][0]["note"], "Weekend watch")
+        self.assertIn("550", body["state"]["discover"]["dismissed"])
+        self.assertTrue(body["state"]["discover"]["seen"]["157336"]["liked"])
+
+        # Upsert, reorder, remove, and undo feedback update only watchlist/discover revisions.
+        add_second = self.op("/api/watchlist/upsert", {
+            "id": "tmdb:155", "tmdbId": 155, "title": "The Dark Knight", "year": "2008",
+            "posterUrl": "", "rating": 9.0, "note": "", "addedAt": "2026-12-02T10:00:00Z",
+            "sortOrder": 1, "updatedAt": "2026-12-02T10:00:00Z",
+        })
+        reorder = self.op("/api/watchlist/reorder", {
+            "order": [{"id": "tmdb:155", "sortOrder": 0}, {"id": "tmdb:27205", "sortOrder": 1}],
+            "updatedAt": "2026-12-02T11:00:00Z",
+        })
+        clear_dismiss = self.op("/api/discover/feedback", {
+            "tmdbId": 550, "kind": "dismissed", "liked": False, "deleted": True, "updatedAt": "2026-12-02T12:00:00Z",
+        })
+        resp2 = self.client.post("/api/sync/exchange", headers=self.headers, json={
+            "operations": [add_second, reorder, clear_dismiss],
+            "revisions": body["revisions"], "includeFolders": True, "includeWatchlist": True,
+        }).json()
+        self.assertEqual(set(resp2["state"]), {"watchlist", "discover"})
+        self.assertEqual([i["id"] for i in resp2["state"]["watchlist"]["items"]], ["tmdb:155", "tmdb:27205"])
+        self.assertEqual(resp2["state"]["discover"]["dismissed"], {})
+
+        # Reject invalid local IDs
+        bad = self.client.post("/api/sync/exchange", headers=self.headers, json={
+            "operations": [self.op("/api/watchlist/upsert", {"id": "local:0123456789abcdef", "title": "Private", "updatedAt": "2026-12-02T12:00:00Z"})],
+            "includeWatchlist": True,
+        })
+        self.assertEqual(bad.status_code, 400)
 
     def test_authentication(self):
         self.assertEqual(self.client.post("/api/sync/exchange", json={"operations": []}).status_code, 401)
