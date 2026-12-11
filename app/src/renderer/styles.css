@@ -6928,3 +6928,151 @@ body.keyboard-nav .storage-row-delete:focus-visible {
 :is(.custom-select-trigger, .sort-custom-select .sort-select-trigger):focus-visible {
   box-shadow: none;
 }
+
+/* ---------- TV shows (shows.js) ---------- */
+.show-card {
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  outline: none;
+}
+.show-card:hover .card-poster,
+body.keyboard-nav .show-card:focus-visible .card-poster {
+  border-color: var(--border-strong);
+  transform: translateY(-2px);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
+}
+body.keyboard-nav .show-card:focus-visible .card-badges { opacity: 1; transform: translateY(0); }
+
+.movie-sheet.is-grid.is-show-page { display: block; }
+
+.show-page { display: flex; flex-direction: column; gap: 18px; }
+.show-hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.show-hero-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.32;
+}
+.show-hero.has-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.82) 0%, rgba(0, 0, 0, 0.55) 55%, rgba(0, 0, 0, 0.25) 100%);
+  pointer-events: none;
+}
+.show-hero-body {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  gap: 22px;
+  align-items: flex-end;
+  padding: 22px;
+}
+.show-hero-poster { flex: 0 0 132px; width: 132px; }
+.show-hero-poster .poster-fallback { color: var(--muted); }
+.show-hero-info { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.show-title { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -0.015em; outline: none; overflow-wrap: anywhere; }
+.show-meta { margin: 0; font-size: 12px; color: var(--text-2); }
+.show-overview {
+  margin: 0;
+  max-width: 68ch;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.show-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.show-actions .btn { min-height: 32px; display: inline-flex; align-items: center; gap: 7px; }
+
+.show-season-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.show-season-tab {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: default;
+  outline: none;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.show-season-tab:hover,
+body.keyboard-nav .show-season-tab:focus-visible { background: var(--surface-hover); color: var(--text); border-color: var(--border-strong); }
+.show-season-tab.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.show-season-heading { margin: 0; font-size: 14px; font-weight: 600; }
+
+.episode-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.episode-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 54px;
+  padding: 8px 10px 8px 16px;
+  border-top: 1px solid var(--divider);
+  cursor: default;
+  outline: none;
+}
+.episode-row:first-child { border-top: none; }
+.episode-row:hover,
+.episode-row.selected,
+body.keyboard-nav .episode-row:focus-visible { background: var(--surface-hover); }
+.episode-num { flex: 0 0 34px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); text-align: right; }
+.episode-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.episode-title { font-size: 13px; font-weight: 550; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.episode-row.is-watched .episode-title { color: var(--text-2); font-weight: 500; }
+.episode-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.episode-progress { height: 3px; max-width: 220px; margin-top: 3px; border-radius: 999px; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
+.episode-progress > span { display: block; height: 100%; background: var(--text); border-radius: inherit; }
+.episode-btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; }
+.episode-row:hover .episode-btn,
+.episode-row:focus-within .episode-btn,
+.episode-btn.is-on { opacity: 1; }
+.episode-watched-btn.is-on { color: var(--green); }
+
+.classify-mode { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; border: none; font-size: 13px; }
+.classify-mode label { display: inline-flex; align-items: center; gap: 7px; cursor: default; }
+.classify-mode input { accent-color: var(--accent); margin: 0; }
+.classify-fields { display: flex; flex-direction: column; gap: 10px; }
+.classify-fields[hidden], .classify-grid[hidden], .classify-mode[hidden], .classify-field[hidden] { display: none; }
+.classify-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.classify-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-size: 11px; font-weight: 550; color: var(--muted); }
+.classify-field small { font-weight: 400; }
+.classify-wide { grid-column: 1 / -1; }
+.classify-dialog select { width: 100%; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 9px 10px; font: inherit; font-size: 13px; }
+.classify-note { margin: 0; font-size: 12px; color: var(--text-2); }
+.classify-note:empty { display: none; }
+
+@media (max-width: 640px) {
+  .show-hero-body { flex-direction: column; align-items: flex-start; }
+  .show-hero-poster { flex-basis: auto; width: 104px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .show-card .card-poster, .show-season-tab { transition: none; }
+  .show-card:hover .card-poster, body.keyboard-nav .show-card:focus-visible .card-poster { transform: none; }
+}

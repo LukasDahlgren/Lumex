@@ -150,6 +150,7 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     "./media": {
       buildLibraryFilePayload: () => ({ file }),
       getMovieAudioLanguage: async () => "fr",
+      getPlaybackAudioLanguage: async () => "fr",
       resolveDisplay: (moviePath, name) => {
         assert.equal(moviePath, item.Path);
         assert.equal(name, item.Name);

@@ -233,6 +233,8 @@ test("renderer routes local actions separately from cloud uploads", async () => 
   });
   const source = fs.readFileSync(path.join(__dirname, "../src/renderer/app.js"), "utf8");
   // Evaluate actual event wiring, replacing only the automatic startup calls.
+  // shows.js loads before app.js in index.html and defines window.createLumexShows.
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/renderer/shows.js"), "utf8"), context);
   vm.runInContext(source.slice(0, source.indexOf("/* Boot */")) + `
     window.testApi = { loadLibrary, copyUrl, setAddMode, setAddMovieDialog, openDeleteModal };
   })();`, context);
