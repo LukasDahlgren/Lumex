@@ -93,16 +93,30 @@ test("highly rated uses saved ratings only, best first, and skips started movies
   assert.deepEqual(shelf.items.map((m) => m.facets.imdbRating), [8.9, 7.4, 7.0]);
 });
 
-test("rewatch favorites: watched favorites not played in six months, longest ago first", () => {
-  const old = movie({ favorite: true, progress: watched(400) });
-  const older = movie({ favorite: true, progress: watched(900) });
-  const mid = movie({ favorite: true, progress: watched(200) });
-  const items = [old, older, mid,
-    movie({ favorite: true, progress: watched(20) }),
-    movie({ favorite: false, progress: watched(400) }),
-    movie({ favorite: true })];
+test("watch again: replayed or well-rated movies not played in six months, longest ago first", () => {
+  const replayed = movie({ progress: { ...watched(400), playCount: 3 } });
+  const rated = movie({ progress: watched(900), facets: { genres: [], directors: [], runtimeMin: 0, imdbRating: 8.1 } });
+  const both = movie({ progress: { ...watched(200), playCount: 2 }, facets: { genres: [], directors: [], runtimeMin: 0, imdbRating: 7.6 } });
+  const items = [replayed, rated, both,
+    movie({ progress: { ...watched(20), playCount: 4 } }), // seen recently
+    movie({ progress: watched(400) }), // once, unrated
+    movie({ progress: watched(400), facets: { genres: [], directors: [], runtimeMin: 0, imdbRating: 7.4 } }),
+    movie({ favorite: true, progress: { positionSec: 0, playCount: 2, watched: false } })];
   const [shelf] = shelves.buildHomeShelves(items, only("rewatch"));
-  assert.deepEqual(shelf.items.map((m) => m.path), [older.path, old.path, mid.path]);
+  assert.equal(shelf.title, "Watch again");
+  assert.deepEqual(shelf.items.map((m) => m.path), [rated.path, replayed.path, both.path]);
+});
+
+test("favorites passed as exclusions keep a favorite out of every generated shelf", () => {
+  const favs = Array.from({ length: 4 }, () => movie({ favorite: true, progress: { ...watched(400), playCount: 2 } }));
+  const others = Array.from({ length: 3 }, () => movie({ progress: { ...watched(400), playCount: 2 } }));
+  const items = [...favs, ...others];
+  const all = shelves.buildHomeShelves(items, only("rewatch"));
+  assert.equal(all[0].items.length, 7);
+  assert.deepEqual(shelves.buildHomeShelves(items, only("rewatch", { exclude: favs })), [], "mostly repeats Favorites, so it is dropped");
+  const more = [...items, movie({ progress: { ...watched(500), playCount: 2 } })];
+  const [shelf] = shelves.buildHomeShelves(more, only("rewatch", { exclude: favs }));
+  assert.ok(shelf.items.every((m) => !m.favorite));
 });
 
 test("forgotten: added over a year ago and never started, oldest first", () => {
@@ -226,16 +240,24 @@ test("memo recomputes only when the library, day, settings, or exclusions change
   assert.equal(memo.stats().computeCount, 1);
   assert.equal(again[0].items[0], reloaded.find((m) => m.path === first[0].items[0].path));
 
+  // A position tick on a movie that is already in progress changes nothing a shelf reads.
+  reloaded[2].progress = { positionSec: 600, durationSec: 5400, playCount: 1, lastPlayedAt: iso(60 * 1000), watched: false };
+  memo(reloaded, { now: NOW });
+  assert.equal(memo.stats().computeCount, 2, "starting a movie is a real change");
+  reloaded[2].progress = { ...reloaded[2].progress, positionSec: 640, lastPlayedAt: iso(0) };
+  memo(reloaded, { now: NOW });
+  assert.equal(memo.stats().computeCount, 2, "progress saves during playback reuse the result");
+
   // Watch state is mutated in place in the app, so the fingerprint must notice it.
   reloaded[0].progress = watched(0);
   memo(reloaded, { now: NOW });
-  assert.equal(memo.stats().computeCount, 2);
-  memo(reloaded, { now: NOW + DAY });
   assert.equal(memo.stats().computeCount, 3);
-  memo(reloaded, { now: NOW + DAY, settings: { hidden: ["random"] } });
+  memo(reloaded, { now: NOW + DAY });
   assert.equal(memo.stats().computeCount, 4);
-  memo(reloaded, { now: NOW + DAY, settings: { hidden: ["random"] }, exclude: [reloaded[1].path] });
+  memo(reloaded, { now: NOW + DAY, settings: { hidden: ["random"] } });
   assert.equal(memo.stats().computeCount, 5);
+  memo(reloaded, { now: NOW + DAY, settings: { hidden: ["random"] }, exclude: [reloaded[1].path] });
+  assert.equal(memo.stats().computeCount, 6);
 });
 
 test("thousands of items build quickly and the memo makes repeat renders cheap", () => {

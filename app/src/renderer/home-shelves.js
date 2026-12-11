@@ -24,9 +24,9 @@
     { id: "because", title: "Because you watched", description: "Same director or genres as a movie you finished recently" },
     { id: "tonight", title: "Short enough for tonight", description: "Unwatched movies under 100 minutes" },
     { id: "premium", title: "Unwatched in 4K HDR", description: "Your best-looking unwatched movies, Dolby Vision first" },
-    { id: "recent", title: "Recently added", description: "Unwatched movies added in the last 45 days" },
+    { id: "recent", title: "New in your library", description: "Unwatched movies added in the last 45 days" },
     { id: "rated", title: "Highly rated, not yet watched", description: "IMDb 7.0 or higher, from ratings already saved" },
-    { id: "rewatch", title: "Rewatch your favorites", description: "Favorites you haven't watched in six months" },
+    { id: "rewatch", title: "Watch again", description: "Movies you played more than once or rated well, not seen in six months" },
     { id: "forgotten", title: "Forgotten", description: "Added over a year ago and never started" },
     { id: "random", title: "Random picks for today", description: "A few unwatched movies that change once a day" },
   ]);
@@ -43,6 +43,7 @@
     recentDays: 45,
     ratedMin: 7,
     rewatchAfterDays: 180,
+    rewatchMinRating: 7.5,
     forgottenAfterDays: 365,
     becauseWithinDays: 60,
   });
@@ -218,10 +219,12 @@
         .sort(byRatingThenAdded),
     };
 
+    // Not tied to the favorite flag: favorites already have their own shelf above these.
     const rewatchBefore = now - opts.rewatchAfterDays * DAY_MS;
     out.rewatch = {
       items: movies
-        .filter((m) => m.favorite && isWatched(m) && timeMs(m.progress?.lastPlayedAt) < rewatchBefore)
+        .filter((m) => isWatched(m) && timeMs(m.progress?.lastPlayedAt) < rewatchBefore
+          && (Number(m.progress?.playCount) >= 2 || Number(m.facets?.imdbRating) >= opts.rewatchMinRating))
         .sort((a, b) => timeMs(a.progress?.lastPlayedAt) - timeMs(b.progress?.lastPlayedAt) || (a.path < b.path ? -1 : 1)),
     };
 
@@ -315,7 +318,9 @@
 
   /**
    * A cheap number that changes whenever anything a shelf reads changes. Library items are mutated in
-   * place (progress, favorites), so object identity can't be the cache key.
+   * place (progress, favorites), so object identity can't be the cache key. Progress is reduced to what
+   * the shelves use (started, watched, play count, when), so position saves during playback don't
+   * force a rebuild.
    */
   function libraryFingerprint(items) {
     let h = 0x811c9dc5;
@@ -326,7 +331,7 @@
       h = hashString([
         m?.path, m?.kind || "", m?.isVideo === false ? 0 : 1, m?.archived ? 1 : 0, m?.missingOnDisk ? 1 : 0,
         m?.favorite ? 1 : 0, m?.modTime || "", titleOf(m),
-        p ? `${p.watched ? 1 : 0}:${Math.round(Number(p.positionSec) || 0)}:${Math.round(Number(p.durationSec) || 0)}:${p.playCount || 0}:${p.lastPlayedAt || ""}` : "",
+        p ? `${isStarted(m) ? 1 : 0}:${isWatched(m) ? 1 : 0}:${Number(p.playCount) >= 2 ? 2 : 0}:${isWatched(m) ? p.lastPlayedAt || "" : ""}` : "",
         meta ? `${meta.resolution || ""}:${meta.hdr || ""}:${Math.round(Number(meta.duration) || 0)}:${meta.error ? 1 : 0}` : "",
         f ? `${f.runtimeMin || 0}:${f.imdbRating || 0}:${(f.genres || []).join(",")}:${(f.directors || []).join(",")}` : "",
       ].join("\u0001"), h);
