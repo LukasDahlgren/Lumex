@@ -591,7 +591,9 @@ app.whenReady().then(async () => {
       if (!animation) return { reservesBackdrop, entrance: null };
       const transforms = animation.effect.getKeyframes().map(frame => frame.transform);
       await animation.finished;
-      const entrance = Math.abs(new DOMMatrixReadOnly(transforms[0]).m42 - innerHeight) < 1 && transforms[1] === "none";
+      // Pushed in from the right, matching the exit ghost.
+      const from = new DOMMatrixReadOnly(transforms[0]);
+      const entrance = from.m41 > 0 && from.m42 === 0 && transforms[1] === "none";
       return { reservesBackdrop, entrance };
     })()`);
     assert.equal(opening.reservesBackdrop, true, "reserve the backdrop layout before metadata arrives");
@@ -647,7 +649,7 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.getElementById('moviePageSynopsis').textContent.endsWith('…')"), true);
     assert.equal(playbackRequests, 0, "opening a movie page only loads metadata");
     assert.deepEqual(await run(`[...document.querySelector(".movie-page-hero-actions").children].map(el => el.dataset.pageAction || el.tagName)`), [
-      "play", "favorite", "watchlist", "share-tv",
+      "play", "favorite", "watchlist", "share-tv", "BUTTON",
     ]);
     assert.ok(await run(`document.querySelector('.movie-page-hero').nextElementSibling.matches('.movie-page-about')`));
     await until("Boolean(document.querySelector('.movie-page-about .movie-about-rating'))");

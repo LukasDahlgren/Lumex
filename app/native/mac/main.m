@@ -35,6 +35,10 @@ static const uint64_t SubSlotCommand = 52;
 // The track list is read with the slots: observers only report changes, so replaying the same
 // movie may never deliver it.
 static const uint64_t SubTracksReply = 53;
+// Test-only frame counting and snapshot (--self-test, LUMEX_NATIVE_SMOKE_SNAPSHOT).
+static const uint64_t FrameNumberReply = 60;
+static const uint64_t SnapshotCommand = 61;
+static const uint64_t VideoParamsReply = 62;
 
 // "en" or "sv" for the two languages kept ready, from mpv's track language ("eng", "sv-SE", ...).
 static NSString *SubtitleLanguage(NSString *lang) {
@@ -141,6 +145,8 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property BOOL moving;
 @property NSString *snapshotPath;
 @property BOOL captured;
+@property BOOL frameQueryPending;
+@property BOOL snapshotPending;
 @end
 
 @implementation VideoView
@@ -243,6 +249,8 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property BOOL leftFullscreen;
 @property BOOL audioReady;
 @property BOOL videoReady;
+// A video-out-params read for the current file is in flight (see PLAYBACK_RESTART).
+@property BOOL videoParamsPending;
 @property double position;
 @property BOOL hasPosition;
 @property double duration;
@@ -257,6 +265,9 @@ static NSRect windowedPlaybackFrame(NSScreen *screen) {
 @property BOOL stopping;
 @property BOOL fullscreenTransition;
 @property BOOL startupTransition;
+// Black over the picture from a load until its startup hold ends, so a replaced movie's last
+// frame doesn't sit behind the new one's spinner.
+@property BOOL videoCovered;
 @property NSTimeInterval startupLoadedAt;
 @property double cacheDuration;
 @property BOOL hasCacheDuration;
@@ -711,6 +722,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 @property NSTextField *remaining;
 @property NSButton *muteButton;
 @property CAGradientLayer *fade;
+@property CALayer *videoCover;
 @property NSButton *play;
 @property CinemaSlider *scrub;
 @property CinemaSlider *volumeSlider;
@@ -756,6 +768,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 - (void)wake;
 - (void)resumeDisplay;
 - (void)refresh;
+- (void)updateVideoCover;
 - (void)toggleInspector;
 - (void)setSkipPrompt:(NSString *)kind label:(NSString *)label;
 - (void)setCompact:(BOOL)compact;
@@ -793,6 +806,11 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
             (__bridge id)[NSColor colorWithWhite:0 alpha:0.12].CGColor, (__bridge id)NSColor.clearColor.CGColor];
         self.fade.locations = @[@0,@0.39,@1];
         [self.layer addSublayer:self.fade];
+        // Below the controls and their fade; hides the picture while a movie loads.
+        self.videoCover = [CALayer layer];
+        self.videoCover.backgroundColor = NSColor.blackColor.CGColor;
+        self.videoCover.opacity = 0;
+        [self.layer insertSublayer:self.videoCover below:self.fade];
         self.transport = [self panel]; self.bottom = [self panel];
         self.seekPanel = [CinemaMaterialPanel new]; [self.bottom addSubview:self.seekPanel];
         self.trackPanel = [CinemaMaterialPanel new]; [self.bottom addSubview:self.trackPanel];
@@ -1060,6 +1078,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     CGFloat scale = MAX(fit,grow);
     CGFloat inset = 12*scale;
     self.fade.frame = self.bounds;
+    self.videoCover.frame = self.bounds;
     // Extra bounds let the native glass press expansion and shadow overflow safely.
     self.transport.frame = NSMakeRect((w-312*scale)/2,(h-108*scale)/2,312*scale,108*scale);
     self.transport.clipsToBounds = NO; self.transport.layer.masksToBounds = NO;
@@ -1162,6 +1181,25 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     // Reduced motion: jump the size, keep a short crossfade.
     BOOL resize = animated && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     self.volumeSlider.hidden = NO;
+    // Reversing mid-slide: restart from the width on screen, not the in-flight animation's end frame,
+    // so stacked layer animations on the panel and its glass can't carry it past the target.
+    CALayer *shown = self.volumePanel.layer.presentationLayer;
+    if (shown && shown.bounds.size.width != self.volumePanel.frame.size.width) {
+        NSRect from = self.volumePanel.frame; from.size.width = shown.bounds.size.width;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0; ctx.allowsImplicitAnimation = NO;
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            self.volumePanel.frame = from;
+            NSMutableArray<NSView *> *views = [NSMutableArray arrayWithObject:self.volumePanel];
+            while (views.count) {
+                NSView *v = views.lastObject; [views removeLastObject];
+                if (v == self.volumeSlider) continue;   // its fade retargets from its current alpha
+                [v.layer removeAllAnimations]; [views addObjectsFromArray:v.subviews];
+            }
+            [self.volumePanel layoutSubtreeIfNeeded];
+            [CATransaction commit];
+        }];
+    }
     if (!resize) self.volumePanel.frame = target;
     // The volume pill sits above the track pill, so it takes the clicks while open.
     if (!animated) {
@@ -1197,6 +1235,16 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     if (hidden == self.ownsHiddenCursor) return;
     self.ownsHiddenCursor = hidden;
     if (hidden) [NSCursor hide]; else [NSCursor unhide];
+}
+/** Covers at once; uncovers with a short fade into the movie. */
+- (void)updateVideoCover {
+    float target = self.player.videoCovered ? 1 : 0;
+    if (self.videoCover.opacity == target) return;
+    [CATransaction begin];
+    if (target > 0) [CATransaction setDisableActions:YES];
+    else [CATransaction setAnimationDuration:0.25];
+    self.videoCover.opacity = target;
+    [CATransaction commit];
 }
 - (void)setHUDOpacity:(CGFloat)opacity {
     self.transport.alphaValue = opacity; self.bottom.alphaValue = opacity; self.compactPanel.alphaValue = opacity;
@@ -1297,6 +1345,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     BOOL loading = p.buffering || p.startupTransition || p.fullscreenTransition || p.seekLoading;
     if (loading) self.loadingSeenAt = now;
     [self setTransportLoading:loading || (self.transportLoading && now - self.loadingSeenAt < 0.15) animated:YES];
+    [self updateVideoCover];
     [self tickDrops];
     BOOL liveInspector = !self.inspector.hidden || (self.popover.shown && self.popoverInspector != nil);
     if (liveInspector && NSProcessInfo.processInfo.systemUptime - self.statsUpdated > 0.5) {
@@ -2345,6 +2394,10 @@ static void mpvWakeup(void *ctx);
         int subVisible = 1, secondaryVisible = 0;
         mpv_set_property_async(self.mpv, 0, "options/sub-visibility", MPV_FORMAT_FLAG, &subVisible);
         mpv_set_property_async(self.mpv, 0, "options/secondary-sub-visibility", MPV_FORMAT_FLAG, &secondaryVisible);
+        // Cover the current picture now; START_FILE only arrives after loadfile is processed.
+        self.videoCovered = YES;
+        [self.hud updateVideoCover];
+        [self.hud resumeDisplay];
         // Pause before loading so no audio/video can escape the startup gate.
         int flag = 1;
         mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
@@ -2883,6 +2936,8 @@ static void mpvWakeup(void *ctx);
     [self completeRenderWarmup];
     self.startupTransition = NO;
     self.startupLoadedAt = 0;
+    self.videoCovered = NO;
+    [self.hud updateVideoCover];
     int unpauseFlag = 0;
     if (self.mpv) mpv_set_property_async(self.mpv, 0, "pause", MPV_FORMAT_FLAG, &unpauseFlag);
     // Report the unpause now so Lumex doesn't flash "Paused" before mpv confirms it.
@@ -3354,6 +3409,8 @@ static void mpvWakeup(void *ctx);
             self.cacheDuration = 0;
             self.cacheAtEOF = NO;
             self.videoReady = NO;
+            // A read still in flight belongs to the previous file.
+            self.videoParamsPending = NO;
             [self completeRenderWarmup];
             self.renderWarmup = 0;
             int startupPause = 1;
@@ -3372,6 +3429,8 @@ static void mpvWakeup(void *ctx);
             self.startupLeftFullscreen = NO;
             self.startupLoadedAt = 0;
             self.startupTransition = YES;
+            self.videoCovered = YES;
+            [self.hud updateVideoCover];
             self.subSlotsKnown = NO;
             self.subSlotReads = 0;
             self.subResync = NO;
@@ -3405,13 +3464,15 @@ static void mpvWakeup(void *ctx);
         // A reused core can load a file whose video-out-params equal the previous
         // file's, and observers only fire on change, so START_FILE's videoReady
         // reset would never be cleared. PLAYBACK_RESTART fires per file once the
-        // first frame is ready (also while paused); read the params directly then.
-        if (self.hosted && event->event_id == MPV_EVENT_PLAYBACK_RESTART && !self.videoReady) {
-            mpv_node params;
-            if (mpv_get_property(self.mpv, "video-out-params", MPV_FORMAT_NODE, &params) >= 0) {
-                self.videoReady = YES;
-                mpv_free_node_contents(&params);
-            }
+        // first frame is ready (also while paused); read the params then. Never synchronously: the
+        // VO can be waiting on the main queue (window setup, teardown) while mpv holds its core lock.
+        if (self.hosted && event->event_id == MPV_EVENT_PLAYBACK_RESTART && !self.videoReady && !self.videoParamsPending) {
+            self.videoParamsPending = YES;
+            mpv_get_property_async(self.mpv, VideoParamsReply, "video-out-params", MPV_FORMAT_NODE);
+        }
+        if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY && event->reply_userdata == VideoParamsReply) {
+            if (self.videoParamsPending && event->error >= 0) self.videoReady = YES;
+            self.videoParamsPending = NO;
         }
         if (self.hosted && event->event_id == MPV_EVENT_PLAYBACK_RESTART && self.startupTransition) {
             if (self.firstFrameAt <= 0) self.firstFrameAt = NSProcessInfo.processInfo.systemUptime;
@@ -3433,6 +3494,24 @@ static void mpvWakeup(void *ctx);
         }
         // A changed video filter or format can need new shaders; draw again before starting.
         if (self.hosted && event->event_id == MPV_EVENT_VIDEO_RECONFIG && self.startupTransition) [self cancelRenderSync:@"reconfig"];
+        if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY && event->reply_userdata == FrameNumberReply) {
+            self.video.frameQueryPending = NO;
+            mpv_event_property *property = event->data;
+            if (event->error >= 0 && property && property->format == MPV_FORMAT_INT64 && property->data) {
+                int64_t frameNo = *(int64_t *)property->data;
+                if (frameNo > 0 && (NSUInteger)frameNo > self.video.colorfulFrames) {
+                    if (self.video.colorfulFrames > 0) self.video.moving = YES;
+                    self.video.colorfulFrames = (NSUInteger)frameNo;
+                    self.video.frames = (NSUInteger)frameNo;
+                }
+            }
+        }
+        if (event->event_id == MPV_EVENT_COMMAND_REPLY && event->reply_userdata == SnapshotCommand) {
+            self.video.snapshotPending = NO;
+            if (event->error >= 0 && [[NSFileManager defaultManager] fileExistsAtPath:self.video.snapshotPath]) {
+                self.video.captured = YES;
+            }
+        }
         if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY && event->reply_userdata > RenderSyncReply) {
             [self renderSyncReplied:event->reply_userdata - RenderSyncReply error:event->error];
         }
@@ -3705,19 +3784,17 @@ static void mpvWakeup(void *ctx);
             [self attachWindowObservers:win];
         }
         if (self.testing || self.video.snapshotPath.length) {
-            int64_t frameNo = 0;
-            if (mpv_get_property(self.mpv, "estimated-frame-number", MPV_FORMAT_INT64, &frameNo) >= 0 && frameNo > 0) {
-                if ((NSUInteger)frameNo > self.video.colorfulFrames) {
-                    if (self.video.colorfulFrames > 0) self.video.moving = YES;
-                    self.video.colorfulFrames = (NSUInteger)frameNo;
-                    self.video.frames = (NSUInteger)frameNo;
-                }
+            // Async only: on stop, mpv tears the video output down holding its core lock while the
+            // VO waits on the main queue, so a synchronous call here would deadlock the helper.
+            if (!self.video.frameQueryPending) {
+                self.video.frameQueryPending = YES;
+                mpv_get_property_async(self.mpv, FrameNumberReply, "estimated-frame-number", MPV_FORMAT_INT64);
             }
-            if (self.video.snapshotPath.length && !self.video.captured && self.video.colorfulFrames > 2) {
+            if (self.video.snapshotPath.length && !self.video.captured && !self.video.snapshotPending &&
+                self.video.colorfulFrames > 2) {
+                self.video.snapshotPending = YES;
                 const char *cmd[] = { "screenshot-to-file", self.video.snapshotPath.UTF8String, "video", NULL };
-                if (mpv_command(self.mpv, cmd) >= 0 && [[NSFileManager defaultManager] fileExistsAtPath:self.video.snapshotPath]) {
-                    self.video.captured = YES;
-                }
+                mpv_command_async(self.mpv, SnapshotCommand, cmd);
             }
         }
     }

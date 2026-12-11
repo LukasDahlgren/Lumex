@@ -35,8 +35,9 @@ Updated: Dec 11, 2026 · `@Lukas Dahlgren`
 Agents only ran headless checks. Nothing below has been verified on screen yet (run from `app/`).
 
 ### Windowed test suites
-- [ ] macOS: `npm run test:folders-ui` (updated context menus & Settings layout)
-- [ ] macOS: `npm run test:mac-player` and `npm run test:window-controls` (fullscreen → compact credits window transition)
+- [x] macOS: `npm run test:folders-ui` (updated context menus & Settings layout) — passes after updating two stale assertions (movie page now slides in from the right; ⋯ button lives in the hero action row).
+- [x] macOS: `npm run test:mac-player` and `npm run test:window-controls` (fullscreen → compact credits window transition) — pass. Fixed an intermittent helper deadlock on stop → reuse: the test-only frame poll read libmpv synchronously on the main queue while mpv tore down the VO (stack-sampled). After that fix the integration step passed 27/30, with 2 failures most likely caused by mouse/keyboard input and 1 undiagnosed reuse stall. The `video-out-params` read was then also made async (same deadlock class, production reuse path); after that, 10/10 plus a full suite run passed.
+  - Remaining risk: the stats inspector (`currentStatsDictionary`) still reads libmpv synchronously on the main queue, so switching movies with the inspector open could hang the helper the same way. The helper's `--self-test` mode (also touched) isn't run by any script.
 - [ ] Windows: rebuild `LumexPlayerPrototype.exe` (`player-hud.h` / `player-prototype.cpp` were not compiled on Mac), then run `npm run test:window-controls`
 
 ### Visual / manual checks (`npm run dev` from `app/`)
