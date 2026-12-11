@@ -979,6 +979,9 @@ export interface ResolveMoviePosterResult {
   originalTitle?: string;
   searchText?: string;
   cardArt?: LibraryCardArt;
+  /** From the cached description only (no lookups); Up Next ranks suggestions with them. */
+  genres?: string[];
+  directors?: string[];
 }
 
 function buildDescriptionSearchText(description: MovieDescription | null | undefined): string | undefined {
@@ -1032,7 +1035,12 @@ export function resolveMoviePoster(
   const cardArt = artDescription && isCompleteDescription(artDescription)
     ? { title, year: releaseYear, poster: poster || "", backdrop: artDescription.cardBackdropUrl || "", logo: artDescription.logoUrl || "" }
     : undefined;
-  return { posterKey, poster, posterPending, originalTitle, searchText, ...(cardArt ? { cardArt } : {}) };
+  const genres = cachedDescription?.genres?.length ? cachedDescription.genres.slice(0, 8) : undefined;
+  const directors = cachedDescription?.details?.directors?.length ? cachedDescription.details.directors.slice(0, 4) : undefined;
+  return {
+    posterKey, poster, posterPending, originalTitle, searchText,
+    ...(cardArt ? { cardArt } : {}), ...(genres ? { genres } : {}), ...(directors ? { directors } : {}),
+  };
 }
 
 export function getPendingPosterCount(): number {

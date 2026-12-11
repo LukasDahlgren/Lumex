@@ -225,6 +225,9 @@ export interface LibraryFilePayload {
   searchText?: string;
   /** Cached TMDB card art, when the description cache already holds a complete entry. */
   cardArt?: LibraryCardArt;
+  /** Genres and directors from the cached description, for Up Next suggestions. */
+  genres?: string[];
+  directors?: string[];
   source?: LibrarySource;
   localPath?: string;
   missingOnDisk?: boolean;
