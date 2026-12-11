@@ -8,7 +8,7 @@ const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const output = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-player-test-"));
 try {
   execFileSync(process.execPath, [path.join(appRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json", "--outDir", output], { cwd: appRoot, stdio: "inherit" });
-  execFileSync(process.execPath, ["--test", "tests/native-mac-session.cjs", "tests/player-focus.cjs", "tests/playback-library-window.cjs", "tests/player-launch.cjs", "tests/playback-state.cjs", "tests/mini-player.cjs", "tests/hdr-playback.cjs", "tests/windows-media-broker.cjs", "tests/sidecar-subtitles.cjs"], {
+  execFileSync(process.execPath, ["--test", "tests/native-mac-session.cjs", "tests/player-focus.cjs", "tests/playback-library-window.cjs", "tests/player-launch.cjs", "tests/playback-state.cjs", "tests/mini-player.cjs", "tests/hdr-playback.cjs", "tests/windows-media-broker.cjs", "tests/sidecar-subtitles.cjs", "tests/skip-markers.cjs"], {
     cwd: appRoot, stdio: "inherit", env: { ...process.env, LUMEX_TEST_DIST: output, NODE_PATH: path.join(appRoot, "node_modules") },
   });
 } finally {
