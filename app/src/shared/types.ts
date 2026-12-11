@@ -13,10 +13,16 @@ export interface FolderResponse {
   error?: string;
 }
 
+export interface HomeShelfPreferences {
+  order: string[];
+  hidden: string[];
+}
+
 export interface Preferences {
   layout?: "list" | "grid";
   sort?: "title" | "recent" | "size" | "duration" | "watched";
   maxConcurrentTransfers?: number;
+  homeShelves?: HomeShelfPreferences;
 }
 
 export interface SyncStatus {

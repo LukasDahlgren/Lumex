@@ -315,6 +315,10 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
             <span>Discover</span>
           </button>
+          <button class="settings-nav-item" id="settingsTabCloud" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneCloud" data-settings-tab="cloud" tabindex="-1">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+            <span>Cloud storage</span>
+          </button>
           <div class="settings-nav-group" role="presentation">TV Sharing</div>
           <button class="settings-nav-item" id="settingsTabTv" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTv" data-settings-tab="tv" tabindex="-1">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
@@ -350,6 +354,13 @@
               </span>
             </label>
           </div>
+        </section>
+
+        <section class="settings-pane" id="settingsPaneCloud" role="tabpanel" aria-labelledby="settingsTabCloud" data-settings-pane="cloud" hidden>
+          <div class="settings-pane-head">
+            <h4>Cloud storage</h4>
+            <p>Encrypted cloud remote setup and connection checks.</p>
+          </div>
           <div class="settings-card">
             <div class="settings-card-row setup-settings-row">
               <span class="settings-check-text">
@@ -364,7 +375,7 @@
         <section class="settings-pane" id="settingsPaneHome" role="tabpanel" aria-labelledby="settingsTabHome" data-settings-pane="home" hidden>
           <div class="settings-pane-head">
             <h4>Home shelves</h4>
-            <p>Shelves Lumex builds from your library and what you've watched. A shelf only shows when it has at least three movies, and a movie appears in one of them at most. Saved on this computer only.</p>
+            <p>Shelves Lumex builds from your library and what you've watched. A shelf only shows when it has at least three movies, and a movie appears in one of them at most. Synced across your devices.</p>
           </div>
           <div class="settings-card shelf-settings-list" id="homeShelfSettingsList" role="list" aria-label="Home shelves"></div>
         </section>

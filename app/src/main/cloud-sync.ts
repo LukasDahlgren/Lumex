@@ -16,7 +16,7 @@ import {
 import { startDriveActivitySync, stopDriveActivitySync, syncDriveActivityNow } from "./drive-activity";
 import { startPlaybackDiagnosticUpload } from "./playback-diagnostics";
 import { isPlaybackFinished } from "./resume-position";
-import type { MediaMeta, MovieProgress, Preferences, WatchHistoryItem } from "../shared/types";
+import type { HomeShelfPreferences, MediaMeta, MovieProgress, Preferences, WatchHistoryItem } from "../shared/types";
 
 let engine: SyncEngine | null = null;
 let preferences: Preferences = {};
@@ -119,13 +119,35 @@ export function normalizeMaxConcurrentTransfers(value: unknown): number | undefi
   return Math.max(1, Math.min(4, n));
 }
 
+const HOME_SHELF_IDS = new Set(["because", "tonight", "premium", "recent", "rated", "rewatch", "forgotten", "random"]);
+
+export function normalizeHomeShelves(value: unknown): HomeShelfPreferences | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.order) || !Array.isArray(raw.hidden)) return undefined;
+  const order: string[] = [];
+  for (const item of raw.order) {
+    if (typeof item === "string" && HOME_SHELF_IDS.has(item) && !order.includes(item)) order.push(item);
+  }
+  for (const id of HOME_SHELF_IDS) {
+    if (!order.includes(id)) order.push(id);
+  }
+  const hidden: string[] = [];
+  for (const item of raw.hidden) {
+    if (typeof item === "string" && HOME_SHELF_IDS.has(item) && !hidden.includes(item)) hidden.push(item);
+  }
+  return { order, hidden };
+}
+
 export function setPreferences(patch: Preferences, seed = false): Preferences {
   const valid: Preferences = {};
   if (["list", "grid"].includes(String(patch?.layout))) valid.layout = patch.layout;
   if (["title", "recent", "size", "duration", "watched"].includes(String(patch?.sort))) valid.sort = patch.sort;
   const maxConcurrentTransfers = normalizeMaxConcurrentTransfers(patch?.maxConcurrentTransfers);
   if (maxConcurrentTransfers !== undefined) valid.maxConcurrentTransfers = maxConcurrentTransfers;
-  queueSync(seed ? "/api/preferences/seed" : "/api/preferences", { ...valid });
+  const homeShelves = normalizeHomeShelves(patch?.homeShelves);
+  if (homeShelves !== undefined) valid.homeShelves = homeShelves;
+  if (Object.keys(valid).length > 0) queueSync(seed ? "/api/preferences/seed" : "/api/preferences", { ...valid });
   preferences = seed ? { ...valid, ...preferences } : { ...preferences, ...valid };
   writeAtomic(dataFile("preferences.json"), preferences);
   notify?.({ reload: false });

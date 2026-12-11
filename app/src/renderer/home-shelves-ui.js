@@ -1,8 +1,7 @@
 /*
  * Home shelf preferences (show, hide, reorder) and the memoized shelf builder app.js renders from.
  *
- * Preferences live in this computer's localStorage. They are not synced: the sync server accepts
- * only a fixed set of preference keys and rejects the whole update for an unknown one.
+ * Preferences are persisted locally and synced across devices via lumex.setPreferences({ homeShelves }).
  */
 (() => {
   "use strict";
@@ -120,10 +119,21 @@
     if (JSON.stringify(next) === JSON.stringify(settings)) return false;
     settings = next;
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)); } catch { /* Kept for this session. */ }
+    void window.lumex?.setPreferences?.({ homeShelves: settings })?.catch?.(() => {});
+    return true;
+  }
+
+  /** Applies synced shelf preferences pulled from cloud sync. Returns true when anything changed. */
+  function applySynced(remote) {
+    if (!remote || typeof remote !== "object") return false;
+    const next = shelves.normalizeShelfSettings(remote);
+    if (JSON.stringify(next) === JSON.stringify(settings)) return false;
+    settings = next;
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)); } catch { /* Kept for this session. */ }
     return true;
   }
 
   document.getElementById("settingsBtn")?.addEventListener("click", beginEdit);
 
-  window.LumexHomeShelves = { compute, commitEdit, stats: memo.stats };
+  window.LumexHomeShelves = { compute, commitEdit, applySynced, stats: memo.stats };
 })();

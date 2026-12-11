@@ -1338,11 +1338,43 @@ def list_history(limit: int = Query(default=100, ge=1, le=500)):
     }
 
 
+_HOME_SHELF_IDS = ("because", "tonight", "premium", "recent", "rated", "rewatch", "forgotten", "random")
+
+
+def _clean_home_shelves(raw: Any) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    raw_order = raw.get("order")
+    raw_hidden = raw.get("hidden")
+    if not isinstance(raw_order, list) or not isinstance(raw_hidden, list):
+        return None
+    order: list[str] = []
+    for item in raw_order:
+        if isinstance(item, str) and item in _HOME_SHELF_IDS and item not in order:
+            order.append(item)
+    for shelf_id in _HOME_SHELF_IDS:
+        if shelf_id not in order:
+            order.append(shelf_id)
+    hidden: list[str] = []
+    for item in raw_hidden:
+        if isinstance(item, str) and item in _HOME_SHELF_IDS and item not in hidden:
+            hidden.append(item)
+    return {"order": order, "hidden": hidden}
+
+
 def _preferences(payload, seed=False):
     allowed = {"layout": ("list", "grid"), "sort": ("title", "recent", "size", "duration", "watched")}
     with db_connection() as conn:
         for key, value in payload.items():
-            valid = (type(value) is int and 1 <= value <= 4) if key == "maxConcurrentTransfers" else (key in allowed and value in allowed[key])
+            if key == "maxConcurrentTransfers":
+                valid = type(value) is int and 1 <= value <= 4
+            elif key == "homeShelves":
+                cleaned = _clean_home_shelves(value)
+                valid = cleaned is not None
+                if cleaned is not None:
+                    value = cleaned
+            else:
+                valid = key in allowed and value in allowed[key]
             if not valid:
                 raise HTTPException(400, "Invalid preference")
             conflict = "DO NOTHING" if seed else "DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()"

@@ -297,6 +297,7 @@ async function refreshCloudState(reload = false, progressPatch = null, forceRend
     const oldSort = $("sortSelect").value;
     movieFolders = state.folders || {};
     applyPreferences(state.preferences);
+    const shelvesChanged = Boolean(window.LumexHomeShelves?.applySynced?.(state.preferences?.homeShelves));
     footerSync = state.sync;
     renderFooterStatus();
     if (reload) {
@@ -309,7 +310,7 @@ async function refreshCloudState(reload = false, progressPatch = null, forceRend
     }
     const progressChanged = applyProgressPatch(progressPatch);
     // A status-only update (queue length, last sync time) leaves the library DOM alone.
-    if (forceRender || progressChanged || oldFolders !== JSON.stringify(movieFolders) || oldSort !== $("sortSelect").value) {
+    if (forceRender || progressChanged || shelvesChanged || oldFolders !== JSON.stringify(movieFolders) || oldSort !== $("sortSelect").value) {
       validateLibrarySelection();
       renderMovies({ keepContextMenu: true });
     }
