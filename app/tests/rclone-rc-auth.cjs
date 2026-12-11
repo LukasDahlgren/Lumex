@@ -869,3 +869,83 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   assert.deepEqual(runRemote("cat", "movies-crypt:Cleaned/Cleaned URL.mkv").subarray(0, 4), MKV_HEADER.subarray(0, 4));
 
 });
+
+test("parseRcloneTransfer ignores Lumex internal temp files and keeps user CLI transfers", () => {
+  const { isLumexTempPath } = require(path.join(dist, "main/store.js"));
+  const jobs = loadIsolatedModule(path.join(dist, "main/jobs.js"), {
+    electron: { Notification: class {} },
+    "./config": {
+      REMOTE: "movies-crypt:",
+      createRcloneEnv: () => ({}),
+      findFfmpeg: () => null,
+      findFreePort: async () => 0,
+      getDataDir: () => os.tmpdir(),
+      getDeepCleanQueuePath: () => path.join(os.tmpdir(), "deep-clean-queue.json"),
+      getResolvedBins: () => ({ rclone: null, ffprobe: null }),
+      utcNowIso: () => new Date().toISOString(),
+    },
+    "./rclone": {
+      ensureStreamServer: async () => false,
+      fetchRcStats: async () => null,
+      getStreamPid: () => null,
+      markStreamDirty: () => {},
+      normalizeSourceRemote: (r) => r,
+      statSourceRemoteFile: async () => ({ status: "missing" }),
+      verifyRemoteFile: async () => ({ status: "missing" }),
+    },
+    "./store": {
+      getSanitizedDrivePaths: () => new Set(),
+      isLumexTempPath,
+      migrateMetaCachePath: () => {},
+      renameLibraryItem: () => {},
+      renameOverridePath: () => {},
+      setMetaEntry: () => {},
+      upsertLibraryItem: () => ({ Path: "", Size: 0, ModTime: "" }),
+    },
+    "./media": { parseFfprobeData: () => null, runFfprobe: async () => null, scheduleProbe: () => {} },
+    "./cloud-sync": { renamePlayback: () => {} },
+    "./player": { hasActivePlayers: () => false, renameActivePlayback: () => {} },
+    "./tray": { resolveIconPath: () => "" },
+    "./url-pipe": { openUrlForRamPipe: async () => { throw new Error("unused"); } },
+    "./playback-bandwidth": { prioritizePlayback: () => {} },
+    "./remux": { remuxToStream: async () => { throw new Error("unused"); } },
+    "./remux-resources": { MAX_TRANSFER_WORKERS: 1 },
+    "./diagnostic-log": { diagnosticLog: () => {} },
+    "./folders": { setFolderMembership: () => {} },
+    "./transfer-process": { setTransferProcessPaused: () => {} },
+    "./drive-activity": { recordDriveCounter: () => {} },
+    "./clean-swap": { finishCleanSwap: async () => false },
+    "./deep-clean-queue": { createDeepCleanQueue: () => ({}), isCleanStageFor: () => false },
+  });
+
+  const ingestRoot = jobs.parseRcloneTransfer(
+    31133,
+    "rclone rcat movies-crypt:.lumex-ingest-7fdd34e6-521e-4b78-9d21-123456789abc.partial --rc --rc-addr 127.0.0.1:5572",
+    null,
+  );
+  assert.equal(ingestRoot, null);
+
+  const ingestSubdir = jobs.parseRcloneTransfer(
+    31134,
+    "rclone rcat movies-crypt:Movies/.lumex-ingest-7fdd34e6-521e-4b78-9d21-123456789abc.partial",
+    null,
+  );
+  assert.equal(ingestSubdir, null);
+
+  const cleanStage = jobs.parseRcloneTransfer(
+    31135,
+    "rclone.exe rcat 'movies-crypt:Sci-Fi\\.lumex-clean-7fdd34e6-521e-4b78-9d21-123456789abc.stage.mkv'",
+    null,
+  );
+  assert.equal(cleanStage, null);
+
+  const userTransfer = jobs.parseRcloneTransfer(
+    42001,
+    "rclone copy /tmp/Movie.mkv movies-crypt:Movies/",
+    null,
+  );
+  assert.ok(userTransfer);
+  assert.equal(userTransfer.id, "ext-42001");
+  assert.equal(userTransfer.filename, "Movie.mkv");
+  assert.equal(userTransfer.log, "rclone copy → movies-crypt:Movies/ · PID 42001");
+});

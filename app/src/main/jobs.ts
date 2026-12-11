@@ -11,7 +11,7 @@ import { Notification } from "electron";
 import type { DeepCleanQueueState, LibraryRawItem, CopyUrlRequest, ImportCloudRequest, TransferJob, UploadFilesRequest } from "../shared/types";
 import { createRcloneEnv, findFfmpeg, findFreePort, getDataDir, getDeepCleanQueuePath, getResolvedBins, REMOTE, utcNowIso } from "./config";
 import { ensureStreamServer, fetchRcStats, getStreamPid, markStreamDirty, normalizeSourceRemote, statSourceRemoteFile, verifyRemoteFile } from "./rclone";
-import { getSanitizedDrivePaths, migrateMetaCachePath, renameLibraryItem, renameOverridePath, setMetaEntry, upsertLibraryItem } from "./store";
+import { getSanitizedDrivePaths, isLumexTempPath, migrateMetaCachePath, renameLibraryItem, renameOverridePath, setMetaEntry, upsertLibraryItem } from "./store";
 import { parseFfprobeData, runFfprobe, scheduleProbe } from "./media";
 import { renamePlayback } from "./cloud-sync";
 import { hasActivePlayers, renameActivePlayback } from "./player";
@@ -1486,7 +1486,14 @@ function splitCmdline(cmdline: string): string[] {
   return tokens;
 }
 
-function parseRcloneTransfer(
+function isLumexInternalTransferArg(arg: string): boolean {
+  const normalized = arg.replace(/\\/g, "/");
+  const colonIdx = normalized.indexOf(":");
+  const relPath = (colonIdx >= 0 ? normalized.slice(colonIdx + 1) : normalized).replace(/^\/+/, "");
+  return isLumexTempPath(relPath);
+}
+
+export function parseRcloneTransfer(
   pid: number,
   cmdline: string,
   startedAt: number | null,
@@ -1542,6 +1549,8 @@ function parseRcloneTransfer(
     i += 1;
   }
 
+  if (pos.some(isLumexInternalTransferArg)) return null;
+
   let label = `rclone ${subcmd}`;
   let destLabel = "";
   if (subcmd === "copyurl") {
@@ -1570,7 +1579,7 @@ function parseRcloneTransfer(
   }
 
   const elapsed = formatElapsed(startedAt);
-  const parts = [`rclone ${subcmd}${destLabel ? ` â†’ ${destLabel}` : ""}`, `PID ${pid}`];
+  const parts = [`rclone ${subcmd}${destLabel ? ` → ${destLabel}` : ""}`, `PID ${pid}`];
   if (elapsed) {
     parts.push(`${elapsed} elapsed`);
   }
@@ -1586,7 +1595,7 @@ function parseRcloneTransfer(
     url: "",
     status: "running",
     startedAt: startedAt ?? undefined,
-    log: parts.join(" Â· "),
+    log: parts.join(" · "),
   };
 }
 
@@ -1773,9 +1782,9 @@ async function enrichExternalJobs(
         copy.stats = stats;
       }
       if (copy.startedAt) {
-        const baseLog = copy.log.replace(/ Â· [^Â·]+ elapsed$/, "");
+        const baseLog = copy.log.replace(/ · [^·]+ elapsed$/, "");
         const elapsed = formatElapsed(copy.startedAt);
-        copy.log = elapsed ? `${baseLog} Â· ${elapsed} elapsed` : baseLog;
+        copy.log = elapsed ? `${baseLog} · ${elapsed} elapsed` : baseLog;
       }
       enriched[jid] = copy;
     }),
