@@ -70,3 +70,6 @@ app/.tmp-ffmpeg-build/
 
 # Internal development docs (kept local only)
 docs/design/
+
+# Personal development notes
+/REPORTED_ISSUES.md
