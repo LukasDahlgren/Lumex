@@ -105,7 +105,11 @@ const methods = {
     movie.progress = { ...(movie.progress || {}), positionSec: 0 };
     return { ok: true, progress: movie.progress };
   },
-  getCloudState: () => ({ folders, preferences: {}, sync: { enabled: true, connected: true, pending: 0 } }),
+  getCloudState: () => ({
+    folders,
+    preferences: { homeShelves: { order: [], hidden: ["because", "tonight", "premium", "recent", "rated", "rewatch", "forgotten", "random"] } },
+    sync: { enabled: true, connected: true, pending: 0 },
+  }),
   createFolder: (name) => { const id = randomUUID(); folders[id] = { name, paths: [] }; return folderResult(id); },
   renameFolder: (id, name) => { folders[id].name = name; return folderResult(); },
   deleteFolder: (id) => { delete folders[id]; return folderResult(); },

@@ -1079,11 +1079,13 @@ function validateLibrarySelection() {
   if (!activeFolder) {
     const scoped = folderMovies();
     const activeMovies = scoped.filter((movie) => !movie.archived);
-    if (activeMovies.some((m) => hasResumeTimestamp(m))) validIds.push("continue");
+    if (LumexShows.continueWatching(activeMovies).length > 0) validIds.push("continue");
     validIds.push("recent", "favorites");
     if (activeMovies.some((m) => isLocalMovie(m))) validIds.push("local");
     if (activeMovies.some((m) => !m.progress?.watched)) validIds.push("unwatched");
     if (scoped.some((movie) => movie.archived)) validIds.push("archived");
+    if (window.LumexDiscoverWatchlist?.isCustomView(activeFilter)) validIds.push(activeFilter);
+    if (LumexShows.isShowView(activeFilter) && LumexShows.buildShows(activeMovies).size > 0) validIds.push(activeFilter);
   }
   if (!validIds.includes(activeFilter)) activeFilter = "all";
 }
