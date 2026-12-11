@@ -619,6 +619,52 @@ export interface DriveActivity {
   upload24h: number;
 }
 
+export type SetupRcloneSource = "bundled" | "system" | "custom";
+
+export interface SetupRcloneInfo {
+  found: boolean;
+  path: string | null;
+  source: SetupRcloneSource | null;
+  version: string | null;
+  platform: string;
+  error?: string;
+}
+
+export type SetupRemoteTestKind =
+  | "ok" | "no-rclone" | "remote-missing" | "base-missing" | "not-crypt" | "config-encrypted" | "directory-missing"
+  | "auth" | "permission" | "rate-limit" | "decrypt" | "network" | "timeout" | "unknown";
+
+export interface SetupRemoteInfo {
+  remoteName: string;
+  exists: boolean;
+  type: string | null;
+  isCrypt: boolean;
+  /** Every configured remote as `name:` with its backend type; never any config values. */
+  remotes: Array<{ name: string; type: string | null }>;
+  error?: string;
+  errorKind?: SetupRemoteTestKind;
+}
+
+export interface SetupRemoteTest {
+  ok: boolean;
+  kind: SetupRemoteTestKind;
+  message: string;
+  hint: string;
+  commands: string[];
+  /** Short, secret-masked tail of rclone's error output. */
+  detail: string;
+  entries?: number;
+  elapsedMs?: number;
+}
+
+export interface SetupState {
+  shouldShow: boolean;
+  completed: boolean;
+  completedAt: string | null;
+  remoteName: string;
+  platform: string;
+}
+
 export interface LumexBridge {
   windowAction: (action: "close" | "minimize" | "fullscreen") => Promise<void>;
   onWindowFullscreen: (cb: (fullscreen: boolean) => void) => () => void;
@@ -705,6 +751,11 @@ export interface LumexBridge {
   dismissJob: (jobId: string) => Promise<{ ok: boolean; error?: string }>;
   renameMovie: (req: RenameRequest) => Promise<RenameResponse>;
   copyText: (text: string) => Promise<{ ok: boolean }>;
+  getSetupState: () => Promise<SetupState>;
+  setupDetectRclone: () => Promise<SetupRcloneInfo>;
+  setupCheckRemote: () => Promise<SetupRemoteInfo>;
+  setupTestRemote: () => Promise<SetupRemoteTest>;
+  setupFinish: (outcome: "skipped" | "local" | "cloud") => Promise<{ ok: boolean; error?: string }>;
   openDataDir: () => Promise<{ ok: boolean }>;
   quitApp: () => Promise<{ ok: boolean }>;
   answerQuitPrompt: (choice: "keep" | "quit" | "background") => Promise<void>;

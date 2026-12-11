@@ -140,6 +140,7 @@ import {
   syncLibraryFromDrive,
 } from "./rclone";
 import { findSidecarSubtitles } from "./sidecar-subtitles";
+import { checkRemote, detectRclone, getSetupState, markSetupDone, testRemote } from "./setup-wizard";
 import {
   getCachedSpace,
   getLibrarySnapshot,
@@ -1310,6 +1311,26 @@ export function registerIpcHandlers(
       }
     },
   );
+
+  handleTrusted("lumex:getSetupState", () => {
+    const snapshot = getLibrarySnapshot();
+    return getSetupState({
+      driveFiles: snapshot.files.length,
+      localFiles: getLocalLibraryItemsWithStatus().length,
+      syncedAt: snapshot.syncedAt || null,
+    });
+  });
+  handleTrusted("lumex:setupDetectRclone", () => detectRclone());
+  handleTrusted("lumex:setupCheckRemote", () => checkRemote());
+  handleTrusted("lumex:setupTestRemote", () => testRemote());
+  handleTrusted("lumex:setupFinish", (_event, outcome: unknown) => {
+    try {
+      markSetupDone(outcome);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+  });
 
   handleTrusted(
     "lumex:listSourceRemoteVideos",
