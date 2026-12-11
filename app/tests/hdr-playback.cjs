@@ -140,6 +140,8 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
   let onPlayerLoaded;
   let progress = null;
   let startPosition;
+  let resumeChoice = 0;
+  const prefetchStarts = [];
   let launchedSubtitles;
   let destroyed = false;
   const playbackWindow = { ...window, isDestroyed: () => destroyed, minimize: () => events.push("minimize") };
@@ -158,11 +160,12 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     "./playback-trace": { tracePlayback: () => {}, markPlaybackRequested: () => {} },
     "./drive-request-trace": { traceDrivePlayConfirmed: () => {} },
     "./cloud-sync": { getProgress: () => progress },
+    "./playback-prefetch": { requestMoviePrefetch: (_path, _priority, start) => prefetchStarts.push(start) },
     "./resume-position": require(path.join(distRoot, "main/resume-position.js")),
     "./hdr-prompt": { showHdrPrompt: async (_window, options) => {
       events.push("resume");
       assert.match(options.detail, /0:02:00/);
-      return 0;
+      return resumeChoice;
     } },
     electron: { ipcMain: { handle: (name, handler) => handlers.set(name, handler) } },
     "./config": { getResolvedBins: () => ({ rclone: null, ffprobe: null }) },
@@ -238,6 +241,11 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
   assert.equal(startPosition, 110, "the prompt shows the saved point; playback rewinds 10 s");
   // Sidecar subtitles come from the library snapshot and stream through the loopback proxy.
   assert.deepEqual(launchedSubtitles, [{ url: "http://fixture/sub/Film.en.srt", name: "Film.en.srt", title: "English", lang: "en" }]);
+  prefetchStarts.length = 0;
+  resumeChoice = 1;
+  assert.equal((await play({ sender: { send: () => {} } }, item.Path)).ok, true);
+  assert.equal(startPosition, 0);
+  assert.deepEqual(prefetchStarts, [110, 0], "Start from beginning retargets the predicted resume prefetch");
 });
 
 function macFixture({ version = "24.0.0", failOpen = false, display = null } = {}) {

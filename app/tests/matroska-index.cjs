@@ -344,3 +344,74 @@ test("matroskaOffsetForTime resolves resume clusters and PlaybackRangeCache pref
   assert.ok(resumeBody.equals(seekable.subarray(clusterOffset, Math.min(seekable.length, clusterOffset + 4096))));
   assert.deepEqual(ranges, [], "header, Cues, and resume cluster served purely from RAM");
 });
+
+// Pause an upstream range after a known prefix, with a real HTTP reader on the player side.
+async function stalledWindow(t) {
+  const head = 64 * 1024;
+  const data = Buffer.alloc(4 * head);
+  for (let i = 0; i < data.length; i++) data[i] = i % 251;
+  const ranges = [];
+  let release;
+  const open = async (start, end) => {
+    ranges.push([start, end]);
+    const response = new (require("node:stream").PassThrough)();
+    response.statusCode = 206;
+    response.headers = { "content-range": `bytes ${start}-${end}/${data.length}` };
+    if (start === head) {
+      response.write(data.subarray(start, 2 * head));
+      release = () => response.end(data.subarray(2 * head, end + 1));
+    } else {
+      response.end(data.subarray(start, end + 1));
+    }
+    return response;
+  };
+  const cache = new PlaybackRangeCache(open, "movie.mp4", undefined, undefined, head);
+  t.after(() => cache.dispose());
+  const abort = new AbortController();
+  const target = { startSec: 0, windowBytes: data.length };
+  const pending = cache.prefetch({ ...target, signal: abort.signal });
+  await new Promise(setImmediate);
+  assert.equal(typeof release, "function");
+  assert.equal(cache.hasCachedTarget(0, data.length), false, "allocated capacity is not downloaded data");
+  return { cache, head, data, ranges, release, pending, abort, target };
+}
+
+test("a player can read an unfinished window immediately, with no second upstream request", { timeout: 5000 }, async (t) => {
+  const { cache, head, data, ranges, release, pending } = await stalledWindow(t);
+  const bytes = await readHead(t, cache, head * 2);
+  assert.deepEqual(bytes, data.subarray(0, head * 2));
+  release();
+  assert.equal(await pending, true);
+  assert.deepEqual(await readHead(t, cache, data.length), data);
+  assert.deepEqual(ranges, [[0, head - 1], [head, data.length - 1]]);
+});
+
+test("after navigation and backend idle, a partial page window resumes at its first missing byte", { timeout: 5000 }, async (t) => {
+  const { cache, head, data, ranges, pending, abort, target } = await stalledWindow(t);
+  abort.abort();
+  assert.equal(await pending, false);
+  assert.equal(cache.memoryBytes(), head * 2, "short visits retain just the received prefix");
+  cache.detachBackendStreams();
+  assert.equal(await cache.prefetch(target), true);
+  assert.equal(cache.hasCachedTarget(0, data.length), true);
+  assert.deepEqual(await readHead(t, cache, data.length), data);
+  assert.deepEqual(ranges, [[0, head - 1], [head, data.length - 1], [head * 2, data.length - 1]]);
+});
+
+test("compact Favorite prefetch bounds appended Cues and survives idle media eviction", ffmpegOnly, async (t) => {
+  const { piped } = remuxedFixture(t);
+  const { open, ranges } = await backend(t, indexed(piped));
+  const cache = new PlaybackRangeCache(open, "movie.mkv", undefined, undefined, 64 * 1024);
+  t.after(() => cache.dispose());
+  assert.equal(await cache.prefetch({ startSec: 0, windowBytes: 0 }), true);
+  assert.equal(ranges.length, 3, "header, trailing SeekHead and Cues only");
+  assert.ok(ranges.every(range => /^bytes=\d+-\d+$/.test(range)), ranges.join(", "));
+  const compact = cache.memoryBytes();
+  assert.equal(await cache.prefetch({ startSec: 0, windowBytes: 512 * 1024 }), true);
+  assert.equal(ranges.length, 4, "page adds just the media window");
+  cache.detachBackendStreams();
+  assert.ok(cache.evictMediaWindows() > 0);
+  assert.equal(cache.memoryBytes(), compact);
+  assert.equal(cache.hasCachedTarget(0, 0), true);
+  assert.equal(cache.hasCachedTarget(0, 512 * 1024), false);
+});

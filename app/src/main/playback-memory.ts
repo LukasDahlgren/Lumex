@@ -36,15 +36,17 @@ export interface PrefetchMemoryPlan {
   windowMiB: number;
   /** How many Continue Watching Drive movies may be pre-warmed sequentially on library load. */
   continueCount: number;
+  /** Additional Favorites to warm with just the header and seek index. */
+  favoriteCount: number;
 }
 
 const PREFETCH_TIERS: Array<{ minBytes: number; plan: PrefetchMemoryPlan }> = [
   // 32 GB+: 80 MiB windows keep 6+ movies warm under a 512 MiB cap (~1 GiB total steady app RAM).
-  { minBytes: 28 * GiB, plan: { budgetMiB: 512, windowMiB: 80, continueCount: 3 } },
+  { minBytes: 28 * GiB, plan: { budgetMiB: 512, windowMiB: 80, continueCount: 3, favoriteCount: 6 } },
   // 16 GB: 64 MiB windows keep 3 Continue Watching + 3 browsed pages warm under a 384 MiB cap.
-  { minBytes: 14 * GiB, plan: { budgetMiB: 384, windowMiB: 64, continueCount: 3 } },
+  { minBytes: 14 * GiB, plan: { budgetMiB: 384, windowMiB: 64, continueCount: 3, favoriteCount: 4 } },
 ];
-const BASE_PREFETCH_PLAN: PrefetchMemoryPlan = { budgetMiB: 128, windowMiB: 48, continueCount: 1 };
+const BASE_PREFETCH_PLAN: PrefetchMemoryPlan = { budgetMiB: 128, windowMiB: 48, continueCount: 1, favoriteCount: 2 };
 
 export function prefetchMemoryPlan(totalBytes = os.totalmem()): PrefetchMemoryPlan {
   const tier = PREFETCH_TIERS.find((entry) => totalBytes >= entry.minBytes);

@@ -117,6 +117,7 @@ import { prewarmMacHdr } from "./mac-hdr";
 import {
   cancelAllSpeculativePrefetches,
   cancelSpeculativeMoviePrefetch,
+  noteMoviePlayed,
   requestMoviePrefetch,
   scheduleContinueWatchingPrefetch,
 } from "./playback-prefetch";
@@ -853,7 +854,11 @@ export function registerIpcHandlers(
     // On Windows, start a hidden player now so its start-up overlaps the prompts and stream preparation.
     prestartWindowsPlayer();
     const result = await playMovie(event, relPath, opts?.resume === true);
-    if (!result.ok) discardPrestartedPlayer();
+    if (!result.ok) {
+      discardPrestartedPlayer();
+      cancelAllSpeculativePrefetches?.(true);
+      scheduleContinueWatchingPrefetch?.();
+    }
     return result;
   });
 
@@ -921,6 +926,7 @@ export function registerIpcHandlers(
         const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow(), "hdr-capable");
         timing("HDR preparation (including any user prompt)");
         if (!ready) return { ok: false, cancelled: true };
+        cancelAllSpeculativePrefetches?.(true);
         _event.sender.send("lumex:playback-opening", cleanPath);
         const audioLanguage = await getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
         const launched = await launchPlayer(current.localPath, cleanPath, title, undefined, start, audioLanguage);
@@ -954,18 +960,14 @@ export function registerIpcHandlers(
       // Start the local stream server and begin prefetching startup bytes into RAM while any resume
       // or HDR prompt runs. No movie URL is registered or given to a player until playback is confirmed.
       void ensureStreamServer("", 60);
-      requestMoviePrefetch?.(cleanPath, "play", resumeDirectly ? getResumeStart(getProgress(cleanPath)) : undefined);
+      const predictedStart = getResumeStart(getProgress(cleanPath));
+      requestMoviePrefetch?.(cleanPath, "play", predictedStart);
       const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly);
-      if (start === null) {
-        cancelAllSpeculativePrefetches?.(true);
-        return { ok: false, cancelled: true };
-      }
+      if (start === null) return { ok: false, cancelled: true };
+      if (start !== predictedStart) requestMoviePrefetch?.(cleanPath, "play", start);
       const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), "hdr-capable");
       timing("HDR preparation (including any user prompt)");
-      if (!ready) {
-        cancelAllSpeculativePrefetches?.(true);
-        return { ok: false, cancelled: true };
-      }
+      if (!ready) return { ok: false, cancelled: true };
 
       const confirmedAt = performance.now();
       tracePlayback("final playback confirmation accepted");
@@ -1014,6 +1016,7 @@ export function registerIpcHandlers(
         };
       }
 
+      noteMoviePlayed?.(cleanPath);
       let probing = false;
       if (file.isVideo && file.meta === null && bins.ffprobe) {
         scheduleProbe(file.cacheKey, cleanPath);
@@ -1072,7 +1075,6 @@ export function registerIpcHandlers(
     cancelSpeculativeMoviePrefetch?.(cleanPath);
   });
 
-  // Schedules one-shot sequential RAM pre-warming for top Continue Watching Drive movies.
   // Passive single-stream Drive speed from recent prefetch fills; null until one has been measured.
   handleTrusted("lumex:getDriveThroughput", async () => getDriveThroughputEstimate());
 
@@ -1210,6 +1212,7 @@ export function registerIpcHandlers(
         }
         const flag = Boolean(favorite);
         const override = setMovieFavorite(cleanPath, flag);
+        scheduleContinueWatchingPrefetch?.();
         return {
           ok: true,
           path: cleanPath,

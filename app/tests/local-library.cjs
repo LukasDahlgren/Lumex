@@ -48,10 +48,16 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
   const mocks = {
     "./rclone": new Proxy({
       setActiveProbesChecker() {}, getStreamPort: () => 0, isStreamServerRunning: () => false,
+      isPlaybackBackedOff: () => false,
+      updatePrefetchPriorities(continuing, favorites) {
+        assert.equal(continuing.size, 0);
+        assert.equal(favorites.size, 0);
+      },
     }, { get: (target, key) => target[key] || forbidden }),
     "./jobs": new Proxy({}, { get: () => forbidden }),
     "./updater": {},
     "./player": {
+      hasActivePlayers: () => false,
       prestartWindowsPlayer() {}, discardPrestartedPlayer() {},
       launchPlayer: (filename) => { played.push(filename); return { ok: true }; },
       renameActivePlayback() {}, getActivePlayback: () => [], controlPlayback: async () => ({ ok: false }),

@@ -89,9 +89,9 @@ test("playback buffers scale with installed RAM and stay within the player caps"
     assert.ok(plan.windowsPlayerLimitMiB - plan.forwardMiB - plan.backMiB >= 3072);
   }
   const { prefetchMemoryPlan } = require(path.join(dist, "main/playback-memory.js"));
-  assert.deepEqual(prefetchMemoryPlan(8 * GiB), { budgetMiB: 128, windowMiB: 48, continueCount: 1 });
-  assert.deepEqual(prefetchMemoryPlan(15.8 * GiB), { budgetMiB: 384, windowMiB: 64, continueCount: 3 });
-  assert.deepEqual(prefetchMemoryPlan(31.8 * GiB), { budgetMiB: 512, windowMiB: 80, continueCount: 3 });
+  assert.deepEqual(prefetchMemoryPlan(8 * GiB), { budgetMiB: 128, windowMiB: 48, continueCount: 1, favoriteCount: 2 });
+  assert.deepEqual(prefetchMemoryPlan(15.8 * GiB), { budgetMiB: 384, windowMiB: 64, continueCount: 3, favoriteCount: 4 });
+  assert.deepEqual(prefetchMemoryPlan(31.8 * GiB), { budgetMiB: 512, windowMiB: 80, continueCount: 3, favoriteCount: 6 });
 });
 
 test("starts no player until playback is requested", async (t) => {
