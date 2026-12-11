@@ -18,6 +18,7 @@
   <script src="./discover-watchlist.js" defer></script>
   <script src="./up-next.js" defer></script>
   <script src="./skip-markers-ui.js" defer></script>
+  <script src="./setup-wizard.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -348,6 +349,15 @@
                 <span class="folder-hint">Sharper scaling and smoother gradients without changing the movie. Applies from the next movie you play; turn it off if playback stutters on this computer.</span>
               </span>
             </label>
+          </div>
+          <div class="settings-card">
+            <div class="settings-card-row setup-settings-row">
+              <span class="settings-check-text">
+                <strong>Setup assistant</strong>
+                <span class="folder-hint">Check rclone and your encrypted cloud remote, or start with local files.</span>
+              </span>
+              <button class="btn" id="settingsSetupBtn" type="button">Open setup</button>
+            </div>
           </div>
         </section>
 
@@ -706,6 +716,19 @@
       <button class="btn btn-primary" id="dlnaShareSubmitBtn" type="submit">Start Sharing to TV</button>
     </div>
   </form>
+</dialog>
+
+<dialog class="folder-dialog setup-dialog" id="setupDialog" aria-labelledby="setupHeading">
+  <div class="modal-head">
+    <div class="setup-head-main">
+      <span class="setup-step-label" id="setupStepLabel"></span>
+      <h3 id="setupHeading">Welcome to Lumex</h3>
+    </div>
+    <button class="btn" type="button" id="setupSkipBtn">Skip setup</button>
+  </div>
+  <ol class="setup-progress" id="setupProgress" aria-hidden="true"><li></li><li></li><li></li><li></li><li></li></ol>
+  <div class="modal-body setup-body" id="setupBody" aria-live="polite"></div>
+  <div class="modal-foot setup-foot" id="setupFoot"></div>
 </dialog>
 
 <dialog class="folder-dialog shortcuts-dialog" id="shortcutsDialog" aria-labelledby="shortcutsHeading">

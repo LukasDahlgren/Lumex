@@ -163,6 +163,11 @@ const api: LumexBridge = {
   downloadMovie: (relPath: string) => ipcRenderer.invoke("lumex:downloadMovie", relPath),
   uploadFiles: (req: UploadFilesRequest) => ipcRenderer.invoke("lumex:uploadFiles", req),
   listSourceRemotes: () => ipcRenderer.invoke("lumex:listSourceRemotes"),
+  getSetupState: () => ipcRenderer.invoke("lumex:getSetupState"),
+  setupDetectRclone: () => ipcRenderer.invoke("lumex:setupDetectRclone"),
+  setupCheckRemote: () => ipcRenderer.invoke("lumex:setupCheckRemote"),
+  setupTestRemote: () => ipcRenderer.invoke("lumex:setupTestRemote"),
+  setupFinish: (outcome) => ipcRenderer.invoke("lumex:setupFinish", outcome),
   listSourceRemoteVideos: (sourceRemote: string, subpath?: string) =>
     ipcRenderer.invoke("lumex:listSourceRemoteVideos", sourceRemote, subpath),
   importFromCloud: (req: ImportCloudRequest) => ipcRenderer.invoke("lumex:importFromCloud", req),

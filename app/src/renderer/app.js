@@ -8530,6 +8530,12 @@ if (dlnaBtn && lumex.getDlnaState) {
   });
 }
 
+// The setup assistant (setup-wizard.js) hands off its final choice here.
+window.addEventListener("lumex:setup-action", (event) => {
+  const action = event.detail?.action;
+  if (action === "sync") loadLibrary(true);
+  else if (action === "add-local") { setAddMode("local"); setAddMovieDialog(true); }
+});
 $("cloudSyncStatus").addEventListener("click", async () => {
   if (lumex.syncNow) await lumex.syncNow();
   await refreshCloudState(true);
