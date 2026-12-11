@@ -11,6 +11,8 @@
 #import <sys/socket.h>
 #import <sys/un.h>
 #import <unistd.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 #import <mpv/client.h>
 #import "track-labels.h"
 #import "startup-buffer.h"
@@ -115,12 +117,99 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
     if (result != MPV_ERROR_OPTION_NOT_FOUND) check(result, operation);
 }
 
-// A stable windowed size, fitted to the usable area of the current display.
+// The playing movie's display aspect (width / height), or 0 until mpv reports it.
+static CGFloat playbackAspect = 0;
+static CGFloat effectivePlaybackAspect(void) { return playbackAspect > 0 ? playbackAspect : 16.0 / 9.0; }
+
+/** The largest size of the given aspect that fits in the box. */
+static NSSize fitAspect(NSSize box, CGFloat aspect) {
+    CGFloat width = MIN(box.width, box.height * aspect);
+    return NSMakeSize(round(width), round(width / aspect));
+}
+
+/** 480 × 270 points (reversed for portrait), grown along one axis to keep the movie's aspect. */
+static NSSize minimumPlaybackSize(CGFloat aspect) {
+    BOOL portrait = aspect < 1;
+    CGFloat width = portrait ? 270 : 480, height = portrait ? 480 : 270;
+    CGFloat minHeight = MAX(height, ceil(width / aspect));
+    return NSMakeSize(round(minHeight * aspect), minHeight);
+}
+
+// A stable windowed size in the movie's aspect, fitted to the usable area of the current display.
 static NSRect windowedPlaybackFrame(NSScreen *screen) {
     NSRect available = screen.visibleFrame;
-    CGFloat width = MIN(available.size.width * 0.75, available.size.height * 0.75 * 16.0 / 9.0);
-    CGFloat height = width * 9.0 / 16.0;
-    return NSMakeRect(round(NSMidX(available)-width/2), round(NSMidY(available)-height/2), round(width), round(height));
+    NSSize size = fitAspect(NSMakeSize(available.size.width * 0.75, available.size.height * 0.75), effectivePlaybackAspect());
+    return NSMakeRect(round(NSMidX(available)-size.width/2), round(NSMidY(available)-size.height/2), size.width, size.height);
+}
+
+/*
+ * Live resizing keeps the movie's aspect. Dragging an edge anchors the middle of the opposite edge;
+ * dragging a corner anchors the opposite corner. The window belongs to mpv, so its class's setFrame:display:
+ * is patched to rewrite the frames AppKit proposes during a live resize.
+ */
+static Class aspectWindowClass = Nil;
+static BOOL aspectResizing = NO;
+static NSRect aspectResizeStart;
+static NSPoint aspectResizeGrab;
+static int aspectResizeX = 0, aspectResizeY = 0;   // -1 left/bottom edge, 1 right/top edge, 0 not dragged
+
+static void beginAspectResize(NSWindow *win) {
+    aspectResizeStart = win.frame;
+    aspectResizeGrab = NSEvent.mouseLocation;
+    // The resize zone straddles the border; corners take a little more of each edge.
+    const CGFloat zone = 12;
+    NSRect f = aspectResizeStart;
+    aspectResizeX = aspectResizeGrab.x >= NSMaxX(f) - zone ? 1 : aspectResizeGrab.x <= NSMinX(f) + zone ? -1 : 0;
+    aspectResizeY = aspectResizeGrab.y >= NSMaxY(f) - zone ? 1 : aspectResizeGrab.y <= NSMinY(f) + zone ? -1 : 0;
+    aspectResizing = aspectResizeX || aspectResizeY;
+}
+
+static void endAspectResize(void) { aspectResizing = NO; }
+
+static NSRect aspectLockedFrame(NSWindow *win, NSRect proposed) {
+    if (!aspectResizing || playbackAspect <= 0 || (win.styleMask & NSWindowStyleMaskFullScreen)) return proposed;
+    const CGFloat a = playbackAspect;
+    const NSRect s = aspectResizeStart;
+    const NSPoint pointer = NSEvent.mouseLocation;
+    const CGFloat requestedWidth = s.size.width + aspectResizeX * (pointer.x - aspectResizeGrab.x);
+    const CGFloat requestedHeight = s.size.height + aspectResizeY * (pointer.y - aspectResizeGrab.y);
+    // Project a corner drag onto the aspect line so both axes drive the size.
+    CGFloat width = aspectResizeY == 0 ? requestedWidth
+        : aspectResizeX == 0 ? requestedHeight * a
+        : (requestedWidth + requestedHeight / a) / (1 + 1 / (a * a));
+    NSRect visible = (win.screen ?: NSScreen.mainScreen).visibleFrame;
+    width = MIN(width, MIN(visible.size.width, visible.size.height * a));
+    // A window already below the minimum (the credits corner) isn't snapped up to it.
+    width = round(MAX(width, MIN(minimumPlaybackSize(a).width, s.size.width)));
+    const CGFloat height = round(width / a);
+    const CGFloat x = aspectResizeX == 0 ? NSMidX(s) - width / 2 : aspectResizeX < 0 ? NSMaxX(s) - width : NSMinX(s);
+    const CGFloat y = aspectResizeY == 0 ? NSMidY(s) - height / 2 : aspectResizeY < 0 ? NSMaxY(s) - height : NSMinY(s);
+    return NSMakeRect(round(x), round(y), width, height);
+}
+
+typedef void (*SetFrameIMP)(id, SEL, NSRect, BOOL);
+static SetFrameIMP originalSetFrame = NULL;
+
+static void aspectWindowSetFrame(id self, SEL _cmd, NSRect frame, BOOL display) {
+    NSWindow *win = self;
+    if (aspectResizing && win.inLiveResize) frame = aspectLockedFrame(win, frame);
+    originalSetFrame(self, _cmd, frame, display);
+}
+
+/**
+ * Gives the playback window aspect-locked live resizing by patching setFrame:display: on mpv's window
+ * class in place. The window's own class is never swapped: AppKit keeps key-value observers on it.
+ */
+static void installAspectResize(NSWindow *win) {
+    if (!win || aspectWindowClass) return;
+    Class cls = [win class];   // the real class, even if KVO has subclassed the instance
+    if (cls == NSWindow.class || cls == NSPanel.class) return;
+    Method method = class_getInstanceMethod(cls, @selector(setFrame:display:));
+    if (!method) return;
+    originalSetFrame = (SetFrameIMP)method_getImplementation(method);
+    // Adds the override to mpv's class when it only inherits NSWindow's, replaces it otherwise.
+    class_replaceMethod(cls, @selector(setFrame:display:), (IMP)aspectWindowSetFrame, method_getTypeEncoding(method));
+    aspectWindowClass = cls;
 }
 
 @interface PlaybackWindow : NSWindow
@@ -728,6 +817,10 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
 @property CinemaSlider *volumeSlider;
 @property BOOL volumeExpanded;          // hovering the speaker stretches its circle over the track pill
 @property NSTimeInterval volumeHoverAt;
+// The pill's width is stepped by hand from wherever it is, so reversing mid-slide can't overshoot.
+@property NSTimer *volumeTimer;
+@property CGFloat volumeFromWidth;
+@property NSTimeInterval volumeSlideStart, volumeSlideDuration;
 @property NSTextField *clock;
 @property PlaybackInspectorView *inspector;
 @property PlaybackInspectorView *popoverInspector;
@@ -1117,7 +1210,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         v.frame = NSMakeRect((3 + slot * 32)*scale,0,30*scale,30*scale);
         ((NSButton *)v).symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:18*scale weight:NSFontWeightRegular];
     }
-    self.volumePanel.frame = [self volumePanelFrame:self.volumeExpanded];
+    [self stepVolumePanel];
     self.volumePanel.cornerRadius = 15*scale;
     self.muteButton.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:17*scale weight:NSFontWeightRegular];
     // The slider keeps its expanded frame; the collapsed circle simply clips it away.
@@ -1181,32 +1274,24 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     // Reduced motion: jump the size, keep a short crossfade.
     BOOL resize = animated && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     self.volumeSlider.hidden = NO;
-    // Reversing mid-slide: restart from the width on screen, not the in-flight animation's end frame,
-    // so stacked layer animations on the panel and its glass can't carry it past the target.
-    CALayer *shown = self.volumePanel.layer.presentationLayer;
-    if (shown && shown.bounds.size.width != self.volumePanel.frame.size.width) {
-        NSRect from = self.volumePanel.frame; from.size.width = shown.bounds.size.width;
-        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
-            ctx.duration = 0; ctx.allowsImplicitAnimation = NO;
-            [CATransaction begin]; [CATransaction setDisableActions:YES];
-            self.volumePanel.frame = from;
-            NSMutableArray<NSView *> *views = [NSMutableArray arrayWithObject:self.volumePanel];
-            while (views.count) {
-                NSView *v = views.lastObject; [views removeLastObject];
-                if (v == self.volumeSlider) continue;   // its fade retargets from its current alpha
-                [v.layer removeAllAnimations]; [views addObjectsFromArray:v.subviews];
-            }
-            [self.volumePanel layoutSubtreeIfNeeded];
-            [CATransaction commit];
-        }];
-    }
-    if (!resize) self.volumePanel.frame = target;
+    if (!resize) { [self.volumeTimer invalidate]; self.volumeTimer = nil; self.volumePanel.frame = target; }
     // The volume pill sits above the track pill, so it takes the clicks while open.
     if (!animated) {
         self.volumeSlider.alphaValue = expanded ? 1 : 0; self.trackPanel.alphaValue = expanded ? 0 : 1;
         self.volumeSlider.hidden = !expanded; return;
     }
-    const NSTimeInterval slide = expanded ? 0.45 : 0.4;
+    const NSTimeInterval slide = expanded ? 0.4 : 0.3;
+    if (resize) {
+        self.volumeFromWidth = self.volumePanel.frame.size.width;
+        self.volumeSlideStart = NSProcessInfo.processInfo.systemUptime;
+        self.volumeSlideDuration = slide;
+        if (!self.volumeTimer) {
+            __weak typeof(self) weakSelf = self;
+            self.volumeTimer = [NSTimer timerWithTimeInterval:1.0/120 repeats:YES block:^(NSTimer *t) { [weakSelf stepVolumePanel]; }];
+            [NSRunLoop.mainRunLoop addTimer:self.volumeTimer forMode:NSRunLoopCommonModes];
+        }
+        [self stepVolumePanel];
+    }
     // Opening: the track pill is gone before the volume pill grows into its space.
     // Closing: it returns once the volume pill has mostly retracted.
     if (expanded) [self fadeTrackPanel:0 duration:0.12 delay:0];
@@ -1215,11 +1300,23 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
         ctx.duration = slide;
         ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.25 :0.8 :0.25 :1];
         ctx.allowsImplicitAnimation = YES;
-        if (resize) self.volumePanel.animator.frame = target;
         self.volumeSlider.animator.alphaValue = expanded ? 1 : 0;
     } completionHandler:^{
         if (self.volumeExpanded == expanded) self.volumeSlider.hidden = !expanded;
     }];
+}
+/** Places the pill at its eased width between where the last slide started and the current target. */
+- (void)stepVolumePanel {
+    NSRect frame = [self volumePanelFrame:self.volumeExpanded];
+    if (self.volumeTimer) {
+        double t = self.volumeSlideDuration > 0 ? MIN(1,MAX(0,(NSProcessInfo.processInfo.systemUptime-self.volumeSlideStart)/self.volumeSlideDuration)) : 1;
+        double eased = 1-pow(1-t,3);
+        frame.size.width = self.volumeFromWidth + (frame.size.width-self.volumeFromWidth)*eased;
+        if (t >= 1) { [self.volumeTimer invalidate]; self.volumeTimer = nil; }
+    }
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    self.volumePanel.frame = frame;
+    [CATransaction commit];
 }
 /** Hovering the speaker opens the slider; it stays open while the pointer is on the pill or dragging. */
 - (void)updateVolumeHoverAtPoint:(NSPoint)point now:(NSTimeInterval)now {
@@ -1229,7 +1326,7 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     BOOL hover = self.pointerActivity && (NSPointInRect(point,speaker) || (self.volumeExpanded && NSPointInRect(point,pill)));
     if (hover || self.volumeSlider.userTracking) self.volumeHoverAt = now;
     if (hover && !self.volumeExpanded) [self setVolumeExpanded:YES animated:YES];
-    else if (self.volumeExpanded && !self.volumeSlider.userTracking && now - self.volumeHoverAt > 0.35) [self setVolumeExpanded:NO animated:YES];
+    else if (self.volumeExpanded && !self.volumeSlider.userTracking && now - self.volumeHoverAt > 0.12) [self setVolumeExpanded:NO animated:YES];
 }
 - (void)setPlaybackCursorHidden:(BOOL)hidden {
     if (hidden == self.ownsHiddenCursor) return;
@@ -2078,6 +2175,9 @@ static void mpvWakeup(void *ctx);
     BOOL isEndMove = [notification.name isEqualToString:NSWindowDidEndLiveResizeNotification];
     if (isStartMove) self.windowMoving = YES;
     else if (isEndMove) self.windowMoving = NO;
+    if ([notification.name isEqualToString:NSWindowWillStartLiveResizeNotification] && win && ![self isWindowFullscreen:win])
+        beginAspectResize(win);
+    else if (isEndMove) endAspectResize();
     if (win && ![self isWindowFullscreen:win] && (win.styleMask & NSWindowStyleMaskTitled) && win.toolbar) {
         [self styleWindow:win];
     }
@@ -2090,6 +2190,8 @@ static void mpvWakeup(void *ctx);
 
 - (void)attachWindowObservers:(NSWindow *)win {
     if (!self.hosted || !win || win == self.observedWindow) return;
+    installAspectResize(win);
+    if (playbackAspect > 0) win.contentAspectRatio = NSMakeSize(playbackAspect, 1);
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     if (self.observedWindow) {
         [nc removeObserver:self name:nil object:self.observedWindow];
@@ -3010,10 +3112,45 @@ static void mpvWakeup(void *ctx);
     screen = screen ?: NSScreen.mainScreen;
     if (!self.compactMode) return windowedPlaybackFrame(screen);
     NSRect visible = screen.visibleFrame;
-    CGFloat width = round(MIN(560, MAX(360, visible.size.width * 0.28)));
-    CGFloat height = round(width * 9 / 16);
+    CGFloat boxWidth = round(MIN(560, MAX(360, visible.size.width * 0.28)));
+    NSSize size = fitAspect(NSMakeSize(boxWidth, round(boxWidth * 9 / 16)), effectivePlaybackAspect());
     CGFloat margin = 24;
-    return NSMakeRect(NSMaxX(visible) - width - margin, NSMinY(visible) + margin, width, height);
+    return NSMakeRect(NSMaxX(visible) - size.width - margin, NSMinY(visible) + margin, size.width, size.height);
+}
+/** Records the movie's display aspect from video-out-params and reshapes a windowed player to it. */
+- (void)updateVideoAspect:(const mpv_node *)node {
+    if (!self.hosted || !node || node->format != MPV_FORMAT_NODE_MAP || !node->u.list) return;
+    int64_t dw = 0, dh = 0, rotate = 0;
+    for (int i = 0; i < node->u.list->num; i++) {
+        const char *key = node->u.list->keys[i];
+        const mpv_node *value = &node->u.list->values[i];
+        if (value->format != MPV_FORMAT_INT64) continue;
+        if (strcmp(key, "dw") == 0) dw = value->u.int64;
+        else if (strcmp(key, "dh") == 0) dh = value->u.int64;
+        else if (strcmp(key, "rotate") == 0) rotate = value->u.int64;
+    }
+    if (dw <= 0 || dh <= 0) return;
+    CGFloat aspect = rotate % 180 == 90 ? (CGFloat)dh / dw : (CGFloat)dw / dh;
+    if (fabs(aspect - playbackAspect) < 0.001) return;
+    playbackAspect = aspect;
+    NSWindow *win = self.observedWindow;
+    // Locks user resizes even if the setFrame:display: hook never sees them; the hook overrides its anchoring.
+    win.contentAspectRatio = NSMakeSize(aspect, 1);
+    if (!win || win.inLiveResize || self.fullscreenTransition || self.fsExitAwaitingRender || [self isWindowFullscreen:win]) return;
+    NSRect target;
+    if (self.compactMode) {
+        target = [self windowedFrameForScreen:win.screen];
+    } else {
+        // Keep the window's area and center, within the display and above the minimum size.
+        NSRect frame = win.frame;
+        NSRect visible = (win.screen ?: NSScreen.mainScreen).visibleFrame;
+        CGFloat width = sqrt(frame.size.width * frame.size.height * aspect);
+        width = MIN(width, MIN(visible.size.width, visible.size.height * aspect));
+        width = round(MAX(width, minimumPlaybackSize(aspect).width));
+        CGFloat height = round(width / aspect);
+        target = NSMakeRect(round(NSMidX(frame) - width / 2), round(NSMidY(frame) - height / 2), width, height);
+    }
+    if (!NSEqualRects(target, win.frame)) [win setFrame:target display:YES];
 }
 /** The credits window floats above the library and hides the traffic lights; Close goes through Lumex. */
 - (void)applyCompactChrome:(NSWindow *)win {
@@ -3473,6 +3610,8 @@ static void mpvWakeup(void *ctx);
         if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY && event->reply_userdata == VideoParamsReply) {
             if (self.videoParamsPending && event->error >= 0) self.videoReady = YES;
             self.videoParamsPending = NO;
+            mpv_event_property *reply = event->data;
+            if (event->error >= 0 && reply && reply->format == MPV_FORMAT_NODE) [self updateVideoAspect:(const mpv_node *)reply->data];
         }
         if (self.hosted && event->event_id == MPV_EVENT_PLAYBACK_RESTART && self.startupTransition) {
             if (self.firstFrameAt <= 0) self.firstFrameAt = NSProcessInfo.processInfo.systemUptime;
@@ -3534,7 +3673,10 @@ static void mpvWakeup(void *ctx);
                 [self sendStatusForce:NO];
             }
             if (event->reply_userdata == 2 && property->format == MPV_FORMAT_NODE) self.audioReady = YES;
-            if (event->reply_userdata == 3 && property->format == MPV_FORMAT_NODE) self.videoReady = YES;
+            if (event->reply_userdata == 3 && property->format == MPV_FORMAT_NODE) {
+                self.videoReady = YES;
+                [self updateVideoAspect:(const mpv_node *)property->data];
+            }
             if (event->reply_userdata == 4 && property->format == MPV_FORMAT_FLAG) {
                 self.paused = *(int *)property->data;
                 [self sendStatusForce:YES];
