@@ -50,13 +50,38 @@ test("HDR playback decisions", async (t) => {
     for (const filename of ["Film.2160p.10bit.mkv", "Adventure.mkv", "Film.SDR.mkv"]) assert.equal(movieHdr(filename), null);
   });
   await t.test("SDR and already-enabled HDR start without a reminder or a settings change", async () => {
-    reset();
+    reset([off]);
     assert.equal(await prepareHdrPlayback("Film.HDR.mkv", { hdr: "SDR" }, window), true);
-    assert.equal(queries.length, 0);
+    assert.deepEqual(queries, [undefined]);
+    assert.equal(dialogs.length, 0);
+    reset([on]);
+    assert.equal(await prepareHdrPlayback("Film.mkv", null, window), true, "unprobed movies never guess SDR");
+    assert.deepEqual(queries, []);
     reset([on]);
     assert.equal(await prepareHdrPlayback("Film.mkv", { hdr: "HDR10" }, window), true);
     assert.deepEqual(queries, [undefined]);
     assert.equal(dialogs.length, 0);
+  });
+  await t.test("probed SDR on an HDR display warns, and Play anyway silences it for the session", async () => {
+    windowsModule.exports.resetSdrOnHdrWarning();
+    reset([on], [2]);
+    assert.equal(await prepareHdrPlayback("Film.mkv", { hdr: "SDR" }, window), false, "cancel stops playback");
+    assert.equal(dialogs[0].format, "SDR");
+    assert.match(dialogs[0].detail, /HDR monitor/);
+    assert.match(dialogs[0].detail, /SDR content brightness/);
+    reset([on], [0]);
+    assert.equal(await prepareHdrPlayback("Film.mkv", { hdr: "SDR" }, window), true);
+    assert.deepEqual(queries, [undefined], "the warning never changes HDR");
+    reset([on]);
+    assert.equal(await prepareHdrPlayback("Other.mkv", { hdr: "SDR" }, window), true);
+    assert.deepEqual(dialogs, [], "acknowledged for the rest of the session");
+    assert.deepEqual(queries, []);
+    windowsModule.exports.resetSdrOnHdrWarning();
+    reset([on], [1, 0]);
+    assert.equal(await prepareHdrPlayback("Film.mkv", { hdr: "SDR" }, window), true);
+    assert.deepEqual(settings, ["ms-settings:display"]);
+    assert.equal(dialogs[1].message, "Ready to play?");
+    windowsModule.exports.resetSdrOnHdrWarning();
   });
   await t.test("SDR native output never prompts to enable display HDR", async () => {
     reset([off]);
@@ -290,6 +315,27 @@ test("Mac skips prompts for SDR, automatic built-in, and active HDR displays", a
     assert.equal(await fixture.prepare("Film.HDR.mkv", null, window), true);
     assert.equal(fixture.prompts.length, 0);
   }
+});
+test("Mac warns about probed SDR only on an external display with HDR switched on", async () => {
+  for (const display of [
+    { name: "Built-in", supported: true, automatic: true, active: true },
+    { name: "SDR", supported: false, automatic: false, active: false },
+    null,
+  ]) {
+    const fixture = macFixture({ display });
+    assert.equal(await fixture.prepare("Film.mkv", { hdr: "SDR" }, window), true);
+    assert.equal(fixture.prompts.length, 0);
+  }
+  const fixture = macFixture({ display: { name: "External HDR", supported: true, automatic: false, active: true } });
+  const result = fixture.prepare("Film.mkv", { hdr: "SDR" }, window);
+  await new Promise(setImmediate);
+  assert.match(fixture.prompts[0].detail, /External HDR/);
+  assert.equal(fixture.prompts[0].buttons[1], "Open Displays settings");
+  fixture.answer(1);
+  await new Promise(setImmediate);
+  assert.deepEqual(fixture.links, ["x-apple.systempreferences:com.apple.Displays-Settings.extension"]);
+  fixture.answer(0);
+  assert.equal(await result, true);
 });
 test("Mac inactive external HDR display offers settings", async () => {
   const fixture = macFixture({ display: { name: "External HDR", supported: true, automatic: false, active: false } });

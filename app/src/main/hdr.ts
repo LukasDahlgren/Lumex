@@ -13,11 +13,70 @@ export function movieHdr(name: string, meta?: MediaMeta | null): string | null {
   return match ? match[1] : null;
 }
 
+// "Play anyway" on the SDR warning silences it until Lumex restarts, so a user
+// who keeps HDR on is reminded once rather than before every SDR movie.
+let sdrOnHdrAcknowledged = false;
+
+/** Test hook: forget the per-session SDR-on-HDR acknowledgement. */
+export function resetSdrOnHdrWarning(): void {
+  sdrOnHdrAcknowledged = false;
+}
+
+/** Warn when a probe-confirmed SDR movie is about to play on a display with HDR switched on. */
+async function prepareSdrPlayback(window: BrowserWindow | null): Promise<boolean> {
+  if (sdrOnHdrAcknowledged) return true;
+  const ask = (options: Omit<HdrPromptOptions, "format">) => showHdrPrompt(window, { ...options, format: "SDR" });
+  let displayName: string;
+  let settingsUrl: string;
+  let settingsLabel: string;
+  let fix: string;
+  if (process.platform === "darwin") {
+    const display = await macHdr(window);
+    // Built-in displays map SDR automatically; only a manually enabled external HDR mode matters.
+    if (!display || display.automatic || !display.active) return true;
+    displayName = display.name;
+    settingsUrl = "x-apple.systempreferences:com.apple.Displays-Settings.extension";
+    settingsLabel = "Open Displays settings";
+    fix = "Turn off High Dynamic Range for this screen in System Settings > Displays";
+  } else if (process.platform === "win32") {
+    const handle = window && !window.isDestroyed() ? window.getNativeWindowHandle() : Buffer.alloc(8);
+    const status = await windowsHdr(handle);
+    if (!status?.enabled) return true;
+    displayName = status.name;
+    settingsUrl = "ms-settings:display";
+    settingsLabel = "Open display settings";
+    fix = "Turn off Use HDR in Windows display settings, or raise SDR content brightness there";
+  } else {
+    return true;
+  }
+  const choice = await ask({
+    type: "info", title: "SDR movie", message: "HDR is on for an SDR movie",
+    detail: `HDR is on for ${displayName}, but this movie is SDR, so it may look dim or washed out. ${fix} for the best picture.\n\nPlay anyway hides this reminder until Lumex restarts.`,
+    buttons: ["Play anyway", settingsLabel, "Cancel"], defaultId: 0, cancelId: 2,
+  });
+  if (choice === 2) return false;
+  if (choice === 0) {
+    sdrOnHdrAcknowledged = true;
+    return true;
+  }
+  let opened = true;
+  try { await shell.openExternal(settingsUrl); }
+  catch { opened = false; }
+  return (await ask({
+    type: "info", title: "SDR movie", message: "Ready to play?",
+    detail: opened
+      ? "Change the HDR setting for your playback display, then start the movie when you're ready."
+      : "Lumex couldn't open display settings. Open them manually to change HDR, then start the movie.",
+    buttons: ["Play movie", "Cancel"], defaultId: 0, cancelId: 1,
+  })) === 0;
+}
+
 /** Run before spawning mpv so the reminder cannot get hidden behind the movie. */
 export async function prepareHdrPlayback(name: string, meta: MediaMeta | null | undefined, window: BrowserWindow | null, output: "sdr" | "hdr-capable" = "hdr-capable"): Promise<boolean> {
   if (output === "sdr") return true; // Native GL tone-maps HDR; display HDR cannot enable EDR here.
   const format = movieHdr(name, meta);
-  if (!format) return true;
+  // Only an explicit SDR probe warns; missing metadata never guesses SDR.
+  if (!format) return meta?.hdr === "SDR" ? prepareSdrPlayback(window) : true;
   const ask = (options: Omit<HdrPromptOptions, "format">) => showHdrPrompt(window, { ...options, format });
   if (process.platform === "darwin") {
     const display = await macHdr(window);
