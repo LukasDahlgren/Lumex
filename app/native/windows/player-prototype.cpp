@@ -1844,6 +1844,8 @@ void applyWindowIcon(HWND hwnd) {
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2 || std::wcscmp(argv[1], L"--sandbox") != 0)
         return fail("Use npm run dev:win-player to launch from Lumex.");
+    // Remove CWD and PATH from the DLL search order before loading system DLLs or libmpv-2.dll.
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     SetCurrentProcessExplicitAppUserModelID(L"com.lukasdahlgren.lumex");
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     INITCOMMONCONTROLSEX common{sizeof(common), ICC_BAR_CLASSES};

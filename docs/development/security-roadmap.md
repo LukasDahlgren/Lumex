@@ -2,7 +2,7 @@
 
 Open hardening work only. The threat model is a malicious movie file: downloaded, uploaded to the cloud, then probed, cleaned, played, or shared to a TV. For what is already in place, see [media-safety.md](../media-safety.md); for how it was verified, see [platform-verification.md](platform-verification.md) and git history.
 
-Status as of 2026-12-07.
+Status as of 2026-12-11.
 
 ## Windows
 
@@ -10,7 +10,12 @@ Status as of 2026-12-07.
 
 `.github/workflows/check-media-binaries.yml` checks upstream FFmpeg, `shinchiro/mpv-winbuild-cmake`, and the macOS player's source pins (mpv, libass, FreeType, HarfBuzz, FriBidi, libunibreak and uchardet in `app/scripts/build-mac-libmpv.sh`, dav1d in `app/scripts/build-mac-ffmpeg.sh`) weekly and opens a tracking issue. The job fails if a library's upstream can't be reached, so a dead endpoint doesn't pass silently. Bump the pins when it does. The FFmpeg pin in `app/scripts/build-windows-ffmpeg.sh` also drives both macOS builds (the `ffmpeg`/`ffprobe` workers and the FFmpeg linked into libmpv). Release notes list only the Windows binaries; the macOS `FFMPEG-PROVENANCE.txt` and `MPV-PROVENANCE.txt` ship inside the app.
 
-### 2. Hardware and manual verification
+### 2. Windows player mitigations
+
+- The pinned `libmpv-2.dll` passes the x64, DEP and high-entropy ASLR checks in `app/scripts/verify-windows-pe.cjs`. It lacks `GUARD_CF` and `CET_COMPAT`. Before enabling strict CFG and CET for the player, replace the DLL with an instrumented build and verify playback with GPU and audio drivers on CET-capable hardware.
+- Test dynamic code prohibition (ACG) separately. Check hardware decoding, D3D11/WARP software rendering, HDR, subtitles and seeking with ACG enabled before changing the player policy.
+
+### 3. Hardware and manual verification
 
 - **CET-capable CPU:** everything else was verified on a non-CET CPU. Confirm `EnableUserShadowStack=1` and `EnableUserShadowStackStrictMode=1` on an 11th-gen+ Intel or AMD Zen 3+ machine.
 - **Background Deep Clean queue:** run a real Drive movie through it, quit mid-run and relaunch, and check "Only start when nothing is playing" with a movie playing.

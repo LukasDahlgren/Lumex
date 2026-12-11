@@ -110,6 +110,8 @@ interface PlaybackTarget {
   encodedName: string;
   /** Only player-issued URLs expire with their movie, including in-flight reads. */
   responses?: Set<http.ServerResponse>;
+  /** Distinguishes movie vs sidecar targets for player-session URLs. */
+  sessionKind?: "movie" | "subtitle";
 }
 
 const tokenToTarget = new Map<string, PlaybackTarget>();
@@ -610,7 +612,11 @@ function normalizePlaybackRelPath(relPath: string): string | null {
   return clean;
 }
 
-function registerPlaybackTarget(relPath: string, session?: Set<string>): string | null {
+function registerPlaybackTarget(
+  relPath: string,
+  session?: Set<string>,
+  sessionKind?: "movie" | "subtitle",
+): string | null {
   if (!streamPort) return null;
   const clean = normalizePlaybackRelPath(relPath);
   if (!clean) return null;
@@ -625,7 +631,12 @@ function registerPlaybackTarget(relPath: string, session?: Set<string>): string 
     tokens.add(token);
     pathToTokens.set(clean, tokens);
     session?.add(token);
-    tokenToTarget.set(token, { relPath: clean, encodedName, responses: session ? new Set() : undefined });
+    tokenToTarget.set(token, {
+      relPath: clean,
+      encodedName,
+      responses: session ? new Set() : undefined,
+      sessionKind,
+    });
   }
   return `http://127.0.0.1:${streamPort}/stream/${token}/${encodedName}`;
 }
@@ -645,13 +656,30 @@ export function createPlayerStreams() {
   const tokens = new Set<string>();
   let released = false;
   return {
-    register: (relPath: string) => released ? null : registerPlaybackTarget(relPath, tokens),
+    register: (relPath: string, kind: "movie" | "subtitle") =>
+      released || (kind !== "movie" && kind !== "subtitle") ? null : registerPlaybackTarget(relPath, tokens, kind),
     release: () => {
       released = true;
       tokens.forEach(revokeToken);
       tokens.clear();
     },
   };
+}
+
+/**
+ * Verifies from live trusted proxy state that `url` targets the currently listening
+ * Lumex loopback proxy port and an actively registered player-session stream target.
+ */
+export function isPermittedPlaybackStreamUrl(url: string, kind: "movie" | "subtitle"): boolean {
+  const port = getLiveStreamPort();
+  if (!port) return false;
+  // The broker receives the original URL from registerPlaybackTarget. Require an exact match.
+  const prefix = `http://127.0.0.1:${port}/stream/`;
+  if (!url.startsWith(prefix)) return false;
+  const separator = url.indexOf("/", prefix.length);
+  if (separator < 0) return false;
+  const target = tokenToTarget.get(url.slice(prefix.length, separator));
+  return !!target?.responses && target.sessionKind === kind && target.encodedName === url.slice(separator + 1);
 }
 
 function revokePlaybackTarget(relPath: string): void {
@@ -1124,6 +1152,11 @@ async function forgetStreamCache(): Promise<void> {
 
 export function getStreamPort(): number {
   return streamPort;
+}
+
+/** Returns the playback proxy port only while the Lumex proxy server is actively listening. */
+export function getLiveStreamPort(): number {
+  return streamProxyServer?.listening && streamPort > 0 ? streamPort : 0;
 }
 
 export function getStreamPid(): number | null {

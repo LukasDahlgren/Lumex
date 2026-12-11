@@ -23,19 +23,16 @@ if (-not $useClang) {
     }
 }
 $useMsvc = (-not $useClang) -and [bool]$vcvars
-$compiler = $null
 if (-not $useClang -and -not $useMsvc) {
-    $compiler = Get-Command g++.exe -CommandType Application -All -ErrorAction SilentlyContinue |
-        Where-Object { $_.Source -match '\\ucrt64\\bin\\' } |
-        Select-Object -First 1 -ExpandProperty Source
-    if (-not $compiler) {
-        $defaultCompiler = Join-Path $env:SystemDrive 'msys64/ucrt64/bin/g++.exe'
-        if (Test-Path -LiteralPath $defaultCompiler -PathType Leaf) { $compiler = $defaultCompiler }
-    }
-    if (-not $compiler) {
-        throw 'Install MSYS2 CLANG64 (clang++ + lld) or Visual Studio Build Tools with Desktop development with C++.'
-    }
-    Write-Warning 'MSYS2 CLANG64 and MSVC were not found; falling back to UCRT64 g++ (binaries will lack CFG and CETCOMPAT).'
+    throw 'MSYS2 CLANG64 (clang++ + lld) or Visual Studio Build Tools with Desktop development with C++ (MSVC x64) is required to build hardened Windows native binaries with CFG and CETCOMPAT. UCRT64 g++ is unsupported.'
+}
+$nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+if (-not $nodeCmd) {
+    throw 'Node.js is required to verify Windows PE security headers (CFG, CETCOMPAT, ASLR, DEP) during native builds.'
+}
+$peVerifier = Join-Path $PSScriptRoot 'verify-windows-pe.cjs'
+if (-not (Test-Path -LiteralPath $peVerifier -PathType Leaf)) {
+    throw "Windows PE security verifier is missing: $peVerifier"
 }
 
 function Install-BuiltBinary($Staged, $Destination) {
@@ -103,29 +100,12 @@ function Build-NativeExecutable($Source, $Destination, [string[]]$Libraries, [sw
             }
         }
     } else {
-        [string[]]$linkArgs = @($Libraries | ForEach-Object { "-l$_" })
-        $kind = if ($Dll) { '-shared' } else { '-municode' }
-        $originalPath = $env:Path
-        $resourceBase = $null
-        $resourceArgs = @()
-        try {
-            $env:Path = "$(Split-Path -Parent $compiler);$originalPath"
-            if ($Manifest) {
-                $resourceBase = Join-Path $env:TEMP ('lumex-manifest-' + [Guid]::NewGuid())
-                "1 24 `"$($Manifest.Replace('\', '/'))`"" | Set-Content -LiteralPath "$resourceBase.rc" -Encoding ASCII
-                & (Join-Path (Split-Path -Parent $compiler) 'windres.exe') "$resourceBase.rc" "$resourceBase.o"
-                if ($LASTEXITCODE -ne 0) { throw 'Windows manifest compilation failed.' }
-                $resourceArgs = @("$resourceBase.o")
-            }
-            & $compiler -std=c++17 -O2 -Wall -Wextra -Werror $kind -static $Source @resourceArgs -o $staged @linkArgs
-        } finally {
-            $env:Path = $originalPath
-            if ($resourceBase) {
-                Remove-Item -LiteralPath "$resourceBase.rc", "$resourceBase.o" -ErrorAction SilentlyContinue
-            }
-        }
+        throw 'No supported hardening compiler (MSYS2 CLANG64 or MSVC x64) was selected.'
     }
     if ($LASTEXITCODE -ne 0) { throw "Windows native compilation failed ($LASTEXITCODE)." }
+    $peFlag = if ($Dll) { '--dll' } else { '--exe' }
+    & $nodeCmd $peVerifier --strict $peFlag $staged
+    if ($LASTEXITCODE -ne 0) { throw "Windows PE security verification failed for $(Split-Path -Leaf $Destination)." }
     Install-BuiltBinary $staged $Destination
     } finally {
         if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -ErrorAction SilentlyContinue }
@@ -144,6 +124,8 @@ if ($PlayerPrototype) {
         -not (Test-Path -LiteralPath (Join-Path $runtime 'include/mpv/client.h'))) {
         throw 'Extract an x64 Windows mpv development archive to app/resources-libmpv (libmpv-2.dll and include/mpv/client.h).'
     }
+    & $nodeCmd $peVerifier --libmpv (Join-Path $runtime 'libmpv-2.dll')
+    if ($LASTEXITCODE -ne 0) { throw 'Windows libmpv-2.dll PE baseline verification failed.' }
     $prototypeDir = Join-Path $appRoot 'release-native'
     New-Item -ItemType Directory -Force -Path $prototypeDir | Out-Null
     Build-NativeExecutable (Join-Path $appRoot 'native/windows/player-prototype.cpp') (Join-Path $prototypeDir 'LumexPlayerPrototype.exe') @('user32', 'gdi32', 'comctl32', 'dwmapi', 'gdiplus', 'shell32') -Manifest (Join-Path $appRoot 'native/windows/player-prototype.manifest')

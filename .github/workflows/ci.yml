@@ -44,4 +44,4 @@ jobs:
         run: |
           npm run test:headless:built
           node --test tests/release-assets.cjs tests/mac-signature.cjs tests/ship.cjs tests/media-provenance.cjs
-          node --test tests/clean-swap.cjs tests/media-safety.cjs tests/url-pipe.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs
+          node --test tests/clean-swap.cjs tests/media-safety.cjs tests/url-pipe.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs tests/windows-security.cjs

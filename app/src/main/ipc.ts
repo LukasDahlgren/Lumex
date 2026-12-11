@@ -984,7 +984,7 @@ export function registerIpcHandlers(
 
       const streams = createPlayerStreams();
       pendingStreams = streams;
-      const url = streams.register(cleanPath);
+      const url = streams.register(cleanPath, "movie");
       if (!url) return { ok: false, error: "Could not register the movie stream" };
       allowPlaybackPrefetch(cleanPath);
       let sourceCheck: Promise<void> | undefined;
@@ -999,7 +999,7 @@ export function registerIpcHandlers(
       }
       // Sidecar subtitles come from the last library scan, so Play makes no extra cloud listing.
       const subtitles = findSidecarSubtitles(cleanPath, libraryFiles).flatMap((sub) => {
-        const subUrl = streams.register(sub.relPath);
+        const subUrl = streams.register(sub.relPath, "subtitle");
         return subUrl ? [{ url: subUrl, name: sub.name, title: sub.title, ...(sub.lang ? { lang: sub.lang } : {}) }] : [];
       });
       if (subtitles.length) tracePlayback(`sidecar subtitles: ${subtitles.length}`);

@@ -83,10 +83,31 @@ function rangeServer(payload, ranges) {
   });
 }
 
+function createTestStreamAuth(server) {
+  const permitted = new Map();
+  const allow = (url, kind = "movie") => {
+    permitted.set(url, kind);
+    return url;
+  };
+  const revoke = (url) => permitted.delete(url);
+  return {
+    allow,
+    revoke,
+    auth: {
+      getProxyPort: () => (server.listening ? server.address().port : 0),
+      isPermittedStream: (url, kind) => {
+        const expected = permitted.get(url);
+        return expected === "any" || expected === kind;
+      },
+    },
+  };
+}
+
 async function openBroker(t, server, name) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { brokerSide, request } = createPipePair();
-  const broker = new WindowsMediaBroker(brokerSide, () => {});
+  const streamAuth = createTestStreamAuth(server);
+  const broker = new WindowsMediaBroker(brokerSide, () => {}, streamAuth.auth);
   t.after(async () => {
     broker.close();
     server.closeAllConnections();
@@ -94,8 +115,9 @@ async function openBroker(t, server, name) {
   });
   assert.equal((await request(0, 0, 0)).result, 0);
   await broker.ready;
-  broker.select(`http://127.0.0.1:${server.address().port}/stream/tok123/${name}`);
-  return { broker, request };
+  const movieUrl = streamAuth.allow(`http://127.0.0.1:${server.address().port}/stream/tok123/${name}`, "movie");
+  broker.select(movieUrl);
+  return { broker, request, streamAuth, movieUrl };
 }
 
 test("WindowsMediaBroker serves returns to the file start without new range requests", async (t) => {
@@ -181,14 +203,16 @@ test("WindowsMediaBroker serves sidecar subtitles from memory until the movie is
     res.writeHead(206, { "Content-Range": `bytes ${start}-${body.length - 1}/${body.length}`, "Content-Length": String(body.length - start) });
     res.end(body.subarray(start));
   });
-  const { broker, request } = await openBroker(t, server, "Movie.mkv");
+  const { broker, request, streamAuth } = await openBroker(t, server, "Movie.mkv");
   const base = `http://127.0.0.1:${server.address().port}/stream`;
   assert.throws(() => broker.addSubtitle("http://example.com/stream/tok/Movie.srt"), /Lumex stream/);
-  const source = broker.addSubtitle(`${base}/sub1/Movie.en.srt`);
-  const huge = broker.addSubtitle(`${base}/sub2/Movie.huge.srt`);
+  const sub1 = streamAuth.allow(`${base}/sub1/Movie.en.srt`, "subtitle");
+  const sub2 = streamAuth.allow(`${base}/sub2/Movie.huge.srt`, "subtitle");
+  const source = broker.addSubtitle(sub1);
+  const huge = broker.addSubtitle(sub2);
   assert.equal(source, "lumex://2");
   assert.equal(huge, "lumex://3");
-  assert.equal(broker.addSubtitle(`${base}/sub1/Movie.en.srt`), source, "adding the same sidecar again reuses its source");
+  assert.equal(broker.addSubtitle(sub1), source, "adding the same sidecar again reuses its source");
   // A text file is not checked as a video header.
   assert.equal((await request(2, 0, 0)).result, subtitle.length);
   const all = await request(2, 65536, 0);
@@ -200,7 +224,7 @@ test("WindowsMediaBroker serves sidecar subtitles from memory until the movie is
   assert.equal(requested.filter((url) => url.endsWith("Movie.en.srt")).length, 1, "the subtitle is read once");
   // The movie is unaffected, and choosing another movie releases its subtitles.
   assert.equal((await request(1, 0, 0)).result, movie.length);
-  broker.select(`${base}/tok456/Other.mkv`);
+  broker.select(streamAuth.allow(`${base}/tok456/Other.mkv`, "movie"));
   assert.equal((await request(2, 0, 0)).result, -1);
 });
 
@@ -217,9 +241,9 @@ test("WindowsMediaBroker ends a stalled subtitle download on a deadline and keep
     res.writeHead(206, { "Content-Range": `bytes ${start}-${movie.length - 1}/${movie.length}`, "Content-Length": String(movie.length - start) });
     res.end(movie.subarray(start));
   });
-  const { broker, request } = await openBroker(t, server, "Movie.mkv");
+  const { broker, request, streamAuth } = await openBroker(t, server, "Movie.mkv");
   broker.subtitleDeadlineMs = 200;
-  broker.addSubtitle(`http://127.0.0.1:${server.address().port}/stream/sub1/Movie.en.srt`);
+  broker.addSubtitle(streamAuth.allow(`http://127.0.0.1:${server.address().port}/stream/sub1/Movie.en.srt`, "subtitle"));
   const started = Date.now();
   assert.equal((await request(2, 0, 0)).result, -1);
   assert.ok(Date.now() - started < 5000, "the stalled read ended on the deadline");
@@ -254,7 +278,8 @@ test("WindowsMediaBroker reopens a dropped remote range stream after pause", asy
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
   const { brokerSide, request } = createPipePair();
-  const broker = new WindowsMediaBroker(brokerSide, () => {});
+  const streamAuth = createTestStreamAuth(server);
+  const broker = new WindowsMediaBroker(brokerSide, () => {}, streamAuth.auth);
   t.after(async () => {
     broker.close();
     await new Promise((resolve) => server.close(resolve));
@@ -263,7 +288,7 @@ test("WindowsMediaBroker reopens a dropped remote range stream after pause", asy
   assert.equal((await request(0, 0, 0)).result, 0);
   await broker.ready;
 
-  const source = broker.select(`http://127.0.0.1:${port}/stream/tok123/Dune.mkv`);
+  const source = broker.select(streamAuth.allow(`http://127.0.0.1:${port}/stream/tok123/Dune.mkv`, "movie"));
   assert.equal(source, "lumex://1");
 
   const size = await request(1, 0, 0);
@@ -345,4 +370,203 @@ test("launchWindowsPlayer stages bundled fonts into the sandbox workspace and re
   assert.ok(spawned[0].args.includes(`--sub-fonts-dir=${path.join(workspace, "fonts")}`));
   session.ipc.close();
   session.broker.close();
+});
+
+test("WindowsMediaBroker fails closed on wrong ports, unpermitted targets, kind swaps, and post-revocation range opens", async (t) => {
+  const payload = mkvPayload(64 * 1024);
+  const ranges = [];
+  const server = rangeServer(payload, ranges);
+  const otherServer = http.createServer((_req, res) => { res.writeHead(200).end("other-service"); });
+  await new Promise((resolve) => otherServer.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    otherServer.closeAllConnections();
+    await new Promise((resolve) => otherServer.close(resolve));
+  });
+
+  const { broker, request, streamAuth, movieUrl } = await openBroker(t, server, "Dune.mkv");
+  const livePort = server.address().port;
+  const otherPort = otherServer.address().port;
+  const subUrl = streamAuth.allow(`http://127.0.0.1:${livePort}/stream/sub1/Dune.en.srt`, "subtitle");
+
+  // Wrong loopback port (even with valid /stream/ path syntax) is rejected for movies and sidecars.
+  assert.throws(() => broker.validate(`http://127.0.0.1:${otherPort}/stream/tok123/Dune.mkv`), /Lumex stream/);
+  assert.throws(() => broker.select(`http://127.0.0.1:${otherPort}/stream/tok123/Dune.mkv`), /Lumex stream/);
+  assert.throws(() => broker.addSubtitle(`http://127.0.0.1:${otherPort}/stream/sub1/Dune.en.srt`), /Lumex stream/);
+
+  // Unregistered token, query/fragment/credentials, traversal, localhost alias, and HTTPS are rejected.
+  assert.throws(() => broker.validate(`http://127.0.0.1:${livePort}/stream/unregistered/Dune.mkv`), /Lumex stream/);
+  assert.throws(() => broker.addSubtitle(`http://127.0.0.1:${livePort}/stream/unregistered/Dune.en.srt`), /Lumex stream/);
+  assert.throws(() => broker.validate(`${movieUrl}?extra=1`), /Lumex stream/);
+  assert.throws(() => broker.validate(`${movieUrl}#frag`), /Lumex stream/);
+  assert.throws(() => broker.validate(`http://user:pass@127.0.0.1:${livePort}/stream/tok123/Dune.mkv`), /Lumex stream/);
+  assert.throws(() => broker.validate(`http://localhost:${livePort}/stream/tok123/Dune.mkv`), /Lumex stream/);
+  assert.throws(() => broker.validate(`https://127.0.0.1:${livePort}/stream/tok123/Dune.mkv`), /Lumex stream/);
+  assert.throws(() => broker.validate(`http://127.0.0.1:${livePort}/stream/tok123/sub/Dune.mkv`), /Lumex stream/);
+
+  // Kind mismatch: movie token cannot bypass video header check as subtitle, and subtitle cannot be selected as movie.
+  assert.throws(() => broker.addSubtitle(movieUrl), /Lumex stream/);
+  assert.throws(() => broker.select(movieUrl.replace("Dune.mkv", "Other.mkv")), /Lumex stream/);
+  assert.throws(() => broker.select(subUrl), /Lumex stream/);
+
+  // Local Windows paths still validate even without touching the stream proxy.
+  broker.validate("C:\\Movies\\Local.mkv");
+
+  // Open initial range, then revoke the stream target and confirm a new range open fails closed without hitting the server.
+  assert.equal((await request(1, 0, 0)).result, payload.length);
+  const head = await request(1, 4096, 0);
+  assert.equal(head.result, 4096);
+  const opensBeforeRevoke = ranges.length;
+  streamAuth.revoke(movieUrl);
+  assert.equal((await request(1, 4096, 32768)).result, -1, "revoked stream cannot open a new range");
+  assert.equal(ranges.length, opensBeforeRevoke, "revoked stream made no HTTP request");
+});
+
+test("WindowsMediaBroker integrates with live rclone proxy state while preserving prewarming and local playback", async (t) => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const { EventEmitter } = require("node:events");
+  const childProcess = require("node:child_process");
+
+  const movie = mkvPayload(64 * 1024);
+  const subtitle = Buffer.from("1\n00:00:01,000 --> 00:00:02,000\nHello from Lumex\n");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-broker-rclone-"));
+  const fakeRclone = path.join(tmp, "rclone");
+  fs.writeFileSync(fakeRclone, "");
+  const prevRclone = process.env.LUMEX_RCLONE_BIN;
+  const prevDataDir = process.env.LUMEX_DATA_DIR;
+  process.env.LUMEX_RCLONE_BIN = fakeRclone;
+  process.env.LUMEX_DATA_DIR = tmp;
+
+  const backend = http.createServer((req, res) => {
+    const body = req.url.endsWith(".srt") ? subtitle : movie;
+    const match = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range || ""));
+    if (match) {
+      const start = Number(match[1]);
+      const end = match[2] ? Math.min(body.length - 1, Number(match[2])) : body.length - 1;
+      res.writeHead(206, {
+        "Content-Range": `bytes ${start}-${end}/${body.length}`,
+        "Content-Length": String(end - start + 1),
+      });
+      res.end(req.method === "HEAD" ? undefined : body.subarray(start, end + 1));
+      return;
+    }
+    res.writeHead(200, { "Content-Length": String(body.length) });
+    res.end(req.method === "HEAD" ? undefined : body);
+  });
+  await new Promise((resolve) => backend.listen(0, "127.0.0.1", resolve));
+
+  const children = [];
+  const origSpawn = childProcess.spawn;
+  childProcess.spawn = (_bin, args) => {
+    const addrIndex = args.indexOf("--addr");
+    const addr = addrIndex >= 0 ? args[addrIndex + 1] : "";
+    const [, portStr] = addr.split(":");
+    const child = new EventEmitter();
+    child.pid = 77777;
+    child.exitCode = null;
+    child.signalCode = null;
+    child.killed = false;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    const forwarder = http.createServer((req, res) => {
+      const proxyReq = http.request({
+        hostname: "127.0.0.1",
+        port: backend.address().port,
+        method: req.method,
+        path: req.url,
+        headers: { range: req.headers.range || "" },
+      }, (proxyRes) => {
+        res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+        proxyRes.pipe(res);
+      });
+      proxyReq.on("error", () => res.destroy());
+      proxyReq.end();
+    });
+    forwarder.listen(Number(portStr), "127.0.0.1");
+    child.kill = () => {
+      if (child.exitCode !== null) return true;
+      child.killed = true;
+      child.exitCode = 0;
+      forwarder.closeAllConnections();
+      forwarder.close();
+      child.emit("exit", 0, null);
+      child.emit("close", 0, null);
+      return true;
+    };
+    children.push(child);
+    return child;
+  };
+
+  const rclonePath = path.join(dist, "main/rclone.js");
+  const brokerPath = path.join(dist, "main/windows-media-broker.js");
+  delete require.cache[require.resolve(rclonePath)];
+  delete require.cache[require.resolve(brokerPath)];
+  const rclone = require(rclonePath);
+  const { WindowsMediaBroker: LiveBroker } = require(brokerPath);
+
+  const { brokerSide, request } = createPipePair();
+  // Prewarm BEFORE the stream server starts (live proxy port is 0).
+  const broker = new LiveBroker(brokerSide, () => {});
+  t.after(async () => {
+    broker.close();
+    rclone.stopStreamServer();
+    rclone.closePlaybackProxy();
+    for (const child of children) child.kill();
+    childProcess.spawn = origSpawn;
+    if (prevRclone === undefined) delete process.env.LUMEX_RCLONE_BIN; else process.env.LUMEX_RCLONE_BIN = prevRclone;
+    if (prevDataDir === undefined) delete process.env.LUMEX_DATA_DIR; else process.env.LUMEX_DATA_DIR = prevDataDir;
+    delete require.cache[require.resolve(rclonePath)];
+    delete require.cache[require.resolve(brokerPath)];
+    backend.closeAllConnections();
+    await new Promise((resolve) => backend.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  // Handshake succeeds during prewarming while the proxy is inactive, and local paths still validate.
+  assert.equal(rclone.getLiveStreamPort(), 0);
+  assert.equal((await request(0, 0, 0)).result, 0);
+  await broker.ready;
+  broker.validate("C:\\Videos\\LocalMovie.mkv");
+  assert.throws(() => broker.select("http://127.0.0.1:41234/stream/fake/Movie.mkv"), /Lumex stream/);
+
+  // Start the real playback proxy and register both a copied link and a player session.
+  const copiedLink = await rclone.ensureStreamServer("Movie.mkv", 10);
+  assert.equal(copiedLink.ok, true, copiedLink.error);
+  const livePort = rclone.getLiveStreamPort();
+  assert.ok(livePort > 0);
+  assert.throws(() => broker.select(copiedLink.url), /Lumex stream/, "copied link is not a player-session stream");
+
+  const streams = rclone.createPlayerStreams();
+  t.after(() => streams.release());
+  assert.equal(streams.register("Movie.mkv"), null, "untyped session URLs cannot be issued");
+  const movieUrl = streams.register("Movie.mkv", "movie");
+  const subUrl = streams.register("Movie.en.srt", "subtitle");
+  assert.ok(movieUrl && subUrl);
+
+  assert.equal(broker.select(movieUrl), "lumex://1");
+  assert.equal(broker.addSubtitle(subUrl), "lumex://2");
+  assert.throws(() => broker.addSubtitle(movieUrl), /Lumex stream/);
+  assert.throws(() => broker.select(movieUrl.replace("Movie.mkv", "Other.mkv")), /Lumex stream/);
+  assert.throws(() => broker.select(subUrl), /Lumex stream/);
+  assert.throws(
+    () => broker.validate(movieUrl.replace(`:${livePort}/`, `:${livePort === 65535 ? 65534 : livePort + 1}/`)),
+    /Lumex stream/,
+  );
+
+  // Real bytes stream through the live Lumex proxy into the broker.
+  assert.equal((await request(1, 0, 0)).result, movie.length);
+  const movieHead = await request(1, 4096, 0);
+  assert.ok(movieHead.data.equals(movie.subarray(0, 4096)));
+  assert.equal((await request(2, 0, 0)).result, subtitle.length);
+  const subBody = await request(2, 4096, 0);
+  assert.ok(subBody.data.equals(subtitle));
+
+  // Releasing player streams immediately revokes authorization in the broker.
+  streams.release();
+  assert.throws(() => broker.select(movieUrl), /Lumex stream/);
+  assert.throws(() => broker.addSubtitle(subUrl), /Lumex stream/);
+
+  // Closing the proxy drops getLiveStreamPort() back to 0.
+  rclone.closePlaybackProxy();
+  assert.equal(rclone.getLiveStreamPort(), 0);
 });

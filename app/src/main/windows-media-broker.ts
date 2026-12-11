@@ -6,17 +6,54 @@ import type { Duplex } from "node:stream";
 import { assertVideoHeader, HEADER_BYTES } from "./media-safety";
 import { isPlaybackTraceEnabled, tracePlayback } from "./playback-trace";
 import { matroskaCuesOffset } from "./matroska";
+import { getLiveStreamPort, isPermittedPlaybackStreamUrl } from "./rclone";
 
 export { matroskaCuesOffset };
+
+export type WindowsStreamKind = "movie" | "subtitle";
+
+export interface WindowsStreamAuthorization {
+  /** Returns the currently listening Lumex loopback proxy port (> 0), or 0 when inactive. */
+  getProxyPort: () => number;
+  /** Returns true only if `url` targets an actively permitted Lumex stream for `kind`. */
+  isPermittedStream: (url: string, kind: WindowsStreamKind) => boolean;
+}
+
+const defaultWindowsStreamAuthorization: WindowsStreamAuthorization = {
+  getProxyPort: getLiveStreamPort,
+  isPermittedStream: isPermittedPlaybackStreamUrl,
+};
+
+interface AuthorizedRemoteTarget {
+  port: number;
+  path: string;
+  filename: string;
+}
 
 const requestBytes = 16;
 const maxRead = 256 * 1024;
 const maxOffset = BigInt(Number.MAX_SAFE_INTEGER);
 
-function openRange(url: string, offset: number, signal: AbortSignal): Promise<IncomingMessage> {
+function openRange(
+  authorize: () => AuthorizedRemoteTarget,
+  offset: number,
+  signal: AbortSignal,
+): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
-    // The URL comes from Lumex's main process. The player supplies only offsets.
-    const req = request(url, {
+    let target: AuthorizedRemoteTarget;
+    try {
+      target = authorize();
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    // The target is re-verified against live Lumex proxy state on every HTTP request.
+    // The sandboxed player supplies only offsets.
+    const req = request({
+      hostname: "127.0.0.1",
+      port: target.port,
+      path: target.path,
+      method: "GET",
       headers: { Range: `bytes=${offset}-`, "Accept-Encoding": "identity" },
       signal,
     }, (res) => {
@@ -61,7 +98,12 @@ class MediaSource {
   /** Startup diagnostics: how mpv's reads map onto HTTP range requests. */
   readonly stats = { reads: 0, requestedBytes: 0, returnedBytes: 0, waitMs: 0, rangeOpens: 0, rangeOpenMs: 0 };
 
-  constructor(private readonly url: string, private readonly remote: boolean, private readonly filename: string) {}
+  constructor(
+    private readonly url: string,
+    private readonly remote: boolean,
+    private readonly filename: string,
+    private readonly authorizeRemote?: () => AuthorizedRemoteTarget,
+  ) {}
 
   close(): void {
     this.abort.abort();
@@ -124,8 +166,9 @@ class MediaSource {
   }
 
   private async openStream(offset: number, kind = ""): Promise<RangeStream> {
+    if (!this.authorizeRemote) throw new Error("Windows remote playback requires a Lumex stream");
     const opened = performance.now();
-    const response = await openRange(this.url, offset, this.abort.signal);
+    const response = await openRange(this.authorizeRemote, offset, this.abort.signal);
     const openMs = performance.now() - opened;
     this.stats.rangeOpens += 1;
     this.stats.rangeOpenMs += openMs;
@@ -282,15 +325,15 @@ class SubtitleSource {
   private readonly abort = new AbortController();
   private readonly data: Promise<Buffer>;
 
-  constructor(url: string, deadlineMs: number) {
-    this.data = this.fetch(url, AbortSignal.any([this.abort.signal, AbortSignal.timeout(deadlineMs)]));
+  constructor(authorize: () => AuthorizedRemoteTarget, deadlineMs: number) {
+    this.data = this.fetch(authorize, AbortSignal.any([this.abort.signal, AbortSignal.timeout(deadlineMs)]));
     // A failed fetch reaches mpv as a read error; it must not be an unhandled rejection.
     this.data.catch(() => {});
   }
 
   // mpv holds the shared pipe while it waits for a read, so a stalled download must end on a deadline.
-  private async fetch(url: string, signal: AbortSignal): Promise<Buffer> {
-    const response = await openRange(url, 0, signal);
+  private async fetch(authorize: () => AuthorizedRemoteTarget, signal: AbortSignal): Promise<Buffer> {
+    const response = await openRange(authorize, 0, signal);
     try {
       const status = response.statusCode ?? 0;
       if (status !== 200 && status !== 206) throw new Error(`Subtitle request failed (HTTP ${status})`);
@@ -339,7 +382,11 @@ export class WindowsMediaBroker {
     this.rejectReady = reject;
   });
 
-  constructor(private readonly pipe: Duplex, onDisconnect: () => void) {
+  constructor(
+    private readonly pipe: Duplex,
+    onDisconnect: () => void,
+    private readonly streamAuth: WindowsStreamAuthorization = defaultWindowsStreamAuthorization,
+  ) {
     this.startupTimer = setTimeout(() => this.close(), 10_000);
     this.startupTimer.unref();
     void this.ready.catch(() => {});
@@ -348,27 +395,76 @@ export class WindowsMediaBroker {
     pipe.once("close", () => { this.close(); onDisconnect(); });
   }
 
-  validate(url: string): void {
-    const remote = /^http:\/\//i.test(url);
-    if (remote) {
-      const parsed = new URL(url);
-      if (parsed.hostname !== "127.0.0.1" || !parsed.port || parsed.username || parsed.password ||
-          !/^\/stream\/[A-Za-z0-9_-]+\/.+/.test(parsed.pathname)) {
-        throw new Error("Windows remote playback requires a Lumex stream");
-      }
+  private authorizeRemoteUrl(
+    url: string,
+    kind: WindowsStreamKind,
+    errorMessage: string,
+  ): AuthorizedRemoteTarget {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Error(errorMessage);
     }
-    if (!remote && !/^[a-z]:[\\/]/i.test(url)) throw new Error("Windows playback requires a local file or a Lumex stream");
+    const livePort = this.streamAuth.getProxyPort();
+    if (
+      !Number.isSafeInteger(livePort) ||
+      livePort < 1 ||
+      livePort > 65535 ||
+      parsed.protocol !== "http:" ||
+      parsed.hostname !== "127.0.0.1" ||
+      parsed.port !== String(livePort) ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      throw new Error(errorMessage);
+    }
+    const match = /^\/stream\/([A-Za-z0-9_-]+)\/([^/]+)$/.exec(parsed.pathname);
+    if (!match) throw new Error(errorMessage);
+    if (!this.streamAuth.isPermittedStream(url, kind)) {
+      throw new Error(errorMessage);
+    }
+    let filename: string;
+    try {
+      filename = decodeURIComponent(match[2]);
+    } catch {
+      throw new Error(errorMessage);
+    }
+    if (!filename || filename.includes("/") || filename.includes("\\") || filename.includes("\0")) {
+      throw new Error(errorMessage);
+    }
+    return { port: livePort, path: parsed.pathname, filename };
+  }
+
+  validate(url: string): void {
+    const remote = /^https?:\/\//i.test(url);
+    if (remote) {
+      this.authorizeRemoteUrl(url, "movie", "Windows remote playback requires a Lumex stream");
+      return;
+    }
+    if (!/^[a-z]:[\\/]/i.test(url)) throw new Error("Windows playback requires a local file or a Lumex stream");
   }
 
   select(url: string): string {
-    this.validate(url);
-    const remote = /^http:\/\//i.test(url);
+    const remote = /^https?:\/\//i.test(url);
+    const authorized = remote
+      ? this.authorizeRemoteUrl(url, "movie", "Windows remote playback requires a Lumex stream")
+      : undefined;
+    if (!remote) this.validate(url);
     const id = ++this.nextId;
     if (this.closed || id > 0xffffffff) throw new Error("The Windows media broker is unavailable");
     this.releaseSource();
     this.rejectionReported = false;
-    const filename = remote ? decodeURIComponent(new URL(url).pathname.split("/").pop() ?? "") : path.resolve(url);
-    this.selected = { id, source: new MediaSource(remote ? url : path.resolve(url), remote, filename) };
+    const filename = authorized ? authorized.filename : path.resolve(url);
+    const authorizeRemote = remote
+      ? () => this.authorizeRemoteUrl(url, "movie", "Windows remote playback requires a Lumex stream")
+      : undefined;
+    this.selected = {
+      id,
+      source: new MediaSource(remote ? url : path.resolve(url), remote, filename, authorizeRemote),
+    };
     return `lumex://${id}`;
   }
 
@@ -378,17 +474,14 @@ export class WindowsMediaBroker {
    * same URL again returns the same source.
    */
   addSubtitle(url: string): string {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || !parsed.port || parsed.username || parsed.password ||
-        !/^\/stream\/[A-Za-z0-9_-]+\/.+/.test(parsed.pathname)) {
-      throw new Error("Windows subtitles require a Lumex stream");
-    }
+    this.authorizeRemoteUrl(url, "subtitle", "Windows subtitles require a Lumex stream");
     if (!this.selected) throw new Error("No movie is selected");
     const existing = this.subtitleIds.get(url);
     if (existing !== undefined) return `lumex://${existing}`;
     const id = ++this.nextId;
     if (this.closed || id > 0xffffffff) throw new Error("The Windows media broker is unavailable");
-    this.subtitles.set(id, new SubtitleSource(url, this.subtitleDeadlineMs));
+    const authorize = () => this.authorizeRemoteUrl(url, "subtitle", "Windows subtitles require a Lumex stream");
+    this.subtitles.set(id, new SubtitleSource(authorize, this.subtitleDeadlineMs));
     this.subtitleIds.set(url, id);
     return `lumex://${id}`;
   }

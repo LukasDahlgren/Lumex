@@ -1,6 +1,7 @@
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { verifyWindowsBuildBundle } = require('./verify-windows-pe.cjs');
 module.exports = async function verifyNativePlayer(context) {
   if (context.electronPlatformName === 'win32') {
     if (process.platform !== 'win32') throw new Error('The Windows sandbox must be built on Windows');
@@ -8,16 +9,12 @@ module.exports = async function verifyNativePlayer(context) {
     // Build the sandbox and the native player so the installer always ships both.
     execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
       path.join(app, 'scripts', 'build-windows-sandbox.ps1'), '-PlayerPrototype'], { stdio: 'inherit' });
-    for (const required of [
-      'release-native/LumexPlayerPrototype.exe',
-      'resources-libmpv/libmpv-2.dll',
-      'resources-bin/LumexMediaSandbox.exe',
-      'resources-bin/LumexMpvStream.dll',
-      'resources-bin/ffmpeg.exe',
-      'resources-bin/ffprobe.exe',
-    ]) {
-      if (!fs.existsSync(path.join(app, required))) throw new Error(`Windows native bundle file is missing: ${required}`);
-    }
+    const report = verifyWindowsBuildBundle(app);
+    const gaps = report.libmpv.missingStrictMitigations;
+    console.log(
+      `[windows-pe] Verified packaged Windows binaries (5 Lumex binaries with CFG+CETCOMPAT; libmpv-2.dll baseline OK` +
+      (gaps.length ? `, known third-party gaps: ${gaps.join(', ')})` : ', full CFG+CETCOMPAT)'),
+    );
     return;
   }
   if (context.electronPlatformName !== 'darwin') return;

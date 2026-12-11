@@ -301,6 +301,9 @@ static SIZE_T playerMemoryLimitMiB() {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    // Harden the launcher itself: restrict DLL search paths to System32 and terminate on heap corruption.
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HeapSetInformation(nullptr, HeapEnableTerminationOnCorruption, nullptr, 0);
     if (argc == 2 && std::wstring(argv[1]) == L"--version") {
         puts("Lumex media sandbox 1");
         return 0;
@@ -527,9 +530,11 @@ int wmain(int argc, wchar_t** argv) {
     // Strict non-GUI workers (ffprobe, remux, strict Deep Clean decoder/muxer) use our
     // minimal static CLANG64 FFmpeg build (CFG + CETCOMPAT, without USER32/GDI32/shell32),
     // so enforce ACG, win32k syscall lockdown, strict CFG, and strict CET shadow stacks
-    // (blocking non-CET binaries). The player and raw GPU encoder load third-party DLLs
-    // (libmpv-2.dll and nvEncodeAPI64.dll) that lack GUARD_CF and CETCOMPAT, so they run
-    // with non-strict CFG and CET compatibility mode instead.
+    // (blocking non-CET binaries).
+    //
+    // The pinned libmpv and the GPU encoder's vendor DLL require compatibility
+    // mode for CFG and CET. Evaluate ACG separately with real GPU drivers and WARP
+    // before prohibiting dynamic code in the player.
     if (!player && !rawEncoder) {
         mitigations[0] |= PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON |
             PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON;

@@ -5,7 +5,7 @@ import { Duplex } from "node:stream";
 import { diagnosticLog, scrubDiagnosticText } from "./diagnostic-log";
 import { MpvInheritedIpc } from "./mpv-inherited-ipc";
 import { tracePlayback } from "./playback-trace";
-import { WindowsMediaBroker } from "./windows-media-broker";
+import { WindowsMediaBroker, type WindowsStreamAuthorization } from "./windows-media-broker";
 import { prepareWindowsMediaSandbox, windowsMediaBinaryPath, windowsSandboxLauncherPath } from "./windows-media-sandbox";
 import { playbackMemoryPlan } from "./playback-memory";
 
@@ -25,7 +25,13 @@ export function nativeWindowsPlayer() {
   return { executable, library };
 }
 
-export function launchWindowsPlayer(bin: string, args: string[], nativeLibrary: string, iconDir?: string) {
+export function launchWindowsPlayer(
+  bin: string,
+  args: string[],
+  nativeLibrary: string,
+  iconDir?: string,
+  streamAuth?: WindowsStreamAuthorization,
+) {
   const plugin = windowsMediaBinaryPath("LumexMpvStream.dll");
   if (!fs.existsSync(plugin) || !fs.existsSync(windowsSandboxLauncherPath())) {
     throw new Error("The Windows player sandbox is missing. Build or reinstall Lumex.");
@@ -102,7 +108,7 @@ export function launchWindowsPlayer(bin: string, args: string[], nativeLibrary: 
     throw new Error("Could not open private Windows player channels");
   }
   const ipc = new MpvInheritedIpc(control);
-  const broker = new WindowsMediaBroker(media, () => ipc.close());
+  const broker = new WindowsMediaBroker(media, () => ipc.close(), streamAuth);
   let pid: number | undefined;
   const launcherReady = new Promise<void>((resolve, reject) => {
     let response = "";

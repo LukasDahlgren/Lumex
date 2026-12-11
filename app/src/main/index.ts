@@ -891,6 +891,7 @@ if (!gotSingleInstanceLock) {
     if (!SMOKE_SCREENSHOT_PATH) {
       createMainWindow(startupHtml);
     }
+    let startupSucceeded = false;
     try {
       if (!SMOKE_SCREENSHOT_PATH) {
         // The checks run in parallel off the main thread; caches are read only after they finish.
@@ -992,10 +993,11 @@ if (!gotSingleInstanceLock) {
           },
         });
       }
+      startupSucceeded = true;
     } finally {
       starting = false;
       // index.html shows the same splash until the library has loaded, so no minimum is needed here.
-      if (!SMOKE_SCREENSHOT_PATH && mainWindow && !mainWindow.isDestroyed()) {
+      if (startupSucceeded && !SMOKE_SCREENSHOT_PATH && mainWindow && !mainWindow.isDestroyed()) {
         void mainWindow.loadFile(rendererHtml).catch((err) => {
           if (mainWindow?.isDestroyed() || isAbortedNavigation(err)) return;
           console.error("[startup] Could not load the main window:", err);
@@ -1009,9 +1011,14 @@ if (!gotSingleInstanceLock) {
       }
     }
   }).catch((err) => {
+    const detail = err instanceof Error ? err.message : String(err);
     console.error("[startup] Could not initialize Lumex:", err);
-    dialog.showErrorBox("Lumex startup failed", err instanceof Error ? err.message : String(err));
-    if (!mainWindow || mainWindow.isDestroyed()) app.quit();
+    diagnosticLog("app", `[startup] Lumex startup failed: ${detail}`);
+    isQuitting = true;
+    cleanupBeforeQuit();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+    dialog.showErrorBox("Lumex startup failed", detail);
+    app.quit();
   });
 
   app.on("activate", () => {
