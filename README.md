@@ -50,11 +50,11 @@ npm ci
 npm run dev
 ```
 
-Once Lumex opens, choose **Add → Keep Local** to add a video or folder. FFmpeg’s `ffprobe` is optional for local playback and adds detailed media format detection; FFmpeg is required only for optional container cleaning and Deep Clean; original cloud uploads do not require it.
+On first launch, a short setup assistant asks whether to use local files only or connect encrypted cloud storage. For cloud storage, it finds `rclone`, checks for the `movies-crypt:` remote (with copyable setup commands if it's missing), and tests the connection. You can skip it at any step and reopen it from **Settings → Playback → Setup assistant**. To add files without it, choose **Add → Keep Local** to add a video or folder. FFmpeg’s `ffprobe` is optional for local playback and adds detailed media format detection; FFmpeg is required only for optional container cleaning and Deep Clean; original cloud uploads do not require it.
 
 ## Connect encrypted cloud storage
 
-Configure an encrypted `crypt` remote named `movies-crypt:` wrapping any `rclone`-supported storage backend (such as Hetzner Storage Box/SFTP, Cloudflare R2, Backblaze B2, Dropbox, OneDrive, pCloud, Google Drive, or S3), then choose **Library → Sync Library from Cloud** to load or refresh your library. The Apple Silicon package includes the rclone worker as **Lumex Drive**. The setup guide covers installing the terminal tool and configuring the remote. Lumex streams the original video directly through local decryption without requiring a full local download or cloud transcoding. [Cloud storage setup](docs/setup/rclone-setup.md).
+Configure an encrypted `crypt` remote named `movies-crypt:` wrapping any `rclone`-supported storage backend (such as Hetzner Storage Box/SFTP, Cloudflare R2, Backblaze B2, Dropbox, OneDrive, pCloud, Google Drive, or S3), then choose **Library → Sync Library from Cloud** to load or refresh your library. The setup assistant (first launch, or **Settings → Playback**) checks each of these steps for you. The Apple Silicon package includes the rclone worker as **Lumex Drive**. The setup guide covers installing the terminal tool and configuring the remote. Lumex streams the original video directly through local decryption without requiring a full local download or cloud transcoding. [Cloud storage setup](docs/setup/rclone-setup.md).
 
 ## Adding and uploading videos
 
