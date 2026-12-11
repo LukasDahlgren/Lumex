@@ -49,6 +49,7 @@ const ICONS = {
   star: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.5 6.3-.9Z"/></svg>`,
   plus: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
   external: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`,
+  warning: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`,
   link: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
 };
 
@@ -1548,9 +1549,45 @@ function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null) 
   $("moviePageBack").disabled = false;
   $("railBackBtn").hidden = false;
   renderMoviePage();
-  if (!discover && !transfer) schedulePagePrefetch(movie);
+  if (!discover && !transfer) {
+    schedulePagePrefetch(movie);
+    if (!isLocalMovie(movie)) {
+      // The page prefetch itself usually produces a fresh sample a few seconds later.
+      refreshDriveThroughput();
+      const page = moviePage;
+      // Fast links finish the window in seconds; slow ones are sampled when the 30 s fill times out.
+      for (const delay of [8_000, 35_000]) setTimeout(() => { if (moviePage === page) refreshDriveThroughput(); }, delay);
+    }
+  }
   $("moviePageTitle").focus({ preventScroll: true });
   mainPane.scrollTo(0, 0);
+}
+
+// Passive single-stream Drive speed measured from prefetch fills (null until one has run).
+// Warn when it leaves less than ~30% headroom over the movie's average bitrate.
+const BANDWIDTH_HEADROOM = 1.3;
+let driveThroughput = null;
+function refreshDriveThroughput() {
+  lumex.getDriveThroughput?.().then((estimate) => {
+    const prev = driveThroughput?.bitsPerSecond ?? null;
+    driveThroughput = estimate || null;
+    if ((driveThroughput?.bitsPerSecond ?? null) !== prev && moviePage) renderMoviePage();
+  }).catch(() => {});
+}
+
+function movieAverageBitrate(movie) {
+  const meta = movie.meta?.error ? {} : (movie.meta || {});
+  if (meta.bitrate > 0) return meta.bitrate;
+  const duration = Number(meta.duration);
+  return movie.size > 0 && duration > 0 ? (movie.size * 8) / duration : 0;
+}
+
+function renderBandwidthWarning(movie) {
+  const speed = driveThroughput?.bitsPerSecond;
+  const bitrate = movieAverageBitrate(movie);
+  if (!(speed > 0) || !(bitrate > 0) || speed >= bitrate * BANDWIDTH_HEADROOM) return "";
+  const mbps = (bps) => Math.max(1, Math.round(bps / 1e6));
+  return `<p class="movie-page-meta movie-page-bandwidth-warning" role="note">${ICONS.warning}<span>Streaming from your cloud drive measured about ${mbps(speed)} Mb/s, but this movie averages ${mbps(bitrate)} Mb/s, so it may pause to buffer. This is most likely your internet connection, though the cloud host can also be slow at times.</span></p>`;
 }
 
 function moviePagePlayLabel(movie) {
@@ -1889,6 +1926,7 @@ function renderMoviePage() {
               <div class="movie-page-transfer-rest"></div>
               <div class="movie-page-actions movie-page-transfer-actions"></div>
             </section>` : ""}
+            ${!local && !missing && !transfer && !page.discover && movie.isVideo ? renderBandwidthWarning(movie) : ""}
             ${page.discover ? '<p class="movie-page-meta">Not in your library</p>' : ""}
             ${missing ? '<p class="movie-page-meta">This file is missing.</p>' : ""}
             ${movie.progress?.lastPlayedAt ? `<p class="movie-page-meta movie-page-last-played">Last played ${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</p>` : ""}
@@ -6734,7 +6772,8 @@ async function openMovieOnIndex(item) {
 
 /* Library search → "Not in your library": TMDB results for the same query, minus movies the user owns.
    `var` because renderMovies can run before this part of the script has executed. */
-var discoverState = { query: "", items: [], seq: 0, timer: 0 };
+// showAll reveals the lesser-known hits (few votes, little interest) for the current query only.
+var discoverState = { query: "", items: [], seq: 0, timer: 0, showAll: false };
 const DISCOVER_MIN_CHARS = 2;
 const DISCOVER_DELAY_MS = 300;
 
@@ -6777,11 +6816,17 @@ function syncDiscoverVisibility() {
 
 function renderDiscoverResults() {
   const section = $("discoverResults");
-  const items = discoverState.items.filter((item) => !isOwnedTmdbMovie(item));
-  if (!items.length) {
+  const unowned = discoverState.items.filter((item) => !isOwnedTmdbMovie(item));
+  if (!unowned.length) {
     section.hidden = true;
     return;
   }
+  const hiddenCount = unowned.filter((item) => item.wellKnown === false).length;
+  const items = discoverState.showAll ? unowned : unowned.filter((item) => item.wellKnown !== false);
+  const toggle = hiddenCount
+    ? `<button class="discover-toggle" type="button" data-discover-toggle aria-expanded="${discoverState.showAll}">${
+      discoverState.showAll ? "Show fewer" : `Show ${hiddenCount} lesser-known`}</button>`
+    : "";
   const cards = items.map((item) => {
     const index = discoverState.items.indexOf(item);
     const poster = safeImageUrl(item.posterUrl || "");
@@ -6797,8 +6842,8 @@ function renderDiscoverResults() {
       </button>`;
   }).join("");
   const markup = `
-    <div class="home-section-head"><h2 class="home-row-title" id="discoverResultsTitle">Not in your library</h2></div>
-    <div class="movie-sheet is-grid discover-grid">${cards}</div>`;
+    <div class="home-section-head"><h2 class="home-row-title" id="discoverResultsTitle">Not in your library</h2>${toggle}</div>
+    ${cards ? `<div class="movie-sheet is-grid discover-grid">${cards}</div>` : ""}`;
   if (section.dataset.markup !== markup) {
     section.dataset.markup = markup;
     section.innerHTML = markup;
@@ -6825,6 +6870,7 @@ async function runDiscoverSearch() {
   if (seq !== discoverState.seq || query !== discoverQuery()) return;
   discoverState.query = query;
   discoverState.items = results;
+  discoverState.showAll = false;
   syncDiscoverVisibility();
 }
 
@@ -6835,6 +6881,12 @@ $("searchInput").addEventListener("input", () => {
 });
 
 $("discoverResults").addEventListener("click", (e) => {
+  if (e.target.closest("[data-discover-toggle]")) {
+    discoverState.showAll = !discoverState.showAll;
+    renderDiscoverResults();
+    $("discoverResults").querySelector("[data-discover-toggle]")?.focus();
+    return;
+  }
   const card = e.target.closest(".discover-card[data-discover-index]");
   const item = card && discoverState.items[Number(card.dataset.discoverIndex)];
   if (item) openDiscoverMoviePage(item);

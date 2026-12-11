@@ -166,6 +166,17 @@ export function getActiveJobCount(): number {
   return count;
 }
 
+/** True while any transfer or Deep Clean is moving data, i.e. sharing the network link. */
+export function hasRunningTransfers(): boolean {
+  for (const proc of jobProcs.values()) {
+    if (proc.exitCode === null && !proc.killed) return true;
+  }
+  for (const job of jobs.values()) {
+    if (job.status === "running") return true;
+  }
+  return false;
+}
+
 /**
  * True while a transfer the user is waiting on is running. Background Deep Cleans
  * are excluded: quitting stops them safely, they resume on the next launch, and

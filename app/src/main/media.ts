@@ -781,8 +781,55 @@ async function searchItunesPosters(
   return results.slice(0, limit);
 }
 
-/** Plain TMDB movie search for the library search's "Not in your library" row, in TMDB's relevance order. A trailing year narrows it. */
-export async function searchTmdbMovies(query: string, limit = 12): Promise<TmdbMovieResult[]> {
+/** A TMDB hit with enough votes or current buzz to count as a movie people have heard of. */
+function isWellKnownTmdbMovie(item: Record<string, unknown>): boolean {
+  return tmdbNumber(item.vote_count) >= 50 || tmdbNumber(item.popularity) >= 10;
+}
+
+function toTmdbMovieResult(item: Record<string, unknown>): TmdbMovieResult {
+  const release = typeof item.release_date === "string" ? item.release_date : "";
+  return {
+    id: tmdbNumber(item.id),
+    title: String(item.title ?? item.original_title ?? "").trim(),
+    originalTitle: typeof item.original_title === "string" ? item.original_title.trim() : "",
+    year: /^\d{4}/.test(release) ? release.slice(0, 4) : "",
+    posterUrl: tmdbImagePath(item.poster_path) ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : "",
+    wellKnown: isWellKnownTmdbMovie(item),
+  };
+}
+
+/**
+ * TMDB search only matches whole words and prefixes, so "intertellar" finds nothing. IMDb's suggestion
+ * endpoint tolerates typos and ranks by popularity; its movie hits are mapped back to TMDB records.
+ */
+async function tmdbMoviesFromImdbSuggestions(query: string, year: string, limit: number): Promise<Record<string, unknown>[]> {
+  let data: Record<string, unknown>;
+  try {
+    data = await httpGetJson(`https://v3.sg.media-imdb.com/suggestion/x/${encodeURIComponent(query)}.json`, undefined, 8000);
+  } catch {
+    return [];
+  }
+  const imdbIds = tmdbRecords(data.d)
+    .filter((item) => item.qid === "movie" && /^tt\d{5,10}$/.test(String(item.id ?? "")))
+    .filter((item) => !year || !item.y || Math.abs(Number(item.y) - Number(year)) <= 1)
+    .map((item) => String(item.id))
+    .slice(0, limit);
+  const found = await Promise.all(imdbIds.map(async (imdbId) => {
+    try {
+      return tmdbRecords((await getTmdbJson(`find/${imdbId}`, { external_source: "imdb_id" })).movie_results)[0];
+    } catch {
+      return undefined;
+    }
+  }));
+  return found.filter((item): item is Record<string, unknown> => Boolean(item) && item?.adult !== true);
+}
+
+/**
+ * TMDB movie search for the library search's "Not in your library" row, in TMDB's relevance order.
+ * A trailing year narrows it. When TMDB has no well-known hit (usually a typo), IMDb's typo-tolerant
+ * suggestions go first. Lesser-known hits are flagged so the row can tuck them away.
+ */
+export async function searchTmdbMovies(query: string, limit = 20): Promise<TmdbMovieResult[]> {
   if (!TMDB_API_KEY) return [];
   const match = query.trim().match(/^(.*?)[\s(]+((?:19|20)\d{2})\)?$/);
   const title = (match?.[1] || query).trim();
@@ -791,19 +838,19 @@ export async function searchTmdbMovies(query: string, limit = 12): Promise<TmdbM
     ? tmdbRecords((await getTmdbJson("search/movie", { query: title, year: match[2], include_adult: "false" })).results)
     : [];
   // "Blade Runner 2049": a trailing number can be part of the title, so fall back to the whole query.
+  let year = match && records.length ? match[2] : "";
   if (!records.length) {
     records = tmdbRecords((await getTmdbJson("search/movie", { query: query.trim(), include_adult: "false" })).results);
   }
-  return records.slice(0, limit).map((item) => {
-    const release = typeof item.release_date === "string" ? item.release_date : "";
-    return {
-      id: tmdbNumber(item.id),
-      title: String(item.title ?? item.original_title ?? "").trim(),
-      originalTitle: typeof item.original_title === "string" ? item.original_title.trim() : "",
-      year: /^\d{4}/.test(release) ? release.slice(0, 4) : "",
-      posterUrl: tmdbImagePath(item.poster_path) ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : "",
-    };
-  }).filter((item) => item.id > 0 && item.title);
+  if (!records.some(isWellKnownTmdbMovie)) {
+    // Keep the year filter for "intersteller 2014", unless the number belongs to the title.
+    if (match && !year) year = match[2];
+    let suggested = await tmdbMoviesFromImdbSuggestions(match ? title : query.trim(), year, 8);
+    if (!suggested.length && match) suggested = await tmdbMoviesFromImdbSuggestions(query.trim(), "", 8);
+    const seen = new Set(suggested.map((item) => tmdbNumber(item.id)));
+    records = [...suggested, ...records.filter((item) => !seen.has(tmdbNumber(item.id)))];
+  }
+  return records.slice(0, limit).map(toTmdbMovieResult).filter((item) => item.id > 0 && item.title);
 }
 
 /** The IMDb id (tt…) for a TMDB movie id, or "" when TMDB has none. */

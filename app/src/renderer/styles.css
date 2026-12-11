@@ -3302,6 +3302,8 @@ body.platform-win32 :is(.movie-page-backdrop-nav, .movie-page-options-button) { 
 /* File details: a collapsed one-line summary that expands into a compact spec sheet,
    deliberately denser than the editorial About the movie columns. */
 .movie-page-last-played { margin: 10px 0 0; }
+.movie-page-bandwidth-warning { display: flex; align-items: flex-start; gap: 6px; margin: 10px 0 0; max-width: 52ch; }
+.movie-page-bandwidth-warning svg { flex: none; margin-top: 1px; color: var(--yellow); }
 .movie-page-file-details { padding-top: 16px; padding-bottom: 28px; }
 .movie-page-file-details.is-expanded { padding-bottom: 24px; }
 .movie-page-file-heading { margin: 0; font-size: inherit; scroll-margin-top: 48px; }
@@ -4627,6 +4629,26 @@ body.keyboard-nav .edit-movie-poster:focus-visible .poster-edit-preview { border
 }
 
 .discover-results[hidden] { display: none; }
+
+.discover-toggle {
+  appearance: none;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.discover-toggle:hover,
+body.keyboard-nav .discover-toggle:focus-visible {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
 
 .discover-card {
   appearance: none;

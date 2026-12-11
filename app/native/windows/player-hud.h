@@ -829,11 +829,11 @@ private:
     void computeGeometry() {
         const float dipW = width * 96.0f / dpi;
         const float dipH = height * 96.0f / dpi;
-        // In a window, keep the controls at their compact size until the bottom row's
-        // button groups need to shrink to fit.
-        uiScale = fullscreen
-            ? std::clamp(std::min(dipW / 1600.0f, dipH / 900.0f), 0.8f, 1.2f)
-            : std::min(0.8f, dipW / 600.0f);
+        // Windowed and fullscreen playback share one size: full-size controls that only shrink
+        // when the bottom row's button groups need to fit, and grow on large surfaces.
+        const float fit = std::min(1.0f, dipW / 750.0f);
+        const float grow = std::min(1.2f, std::min(dipW / 1600.0f, dipH / 900.0f));
+        uiScale = std::max(fit, grow);
         const int inset = isp(16);
 
         // The control area (no visible surface): scrubber on top, then volume | track tools.

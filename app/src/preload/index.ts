@@ -107,6 +107,7 @@ const api: LumexBridge = {
   cancelMoviePrefetch: (relPath?: string) =>
     ipcRenderer.invoke("lumex:cancelMoviePrefetch", relPath),
   prefetchContinueWatching: () => ipcRenderer.invoke("lumex:prefetchContinueWatching"),
+  getDriveThroughput: () => ipcRenderer.invoke("lumex:getDriveThroughput"),
   removeFromCache: (relPath: string) => ipcRenderer.invoke("lumex:removeFromCache", relPath),
   archiveMovie: (relPath: string, archived: boolean) =>
     ipcRenderer.invoke("lumex:archiveMovie", relPath, archived),

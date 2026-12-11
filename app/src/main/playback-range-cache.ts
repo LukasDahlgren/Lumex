@@ -7,6 +7,7 @@ import {
   matroskaOffsetForTime,
   patchMatroskaIndex,
 } from "./matroska";
+import { recordDriveThroughputSample } from "./drive-throughput";
 import { tracePlayback } from "./playback-trace";
 import { pipeResumable, validRange } from "./playback-resume";
 
@@ -876,6 +877,15 @@ export class PlaybackRangeCache {
       lastUsedAt: Date.now(),
     };
     this.windows.push(win);
+    let firstByteAt = 0;
+    // A bounded prefetch fill is one unthrottled stream: a free sample of Drive speed. Unbounded
+    // fills feed a live player, whose paced reads would understate it. Partial fills count too,
+    // so a link too slow to finish the window in time is still measured.
+    const sampleThroughput = () => {
+      if (bounded && firstByteAt && win.length > 0) {
+        recordDriveThroughputSample(win.length, performance.now() - firstByteAt);
+      }
+    };
     const finish = (completed: boolean) => {
       if (win.fill !== fill) { resolveDone(); return; }
       clearTimeout(fill.timer);
@@ -895,6 +905,7 @@ export class PlaybackRangeCache {
       fill.timer = setTimeout(() => {
         if (win.fill !== fill) return;
         if (this.activeReaders > 0) { armTimer(); return; }
+        sampleThroughput();
         fill.abort?.abort();
         fill.response?.destroy();
         finish(false);
@@ -920,12 +931,14 @@ export class PlaybackRangeCache {
       const buf = win.data;
       const onData = (chunk: Buffer) => {
         if (win.fill !== fill) return;
+        if (!firstByteAt) firstByteAt = performance.now();
         const copied = chunk.copy(buf, win.length, 0, Math.min(chunk.length, buf.length - win.length));
         win.length += copied;
         if (win.length < buf.length) {
           this.notify();
           return;
         }
+        if (!fill.abort?.signal.aborted) sampleThroughput();
         response.off("data", onData);
         if (!bounded && win.start + win.length < size) {
           response.pause();

@@ -13,10 +13,10 @@ Lumex is an Electron desktop media player/library (Windows and macOS) that strea
 
 - `npm run build` – compile TypeScript and copy the renderer.
 - `npm run typecheck` – type check only.
-- `npm run dev` – build and launch with dev playback (use for Drive smoke tests). On Windows it also rebuilds the native player when `native/windows` changed.
-- `npm start -- --direct-playback` – validate the uncached direct-object route (after `npm run build`).
+- `npm run dev` – build and launch with dev playback (Drive smoke tests; opens a window, so only when the user asks). On Windows it also rebuilds the native player when `native/windows` changed.
+- `npm start -- --direct-playback` – validate the uncached direct-object route (after `npm run build`; opens a window, so only when the user asks).
 - `npm run test:stream` – streaming, range, and cache regression tests. Run it after playback changes.
-- Other suites: `test:local`, `test:sync`, `test:updater`, `test:folders-ui`, `test:player`, `test:window-controls`, `test:safety`.
+- Headless suites: `test:local`, `test:sync`, `test:updater`, `test:player`, `test:safety`. Window-launching (user-run only): `test:folders-ui`, `test:window-controls`, `test:mac-player`.
 - `npm run fixture:video` – generate a small local media fixture for routine player/UI smoke tests.
 
 ## Rules to remember
@@ -24,5 +24,6 @@ Lumex is an Electron desktop media player/library (Windows and macOS) that strea
 - **UI work:** read `design.md` before changing UI, styling, layout, or branding. Only update it for theme-level changes, not per-feature details.
 - **Playback:** use a small local fixture for routine testing. Keep Drive library scans explicit.
 - **Don't disturb the user's machine:** leave installed app instances and active transfers running while verifying source changes.
+- **No window-launching tests:** never run `test:mac-player`, `test:folders-ui`, `test:window-controls`, `npm run dev` or `npm start` unless the user asks in the current task. Use headless suites and name the windowed suite worth running in the handoff.
 - **Cross-platform:** for any desktop change, consider how paths, permissions, native UI, media, subprocesses, and packaging differ on Windows and macOS. If a change can only be verified on one OS, add an entry to `docs/development/platform-verification.md` naming the platform tested and one concrete check for the other.
 - **Commits:** only commit when asked. Never commit secrets or `.env`-style files.

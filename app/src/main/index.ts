@@ -13,9 +13,10 @@ import {
 } from "electron";
 import { getDataDir, getWindowStatePath } from "./config";
 import { isAllowedRendererUrl, registerIpcHandlers } from "./ipc";
+import { setDriveThroughputBusyCheck } from "./drive-throughput";
 import { stopDlnaServer } from "./dlna";
 import { flushDriveActivity } from "./drive-activity";
-import { getMergedJobs, hasActiveJobs, setJobsChangeListener, startCleanRecovery, startDeepCleanQueue, stopAllJobs } from "./jobs";
+import { getMergedJobs, hasActiveJobs, hasRunningTransfers, setJobsChangeListener, startCleanRecovery, startDeepCleanQueue, stopAllJobs } from "./jobs";
 import {
   setPlayerQuitHandler,
   setPlayerWindowHandlers,
@@ -926,6 +927,7 @@ if (!gotSingleInstanceLock) {
           void dialog.showMessageBox(mainWindow, { type: "error", title: "Playback blocked", message, buttons: ["OK"] });
         },
       });
+      setDriveThroughputBusyCheck(hasRunningTransfers);
       registerIpcHandlers(() => mainWindow, requestQuit, (choice) => resolveQuitPrompt?.(choice));
       if (SMOKE_SCREENSHOT_PATH) {
         showMainWindow();

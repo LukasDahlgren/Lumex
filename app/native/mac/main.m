@@ -1021,8 +1021,11 @@ static inline void setGlassEffectInteractive(NSView *view, BOOL interactive) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
     // Centred, width-capped timeline column (matching the Windows HUD) and generous, separate transport targets.
-    // Bound the scale so small windows remain usable without oversized desktop controls.
-    CGFloat scale = MIN(1.25,MAX(0.75,MIN(w/1600,h/900)));
+    // Windowed playback keeps the controls at full size; they only shrink when the window is too
+    // small to fit them, and only grow on large (typically fullscreen) surfaces.
+    CGFloat fit = MIN(1,MAX(0.75,MIN(w/640,h/400)));
+    CGFloat grow = MIN(1.25,MIN(w/1600,h/900));
+    CGFloat scale = MAX(fit,grow);
     CGFloat inset = 12*scale;
     self.fade.frame = self.bounds;
     // Extra bounds let the native glass press expansion and shadow overflow safely.

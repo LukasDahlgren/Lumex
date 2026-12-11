@@ -139,6 +139,8 @@ export interface TmdbMovieResult {
   originalTitle: string;
   year: string;
   posterUrl: string;
+  /** False for obscure titles (few votes, little current interest); the row hides them behind "Show all". */
+  wellKnown: boolean;
 }
 
 export interface LibraryRawItem {
@@ -671,6 +673,8 @@ export interface LumexBridge {
   cancelMoviePrefetch: (relPath?: string) => Promise<void>;
   /** Schedules sequential one-shot RAM pre-warming for top Continue Watching Drive movies. */
   prefetchContinueWatching: () => Promise<void>;
+  /** Passive single-stream Drive speed from recent prefetch fills; null until measured. */
+  getDriveThroughput: () => Promise<{ bitsPerSecond: number; samples: number; measuredAt: number } | null>;
   removeFromCache: (relPath: string) => Promise<CacheRemoveResponse>;
   archiveMovie: (relPath: string, archived: boolean) => Promise<ArchiveResponse>;
   setMovieFavorite: (relPath: string, favorite: boolean) => Promise<FavoriteResponse>;

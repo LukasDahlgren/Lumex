@@ -116,6 +116,7 @@ import {
   requestMoviePrefetch,
   scheduleContinueWatchingPrefetch,
 } from "./playback-prefetch";
+import { getDriveThroughputEstimate } from "./drive-throughput";
 import { deletePlayback, getHistory, getPreferences, getProgress, getSyncStatus, renamePlayback, resetMovieProgress, setMovieWatched, setPreferences, syncNow } from "./cloud-sync";
 import type { Preferences } from "../shared/types";
 import { createFolder, deleteFolder, getFolders, renameFolder, restoreFolder, setFolderMembership } from "./folders";
@@ -867,6 +868,9 @@ export function registerIpcHandlers(
   });
 
   // Schedules one-shot sequential RAM pre-warming for top Continue Watching Drive movies.
+  // Passive single-stream Drive speed from recent prefetch fills; null until one has been measured.
+  handleTrusted("lumex:getDriveThroughput", async () => getDriveThroughputEstimate());
+
   handleTrusted("lumex:prefetchContinueWatching", async (): Promise<void> => {
     scheduleContinueWatchingPrefetch?.();
     const win = getMainWindow();
