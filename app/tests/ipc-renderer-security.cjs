@@ -199,6 +199,10 @@ function createIpcFixture({ getMainWindow } = {}) {
       setFolderMembership: (id, p, inc) => calls.push(["setFolderMembership", id, p, inc]),
     },
     "./rclone": {
+      createPlayerStreams: () => ({
+        register: p => `http://127.0.0.1:41234/stream/opaque-secret-token/${p}`,
+        release: () => calls.push(["releasePlayerStreams"]),
+      }),
       allowPlaybackPrefetch: (p) => calls.push(["allowPlaybackPrefetch", p]),
       deleteRemoteMovie: async (p, permanent) => { calls.push(["deleteRemoteMovie", p, permanent]); return { ok: true }; },
       deleteRemoteFolder: async (dir, files, permanent) => {
@@ -214,7 +218,7 @@ function createIpcFixture({ getMainWindow } = {}) {
         return {
           ok: true,
           streamBase: "http://127.0.0.1:41234",
-          url: `http://127.0.0.1:41234/stream/opaque-secret-token/${p || ""}`,
+          ...(p ? { url: `http://127.0.0.1:41234/stream/independent-token/${p}` } : {}),
         };
       },
       fetchDriveSpace: async () => ({ free: 1000 }),
@@ -316,6 +320,8 @@ test("lumex:playMovie omits the opaque stream token URL from the IPC response wh
   const launched = calls.find(([name]) => name === "launchPlayer");
   assert.ok(launched, "launchPlayer should be invoked");
   assert.equal(launched[1], `http://127.0.0.1:41234/stream/opaque-secret-token/${item.Path}`);
+  assert.ok(!calls.some(([name, p]) => name === "ensureStreamServer" && p), "Play must not issue an independent URL");
+  assert.ok(!calls.some(([name]) => name === "releasePlayerStreams"), "the active movie keeps its URL");
 });
 
 test("IPC path, destination, filename, and non-string/NUL-byte sanitization blocks traversal and unsafe inputs", async () => {

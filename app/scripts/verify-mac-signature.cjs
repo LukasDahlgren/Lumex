@@ -1,6 +1,7 @@
 const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const plist = require("plist");
 
 // Lumex never records audio or video. TCC attributes a sandboxed Lumex Player's
 // requests to Lumex.app, and refuses them without a prompt only while Lumex.app has
@@ -41,6 +42,23 @@ function verifyNoMediaCapture(appPath) {
   }
 }
 
+function verifyPlayerSignature(appPath) {
+  const player = path.join(appPath, "Contents", "Helpers", "Lumex Player.app");
+  const launcher = path.join(player, "Contents", "MacOS", "lumex-sandbox");
+  for (const file of [player, launcher]) {
+    const { flags, entitlements } = codesignDetails(file);
+    if (!flags.includes("runtime")) throw new Error(`${file} must use the hardened runtime`);
+    const libraryException = file === player && flags.includes("adhoc") ? "com.apple.security.cs.disable-library-validation" : null;
+    const grants = entitlements.trim() ? plist.parse(entitlements) : {};
+    for (const key of Object.keys(grants)) {
+      if (key !== libraryException) throw new Error(`${file} has unexpected entitlement ${key}`);
+    }
+    if (libraryException && grants[libraryException] !== true) {
+      throw new Error("The ad-hoc player needs library validation disabled to load bundled libmpv");
+    }
+  }
+}
+
 module.exports = async function verifyMacSignature(context) {
   if (context.electronPlatformName !== "darwin") return;
   const appPath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
@@ -49,5 +67,7 @@ module.exports = async function verifyMacSignature(context) {
     stdio: "inherit",
   });
   verifyNoMediaCapture(appPath);
+  verifyPlayerSignature(appPath);
 };
 module.exports.verifyNoMediaCapture = verifyNoMediaCapture;
+module.exports.verifyPlayerSignature = verifyPlayerSignature;

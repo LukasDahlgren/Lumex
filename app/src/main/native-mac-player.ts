@@ -494,10 +494,10 @@ export class NativePlayerSession extends EventEmitter {
     this.socketPath = socketPath;
     this.initialLoad = { url, title, start, audioLanguage: options?.audioLanguage ?? "en" };
     this.prewarmOnly = Boolean(options?.prewarm);
-    this.sandboxTempDir = createSandboxTempDir("lumex-player-home-");
-
     const isLoopback = isLoopbackHttpUrl(url);
     const loopbackPort = extractLoopbackPort(url);
+    if (isLoopback && !loopbackPort) throw new Error("Invalid playback proxy port");
+    this.sandboxTempDir = createSandboxTempDir("lumex-player-home-");
     const localFilePath = !isLoopback && path.isAbsolute(url) ? canonicalizePath(url) : undefined;
     this.sandboxScope = isLoopback
       ? { kind: "loopback", port: loopbackPort }
@@ -511,7 +511,11 @@ export class NativePlayerSession extends EventEmitter {
     const assetsDir = nativeMacAssets();
     const helperBin = nativeMacPlayerPath();
     const helperContents = path.dirname(path.dirname(helperBin));
-    const snapshotPath = process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT || "";
+    // The smoke test runs in unpackaged Electron. No environment-controlled grants in releases.
+    const requestedSnapshot = process.env.LUMEX_NATIVE_SMOKE_SNAPSHOT;
+    const snapshotPath = requestedSnapshot && path.isAbsolute(requestedSnapshot) &&
+      path.basename(path.resolve(__dirname, "../..")) !== "app.asar" && require("electron").app?.isPackaged === false
+      ? requestedSnapshot : undefined;
     const cacheParent = path.join(os.homedir(), "Library", "Caches", "Lumex");
     const canonCacheDir = verifyOwnedCacheDir(path.join(cacheParent, "player-cache"), cacheParent, "player-cache");
     const verifiedShaderCacheDir = canonCacheDir
@@ -529,7 +533,7 @@ export class NativePlayerSession extends EventEmitter {
       localFilePath,
       allowLoopbackTcp: isLoopback,
       loopbackPort,
-      snapshotPath: snapshotPath || undefined,
+      snapshotPath,
     });
 
     const helperArgs = [

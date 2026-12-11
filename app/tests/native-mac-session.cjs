@@ -72,7 +72,8 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
   const mod = loadModule({
     dirname: '/Applications/Lumex.app/Contents/Resources/app.asar/dist/main',
     filename: '/Applications/Lumex.app/Contents/Resources/app.asar/dist/main/native-mac-player.js',
-    process: { ...process, platform: 'darwin', versions: { electron: '35' }, env: { ...process.env } },
+    process: { ...process, platform: 'darwin', versions: { electron: '35' },
+      env: { ...process.env, LUMEX_NATIVE_SMOKE_SNAPSHOT: '/tmp/forbidden-snapshot/frame.png' } },
     mocks: {
       './sandbox': require(path.join(dist, 'main/sandbox.js')),
       './playback-trace': { tracePlayback() {} },
@@ -128,6 +129,7 @@ test('native helper spawns out-of-process with sandbox, sanitized env, and JSON-
   assert.equal(typeof session.pid, 'number');
   assert.notEqual(session.pid, process.pid, 'helper must run as a separate PID');
   assert.equal(spawned.length, 1);
+  assert.ok(!spawned[0].args.some(a => a === '--snapshot' || a.includes('forbidden-snapshot')));
   if (process.platform === 'darwin') {
     const mac = parseMacSandboxSpawn(spawned[0].command, spawned[0].args);
     assert.match(mac.profile, /\(deny default\)/);

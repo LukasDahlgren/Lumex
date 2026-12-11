@@ -282,17 +282,20 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
     "/dev/urandom",
     "/dev/random",
   ];
-  if (options.localFilePath) {
-    readLiterals.push(canonicalizePath(options.localFilePath));
-  }
+  const movie = options.localFilePath ? canonicalizePath(options.localFilePath) : undefined;
+  if (movie) readLiterals.push(movie);
 
   const rwSubpaths = uniqueCanonicalPaths([
     options.socketDir,
     options.tempDir,
     options.cacheDir,
     options.metalCacheDir,
-    options.snapshotPath ? path.dirname(options.snapshotPath) : undefined,
   ]);
+  const snapshot = options.snapshotPath ? canonicalizePath(options.snapshotPath) : undefined;
+  const writable = [
+    ...rwSubpaths.map(p => `  (subpath ${sbplQuote(p)})`),
+    ...(snapshot ? [`  (literal ${sbplQuote(snapshot)})`] : []),
+  ];
 
   const lines: string[] = [
     "(version 1)",
@@ -305,17 +308,23 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
     // user's folders or other volumes for file names, sizes or dates.
     ...metadataRule(
       [...readSubpaths, ...rwSubpaths, "/private/var/db/timezone"],
-      [...readLiterals, ...PLAYER_METADATA_LITERALS],
+      [...readLiterals, ...PLAYER_METADATA_LITERALS, ...(snapshot ? [snapshot] : [])],
     ),
     "(allow file-read*",
     ...readSubpaths.map((p) => `  ${subpathFilter(p)}`),
     ...readLiterals.map((p) => `  (literal ${sbplQuote(p)})`),
     ")",
     "(allow file-read* file-write*",
-    ...rwSubpaths.map((p) => `  (subpath ${sbplQuote(p)})`),
+    ...writable,
     '  (literal "/dev/null")',
     ")",
   ];
+
+  // The ad-hoc player must load bundled dylibs. Keep movie data and writable
+  // locations out of executable mappings, including caches shared across plays.
+  if (movie || writable.length) {
+    lines.push("(deny file-map-executable", ...writable, ...(movie ? [`  (literal ${sbplQuote(movie)})`] : []), ")");
+  }
 
   if (options.socketDir) {
     const canonSocketDir = canonicalizePath(options.socketDir);
@@ -328,14 +337,11 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
   }
 
   if (options.allowLoopbackTcp) {
-    // Allow outbound TCP strictly to loopback (pinned to the exact proxy port when known).
-    const portSpec = typeof options.loopbackPort === "number" &&
-      Number.isSafeInteger(options.loopbackPort) &&
-      options.loopbackPort >= 1 &&
-      options.loopbackPort <= 65535
-      ? String(options.loopbackPort)
-      : "*";
-    lines.push(`(allow network-outbound (remote tcp "localhost:${portSpec}"))`);
+    const port = options.loopbackPort;
+    if (typeof port !== "number" || !Number.isSafeInteger(port) || port < 1 || port > 65535) {
+      throw new Error("Playback requires a valid loopback proxy port");
+    }
+    lines.push(`(allow network-outbound (remote tcp "localhost:${port}"))`);
   }
 
   // Minimal allowlist of macOS GUI, Metal/MoltenVK, VideoToolbox, CoreAudio, and font Mach services.

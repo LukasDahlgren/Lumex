@@ -156,7 +156,7 @@ import {
   listRemoteStorage,
   listSourceRemoteVideos,
   normalizeSourceRemote,
-  registerSidecarStream,
+  createPlayerStreams,
   renameRemoteMovie,
   statRemoteEntry,
   syncLibraryFromDrive,
@@ -859,6 +859,7 @@ export function registerIpcHandlers(
 
   const playMovie = async (_event: Electron.IpcMainInvokeEvent, relPath: string, resumeDirectly = false): Promise<PlayResponse> => {
     const started = performance.now();
+    let pendingStreams: ReturnType<typeof createPlayerStreams> | undefined;
     let lastStage = started;
     const timing = (stage: string) => {
       const now = performance.now();
@@ -972,16 +973,19 @@ export function registerIpcHandlers(
       cancelAllSpeculativePrefetches?.();
       _event.sender.send("lumex:playback-opening", cleanPath);
       const audioLanguage = getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
-      const serve = await ensureStreamServer(cleanPath, 60);
+      const serve = await ensureStreamServer("", 60);
       timing("stream server preparation");
-      if (!serve.ok || !serve.url) {
+      if (!serve.ok) {
         return {
           ok: false,
           error: serve.error || "Failed to start local stream server",
         };
       }
 
-      const url = serve.url;
+      const streams = createPlayerStreams();
+      pendingStreams = streams;
+      const url = streams.register(cleanPath);
+      if (!url) return { ok: false, error: "Could not register the movie stream" };
       allowPlaybackPrefetch(cleanPath);
       let sourceCheck: Promise<void> | undefined;
       if (usesWindowsPlayerSandbox()) {
@@ -995,11 +999,12 @@ export function registerIpcHandlers(
       }
       // Sidecar subtitles come from the last library scan, so Play makes no extra cloud listing.
       const subtitles = findSidecarSubtitles(cleanPath, libraryFiles).flatMap((sub) => {
-        const subUrl = registerSidecarStream(sub.relPath);
+        const subUrl = streams.register(sub.relPath);
         return subUrl ? [{ url: subUrl, name: sub.name, title: sub.title, ...(sub.lang ? { lang: sub.lang } : {}) }] : [];
       });
       if (subtitles.length) tracePlayback(`sidecar subtitles: ${subtitles.length}`);
-      const launched = await launchPlayer(url, cleanPath, title, undefined, start, await audioLanguage, subtitles, sourceCheck);
+      const launched = await launchPlayer(url, cleanPath, title, undefined, start, await audioLanguage, subtitles, sourceCheck, streams.release);
+      if (launched.ok) pendingStreams = undefined; // The player now owns this movie and its sidecars.
       timing("player launch");
       tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);
       if (!launched.ok) {
@@ -1024,6 +1029,8 @@ export function registerIpcHandlers(
       };
     } catch (err) {
       return { ok: false, error: errorMessage(err) };
+    } finally {
+      pendingStreams?.release();
     }
   };
 

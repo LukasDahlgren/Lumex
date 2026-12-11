@@ -108,10 +108,12 @@ const recentPlaybackPaths = new Map<string, number>();
 interface PlaybackTarget {
   relPath: string;
   encodedName: string;
+  /** Only player-issued URLs expire with their movie, including in-flight reads. */
+  responses?: Set<http.ServerResponse>;
 }
 
 const tokenToTarget = new Map<string, PlaybackTarget>();
-const pathToToken = new Map<string, string>();
+const pathToTokens = new Map<string, Set<string>>();
 // In-memory startup caches (header, Cues, start/resume windows) bounded by total RAM budget.
 const MAX_RANGE_CACHES = 16;
 const IDLE_MEDIA_WINDOW_EVICT_MS = 30 * 60 * 1000;
@@ -200,7 +202,7 @@ function isConfirmedPlayback(relPath: string): boolean {
   if (until !== undefined && until <= Date.now()) prefetchAllowedUntil.delete(relPath);
   if (until !== undefined && until > Date.now()) return true;
   // Keep cold-seek capture working throughout an active play session (even after >60 s or pause).
-  return activePlayersChecker() && pathToToken.has(relPath);
+  return activePlayersChecker() && pathToTokens.has(relPath);
 }
 
 /** Pins a cached movie (e.g. Continue Watching) so casual browsing evicts other pages first. */
@@ -608,46 +610,60 @@ function normalizePlaybackRelPath(relPath: string): string | null {
   return clean;
 }
 
-function registerPlaybackTarget(relPath: string): string | null {
+function registerPlaybackTarget(relPath: string, session?: Set<string>): string | null {
   if (!streamPort) return null;
   const clean = normalizePlaybackRelPath(relPath);
   if (!clean) return null;
 
-  let token = pathToToken.get(clean);
+  // Copied links, probes and cleaning jobs can outlive a player, even for the same path.
+  const tokens = pathToTokens.get(clean) ?? new Set<string>();
+  let token = session ? undefined : [...tokens].find(key => !tokenToTarget.get(key)?.responses);
   const basename = clean.includes("/") ? clean.slice(clean.lastIndexOf("/") + 1) : clean;
   const encodedName = encodeRemotePath(basename);
-
   if (!token) {
     token = crypto.randomBytes(18).toString("base64url");
-    pathToToken.set(clean, token);
-    tokenToTarget.set(token, { relPath: clean, encodedName });
+    tokens.add(token);
+    pathToTokens.set(clean, tokens);
+    session?.add(token);
+    tokenToTarget.set(token, { relPath: clean, encodedName, responses: session ? new Set() : undefined });
   }
-
   return `http://127.0.0.1:${streamPort}/stream/${token}/${encodedName}`;
 }
 
-/**
- * A loopback URL for a sidecar subtitle of the movie being played. The proxy streams it like a
- * movie (nothing is written to disk); call only after ensureStreamServer succeeded.
- */
-export function registerSidecarStream(relPath: string): string | null {
-  return registerPlaybackTarget(relPath);
+function revokeToken(token: string): void {
+  const target = tokenToTarget.get(token);
+  if (!target) return;
+  tokenToTarget.delete(token);
+  const tokens = pathToTokens.get(target.relPath);
+  tokens?.delete(token);
+  if (!tokens?.size) pathToTokens.delete(target.relPath);
+  target.responses?.forEach(response => response.destroy());
+}
+
+/** Fresh URLs for one play, independent of concurrent launches and the RAM cache. */
+export function createPlayerStreams() {
+  const tokens = new Set<string>();
+  let released = false;
+  return {
+    register: (relPath: string) => released ? null : registerPlaybackTarget(relPath, tokens),
+    release: () => {
+      released = true;
+      tokens.forEach(revokeToken);
+      tokens.clear();
+    },
+  };
 }
 
 function revokePlaybackTarget(relPath: string): void {
   const clean = normalizePlaybackRelPath(relPath);
   if (!clean) return;
-  const token = pathToToken.get(clean);
-  if (token) {
-    pathToToken.delete(clean);
-    tokenToTarget.delete(token);
-  }
+  pathToTokens.get(clean)?.forEach(revokeToken);
   disposeRangeCache(clean);
 }
 
 function clearPlaybackTargets(): void {
   tokenToTarget.clear();
-  pathToToken.clear();
+  pathToTokens.clear();
   disposeRangeCache();
 }
 
@@ -673,7 +689,7 @@ function pausePlaybackOnMediaDenial(denial: MediaDenial, backend: "vfs" | "direc
   const recentUntil = recentPrefetchUntil.get(denial.path);
   const isPrefetching = (activePrefetchCounts.get(denial.path) ?? 0) > 0 ||
     (recentUntil !== undefined && recentUntil > Date.now());
-  if (!context && !pathToToken.has(denial.path) && !isPrefetching) return;
+  if (!context && !pathToTokens.has(denial.path) && !isPrefetching) return;
   playbackBackoff = { until: Date.now() + MEDIA_DENIAL_BACKOFF_MS, reason: denial.reason };
   stopStreamServer();
   recordStreamFailure({
@@ -749,6 +765,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
   lastStreamActivityMs = Date.now();
   recentPlaybackPaths.set(target.relPath, Date.now());
   activeProxyRequests.set(res, failureContext);
+  target.responses?.add(res);
   const traceEnabled = isDriveTraceEnabled();
   const requestId = traceEnabled ? ++streamRequestId : 0;
   const requestStarted = performance.now();
@@ -757,6 +774,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
   const upstreamPath = backendPathFor(target.relPath);
   let forwardedBytes = 0;
   const release = () => {
+    target.responses?.delete(res);
     if (!activeProxyRequests.delete(res)) return;
     lastStreamActivityMs = Date.now();
     if (traceEnabled) {
@@ -1151,7 +1169,7 @@ function stopIdleStreamBackend(): void {
   const proc = streamProc;
   forgetBackend();
   tokenToTarget.clear();
-  pathToToken.clear();
+  pathToTokens.clear();
   recentPlaybackPaths.clear();
   detachRangeCacheStreams();
   dropProxyConnections();

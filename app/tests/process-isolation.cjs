@@ -1285,6 +1285,7 @@ test("Lumex Player runs as a separate PID and fails with EPERM reading rclone.co
     tempDir,
     readOnlyDirs: [nativeMacAssets()],
     allowLoopbackTcp: true,
+    loopbackPort: 1,
   });
   const profile = profileFor(helperBin);
   const env = createSanitizedEnv({ homeDir: tempDir, tmpDir: tempDir });
@@ -1827,6 +1828,67 @@ test("validateHelperMessage treats incoming helper IPC payloads as untrusted dat
   assert.equal(validateHelperMessage('{"jsonrpc":"2.0","method":"status","params":{"constructor":{"prototype":{}}}}'), null);
   assert.equal(validateHelperMessage('{"jsonrpc":"2.0","id":"evil","result":{"ok":true}}'), null);
   assert.equal(validateHelperMessage("x".repeat(300 * 1024)), null);
+});
+
+test("Player profiles reject invalid proxy ports and limit test snapshots to one file", () => {
+  const options = { executable: process.execPath, allowLoopbackTcp: true };
+  for (const loopbackPort of [undefined, null, 0, -1, 65536, 1.5, NaN, "1234"]) {
+    assert.throws(() => buildPlayerSandboxProfile({ ...options, loopbackPort }), /valid loopback proxy port/);
+  }
+  const snapshotPath = path.join(os.tmpdir(), "lumex-snapshot-test", "frame.png");
+  const profile = buildPlayerSandboxProfile({ ...options, allowLoopbackTcp: false, snapshotPath });
+  assert.doesNotMatch(profile, /remote tcp/);
+  assert.match(profile, /\(literal "[^"]*lumex-snapshot-test[^"]*frame\.png"\)/);
+  assert.doesNotMatch(profile, /\(subpath "[^"]*lumex-snapshot-test/);
+});
+
+test("Seatbelt keeps local movies and writable caches readable but non-executable", {
+  skip: process.platform !== "darwin",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-map-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const executable = path.join(dir, "check");
+  const movie = path.join(dir, "fixture.dylib");
+  const cacheDir = path.join(dir, "cache");
+  const cached = path.join(cacheDir, "fixture.dylib");
+  fs.mkdirSync(cacheDir);
+  execFileSync("xcrun", ["clang", "-dynamiclib", "-x", "c", "-", "-o", movie], {
+    input: "int fixture(void) { return 1; }",
+  });
+  fs.copyFileSync(movie, cached);
+  execFileSync("xcrun", ["clang", "-x", "c", "-", "-o", executable], {
+    input: `#include <dlfcn.h>
+      #include <fcntl.h>
+      #include <stdio.h>
+      int main(int argc, char **argv) {
+        if (open(argv[1], O_RDONLY) < 0) return 1;
+        if (dlopen(argv[1], RTLD_NOW | RTLD_LOCAL)) return 0;
+        puts(dlerror());
+        return 2;
+      }`,
+  });
+  const profile = buildPlayerSandboxProfile({ executable, cacheDir, localFilePath: movie, allowLoopbackTcp: false });
+  for (const file of [movie, cached]) {
+    execFileSync(executable, [file]); // Control verifies both copies load outside Seatbelt.
+    const result = spawnSync(SANDBOX_EXEC_BIN, ["-p", profile, executable, file], { encoding: "utf8", timeout: 5000 });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stdout, /sandbox blocked mmap|operation not permitted/i);
+  }
+});
+
+test("Seatbelt allows writing the smoke snapshot but denies writes beside it", {
+  skip: process.platform !== "darwin",
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-frame-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const snapshotPath = path.join(dir, "frame.png");
+  const executable = "/usr/bin/touch";
+  const profile = buildPlayerSandboxProfile({ executable, snapshotPath, allowLoopbackTcp: false });
+  const touch = file => spawnSync(SANDBOX_EXEC_BIN, ["-p", profile, executable, file], { encoding: "utf8", timeout: 5000 });
+  const allowed = touch(snapshotPath);
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.ok(fs.existsSync(snapshotPath));
+  assert.match(touch(path.join(dir, "other.png")).stderr, /Operation not permitted/);
 });
 
 test("Seatbelt pins loopback TCP to the exact proxy port and blocks other localhost ports", {

@@ -53,6 +53,8 @@ portable:
 mac:
   # Seal the complete bundle even without a paid Developer ID certificate.
   identity: "-"
+  # build-mac-player.mjs seals the native bundle without Electron's JIT permissions.
+  signIgnore: '/Contents/Helpers/Lumex Player\.app(/|$)'
   notarize: false
   category: public.app-category.video
   icon: build/icons/icon-mac.png

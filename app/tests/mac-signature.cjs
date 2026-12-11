@@ -28,6 +28,20 @@ test("signature hook accepts a sealed app and rejects modified resources", {
 </dict></plist>`);
   const resource = path.join(contents, "Resources", "fixture.txt");
   fs.writeFileSync(resource, "original resource");
+  const player = path.join(contents, "Helpers", "Lumex Player.app");
+  const launcher = path.join(player, "Contents", "MacOS", "lumex-sandbox");
+  fs.mkdirSync(path.dirname(launcher), { recursive: true });
+  fs.copyFileSync("/usr/bin/true", launcher);
+  fs.copyFileSync("/usr/bin/true", path.join(path.dirname(launcher), "Lumex Player"));
+  fs.writeFileSync(path.join(player, "Contents", "Info.plist"), require("plist").build({
+    CFBundleExecutable: "Lumex Player", CFBundleIdentifier: "com.lumex.signature-test.player", CFBundlePackageType: "APPL",
+  }));
+  const sign = (file, entitlements) => execFileSync("/usr/bin/codesign",
+    ["--force", "--sign", "-", "--options", "runtime", ...(entitlements ? ["--entitlements", entitlements] : []), file],
+    { stdio: "pipe" });
+  const allowed = path.join(__dirname, "../scripts/mac-player-entitlements.plist");
+  sign(launcher);
+  sign(player, allowed);
   // Signed like Lumex.app (hardened runtime), which the hook now requires.
   execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", appPath]);
   const context = {
@@ -37,4 +51,17 @@ test("signature hook accepts a sealed app and rejects modified resources", {
   await verifyMacSignature(context);
   fs.writeFileSync(resource, "modified resource");
   await assert.rejects(verifyMacSignature(context));
+
+  const extra = path.join(root, "extra.plist");
+  for (const key of ["allow-jit", "allow-unsigned-executable-memory"]) {
+    fs.writeFileSync(extra, require("plist").build({
+      "com.apple.security.cs.disable-library-validation": true,
+      [`com.apple.security.cs.${key}`]: true,
+    }));
+    sign(player, extra);
+    assert.throws(() => verifyMacSignature.verifyPlayerSignature(appPath), /unexpected entitlement/);
+  }
+  sign(player, allowed);
+  sign(launcher, allowed);
+  assert.throws(() => verifyMacSignature.verifyPlayerSignature(appPath), /lumex-sandbox has unexpected entitlement/);
 });

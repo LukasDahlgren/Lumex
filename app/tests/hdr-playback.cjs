@@ -172,11 +172,18 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
       allowPlaybackPrefetch: () => {},
       // The server may start during the prompts; a movie URL is only requested after confirmation.
       ensureStreamServer: async (relPath) => {
-        events.push(relPath ? "stream" : "server");
-        return { ok: true, ...(relPath ? { url: "http://fixture/movie" } : {}) };
+        assert.equal(relPath, "");
+        events.push("server");
+        return { ok: true };
       },
-      allowPlaybackPrefetch: () => {},
-      registerSidecarStream: (relPath) => `http://fixture/sub/${relPath}`,
+      createPlayerStreams: () => ({
+        register(relPath) {
+          if (relPath !== item.Path) return `http://fixture/sub/${relPath}`;
+          events.push("stream");
+          return "http://fixture/movie";
+        },
+        release: () => events.push("release"),
+      }),
     },
     "./sidecar-subtitles": require(path.join(distRoot, "main/sidecar-subtitles.js")),
     "./media": {
@@ -217,17 +224,17 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
   assert.equal(onPlayerLoaded, undefined);
   events.length = 0; allowPlayback = true;
   assert.equal((await play({ sender: { send: () => {} } }, item.Path)).ok, true);
-  assert.deepEqual(events, ["prestart", "server", "hdr", "stream", "header", "player"]);
+  assert.deepEqual(events, ["prestart", "server", "hdr", "server", "stream", "header", "player"]);
   events.length = 0; safeMedia = false;
   const blocked = await play({ sender: { send: () => {} } }, item.Path);
   assert.equal(blocked.ok, false);
   assert.match(blocked.error, /File blocked/);
-  assert.deepEqual(events, ["prestart", "server", "hdr", "stream", "header", "discard"], "invalid files never reach the player");
+  assert.deepEqual(events, ["prestart", "server", "hdr", "server", "stream", "header", "release", "discard"], "invalid files lose their URLs and never reach the player");
   assert.equal(onPlayerLoaded, undefined, "Lumex stays open when mpv loads");
   events.length = 0; safeMedia = true;
   progress = { positionSec: 120, durationSec: 1000, watched: true };
   assert.equal((await play({ sender: { send: () => {} } }, item.Path)).ok, true);
-  assert.deepEqual(events, ["prestart", "server", "resume", "hdr", "stream", "header", "player"]);
+  assert.deepEqual(events, ["prestart", "server", "resume", "hdr", "server", "stream", "header", "player"]);
   assert.equal(startPosition, 110, "the prompt shows the saved point; playback rewinds 10 s");
   // Sidecar subtitles come from the library snapshot and stream through the loopback proxy.
   assert.deepEqual(launchedSubtitles, [{ url: "http://fixture/sub/Film.en.srt", name: "Film.en.srt", title: "English", lang: "en" }]);

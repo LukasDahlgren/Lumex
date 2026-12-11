@@ -13,7 +13,7 @@ export function buildMacSandboxLauncher() {
   mkdirSync(path.dirname(launcherPath), { recursive: true });
   execFileSync('xcrun', ['clang', '-O2', '-Wall', '-Wextra', '-Werror', '-fstack-protector-strong', '-D_FORTIFY_SOURCE=2',
     path.join(appRoot, 'native/mac/sandbox-launcher.c'), '-o', launcherPath], { stdio: 'pipe' });
-  execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', launcherPath], { stdio: 'pipe' });
+  execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', launcherPath], { stdio: 'pipe' });
 }
 
 const pinnedLibmpvPrefix = path.join(appRoot, 'resources-libmpv-mac');
@@ -132,7 +132,8 @@ export function buildMacPlayer() {
   }
   // Ship the launcher inside this bundle so it is sealed by the same signature.
   buildMacSandboxLauncher();
-  run('/usr/bin/codesign', ['--force', '--sign', '-', playerApp]);
+  run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime',
+    '--entitlements', path.join(appRoot, 'scripts/mac-player-entitlements.plist'), playerApp]);
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', playerApp]);
   console.log(`[native-player] Built ${process.arch} Lumex Player with ${seen.size} bundled libraries`
     + ` (${pinned ? 'pinned libmpv' : `libmpv from ${prefix}`}).`);

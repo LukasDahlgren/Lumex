@@ -39,7 +39,8 @@ function fixture(t, options = {}) {
   instance.filename = filename;
   instance.paths = Module._nodeModulePaths(path.dirname(filename));
   const mocks = {
-    "./windows-player": windowsPlayer.module,
+    ...(options.native ? { "./native-mac-player": options.native } : {}),
+    "./windows-player": options.native ? { usesWindowsPlayerSandbox: () => false } : windowsPlayer.module,
     "./player-focus": { focusPlayerWindow() {} },
     "./cloud-sync": {
       getProgress: () => options.previous || null,
@@ -172,6 +173,64 @@ test("a reused player gets no URL until the header check passes, and a play from
   assert.ok(load > 0);
   assert.ok(proc.commands.slice(0, load).some((command) => command[1] === "options/start" && command[2] === "none"),
     "a play from the start clears the previous resume position instead of seeking to 0");
+});
+
+test("stream ownership follows the movie through reuse, end-file and shutdown", async t => {
+  const f = fixture(t);
+  const released = [];
+  const open = name => f.player.launchPlayer(`http://127.0.0.1:41234/stream/${name}`, name, name,
+    undefined, 0, "en", [], undefined, () => released.push(name));
+  assert.ok((await open("first")).ok);
+  assert.deepEqual(released, []);
+  assert.ok((await open("second")).ok);
+  assert.equal(f.players.length, 1);
+  assert.deepEqual(released, ["first"]);
+  f.players[0].event({ event: "end-file", reason: "eof" });
+  await until(() => released.length === 2);
+  assert.ok((await open("third")).ok);
+  f.player.stopAllPlayers();
+  assert.deepEqual(released, ["first", "second", "third"]);
+});
+
+test("the macOS helper keeps URLs across a warm-load retry and retires them on reuse and exit", {
+  skip: process.platform === "win32",
+}, async t => {
+  const sessions = [];
+  const released = [];
+  class Session extends require("node:events").EventEmitter {
+    exitCode = null;
+    signalCode = null;
+    constructor() {
+      super();
+      this.pid = 100 + sessions.push(this);
+      queueMicrotask(() => this.emit("spawn"));
+    }
+    unref() {}
+    observe(observer) { observer.ready(); return () => {}; }
+    async setVideoQuality() {}
+    async setSkipPrompt() {}
+    async stop() {}
+    async load() { if (this === sessions[0]) throw new Error("warm load failed"); }
+    kill() { this.exitCode = 0; this.emit("exit", 0, null); }
+  }
+  const { player } = fixture(t, { native: {
+    usesNativeMacPlayer: () => true, nativeMacPlayerPath: () => process.execPath, NativePlayerSession: Session,
+  } });
+  const open = name => player.launchPlayer(`http://127.0.0.1:41234/stream/${name}`, name, name,
+    undefined, 0, "en", [], Promise.resolve(), () => released.push(name));
+  const first = await open("first");
+  assert.ok(first.ok, first.error);
+  assert.equal(sessions.length, 2);
+  assert.deepEqual(released, []);
+  assert.ok((await open("second")).ok);
+  assert.equal(sessions.length, 2);
+  assert.deepEqual(released, ["first"]);
+  player.prewarmNativePlayer(41234);
+  assert.ok((await open("third")).ok);
+  assert.equal(sessions.length, 3);
+  assert.deepEqual(released, ["first", "second"]);
+  sessions[2].kill();
+  assert.deepEqual(released, ["first", "second", "third"]);
 });
 
 test("reports player spawn failure", async (t) => {

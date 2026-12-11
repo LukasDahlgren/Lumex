@@ -687,6 +687,7 @@ function fakeRcloneChild(args, fixture, mode, crashAt = 0) {
       res.writeHead(m ? 206 : 200, { "Content-Type": "video/mp4", "Content-Length": end - start + 1,
         "Last-Modified": "Mon, 07 Dec 2026 00:00:00 GMT", "Accept-Ranges": "bytes",
         ...(m ? { "Content-Range": "bytes " + start + "-" + end + "/" + data.length } : {}) });
+      if (mode === "stall") { res.write(data.subarray(start, start + 1)); return; }
       if (mode === "ok" || (mode === "drop" && dropped)) { res.end(data.subarray(start, end + 1)); return; }
       let pos = start;
       const pump = () => {
@@ -732,6 +733,49 @@ function loadRcloneWithFakeBackend(t, prefix, size, modeFor) {
   });
   return { rclone, payload, spawnMock };
 }
+
+test("releasing one play revokes its movie and subtitles without affecting replay or other clients", async (t) => {
+  const { rclone } = loadRcloneWithFakeBackend(t, "lumex-play-tokens-", 1024, () => ["ok"]);
+  t.after(() => rclone.closePlaybackProxy());
+  const link = await rclone.ensureStreamServer("Movie.mp4");
+  assert.ok(link.ok, link.error);
+  const first = rclone.createPlayerStreams();
+  const movie = first.register("Movie.mp4");
+  const subtitle = first.register("Movie.en.srt");
+  const next = rclone.createPlayerStreams();
+  const replay = next.register("Movie.mp4");
+  const nextSub = next.register("Movie.en.srt");
+  const status = async url => (await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(3000) })).status;
+  assert.equal(await status(movie), 200);
+  assert.equal(await status(subtitle), 200);
+  first.release();
+  first.release();
+  assert.equal(first.register("Late.srt"), null);
+  assert.equal(await status(movie), 404);
+  assert.equal(await status(subtitle), 404);
+  assert.equal(await status(replay), 200);
+  assert.equal(await status(nextSub), 200);
+  assert.equal(await status(link.url), 200);
+  next.release();
+  assert.equal(await status(replay), 404);
+  assert.equal(await status(nextSub), 404);
+  assert.equal(await status(link.url), 200);
+});
+
+test("releasing a movie closes a response that has already started", async t => {
+  const { rclone } = loadRcloneWithFakeBackend(t, "lumex-play-release-", 1024, () => ["stall"]);
+  t.after(() => rclone.closePlaybackProxy());
+  assert.ok((await rclone.ensureStreamServer()).ok);
+  const streams = rclone.createPlayerStreams();
+  const signal = AbortSignal.timeout(3000);
+  const response = await fetch(streams.register("Movie.mp4"), { signal });
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  assert.equal((await reader.read()).value.length, 1);
+  streams.release();
+  await assert.rejects(reader.read());
+  assert.equal(signal.aborted, false, "revocation must close open reads before the deadline");
+});
 
 test("rclone exiting mid-range is restarted behind the same proxy and the response resumes", { timeout: 30_000 }, async (t) => {
   const size = 3 * 1024 * 1024;
@@ -905,7 +949,9 @@ test("proactive prefetch caches start window and sidecar subtitle in RAM with bo
   // 2. Now play: reading bytes=0..(8 MiB - 1), Cues, and sidecar subtitle hit RAM with 0 new upstream reads.
   const stream = await rclone.ensureStreamServer("Movie.mkv");
   assert.equal(stream.ok, true, stream.error);
-  const subUrl = rclone.registerSidecarStream("Movie.en.srt");
+  const session = rclone.createPlayerStreams();
+  t.after(session.release);
+  const subUrl = session.register("Movie.en.srt");
   assert.ok(subUrl);
   rclone.allowPlaybackPrefetch("Movie.mkv");
   opens.length = 0;

@@ -60,6 +60,7 @@ interface Player {
   disposed: boolean;
   dispose: () => void;
   stopObserving?: () => void;
+  releaseStreams?: () => void;
   playback?: ActivePlayback;
   /** Where this playback was asked to start, in seconds. */
   startSec?: number;
@@ -100,7 +101,7 @@ function mpvStartOption(start: number): string {
 
 /** Pre-spawn an idle sandboxed macOS player scoped to the loopback stream port. */
 export function prewarmNativePlayer(port: number): void {
-  if (!usesNativeMacPlayer() || !Number.isInteger(port) || port <= 0) return;
+  if (!usesNativeMacPlayer() || !Number.isInteger(port) || port <= 0 || port > 65535) return;
   if (prewarmedPlayer && isAlive(prewarmedPlayer)) {
     if (prewarmedPlayer.sandboxScope.kind === "loopback" && prewarmedPlayer.sandboxScope.port === port) return;
     discardPlayer(prewarmedPlayer);
@@ -148,7 +149,7 @@ function resolveSandboxScope(url: string): PlayerSandboxScope {
 function canReuseSandboxScope(current: PlayerSandboxScope, next: PlayerSandboxScope): boolean {
   if (current.kind === "unrestricted" && next.kind === "unrestricted") return true;
   if (current.kind === "loopback" && next.kind === "loopback") {
-    return current.port === next.port;
+    return current.port !== undefined && current.port === next.port;
   }
   if (current.kind === "local" && next.kind === "local") {
     return current.canonicalPath === next.canonicalPath;
@@ -361,6 +362,7 @@ function createPlayer(
     dispose: () => {
       if (player.disposed) return;
       player.disposed = true;
+      releasePlayerStreams(player);
       player.abort.abort();
       player.stopObserving?.();
       windows?.ipc.close();
@@ -475,6 +477,11 @@ async function finishPlayback(player: Player): Promise<void> {
   else await sendPlayerCommand(player, ["quit"]);
 }
 
+function releasePlayerStreams(player: Player): void {
+  player.releaseStreams?.();
+  player.releaseStreams = undefined;
+}
+
 function trackPlayback(
   player: Player,
   relPath: string | undefined,
@@ -486,6 +493,7 @@ function trackPlayback(
   networkPlayback: boolean,
   subtitles: readonly PlayerSubtitle[] = [],
 ): Promise<void> {
+  releasePlayerStreams(player);
   player.stopObserving?.();
   player.ended = false;
   player.finishing = false;
@@ -794,7 +802,10 @@ function trackPlayback(
         // Downloads also yield while the startup hold buffers.
         playbackActive = networkPlayback && state.connected && (!state.paused || state.starting === true) && !state.ended;
         updateDownloadHold();
-        if (state.ended) player.windows?.broker.releaseSource();
+        if (state.ended && observing) {
+          releasePlayerStreams(player);
+          player.windows?.broker.releaseSource();
+        }
       },
     };
     const stopBase = player.proc instanceof NativePlayerSession
@@ -950,8 +961,14 @@ export function launchPlayer(...args: Parameters<typeof launchPlayerInternal>): 
  */
 async function launchPlayerInternal(
   url: string, relPath?: string, title?: string, onLoaded?: () => void, startOverride?: number, audioLanguage = "en",
-  subtitles: readonly PlayerSubtitle[] = [], sourceCheck?: Promise<void>,
+  subtitles: readonly PlayerSubtitle[] = [], sourceCheck?: Promise<void>, releaseStreams?: () => void,
 ): Promise<LaunchPlayerResult> {
+  // A failed warm load can retry cold with the same URLs. Transfer ownership only on success.
+  const launched = (player: Player): LaunchPlayerResult => {
+    if (player.disposed || player.ended) releaseStreams?.();
+    else player.releaseStreams = releaseStreams;
+    return { ok: true, pid: playerPid(player) };
+  };
   const native = usesNativeMacPlayer();
   const windows = usesWindowsPlayerSandbox();
   const windowsNative = windows ? nativeWindowsPlayer() : null;
@@ -987,6 +1004,8 @@ async function launchPlayerInternal(
     if (native && prewarmedPlayer && isAlive(prewarmedPlayer) && prewarmedPlayer.bin === mpvBin &&
         canReuseSandboxScope(prewarmedPlayer.sandboxScope, nextScope) &&
         prewarmedPlayer.proc instanceof NativePlayerSession) {
+      // A replacement helper must retire the previous movie just like in-process reuse.
+      for (const previous of activePlayers) discardPlayer(previous);
       const warm = prewarmedPlayer;
       const warmProc = warm.proc as NativePlayerSession;
       prewarmedPlayer = null;
@@ -995,7 +1014,7 @@ async function launchPlayerInternal(
         await trackPlayback(warm, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles);
         await prepareRendering(warm, relPath);
         await warmProc.load(url, title || relPath || "Movie", start, warm.abort.signal, audioLanguage);
-        return { ok: true, pid: warmProc.pid ?? undefined };
+        return launched(warm);
       } catch {
         discardPlayer(warm);
       }
@@ -1024,7 +1043,7 @@ async function launchPlayerInternal(
         focusPlayerWindow(playerPid(prestarted));
         await sendPlayerCommand(prestarted, ["loadfile", source, "replace"]);
         tracePlayback(`loadfile accepted by hidden player after ${Math.round(performance.now() - started)}ms`);
-        return { ok: true, pid: playerPid(prestarted) };
+        return launched(prestarted);
       } catch (error) {
         diagnosticLog("app", `[playback] ${new Date().toISOString()} hidden player could not load: ${error instanceof Error ? error.message : String(error)}`);
         discardPlayer(prestarted);
@@ -1040,7 +1059,7 @@ async function launchPlayerInternal(
           await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles);
           await prepareRendering(current, relPath);
           await current.proc.load(url, title || relPath || "Movie", start, current.abort.signal, audioLanguage);
-          return { ok: true, pid: current.proc.pid };
+          return launched(current);
         }
         current.windows!.broker.releaseSource();
         await sendPlayerCommand(current, ["stop"]);
@@ -1063,7 +1082,7 @@ async function launchPlayerInternal(
         await prepareRendering(current, relPath);
         await sendPlayerCommand(current, ["loadfile", source, "replace"]);
         tracePlayback(`loadfile accepted by reused player after ${Math.round(performance.now() - started)}ms`);
-        return { ok: true, pid: playerPid(current) };
+        return launched(current);
       } catch { discardPlayer(current); }
     } else if (current) { discardPlayer(current); }
     const launch = native ? null : buildPlayerLaunch({ title, start, audioLanguage });
@@ -1097,7 +1116,7 @@ async function launchPlayerInternal(
       void trackPlayback(player, relPath, title, start, started, "cold", notifyLoaded, networkPlayback, subtitles).catch(() => {});
     }
     tracePlayback(`cold mpv launch in ${Math.round(performance.now() - started)}ms`);
-    return { ok: true, pid: playerPid(player) };
+    return launched(player);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     diagnosticLog("app", `[playback] ${new Date().toISOString()} launchPlayer failed: ${message}`);
