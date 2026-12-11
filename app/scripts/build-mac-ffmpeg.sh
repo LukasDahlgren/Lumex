@@ -92,7 +92,7 @@ for archive in "${X264_ARCHIVE}" "${X265_ARCHIVE}" "${DAV1D_ARCHIVE}" "${FFMPEG_
 done
 
 VENV="${WORK_DIR}/venv"
-if [ ! -x "${VENV}/bin/meson" ] || [ "$(cat "${VENV}/.tools" 2>/dev/null)" != "${BUILD_TOOLS}" ]; then
+if ! "${VENV}/bin/meson" --version >/dev/null 2>&1 || [ "$(cat "${VENV}/.tools" 2>/dev/null)" != "${BUILD_TOOLS}" ]; then
   rm -rf "${VENV}"
   python3 -m venv "${VENV}"
   # shellcheck disable=SC2086
@@ -119,6 +119,7 @@ echo "Building x265 ${X265_VERSION} (8-bit with linked 10- and 12-bit)..."
 X265_SRC="${SRC}/x265_${X265_VERSION}/source"
 x265_cmake() { # build-dir extra-args...
   local dir="$1"; shift
+  rm -rf "${dir}" # CMake caches absolute paths; never reuse a stale build dir.
   cmake -S "${X265_SRC}" -B "${dir}" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOS_MIN}" -DCMAKE_OSX_ARCHITECTURES=arm64 \

@@ -127,7 +127,7 @@ for archive in "${FFMPEG_ARCHIVE}" "${DAV1D_ARCHIVE}" "${MPV_ARCHIVE}" "${SUB_AR
 done
 
 VENV="${WORK_DIR}/venv"
-if [ ! -x "${VENV}/bin/meson" ] || [ "$(cat "${VENV}/.tools" 2>/dev/null)" != "${BUILD_TOOLS}" ]; then
+if ! "${VENV}/bin/meson" --version >/dev/null 2>&1 || [ "$(cat "${VENV}/.tools" 2>/dev/null)" != "${BUILD_TOOLS}" ]; then
   rm -rf "${VENV}"
   python3 -m venv "${VENV}"
   # shellcheck disable=SC2086
