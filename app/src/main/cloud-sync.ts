@@ -237,11 +237,11 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
       filename: dataFile(`sync-outbox-${scope}.json`), url, token, changed: engineChanged,
       bootstrap: () => ({ ...getSharedState(), preferences, progress: Object.fromEntries(Object.entries(progress).filter(([key]) => isSharedPath(key))),
         history: history.filter((item) => isSharedPath(item.path)) }),
-      apply: (state) => {
+      apply: (state, features) => {
         const oldPreferences = JSON.stringify(preferences);
         const oldProgress = progress;
         const oldHistory = JSON.stringify(history);
-        if (applySharedState(state)) sharedDataChanged = true;
+        if (applySharedState(state, { overrideMarkers: features.includes("override-markers") })) sharedDataChanged = true;
         if (state.folders) applyFolders(state.folders);
         if (state.preferences) preferences = state.preferences as Preferences;
         if (state.progress) progress = { ...Object.fromEntries(Object.entries(progress).filter(([key]) => !isSharedPath(key))), ...state.progress as Record<string, MovieProgress> };

@@ -63,7 +63,8 @@ export class SyncEngine {
     url: string;
     token: string;
     bootstrap: () => Record<string, unknown>;
-    apply: (state: Record<string, unknown>) => void;
+    /** `features` lists what the server supports, e.g. "override-markers"; older servers send none. */
+    apply: (state: Record<string, unknown>, features: readonly string[]) => void;
     changed?: () => void;
     request?: typeof fetch;
   }) {
@@ -171,7 +172,7 @@ export class SyncEngine {
       if (!response.ok) throw new Error(`Cloud sync returned HTTP ${response.status}${response.status === 400 && batch.some((op) => op.endpoint.startsWith("/api/folders/")) ? "; Railway may need the folder update" : ""}`);
       const result = await response.json() as {
         acknowledged?: string[]; state?: Record<string, unknown>; partial?: boolean; revisions?: Revisions;
-        progressPolling?: boolean;
+        progressPolling?: boolean; features?: unknown;
       };
       if (progressOnly && result.progressPolling !== true) {
         this.progressPolling = false;
@@ -201,8 +202,10 @@ export class SyncEngine {
       // Only changed domains reach the store: a playback update must not replace
       // newly fetched metadata with an older in-memory snapshot.
       this.deferredState = { ...this.deferredState, ...result.state };
+      const features = Array.isArray(result.features)
+        ? result.features.filter((value): value is string => typeof value === "string").slice(0, 32) : [];
       if (this.pending.length === 0 && Object.keys(this.deferredState).length) {
-        this.options.apply(this.deferredState);
+        this.options.apply(this.deferredState, features);
         this.deferredState = {};
         notify = true;
       }

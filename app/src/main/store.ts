@@ -2,6 +2,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { isSharedPath, queueSync } from "./sync-events";
+import { sanitizeSkipMarkers } from "./skip-markers";
 import { loadFolders, removeFolderMovie, removeFolderMovies, renameFolderMovie } from "./folders";
 import {
   DlnaAllowedDevice,
@@ -14,6 +15,7 @@ import {
   MediaMeta,
   MovieOverride,
   PosterCacheEntry,
+  SkipMarkers,
   SpaceInfo,
 } from "../shared/types";
 import {
@@ -570,6 +572,7 @@ export function updateOverride(
   for (const key of ["title", "year", "poster", "archived", "favorite"] as const) {
     if (before[key] !== next?.[key]) patch[key] = next?.[key] ?? (key === "archived" || key === "favorite" ? false : null);
   }
+  if (JSON.stringify(before.markers ?? null) !== JSON.stringify(next?.markers ?? null)) patch.markers = next?.markers ?? null;
   if (Object.keys(patch).length > 1) queueSync("/api/overrides", patch);
 
   if (next && typeof next === "object" && Object.keys(next).length > 0) {
@@ -634,6 +637,8 @@ function sanitizeSharedOverrides(raw: unknown): Record<string, MovieOverride> {
     if (isSafeHttpPosterUrl(item.poster)) clean.poster = item.poster.trim();
     if (typeof item.archived === "boolean") clean.archived = item.archived;
     if (typeof item.favorite === "boolean") clean.favorite = item.favorite;
+    const markers = sanitizeSkipMarkers(item.markers);
+    if (markers) clean.markers = markers;
     if (Object.keys(clean).length > 0) out[key] = clean;
   }
   return out;
@@ -700,8 +705,12 @@ function mergeSharedMetaEntry(localMeta: MediaMeta | undefined, remoteMeta: Medi
     : remoteMeta;
 }
 
-/** Returns whether any library, override, metadata, or poster data changed. */
-export function applySharedState(state: Record<string, unknown>): boolean {
+/**
+ * Returns whether any library, override, metadata, or poster data changed.
+ * `overrideMarkers` is false for a sync server that does not store skip markers yet; this device
+ * then keeps its own markers instead of losing them on every pull.
+ */
+export function applySharedState(state: Record<string, unknown>, { overrideMarkers = true } = {}): boolean {
   const remote = state.library as LibraryCacheFile;
   const hasLibrary = Boolean(remote && Array.isArray(remote.files));
   // Only domains present in this exchange are diffed: a progress-only update must not
@@ -714,8 +723,16 @@ export function applySharedState(state: Record<string, unknown>): boolean {
     ...remote, version: 1, remote: REMOTE,
     files: remote.files.map(normalizeLibraryItem).filter((item): item is LibraryRawItem => Boolean(item && isSharedPath(item.Path))),
   };
-  if (state.overrides) overrides = { ...Object.fromEntries(Object.entries(overrides).filter(([key]) => !isSharedPath(key))),
-    ...sanitizeSharedOverrides(state.overrides) };
+  if (state.overrides) {
+    const remote = sanitizeSharedOverrides(state.overrides);
+    if (!overrideMarkers) {
+      for (const [key, local] of Object.entries(overrides)) {
+        if (!isSharedPath(key) || !local.markers) continue;
+        remote[key] = { ...remote[key], markers: local.markers };
+      }
+    }
+    overrides = { ...Object.fromEntries(Object.entries(overrides).filter(([key]) => !isSharedPath(key))), ...remote };
+  }
   if (state.meta) {
     const libraryKeys = new Set(libraryCache.files.map((item) => `${item.Path}|${item.Size}|${item.ModTime}`));
     const merged: Record<string, MediaMeta> = {};
@@ -739,6 +756,17 @@ export function applySharedState(state: Record<string, unknown>): boolean {
     if (touched[i] && before[i] !== snapshot(after[i], i)) { save(); changed = true; }
   });
   return changed;
+}
+
+/** Saves (or with null clears) the viewer's intro/credits markers for a movie; they sync with its override. */
+export function setMovieMarkers(relPath: string, markers: SkipMarkers | null): MovieOverride | null {
+  const clean = sanitizeSkipMarkers(markers);
+  return updateOverride(relPath, (ov) => {
+    const next = { ...ov };
+    if (clean) next.markers = clean;
+    else delete next.markers;
+    return next;
+  });
 }
 
 export function setMovieArchived(relPath: string, archived: boolean): MovieOverride | null {

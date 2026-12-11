@@ -421,6 +421,24 @@ class SyncTests(unittest.TestCase):
         cleared = self.exchange(self.op("/api/overrides", {"path": "Renamed.mkv", "favorite": False}))["state"]
         self.assertEqual(cleared["overrides"]["Renamed.mkv"], {"title": "Custom", "archived": True})
 
+    def test_override_markers_sync_and_survive_older_clients(self):
+        self.seed()
+        markers = {"introStart": 12.5, "introEnd": 95, "creditsStart": 5400}
+        result = self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "markers": markers}))
+        self.assertIn("override-markers", result["features"])
+        self.assertEqual(result["state"]["overrides"]["Movie.mkv"], {"title": "Original", "markers": markers})
+        # Older clients patch single fields or send whole overrides without markers; both keep them.
+        kept = self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "archived": True}),
+            self.op("/api/overrides", {"path": "Movie.mkv", "override": {"title": "Original", "archived": True}}))["state"]
+        self.assertEqual(kept["overrides"]["Movie.mkv"]["markers"], markers)
+        renamed = self.exchange(self.op("/api/movies/rename", {"oldPath": "Movie.mkv", "newPath": "Renamed.mkv"}))["state"]
+        self.assertEqual(renamed["overrides"]["Renamed.mkv"]["markers"], markers)
+        # Invalid values are dropped; null clears them.
+        cleaned = self.exchange(self.op("/api/overrides", {"path": "Renamed.mkv", "markers": {"introStart": 90, "introEnd": 30, "creditsStart": "x"}}))["state"]
+        self.assertEqual(cleaned["overrides"]["Renamed.mkv"]["markers"], {"introEnd": 30.0})
+        cleared = self.exchange(self.op("/api/overrides", {"path": "Renamed.mkv", "markers": None}))["state"]
+        self.assertNotIn("markers", cleared["overrides"]["Renamed.mkv"])
+
     def test_transaction_rollback_includes_receipts(self):
         self.seed()
         good = self.op("/api/overrides", {"path": "Movie.mkv", "archived": True})
