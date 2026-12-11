@@ -52,6 +52,7 @@
   function isShelfMovie(item) {
     if (!item || typeof item.path !== "string") return false;
     if (item.isVideo === false || item.archived || item.missingOnDisk) return false;
+    if (item.episode && typeof item.episode === "object") return false;
     return (item.kind ?? "movie") === "movie";
   }
 

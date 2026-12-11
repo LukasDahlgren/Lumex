@@ -43,6 +43,7 @@
   function eligible(movie, current) {
     if (!movie || !movie.path || movie.path === current?.path) return false;
     if (movie.isVideo === false || movie.archived || movie.missingOnDrive || movie.missingOnDisk) return false;
+    if (movie.episode && typeof movie.episode === "object") return false;
     return !movie.progress?.watched;
   }
 
@@ -52,16 +53,18 @@
    */
   function rankUpNext(current, movies, { folders = {}, now = Date.now(), limit = 8 } = {}) {
     const currentFolders = new Set(foldersOf(current?.path, folders).map((folder) => folder.id));
-    const currentDirectors = new Set(list(current?.directors));
-    const currentGenres = new Set(list(current?.genres));
+    const currentDirectors = new Set(list(current?.directors?.length ? current.directors : current?.facets?.directors));
+    const currentGenres = new Set(list(current?.genres?.length ? current.genres : current?.facets?.genres));
     const scored = [];
     for (const movie of movies || []) {
       if (!eligible(movie, current)) continue;
       const signals = [];
       const sharedFolder = foldersOf(movie.path, folders).find((folder) => currentFolders.has(folder.id));
       if (sharedFolder) signals.push([WEIGHTS.collection, sharedFolder.name ? `In ${sharedFolder.name}` : "Same collection"]);
-      if (list(movie.directors).some((name) => currentDirectors.has(name))) signals.push([WEIGHTS.director, "Same director"]);
-      const genres = (Array.isArray(movie.genres) ? movie.genres : []).filter((genre) => currentGenres.has(normalize(genre)));
+      const movieDirectors = movie.directors?.length ? movie.directors : movie.facets?.directors;
+      const movieGenres = movie.genres?.length ? movie.genres : movie.facets?.genres;
+      if (list(movieDirectors).some((name) => currentDirectors.has(name))) signals.push([WEIGHTS.director, "Same director"]);
+      const genres = (Array.isArray(movieGenres) ? movieGenres : []).filter((genre) => currentGenres.has(normalize(genre)));
       if (genres.length) signals.push([Math.min(WEIGHTS.genreCap, genres.length * WEIGHTS.genre), genres[0]]);
       if (inProgress(movie.progress)) signals.push([WEIGHTS.resume, "Continue watching"]);
       const added = Date.parse(movie.modTime || "");
