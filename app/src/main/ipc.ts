@@ -129,7 +129,6 @@ import {
   addToWatchlistResolved,
   getDiscoverSuggestions,
   getWatchlistWithStatus,
-  getWatchProviders,
 } from "./discover";
 import {
   clearDiscoverFeedback,
@@ -698,7 +697,7 @@ export function registerIpcHandlers(
       if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
         return { ok: false, error: "Invalid Discover settings" };
       }
-      return { ok: true, settings: updateDiscoverSettings(patch as { enabled?: unknown; watchRegion?: unknown }) };
+      return { ok: true, settings: updateDiscoverSettings(patch as { enabled?: unknown }) };
     } catch (err) {
       return { ok: false, error: errorMessage(err) };
     }
@@ -747,28 +746,18 @@ export function registerIpcHandlers(
     }
   });
 
-  handleTrusted("lumex:getWatchProviders", async (_event, tmdbId: unknown, region?: unknown) => {
-    if (typeof tmdbId !== "number" || !Number.isSafeInteger(tmdbId) || tmdbId <= 0) return null;
-    const regionStr = typeof region === "string" ? region : undefined;
-    try {
-      return await getWatchProviders(tmdbId, regionStr);
-    } catch {
-      return null;
-    }
-  });
-
   handleTrusted("lumex:getWatchlist", () => getWatchlistWithStatus());
   handleTrusted("lumex:addToWatchlist", async (_event, req: unknown) => {
     try {
       if (!req || typeof req !== "object" || Array.isArray(req)) {
-        return { ok: false, items: [], region: "", hasTmdbKey: Boolean(TMDB_API_KEY), error: "Invalid watchlist movie" };
+        return { ok: false, items: [], hasTmdbKey: Boolean(TMDB_API_KEY), error: "Invalid watchlist movie" };
       }
       const r = req as Partial<WatchlistAddRequest>;
       let libraryPath: string | null = null;
       if (r.libraryPath !== undefined && r.libraryPath !== null && r.libraryPath !== "") {
         const clean = sanitizeRelPath(r.libraryPath);
         if (!clean) {
-          return { ok: false, items: [], region: "", hasTmdbKey: Boolean(TMDB_API_KEY), error: "Invalid movie path" };
+          return { ok: false, items: [], hasTmdbKey: Boolean(TMDB_API_KEY), error: "Invalid movie path" };
         }
         libraryPath = clean;
       }

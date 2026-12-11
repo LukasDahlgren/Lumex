@@ -88,7 +88,7 @@ const api: LumexBridge = {
   searchTmdbMovies: (query: string) => ipcRenderer.invoke("lumex:searchTmdbMovies", query),
   getTmdbImdbId: (tmdbId: number) => ipcRenderer.invoke("lumex:getTmdbImdbId", tmdbId),
   getDiscoverSettings: () => ipcRenderer.invoke("lumex:getDiscoverSettings"),
-  updateDiscoverSettings: (patch: { enabled?: boolean; watchRegion?: string }) =>
+  updateDiscoverSettings: (patch: { enabled?: boolean }) =>
     ipcRenderer.invoke("lumex:updateDiscoverSettings", patch),
   getDiscoverSuggestions: (opts?: { refresh?: boolean }) =>
     ipcRenderer.invoke("lumex:getDiscoverSuggestions", opts),
@@ -97,8 +97,6 @@ const api: LumexBridge = {
     ipcRenderer.invoke("lumex:setDiscoverFeedback", req),
   clearDiscoverFeedback: (tmdbId: number) =>
     ipcRenderer.invoke("lumex:clearDiscoverFeedback", tmdbId),
-  getWatchProviders: (tmdbId: number, region?: string) =>
-    ipcRenderer.invoke("lumex:getWatchProviders", tmdbId, region),
   getWatchlist: () => ipcRenderer.invoke("lumex:getWatchlist"),
   addToWatchlist: (req: WatchlistAddRequest) => ipcRenderer.invoke("lumex:addToWatchlist", req),
   removeFromWatchlist: (id: string) => ipcRenderer.invoke("lumex:removeFromWatchlist", id),

@@ -20,14 +20,12 @@ import type {
 const MAX_WATCHLIST_ITEMS = 2000;
 const MAX_NOTE_LEN = 500;
 const MAX_TITLE_LEN = 240;
-const ISO_REGION_RE = /^[A-Z]{2}$/;
 const WATCHLIST_ID_RE = /^(?:tmdb:[1-9]\d{0,9}|lib:[0-9a-f]{16}|local:[0-9a-f]{16})$/;
 
 let watchlistItems: WatchlistItem[] = [];
 let discoverFeedback: DiscoverFeedbackState = { dismissed: {}, seen: {} };
-let discoverSettingsRaw: { enabled: boolean; watchRegion: string } = {
+let discoverSettingsRaw: { enabled: boolean } = {
   enabled: false,
-  watchRegion: "",
 };
 
 function readJson<T>(filename: string, fallback: T): T {
@@ -76,40 +74,6 @@ function cleanRating(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   if (value <= 0 || value > 10) return null;
   return Math.round(value * 10) / 10;
-}
-
-export function detectOsRegion(): string {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const electron = require("electron") as { app?: { getLocaleCountryCode?: () => string; getLocale?: () => string } };
-    const cc = electron?.app?.getLocaleCountryCode?.()?.toUpperCase() || "";
-    if (ISO_REGION_RE.test(cc)) return cc;
-    const electronLocale = electron?.app?.getLocale?.() || "";
-    const fromElectron = extractRegionFromLocale(electronLocale);
-    if (fromElectron) return fromElectron;
-  } catch {
-    // Outside Electron (unit tests / Node CLI)
-  }
-  try {
-    const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale || "";
-    const fromIntl = extractRegionFromLocale(intlLocale);
-    if (fromIntl) return fromIntl;
-  } catch {
-    // Fallback below
-  }
-  return "US";
-}
-
-export function extractRegionFromLocale(locale: string): string {
-  if (!locale || typeof locale !== "string") return "";
-  // Examples: "sv-SE", "en_US.UTF-8", "zh-Hant-TW"
-  const cleaned = locale.split(".")[0].replace(/_/g, "-");
-  const parts = cleaned.split("-").filter(Boolean);
-  for (let i = parts.length - 1; i >= 1; i -= 1) {
-    const candidate = parts[i].toUpperCase();
-    if (ISO_REGION_RE.test(candidate)) return candidate;
-  }
-  return "";
 }
 
 export function isSyncableWatchlistItem(item: WatchlistItem): boolean {
@@ -223,40 +187,27 @@ export function loadWatchlistState(): void {
   }
   discoverFeedback = { dismissed, seen: seenMap };
 
-  const savedSettings = readJson<{ enabled?: unknown; watchRegion?: unknown }>(
+  const savedSettings = readJson<{ enabled?: unknown }>(
     getDiscoverSettingsPath(),
-    { enabled: false, watchRegion: "" },
+    { enabled: false },
   );
-  const rawRegion = typeof savedSettings?.watchRegion === "string" ? savedSettings.watchRegion.trim().toUpperCase() : "";
   discoverSettingsRaw = {
     // Privacy: Discover is strictly opt-in (off by default).
     enabled: savedSettings?.enabled === true,
-    watchRegion: ISO_REGION_RE.test(rawRegion) ? rawRegion : "",
   };
 }
 
 export function getDiscoverSettings(): DiscoverSettings {
-  const effectiveRegion = discoverSettingsRaw.watchRegion || detectOsRegion();
   return {
     enabled: discoverSettingsRaw.enabled,
-    watchRegion: discoverSettingsRaw.watchRegion,
-    effectiveRegion,
   };
 }
 
-export function updateDiscoverSettings(patch: { enabled?: unknown; watchRegion?: unknown }): DiscoverSettings {
+export function updateDiscoverSettings(patch: { enabled?: unknown }): DiscoverSettings {
   const next = { ...discoverSettingsRaw };
   if (patch.enabled !== undefined) {
     if (typeof patch.enabled !== "boolean") throw new Error("Invalid Discover enabled setting");
     next.enabled = patch.enabled;
-  }
-  if (patch.watchRegion !== undefined) {
-    if (typeof patch.watchRegion !== "string") throw new Error("Invalid watch region");
-    const region = patch.watchRegion.trim().toUpperCase();
-    if (region !== "" && !ISO_REGION_RE.test(region)) {
-      throw new Error("Choose a valid 2-letter country code or Auto.");
-    }
-    next.watchRegion = region;
   }
   discoverSettingsRaw = next;
   saveSettings();

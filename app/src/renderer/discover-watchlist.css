@@ -1,4 +1,4 @@
-/* Discover & Watchlist views — reuses design tokens from styles.css per design.md. */
+/* Discover & Watchlist views — reuses design tokens and poster wall from styles.css per design.md. */
 
 .dw-page {
   width: 100%;
@@ -120,141 +120,191 @@
   color: var(--yellow);
 }
 
-/* Discover suggestions grid */
-.discover-suggestions-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: 14px;
+/* Poster wall cards (Watchlist & Discover) */
+.dw-poster-card {
+  outline: none;
 }
 
-.discover-suggestion-card {
-  display: flex;
-  gap: 14px;
-  padding: 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  transition: background-color 0.16s var(--sidebar-ease), border-color 0.16s var(--sidebar-ease);
-}
-
-.discover-suggestion-card:hover {
-  background: var(--surface-hover);
+body.keyboard-nav .dw-poster-card:focus-visible .card-poster {
   border-color: var(--border-strong);
+  transform: translateY(-2px);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
 }
 
-.dw-poster-btn {
-  position: relative;
-  flex: 0 0 88px;
-  width: 88px;
-  height: 132px;
+/* Slightly dimmed for watchlist items not yet in the library, matching .discover-card */
+.dw-poster-card.is-not-in-library .card-poster img {
+  filter: saturate(0.75) brightness(0.84);
+}
+
+.dw-poster-card.is-not-in-library:hover .card-poster img,
+body.keyboard-nav .dw-poster-card.is-not-in-library:focus-visible .card-poster img,
+.dw-poster-card.is-not-in-library:focus-within .card-poster img {
+  filter: none;
+}
+
+.dw-poster-card.is-dragging {
+  opacity: 0.5;
+}
+
+.dw-poster-card.is-drag-over .card-poster {
+  border-color: var(--accent-border);
+}
+
+/* Green library checkmark badge */
+.dw-card-check {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 4;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--green);
+  background: rgba(10, 10, 12, 0.78);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.dw-card-top-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 0.14s var(--sidebar-ease), transform 0.14s var(--sidebar-ease);
+}
+
+.dw-card-top-actions.has-pinned {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.dw-card-top-actions.has-pinned .dw-card-icon-btn:not(.is-pinned) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.dw-poster-card:hover .dw-card-top-actions,
+.dw-poster-card:focus-within .dw-card-top-actions,
+body.keyboard-nav .dw-poster-card:focus-visible .dw-card-top-actions {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.dw-poster-card:hover .dw-card-top-actions .dw-card-icon-btn,
+.dw-poster-card:focus-within .dw-card-top-actions .dw-card-icon-btn,
+body.keyboard-nav .dw-poster-card:focus-visible .dw-card-top-actions .dw-card-icon-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.dw-card-icon-btn {
+  width: 26px;
+  height: 26px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: var(--surface);
-  color: var(--muted);
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(10, 10, 12, 0.78);
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: default;
   outline: none;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background-color 0.14s var(--sidebar-ease), border-color 0.14s var(--sidebar-ease), color 0.14s var(--sidebar-ease), opacity 0.14s var(--sidebar-ease);
+}
+
+.dw-card-icon-btn:hover,
+body.keyboard-nav .dw-card-icon-btn:focus-visible {
+  background: rgba(24, 24, 28, 0.94);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.dw-card-icon-btn.is-active {
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.dw-card-icon-btn.is-danger:hover,
+body.keyboard-nav .dw-card-icon-btn.is-danger:focus-visible {
+  color: var(--red);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.dw-card-bottom-actions {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 5;
   display: flex;
   align-items: center;
   justify-content: center;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 0.14s var(--sidebar-ease), transform 0.14s var(--sidebar-ease);
 }
 
-.dw-poster-btn:hover,
-body.keyboard-nav .dw-poster-btn:focus-visible {
-  border-color: var(--border-strong);
+.dw-poster-card:hover .dw-card-bottom-actions,
+.dw-poster-card:focus-within .dw-card-bottom-actions,
+body.keyboard-nav .dw-poster-card:focus-visible .dw-card-bottom-actions {
+  opacity: 1;
+  transform: translateY(0);
 }
 
-.dw-poster-btn img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.dw-card-body {
-  min-width: 0;
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.dw-card-title-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.dw-title-btn {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 13.5px;
-  font-weight: 600;
-  text-align: left;
-  cursor: default;
-  outline: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-.dw-title-btn:hover,
-body.keyboard-nav .dw-title-btn:focus-visible {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.dw-meta-line {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-
-.dw-rating-pill {
+.dw-card-pill-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  color: var(--text-2);
-  font-variant-numeric: tabular-nums;
-}
-
-.dw-reason {
-  margin: 0;
-  font-size: 12px;
-  color: var(--text-2);
-  line-height: 1.4;
-}
-
-.dw-overview {
-  margin: 0;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(10, 10, 12, 0.84);
+  color: var(--text);
+  font: inherit;
   font-size: 11.5px;
-  color: var(--muted);
-  line-height: 1.45;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  font-weight: 500;
+  cursor: default;
+  outline: none;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transition: background-color 0.14s var(--sidebar-ease), border-color 0.14s var(--sidebar-ease), color 0.14s var(--sidebar-ease);
 }
 
-.dw-card-actions {
-  margin-top: auto;
-  padding-top: 4px;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+.dw-card-pill-btn:hover,
+body.keyboard-nav .dw-card-pill-btn:focus-visible {
+  background: rgba(28, 28, 32, 0.96);
+  border-color: var(--accent-border);
 }
 
+.dw-card-pill-btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.dw-card-pill-btn.is-primary:hover,
+body.keyboard-nav .dw-card-pill-btn.is-primary:focus-visible {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--on-accent);
+}
+
+/* Shared compact action button (search results & feedback dialog) */
 .dw-action-btn {
   display: inline-flex;
   align-items: center;
@@ -299,89 +349,6 @@ body.keyboard-nav .dw-action-btn.is-primary:focus-visible {
   color: var(--on-accent);
 }
 
-.dw-action-btn.is-danger:hover,
-body.keyboard-nav .dw-action-btn.is-danger:focus-visible {
-  color: var(--red);
-  border-color: rgba(248, 113, 113, 0.3);
-}
-
-.dw-seen-choice {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px;
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-}
-
-/* Where to watch providers */
-.dw-providers {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 2px;
-}
-
-.dw-provider-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.dw-provider-group-label {
-  color: var(--muted);
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-
-.dw-provider-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 6px 2px 3px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-2);
-  font-size: 11px;
-  line-height: 1.2;
-}
-
-.dw-provider-chip img {
-  width: 15px;
-  height: 15px;
-  border-radius: 4px;
-  object-fit: cover;
-  display: block;
-}
-
-.dw-attribution {
-  margin-top: 14px;
-  font-size: 11px;
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.dw-attribution a {
-  color: var(--text-2);
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.dw-attribution a:hover,
-body.keyboard-nav .dw-attribution a:focus-visible {
-  color: var(--text);
-  text-decoration: underline;
-}
-
 /* Watchlist toolbar & add search */
 .watchlist-toolbar {
   display: flex;
@@ -389,7 +356,7 @@ body.keyboard-nav .dw-attribution a:focus-visible {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .watchlist-filters {
@@ -535,158 +502,6 @@ body.keyboard-nav .watchlist-sort-select:focus-visible {
   color: var(--muted);
 }
 
-/* Watchlist items list */
-.watchlist-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.watchlist-row {
-  display: flex;
-  align-items: stretch;
-  gap: 14px;
-  padding: 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  transition: background-color 0.15s var(--sidebar-ease), border-color 0.15s var(--sidebar-ease);
-}
-
-.watchlist-row:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
-}
-
-.watchlist-row.is-dragging {
-  opacity: 0.55;
-}
-
-.watchlist-row.is-drag-over {
-  border-color: var(--accent-border);
-}
-
-.watchlist-row-poster {
-  flex: 0 0 64px;
-  width: 64px;
-  height: 96px;
-}
-
-.dw-library-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--green);
-  background: rgba(52, 211, 153, 0.12);
-  border: 1px solid rgba(52, 211, 153, 0.25);
-}
-
-.watchlist-note-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 2px;
-}
-
-.watchlist-note-text {
-  font-size: 12px;
-  color: var(--text-2);
-  font-style: italic;
-}
-
-.watchlist-note-form {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  max-width: 460px;
-}
-
-.watchlist-note-input {
-  flex: 1 1 auto;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  outline: none;
-}
-
-.watchlist-row-controls {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 8px;
-  flex: 0 0 auto;
-}
-
-.watchlist-reorder-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.dw-icon-btn {
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-2);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: default;
-  outline: none;
-}
-
-.dw-icon-btn:hover:not(:disabled),
-body.keyboard-nav .dw-icon-btn:focus-visible:not(:disabled) {
-  background: var(--surface-active);
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-
-.dw-icon-btn:disabled {
-  opacity: 0.35;
-}
-
-.dw-icon-btn.is-danger:hover:not(:disabled),
-body.keyboard-nav .dw-icon-btn.is-danger:focus-visible:not(:disabled) {
-  color: var(--red);
-  border-color: rgba(248, 113, 113, 0.3);
-}
-
-/* Movie detail page Where-to-watch block */
-.movie-page-providers {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: rgba(14, 14, 14, 0.72);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.movie-page-providers-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--text-2);
-}
-
 /* Feedback manager dialog */
 .dw-feedback-list {
   display: flex;
@@ -720,9 +535,11 @@ body.keyboard-nav .dw-icon-btn.is-danger:focus-visible:not(:disabled) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .discover-suggestion-card,
-  .dw-action-btn,
-  .watchlist-row {
+  .dw-card-top-actions,
+  .dw-card-bottom-actions,
+  .dw-card-icon-btn,
+  .dw-card-pill-btn,
+  .dw-action-btn {
     transition: none;
   }
 }

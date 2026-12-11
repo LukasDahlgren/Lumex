@@ -169,25 +169,6 @@ export interface TmdbMovieResult {
   wellKnown: boolean;
 }
 
-export interface WatchProviderItem {
-  providerId: number;
-  name: string;
-  logoUrl: string;
-}
-
-export interface WatchProvidersResult {
-  tmdbId: number;
-  region: string;
-  /** TMDB / JustWatch attribution URL for this region, if available. */
-  link: string;
-  flatrate: WatchProviderItem[];
-  free: WatchProviderItem[];
-  rent: WatchProviderItem[];
-  buy: WatchProviderItem[];
-  attribution: string;
-  fetchedAt: number;
-}
-
 export interface DiscoverSeedReason {
   tmdbId: number;
   title: string;
@@ -212,13 +193,10 @@ export interface DiscoverSuggestion {
   seedReasons: DiscoverSeedReason[];
   explanation: string;
   inWatchlist?: boolean;
-  watchProviders?: WatchProvidersResult | null;
 }
 
 export interface DiscoverSettings {
   enabled: boolean;
-  watchRegion: string;
-  effectiveRegion: string;
 }
 
 export interface DiscoverFeedbackEntry {
@@ -239,7 +217,6 @@ export interface DiscoverFeedbackState {
 export interface DiscoverResponse {
   enabled: boolean;
   hasTmdbKey: boolean;
-  region: string;
   suggestions: DiscoverSuggestion[];
   seedsUsed: number;
   fromCache: boolean;
@@ -267,13 +244,11 @@ export interface WatchlistItem {
 export interface WatchlistEntryView extends WatchlistItem {
   inLibrary: boolean;
   matchedLibraryPath: string | null;
-  watchProviders?: WatchProvidersResult | null;
 }
 
 export interface WatchlistResponse {
   ok: boolean;
   items: WatchlistEntryView[];
-  region: string;
   hasTmdbKey: boolean;
   error?: string;
 }
@@ -906,12 +881,11 @@ export interface LumexBridge {
   searchTmdbMovies: (query: string) => Promise<{ results: TmdbMovieResult[]; error?: string }>;
   getTmdbImdbId: (tmdbId: number) => Promise<string>;
   getDiscoverSettings: () => Promise<DiscoverSettings>;
-  updateDiscoverSettings: (patch: { enabled?: boolean; watchRegion?: string }) => Promise<{ ok: boolean; settings?: DiscoverSettings; error?: string }>;
+  updateDiscoverSettings: (patch: { enabled?: boolean }) => Promise<{ ok: boolean; settings?: DiscoverSettings; error?: string }>;
   getDiscoverSuggestions: (opts?: { refresh?: boolean }) => Promise<DiscoverResponse>;
   getDiscoverFeedback: () => Promise<DiscoverFeedbackState>;
   setDiscoverFeedback: (req: DiscoverFeedbackRequest) => Promise<{ ok: boolean; feedback?: DiscoverFeedbackState; error?: string }>;
   clearDiscoverFeedback: (tmdbId: number) => Promise<{ ok: boolean; feedback?: DiscoverFeedbackState; error?: string }>;
-  getWatchProviders: (tmdbId: number, region?: string) => Promise<WatchProvidersResult | null>;
   getWatchlist: () => Promise<WatchlistResponse>;
   addToWatchlist: (req: WatchlistAddRequest) => Promise<WatchlistResponse & { item?: WatchlistEntryView }>;
   removeFromWatchlist: (id: string) => Promise<WatchlistResponse>;

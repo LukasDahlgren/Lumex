@@ -309,17 +309,6 @@ test("Discover is opt-in by default and makes zero TMDB requests until enabled; 
         ],
       });
     }
-    if (url.pathname === "/3/movie/555/watch/providers") {
-      return Response.json({
-        results: {
-          SE: {
-            link: "https://www.themoviedb.org/movie/555/watch?locale=SE",
-            flatrate: [{ provider_id: 8, provider_name: "Netflix", logo_path: "/netflix.jpg" }],
-            rent: [{ provider_id: 2, provider_name: "Apple TV", logo_path: "/apple.jpg" }],
-          },
-        },
-      });
-    }
     return new Response(null, { status: 404 });
   });
 
@@ -332,8 +321,8 @@ test("Discover is opt-in by default and makes zero TMDB requests until enabled; 
   assert.deepEqual(disabled.suggestions, []);
   assert.deepEqual(requests, [], "must not call TMDB while Discover is disabled");
 
-  // Enable Discover & set region SE
-  watchlistStore.updateDiscoverSettings({ enabled: true, watchRegion: "SE" });
+  // Enable Discover
+  watchlistStore.updateDiscoverSettings({ enabled: true });
   const live = await discover.getDiscoverSuggestions();
   assert.equal(live.enabled, true);
   assert.equal(live.suggestions.length, 1);
@@ -348,13 +337,6 @@ test("Discover is opt-in by default and makes zero TMDB requests until enabled; 
   assert.equal(cached.fromCache, true);
   assert.equal(cached.suggestions.length, 1);
   assert.deepEqual(requests, ["/3/movie/10/recommendations"], "second call must hit on-disk cache");
-
-  // Watch providers fetch & JustWatch attribution
-  const providers = await discover.getWatchProviders(555);
-  assert.equal(providers.region, "SE");
-  assert.equal(providers.flatrate[0].name, "Netflix");
-  assert.equal(providers.rent[0].name, "Apple TV");
-  assert.match(providers.attribution, /JustWatch/i);
 
   // Offline fallback: force stale cache and fail fetch
   const cacheFile = config.getDiscoverCachePath();

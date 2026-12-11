@@ -1988,7 +1988,6 @@ function renderMoviePage() {
               ${!local && !missing && !transfer && !page.discover ? action("share-tv", "Share to TV", ICONS.tv) : ""}
               ${description?.imdbUrl ? `<a class="btn" href="${escapeHtml(description.imdbUrl)}" target="_blank" rel="noopener noreferrer">View on IMDb</a>` : ""}
             </div>
-            ${page.discover ? `<div id="moviePageProviders" class="movie-page-providers" hidden></div>` : ""}
             ${transfer ? `<section id="moviePageTransfer" class="movie-page-transfer" aria-label="${escapeHtml(`${transfer.type.label} progress`)}">
               <div class="movie-page-transfer-head"></div>
               <div class="movie-page-transfer-progress"></div>
@@ -2021,9 +2020,6 @@ function renderMoviePage() {
   const restoreFocus = content.contains(focused);
   page.markup = markup;
   content.innerHTML = markup;
-  if (page.discover?.id) {
-    window.LumexDiscoverWatchlist?.mountMoviePageProviders(page.discover.id, $("moviePageProviders"));
-  }
   patchMoviePageTransfer();
   if (optionsOpen) {
     // Reopen the rebuilt menu in place, without replaying its entrance.
@@ -6937,7 +6933,7 @@ async function openMovieOnIndex(item) {
     showToast("The index search URL in Settings isn't a valid http(s) address", "err");
     return;
   }
-  const imdb = template.includes("{imdb}") ? await lumex.getTmdbImdbId(item.id).catch(() => "") : "";
+  const imdb = template.includes("{imdb}") && item.id ? await lumex.getTmdbImdbId(item.id).catch(() => "") : "";
   const values = {
     query: item.title || "",
     title: item.title || "",
@@ -8548,6 +8544,7 @@ window.LumexDiscoverWatchlist?.init({
   showUndoToast,
   hasTmdbKey: () => Boolean(appInfo?.hasTmdbKey),
   openDiscoverMoviePage,
+  openMovieOnIndex,
   openLibraryMovieByPath: (relPath) => {
     const movie = allMovies.find((m) => m.path === relPath);
     if (movie) openMoviePage(movie);

@@ -94,14 +94,13 @@ function createIpcFixture({ getMainWindow } = {}) {
       getDriveActivity: () => { calls.push(["getDriveActivity"]); return { readPerSecond: 0, uploadPerSecond: 0, read24h: 0, upload24h: 0 }; },
     },
     "./discover": {
-      getDiscoverSuggestions: async (opts) => { calls.push(["getDiscoverSuggestions", opts]); return { enabled: false, hasTmdbKey: false, region: "US", suggestions: [], seedsUsed: 0, fromCache: true, offline: false, rateLimited: false, updatedAt: null }; },
-      getWatchProviders: async (tmdbId, region) => { calls.push(["getWatchProviders", tmdbId, region]); return null; },
-      getWatchlistWithStatus: () => ({ ok: true, items: [], region: "US", hasTmdbKey: false }),
-      addToWatchlistResolved: async (req) => { calls.push(["addToWatchlistResolved", req]); return { ok: true, items: [], region: "US", hasTmdbKey: false }; },
+      getDiscoverSuggestions: async (opts) => { calls.push(["getDiscoverSuggestions", opts]); return { enabled: false, hasTmdbKey: false, suggestions: [], seedsUsed: 0, fromCache: true, offline: false, rateLimited: false, updatedAt: null }; },
+      getWatchlistWithStatus: () => ({ ok: true, items: [], hasTmdbKey: false }),
+      addToWatchlistResolved: async (req) => { calls.push(["addToWatchlistResolved", req]); return { ok: true, items: [], hasTmdbKey: false }; },
     },
     "./watchlist-store": {
-      getDiscoverSettings: () => ({ enabled: false, watchRegion: "", effectiveRegion: "US" }),
-      updateDiscoverSettings: (patch) => { calls.push(["updateDiscoverSettings", patch]); return { enabled: Boolean(patch.enabled), watchRegion: patch.watchRegion || "", effectiveRegion: patch.watchRegion || "US" }; },
+      getDiscoverSettings: () => ({ enabled: false }),
+      updateDiscoverSettings: (patch) => { calls.push(["updateDiscoverSettings", patch]); return { enabled: Boolean(patch.enabled) }; },
       getDiscoverFeedback: () => ({ dismissed: {}, seen: {} }),
       setDiscoverFeedback: (req) => { calls.push(["setDiscoverFeedback", req]); return { dismissed: {}, seen: {} }; },
       clearDiscoverFeedback: (id) => { calls.push(["clearDiscoverFeedback", id]); return { dismissed: {}, seen: {} }; },
@@ -1031,7 +1030,7 @@ test("Discover and Watchlist IPC handlers enforce sender trust and input validat
   for (const ch of [
     "lumex:getDiscoverSettings", "lumex:updateDiscoverSettings", "lumex:getDiscoverSuggestions",
     "lumex:getDiscoverFeedback", "lumex:setDiscoverFeedback", "lumex:clearDiscoverFeedback",
-    "lumex:getWatchProviders", "lumex:getWatchlist", "lumex:addToWatchlist",
+    "lumex:getWatchlist", "lumex:addToWatchlist",
     "lumex:removeFromWatchlist", "lumex:updateWatchlistNote", "lumex:reorderWatchlist",
   ]) {
     await assert.rejects(() => handlers.get(ch)(untrusted), /Untrusted IPC sender/, `${ch} must reject untrusted senders`);
@@ -1041,7 +1040,6 @@ test("Discover and Watchlist IPC handlers enforce sender trust and input validat
   assert.equal((await handlers.get("lumex:setDiscoverFeedback")(trusted, { tmdbId: -1, kind: "dismissed" })).ok, false);
   assert.equal((await handlers.get("lumex:setDiscoverFeedback")(trusted, { tmdbId: 10, kind: "invalid" })).ok, false);
   assert.equal((await handlers.get("lumex:clearDiscoverFeedback")(trusted, "10")).ok, false);
-  assert.equal(await handlers.get("lumex:getWatchProviders")(trusted, -5), null);
   assert.equal((await handlers.get("lumex:addToWatchlist")(trusted, { title: "X", libraryPath: "../escape.mkv" })).ok, false);
   assert.equal((await handlers.get("lumex:removeFromWatchlist")(trusted, "")).ok, false);
   assert.equal((await handlers.get("lumex:updateWatchlistNote")(trusted, "tmdb:1", 123)).ok, false);

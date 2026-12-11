@@ -8,61 +8,29 @@
   const VALID_SORTS = new Set(["custom", "added", "title", "rating"]);
   const VALID_FILTERS = new Set(["all", "not-in-library", "in-library"]);
 
-  const REGION_OPTIONS = [
-    ["", "Auto (OS region)"],
-    ["US", "United States (US)"],
-    ["GB", "United Kingdom (GB)"],
-    ["SE", "Sweden (SE)"],
-    ["CA", "Canada (CA)"],
-    ["AU", "Australia (AU)"],
-    ["DE", "Germany (DE)"],
-    ["FR", "France (FR)"],
-    ["NO", "Norway (NO)"],
-    ["DK", "Denmark (DK)"],
-    ["FI", "Finland (FI)"],
-    ["NL", "Netherlands (NL)"],
-    ["ES", "Spain (ES)"],
-    ["IT", "Italy (IT)"],
-    ["JP", "Japan (JP)"],
-    ["KR", "South Korea (KR)"],
-    ["BR", "Brazil (BR)"],
-    ["MX", "Mexico (MX)"],
-    ["IN", "India (IN)"],
-    ["PL", "Poland (PL)"],
-    ["CH", "Switzerland (CH)"],
-    ["AT", "Austria (AT)"],
-    ["BE", "Belgium (BE)"],
-    ["IE", "Ireland (IE)"],
-    ["NZ", "New Zealand (NZ)"],
-    ["SG", "Singapore (SG)"],
-  ];
-
   const SVG = {
     compass: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>',
     bookmark: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
     bookmarkFill: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
-    check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+    check: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
     eye: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
     thumbsUp: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>',
     close: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>',
-    play: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+    play: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
     refresh: '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>',
-    arrowUp: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>',
-    arrowDown: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
     trash: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
-    film: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>',
-    note: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
+    film: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>',
     plus: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
     shield: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+    external: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
   };
 
   let host = null;
   let activeView = null; // "discover" | "watchlist" | null
-  let discoverSettings = { enabled: false, watchRegion: "", effectiveRegion: "US" };
+  let discoverSettings = { enabled: false };
   let discoverData = null;
   let discoverLoading = false;
-  let discoverPendingSeenId = null;
-  let watchlistData = { items: [], region: "US", hasTmdbKey: false };
+  let watchlistData = { items: [], hasTmdbKey: false };
   let watchlistLoaded = false;
   let watchlistSort = loadSavedSort();
   let watchlistFilter = "all";
@@ -71,10 +39,7 @@
   let watchlistSearchResults = [];
   let watchlistSearchSeq = 0;
   let watchlistSearchTimer = 0;
-  let editingNoteId = null;
   let draggingWatchlistId = null;
-  const providerCache = new Map(); // key `${tmdbId}:${region}` -> WatchProvidersResult | null
-  const providerInflight = new Set();
 
   function loadSavedSort() {
     try {
@@ -104,27 +69,8 @@
     }
   }
 
-  function formatAddedDate(iso) {
-    if (!iso) return "";
-    const ms = Date.parse(iso);
-    if (!Number.isFinite(ms)) return "";
-    try {
-      return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date(ms));
-    } catch {
-      return iso.slice(0, 10);
-    }
-  }
-
   function el(id) {
     return document.getElementById(id);
-  }
-
-  function populateRegionSelect() {
-    const select = el("discoverRegionSelect");
-    if (!select || select.options.length > 0) return;
-    select.innerHTML = REGION_OPTIONS.map(([code, label]) =>
-      `<option value="${escapeHtml(code)}">${escapeHtml(label)}</option>`
-    ).join("");
   }
 
   function setActiveContainers(view) {
@@ -141,74 +87,6 @@
     if (discoverResults && isCustom) discoverResults.hidden = true;
   }
 
-  function renderProvidersHtml(providers, compact = false) {
-    if (!providers) return "";
-    const groups = [
-      ["Stream", providers.flatrate || []],
-      ["Free", providers.free || []],
-      ["Rent", providers.rent || []],
-      ["Buy", providers.buy || []],
-    ].filter(([, list]) => list.length > 0);
-    if (!groups.length) return "";
-    const maxPerGroup = compact ? 3 : 6;
-    return `<div class="dw-providers" aria-label="Where to watch (${escapeHtml(providers.region)})">
-      ${groups.slice(0, compact ? 2 : 4).map(([label, list]) => `
-        <span class="dw-provider-group">
-          <span class="dw-provider-group-label">${escapeHtml(label)}</span>
-          ${list.slice(0, maxPerGroup).map((p) => {
-            const logo = safeUrl(p.logoUrl);
-            return `<span class="dw-provider-chip" title="${escapeHtml(`${label}: ${p.name}`)}">${
-              logo ? `<img src="${escapeHtml(logo)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />` : ""
-            }<span>${escapeHtml(p.name)}</span></span>`;
-          }).join("")}
-        </span>`).join("")}
-    </div>`;
-  }
-
-  function scheduleWatchProvidersFetch(tmdbIds, region) {
-    if (!lumex.getWatchProviders || !region) return;
-    const missing = tmdbIds
-      .filter((id) => Number.isSafeInteger(id) && id > 0)
-      .filter((id) => {
-        const key = `${id}:${region}`;
-        return !providerCache.has(key) && !providerInflight.has(key);
-      })
-      .slice(0, 12);
-    if (!missing.length) return;
-    let remaining = missing.length;
-    let anyLoaded = false;
-    for (const tmdbId of missing) {
-      const key = `${tmdbId}:${region}`;
-      providerInflight.add(key);
-      lumex.getWatchProviders(tmdbId, region).then((res) => {
-        providerCache.set(key, res || null);
-        if (res && ((res.flatrate?.length || 0) + (res.free?.length || 0) + (res.rent?.length || 0) + (res.buy?.length || 0) > 0)) {
-          anyLoaded = true;
-        }
-      }).catch(() => {
-        providerCache.set(key, null);
-      }).finally(() => {
-        providerInflight.delete(key);
-        remaining -= 1;
-        if (remaining === 0 && anyLoaded) {
-          if (activeView === "discover") renderDiscoverPage();
-          else if (activeView === "watchlist") renderWatchlistPage();
-        }
-      });
-    }
-  }
-
-  function getCachedProviders(tmdbId, region, fallback = null) {
-    if (!tmdbId || !region) return fallback;
-    const key = `${tmdbId}:${region}`;
-    if (providerCache.has(key)) return providerCache.get(key);
-    if (fallback) {
-      providerCache.set(key, fallback);
-      return fallback;
-    }
-    return null;
-  }
-
   async function refreshWatchlist(silent = false) {
     if (!lumex.getWatchlist) return;
     try {
@@ -216,11 +94,6 @@
       if (res && Array.isArray(res.items)) {
         watchlistData = res;
         watchlistLoaded = true;
-        for (const item of res.items) {
-          if (item.tmdbId && item.watchProviders) {
-            providerCache.set(`${item.tmdbId}:${res.region}`, item.watchProviders);
-          }
-        }
         host?.onWatchlistChanged?.();
         if (activeView === "watchlist") renderWatchlistPage();
         else if (activeView === "discover") renderDiscoverPage();
@@ -237,13 +110,6 @@
     try {
       discoverSettings = await lumex.getDiscoverSettings();
       discoverData = await lumex.getDiscoverSuggestions({ refresh });
-      if (discoverData?.suggestions) {
-        for (const s of discoverData.suggestions) {
-          if (s.watchProviders) {
-            providerCache.set(`${s.tmdbId}:${discoverData.region}`, s.watchProviders);
-          }
-        }
-      }
     } catch (err) {
       host?.showToast?.(err?.message || "Could not load Discover suggestions", "err");
     } finally {
@@ -359,7 +225,6 @@
   async function recordDiscoverFeedback(item, kind, liked = false) {
     const tmdbId = item.tmdbId || item.id;
     if (!tmdbId) return;
-    discoverPendingSeenId = null;
     try {
       const res = await lumex.setDiscoverFeedback({
         tmdbId,
@@ -389,17 +254,45 @@
           if (discoverSettings.enabled) void refreshDiscover(false);
         }
       });
-      // Recompute rankings in background if positive/negative taste changed.
       if (discoverSettings.enabled) void refreshDiscover(false);
     } catch (err) {
       host?.showToast?.(err?.message || "Could not save feedback", "err");
     }
   }
 
+  function openWatchlistItem(item) {
+    if (!item) return;
+    if (item.inLibrary && item.matchedLibraryPath) {
+      host?.openLibraryMovieByPath?.(item.matchedLibraryPath);
+    } else if (item.tmdbId) {
+      host?.openDiscoverMoviePage?.({
+        id: item.tmdbId,
+        title: item.title,
+        originalTitle: item.originalTitle || "",
+        year: item.year || "",
+        posterUrl: item.posterUrl || "",
+        voteAverage: item.rating ?? undefined,
+        wellKnown: true,
+      });
+    }
+  }
+
+  function openDiscoverSuggestion(suggestion) {
+    if (!suggestion) return;
+    host?.openDiscoverMoviePage?.({
+      id: suggestion.tmdbId,
+      title: suggestion.title,
+      originalTitle: suggestion.originalTitle,
+      year: suggestion.year,
+      posterUrl: suggestion.posterUrl,
+      voteAverage: suggestion.voteAverage,
+      wellKnown: true,
+    });
+  }
+
   function renderDiscoverPage() {
     const page = el("discoverPage");
     if (!page) return;
-    const region = discoverData?.region || discoverSettings.effectiveRegion || "US";
     const hasKey = discoverData ? discoverData.hasTmdbKey : Boolean(host?.hasTmdbKey?.());
 
     if (!discoverSettings.enabled) {
@@ -434,7 +327,6 @@
     if (discoverLoading && !suggestions.length) subtitleParts.push("Finding recommendations…");
     else if (discoverData?.seedsUsed) subtitleParts.push(`Based on ${discoverData.seedsUsed} movie${discoverData.seedsUsed === 1 ? "" : "s"} in your taste profile`);
     else subtitleParts.push("Suggestions for movies not in your library");
-    subtitleParts.push(`Region: ${region}`);
     if (discoverData?.offline) subtitleParts.push("Offline · showing cached data");
     else if (discoverData?.rateLimited) subtitleParts.push("TMDB rate limit reached · showing cached data");
 
@@ -458,59 +350,29 @@
           </div>
         </div>`;
     } else {
-      scheduleWatchProvidersFetch(suggestions.slice(0, 12).map((s) => s.tmdbId), region);
-      let anyProviders = false;
       const cardsHtml = suggestions.map((s) => {
         const poster = safeUrl(s.posterUrl);
         const inWatchlist = watchlistIds.has(s.tmdbId);
-        const providers = getCachedProviders(s.tmdbId, region, s.watchProviders);
-        const providersHtml = renderProvidersHtml(providers, true);
-        if (providersHtml) anyProviders = true;
-        const askingSeen = discoverPendingSeenId === s.tmdbId;
-        const metaBits = [
-          s.year,
-          s.voteAverage ? `<span class="dw-rating-pill" title="TMDB average rating (${s.voteCount} votes)">★ ${s.voteAverage.toFixed(1)}</span>` : "",
-          s.genres?.slice(0, 3).join(" · "),
-        ].filter(Boolean).join(" · ");
-
+        const label = s.year ? `${s.title} (${s.year})` : s.title;
+        const tooltip = [label, s.explanation].filter(Boolean).join(" — ");
         return `
-          <article class="discover-suggestion-card" data-tmdb-id="${s.tmdbId}">
-            <button class="dw-poster-btn" type="button" data-dw-action="open-suggestion" data-tmdb-id="${s.tmdbId}" aria-label="${escapeHtml(`Open ${s.title}`)}">
+          <div class="movie-card dw-poster-card" role="button" tabindex="0" data-dw-card="${s.tmdbId}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(label)}">
+            <div class="card-poster">
               ${poster
-                ? `<img src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
-                : SVG.film}
-            </button>
-            <div class="dw-card-body">
-              <div class="dw-card-title-row">
-                <button class="dw-title-btn" type="button" data-dw-action="open-suggestion" data-tmdb-id="${s.tmdbId}">${escapeHtml(s.title)}</button>
+                ? `<img class="poster-img is-loaded" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
+                : `<div class="poster-fallback">${SVG.film}<span class="poster-fallback-title">${escapeHtml(label)}</span></div>`}
+              <div class="dw-card-top-actions${inWatchlist ? " has-pinned" : ""}">
+                <button class="dw-card-icon-btn${inWatchlist ? " is-active is-pinned" : ""}" type="button" data-dw-action="toggle-watchlist" data-tmdb-id="${s.tmdbId}" aria-pressed="${inWatchlist}" aria-label="${escapeHtml(inWatchlist ? `Remove ${s.title} from Watchlist` : `Add ${s.title} to Watchlist`)}" title="${inWatchlist ? "In Watchlist" : "Add to Watchlist"}">${inWatchlist ? SVG.bookmarkFill : SVG.bookmark}</button>
+                <button class="dw-card-icon-btn is-danger" type="button" data-dw-action="dismiss" data-tmdb-id="${s.tmdbId}" aria-label="${escapeHtml(`Not interested in ${s.title}`)}" title="Not interested">${SVG.close}</button>
               </div>
-              <div class="dw-meta-line">${metaBits}</div>
-              ${s.explanation ? `<p class="dw-reason">${escapeHtml(s.explanation)}</p>` : ""}
-              ${s.overview ? `<p class="dw-overview">${escapeHtml(s.overview)}</p>` : ""}
-              ${providersHtml}
-              <div class="dw-card-actions">
-                <button class="dw-action-btn ${inWatchlist ? "is-active" : "is-primary"}" type="button" data-dw-action="toggle-watchlist" data-tmdb-id="${s.tmdbId}" aria-pressed="${inWatchlist}">
-                  ${inWatchlist ? SVG.bookmarkFill : SVG.bookmark}
-                  <span>${inWatchlist ? "In Watchlist" : "Watchlist"}</span>
-                </button>
-                ${askingSeen ? `
-                  <span class="dw-seen-choice" role="group" aria-label="Did you like it?">
-                    <button class="dw-action-btn is-active" type="button" data-dw-action="seen-liked" data-tmdb-id="${s.tmdbId}">${SVG.thumbsUp}<span>Liked it</span></button>
-                    <button class="dw-action-btn" type="button" data-dw-action="seen-neutral" data-tmdb-id="${s.tmdbId}"><span>Just seen</span></button>
-                    <button class="dw-icon-btn" type="button" data-dw-action="seen-cancel" aria-label="Cancel">${SVG.close}</button>
-                  </span>
-                ` : `
-                  <button class="dw-action-btn" type="button" data-dw-action="seen-prompt" data-tmdb-id="${s.tmdbId}">${SVG.eye}<span>Seen it</span></button>
-                `}
-                <button class="dw-action-btn is-danger" type="button" data-dw-action="dismiss" data-tmdb-id="${s.tmdbId}" title="Not interested — hide and use as negative taste signal">${SVG.close}<span>Not interested</span></button>
+              <div class="dw-card-bottom-actions">
+                <button class="dw-card-pill-btn" type="button" data-dw-action="find-index" data-tmdb-id="${s.tmdbId}" title="Find on index">${SVG.external}<span>Find on index</span></button>
               </div>
             </div>
-          </article>`;
+          </div>`;
       }).join("");
 
-      bodyHtml = `
-        <div class="discover-suggestions-grid">${cardsHtml}</div>
-        ${anyProviders ? `<div class="dw-attribution"><span>Streaming availability powered by JustWatch</span><span>Region: ${escapeHtml(region)}</span></div>` : ""}`;
+      bodyHtml = `<div class="movie-sheet is-grid">${cardsHtml}</div>`;
     }
 
     page.innerHTML = `
@@ -590,15 +452,9 @@
     if (!page) return;
     const total = (watchlistData.items || []).length;
     const inLibCount = (watchlistData.items || []).filter((i) => i.inLibrary).length;
-    const region = watchlistData.region || discoverSettings.effectiveRegion || "US";
     const items = sortedAndFilteredWatchlist();
     const canReorder = watchlistSort === "custom" && watchlistFilter === "all";
 
-    if (items.length) {
-      scheduleWatchProvidersFetch(items.slice(0, 12).map((i) => i.tmdbId).filter(Boolean), region);
-    }
-
-    let anyProviders = false;
     const listHtml = !total
       ? `
         <div class="dw-panel">
@@ -606,67 +462,38 @@
           <h3>Your watchlist is empty</h3>
           <p>Keep track of movies you want to watch—whether they are already in your library or not yet added. Watchlist works with or without Discover enabled.</p>
           <div class="dw-panel-actions">
-            <button class="btn btn-primary" type="button" data-wl-action="toggle-search">${SVG.plus}<span>Add from TMDB</span></button>
+            <button class="btn btn-primary" type="button" data-wl-action="toggle-search">${SVG.plus}<span>Add movie</span></button>
           </div>
         </div>`
       : !items.length
         ? `<div class="dw-panel"><p>No watchlist movies match this filter.</p></div>`
-        : `<div class="watchlist-list">
-            ${items.map((item, idx) => {
+        : `<div class="movie-sheet is-grid">
+            ${items.map((item) => {
               const poster = safeUrl(item.posterUrl);
-              const providers = item.tmdbId ? getCachedProviders(item.tmdbId, region, item.watchProviders) : null;
-              const providersHtml = renderProvidersHtml(providers, false);
-              if (providersHtml) anyProviders = true;
-              const isEditing = editingNoteId === item.id;
-              const metaParts = [
-                item.year,
-                item.rating ? `<span class="dw-rating-pill">★ ${item.rating.toFixed(1)}</span>` : "",
-                item.addedAt ? `Added ${formatAddedDate(item.addedAt)}` : "",
-              ].filter(Boolean).join(" · ");
+              const label = item.year ? `${item.title} (${item.year})` : item.title;
+              const statusLabel = item.inLibrary ? "In your library" : "Not in your library";
+              const tooltip = [label, statusLabel, item.note].filter(Boolean).join(" — ");
               return `
-                <article class="watchlist-row" data-wl-id="${escapeHtml(item.id)}"${canReorder ? ' draggable="true"' : ""}>
-                  <button class="dw-poster-btn watchlist-row-poster" type="button" data-wl-action="open" data-wl-id="${escapeHtml(item.id)}" aria-label="${escapeHtml(`Open ${item.title}`)}">
+                <div class="movie-card dw-poster-card${item.inLibrary ? "" : " is-not-in-library"}" role="button" tabindex="0" data-wl-id="${escapeHtml(item.id)}"${canReorder ? ' draggable="true"' : ""} title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(`${label}, ${statusLabel}`)}">
+                  <div class="card-poster">
                     ${poster
-                      ? `<img src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
-                      : SVG.film}
-                  </button>
-                  <div class="dw-card-body">
-                    <div class="dw-card-title-row">
-                      <button class="dw-title-btn" type="button" data-wl-action="open" data-wl-id="${escapeHtml(item.id)}">${escapeHtml(item.title)}</button>
-                      ${item.inLibrary ? `<span class="dw-library-badge">${SVG.check}<span>In your library</span></span>` : ""}
+                      ? `<img class="poster-img is-loaded" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
+                      : `<div class="poster-fallback">${SVG.film}<span class="poster-fallback-title">${escapeHtml(label)}</span></div>`}
+                    ${item.inLibrary
+                      ? `<span class="dw-card-check" title="In your library" aria-label="In your library">${SVG.check}</span>`
+                      : ""}
+                    <div class="dw-card-top-actions">
+                      <button class="dw-card-icon-btn is-danger" type="button" data-wl-action="remove" data-wl-id="${escapeHtml(item.id)}" aria-label="${escapeHtml(`Remove ${item.title} from watchlist`)}" title="Remove from watchlist">${SVG.trash}</button>
                     </div>
-                    <div class="dw-meta-line">${metaParts}</div>
-                    ${isEditing ? `
-                      <form class="watchlist-note-form" data-wl-note-form="${escapeHtml(item.id)}">
-                        <input class="watchlist-note-input" type="text" maxlength="500" value="${escapeHtml(item.note || "")}" placeholder="Optional note (e.g. Watch with friends)" aria-label="Watchlist note" />
-                        <button class="dw-action-btn is-primary" type="submit">Save</button>
-                        <button class="dw-action-btn" type="button" data-wl-action="cancel-note">Cancel</button>
-                      </form>
-                    ` : `
-                      <div class="watchlist-note-row">
-                        ${item.note ? `<span class="watchlist-note-text">${escapeHtml(item.note)}</span>` : ""}
-                        <button class="dw-action-btn" type="button" data-wl-action="edit-note" data-wl-id="${escapeHtml(item.id)}">${SVG.note}<span>${item.note ? "Edit note" : "Add note"}</span></button>
-                      </div>
-                    `}
-                    ${providersHtml}
-                  </div>
-                  <div class="watchlist-row-controls">
-                    <div class="dw-card-actions" style="margin-top:0; padding-top:0;">
+                    <div class="dw-card-bottom-actions">
                       ${item.inLibrary && item.matchedLibraryPath
-                        ? `<button class="dw-action-btn is-primary" type="button" data-wl-action="play" data-wl-path="${escapeHtml(item.matchedLibraryPath)}">${SVG.play}<span>Play</span></button>`
-                        : ""}
-                      <button class="dw-icon-btn is-danger" type="button" data-wl-action="remove" data-wl-id="${escapeHtml(item.id)}" aria-label="${escapeHtml(`Remove ${item.title} from watchlist`)}" title="Remove from watchlist">${SVG.trash}</button>
+                        ? `<button class="dw-card-pill-btn is-primary" type="button" data-wl-action="play" data-wl-path="${escapeHtml(item.matchedLibraryPath)}">${SVG.play}<span>Play</span></button>`
+                        : `<button class="dw-card-pill-btn" type="button" data-wl-action="find-index" data-wl-id="${escapeHtml(item.id)}">${SVG.external}<span>Find on index</span></button>`}
                     </div>
-                    ${canReorder ? `
-                      <div class="watchlist-reorder-group" role="group" aria-label="Reorder">
-                        <button class="dw-icon-btn" type="button" data-wl-action="move-up" data-wl-id="${escapeHtml(item.id)}" aria-label="Move up" title="Move up"${idx === 0 ? " disabled" : ""}>${SVG.arrowUp}</button>
-                        <button class="dw-icon-btn" type="button" data-wl-action="move-down" data-wl-id="${escapeHtml(item.id)}" aria-label="Move down" title="Move down"${idx === items.length - 1 ? " disabled" : ""}>${SVG.arrowDown}</button>
-                      </div>` : ""}
                   </div>
-                </article>`;
+                </div>`;
             }).join("")}
-          </div>
-          ${anyProviders ? `<div class="dw-attribution"><span>Streaming availability powered by JustWatch</span><span>Region: ${escapeHtml(region)}</span></div>` : ""}`;
+          </div>`;
 
     const focusedSearch = document.activeElement?.id === "watchlistSearchInput";
     const selectionStart = focusedSearch ? document.activeElement.selectionStart : null;
@@ -708,9 +535,6 @@
         if (typeof selectionStart === "number") input.setSelectionRange(selectionStart, selectionStart);
       }
     }
-    if (editingNoteId) {
-      page.querySelector(".watchlist-note-input")?.focus({ preventScroll: true });
-    }
   }
 
   async function runWatchlistSearch(query) {
@@ -731,20 +555,6 @@
         watchlistSearchResults = [];
         if (activeView === "watchlist") renderWatchlistPage();
       }
-    }
-  }
-
-  async function moveWatchlistItem(id, delta) {
-    const items = [...(watchlistData.items || [])].sort((a, b) => a.sortOrder - b.sortOrder);
-    const idx = items.findIndex((i) => i.id === id);
-    const target = idx + delta;
-    if (idx < 0 || target < 0 || target >= items.length) return;
-    const [moved] = items.splice(idx, 1);
-    items.splice(target, 0, moved);
-    const res = await lumex.reorderWatchlist(items.map((i) => i.id));
-    if (res?.ok) {
-      watchlistData = res;
-      if (activeView === "watchlist") renderWatchlistPage();
     }
   }
 
@@ -791,70 +601,65 @@
     const discoverPage = el("discoverPage");
     discoverPage?.addEventListener("click", async (event) => {
       const btn = event.target.closest("[data-dw-action]");
-      if (!btn) return;
-      const action = btn.dataset.dwAction;
-      const tmdbId = Number(btn.dataset.tmdbId || 0);
-      const suggestion = (discoverData?.suggestions || []).find((s) => s.tmdbId === tmdbId);
+      if (btn) {
+        event.stopPropagation();
+        const action = btn.dataset.dwAction;
+        const tmdbId = Number(btn.dataset.tmdbId || 0);
+        const suggestion = (discoverData?.suggestions || []).find((s) => s.tmdbId === tmdbId);
 
-      if (action === "enable-discover") {
-        const res = await lumex.updateDiscoverSettings({ enabled: true });
-        if (res?.ok && res.settings) {
-          discoverSettings = res.settings;
-          await refreshDiscover(false);
-        } else {
-          host?.showToast?.(res?.error || "Could not enable Discover", "err");
+        if (action === "enable-discover") {
+          const res = await lumex.updateDiscoverSettings({ enabled: true });
+          if (res?.ok && res.settings) {
+            discoverSettings = res.settings;
+            await refreshDiscover(false);
+          } else {
+            host?.showToast?.(res?.error || "Could not enable Discover", "err");
+          }
+          return;
+        }
+        if (action === "open-discover-settings") {
+          host?.openSettingsToTab?.("discover");
+          return;
+        }
+        if (action === "refresh-discover") {
+          void refreshDiscover(true);
+          return;
+        }
+        if (action === "manage-feedback") {
+          void openFeedbackDialog();
+          return;
+        }
+        if (action === "toggle-watchlist" && suggestion) {
+          void toggleWatchlistForDiscoverItem(suggestion);
+          return;
+        }
+        if (action === "dismiss" && suggestion) {
+          void recordDiscoverFeedback(suggestion, "dismissed", false);
+          return;
+        }
+        if (action === "find-index" && suggestion) {
+          void host?.openMovieOnIndex?.({ id: suggestion.tmdbId, title: suggestion.title, year: suggestion.year });
+          return;
         }
         return;
       }
-      if (action === "open-discover-settings") {
-        host?.openSettingsToTab?.("discover");
-        return;
+
+      const card = event.target.closest("[data-dw-card]");
+      if (card) {
+        const tmdbId = Number(card.dataset.dwCard || 0);
+        const suggestion = (discoverData?.suggestions || []).find((s) => s.tmdbId === tmdbId);
+        if (suggestion) openDiscoverSuggestion(suggestion);
       }
-      if (action === "refresh-discover") {
-        void refreshDiscover(true);
-        return;
-      }
-      if (action === "manage-feedback") {
-        void openFeedbackDialog();
-        return;
-      }
-      if (action === "open-suggestion" && suggestion) {
-        host?.openDiscoverMoviePage?.({
-          id: suggestion.tmdbId,
-          title: suggestion.title,
-          originalTitle: suggestion.originalTitle,
-          year: suggestion.year,
-          posterUrl: suggestion.posterUrl,
-          voteAverage: suggestion.voteAverage,
-          wellKnown: true,
-        });
-        return;
-      }
-      if (action === "toggle-watchlist" && suggestion) {
-        void toggleWatchlistForDiscoverItem(suggestion);
-        return;
-      }
-      if (action === "seen-prompt" && suggestion) {
-        discoverPendingSeenId = suggestion.tmdbId;
-        renderDiscoverPage();
-        return;
-      }
-      if (action === "seen-cancel") {
-        discoverPendingSeenId = null;
-        renderDiscoverPage();
-        return;
-      }
-      if (action === "seen-liked" && suggestion) {
-        void recordDiscoverFeedback(suggestion, "seen", true);
-        return;
-      }
-      if (action === "seen-neutral" && suggestion) {
-        void recordDiscoverFeedback(suggestion, "seen", false);
-        return;
-      }
-      if (action === "dismiss" && suggestion) {
-        void recordDiscoverFeedback(suggestion, "dismissed", false);
-      }
+    });
+
+    discoverPage?.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const card = event.target.closest("[data-dw-card]");
+      if (!card || event.target !== card) return;
+      event.preventDefault();
+      const tmdbId = Number(card.dataset.dwCard || 0);
+      const suggestion = (discoverData?.suggestions || []).find((s) => s.tmdbId === tmdbId);
+      if (suggestion) openDiscoverSuggestion(suggestion);
     });
 
     const watchlistPage = el("watchlistPage");
@@ -866,72 +671,61 @@
         return;
       }
       const btn = event.target.closest("[data-wl-action]");
-      if (!btn) return;
-      const action = btn.dataset.wlAction;
-      const id = btn.dataset.wlId || "";
-      const item = (watchlistData.items || []).find((entry) => entry.id === id);
+      if (btn) {
+        event.stopPropagation();
+        const action = btn.dataset.wlAction;
+        const id = btn.dataset.wlId || "";
+        const item = (watchlistData.items || []).find((entry) => entry.id === id);
 
-      if (action === "toggle-search") {
-        watchlistSearchOpen = !watchlistSearchOpen;
-        renderWatchlistPage();
-        if (watchlistSearchOpen) el("watchlistSearchInput")?.focus();
-        return;
-      }
-      if (action === "close-search") {
-        watchlistSearchOpen = false;
-        watchlistSearchQuery = "";
-        watchlistSearchResults = [];
-        renderWatchlistPage();
-        return;
-      }
-      if (action === "search-add") {
-        const tmdbId = Number(btn.dataset.tmdbId || 0);
-        const hit = watchlistSearchResults.find((r) => r.id === tmdbId);
-        if (hit) void toggleWatchlistForDiscoverItem(hit);
-        return;
-      }
-      if (action === "play") {
-        const path = btn.dataset.wlPath || "";
-        if (path) host?.playMovieByPath?.(path, btn);
-        return;
-      }
-      if (action === "open" && item) {
-        if (item.inLibrary && item.matchedLibraryPath) {
-          host?.openLibraryMovieByPath?.(item.matchedLibraryPath);
-        } else if (item.tmdbId) {
-          host?.openDiscoverMoviePage?.({
-            id: item.tmdbId,
-            title: item.title,
-            originalTitle: item.originalTitle || "",
-            year: item.year || "",
-            posterUrl: item.posterUrl || "",
-            voteAverage: item.rating ?? undefined,
-            wellKnown: true,
-          });
+        if (action === "toggle-search") {
+          watchlistSearchOpen = !watchlistSearchOpen;
+          renderWatchlistPage();
+          if (watchlistSearchOpen) el("watchlistSearchInput")?.focus();
+          return;
+        }
+        if (action === "close-search") {
+          watchlistSearchOpen = false;
+          watchlistSearchQuery = "";
+          watchlistSearchResults = [];
+          renderWatchlistPage();
+          return;
+        }
+        if (action === "search-add") {
+          const tmdbId = Number(btn.dataset.tmdbId || 0);
+          const hit = watchlistSearchResults.find((r) => r.id === tmdbId);
+          if (hit) void toggleWatchlistForDiscoverItem(hit);
+          return;
+        }
+        if (action === "play") {
+          const path = btn.dataset.wlPath || "";
+          if (path) host?.playMovieByPath?.(path, btn);
+          return;
+        }
+        if (action === "find-index" && item) {
+          void host?.openMovieOnIndex?.({ id: item.tmdbId || 0, title: item.title, year: item.year || "" });
+          return;
+        }
+        if (action === "remove" && item) {
+          void removeWatchlistItemWithUndo(item);
+          return;
         }
         return;
       }
-      if (action === "remove" && item) {
-        void removeWatchlistItemWithUndo(item);
-        return;
+
+      const card = event.target.closest(".dw-poster-card[data-wl-id]");
+      if (card) {
+        const item = (watchlistData.items || []).find((entry) => entry.id === card.dataset.wlId);
+        if (item) openWatchlistItem(item);
       }
-      if (action === "edit-note" && item) {
-        editingNoteId = item.id;
-        renderWatchlistPage();
-        return;
-      }
-      if (action === "cancel-note") {
-        editingNoteId = null;
-        renderWatchlistPage();
-        return;
-      }
-      if (action === "move-up" && item) {
-        void moveWatchlistItem(item.id, -1);
-        return;
-      }
-      if (action === "move-down" && item) {
-        void moveWatchlistItem(item.id, 1);
-      }
+    });
+
+    watchlistPage?.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const card = event.target.closest(".dw-poster-card[data-wl-id]");
+      if (!card || event.target !== card) return;
+      event.preventDefault();
+      const item = (watchlistData.items || []).find((entry) => entry.id === card.dataset.wlId);
+      if (item) openWatchlistItem(item);
     });
 
     watchlistPage?.addEventListener("change", (event) => {
@@ -950,47 +744,30 @@
       }
     });
 
-    watchlistPage?.addEventListener("submit", async (event) => {
-      const form = event.target.closest("[data-wl-note-form]");
-      if (!form) return;
-      event.preventDefault();
-      const id = form.dataset.wlNoteForm;
-      const input = form.querySelector(".watchlist-note-input");
-      const note = input ? input.value : "";
-      const res = await lumex.updateWatchlistNote(id, note);
-      if (res?.ok) {
-        watchlistData = res;
-        editingNoteId = null;
-        renderWatchlistPage();
-      } else {
-        host?.showToast?.(res?.error || "Could not save note", "err");
-      }
-    });
-
     // Drag-and-drop reorder when in Custom order
     watchlistPage?.addEventListener("dragstart", (event) => {
-      const row = event.target.closest(".watchlist-row[draggable='true']");
-      if (!row) return;
-      draggingWatchlistId = row.dataset.wlId || null;
-      row.classList.add("is-dragging");
+      const card = event.target.closest(".dw-poster-card[draggable='true']");
+      if (!card) return;
+      draggingWatchlistId = card.dataset.wlId || null;
+      card.classList.add("is-dragging");
       event.dataTransfer?.setData("text/plain", draggingWatchlistId || "");
     });
     watchlistPage?.addEventListener("dragover", (event) => {
       if (!draggingWatchlistId) return;
-      const row = event.target.closest(".watchlist-row[draggable='true']");
-      if (!row || row.dataset.wlId === draggingWatchlistId) return;
+      const card = event.target.closest(".dw-poster-card[draggable='true']");
+      if (!card || card.dataset.wlId === draggingWatchlistId) return;
       event.preventDefault();
-      row.classList.add("is-drag-over");
+      card.classList.add("is-drag-over");
     });
     watchlistPage?.addEventListener("dragleave", (event) => {
-      event.target.closest?.(".watchlist-row")?.classList.remove("is-drag-over");
+      event.target.closest?.(".dw-poster-card")?.classList.remove("is-drag-over");
     });
     watchlistPage?.addEventListener("drop", (event) => {
       if (!draggingWatchlistId) return;
-      const row = event.target.closest(".watchlist-row[draggable='true']");
-      if (!row) return;
+      const card = event.target.closest(".dw-poster-card[draggable='true']");
+      if (!card) return;
       event.preventDefault();
-      const targetId = row.dataset.wlId;
+      const targetId = card.dataset.wlId;
       const sourceId = draggingWatchlistId;
       draggingWatchlistId = null;
       watchlistPage.querySelectorAll(".is-dragging, .is-drag-over").forEach((n) => n.classList.remove("is-dragging", "is-drag-over"));
@@ -1017,43 +794,10 @@
     el("settingsManageFeedbackBtn")?.addEventListener("click", () => void openFeedbackDialog());
   }
 
-  /** Renders legal Where-to-watch providers inside the movie page for a browsed/TMDB movie. */
-  function mountMoviePageProviders(tmdbId, container) {
-    if (!container || !tmdbId || !lumex.getWatchProviders) return;
-    const region = discoverSettings.effectiveRegion || watchlistData.region || "US";
-    const key = `${tmdbId}:${region}`;
-    const draw = (providers) => {
-      if (!container.isConnected) return;
-      const body = renderProvidersHtml(providers, false);
-      if (!body) {
-        container.hidden = true;
-        container.innerHTML = "";
-        return;
-      }
-      const link = safeUrl(providers?.link);
-      container.hidden = false;
-      container.innerHTML = `
-        <div class="movie-page-providers-head">
-          <strong>Where to watch (${escapeHtml(providers.region)})</strong>
-          <span>${link ? `<a class="link-btn" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">JustWatch</a>` : "Powered by JustWatch"}</span>
-        </div>
-        ${body}`;
-    };
-    if (providerCache.has(key)) {
-      draw(providerCache.get(key));
-      return;
-    }
-    lumex.getWatchProviders(tmdbId, region).then((res) => {
-      providerCache.set(key, res || null);
-      draw(res || null);
-    }).catch(() => {});
-  }
-
   const api = {
     SVG,
     init(hostApi) {
       host = hostApi;
-      populateRegionSelect();
       bindEvents();
       if (lumex.getDiscoverSettings) {
         lumex.getDiscoverSettings().then((settings) => {
@@ -1088,21 +832,13 @@
     toggleWatchlistForLibraryMovie,
     toggleWatchlistForDiscoverItem,
     recordDiscoverFeedback,
-    mountMoviePageProviders,
     async loadSettingsIntoForm() {
-      populateRegionSelect();
       if (lumex.getDiscoverSettings) {
         try { discoverSettings = await lumex.getDiscoverSettings(); } catch { /* Keep cached */ }
       }
       const enabledCheck = el("discoverEnabledCheck");
-      const regionSelect = el("discoverRegionSelect");
-      const regionHint = el("discoverRegionHint");
       const statusText = el("discoverTmdbStatus");
       if (enabledCheck) enabledCheck.checked = Boolean(discoverSettings.enabled);
-      if (regionSelect) regionSelect.value = discoverSettings.watchRegion || "";
-      if (regionHint) {
-        regionHint.textContent = `Used for legal streaming, rent, and buy availability (powered by JustWatch). Current effective region: ${discoverSettings.effectiveRegion || "US"}.`;
-      }
       if (statusText) {
         const hasKey = Boolean(host?.hasTmdbKey?.());
         statusText.textContent = hasKey
@@ -1113,23 +849,16 @@
     async saveSettingsFromForm() {
       if (!lumex.updateDiscoverSettings) return;
       const enabledCheck = el("discoverEnabledCheck");
-      const regionSelect = el("discoverRegionSelect");
-      if (!enabledCheck || !regionSelect) return;
-      const prevRegion = discoverSettings.effectiveRegion;
+      if (!enabledCheck) return;
       const prevEnabled = discoverSettings.enabled;
       const res = await lumex.updateDiscoverSettings({
         enabled: enabledCheck.checked,
-        watchRegion: regionSelect.value || "",
       });
       if (!res?.ok || !res.settings) {
         throw new Error(res?.error || "Could not save Discover settings");
       }
       discoverSettings = res.settings;
-      if (prevRegion !== discoverSettings.effectiveRegion) {
-        providerCache.clear();
-        void refreshWatchlist(true);
-      }
-      if (prevEnabled !== discoverSettings.enabled || prevRegion !== discoverSettings.effectiveRegion) {
+      if (prevEnabled !== discoverSettings.enabled) {
         discoverData = null;
         if (activeView === "discover") void refreshDiscover(false);
       }

@@ -407,7 +407,7 @@
                 <span>Index search URL</span>
                 <input id="indexSearchUrlInput" type="url" maxlength="2048" placeholder="https://example.com/search?q={query}" autocomplete="off" spellcheck="false" aria-describedby="indexSearchUrlHint" />
               </label>
-              <p class="folder-hint" id="indexSearchUrlHint">Used by Find on index on movies you search for but don't have yet. {query} becomes the movie title; {year}, {imdb} and {tmdb} also work. If your index's search doesn't show in the address bar, enter its page without placeholders and the title is copied for you to paste. Leave empty to turn off Find on index.</p>
+              <p class="folder-hint" id="indexSearchUrlHint">Used by Find on index on Discover, Watchlist, and movies you search for but don't have yet. {query} becomes the movie title; {year}, {imdb} and {tmdb} also work. If your index's search doesn't show in the address bar, enter its page without placeholders and the title is copied for you to paste. Leave empty to turn off Find on index.</p>
             </div>
           </div>
         </section>
@@ -415,7 +415,7 @@
         <section class="settings-pane" id="settingsPaneDiscover" role="tabpanel" aria-labelledby="settingsTabDiscover" data-settings-pane="discover" hidden>
           <div class="settings-pane-head">
             <h4>Discover &amp; Watchlist</h4>
-            <p>Opt-in movie recommendations and legal where-to-watch availability.</p>
+            <p>Opt-in movie recommendations and your watchlist.</p>
           </div>
           <div class="settings-card">
             <label class="settings-check-row settings-card-row">
@@ -425,13 +425,6 @@
                 <span class="folder-hint">Off by default. Sends the TMDB IDs of up to 20 of your top-weighted movies to TMDB to fetch recommendations. Your taste profile and suggestions are computed and stored locally. Your Watchlist always works even when Discover is off.</span>
               </span>
             </label>
-            <div class="settings-card-row">
-              <label class="field settings-select-field">
-                <span>Watch providers region</span>
-                <select id="discoverRegionSelect" class="settings-select" aria-describedby="discoverRegionHint"></select>
-              </label>
-              <p class="folder-hint" id="discoverRegionHint">Used for legal streaming, rent, and buy availability (powered by JustWatch).</p>
-            </div>
             <div class="settings-card-row">
               <p class="folder-hint" id="discoverTmdbStatus" style="margin:0 0 8px;"></p>
               <button class="btn" id="settingsManageFeedbackBtn" type="button">Manage hidden &amp; seen movies…</button>

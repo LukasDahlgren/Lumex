@@ -2,14 +2,10 @@ import { TMDB_API_KEY, utcNowIso } from "./config";
 import { getProgress } from "./cloud-sync";
 import { readCachedDescription } from "./description-cache";
 import {
-  JUSTWATCH_ATTRIBUTION,
   readCachedRecommendations,
   readCachedTmdbId,
-  readCachedWatchProviders,
-  sanitizeWatchProviders,
   writeCachedRecommendations,
   writeCachedTmdbId,
-  writeCachedWatchProviders,
 } from "./discover-cache";
 import {
   bestMovieTitleMatches,
@@ -47,8 +43,6 @@ import {
 import type {
   DiscoverResponse,
   DiscoverSuggestion,
-  WatchProviderItem,
-  WatchProvidersResult,
   WatchlistAddRequest,
   WatchlistEntryView,
   WatchlistResponse,
@@ -317,82 +311,17 @@ function collectCachedCandidateMetadata(candidates: Iterable<TmdbRecommendationC
 }
 
 /**
- * Fetches legal streaming/free/rent/buy watch providers for a TMDB movie in the requested (or configured) region.
- * Never returns download, torrent, or acquisition links; always includes JustWatch attribution.
- */
-export async function getWatchProviders(tmdbId: number, regionOverride?: string): Promise<WatchProvidersResult | null> {
-  if (!Number.isSafeInteger(tmdbId) || tmdbId <= 0) return null;
-  const settings = getDiscoverSettings();
-  const rawRegion = typeof regionOverride === "string" ? regionOverride.trim().toUpperCase() : "";
-  const region = /^[A-Z]{2}$/.test(rawRegion) ? rawRegion : settings.effectiveRegion;
-
-  const cached = readCachedWatchProviders(tmdbId, region);
-  if (cached) return cached.data;
-
-  if (!TMDB_API_KEY) {
-    return readCachedWatchProviders(tmdbId, region, { allowStale: true })?.data || null;
-  }
-
-  try {
-    const payload = await tmdbSem.run(() => getTmdbJson(`movie/${tmdbId}/watch/providers`, {}));
-    const results = payload.results && typeof payload.results === "object"
-      ? (payload.results as Record<string, unknown>)
-      : {};
-    const entry = results[region] && typeof results[region] === "object"
-      ? (results[region] as Record<string, unknown>)
-      : null;
-
-    const mapProviders = (rawList: unknown): WatchProviderItem[] =>
-      tmdbRecords(rawList)
-        .map((p) => {
-          const providerId = typeof p.provider_id === "number" && Number.isSafeInteger(p.provider_id) ? p.provider_id : 0;
-          const name = typeof p.provider_name === "string" ? p.provider_name.trim() : "";
-          const logoPath = typeof p.logo_path === "string" && TMDB_IMAGE_PATH_RE.test(p.logo_path) ? p.logo_path : "";
-          if (!providerId || !name) return null;
-          return {
-            providerId,
-            name,
-            logoUrl: logoPath ? `https://image.tmdb.org/t/p/w92${logoPath}` : "",
-          };
-        })
-        .filter((item): item is WatchProviderItem => Boolean(item));
-
-    const freeCombined = [...mapProviders(entry?.free), ...mapProviders(entry?.ads)];
-    const sanitized = sanitizeWatchProviders({
-      tmdbId,
-      region,
-      link: typeof entry?.link === "string" ? entry.link : "",
-      flatrate: mapProviders(entry?.flatrate),
-      free: freeCombined,
-      rent: mapProviders(entry?.rent),
-      buy: mapProviders(entry?.buy),
-      attribution: JUSTWATCH_ATTRIBUTION,
-      fetchedAt: Date.now(),
-    });
-    if (sanitized) {
-      writeCachedWatchProviders(sanitized);
-      return sanitized;
-    }
-    return null;
-  } catch {
-    return readCachedWatchProviders(tmdbId, region, { allowStale: true })?.data || null;
-  }
-}
-
-/**
  * Computes personalized Discover suggestions for movies NOT in the user's library.
  * Strictly opt-in: returns empty with zero network traffic when Discover is disabled.
  */
 export async function getDiscoverSuggestions(opts?: { refresh?: boolean; limit?: number }): Promise<DiscoverResponse> {
   const settings = getDiscoverSettings();
   const hasTmdbKey = Boolean(TMDB_API_KEY);
-  const region = settings.effectiveRegion;
 
   if (!settings.enabled) {
     return {
       enabled: false,
       hasTmdbKey,
-      region,
       suggestions: [],
       seedsUsed: 0,
       fromCache: true,
@@ -461,7 +390,6 @@ export async function getDiscoverSuggestions(opts?: { refresh?: boolean; limit?:
   const suggestions: DiscoverSuggestion[] = rawSuggestions.map((s) => ({
     ...s,
     inWatchlist: watchlistTmdbIds.has(s.tmdbId),
-    watchProviders: readCachedWatchProviders(s.tmdbId, region, { allowStale: true })?.data ?? null,
   }));
 
   const error = !hasTmdbKey && suggestions.length === 0
@@ -471,7 +399,6 @@ export async function getDiscoverSuggestions(opts?: { refresh?: boolean; limit?:
   return {
     enabled: true,
     hasTmdbKey,
-    region,
     suggestions,
     seedsUsed: profile.positiveSeeds.length,
     fromCache: !fetchState.fetchedLive,
@@ -532,28 +459,18 @@ export async function getCreditsSuggestionsForMovie(relPath: string, limit = 6):
   }).map((s) => ({
     ...s,
     inWatchlist: watchlistTmdbIds.has(s.tmdbId),
-    watchProviders: readCachedWatchProviders(s.tmdbId, settings.effectiveRegion, { allowStale: true })?.data ?? null,
   }));
 }
 
 /**
- * Returns the Watchlist enriched with live library matching ("In your library" + matched path)
- * and any cached where-to-watch providers for the active region.
+ * Returns the Watchlist enriched with live library matching ("In your library" + matched path).
  */
 export function getWatchlistWithStatus(): WatchlistResponse {
-  const settings = getDiscoverSettings();
-  const region = settings.effectiveRegion;
   const { owned } = buildLibrarySignals();
-  const matched = matchWatchlistWithLibrary(getWatchlistItems(), owned).map((entry) => ({
-    ...entry,
-    watchProviders: entry.tmdbId
-      ? (readCachedWatchProviders(entry.tmdbId, region, { allowStale: true })?.data ?? null)
-      : null,
-  }));
+  const matched = matchWatchlistWithLibrary(getWatchlistItems(), owned);
   return {
     ok: true,
     items: matched,
-    region,
     hasTmdbKey: Boolean(TMDB_API_KEY),
   };
 }
