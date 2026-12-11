@@ -7,6 +7,12 @@ import { applySharedState, getSharedState } from "./store";
 import { isSharedPath, queueSync, setSyncSink } from "./sync-events";
 import { SyncEngine, SyncStatus, writeAtomic } from "./sync-engine";
 import { applyFolders } from "./folders";
+import {
+  applySyncedDiscoverFeedback,
+  applySyncedWatchlist,
+  getWatchlistSyncBootstrap,
+  hasLocalWatchlistSyncData,
+} from "./watchlist-store";
 import { startDriveActivitySync, stopDriveActivitySync, syncDriveActivityNow } from "./drive-activity";
 import { startPlaybackDiagnosticUpload } from "./playback-diagnostics";
 import { isPlaybackFinished } from "./resume-position";
@@ -20,7 +26,11 @@ let history: WatchHistoryItem[] = [];
  * reload=false: the renderer keeps its library and only applies `progress` (per-movie
  * playback state, null when cleared) and refreshes status, folders and preferences.
  */
-export type CloudChange = { reload?: boolean; progress?: Record<string, MovieProgress | null> };
+export type CloudChange = {
+  reload?: boolean;
+  progress?: Record<string, MovieProgress | null>;
+  watchlistChanged?: boolean;
+};
 let notify: ((change?: CloudChange) => void) | undefined;
 let disabledError: string | null = null;
 let cloudConnection: { url: string; token: string } | null = null;
@@ -193,14 +203,23 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
   notify = changed;
   // Set when an exchange applies new shared data; status-only exchanges skip the library reload.
   let sharedDataChanged = false;
+  let watchlistChanged = false;
   // Progress-only changes from an exchange reach the renderer as a patch, not a reload.
   let progressPatch: Record<string, MovieProgress | null> = {};
   const engineChanged = () => {
     const reload = sharedDataChanged;
+    const wlChanged = watchlistChanged;
     const patch = progressPatch;
     sharedDataChanged = false;
+    watchlistChanged = false;
     progressPatch = {};
-    changed(reload ? { reload } : { reload: false, ...(Object.keys(patch).length ? { progress: patch } : {}) });
+    changed(reload
+      ? { reload, ...(wlChanged ? { watchlistChanged: true } : {}) }
+      : {
+          reload: false,
+          ...(Object.keys(patch).length ? { progress: patch } : {}),
+          ...(wlChanged ? { watchlistChanged: true } : {}),
+        });
   };
   preferences = read<Preferences>(dataFile("preferences.json"), {});
   const saved = read<{ progress: Record<string, MovieProgress>; history: WatchHistoryItem[] }>(dataFile("watch-history.json"), { progress: {}, history: [] });
@@ -235,14 +254,22 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
     const scope = createHash("sha256").update(`${url}|${REMOTE}`).digest("hex").slice(0, 16);
     engine = new SyncEngine({
       filename: dataFile(`sync-outbox-${scope}.json`), url, token, changed: engineChanged,
-      bootstrap: () => ({ ...getSharedState(), preferences, progress: Object.fromEntries(Object.entries(progress).filter(([key]) => isSharedPath(key))),
-        history: history.filter((item) => isSharedPath(item.path)) }),
+      bootstrap: () => ({
+        ...getSharedState(),
+        ...getWatchlistSyncBootstrap(),
+        preferences,
+        progress: Object.fromEntries(Object.entries(progress).filter(([key]) => isSharedPath(key))),
+        history: history.filter((item) => isSharedPath(item.path)),
+      }),
+      watchlistBootstrap: () => (hasLocalWatchlistSyncData() ? getWatchlistSyncBootstrap() : null),
       apply: (state) => {
         const oldPreferences = JSON.stringify(preferences);
         const oldProgress = progress;
         const oldHistory = JSON.stringify(history);
         if (applySharedState(state)) sharedDataChanged = true;
         if (state.folders) applyFolders(state.folders);
+        if (state.watchlist && applySyncedWatchlist(state.watchlist)) watchlistChanged = true;
+        if (state.discover && applySyncedDiscoverFeedback(state.discover)) watchlistChanged = true;
         if (state.preferences) preferences = state.preferences as Preferences;
         if (state.progress) progress = { ...Object.fromEntries(Object.entries(progress).filter(([key]) => !isSharedPath(key))), ...state.progress as Record<string, MovieProgress> };
         if (state.history) history = [...history.filter((item) => !isSharedPath(item.path)), ...state.history as WatchHistoryItem[]]

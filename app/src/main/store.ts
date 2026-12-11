@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { isSharedPath, queueSync } from "./sync-events";
 import { loadFolders, removeFolderMovie, removeFolderMovies, renameFolderMovie } from "./folders";
+import { loadWatchlistState } from "./watchlist-store";
 import {
   DlnaAllowedDevice,
   DlnaBlockedDevice,
@@ -340,6 +341,7 @@ function loadLocalLibrary(): void {
 
 export function loadAllCaches(): void {
   loadFolders();
+  loadWatchlistState();
   // Meta cache MUST load first so loadLibraryCache can seed from it when library-cache.json is missing
   loadMetaCache();
   loadLibraryCache();

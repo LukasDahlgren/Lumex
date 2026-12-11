@@ -257,7 +257,11 @@ async function httpGetJson(
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!resp.ok) {
-    throw new Error(`HTTP ${resp.status}`);
+    const err = new Error(`HTTP ${resp.status}`) as Error & { status?: number; retryAfterSec?: number };
+    err.status = resp.status;
+    const retryAfter = Number(resp.headers?.get?.("retry-after"));
+    if (Number.isFinite(retryAfter) && retryAfter > 0) err.retryAfterSec = retryAfter;
+    throw err;
   }
   return (await resp.json()) as Record<string, unknown>;
 }
@@ -280,7 +284,10 @@ const tmdbResponses = new Map<string, { expires: number; result: Promise<Record<
  * The poster match and the movie page search TMDB for the same title, often at the same time.
  * Identical requests share one response for a few minutes; failures are not kept.
  */
-function getTmdbJson(endpoint: string, params: Record<string, string>) {
+export function getTmdbJson(endpoint: string, params: Record<string, string> = {}): Promise<Record<string, unknown>> {
+  if (!TMDB_API_KEY) {
+    return Promise.reject(new Error("TMDB API key is not configured"));
+  }
   const cacheKey = `${endpoint}?${new URLSearchParams(params)}`;
   const cached = tmdbResponses.get(cacheKey);
   if (cached && cached.expires > Date.now()) return cached.result;
@@ -299,11 +306,15 @@ function getTmdbJson(endpoint: string, params: Record<string, string>) {
   return result;
 }
 
+export function clearTmdbResponseCache(): void {
+  tmdbResponses.clear();
+}
+
 function tmdbRecords(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter((entry) => entry && typeof entry === "object") : [];
 }
 
-function normalizeMovieTitle(title: string): string {
+export function normalizeMovieTitle(title: string): string {
   return title.normalize("NFKD").toLowerCase()
     .replace(/\p{M}/gu, "")
     .replace(/['’]/g, "")
@@ -317,7 +328,7 @@ function withoutMovieNumber(title: string): string {
   return title.replace(/ (?:episode|part|chapter) (?:[1-9]\d?|[ivx]{1,5}) (?=\S)/g, " ");
 }
 
-function bestMovieTitleMatches<T>(
+export function bestMovieTitleMatches<T>(
   candidates: T[],
   title: string,
   candidateTitles: (candidate: T) => unknown[],
@@ -343,7 +354,7 @@ function bestMovieTitleMatches<T>(
   return exact.length ? exact : shortened;
 }
 
-function moviePosterIdentity(value: string | null | undefined): string {
+export function moviePosterIdentity(value: string | null | undefined): string {
   if (!value) return "";
   try {
     const url = new URL(value);
@@ -359,7 +370,7 @@ function moviePosterIdentity(value: string | null | undefined): string {
   return "";
 }
 
-function movieDescriptionKey(title: string, year: string, posterIdentity: string): string {
+export function movieDescriptionKey(title: string, year: string, posterIdentity: string): string {
   return JSON.stringify([title, year, posterIdentity]);
 }
 
@@ -477,6 +488,7 @@ async function lookupMovieDescription(
     ?? certified.find((entry) => entry.type === 2)?.certification ?? certified[0]?.certification;
   return sanitizeDescription({
     source: "TMDB",
+    tmdbId: Number(match.id),
     originalTitle: [movie.original_title, match.original_title]
       .find((value) => typeof value === "string" && value.trim()),
     backdropUrl: backdropUrls[0] || "",
@@ -788,12 +800,14 @@ function isWellKnownTmdbMovie(item: Record<string, unknown>): boolean {
 
 function toTmdbMovieResult(item: Record<string, unknown>): TmdbMovieResult {
   const release = typeof item.release_date === "string" ? item.release_date : "";
+  const voteAverage = tmdbNumber(item.vote_average);
   return {
     id: tmdbNumber(item.id),
     title: String(item.title ?? item.original_title ?? "").trim(),
     originalTitle: typeof item.original_title === "string" ? item.original_title.trim() : "",
     year: /^\d{4}/.test(release) ? release.slice(0, 4) : "",
     posterUrl: tmdbImagePath(item.poster_path) ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : "",
+    ...(voteAverage > 0 ? { voteAverage: Math.round(voteAverage * 10) / 10 } : {}),
     wellKnown: isWellKnownTmdbMovie(item),
   };
 }

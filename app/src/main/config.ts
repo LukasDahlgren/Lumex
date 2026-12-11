@@ -221,6 +221,22 @@ export function getDescriptionCachePath(): string {
   return path.join(getDataDir(), "movie-description-cache.json");
 }
 
+export function getDiscoverCachePath(): string {
+  return path.join(getDataDir(), "discover-cache.json");
+}
+
+export function getWatchlistPath(): string {
+  return path.join(getDataDir(), "watchlist.json");
+}
+
+export function getDiscoverFeedbackPath(): string {
+  return path.join(getDataDir(), "discover-feedback.json");
+}
+
+export function getDiscoverSettingsPath(): string {
+  return path.join(getDataDir(), "discover-settings.json");
+}
+
 export function getOverridesPath(): string {
   return path.join(getDataDir(), "media-overrides.json");
 }
