@@ -1570,6 +1570,7 @@ function activateMovieItem(item, movie, idx) {
 function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null) {
   lastBack.at = -Infinity;
   closeStoragePage(false);
+  cancelHoverPrefetch();
   prewarmStreamFor(movie);
   moviePage = {
     path: movie.path,
@@ -5518,6 +5519,12 @@ async function refreshPlayback() {
     const liveChanged = liveKey !== livePlaybackKey;
     // Markers set in the player ([ and ]) are saved by Lumex; pick them up once the movie closes.
     if (liveChanged) {
+      // A page opened during playback could not prefetch. Retry only if it is still
+      // visible when the last player closes, and skip the movie we just watched.
+      if (!liveKey && moviePage && !moviePage.discover && !moviePage.jobKey &&
+          !livePlaybackKey.split("|").includes(moviePage.path)) {
+        schedulePagePrefetch(moviePageMovie());
+      }
       const live = new Set(activePlayback.map((session) => session.path));
       for (const path of livePlaybackKey.split("|").filter((path) => path && !live.has(path))) void refreshMovieMarkers(path);
     }

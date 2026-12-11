@@ -30,7 +30,7 @@ import {
   restoreActivePlayerWindows,
 } from "./player";
 import { closePlaybackProxy, getStreamPort, sampleStreamDriveReads, startStreamIdleWatchdog, stopStreamIdleWatchdog, stopStreamServer, setPlaybackStreamErrorListener, setStreamServerStartedListener, setUnindexedPlaybackListener } from "./rclone";
-import { cancelAllSpeculativePrefetches } from "./playback-prefetch";
+import { cancelAllSpeculativePrefetches, scheduleContinueWatchingPrefetch } from "./playback-prefetch";
 import { invalidateWindowsHdrCache } from "./windows-hdr";
 import { invalidateMacHdrCache } from "./mac-hdr";
 import { prewarmDarwinMetalCacheDir } from "./native-mac-player";
@@ -434,7 +434,7 @@ function cleanupBeforeQuit(): void {
     // Ignore cleanup errors
   }
   try {
-    cancelAllSpeculativePrefetches();
+    cancelAllSpeculativePrefetches(true);
     stopDlnaServer();
     stopStreamServer();
     closePlaybackProxy();
@@ -943,6 +943,7 @@ if (!gotSingleInstanceLock) {
         onPlaybackClosed: () => {
           stopPlaybackPowerSaveBlocker();
           restoreMainWindowAfterPlayback();
+          if (!isQuitting) scheduleContinueWatchingPrefetch();
         },
         onPlayerRestored: restoreMinimizedMainWindowForPlayback,
         onCompactChange: handleCreditsWindow,

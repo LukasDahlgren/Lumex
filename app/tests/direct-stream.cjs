@@ -733,6 +733,31 @@ function loadRcloneWithFakeBackend(t, prefix, size, modeFor) {
   return { rclone, payload, spawnMock };
 }
 
+test("Favorite headers outlive browsing and another play, but not a changed library file", { timeout: 15_000 }, async (t) => {
+  const size = 4 * 1024 ** 2;
+  const { rclone, payload } = loadRcloneWithFakeBackend(t, "lumex-favorite-", size, () => ["ok"]);
+  const memory = require(path.join(dist, "main/playback-memory.js"));
+  t.mock.method(memory, "prefetchMemoryPlan", () => ({ budgetMiB: 8, windowMiB: 4 }));
+  const files = ["A.mp4", "B.mp4", "C.mp4"].map(Path => ({ Path, Size: size, ModTime: "v1" }));
+  const refresh = (items) => rclone.updatePrefetchPriorities(new Set(), new Set(["A.mp4"]), items);
+  refresh(files);
+  for (const movie of ["A.mp4", "B.mp4"]) {
+    assert.equal(await rclone.prefetchPlaybackTarget(movie, { windowBytes: 0 }), true);
+  }
+  const stream = await rclone.ensureStreamServer("C.mp4");
+  rclone.allowPlaybackPrefetch("C.mp4");
+  const response = await fetch(stream.url, { headers: { Range: "bytes=0-" }, signal: AbortSignal.timeout(5000) });
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), payload);
+  refresh(files);
+  assert.equal(rclone.getPrefetchCacheMemoryBytes(), 2 * size);
+  assert.equal(rclone.hasCachedPrefetchTarget("A.mp4", 0, 0), true);
+  assert.equal(rclone.hasCachedPrefetchTarget("B.mp4", 0, 0), false);
+  assert.equal(rclone.hasCachedPrefetchTarget("C.mp4", 0, 0), true);
+  refresh([{ ...files[0], ModTime: "v2" }, ...files.slice(1)]);
+  assert.equal(rclone.hasCachedPrefetchTarget("A.mp4", 0, 0), false);
+  assert.equal(rclone.hasCachedPrefetchTarget("C.mp4", 0, 0), true);
+});
+
 test("rclone exiting mid-range is restarted behind the same proxy and the response resumes", { timeout: 30_000 }, async (t) => {
   const size = 3 * 1024 * 1024;
   const { rclone, payload, spawnMock } = loadRcloneWithFakeBackend(t, "lumex-backend-crash-", size,

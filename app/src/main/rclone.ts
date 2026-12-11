@@ -120,7 +120,9 @@ const MAX_SIDECAR_TOTAL_BYTES = 24 * 1024 * 1024;
 const PREFETCH_SIDECAR_TIMEOUT_MS = 10_000;
 const MAX_PREFETCH_SIDECARS_PER_MOVIE = 4;
 const rangeCaches = new Map<string, PlaybackRangeCache>();
-const pinnedRangeCaches = new Set<string>();
+let pinnedRangeCaches: ReadonlySet<string> = new Set();
+let favoriteHeaders: ReadonlySet<string> = new Set();
+let libraryVersions = new Map<string, LibraryRawItem>();
 const activePrefetchCounts = new Map<string, number>();
 const recentPrefetchUntil = new Map<string, number>();
 const PREFETCH_DENIAL_GRACE_MS = 10_000;
@@ -176,16 +178,15 @@ function enforceRangeCacheBudget(protectRelPath?: string): void {
       total -= cache.evictMediaWindows();
     }
   }
-  // Pass 2: dispose oldest unused entries (non-pinned first) if still over budget or entry ceiling.
-  const ordered = [
-    ...[...rangeCaches].filter(([relPath]) => !pinnedRangeCaches.has(relPath)),
-    ...[...rangeCaches].filter(([relPath]) => pinnedRangeCaches.has(relPath)),
-  ];
-  for (const [relPath, cache] of ordered) {
+  // Keep compact Favorite headers and indexes even after their large page windows are gone.
+  // Stable sort preserves least-recently-used order within each priority.
+  const rank = (path: string) => favoriteHeaders.has(path) ? 2 : pinnedRangeCaches.has(path) ? 1 : 0;
+  if (total <= budgetBytes && rangeCaches.size <= MAX_RANGE_CACHES) return;
+  for (const [relPath, cache] of [...rangeCaches].sort(([a], [b]) => rank(a) - rank(b))) {
     if (total <= budgetBytes && rangeCaches.size <= MAX_RANGE_CACHES) break;
     if (relPath === protectRelPath || cache.inUse) continue;
-    total -= cache.memoryBytes();
     disposeRangeCache(relPath);
+    total = getPrefetchCacheMemoryBytes();
   }
 }
 
@@ -203,10 +204,22 @@ function isConfirmedPlayback(relPath: string): boolean {
   return activePlayersChecker() && pathToToken.has(relPath);
 }
 
-/** Pins a cached movie (e.g. Continue Watching) so casual browsing evicts other pages first. */
-export function pinPrefetchTarget(relPath: string): void {
-  const clean = normalizePlaybackRelPath(relPath);
-  if (clean && rangeCaches.has(clean)) pinnedRangeCaches.add(clean);
+/** Refresh shelf membership without touching warm bytes. A new library snapshot can replace a
+ * movie or subtitle at the same path, including while the streaming backend is idle. */
+export function updatePrefetchPriorities(
+  continuing: ReadonlySet<string>, favorites: ReadonlySet<string>, files: LibraryRawItem[],
+): void {
+  pinnedRangeCaches = continuing;
+  favoriteHeaders = favorites;
+  const next = new Map(files.map((item) => [item.Path, item]));
+  for (const path of [...rangeCaches.keys(), ...sidecarCache.keys()]) {
+    const prev = libraryVersions.get(path);
+    const item = next.get(path);
+    if (prev && (!item || prev.Size !== item.Size || prev.ModTime !== item.ModTime || prev.ID !== item.ID)) {
+      disposeRangeCache(path);
+    }
+  }
+  libraryVersions = next;
 }
 
 function usesRangeCache(relPath: string): boolean {
@@ -267,13 +280,11 @@ function disposeRangeCache(relPath?: string): void {
     cache.dispose();
   }
   if (relPath === undefined) {
-    pinnedRangeCaches.clear();
     prefetchAllowedUntil.clear();
     sidecarCache.clear();
     sidecarCacheBytes = 0;
     if (idleCacheEvictTimer) { clearTimeout(idleCacheEvictTimer); idleCacheEvictTimer = null; }
   } else {
-    pinnedRangeCaches.delete(relPath);
     prefetchAllowedUntil.delete(relPath);
     for (const [subPath, sidecar] of [...sidecarCache]) {
       if (subPath === relPath || sidecar.movieRelPath === relPath) {
@@ -348,8 +359,6 @@ export interface PrefetchTargetOptions {
   windowBytes?: number;
   /** Optional relative paths of sidecar subtitle files to cache alongside the movie. */
   sidecars?: readonly string[];
-  /** Prioritize keeping this movie's window ahead of casual browsed pages during eviction (e.g. Continue Watching). */
-  pinned?: boolean;
   /** Cancels speculative background work cleanly when preempted or leaving a page. */
   signal?: AbortSignal;
 }
@@ -365,7 +374,6 @@ export async function prefetchPlaybackTarget(relPath: string, options: PrefetchT
   const windowBytes = options.windowBytes ?? prefetchMemoryPlan().windowMiB * 1024 * 1024;
   // Already satisfied in RAM: return without waking an idled-out rclone or resetting idle timers.
   if (hasCachedPrefetchTarget(clean, startSec, windowBytes, options.sidecars)) {
-    if (options.pinned) pinnedRangeCaches.add(clean);
     return true;
   }
   activePrefetches += 1;
@@ -385,7 +393,6 @@ export async function prefetchPlaybackTarget(relPath: string, options: PrefetchT
     const ensured = await ensureStreamServer("", 180);
     if (!ensured.ok || options.signal?.aborted) return false;
     const cache = rangeCacheFor({ relPath: clean, encodedName: "" });
-    if (options.pinned) pinnedRangeCaches.add(clean);
     const ok = await cache.prefetch({
       startSec,
       windowBytes,

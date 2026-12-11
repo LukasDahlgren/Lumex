@@ -227,7 +227,7 @@ export class PlaybackRangeCache {
     }
     if (winStart >= size || winCapacity <= 0) return true;
     const needed = Math.min(winCapacity, size - winStart);
-    return this.hasSufficientWindow(winStart, Math.floor(needed * 0.75));
+    return this.hasSufficientWindow(winStart, Math.floor(needed * 0.75), false);
   }
 
   /** Whether any player HTTP response is currently being served by this cache. */
@@ -249,9 +249,7 @@ export class PlaybackRangeCache {
     }
     this.windows = [];
     this.notify();
-    const freed = Math.max(0, before - this.memoryBytes());
-    if (freed > 0) this.onMemoryChange?.();
-    return freed;
+    return Math.max(0, before - this.memoryBytes());
   }
 
   /** Aborts speculative background fills (leaving any live player readers untouched). */
@@ -269,23 +267,19 @@ export class PlaybackRangeCache {
         this.cuesChecked = false;
       }
     }
-    let changed = false;
     this.windows = this.windows.filter((win) => {
       if (!win.fill?.bounded) return true;
       destroyFill(win.fill);
       destroyHeld(win.continuation);
       win.fill = undefined;
       win.continuation = undefined;
-      if (!win.complete) {
-        win.data = undefined;
-        win.length = 0;
-        changed = true;
-        return false;
+      // Keep the prefix for the next Play. Don't hold a whole window for a brief visit.
+      if (win.data && win.length > 0 && win.length < win.capacity / 2) {
+        win.data = Buffer.from(win.data.subarray(0, win.length));
       }
-      return true;
+      return win.length > 0;
     });
     this.notify();
-    if (changed) this.onMemoryChange?.();
   }
 
   /**
@@ -307,22 +301,14 @@ export class PlaybackRangeCache {
         this.cuesChecked = false;
       }
     }
-    let changed = false;
     this.windows = this.windows.filter((win) => {
       destroyFill(win.fill);
       destroyHeld(win.continuation);
       win.fill = undefined;
       win.continuation = undefined;
-      if (!win.complete) {
-        win.data = undefined;
-        win.length = 0;
-        changed = true;
-        return false;
-      }
-      return true;
+      return win.length > 0;
     });
     this.notify();
-    if (changed) this.onMemoryChange?.();
   }
 
   /** How much of the head may be sent to the player. */
@@ -351,7 +337,6 @@ export class PlaybackRangeCache {
     this.head = undefined;
     this.headLength = 0;
     this.notify();
-    this.onMemoryChange?.();
   }
 
   private get headComplete(): boolean {
@@ -597,6 +582,7 @@ export class PlaybackRangeCache {
     if (layout === null) { this.settleIndex(); return; }
     const size = this.size;
     const gen = this.generation;
+    const bounded = this.fill?.bounded ?? false;
     this.indexing = this.readTail(size).then((tail) => {
       if (this.disposed || this.generation !== gen || !this.head) return;
       const cues = tail && matroskaAppendedCues(tail.data, tail.start, layout.segmentData);
@@ -611,14 +597,16 @@ export class PlaybackRangeCache {
         tracePlayback("stream cache: could not read the end of the file to find its seek index");
       }
     }).finally(() => {
-      if (this.generation === gen) this.settleIndex();
+      if (this.generation === gen) this.settleIndex(bounded);
     });
   }
 
-  private settleIndex(): void {
+  private settleIndex(bounded = this.fill?.bounded ?? false): void {
     this.indexCheck = "settled";
     this.indexing = undefined;
-    this.findCues(this.fill?.bounded ?? false);
+    // A canceled speculative tail read may finish late. Only its still-live prefetch
+    // (or a player) should start another request for the newly discovered Cues.
+    if (!bounded || this.activeReaders) this.findCues(bounded);
     this.notify();
   }
 
@@ -829,11 +817,11 @@ export class PlaybackRangeCache {
     return undefined;
   }
 
-  private hasSufficientWindow(start: number, minBytes: number): boolean {
+  private hasSufficientWindow(start: number, minBytes: number, includeFilling = true): boolean {
     for (const win of this.windows) {
       if (start < win.start || start >= win.start + win.capacity) continue;
       const available = (win.complete ? win.length : win.capacity) - (start - win.start);
-      if (available >= minBytes && (win.complete || win.fill)) return true;
+      if (available >= minBytes && (win.complete || (includeFilling && win.fill))) return true;
     }
     return false;
   }
@@ -862,28 +850,27 @@ export class PlaybackRangeCache {
     if (this.disposed || this.size === undefined || start >= this.size || capacity <= 0) return undefined;
     const clampedCapacity = Math.min(capacity, this.size - start);
     if (clampedCapacity <= 0) return undefined;
-    this.evictOldestWindowIfFull();
+    const partial = bounded ? this.windows.find((win) => win.kind === kind && win.start === start &&
+      win.capacity === clampedCapacity && !win.fill && !win.complete && win.data && win.length > 0) : undefined;
+    if (!partial) this.evictOldestWindowIfFull();
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => { resolveDone = resolve; });
     const abort = bounded ? new AbortController() : undefined;
     const fill: FillHandle = { ready: Promise.resolve(false), done, bounded, abort };
-    const win: CachedWindow = {
-      kind,
-      start,
-      capacity: clampedCapacity,
-      length: 0,
-      complete: false,
-      fill,
-      lastUsedAt: Date.now(),
+    const win: CachedWindow = partial ?? {
+      kind, start, capacity: clampedCapacity, length: 0, complete: false, lastUsedAt: Date.now(),
     };
-    this.windows.push(win);
+    win.fill = fill;
+    if (!partial) this.windows.push(win);
+    const previousLength = win.length;
+    const from = start + previousLength;
     let firstByteAt = 0;
     // A bounded prefetch fill is one unthrottled stream: a free sample of Drive speed. Unbounded
     // fills feed a live player, whose paced reads would understate it. Partial fills count too,
     // so a link too slow to finish the window in time is still measured.
     const sampleThroughput = () => {
-      if (bounded && firstByteAt && win.length > 0) {
-        recordDriveThroughputSample(win.length, performance.now() - firstByteAt);
+      if (bounded && firstByteAt && win.length > previousLength) {
+        recordDriveThroughputSample(win.length - previousLength, performance.now() - firstByteAt);
       }
     };
     const finish = (completed: boolean) => {
@@ -915,10 +902,10 @@ export class PlaybackRangeCache {
     if (bounded) armTimer();
     const requestedEnd = bounded ? start + clampedCapacity - 1 : undefined;
     const openOpts = bounded ? { signal: abort?.signal, timeoutMs: PREFETCH_RANGE_TIMEOUT_MS } : undefined;
-    tracePlayback(`stream cache: prefetching ${kind} window (${Math.round(clampedCapacity / (1024 * 1024))} MiB) at byte ${start}`);
-    fill.ready = this.open(start, requestedEnd, openOpts).then((response) => {
+    tracePlayback(`stream cache: prefetching ${kind} window (${Math.round((clampedCapacity - previousLength) / (1024 * 1024))} MiB) at byte ${from}`);
+    fill.ready = this.open(from, requestedEnd, openOpts).then((response) => {
       response.on("error", () => {});
-      const size = validRange(response, start, this.size);
+      const size = validRange(response, from, this.size);
       if (this.disposed || win.fill !== fill || size === undefined || this.validatorsMismatch(response)) {
         response.destroy();
         if (this.validatorsMismatch(response)) this.invalidateOnMismatch();
@@ -926,7 +913,11 @@ export class PlaybackRangeCache {
         return false;
       }
       fill.response = response;
-      win.data = Buffer.allocUnsafe(clampedCapacity);
+      if (!win.data || win.data.length < clampedCapacity) {
+        const expanded = Buffer.allocUnsafe(clampedCapacity);
+        win.data?.copy(expanded, 0, 0, previousLength);
+        win.data = expanded;
+      }
       this.onMemoryChange?.();
       const buf = win.data;
       const onData = (chunk: Buffer) => {
@@ -983,7 +974,7 @@ export class PlaybackRangeCache {
         if (this.fill) await this.fill.done;
       }
       if (this.indexing) await this.indexing;
-      if (this.disposed || signal?.aborted || this.size === undefined || !this.head) return false;
+      if (this.disposed || signal?.aborted || this.size === undefined || !this.head || !this.headComplete) return false;
 
       // 2. Matroska Cues (cached in RAM, trimmed to exact element size).
       if (this.matroska) {
@@ -1036,9 +1027,10 @@ export class PlaybackRangeCache {
       try {
         const win = this.startWindowFill(winKind, winStart, needed, true);
         if (!win?.fill) return false;
-        const ok = await win.fill.ready;
+        const fill = win.fill;
+        const ok = await fill.ready;
         if (!ok || this.disposed || signal?.aborted) return false;
-        await win.fill.done;
+        await fill.done;
         return !this.disposed && !signal?.aborted && win.complete;
       } finally {
         this.prefetchingWindowCount = Math.max(0, this.prefetchingWindowCount - 1);

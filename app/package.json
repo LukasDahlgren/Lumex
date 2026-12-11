@@ -25,7 +25,7 @@
     "test:player": "node tests/run-player.mjs",
     "test:window-controls": "node tests/run-window-controls.mjs",
     "test:safety": "npm run build:ts && npm run test:safety:built",
-    "test:stream": "npm run build:ts && node --test tests/direct-stream.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/drive-throughput.cjs tests/matroska-index.cjs",
+    "test:stream": "npm run build:ts && node --test tests/direct-stream.cjs tests/playback-prefetch.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/drive-throughput.cjs tests/matroska-index.cjs",
     "test:win-sandbox": "npm run build:win-sandbox -- -WithTest && npm run build:ts && node --test --test-name-pattern=Windows tests/process-isolation.cjs",
     "start": "electron .",
     "dev": "npm run build && node scripts/ensure-native-player.mjs && electron . --dev-playback",
@@ -42,7 +42,7 @@
     "build:mac-sandbox": "node scripts/build-mac-player.mjs --launcher-only",
     "build:mac-ffmpeg": "bash scripts/build-mac-ffmpeg.sh",
     "build:mac-libmpv": "bash scripts/build-mac-libmpv.sh",
-    "test:headless:built": "node --test tests/local-library.cjs tests/episodes.cjs tests/shows-renderer.cjs tests/setup-wizard.cjs tests/direct-stream.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/drive-throughput.cjs tests/matroska-index.cjs tests/updater.cjs tests/movie-description.cjs tests/imdb-ratings.cjs tests/home-shelves.cjs tests/discover-watchlist.cjs",
+    "test:headless:built": "node --test tests/local-library.cjs tests/episodes.cjs tests/shows-renderer.cjs tests/setup-wizard.cjs tests/direct-stream.cjs tests/playback-prefetch.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/drive-throughput.cjs tests/matroska-index.cjs tests/updater.cjs tests/movie-description.cjs tests/imdb-ratings.cjs tests/home-shelves.cjs tests/discover-watchlist.cjs",
     "test:safety:built": "node --test tests/clean-swap.cjs tests/deep-clean-queue.cjs tests/media-safety.cjs tests/url-pipe.cjs tests/remux-stream.cjs tests/gpu-encode.cjs tests/process-isolation.cjs tests/rclone-rc-auth.cjs tests/ipc-renderer-security.cjs tests/dlna-security.cjs"
   },
   "dependencies": {
