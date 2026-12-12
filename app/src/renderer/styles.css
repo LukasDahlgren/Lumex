@@ -3494,6 +3494,20 @@ body.keyboard-nav .movie-page-file-toggle:focus-visible { background: var(--surf
 .folder-create-row { display: flex; gap: 8px; }
 .folder-create-row input { min-width: 0; flex: 1; }
 .folder-dialog input:not([type="checkbox"]) { width: 100%; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 10px; font: inherit; font-size: 13px; }
+.download-dialog { width: min(460px, calc(100vw - 32px)); }
+.download-dialog .settings-range-field[hidden] { display: none; }
+.download-dialog input[type="range"] { border: 0; padding: 0; background: transparent; }
+.download-dialog input[type="number"] { width: 84px; padding: 5px 6px; text-align: right; font-variant-numeric: tabular-nums; }
+.download-dialog :is(input, select):hover,
+body.keyboard-nav .download-dialog :is(input, select):focus-visible { background: var(--surface-hover); }
+.download-summary { display: grid; gap: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.download-summary > :first-child { color: var(--text-2); }
+.download-speed { border-top: 1px solid var(--divider); padding-top: 10px; }
+.download-speed input::placeholder { color: var(--text-2); }
+.download-summary output { font-weight: 600; }
+.download-summary output.is-larger { color: var(--yellow); }
+.download-dialog .folder-hint { font-size: 12px; }
+
 .folder-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .folder-toolbar[hidden], .folder-create-row[hidden], .folder-choice[hidden], #folderNameField[hidden] { display: none; }
 

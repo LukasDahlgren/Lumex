@@ -15,6 +15,7 @@ import {
 } from "./watchlist-store";
 import { startDriveActivitySync, stopDriveActivitySync, syncDriveActivityNow } from "./drive-activity";
 import { startPlaybackDiagnosticUpload } from "./playback-diagnostics";
+import { configureSharedCache } from "./shared-cache";
 import { isPlaybackFinished } from "./resume-position";
 import type { HomeShelfPreferences, MediaMeta, MovieProgress, Preferences, WatchHistoryItem } from "../shared/types";
 
@@ -119,21 +120,26 @@ export function normalizeMaxConcurrentTransfers(value: unknown): number | undefi
   return Math.max(1, Math.min(4, n));
 }
 
-const HOME_SHELF_IDS = new Set(["because", "tonight", "premium", "recent", "rated", "rewatch", "forgotten", "random"]);
+const HOME_SHELF_IDS = new Set(["because", "tonight", "spotlight", "recent", "rated", "rewatch", "forgotten", "random"]);
+/** Shelf ids saved by older versions, and the shelf that replaced each (keeps its place and hidden state). */
+const RENAMED_HOME_SHELVES: Record<string, string> = { premium: "spotlight" };
+const homeShelfId = (item: unknown): unknown => (typeof item === "string" ? RENAMED_HOME_SHELVES[item] || item : item);
 
 export function normalizeHomeShelves(value: unknown): HomeShelfPreferences | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
   if (!Array.isArray(raw.order) || !Array.isArray(raw.hidden)) return undefined;
   const order: string[] = [];
-  for (const item of raw.order) {
+  for (const savedItem of raw.order) {
+    const item = homeShelfId(savedItem);
     if (typeof item === "string" && HOME_SHELF_IDS.has(item) && !order.includes(item)) order.push(item);
   }
   for (const id of HOME_SHELF_IDS) {
     if (!order.includes(id)) order.push(id);
   }
   const hidden: string[] = [];
-  for (const item of raw.hidden) {
+  for (const savedItem of raw.hidden) {
+    const item = homeShelfId(savedItem);
     if (typeof item === "string" && HOME_SHELF_IDS.has(item) && !hidden.includes(item)) hidden.push(item);
   }
   return { order, hidden };
@@ -309,6 +315,7 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
       },
     });
     cloudConnection = { url, token };
+    configureSharedCache(cloudConnection);
     startPlaybackDiagnosticUpload({ url, token, filename: dataFile(`playback-outbox-${scope}.json`) });
     startDriveActivitySync({ url, token, filename: dataFile(`drive-activity-outbox-${scope}.json`) });
     setSyncSink((endpoint, payload, immediate) => engine!.enqueue(endpoint, payload, immediate));
@@ -321,6 +328,7 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
 }
 
 export function stopCloudSync(): void {
+  configureSharedCache();
   stopDriveActivitySync();
   engine?.stop();
 }

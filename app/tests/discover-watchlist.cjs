@@ -536,3 +536,25 @@ test("getSimilarMovies makes one TMDB request, caches it on disk, and works with
   assert.deepEqual(cached.map((s) => s.tmdbId), [501, 502]);
   assert.equal(requests.length, 1, "second call must hit the on-disk cache");
 });
+
+test("encrypted TMDB lists fill a fresh local cache with the original expiry and sanitized candidates", async (t) => {
+  const shared = require(path.join(distDir, "main", "shared-cache"));
+  const entries = new Map();
+  t.mock.method(shared, "writeSharedTmdb", (key, entry) => entries.set(key, entry));
+  t.mock.method(shared, "readSharedTmdb", async key => entries.get(key));
+  discoverCache.writeCachedRecommendations(900, [cand({ id: 501 })]);
+  discoverCache.writeCachedSimilar(900, { recommendations: [], similar: [cand({ id: 502 })] });
+  const entry = entries.get("recommendations/900");
+  entry.items.push({ id: 400, title: "Hidden", adult: true });
+  entry.fetchedAt -= 10000;
+  dataDir = path.join(root, "other-device");
+  discoverCache.resetDiscoverCacheMemory();
+  await discoverCache.restoreDiscoverList("recommendations", 900);
+  const local = discoverCache.readCachedRecommendations(900);
+  assert.equal(local.fetchedAt, entry.fetchedAt);
+  assert.deepEqual(local.items.map(x => x.id), [501]);
+  assert.deepEqual((await discover.getSimilarMovies(900)).map(x => x.tmdbId), [502]);
+  entries.set("recommendations/999", { ...entry, fetchedAt: 1 });
+  await discoverCache.restoreDiscoverList("recommendations", 999);
+  assert.equal(discoverCache.readCachedRecommendations(999, { allowStale: true }), null);
+});

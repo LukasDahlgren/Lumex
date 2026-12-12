@@ -69,6 +69,7 @@ interface VideoTrack extends MediaTrack {
 }
 
 interface AudioTrack extends MediaTrack {
+  language?: string;
   channels?: number;
   codec?: string;
 }
@@ -274,7 +275,9 @@ export function validateRemuxStreams(rawStreams: unknown): ValidatedRemuxStreams
           (!Number.isInteger(item.channels) || item.channels < 1 || item.channels > MAX_AUDIO_CHANNELS)) {
         throw new Error("Video blocked: unsupported audio channel layout.");
       }
-      audio.push({ ordinal, channels: item.channels, codec });
+      const language = item.tags?.language;
+      audio.push({ ordinal, channels: item.channels, codec,
+        ...(language && /^[a-z]{3}$/i.test(language) ? { language: language.toLowerCase() } : {}) });
       if (audio.length > MAX_AUDIO_STREAMS) {
         throw new Error("Video blocked: too many audio tracks.");
       }

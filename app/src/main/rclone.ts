@@ -3,6 +3,7 @@ import { recordDriveCounter } from "./drive-activity";
 import { BACKEND_LOST_MESSAGE, MediaDenial, StreamErrors } from "./stream-errors";
 import { recordStreamFailure } from "./playback-diagnostics";
 import { tracePlayback } from "./playback-trace";
+import { mediaCache } from "./shared-cache";
 import { PlaybackRangeCache } from "./playback-range-cache";
 import { prefetchMemoryPlan } from "./playback-memory";
 import { STREAM_RECONNECT_DELAYS_MS, pipeResumable, responseSpan, validRange } from "./playback-resume";
@@ -303,6 +304,22 @@ function detachRangeCacheStreams(): void {
   for (const cache of rangeCaches.values()) cache.detachBackendStreams();
 }
 
+function rememberSidecar(clean: string, movieRelPath: string, data: Buffer, contentType: string): void {
+  if (sidecarCache.has(clean)) return;
+  while (sidecarCacheBytes + data.length > MAX_SIDECAR_TOTAL_BYTES && sidecarCache.size > 0) {
+    const oldestKey = sidecarCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = sidecarCache.get(oldestKey);
+    sidecarCache.delete(oldestKey);
+    if (oldest) sidecarCacheBytes = Math.max(0, sidecarCacheBytes - oldest.data.length);
+  }
+  if (data.length <= MAX_SIDECAR_TOTAL_BYTES) {
+    sidecarCache.set(clean, { data, contentType, movieRelPath });
+    sidecarCacheBytes += data.length;
+    tracePlayback(`stream cache: cached sidecar subtitle (${Math.round(data.length / 1024)} KiB) in memory`);
+  }
+}
+
 async function prefetchSidecarFile(relPath: string, movieRelPath: string, signal?: AbortSignal): Promise<void> {
   const clean = normalizePlaybackRelPath(relPath);
   if (!clean || sidecarCache.has(clean) || signal?.aborted || playbackBackoffError()) return;
@@ -311,6 +328,16 @@ async function prefetchSidecarFile(relPath: string, movieRelPath: string, signal
   const onAbort = () => response?.destroy();
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
+    const item = libraryVersions.get(clean);
+    const shared = mediaCache(item);
+    if (shared && shared.size <= MAX_SIDECAR_CACHE_BYTES) {
+      const data = await shared.read("subtitle", 0, shared.size, signal);
+      if (signal?.aborted || libraryVersions.get(clean) !== item) return;
+      if (data?.length === shared.size) {
+        rememberSidecar(clean, movieRelPath, data, "application/octet-stream");
+        return;
+      }
+    }
     response = await openBackendRange(clean, 0, MAX_SIDECAR_CACHE_BYTES - 1, {
       signal,
       timeoutMs: PREFETCH_SIDECAR_TIMEOUT_MS,
@@ -336,18 +363,8 @@ async function prefetchSidecarFile(relPath: string, movieRelPath: string, signal
     }
     if (received !== totalSize || signal?.aborted) return;
     const data = Buffer.concat(chunks, totalSize);
-    while (sidecarCacheBytes + data.length > MAX_SIDECAR_TOTAL_BYTES && sidecarCache.size > 0) {
-      const oldestKey = sidecarCache.keys().next().value;
-      if (oldestKey === undefined) break;
-      const oldest = sidecarCache.get(oldestKey);
-      sidecarCache.delete(oldestKey);
-      if (oldest) sidecarCacheBytes = Math.max(0, sidecarCacheBytes - oldest.data.length);
-    }
-    if (data.length <= MAX_SIDECAR_TOTAL_BYTES) {
-      sidecarCache.set(clean, { data, contentType, movieRelPath });
-      sidecarCacheBytes += data.length;
-      tracePlayback(`stream cache: cached sidecar subtitle (${Math.round(data.length / 1024)} KiB) in memory`);
-    }
+    if (shared?.size === totalSize) shared.write("subtitle", 0, data);
+    rememberSidecar(clean, movieRelPath, data, contentType);
   } catch {
     response?.destroy();
   } finally {
@@ -393,13 +410,17 @@ export async function prefetchPlaybackTarget(relPath: string, options: PrefetchT
     activePrefetchCounts.set(p, (activePrefetchCounts.get(p) ?? 0) + 1);
   }
   try {
-    // Keep rclone warm for 3 minutes after a prefetch so a follow-up Play skips backend restart.
-    const ensured = await ensureStreamServer("", 180);
-    if (!ensured.ok || options.signal?.aborted) return false;
+    // Let a complete shared hit warm RAM without even starting the Drive backend.
+    const shared = mediaCache(libraryVersions.get(clean));
+    if (!shared || isStreamServerRunning()) {
+      const ensured = await ensureStreamServer("", 180);
+      if (!ensured.ok || options.signal?.aborted) return false;
+    }
     const cache = rangeCacheFor({ relPath: clean, encodedName: "" });
     const ok = await cache.prefetch({
       startSec,
       windowBytes,
+      shared,
       signal: options.signal,
     });
     if (ok && cleanSidecars.length && !options.signal?.aborted) {
@@ -1035,6 +1056,10 @@ async function openBackendRange(
   options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<http.IncomingMessage> {
   if (options?.signal?.aborted) throw new Error("Range request aborted");
+  if (activePrefetchCounts.has(relPath) && !isStreamServerRunning() && !backendRecovery) {
+    const ensured = await ensureStreamServer("", 180);
+    if (!ensured.ok) throw new Error("Stream backend unavailable");
+  }
   const backend = await awaitBackend();
   if (!backend) throw new Error("Stream backend unavailable");
   if (options?.signal?.aborted) throw new Error("Range request aborted");

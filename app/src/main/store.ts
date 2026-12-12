@@ -125,6 +125,7 @@ export function normalizeLibraryItem(item: unknown): LibraryRawItem | null {
   const mimeType = String(rec.MimeType ?? rec.mimeType ?? "");
 
   return {
+    ...(typeof rec.ID === "string" && rec.ID ? { ID: rec.ID } : {}),
     Path: rawPath,
     Name: name,
     Size: size,

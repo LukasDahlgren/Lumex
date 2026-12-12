@@ -8,6 +8,7 @@ import {
   patchMatroskaIndex,
 } from "./matroska";
 import { recordDriveThroughputSample } from "./drive-throughput";
+import type { MediaCache, SharedStream } from "./shared-cache";
 import { tracePlayback } from "./playback-trace";
 import { pipeResumable, validRange } from "./playback-resume";
 
@@ -26,6 +27,11 @@ const MAX_WINDOWS = 2;
 const PARKED_STREAM_MS = 15_000;
 /** Hard timeout on any speculative background prefetch range so nothing can ever fetch forever. */
 const PREFETCH_RANGE_TIMEOUT_MS = 30_000;
+// Only bound a shared read this tightly when a live player needs its bytes.
+const SHARED_INDEX_WAIT_MS = 1500;
+const SHARED_WINDOW_WAIT_MS = 3000;
+/** Hand a shared window back to the provider when no authenticated record arrives for this long. */
+const SHARED_STALL_MS = 4000;
 /** Slice size when streaming from RAM so socket backpressure reflects real player reads. */
 const CACHE_WRITE_CHUNK_BYTES = 256 * 1024;
 /**
@@ -100,12 +106,20 @@ interface CachedWindow {
 }
 
 export interface PrefetchOptions {
+  shared?: MediaCache;
   /** Expected playback start position in seconds (0 for beginning). */
   startSec: number;
   /** Maximum media window size in bytes (bounded). */
   windowBytes: number;
   /** Cancels speculative background work if the user navigates away. */
   signal?: AbortSignal;
+}
+
+/** Adapts a whole-object read (older test doubles) to the streaming shape. */
+async function wholeObject(read: Promise<Buffer | undefined>): Promise<SharedStream | undefined> {
+  const data = await read;
+  if (!data) return;
+  return { length: data.length, records: (async function* () { yield data; })() };
 }
 
 function destroyHeld(held: HeldStream | undefined): void {
@@ -157,6 +171,13 @@ export class PlaybackRangeCache {
   private windows: CachedWindow[] = [];
   private disposed = false;
   private activeReaders = 0;
+  private waitingReaders = 0;
+  private sharedRead?: {
+    start: number;
+    end: number;
+    abort: AbortController;
+    done: Promise<unknown>;
+  };
   private prefetchingWindowCount = 0;
   private generation = 0;
   private readonly waiters = new Set<() => void>();
@@ -232,7 +253,7 @@ export class PlaybackRangeCache {
 
   /** Whether any player HTTP response is currently being served by this cache. */
   get inUse(): boolean {
-    return this.activeReaders > 0;
+    return this.activeReaders > 0 || this.waitingReaders > 0;
   }
 
   /** Drops large media windows (keeping tiny header + Cues) to reclaim RAM. Returns bytes freed. */
@@ -319,6 +340,7 @@ export class PlaybackRangeCache {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.sharedRead?.abort.abort();
     destroyFill(this.fill);
     this.fill = undefined;
     destroyHeld(this.continuation);
@@ -959,14 +981,176 @@ export class PlaybackRangeCache {
   }
 
   /**
+   * Fills a bounded window from authenticated shared records as they arrive, so a player can
+   * stream its first megabytes immediately. On a stall, tamper or short object the verified
+   * prefix stays and the caller continues from the provider at the first missing byte.
+   */
+  private async fillFromShared(kind: "start" | "resume", start: number, capacity: number,
+    opened: SharedStream, abort: AbortController): Promise<boolean> {
+    const partial = this.windows.find((win) => win.kind === kind && win.start === start &&
+      win.capacity === capacity && !win.fill && !win.complete && win.data && win.length > 0);
+    if (!partial) this.evictOldestWindowIfFull();
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    const fill: FillHandle = { ready: Promise.resolve(true), done, bounded: true, abort };
+    const win: CachedWindow = partial ?? { kind, start, capacity, length: 0, complete: false, lastUsedAt: Date.now() };
+    if (!win.data || win.data.length < capacity) {
+      const expanded = Buffer.allocUnsafe(capacity);
+      win.data?.copy(expanded, 0, 0, win.length);
+      win.data = expanded;
+    }
+    win.fill = fill;
+    if (!partial) this.windows.push(win);
+    this.onMemoryChange?.();
+    this.notify();
+    const stall = () => {
+      clearTimeout(fill.timer);
+      fill.timer = setTimeout(() => {
+        tracePlayback(`shared cache: ${kind} window stalled at byte ${start + win.length}, falling back`);
+        abort.abort();
+      }, SHARED_STALL_MS);
+      fill.timer.unref();
+    };
+    stall();
+    let offset = 0;
+    let complete = false;
+    try {
+      for await (const record of opened.records) {
+        if (win.fill !== fill || this.disposed || !win.data) break;
+        stall();
+        // A partial prefix kept from a cancelled visit: skip the bytes already in RAM.
+        const from = Math.max(0, win.length - offset);
+        const copied = from < record.length
+          ? record.copy(win.data, win.length, from, Math.min(record.length, from + capacity - win.length)) : 0;
+        offset += record.length;
+        win.length += copied;
+        this.notify();
+        if (win.length >= capacity) { complete = true; break; }
+      }
+    } catch { /* Keep the authenticated prefix. */ }
+    clearTimeout(fill.timer);
+    if (!complete) abort.abort();
+    if (win.fill === fill) {
+      win.fill = undefined;
+      if (complete) {
+        win.complete = true;
+      } else if (win.length === 0) {
+        const idx = this.windows.indexOf(win);
+        if (idx >= 0) this.windows.splice(idx, 1);
+        win.data = undefined;
+        this.onMemoryChange?.();
+      }
+      this.notify();
+    }
+    resolveDone();
+    return complete && win.complete;
+  }
+
+  // Publish the in-flight lookup before yielding. The prefetcher is the first waiter, so
+  // it installs authenticated bytes (or starts a single provider fill) before Play continues.
+  private readShared<T>(start: number, maxBytes: number, signal: AbortSignal | undefined,
+    read: (signal: AbortSignal) => Promise<T | undefined>): Promise<T | undefined> {
+    const abort = new AbortController();
+    const combined = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
+    // A cold key lookup or a stalled client may not observe abort immediately.
+    let stop!: () => void;
+    const cancelled = new Promise<undefined>(resolve => { stop = () => resolve(undefined); });
+    combined.addEventListener("abort", stop, { once: true });
+    const pending = read(combined).catch(() => undefined);
+    const done = Promise.race([pending, cancelled]).finally(() => {
+      combined.removeEventListener("abort", stop);
+      if (this.sharedRead?.abort === abort) this.sharedRead = undefined;
+    });
+    this.sharedRead = { start, end: start + maxBytes, abort, done };
+    return done as Promise<T | undefined>;
+  }
+
+  private async joinSharedRead(start: number, end?: number): Promise<void> {
+    // A small header check only needs the index. A player opening bytes=0- may also
+    // need the contiguous start window, while a resume seek should only join its own range.
+    for (let step = 0; step < 2; step++) {
+      const pending = this.sharedRead;
+      if (!pending || this.disposed) return;
+      const index = pending.start === 0;
+      const matches = index ? start < this.headCapacity :
+        (start >= pending.start && start < pending.end) ||
+        (pending.start === this.headLength && start < pending.start && (end === undefined || end >= pending.start));
+      if (!matches) return;
+      const timer = setTimeout(() => {
+        tracePlayback(`shared cache: player timed out waiting for ${index ? "index" : "window"}, falling back`);
+        pending.abort.abort();
+      }, index ? SHARED_INDEX_WAIT_MS : SHARED_WINDOW_WAIT_MS);
+      this.waitingReaders++;
+      try {
+        await pending.done;
+      } finally {
+        clearTimeout(timer);
+        this.waitingReaders--;
+      }
+      if (!index) return;
+    }
+  }
+
+  // Persist the settled (possibly patched) header and seek table together. Never persist
+  // a partial header, a failed tail lookup, or any of the player's live streams.
+  private saveIndex(shared: MediaCache): void {
+    if (!this.head || this.size !== shared.size || !this.hasCachedTarget(0, 0)) return;
+    if (this.matroska && !this.unindexed && matroskaIndexLayout(this.head, true)) return;
+    const metadata = Buffer.from(JSON.stringify({ headers: this.headers, unindexed: this.unindexed }));
+    if (metadata.length > 4096) return;
+    const prefix = Buffer.alloc(4);
+    prefix.writeUInt32BE(metadata.length);
+    shared.write("index", 0, Buffer.concat([prefix, metadata, this.head, this.cuesCache?.data ?? Buffer.alloc(0)]));
+  }
+
+  private restoreIndex(shared: MediaCache, data: Buffer): boolean {
+    if (this.head || this.fill || this.activeReaders || data.length < 4) return false;
+    const metaLength = data.readUInt32BE();
+    const length = Math.min(shared.size, this.headCapacity);
+    const end = 4 + metaLength + length;
+    if (metaLength > 4096 || end > data.length || data.length - end > MAX_CUES_CACHE_BYTES) return false;
+    let metadata;
+    try { metadata = JSON.parse(data.toString("utf8", 4, 4 + metaLength)); } catch { return false; }
+    const head = data.subarray(4 + metaLength, end);
+    const start = this.matroska ? matroskaCuesOffset(head) : undefined;
+    const cues = data.subarray(end);
+    if (start !== undefined && start >= length && start < shared.size) {
+      if (!cues.length || start + cues.length > shared.size) return false;
+      this.cuesCache = { start, maxBytes: cues.length, targetBytes: cues.length, sized: true,
+        chunks: [], length: cues.length, data: cues, complete: true };
+    } else if (cues.length) return false;
+    for (const name of FORWARDED_HEADERS) {
+      const value = metadata?.headers?.[name];
+      if (typeof value === "string" && !/[^\t\x20-\x7e\x80-\xff]/.test(value)) this.headers[name] = value;
+    }
+    this.head = head;
+    this.headLength = length;
+    this.size = shared.size;
+    this.unindexed = metadata?.unindexed === true;
+    this.cuesChecked = true;
+    this.indexCheck = "settled";
+    this.onMemoryChange?.();
+    this.notify();
+    return true;
+  }
+
+  /**
    * Proactively fetches the header, Matroska Cues, and a bounded start or resume media window into
    * RAM. Every upstream request is bounded and stops cleanly at `windowBytes` or on `signal` abort.
    */
-  async prefetch({ startSec, windowBytes, signal }: PrefetchOptions): Promise<boolean> {
+  async prefetch({ startSec, windowBytes, signal, shared }: PrefetchOptions): Promise<boolean> {
     if (this.disposed || signal?.aborted) return false;
     const onAbort = () => this.cancelSpeculativePrefetch();
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
+      const generation = this.generation;
+      let saveIndex = false;
+      if (shared && !this.head && !this.fill && !this.activeReaders) {
+        const max = this.headCapacity + MAX_CUES_CACHE_BYTES + 4100;
+        const data = await this.readShared(0, max, signal, (combined) => shared.read("index", 0, max, combined));
+        if (this.disposed || signal?.aborted || generation !== this.generation) return false;
+        saveIndex = !data || !this.restoreIndex(shared, data);
+      }
       // 1. Header (bounded up to HEAD_CACHE_BYTES) + index check.
       if (!this.headComplete) {
         const ok = await this.startFill(true);
@@ -982,6 +1166,8 @@ export class PlaybackRangeCache {
         if (this.cuesCache?.fill) await this.cuesCache.fill.done;
         if (this.disposed || signal?.aborted) return false;
       }
+
+      if (shared && saveIndex) this.saveIndex(shared);
 
       // 3. Bounded start or resume media window.
       const size = this.size;
@@ -1023,6 +1209,30 @@ export class PlaybackRangeCache {
         return true;
       }
 
+      let sharedHit = false;
+      if (shared && size === shared.size) {
+        const max = Math.min(size - winStart, 80 * 1024 ** 2);
+        const abort = new AbortController();
+        // Play only waits for the lookup here; the window then fills record by record.
+        const opened = await this.readShared(winStart, max, signal, (combined) => {
+          const both = AbortSignal.any([combined, abort.signal]);
+          return shared.stream ? shared.stream(winKind, winStart, max, both) : wholeObject(shared.read(winKind, winStart, max, both));
+        });
+        const usable = opened && opened.length >= Math.floor(needed * 0.75);
+        if (!usable || this.disposed || signal?.aborted || generation !== this.generation ||
+            this.hasSufficientWindow(winStart, Math.floor(needed * 0.75)) ||
+            (this.activeReaders && this.windows.length >= MAX_WINDOWS)) {
+          abort.abort();
+          if (this.disposed || signal?.aborted || generation !== this.generation) return false;
+          if (usable) return true;
+        } else {
+          sharedHit = true;
+          if (await this.fillFromShared(winKind, winStart, needed, opened, abort)) return true;
+          if (this.disposed || signal?.aborted) return false;
+        }
+      }
+
+      if (this.activeReaders) return true;
       this.prefetchingWindowCount += 1;
       try {
         const win = this.startWindowFill(winKind, winStart, needed, true);
@@ -1031,6 +1241,10 @@ export class PlaybackRangeCache {
         const ok = await fill.ready;
         if (!ok || this.disposed || signal?.aborted) return false;
         await fill.done;
+        // After a short or interrupted shared hit, Drive only tops the window up; don't re-upload it.
+        if (!sharedHit && !this.disposed && !signal?.aborted && win.complete && win.data && win.length === needed && shared?.size === size) {
+          shared.write(winKind, winStart, win.data);
+        }
         return !this.disposed && !signal?.aborted && win.complete;
       } finally {
         this.prefetchingWindowCount = Math.max(0, this.prefetchingWindowCount - 1);
@@ -1150,6 +1364,10 @@ export class PlaybackRangeCache {
    */
   async serve(res: ServerResponse, start: number, requestedEnd?: number, allowColdSeek = true): Promise<boolean> {
     if (this.disposed) return false;
+    if (allowColdSeek && this.sharedRead) {
+      await this.joinSharedRead(start, requestedEnd);
+      if (this.disposed || res.destroyed) return false;
+    }
     this.activeReaders += 1;
     try {
       return await this.serveInternal(res, start, requestedEnd, allowColdSeek);
@@ -1198,7 +1416,7 @@ export class PlaybackRangeCache {
         // Open the stream after the head only once the reader has actually progressed into the
         // second half (and no start/resume window or pending window prefetch covers it).
         if (!headContinuationOpened && allowColdSeek && openEnded && this.headComplete && head.length < size &&
-            !this.continuation && !this.fill && this.prefetchingWindowCount === 0 && !this.findWindowFor(head.length) &&
+            !this.continuation && !this.fill && !this.sharedRead && this.prefetchingWindowCount === 0 && !this.findWindowFor(head.length) &&
             !this.windows.some((w) => w.kind === "resume") &&
             position >= Math.floor(head.length / 2)) {
           headContinuationOpened = true;

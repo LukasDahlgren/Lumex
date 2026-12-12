@@ -684,7 +684,6 @@ function renderFolders(now) {
   const isHomeActive = !activeFolder && activeFilter === "all";
   const isContinueActive = !activeFolder && activeFilter === "continue";
   const isDiscoverActive = !activeFolder && activeFilter === "discover";
-  const isWatchlistActive = !activeFolder && activeFilter === "watchlist";
   const watchlistCount = window.LumexDiscoverWatchlist?.getWatchlistCount?.() || 0;
   const dwIcons = window.LumexDiscoverWatchlist?.SVG;
   const continueHtml = continueCount > 0 ? `
@@ -694,15 +693,10 @@ function renderFolders(now) {
         <span class="chip-count">${continueCount}</span>
       </button>` : "";
   const showDiscoverNav = Boolean(window.LumexDiscoverWatchlist?.isDiscoverEnabled?.());
-  const discoverNavHtml = dwIcons ? `${showDiscoverNav ? `
+  const discoverNavHtml = dwIcons && showDiscoverNav ? `
       <button class="sidebar-item ${isDiscoverActive ? "active" : ""}" type="button" data-sidebar-filter="discover" aria-pressed="${isDiscoverActive}" title="Recommendations for movies not in your library">
         ${dwIcons.compass}
         <span class="sidebar-item-label">Discover</span>
-      </button>` : ""}
-      <button class="sidebar-item ${isWatchlistActive ? "active" : ""}" type="button" data-sidebar-filter="watchlist" aria-pressed="${isWatchlistActive}" title="Movies you want to watch">
-        ${dwIcons.bookmark}
-        <span class="sidebar-item-label">Watchlist</span>
-        ${watchlistCount > 0 ? `<span class="chip-count">${watchlistCount}</span>` : ""}
       </button>` : "";
   const topHtml = `
     <div class="sidebar-group">
@@ -717,12 +711,15 @@ function renderFolders(now) {
   const libraryItems = [
     { id: "favorites", label: "Favorites", icon: ICONS.star,
       count: activeAll.filter((m) => m.favorite && !LumexShows.isEpisode(m)).length },
+    // Watchlist is a hand-ordered "watch next" queue; drag on its page to reorder.
+    ...(dwIcons ? [{ id: "watchlist", label: "Watchlist", icon: dwIcons.bookmark, count: watchlistCount,
+      title: "Movies to watch next, in your order" }] : []),
     { id: "recent", label: "Recently Added", icon: ICONS.clock,
       count: activeAll.filter((m) => isRecentMovie(m, now) && !LumexShows.isEpisode(m)).length,
       title: `Movies with file dates in the past ${RECENT_MOVIE_DAYS} days` },
     { id: "local", label: localLabel, icon: ICONS.local, count: localCount },
     { id: "unwatched", label: "Unwatched", icon: ICONS.eye, count: unwatchedCount },
-  ].filter((item) => item.id === "favorites" || item.count > 0 || (item.id === "recent" && !activeFolder && activeFilter === item.id));
+  ].filter((item) => item.id === "favorites" || item.id === "watchlist" || item.count > 0 || (item.id === "recent" && !activeFolder && activeFilter === item.id));
 
   if (!activeFolder && libraryItems.some((item) => activeFilter === item.id)) libraryExpanded = true;
   const libraryHtml = libraryItems.length > 0 ? `
@@ -1563,7 +1560,8 @@ function activateMovieItem(item, movie, idx) {
     playMovie(movie, null, { resume: Boolean(resumePosition(movie.progress)), scope: movieItemScope(item) });
     return;
   }
-  openMoviePage(movie, idx);
+  // A Watchlist card for a movie you don't have opens its TMDB page.
+  openMoviePage(movie, idx, null, movie.discover || null);
 }
 
 /** `returnIdx` is the card that opened the page; Home can show one movie in several rows. */
@@ -1624,6 +1622,7 @@ function refreshDriveThroughput() {
   lumex.getDriveThroughput?.().then((estimate) => {
     const prev = driveThroughput?.bitsPerSecond ?? null;
     driveThroughput = estimate || null;
+    if ($("downloadDialog").open) $("downloadCloudSpeed").dispatchEvent(new Event("input"));
     if ((driveThroughput?.bitsPerSecond ?? null) !== prev && moviePage) renderMoviePage();
   }).catch(() => {});
 }
@@ -2202,6 +2201,18 @@ function paintAmbientGrain() {
 paintAmbientGrain();
 
 document.addEventListener("visibilitychange", () => document.body.classList.toggle("window-hidden", document.hidden));
+
+// Home's Spotlight shelf changes theme every hour. Rather than swapping a row while someone is browsing,
+// refresh Home when the window comes back (focus or unhide) in a new hour.
+let homeHourKey = window.LumexShelves?.localHourKey(Date.now());
+function refreshHomeForNewHour() {
+  const key = window.LumexShelves?.localHourKey(Date.now());
+  if (!key || key === homeHourKey || document.hidden) return;
+  homeHourKey = key;
+  if (!activeFolder && activeFilter === "all" && !moviePage && !$("searchInput").value.trim()) renderMovies();
+}
+window.addEventListener("focus", refreshHomeForNewHour);
+document.addEventListener("visibilitychange", refreshHomeForNewHour);
 lumex.onWindowMoving?.((moving) => document.body.classList.toggle("window-moving", moving));
 
 function setBackdropPaused(paused) {
@@ -2621,7 +2632,8 @@ function openMovieContextMenu(item, x, y) {
   closeMovieContextMenu();
   const idx = Number(item.dataset.idx);
   const movie = (window._renderedMovies || [])[idx];
-  if (!movie) return;
+  // Not-owned Watchlist cards have no file to play, mark, or move.
+  if (!movie || movie.discover) return;
   selectedIdx = idx;
   $("movieList").querySelectorAll(".movie-card, .movie-row").forEach((el) => {
     el.classList.toggle("selected", el === item);
@@ -3101,6 +3113,11 @@ function renderMovies(opts = {}) {
       const favoriteMovies = activeAll
         .filter((m) => m.favorite && !LumexShows.isEpisode(m))
         .sort((a, b) => (a.originalTitle || a._parsed.title).localeCompare(b.originalTitle || b._parsed.title, undefined, { sensitivity: "base", numeric: true }));
+      // The watchlist in the order set on its page; movies you don't have open their TMDB page.
+      const activeByPath = new Map(activeAll.map((m) => [m.path, m]));
+      const watchlistMovies = (window.LumexDiscoverWatchlist?.getWatchlistHomeEntries?.() || [])
+        .map((entry) => (entry.path ? activeByPath.get(entry.path) : discoverMovieFor(entry.discover)))
+        .filter((m, i, all) => m && !LumexShows.isEpisode(m) && all.indexOf(m) === i);
       const allFiltered = getFilteredMovies(now);
       const rendered = [];
       const sections = [];
@@ -3111,10 +3128,13 @@ function renderMovies(opts = {}) {
       if (favoriteMovies.length > 0) {
         sections.push(renderHomeRow("favorites", "Favorites", favoriteMovies, rendered));
       }
+      if (watchlistMovies.length > 0) {
+        sections.push(renderHomeRow("watchlist", "Watchlist", watchlistMovies, rendered));
+      }
       const showsRow = LumexShows.homeRowHtml();
       if (showsRow) sections.push(showsRow);
       const onlyShows = showsRow && allFiltered.length === 0 && !activeAll.some((m) => !LumexShows.isEpisode(m));
-      // Generated shelves (home-shelves.js): memoized, and never repeating the two shelves above.
+      // Generated shelves (home-shelves.js): memoized, and never repeating Continue Watching or Favorites.
       // Their row ids are prefixed so none can match "continue", whose cards resume on click.
       for (const shelf of window.LumexHomeShelves?.compute(activeAll, [...continueMovies, ...favoriteMovies]) || []) {
         sections.push(renderHomeRow(`shelf-${shelf.id}`, shelf.title, shelf.items, rendered));
@@ -5658,9 +5678,117 @@ async function playMovie(movie, btnEl, opts = {}) {
   }
 }
 
-async function downloadMovie(movie) {
+// A single pass overlaps reading the original with conversion. The output bitrate
+// determines local size, while input resolution, frame rate and resizing drive encoding time.
+function downloadTimeEstimate(size, duration, meta, mode, cloudMBps) {
+  if (!(size > 0) || !(cloudMBps > 0)) return "Unknown";
+  const transfer = size / (cloudMBps * 1e6);
+  const label = seconds => {
+    if (seconds < 60) return "<1 min";
+    const minutes = Math.ceil(seconds / 60);
+    if (minutes < 60) return `${minutes} min`;
+    const remainder = minutes % 60;
+    return `${Math.floor(minutes / 60)}h` + (remainder ? ` ${remainder}m` : "");
+  };
+  if (mode === "original") return label(transfer);
+  if (!(duration > 0)) return `${label(transfer)} (download only)`;
+
+  // Rough planning ranges from short 24 fps M3 fixture runs. The live ETA uses
+  // actual output timestamps once the encoder starts.
+  const hd = (meta.width > 0 && meta.height > 0)
+    ? meta.width <= 1920 && meta.height <= 1080 : ["720p", "1080p"].includes(meta.resolution);
+  const [slow, fast] = hd ? [3, 6] : mode === "1080p" ? [1.5, 2.5] : [1.25, 2];
+  const workload = duration * Math.max(1, (meta.fps || 24) / 24);
+  const lower = label(Math.max(transfer, workload / fast));
+  const upper = label(Math.max(transfer, workload / slow));
+  return lower === upper ? lower : `${lower}–${upper}`;
+}
+
+function downloadMovie(movie) {
+  const dialog = $("downloadDialog");
+  const mode = $("downloadMode");
+  const slider = $("downloadSlider");
+  const number = $("downloadMbps");
+  const estimate = $("downloadEstimate");
+  const cloudSpeed = $("downloadCloudSpeed");
+  cloudSpeed.value = "";
+  const meta = movie.meta?.error ? {} : (movie.meta || {});
+  const duration = meta.duration || movie.progress?.durationSec || movie.facets?.runtimeMin * 60;
+  const sourceMbps = movieAverageBitrate(movie) / 1e6 || (duration > 0 ? movie.size * 8 / duration / 1e6 : 0);
+  const audioMbps = (meta.audioTracks ?? 1) * (meta.audioChannels >= 6 ? 0.512 : 0.192);
+  const sourceSize = movie.size > 0 ? humanSize(movie.size) : "Unknown size";
+  $("downloadTitle").textContent = movie._parsed?.title || movie.title || movie.name;
+  $("downloadSource").textContent = [meta.resolution, sourceMbps > 0 && `${sourceMbps.toFixed(1)} Mbps`, sourceSize].filter(Boolean).join(" · ");
+  mode.value = "original";
+  let edited = false;
+
+  function updateTime() {
+    const measured = driveThroughput?.bitsPerSecond / 8e6;
+    const fallback = measured > 0 ? Math.max(0.1, Math.round(measured * 10) / 10) : 40;
+    cloudSpeed.placeholder = String(fallback);
+    $("downloadSpeedBasis").textContent = cloudSpeed.value ? "(manual)" : measured > 0 ? "(measured)" : "(assumed)";
+    const mbPerSecond = cloudSpeed.value ? cloudSpeed.valueAsNumber : measured > 0 ? measured : fallback;
+    $("downloadTime").textContent = downloadTimeEstimate(movie.size, duration, meta, mode.value, mbPerSecond);
+  }
+  cloudSpeed.oninput = updateTime;
+  function updateEstimate() {
+    const original = mode.value === "original";
+    $("downloadControls").hidden = original;
+    number.disabled = original;
+    slider.setAttribute("aria-valuetext", `${slider.value} Mbps`);
+    estimate.classList.remove("is-larger");
+    if (original) {
+      estimate.textContent = sourceSize;
+      $("downloadHint").textContent = "Save an unchanged copy with all embedded tracks.";
+      return;
+    }
+    $("downloadHint").textContent = "Download and conversion run together. Check Transfers for a live estimate. The MKV includes HEVC video, AAC audio and supported text subtitles. Dolby Vision and Atmos may be lost.";
+    if (!number.validity.valid) {
+      estimate.textContent = "Enter 0.5–200 Mbps";
+      return;
+    }
+    const bytesPerSecond = (number.valueAsNumber + audioMbps) * 125000;
+    const bytes = bytesPerSecond * (duration > 0 ? duration : 3600);
+    const change = duration > 0 && movie.size > 0 ? Math.round((bytes / movie.size - 1) * 100) : 0;
+    estimate.textContent = `≈ ${humanSize(bytes)}` + (!(duration > 0) ? " per hour"
+      : change ? ` · ${Math.abs(change)}% ${change > 0 ? "larger" : "smaller"}` : "");
+    estimate.classList.toggle("is-larger", change > 0);
+  }
+  mode.onchange = () => {
+    updateTime();
+    if (!edited || !number.validity.valid) {
+      const target = mode.value === "1080p" ? 6 : 30;
+      const mbps = sourceMbps > 0 ? Math.min(target, (sourceMbps - audioMbps) * 0.75) : target;
+      slider.value = number.value = String(Math.max(0.5, Math.round(mbps * 10) / 10));
+    }
+    updateEstimate();
+  };
+  slider.oninput = () => {
+    edited = true;
+    number.value = slider.value;
+    updateEstimate();
+  };
+  number.oninput = () => {
+    edited = true;
+    if (number.validity.valid) slider.value = number.value;
+    updateEstimate();
+  };
+  $("downloadCancel").onclick = () => dialog.close();
+  $("downloadForm").onsubmit = (event) => {
+    event.preventDefault();
+    const quality = mode.value === "original" ? undefined
+      : { resolution: mode.value, videoKbps: Math.round(number.valueAsNumber * 1000) };
+    dialog.close();
+    void startMovieDownload(movie.path, quality);
+  };
+  mode.onchange();
+  dialog.showModal();
+  refreshDriveThroughput();
+}
+
+async function startMovieDownload(path, quality) {
   try {
-    const data = await lumex.downloadMovie(movie.path);
+    const data = await lumex.downloadMovie(path, quality);
     if (data?.cancelled) return;
     if (!data?.ok) throw new Error(data?.error || "Could not start the download");
     showToast("Download started", "ok");
@@ -6153,7 +6281,8 @@ function sidebarJobDetails(entry) {
   const sourceSize = Number.isSafeInteger(job.sourceBytes) && job.sourceBytes > 0 ? job.sourceBytes : 0;
   if (state === "done") {
     const movie = transferMovie(job);
-    d.size = movie?.size ? humanSize(movie.size) : sourceSize ? humanSize(sourceSize) : "";
+    const size = job.savedBytes || movie?.size || sourceSize;
+    d.size = size ? humanSize(size) : "";
     d.left = entry.type.label === "Upload" ? "Uploaded" : entry.type.label === "Download" ? "Downloaded" : "Done";
     d.tone = "done";
     return d;
@@ -6168,6 +6297,20 @@ function sidebarJobDetails(entry) {
   if (state === "queued") {
     d.size = sourceSize ? `Source ${humanSize(sourceSize)}` : "";
     d.left = entry.position ? `Queued · ${entry.position}` : "Queued";
+    return d;
+  }
+  if (job.kind === "download" && (job.conversion || job.sourceStats) && sourceSize) {
+    const src = job.sourceStats;
+    const progress = job.conversion;
+    d.size = src ? `${humanSize(src.bytesRead)} of ${humanSize(sourceSize)} read` : `Source ${humanSize(sourceSize)}`;
+    d.indeterminate = !progress;
+    d.pct = progress ? Math.min(99, progress.fraction * 100) : null;
+    d.left = progress?.fraction >= 1 ? "Finishing conversion…"
+      : progress ? `Converting · ${d.pct.toFixed(0)}%` : "Preparing conversion…";
+    if (progress?.eta > 0 && Date.now() - progress.updatedAt < 15_000) {
+      d.right = `~${formatTimeShort(progress.eta)} left`;
+    } else if (src?.speed > 0) d.right = formatSpeed(src.speed);
+    d.speedTitle = describeSourceTransfer(src);
     return d;
   }
   if (!st) {
@@ -6521,7 +6664,9 @@ function extractDroppedFilePaths(fileList) {
 
 // Posters and other in-page images/links are not draggable. Chromium's default
 // image drag carries "Files", which would otherwise open the local-file drop overlay.
+// Watchlist cards in Custom order are the exception: dragging them reorders the list.
 window.addEventListener("dragstart", (e) => {
+  if (e.target?.closest?.(".dw-poster-card[draggable='true']")) return;
   e.preventDefault();
 });
 
@@ -7208,7 +7353,7 @@ $("startCopyBtn").addEventListener("click", async () => {
 
 /* Keyboard Shortcuts */
 document.addEventListener("keydown", (e) => {
-  if ($("hdrDialog").open) return;
+  if ($("hdrDialog").open || $("downloadDialog").open) return;
   if ($("folderEditor").open || $("folderPicker").open || $("settingsDialog")?.open) return;
   const tag = document.activeElement ? document.activeElement.tagName : "";
   const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
@@ -7302,14 +7447,14 @@ document.addEventListener("keydown", (e) => {
   if ((e.key === "e" || e.key === "E") && !inInput && !e.metaKey && !e.ctrlKey && selectedIdx >= 0) {
     e.preventDefault();
     const movie = list[selectedIdx];
-    if (movie) openEditModal(movie);
+    if (movie && !movie.discover) openEditModal(movie);
     return;
   }
 
   if ((e.key === "a" || e.key === "A") && !inInput && !e.metaKey && !e.ctrlKey && selectedIdx >= 0) {
     e.preventDefault();
     const movie = list[selectedIdx];
-    if (movie) toggleArchiveMovie(movie, null);
+    if (movie && !movie.discover) toggleArchiveMovie(movie, null);
     return;
   }
 
@@ -7478,7 +7623,7 @@ if (lumex && typeof lumex.onConfirmQuit === "function") {
 /* Native App Menu & Tray Actions */
 if (lumex && typeof lumex.onMenuAction === "function") {
   lumex.onMenuAction((action) => {
-    if ($("hdrDialog").open) return;
+    if ($("hdrDialog").open || $("downloadDialog").open) return;
     if (action === "refresh") {
       loadLibrary(true);
     } else if (action === "add-url") {
@@ -8636,7 +8781,9 @@ window.LumexDiscoverWatchlist?.init({
     renderMovies();
   },
   onWatchlistChanged: () => {
-    renderFolders(Date.now());
+    // Home shows a Watchlist row, so it re-renders; other views only need the sidebar count.
+    if (!activeFolder && activeFilter === "all" && !moviePage) renderMovies();
+    else renderFolders(Date.now());
     if (moviePage) renderMoviePage();
   },
 });

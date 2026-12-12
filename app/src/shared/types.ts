@@ -422,6 +422,11 @@ export interface SourceTransferStats {
   bytesRead?: number;
 }
 
+export interface DownloadQuality {
+  resolution: "source" | "1080p";
+  videoKbps: number;
+}
+
 export interface TransferJob {
   id: string;
   url: string;
@@ -435,6 +440,9 @@ export interface TransferJob {
   stats?: JobStats;
   sourceStats?: SourceTransferStats;
   sourceBytes?: number;
+  savedBytes?: number;
+  /** Fraction of the movie muxed, remaining wall-clock seconds and sample time in ms. */
+  conversion?: { fraction: number; eta: number | null; updatedAt: number };
   external?: boolean;
   pid?: number;
   kind?: string;
@@ -933,7 +941,7 @@ export interface LumexBridge {
   getVideoQuality: () => Promise<{ high: boolean }>;
   setVideoQuality: (high: boolean) => Promise<{ ok: boolean; error?: string }>;
   copyUrl: (req: CopyUrlRequest) => Promise<{ ok: boolean; jobId?: string; error?: string }>;
-  downloadMovie: (relPath: string) => Promise<{ ok: boolean; cancelled?: boolean; jobId?: string; error?: string }>;
+  downloadMovie: (relPath: string, quality?: DownloadQuality) => Promise<{ ok: boolean; cancelled?: boolean; jobId?: string; error?: string }>;
   uploadFiles: (req: UploadFilesRequest) => Promise<{ ok: boolean; jobIds?: string[]; error?: string }>;
   listSourceRemotes: () => Promise<{ ok: boolean; remotes?: string[]; error?: string }>;
   listSourceRemoteVideos: (sourceRemote: string, subpath?: string) => Promise<{ ok: boolean; files?: SourceRemoteFile[]; error?: string }>;

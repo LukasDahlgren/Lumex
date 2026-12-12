@@ -22,7 +22,7 @@ function fixture(t) {
       getOverride: (p) => ({ favorite: p !== "Page.mkv", archived: p === "Archived.mkv" }),
     },
     "./config": { VIDEO_EXTS: new Set([".mkv"]) },
-    "./cloud-sync": { getProgress: (p) => p === "Resume.mkv" ? { positionSec: 120, durationSec: 600 } : null },
+    "./cloud-sync": { getProgress: (p) => state.progress?.[p] ?? (p === "Resume.mkv" ? { positionSec: 120, durationSec: 600 } : null) },
     "./playback-memory": { prefetchMemoryPlan: () => ({ windowMiB: 48, continueCount: 1, favoriteCount: 2 }) },
     "./playback-trace": { tracePlayback() {} },
     "./player": { hasActivePlayers: () => state.playing },
@@ -72,6 +72,17 @@ test("Continue Watching goes first, then compact Favorites without episodes, loc
   f.requestMoviePrefetch("A.mkv", "page");
   assert.equal(f.calls[3].windowBytes, 48 * 1024 ** 2);
   assert.deepEqual(f.calls[3].sidecars, ["A.en.srt"]);
+});
+
+test("a title stopped in its first seconds still counts as Continue Watching and preloads from the start", (t) => {
+  const f = fixture(t);
+  f.state.progress = { "Resume.mkv": { positionSec: 8.5, durationSec: 600 } };
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  assert.deepEqual([...f.state.continuing], ["Resume.mkv"]);
+  assert.equal(f.calls[0].path, "Resume.mkv");
+  assert.equal(f.calls[0].startSec, 0);
+  assert.equal(f.calls[0].windowBytes, 48 * 1024 ** 2, "a full window, not a compact Favorite header");
 });
 
 test("Play owns an in-flight page fill even when coverage already looks complete", (t) => {

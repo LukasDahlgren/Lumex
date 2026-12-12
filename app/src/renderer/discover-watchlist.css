@@ -151,102 +151,6 @@ body.keyboard-nav .dw-poster-card.is-not-in-library:focus-visible .card-poster i
   opacity: 0.5;
 }
 
-.dw-poster-card.is-drag-over .card-poster {
-  border-color: var(--accent-border);
-}
-
-/* Green library checkmark badge */
-.dw-card-check {
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  z-index: 4;
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--green);
-  background: rgba(10, 10, 12, 0.78);
-  border: 1px solid rgba(52, 211, 153, 0.4);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  pointer-events: none;
-}
-
-.dw-card-top-actions {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 5;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  opacity: 0;
-  transform: translateY(-2px);
-  transition: opacity 0.14s var(--sidebar-ease), transform 0.14s var(--sidebar-ease);
-}
-
-.dw-card-top-actions.has-pinned {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.dw-card-top-actions.has-pinned .dw-card-icon-btn:not(.is-pinned) {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.dw-poster-card:hover .dw-card-top-actions,
-.dw-poster-card:focus-within .dw-card-top-actions,
-body.keyboard-nav .dw-poster-card:focus-visible .dw-card-top-actions {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.dw-poster-card:hover .dw-card-top-actions .dw-card-icon-btn,
-.dw-poster-card:focus-within .dw-card-top-actions .dw-card-icon-btn,
-body.keyboard-nav .dw-poster-card:focus-visible .dw-card-top-actions .dw-card-icon-btn {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.dw-card-icon-btn {
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: rgba(10, 10, 12, 0.78);
-  color: var(--text-2);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: default;
-  outline: none;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  transition: background-color 0.14s var(--sidebar-ease), border-color 0.14s var(--sidebar-ease), color 0.14s var(--sidebar-ease), opacity 0.14s var(--sidebar-ease);
-}
-
-.dw-card-icon-btn:hover,
-body.keyboard-nav .dw-card-icon-btn:focus-visible {
-  background: rgba(24, 24, 28, 0.94);
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-
-.dw-card-icon-btn.is-active {
-  color: var(--accent);
-  border-color: var(--accent-border);
-}
-
-.dw-card-icon-btn.is-danger:hover,
-body.keyboard-nav .dw-card-icon-btn.is-danger:focus-visible {
-  color: var(--red);
-  border-color: rgba(248, 113, 113, 0.45);
-}
 
 .dw-card-bottom-actions {
   position: absolute;
@@ -398,6 +302,19 @@ body.keyboard-nav .watchlist-filter-btn:focus-visible {
   color: var(--text);
 }
 
+.watchlist-toolbar-end {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.watchlist-hint {
+  font-size: 12px;
+  color: var(--text-2);
+  opacity: 0.75;
+}
+
 .watchlist-sort-wrap {
   display: inline-flex;
   align-items: center;
@@ -540,9 +457,7 @@ body.keyboard-nav .watchlist-sort-select:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dw-card-top-actions,
   .dw-card-bottom-actions,
-  .dw-card-icon-btn,
   .dw-card-pill-btn,
   .dw-action-btn {
     transition: none;

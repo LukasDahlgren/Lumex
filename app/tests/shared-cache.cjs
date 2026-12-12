@@ -1,0 +1,176 @@
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { test } = require("node:test");
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
+const { SharedCache, mediaCache, configureSharedCache } = require(path.join(dist, "main/shared-cache"));
+const connection = { url: "https://sync.example", token: "fixture" };
+
+test("the private bucket only receives ciphertext and cache hits authenticate both content and range", async () => {
+  const secret = crypto.randomBytes(32);
+  const bytes = crypto.randomBytes(600000);
+  const id = crypto.randomUUID();
+  const url = "https://fixture.t3.storageapi.dev/preload/v1/" + id;
+  let reservation, uploaded, published = false;
+  const requests = [];
+  const request = async (target, options) => {
+    if (String(target) === url) {
+      requests.push(options);
+      if (options.method === "PUT") {
+        const parts = [];
+        for await (const chunk of options.body) parts.push(chunk);
+        uploaded = Buffer.concat(parts);
+        return new Response(null);
+      }
+      return new Response(uploaded, { headers: { "content-length": String(uploaded.length) } });
+    }
+    const route = new URL(target).pathname;
+    if (route.endsWith("/reserve")) {
+      reservation = JSON.parse(options.body);
+      return Response.json({ url, id });
+    }
+    if (route.endsWith("/complete/" + id)) {
+      published = true;
+      return new Response(null, { status: 204 });
+    }
+    // Even if the server gives us a mismatched object, authentication must fail.
+    return Response.json({ url, bytes: uploaded.length });
+  };
+  const writer = new SharedCache(connection, async () => secret, request);
+  const reader = new SharedCache(connection, async () => secret, request);
+  await writer.write("resume", "movie.mkv", "v1/12", bytes);
+  assert.ok(published);
+  assert.equal(uploaded.length, bytes.length + 16 + 16, "salt plus one record tag");
+  assert.equal(reservation.bytes, uploaded.length);
+  assert.equal(JSON.stringify(reservation).includes("movie.mkv"), false);
+  assert.deepEqual(Object.keys(reservation).sort(), ["bytes", "kind", "slot", "version"]);
+  assert.equal(uploaded.includes(bytes.subarray(0, 64)), false);
+  const read = (version = "v1/12", limit = bytes.length) => reader.read("resume", "movie.mkv", version, limit);
+  assert.deepEqual(await read(), bytes);
+  assert.equal(await read("v1/13"), undefined);
+  assert.equal(await read("v2/12"), undefined);
+  const count = requests.length;
+  assert.equal(await read("v1/12", 100), undefined);
+  assert.equal(requests.length, count);
+  uploaded[20] ^= 1;
+  assert.equal(await read(), undefined);
+  assert.ok(requests.every(o => o.redirect === "error" && !o.headers?.Authorization));
+});
+
+test("no cache for local, disabled or unversioned media, and older sync servers back off", async (t) => {
+  configureSharedCache(connection);
+  t.after(() => configureSharedCache());
+  const item = { Path: "movie.mkv", Size: 123, ModTime: "date" };
+  assert.equal(mediaCache({ ...item, Path: "@local/movie.mkv" }), undefined);
+  assert.equal(mediaCache({ ...item, ModTime: "" }), undefined);
+  configureSharedCache();
+  assert.equal(mediaCache(item), undefined);
+  let calls = 0;
+  const cache = new SharedCache(connection, async () => Buffer.alloc(32), async () => {
+    calls++;
+    return new Response(null, { status: 404 });
+  });
+  assert.equal(await cache.read("index", "test", "1", 10), undefined);
+  await cache.write("index", "test", "1", Buffer.from("data"));
+  assert.equal(calls, 1);
+});
+
+// A fake bucket serving one stored object, optionally rewritten or released record by record.
+function bucket(secret) {
+  const id = crypto.randomUUID();
+  const url = "https://fixture.t3.storageapi.dev/preload/v1/" + id;
+  const state = { stored: undefined, serve: undefined, gate: undefined };
+  const request = async (target, options) => {
+    if (String(target) === url) {
+      if (options.method === "PUT") {
+        const parts = [];
+        for await (const chunk of options.body) parts.push(chunk);
+        state.stored = Buffer.concat(parts);
+        return new Response(null);
+      }
+      const body = state.serve ?? state.stored;
+      const split = 16 + 1024 * 1024 + 16;
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue(body.subarray(0, split));
+          if (state.gate) await state.gate;
+          controller.enqueue(body.subarray(split));
+          controller.close();
+        },
+      });
+      return new Response(stream, { headers: { "content-length": String(body.length) } });
+    }
+    const route = new URL(target).pathname;
+    if (route.endsWith("/reserve")) return Response.json({ url, id });
+    if (route.endsWith("/complete/" + id)) return new Response(null, { status: 204 });
+    return Response.json({ url, bytes: (state.serve ?? state.stored).length });
+  };
+  return { state, cache: new SharedCache(connection, async () => secret, request) };
+}
+
+async function collect(opened) {
+  const parts = [];
+  try {
+    for await (const record of opened.records) parts.push(record);
+  } catch {
+    return { parts, failed: true };
+  }
+  return { parts, failed: false };
+}
+
+test("a shared window streams authenticated 1 MiB records before the whole object arrives", async () => {
+  const secret = crypto.randomBytes(32);
+  const data = crypto.randomBytes(3.5 * 1024 * 1024);
+  const { state, cache } = bucket(secret);
+  await cache.write("start", "movie.mkv", "v/1", data);
+  assert.equal(state.stored.length, data.length + 16 + 4 * 16);
+  const gate = Promise.withResolvers();
+  state.gate = gate.promise;
+  const opened = await cache.stream("start", "movie.mkv", "v/1", data.length);
+  assert.equal(opened.length, data.length);
+  const iterator = opened.records[Symbol.asyncIterator]();
+  const first = await iterator.next();
+  assert.deepEqual(first.value, data.subarray(0, 1024 * 1024), "the first record is usable while the rest is still in flight");
+  gate.resolve();
+  const rest = [];
+  for (let next = await iterator.next(); !next.done; next = await iterator.next()) rest.push(next.value);
+  assert.deepEqual(Buffer.concat([first.value, ...rest]), data);
+  assert.deepEqual(await cache.read("start", "movie.mkv", "v/1", data.length), data);
+});
+
+test("tampered, reordered and truncated objects stop at the last verified record", async () => {
+  const secret = crypto.randomBytes(32);
+  const data = crypto.randomBytes(3 * 1024 * 1024 + 5);
+  const { state, cache } = bucket(secret);
+  await cache.write("resume", "movie.mkv", "v/1", data);
+  const record = 1024 * 1024 + 16;
+  const stream = () => cache.stream("resume", "movie.mkv", "v/1", data.length);
+
+  state.serve = Buffer.from(state.stored);
+  state.serve[16 + record + 100] ^= 1;
+  let result = await collect(await stream());
+  assert.equal(result.failed, true);
+  assert.deepEqual(Buffer.concat(result.parts), data.subarray(0, 1024 * 1024), "only record 1 is released");
+
+  const salt = state.stored.subarray(0, 16);
+  const records = [0, 1, 2, 3].map((i) => state.stored.subarray(16 + i * record, 16 + (i + 1) * record));
+  state.serve = Buffer.concat([salt, records[1], records[0], records[2], records[3]]);
+  result = await collect(await stream());
+  assert.equal(result.failed, true);
+  assert.equal(result.parts.length, 0, "swapped records fail at once");
+
+  // Dropping the final record changes the length every record is bound to.
+  state.serve = state.stored.subarray(0, 16 + 3 * record);
+  const short = await stream();
+  if (short) {
+    result = await collect(short);
+    assert.equal(result.failed, true);
+    assert.equal(result.parts.length, 0);
+  }
+  // A record lifted out of a longer object can't pose as a complete shorter one.
+  state.serve = Buffer.concat([salt, records[0]]);
+  result = await collect(await stream());
+  assert.equal(result.failed, true);
+  state.serve = undefined;
+  assert.deepEqual(await cache.read("resume", "movie.mkv", "v/1", data.length), data);
+});

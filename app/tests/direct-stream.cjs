@@ -961,6 +961,16 @@ test("proactive prefetch caches start window and sidecar subtitle in RAM with bo
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  const shared = require(path.join(dist, "main/shared-cache.js"));
+  const files = [{ Path: "Movie.mkv", Size: size }, { Path: "Movie.en.srt", Size: subtitleText.length }];
+  const objects = new Map();
+  t.mock.method(shared, "mediaCache", item => item && ({
+    size: item.Size,
+    read: async (kind, offset) => objects.get(kind + offset),
+    write: (kind, offset, data) => objects.set(kind + offset, Buffer.from(data)),
+  }));
+  rclone.updatePrefetchPriorities(new Set(), new Set(), files);
+
   // 1. Proactively prefetch Movie.mkv (start window 8 MiB) + sidecar subtitle before Play.
   const windowBytes = 8 * 1024 * 1024;
   const ok = await rclone.prefetchPlaybackTarget("Movie.mkv", {
@@ -974,6 +984,14 @@ test("proactive prefetch caches start window and sidecar subtitle in RAM with bo
   for (const req of opens) {
     assert.match(req.range, /^bytes=\d+-\d+$/, `speculative prefetch must use bounded ranges, got ${req.range}`);
   }
+
+  assert.equal(objects.size, 3, "combined header/index, start window and subtitle");
+  rclone.stopStreamServer();
+  assert.equal(rclone.getPrefetchCacheMemoryBytes(), 0);
+  opens.length = 0;
+  assert.equal(await rclone.prefetchPlaybackTarget("Movie.mkv", { windowBytes, sidecars: ["Movie.en.srt"] }), true);
+  assert.deepEqual(opens, [], "fresh process cache restored without any provider reads");
+  assert.equal(rclone.isStreamServerRunning(), false, "full hit leaves rclone idle");
 
   // 2. Now play: reading bytes=0..(8 MiB - 1), Cues, and sidecar subtitle hit RAM with 0 new upstream reads.
   const stream = await rclone.ensureStreamServer("Movie.mkv");

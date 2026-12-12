@@ -20,6 +20,7 @@
     refresh: '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>',
     trash: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
     film: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>',
+    toTop: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14"/><path d="m7 13 5-5 5 5"/><path d="M12 8v12"/></svg>',
     plus: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
     shield: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
     external: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
@@ -260,20 +261,25 @@
     }
   }
 
+  /** The TMDB result shape openDiscoverMoviePage takes, for a watchlist movie you don't have. */
+  function discoverItemFor(item) {
+    return {
+      id: item.tmdbId,
+      title: item.title,
+      originalTitle: item.originalTitle || "",
+      year: item.year || "",
+      posterUrl: item.posterUrl || "",
+      voteAverage: item.rating ?? undefined,
+      wellKnown: true,
+    };
+  }
+
   function openWatchlistItem(item) {
     if (!item) return;
     if (item.inLibrary && item.matchedLibraryPath) {
       host?.openLibraryMovieByPath?.(item.matchedLibraryPath);
     } else if (item.tmdbId) {
-      host?.openDiscoverMoviePage?.({
-        id: item.tmdbId,
-        title: item.title,
-        originalTitle: item.originalTitle || "",
-        year: item.year || "",
-        posterUrl: item.posterUrl || "",
-        voteAverage: item.rating ?? undefined,
-        wellKnown: true,
-      });
+      host?.openDiscoverMoviePage?.(discoverItemFor(item));
     }
   }
 
@@ -438,14 +444,8 @@
                 <div class="movie-card dw-poster-card${item.inLibrary ? "" : " is-not-in-library"}" role="button" tabindex="0" data-wl-id="${escapeHtml(item.id)}"${canReorder ? ' draggable="true"' : ""} title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(`${label}, ${statusLabel}`)}">
                   <div class="card-poster">
                     ${poster
-                      ? `<img class="poster-img is-loaded" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
+                      ? `<img class="poster-img is-loaded" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" draggable="false" />`
                       : `<div class="poster-fallback">${SVG.film}<span class="poster-fallback-title">${escapeHtml(label)}</span></div>`}
-                    ${item.inLibrary
-                      ? `<span class="dw-card-check" title="In your library" aria-label="In your library">${SVG.check}</span>`
-                      : ""}
-                    <div class="dw-card-top-actions">
-                      <button class="dw-card-icon-btn is-danger" type="button" data-wl-action="remove" data-wl-id="${escapeHtml(item.id)}" aria-label="${escapeHtml(`Remove ${item.title} from watchlist`)}" title="Remove from watchlist">${SVG.trash}</button>
-                    </div>
                     <div class="dw-card-bottom-actions">
                       ${item.inLibrary && item.matchedLibraryPath
                         ? `<button class="dw-card-pill-btn is-primary" type="button" data-wl-action="play" data-wl-path="${escapeHtml(item.matchedLibraryPath)}">${SVG.play}<span>Play</span></button>`
@@ -459,17 +459,9 @@
     const focusedSearch = document.activeElement?.id === "watchlistSearchInput";
     const selectionStart = focusedSearch ? document.activeElement.selectionStart : null;
 
+    // One toolbar row: the filter chips carry the counts, so there is no separate summary line.
+    // An empty watchlist shows only its panel, which has its own Add movie button.
     page.innerHTML = `
-      <div class="dw-head">
-        <div class="dw-head-text">
-          <h2>Watchlist</h2>
-          <p>${total === 0 ? "Movies you want to watch." : `${total} movie${total === 1 ? "" : "s"}${inLibCount ? ` · ${inLibCount} in your library` : ""}`}</p>
-        </div>
-        <div class="dw-head-actions">
-          <button class="btn btn-primary" type="button" data-wl-action="toggle-search">${SVG.plus}<span>Add movie</span></button>
-        </div>
-      </div>
-      ${renderWatchlistSearchHtml()}
       ${total > 0 ? `
         <div class="watchlist-toolbar">
           <div class="watchlist-filters" role="group" aria-label="Filter watchlist">
@@ -477,16 +469,21 @@
             <button class="watchlist-filter-btn" type="button" data-wl-filter="not-in-library" aria-pressed="${watchlistFilter === "not-in-library"}">Not in library (${total - inLibCount})</button>
             <button class="watchlist-filter-btn" type="button" data-wl-filter="in-library" aria-pressed="${watchlistFilter === "in-library"}">In library (${inLibCount})</button>
           </div>
-          <label class="watchlist-sort-wrap">
-            <span>Sort</span>
-            <select id="watchlistSortSelect" class="watchlist-sort-select" aria-label="Sort watchlist">
-              <option value="custom"${watchlistSort === "custom" ? " selected" : ""}>Custom order</option>
-              <option value="added"${watchlistSort === "added" ? " selected" : ""}>Date added</option>
-              <option value="title"${watchlistSort === "title" ? " selected" : ""}>Title</option>
-              <option value="rating"${watchlistSort === "rating" ? " selected" : ""}>Rating</option>
-            </select>
-          </label>
+          <div class="watchlist-toolbar-end">
+            ${canReorder && total > 1 ? `<span class="watchlist-hint">Drag to reorder</span>` : ""}
+            <label class="watchlist-sort-wrap">
+              <span>Sort</span>
+              <select id="watchlistSortSelect" class="watchlist-sort-select" aria-label="Sort watchlist">
+                <option value="custom"${watchlistSort === "custom" ? " selected" : ""}>Custom order</option>
+                <option value="added"${watchlistSort === "added" ? " selected" : ""}>Date added</option>
+                <option value="title"${watchlistSort === "title" ? " selected" : ""}>Title</option>
+                <option value="rating"${watchlistSort === "rating" ? " selected" : ""}>Rating</option>
+              </select>
+            </label>
+            <button class="btn btn-primary" type="button" data-wl-action="toggle-search">${SVG.plus}<span>Add movie</span></button>
+          </div>
         </div>` : ""}
+      ${renderWatchlistSearchHtml()}
       ${listHtml}`;
 
     if (focusedSearch) {
@@ -527,10 +524,78 @@
     if (fromIdx < 0 || toIdx < 0) return;
     const [moved] = items.splice(fromIdx, 1);
     items.splice(toIdx, 0, moved);
-    const res = await lumex.reorderWatchlist(items.map((i) => i.id));
+    await saveWatchlistOrder(items.map((i) => i.id));
+  }
+
+  /** Shows `orderedIds` right away (animated), then saves; a failed save puts the old order back. */
+  async function saveWatchlistOrder(orderedIds) {
+    const byId = new Map((watchlistData.items || []).map((item) => [item.id, item]));
+    const items = orderedIds.map((id) => byId.get(id)).filter(Boolean);
+    if (items.length !== byId.size) return;
+    const previous = watchlistData;
+    watchlistData = { ...watchlistData, items: items.map((item, idx) => ({ ...item, sortOrder: idx })) };
+    renderWatchlistAnimated();
+    const res = await lumex.reorderWatchlist(orderedIds).catch(() => null);
     if (res?.ok) {
       watchlistData = res;
-      if (activeView === "watchlist") renderWatchlistPage();
+      host?.onWatchlistChanged?.();
+    } else {
+      watchlistData = previous;
+      renderWatchlistAnimated();
+      host?.showToast?.(res?.error || "Could not reorder watchlist", "err");
+    }
+  }
+
+  /**
+   * Runs `change` (a re-render or a DOM move) and slides every watchlist card from where it was on
+   * screen to its new spot (FLIP). Starting from the on-screen position, transform included, lets a
+   * card that is still moving change course smoothly.
+   */
+  function flipWatchlistCards(change) {
+    const page = el("watchlistPage");
+    const cardsOf = () => page?.querySelectorAll(".dw-poster-card[data-wl-id]") || [];
+    const before = new Map();
+    for (const card of cardsOf()) before.set(card.dataset.wlId, card.getBoundingClientRect());
+    change();
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const moves = [];
+    for (const card of cardsOf()) {
+      const old = before.get(card.dataset.wlId);
+      if (!old) continue;
+      card.getAnimations().forEach((a) => a.cancel());
+      const now = card.getBoundingClientRect();
+      const dx = old.left - now.left;
+      const dy = old.top - now.top;
+      if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) moves.push([card, dx, dy]);
+    }
+    for (const [card, dx, dy] of moves) {
+      card.animate(
+        [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "translate(0, 0)" }],
+        { duration: 260, easing: "cubic-bezier(0.32, 0.72, 0, 1)" },
+      );
+    }
+  }
+
+  /** Re-renders the Watchlist page with cards sliding to their new spots, keeping keyboard focus. */
+  function renderWatchlistAnimated() {
+    if (activeView !== "watchlist") return;
+    const page = el("watchlistPage");
+    const focusedId = document.activeElement?.closest?.(".dw-poster-card[data-wl-id]")?.dataset.wlId;
+    flipWatchlistCards(renderWatchlistPage);
+    if (focusedId) page?.querySelector(`.dw-poster-card[data-wl-id="${CSS.escape(focusedId)}"]`)?.focus({ preventScroll: true });
+  }
+
+  /** Moves a card by `delta` places (or to the top) in Custom order and keeps keyboard focus on it. */
+  async function nudgeWatchlistItem(id, delta, toTop = false) {
+    const ordered = sortedAndFilteredWatchlist();
+    const from = ordered.findIndex((i) => i.id === id);
+    const to = toTop ? 0 : from + delta;
+    if (from < 0 || to < 0 || to >= ordered.length || to === from) return;
+    await moveWatchlistItemTo(id, ordered[to].id);
+    const card = el("watchlistPage")?.querySelector(`.dw-poster-card[data-wl-id="${CSS.escape(id)}"]`);
+    if (card && !toTop) {
+      card.focus({ preventScroll: true });
+      card.scrollIntoView({ block: "nearest" });
     }
   }
 
@@ -635,10 +700,6 @@
           void host?.openMovieOnIndex?.({ id: item.tmdbId || 0, title: item.title, year: item.year || "" });
           return;
         }
-        if (action === "remove" && item) {
-          void removeWatchlistItemWithUndo(item);
-          return;
-        }
         return;
       }
 
@@ -649,10 +710,102 @@
       }
     });
 
+    // Right-click (or the Menu key / Shift+F10) on a card opens its secondary actions.
+    let cardMenu = null;
+    let cardMenuTarget = null;
+    const closeCardMenu = (restoreFocus = false) => {
+      if (!cardMenu) return;
+      cardMenu.remove();
+      cardMenu = null;
+      if (restoreFocus && cardMenuTarget?.isConnected) cardMenuTarget.focus({ preventScroll: true });
+      cardMenuTarget = null;
+    };
+    const openCardMenu = (card, x, y) => {
+      closeCardMenu();
+      const item = (watchlistData.items || []).find((entry) => entry.id === card.dataset.wlId);
+      if (!item) return;
+      const entries = [];
+      if (item.inLibrary && item.matchedLibraryPath) entries.push({ action: "play", icon: SVG.play, label: "Play", cls: "primary" });
+      else entries.push({ action: "find-index", icon: SVG.external, label: "Find on index" });
+      if (card.draggable && card.previousElementSibling) entries.push({ action: "move-top", icon: SVG.toTop, label: "Watch next" });
+      entries.push({ action: "remove", icon: SVG.trash, label: "Remove from Watchlist", cls: "subtle" });
+      const menu = document.createElement("div");
+      menu.className = "movie-context-menu";
+      menu.setAttribute("role", "menu");
+      menu.setAttribute("aria-label", `Actions for ${item.title}`);
+      menu.innerHTML = entries.map(({ action, icon, label, cls }) => `
+        <button type="button" role="menuitem" tabindex="-1" data-menu-action="${action}" class="movie-menu-item${cls ? ` ${cls}` : ""}">${icon}<span>${escapeHtml(label)}</span></button>
+      `).join("");
+      menu.addEventListener("click", (event) => {
+        const btn = event.target.closest("[data-menu-action]");
+        if (!btn) return;
+        const action = btn.dataset.menuAction;
+        closeCardMenu(true);
+        if (action === "play") host?.playMovieByPath?.(item.matchedLibraryPath, card);
+        else if (action === "find-index") void host?.openMovieOnIndex?.({ id: item.tmdbId || 0, title: item.title, year: item.year || "" });
+        else if (action === "move-top") void nudgeWatchlistItem(item.id, 0, true);
+        else if (action === "remove") void removeWatchlistItemWithUndo(item);
+      });
+      menu.addEventListener("contextmenu", (event) => event.preventDefault());
+      menu.addEventListener("keydown", (event) => {
+        event.stopPropagation();
+        if (event.key === "Escape" || event.key === "Tab") {
+          event.preventDefault();
+          closeCardMenu(true);
+          return;
+        }
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const buttons = [...menu.querySelectorAll("button")];
+        const current = buttons.indexOf(document.activeElement);
+        const next = event.key === "Home" ? 0
+          : event.key === "End" ? buttons.length - 1
+            : (current + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[next]?.focus();
+      });
+      document.body.appendChild(menu);
+      cardMenu = menu;
+      cardMenuTarget = card;
+      const margin = 8;
+      menu.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - menu.offsetWidth - margin))}px`;
+      menu.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - menu.offsetHeight - margin))}px`;
+      menu.querySelector("button")?.focus({ preventScroll: true });
+    };
+    watchlistPage?.addEventListener("contextmenu", (event) => {
+      const card = event.target.closest(".dw-poster-card[data-wl-id]");
+      if (!card) return;
+      event.preventDefault();
+      const rect = card.getBoundingClientRect();
+      openCardMenu(card, event.clientX || rect.left + 16, event.clientY || rect.top + 16);
+    });
+    document.addEventListener("pointerdown", (event) => {
+      if (cardMenu && !cardMenu.contains(event.target)) closeCardMenu();
+    }, true);
+    window.addEventListener("blur", () => closeCardMenu());
+    window.addEventListener("resize", () => closeCardMenu());
+    document.addEventListener("scroll", (event) => {
+      if (cardMenu && !cardMenu.contains(event.target)) closeCardMenu();
+    }, true);
+
     watchlistPage?.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
       const card = event.target.closest(".dw-poster-card[data-wl-id]");
       if (!card || event.target !== card) return;
+      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+        event.preventDefault();
+        event.stopPropagation();
+        const rect = card.getBoundingClientRect();
+        openCardMenu(card, rect.left + 16, rect.top + 16);
+        return;
+      }
+      // Cmd (macOS) or Ctrl (Windows) + an arrow key moves the focused card in Custom order.
+      const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+      if (step && (event.metaKey || event.ctrlKey) && card.draggable) {
+        event.preventDefault();
+        event.stopPropagation();
+        void nudgeWatchlistItem(card.dataset.wlId, step);
+        return;
+      }
+      if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
       const item = (watchlistData.items || []).find((entry) => entry.id === card.dataset.wlId);
       if (item) openWatchlistItem(item);
@@ -674,38 +827,60 @@
       }
     });
 
-    // Drag-and-drop reorder when in Custom order
+    // Drag-and-drop reorder in Custom order. The dragged card stays in the grid as a faded placeholder
+    // and moves live as the pointer crosses other cards, which slide out of the way; drop saves the
+    // order and a cancelled drag slides everything back.
+    let dragCard = null;
+    let dragStartOrder = null;
+    let dragDropped = false;
+    const domOrder = () => [...watchlistPage.querySelectorAll(".dw-poster-card[data-wl-id]")].map((c) => c.dataset.wlId);
+
     watchlistPage?.addEventListener("dragstart", (event) => {
       const card = event.target.closest(".dw-poster-card[draggable='true']");
       if (!card) return;
       draggingWatchlistId = card.dataset.wlId || null;
-      card.classList.add("is-dragging");
-      event.dataTransfer?.setData("text/plain", draggingWatchlistId || "");
+      dragCard = card;
+      dragStartOrder = domOrder();
+      dragDropped = false;
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", draggingWatchlistId || "");
+      }
+      // Fade the placeholder after the browser has taken its drag image of the card.
+      requestAnimationFrame(() => card.classList.add("is-dragging"));
     });
     watchlistPage?.addEventListener("dragover", (event) => {
-      if (!draggingWatchlistId) return;
-      const card = event.target.closest(".dw-poster-card[draggable='true']");
-      if (!card || card.dataset.wlId === draggingWatchlistId) return;
+      if (!draggingWatchlistId || !dragCard) return;
+      // Anywhere on the page is a valid drop, so the order you see is the order you get.
       event.preventDefault();
-      card.classList.add("is-drag-over");
-    });
-    watchlistPage?.addEventListener("dragleave", (event) => {
-      event.target.closest?.(".dw-poster-card")?.classList.remove("is-drag-over");
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      const card = event.target.closest(".dw-poster-card[draggable='true']");
+      // A card still sliding would otherwise swap back and forth under a resting pointer.
+      if (!card || card === dragCard || card.getAnimations().length) return;
+      const rect = card.getBoundingClientRect();
+      const sameRow = Math.abs(rect.top - dragCard.getBoundingClientRect().top) < rect.height / 2;
+      // In the same row, pass a card once the pointer crosses its middle; from another row, take its place.
+      const cardIsEarlier = Boolean(dragCard.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_PRECEDING);
+      const after = sameRow ? event.clientX > rect.left + rect.width / 2 : !cardIsEarlier;
+      if (after ? card.nextElementSibling === dragCard : card.previousElementSibling === dragCard) return;
+      const target = after ? card.nextElementSibling : card;
+      flipWatchlistCards(() => card.parentElement.insertBefore(dragCard, target));
     });
     watchlistPage?.addEventListener("drop", (event) => {
       if (!draggingWatchlistId) return;
-      const card = event.target.closest(".dw-poster-card[draggable='true']");
-      if (!card) return;
       event.preventDefault();
-      const targetId = card.dataset.wlId;
-      const sourceId = draggingWatchlistId;
-      draggingWatchlistId = null;
-      watchlistPage.querySelectorAll(".is-dragging, .is-drag-over").forEach((n) => n.classList.remove("is-dragging", "is-drag-over"));
-      if (sourceId && targetId) void moveWatchlistItemTo(sourceId, targetId);
+      dragDropped = true;
+      const order = domOrder();
+      if (dragStartOrder && order.join("\u0001") !== dragStartOrder.join("\u0001")) void saveWatchlistOrder(order);
     });
     watchlistPage?.addEventListener("dragend", () => {
+      const cancelled = !dragDropped && dragStartOrder && domOrder().join("\u0001") !== dragStartOrder.join("\u0001");
+      dragCard?.classList.remove("is-dragging");
       draggingWatchlistId = null;
-      watchlistPage.querySelectorAll(".is-dragging, .is-drag-over").forEach((n) => n.classList.remove("is-dragging", "is-drag-over"));
+      dragCard = null;
+      dragStartOrder = null;
+      // Esc or a drop outside the grid: slide back to the saved order.
+      if (cancelled) renderWatchlistAnimated();
     });
 
     const feedbackDialog = el("discoverFeedbackDialog");
@@ -759,6 +934,17 @@
     },
     getWatchlistCount() {
       return (watchlistData.items || []).length;
+    },
+    /**
+     * The watchlist in your custom (watch next) order for the Home row: { path } for movies you have,
+     * { discover } (a TMDB result) for ones you don't.
+     */
+    getWatchlistHomeEntries() {
+      return [...(watchlistData.items || [])]
+        .sort((a, b) => a.sortOrder - b.sortOrder || (b.addedAt || "").localeCompare(a.addedAt || ""))
+        .map((item) => (item.inLibrary && item.matchedLibraryPath ? { path: item.matchedLibraryPath }
+          : item.tmdbId ? { discover: discoverItemFor(item) } : null))
+        .filter(Boolean);
     },
     isMovieInWatchlist(movie) {
       return Boolean(findWatchlistMatchForMovie(movie));

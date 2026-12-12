@@ -6,7 +6,7 @@ import { HEAD_CACHE_BYTES, MAX_CUES_CACHE_BYTES } from "./playback-range-cache";
 import { tracePlayback } from "./playback-trace";
 import { hasActivePlayers } from "./player";
 import { hasCachedPrefetchTarget, isPlaybackBackedOff, prefetchPlaybackTarget, updatePrefetchPriorities } from "./rclone";
-import { getResumeStart } from "./resume-position";
+import { getResumePoint, getResumeStart } from "./resume-position";
 import { findSidecarSubtitles } from "./sidecar-subtitles";
 import { getLibrarySnapshot, getLocalLibraryEntry, getOverride } from "./store";
 
@@ -198,9 +198,10 @@ function scheduleNextBackground(delayMs: number): void {
       if (priority === "favorite") {
         if (override?.favorite) runPrefetch(path, 0, priority, []);
       } else {
-        const startSec = getResumeStart(getProgress(path));
-        if (startSec <= 0 || attemptedContinue.has(path)) continue;
-        runPrefetch(path, startSec, priority, findSidecarSubtitles(path, files).map((sub) => sub.relPath));
+        // Match the shelf: a title stopped in the first 10 s still resumes (from 0).
+        const progress = getProgress(path);
+        if (getResumePoint(progress) <= 0 || attemptedContinue.has(path)) continue;
+        runPrefetch(path, getResumeStart(progress), priority, findSidecarSubtitles(path, files).map((sub) => sub.relPath));
       }
     }
   }, delayMs);
@@ -248,7 +249,7 @@ export function scheduleContinueWatchingPrefetch(): void {
     const override = getOverride(item.Path);
     if (override?.archived) continue;
     const progress = getProgress(item.Path);
-    if (getResumeStart(progress) > 0) {
+    if (getResumePoint(progress) > 0) {
       resumes.push({ path: item.Path, lastPlayedAt: progress?.lastPlayedAt || "" });
     }
     if (override?.favorite && !resolveEpisode(item.Path, override.media)) {

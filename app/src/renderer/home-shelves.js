@@ -23,7 +23,7 @@
   const SHELVES = Object.freeze([
     { id: "because", title: "Because you watched", description: "Same director or genres as a movie you finished recently" },
     { id: "tonight", title: "Short enough for tonight", description: "Unwatched movies under 100 minutes" },
-    { id: "premium", title: "Unwatched in 4K HDR", description: "Your best-looking unwatched movies, Dolby Vision first" },
+    { id: "spotlight", title: "Spotlight", description: "Changes every hour: one director, genre or decade, long epics, or your best-looking 4K HDR" },
     { id: "recent", title: "New in your library", description: "Unwatched movies added in the last 45 days" },
     { id: "rated", title: "Highly rated, not yet watched", description: "IMDb 7.0 or higher, from ratings already saved" },
     { id: "rewatch", title: "Watch again", description: "Movies you played more than once or rated well, not seen in six months" },
@@ -46,7 +46,14 @@
     rewatchMinRating: 7.5,
     forgottenAfterDays: 365,
     becauseWithinDays: 60,
+    epicMinMin: 150,
   });
+
+  /** Saved shelf ids from older versions and the shelf that replaced them. */
+  const RENAMED = Object.freeze({ premium: "spotlight" });
+
+  /** Spotlight themes, taken in turn hour by hour; a theme with too few movies is skipped. */
+  const SPOTLIGHT_KINDS = Object.freeze(["director", "genre", "decade", "epic", "premium"]);
 
   /** The one predicate for "this item is a movie that can sit in a Home shelf". */
   function isShelfMovie(item) {
@@ -109,6 +116,81 @@
     const d = new Date(typeof now === "number" ? now : now instanceof Date ? now.getTime() : Date.now());
     const pad = (n) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  /** The viewer's local hour, e.g. "2026-12-11T20", so Spotlight turns over on the hour. */
+  function localHourKey(now) {
+    const d = new Date(typeof now === "number" ? now : now instanceof Date ? now.getTime() : Date.now());
+    return `${localDayKey(d)}T${String(d.getHours()).padStart(2, "0")}`;
+  }
+
+  /** Counts local hours since the epoch; consecutive hours give consecutive numbers. */
+  function localHourNumber(now) {
+    const d = new Date(now);
+    return Math.floor((d.getTime() - d.getTimezoneOffset() * 60000) / 3600000);
+  }
+
+  function releaseYear(item) {
+    const y = Number(item?.override?.year || item?._parsed?.year);
+    return Number.isInteger(y) && y >= 1900 && y <= 2100 ? y : 0;
+  }
+
+  /** Groups movies by each value `keysOf` returns (case-insensitive), keeping the first spelling seen. */
+  function groupBy(movies, keysOf) {
+    const groups = new Map();
+    for (const m of movies) {
+      for (const raw of keysOf(m)) {
+        const name = String(raw || "").trim();
+        if (!name) continue;
+        const key = normalizeName(name);
+        if (!groups.has(key)) groups.set(key, { name, items: [] });
+        const group = groups.get(key);
+        if (!group.items.includes(m)) group.items.push(m);
+      }
+    }
+    return [...groups.values()];
+  }
+
+  /**
+   * Spotlight options in the order to try them this hour: [{ key, title, items }]. Each hour moves to the
+   * next theme that has enough movies; within a theme (which director, genre, decade) the hour picks one.
+   * Later entries are fallbacks for when the first mostly repeats the shelves above it.
+   */
+  function spotlightOptions(movies, fresh, now, opts) {
+    const byTheme = {};
+    const enough = (items) => items.length >= opts.minItems;
+
+    byTheme.director = groupBy(fresh, (m) => m.facets?.directors || [])
+      .filter((g) => enough(g.items))
+      .map((g) => ({ key: `director:${normalizeName(g.name)}`, title: `Directed by ${g.name}`, items: g.items.sort(byRatingThenAdded) }));
+
+    byTheme.genre = groupBy(fresh, (m) => m.facets?.genres || [])
+      .filter((g) => enough(g.items))
+      .map((g) => ({ key: `genre:${normalizeName(g.name)}`, title: `${g.name} picks`, items: g.items.sort(byRatingThenAdded) }));
+
+    byTheme.decade = groupBy(fresh, (m) => { const y = releaseYear(m); return y ? [String(y - (y % 10))] : []; })
+      .filter((g) => enough(g.items))
+      .map((g) => ({ key: `decade:${g.name}`, title: `From the ${g.name}s`, items: g.items.sort(byRatingThenAdded) }));
+
+    const epics = fresh.filter((m) => runtimeMinutes(m) >= opts.epicMinMin).sort(byRatingThenAdded);
+    byTheme.epic = enough(epics) ? [{ key: "epic", title: "Settle in: epics over 2½ hours", items: epics }] : [];
+
+    const premium = movies.filter((m) => !isWatched(m) && premiumRank(m) > 0)
+      .sort((a, b) => premiumRank(b) - premiumRank(a) || byRatingThenAdded(a, b));
+    byTheme.premium = enough(premium) ? [{ key: "premium", title: "Your best-looking unwatched movies", items: premium }] : [];
+
+    const kinds = SPOTLIGHT_KINDS.filter((kind) => byTheme[kind].length > 0);
+    if (!kinds.length) return [];
+    const hourKey = localHourKey(now);
+    const start = localHourNumber(now) % kinds.length;
+    const out = [];
+    for (let i = 0; i < kinds.length; i++) {
+      const options = byTheme[kinds[(start + i) % kinds.length]];
+      // Rotate the pick within the theme too, starting from this hour's choice.
+      const first = hashString(`${hourKey}|${kinds[(start + i) % kinds.length]}`) % options.length;
+      for (let j = 0; j < options.length; j++) out.push(options[(first + j) % options.length]);
+    }
+    return out;
   }
 
   /** FNV-1a, 32-bit. Stable across runs and platforms. */
@@ -201,11 +283,7 @@
         .sort(byRatingThenAdded),
     };
 
-    out.premium = {
-      items: movies
-        .filter((m) => !isWatched(m) && premiumRank(m) > 0)
-        .sort((a, b) => premiumRank(b) - premiumRank(a) || byRatingThenAdded(a, b)),
-    };
+    out.spotlight = { items: [], options: spotlightOptions(movies, fresh, now, opts) };
 
     const recentSince = now - opts.recentDays * DAY_MS;
     out.recent = {
@@ -257,12 +335,13 @@
   /** Normalizes saved shelf preferences: every known id exactly once, unknown ids dropped. */
   function normalizeShelfSettings(raw) {
     const order = [];
-    for (const id of Array.isArray(raw?.order) ? raw.order : []) {
+    for (const saved of Array.isArray(raw?.order) ? raw.order : []) {
+      const id = RENAMED[saved] || saved;
       if (SHELF_IDS.includes(id) && !order.includes(id)) order.push(id);
     }
     // Shelves missing from a saved order (e.g. added in a later version) follow it in default order.
     for (const id of SHELF_IDS) if (!order.includes(id)) order.push(id);
-    const hidden = (Array.isArray(raw?.hidden) ? raw.hidden : []).filter((id, i, all) => SHELF_IDS.includes(id) && all.indexOf(id) === i);
+    const hidden = (Array.isArray(raw?.hidden) ? raw.hidden : []).map((id) => RENAMED[id] || id).filter((id, i, all) => SHELF_IDS.includes(id) && all.indexOf(id) === i);
     return { order, hidden };
   }
 
@@ -309,6 +388,16 @@
         }
         continue;
       }
+      if (id === "spotlight") {
+        for (const option of entry.options) {
+          const picked = takeShelf(option.items, seen, opts.maxItems, opts);
+          if (!picked) continue;
+          for (const m of picked) seen.add(m.path);
+          shelves.push({ id, title: option.title, spotlight: option.key, items: picked });
+          break;
+        }
+        continue;
+      }
       const picked = takeShelf(entry.items, seen, entry.limit ?? opts.maxItems, opts);
       if (!picked) continue;
       for (const m of picked) seen.add(m.path);
@@ -331,7 +420,7 @@
       const f = m?.facets;
       h = hashString([
         m?.path, m?.kind || "", m?.isVideo === false ? 0 : 1, m?.archived ? 1 : 0, m?.missingOnDisk ? 1 : 0,
-        m?.favorite ? 1 : 0, m?.modTime || "", titleOf(m),
+        m?.favorite ? 1 : 0, m?.modTime || "", titleOf(m), releaseYear(m),
         p ? `${isStarted(m) ? 1 : 0}:${isWatched(m) ? 1 : 0}:${Number(p.playCount) >= 2 ? 2 : 0}:${isWatched(m) ? p.lastPlayedAt || "" : ""}` : "",
         meta ? `${meta.resolution || ""}:${meta.hdr || ""}:${Math.round(Number(meta.duration) || 0)}:${meta.error ? 1 : 0}` : "",
         f ? `${f.runtimeMin || 0}:${f.imdbRating || 0}:${(f.genres || []).join(",")}:${(f.directors || []).join(",")}` : "",
@@ -341,7 +430,7 @@
   }
 
   /**
-   * Memoized buildHomeShelves. Recomputes only when the library fingerprint, the local day, the
+   * Memoized buildHomeShelves. Recomputes only when the library fingerprint, the local hour (Spotlight), the
    * settings, or the excluded paths change. Cached results hold paths and are re-resolved to the
    * current item objects, so a reloaded library never hands back stale objects.
    */
@@ -352,7 +441,7 @@
     function compute(items, options = {}) {
       const now = Number.isFinite(options.now) ? options.now : Date.now();
       const excludeKey = Array.from(toPathSet(options.exclude)).sort().join("\u0001");
-      const key = [libraryFingerprint(items), localDayKey(now), JSON.stringify(normalizeShelfSettings(options.settings)), excludeKey].join("\u0002");
+      const key = [libraryFingerprint(items), localHourKey(now), JSON.stringify(normalizeShelfSettings(options.settings)), excludeKey].join("\u0002");
       if (key !== lastKey) {
         computeCount++;
         lastKey = key;
@@ -369,7 +458,7 @@
   return {
     SHELVES, SHELF_IDS, DEFAULTS,
     isShelfMovie, isWatched, isStarted, runtimeMinutes, premiumRank,
-    localDayKey, hashString, dailyOrder, similarity, rankSuggestions,
+    localDayKey, localHourKey, hashString, dailyOrder, similarity, rankSuggestions,
     normalizeShelfSettings, buildHomeShelves, libraryFingerprint, createShelfMemo,
   };
 });

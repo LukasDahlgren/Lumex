@@ -222,7 +222,7 @@ class ConditionalReadTests(unittest.TestCase):
         self.assertEqual(set(response.json()["state"]), set(backend.LEGACY_SYNC_DOMAINS))
         self.assertNotIn("partial", response.json())
         response = self.client.post("/api/sync/exchange", headers=self.headers,
-                                    json={"operations": [], "revisions": {}, "includeFolders": True})
+                                    json={"operations": [], "revisions": {}, "includeFolders": True, "includeWatchlist": True})
         self.assertEqual(set(response.json()["state"]), set(backend.SYNC_DOMAINS))
 
     def test_invalid_revisions_are_rejected_before_database_access(self):
@@ -335,10 +335,54 @@ class SyncTests(unittest.TestCase):
 
     def setUp(self):
         with backend.db_connection() as conn:
-            conn.execute("TRUNCATE library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders, playback_diagnostics, watchlist_items, discover_feedback")
+            conn.execute("TRUNCATE shared_cache, library_files, overrides, media_meta, posters, movie_progress, watch_history, kv_state, sync_receipts, movie_folder_members, movie_folders, playback_diagnostics, watchlist_items, discover_feedback")
 
     def op(self, endpoint, payload):
         return {"id": str(uuid.uuid4()), "endpoint": endpoint, "payload": payload}
+
+    def test_new_provider_id_invalidates_identical_library_metadata(self):
+        item = {"Path": "fixture.mkv", "Size": 100, "ModTime": "2026-12-01", "ID": "first"}
+        for identifier in ("first", "replacement"):
+            item["ID"] = identifier
+            state = self.exchange(self.op("/api/library/upsert", item))["state"]
+            self.assertEqual(state["library"]["files"][0]["ID"], identifier)
+
+    def test_shared_cache_reservations_replacement_and_pruning(self):
+        cache = backend.shared_cache
+        payload = {"slot": "a" * 64, "version": "b" * 64, "kind": "resume", "bytes": 100}
+        def post(path, body=payload):
+            response = self.client.post("/api/cache/" + path, headers=self.headers, json=body)
+            self.assertIn(response.status_code, (200, 204), response.text)
+            return response.json() if response.text else None
+
+        self.assertEqual(self.client.post("/api/cache/reserve", json=payload).status_code, 401)
+        with patch.object(cache, "storage") as storage, patch.object(cache, "LIMIT", 200):
+            storage.return_value.generate_presigned_url.return_value = "https://fixture"
+            first = post("reserve")
+            self.assertEqual(storage.return_value.generate_presigned_url.call_args.kwargs["Params"]["ContentLength"], 100)
+            self.assertEqual(post("lookup"), {})
+            post("complete/" + first["id"])
+            self.assertEqual(post("lookup")["bytes"], 100)
+            payload["version"] = "c" * 64
+            self.assertEqual(post("lookup"), {})
+            second = post("reserve")
+            self.assertEqual(post("reserve"), {})  # Signed PUTs still outstanding count too.
+            post("complete/" + second["id"])
+            self.assertEqual(post("lookup", {**payload, "version": "b" * 64}), {})
+            with backend.cache_connection() as conn:
+                conn.execute("UPDATE shared_cache SET created = now() - interval '1 hour'")
+                cache.prune(conn)
+                self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM shared_cache").fetchone()["n"], 1)
+            storage.return_value.delete_object.assert_called_once_with(Bucket=cache.BUCKET, Key=cache.key(first["id"]))
+            payload["slot"] = "e" * 64
+            post("reserve")
+            with backend.cache_connection() as conn:
+                conn.execute("UPDATE shared_cache SET created = now() - interval '1 hour', expires = now() - interval '1 second' WHERE NOT ready")
+                cache.prune(conn)
+            self.assertEqual(storage.return_value.delete_object.call_count, 2)
+            payload["bytes"] = 150
+            self.assertIn("id", post("reserve"))  # Evict oldest completed object for capacity.
+            self.assertEqual(storage.return_value.delete_object.call_count, 3)
 
     def test_playback_diagnostics_round_trip_and_retry(self):
         endpoint = "/api/diagnostics/playback"

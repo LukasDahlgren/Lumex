@@ -1,0 +1,127 @@
+"""Private, disposable encrypted objects. Postgres holds only the index and upload reservations."""
+import asyncio
+import logging
+import os
+import uuid
+from functools import lru_cache
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+from typing import Literal
+
+LIMIT = 3_000_000_000
+DAYS = {"index": 90, "subtitle": 90, "start": 30, "resume": 7, "tmdb": 7}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS shared_cache (
+    object_id uuid PRIMARY KEY,
+    slot text NOT NULL,
+    version text NOT NULL,
+    kind text NOT NULL,
+    bytes integer NOT NULL,
+    created timestamptz NOT NULL DEFAULT now(),
+    touched timestamptz NOT NULL DEFAULT now(),
+    expires timestamptz NOT NULL DEFAULT now() + interval '5 minutes',
+    ready boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS shared_cache_slot ON shared_cache(slot);
+"""
+BUCKET = os.getenv("CACHE_BUCKET")
+
+
+@lru_cache(maxsize=1)
+def storage():
+    if not BUCKET or not os.getenv("CACHE_ACCESS_KEY_ID") or not os.getenv("CACHE_SECRET_ACCESS_KEY"):
+        raise HTTPException(503, "Shared cache disabled")
+    import boto3
+    from botocore.config import Config
+    return boto3.client("s3", endpoint_url="https://t3.storageapi.dev", region_name="auto",
+                        aws_access_key_id=os.environ["CACHE_ACCESS_KEY_ID"],
+                        aws_secret_access_key=os.environ["CACHE_SECRET_ACCESS_KEY"],
+                        config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"},
+                                      connect_timeout=3, read_timeout=5, retries={"max_attempts": 1}))
+
+
+class Lookup(BaseModel):
+    slot: str = Field(pattern=r"^[a-f0-9]{64}$")
+    version: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class Reservation(Lookup):
+    kind: Literal["index", "subtitle", "start", "resume", "tmdb"]
+    bytes: int = Field(gt=28, le=80 * 1024**2 + 28)
+
+
+def key(object_id):
+    return f"preload/v1/{object_id}"
+
+
+def prune(conn, incoming=0):
+    # Independent lock: object deletion must never block normal library sync.
+    conn.execute("SELECT pg_advisory_xact_lock(17687102)")
+    total = conn.execute("SELECT COALESCE(sum(bytes), 0) AS n FROM shared_cache").fetchone()["n"] + incoming
+    rows = conn.execute("""SELECT object_id, bytes, expires <= now() AS expired FROM shared_cache
+        WHERE created < now() - interval '5 minutes' AND (expires <= now() OR %s)
+        ORDER BY expired DESC, touched ASC""", (total > LIMIT,)).fetchall()
+    for row in rows:
+        if not row["expired"] and total <= LIMIT:
+            break
+        storage().delete_object(Bucket=BUCKET, Key=key(row["object_id"]))
+        conn.execute("DELETE FROM shared_cache WHERE object_id = %s", (row["object_id"],))
+        total -= row["bytes"]
+    return total <= LIMIT
+
+
+def routes(connection):
+    router = APIRouter()
+
+    @router.post("/lookup")
+    def lookup(item: Lookup):
+        client = storage()
+        with connection() as conn:
+            row = conn.execute("""UPDATE shared_cache SET touched = now()
+                WHERE slot = %s AND version = %s AND ready AND expires > now()
+                RETURNING object_id, bytes""", (item.slot, item.version)).fetchone()
+        if not row:
+            return {}
+        return {"bytes": row["bytes"], "url": client.generate_presigned_url(
+            "get_object", Params={"Bucket": BUCKET, "Key": key(row["object_id"])}, ExpiresIn=120)}
+
+    @router.post("/reserve")
+    def reserve(item: Reservation):
+        client = storage()
+        object_id = uuid.uuid4()
+        with connection() as conn:
+            if not prune(conn, item.bytes):
+                return {}
+            conn.execute("""INSERT INTO shared_cache(object_id, slot, version, kind, bytes)
+                VALUES (%s, %s, %s, %s, %s)""", (object_id, item.slot, item.version, item.kind, item.bytes))
+        return {"id": object_id, "url": client.generate_presigned_url("put_object", Params={
+            "Bucket": BUCKET, "Key": key(object_id), "ContentLength": item.bytes}, ExpiresIn=120)}
+
+    @router.post("/complete/{object_id}", status_code=204)
+    def complete(object_id: uuid.UUID):
+        # Publish only after a successful PUT. Older uploads finishing late cannot supersede newer ones.
+        with connection() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(17687102)")
+            row = conn.execute("""SELECT slot, kind, created FROM shared_cache
+                WHERE object_id = %s AND NOT ready AND expires > now()""", (object_id,)).fetchone()
+            if not row:
+                return
+            conn.execute("""UPDATE shared_cache SET expires = LEAST(expires, now()) WHERE slot = %s AND created < %s""",
+                         (row["slot"], row["created"]))
+            conn.execute("""UPDATE shared_cache SET ready = true, expires = now() + %s * interval '1 day'
+                WHERE object_id = %s""", (DAYS[row["kind"]], object_id))
+
+    return router
+
+
+async def cleanup(connection):
+    def sweep():
+        with connection() as conn:
+            prune(conn)
+    while True:
+        try:
+            await asyncio.to_thread(sweep)
+        except Exception:
+            logging.warning("Shared cache cleanup failed, retrying in one hour")
+        await asyncio.sleep(3600)

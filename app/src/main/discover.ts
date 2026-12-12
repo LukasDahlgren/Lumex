@@ -4,6 +4,7 @@ import { readCachedDescription } from "./description-cache";
 import {
   readCachedRecommendations,
   readCachedSimilar,
+  restoreDiscoverList,
   readCachedTmdbId,
   writeCachedRecommendations,
   writeCachedSimilar,
@@ -274,6 +275,11 @@ async function fetchRecommendationsForSeed(
   const maxAgeMs = refresh ? REFRESH_COOLDOWN_MS : undefined;
   const fresh = readCachedRecommendations(tmdbId, { maxAgeMs });
   if (fresh) return fresh.items;
+  if (!refresh) {
+    await restoreDiscoverList("recommendations", tmdbId);
+    const restored = readCachedRecommendations(tmdbId);
+    if (restored) return restored.items;
+  }
 
   if (!TMDB_API_KEY || state.rateLimited) {
     return readCachedRecommendations(tmdbId, { allowStale: true })?.items || [];
@@ -473,6 +479,10 @@ export async function getCreditsSuggestionsForMovie(relPath: string, limit = 6):
 export async function getSimilarMovies(tmdbId: number, limit?: number): Promise<DiscoverSuggestion[]> {
   if (!Number.isSafeInteger(tmdbId) || tmdbId <= 0) return [];
   let lists = readCachedSimilar(tmdbId);
+  if (!lists) {
+    await restoreDiscoverList("similar", tmdbId);
+    lists = readCachedSimilar(tmdbId);
+  }
   if (!lists && TMDB_API_KEY) {
     try {
       const data = await tmdbSem.run(() =>

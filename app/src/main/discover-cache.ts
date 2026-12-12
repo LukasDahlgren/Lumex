@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getDiscoverCachePath } from "./config";
+import { readSharedTmdb, writeSharedTmdb } from "./shared-cache";
 import type { TmdbRecommendationCandidate } from "./recommendations";
 
 export const RECOMMENDATIONS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -156,6 +157,25 @@ export function resetDiscoverCacheMemory(): void {
   cache = { version: 1, recommendations: {}, similar: {}, tmdbIds: {} };
 }
 
+/** Share generic TMDB results only. Keep taste profiles, ranking and user feedback out of the bucket. */
+export async function restoreDiscoverList(kind: "recommendations" | "similar", tmdbId: number): Promise<void> {
+  const raw = await readSharedTmdb(kind + "/" + tmdbId);
+  if (!raw || typeof raw !== "object") return;
+  const entry = raw as Record<string, unknown>;
+  const fetchedAt = entry.fetchedAt;
+  if (typeof fetchedAt !== "number" || !Number.isFinite(fetchedAt) || fetchedAt > Date.now()
+      || Date.now() - fetchedAt > RECOMMENDATIONS_TTL_MS) return;
+  const data = load();
+  const id = String(tmdbId);
+  if ((data[kind][id]?.fetchedAt ?? 0) >= fetchedAt) return;
+  if (kind === "recommendations" && Array.isArray(entry.items)) {
+    data.recommendations[id] = { fetchedAt, items: sanitizeCandidates(entry.items) };
+  } else if (kind === "similar" && Array.isArray(entry.recommendations) && Array.isArray(entry.similar)) {
+    data.similar[id] = { fetchedAt, recommendations: sanitizeCandidates(entry.recommendations), similar: sanitizeCandidates(entry.similar) };
+  } else return;
+  persist();
+}
+
 export function readCachedRecommendations(
   tmdbId: number,
   opts?: { allowStale?: boolean; maxAgeMs?: number },
@@ -172,6 +192,7 @@ export function writeCachedRecommendations(tmdbId: number, items: TmdbRecommenda
   const clean = items.map(sanitizeCandidate).filter((item): item is TmdbRecommendationCandidate => Boolean(item));
   const data = load();
   data.recommendations[String(tmdbId)] = { fetchedAt: Date.now(), items: clean };
+  writeSharedTmdb("recommendations/" + tmdbId, data.recommendations[String(tmdbId)]);
   persist();
 }
 
@@ -196,6 +217,7 @@ export function writeCachedSimilar(
     recommendations: sanitizeCandidates(lists.recommendations),
     similar: sanitizeCandidates(lists.similar),
   };
+  writeSharedTmdb("similar/" + tmdbId, data.similar[String(tmdbId)]);
   persist();
 }
 

@@ -8,6 +8,8 @@ ffprobe metadata cache, poster cache, and library index across devices.
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
+import asyncio
+import shared_cache
 import hmac
 import json
 import os
@@ -74,6 +76,8 @@ CREATE TABLE IF NOT EXISTS library_files (
     mime_type TEXT NOT NULL DEFAULT '',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE library_files ADD COLUMN IF NOT EXISTS provider_id TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS overrides (
     path TEXT PRIMARY KEY,
@@ -225,6 +229,7 @@ def _init_db():
     with db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(SCHEMA_SQL)
+            cur.execute(shared_cache.SCHEMA)
             # Names below are code-owned constants, never request parameters.
             for table, domain in REVISION_TABLES.items():
                 cur.execute(f"DROP TRIGGER IF EXISTS lumex_revision ON {table}")
@@ -242,6 +247,11 @@ def _init_db():
                             f"FOR EACH STATEMENT EXECUTE FUNCTION lumex_bump_revision('{domain}')")
 
 
+def cache_connection():
+    assert pool is not None
+    return pool.connection()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global pool
@@ -254,9 +264,13 @@ async def lifespan(_app: FastAPI):
         kwargs={"row_factory": dict_row},
     )
     _init_db()
+    cleanup = asyncio.create_task(shared_cache.cleanup(cache_connection)) if shared_cache.BUCKET else None
     try:
         yield
     finally:
+        if cleanup:
+            cleanup.cancel()
+            await asyncio.gather(cleanup, return_exceptions=True)
         if pool is not None:
             pool.close()
             pool = None
@@ -280,6 +294,9 @@ def require_auth(authorization: str | None = Header(default=None)):
     token = authorization[7:].strip()
     if not hmac.compare_digest(token, SYNC_TOKEN):
         raise HTTPException(status_code=401, detail="Invalid token")
+
+
+app.include_router(shared_cache.routes(cache_connection), prefix="/api/cache", dependencies=[Depends(require_auth)])
 
 
 class PlaybackDiagnostic(BaseModel):
@@ -542,12 +559,13 @@ def _read_state(domains: set[str], history_limit: int = 200) -> dict:
                                             if key.startswith("preference:")}
 
             if "library" in domains:
-                cur.execute("SELECT path, name, size, mod_time, mime_type FROM library_files ORDER BY LOWER(path)")
+                cur.execute("SELECT path, name, size, mod_time, mime_type, provider_id FROM library_files ORDER BY LOWER(path)")
                 state["library"] = {
                     "version": 1, "remote": kv.get("remote") or "movies-crypt:",
                     "syncedAt": kv.get("syncedAt"), "seededFromMeta": bool(kv.get("seededFromMeta", False)),
                     "space": kv.get("space"),
-                    "files": [{"Path": r["path"], "Name": r["name"], "Size": int(r["size"] or 0),
+                    "files": [{**({"ID": r["provider_id"]} if r["provider_id"] else {}),
+                               "Path": r["path"], "Name": r["name"], "Size": int(r["size"] or 0),
                                "ModTime": r["mod_time"] or "", "MimeType": r["mime_type"] or ""} for r in cur.fetchall()],
                 }
 
@@ -779,11 +797,11 @@ def sync_bootstrap(payload: dict[str, Any]):
                     mime = str(it.get("MimeType") or it.get("mimeType") or "")
                     cur.execute(
                         """
-                        INSERT INTO library_files (path, name, size, mod_time, mime_type)
-                        VALUES (%s, %s, %s, %s, %s)
+                        INSERT INTO library_files (path, name, size, mod_time, mime_type, provider_id)
+                        VALUES (%s, %s, %s, %s, %s, %s)
                         ON CONFLICT (path) DO NOTHING
                         """,
-                        (rel, name, size, mod_time, mime),
+                        (rel, name, size, mod_time, mime, str(it.get("ID") or "")),
                     )
                     inserted["files"] += cur.rowcount
 
@@ -886,16 +904,17 @@ def replace_library(payload: dict[str, Any]):
                 mime = str(it.get("MimeType") or it.get("mimeType") or "")
                 cur.execute(
                     """
-                    INSERT INTO library_files (path, name, size, mod_time, mime_type, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, NOW())
+                    INSERT INTO library_files (path, name, size, mod_time, mime_type, provider_id, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, NOW())
                     ON CONFLICT (path) DO UPDATE SET
+                        provider_id = EXCLUDED.provider_id,
                         name = EXCLUDED.name,
                         size = EXCLUDED.size,
                         mod_time = EXCLUDED.mod_time,
                         mime_type = EXCLUDED.mime_type,
                         updated_at = NOW()
                     """,
-                    (rel, name, size, mod_time, mime),
+                    (rel, name, size, mod_time, mime, str(it.get("ID") or "")),
                 )
                 count += 1
 
@@ -928,20 +947,22 @@ def upsert_library_file(payload: dict[str, Any]):
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO library_files (path, name, size, mod_time, mime_type, updated_at)
-                VALUES (%s, %s, %s, %s, %s, NOW())
+                INSERT INTO library_files (path, name, size, mod_time, mime_type, provider_id, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, NOW())
                 ON CONFLICT (path) DO UPDATE SET
+                    provider_id = COALESCE(NULLIF(EXCLUDED.provider_id, ''), library_files.provider_id),
                     name = EXCLUDED.name,
                     size = CASE WHEN EXCLUDED.size > 0 THEN EXCLUDED.size ELSE library_files.size END,
                     mod_time = CASE WHEN EXCLUDED.mod_time <> '' THEN EXCLUDED.mod_time ELSE library_files.mod_time END,
                     mime_type = CASE WHEN EXCLUDED.mime_type <> '' THEN EXCLUDED.mime_type ELSE library_files.mime_type END,
                     updated_at = NOW()
                 WHERE library_files.name IS DISTINCT FROM EXCLUDED.name
+                   OR (EXCLUDED.provider_id <> '' AND library_files.provider_id IS DISTINCT FROM EXCLUDED.provider_id)
                    OR (EXCLUDED.size > 0 AND library_files.size IS DISTINCT FROM EXCLUDED.size)
                    OR (EXCLUDED.mod_time <> '' AND library_files.mod_time IS DISTINCT FROM EXCLUDED.mod_time)
                    OR (EXCLUDED.mime_type <> '' AND library_files.mime_type IS DISTINCT FROM EXCLUDED.mime_type)
                 """,
-                (rel, name, size, mod_time, mime),
+                (rel, name, size, mod_time, mime, str(payload.get("ID") or "")),
             )
     return {"ok": True, "path": rel}
 

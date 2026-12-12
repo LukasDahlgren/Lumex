@@ -42,7 +42,7 @@ export async function reserveRemuxSpace(directory: string, device: number, limit
     for (const other of pending) required += other.remaining;
     const stats = await statfs(directory, { bigint: true });
     const free = stats.bavail * stats.bsize;
-    if (free < required) throw new Error("Not enough free disk space in the temp folder for the remux output.");
+    if (free < required) throw new Error("Not enough free disk space for the converted movie on the destination drive.");
   };
   // Register before awaiting statfs, so concurrent admissions see each other.
   pending.add(reservation);

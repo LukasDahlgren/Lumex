@@ -8,7 +8,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { promisify } from "node:util";
 import { Notification } from "electron";
-import type { DeepCleanQueueState, LibraryRawItem, CopyUrlRequest, ImportCloudRequest, TransferJob, UploadFilesRequest } from "../shared/types";
+import type { DownloadQuality, DeepCleanQueueState, LibraryRawItem, CopyUrlRequest, ImportCloudRequest, TransferJob, UploadFilesRequest } from "../shared/types";
 import { createRcloneEnv, findFfmpeg, findFreePort, getDataDir, getDeepCleanQueuePath, getResolvedBins, REMOTE, utcNowIso } from "./config";
 import { ensureStreamServer, fetchRcStats, getStreamPid, markStreamDirty, normalizeSourceRemote, statSourceRemoteFile, verifyRemoteFile } from "./rclone";
 import { getSanitizedDrivePaths, isLumexTempPath, migrateMetaCachePath, renameLibraryItem, renameOverridePath, setMetaEntry, upsertLibraryItem } from "./store";
@@ -18,7 +18,7 @@ import { hasActivePlayers, renameActivePlayback } from "./player";
 import { resolveIconPath } from "./tray";
 import { openUrlForRamPipe } from "./url-pipe";
 import { prioritizePlayback } from "./playback-bandwidth";
-import { remuxToStream, type RemuxStreamConsumer } from "./remux";
+import { remuxToStaging, remuxToStream, type RemuxStreamConsumer } from "./remux";
 import { MAX_TRANSFER_WORKERS } from "./remux-resources";
 import { diagnosticLog } from "./diagnostic-log";
 import { setFolderMembership } from "./folders";
@@ -94,6 +94,8 @@ type QueueItem =
       jobId: string;
       /** Library path of the cloud movie, resolved by the main process. */
       relPath: string;
+      quality?: DownloadQuality;
+      previousFile?: fs.Stats;
       /** Absolute path chosen by the user in the Save dialog. */
       localPath: string;
     }
@@ -369,12 +371,14 @@ export function enqueueCopyUrlJob(req: CopyUrlRequest): string {
   return jobId;
 }
 
-/** Copies a cloud movie, decrypted by the crypt remote, straight to a file the user chose. */
-export function enqueueDownloadJob(relPath: string, localPath: string, sourceBytes?: number): string {
+/** Only the local copy is converted when a custom bitrate is requested. */
+export function enqueueDownloadJob(relPath: string, localPath: string, sourceBytes?: number, quality?: DownloadQuality): string {
   const cleanPath = String(relPath || "").trim().replace(/^\/+/, "");
   const target = String(localPath || "");
   if (!cleanPath || cleanPath.includes("\0") || cleanPath.split("/").includes("..")) throw new Error("Invalid movie path.");
   if (!target || target.includes("\0") || !path.isAbsolute(target)) throw new Error("Choose a full file path to save to.");
+  const previousFile = quality ? fs.lstatSync(target, { throwIfNoEntry: false }) : undefined;
+  if (previousFile && !previousFile.isFile()) throw new Error("Choose a regular file for this download.");
   const jobId = crypto.randomBytes(4).toString("hex");
   jobs.set(jobId, {
     id: jobId,
@@ -387,7 +391,7 @@ export function enqueueDownloadJob(relPath: string, localPath: string, sourceByt
     log: "Waiting in queue...",
     ...(Number.isSafeInteger(sourceBytes) && (sourceBytes as number) > 0 ? { sourceBytes } : {}),
   });
-  jobQueue.push({ kind: "download", jobId, relPath: cleanPath, localPath: target });
+  jobQueue.push({ kind: "download", jobId, relPath: cleanPath, localPath: target, quality, previousFile });
   notifyJobsChanged();
   void drainQueue();
   return jobId;
@@ -848,6 +852,29 @@ export function startCleanRecovery(): void {
   })().catch((error) => diagnosticLog("app", `Could not read movie cleaner recovery: ${String(error)}`));
 }
 
+async function openMovieBody(relPath: string, expectedBytes: number, readSignal: AbortSignal) {
+  readSignal.throwIfAborted();
+  const stream = await ensureStreamServer(relPath);
+  if (!stream.ok || !stream.url) throw new Error(stream.error || "Could not start local cloud stream.");
+  const response = await fetch(stream.url, {
+    redirect: "error",
+    headers: { "Accept-Encoding": "identity" },
+    signal: readSignal,
+  });
+  if (!response.ok || !response.body) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error(`Could not read movie from cloud storage (HTTP ${response.status}).`);
+  }
+  const rawLen = response.headers.get("content-length");
+  const headerLength = rawLen && /^\d+$/.test(rawLen) ? Number(rawLen) : undefined;
+  if (headerLength !== undefined && headerLength !== expectedBytes) {
+    void response.body.cancel().catch(() => {});
+    throw new Error("Movie size changed. Refresh the library and try again.");
+  }
+  // Yield to playback the way imports do.
+  return prioritizePlayback(response.body, readSignal);
+}
+
 async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise<void> {
   const { jobId, relPath, deepClean = false } = item;
   const job = jobs.get(jobId);
@@ -910,31 +937,9 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
 
     signal.throwIfAborted();
     job.log = "Connecting to cloud stream...";
-    const openMovieBody = async (readSignal: AbortSignal) => {
-      readSignal.throwIfAborted();
-      const stream = await ensureStreamServer(relPath);
-      if (!stream.ok || !stream.url) throw new Error(stream.error || "Could not start local cloud stream.");
-      const response = await fetch(stream.url, {
-        redirect: "error",
-        headers: { "Accept-Encoding": "identity" },
-        signal: readSignal,
-      });
-      if (!response.ok || !response.body) {
-        void response.body?.cancel().catch(() => {});
-        throw new Error(`Could not read movie from cloud storage (HTTP ${response.status}).`);
-      }
-      const rawLen = response.headers.get("content-length");
-      const headerLength = rawLen && /^\d+$/.test(rawLen) ? Number(rawLen) : undefined;
-      if (headerLength !== undefined && headerLength !== originalInfo.Size) {
-        void response.body.cancel().catch(() => {});
-        throw new Error("Movie size changed before cleaning.");
-      }
-      // Yield to playback the way imports do.
-      return prioritizePlayback(response.body, readSignal);
-    };
     input = {
       filename: fileName,
-      body: await openMovieBody(signal),
+      body: await openMovieBody(relPath, originalInfo.Size, signal),
       contentLength: originalInfo.Size,
       async reopen(retrySignal) {
         const current = await verifyRemoteFile(relPath);
@@ -943,7 +948,7 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
             current.info.Size !== originalInfo.Size || current.info.ModTime !== originalInfo.ModTime) {
           throw new Error("The cloud video changed before Deep Clean could retry.");
         }
-        return openMovieBody(retrySignal);
+        return openMovieBody(relPath, originalInfo.Size, retrySignal);
       },
     };
 
@@ -1030,6 +1035,48 @@ async function runCleanJob(item: Extract<QueueItem, { kind: "clean" }>): Promise
   }
 }
 
+async function saveConvertedMovie(
+  item: Extract<QueueItem, { kind: "download" }>, job: TransferJob, quality: DownloadQuality, signal: AbortSignal,
+): Promise<void> {
+  const { relPath, localPath, previousFile } = item;
+  const { ffprobe: ffprobeBin } = getResolvedBins();
+  const ffmpegBin = findFfmpeg();
+  if (!ffmpegBin || !ffprobeBin) throw new Error("Custom downloads require FFmpeg and ffprobe.");
+  const contentLength = job.sourceBytes;
+  if (!contentLength) throw new Error("Unknown movie size. Refresh the library or download the original file.");
+  const stage = path.join(path.dirname(localPath), `.lumex-${crypto.randomUUID()}.partial.mkv`);
+  const body = await openMovieBody(relPath, contentLength, signal);
+  try {
+    job.log = "Converting and downloading…";
+    await remuxToStaging({ filename: job.filename, body, contentLength }, stage, {
+      ffmpegBin, ffprobeBin, quality, signal,
+      onConversion(progress) {
+        if (!signal.aborted) job.conversion = progress;
+      },
+      sourceOptions: { onSample(sample) {
+        if (signal.aborted) return;
+        job.sourceStats = sample;
+        if (sample.complete) job.log = "Finishing the local copy…";
+      } },
+    });
+  } finally {
+    if (!body.locked) await body.cancel().catch(() => {});
+  }
+  // The encoder removes failed stages. Once successful, publish only the completed file.
+  try {
+    const { size } = await fs.promises.stat(stage);
+    signal.throwIfAborted();
+    if (previousFile ? !isSameLocalFile(localPath, previousFile) : fs.existsSync(localPath)) {
+      throw new Error("The destination changed during download. Choose another filename.");
+    }
+    fs.renameSync(stage, localPath);
+    job.savedBytes = size;
+  } catch (error) {
+    await fs.promises.rm(stage, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 async function runDownloadJob(item: Extract<QueueItem, { kind: "download" }>): Promise<void> {
   const { jobId, relPath, localPath } = item;
   const job = jobs.get(jobId);
@@ -1043,29 +1090,33 @@ async function runDownloadJob(item: Extract<QueueItem, { kind: "download" }>): P
     job.startedAt = Date.now() / 1000;
     job.log = "Starting download...";
     notifyJobsChanged();
-    const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
-    controller.signal.throwIfAborted();
-    const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
-    // The crypt remote decrypts on read; the bytes go straight to the chosen file with no staging copy.
-    const proc = spawn(rcloneBin, [
-      "copyto", REMOTE + relPath, localPath,
-      "--use-json-log", "--stats", "2s", "--rc", "--rc-addr", rcAddr, "-v",
-    ], {
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-      env: createRcloneEnv({ RCLONE_RC_USER: rcUser, RCLONE_RC_PASS: rcPass }),
-    });
-    jobProcs.set(jobId, proc);
-    jobRcAddrs.set(jobId, rcAddr);
-    jobRcAuths.set(jobId, rcAuthHeader);
-    attachRcloneOutput(proc, jobId);
-    let spawnError: Error | undefined;
-    proc.on("error", (error) => { spawnError = error; });
-    const code = await new Promise<number | null>((resolve) => proc.once("close", resolve));
-    if ((job.status as TransferJob["status"]) === "cancelled" || controller.signal.aborted) return;
-    if (spawnError) throw new Error("Could not start the download.", { cause: spawnError });
-    if (code !== 0) {
-      throw new Error(String(job.log || "").trim().split("\n").pop() || `Download failed (rclone exit ${String(code)}).`);
+    if (item.quality) {
+      await saveConvertedMovie(item, job, item.quality, controller.signal);
+    } else {
+      const rcAddr = `127.0.0.1:${await findFreePort(0)}`;
+      controller.signal.throwIfAborted();
+      const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
+      // The crypt remote decrypts on read; the bytes go straight to the chosen file with no staging copy.
+      const proc = spawn(rcloneBin, [
+        "copyto", REMOTE + relPath, localPath,
+        "--use-json-log", "--stats", "2s", "--rc", "--rc-addr", rcAddr, "-v",
+      ], {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        env: createRcloneEnv({ RCLONE_RC_USER: rcUser, RCLONE_RC_PASS: rcPass }),
+      });
+      jobProcs.set(jobId, proc);
+      jobRcAddrs.set(jobId, rcAddr);
+      jobRcAuths.set(jobId, rcAuthHeader);
+      attachRcloneOutput(proc, jobId);
+      let spawnError: Error | undefined;
+      proc.on("error", (error) => { spawnError = error; });
+      const code = await new Promise<number | null>((resolve) => proc.once("close", resolve));
+      if ((job.status as TransferJob["status"]) === "cancelled" || controller.signal.aborted) return;
+      if (spawnError) throw new Error("Could not start the download.", { cause: spawnError });
+      if (code !== 0) {
+        throw new Error(String(job.log || "").trim().split("\n").pop() || `Download failed (rclone exit ${String(code)}).`);
+      }
     }
     job.status = "done";
     job.exitCode = 0;
@@ -1078,6 +1129,7 @@ async function runDownloadJob(item: Extract<QueueItem, { kind: "download" }>): P
       showDesktopNotification("Download Failed", job.log);
     }
   } finally {
+    controller.abort();
     jobAborts.delete(jobId);
     jobProcs.delete(jobId);
     jobRcAddrs.delete(jobId);

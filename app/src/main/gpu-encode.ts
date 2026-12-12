@@ -1,3 +1,6 @@
+import { DOWNLOAD_PROGRESS_ARGS, watchDownloadProgress, type ConversionListener } from "./download-progress";
+import type { DownloadQuality } from "../shared/types";
+import { downloadAudioLanguages, downloadDimensions, downloadFilter } from "./download-quality";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Readable, Transform, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -27,12 +30,11 @@ function launchRawEncoder(bin: string, args: string[]) {
   return { ...launch, args: ["--encode-raw", ...launch.args] };
 }
 
-export function gpuVideoGeometry(streams: ValidatedRemuxStreams) {
+export function gpuVideoGeometry(streams: ValidatedRemuxStreams, quality?: DownloadQuality) {
   const v = streams.video[0];
   if (!v || !v.width || !v.height || !v.frameRate || !streams.duration) return null;
   if (v.sampleAspectRatio !== undefined && v.sampleAspectRatio !== 1) return null;
-  const width = Math.ceil(v.width / 2) * 2;
-  const height = Math.ceil(v.height / 2) * 2;
+  const { width, height } = downloadDimensions(v.width, v.height, quality);
   if (width < 256 || height < 128 || width > 4096 || height > 4096 || v.frameRate > 60 || v.frameRate <= 0) return null;
   const frameBytes = width * height * (v.is10Bit ? 3 : 1.5);
   return { width, height, fps: v.frameRate, pixelFormat: v.is10Bit ? "p010le" : "nv12", frameBytes };
@@ -93,6 +95,8 @@ export function rawFrameGate(frameBytes: number, maxFrames: number): Transform {
 
 export async function encodeWithGpu(opts: {
   bin: string; streams: ValidatedRemuxStreams; local?: FileHandle;
+  quality?: DownloadQuality;
+  onConversion?: ConversionListener;
   body?: ReadableStream<Uint8Array>; inputBytes?: number;
   outputLimit: number; signal: AbortSignal;
   sourceOptions?: Pick<NonNullable<Parameters<typeof pumpStreamWithRamBuffer>[3]>, "waitWhilePaused" | "onSample">;
@@ -115,7 +119,7 @@ export async function encodeWithGpu(opts: {
 }
 
 async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promise<number> {
-  const geometry = gpuVideoGeometry(opts.streams);
+  const geometry = gpuVideoGeometry(opts.streams, opts.quality);
   if (!geometry) throw new GpuEncodeError("Video dimensions or frame rate are not supported by the GPU broker.");
   const { width, height, fps, pixelFormat, frameBytes } = geometry;
   const { streams } = opts;
@@ -139,6 +143,8 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
   let encoderCrashed = false;
   const fail =(error: unknown) => { if (!failure && !opts.signal.aborted) failure = error; guard.abort(error); };
   const start = (role: string, args: string[], extraPipe = false, gpu = false, local = false) => {
+    const report = role === "Strict muxer" ? opts.onConversion : undefined;
+    if (report) args.unshift(...DOWNLOAD_PROGRESS_ARGS);
     const launch = gpu ? launchRawEncoder(opts.bin, args) : launchRemuxTool(opts.bin, args);
     if (extraPipe) launch.args[0] = "--remux-pipe";
     launches.push(launch);
@@ -147,7 +153,8 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
       env: launch.env, windowsHide: true, signal, killSignal: "SIGKILL",
     });
     children.push(proc);
-    proc.stderr?.resume();
+    if (report && proc.stderr) watchDownloadProgress(proc.stderr, streams.duration!, report);
+    else proc.stderr?.resume();
     proc.on("error", error => fail(error));
     proc.once("exit", (code, exitSignal) => {
       if (gpu && code !== null && code !== 0 && exitSignal === null) encoderCrashed = true;
@@ -170,6 +177,8 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     }
   }
   const languages = streams.subtitles.flatMap((s, i) => s.language ? [`-metadata:s:s:${i}`, `language=${s.language}`] : []);
+  if (opts.quality) languages.push(...downloadAudioLanguages(streams));
+  const filter = opts.quality ? downloadFilter(v.width!, v.height!, opts.quality) : `pad=${width}:${height}`;
   const maxFrames = Math.ceil((streams.duration! + 5) * fps);
   const common = ["-nostdin", "-v", "error", "-xerror", ...REMUX_ALLOCATION_ARGS, "-max_streams", "128"];
   // Only the strict decoder gets extra input threads; it is the throughput limit.
@@ -182,7 +191,7 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     const decoderArgs = [...decoderCommon, "-protocol_whitelist", opts.local ? "fd,pipe" : "pipe",
       "-format_whitelist", REMUX_FORMATS, "-i", opts.local ? "fd:" : "pipe:0",
       "-map", `0:v:${v.ordinal}`, "-an", "-sn", "-filter_threads", "1", "-vf",
-      `fps=${fps}:start_time=0,pad=${width}:${height}`, "-pix_fmt", pixelFormat, "-threads:v", "1", "-f", "rawvideo", "pipe:1"];
+      `fps=${fps}:start_time=0,${filter}`, "-pix_fmt", pixelFormat, "-threads:v", "1", "-f", "rawvideo", "pipe:1"];
     if (sidecar) decoderArgs.push(...streams.audio.flatMap(a => ["-map", `0:a:${a.ordinal}`]),
       ...streams.subtitles.flatMap(s => ["-map", `0:s:${s.ordinal}`]),
       "-c:a", "aac", "-b:a", streams.audio.some(a => (a.channels ?? 2) >= 6) ? "512k" : "192k", "-c:s", "srt",
@@ -193,7 +202,8 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     // This worker receives fixed-size validated raw pixels, not source containers, audio or subtitles.
     const encoder = start("GPU encoder", [...sideCommon, "-protocol_whitelist", "pipe", "-format_whitelist", "rawvideo",
       "-f", "rawvideo", "-pixel_format", pixelFormat, "-video_size", `${width}x${height}`, "-framerate", String(fps), "-i", "pipe:0",
-      "-map", "0:v:0", "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", "-cq", "22", "-b:v", "0",
+      "-map", "0:v:0", "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr",
+      ...(opts.quality ? ["-b:v", `${opts.quality.videoKbps}k`] : ["-cq", "22", "-b:v", "0"]),
       ...(frameColor.length ? ["-vf", `setparams=${frameColor.join(":")}`, "-filter_threads", "1"] : []),
       "-surfaces", "8", "-rc-lookahead", "0", "-bf", "0", "-profile:v", v.is10Bit ? "main10" : "main", "-pix_fmt", pixelFormat,
       ...color, "-map_metadata", "-1", "-metadata", `DURATION=${streams.duration!.toFixed(9)}`,

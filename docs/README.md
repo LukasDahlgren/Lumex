@@ -12,6 +12,7 @@
 
 - [Source builds, tests, and releases](development/development.md)
 - [Playback testing and development reminders](development/playback.md)
+- [Phone remote for DLNA playback (idea)](dlna-phone-remote.md)
 - [Windows and macOS verification](development/platform-verification.md)
 - [macOS playback startup work](development/macos-playback-startup.md)
 - [UI design guidelines](../design.md)

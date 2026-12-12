@@ -1,3 +1,4 @@
+import { parseDownloadQuality } from "./download-quality";
 import { assertMediaSource, assertVideoFilename } from "./media-safety";
 import { markPlaybackRequested, tracePlayback } from "./playback-trace";
 import { traceDrivePlayConfirmed } from "./drive-request-trace";
@@ -1415,7 +1416,7 @@ export function registerIpcHandlers(
 
   handleTrusted(
     "lumex:downloadMovie",
-    async (_event, relPath: unknown): Promise<{ ok: boolean; cancelled?: boolean; jobId?: string; error?: string }> => {
+    async (_event, relPath: unknown, optionsRaw?: unknown): Promise<{ ok: boolean; cancelled?: boolean; jobId?: string; error?: string }> => {
       try {
         const cleanPath = typeof relPath === "string" ? sanitizeRelPath(relPath) : "";
         if (!cleanPath) return { ok: false, error: "Invalid movie path" };
@@ -1423,7 +1424,11 @@ export function registerIpcHandlers(
         // The remote path comes from the library, never from the renderer.
         const item = getLibrarySnapshot().files.find((entry) => entry.Path === cleanPath);
         if (!item) return { ok: false, error: "Movie not found in cloud storage" };
-        const name = path.posix.basename(item.Path);
+        const quality = parseDownloadQuality(optionsRaw);
+        const source = path.posix.parse(item.Path);
+        const name = quality
+          ? `${source.name} (${quality.resolution === "1080p" ? "1080p max, " : ""}${quality.videoKbps / 1000} Mbps).mkv`
+          : source.base;
         const ext = path.posix.extname(name).replace(/^./, "");
         const win = getMainWindow();
         const options: Electron.SaveDialogOptions = {
@@ -1431,7 +1436,7 @@ export function registerIpcHandlers(
           defaultPath: path.join(app.getPath("downloads"), name),
           filters: [
             ...(/^[A-Za-z0-9]+$/.test(ext) ? [{ name: `${ext.toUpperCase()} file`, extensions: [ext] }] : []),
-            { name: "All Files", extensions: ["*"] },
+            ...(quality ? [] : [{ name: "All Files", extensions: ["*"] }]),
           ],
         };
         const result =
@@ -1440,7 +1445,10 @@ export function registerIpcHandlers(
             : await dialog.showSaveDialog(options);
         if (result.canceled || !result.filePath) return { ok: true, cancelled: true };
         if (!path.isAbsolute(result.filePath)) return { ok: false, error: "Choose a full file path to save to" };
-        const jobId = enqueueDownloadJob(cleanPath, result.filePath, item.Size);
+        if (quality && path.extname(result.filePath).toLowerCase() !== ".mkv") {
+          return { ok: false, error: "Save the converted movie as an .mkv file." };
+        }
+        const jobId = enqueueDownloadJob(cleanPath, result.filePath, item.Size, quality);
         return { ok: true, jobId };
       } catch (err) {
         return { ok: false, error: errorMessage(err) };

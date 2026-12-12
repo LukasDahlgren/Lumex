@@ -59,16 +59,43 @@ test("short enough for tonight: unstarted movies between 40 and 100 minutes, nee
   assert.deepEqual(shelves.buildHomeShelves(items.slice(1), only("tonight")), [], "two items is below the threshold");
 });
 
-test("4K HDR shelf ranks Dolby Vision first, then HDR10+, and skips SDR 4K and HDR 1080p", () => {
+test("Spotlight's 4K HDR theme ranks Dolby Vision first, then HDR10+, and skips SDR 4K and HDR 1080p", () => {
   const hdr10 = movie({ meta: { resolution: "4K", hdr: "HDR10", duration: 7000 } });
   const dv = movie({ meta: { resolution: "4K", hdr: "DV + HDR10", duration: 7000 } });
   const plus = movie({ meta: { resolution: "4K", hdr: "HDR10+", duration: 7000 } });
+  // No year, so 4K HDR is the only theme that fills.
+  const noYear = (m) => ({ ...m, _parsed: { title: m._parsed.title, year: null } });
   const items = [hdr10, dv, plus,
     movie({ meta: { resolution: "4K", hdr: "SDR" } }),
     movie({ meta: { resolution: "1080p", hdr: "HDR10" } }),
-    movie({ meta: { resolution: "4K", hdr: "Dolby Vision" }, progress: watched(3) })];
-  const [shelf] = shelves.buildHomeShelves(items, only("premium"));
+    movie({ meta: { resolution: "4K", hdr: "Dolby Vision" }, progress: watched(3) })].map(noYear);
+  const [shelf] = shelves.buildHomeShelves(items, only("spotlight"));
+  assert.equal(shelf.spotlight, "premium");
   assert.deepEqual(shelf.items.map((m) => m.path), [dv.path, plus.path, hdr10.path]);
+});
+
+test("Spotlight moves to the next theme every hour and stays put within the hour", () => {
+  const items = [
+    ...Array.from({ length: 3 }, () => movie({ facets: { directors: ["Agnès Varda"], genres: [] }, _parsed: { title: "x", year: null } })),
+    ...Array.from({ length: 3 }, () => movie({ facets: { directors: [], genres: ["Western"] }, _parsed: { title: "y", year: null } })),
+    ...Array.from({ length: 3 }, () => movie({ _parsed: { title: "z", year: "1994" } })),
+    ...Array.from({ length: 3 }, () => movie({ meta: { resolution: "1080p", hdr: "SDR", duration: 170 * 60 }, _parsed: { title: "e", year: null } })),
+    ...Array.from({ length: 3 }, () => movie({ meta: { resolution: "4K", hdr: "HDR10", duration: 100 * 60 }, _parsed: { title: "p", year: null } })),
+  ];
+  const HOUR = 60 * 60 * 1000;
+  const themeAt = (now) => shelves.buildHomeShelves(items, only("spotlight", { now }))[0].spotlight;
+  const themes = Array.from({ length: 5 }, (_, i) => themeAt(NOW + i * HOUR));
+  assert.deepEqual([...new Set(themes.map((t) => t.split(":")[0]))].sort(), ["decade", "director", "epic", "genre", "premium"]);
+  assert.equal(themeAt(NOW + 59 * 60 * 1000), themes[0], "same theme for the rest of the hour");
+  assert.equal(themeAt(NOW + 5 * HOUR), themes[0], "and the cycle repeats");
+  const titles = Array.from({ length: 5 }, (_, i) => shelves.buildHomeShelves(items, only("spotlight", { now: NOW + i * HOUR }))[0].title);
+  for (const t of ["Directed by Agnès Varda", "Western picks", "From the 1990s"]) assert.ok(titles.includes(t), `${t} in ${titles}`);
+});
+
+test("saved settings for the old 4K HDR shelf carry over to Spotlight", () => {
+  const normalized = shelves.normalizeShelfSettings({ order: ["premium", "recent"], hidden: ["premium"] });
+  assert.deepEqual(normalized.order.slice(0, 2), ["spotlight", "recent"]);
+  assert.deepEqual(normalized.hidden, ["spotlight"]);
 });
 
 test("recently added is newest first within 45 days and leaves out watched movies", () => {
@@ -173,23 +200,23 @@ test("a title appears in at most one shelf, and excluded paths (Continue Watchin
 });
 
 test("a shelf that mostly repeats the shelves above it is dropped, not thinned", () => {
-  // Four 4K HDR movies that are also short and new: Tonight takes them, so the 4K HDR shelf
-  // would only have the two leftovers it doesn't share. Its top items mostly repeat, so it goes.
-  const shared = Array.from({ length: 4 }, () => movie({ meta: { resolution: "4K", hdr: "HDR10", duration: 90 * 60 } }));
-  const extra = Array.from({ length: 3 }, () => movie({ meta: { resolution: "4K", hdr: "HDR10", duration: 150 * 60 } }));
-  const settings = { order: ["tonight", "premium"], hidden: shelves.SHELF_IDS.filter((x) => !["tonight", "premium"].includes(x)) };
+  // Four movies that are short and the newest: Tonight takes them, so New in your library would
+  // only have the three long leftovers it doesn't share. Its top items mostly repeat, so it goes.
+  const shared = Array.from({ length: 4 }, () => movie({ modTime: iso(1 * DAY), meta: { resolution: "1080p", hdr: "SDR", duration: 90 * 60 } }));
+  const extra = Array.from({ length: 3 }, () => movie({ modTime: iso(5 * DAY), meta: { resolution: "1080p", hdr: "SDR", duration: 150 * 60 } }));
+  const settings = { order: ["tonight", "recent"], hidden: shelves.SHELF_IDS.filter((x) => !["tonight", "recent"].includes(x)) };
   const result = shelves.buildHomeShelves([...shared, ...extra], { now: NOW, settings, maxItems: 7 });
   assert.deepEqual(ids(result), ["tonight"]);
   // With a lower overlap tolerance turned off, the leftovers form their own shelf.
   const lenient = shelves.buildHomeShelves([...shared, ...extra], { now: NOW, settings, maxItems: 7, maxOverlap: 1 });
-  assert.deepEqual(ids(lenient), ["tonight", "premium"]);
+  assert.deepEqual(ids(lenient), ["tonight", "recent"]);
   assert.equal(lenient[1].items.length, 3);
 });
 
 test("settings order and hide shelves, and unknown or missing ids are normalized", () => {
   const items = Array.from({ length: 10 }, (_, i) => movie({ modTime: iso((i + 1) * DAY), meta: { resolution: "4K", hdr: "HDR10", duration: 90 * 60 } }));
-  const result = shelves.buildHomeShelves(items, { now: NOW, maxItems: 3, settings: { order: ["recent", "premium"], hidden: ["tonight", "random"] } });
-  assert.deepEqual(ids(result).slice(0, 2), ["recent", "premium"]);
+  const result = shelves.buildHomeShelves(items, { now: NOW, maxItems: 3, settings: { order: ["recent", "spotlight"], hidden: ["tonight", "random"] } });
+  assert.deepEqual(ids(result).slice(0, 2), ["recent", "spotlight"]);
   assert.ok(!ids(result).includes("tonight"));
   const normalized = shelves.normalizeShelfSettings({ order: ["random", "bogus", "random", "recent"], hidden: ["bogus", "rated", "rated"] });
   assert.deepEqual(normalized.order.slice(0, 2), ["random", "recent"]);

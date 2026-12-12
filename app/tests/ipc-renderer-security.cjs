@@ -63,9 +63,15 @@ function createIpcFixture({ getMainWindow } = {}) {
 
   const mocks = {
     electron: {
-      app: { getVersion: () => "1.0.0", isPackaged: false },
+      app: { getVersion: () => "1.0.0", getPath: () => appRoot, isPackaged: false },
       clipboard: { writeText: (text) => calls.push(["clipboard", text]) },
-      dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+      dialog: {
+        showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+        showSaveDialog: async (_win, options) => {
+          calls.push(["save", options.defaultPath]);
+          return storage.saveResult || { canceled: false, filePath: options.defaultPath };
+        },
+      },
       ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
       shell: {
         openPath: async () => { calls.push(["openPath"]); return ""; },
@@ -122,7 +128,9 @@ function createIpcFixture({ getMainWindow } = {}) {
       installUpdate: async () => { calls.push(["installUpdate"]); return { ok: true }; },
       openReleasePage: async () => { calls.push(["openReleasePage"]); return { ok: true }; },
     },
+    "./download-quality": loadPlainTsModule("src/main/download-quality.ts"),
     "./jobs": {
+      enqueueDownloadJob: (...args) => { calls.push(["download", ...args]); return "download-1"; },
       cancelJob: async (id) => { calls.push(["cancelJob", id]); return { ok: true }; },
       dismissJob: (id) => { calls.push(["dismissJob", id]); return { ok: true }; },
       enqueueCopyUrlJob: (req) => { calls.push(["enqueueCopyUrlJob", req]); return "job-1"; },
@@ -322,6 +330,29 @@ test("lumex:playMovie omits the opaque stream token URL from the IPC response wh
   assert.equal(launched[1], `http://127.0.0.1:41234/stream/opaque-secret-token/${item.Path}`);
   assert.ok(!calls.some(([name, p]) => name === "ensureStreamServer" && p), "Play must not issue an independent URL");
   assert.ok(!calls.some(([name]) => name === "releasePlayerStreams"), "the active movie keeps its URL");
+});
+
+test("Movie downloads validate quality before opening Save and use only the chosen local path", async () => {
+  const { handlers, calls, mainWebContents, mainFrame, item, storage } = createIpcFixture();
+  const trusted = { sender: mainWebContents, senderFrame: mainFrame };
+  const download = (quality, name = item.Path) => handlers.get("lumex:downloadMovie")(trusted, name, quality);
+  const valid = { resolution: "1080p", videoKbps: 4300 };
+  for (const quality of [null, {}, "original", { ...valid, resolution: "4k" },
+    ...[0, 400, 501, 200100, NaN, Infinity, "4300"].map(videoKbps => ({ ...valid, videoKbps }))]) {
+    assert.equal((await download(quality)).ok, false);
+  }
+  assert.equal((await download(valid, "Other.mkv")).ok, false);
+  assert.equal(calls.some(([name]) => name === "save"), false);
+  assert.equal((await download()).ok, true);
+  assert.equal((await download({ ...valid, localPath: "elsewhere", args: ["-i"] })).ok, true);
+  storage.saveResult = { canceled: true };
+  assert.equal((await download(valid)).cancelled, true);
+  storage.saveResult = { canceled: false, filePath: path.join(appRoot, "wrong.mp4") };
+  assert.equal((await download(valid)).ok, false);
+  assert.deepEqual(calls.filter(([name]) => name === "download"), [
+    ["download", item.Path, path.join(appRoot, item.Name), item.Size, undefined],
+    ["download", item.Path, path.join(appRoot, "Film (1080p max, 4.3 Mbps).mkv"), item.Size, valid],
+  ]);
 });
 
 test("IPC path, destination, filename, and non-string/NUL-byte sanitization blocks traversal and unsafe inputs", async () => {

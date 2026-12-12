@@ -597,6 +597,49 @@
   <div class="dw-feedback-list" id="discoverFeedbackList"></div>
 </dialog>
 
+<dialog class="folder-dialog download-dialog" id="downloadDialog" aria-labelledby="downloadHeading">
+  <form id="downloadForm">
+    <div class="modal-head">
+      <div class="dlna-share-head-text">
+        <h3 id="downloadHeading">Download movie</h3>
+        <p class="dlna-share-movie-sub" id="downloadTitle"></p>
+      </div>
+    </div>
+    <div class="modal-body">
+      <label class="field">
+        <span>Save as</span>
+        <select id="downloadMode" class="settings-select" autofocus>
+          <option value="original">Original file</option>
+          <option value="source">Custom bitrate · Keep resolution</option>
+          <option value="1080p">Custom bitrate · Up to 1080p</option>
+        </select>
+      </label>
+      <div class="settings-range-field" id="downloadControls" hidden>
+        <div class="settings-range-head">
+          <label for="downloadSlider">Target video bitrate</label>
+          <label class="settings-range-value"><input id="downloadMbps" type="number" min="0.5" max="200" step="0.1" required aria-label="Video bitrate in Mbps" /> Mbps</label>
+        </div>
+        <input id="downloadSlider" class="settings-range" type="range" min="0.5" max="200" step="0.1" aria-describedby="downloadEstimate" />
+        <div class="settings-range-scale" aria-hidden="true"><span>0.5 Mbps</span><span>200 Mbps</span></div>
+      </div>
+      <div class="download-summary">
+        <div class="settings-range-head"><span>From cloud</span><span id="downloadSource"></span></div>
+        <div class="settings-range-head"><span>On this device</span><output id="downloadEstimate" for="downloadMode downloadSlider downloadMbps"></output></div>
+        <div class="settings-range-head download-speed">
+          <label for="downloadCloudSpeed">Cloud speed <span id="downloadSpeedBasis"></span></label>
+          <span class="settings-range-value"><input id="downloadCloudSpeed" type="number" step="any" aria-label="Cloud speed in megabytes per second for time estimate" /> MB/s</span>
+        </div>
+        <div class="settings-range-head"><span>Estimated time</span><output id="downloadTime" for="downloadMode downloadCloudSpeed"></output></div>
+      </div>
+      <p class="folder-hint" id="downloadHint"></p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" type="button" id="downloadCancel">Cancel</button>
+      <button class="btn btn-primary" type="submit">Choose location…</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog class="folder-dialog settings-dialog dlna-share-dialog" id="dlnaShareDialog" aria-labelledby="dlnaShareHeading">
   <form id="dlnaShareForm">
     <div class="modal-head dlna-share-head">
