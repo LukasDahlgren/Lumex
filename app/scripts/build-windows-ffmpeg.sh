@@ -99,6 +99,8 @@ if ! "${SRC_DIR}/configure" \
   --enable-libx265 \
   --enable-ffnvcodec \
   --enable-nvenc \
+  --enable-nvdec \
+  --enable-hwaccel=h264_nvdec,hevc_nvdec \
   --enable-protocol=file,pipe,fd \
   --enable-demuxer=matroska,mov,avi,asf,mpegts,rawvideo \
   --enable-muxer=matroska,mp4,rawvideo,null,srt \
@@ -106,7 +108,7 @@ if ! "${SRC_DIR}/configure" \
   --enable-encoder=hevc_nvenc,libx264,libx265,rawvideo,aac,ac3,subrip,srt \
   --enable-parser=h264,hevc,av1,vp9,vp8,mpegvideo,mpeg4video,vc1,aac,aac_latm,ac3,dca,mlp,flac,opus,vorbis,mpegaudio \
   --enable-bsf=aac_adtstoasc,av1_metadata,extract_extradata,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe,vp9_superframe_split,null \
-  --enable-filter=pad,fps,setparams,scale,format,aformat,aresample,null,anull,buffersink,abuffersink,buffer,abuffer,fifo,afifo,copy,acopy; then
+  --enable-filter=pad,fps,setparams,scale,hwdownload,format,aformat,aresample,null,anull,buffersink,abuffersink,buffer,abuffer,fifo,afifo,copy,acopy; then
   echo "FFmpeg configure failed; tail of ffbuild/config.log:" >&2
   tail -n 60 ffbuild/config.log >&2 || true
   exit 1
@@ -123,6 +125,14 @@ echo "Building FFmpeg ${FFMPEG_VERSION} with ${JOBS} jobs..."
 make -j"${JOBS}" ffmpeg.exe ffprobe.exe
 
 llvm-strip --strip-unneeded ffmpeg.exe ffprobe.exe
+
+# Check compiled support without requiring an NVIDIA driver on the build host.
+for decoder in h264 hevc; do
+  ./ffmpeg.exe -hide_banner -h "decoder=${decoder}" 2>&1 | grep 'Supported hardware devices:.*cuda' >/dev/null ||
+    { echo "ERROR: NVDEC for ${decoder} is missing" >&2; exit 1; }
+done
+./ffmpeg.exe -hide_banner -filters 2>&1 | grep ' hwdownload ' >/dev/null ||
+  { echo "ERROR: hwdownload is missing" >&2; exit 1; }
 
 # Verify zero GUI, network, or external MinGW runtime DLL imports, and confirm
 # CFG (GUARD_CF) + CET shadow-stack compatibility (CET_COMPAT) PE metadata.

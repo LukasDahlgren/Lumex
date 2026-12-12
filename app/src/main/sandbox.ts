@@ -387,6 +387,7 @@ export function buildPlayerSandboxProfile(options: PlayerSandboxOptions): string
 
 export interface FfprobeSandboxOptions {
   allowVideoEncoding?: boolean;
+  allowVideoDecoding?: boolean;
   /** The FFmpeg tool sandbox-exec will start; its directory is readable and it is the only exec allowed. */
   ffprobeBin?: string;
   /** Overrides the exec allowance (tests run node under the profile); defaults to ffprobeBin. */
@@ -443,6 +444,7 @@ export function buildFfprobeSandboxProfile(options: FfprobeSandboxOptions): stri
     ...(options.allowVideoEncoding ? [
       '(allow mach-lookup (global-name "com.apple.trustd.agent") (global-name "com.apple.coremedia.videoencoder"))',
       '(allow iokit-open (iokit-user-client-class "IOSurfaceRootUserClient"))',
+      ...(options.allowVideoDecoding ? ['(allow mach-lookup (global-name "com.apple.coremedia.videodecoder"))'] : []),
     ] : []),
     "(deny network*)",
   ].join("\n");

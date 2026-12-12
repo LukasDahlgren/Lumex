@@ -3,8 +3,8 @@ import { recordDriveCounter } from "./drive-activity";
 import { BACKEND_LOST_MESSAGE, MediaDenial, StreamErrors } from "./stream-errors";
 import { recordStreamFailure } from "./playback-diagnostics";
 import { tracePlayback } from "./playback-trace";
-import { mediaCache } from "./shared-cache";
-import { PlaybackRangeCache } from "./playback-range-cache";
+import { mediaCache, sharedCacheUsage, sharedUploadsSettled } from "./shared-cache";
+import { HEAD_CACHE_BYTES, PlaybackRangeCache } from "./playback-range-cache";
 import { prefetchMemoryPlan } from "./playback-memory";
 import { STREAM_RECONNECT_DELAYS_MS, pipeResumable, responseSpan, validRange } from "./playback-resume";
 import { spawn, ChildProcess } from "child_process";
@@ -443,6 +443,53 @@ export async function prefetchPlaybackTarget(relPath: string, options: PrefetchT
       recentPrefetchUntil.set(p, graceUntil);
     }
   }
+}
+
+/** Stop seeding while the shared cache is this full, so seeds never evict each other or real preloads. */
+const SEED_MAX_FILL = 0.8;
+const SEED_USAGE_TTL_MS = 60_000;
+let seedUsage: { at: number; room: boolean } | undefined;
+
+async function sharedCacheHasRoom(signal?: AbortSignal): Promise<boolean> {
+  if (seedUsage && Date.now() - seedUsage.at < SEED_USAGE_TTL_MS) return seedUsage.room;
+  const usage = await sharedCacheUsage(signal);
+  // Older servers can't report usage: don't seed blindly into their LRU.
+  const room = usage !== undefined && usage.bytes < usage.limit * SEED_MAX_FILL;
+  seedUsage = { at: Date.now(), room };
+  return room;
+}
+
+export type SeedResult = "stored" | "present" | "skipped";
+
+/**
+ * Puts a movie's header, seek index and start window in the shared cache without keeping them in
+ * RAM. Movies already stored cost two lookups and no media bytes. "skipped" means no cache, no
+ * room, or a failed fill, and the caller should stop or retry later.
+ */
+export async function seedPlaybackTarget(relPath: string, options: { windowBytes: number; signal?: AbortSignal }): Promise<SeedResult> {
+  const clean = normalizePlaybackRelPath(relPath);
+  const item = clean ? libraryVersions.get(clean) : undefined;
+  const shared = mediaCache(item);
+  if (!clean || !shared?.has || options.signal?.aborted || playbackBackoffError()) return "skipped";
+  const startOffset = Math.min(shared.size, HEAD_CACHE_BYTES);
+  const [index, start] = await Promise.all([
+    shared.has("index", 0, options.signal),
+    startOffset >= shared.size ? true : shared.has("start", startOffset, options.signal),
+  ]);
+  if (index && start) return "present";
+  if (options.signal?.aborted || !(await sharedCacheHasRoom(options.signal))) return "skipped";
+  const wasCached = rangeCaches.has(clean);
+  const ok = await prefetchPlaybackTarget(clean, { startSec: 0, windowBytes: options.windowBytes, signal: options.signal });
+  // One upload at a time: the client skips uploads that would queue another full window.
+  if (ok) await sharedUploadsSettled();
+  seedUsage = undefined;
+  // Seeding fills the bucket, not RAM: drop what this job added unless something else wants it.
+  const cache = rangeCaches.get(clean);
+  if (cache && !cache.inUse && !activePrefetchCounts.has(clean) && !pinnedRangeCaches.has(clean)) {
+    if (!wasCached && !favoriteHeaders.has(clean)) disposeRangeCache(clean);
+    else cache.evictMediaWindows();
+  }
+  return ok ? "stored" : "skipped";
 }
 
 let startingPromise: Promise<EnsureStreamResult> | null = null;

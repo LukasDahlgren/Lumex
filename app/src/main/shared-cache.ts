@@ -43,6 +43,10 @@ export function configureSharedCache(connection?: Connection): void {
   shared = connection && process.env.LUMEX_SHARED_CACHE !== "0" ? new SharedCache(connection) : undefined;
 }
 
+export function isSharedCacheEnabled(): boolean {
+  return shared !== undefined;
+}
+
 export function mediaCache(item?: LibraryRawItem): MediaCache | undefined {
   if (!shared || !item?.ModTime || !item.Path || item.Path.startsWith("@local/") || !Number.isSafeInteger(item.Size) || item.Size <= 0) return;
   const client = shared;
@@ -51,6 +55,7 @@ export function mediaCache(item?: LibraryRawItem): MediaCache | undefined {
     size: item.Size,
     read: (kind, offset, max, signal) => client.read(kind, item.Path, version + "/" + offset, max, signal),
     stream: (kind, offset, max, signal) => client.stream(kind, item.Path, version + "/" + offset, max, signal),
+    has: (kind, offset, signal) => client.has(kind, item.Path, version + "/" + offset, signal),
     write: (kind, offset, data) => { void client.write(kind, item.Path, version + "/" + offset, data); },
   };
 }
@@ -65,7 +70,19 @@ export interface MediaCache {
   size: number;
   read(kind: Exclude<Kind, "tmdb">, offset: number, max: number, signal?: AbortSignal): Promise<Buffer | undefined>;
   stream?(kind: Exclude<Kind, "tmdb">, offset: number, max: number, signal?: AbortSignal): Promise<SharedStream | undefined>;
+  /** A lookup only: true when the object is stored, without downloading it. */
+  has?(kind: Exclude<Kind, "tmdb">, offset: number, signal?: AbortSignal): Promise<boolean>;
   write(kind: Exclude<Kind, "tmdb">, offset: number, data: Buffer): void;
+}
+
+/** Bytes stored against the server's limit, or undefined when the server can't say. */
+export function sharedCacheUsage(signal?: AbortSignal): Promise<{ bytes: number; limit: number } | undefined> {
+  return shared ? shared.usage(signal) : Promise.resolve(undefined);
+}
+
+/** Resolves once every upload started so far has finished or failed. */
+export function sharedUploadsSettled(): Promise<void> {
+  return shared ? shared.settled() : Promise.resolve();
 }
 
 export async function readSharedTmdb(key: string): Promise<unknown> {
@@ -180,6 +197,7 @@ export class SharedCache {
   private disabledUntil = 0;
   private uploading = 0;
   private uploads = 0;
+  private readonly pending = new Set<Promise<void>>();
 
   constructor(private connection: Connection, private derive = librarySecret, private request = fetch) {}
 
@@ -211,6 +229,41 @@ export class SharedCache {
       throw new Error("Cache unavailable");
     }
     return response;
+  }
+
+  async has(kind: Kind, name: string, revision: string, abort?: AbortSignal): Promise<boolean> {
+    const signal = abort ? AbortSignal.any([this.controller.signal, abort]) : this.controller.signal;
+    try {
+      const identity = await this.identity(kind, name, revision);
+      if (!identity || signal.aborted) return false;
+      const result = await this.post("lookup", { slot: identity.slot, version: identity.version }, signal);
+      const { bytes, url } = await result.json() as { bytes?: number; url?: string };
+      return Boolean(url) && Number.isSafeInteger(bytes) && plainBytes(bytes!) !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Doesn't back the cache off on failure: older servers simply have no usage route. */
+  async usage(abort?: AbortSignal): Promise<{ bytes: number; limit: number } | undefined> {
+    if (Date.now() < this.disabledUntil || this.controller.signal.aborted) return;
+    const signals = [this.controller.signal, AbortSignal.timeout(2000), ...(abort ? [abort] : [])];
+    try {
+      const response = await this.request(this.connection.url + "/api/cache/usage", {
+        method: "POST", redirect: "error", signal: AbortSignal.any(signals),
+        headers: { Authorization: "Bearer " + this.connection.token, "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!response.ok) { await response.body?.cancel(); return; }
+      const { bytes, limit } = await response.json() as { bytes: number; limit: number };
+      return Number.isSafeInteger(bytes) && Number.isSafeInteger(limit) && limit > 0 ? { bytes, limit } : undefined;
+    } catch {
+      return;
+    }
+  }
+
+  async settled(): Promise<void> {
+    while (this.pending.size) await Promise.allSettled([...this.pending]);
   }
 
   /** Resolves once the object's response has started (or on a miss), before its body arrives. */
@@ -265,7 +318,14 @@ export class SharedCache {
     }
   }
 
-  async write(kind: Kind, name: string, revision: string, data: Buffer): Promise<void> {
+  write(kind: Kind, name: string, revision: string, data: Buffer): Promise<void> {
+    const upload = this.upload(kind, name, revision, data);
+    this.pending.add(upload);
+    void upload.finally(() => this.pending.delete(upload));
+    return upload;
+  }
+
+  private async upload(kind: Kind, name: string, revision: string, data: Buffer): Promise<void> {
     if (MEDIA_KINDS.has(kind) && data.length > MAX_PLAIN) data = data.subarray(0, MAX_PLAIN);
     if (!data.length || data.length > MAX_PLAIN || this.uploads >= 8 || this.uploading + data.length > MAX_BYTES + 16 * 1024 ** 2) return;
     this.uploads++;

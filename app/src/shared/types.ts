@@ -425,6 +425,7 @@ export interface SourceTransferStats {
 export interface DownloadQuality {
   resolution: "source" | "1080p";
   videoKbps: number;
+  prioritizeSpeed?: boolean;
 }
 
 export interface TransferJob {
@@ -441,6 +442,8 @@ export interface TransferJob {
   sourceStats?: SourceTransferStats;
   sourceBytes?: number;
   savedBytes?: number;
+  /** Selected Windows video decoder for a custom download. Encoding always uses NVENC. */
+  downloadDecoder?: "nvdec" | "cpu" | "cpu-fallback";
   /** Fraction of the movie muxed, remaining wall-clock seconds and sample time in ms. */
   conversion?: { fraction: number; eta: number | null; updatedAt: number };
   external?: boolean;

@@ -10,7 +10,7 @@ const vm = require("node:vm");
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const main = name => path.join(dist, "main", name + ".js");
 const { watchDownloadProgress } = require(main("download-progress"));
-const { downloadOutputLimit } = require(main("download-quality"));
+const { canScaleWithVideoToolbox, downloadOutputBudget } = require(main("download-quality"));
 const { gpuVideoGeometry } = require(main("gpu-encode"));
 const { buildRemuxArgs, writeIndexedDownload } = require(main("remux"));
 const { matroskaCuesOffset } = require(main("matroska"));
@@ -30,10 +30,74 @@ test("Custom downloads keep 4K or fit the same frame gate at 1080p without upsca
     assert.equal(args[args.indexOf("-b:v") + 1], quality.videoKbps + "k");
     assert.ok(!args.includes("-q:v") && args.includes("p010le") && args.includes("language=eng"));
     assert.equal(args[args.indexOf("-vf") + 1], w > outW ? `scale=${outW}:${outH}:flags=lanczos` : `pad=${outW}:${outH}`);
+    assert.equal(args[args.indexOf("-filter_threads") + 1], w > outW ? "3" : "1");
+    assert.ok(!args.includes("-prio_speed"));
     const geometry = gpuVideoGeometry(streams, quality);
     assert.deepEqual([geometry.width, geometry.height, geometry.frameBytes], [outW, outH, outW * outH * 3]);
-    const limit = downloadOutputLimit(streams, hd);
+    const { preferred: limit } = downloadOutputBudget(streams, hd);
     assert.ok(limit > 4.6e9 && limit < 5.5e9, "reserve output space based on selected rate and audio");
+  }
+});
+
+test("A 64 GiB source can fit a constrained destination with a 36 GiB converted copy", async () => {
+  const GiB = 1024 ** 3;
+  const headroom = 256 * 1024 ** 2;
+  const { minimum, preferred } = downloadOutputBudget({ duration: 9949, audio: [{ channels: 8 }, { channels: 6 }] },
+    { ...keep, videoKbps: 30000 });
+  let free = 43866820608n;
+  const { reserveRemuxSpace } = isolated("remux-resources", {
+    "node:fs/promises": { statfs: async () => ({ bavail: free, bsize: 1n }) },
+  });
+  const reserve = () => reserveRemuxSpace("downloads", 1, preferred, minimum);
+  assert.ok(preferred + headroom > Number(free));
+  await assert.rejects(reserveRemuxSpace("downloads", 1, preferred), /Not enough free disk space/);
+  const job = await reserve();
+  assert.ok(job.limit >= minimum && job.limit < preferred);
+  assert.ok(job.limit + headroom < Number(free));
+  await assert.rejects(reserve(), /Not enough free disk space/);
+  free -= BigInt(36 * GiB);
+  await job.check(BigInt(36 * GiB));
+  await assert.rejects(job.check(BigInt(job.limit)), /size limit/);
+  free = BigInt(headroom);
+  await assert.rejects(job.check(BigInt(36 * GiB)), /Not enough free disk space/);
+  job.release();
+  free = BigInt(minimum + headroom - 1);
+  await assert.rejects(reserve(), /need [\d.]+ GiB.*[\d.]+ GiB available/);
+  free += 1n;
+  const tight = await reserve();
+  assert.equal(tight.limit, minimum);
+  tight.release();
+  free = BigInt(48e9);
+  const roomy = await reserve();
+  assert.equal(roomy.limit, preferred);
+  roomy.release();
+});
+
+test("Only compatible downscales use native surfaces, with speed priority opt-in", () => {
+  const video = { ordinal: 1, width: 3840, height: 1600, codec: "hevc", pixelFormat: "yuv420p10le", is10Bit: true };
+  assert.ok(canScaleWithVideoToolbox(video, hd));
+  assert.ok(!canScaleWithVideoToolbox(video, keep));
+  for (const change of [{ width: 1920, height: 800 }, { width: 3839 }, { width: 8192 }, { sampleAspectRatio: 2 },
+    { codec: "av1" }, { codec: "h264" }, { pixelFormat: "yuv422p10le" }, { pixelFormat: "yuv420p" }]) {
+    assert.ok(!canScaleWithVideoToolbox({ ...video, ...change }, hd));
+  }
+  const opts = { streams: { video: [video], audio: [], subtitles: [] }, deepClean: true,
+    encoder: "hevc_videotoolbox", localInput: false, toolLimit: 1234 };
+  const args = buildRemuxArgs({ ...opts, quality: hd, videoToolboxScale: "enabled" });
+  assert.ok(args.indexOf("-hwaccel:v:1") >= 0 && args.indexOf("-hwaccel:v:1") < args.indexOf("-i"));
+  assert.ok(args.includes("videotoolbox_vld") && args.includes("scale_vt=1920:800"));
+  assert.ok(!args.includes("-pix_fmt") && !args.includes("-prio_speed"));
+  const fast = buildRemuxArgs({ ...opts, quality: { ...keep, prioritizeSpeed: true } });
+  assert.equal(fast[fast.indexOf("-prio_speed") + 1], "1");
+  if (process.platform !== "darwin") return;
+  const { launchRemuxTool } = require(main("remux-input"));
+  const profile = flags => {
+    const launch = launchRemuxTool(config.findFfmpeg() || path.join(os.tmpdir(), "bin", "ffmpeg"), flags, 1234);
+    return launch.args[launch.args.indexOf("-p") + 1];
+  };
+  assert.match(profile(args), /com\.apple\.coremedia\.videodecoder/);
+  for (const flags of [fast, buildRemuxArgs(opts), args.filter(arg => arg !== "-vf"), args.filter(arg => arg !== "-c:v")]) {
+    assert.doesNotMatch(profile(flags), /videodecoder/);
   }
 });
 
@@ -70,6 +134,11 @@ test("Transfer progress includes encoding after the network finishes and hides s
   const display = () => details({ job, state: "running" });
   assert.equal(display().pct, 80);
   assert.equal(display().right, "~10s left");
+  assert.equal(display().note, "");
+  for (const [decoder, label] of [["nvdec", "NVDEC"], ["cpu", "CPU"], ["cpu-fallback", "CPU fallback"]]) {
+    job.downloadDecoder = decoder;
+    assert.equal(display().note, `${label} decoding · NVENC encoding`);
+  }
   job.conversion.updatedAt = 0;
   assert.equal(display().right, "");
 });
@@ -82,7 +151,7 @@ test("Download dialog updates size, synchronizes precise input and slider, and r
     showModal() {}, close() {} };
   const sent = [];
   const context = { $, humanSize: String, movieAverageBitrate: () => 80e6,
-    driveThroughput: null, refreshDriveThroughput() {}, startMovieDownload: (p, q) => sent.push([p, q]) };
+    appInfo: { platform: "darwin" }, getMetaVideoCodec: meta => meta.vcodec, driveThroughput: null, refreshDriveThroughput() {}, startMovieDownload: (p, q) => sent.push([p, q]) };
   const open = vm.runInNewContext(js.slice(js.indexOf("function downloadTimeEstimate("), js.indexOf("async function startMovieDownload(")) + "\ndownloadMovie",
     context);
   const movie = { path: "Film.mkv", size: 72e9, meta: { duration: 7200, audioTracks: 1 } };
@@ -102,6 +171,11 @@ test("Download dialog updates size, synchronizes precise input and slider, and r
   mode.value = "source"; mode.onchange();
   assert.equal($("downloadControls").hidden, false);
   assert.equal(time.textContent, "1h–1h 36m");
+  const priority = $("downloadPrioritizeSpeed");
+  assert.equal(priority.checked, false);
+  priority.checked = true; priority.onchange();
+  assert.equal(time.textContent, "37 min–1h");
+  priority.checked = false; priority.onchange();
   for (const value of ["22.3", "0.5", "200", "22.3"]) {
     slider.value = value; slider.oninput();
     assert.equal(number.value, value);
@@ -109,9 +183,9 @@ test("Download dialog updates size, synchronizes precise input and slider, and r
   assert.match($("downloadEstimate").textContent, /20242800000.*smaller/);
   mode.value = "1080p"; mode.onchange();
   assert.equal(slider.value, "22.3");
-  assert.equal(time.textContent, "48 min–1h 20m");
+  assert.equal(time.textContent, "35 min–1h");
   speed.value = "40"; speed.oninput();
-  assert.equal(time.textContent, "48 min–1h 20m", "at 40 MB/s conversion takes longer than the transfer");
+  assert.equal(time.textContent, "35 min–1h", "at 40 MB/s conversion takes longer than the transfer");
   speed.value = "5"; speed.oninput();
   assert.equal(time.textContent, "4h", "the original bytes set the network floor");
   number.value = "4.6"; number.oninput();
@@ -119,12 +193,28 @@ test("Download dialog updates size, synchronizes precise input and slider, and r
   assert.equal(time.textContent, "4h");
   submit();
   assert.deepEqual(JSON.parse(JSON.stringify(sent[0])), [movie.path, hd]);
+  open({ ...movie, meta: { ...movie.meta, width: 3840, height: 2160, vcodec: "HEVC" } });
+  mode.value = "1080p"; mode.onchange();
+  assert.equal(time.textContent, "24 min–40 min");
+  priority.checked = true; priority.onchange();
+  assert.equal(time.textContent, "24 min–30 min");
+  submit();
+  assert.deepEqual(JSON.parse(JSON.stringify(sent[1])), [movie.path, { ...hd, videoKbps: 6000, prioritizeSpeed: true }]);
   open(movie); submit();
-  assert.deepEqual(sent[1], [movie.path, undefined]);
+  assert.ok(priority.disabled && !priority.checked);
+  assert.deepEqual(sent[2], [movie.path, undefined]);
   open({ ...movie, meta: {} });
   mode.value = "source"; mode.onchange();
   assert.match($("downloadEstimate").textContent, /per hour/);
   assert.equal(time.textContent, "24 min (download only)");
+  assert.doesNotMatch($("downloadHint").textContent, /safety margin/);
+  open({ ...movie, meta: { duration: 9949, audio: "TrueHD Atmos 7.1", audioTracks: 2 } });
+  mode.value = "source"; mode.onchange();
+  const { minimum } = downloadOutputBudget({ duration: 9949, audio: [{ channels: 8 }, { channels: 6 }] },
+    { ...keep, videoKbps: 30000 });
+  assert.ok($("downloadHint").textContent.includes(String(minimum + 256 * 1024 ** 2)));
+  mode.value = "original"; mode.onchange();
+  assert.doesNotMatch($("downloadHint").textContent, /safety margin/);
 });
 
 function tempFolder(t) {
@@ -184,7 +274,7 @@ test("Custom download converts a local encrypted 4K fixture, preserving source a
   const remote = "movies-crypt:fixture.mkv";
   run(rcloneBin, ["--config", conf, "copyto", input, remote]);
   const size = fs.statSync(input).size;
-  for (const quality of [keep, hd, undefined]) {
+  for (const quality of [{ ...keep, prioritizeSpeed: true }, hd, undefined]) {
     const output = path.join(root, (quality?.resolution || "original") + ".mkv");
     const id = jobs.enqueueDownloadJob("fixture.mkv", output, size, quality);
     await new Promise(resolve => jobs.setJobsChangeListener(active => { if (!active) resolve(); }));
@@ -232,4 +322,65 @@ test("Custom download converts a local encrypted 4K fixture, preserving source a
   assert.equal(fs.readFileSync(target, "utf8"), "replacement during conversion");
   assert.deepEqual(run(rcloneBin, ["--config", conf, "cat", remote]), fs.readFileSync(input));
   assert.equal(fs.readdirSync(root).some(n => n.includes(".partial")), false);
+});
+
+test("Sandboxed VideoToolbox keeps 10-bit HEVC and reuses the same stream when the decoder is denied", {
+  timeout: 60000, skip: process.platform !== "darwin" || process.env.LUMEX_TEST_VIDEOTOOLBOX !== "1",
+}, async t => {
+  const root = tempFolder(t);
+  const input = path.join(root, "10bit.mkv");
+  const ffmpegBin = config.findFfmpeg(), ffprobeBin = config.findFfprobe();
+  execFileSync(ffmpegBin, ["-v", "error", "-i", DEV_VIDEO_FIXTURE, "-t", "3",
+    "-vf", "fps=24,scale=3840:2160,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
+    "-c:v", "hevc_videotoolbox", "-b:v", "20M", "-pix_fmt", "p010le",
+    "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-c:a", "copy", input]);
+  const remuxInput = require(main("remux-input"));
+  for (const denyDecoder of [false, true]) {
+    const filters = [];
+    // Simulate a constrained destination without filling the real disk. Keep
+    // both the reservation code and the OS-sandboxed FFmpeg launch real.
+    let free, reserved;
+    const resources = isolated("remux-resources", {
+      "node:fs/promises": { statfs: async () => ({ bavail: free, bsize: 1n }) },
+    });
+    const { remuxToStaging } = isolated("remux", { "./remux-resources": {
+      ...resources,
+      async reserveRemuxSpace(dir, dev, preferred, minimum) {
+        assert.ok(minimum < preferred);
+        free = BigInt(minimum + 256 * 1024 ** 2);
+        const space = await resources.reserveRemuxSpace(dir, dev, preferred, minimum);
+        reserved = space.limit;
+        assert.equal(reserved, minimum);
+        return space;
+      },
+    }, "./remux-input": {
+      ...remuxInput,
+      launchRemuxTool(bin, args, ...rest) {
+        const launch = remuxInput.launchRemuxTool(bin, args, ...rest);
+        if (!args.includes("-vf")) return launch;
+        if (!args.includes("-frames:v")) {
+          assert.equal(rest[0], reserved + 1024 ** 2);
+          assert.equal(args[args.indexOf("-fs") + 1], String(rest[0]));
+        }
+        filters.push(args[args.indexOf("-vf") + 1]);
+        const profile = launch.args.indexOf("-p") + 1;
+        if (denyDecoder && args.includes("-frames:v")) {
+          launch.args[profile] = launch.args[profile].replace('(allow mach-lookup (global-name "com.apple.coremedia.videodecoder"))', "");
+        } else if (denyDecoder) {
+          assert.doesNotMatch(launch.args[profile], /videodecoder/);
+        }
+        return launch;
+      },
+    } });
+    const output = path.join(root, denyDecoder ? "fallback.mkv" : "native.mkv");
+    const source = fs.createReadStream(input);
+    await remuxToStaging({ filename: "10bit.mkv", contentLength: fs.statSync(input).size,
+      body: Readable.toWeb(source, { strategy: { highWaterMark: 2, size: () => 1 } }) }, output,
+    { ffmpegBin, ffprobeBin, quality: { ...hd, prioritizeSpeed: true } });
+    assert.equal(source.bytesRead, fs.statSync(input).size);
+    assert.deepEqual(filters, ["scale_vt=1920:1080", denyDecoder ? "scale=1920:1080:flags=lanczos" : "scale_vt=1920:1080"]);
+    const video = JSON.parse(execFileSync(ffprobeBin, ["-v", "error", "-show_streams", "-of", "json", output])).streams[0];
+    assert.deepEqual([video.width, video.height, video.pix_fmt, video.color_primaries, video.color_transfer, video.color_space],
+      [1920, 1080, "yuv420p10le", "bt2020", "smpte2084", "bt2020nc"]);
+  }
 });

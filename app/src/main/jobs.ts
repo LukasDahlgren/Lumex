@@ -1050,6 +1050,9 @@ async function saveConvertedMovie(
     job.log = "Converting and downloading…";
     await remuxToStaging({ filename: job.filename, body, contentLength }, stage, {
       ffmpegBin, ffprobeBin, quality, signal,
+      onDownloadDecoder(decoder) {
+        if (!signal.aborted) job.downloadDecoder = decoder;
+      },
       onConversion(progress) {
         if (!signal.aborted) job.conversion = progress;
       },

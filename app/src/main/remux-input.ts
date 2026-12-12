@@ -12,7 +12,7 @@ import { buildFfprobeSandboxProfile, createSanitizedEnv, wrapMacSandbox } from "
 import { prepareWindowsMediaSandbox } from "./windows-media-sandbox";
 
 export const REMUX_FORMATS = "matroska,webm,mov,avi,asf,mpegts";
-const PROBE_PREFIX_BYTES = 4 * 1024 * 1024;
+export const PROBE_PREFIX_BYTES = 4 * 1024 * 1024;
 const MAX_PROBE_OUTPUT = 128 * 1024;
 const TEXT_CODECS = new Set(["subrip", "webvtt", "mov_text"]);
 export const ALLOWED_VIDEO_CODECS = new Set([
@@ -58,6 +58,8 @@ interface MediaTrack {
 
 interface VideoTrack extends MediaTrack {
   is10Bit: boolean;
+  codec?: string;
+  pixelFormat?: string;
   width?: number;
   height?: number;
   frameRate?: number;
@@ -103,6 +105,8 @@ export function launchRemuxTool(
   }
   const wrapped = wrapMacSandbox(bin, args, buildFfprobeSandboxProfile({
     ffprobeBin: bin,
+    allowVideoDecoding: args.some((arg, i) => /^-hwaccel:v:\d+$/.test(arg) && args[i + 1] === "videotoolbox") &&
+      args.some((arg, i) => arg === "-vf" && /^scale_vt=\d+:\d+$/.test(args[i + 1])),
     allowVideoEncoding: args.some((arg, i) => arg === "-c:v" && args[i + 1] === "hevc_videotoolbox"),
   }), {
     memoryMiB,
@@ -254,6 +258,8 @@ export function validateRemuxStreams(rawStreams: unknown): ValidatedRemuxStreams
       video.push({
         ordinal,
         is10Bit,
+        codec,
+        pixelFormat: pixFmt,
         width,
         height,
         frameRate: fps,

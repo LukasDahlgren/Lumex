@@ -1,13 +1,13 @@
 import { DOWNLOAD_PROGRESS_ARGS, watchDownloadProgress, type ConversionListener } from "./download-progress";
-import type { DownloadQuality } from "../shared/types";
-import { downloadAudioLanguages, downloadDimensions, downloadFilter } from "./download-quality";
+import type { DownloadQuality, TransferJob } from "../shared/types";
+import { canDecodeDownloadInHardware, downloadAudioLanguages, downloadDimensions, downloadFilter } from "./download-quality";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Readable, Transform, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { FileHandle } from "node:fs/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { prepareWindowsMediaSandbox } from "./windows-media-sandbox";
-import { launchRemuxTool, REMUX_ALLOCATION_ARGS, REMUX_FORMATS, type ValidatedRemuxStreams } from "./remux-input";
+import { launchRemuxTool, PROBE_PREFIX_BYTES, REMUX_ALLOCATION_ARGS, REMUX_FORMATS, type ValidatedRemuxStreams } from "./remux-input";
 import { inspectVideoStream, ENCODED_HEADER_TIMEOUT_MS } from "./media-safety";
 import { pumpStreamWithRamBuffer } from "./url-pipe";
 import { REMUX_STALL_MS } from "./remux-resources";
@@ -24,6 +24,7 @@ function isBrokenPipe(error: unknown): boolean {
 
 /** FFmpeg input threads for the strict decoder only ("0" selects automatically). */
 export const DECODER_THREADS = "0";
+export type DownloadDecoder = NonNullable<TransferJob["downloadDecoder"]>;
 
 function launchRawEncoder(bin: string, args: string[]) {
   const launch = prepareWindowsMediaSandbox(bin, args);
@@ -38,6 +39,63 @@ export function gpuVideoGeometry(streams: ValidatedRemuxStreams, quality?: Downl
   if (width < 256 || height < 128 || width > 4096 || height > 4096 || v.frameRate > 60 || v.frameRate <= 0) return null;
   const frameBytes = width * height * (v.is10Bit ? 3 : 1.5);
   return { width, height, fps: v.frameRate, pixelFormat: v.is10Bit ? "p010le" : "nv12", frameBytes };
+}
+
+/** Both the trial and real decode use the capability-free remux sandbox.
+ * hwdownload requires GPU frames, so FFmpeg cannot silently pass a CPU decode as NVDEC. */
+export function windowsVideoDecodeArgs(streams: ValidatedRemuxStreams, quality: DownloadQuality | undefined,
+  local: boolean, nvdec: boolean): string[] {
+  const geometry = gpuVideoGeometry(streams, quality);
+  if (!geometry) throw new GpuEncodeError("Unsupported decoder geometry.");
+  const { width, height, fps, pixelFormat } = geometry;
+  const video = streams.video[0];
+  if (nvdec && (local || !quality || !canDecodeDownloadInHardware(video))) {
+    throw new GpuEncodeError("Unsupported hardware download input.");
+  }
+  const filter = quality ? downloadFilter(video.width!, video.height!, quality) : `pad=${width}:${height}`;
+  const download = nvdec ? `hwdownload,format=${pixelFormat},` : "";
+  return ["-nostdin", "-v", "error", "-xerror", ...REMUX_ALLOCATION_ARGS, "-max_streams", "128",
+    "-threads", nvdec ? "1" : DECODER_THREADS, "-protocol_whitelist", local ? "fd,pipe" : "pipe",
+    "-format_whitelist", REMUX_FORMATS,
+    ...(nvdec ? [`-hwaccel:v:${video.ordinal}`, "cuda", `-hwaccel_output_format:v:${video.ordinal}`, "cuda"] : []),
+    "-i", local ? "fd:" : "pipe:0", "-map", `0:v:${video.ordinal}`, "-an", "-sn",
+    "-filter_threads", filter.startsWith("scale=") ? "3" : "1", "-vf",
+    `${download}fps=${fps}:start_time=0,${filter}`, "-pix_fmt", pixelFormat, "-threads:v", "1", "-f", "rawvideo"];
+}
+
+/** Reuse the bounded probe bytes before consuming the replay stream. Discard all
+ * output; only one complete frame and a successful sandbox exit count as support. */
+export async function tryNvdec(bin: string, prefix: Buffer, streams: ValidatedRemuxStreams,
+  quality: DownloadQuality, signal: AbortSignal): Promise<boolean> {
+  signal.throwIfAborted();
+  const geometry = gpuVideoGeometry(streams, quality);
+  if (!geometry || !prefix.length || prefix.length > PROBE_PREFIX_BYTES || !canDecodeDownloadInHardware(streams.video[0])) return false;
+  const args = [...windowsVideoDecodeArgs(streams, quality, false, true),
+    "-frames:v", "1", "-abort_on", "empty_output", "pipe:1"];
+  const launch = launchRemuxTool(bin, args);
+  try {
+    const trial = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    const proc = spawn(launch.command, launch.args, {
+      stdio: ["pipe", "pipe", "ignore"], env: launch.env, windowsHide: true, signal: trial, killSignal: "SIGKILL",
+    });
+    let bytes = 0;
+    let failed = false;
+    const exited = new Promise<number | null>(resolve => proc.once("close", resolve));
+    proc.on("error", () => { failed = true; });
+    proc.stdout.on("error", () => { failed = true; });
+    proc.stdout.on("data", (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > geometry.frameBytes && !failed) {
+        failed = true;
+        proc.kill("SIGKILL");
+      }
+    });
+    proc.stdin.on("error", () => {}); // The decoder may close stdin after the first frame.
+    proc.stdin.end(prefix);
+    const code = await exited;
+    signal.throwIfAborted();
+    return !trial.aborted && !failed && code === 0 && bytes === geometry.frameBytes;
+  } finally { launch.cleanup(); }
 }
 
 /** Probe only generated pixels in the raw-only GPU worker; never hand it a movie. */
@@ -96,6 +154,8 @@ export function rawFrameGate(frameBytes: number, maxFrames: number): Transform {
 export async function encodeWithGpu(opts: {
   bin: string; streams: ValidatedRemuxStreams; local?: FileHandle;
   quality?: DownloadQuality;
+  probePrefix?: Buffer;
+  onDownloadDecoder?: (decoder: DownloadDecoder) => void;
   onConversion?: ConversionListener;
   body?: ReadableStream<Uint8Array>; inputBytes?: number;
   outputLimit: number; signal: AbortSignal;
@@ -178,20 +238,18 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
   }
   const languages = streams.subtitles.flatMap((s, i) => s.language ? [`-metadata:s:s:${i}`, `language=${s.language}`] : []);
   if (opts.quality) languages.push(...downloadAudioLanguages(streams));
-  const filter = opts.quality ? downloadFilter(v.width!, v.height!, opts.quality) : `pad=${width}:${height}`;
   const maxFrames = Math.ceil((streams.duration! + 5) * fps);
-  const common = ["-nostdin", "-v", "error", "-xerror", ...REMUX_ALLOCATION_ARGS, "-max_streams", "128"];
-  // Only the strict decoder gets extra input threads; it is the throughput limit.
-  // The Job Object still caps it at 50% CPU and 2 GiB, and the encoder and muxer keep two threads.
-  const decoderCommon = [...common, "-threads", DECODER_THREADS];
-  const sideCommon = [...common, "-threads", "2"];
+  const sideCommon = ["-nostdin", "-v", "error", "-xerror", ...REMUX_ALLOCATION_ARGS, "-max_streams", "128", "-threads", "2"];
   let timer: ReturnType<typeof setInterval> | undefined;
   try {
     // The movie container and compressed audio/video are parsed ONLY in LPAC.
-    const decoderArgs = [...decoderCommon, "-protocol_whitelist", opts.local ? "fd,pipe" : "pipe",
-      "-format_whitelist", REMUX_FORMATS, "-i", opts.local ? "fd:" : "pipe:0",
-      "-map", `0:v:${v.ordinal}`, "-an", "-sn", "-filter_threads", "1", "-vf",
-      `fps=${fps}:start_time=0,${filter}`, "-pix_fmt", pixelFormat, "-threads:v", "1", "-f", "rawvideo", "pipe:1"];
+    let decoderType: DownloadDecoder = "cpu";
+    if (opts.quality && opts.probePrefix && !opts.local && canDecodeDownloadInHardware(v)) {
+      decoderType = await tryNvdec(opts.bin, opts.probePrefix, streams, opts.quality, signal) ? "nvdec" : "cpu-fallback";
+    }
+    signal.throwIfAborted();
+    if (opts.quality) opts.onDownloadDecoder?.(decoderType);
+    const decoderArgs = [...windowsVideoDecodeArgs(streams, opts.quality, Boolean(opts.local), decoderType === "nvdec"), "pipe:1"];
     if (sidecar) decoderArgs.push(...streams.audio.flatMap(a => ["-map", `0:a:${a.ordinal}`]),
       ...streams.subtitles.flatMap(s => ["-map", `0:s:${s.ordinal}`]),
       "-c:a", "aac", "-b:a", streams.audio.some(a => (a.channels ?? 2) >= 6) ? "512k" : "192k", "-c:s", "srt",
@@ -202,7 +260,7 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     // This worker receives fixed-size validated raw pixels, not source containers, audio or subtitles.
     const encoder = start("GPU encoder", [...sideCommon, "-protocol_whitelist", "pipe", "-format_whitelist", "rawvideo",
       "-f", "rawvideo", "-pixel_format", pixelFormat, "-video_size", `${width}x${height}`, "-framerate", String(fps), "-i", "pipe:0",
-      "-map", "0:v:0", "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr",
+      "-map", "0:v:0", "-c:v", "hevc_nvenc", "-preset", opts.quality?.prioritizeSpeed ? "p2" : "p4", "-tune", "hq", "-rc", "vbr",
       ...(opts.quality ? ["-b:v", `${opts.quality.videoKbps}k`] : ["-cq", "22", "-b:v", "0"]),
       ...(frameColor.length ? ["-vf", `setparams=${frameColor.join(":")}`, "-filter_threads", "1"] : []),
       "-surfaces", "8", "-rc-lookahead", "0", "-bf", "0", "-profile:v", v.is10Bit ? "main10" : "main", "-pix_fmt", pixelFormat,

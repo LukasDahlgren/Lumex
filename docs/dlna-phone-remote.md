@@ -1,6 +1,15 @@
 # Phone remote for DLNA playback
 
-**Idea for later.** First test whether the Samsung UE55MU6195 can seek during an active DLNA movie. A native TV app and broad TV compatibility are longer-term projects.
+**[Interactive phone remote prototype](dlna-phone-remote.html)** · Open the HTML file locally in a browser. It simulates playback with a fictional movie and two TV profiles. No pairing, network access or real playback is involved.
+
+## Try the design without a TV
+
+1. With **Living Room TV** selected, pause and drag the timeline. Check the preview while dragging and the position after release. Try back 10 seconds and forward 30 seconds.
+2. Use **Jump to** for an exact time. Try the end at 2:18:00, then replay. A time past the end should leave the dialog open.
+3. Change the volume, mute and unmute. The previous level should return. Pick an audio track and subtitles and check the labels.
+4. Tap the TV name and switch to **Bedroom TV**. Only playback and volume controls should remain. Switch back to restore the full controls.
+
+These are design assumptions for a future TV. The Samsung UE55MU6195 still needs the checks below. A native TV app and broad TV compatibility are longer-term projects.
 
 ## What it would feel like
 

@@ -478,6 +478,8 @@ test("immediate Play joins shared header and start reads instead of racing them 
   };
   shared.write = kind => writes.push(kind);
   const prefetch = cache.prefetch(target);
+  await new Promise(setImmediate);
+  assert.deepEqual(reads, ["index", "start"], "the start window is looked up alongside the header, not after it");
   // The macOS 4 KiB safety check arrives before the bucket returns the header.
   assert.deepEqual(await readRange(t, cache, 0, 4095, gates.index.resolve), data.subarray(0, 4096));
   // mpv opens the movie while the encrypted window is still being authenticated.

@@ -164,3 +164,78 @@ test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finish
   assert.match(execFileSync(ffmpeg, ["-v", "error", "-i", delayedOutput, "-map", "0:s:0", "-f", "srt", "pipe:1"],
     { encoding: "utf8", windowsHide: true, timeout: 10_000 }), /00:00:12[,.]\d+ --> 00:00:13[,.]\d+[\s\S]*Late startup subtitle/);
 });
+
+test("Windows custom downloads request NVDEC only on the primary supported stream and require hardware frames", () => {
+  const { windowsVideoDecodeArgs } = require(path.join(dist, "main/gpu-encode.js"));
+  const v = { ordinal: 1, width: 3840, height: 2160, frameRate: 24, is10Bit: true, codec: "hevc", pixelFormat: "yuv420p10le" };
+  const streams = { duration: 10, video: [v], audio: [], subtitles: [] };
+  const quality = { resolution: "source", videoKbps: 30000 };
+  const args = windowsVideoDecodeArgs(streams, quality, false, true);
+  assert.deepEqual(args.slice(args.indexOf("-hwaccel:v:1"), args.indexOf("-map") + 2),
+    ["-hwaccel:v:1", "cuda", "-hwaccel_output_format:v:1", "cuda", "-i", "pipe:0", "-map", "0:v:1"]);
+  assert.equal(args[args.indexOf("-protocol_whitelist") + 1], "pipe");
+  assert.ok(args.includes("hwdownload,format=p010le,fps=24:start_time=0,pad=3840:2160"));
+  assert.equal(args.at(-1), "rawvideo");
+  const avc = { ...v, codec: "h264", is10Bit: false, pixelFormat: "yuv420p" };
+  const scaled = windowsVideoDecodeArgs({ ...streams, video: [avc] }, { ...quality, resolution: "1080p" }, false, true);
+  assert.ok(scaled.includes("hwdownload,format=nv12,fps=24:start_time=0,scale=1920:1080:flags=lanczos"));
+  assert.equal(scaled[scaled.indexOf("-filter_threads") + 1], "3");
+  for (const [q, local] of [[quality, true], [undefined, false], [undefined, true]]) {
+    assert.throws(() => windowsVideoDecodeArgs(streams, q, local, true), /Unsupported hardware/);
+    const cpu = windowsVideoDecodeArgs(streams, q, local, false);
+    assert.ok(!cpu.includes("cuda"));
+    assert.equal(cpu[cpu.indexOf("-threads") + 1], "0");
+  }
+  for (const change of [{ codec: "av1" }, { codec: "h264" }, { pixelFormat: "yuv422p10le" }, { width: 3839 }]) {
+    assert.throws(() => windowsVideoDecodeArgs({ ...streams, video: [{ ...v, ...change }] }, quality, false, true),
+      /Unsupported hardware/);
+  }
+});
+
+test("NVDEC trial requires one exact raw frame, successful strict worker exit and a live caller", async t => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const { tryNvdec } = require(path.join(dist, "main/gpu-encode.js"));
+  const input = require(path.join(dist, "main/remux-input.js"));
+  const video = { ordinal: 0, width: 256, height: 128, frameRate: 24, is10Bit: false, codec: "h264", pixelFormat: "yuv420p" };
+  const streams = { duration: 5, video: [video], audio: [], subtitles: [] };
+  const frame = gpuVideoGeometry(streams).frameBytes;
+  const prefix = Buffer.from("bounded");
+  const quality = { resolution: "1080p", videoKbps: 5000 };
+  const controller = new AbortController();
+  let bytes, code, killed = 0, cleanups = 0, cancel = false;
+  t.mock.method(input, "launchRemuxTool", (bin, args) => {
+    assert.equal(args[args.indexOf("-frames:v") + 1], "1");
+    assert.equal(args.at(-1), "pipe:1");
+    return { command: "sandbox", args: ["--remux", bin, ...args], cleanup: () => cleanups++ };
+  });
+  t.mock.method(require("node:child_process"), "spawn", (command, args, opts) => {
+    assert.equal(command, "sandbox");
+    assert.equal(args[0], "--remux");
+    assert.deepEqual(opts.stdio, ["pipe", "pipe", "ignore"]);
+    const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(),
+      kill() { killed++; } });
+    proc.stdin.once("data", chunk => {
+      assert.deepEqual(chunk, prefix);
+      queueMicrotask(() => {
+        if (cancel) controller.abort(new Error("cancel trial"));
+        proc.stdout.write(Buffer.alloc(10));
+        proc.stdout.end(Buffer.alloc(bytes - 10));
+        proc.emit("close", code);
+      });
+    });
+    return proc;
+  });
+  const trial = () => tryNvdec("ffmpeg", prefix, streams, quality, controller.signal);
+  for (const [length, status, expected] of [[frame, 0, true], [frame - 1, 0, false], [frame + 1, 0, false],
+    [frame, 125, false], [frame, null, false]]) {
+    bytes = length;
+    code = status;
+    assert.equal(await trial(), expected);
+  }
+  assert.equal(killed, 1);
+  assert.equal(await tryNvdec("ffmpeg", Buffer.alloc(input.PROBE_PREFIX_BYTES + 1), streams, quality, controller.signal), false);
+  cancel = true;
+  await assert.rejects(trial(), /cancel trial/);
+  assert.equal(cleanups, 6);
+});

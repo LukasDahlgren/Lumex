@@ -59,7 +59,11 @@ Configure an encrypted `crypt` remote named `movies-crypt:` wrapping any `rclone
 
 ## Downloading for offline playback
 
-Choose **Download** on a cloud movie. **Original file** saves the decrypted movie unchanged. For a smaller copy, choose **Custom bitrate** with **Keep resolution** or **Up to 1080p**. Drag the slider or type a target video bitrate in Mbps. The size estimate includes an allowance for audio. Actual sizes vary.
+Choose **Download** on a cloud movie. **Original file** saves the decrypted movie unchanged. For a smaller copy, choose **Custom bitrate** with **Keep resolution** or **Up to 1080p**. Drag the slider or type a target video bitrate in Mbps. The dialog estimates the saved size and the free space needed for a custom download. It allows for audio and a safety margin. Lumex checks the actual tracks and writable space on the selected drive before converting. Actual sizes vary.
+
+For faster conversion, check **Prioritize encoding speed**. This may reduce picture quality at the same bitrate. It starts off for each download. On Mac, compatible H.264 and HEVC movies use hardware decoding and scaling automatically when shrinking to 1080p. If the first frame cannot be converted that way, Lumex uses parallel CPU scaling and keeps hardware encoding.
+
+On Windows, Lumex tries NVIDIA hardware decoding for compatible H.264 and HEVC custom downloads. **Transfers** shows whether NVDEC or the CPU is decoding the video. If the driver cannot run inside the sandbox, Lumex uses CPU decoding and keeps NVENC encoding. See the [Windows test checklist](docs/development/platform-verification.md#windows-nvdec-test-on-the-rtx-3070).
 
 The time estimate uses the original file size and recent cloud speed. If no measurement is available, Lumex assumes 40 MB/s (320 Mbps). You can enter a different speed for the estimate. Downloading and converting overlap, so the slower step determines the initial estimate. Conversion times are rough projections from short Apple M3 tests. If the runtime is unknown, the dialog shows transfer time alone. **Transfers** updates the remaining time from actual conversion progress once the job is running.
 

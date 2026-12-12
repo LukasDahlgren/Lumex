@@ -5,14 +5,18 @@ import { prefetchMemoryPlan } from "./playback-memory";
 import { HEAD_CACHE_BYTES, MAX_CUES_CACHE_BYTES } from "./playback-range-cache";
 import { tracePlayback } from "./playback-trace";
 import { hasActivePlayers } from "./player";
-import { hasCachedPrefetchTarget, isPlaybackBackedOff, prefetchPlaybackTarget, updatePrefetchPriorities } from "./rclone";
+import { hasCachedPrefetchTarget, isPlaybackBackedOff, prefetchPlaybackTarget, seedPlaybackTarget, updatePrefetchPriorities } from "./rclone";
+import { isSharedCacheEnabled } from "./shared-cache";
 import { getResumePoint, getResumeStart } from "./resume-position";
 import { findSidecarSubtitles } from "./sidecar-subtitles";
 import { getLibrarySnapshot, getLocalLibraryEntry, getOverride } from "./store";
 
-export type PrefetchPriority = "play" | "page" | "hover" | "continue" | "favorite";
+export type PrefetchPriority = "play" | "page" | "hover" | "continue" | "favorite" | "seed";
+type BackgroundPriority = "continue" | "favorite" | "seed";
 
 const PRIORITY_RANK: Record<PrefetchPriority, number> = {
+  /** Fills the shared cache for the rest of the library; anything else interrupts it. */
+  seed: -1,
   favorite: 0,
   continue: 1,
   hover: 2,
@@ -45,7 +49,9 @@ interface ActiveJob {
 }
 
 let activeJob: ActiveJob | null = null;
-let backgroundQueue: Array<{ path: string; priority: "continue" | "favorite" }> = [];
+let backgroundQueue: Array<{ path: string; priority: BackgroundPriority }> = [];
+/** Movies whose header and start window are already in the shared cache this session. */
+const seeded = new Set<string>();
 let backgroundTimer: NodeJS.Timeout | null = null;
 /** Background Continue Watching paths already attempted this session (prevents looping). */
 const attemptedContinue = new Set<string>();
@@ -130,13 +136,14 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
     activeJob.abort.abort();
     activeJob = null;
   }
-  if (hasCachedPrefetchTarget(relPath, startSec, windowBytes, sidecars)) {
+  // RAM coverage says nothing about the shared cache, so seeds always ask the bucket.
+  if (priority !== "seed" && hasCachedPrefetchTarget(relPath, startSec, windowBytes, sidecars)) {
     if (priority === "continue") attemptedContinue.add(relPath);
     return;
   }
 
   let historyEntry: { at: number; bytes: number } | undefined;
-  if (priority !== "play") {
+  if (priority !== "play" && priority !== "seed") {
     const headerBytes = HEAD_CACHE_BYTES + MAX_CUES_CACHE_BYTES;
     let delay = speculativeDelay(relPath, windowBytes + headerBytes);
     // When the remaining byte allowance cannot cover another full page, a header can
@@ -159,7 +166,7 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
     historyEntry = recordSpeculativePrefetch(windowBytes ? relPath : undefined, windowBytes + headerBytes);
   }
 
-  if (activeJob && (activeJob.origin === "continue" || activeJob.origin === "favorite")) {
+  if (activeJob && (activeJob.origin === "continue" || activeJob.origin === "favorite" || activeJob.origin === "seed")) {
     backgroundQueue.push({ path: activeJob.relPath, priority: activeJob.origin });
   }
   activeJob?.abort.abort();
@@ -167,7 +174,14 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
   const job: ActiveJob = { relPath, startSec, origin: priority, priority, compact: !windowBytes, abort };
   activeJob = job;
   tracePlayback(`prefetch (${priority}): starting ${relPath} at ${Math.round(startSec)}s (window ${windowBytes / 1024 / 1024} MiB)`);
-  void prefetchPlaybackTarget(relPath, { startSec, windowBytes, sidecars, signal: abort.signal }).then((ok) => {
+  const run = priority === "seed"
+    ? seedPlaybackTarget(relPath, { windowBytes, signal: abort.signal }).then((result) => {
+      tracePlayback(`prefetch (seed): ${result} ${relPath}`);
+      if (result !== "skipped") seeded.add(relPath);
+      return result !== "skipped";
+    })
+    : prefetchPlaybackTarget(relPath, { startSec, windowBytes, sidecars, signal: abort.signal });
+  void run.then((ok) => {
     if (abort.signal.aborted) {
       if (historyEntry) historyEntry.bytes = Math.min(historyEntry.bytes, 16 * 1024 * 1024);
       return;
@@ -195,7 +209,9 @@ function scheduleNextBackground(delayMs: number): void {
       const item = files.find((entry) => entry.Path === path);
       const override = getOverride(path);
       if (!item || getLocalLibraryEntry(path) || override?.archived || isCoolingDown(path)) continue;
-      if (priority === "favorite") {
+      if (priority === "seed") {
+        if (!seeded.has(path)) runPrefetch(path, 0, priority, []);
+      } else if (priority === "favorite") {
         if (override?.favorite) runPrefetch(path, 0, priority, []);
       } else {
         // Match the shelf: a title stopped in the first 10 s still resumes (from 0).
@@ -269,6 +285,15 @@ export function scheduleContinueWatchingPrefetch(): void {
   for (const path of favoritePaths.filter((path) => !continuing.has(path) || attemptedContinue.has(path)).slice(0, plan.favoriteCount)) {
     backgroundQueue.push({ path, priority: "favorite" });
   }
+  // Then store every other movie's start in the shared cache, newest first, so any cold Play
+  // can start from the bucket. Episodes stay out, like Favorites.
+  if (isSharedCacheEnabled()) {
+    const seeds = files.filter((item) => isVideoName(item.Name) && !getLocalLibraryEntry(item.Path) &&
+      !continuing.has(item.Path) && !seeded.has(item.Path) && !getOverride(item.Path)?.archived &&
+      !resolveEpisode(item.Path, getOverride(item.Path)?.media));
+    seeds.sort((a, b) => String(b.ModTime || "").localeCompare(String(a.ModTime || "")));
+    for (const item of seeds) backgroundQueue.push({ path: item.Path, priority: "seed" });
+  }
   scheduleNextBackground(BACKGROUND_START_DELAY_MS);
 }
 
@@ -276,7 +301,7 @@ export function scheduleContinueWatchingPrefetch(): void {
 export function cancelSpeculativeMoviePrefetch(relPath?: string): void {
   if (!activeJob || activeJob.priority === "play") return;
   if (relPath !== undefined && activeJob.relPath !== relPath) return;
-  if (activeJob.origin === "continue" || activeJob.origin === "favorite") {
+  if (activeJob.origin === "continue" || activeJob.origin === "favorite" || activeJob.origin === "seed") {
     activeJob.priority = activeJob.origin;
     activeJob.upgrade = undefined;
     return;
@@ -303,4 +328,5 @@ export function resetPrefetchCoordinator(): void {
   failedUntil.clear();
   lastSpeculativeStartAt.clear();
   speculativeHistory.length = 0;
+  seeded.clear();
 }

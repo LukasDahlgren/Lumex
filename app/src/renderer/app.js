@@ -5680,7 +5680,7 @@ async function playMovie(movie, btnEl, opts = {}) {
 
 // A single pass overlaps reading the original with conversion. The output bitrate
 // determines local size, while input resolution, frame rate and resizing drive encoding time.
-function downloadTimeEstimate(size, duration, meta, mode, cloudMBps) {
+function downloadTimeEstimate(size, duration, meta, mode, cloudMBps, prioritizeSpeed) {
   if (!(size > 0) || !(cloudMBps > 0)) return "Unknown";
   const transfer = size / (cloudMBps * 1e6);
   const label = seconds => {
@@ -5697,7 +5697,15 @@ function downloadTimeEstimate(size, duration, meta, mode, cloudMBps) {
   // actual output timestamps once the encoder starts.
   const hd = (meta.width > 0 && meta.height > 0)
     ? meta.width <= 1920 && meta.height <= 1080 : ["720p", "1080p"].includes(meta.resolution);
-  const [slow, fast] = hd ? [3, 6] : mode === "1080p" ? [1.5, 2.5] : [1.25, 2];
+  const mac = appInfo?.platform === "darwin";
+  const nativeScale = mac && ["HEVC", "H.264"].includes(getMetaVideoCodec(meta)) &&
+    (meta.width > 1920 || meta.height > 1080) && meta.width <= 4096 && meta.height <= 2160;
+  let range = [1.25, 2];
+  if (hd) range = [3, 6];
+  else if (mode === "1080p" && nativeScale) range = prioritizeSpeed ? [4, 9] : [3, 7];
+  else if (mode === "1080p") range = [2, 3.5];
+  else if (mac && prioritizeSpeed) range = [2, 3.25];
+  const [slow, fast] = range;
   const workload = duration * Math.max(1, (meta.fps || 24) / 24);
   const lower = label(Math.max(transfer, workload / fast));
   const upper = label(Math.max(transfer, workload / slow));
@@ -5711,12 +5719,16 @@ function downloadMovie(movie) {
   const number = $("downloadMbps");
   const estimate = $("downloadEstimate");
   const cloudSpeed = $("downloadCloudSpeed");
+  const prioritizeSpeed = $("downloadPrioritizeSpeed");
+  prioritizeSpeed.checked = false;
   cloudSpeed.value = "";
   const meta = movie.meta?.error ? {} : (movie.meta || {});
   const duration = meta.duration || movie.progress?.durationSec || movie.facets?.runtimeMin * 60;
   const sourceMbps = movieAverageBitrate(movie) / 1e6 || (duration > 0 ? movie.size * 8 / duration / 1e6 : 0);
-  const audioMbps = (meta.audioTracks ?? 1) * (meta.audioChannels >= 6 ? 0.512 : 0.192);
-  const sourceSize = movie.size > 0 ? humanSize(movie.size) : "Unknown size";
+  const surround = meta.audioChannels >= 6 || (meta.audioChannels == null && /\b[567]\.1\b/.test(meta.audio || ""));
+  const audioMbps = (meta.audioTracks ?? 1) * (surround ? 0.512 : 0.192);
+  const formatSize = bytes => humanSize(bytes).replace(/([KMGT])B$/, "$1iB");
+  const sourceSize = movie.size > 0 ? formatSize(movie.size) : "Unknown size";
   $("downloadTitle").textContent = movie._parsed?.title || movie.title || movie.name;
   $("downloadSource").textContent = [meta.resolution, sourceMbps > 0 && `${sourceMbps.toFixed(1)} Mbps`, sourceSize].filter(Boolean).join(" · ");
   mode.value = "original";
@@ -5728,12 +5740,14 @@ function downloadMovie(movie) {
     cloudSpeed.placeholder = String(fallback);
     $("downloadSpeedBasis").textContent = cloudSpeed.value ? "(manual)" : measured > 0 ? "(measured)" : "(assumed)";
     const mbPerSecond = cloudSpeed.value ? cloudSpeed.valueAsNumber : measured > 0 ? measured : fallback;
-    $("downloadTime").textContent = downloadTimeEstimate(movie.size, duration, meta, mode.value, mbPerSecond);
+    $("downloadTime").textContent = downloadTimeEstimate(movie.size, duration, meta, mode.value, mbPerSecond, prioritizeSpeed.checked);
   }
   cloudSpeed.oninput = updateTime;
+  prioritizeSpeed.onchange = updateTime;
   function updateEstimate() {
     const original = mode.value === "original";
     $("downloadControls").hidden = original;
+    prioritizeSpeed.disabled = original;
     number.disabled = original;
     slider.setAttribute("aria-valuetext", `${slider.value} Mbps`);
     estimate.classList.remove("is-larger");
@@ -5742,7 +5756,7 @@ function downloadMovie(movie) {
       $("downloadHint").textContent = "Save an unchanged copy with all embedded tracks.";
       return;
     }
-    $("downloadHint").textContent = "Download and conversion run together. Check Transfers for a live estimate. The MKV includes HEVC video, AAC audio and supported text subtitles. Dolby Vision and Atmos may be lost.";
+    $("downloadHint").textContent = "Download and conversion run together. The MKV includes HEVC video, AAC audio and supported text subtitles. Dolby Vision and Atmos may be lost.";
     if (!number.validity.valid) {
       estimate.textContent = "Enter 0.5–200 Mbps";
       return;
@@ -5750,7 +5764,12 @@ function downloadMovie(movie) {
     const bytesPerSecond = (number.valueAsNumber + audioMbps) * 125000;
     const bytes = bytesPerSecond * (duration > 0 ? duration : 3600);
     const change = duration > 0 && movie.size > 0 ? Math.round((bytes / movie.size - 1) * 100) : 0;
-    estimate.textContent = `≈ ${humanSize(bytes)}` + (!(duration > 0) ? " per hour"
+    if (duration > 0) {
+      // Match the minimum download budget plus the shared 256 MiB disk headroom.
+      const minimum = Math.ceil(bytes * 1.05) + 288 * 1024 ** 2;
+      $("downloadHint").textContent = `Allow about ${formatSize(minimum)} free, including a safety margin. ` + $("downloadHint").textContent;
+    }
+    estimate.textContent = `≈ ${formatSize(bytes)}` + (!(duration > 0) ? " per hour"
       : change ? ` · ${Math.abs(change)}% ${change > 0 ? "larger" : "smaller"}` : "");
     estimate.classList.toggle("is-larger", change > 0);
   }
@@ -5777,7 +5796,8 @@ function downloadMovie(movie) {
   $("downloadForm").onsubmit = (event) => {
     event.preventDefault();
     const quality = mode.value === "original" ? undefined
-      : { resolution: mode.value, videoKbps: Math.round(number.valueAsNumber * 1000) };
+      : { resolution: mode.value, videoKbps: Math.round(number.valueAsNumber * 1000),
+          ...(prioritizeSpeed.checked ? { prioritizeSpeed: true } : {}) };
     dialog.close();
     void startMovieDownload(movie.path, quality);
   };
@@ -6307,6 +6327,10 @@ function sidebarJobDetails(entry) {
     d.pct = progress ? Math.min(99, progress.fraction * 100) : null;
     d.left = progress?.fraction >= 1 ? "Finishing conversion…"
       : progress ? `Converting · ${d.pct.toFixed(0)}%` : "Preparing conversion…";
+    if (job.downloadDecoder) {
+      const decoder = job.downloadDecoder === "nvdec" ? "NVDEC" : job.downloadDecoder === "cpu-fallback" ? "CPU fallback" : "CPU";
+      d.note = `${decoder} decoding · NVENC encoding`;
+    }
     if (progress?.eta > 0 && Date.now() - progress.updatedAt < 15_000) {
       d.right = `~${formatTimeShort(progress.eta)} left`;
     } else if (src?.speed > 0) d.right = formatSpeed(src.speed);

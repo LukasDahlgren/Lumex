@@ -31,18 +31,30 @@ export function remuxDeadlineMs(inputBytes = UNKNOWN_REMUX_INPUT_BYTES): number 
 // The volume identity and available-space snapshot must describe the same directory.
 const reservations = new Map<number, Set<{ remaining: bigint }>>();
 
-export async function reserveRemuxSpace(directory: string, device: number, limit: number) {
+export async function reserveRemuxSpace(directory: string, device: number, limit: number, minimum = limit) {
+  if (!Number.isSafeInteger(minimum) || minimum <= 0 || minimum > limit) throw new Error("Invalid minimum output size.");
   const pending = reservations.get(device) ?? new Set<{ remaining: bigint }>();
   const reservation = { remaining: BigInt(limit) };
-  const limitBytes = reservation.remaining;
-  const checkSpace = async () => {
+  const checkSpace = async (initial = false) => {
     // Filesystem availability is sampled after the size observation, so writes
     // racing a sample may be counted twice but cannot free up phantom space.
     let required = DISK_HEADROOM;
     for (const other of pending) required += other.remaining;
     const stats = await statfs(directory, { bigint: true });
     const free = stats.bavail * stats.bsize;
-    if (free < required) throw new Error("Not enough free disk space for the converted movie on the destination drive.");
+    if (initial && free < required && minimum < limit) {
+      // Only shrink our own initial reservation. Leave half the spare room
+      // for fluctuations in free space so the next check doesn't immediately fail.
+      required -= reservation.remaining - BigInt(minimum);
+      if (free >= required) {
+        reservation.remaining = BigInt(minimum) + (free - required) / 2n;
+      }
+    }
+    if (free < required) {
+      const need = (Math.ceil(Number(required) / GiB * 100) / 100).toFixed(2);
+      const have = (Math.floor(Number(free) / GiB * 100) / 100).toFixed(2);
+      throw new Error(`Not enough free disk space. Active transfers need ${need} GiB on the destination drive, with ${have} GiB available.`);
+    }
   };
   // Register before awaiting statfs, so concurrent admissions see each other.
   pending.add(reservation);
@@ -52,12 +64,14 @@ export async function reserveRemuxSpace(directory: string, device: number, limit
     if (!pending.size && reservations.get(device) === pending) reservations.delete(device);
   };
   try {
-    await checkSpace();
+    await checkSpace(true);
   } catch (error) {
     release();
     throw error;
   }
+  const limitBytes = reservation.remaining;
   return {
+    limit: Number(limitBytes),
     release,
     async check(size: bigint) {
       if (size >= limitBytes) throw new Error("Remux output reached its size limit.");

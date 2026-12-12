@@ -4,7 +4,7 @@ set -euo pipefail
 # Reproducible build of minimal static macOS arm64 ffmpeg and ffprobe for Lumex.
 # Mirrors build-windows-ffmpeg.sh: the same FFmpeg pin (read from that script, so
 # there is one version to update) and the same allowlist of protocols, formats,
-# codecs and filters, with hevc_videotoolbox in place of hevc_nvenc. libx264,
+# codecs and filters except for VideoToolbox decode, scaling and encode in place of NVENC. libx264,
 # libx265 (8/10/12-bit) and libdav1d are built from pinned sources as static
 # libraries, so the binaries depend on nothing outside macOS.
 # License: GPL-3.0-only (matching app/package.json; enables libx264 and libx265).
@@ -188,6 +188,7 @@ if ! "${SRC}/ffmpeg-${FFMPEG_VERSION}/configure" \
   --enable-libx264 \
   --enable-libx265 \
   --enable-videotoolbox \
+  --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox \
   --enable-protocol=file,pipe,fd \
   --enable-demuxer=matroska,mov,avi,asf,mpegts,rawvideo \
   --enable-muxer=matroska,mp4,rawvideo,null,srt \
@@ -195,7 +196,7 @@ if ! "${SRC}/ffmpeg-${FFMPEG_VERSION}/configure" \
   --enable-encoder=hevc_videotoolbox,libx264,libx265,rawvideo,aac,ac3,subrip,srt \
   --enable-parser=h264,hevc,av1,vp9,vp8,mpegvideo,mpeg4video,vc1,aac,aac_latm,ac3,dca,mlp,flac,opus,vorbis,mpegaudio \
   --enable-bsf=aac_adtstoasc,av1_metadata,extract_extradata,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe,vp9_superframe_split,null \
-  --enable-filter=pad,fps,setparams,scale,format,aformat,aresample,null,anull,buffersink,abuffersink,buffer,abuffer,fifo,afifo,copy,acopy; then
+  --enable-filter=pad,fps,setparams,scale,scale_vt,format,aformat,aresample,null,anull,buffersink,abuffersink,buffer,abuffer,fifo,afifo,copy,acopy; then
   echo "FFmpeg configure failed; tail of ffbuild/config.log:" >&2
   tail -n 60 ffbuild/config.log >&2 || true
   exit 1
@@ -240,6 +241,11 @@ if [ "${protocols}" != "fd file pipe " ]; then
   exit 1
 fi
 ./ffmpeg -hide_banner -encoders | grep -q hevc_videotoolbox || { echo "ERROR: hevc_videotoolbox is missing" >&2; exit 1; }
+for decoder in h264 hevc; do
+  ./ffmpeg -hide_banner -h "decoder=${decoder}" | grep 'Supported hardware devices:.*videotoolbox' >/dev/null ||
+    { echo "ERROR: VideoToolbox decoding for ${decoder} is missing" >&2; exit 1; }
+done
+./ffmpeg -hide_banner -filters | grep ' scale_vt ' >/dev/null || { echo "ERROR: scale_vt is missing" >&2; exit 1; }
 x265_formats="$(./ffmpeg -hide_banner -h encoder=libx265 | grep 'Supported pixel formats')"
 for fmt in yuv420p10le yuv420p12le; do
   grep -q "${fmt}" <<< "${x265_formats}" || { echo "ERROR: libx265 lacks ${fmt} (multilib link failed)" >&2; exit 1; }

@@ -1142,12 +1142,28 @@ export class PlaybackRangeCache {
     if (this.disposed || signal?.aborted) return false;
     const onAbort = () => this.cancelSpeculativePrefetch();
     signal?.addEventListener("abort", onAbort, { once: true });
+    const earlyAbort = new AbortController();
+    let early: { start: number; max: number; opened: Promise<SharedStream | undefined> } | undefined;
+    let earlyUsed = false;
     try {
       const generation = this.generation;
       let saveIndex = false;
+      // From the beginning, the start window sits right after the header whatever the index
+      // holds, so look it up alongside the index instead of one round trip later.
+      const lookUpStartEarly = (shared: MediaCache) => {
+        const earlyStart = Math.min(shared.size, this.headCapacity);
+        if (startSec > 0 || windowBytes <= 0 || earlyStart >= shared.size) return;
+        const max = Math.min(shared.size - earlyStart, 80 * 1024 ** 2);
+        const both = signal ? AbortSignal.any([signal, earlyAbort.signal]) : earlyAbort.signal;
+        const opened = shared.stream ? shared.stream("start", earlyStart, max, both)
+          : wholeObject(shared.read("start", earlyStart, max, both));
+        early = { start: earlyStart, max, opened: opened.catch(() => undefined) };
+      };
       if (shared && !this.head && !this.fill && !this.activeReaders) {
         const max = this.headCapacity + MAX_CUES_CACHE_BYTES + 4100;
-        const data = await this.readShared(0, max, signal, (combined) => shared.read("index", 0, max, combined));
+        const index = this.readShared(0, max, signal, (combined) => shared.read("index", 0, max, combined));
+        lookUpStartEarly(shared);
+        const data = await index;
         if (this.disposed || signal?.aborted || generation !== this.generation) return false;
         saveIndex = !data || !this.restoreIndex(shared, data);
       }
@@ -1214,7 +1230,15 @@ export class PlaybackRangeCache {
         const max = Math.min(size - winStart, 80 * 1024 ** 2);
         const abort = new AbortController();
         // Play only waits for the lookup here; the window then fills record by record.
+        const pending = early && winKind === "start" && winStart === early.start && max === early.max ? early : undefined;
         const opened = await this.readShared(winStart, max, signal, (combined) => {
+          if (pending) {
+            earlyUsed = true;
+            const stop = () => earlyAbort.abort();
+            combined.addEventListener("abort", stop, { once: true });
+            abort.signal.addEventListener("abort", stop, { once: true });
+            return pending.opened;
+          }
           const both = AbortSignal.any([combined, abort.signal]);
           return shared.stream ? shared.stream(winKind, winStart, max, both) : wholeObject(shared.read(winKind, winStart, max, both));
         });
@@ -1250,6 +1274,7 @@ export class PlaybackRangeCache {
         this.prefetchingWindowCount = Math.max(0, this.prefetchingWindowCount - 1);
       }
     } finally {
+      if (!earlyUsed) earlyAbort.abort();
       signal?.removeEventListener("abort", onAbort);
     }
   }

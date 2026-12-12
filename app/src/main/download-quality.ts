@@ -4,12 +4,15 @@ import type { ValidatedRemuxStreams } from "./remux-input";
 /** Omitted quality means a byte-for-byte download. Never forward renderer arguments to FFmpeg. */
 export function parseDownloadQuality(value: unknown): DownloadQuality | undefined {
   if (value === undefined) return undefined;
-  const { videoKbps, resolution } = (value ?? {}) as Partial<DownloadQuality>;
+  const { videoKbps, resolution, prioritizeSpeed } = (value ?? {}) as Partial<DownloadQuality>;
   if (typeof videoKbps !== "number" || !Number.isInteger(videoKbps) || videoKbps < 500 ||
       videoKbps > 200_000 || videoKbps % 100 !== 0 || (resolution !== "source" && resolution !== "1080p")) {
     throw new Error("Choose a video bitrate between 0.5 and 200 Mbps and a supported resolution.");
   }
-  return { videoKbps, resolution };
+  if (prioritizeSpeed !== undefined && typeof prioritizeSpeed !== "boolean") {
+    throw new Error("Invalid encoding speed option.");
+  }
+  return { videoKbps, resolution, ...(prioritizeSpeed ? { prioritizeSpeed } : {}) };
 }
 
 /** Both the strict decoder and the Windows frame gate must agree on the exact even dimensions. */
@@ -20,6 +23,20 @@ export function downloadDimensions(width: number, height: number, quality?: Down
   return { width: even(width), height: even(height) };
 }
 
+/** Hardware decoder candidates must have a known 4:2:0 surface format. */
+export function canDecodeDownloadInHardware(video: ValidatedRemuxStreams["video"][number]): boolean {
+  const { width, height, codec, pixelFormat, sampleAspectRatio, is10Bit } = video;
+  if (!width || !height || width > 4096 || height > 2160 || width % 2 || height % 2 ||
+      (sampleAspectRatio ?? 1) !== 1) return false;
+  return is10Bit ? codec === "hevc" && pixelFormat === "yuv420p10le"
+    : (codec === "h264" || codec === "hevc") && pixelFormat === "yuv420p";
+}
+
+export function canScaleWithVideoToolbox(video: ValidatedRemuxStreams["video"][number], quality: DownloadQuality): boolean {
+  return quality.resolution === "1080p" && (video.width! > 1920 || video.height! > 1080) &&
+    canDecodeDownloadInHardware(video);
+}
+
 export function downloadFilter(width: number, height: number, quality: DownloadQuality): string {
   const size = downloadDimensions(width, height, quality);
   return size.width < width || size.height < height
@@ -27,12 +44,14 @@ export function downloadFilter(width: number, height: number, quality: DownloadQ
     : `pad=${size.width}:${size.height}`;
 }
 
-export function downloadOutputLimit(streams: ValidatedRemuxStreams, quality: DownloadQuality): number {
+export function downloadOutputBudget(streams: ValidatedRemuxStreams, quality: DownloadQuality) {
   if (!streams.duration) throw new Error("Could not read the movie duration. Try downloading the original file.");
   const audioKbps = streams.audio.some(a => (a.channels ?? 2) >= 6) ? 512 : 192;
   const bytes = (quality.videoKbps + streams.audio.length * audioKbps) * 125 * streams.duration;
-  // Leave room for rate-control variation, subtitles and container overhead.
-  return Math.min(320 * 1024 ** 3, Math.ceil(bytes * 1.15) + 32 * 1024 ** 2);
+  // Allow for rate-control variation, subtitles and container overhead. On a
+  // tight volume we can enforce a smaller hard ceiling on this single output.
+  const padded = (factor: number) => Math.min(320 * 1024 ** 3, Math.ceil(bytes * factor) + 32 * 1024 ** 2);
+  return { minimum: padded(1.05), preferred: padded(1.15) };
 }
 
 export function downloadAudioLanguages(streams: ValidatedRemuxStreams): string[] {

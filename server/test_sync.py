@@ -383,6 +383,7 @@ class SyncTests(unittest.TestCase):
             payload["bytes"] = 150
             self.assertIn("id", post("reserve"))  # Evict oldest completed object for capacity.
             self.assertEqual(storage.return_value.delete_object.call_count, 3)
+            self.assertEqual(post("usage", {}), {"bytes": 150, "limit": 200})  # Only the new reservation remains.
 
     def test_playback_diagnostics_round_trip_and_retry(self):
         endpoint = "/api/diagnostics/playback"

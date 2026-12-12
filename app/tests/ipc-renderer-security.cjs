@@ -336,15 +336,15 @@ test("Movie downloads validate quality before opening Save and use only the chos
   const { handlers, calls, mainWebContents, mainFrame, item, storage } = createIpcFixture();
   const trusted = { sender: mainWebContents, senderFrame: mainFrame };
   const download = (quality, name = item.Path) => handlers.get("lumex:downloadMovie")(trusted, name, quality);
-  const valid = { resolution: "1080p", videoKbps: 4300 };
-  for (const quality of [null, {}, "original", { ...valid, resolution: "4k" },
+  const valid = { resolution: "1080p", videoKbps: 4300, prioritizeSpeed: true };
+  for (const quality of [null, {}, "original", { ...valid, prioritizeSpeed: "true" }, { ...valid, resolution: "4k" },
     ...[0, 400, 501, 200100, NaN, Infinity, "4300"].map(videoKbps => ({ ...valid, videoKbps }))]) {
     assert.equal((await download(quality)).ok, false);
   }
   assert.equal((await download(valid, "Other.mkv")).ok, false);
   assert.equal(calls.some(([name]) => name === "save"), false);
   assert.equal((await download()).ok, true);
-  assert.equal((await download({ ...valid, localPath: "elsewhere", args: ["-i"] })).ok, true);
+  assert.equal((await download({ ...valid, localPath: "elsewhere", args: ["-i"], videoToolboxScale: "enabled" })).ok, true);
   storage.saveResult = { canceled: true };
   assert.equal((await download(valid)).cancelled, true);
   storage.saveResult = { canceled: false, filePath: path.join(appRoot, "wrong.mp4") };

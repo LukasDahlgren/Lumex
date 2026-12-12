@@ -27,6 +27,7 @@
     "test:safety": "npm run build:ts && npm run test:safety:built",
     "test:stream": "npm run build:ts && node --test tests/direct-stream.cjs tests/shared-cache.cjs tests/playback-prefetch.cjs tests/stream-errors.cjs tests/drive-request-trace.cjs tests/drive-throughput.cjs tests/matroska-index.cjs",
     "test:win-sandbox": "npm run build:win-sandbox -- -WithTest && npm run build:ts && node --test --test-name-pattern=Windows tests/process-isolation.cjs",
+    "test:win-nvdec": "npm run build:ts && node --test tests/windows-nvdec.cjs",
     "start": "electron .",
     "dev": "npm run build && node scripts/ensure-native-player.mjs && electron . --dev-playback",
     "pack": "npm run clean && npm run build && electron-builder --dir",

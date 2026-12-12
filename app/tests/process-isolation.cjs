@@ -1507,9 +1507,15 @@ test("Sandboxed ffprobe blocks external network connections and reads outside th
       console.log(JSON.stringify(out));
     });
   `;
-  for (const checkedProfile of [profile, buildFfprobeSandboxProfile({
-    ffprobeBin, executable: process.execPath, localFilePath: targetFile, allowVideoEncoding: true,
-  })]) {
+  const encodeOptions = { ffprobeBin, executable: process.execPath, localFilePath: targetFile, allowVideoEncoding: true };
+  const encoding = buildFfprobeSandboxProfile(encodeOptions);
+  const scaling = buildFfprobeSandboxProfile({ ...encodeOptions, allowVideoDecoding: true });
+  const decoderGrant = '(allow mach-lookup (global-name "com.apple.coremedia.videodecoder"))';
+  assert.equal(scaling.replace(decoderGrant + "\n", ""), encoding);
+  assert.doesNotMatch(encoding, /videodecoder/);
+  assert.doesNotMatch(profile, /videoencoder|videodecoder/);
+  assert.doesNotMatch(buildFfprobeSandboxProfile({ ffprobeBin, allowVideoDecoding: true }), /videodecoder/);
+  for (const checkedProfile of [profile, encoding, scaling]) {
     const checkRes = spawnSync(SANDBOX_EXEC_BIN, ["-p", checkedProfile, process.execPath, "-e", probeCheck], {
       encoding: "utf8",
       env,

@@ -621,6 +621,13 @@
         </div>
         <input id="downloadSlider" class="settings-range" type="range" min="0.5" max="200" step="0.1" aria-describedby="downloadEstimate" />
         <div class="settings-range-scale" aria-hidden="true"><span>0.5 Mbps</span><span>200 Mbps</span></div>
+        <label class="settings-check-row">
+          <input id="downloadPrioritizeSpeed" type="checkbox" />
+          <span class="settings-check-text">
+            <strong>Prioritize encoding speed</strong>
+            <span class="folder-hint">May reduce picture quality at the same bitrate.</span>
+          </span>
+        </label>
       </div>
       <div class="download-summary">
         <div class="settings-range-head"><span>From cloud</span><span id="downloadSource"></span></div>
@@ -629,7 +636,7 @@
           <label for="downloadCloudSpeed">Cloud speed <span id="downloadSpeedBasis"></span></label>
           <span class="settings-range-value"><input id="downloadCloudSpeed" type="number" step="any" aria-label="Cloud speed in megabytes per second for time estimate" /> MB/s</span>
         </div>
-        <div class="settings-range-head"><span>Estimated time</span><output id="downloadTime" for="downloadMode downloadCloudSpeed"></output></div>
+        <div class="settings-range-head"><span>Estimated time</span><output id="downloadTime" for="downloadMode downloadCloudSpeed downloadPrioritizeSpeed"></output></div>
       </div>
       <p class="folder-hint" id="downloadHint"></p>
     </div>

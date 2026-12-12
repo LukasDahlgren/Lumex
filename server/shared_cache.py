@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from typing import Literal
 
-LIMIT = 3_000_000_000
+LIMIT = 5_000_000_000
 DAYS = {"index": 90, "subtitle": 90, "start": 30, "resume": 7, "tmdb": 7}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shared_cache (
@@ -85,6 +85,13 @@ def routes(connection):
             return {}
         return {"bytes": row["bytes"], "url": client.generate_presigned_url(
             "get_object", Params={"Bucket": BUCKET, "Key": key(row["object_id"])}, ExpiresIn=120)}
+
+    @router.post("/usage")
+    def usage():
+        # Lets background seeding stop well before uploads would start evicting each other.
+        with connection() as conn:
+            total = conn.execute("SELECT COALESCE(sum(bytes), 0) AS n FROM shared_cache").fetchone()["n"]
+        return {"bytes": int(total), "limit": LIMIT}
 
     @router.post("/reserve")
     def reserve(item: Reservation):

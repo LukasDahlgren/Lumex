@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lumex · Phone remote demo</title>
+<style>
+  /* Standalone sketch using the desktop palette, with larger touch targets. */
+  .remote, dialog {
+    --surface: #0e0e0e;
+    --surface-2: #141414;
+    --hover: #202020;
+    --line: rgb(255 255 255 / 9%);
+    --text: #f3f3f3;
+    --secondary-text: #a8a8a8;
+    --action: #ededed;
+    --ease: cubic-bezier(.32,.72,0,1);
+    color-scheme: dark;
+    color: var(--text);
+    background: var(--surface);
+    font: 14px/1.35 -apple-system, BlinkMacSystemFont, Inter, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+  }
+  * { box-sizing: border-box }
+  body { margin: 0 }
+  .remote {
+    max-width: 425px;
+    margin: auto;
+    border-radius: 22px;
+    padding: calc(12px + env(safe-area-inset-top)) clamp(16px,5vw,24px) calc(22px + env(safe-area-inset-bottom));
+  }
+  @media (max-width: 460px) {
+    html.standalone { background: #0e0e0e }
+    .standalone .remote { border-radius: 0 }
+  }
+  @media (min-width: 461px) {
+    html.standalone { background: black }
+    .standalone .remote { margin-block: 20px }
+  }
+  [hidden] { display: none !important }
+  button, input {
+    color: inherit; background: none; border: 0; padding: 0; margin: 0;
+    font: inherit; cursor: default; outline: none; touch-action: manipulation;
+  }
+  button, .row { display: flex; align-items: center; justify-content: center; gap: 8px }
+  button {
+    min-width: 44px; min-height: 44px; border-radius: 12px;
+    transition: background .16s var(--ease), transform .16s var(--ease);
+  }
+  button:hover, body.keyboard-nav button:focus-visible { background: var(--hover) }
+  button:active { transform: scale(.96) }
+  svg { display: block; flex-shrink: 0 }
+  .icon { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+  header, .times, .volume, .heading { display: flex; align-items: center; justify-content: space-between }
+  header { margin: 0 -7px 13px 0 }
+  .brand { font-size: 19px; font-weight: 650; letter-spacing: -.7px; gap: 6px }
+  .demo { font-size: 10px; font-weight: 550; letter-spacing: .03em; color: var(--secondary-text); border: 1px solid #444; border-radius: 6px; padding: 2px 5px }
+  #tv { font-size: 13px; font-weight: 550; padding: 0 7px; gap: 6px }
+  #tv .icon { width: 18px }
+  #tv .down { width: 14px; color: var(--secondary-text) }
+  .art { width: 100%; border-radius: 14px; background: #221e2a }
+  h1 { font-size: clamp(24px,6.8vw,29px); line-height: 1.15; letter-spacing: -.04em; font-weight: 650; margin: 20px 0 6px }
+  .meta { color: var(--secondary-text); display: flex; gap: 9px; font-size: 13px; align-items: center; margin: 0 }
+  .meta span { width: 3px; height: 3px; background: #777; border-radius: 50% }
+  .timeline { margin-top: 9px; position: relative; font-variant-numeric: tabular-nums }
+  input[type=range] {
+    appearance: none; display: block; width: 100%; height: 44px; min-width: 0;
+    background: linear-gradient(to right, var(--action) var(--fill), #424242 var(--fill)) center / 100% 5px no-repeat;
+    border-radius: 2px; touch-action: pan-y;
+  }
+  input[type=range]::-webkit-slider-thumb { appearance: none; width: 15px; height: 15px; background: white; border-radius: 50% }
+  input[type=range]::-moz-range-thumb { width: 15px; height: 15px; border: 0; background: white; border-radius: 50% }
+  input[type=range]:hover, input[type=range]:active, body.keyboard-nav input[type=range]:focus-visible { background-size: 100% 8px }
+  .times { margin-top: -9px; height: 32px; color: var(--secondary-text); font-size: 13px }
+  #jump { gap: 5px; font-size: 12px; color: var(--text); padding: 0 10px }
+  #jump .icon { width: 15px; height: 15px }
+  #preview {
+    position: absolute; transform: translateX(-50%); top: -23px; white-space: nowrap;
+    color: #111; background: var(--action); border-radius: 8px; padding: 5px 10px; font-weight: 600;
+  }
+  #limited { margin: 18px 0 0; padding: 12px; color: var(--secondary-text); text-align: center; font-size: 13px; border-block: 1px solid var(--line) }
+  .transport { margin: 21px 0; gap: clamp(20px,8vw,42px) }
+  .skip { width: 60px; height: 60px; border-radius: 50%; position: relative }
+  .skip .icon { width: 36px; height: 36px; stroke-width: 1.45 }
+  .skip span { position: absolute; top: 24px; font-size: 12px; font-weight: 650; letter-spacing: -.4px }
+  #toggle { width: 76px; height: 76px; background: var(--action); color: #111; border-radius: 50% }
+  #toggle:hover, body.keyboard-nav #toggle:focus-visible { background: #ccc }
+  #toggle .icon { width: 32px; height: 32px; fill: currentColor; stroke: none }
+  .volume { margin: 0 -8px 13px; gap: 9px }
+  .volume input[type=range] { background-size: 100% 4px }
+  #level { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums }
+  .tracks { display: flex; gap: 10px }
+  .tracks button { flex: 1; background: var(--surface-2); border: 1px solid var(--line); padding: 14px 6px; gap: 10px; text-align: left; min-width: 0 }
+  .tracks button:hover, body.keyboard-nav .tracks button:focus-visible { background: var(--hover) }
+  .tracks span { font-size: 13px; font-weight: 550 }
+  .tracks small { display: block; font-size: 12px; color: var(--secondary-text); font-weight: 400; margin-top: 3px }
+  dialog { width: min(360px,92%); margin: auto; border: 1px solid var(--line); border-radius: 18px; padding: 16px; background: var(--surface-2) }
+  dialog::backdrop { background: rgb(0 0 0 / 68%) }
+  .heading { margin: -6px -6px 6px 5px }
+  h2 { font-size: 18px; margin: 0; letter-spacing: -.4px }
+  .choice { width: 100%; justify-content: space-between; padding: 13px 10px; text-align: left; font-weight: 550 }
+  .choice small { display: block; font-weight: 400; color: var(--secondary-text); margin-top: 4px }
+  .choice[aria-pressed=true] { background: #282828 }
+  .choice[aria-pressed=false] svg { visibility: hidden }
+  form p { color: var(--secondary-text); margin: 6px 0 16px; text-align: center; font-size: 13px }
+  label { color: var(--secondary-text); font-size: 12px; text-align: center }
+  label input { display: block; width: 65px; font-size: 24px; padding: 9px 0; background: #080808; border-radius: 9px; text-align: center; margin: 0 0 5px; color: var(--text); font-variant-numeric: tabular-nums }
+  label input:hover, body.keyboard-nav label input:focus-visible { background: #303030 }
+  form button { width: 100%; background: var(--action); color: #111; font-weight: 600 }
+  form button:hover, body.keyboard-nav form button:focus-visible { background: #ccc }
+  @media (max-width: 350px) {
+    .brand { gap: 4px; font-size: 16px }
+    .brand svg { width: 18px }
+    #tv { font-size: 12px; gap: 4px }
+  }
+  @media (max-height: 690px) {
+    .transport { margin: 10px 0 }
+    h1 { margin-top: 14px }
+    .volume { margin-bottom: 6px }
+  }
+  @media (max-height: 600px) and (orientation: portrait) {
+    .art { max-height: 116px }
+    header { margin-bottom: 6px }
+    .tracks button { padding-block: 10px }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+</style>
+</head>
+<body>
+<main class="remote">
+  <header>
+    <div class="brand row">
+      <svg width="23" height="26" viewBox="0 0 26 30" aria-hidden="true">
+        <path fill="#aaa" d="M0 3Q0-1 4 1L6 2V24L0 28Z"/>
+        <path fill="#eee" d="M0 3Q0-1 4 1L23 12L17 15L0 6Z"/>
+        <path fill="#d2d2d2" d="M0 24L23 12Q28 15 23 18L4 29Q0 31 0 27Z"/>
+      </svg>
+      Lumex <span class="demo">Demo</span>
+    </div>
+    <button id="tv" aria-haspopup="dialog">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2.5"/><path d="M8 21h8"/></svg>
+      <span id="device">Living Room TV</span>
+      <svg class="icon down" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+  </header>
+
+  <!-- Fictional film artwork. No poster service or media access required. -->
+  <svg class="art" viewBox="0 0 800 405" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <defs>
+      <linearGradient id="sky" x2="0" y2="1">
+        <stop stop-color="#161b30"/><stop offset=".34" stop-color="#624254"/><stop offset=".62" stop-color="#e17552"/><stop offset=".82" stop-color="#ffbf70"/><stop offset="1" stop-color="#fa914f"/>
+      </linearGradient>
+      <linearGradient id="sun" x2="0" y2="1">
+        <stop stop-color="#fffad5"/><stop offset=".48" stop-color="#ffcb82"/><stop offset="1" stop-color="#ff8657" stop-opacity=".1"/>
+      </linearGradient>
+      <radialGradient id="haze"><stop stop-color="#ffbf80"/><stop offset="1" stop-color="#ff7632" stop-opacity="0"/></radialGradient>
+      <filter id="grain"><feTurbulence baseFrequency=".67" numOctaves="3" stitchTiles="stitch"/></filter>
+    </defs>
+    <path fill="url(#sky)" d="M0 0H800V405H0Z"/>
+    <circle cx="488" cy="228" r="290" fill="url(#haze)"/>
+    <circle cx="488" cy="205" r="149" fill="url(#sun)"/>
+    <g fill="#ffead0">
+      <circle cx="274" cy="59" r="1.5"/><circle cx="332" cy="123" r="1"/><circle cx="173" cy="30" r=".9"/><circle cx="594" cy="41" r="1.4"/><circle cx="668" cy="106" r="1"/><circle cx="409" cy="37" r=".8"/><circle cx="234" cy="79" r=".9"/><circle cx="683" cy="21" r="1"/><circle cx="305" cy="32" r=".8"/>
+      <path d="M343 60 214 121l127-62Z"/>
+    </g>
+    <path fill="#9e4850" opacity=".32" d="m188 177 126-9 13 3 55 2-75 3Zm292 34 162-10 45 4-49 2Zm-49 22 161-3 72-11 60 8Z"/>
+    <path fill="#ba5746" d="M0 271 154 202 262 246 304 238 358 261 422 268 480 252 501 254 562 228 595 235 675 177 800 201V405H0Z"/>
+    <path fill="#8b4145" d="M0 233 156 168 189 195 221 204 222 216 242 225 253 226 267 249 321 262 373 280 492 306H0ZM415 301 534 266 553 252 572 250 610 227 647 215 678 157 724 123 800 109V340Z"/>
+    <path fill="#ff9d59" d="M123 268Q308 274 442 287T800 272V405H0Z"/>
+    <path fill="#673345" d="m0 195 83-70 74 28 24 59 12 4 20 34 68 13 49 17 130 23H0Zm800-56-76 9-29 30-45 65-42 12-32 19-112 17 336 1Z"/>
+    <path fill="#e4774a" d="M0 309Q294 296 410 299T800 284V405H0Z"/>
+    <path fill="#fcb676" d="M0 321 529 300 346 320 499 315 306 337 421 331 0 396Z"/>
+    <path fill="#402437" d="M0 0H64L82 39 112 56 114 86 135 136 153 145 179 231 204 255 243 267 282 297 403 315 0 304Zm800 16-58 41-15 58-38 29-8 39-35 42-8 29-47 20-89 14 298-7Z"/>
+    <path fill="#201929" d="M0 5 61 66 73 125 86 132 118 201 131 212 144 248 163 275 246 307 0 297Zm800 71-25 34-15 48-38 19-12 30-12 6-25 51-65 19 192 14Z"/>
+    <path fill="#582c38" d="M800 285 355 342 272 405H800Z"/>
+    <path fill="#251926" d="M800 291 639 306 571 323 527 326 508 332 461 334 437 330 385 334 366 341 323 352 0 405H800Z"/>
+    <path fill="#100f1a" d="m0 286 94 12 28 23 40 4 72 27 68 2 65-12 36-9 34-1 67 18 58-5 38 6 57-10 79-32 64-5v101H0Z"/>
+    <g fill="#16121a">
+      <circle cx="421" cy="265" r="6"/>
+      <path d="M416 270 409 274 405 288 392 304 370 308 394 310 410 301 415 297 411 332H416L421 309 426 333H432L428 302 432 307 433 292 430 276 425 271Z"/>
+      <path d="m491 228 18-5 6-5 4 2-3 4 8 1-13 2-7 4 1-4Zm41-17 10-3 4-4-1 5 6 1-10 1-5 3 2-4Z"/>
+    </g>
+    <path filter="url(#grain)" opacity=".14" d="M0 0H800V405H0Z"/>
+  </svg>
+  <h1>The Last Horizon</h1>
+  <p class="meta">2026 <span></span> Sci-Fi <span></span> 2h 18m</p>
+  <section class="timeline" aria-label="Playback position">
+    <output id="preview" hidden></output>
+    <input id="seek" type="range" min="0" max="8280" value="3164" aria-label="Seek">
+    <div class="times">
+      <span id="position">0:52:44</span>
+      <button id="jump" aria-haspopup="dialog">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        Jump to
+      </button>
+      <span>2:18:00</span>
+    </div>
+  </section>
+  <p id="limited" hidden>This TV doesn’t support seeking.</p>
+  <div class="row transport">
+    <button class="skip" id="back" aria-label="Back 10 seconds">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 1.5 4.5 5 8 8.5M5 5h8a8.6 8.6 0 1 1-9 7"/></svg>
+      <span>10</span>
+    </button>
+    <button id="toggle" aria-label="Pause">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path id="playIcon" d="M5 4Q5 3 6 3H9Q10 3 10 4V20Q10 21 9 21H6Q5 21 5 20ZM14 4Q14 3 15 3H18Q19 3 19 4V20Q19 21 18 21H15Q14 21 14 20Z"/></svg>
+    </button>
+    <button class="skip" id="forward" aria-label="Forward 30 seconds">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 1.5 3.5 3.5-3.5 3.5M19 5h-8a8.6 8.6 0 1 0 9 7"/></svg>
+      <span>30</span>
+    </button>
+  </div>
+  <div class="volume">
+    <button id="mute" aria-label="Mute">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3Z"/><path id="sound" d="M16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12"/></svg>
+    </button>
+    <input type="range" max="100" value="42" id="volume" aria-label="TV volume">
+    <output id="level" for="volume">42</output>
+  </div>
+  <div class="tracks">
+    <button id="audio" aria-haspopup="dialog">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4m4-8v12m4-15v18m4-13v8m4-11v14m4-9v4"/></svg>
+      <span>Audio<small>English 5.1</small></span>
+    </button>
+    <button id="subs" aria-haspopup="dialog">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 12h2m3 0h7M6 16h6m3 0h3"/></svg>
+      <span>Subtitles<small>Off</small></span>
+    </button>
+  </div>
+</main>
+<dialog aria-labelledby="title">
+  <div class="heading">
+    <h2 id="title"></h2>
+    <button id="close" aria-label="Close"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+  </div>
+  <div id="options"></div>
+  <form hidden>
+    <div class="row">
+      <label><input inputmode="numeric" pattern="[0-9]{1,2}" maxlength="2" required>Hours</label>
+      <label><input inputmode="numeric" pattern="[0-9]{1,2}" maxlength="2" required>Minutes</label>
+      <label><input inputmode="numeric" pattern="[0-9]{1,2}" maxlength="2" required>Seconds</label>
+    </div>
+    <p id="hint" role="status"></p>
+    <button type="submit">Jump to time</button>
+  </form>
+</dialog>
+<script>
+  // One simulated playback session. Nothing leaves this page.
+  if (location.protocol === 'file:') document.documentElement.classList.add('standalone');
+  const $ = selector => document.querySelector(selector);
+  document.addEventListener('keydown', () => document.body.classList.add('keyboard-nav'));
+  document.addEventListener('pointerdown', () => document.body.classList.remove('keyboard-nav'));
+
+  const seek = $('#seek');
+  const duration = Number(seek.max);
+  const pauseIcon = $('#playIcon').getAttribute('d');
+  const pad = n => String(n).padStart(2, '0');
+  const clock = t => [Math.floor(t / 3600), pad(Math.floor(t / 60) % 60), pad(Math.floor(t) % 60)].join(':');
+  let position = Number(seek.value);
+  let playing = true;
+  let updated = performance.now();
+  let dragging = false;
+
+  function fill(input) {
+    input.style.setProperty('--fill', (100 * input.value / input.max) + '%');
+  }
+
+  function displayTime(seconds) {
+    seek.value = Math.floor(seconds);
+    $('#position').textContent = clock(seconds);
+    seek.setAttribute('aria-valuetext', clock(seconds));
+    fill(seek);
+  }
+
+  function setPosition(seconds) {
+    position = Math.max(0, Math.min(duration, seconds));
+    updated = performance.now();
+    if (position === duration) playing = false;
+    $('#toggle').ariaLabel = playing ? 'Pause' : position === duration ? 'Replay' : 'Play';
+    $('#playIcon').setAttribute('d', playing ? pauseIcon : 'M6 4Q6 2 8 3L21 11Q23 12 21 13L8 21Q6 22 6 20Z');
+    displayTime(position);
+  }
+
+  function tick() {
+    if (!playing || dragging) return;
+    const now = performance.now();
+    position += (now - updated) / 1000;
+    updated = now;
+    if (position >= duration) setPosition(duration);
+    else if (Number(seek.value) !== Math.floor(position)) displayTime(position);
+  }
+  setPosition(position);
+  setInterval(tick, 250);
+  $('#toggle').onclick = () => {
+    tick();
+    playing = !playing;
+    setPosition(position === duration ? 0 : position);
+  };
+  $('#back').onclick = () => setPosition(position - 10);
+  $('#forward').onclick = () => setPosition(position + 30);
+
+  // Only commit a new position on release. The timestamp follows the thumb.
+  seek.oninput = () => {
+    dragging = true;
+    const target = Number(seek.value);
+    displayTime(target);
+    const preview = $('#preview');
+    preview.hidden = false;
+    preview.textContent = clock(target);
+    preview.style.left = 'clamp(42px,' + (100 * target / duration) + '%,100% - 42px)';
+  };
+  function finishSeek(target) {
+    dragging = false;
+    $('#preview').hidden = true;
+    setPosition(target);
+  }
+  seek.onchange = () => finishSeek(Number(seek.value));
+  seek.onpointercancel = () => finishSeek(position);
+  seek.onpointerup = seek.onblur = () => {
+    if (dragging) finishSeek(Number(seek.value));
+  };
+
+  const volume = $('#volume');
+  const waves = $('#sound').getAttribute('d');
+  let lastLevel = Number(volume.value);
+  function setVolume(level) {
+    volume.value = level;
+    if (level) lastLevel = level;
+    $('#level').value = level;
+    $('#sound').setAttribute('d', level ? waves : 'M16 9l6 6m0-6-6 6');
+    $('#mute').ariaLabel = level ? 'Mute' : 'Unmute';
+    fill(volume);
+  }
+  volume.oninput = () => setVolume(Number(volume.value));
+  $('#mute').onclick = () => setVolume(Number(volume.value) ? 0 : lastLevel);
+  setVolume(lastLevel);
+
+  const dialog = $('dialog');
+  const form = $('form');
+  const options = $('#options');
+  $('#close').onclick = () => dialog.close();
+  dialog.onclick = event => {
+    if (event.target !== dialog) return;
+    const {left, top, right, bottom} = dialog.getBoundingClientRect();
+    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) dialog.close();
+  };
+
+  function menu(button, title, label, items, select) {
+    $(button).onclick = () => {
+      $('#title').textContent = title;
+      form.hidden = true;
+      options.replaceChildren();
+      for (const [name, detail] of items) {
+        const choice = document.createElement('button');
+        choice.className = 'choice';
+        choice.setAttribute('aria-pressed', String($(label).textContent === name));
+        choice.innerHTML = '<span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg>';
+        const text = choice.firstElementChild;
+        text.textContent = name;
+        if (detail) text.appendChild(document.createElement('small')).textContent = detail;
+        choice.onclick = () => {
+          $(label).textContent = name;
+          select?.(name);
+          dialog.close();
+        };
+        options.appendChild(choice);
+      }
+      dialog.showModal();
+    };
+  }
+  menu('#audio', 'Audio', '#audio small', [['English 5.1'], ['English stereo'], ['Swedish']]);
+  menu('#subs', 'Subtitles', '#subs small', [['Off'], ['English'], ['English SDH'], ['Swedish']]);
+  menu('#tv', 'Demo TV', '#device', [
+    ['Living Room TV', 'All controls available'],
+    ['Bedroom TV', 'Play, pause and volume only']
+  ], name => {
+    const limited = name === 'Bedroom TV';
+    for (const selector of ['.timeline', '#back', '#forward', '.tracks']) $(selector).hidden = limited;
+    $('#limited').hidden = !limited;
+  });
+
+  const fields = [...form.querySelectorAll('input')];
+  for (const field of fields) field.onfocus = () => field.select();
+  $('#jump').onclick = () => {
+    $('#title').textContent = 'Jump to time';
+    options.replaceChildren();
+    form.hidden = false;
+    $('#hint').textContent = 'Duration ' + clock(duration);
+    clock(position).split(':').forEach((value, i) => fields[i].value = value.padStart(2, '0'));
+    dialog.showModal();
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    const [hours, minutes, seconds] = fields.map(field => Number(field.value));
+    const target = hours * 3600 + minutes * 60 + seconds;
+    if (minutes > 59 || seconds > 59 || target > duration) {
+      $('#hint').textContent = 'Enter a valid time up to ' + clock(duration) + '.';
+      return;
+    }
+    setPosition(target);
+    dialog.close();
+  };
+</script>
+</body>
+</html>
