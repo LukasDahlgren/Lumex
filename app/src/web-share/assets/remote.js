@@ -38,6 +38,11 @@ const dialog = $("remoteDialog");
 const jumpForm = $("jumpForm");
 const dialogOptions = $("dialogOptions");
 
+// Rapid skip taps stack on the last requested target (the confirmed position lags by a state echo)
+// and go out as one seek, so three taps on +10 jump 30 s with one fetch on the screen.
+const SKIP_SEND_DELAY_MS = 300;
+const SKIP_STACK_MS = 1500;
+
 const state = {
   session: null,
   moviesById: new Map(),
@@ -53,6 +58,7 @@ const state = {
   infoById: new Map(), // movieId -> WebShareMovieInfo | null (null = unavailable)
   infoPending: new Set(),
   trackDialog: null, // "audio" | "subtitle" while the track dialog is open
+  skip: null, // { screenId, movieId, target, timer, sentAt } for stacked back/forward taps
 };
 
 function requestMovieInfo(movieId) {
@@ -586,6 +592,10 @@ function bindEvents() {
 
   // Timeline drag preview + ONE seek on release (never optimistically mutating confirmed state)
   seekInput.addEventListener("input", () => {
+    if (state.skip && state.skip.timer !== null) {
+      window.clearTimeout(state.skip.timer);
+    }
+    state.skip = null;
     state.draggingSeek = true;
     const target = Number(seekInput.value) || 0;
     const max = Number(seekInput.max) || 0;
@@ -639,24 +649,39 @@ function bindEvents() {
     }
   });
 
-  $("back").addEventListener("click", () => {
+  function queueSkip(deltaSec) {
     const screen = getSelectedScreen();
     const confirmed = getConfirmedState();
-    if (!screen || !screen.online || !confirmed) return;
-    const target = Math.max(0, (Number(confirmed.positionSec) || 0) - 10);
-    dispatchCommand({ type: "seek", screenId: screen.deviceId, positionSec: target });
-  });
-
-  $("forward").addEventListener("click", () => {
-    const screen = getSelectedScreen();
-    const confirmed = getConfirmedState();
-    if (!screen || !screen.online || !confirmed) return;
-    const movie = confirmed.movieId ? state.moviesById.get(confirmed.movieId) : null;
+    if (!screen || !screen.online || !confirmed || !confirmed.movieId) return;
+    const movie = state.moviesById.get(confirmed.movieId);
     const duration = getEffectiveDuration(confirmed, movie);
-    const raw = (Number(confirmed.positionSec) || 0) + 30;
-    const target = duration > 0 ? Math.min(duration, raw) : raw;
-    dispatchCommand({ type: "seek", screenId: screen.deviceId, positionSec: target });
-  });
+    const prev = state.skip;
+    const stacking = prev && prev.screenId === screen.deviceId && prev.movieId === confirmed.movieId &&
+      (prev.timer !== null || performance.now() - prev.sentAt < SKIP_STACK_MS);
+    const base = stacking ? prev.target : (Number(confirmed.positionSec) || 0);
+    let target = Math.max(0, base + deltaSec);
+    if (duration > 0) target = Math.min(duration, target);
+    if (prev && prev.timer !== null) window.clearTimeout(prev.timer);
+
+    const max = Number(seekInput.max) || 0;
+    previewEl.hidden = false;
+    previewEl.textContent = formatClock(target, true);
+    previewEl.style.left = `clamp(42px, ${max > 0 ? (100 * target) / max : 0}%, calc(100% - 42px))`;
+
+    const skip = { screenId: screen.deviceId, movieId: confirmed.movieId, target, timer: null, sentAt: 0 };
+    skip.timer = window.setTimeout(() => {
+      skip.timer = null;
+      skip.sentAt = performance.now();
+      if (!state.draggingSeek) previewEl.hidden = true;
+      if (state.selectedScreenId === skip.screenId) {
+        dispatchCommand({ type: "seek", screenId: skip.screenId, positionSec: skip.target });
+      }
+    }, SKIP_SEND_DELAY_MS);
+    state.skip = skip;
+  }
+
+  $("back").addEventListener("click", () => queueSkip(-10));
+  $("forward").addEventListener("click", () => queueSkip(10));
 
   // Volume & Mute (restores previous level on unmute; waits for confirmed state)
   volumeInput.addEventListener("input", () => {

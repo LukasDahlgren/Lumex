@@ -42,6 +42,21 @@ const QUALITY_OPTIONS = [
   { value: "720p", label: "720p", note: "8 Mbps" },
 ];
 const HUD_HIDE_DELAY_MS = 3200;
+// Relative seeks (arrow keys, skip buttons) stack on a pending target and commit once, so holding
+// an arrow or tapping +30 three times costs one range request / one HLS restart, not one per step.
+// Keys commit on release; the timer is only a fallback for a lost keyup (it must outlast the OS
+// key-repeat delay). Button taps commit after a short pause.
+const NUDGE_KEY_IDLE_MS = 1000;
+const NUDGE_CLICK_IDLE_MS = 250;
+const NUDGE_KEYS = new Set(["ArrowLeft", "ArrowRight", "j", "J", "l", "L"]);
+// Only seek and volume keys auto-repeat (as in the native players); holding Space must not flicker.
+const REPEATABLE_KEYS = new Set([...NUDGE_KEYS, "ArrowUp", "ArrowDown"]);
+// Skip amounts match the native players: HUD buttons and j/l ±10 s, arrow keys ±5 s.
+const SKIP_BUTTON_SEC = 10;
+const SKIP_ARROW_SEC = 5;
+// As in the native players: a seek into unbuffered media shows the ring at once; one inside the
+// buffer only if it takes longer than this.
+const SEEK_RING_DELAY_MS = 200;
 
 const video = $("videoEl");
 const stage = $("playerStage");
@@ -61,6 +76,11 @@ const state = {
   pendingStartSec: null,
   lastNonZeroVolume: 1,
   draggingSeek: false,
+  nudgeTargetSec: null, // pending relative-seek target (not yet sent to the <video>)
+  nudgeTimer: null,
+  seekLoad: null, // { since, uncached } while a seek is in flight, for the loading ring
+  seekLoadTimer: null,
+  hoveringSeek: false,
   hudTimer: null,
   heartbeatTimer: null,
   statePostInFlight: false,
@@ -265,7 +285,11 @@ function updateVolumeUi() {
 
 function updateTimelineUi(overrideSec = null) {
   const duration = getFiniteDuration() || 0;
-  const current = overrideSec !== null ? overrideSec : (Number.isFinite(video.currentTime) ? video.currentTime : 0);
+  const current = overrideSec !== null
+    ? overrideSec
+    : state.nudgeTargetSec !== null
+      ? state.nudgeTargetSec
+      : (Number.isFinite(video.currentTime) ? video.currentTime : 0);
   const forceHours = duration >= 3600;
 
   seekRange.max = String(Math.max(0, Math.floor(duration)));
@@ -312,7 +336,8 @@ function updatePlaybackUi() {
     isPlaying ? "Pause" : state.status === "ended" ? "Replay" : "Play"
   );
 
-  const showBuffering = (state.status === "loading" || state.status === "buffering") && !state.needsGesture && !state.error;
+  const showBuffering = (state.status === "loading" || state.status === "buffering" || seekLoading()) &&
+    !state.needsGesture && !state.error;
   $("bufferingOverlay").hidden = !showBuffering;
   $("bufferingLabel").textContent = state.status === "loading" ? "Loading…" : "Buffering…";
 
@@ -326,7 +351,7 @@ function updatePlaybackUi() {
   updateVolumeUi();
   updateFullscreenButton();
 
-  if (state.status !== "playing" || state.needsGesture || state.draggingSeek || state.error || state.openMenu) {
+  if (state.status !== "playing" || state.needsGesture || state.draggingSeek || state.nudgeTargetSec !== null || state.error || state.openMenu) {
     keepHudVisible();
   }
 }
@@ -340,12 +365,17 @@ function keepHudVisible() {
   }
 }
 
+function hudCanHide() {
+  return state.status === "playing" && !state.needsGesture && !state.draggingSeek && state.nudgeTargetSec === null &&
+    !state.error && !state.openMenu;
+}
+
 function bumpHud() {
   keepHudVisible();
-  if (state.status === "playing" && !state.needsGesture && !state.draggingSeek && !state.error && !state.openMenu) {
+  if (hudCanHide()) {
     state.hudTimer = window.setTimeout(() => {
       state.hudTimer = null;
-      if (state.status === "playing" && !state.needsGesture && !state.draggingSeek && !state.error && !state.openMenu) {
+      if (hudCanHide()) {
         stage.classList.remove("hud-visible");
         stage.classList.add("cursor-hidden");
       }
@@ -567,6 +597,8 @@ async function startMovie(movieId, startSec = 0) {
   state.subtitleTrackId = null;
   state.lastPositionSec = 0;
   state.pendingStartSec = Number.isFinite(startSec) && startSec > 0 ? startSec : null;
+  cancelNudge();
+  endSeekLoad();
   closeMenus();
   removeSubtitleTrackElement();
   renderCue(null);
@@ -653,6 +685,8 @@ async function stopPlayback() {
   state.info = null;
   state.audioTrackId = null;
   state.subtitleTrackId = null;
+  cancelNudge();
+  endSeekLoad();
   closeMenus();
   setInfoPanelOpen(false);
   renderCue(null);
@@ -669,8 +703,48 @@ async function stopPlayback() {
   setStatus("ready");
 }
 
-function seekTo(positionSec) {
+function isBuffered(targetSec) {
+  const ranges = video.buffered;
+  for (let i = 0; i < ranges.length; i += 1) {
+    if (targetSec >= ranges.start(i) && targetSec <= ranges.end(i) - 0.5) return true;
+  }
+  return false;
+}
+
+function seekLoading() {
+  if (!state.seekLoad) return false;
+  return state.seekLoad.uncached || performance.now() - state.seekLoad.since >= SEEK_RING_DELAY_MS;
+}
+
+/** Called as a seek is issued so the ring can show even while paused (no "waiting" fires then). */
+function anticipateSeek(targetSec) {
+  if (state.seekLoadTimer !== null) window.clearTimeout(state.seekLoadTimer);
+  state.seekLoad = { since: performance.now(), uncached: !isBuffered(targetSec) };
+  state.seekLoadTimer = state.seekLoad.uncached ? null : window.setTimeout(() => {
+    state.seekLoadTimer = null;
+    updatePlaybackUi();
+  }, SEEK_RING_DELAY_MS);
+  updatePlaybackUi();
+}
+
+function endSeekLoad() {
+  if (state.seekLoadTimer !== null) {
+    window.clearTimeout(state.seekLoadTimer);
+    state.seekLoadTimer = null;
+  }
+  if (!state.seekLoad) return;
+  state.seekLoad = null;
+  updatePlaybackUi();
+}
+
+/**
+ * Absolute seek. `fast` (scrubber release) lands on a nearby keyframe where the browser supports
+ * fastSeek(), like the native timeline; skips and remote seeks stay exact.
+ */
+function seekTo(positionSec, { fast = false } = {}) {
   if (!state.movieId) return;
+  // An absolute seek (scrubber, remote) replaces any relative seek still being collected.
+  cancelNudge();
   const duration = getFiniteDuration();
   let target = Number.isFinite(positionSec) ? Math.max(0, positionSec) : 0;
   if (duration !== null) {
@@ -681,9 +755,67 @@ function seekTo(positionSec) {
     updateTimelineUi(target);
     return;
   }
-  video.currentTime = target;
+  anticipateSeek(target);
+  if (fast && typeof video.fastSeek === "function") {
+    video.fastSeek(target);
+  } else {
+    video.currentTime = target;
+  }
   updateTimelineUi(target);
   flushStateReport();
+}
+
+/** Time bubble above the scrubber at targetSec (positioned over the range, not the whole row). */
+function showSeekPreview(targetSec) {
+  const duration = Number(seekRange.max) || 0;
+  const frac = duration > 0 ? Math.max(0, Math.min(1, targetSec / duration)) : 0;
+  const wrapRect = seekRange.parentElement.getBoundingClientRect();
+  const rangeRect = seekRange.getBoundingClientRect();
+  const x = rangeRect.left - wrapRect.left + frac * rangeRect.width;
+  seekPreview.hidden = false;
+  seekPreview.textContent = formatClock(targetSec, duration >= 3600);
+  seekPreview.style.left = `clamp(38px, ${x}px, calc(100% - 38px))`;
+}
+
+/** Where the next relative seek starts: the pending target, else where playback is (or will resume). */
+function relativeSeekBase() {
+  return state.nudgeTargetSec !== null ? state.nudgeTargetSec : reportedPosition();
+}
+
+/** Collect a relative seek; the <video> only seeks when commitNudge() runs. */
+function nudgeSeek(deltaSec, idleMs) {
+  if (!state.movieId || state.error) return;
+  const duration = getFiniteDuration();
+  let target = Math.max(0, relativeSeekBase() + deltaSec);
+  if (duration !== null) target = Math.min(duration, target);
+  state.nudgeTargetSec = target;
+  keepHudVisible();
+  showSeekPreview(target);
+  updateTimelineUi(target);
+  if (state.nudgeTimer !== null) window.clearTimeout(state.nudgeTimer);
+  state.nudgeTimer = window.setTimeout(commitNudge, idleMs);
+}
+
+function clearNudge() {
+  if (state.nudgeTimer !== null) {
+    window.clearTimeout(state.nudgeTimer);
+    state.nudgeTimer = null;
+  }
+  const had = state.nudgeTargetSec !== null;
+  state.nudgeTargetSec = null;
+  if (had && !state.draggingSeek && !state.hoveringSeek) seekPreview.hidden = true;
+  return had;
+}
+
+function cancelNudge() {
+  if (clearNudge()) updateTimelineUi();
+}
+
+function commitNudge() {
+  const target = state.nudgeTargetSec;
+  if (!clearNudge()) return;
+  seekTo(target);
+  bumpHud();
 }
 
 function applyVolume(level, muted) {
@@ -851,6 +983,7 @@ function bindVideoEvents() {
 
   video.addEventListener("seeked", () => {
     if (!state.movieId) return;
+    endSeekLoad();
     updateTimelineUi();
     flushStateReport();
   });
@@ -876,6 +1009,9 @@ function bindVideoEvents() {
     flushStateReport();
   });
 
+  // A source swap or failure ends any seek in flight (seeked will not come).
+  video.addEventListener("emptied", endSeekLoad);
+  video.addEventListener("error", endSeekLoad);
   video.addEventListener("error", () => {
     // hls.js reports its own fatal errors; element errors during a source swap are noise.
     if (!state.movieId || state.hls || performance.now() < state.ignoreErrorsUntil) return;
@@ -907,22 +1043,12 @@ function bindControls() {
   // Top & bottom controls
   $("stopBtn").addEventListener("click", stopPlayback);
   $("playPauseBtn").addEventListener("click", togglePlayPause);
-  $("backBtn").addEventListener("click", () => {
-    seekTo((Number.isFinite(video.currentTime) ? video.currentTime : 0) - 10);
-    bumpHud();
-  });
-  $("forwardBtn").addEventListener("click", () => {
-    seekTo((Number.isFinite(video.currentTime) ? video.currentTime : 0) + 30);
-    bumpHud();
-  });
+  $("backBtn").addEventListener("click", () => nudgeSeek(-SKIP_BUTTON_SEC, NUDGE_CLICK_IDLE_MS));
+  $("forwardBtn").addEventListener("click", () => nudgeSeek(SKIP_BUTTON_SEC, NUDGE_CLICK_IDLE_MS));
 
   // Timeline drag preview + single seek on release
   function showPreviewAt(targetSec) {
-    const duration = Number(seekRange.max) || 0;
-    const pct = duration > 0 ? (100 * targetSec) / duration : 0;
-    seekPreview.hidden = false;
-    seekPreview.textContent = formatClock(targetSec, duration >= 3600);
-    seekPreview.style.left = `clamp(38px, ${pct}%, calc(100% - 38px))`;
+    showSeekPreview(targetSec);
     updateTimelineUi(targetSec);
     setRangeFill(seekRange);
   }
@@ -930,9 +1056,9 @@ function bindControls() {
   function finishSeek(commit) {
     if (!state.draggingSeek) return;
     state.draggingSeek = false;
-    seekPreview.hidden = true;
+    seekPreview.hidden = !state.hoveringSeek;
     if (commit) {
-      seekTo(Number(seekRange.value));
+      seekTo(Number(seekRange.value), { fast: true });
     } else {
       updateTimelineUi();
     }
@@ -940,6 +1066,7 @@ function bindControls() {
   }
 
   seekRange.addEventListener("input", () => {
+    clearNudge();
     state.draggingSeek = true;
     keepHudVisible();
     showPreviewAt(Number(seekRange.value));
@@ -948,6 +1075,21 @@ function bindControls() {
   seekRange.addEventListener("pointerup", () => finishSeek(true));
   seekRange.addEventListener("pointercancel", () => finishSeek(false));
   seekRange.addEventListener("blur", () => finishSeek(true));
+
+  // Hover: show the time under the pointer (mouse/pen only; touch gets the drag preview).
+  seekRange.addEventListener("pointermove", (event) => {
+    if (event.pointerType === "touch" || state.draggingSeek || state.nudgeTargetSec !== null) return;
+    const duration = Number(seekRange.max) || 0;
+    if (duration <= 0) return;
+    const rect = seekRange.getBoundingClientRect();
+    const frac = rect.width > 0 ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0;
+    state.hoveringSeek = true;
+    showSeekPreview(frac * duration);
+  });
+  seekRange.addEventListener("pointerleave", () => {
+    state.hoveringSeek = false;
+    if (!state.draggingSeek && state.nudgeTargetSec === null) seekPreview.hidden = true;
+  });
 
   // Volume & mute
   $("muteBtn").addEventListener("click", () => {
@@ -984,13 +1126,8 @@ function bindControls() {
     updateFullscreenButton();
   });
 
-  // Clicking the video surface toggles play/pause (double-click toggles fullscreen)
-  video.addEventListener("click", () => {
-    if (!state.needsGesture && !state.error) {
-      togglePlayPause();
-      bumpHud();
-    }
-  });
+  // As in the native players, a single click on the video does nothing (it just wakes the HUD);
+  // double-click toggles fullscreen.
   video.addEventListener("dblclick", async () => {
     if (isFullscreenActive()) {
       await exitFullscreen();
@@ -1007,11 +1144,16 @@ function bindControls() {
   // Keyboard shortcuts while a movie is loaded
   document.addEventListener("keydown", (event) => {
     if (!state.movieId || state.error) return;
+    // Leave browser/OS shortcuts (Cmd+F, Ctrl+L, …) alone, as the native players do.
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const tag = document.activeElement && document.activeElement.tagName;
-    if (tag === "INPUT" && event.target === seekRange && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+    // A focused scrubber would otherwise step 1 s per arrow and commit a seek on every repeat;
+    // the arrows fall through to the shared relative-seek handling below instead.
+    if (tag === "INPUT" && event.target.closest && event.target.closest(".hud-menu") && event.key.startsWith("Arrow")) {
       return;
     }
-    if (tag === "INPUT" && event.target.closest && event.target.closest(".hud-menu") && event.key.startsWith("Arrow")) {
+    if (event.repeat && !REPEATABLE_KEYS.has(event.key)) {
+      if (event.key === " ") event.preventDefault();
       return;
     }
     switch (event.key) {
@@ -1045,15 +1187,13 @@ function bindControls() {
       case "j":
       case "J":
         event.preventDefault();
-        seekTo((Number.isFinite(video.currentTime) ? video.currentTime : 0) - 10);
-        bumpHud();
+        nudgeSeek(event.key === "ArrowLeft" ? -SKIP_ARROW_SEC : -SKIP_BUTTON_SEC, NUDGE_KEY_IDLE_MS);
         break;
       case "ArrowRight":
       case "l":
       case "L":
         event.preventDefault();
-        seekTo((Number.isFinite(video.currentTime) ? video.currentTime : 0) + 30);
-        bumpHud();
+        nudgeSeek(event.key === "ArrowRight" ? SKIP_ARROW_SEC : SKIP_BUTTON_SEC, NUDGE_KEY_IDLE_MS);
         break;
       case "ArrowUp":
         event.preventDefault();
@@ -1085,6 +1225,16 @@ function bindControls() {
         break;
     }
   });
+
+  document.addEventListener("keyup", (event) => {
+    if (NUDGE_KEYS.has(event.key)) commitNudge();
+    // Space already toggled playback on keydown; don't let it also click a focused HUD button.
+    if (event.key === " " && state.movieId && event.target && event.target.tagName === "BUTTON" &&
+        event.target.closest(".player-hud-top, .hud-center-transport, .player-hud-bottom")) {
+      event.preventDefault();
+    }
+  });
+  window.addEventListener("blur", commitNudge);
 
   bindTrackControls();
 
