@@ -12,10 +12,14 @@ import {
   stopDlnaServer,
   updateDlnaSettings,
 } from "./dlna";
+import { newWebSharePairingCode, revokeWebShareDevice, setWebShareStateListener, stopWebShare } from "./web-share";
+import { getWebShareHostState, initWebShareTrust, startWebShareHost, withActiveMdnsUrl } from "./web-share-host";
+import { WEB_SHARE_IPC, type WebShareState } from "../shared/web-share-protocol";
 import * as fs from "fs";
 import * as path from "path";
 import { pathToFileURL } from "node:url";
-import { app, clipboard, dialog, ipcMain, shell, type BrowserWindow } from "electron";
+import { app, clipboard, dialog, ipcMain, powerSaveBlocker, shell, type BrowserWindow } from "electron";
+import { diagnosticLog } from "./diagnostic-log";
 import type {
   AddLocalMoviesRequest,
   AddLocalMoviesResponse,
@@ -341,6 +345,35 @@ export function isAllowedRendererUrl(
   }
 }
 
+let sharingPowerSaveBlockerId: number | null = null;
+
+/**
+ * Keep the host awake (macOS `PreventUserIdleSystemSleep` / Windows `ES_SYSTEM_REQUIRED`)
+ * while either Web Sharing or TV Sharing (DLNA) is active, letting the display sleep normally.
+ */
+export function syncSharingPowerSaveBlocker(active?: boolean): void {
+  const shouldHold = active ?? (
+    getWebShareHostState().running ||
+    getDlnaState().status === "running" ||
+    getDlnaState().status === "starting"
+  );
+  if (!powerSaveBlocker) return;
+  if (shouldHold) {
+    if (sharingPowerSaveBlockerId !== null && powerSaveBlocker.isStarted(sharingPowerSaveBlockerId)) return;
+    sharingPowerSaveBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+    diagnosticLog("app", "[Sharing] Sleep prevention enabled (prevent-app-suspension)");
+  } else if (sharingPowerSaveBlockerId !== null) {
+    const id = sharingPowerSaveBlockerId;
+    sharingPowerSaveBlockerId = null;
+    if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id);
+    diagnosticLog("app", "[Sharing] Sleep prevention disabled");
+  }
+}
+
+export function stopSharingPowerSaveBlocker(): void {
+  syncSharingPowerSaveBlocker(false);
+}
+
 export function registerIpcHandlers(
   getMainWindow: () => BrowserWindow | null,
   requestQuit: () => void,
@@ -392,6 +425,7 @@ export function registerIpcHandlers(
     else if (action === "fullscreen") win.setFullScreen(!win.isFullScreen());
   });
   const publishDlnaState = (dlnaState: ReturnType<typeof getDlnaState>) => {
+    syncSharingPowerSaveBlocker();
     const win = getMainWindow();
     if (win && !win.isDestroyed()) win.webContents.send("lumex:dlna-state", dlnaState);
   };
@@ -416,6 +450,23 @@ export function registerIpcHandlers(
     }
     if (running === false) stopDlnaServer(publishDlnaState);
   });
+  const publishWebShareState = (state: WebShareState) => {
+    syncSharingPowerSaveBlocker();
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send(WEB_SHARE_IPC.stateEvent, state);
+  };
+  initWebShareTrust();
+  setWebShareStateListener((state) => publishWebShareState(withActiveMdnsUrl(state)));
+  handleTrusted(WEB_SHARE_IPC.getState, () => getWebShareHostState());
+  handleTrusted(WEB_SHARE_IPC.setRunning, async (_event, running: unknown) => {
+    if (running === true) return startWebShareHost(publishWebShareState);
+    if (running === false) return stopWebShare();
+    return getWebShareHostState();
+  });
+  handleTrusted(WEB_SHARE_IPC.newPairingCode, () => withActiveMdnsUrl(newWebSharePairingCode()));
+  handleTrusted(WEB_SHARE_IPC.revokeDevice, (_event, deviceId: unknown) =>
+    typeof deviceId === "string" ? withActiveMdnsUrl(revokeWebShareDevice(deviceId)) : getWebShareHostState(),
+  );
   handleTrusted("lumex:getDlnaSettings", () => getDlnaSettings());
   handleTrusted("lumex:updateDlnaSettings", (_event, patch: Partial<DlnaSettings>) =>
     updateDlnaSettings(patch, publishDlnaState),

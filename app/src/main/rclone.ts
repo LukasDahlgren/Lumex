@@ -478,18 +478,24 @@ export async function seedPlaybackTarget(relPath: string, options: { windowBytes
   ]);
   if (index && start) return "present";
   if (options.signal?.aborted || !(await sharedCacheHasRoom(options.signal))) return "skipped";
+  // The client drops an upload that would queue behind another full window, so start clean.
+  await sharedUploadsSettled();
+  if (options.signal?.aborted) return "skipped";
   const wasCached = rangeCaches.has(clean);
   const ok = await prefetchPlaybackTarget(clean, { startSec: 0, windowBytes: options.windowBytes, signal: options.signal });
-  // One upload at a time: the client skips uploads that would queue another full window.
   if (ok) await sharedUploadsSettled();
   seedUsage = undefined;
   // Seeding fills the bucket, not RAM: drop what this job added unless something else wants it.
+  // An interrupted seed may have handed its movie to a page or Play, so leave that alone.
   const cache = rangeCaches.get(clean);
-  if (cache && !cache.inUse && !activePrefetchCounts.has(clean) && !pinnedRangeCaches.has(clean)) {
+  if (!options.signal?.aborted && cache && !cache.inUse && !activePrefetchCounts.has(clean) && !pinnedRangeCaches.has(clean)) {
     if (!wasCached && !favoriteHeaders.has(clean)) disposeRangeCache(clean);
     else cache.evictMediaWindows();
   }
-  return ok ? "stored" : "skipped";
+  if (!ok || options.signal?.aborted) return "skipped";
+  // A window already in RAM, or an upload the client declined, leaves nothing new in the bucket.
+  const stored = await Promise.all([shared.has("index", 0), startOffset >= shared.size ? true : shared.has("start", startOffset)]);
+  return stored.every(Boolean) ? "stored" : "skipped";
 }
 
 let startingPromise: Promise<EnsureStreamResult> | null = null;

@@ -188,11 +188,26 @@ export function updateDlnaSettings(patch: Partial<DlnaSettings>, onState?: (s: D
   return updated;
 }
 
+/**
+ * Name of the IPv4 loopback interface ("lo0" on macOS, "Loopback Pseudo-Interface 1" on Windows).
+ * rclone runs its own SSDP announcer on every interface by default and advertises its loopback
+ * address, which LAN clients cannot reach and which shares the proxy's UUID.
+ */
+export function selectLoopbackInterfaceName(
+  interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces(),
+): string | null {
+  for (const [name, entries] of Object.entries(interfaces || {})) {
+    if (entries?.some((e) => e.internal && e.address === "127.0.0.1")) return name;
+  }
+  return null;
+}
+
 export function buildRcloneDlnaArgs(opts: {
   internalPort: number;
   xmlName: string;
   filesFromPath?: string;
   cacheDir?: string;
+  ssdpInterface?: string | null;
 }): string[] {
   const args = [
     "serve",
@@ -206,6 +221,8 @@ export function buildRcloneDlnaArgs(opts: {
     "--poll-interval", "0",
     "-v",
   ];
+  // Keep rclone's SSDP off the LAN; the proxy's responder is the only announcer clients should see.
+  if (opts.ssdpInterface) args.push(`--interface=${opts.ssdpInterface}`);
   if (opts.filesFromPath) {
     args.push("--files-from-raw", opts.filesFromPath);
   } else {
@@ -477,6 +494,7 @@ export function startDlnaServer(
         xmlName,
         filesFromPath: filesFromTempPath || undefined,
         cacheDir: dlnaCacheDir,
+        ssdpInterface: selectLoopbackInterfaceName(),
       });
 
       const child = spawn(rclone, args, {

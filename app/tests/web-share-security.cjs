@@ -1,0 +1,736 @@
+// Web Sharing host server + pairing security tests (headless).
+// Runs against compiled output: LUMEX_DIST_MAIN (dir containing web-share.js) or ../dist/main.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const { Readable } = require("node:stream");
+const { test, after } = require("node:test");
+
+// A private build dir outside app/ cannot resolve app/node_modules (electron) on its own.
+const Module = require("node:module");
+process.env.NODE_PATH = [path.resolve(__dirname, "../node_modules"), process.env.NODE_PATH].filter(Boolean).join(path.delimiter);
+Module._initPaths();
+
+const distMain = process.env.LUMEX_DIST_MAIN
+  || (process.env.LUMEX_TEST_DIST && path.join(process.env.LUMEX_TEST_DIST, "main"))
+  || path.resolve(__dirname, "../dist/main");
+
+const pairingMod = require(path.join(distMain, "web-share-pairing.js"));
+const ws = require(path.join(distMain, "web-share.js"));
+const { WebSharePairing, hashDeviceSecret, parseCredential } = pairingMod;
+const {
+  startWebShare, stopWebShare, getWebShareState, revokeWebShareDevice, handleWebShareNetworkChange,
+  isAllowedClient, isAllowedHost, parseByteRange, resolveStaticPath, sanitizeLibrary,
+} = ws;
+
+const HOST_A = "hostAAAAAAAAAAAAAAAAAAAA";
+const HOST_B = "hostBBBBBBBBBBBBBBBBBBBB";
+const MEDIA = Buffer.alloc(1000);
+for (let i = 0; i < MEDIA.length; i += 1) MEDIA[i] = i % 251;
+
+// ---------- fixtures ----------
+
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-webshare-test-"));
+const pagesDir = path.join(tmpRoot, "pages");
+fs.mkdirSync(path.join(pagesDir, "assets"), { recursive: true });
+fs.writeFileSync(path.join(pagesDir, "index.html"), "<!doctype html><title>index</title>");
+fs.writeFileSync(path.join(pagesDir, "player.html"), "<!doctype html><title>player</title>");
+fs.writeFileSync(path.join(pagesDir, "remote.html"), "<!doctype html><title>remote</title>");
+fs.writeFileSync(path.join(pagesDir, "assets", "app.js"), "console.log(1)");
+fs.mkdirSync(path.join(pagesDir, "assets", "fonts"));
+fs.writeFileSync(path.join(pagesDir, "assets", "fonts", "Inter.ttf"), "font");
+fs.writeFileSync(path.join(pagesDir, "assets", ".hidden.js"), "secret");
+fs.writeFileSync(path.join(tmpRoot, "secret.txt"), "TOP-SECRET");
+try { fs.symlinkSync(path.join(tmpRoot, "secret.txt"), path.join(pagesDir, "assets", "link.js")); } catch { /* Windows w/o symlink rights */ }
+
+after(async () => {
+  await stopWebShare({ silent: true });
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+function memoryStore(initial = null) {
+  const store = { data: initial, saves: 0 };
+  store.load = () => (store.data ? JSON.parse(JSON.stringify(store.data)) : null);
+  store.save = (d) => { store.data = JSON.parse(JSON.stringify(d)); store.saves += 1; };
+  return store;
+}
+
+function makeClock(start = 1_700_000_000_000) {
+  const c = { t: start };
+  c.now = () => c.t;
+  c.advance = (ms) => { c.t += ms; };
+  return c;
+}
+
+const library = {
+  movies: [
+    { id: "movie1", title: "Fixture", playable: true, drivePath: "Movies/secret/Fixture.mp4", rcloneUrl: "http://127.0.0.1:5572/x" },
+    { id: "movie2", title: "Locked MKV", playable: false },
+  ],
+  continueWatching: ["movie1", "ghost"],
+};
+
+let openMediaCalls = 0;
+const progress = [];
+async function startTestServer(extra = {}) {
+  const clock = extra.clock || makeClock();
+  const pairing = extra.pairing || new WebSharePairing({ now: clock.now, hostId: HOST_A, store: memoryStore(), ipMaxAttempts: 1000 });
+  const state = await startWebShare({
+    pagesDir,
+    bindAddress: "127.0.0.1",
+    port: 0,
+    pairing,
+    now: clock.now,
+    heartbeatMs: 30,
+    watchNetworkMs: false,
+    async library() { return library; },
+    async openMedia(id) {
+      openMediaCalls += 1;
+      if (id !== "movie1") return null;
+      return {
+        size: MEDIA.length,
+        contentType: "video/mp4",
+        createStream: (start, end) => Readable.from([MEDIA.subarray(start, end + 1)]),
+      };
+    },
+    onProgress(movieId, pos, dur) { progress.push({ movieId, pos, dur }); },
+    ...extra.opts,
+  });
+  assert.equal(state.running, true, state.error);
+  return { port: state.port, pairing, clock, state };
+}
+
+function request(port, { method = "GET", reqPath = "/", headers = {}, body, host } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? undefined : Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
+    const req = http.request({
+      hostname: "127.0.0.1",
+      port,
+      path: reqPath,
+      method,
+      headers: {
+        Host: host ?? `127.0.0.1:${port}`,
+        ...(payload ? { "Content-Type": "application/json", "Content-Length": payload.length } : {}),
+        ...headers,
+      },
+    }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => {
+        const buf = Buffer.concat(chunks);
+        let json;
+        try { json = JSON.parse(buf.toString("utf8")); } catch { /* not json */ }
+        resolve({ status: res.statusCode, headers: res.headers, body: buf, json });
+      });
+    });
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function pairDevice(port, role, { guest = false, name = `${role} device` } = {}) {
+  const code = getWebShareState().pairingCode;
+  assert.ok(code, "pairing code available");
+  const res = await request(port, {
+    method: "POST", reqPath: "/api/pair", headers: { Origin: `http://127.0.0.1:${port}`, "Sec-Fetch-Site": "same-origin" },
+    body: { code, role, deviceName: name, guest },
+  });
+  assert.equal(res.status, 200, res.body.toString());
+  const setCookie = res.headers["set-cookie"][0];
+  const cookie = setCookie.split(";")[0];
+  // New code for the next device (codes are single use).
+  ws.newWebSharePairingCode();
+  return { cookie, setCookie, session: res.json.session, csrf: res.json.session.csrfToken };
+}
+
+function authed(dev, extra = {}) {
+  return { Cookie: dev.cookie, "x-lumex-csrf": dev.csrf, ...extra };
+}
+
+function openSse(port, dev) {
+  return new Promise((resolve, reject) => {
+    const events = [];
+    const req = http.request({
+      hostname: "127.0.0.1", port, path: "/api/events", method: "GET",
+      headers: { Host: `127.0.0.1:${port}`, Cookie: dev.cookie, Accept: "text/event-stream" },
+    }, (res) => {
+      let buf = "";
+      const waiters = [];
+      const stream = {
+        status: res.statusCode, events, req, ended: false,
+        endedPromise: new Promise((r) => res.on("end", () => { stream.ended = true; r(); })),
+        waitFor(name, pred = () => true, timeoutMs = 2000) {
+          const found = events.find((e) => e.event === name && pred(e.data));
+          if (found) return Promise.resolve(found);
+          return new Promise((res2, rej2) => {
+            const t = setTimeout(() => rej2(new Error(`timeout waiting for ${name}`)), timeoutMs);
+            waiters.push({ name, pred, resolve: (e) => { clearTimeout(t); res2(e); } });
+          });
+        },
+        close() { req.destroy(); },
+      };
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) >= 0) {
+          const block = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          if (block.startsWith(":")) { events.push({ event: "heartbeat" }); continue; }
+          const ev = /^event: (.*)$/m.exec(block);
+          const data = /^data: (.*)$/m.exec(block);
+          if (!ev) continue;
+          const e = { event: ev[1], data: data ? JSON.parse(data[1]) : undefined };
+          events.push(e);
+          for (const w of waiters.splice(0)) {
+            if (w.name === e.event && w.pred(e.data)) w.resolve(e); else waiters.push(w);
+          }
+        }
+      });
+      res.on("error", () => {});
+      resolve(stream);
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+// ---------- pairing unit tests ----------
+
+test("pairing codes are 6 random digits, consumed on success, and reuse fails", () => {
+  const clock = makeClock();
+  const p = new WebSharePairing({ now: clock.now, hostId: HOST_A });
+  const { code } = p.issueCode();
+  assert.match(code, /^\d{6}$/);
+  const ok = p.pair({ code, role: "player", deviceName: "Mac" }, "192.168.1.5");
+  assert.equal(ok.ok, true);
+  const reused = p.pair({ code, role: "player", deviceName: "Mac" }, "192.168.1.5");
+  assert.deepEqual(reused, { ok: false, error: "expired" });
+});
+
+test("wrong and expired codes are rejected", () => {
+  const clock = makeClock();
+  const p = new WebSharePairing({ now: clock.now, hostId: HOST_A });
+  const { code } = p.issueCode();
+  const wrong = code === "000000" ? "000001" : "000000";
+  assert.deepEqual(p.pair({ code: wrong, role: "remote", deviceName: "Phone" }, "10.0.0.2"), { ok: false, error: "invalid_code" });
+  assert.deepEqual(p.pair({ code: "12ab56", role: "remote", deviceName: "Phone" }, "10.0.0.2"), { ok: false, error: "bad_request" });
+  assert.deepEqual(p.pair({ code, role: "admin", deviceName: "Phone" }, "10.0.0.2"), { ok: false, error: "bad_request" });
+  clock.advance(5 * 60_000);
+  assert.deepEqual(p.pair({ code, role: "remote", deviceName: "Phone" }, "10.0.0.2"), { ok: false, error: "expired" });
+  assert.equal(p.getActiveCode(), null);
+});
+
+test("code is invalidated after PAIRING_MAX_FAILED_ATTEMPTS failures", () => {
+  const p = new WebSharePairing({ hostId: HOST_A });
+  const { code } = p.issueCode();
+  const wrong = code === "999999" ? "999998" : "999999";
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(p.pair({ code: wrong, role: "remote", deviceName: "x" }, `10.0.0.${i + 1}`).error, "invalid_code");
+  }
+  assert.equal(p.getActiveCode(), null);
+  assert.deepEqual(p.pair({ code, role: "remote", deviceName: "x" }, "10.0.0.9"), { ok: false, error: "expired" });
+});
+
+test("pairing attempts are throttled per IP with a sliding window", () => {
+  const clock = makeClock();
+  const p = new WebSharePairing({ now: clock.now, hostId: HOST_A, ipMaxAttempts: 3, ipWindowMs: 60_000, maxFailedAttempts: 100 });
+  p.issueCode();
+  for (let i = 0; i < 3; i += 1) p.pair({ code: "abc", role: "remote", deviceName: "x" }, "192.168.0.50");
+  const { code } = p.issueCode();
+  assert.deepEqual(p.pair({ code, role: "remote", deviceName: "x" }, "192.168.0.50"), { ok: false, error: "rate_limited" });
+  // A rate-limited attempt does not consume the code; another IP can still pair.
+  assert.equal(p.pair({ code, role: "remote", deviceName: "x" }, "192.168.0.51").ok, true);
+  clock.advance(60_001);
+  assert.equal(p.isRateLimited("192.168.0.50"), false);
+});
+
+test("only a SHA-256 hash of the device secret is stored; guests are never persisted", () => {
+  const store = memoryStore();
+  const p = new WebSharePairing({ hostId: HOST_A, store });
+  const r1 = p.pair({ code: p.issueCode().code, role: "player", deviceName: "Mac" }, "10.0.0.2");
+  const r2 = p.pair({ code: p.issueCode().code, role: "remote", deviceName: "Guest phone", guest: true }, "10.0.0.3");
+  assert.equal(r1.ok && r2.ok, true);
+  const { deviceId, secret } = parseCredential(r1.credential);
+  assert.equal(Buffer.from(secret, "base64url").length, 32);
+  const saved = JSON.stringify(store.data);
+  assert.ok(!saved.includes(secret), "secret must not be persisted");
+  assert.equal(store.data.hostId, HOST_A);
+  assert.equal(store.data.devices.length, 1);
+  assert.equal(store.data.devices[0].tokenHash, hashDeviceSecret(HOST_A, deviceId, secret));
+  assert.match(store.data.devices[0].tokenHash, /^[0-9a-f]{64}$/);
+  // Role is bound to the credential.
+  assert.equal(p.authenticate(r1.credential).role, "player");
+  assert.equal(p.authenticate(r2.credential).guest, true);
+  // Tampered secret fails.
+  const tampered = r1.credential.slice(0, -1) + (r1.credential.endsWith("A") ? "B" : "A");
+  assert.equal(p.authenticate(tampered), null);
+  // Reload from store: trusted survives, guest does not.
+  const reloaded = new WebSharePairing({ store });
+  assert.equal(reloaded.hostId, HOST_A);
+  assert.equal(reloaded.authenticate(r1.credential).deviceId, deviceId);
+  assert.equal(reloaded.authenticate(r2.credential), null);
+});
+
+test("a different host id cannot use a stored credential", () => {
+  const store = memoryStore();
+  const a = new WebSharePairing({ hostId: HOST_A, store });
+  const r = a.pair({ code: a.issueCode().code, role: "player", deviceName: "Mac" }, "10.0.0.2");
+  const copied = JSON.parse(JSON.stringify(store.data));
+  // Same records loaded under another host identity are discarded.
+  const b = new WebSharePairing({ hostId: HOST_B, store: memoryStore(copied) });
+  assert.equal(b.authenticate(r.credential), null);
+  assert.equal(b.listDevices().length, 0);
+  // Even if the records were forced in, the hash is bound to the host id.
+  const { deviceId, secret } = parseCredential(r.credential);
+  assert.notEqual(hashDeviceSecret(HOST_B, deviceId, secret), copied.devices[0].tokenHash);
+  // CSRF tokens are host-bound too.
+  assert.notEqual(a.csrfTokenFor(r.credential), b.csrfTokenFor(r.credential));
+});
+
+test("revoke and dropGuests notify listeners", () => {
+  const p = new WebSharePairing({ hostId: HOST_A });
+  const g = p.pair({ code: p.issueCode().code, role: "remote", deviceName: "g", guest: true }, "10.0.0.2");
+  const t = p.pair({ code: p.issueCode().code, role: "remote", deviceName: "t" }, "10.0.0.2");
+  const revoked = [];
+  p.onRevoke((id) => revoked.push(id));
+  assert.deepEqual(p.dropGuests(), [g.device.deviceId]);
+  assert.equal(p.revoke(t.device.deviceId), true);
+  assert.deepEqual(revoked, [g.device.deviceId, t.device.deviceId]);
+  assert.equal(p.listDevices().length, 0);
+});
+
+// ---------- pure server checks ----------
+
+test("only RFC 1918 and loopback IPv4 clients are allowed", () => {
+  for (const ip of ["192.168.1.20", "10.1.2.3", "172.16.0.1", "172.31.255.255", "::ffff:192.168.0.2", "127.0.0.1"]) {
+    assert.equal(isAllowedClient(ip), true, ip);
+  }
+  for (const ip of ["8.8.8.8", "::ffff:8.8.8.8", "100.64.0.1", "169.254.1.1", "172.32.0.1", "::1", "fd00::1", "", undefined]) {
+    assert.equal(isAllowedClient(ip), false, String(ip));
+  }
+});
+
+test("Host header allowlist defends against DNS rebinding", () => {
+  assert.equal(isAllowedHost("192.168.1.20:47100", "192.168.1.20", 47100), true);
+  assert.equal(isAllowedHost("lumex.local:47100", "192.168.1.20", 47100), true);
+  assert.equal(isAllowedHost("LOCALHOST:47100", "192.168.1.20", 47100), true);
+  assert.equal(isAllowedHost("lumex.local", "192.168.1.20", 80), true);
+  assert.equal(isAllowedHost("lumex.local", "192.168.1.20", 47100), false);
+  assert.equal(isAllowedHost("evil.example:47100", "192.168.1.20", 47100), false);
+  assert.equal(isAllowedHost("192.168.1.21:47100", "192.168.1.20", 47100), false);
+  assert.equal(isAllowedHost("a.b.local:47100", "192.168.1.20", 47100), false);
+  assert.equal(isAllowedHost("[::1]:47100", "192.168.1.20", 47100), false);
+  assert.equal(isAllowedHost(undefined, "192.168.1.20", 47100), false);
+});
+
+test("byte range parsing edge cases", () => {
+  assert.deepEqual(parseByteRange(undefined, 1000), { type: "full" });
+  assert.deepEqual(parseByteRange("bytes=0-9", 1000), { type: "partial", start: 0, end: 9 });
+  assert.deepEqual(parseByteRange("bytes=990-", 1000), { type: "partial", start: 990, end: 999 });
+  assert.deepEqual(parseByteRange("bytes=500-5000", 1000), { type: "partial", start: 500, end: 999 });
+  assert.deepEqual(parseByteRange("bytes=-100", 1000), { type: "partial", start: 900, end: 999 });
+  assert.deepEqual(parseByteRange("bytes=-5000", 1000), { type: "partial", start: 0, end: 999 });
+  assert.deepEqual(parseByteRange("bytes=-0", 1000), { type: "unsatisfiable" });
+  assert.deepEqual(parseByteRange("bytes=1000-", 1000), { type: "unsatisfiable" });
+  assert.deepEqual(parseByteRange("bytes=0-", 0), { type: "unsatisfiable" });
+  assert.deepEqual(parseByteRange("bytes=99999999999999999999-", 1000), { type: "unsatisfiable" });
+  assert.deepEqual(parseByteRange("bytes=9-0", 1000), { type: "full" });
+  assert.deepEqual(parseByteRange("bytes=0-1,5-6", 1000), { type: "full" });
+  assert.deepEqual(parseByteRange("items=0-1", 1000), { type: "full" });
+  assert.deepEqual(parseByteRange("bytes=-", 1000), { type: "full" });
+});
+
+test("static path resolution rejects traversal", () => {
+  const root = "/srv/pages";
+  assert.equal(resolveStaticPath(root, "assets/app.js"), path.resolve(root, "assets/app.js"));
+  for (const bad of ["../x", "assets/../../x", "assets/..%2f..%2fx", "assets/%2e%2e/x", "assets/.env", "assets//x", "assets/a%5c..%5cx", "assets/%00", "assets/c:x", "%E0%A4%A"]) {
+    assert.equal(resolveStaticPath(root, bad), null, bad);
+  }
+});
+
+test("library output is whitelisted to contract fields", () => {
+  const out = sanitizeLibrary({
+    movies: [
+      { id: "m1", title: "A", playable: true, drivePath: "x", posterUrl: "http://127.0.0.1:5572/poster" },
+      { id: "../etc", title: "bad", playable: true },
+      { id: "m2", title: "B", playable: true, posterUrl: "/api/poster/m2" },
+    ],
+    continueWatching: ["m1", "../etc", "zzz"],
+  });
+  assert.deepEqual(out, {
+    movies: [{ id: "m1", title: "A", playable: true }, { id: "m2", title: "B", playable: true, posterUrl: "/api/poster/m2" }],
+    continueWatching: ["m1"],
+  });
+});
+
+// ---------- HTTP server ----------
+
+test("HTTP: headers, host, method, CSRF, body and role enforcement", async (t) => {
+  const { port } = await startTestServer();
+  t.after(() => stopWebShare({ silent: true }));
+
+  // Security headers on every response, including errors.
+  for (const res of [
+    await request(port, { reqPath: "/" }),
+    await request(port, { reqPath: "/nope" }),
+    await request(port, { reqPath: "/", host: "evil.example" }),
+  ]) {
+    assert.match(res.headers["content-security-policy"], /default-src 'none'/);
+    assert.match(res.headers["content-security-policy"], /frame-ancestors 'none'/);
+    assert.equal(res.headers["x-content-type-options"], "nosniff");
+    assert.equal(res.headers["referrer-policy"], "no-referrer");
+  }
+
+  assert.equal((await request(port, { reqPath: "/api/session", host: "attacker.example:" + port })).status, 421);
+  assert.equal((await request(port, { reqPath: "/api/session", host: "127.0.0.1:1" })).status, 421);
+  assert.equal((await request(port, { reqPath: "/api/session", host: `lumex.local:${port}` })).status, 200);
+  assert.equal((await request(port, { method: "PUT", reqPath: "/api/session" })).status, 405);
+  assert.equal((await request(port, { method: "OPTIONS", reqPath: "/api/pair" })).status, 405);
+  assert.equal((await request(port, { method: "DELETE", reqPath: "/" })).status, 405);
+
+  const unpaired = await request(port, { reqPath: "/api/session" });
+  assert.deepEqual(unpaired.json, { paired: false, hostName: "Lumex" });
+  assert.equal((await request(port, { reqPath: "/api/library" })).status, 401);
+  assert.equal((await request(port, { reqPath: "/media/movie1" })).status, 401);
+  assert.equal((await request(port, { reqPath: "/api/events" })).status, 401);
+
+  // Pair (pre-session, no CSRF token yet): must be JSON and same-origin.
+  const code = getWebShareState().pairingCode;
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/pair", headers: { "Sec-Fetch-Site": "cross-site" }, body: { code, role: "player", deviceName: "x" },
+  })).status, 403);
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/pair", headers: { "x-lumex-csrf": "1", "Content-Type": "text/plain" }, body: "code=1",
+  })).status, 415);
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/pair", headers: { "x-lumex-csrf": "1", Origin: "http://evil.example" },
+    body: { code, role: "player", deviceName: "x" },
+  })).status, 403);
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/pair", headers: { "x-lumex-csrf": "1" }, body: { pad: "x".repeat(20_000) },
+  })).status, 413);
+  assert.equal(getWebShareState().pairingCode, code, "rejected requests do not burn the code");
+
+  const player = await pairDevice(port, "player", { name: "MacBook" });
+  assert.match(player.setCookie, /HttpOnly/);
+  assert.match(player.setCookie, /SameSite=Strict/);
+  assert.match(player.setCookie, /Path=\//);
+  assert.match(player.setCookie, /Max-Age=\d+/);
+  const remote = await pairDevice(port, "remote", { name: "Phone" });
+  const player2 = await pairDevice(port, "player", { name: "Bedroom" });
+
+  // Session reflects role and csrf.
+  const s = await request(port, { reqPath: "/api/session", headers: { Cookie: remote.cookie } });
+  assert.equal(s.json.role, "remote");
+  assert.equal(s.json.csrfToken, remote.csrf);
+
+  // Library never leaks Drive paths / rclone URLs.
+  const lib = await request(port, { reqPath: "/api/library", headers: { Cookie: remote.cookie } });
+  assert.equal(lib.status, 200);
+  assert.ok(!lib.body.toString().includes("drivePath") && !lib.body.toString().includes("5572"));
+  assert.deepEqual(lib.json.continueWatching, ["movie1"]);
+
+  // Pages by role.
+  assert.equal((await request(port, { reqPath: "/player", headers: { Cookie: player.cookie } })).status, 200);
+  assert.equal((await request(port, { reqPath: "/player", headers: { Cookie: remote.cookie } })).status, 403);
+  assert.equal((await request(port, { reqPath: "/remote", headers: { Cookie: player.cookie } })).status, 403);
+  const redirect = await request(port, { reqPath: "/remote" });
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.headers.location, "/?role=remote");
+
+  // CSRF: missing / wrong -> 403.
+  const cmd = { type: "pause", screenId: player.session.deviceId };
+  assert.equal((await request(port, { method: "POST", reqPath: "/api/command", headers: { Cookie: remote.cookie }, body: cmd })).status, 403);
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/command", headers: { Cookie: remote.cookie, "x-lumex-csrf": player.csrf }, body: cmd,
+  })).status, 403);
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/command", headers: { Cookie: remote.cookie, "x-lumex-csrf": remote.csrf, "Sec-Fetch-Site": "cross-site" }, body: cmd,
+  })).status, 403);
+
+  // Remote cannot GET media; player can.
+  assert.equal((await request(port, { reqPath: "/media/movie1", headers: { Cookie: remote.cookie } })).status, 403);
+  assert.equal((await request(port, { reqPath: "/media/movie1", headers: { Cookie: player.cookie } })).status, 200);
+
+  // Player cannot command another screen, but may command itself; remote targets need a player id.
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/command", headers: authed(player), body: { type: "pause", screenId: player2.session.deviceId },
+  })).status, 403);
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/command", headers: authed(remote), body: { type: "pause", screenId: remote.session.deviceId },
+  })).status, 403);
+  // Offline screen -> 409.
+  assert.equal((await request(port, { method: "POST", reqPath: "/api/command", headers: authed(remote), body: cmd })).status, 409);
+  // Malformed commands.
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/command", headers: authed(remote), body: { type: "volume", screenId: player.session.deviceId, level: 2 },
+  })).status, 400);
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/command", headers: authed(remote), body: "{not json",
+  })).status, 400);
+  // Remote cannot post player state.
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/state", headers: authed(remote),
+    body: { sessionSeq: 1, status: "playing", positionSec: 1, volume: 1, muted: false },
+  })).status, 403);
+});
+
+test("HTTP: static pages are traversal-safe", async (t) => {
+  const { port } = await startTestServer();
+  t.after(() => stopWebShare({ silent: true }));
+  const ok = await request(port, { reqPath: "/assets/app.js" });
+  assert.equal(ok.status, 200);
+  assert.match(ok.headers["content-type"], /javascript/);
+  assert.equal((await request(port, { reqPath: "/assets/fonts/Inter.ttf" })).headers["content-type"], "font/ttf");
+  assert.equal((await request(port, { reqPath: "/assets/app.js", headers: { Cookie: "lumex_device=garbage" } })).status, 200);
+  for (const p of [
+    "/assets/../secret.txt", "/assets/..%2fsecret.txt", "/assets/..%2f..%2fsecret.txt", "/assets/%2e%2e/secret.txt",
+    "/assets/.hidden.js", "/assets/link.js", "/assets/..%5csecret.txt", "/../secret.txt", "/assets/",
+  ]) {
+    const res = await request(port, { reqPath: p });
+    assert.notEqual(res.status, 200, p);
+    assert.ok(!res.body.toString().includes("TOP-SECRET"), p);
+  }
+});
+
+test("HTTP: media byte ranges", async (t) => {
+  const { port } = await startTestServer();
+  t.after(() => stopWebShare({ silent: true }));
+  const player = await pairDevice(port, "player");
+  const get = (range, method = "GET", id = "movie1") => request(port, {
+    method, reqPath: `/media/${id}`, headers: { Cookie: player.cookie, ...(range ? { Range: range } : {}) },
+  });
+
+  const full = await get();
+  assert.equal(full.status, 200);
+  assert.equal(full.headers["accept-ranges"], "bytes");
+  assert.equal(full.headers["content-type"], "video/mp4");
+  assert.ok(full.body.equals(MEDIA));
+
+  const r = await get("bytes=10-19");
+  assert.equal(r.status, 206);
+  assert.equal(r.headers["content-range"], "bytes 10-19/1000");
+  assert.ok(r.body.equals(MEDIA.subarray(10, 20)));
+
+  const suffix = await get("bytes=-5");
+  assert.equal(suffix.status, 206);
+  assert.equal(suffix.headers["content-range"], "bytes 995-999/1000");
+  assert.ok(suffix.body.equals(MEDIA.subarray(995)));
+
+  const open = await get("bytes=998-");
+  assert.equal(open.headers["content-range"], "bytes 998-999/1000");
+
+  for (const bad of ["bytes=1000-", "bytes=-0", "bytes=5000-6000"]) {
+    const res = await get(bad);
+    assert.equal(res.status, 416, bad);
+    assert.equal(res.headers["content-range"], "bytes */1000");
+  }
+
+  const head = await get("bytes=0-99", "HEAD");
+  assert.equal(head.status, 206);
+  assert.equal(head.headers["content-length"], "100");
+  assert.equal(head.body.length, 0);
+
+  // Access is rechecked per request through openMedia.
+  const before = openMediaCalls;
+  await get("bytes=0-0");
+  await get("bytes=1-1");
+  assert.equal(openMediaCalls, before + 2);
+  assert.equal((await get(undefined, "GET", "movie2")).status, 404);
+  assert.equal((await get(undefined, "GET", "..%2Fsecret")).status, 404);
+});
+
+test("SSE: command routing, state reports, stale sessionSeq and progress", async (t) => {
+  const { port } = await startTestServer();
+  t.after(() => stopWebShare({ silent: true }));
+  const player = await pairDevice(port, "player", { name: "MacBook" });
+  const other = await pairDevice(port, "player", { name: "Bedroom" });
+  const remote = await pairDevice(port, "remote");
+
+  const pEvents = await openSse(port, player);
+  const oEvents = await openSse(port, other);
+  const rEvents = await openSse(port, remote);
+  assert.equal(pEvents.status, 200);
+  await rEvents.waitFor("screens", (s) => s.filter((x) => x.online).length === 2);
+
+  const play = { type: "play", screenId: player.session.deviceId, movieId: "movie1", startSec: 5 };
+  const res = await request(port, { method: "POST", reqPath: "/api/command", headers: authed(remote), body: play });
+  assert.equal(res.status, 200);
+  assert.deepEqual((await pEvents.waitFor("command")).data, play);
+  // Non-playable / unknown movies are refused.
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/command", headers: authed(remote), body: { ...play, movieId: "movie2" },
+  })).status, 404);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(oEvents.events.filter((e) => e.event === "command").length, 0, "other screen gets no command");
+  assert.equal(rEvents.events.filter((e) => e.event === "command").length, 0, "remotes get no commands");
+  assert.ok(pEvents.events.some((e) => e.event === "heartbeat"), "heartbeat sent");
+
+  const report = (body) => request(port, { method: "POST", reqPath: "/api/state", headers: authed(player), body });
+  // Host fills screenId from the device, ignoring a spoofed value.
+  await report({ screenId: other.session.deviceId, sessionSeq: 2, movieId: "movie1", status: "playing", positionSec: 30, durationSec: 100, volume: 1, muted: false });
+  const st = await rEvents.waitFor("state", (s) => s.positionSec === 30);
+  assert.equal(st.data.screenId, player.session.deviceId);
+  // Progress is only recorded for media actually streamed to this screen.
+  assert.equal(progress.length, 0);
+  await request(port, { reqPath: "/media/movie1", headers: { Cookie: player.cookie, Range: "bytes=0-0" } });
+  await report({ sessionSeq: 2, movieId: "movie1", status: "paused", positionSec: 31, durationSec: 100, volume: 1, muted: false });
+  assert.deepEqual(progress.at(-1), { movieId: "movie1", pos: 31, dur: 100 });
+  // Stale sessionSeq is ignored.
+  await report({ sessionSeq: 1, movieId: "movie1", status: "playing", positionSec: 99, volume: 1, muted: false });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(!rEvents.events.some((e) => e.event === "state" && e.data.positionSec === 99));
+  assert.ok(!progress.some((p) => p.pos === 99));
+
+  // A reloaded player page restarts sessionSeq at 0: once its stream reopens, reports flow again.
+  pEvents.close();
+  await rEvents.waitFor("screens", (s) => s.some((x) => x.deviceId === player.session.deviceId && !x.online));
+  const pAgain = await openSse(port, player);
+  await rEvents.waitFor("screens", (s) => s.some((x) => x.deviceId === player.session.deviceId && x.online) && rEvents.events.filter((e) => e.event === "screens").length > 2);
+  await report({ sessionSeq: 0, movieId: "movie1", status: "playing", positionSec: 42, durationSec: 100, volume: 1, muted: false });
+  await rEvents.waitFor("state", (s) => s.positionSec === 42);
+  assert.deepEqual(progress.at(-1), { movieId: "movie1", pos: 42, dur: 100 });
+
+  pAgain.close(); oEvents.close(); rEvents.close();
+});
+
+test("revocation closes SSE streams and invalidates the cookie", async (t) => {
+  const { port } = await startTestServer();
+  t.after(() => stopWebShare({ silent: true }));
+  const remote = await pairDevice(port, "remote");
+  const sse = await openSse(port, remote);
+  await sse.waitFor("screens");
+  revokeWebShareDevice(remote.session.deviceId);
+  await sse.waitFor("revoked");
+  await sse.endedPromise;
+  assert.equal(sse.ended, true);
+  assert.equal((await request(port, { reqPath: "/api/library", headers: { Cookie: remote.cookie } })).status, 401);
+  const session = await request(port, { reqPath: "/api/session", headers: { Cookie: remote.cookie } });
+  assert.equal(session.json.paired, false);
+  assert.match(session.headers["set-cookie"][0], /Max-Age=0/);
+
+  // Self-unpair also works and clears the cookie.
+  const other = await pairDevice(port, "remote");
+  const un = await request(port, { method: "POST", reqPath: "/api/unpair", headers: authed(other), body: {} });
+  assert.equal(un.status, 200);
+  assert.match(un.headers["set-cookie"][0], /Max-Age=0/);
+  assert.equal((await request(port, { reqPath: "/api/screens", headers: { Cookie: other.cookie } })).status, 401);
+});
+
+test("stop ends streams and expires guests; trusted devices survive a restart", async () => {
+  const store = memoryStore();
+  const clock = makeClock();
+  const pairing = new WebSharePairing({ now: clock.now, hostId: HOST_A, store, ipMaxAttempts: 1000 });
+  let { port } = await startTestServer({ pairing, clock });
+  const guest = await pairDevice(port, "remote", { guest: true });
+  assert.ok(!/Max-Age/.test(guest.setCookie), "guest cookie is a session cookie");
+  const trusted = await pairDevice(port, "player");
+  const sse = await openSse(port, trusted);
+  await sse.waitFor("screens");
+
+  const stopped = await stopWebShare();
+  assert.equal(stopped.running, false);
+  assert.equal(stopped.pairingCode, undefined);
+  await sse.endedPromise;
+  assert.deepEqual(stopped.devices.map((d) => d.deviceId), [trusted.session.deviceId]);
+
+  ({ port } = await startTestServer({ pairing, clock }));
+  assert.equal((await request(port, { reqPath: "/api/library", headers: { Cookie: guest.cookie } })).status, 401);
+  assert.equal((await request(port, { reqPath: "/api/library", headers: { Cookie: trusted.cookie } })).status, 200);
+
+  // Same store under a different host identity: the trusted cookie is useless.
+  await stopWebShare({ silent: true });
+  ({ port } = await startTestServer({ pairing: new WebSharePairing({ hostId: HOST_B, store: memoryStore(store.data) }), clock }));
+  assert.equal((await request(port, { reqPath: "/api/library", headers: { Cookie: trusted.cookie } })).status, 401);
+  await stopWebShare({ silent: true });
+});
+
+test("network change hook stops sharing", async () => {
+  await startTestServer();
+  const states = [];
+  ws.setWebShareStateListener((s) => states.push(s));
+  const s = await handleWebShareNetworkChange();
+  assert.equal(s.running, false);
+  assert.match(s.error, /network/);
+  assert.equal(states.at(-1).running, false);
+  ws.setWebShareStateListener(null);
+});
+
+test("pairing over HTTP is rate limited per IP (429)", async (t) => {
+  const pairing = new WebSharePairing({ hostId: HOST_A, ipMaxAttempts: 2, maxFailedAttempts: 100 });
+  const { port } = await startTestServer({ pairing });
+  t.after(() => stopWebShare({ silent: true }));
+  const body = { code: "abcdef", role: "remote", deviceName: "x" };
+  const send = () => request(port, { method: "POST", reqPath: "/api/pair", headers: { "x-lumex-csrf": "1" }, body });
+  assert.equal((await send()).status, 400);
+  assert.equal((await send()).status, 400);
+  const limited = await send();
+  assert.equal(limited.status, 429);
+  assert.deepEqual(limited.json, { ok: false, error: "rate_limited" });
+});
+
+test("custom HTTPS domain behind loopback proxy: Host allowlist, LAN-only X-Forwarded-For, Secure cookie", async (t) => {
+  const state = await startTestServer({
+    opts: {
+      customDomain: "lumex.lukasdahlgren.com",
+      trustLoopbackProxy: true,
+    },
+  });
+  t.after(() => stopWebShare({ silent: true }));
+  assert.deepEqual(state.state.urls, ["https://lumex.lukasdahlgren.com/"]);
+
+  // Wrong host -> 421.
+  const badHost = await request(state.port, {
+    reqPath: "/api/session",
+    headers: { Host: "evil.example.com", "X-Forwarded-For": "192.168.8.42", "X-Forwarded-Proto": "https" },
+  });
+  assert.equal(badHost.status, 421);
+
+  // Public IP in X-Forwarded-For -> 403 even from loopback proxy.
+  const pubIp = await request(state.port, {
+    reqPath: "/api/session",
+    headers: { Host: "lumex.lukasdahlgren.com", "X-Forwarded-For": "8.8.8.8", "X-Forwarded-Proto": "https" },
+  });
+  assert.equal(pubIp.status, 403);
+
+  // Valid private LAN IP + custom domain + https proto -> 200 and Secure cookie on pair.
+  const okSession = await request(state.port, {
+    reqPath: "/api/session",
+    headers: { Host: "lumex.lukasdahlgren.com", "X-Forwarded-For": "192.168.8.42", "X-Forwarded-Proto": "https" },
+  });
+  assert.equal(okSession.status, 200);
+
+  const pair = await request(state.port, {
+    method: "POST",
+    reqPath: "/api/pair",
+    headers: {
+      Host: "lumex.lukasdahlgren.com",
+      Origin: "https://lumex.lukasdahlgren.com",
+      "X-Forwarded-For": "192.168.8.42",
+      "X-Forwarded-Proto": "https",
+      "x-lumex-csrf": "1",
+    },
+    body: { code: state.state.pairingCode, role: "player", deviceName: "Other Mac" },
+  });
+  assert.equal(pair.status, 200);
+  assert.match(pair.headers["set-cookie"][0], /;\s*Secure\b/);
+
+  // http:// Origin is rejected when the request arrived over HTTPS.
+  const wrongOrigin = await request(state.port, {
+    method: "POST",
+    reqPath: "/api/pair",
+    headers: {
+      Host: "lumex.lukasdahlgren.com",
+      Origin: "http://lumex.lukasdahlgren.com",
+      "X-Forwarded-For": "192.168.8.42",
+      "X-Forwarded-Proto": "https",
+      "x-lumex-csrf": "1",
+    },
+    body: { code: state.state.pairingCode, role: "player", deviceName: "Other Mac" },
+  });
+  assert.equal(wrongOrigin.status, 403);
+});

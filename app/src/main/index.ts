@@ -13,9 +13,11 @@ import {
   type MenuItemConstructorOptions,
 } from "electron";
 import { getDataDir, getWindowStatePath } from "./config";
-import { isAllowedRendererUrl, registerIpcHandlers } from "./ipc";
+import { isAllowedRendererUrl, registerIpcHandlers, stopSharingPowerSaveBlocker } from "./ipc";
 import { setDriveThroughputBusyCheck } from "./drive-throughput";
 import { stopDlnaServer } from "./dlna";
+import { stopWebShare } from "./web-share";
+import { stopWebShareHostMdns } from "./web-share-host";
 import { flushDriveActivity } from "./drive-activity";
 import { getMergedJobs, hasActiveJobs, hasRunningTransfers, setJobsChangeListener, startCleanRecovery, startDeepCleanQueue, stopAllJobs } from "./jobs";
 import {
@@ -411,6 +413,7 @@ function cleanupBeforeQuit(): void {
   cleanedUp = true;
   clearInterval(driveReadTimer);
   stopPlaybackPowerSaveBlocker();
+  stopSharingPowerSaveBlocker();
   flushDriveActivity();
   stopAllPlayers();
   stopCloudSync();
@@ -436,6 +439,8 @@ function cleanupBeforeQuit(): void {
   try {
     cancelAllSpeculativePrefetches(true);
     stopDlnaServer();
+    void stopWebShare({ silent: true });
+    void stopWebShareHostMdns();
     stopStreamServer();
     closePlaybackProxy();
   } catch {
@@ -943,6 +948,7 @@ if (!gotSingleInstanceLock) {
         },
         onPlaybackClosed: () => {
           stopPlaybackPowerSaveBlocker();
+  stopSharingPowerSaveBlocker();
           restoreMainWindowAfterPlayback();
           if (!isQuitting) scheduleContinueWatchingPrefetch();
         },

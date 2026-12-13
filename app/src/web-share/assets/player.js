@@ -1,0 +1,1458 @@
+/**
+ * Lumex Web Sharing — Receiving Screen Player (GET /player).
+ * Plays /media/:movieId (delivery "original") or /hls/:movieId/master.m3u8?audio=&quality= (delivery "hls";
+ * native in Safari, vendored hls.js elsewhere), obeys SSE `command` events, renders subtitles in
+ * its own overlay, and reports confirmed WebSharePlayerState via POST /api/state.
+ */
+
+import {
+  clearSessionState,
+  connectEvents,
+  formatClock,
+  formatDurationHuman,
+  getLibrary,
+  getMovieInfo,
+  getSession,
+  onUnpaired,
+  postPlayerState,
+  setRangeFill,
+  setupKeyboardNav,
+  showToast,
+  unpairDevice,
+} from "/assets/api.js";
+import { canPlayHlsNatively, codecErrorMessage, isNativeHlsPreferred, loadHls } from "/assets/hls-loader.js";
+import { buildPlaybackInfoRows } from "/assets/playback-info.js";
+
+const $ = (id) => document.getElementById(id);
+
+const PLAY_PATH = "M6 4Q6 2 8 3L21 11Q23 12 21 13L8 21Q6 22 6 20Z";
+const PAUSE_PATH = "M5 4Q5 3 6 3H9Q10 3 10 4V20Q10 21 9 21H6Q5 21 5 20ZM14 4Q14 3 15 3H18Q19 3 19 4V20Q19 21 18 21H15Q14 21 14 20Z";
+const WAVES_PATH = "M16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12";
+const MUTED_PATH = "M16 9l6 6m0-6-6 6";
+const FS_ENTER_PATH = "M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3";
+const FS_EXIT_PATH = "M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3";
+
+const HEARTBEAT_MS = 2000;
+const QUALITY_KEY = "lumex.webShare.quality";
+// WebShareQuality: "auto" follows the host's TV Sharing cap; the others are fixed per-browser choices.
+const QUALITY_OPTIONS = [
+  { value: "auto", label: "Auto", note: "Host setting" },
+  { value: "original", label: "Original", note: "No re-encode" },
+  { value: "1080p", label: "1080p", note: "15 Mbps" },
+  { value: "720p", label: "720p", note: "8 Mbps" },
+];
+const HUD_HIDE_DELAY_MS = 3200;
+
+const video = $("videoEl");
+const stage = $("playerStage");
+const seekRange = $("seekRange");
+const seekPreview = $("seekPreview");
+const volumeRange = $("volumeRange");
+
+const state = {
+  session: null,
+  moviesById: new Map(),
+  events: null,
+  sessionSeq: 0,
+  movieId: null,
+  status: "ready", // WebSharePlaybackStatus
+  needsGesture: false,
+  error: null,
+  pendingStartSec: null,
+  lastNonZeroVolume: 1,
+  draggingSeek: false,
+  hudTimer: null,
+  heartbeatTimer: null,
+  statePostInFlight: false,
+  statePostQueued: false,
+  // Pass 2
+  hls: null, // active hls.js instance (null for native HLS / original)
+  hlsCodecs: "", // CODECS attribute from the master playlist, for readable errors
+  hlsStartSec: 0,
+  hlsRecoveries: { network: 0, media: 0 },
+  info: null, // WebShareMovieInfo for the current movie (null if unavailable)
+  delivery: "original",
+  audioTrackId: null,
+  subtitleTrackId: null,
+  quality: loadQuality(),
+  ignoreErrorsUntil: 0,
+  reloading: false, // source swap in flight (audio switch / retry): ignore element errors, keep reported position
+  resumePlaying: true,
+  lastPositionSec: 0,
+  subStyle: { size: 1, brightness: 1 },
+  subTrackEl: null,
+  nativeFullscreen: false,
+  openMenu: null,
+};
+
+const SUB_SIZE_MIN = 0.5;
+const SUB_SIZE_MAX = 2;
+const SUB_BRIGHTNESS_MIN = 0.2;
+const SUB_BRIGHTNESS_MAX = 1;
+
+function redirectToPairing() {
+  stopMediaElement();
+  if (state.events) {
+    state.events.close();
+    state.events = null;
+  }
+  window.location.replace("/?role=player");
+}
+
+function getFiniteDuration() {
+  if (Number.isFinite(video.duration) && video.duration > 0) {
+    return video.duration;
+  }
+  const movie = state.movieId ? state.moviesById.get(state.movieId) : null;
+  if (movie && Number.isFinite(movie.durationSec) && movie.durationSec > 0) {
+    return movie.durationSec;
+  }
+  return null;
+}
+
+function reportedPosition() {
+  // While a source swap is in flight currentTime is 0; keep reporting where we will resume.
+  if ((state.reloading || video.readyState < 1) && state.pendingStartSec !== null) {
+    return Math.max(0, state.pendingStartSec);
+  }
+  return Number.isFinite(video.currentTime) ? Math.max(0, video.currentTime) : 0;
+}
+
+function buildStatePayload() {
+  const duration = getFiniteDuration();
+  const payload = {
+    screenId: (state.session && state.session.deviceId) || "",
+    sessionSeq: state.sessionSeq,
+    status: state.status,
+    positionSec: reportedPosition(),
+    volume: Number.isFinite(video.volume) ? Math.max(0, Math.min(1, video.volume)) : 1,
+    muted: Boolean(video.muted),
+  };
+
+  if (state.movieId) {
+    payload.movieId = state.movieId;
+  }
+  if (duration !== null) {
+    payload.durationSec = duration;
+  }
+  if (state.movieId) {
+    if (state.audioTrackId) payload.audioTrackId = state.audioTrackId;
+    // null (not undefined) means "subtitles off"; undefined means unknown.
+    payload.subtitleTrackId = state.subtitleTrackId;
+  }
+  if (state.needsGesture) {
+    payload.needsGesture = true;
+  }
+  if (state.error) {
+    payload.error = state.error;
+  }
+  return payload;
+}
+
+async function flushStateReport() {
+  if (!state.session || !state.session.paired || state.session.role !== "player") return;
+  if (state.statePostInFlight) {
+    state.statePostQueued = true;
+    return;
+  }
+  state.statePostInFlight = true;
+  try {
+    await postPlayerState(buildStatePayload());
+  } catch (err) {
+    if (err && err.status === 401) {
+      return;
+    }
+  } finally {
+    state.statePostInFlight = false;
+    if (state.statePostQueued) {
+      state.statePostQueued = false;
+      flushStateReport();
+    }
+  }
+}
+
+function syncHeartbeat() {
+  if (state.status === "playing") {
+    if (state.heartbeatTimer === null) {
+      state.heartbeatTimer = window.setInterval(() => {
+        if (state.status === "playing") {
+          flushStateReport();
+        }
+      }, HEARTBEAT_MS);
+    }
+  } else if (state.heartbeatTimer !== null) {
+    window.clearInterval(state.heartbeatTimer);
+    state.heartbeatTimer = null;
+  }
+}
+
+function setStatus(nextStatus, errorMsg = null) {
+  state.status = nextStatus;
+  state.error = errorMsg;
+  syncHeartbeat();
+  updatePlaybackUi();
+  flushStateReport();
+}
+
+function updateConnectionUi(connected) {
+  const pillClass = connected ? "pill is-online" : "pill is-warn";
+  const dotClass = connected ? "status-dot is-online" : "status-dot is-warn";
+
+  $("readyConnPill").className = pillClass;
+  $("readyConnDot").className = dotClass;
+  $("readyConnLabel").textContent = connected ? "Connected" : "Reconnecting";
+
+  $("hudConnPill").className = pillClass;
+  $("hudConnDot").className = dotClass;
+}
+
+function isFullscreenActive() {
+  return Boolean(
+    document.fullscreenElement ||
+    document.webkitFullscreenElement ||
+    video.webkitDisplayingFullscreen
+  );
+}
+
+async function enterFullscreen() {
+  try {
+    if (typeof stage.requestFullscreen === "function") {
+      await stage.requestFullscreen();
+      return true;
+    }
+    if (typeof stage.webkitRequestFullscreen === "function") {
+      stage.webkitRequestFullscreen();
+      return true;
+    }
+    if (typeof video.webkitEnterFullscreen === "function") {
+      video.webkitEnterFullscreen();
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+async function exitFullscreen() {
+  try {
+    if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
+      await document.exitFullscreen();
+    } else if (document.webkitFullscreenElement && typeof document.webkitExitFullscreen === "function") {
+      document.webkitExitFullscreen();
+    } else if (video.webkitDisplayingFullscreen && typeof video.webkitExitFullscreen === "function") {
+      video.webkitExitFullscreen();
+    }
+  } catch {
+    // Ignore fullscreen exit failures
+  }
+}
+
+function updateFullscreenButton() {
+  const active = isFullscreenActive();
+  $("fullscreenPath").setAttribute("d", active ? FS_EXIT_PATH : FS_ENTER_PATH);
+  $("fullscreenBtn").setAttribute("aria-label", active ? "Exit fullscreen" : "Enter fullscreen");
+}
+
+function updateVolumeUi() {
+  const effectivePct = video.muted ? 0 : Math.round((Number.isFinite(video.volume) ? video.volume : 1) * 100);
+  volumeRange.value = String(effectivePct);
+  setRangeFill(volumeRange);
+  const muted = video.muted || effectivePct === 0;
+  $("volumeWavesPath").setAttribute("d", muted ? MUTED_PATH : WAVES_PATH);
+  $("muteBtn").setAttribute("aria-label", muted ? "Unmute" : "Mute");
+}
+
+function updateTimelineUi(overrideSec = null) {
+  const duration = getFiniteDuration() || 0;
+  const current = overrideSec !== null ? overrideSec : (Number.isFinite(video.currentTime) ? video.currentTime : 0);
+  const forceHours = duration >= 3600;
+
+  seekRange.max = String(Math.max(0, Math.floor(duration)));
+  if (!state.draggingSeek || overrideSec !== null) {
+    seekRange.value = String(Math.max(0, Math.min(Math.floor(duration || current), Math.floor(current))));
+    setRangeFill(seekRange);
+  }
+  $("elapsedLabel").textContent = formatClock(current, forceHours);
+  $("durationLabel").textContent = formatClock(duration, forceHours);
+  seekRange.setAttribute("aria-valuetext", formatClock(current, forceHours));
+}
+
+/** Buffered-ahead range of the playhead as --buffered on the scrubber track (CSSOM, CSP-safe). */
+function updateBufferedUi() {
+  const duration = getFiniteDuration();
+  let pct = 0;
+  if (duration && state.movieId) {
+    const current = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+    const ranges = video.buffered;
+    for (let i = 0; i < ranges.length; i += 1) {
+      if (ranges.start(i) <= current + 0.5 && ranges.end(i) >= current) {
+        pct = Math.max(0, Math.min(100, (ranges.end(i) / duration) * 100));
+        break;
+      }
+    }
+  }
+  seekRange.style.setProperty("--buffered", `${pct}%`);
+}
+
+function updatePlaybackUi() {
+  const hasMovie = Boolean(state.movieId);
+  $("readyView").hidden = hasMovie;
+  stage.hidden = !hasMovie;
+
+  if (!hasMovie) {
+    updateBufferedUi();
+    return;
+  }
+
+  const isPlaying = state.status === "playing";
+  $("playPausePath").setAttribute("d", isPlaying ? PAUSE_PATH : PLAY_PATH);
+  $("playPauseBtn").setAttribute(
+    "aria-label",
+    isPlaying ? "Pause" : state.status === "ended" ? "Replay" : "Play"
+  );
+
+  const showBuffering = (state.status === "loading" || state.status === "buffering") && !state.needsGesture && !state.error;
+  $("bufferingOverlay").hidden = !showBuffering;
+  $("bufferingLabel").textContent = state.status === "loading" ? "Loading…" : "Buffering…";
+
+  $("gestureOverlay").hidden = !state.needsGesture || Boolean(state.error);
+  $("errorOverlay").hidden = !state.error;
+  if (state.error) {
+    $("errorMessage").textContent = state.error;
+  }
+
+  updateTimelineUi();
+  updateVolumeUi();
+  updateFullscreenButton();
+
+  if (state.status !== "playing" || state.needsGesture || state.draggingSeek || state.error || state.openMenu) {
+    keepHudVisible();
+  }
+}
+
+function keepHudVisible() {
+  stage.classList.add("hud-visible");
+  stage.classList.remove("cursor-hidden");
+  if (state.hudTimer !== null) {
+    window.clearTimeout(state.hudTimer);
+    state.hudTimer = null;
+  }
+}
+
+function bumpHud() {
+  keepHudVisible();
+  if (state.status === "playing" && !state.needsGesture && !state.draggingSeek && !state.error && !state.openMenu) {
+    state.hudTimer = window.setTimeout(() => {
+      state.hudTimer = null;
+      if (state.status === "playing" && !state.needsGesture && !state.draggingSeek && !state.error && !state.openMenu) {
+        stage.classList.remove("hud-visible");
+        stage.classList.add("cursor-hidden");
+      }
+    }, HUD_HIDE_DELAY_MS);
+  }
+}
+
+function renderMovieHeader(movieId) {
+  const movie = state.moviesById.get(movieId);
+  const title = (movie && movie.title) || "Playing movie";
+  $("hudMovieTitle").textContent = title;
+  $("gestureMovieTitle").textContent = title;
+  document.title = movie ? `${movie.title} · Lumex` : "Lumex · Player";
+
+  const metaParts = [];
+  if (movie && movie.year) metaParts.push(String(movie.year));
+  const dur = getFiniteDuration();
+  if (dur) metaParts.push(formatDurationHuman(dur));
+  $("hudMovieMeta").textContent = metaParts.join(" · ");
+}
+
+async function ensureMovieKnown(movieId) {
+  if (state.moviesById.has(movieId)) return;
+  try {
+    const library = await getLibrary();
+    state.moviesById.clear();
+    for (const movie of (library && library.movies) || []) {
+      state.moviesById.set(movie.id, movie);
+    }
+  } catch {
+    // Keep going even if metadata refresh fails
+  }
+}
+
+function teardownHls() {
+  if (state.hls) {
+    const instance = state.hls;
+    state.ignoreErrorsUntil = performance.now() + 1000;
+    state.hls = null; // detach first so the element error from revoking the blob URL is ignored
+    try {
+      instance.destroy();
+    } catch {
+      // Ignore destroy errors
+    }
+  }
+}
+
+function stopMediaElement() {
+  try {
+    video.pause();
+  } catch {
+    // Ignore pause errors
+  }
+  teardownHls();
+  removeSubtitleTrackElement();
+  video.removeAttribute("src");
+  video.load();
+}
+
+async function attemptPlay() {
+  if (!state.movieId) return;
+  try {
+    await video.play();
+    state.needsGesture = false;
+    state.error = null;
+    updatePlaybackUi();
+    bumpHud();
+  } catch (err) {
+    if (err && err.name === "NotAllowedError") {
+      state.needsGesture = true;
+      state.status = "paused";
+      syncHeartbeat();
+      updatePlaybackUi();
+      flushStateReport();
+    } else if (err && err.name !== "AbortError") {
+      setStatus("error", "Browser could not start video playback.");
+    }
+  }
+}
+
+function deliveryFor(movieId, info) {
+  const movie = state.moviesById.get(movieId);
+  const value = (info && info.delivery) || (movie && movie.delivery) || "original";
+  return value === "hls" ? "hls" : "original";
+}
+
+function loadQuality() {
+  let stored = null;
+  try {
+    stored = localStorage.getItem(QUALITY_KEY);
+  } catch {
+    stored = null;
+  }
+  return QUALITY_OPTIONS.some((o) => o.value === stored) ? stored : "auto";
+}
+
+function hlsUrl(movieId, audioTrackId, quality) {
+  const base = `/hls/${encodeURIComponent(movieId)}/master.m3u8`;
+  const params = [];
+  if (audioTrackId) params.push(`audio=${encodeURIComponent(audioTrackId)}`);
+  if (quality && quality !== "auto") params.push(`quality=${encodeURIComponent(quality)}`);
+  return params.length ? `${base}?${params.join("&")}` : base;
+}
+
+function describeHlsError(data) {
+  const details = (data && data.details) || "";
+  if (details === "manifestIncompatibleCodecsError" || details === "bufferAddCodecError" || details === "bufferIncompatibleCodecsError") {
+    return codecErrorMessage(state.hlsCodecs);
+  }
+  if (data && data.type === "networkError") return "Network error while streaming from the host.";
+  if (data && data.type === "mediaError") return "This browser could not decode the video stream.";
+  return "Could not play this video stream.";
+}
+
+function failPlayback(message) {
+  state.reloading = false;
+  state.needsGesture = false;
+  setStatus("error", message);
+}
+
+async function attachHlsJs(movieId, url, startSec, seq) {
+  let Hls;
+  try {
+    Hls = await loadHls();
+  } catch {
+    if (seq === state.sessionSeq) failPlayback("Could not load the HLS player library.");
+    return;
+  }
+  if (seq !== state.sessionSeq || state.movieId !== movieId) return;
+  if (!Hls.isSupported()) {
+    if (canPlayHlsNatively(video)) {
+      video.src = url;
+      video.load();
+      return;
+    }
+    failPlayback("This browser can't play this stream (no Media Source support).");
+    return;
+  }
+
+  state.hlsCodecs = "";
+  state.hlsStartSec = startSec;
+  state.hlsRecoveries = { network: 0, media: 0 };
+  // enableWorker:false keeps the strict CSP free of worker-src blob:. media-src blob: is still required for MSE.
+  const hls = new Hls({
+    enableWorker: false,
+    startPosition: startSec > 0 ? startSec : -1,
+    lowLatencyMode: false,
+    maxBufferLength: 30,
+  });
+  state.hls = hls;
+
+  hls.on(Hls.Events.MANIFEST_LOADED, (_event, data) => {
+    const level = data && data.levels && data.levels[0];
+    const attrs = level && level.attrs;
+    state.hlsCodecs = (attrs && (attrs.CODECS || attrs.codecs)) || [level && level.videoCodec, level && level.audioCodec].filter(Boolean).join(",");
+  });
+  hls.on(Hls.Events.ERROR, (_event, data) => {
+    if (state.hls !== hls || !data || !data.fatal) return;
+    if (data.type === Hls.ErrorTypes.NETWORK_ERROR && state.hlsRecoveries.network < 1) {
+      state.hlsRecoveries.network += 1;
+      hls.startLoad();
+      return;
+    }
+    if (data.type === Hls.ErrorTypes.MEDIA_ERROR && data.details !== "bufferAddCodecError" && state.hlsRecoveries.media < 1) {
+      state.hlsRecoveries.media += 1;
+      hls.recoverMediaError();
+      return;
+    }
+    failPlayback(describeHlsError(data));
+  });
+  // play() before MSE is attached would be aborted by the source swap, so start once the manifest is parsed.
+  hls.on(Hls.Events.MANIFEST_PARSED, () => {
+    if (state.hls === hls && seq === state.sessionSeq && state.resumePlaying) attemptPlay();
+  });
+  hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+    if (state.hls === hls) hls.loadSource(url);
+  });
+  hls.attachMedia(video);
+}
+
+/** Point the <video> at the right source for the current movie/delivery/audio track. */
+async function attachSource(startSec, seq) {
+  const movieId = state.movieId;
+  teardownHls();
+  video.removeAttribute("src");
+  if (state.delivery !== "hls") {
+    video.src = `/media/${encodeURIComponent(movieId)}`;
+    video.load();
+    return;
+  }
+  const url = hlsUrl(movieId, state.audioTrackId, state.quality);
+  if (isNativeHlsPreferred(video)) {
+    video.src = url;
+    video.load();
+    return;
+  }
+  await attachHlsJs(movieId, url, startSec, seq);
+}
+
+function pickDefaultAudio(info) {
+  const tracks = (info && info.audioTracks) || [];
+  const chosen = tracks.find((t) => t.default) || tracks[0];
+  return chosen ? chosen.id : null;
+}
+
+async function startMovie(movieId, startSec = 0) {
+  if (!movieId) return;
+  await ensureMovieKnown(movieId);
+
+  state.sessionSeq += 1;
+  const seq = state.sessionSeq;
+  state.movieId = movieId;
+  state.needsGesture = false;
+  state.error = null;
+  state.reloading = true;
+  state.resumePlaying = true;
+  state.info = null;
+  state.audioTrackId = null;
+  state.subtitleTrackId = null;
+  state.lastPositionSec = 0;
+  state.pendingStartSec = Number.isFinite(startSec) && startSec > 0 ? startSec : null;
+  closeMenus();
+  removeSubtitleTrackElement();
+  renderCue(null);
+  loadSubtitleStyle(movieId);
+
+  renderMovieHeader(movieId);
+  setStatus("loading");
+
+  let info = null;
+  try {
+    info = await getMovieInfo(movieId);
+  } catch (err) {
+    if (err && err.status === 401) return;
+  }
+  if (seq !== state.sessionSeq || state.movieId !== movieId) return;
+
+  state.info = info;
+  state.delivery = deliveryFor(movieId, info);
+  state.audioTrackId = pickDefaultAudio(info);
+  renderTrackMenus();
+  renderInfoPanel();
+
+  await attachSource(state.pendingStartSec || 0, seq);
+  if (seq !== state.sessionSeq) return;
+  if (!state.hls && !state.error) await attemptPlay();
+}
+
+/** Audio switch: reload the HLS master with ?audio=<id>, restore position and play state. */
+async function switchAudio(trackId) {
+  if (!state.movieId || !state.info || state.delivery !== "hls") return;
+  const tracks = state.info.audioTracks || [];
+  if (!trackId || trackId === state.audioTrackId || !tracks.some((t) => t.id === trackId)) return;
+  await reloadHls(() => {
+    state.audioTrackId = trackId;
+  });
+}
+
+/** Quality switch: reload the HLS master with ?quality=<value> (keeping ?audio=), remember the choice. */
+async function switchQuality(quality) {
+  if (!QUALITY_OPTIONS.some((o) => o.value === quality) || quality === state.quality) return;
+  try {
+    localStorage.setItem(QUALITY_KEY, quality);
+  } catch {
+    // Storage blocked: the choice still applies to this page.
+  }
+  if (!state.movieId || state.delivery !== "hls") {
+    state.quality = quality;
+    renderTrackMenus();
+    return;
+  }
+  await reloadHls(() => {
+    state.quality = quality;
+  });
+}
+
+/** Swap the HLS source in place: same position, same play/pause state. */
+async function reloadHls(apply) {
+  const position = reportedPosition();
+  state.resumePlaying = !video.paused && !video.ended && state.status !== "paused";
+  apply();
+  state.pendingStartSec = position;
+  state.reloading = true;
+  state.sessionSeq += 1;
+  const seq = state.sessionSeq;
+  setStatus("loading");
+  renderTrackMenus();
+  renderInfoPanel();
+
+  await attachSource(position, seq);
+  if (seq !== state.sessionSeq) return;
+  applySubtitleTrack();
+  if (state.resumePlaying && !state.hls && !state.error) {
+    await attemptPlay();
+  }
+}
+
+async function stopPlayback() {
+  state.sessionSeq += 1;
+  state.movieId = null;
+  state.pendingStartSec = null;
+  state.needsGesture = false;
+  state.error = null;
+  state.reloading = false;
+  state.info = null;
+  state.audioTrackId = null;
+  state.subtitleTrackId = null;
+  closeMenus();
+  setInfoPanelOpen(false);
+  renderCue(null);
+
+  stopMediaElement();
+  await exitFullscreen();
+  document.title = "Lumex · Player";
+
+  // Remove movieId query param so reloading returns cleanly to Ready to play
+  if (window.location.search) {
+    window.history.replaceState({}, "", "/player");
+  }
+
+  setStatus("ready");
+}
+
+function seekTo(positionSec) {
+  if (!state.movieId) return;
+  const duration = getFiniteDuration();
+  let target = Number.isFinite(positionSec) ? Math.max(0, positionSec) : 0;
+  if (duration !== null) {
+    target = Math.min(duration, target);
+  }
+  if (video.readyState < 1) {
+    state.pendingStartSec = target;
+    updateTimelineUi(target);
+    return;
+  }
+  video.currentTime = target;
+  updateTimelineUi(target);
+  flushStateReport();
+}
+
+function applyVolume(level, muted) {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(level) ? level : video.volume));
+  if (clamped > 0) {
+    state.lastNonZeroVolume = clamped;
+  }
+  video.volume = clamped;
+  if (typeof muted === "boolean") {
+    video.muted = muted;
+    if (!muted && video.volume === 0) {
+      video.volume = state.lastNonZeroVolume > 0 ? state.lastNonZeroVolume : 1;
+    }
+  } else if (clamped > 0 && video.muted) {
+    video.muted = false;
+  }
+  updateVolumeUi();
+  flushStateReport();
+}
+
+function toggleMute() {
+  if (video.muted || video.volume === 0) {
+    const restore = state.lastNonZeroVolume > 0 ? state.lastNonZeroVolume : 1;
+    applyVolume(restore, false);
+  } else {
+    state.lastNonZeroVolume = video.volume;
+    applyVolume(video.volume, true);
+  }
+}
+
+async function togglePlayPause() {
+  if (!state.movieId) return;
+  if (video.ended) {
+    seekTo(0);
+    await attemptPlay();
+    return;
+  }
+  if (video.paused) {
+    await attemptPlay();
+  } else {
+    video.pause();
+  }
+}
+
+async function handleCommand(cmd) {
+  if (!cmd || typeof cmd.type !== "string") return;
+  if (cmd.screenId && state.session && cmd.screenId !== state.session.deviceId) {
+    return;
+  }
+
+  switch (cmd.type) {
+    case "play":
+      await startMovie(cmd.movieId, Number(cmd.startSec) || 0);
+      break;
+    case "pause":
+      if (state.movieId) {
+        video.pause();
+      }
+      break;
+    case "resume":
+      if (state.movieId) {
+        if (video.ended) {
+          seekTo(0);
+        }
+        await attemptPlay();
+      }
+      break;
+    case "seek":
+      seekTo(Number(cmd.positionSec));
+      break;
+    case "volume":
+      applyVolume(Number(cmd.level), cmd.muted);
+      break;
+    case "stop":
+      await stopPlayback();
+      break;
+    case "audio":
+      await switchAudio(String(cmd.trackId || ""));
+      break;
+    case "subtitle":
+      selectSubtitle(typeof cmd.trackId === "string" ? cmd.trackId : null);
+      break;
+    case "subtitleStyle":
+      applySubtitleStyle({ size: cmd.size, brightness: cmd.brightness }, true);
+      break;
+    default:
+      break;
+  }
+}
+
+function describeMediaError(mediaError) {
+  if (!mediaError) return "Could not play this video stream.";
+  switch (mediaError.code) {
+    case 1:
+      return "Playback was aborted.";
+    case 2:
+      return "Network error while streaming from the host.";
+    case 3:
+      return "This browser could not decode the video stream.";
+    case 4:
+      return "Video format is not supported by this browser.";
+    default:
+      return "Could not play this video stream.";
+  }
+}
+
+function bindVideoEvents() {
+  video.addEventListener("loadedmetadata", () => {
+    if (!state.movieId) return;
+    if (state.hls && state.pendingStartSec !== null && Math.abs(state.pendingStartSec - state.hlsStartSec) <= 0.5) {
+      // hls.js already started at startPosition.
+      state.pendingStartSec = null;
+    }
+    if (state.pendingStartSec !== null) {
+      const duration = getFiniteDuration();
+      const target = duration !== null
+        ? Math.min(duration, Math.max(0, state.pendingStartSec))
+        : Math.max(0, state.pendingStartSec);
+      state.pendingStartSec = null;
+      video.currentTime = target;
+    }
+    state.reloading = false;
+    if (!state.resumePlaying && video.paused) {
+      state.resumePlaying = true;
+      setStatus("paused");
+    }
+    renderMovieHeader(state.movieId);
+    updateTimelineUi();
+    updateBufferedUi();
+    applySubtitleTrack();
+    flushStateReport();
+  });
+
+  for (const name of ["progress", "seeking", "emptied"]) {
+    video.addEventListener(name, updateBufferedUi);
+  }
+
+  video.addEventListener("playing", () => {
+    if (!state.movieId) return;
+    state.needsGesture = false;
+    setStatus("playing");
+    bumpHud();
+  });
+
+  video.addEventListener("pause", () => {
+    if (!state.movieId || video.ended) return;
+    if (state.status === "playing" || state.status === "buffering") {
+      setStatus("paused");
+    }
+  });
+
+  video.addEventListener("waiting", () => {
+    if (!state.movieId) return;
+    if (!video.paused && !video.ended) {
+      setStatus("buffering");
+    }
+  });
+
+  video.addEventListener("stalled", () => {
+    if (!state.movieId) return;
+    if (!video.paused && !video.ended) {
+      setStatus("buffering");
+    }
+  });
+
+  video.addEventListener("seeked", () => {
+    if (!state.movieId) return;
+    updateTimelineUi();
+    flushStateReport();
+  });
+
+  video.addEventListener("timeupdate", () => {
+    if (!state.movieId) return;
+    if (!state.reloading && Number.isFinite(video.currentTime) && video.currentTime > 0) state.lastPositionSec = video.currentTime;
+    updateBufferedUi();
+    if (state.draggingSeek) return;
+    updateTimelineUi();
+  });
+
+  video.addEventListener("ended", () => {
+    if (!state.movieId) return;
+    setStatus("ended");
+  });
+
+  video.addEventListener("volumechange", () => {
+    if (video.volume > 0) {
+      state.lastNonZeroVolume = video.volume;
+    }
+    updateVolumeUi();
+    flushStateReport();
+  });
+
+  video.addEventListener("error", () => {
+    // hls.js reports its own fatal errors; element errors during a source swap are noise.
+    if (!state.movieId || state.hls || performance.now() < state.ignoreErrorsUntil) return;
+    state.needsGesture = false;
+    setStatus("error", describeMediaError(video.error));
+  });
+}
+
+function bindControls() {
+  setupKeyboardNav();
+  onUnpaired(redirectToPairing);
+
+  // Gesture overlay: single "Play fullscreen" button
+  $("playFullscreenBtn").addEventListener("click", async () => {
+    state.needsGesture = false;
+    await enterFullscreen();
+    await attemptPlay();
+    flushStateReport();
+  });
+
+  $("retryBtn").addEventListener("click", () => {
+    if (state.movieId) {
+      const resumeAt = Number.isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : state.lastPositionSec;
+      startMovie(state.movieId, resumeAt);
+    }
+  });
+  $("errorReadyBtn").addEventListener("click", stopPlayback);
+
+  // Top & bottom controls
+  $("stopBtn").addEventListener("click", stopPlayback);
+  $("playPauseBtn").addEventListener("click", togglePlayPause);
+  $("backBtn").addEventListener("click", () => {
+    seekTo((Number.isFinite(video.currentTime) ? video.currentTime : 0) - 10);
+    bumpHud();
+  });
+  $("forwardBtn").addEventListener("click", () => {
+    seekTo((Number.isFinite(video.currentTime) ? video.currentTime : 0) + 30);
+    bumpHud();
+  });
+
+  // Timeline drag preview + single seek on release
+  function showPreviewAt(targetSec) {
+    const duration = Number(seekRange.max) || 0;
+    const pct = duration > 0 ? (100 * targetSec) / duration : 0;
+    seekPreview.hidden = false;
+    seekPreview.textContent = formatClock(targetSec, duration >= 3600);
+    seekPreview.style.left = `clamp(38px, ${pct}%, calc(100% - 38px))`;
+    updateTimelineUi(targetSec);
+    setRangeFill(seekRange);
+  }
+
+  function finishSeek(commit) {
+    if (!state.draggingSeek) return;
+    state.draggingSeek = false;
+    seekPreview.hidden = true;
+    if (commit) {
+      seekTo(Number(seekRange.value));
+    } else {
+      updateTimelineUi();
+    }
+    bumpHud();
+  }
+
+  seekRange.addEventListener("input", () => {
+    state.draggingSeek = true;
+    keepHudVisible();
+    showPreviewAt(Number(seekRange.value));
+  });
+  seekRange.addEventListener("change", () => finishSeek(true));
+  seekRange.addEventListener("pointerup", () => finishSeek(true));
+  seekRange.addEventListener("pointercancel", () => finishSeek(false));
+  seekRange.addEventListener("blur", () => finishSeek(true));
+
+  // Volume & mute
+  $("muteBtn").addEventListener("click", () => {
+    toggleMute();
+    bumpHud();
+  });
+  volumeRange.addEventListener("input", () => {
+    const pct = Number(volumeRange.value);
+    applyVolume(pct / 100, pct === 0);
+    bumpHud();
+  });
+
+  // Fullscreen
+  $("fullscreenBtn").addEventListener("click", async () => {
+    if (isFullscreenActive()) {
+      await exitFullscreen();
+    } else {
+      await enterFullscreen();
+    }
+    updateFullscreenButton();
+    bumpHud();
+  });
+  document.addEventListener("fullscreenchange", updateFullscreenButton);
+  document.addEventListener("webkitfullscreenchange", updateFullscreenButton);
+  video.addEventListener("webkitbeginfullscreen", () => {
+    // iPhone-style fallback: only the <video> goes fullscreen, so our overlay is invisible; use native cue rendering there.
+    state.nativeFullscreen = true;
+    setSubtitleTrackMode();
+    updateFullscreenButton();
+  });
+  video.addEventListener("webkitendfullscreen", () => {
+    state.nativeFullscreen = false;
+    setSubtitleTrackMode();
+    updateFullscreenButton();
+  });
+
+  // Clicking the video surface toggles play/pause (double-click toggles fullscreen)
+  video.addEventListener("click", () => {
+    if (!state.needsGesture && !state.error) {
+      togglePlayPause();
+      bumpHud();
+    }
+  });
+  video.addEventListener("dblclick", async () => {
+    if (isFullscreenActive()) {
+      await exitFullscreen();
+    } else {
+      await enterFullscreen();
+    }
+    updateFullscreenButton();
+  });
+
+  // HUD activity tracking
+  stage.addEventListener("pointermove", bumpHud);
+  stage.addEventListener("pointerdown", bumpHud);
+
+  // Keyboard shortcuts while a movie is loaded
+  document.addEventListener("keydown", (event) => {
+    if (!state.movieId || state.error) return;
+    const tag = document.activeElement && document.activeElement.tagName;
+    if (tag === "INPUT" && event.target === seekRange && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      return;
+    }
+    if (tag === "INPUT" && event.target.closest && event.target.closest(".hud-menu") && event.key.startsWith("Arrow")) {
+      return;
+    }
+    switch (event.key) {
+      case "Escape":
+        if (state.openMenu || !$("infoPanel").hidden) {
+          event.preventDefault();
+          closeMenus();
+          setInfoPanelOpen(false);
+        }
+        break;
+      case "i":
+      case "I":
+        event.preventDefault();
+        setInfoPanelOpen($("infoPanel").hidden);
+        bumpHud();
+        break;
+      case "c":
+      case "C":
+        event.preventDefault();
+        toggleSubtitlesQuick();
+        bumpHud();
+        break;
+      case " ":
+      case "k":
+      case "K":
+        event.preventDefault();
+        togglePlayPause();
+        bumpHud();
+        break;
+      case "ArrowLeft":
+      case "j":
+      case "J":
+        event.preventDefault();
+        seekTo((Number.isFinite(video.currentTime) ? video.currentTime : 0) - 10);
+        bumpHud();
+        break;
+      case "ArrowRight":
+      case "l":
+      case "L":
+        event.preventDefault();
+        seekTo((Number.isFinite(video.currentTime) ? video.currentTime : 0) + 30);
+        bumpHud();
+        break;
+      case "ArrowUp":
+        event.preventDefault();
+        applyVolume(Math.min(1, video.volume + 0.05), false);
+        bumpHud();
+        break;
+      case "ArrowDown":
+        event.preventDefault();
+        applyVolume(Math.max(0, video.volume - 0.05), video.volume - 0.05 <= 0);
+        bumpHud();
+        break;
+      case "m":
+      case "M":
+        event.preventDefault();
+        toggleMute();
+        bumpHud();
+        break;
+      case "f":
+      case "F":
+        event.preventDefault();
+        if (isFullscreenActive()) {
+          exitFullscreen();
+        } else {
+          enterFullscreen();
+        }
+        bumpHud();
+        break;
+      default:
+        break;
+    }
+  });
+
+  bindTrackControls();
+
+  // Disconnect from ready screen
+  $("readyDisconnectBtn").addEventListener("click", async () => {
+    try {
+      await unpairDevice();
+    } catch {
+      clearSessionState();
+    }
+    redirectToPairing();
+  });
+}
+
+// ---------- Subtitles (cues rendered in our own overlay) ----------
+
+const SUB_STYLE_KEY_PREFIX = "lumex.webshare.subtitleStyle.";
+
+function clampNumber(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function subtitleTracks() {
+  return (state.info && state.info.subtitleTracks) || [];
+}
+
+function renderCue(nodes) {
+  const text = $("subtitleText");
+  if (!nodes || nodes.length === 0) {
+    text.replaceChildren();
+    text.hidden = true;
+    return;
+  }
+  text.replaceChildren(...nodes);
+  text.hidden = false;
+}
+
+function renderActiveCues(textTrack) {
+  const cues = textTrack && textTrack.activeCues ? Array.from(textTrack.activeCues) : [];
+  if (cues.length === 0) {
+    renderCue(null);
+    return;
+  }
+  const lines = cues.map((cue) => {
+    const line = document.createElement("div");
+    line.className = "sub-line";
+    if (typeof cue.getCueAsHTML === "function") {
+      // DocumentFragment of text nodes plus <i>/<b>/<u>/<span>; no innerHTML involved.
+      line.appendChild(cue.getCueAsHTML());
+    } else {
+      line.textContent = cue.text || "";
+    }
+    return line;
+  });
+  renderCue(lines);
+}
+
+function removeSubtitleTrackElement() {
+  if (state.subTrackEl) {
+    state.subTrackEl.remove();
+    state.subTrackEl = null;
+  }
+}
+
+function setSubtitleTrackMode() {
+  if (!state.subTrackEl) return;
+  const textTrack = state.subTrackEl.track;
+  if (!textTrack) return;
+  // "hidden" still loads cues and fires cuechange, but the browser draws nothing; we draw them.
+  textTrack.mode = state.nativeFullscreen ? "showing" : "hidden";
+  if (state.nativeFullscreen) renderCue(null);
+  else renderActiveCues(textTrack);
+}
+
+function applySubtitleTrack() {
+  removeSubtitleTrackElement();
+  renderCue(null);
+  const id = state.subtitleTrackId;
+  if (!id || !state.movieId) return;
+  const meta = subtitleTracks().find((t) => t.id === id);
+  if (!meta || !meta.available) return;
+
+  const el = document.createElement("track");
+  el.kind = "subtitles";
+  el.label = meta.label || "Subtitles";
+  if (meta.language) el.srclang = meta.language;
+  el.src = `/subs/${encodeURIComponent(state.movieId)}/${encodeURIComponent(id)}.vtt`;
+  video.appendChild(el);
+  state.subTrackEl = el;
+  setSubtitleTrackMode();
+  el.addEventListener("load", setSubtitleTrackMode);
+  if (el.track) {
+    el.track.addEventListener("cuechange", () => {
+      if (!state.nativeFullscreen) renderActiveCues(el.track);
+    });
+  }
+}
+
+function selectSubtitle(trackId) {
+  if (!state.movieId) return;
+  if (trackId !== null) {
+    const meta = subtitleTracks().find((t) => t.id === trackId);
+    if (!meta || !meta.available) return;
+    state.lastSubtitleTrackId = trackId;
+  }
+  state.subtitleTrackId = trackId;
+  applySubtitleTrack();
+  renderTrackMenus();
+  renderInfoPanel();
+  flushStateReport();
+}
+
+function toggleSubtitlesQuick() {
+  const usable = subtitleTracks().filter((t) => t.available);
+  if (usable.length === 0) return;
+  if (state.subtitleTrackId) {
+    selectSubtitle(null);
+    return;
+  }
+  const remembered = usable.find((t) => t.id === state.lastSubtitleTrackId);
+  selectSubtitle((remembered || usable.find((t) => t.default) || usable[0]).id);
+}
+
+function loadSubtitleStyle(movieId) {
+  let stored = null;
+  try {
+    stored = JSON.parse(localStorage.getItem(SUB_STYLE_KEY_PREFIX + movieId) || "null");
+  } catch {
+    stored = null;
+  }
+  applySubtitleStyle(stored || { size: 1, brightness: 1 }, false);
+}
+
+function applySubtitleStyle(next, persist) {
+  const size = clampNumber(next && next.size, SUB_SIZE_MIN, SUB_SIZE_MAX, state.subStyle.size);
+  const brightness = clampNumber(next && next.brightness, SUB_BRIGHTNESS_MIN, SUB_BRIGHTNESS_MAX, state.subStyle.brightness);
+  state.subStyle = { size, brightness };
+  stage.style.setProperty("--sub-scale", String(size));
+  stage.style.setProperty("--sub-brightness", String(brightness));
+  $("subSize").value = String(Math.round(size * 100));
+  $("subSizeOut").textContent = `${Math.round(size * 100)}%`;
+  $("subBrightness").value = String(Math.round(brightness * 100));
+  $("subBrightnessOut").textContent = `${Math.round(brightness * 100)}%`;
+  setRangeFill($("subSize"));
+  setRangeFill($("subBrightness"));
+  if (persist && state.movieId) {
+    try {
+      localStorage.setItem(SUB_STYLE_KEY_PREFIX + state.movieId, JSON.stringify(state.subStyle));
+    } catch {
+      // Storage may be blocked; the style still applies for this session.
+    }
+  }
+}
+
+// ---------- Audio / subtitle menus and playback information ----------
+
+function appendOption(list, { label, note, checked, disabled, onSelect }) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "menu-option";
+  btn.setAttribute("role", "menuitemradio");
+  btn.setAttribute("aria-checked", checked ? "true" : "false");
+  if (disabled) btn.setAttribute("aria-disabled", "true");
+  const name = document.createElement("span");
+  name.textContent = label;
+  btn.appendChild(name);
+  if (note) {
+    const noteEl = document.createElement("span");
+    noteEl.className = "menu-option-note";
+    noteEl.textContent = note;
+    btn.appendChild(noteEl);
+  }
+  btn.addEventListener("click", () => {
+    if (disabled) return;
+    closeMenus();
+    onSelect();
+  });
+  list.appendChild(btn);
+}
+
+function renderTrackMenus() {
+  const audioTracks = (state.info && state.info.audioTracks) || [];
+  const canSwitchAudio = state.delivery === "hls" && audioTracks.length > 1;
+  $("audioWrap").hidden = !canSwitchAudio;
+  const audioList = $("audioList");
+  audioList.replaceChildren();
+  if (canSwitchAudio) {
+    for (const track of audioTracks) {
+      appendOption(audioList, {
+        label: track.label,
+        checked: track.id === state.audioTrackId,
+        onSelect: () => switchAudio(track.id),
+      });
+    }
+  }
+
+  const canPickQuality = state.delivery === "hls" && Boolean(state.movieId);
+  $("qualityWrap").hidden = !canPickQuality;
+  const qualityList = $("qualityList");
+  qualityList.replaceChildren();
+  if (canPickQuality) {
+    for (const option of QUALITY_OPTIONS) {
+      appendOption(qualityList, {
+        label: option.label,
+        note: option.note,
+        checked: option.value === state.quality,
+        onSelect: () => switchQuality(option.value),
+      });
+    }
+  }
+
+  const subs = subtitleTracks();
+  $("subtitleWrap").hidden = subs.length === 0;
+  const subList = $("subtitleList");
+  subList.replaceChildren();
+  if (subs.length > 0) {
+    appendOption(subList, { label: "Off", checked: !state.subtitleTrackId, onSelect: () => selectSubtitle(null) });
+    for (const track of subs) {
+      appendOption(subList, {
+        label: track.label,
+        note: track.available ? "" : "Not available in browser",
+        checked: track.id === state.subtitleTrackId,
+        disabled: !track.available,
+        onSelect: () => selectSubtitle(track.id),
+      });
+    }
+  }
+}
+
+function closeMenus() {
+  state.openMenu = null;
+  for (const name of ["audio", "quality", "subtitle"]) {
+    $(`${name}Menu`).hidden = true;
+    $(`${name}Btn`).setAttribute("aria-expanded", "false");
+  }
+}
+
+function toggleMenu(name) {
+  const willOpen = state.openMenu !== name;
+  closeMenus();
+  if (!willOpen) return;
+  setInfoPanelOpen(false);
+  state.openMenu = name;
+  $(`${name}Menu`).hidden = false;
+  $(`${name}Btn`).setAttribute("aria-expanded", "true");
+  keepHudVisible();
+}
+
+function setInfoPanelOpen(open) {
+  $("infoPanel").hidden = !open;
+  $("infoBtn").setAttribute("aria-pressed", open ? "true" : "false");
+  if (open) {
+    closeMenus();
+    renderInfoPanel();
+  }
+}
+
+function renderInfoPanel() {
+  const panel = $("infoPanel");
+  if (panel.hidden || !state.movieId) return;
+  const info = state.info;
+  const rows = buildPlaybackInfoRows({
+    playback: info && info.playback,
+    delivery: state.delivery,
+    audioTrack: info && (info.audioTracks || []).find((t) => t.id === state.audioTrackId),
+    subtitleTrack: subtitleTracks().find((t) => t.id === state.subtitleTrackId),
+    movie: state.moviesById.get(state.movieId),
+  });
+  if (state.delivery === "hls") {
+    const option = QUALITY_OPTIONS.find((o) => o.value === state.quality);
+    if (option) rows.push(["Quality", option.value === "auto" ? `${option.label} (${option.note})` : option.label]);
+  }
+  const dl = $("infoRows");
+  dl.replaceChildren();
+  for (const [label, value] of rows) {
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    dl.append(dt, dd);
+  }
+}
+
+function bindTrackControls() {
+  $("audioBtn").addEventListener("click", () => toggleMenu("audio"));
+  $("qualityBtn").addEventListener("click", () => toggleMenu("quality"));
+  $("subtitleBtn").addEventListener("click", () => toggleMenu("subtitle"));
+  $("infoBtn").addEventListener("click", () => {
+    setInfoPanelOpen($("infoPanel").hidden);
+    bumpHud();
+  });
+  $("infoClose").addEventListener("click", () => setInfoPanelOpen(false));
+  document.addEventListener("pointerdown", (event) => {
+    if (state.openMenu && !event.target.closest(".hud-menu-wrap")) {
+      closeMenus();
+      bumpHud();
+    }
+  });
+  $("subSize").addEventListener("input", () => {
+    applySubtitleStyle({ size: Number($("subSize").value) / 100 }, true);
+  });
+  $("subBrightness").addEventListener("input", () => {
+    applySubtitleStyle({ brightness: Number($("subBrightness").value) / 100 }, true);
+  });
+}
+
+async function init() {
+  bindVideoEvents();
+  bindControls();
+
+  let session;
+  try {
+    session = await getSession();
+  } catch {
+    showToast("Could not connect to the Lumex host.", "error");
+    redirectToPairing();
+    return;
+  }
+
+  if (!session || !session.paired) {
+    redirectToPairing();
+    return;
+  }
+
+  if (session.role !== "player") {
+    $("roleMismatchView").hidden = false;
+    return;
+  }
+
+  state.session = session;
+  const screenName = session.deviceName || "Web player";
+  $("readyScreenName").textContent = screenName;
+  $("hudScreenLabel").textContent = screenName;
+  $("readyHostLabel").textContent = session.hostName ? `Connected to ${session.hostName}` : "";
+
+  try {
+    const library = await getLibrary();
+    for (const movie of (library && library.movies) || []) {
+      state.moviesById.set(movie.id, movie);
+    }
+  } catch (err) {
+    if (err && err.status === 401) return;
+  }
+
+  state.events = connectEvents({
+    onConnectionChange: updateConnectionUi,
+    onCommand: (cmd) => {
+      handleCommand(cmd);
+    },
+    onRevoked: () => {
+      showToast("This screen was disconnected by the host.", "error");
+      redirectToPairing();
+    },
+  });
+
+  updateVolumeUi();
+
+  const query = new URLSearchParams(window.location.search);
+  const initialMovieId = query.get("movieId");
+  const initialStartSec = Number(query.get("startSec")) || 0;
+
+  if (initialMovieId) {
+    await startMovie(initialMovieId, initialStartSec);
+  } else {
+    setStatus("ready");
+  }
+}
+
+init();

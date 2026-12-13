@@ -1,0 +1,485 @@
+/**
+ * Web Sharing trust logic (pairing codes, per-device credentials, revocation).
+ * Pure and side-effect free apart from the injected persistence and clock, so it can be unit tested.
+ * See docs/dlna-phone-remote.md "Trust and pairing" and src/shared/web-share-protocol.ts.
+ */
+import crypto from "node:crypto";
+import {
+  PAIRING_CODE_LENGTH,
+  PAIRING_CODE_TTL_MS,
+  PAIRING_MAX_FAILED_ATTEMPTS,
+  type WebShareRole,
+  type WebShareTrustedDevice,
+} from "../shared/web-share-protocol";
+
+const HASH_DOMAIN = "lumex-web-share/v1";
+const CSRF_DOMAIN = "lumex-web-share-csrf/v1";
+const CREDENTIAL_PREFIX = "v1";
+const DEVICE_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const SECRET_RE = /^[A-Za-z0-9_-]{43}$/; // 32 bytes base64url
+const HOST_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const TOKEN_HASH_RE = /^[0-9a-f]{64}$/;
+const MAX_DEVICE_NAME = 40;
+const MAX_TRACKED_IPS = 1024;
+const MAX_DEVICES = 64;
+/** Persist lastSeenAt at most this often per device. */
+const LAST_SEEN_PERSIST_MS = 10 * 60_000;
+
+export const DEFAULT_IP_WINDOW_MS = 60_000;
+export const DEFAULT_IP_MAX_ATTEMPTS = 10;
+
+/** Stored form of a trusted device. Only the SHA-256 hash of the secret is kept. */
+export interface WebShareTrustRecord {
+  deviceId: string;
+  name: string;
+  role: WebShareRole;
+  tokenHash: string;
+  pairedAt: string;
+  lastSeenAt?: string;
+}
+
+export interface WebShareTrustData {
+  version: 1;
+  /** Random identity of this host install. Credentials are bound to it. */
+  hostId: string;
+  devices: WebShareTrustRecord[];
+}
+
+/** Injected persistence (the integrator wires this to the app store). Guests are never saved. */
+export interface WebShareTrustStore {
+  load(): WebShareTrustData | null | undefined;
+  save(data: WebShareTrustData): void;
+}
+
+export interface WebSharePairingOptions {
+  store?: WebShareTrustStore;
+  /** Force a host identity. When it differs from the stored one, stored devices are discarded. */
+  hostId?: string;
+  now?: () => number;
+  codeTtlMs?: number;
+  maxFailedAttempts?: number;
+  /** Per-IP sliding window for pairing attempts. */
+  ipWindowMs?: number;
+  ipMaxAttempts?: number;
+  /** Called when the code, device list or trust changes (for state pushes). */
+  onChange?: () => void;
+}
+
+export interface PairingCodeInfo {
+  code: string;
+  expiresAt: number;
+}
+
+export interface AuthenticatedDevice {
+  deviceId: string;
+  name: string;
+  role: WebShareRole;
+  guest: boolean;
+}
+
+export type PairAttemptResult =
+  | { ok: true; device: AuthenticatedDevice; credential: string }
+  | { ok: false; error: "invalid_code" | "expired" | "rate_limited" | "bad_request" };
+
+interface DeviceEntry {
+  deviceId: string;
+  name: string;
+  role: WebShareRole;
+  guest: boolean;
+  tokenHash: string;
+  pairedAt: number;
+  lastSeenAt?: number;
+  lastPersistedSeenAt?: number;
+}
+
+interface ActiveCode {
+  code: string;
+  expiresAt: number;
+  failedAttempts: number;
+}
+
+function randomId(bytes: number): string {
+  return crypto.randomBytes(bytes).toString("base64url");
+}
+
+export function generatePairingCode(): string {
+  const max = 10 ** PAIRING_CODE_LENGTH;
+  return String(crypto.randomInt(0, max)).padStart(PAIRING_CODE_LENGTH, "0");
+}
+
+/** SHA-256 over the secret, bound to the host identity and device id. */
+export function hashDeviceSecret(hostId: string, deviceId: string, secret: string): string {
+  return crypto
+    .createHash("sha256")
+    .update(`${HASH_DOMAIN}\0${hostId}\0${deviceId}\0${secret}`, "utf8")
+    .digest("hex");
+}
+
+export function timingSafeEqualString(a: string, b: string): boolean {
+  const ab = Buffer.from(String(a), "utf8");
+  const bb = Buffer.from(String(b), "utf8");
+  if (ab.length !== bb.length) {
+    // Still spend comparable time so length is the only signal.
+    crypto.timingSafeEqual(ab, ab);
+    return false;
+  }
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+export function parseCredential(value: string | undefined | null): { deviceId: string; secret: string } | null {
+  if (typeof value !== "string" || value.length > 200) return null;
+  const parts = value.split(".");
+  if (parts.length !== 3 || parts[0] !== CREDENTIAL_PREFIX) return null;
+  const [, deviceId, secret] = parts;
+  if (!DEVICE_ID_RE.test(deviceId) || !SECRET_RE.test(secret)) return null;
+  return { deviceId, secret };
+}
+
+export function sanitizeDeviceName(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  // Strip control and bidi-override characters, collapse whitespace.
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return null;
+  return Array.from(cleaned).slice(0, MAX_DEVICE_NAME).join("").trim();
+}
+
+function isRole(value: unknown): value is WebShareRole {
+  return value === "player" || value === "remote";
+}
+
+function parseIso(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const t = Date.parse(value);
+  return Number.isFinite(t) ? t : undefined;
+}
+
+export class WebSharePairing {
+  readonly hostId: string;
+  private readonly store?: WebShareTrustStore;
+  private readonly now: () => number;
+  private readonly codeTtlMs: number;
+  private readonly maxFailedAttempts: number;
+  private readonly ipWindowMs: number;
+  private readonly ipMaxAttempts: number;
+  private readonly changeListeners = new Set<() => void>();
+  private readonly devices = new Map<string, DeviceEntry>();
+  private readonly ipAttempts = new Map<string, number[]>();
+  private readonly revokeListeners = new Set<(deviceId: string) => void>();
+  private code: ActiveCode | null = null;
+
+  constructor(opts: WebSharePairingOptions = {}) {
+    this.store = opts.store;
+    this.now = opts.now ?? Date.now;
+    this.codeTtlMs = opts.codeTtlMs ?? PAIRING_CODE_TTL_MS;
+    this.maxFailedAttempts = opts.maxFailedAttempts ?? PAIRING_MAX_FAILED_ATTEMPTS;
+    this.ipWindowMs = opts.ipWindowMs ?? DEFAULT_IP_WINDOW_MS;
+    this.ipMaxAttempts = opts.ipMaxAttempts ?? DEFAULT_IP_MAX_ATTEMPTS;
+    if (opts.onChange) this.changeListeners.add(opts.onChange);
+
+    let loaded: WebShareTrustData | null | undefined = null;
+    try {
+      loaded = this.store?.load();
+    } catch {
+      loaded = null;
+    }
+    const storedHostId = loaded && typeof loaded.hostId === "string" && HOST_ID_RE.test(loaded.hostId)
+      ? loaded.hostId
+      : null;
+    if (opts.hostId !== undefined && !HOST_ID_RE.test(opts.hostId)) {
+      throw new Error("Invalid web share host id");
+    }
+    this.hostId = opts.hostId ?? storedHostId ?? randomId(24);
+    // A pairing stored under another host identity is never inherited.
+    if (storedHostId && storedHostId === this.hostId && Array.isArray(loaded?.devices)) {
+      for (const rec of loaded!.devices) {
+        if (!rec || typeof rec !== "object") continue;
+        if (!DEVICE_ID_RE.test(String(rec.deviceId)) || !TOKEN_HASH_RE.test(String(rec.tokenHash))) continue;
+        if (!isRole(rec.role)) continue;
+        const name = sanitizeDeviceName(rec.name) ?? "Browser";
+        if (this.devices.size >= MAX_DEVICES) break;
+        const lastSeen = parseIso(rec.lastSeenAt);
+        this.devices.set(rec.deviceId, {
+          deviceId: rec.deviceId,
+          name,
+          role: rec.role,
+          guest: false,
+          tokenHash: rec.tokenHash,
+          pairedAt: parseIso(rec.pairedAt) ?? this.now(),
+          lastSeenAt: lastSeen,
+          lastPersistedSeenAt: lastSeen,
+        });
+      }
+    }
+    if (storedHostId !== this.hostId || !loaded) this.persist();
+  }
+
+  // ---------- Pairing codes ----------
+
+  /** Issue a fresh code, replacing any previous one. */
+  issueCode(): PairingCodeInfo {
+    this.code = { code: generatePairingCode(), expiresAt: this.now() + this.codeTtlMs, failedAttempts: 0 };
+    this.changed();
+    return { code: this.code.code, expiresAt: this.code.expiresAt };
+  }
+
+  getActiveCode(): PairingCodeInfo | null {
+    if (!this.code) return null;
+    if (this.now() >= this.code.expiresAt) {
+      this.code = null;
+      return null;
+    }
+    return { code: this.code.code, expiresAt: this.code.expiresAt };
+  }
+
+  /** Milliseconds until the active code expires (in this manager's clock), or null. */
+  codeRemainingMs(): number | null {
+    const c = this.getActiveCode();
+    return c ? Math.max(0, c.expiresAt - this.now()) : null;
+  }
+
+  clearCode(): void {
+    if (!this.code) return;
+    this.code = null;
+    this.changed();
+  }
+
+  /** True when the IP has exhausted its pairing attempt budget in the current window. */
+  isRateLimited(ip: string): boolean {
+    return this.recentAttempts(ip).length >= this.ipMaxAttempts;
+  }
+
+  private recentAttempts(ip: string): number[] {
+    const cutoff = this.now() - this.ipWindowMs;
+    const list = (this.ipAttempts.get(ip) ?? []).filter((t) => t > cutoff);
+    if (list.length) this.ipAttempts.set(ip, list);
+    else this.ipAttempts.delete(ip);
+    return list;
+  }
+
+  private recordAttempt(ip: string): void {
+    const list = this.recentAttempts(ip);
+    list.push(this.now());
+    this.ipAttempts.set(ip, list);
+    if (this.ipAttempts.size > MAX_TRACKED_IPS) {
+      // Drop the oldest-inserted entries; Map preserves insertion order.
+      for (const key of this.ipAttempts.keys()) {
+        if (this.ipAttempts.size <= MAX_TRACKED_IPS) break;
+        if (key !== ip) this.ipAttempts.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Attempt to pair. Synchronous by design: validation and consumption of the code happen
+   * without yielding, so two concurrent correct submissions cannot both succeed.
+   */
+  pair(
+    req: { code?: unknown; role?: unknown; deviceName?: unknown; guest?: unknown },
+    clientIp: string,
+  ): PairAttemptResult {
+    if (this.isRateLimited(clientIp)) return { ok: false, error: "rate_limited" };
+    this.recordAttempt(clientIp);
+
+    const role = req.role;
+    const name = sanitizeDeviceName(req.deviceName);
+    const code = typeof req.code === "string" ? req.code.trim() : "";
+    const codeRe = new RegExp(`^\\d{${PAIRING_CODE_LENGTH}}$`);
+    if (!isRole(role) || !name || !codeRe.test(code) || (req.guest !== undefined && typeof req.guest !== "boolean")) {
+      return { ok: false, error: "bad_request" };
+    }
+
+    const active = this.code;
+    if (!active) return { ok: false, error: "expired" };
+    if (this.now() >= active.expiresAt) {
+      this.code = null;
+      this.changed();
+      return { ok: false, error: "expired" };
+    }
+    if (!timingSafeEqualString(code, active.code)) {
+      active.failedAttempts += 1;
+      if (active.failedAttempts >= this.maxFailedAttempts) {
+        this.code = null;
+        this.changed();
+      }
+      return { ok: false, error: "invalid_code" };
+    }
+    // Consume on success.
+    this.code = null;
+
+    const guest = req.guest === true;
+    if (!guest && this.trustedCount() >= MAX_DEVICES) {
+      this.changed();
+      return { ok: false, error: "bad_request" };
+    }
+    const deviceId = randomId(18);
+    const secret = randomId(32);
+    const entry: DeviceEntry = {
+      deviceId,
+      name,
+      role,
+      guest,
+      tokenHash: hashDeviceSecret(this.hostId, deviceId, secret),
+      pairedAt: this.now(),
+      lastSeenAt: this.now(),
+    };
+    this.devices.set(deviceId, entry);
+    if (!guest) this.persist();
+    this.changed();
+    return {
+      ok: true,
+      device: { deviceId, name, role, guest },
+      credential: `${CREDENTIAL_PREFIX}.${deviceId}.${secret}`,
+    };
+  }
+
+  // ---------- Credentials ----------
+
+  /** Resolve a cookie credential to its device, or null. Updates lastSeenAt. */
+  authenticate(credential: string | undefined | null): AuthenticatedDevice | null {
+    const parsed = parseCredential(credential);
+    if (!parsed) return null;
+    const entry = this.devices.get(parsed.deviceId);
+    const expected = entry?.tokenHash ?? "0".repeat(64);
+    const actual = hashDeviceSecret(this.hostId, parsed.deviceId, parsed.secret);
+    if (!timingSafeEqualString(actual, expected) || !entry) return null;
+    const now = this.now();
+    entry.lastSeenAt = now;
+    if (!entry.guest && now - (entry.lastPersistedSeenAt ?? 0) >= LAST_SEEN_PERSIST_MS) {
+      entry.lastPersistedSeenAt = now;
+      this.persist();
+    }
+    return { deviceId: entry.deviceId, name: entry.name, role: entry.role, guest: entry.guest };
+  }
+
+  /** CSRF token derived from the credential secret (stateless, survives restarts). */
+  csrfTokenFor(credential: string | undefined | null): string | null {
+    const parsed = parseCredential(credential);
+    if (!parsed) return null;
+    return crypto
+      .createHmac("sha256", parsed.secret)
+      .update(`${CSRF_DOMAIN}\0${this.hostId}\0${parsed.deviceId}`, "utf8")
+      .digest("base64url");
+  }
+
+  verifyCsrf(credential: string | undefined | null, header: string | undefined | null): boolean {
+    const expected = this.csrfTokenFor(credential);
+    if (!expected || typeof header !== "string" || !header) return false;
+    return timingSafeEqualString(header, expected);
+  }
+
+  // ---------- Devices ----------
+
+  getDevice(deviceId: string): AuthenticatedDevice | null {
+    const e = this.devices.get(deviceId);
+    return e ? { deviceId: e.deviceId, name: e.name, role: e.role, guest: e.guest } : null;
+  }
+
+  listDevices(): WebShareTrustedDevice[] {
+    return Array.from(this.devices.values())
+      .sort((a, b) => a.pairedAt - b.pairedAt)
+      .map((e) => ({
+        deviceId: e.deviceId,
+        name: e.name,
+        role: e.role,
+        guest: e.guest,
+        pairedAt: new Date(e.pairedAt).toISOString(),
+        ...(e.lastSeenAt !== undefined ? { lastSeenAt: new Date(e.lastSeenAt).toISOString() } : {}),
+      }));
+  }
+
+  /** Stored records exactly as persisted (for tests and diagnostics). */
+  exportTrustData(): WebShareTrustData {
+    return {
+      version: 1,
+      hostId: this.hostId,
+      devices: Array.from(this.devices.values())
+        .filter((e) => !e.guest)
+        .map((e) => ({
+          deviceId: e.deviceId,
+          name: e.name,
+          role: e.role,
+          tokenHash: e.tokenHash,
+          pairedAt: new Date(e.pairedAt).toISOString(),
+          ...(e.lastSeenAt !== undefined ? { lastSeenAt: new Date(e.lastSeenAt).toISOString() } : {}),
+        })),
+    };
+  }
+
+  onChanged(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+
+  onRevoke(listener: (deviceId: string) => void): () => void {
+    this.revokeListeners.add(listener);
+    return () => this.revokeListeners.delete(listener);
+  }
+
+  revoke(deviceId: string): boolean {
+    const entry = this.devices.get(deviceId);
+    if (!entry) return false;
+    this.devices.delete(deviceId);
+    if (!entry.guest) this.persist();
+    this.notifyRevoked([deviceId]);
+    this.changed();
+    return true;
+  }
+
+  /** Guests expire when sharing stops. Returns the dropped ids. */
+  dropGuests(): string[] {
+    const dropped: string[] = [];
+    for (const [id, e] of this.devices) {
+      if (e.guest) {
+        this.devices.delete(id);
+        dropped.push(id);
+      }
+    }
+    if (dropped.length) {
+      this.notifyRevoked(dropped);
+      this.changed();
+    }
+    return dropped;
+  }
+
+  revokeAll(): string[] {
+    const ids = Array.from(this.devices.keys());
+    this.devices.clear();
+    this.code = null;
+    this.persist();
+    if (ids.length) this.notifyRevoked(ids);
+    this.changed();
+    return ids;
+  }
+
+  private trustedCount(): number {
+    let n = 0;
+    for (const e of this.devices.values()) if (!e.guest) n += 1;
+    return n;
+  }
+
+  private notifyRevoked(ids: string[]): void {
+    for (const id of ids) {
+      for (const l of this.revokeListeners) {
+        try { l(id); } catch { /* listener errors must not break revocation */ }
+      }
+    }
+  }
+
+  private persist(): void {
+    if (!this.store) return;
+    try {
+      this.store.save(this.exportTrustData());
+    } catch {
+      // Persistence failure leaves in-memory trust intact; the integrator logs store errors.
+    }
+  }
+
+  private changed(): void {
+    for (const l of this.changeListeners) {
+      try { l(); } catch { /* ignore */ }
+    }
+  }
+}

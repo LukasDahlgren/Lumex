@@ -1,0 +1,503 @@
+/**
+ * Shared client API, SSE manager, and UI helpers for Lumex Web Sharing.
+ * Strictly follows app/src/shared/web-share-protocol.ts.
+ */
+
+export const CSRF_HEADER = "x-lumex-csrf";
+export const PAIRING_CODE_LENGTH = 6;
+export const DEVICE_NAME_MAX_LENGTH = 40;
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+let cachedSession = null;
+let csrfToken = null;
+let unpairedHandler = null;
+
+export class ApiError extends Error {
+  constructor(status, code, body) {
+    super(code || `HTTP ${status}`);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code || "request_failed";
+    this.body = body;
+  }
+}
+
+export function onUnpaired(fn) {
+  unpairedHandler = typeof fn === "function" ? fn : null;
+}
+
+export function getCachedSession() {
+  return cachedSession;
+}
+
+export function setCachedSession(session) {
+  cachedSession = session || null;
+  csrfToken = session && session.paired && session.csrfToken ? session.csrfToken : null;
+}
+
+export function clearSessionState() {
+  cachedSession = null;
+  csrfToken = null;
+}
+
+function handleUnauthorized() {
+  clearSessionState();
+  if (unpairedHandler) {
+    unpairedHandler();
+  }
+}
+
+async function parseJsonSafe(response) {
+  const text = await response.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+export async function apiFetch(path, options = {}) {
+  const { method = "GET", body, skipUnpairedRedirect = false, signal } = options;
+  const upperMethod = method.toUpperCase();
+  const headers = {
+    Accept: "application/json",
+  };
+
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  if (upperMethod !== "GET" && upperMethod !== "HEAD" && csrfToken) {
+    headers[CSRF_HEADER] = csrfToken;
+  }
+
+  const response = await fetch(path, {
+    method: upperMethod,
+    credentials: "same-origin",
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
+  });
+
+  const data = await parseJsonSafe(response);
+
+  if (response.status === 401) {
+    if (!skipUnpairedRedirect) {
+      handleUnauthorized();
+    }
+    throw new ApiError(401, (data && data.error) || "unpaired", data);
+  }
+
+  if (!response.ok) {
+    throw new ApiError(response.status, (data && data.error) || "request_failed", data);
+  }
+
+  return data;
+}
+
+export async function getSession() {
+  const session = await apiFetch("/api/session", { skipUnpairedRedirect: true });
+  setCachedSession(session);
+  return session;
+}
+
+export async function pairDevice({ code, role, deviceName, guest }) {
+  const payload = {
+    code: String(code || "").trim(),
+    role,
+    deviceName: String(deviceName || "").trim().slice(0, DEVICE_NAME_MAX_LENGTH),
+    guest: Boolean(guest),
+  };
+
+  const headers = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
+  if (csrfToken) {
+    headers[CSRF_HEADER] = csrfToken;
+  }
+
+  const response = await fetch("/api/pair", {
+    method: "POST",
+    credentials: "same-origin",
+    headers,
+    body: JSON.stringify(payload),
+  });
+
+  const data = await parseJsonSafe(response);
+
+  if (data && data.ok === true && data.session) {
+    setCachedSession(data.session);
+    return data;
+  }
+
+  if (data && data.ok === false && data.error) {
+    return data;
+  }
+
+  if (response.status === 429) {
+    return { ok: false, error: "rate_limited" };
+  }
+  if (data && typeof data.error === "string") {
+    return { ok: false, error: data.error };
+  }
+  return { ok: false, error: "bad_request" };
+}
+
+export async function unpairDevice() {
+  try {
+    await apiFetch("/api/unpair", { method: "POST", body: {}, skipUnpairedRedirect: true });
+  } finally {
+    clearSessionState();
+  }
+}
+
+export async function getLibrary() {
+  return apiFetch("/api/library");
+}
+
+/** Pass 2: tracks + playback info for one movie. Cached per page load; the host may probe on first call. */
+const movieInfoCache = new Map();
+export function getMovieInfo(movieId) {
+  const key = String(movieId);
+  if (!movieInfoCache.has(key)) {
+    const request = apiFetch(`/api/movie/${encodeURIComponent(key)}`).catch((err) => {
+      movieInfoCache.delete(key);
+      throw err;
+    });
+    movieInfoCache.set(key, request);
+  }
+  return movieInfoCache.get(key);
+}
+
+export async function getScreens() {
+  return apiFetch("/api/screens");
+}
+
+export async function sendCommand(command) {
+  return apiFetch("/api/command", {
+    method: "POST",
+    body: command,
+  });
+}
+
+export async function postPlayerState(state) {
+  return apiFetch("/api/state", {
+    method: "POST",
+    body: state,
+  });
+}
+
+/**
+ * Subscribe to GET /api/events (SSE) with exponential backoff reconnect.
+ * Handles `state`, `command`, `screens`, and `revoked` events.
+ */
+export function connectEvents(handlers = {}) {
+  let source = null;
+  let closed = false;
+  let reconnectTimer = null;
+  let retryDelayMs = 1000;
+  const MAX_DELAY_MS = 15000;
+
+  function clearTimer() {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function closeSource() {
+    if (source) {
+      source.close();
+      source = null;
+    }
+  }
+
+  function safeParse(event) {
+    try {
+      return event.data ? JSON.parse(event.data) : {};
+    } catch {
+      return null;
+    }
+  }
+
+  function scheduleReconnect() {
+    if (closed || reconnectTimer !== null) return;
+    const jitter = Math.round(Math.random() * 400);
+    const delay = retryDelayMs + jitter;
+    retryDelayMs = Math.min(MAX_DELAY_MS, retryDelayMs * 2);
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      verifyAndReconnect();
+    }, delay);
+  }
+
+  async function verifyAndReconnect() {
+    if (closed) return;
+    try {
+      const session = await getSession();
+      if (closed) return;
+      if (!session || !session.paired) {
+        closed = true;
+        closeSource();
+        clearSessionState();
+        if (handlers.onRevoked) {
+          handlers.onRevoked();
+        } else {
+          handleUnauthorized();
+        }
+        return;
+      }
+      openSource();
+    } catch {
+      if (!closed) {
+        scheduleReconnect();
+      }
+    }
+  }
+
+  function openSource() {
+    if (closed) return;
+    closeSource();
+    clearTimer();
+
+    const es = new EventSource("/api/events");
+    source = es;
+
+    es.onopen = () => {
+      retryDelayMs = 1000;
+      if (handlers.onConnectionChange) {
+        handlers.onConnectionChange(true);
+      }
+    };
+
+    es.addEventListener("state", (event) => {
+      const data = safeParse(event);
+      if (data && handlers.onState) {
+        handlers.onState(data);
+      }
+    });
+
+    es.addEventListener("command", (event) => {
+      const data = safeParse(event);
+      if (data && handlers.onCommand) {
+        handlers.onCommand(data);
+      }
+    });
+
+    es.addEventListener("screens", (event) => {
+      const data = safeParse(event);
+      if (Array.isArray(data) && handlers.onScreens) {
+        handlers.onScreens(data);
+      }
+    });
+
+    es.addEventListener("revoked", () => {
+      closed = true;
+      clearTimer();
+      closeSource();
+      clearSessionState();
+      if (handlers.onConnectionChange) {
+        handlers.onConnectionChange(false);
+      }
+      if (handlers.onRevoked) {
+        handlers.onRevoked();
+      } else {
+        handleUnauthorized();
+      }
+    });
+
+    es.onerror = () => {
+      if (closed) return;
+      closeSource();
+      if (handlers.onConnectionChange) {
+        handlers.onConnectionChange(false);
+      }
+      scheduleReconnect();
+    };
+  }
+
+  function onWake() {
+    if (closed) return;
+    if (!source || source.readyState === EventSource.CLOSED) {
+      retryDelayMs = 1000;
+      clearTimer();
+      verifyAndReconnect();
+    }
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState === "visible") {
+      onWake();
+    }
+  }
+
+  window.addEventListener("online", onWake);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
+  openSource();
+
+  return {
+    close() {
+      closed = true;
+      clearTimer();
+      closeSource();
+      window.removeEventListener("online", onWake);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    },
+  };
+}
+
+/**
+ * Keyboard navigation styling per design.md:
+ * never draw focus rings; reuse hover state when navigating by keyboard.
+ */
+export function setupKeyboardNav() {
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Tab" || event.key.startsWith("Arrow") || event.key === "Enter" || event.key === " ") {
+      document.body.classList.add("keyboard-nav");
+    }
+  });
+  document.addEventListener("pointerdown", () => {
+    document.body.classList.remove("keyboard-nav");
+  });
+}
+
+export function pad2(n) {
+  return String(Math.max(0, Math.floor(n))).padStart(2, "0");
+}
+
+/**
+ * Format seconds as H:MM:SS (or M:SS when under an hour unless forceHours is true).
+ */
+export function formatClock(seconds, forceHours = false) {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
+    return forceHours ? "0:00:00" : "0:00";
+  }
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (forceHours || h > 0) {
+    return `${h}:${pad2(m)}:${pad2(s)}`;
+  }
+  return `${m}:${pad2(s)}`;
+}
+
+export function formatDurationHuman(seconds) {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) {
+    return "";
+  }
+  const mins = Math.max(1, Math.round(seconds / 60));
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h > 0 && m > 0) return `${h}h ${m}m`;
+  if (h > 0) return `${h}h`;
+  return `${m}m`;
+}
+
+/** Validate host-relative image URL so we never load external or unsafe schemes. */
+export function safeHostUrl(url) {
+  if (typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return "";
+  return trimmed;
+}
+
+export function defaultDeviceName(role) {
+  const ua = navigator.userAgent || "";
+  if (role === "remote") {
+    if (/iPhone/i.test(ua)) return "iPhone";
+    if (/iPad/i.test(ua)) return "iPad";
+    if (/Android/i.test(ua)) return "Android phone";
+    return "Phone remote";
+  }
+  if (/Macintosh|Mac OS X/i.test(ua)) return "MacBook";
+  if (/Windows/i.test(ua)) return "Windows PC";
+  if (/iPad/i.test(ua)) return "iPad";
+  if (/AppleTV|SmartTV|TV/i.test(ua)) return "Living Room TV";
+  return "Web player";
+}
+
+export function createSvgIcon(elements, options = {}) {
+  const { viewBox = "0 0 24 24", className = "icon", width, height } = options;
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", viewBox);
+  svg.setAttribute("aria-hidden", "true");
+  if (className) svg.setAttribute("class", className);
+  if (width) svg.setAttribute("width", String(width));
+  if (height) svg.setAttribute("height", String(height));
+
+  for (const spec of elements) {
+    const el = document.createElementNS(SVG_NS, spec.tag);
+    for (const [k, v] of Object.entries(spec.attrs || {})) {
+      el.setAttribute(k, String(v));
+    }
+    svg.appendChild(el);
+  }
+  return svg;
+}
+
+export function createFilmIcon() {
+  return createSvgIcon([
+    { tag: "rect", attrs: { x: 2, y: 3, width: 20, height: 18, rx: 2.5 } },
+    { tag: "path", attrs: { d: "M7 3v18M17 3v18M2 9h5M2 15h5M17 9h5M17 15h5" } },
+  ], { width: 24, height: 24 });
+}
+
+export function createCheckIcon() {
+  return createSvgIcon([
+    { tag: "path", attrs: { d: "m5 12 5 5L20 7" } },
+  ]);
+}
+
+export function setRangeFill(input) {
+  const min = Number(input.min) || 0;
+  const max = Number(input.max) || 100;
+  const val = Number(input.value) || 0;
+  const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
+  input.style.setProperty("--fill", `${pct}%`);
+}
+
+let toastTimer = null;
+export function showToast(message, kind = "") {
+  let region = document.getElementById("toastRegion");
+  if (!region) {
+    region = document.createElement("div");
+    region.id = "toastRegion";
+    region.className = "toast-region";
+    region.setAttribute("role", "status");
+    region.setAttribute("aria-live", "polite");
+    document.body.appendChild(region);
+  }
+  region.replaceChildren();
+  const toast = document.createElement("div");
+  toast.className = kind ? `toast is-${kind}` : "toast";
+  toast.textContent = message;
+  region.appendChild(toast);
+
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer);
+  }
+  toastTimer = window.setTimeout(() => {
+    toastTimer = null;
+    region.replaceChildren();
+  }, 3200);
+}
+
+export function describePairError(code) {
+  switch (code) {
+    case "invalid_code":
+      return "Incorrect pairing code. Check the 6-digit code shown on the host.";
+    case "expired":
+      return "That pairing code has expired. Generate a fresh code in Lumex.";
+    case "rate_limited":
+      return "Too many failed attempts. Wait a moment or generate a new code on the host.";
+    case "bad_request":
+      return "Enter a 6-digit code and a device name.";
+    default:
+      return "Could not pair with the host. Check your connection and try again.";
+  }
+}

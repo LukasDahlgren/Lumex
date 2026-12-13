@@ -1,3 +1,4 @@
+import type { WebShareState } from "./web-share-protocol";
 import type { EpisodeInfo, MediaClassification } from "./episodes";
 export type { EpisodeInfo, MediaClassification } from "./episodes";
 
@@ -859,6 +860,11 @@ export interface LumexBridge {
   getDlnaState: () => Promise<DlnaState>;
   setDlnaRunning: (running: boolean, options?: string | DlnaStartOptions) => Promise<void>;
   onDlnaState: (cb: (state: DlnaState) => void) => () => void;
+  getWebShareState: () => Promise<WebShareState>;
+  setWebShareRunning: (running: boolean) => Promise<WebShareState>;
+  newWebSharePairingCode: () => Promise<WebShareState>;
+  revokeWebShareDevice: (deviceId: string) => Promise<WebShareState>;
+  onWebShareState: (cb: (state: WebShareState) => void) => () => void;
   getDlnaSettings: () => Promise<DlnaSettings>;
   updateDlnaSettings: (patch: Partial<DlnaSettings>) => Promise<DlnaSettings>;
   respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision, label?: string) => Promise<DlnaState>;

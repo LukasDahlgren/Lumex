@@ -119,7 +119,8 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
   // (including sidecars) must survive page teardown and final playback confirmation.
   if (activeJob) {
     if (PRIORITY_RANK[priority] < PRIORITY_RANK[activeJob.priority]) return;
-    if (activeJob.relPath === relPath) {
+    // A seed only fills the bucket and then drops its RAM, so a page or Play replaces it.
+    if (activeJob.relPath === relPath && activeJob.origin !== "seed") {
       if (activeJob.compact) {
         activeJob.upgrade = { startSec, sidecars };
         activeJob.priority = priority;
@@ -293,6 +294,12 @@ export function scheduleContinueWatchingPrefetch(): void {
       !resolveEpisode(item.Path, getOverride(item.Path)?.media));
     seeds.sort((a, b) => String(b.ModTime || "").localeCompare(String(a.ModTime || "")));
     for (const item of seeds) backgroundQueue.push({ path: item.Path, priority: "seed" });
+  }
+  // Newly queued Continue Watching or Favorites work goes ahead of a seed in progress.
+  if (activeJob?.origin === "seed" && backgroundQueue.some((entry) => entry.priority !== "seed")) {
+    backgroundQueue.push({ path: activeJob.relPath, priority: "seed" });
+    activeJob.abort.abort();
+    activeJob = null;
   }
   scheduleNextBackground(BACKGROUND_START_DELAY_MS);
 }

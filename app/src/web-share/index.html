@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <title>Lumex · Web Sharing</title>
+  <link rel="stylesheet" href="/assets/tokens.css" />
+  <link rel="stylesheet" href="/assets/library.css" />
+  <script type="module" src="/assets/library.js"></script>
+</head>
+<body>
+  <div class="ambient-glow" aria-hidden="true"><span></span><span></span><span></span></div>
+
+  <!-- Initial loading state -->
+  <div class="boot-screen" id="bootScreen" role="status" aria-label="Connecting to Lumex">
+    <svg class="boot-logo" width="44" height="50" viewBox="0 0 26 30" aria-hidden="true">
+      <path fill="#aaa" d="M0 3Q0-1 4 1L6 2V24L0 28Z"/>
+      <path fill="#eee" d="M0 3Q0-1 4 1L23 12L17 15L0 6Z"/>
+      <path fill="#d2d2d2" d="M0 24L23 12Q28 15 23 18L4 29Q0 31 0 27Z"/>
+    </svg>
+  </div>
+
+  <!-- Pairing view -->
+  <main class="pair-shell" id="pairView" hidden>
+    <section class="pair-card" aria-labelledby="pairHeading">
+      <div class="pair-header">
+        <div class="lumex-brand">
+          <svg width="24" height="28" viewBox="0 0 26 30" aria-hidden="true">
+            <path fill="#aaa" d="M0 3Q0-1 4 1L6 2V24L0 28Z"/>
+            <path fill="#eee" d="M0 3Q0-1 4 1L23 12L17 15L0 6Z"/>
+            <path fill="#d2d2d2" d="M0 24L23 12Q28 15 23 18L4 29Q0 31 0 27Z"/>
+          </svg>
+          <span>Lumex</span>
+        </div>
+        <h1 id="pairHeading">Pair this device</h1>
+        <p class="pair-subtitle" id="pairHostSubtitle">Enter the 6-digit code shown on the Lumex host.</p>
+      </div>
+
+      <form class="pair-form" id="pairForm" novalidate>
+        <div class="field">
+          <label class="field-label" for="pairCodeInput">6-digit pairing code</label>
+          <input
+            id="pairCodeInput"
+            class="field-input pair-code-input"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            maxlength="6"
+            pattern="[0-9]{6}"
+            placeholder="000000"
+            required
+          />
+        </div>
+
+        <fieldset class="role-fieldset">
+          <legend class="field-label">How will you use this device?</legend>
+          <div class="role-grid">
+            <label class="role-option" id="rolePlayerCard">
+              <input type="radio" name="role" value="player" id="rolePlayerInput" checked />
+              <span class="role-option-icon" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2.5"/><path d="M8 21h8"/></svg>
+              </span>
+              <span class="role-option-copy">
+                <strong>Player</strong>
+                <small>Watch movies on this screen</small>
+              </span>
+            </label>
+            <label class="role-option" id="roleRemoteCard">
+              <input type="radio" name="role" value="remote" id="roleRemoteInput" />
+              <span class="role-option-icon" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+              </span>
+              <span class="role-option-copy">
+                <strong>Remote</strong>
+                <small>Pick movies and control a screen</small>
+              </span>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="field">
+          <label class="field-label" for="deviceNameInput">Device name</label>
+          <input
+            id="deviceNameInput"
+            class="field-input"
+            type="text"
+            maxlength="40"
+            autocomplete="off"
+            placeholder="MacBook"
+            required
+          />
+        </div>
+
+        <label class="guest-check">
+          <input id="guestCheckbox" type="checkbox" />
+          <span class="guest-check-copy">
+            <strong>Guest session</strong>
+            <small>Expires when Web Sharing stops on the host.</small>
+          </span>
+        </label>
+
+        <p class="pair-error" id="pairError" role="alert" hidden></p>
+
+        <button class="btn btn-primary pair-submit" id="pairSubmitBtn" type="submit">Pair device</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Shared library shell -->
+  <div class="library-shell" id="libraryView" hidden>
+    <aside class="sidebar" aria-label="Navigation">
+      <div class="sidebar-brand">
+        <button class="lumex-brand sidebar-home-btn" id="brandHomeBtn" type="button">
+          <svg width="21" height="24" viewBox="0 0 26 30" aria-hidden="true">
+            <path fill="#aaa" d="M0 3Q0-1 4 1L6 2V24L0 28Z"/>
+            <path fill="#eee" d="M0 3Q0-1 4 1L23 12L17 15L0 6Z"/>
+            <path fill="#d2d2d2" d="M0 24L23 12Q28 15 23 18L4 29Q0 31 0 27Z"/>
+          </svg>
+          <span>Lumex</span>
+        </button>
+        <span class="host-label" id="sidebarHostName"></span>
+      </div>
+
+      <div class="search-wrap">
+        <span class="search-icon" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-3.8-3.8"/></svg>
+        </span>
+        <input
+          id="searchInput"
+          type="search"
+          placeholder="Search movies"
+          aria-label="Search shared movies"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <div class="search-right">
+          <button class="clear-btn" id="clearSearchBtn" type="button" aria-label="Clear search" hidden>
+            <svg class="icon" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+          <span class="kbd-hint" aria-hidden="true">/</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Library sections">
+        <button class="sidebar-item active" id="navHomeBtn" type="button">
+          <svg class="icon" viewBox="0 0 24 24"><path d="m3 10.5 9-7.5 9 7.5"/><path d="M5.5 9.5V20h13V9.5"/></svg>
+          <span class="sidebar-item-label">Home</span>
+          <span class="sidebar-count" id="navHomeCount"></span>
+        </button>
+        <button class="sidebar-item" id="navContinueBtn" type="button" hidden>
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+          <span class="sidebar-item-label">Continue Watching</span>
+          <span class="sidebar-count" id="navContinueCount"></span>
+        </button>
+        <a class="sidebar-item" id="navModeLink" href="/player">
+          <svg class="icon" id="navModeIcon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2.5"/><path d="M8 21h8"/></svg>
+          <span class="sidebar-item-label" id="navModeLabel">Open Player</span>
+        </a>
+      </nav>
+
+      <!-- Target screen selector for remote role -->
+      <section class="sidebar-screens" id="sidebarScreens" aria-label="Screens" hidden>
+        <div class="sidebar-section-head">
+          <span>Playback screen</span>
+        </div>
+        <button class="screen-picker-btn" id="sidebarScreenBtn" type="button" aria-haspopup="dialog">
+          <span class="status-dot" id="sidebarScreenDot"></span>
+          <span class="screen-picker-name" id="sidebarScreenName">No screens</span>
+          <svg class="icon chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+      </section>
+
+      <div class="sidebar-footer">
+        <div class="device-meta">
+          <span class="device-name" id="deviceBadgeName"></span>
+          <span class="pill" id="deviceRolePill"></span>
+        </div>
+        <div class="sidebar-footer-actions">
+          <span class="pill" id="connectionPill">
+            <span class="status-dot is-online" id="connectionDot"></span>
+            <span id="connectionLabel">Connected</span>
+          </span>
+          <button class="btn btn-ghost disconnect-btn" id="disconnectBtn" type="button">Disconnect</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Raised main pane card -->
+    <main class="main-pane" id="mainPane">
+      <!-- Compact mobile top bar -->
+      <header class="mobile-bar">
+        <div class="mobile-bar-row">
+          <button class="lumex-brand" id="mobileHomeBtn" type="button">
+            <svg width="19" height="22" viewBox="0 0 26 30" aria-hidden="true">
+              <path fill="#aaa" d="M0 3Q0-1 4 1L6 2V24L0 28Z"/>
+              <path fill="#eee" d="M0 3Q0-1 4 1L23 12L17 15L0 6Z"/>
+              <path fill="#d2d2d2" d="M0 24L23 12Q28 15 23 18L4 29Q0 31 0 27Z"/>
+            </svg>
+            <span>Lumex</span>
+          </button>
+          <div class="mobile-bar-actions">
+            <button class="btn btn-ghost mobile-screen-btn" id="mobileScreenBtn" type="button" aria-haspopup="dialog" hidden>
+              <span class="status-dot" id="mobileScreenDot"></span>
+              <span id="mobileScreenName">Screen</span>
+            </button>
+            <a class="btn btn-ghost" id="mobileModeLink" href="/player">Player</a>
+            <button class="btn btn-ghost" id="mobileDisconnectBtn" type="button">Unpair</button>
+          </div>
+        </div>
+        <div class="search-wrap mobile-search-wrap">
+          <span class="search-icon" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-3.8-3.8"/></svg>
+          </span>
+          <input
+            id="mobileSearchInput"
+            type="search"
+            placeholder="Search movies"
+            aria-label="Search shared movies"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <div class="search-right">
+            <button class="clear-btn" id="mobileClearSearchBtn" type="button" aria-label="Clear search" hidden>
+              <svg class="icon" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Library browse view -->
+      <div class="pane-content" id="browseContent">
+        <div class="pane-header">
+          <div>
+            <h1 class="pane-title" id="browseTitle">Shared Library</h1>
+            <p class="pane-subtitle" id="browseSubtitle"></p>
+          </div>
+        </div>
+
+        <!-- Continue Watching shelf -->
+        <section class="home-section" id="continueSection" aria-labelledby="continueHeading" hidden>
+          <div class="home-section-head">
+            <h2 class="home-row-title" id="continueHeading">Continue Watching</h2>
+            <div class="home-row-nav" id="continueNav">
+              <button class="home-row-scroll-btn" id="continuePrevBtn" type="button" aria-label="Scroll Continue Watching left">
+                <svg class="icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+              </button>
+              <button class="home-row-scroll-btn" id="continueNextBtn" type="button" aria-label="Scroll Continue Watching right">
+                <svg class="icon" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="home-row-strip is-landscape" id="continueStrip"></div>
+        </section>
+
+        <!-- All movies poster grid -->
+        <section class="home-section" id="moviesSection" aria-labelledby="moviesHeading">
+          <div class="home-section-head">
+            <h2 class="home-row-title" id="moviesHeading">All Movies</h2>
+            <span class="section-count" id="moviesCountLabel"></span>
+          </div>
+          <div class="home-grid" id="moviesGrid"></div>
+          <div class="empty-state" id="emptyState" hidden>
+            <p class="empty-title" id="emptyTitle">No shared movies yet</p>
+            <p class="empty-hint" id="emptyHint">Choose movies to share in Lumex on the host computer.</p>
+          </div>
+        </section>
+      </div>
+
+      <!-- Movie detail view -->
+      <div class="pane-content movie-detail" id="detailContent" hidden>
+        <div class="detail-topbar">
+          <button class="btn btn-ghost" id="detailBackBtn" type="button">
+            <svg class="icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+            <span>Back to library</span>
+          </button>
+        </div>
+
+        <article class="detail-hero">
+          <div class="detail-poster" id="detailPoster"></div>
+          <div class="detail-copy">
+            <h1 class="detail-title" id="detailTitle"></h1>
+            <p class="detail-meta" id="detailMeta"></p>
+            <ul class="detail-badges" id="detailBadges" aria-label="Format" hidden></ul>
+            <p class="detail-overview" id="detailOverview" hidden></p>
+
+            <div class="detail-progress" id="detailProgressWrap" hidden>
+              <div class="detail-progress-bar">
+                <div class="detail-progress-fill" id="detailProgressFill"></div>
+              </div>
+              <span class="detail-progress-text" id="detailProgressText"></span>
+            </div>
+
+            <!-- Remote screen selector inside movie detail -->
+            <div class="detail-screen-row" id="detailScreenRow" hidden>
+              <span class="detail-screen-label">Target screen</span>
+              <button class="btn detail-screen-select" id="detailScreenBtn" type="button" aria-haspopup="dialog">
+                <span class="status-dot" id="detailScreenDot"></span>
+                <span id="detailScreenName">Select screen</span>
+                <svg class="icon chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+            </div>
+
+            <div class="detail-actions" id="detailActions">
+              <button class="btn btn-primary btn-pill" id="detailPrimaryBtn" type="button"></button>
+              <button class="btn btn-pill" id="detailSecondaryBtn" type="button" hidden></button>
+            </div>
+
+            <p class="detail-notice" id="detailNotice" hidden></p>
+          </div>
+        </article>
+      </div>
+    </main>
+  </div>
+
+  <!-- Screen chooser dialog (remote role) -->
+  <dialog class="lumex-dialog" id="screenDialog" aria-labelledby="screenDialogTitle">
+    <div class="dialog-head">
+      <h2 id="screenDialogTitle">Choose playback screen</h2>
+      <button class="btn-icon" id="screenDialogClose" type="button" aria-label="Close">
+        <svg class="icon" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+      </button>
+    </div>
+    <div class="screen-choice-list" id="screenChoiceList"></div>
+    <p class="screen-choice-empty" id="screenChoiceEmpty" hidden>
+      No player screens are paired yet. Open this server on a playback screen and pair it as a Player.
+    </p>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,978 @@
+// Web Sharing pass 2: HLS playlists, delivery classification, codec/HDR labels, route security,
+// command parsing, and (when an FFmpeg binary is available) a real MKV -> fMP4 HLS round trip.
+// Runs against compiled output: LUMEX_DIST_MAIN (dir containing web-share.js) or ../dist/main.
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const { Readable } = require("node:stream");
+const { test, describe, after } = require("node:test");
+
+// A private build dir outside app/ cannot resolve app/node_modules (electron) on its own.
+const Module = require("node:module");
+process.env.NODE_PATH = [path.resolve(__dirname, "../node_modules"), process.env.NODE_PATH].filter(Boolean).join(path.delimiter);
+Module._initPaths();
+
+const distMain = process.env.LUMEX_DIST_MAIN
+  || (process.env.LUMEX_TEST_DIST && path.join(process.env.LUMEX_TEST_DIST, "main"))
+  || path.resolve(__dirname, "../dist/main");
+
+const ws = require(path.join(distMain, "web-share.js"));
+const { WebSharePairing } = require(path.join(distMain, "web-share-pairing.js"));
+const hls = require(path.join(distMain, "web-share-hls.js"));
+const info = require(path.join(distMain, "web-share-media-info.js"));
+const subs = require(path.join(distMain, "web-share-subs.js"));
+
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-webshare-hls-"));
+after(async () => {
+  await ws.stopWebShare({ silent: true });
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+// ---------- playlist generation from cues ----------
+
+describe("segment plan and playlists", () => {
+  // Keyframe clusters every 2 s, ~100 kB apart; Segment data starts at byte 52, first cluster at 800.
+  const cues = [];
+  for (let t = 0; t < 60; t += 2) cues.push({ time: t, track: 1, clusterPosition: 748 + t * 50_000, relativePosition: 3 });
+  const base = { cues, segmentData: 52, videoTracks: new Set([1]), firstCluster: 800, mediaEnd: 3_100_000, durationSec: 60 };
+
+  test("boundaries sit on keyframe clusters and cover the whole movie", () => {
+    const segs = hls.buildSegmentPlan(base);
+    assert.equal(segs[0].start, 0);
+    assert.equal(segs[0].byteStart, 800);
+    for (let i = 0; i < segs.length; i += 1) {
+      const s = segs[i];
+      assert.equal(s.index, i);
+      if (i > 0) {
+        assert.ok(cues.some((c) => c.time === s.start && 52 + c.clusterPosition === s.byteStart), `segment ${i} starts at a cue`);
+        assert.equal(s.byteStart, segs[i - 1].byteEnd, "byte ranges are contiguous");
+        assert.ok(Math.abs(segs[i - 1].start + segs[i - 1].duration - s.start) < 1e-9, "times are contiguous");
+      }
+      assert.ok(s.duration >= 4 - 1e-9 && s.duration <= 6, `segment ${i} is 4-6 s (${s.duration})`);
+    }
+    const last = segs[segs.length - 1];
+    assert.equal(last.byteEnd, 3_100_000);
+    assert.ok(Math.abs(last.start + last.duration - 60) < 1e-9);
+  });
+
+  test("short tail is merged and unusable cues are skipped", () => {
+    // Boundaries carry the keyframe's CueTime ticks so the slicer can find the block.
+    const withTicks = hls.buildSegmentPlan({ ...base, cues: cues.map((c) => ({ ...c, ticks: c.time * 1000 })) });
+    assert.equal(withTicks[0].startTicks, undefined);
+    assert.equal(withTicks[1].startTicks, withTicks[1].start * 1000);
+    const segs = hls.buildSegmentPlan({ ...base, durationSec: 56.5 });
+    const last = segs[segs.length - 1];
+    assert.ok(last.duration >= 1, "no tail shorter than 1 s");
+    // Audio-track cues are ignored when video cues exist; out-of-order positions are dropped.
+    const mixed = [...cues, { time: 5, track: 2, clusterPosition: 100 }, { time: 9, track: 1, clusterPosition: 10 }];
+    const segs3 = hls.buildSegmentPlan({ ...base, cues: mixed });
+    assert.deepEqual(segs3.map((s) => s.start), hls.buildSegmentPlan(base).map((s) => s.start));
+  });
+
+  test("long keyframe intervals give one segment per keyframe", () => {
+    const sparse = [0, 10, 20, 30].map((t) => ({ time: t, track: 1, clusterPosition: 748 + t * 100_000 }));
+    const segs = hls.buildSegmentPlan({ ...base, cues: sparse, durationSec: 40 });
+    assert.deepEqual(segs.map((s) => s.start), [0, 10, 20, 30]);
+    assert.equal(hls.targetDuration(segs), 10);
+  });
+
+  test("media playlist: target duration, map, durations and end list", () => {
+    const segs = hls.buildSegmentPlan(base);
+    const text = hls.buildMediaPlaylist(segs);
+    const lines = text.trim().split("\n");
+    assert.equal(lines[0], "#EXTM3U");
+    assert.ok(lines.includes("#EXT-X-PLAYLIST-TYPE:VOD"));
+    assert.ok(lines.includes('#EXT-X-MAP:URI="init.mp4"'));
+    assert.equal(lines[lines.length - 1], "#EXT-X-ENDLIST");
+    const target = Number(/#EXT-X-TARGETDURATION:(\d+)/.exec(text)[1]);
+    const durations = [...text.matchAll(/#EXTINF:([\d.]+),/g)].map((m) => Number(m[1]));
+    assert.equal(durations.length, segs.length);
+    for (const d of durations) assert.ok(Math.round(d) <= target, "EXTINF rounds to <= TARGETDURATION");
+    assert.ok(Math.abs(durations.reduce((a, b) => a + b, 0) - 60) < 0.01);
+    const uris = lines.filter((l) => !l.startsWith("#"));
+    assert.deepEqual(uris, segs.map((s) => `${s.index}.m4s`));
+    for (const u of uris) assert.ok(hls.isValidHlsSubPath(`a0-copy/${u}`));
+  });
+
+  test("master playlist names only host paths with codecs and video range", () => {
+    const text = hls.buildMasterPlaylist([
+      { path: "a1-copy/index.m3u8", codecs: "hvc1.2.4.L153.B0,ec-3", bandwidth: 3e7, averageBandwidth: 2e7, width: 3840, height: 2160, frameRate: 23.976, videoRange: "PQ" },
+      { path: "a1-aac/index.m3u8", codecs: "hvc1.2.4.L153.B0,mp4a.40.2", bandwidth: 3e7 },
+    ]);
+    assert.match(text, /#EXT-X-STREAM-INF:BANDWIDTH=30000000,AVERAGE-BANDWIDTH=20000000,CODECS="hvc1\.2\.4\.L153\.B0,ec-3",RESOLUTION=3840x2160,FRAME-RATE=23\.976,VIDEO-RANGE=PQ\na1-copy\/index\.m3u8/);
+    assert.doesNotMatch(text, /https?:|\/\/|drive|rclone/i);
+  });
+
+  test("Matroska cue parsing reads time, track, cluster and relative position", () => {
+    const el = (id, body) => {
+      const idBuf = Buffer.from(id.toString(16).padStart(id > 0xffffff ? 8 : id > 0xffff ? 6 : id > 0xff ? 4 : 2, "0"), "hex");
+      return Buffer.concat([idBuf, Buffer.from([0x80 | body.length]), body]);
+    };
+    const u = (n) => Buffer.from([n >> 8, n & 0xff]);
+    const point = (t, track, pos, rel) => el(0xbb, Buffer.concat([el(0xb3, u(t)), el(0xb7, Buffer.concat([el(0xf7, Buffer.from([track])), el(0xf1, u(pos)), el(0xf0, Buffer.from([rel]))]))]));
+    const body = Buffer.concat([point(0, 1, 100, 3), point(2000, 1, 900, 3)]);
+    const cuesBuf = Buffer.concat([Buffer.from([0x1c, 0x53, 0xbb, 0x6b, 0x80 | body.length]), body]);
+    assert.deepEqual(hls.parseMatroskaCues(cuesBuf, 1_000_000), [
+      { time: 0, ticks: 0, track: 1, clusterPosition: 100, relativePosition: 3 },
+      { time: 2, ticks: 2000, track: 1, clusterPosition: 900, relativePosition: 3 },
+    ]);
+  });
+
+  test("HLS path grammar accepts only host-generated names", () => {
+    assert.deepEqual(hls.parseHlsPath("master.m3u8"), { kind: "master" });
+    assert.deepEqual(hls.parseHlsPath("a2-aac/index.m3u8"), { kind: "playlist", variant: { audioOrdinal: 2, mode: "aac" } });
+    assert.deepEqual(hls.parseHlsPath("noaudio/init.mp4"), { kind: "init", variant: { audioOrdinal: null, mode: "none" } });
+    assert.deepEqual(hls.parseHlsPath("a0-copy/17.m4s"), { kind: "segment", variant: { audioOrdinal: 0, mode: "copy" }, index: 17 });
+    for (const bad of ["../master.m3u8", "a0-copy/../init.mp4", "a0-flac/1.m4s", "a0-copy/1.ts", "a0-copy/-1.m4s",
+      "a999-copy/1.m4s", "a0-copy/1.m4s?x", "a0-copy//1.m4s", "A0-copy/1.m4s", "a0-copy/1234567.m4s", "x/master.m3u8"]) {
+      assert.equal(hls.parseHlsPath(bad), null, bad);
+    }
+  });
+});
+
+// ---------- classification, codec and HDR labels ----------
+
+describe("delivery classification", () => {
+  const table = [
+    [{ name: "A.mkv" }, { playable: true, delivery: "hls" }],
+    [{ name: "A.webm" }, { playable: true, delivery: "hls" }],
+    [{ name: "A.mp4" }, { playable: true, delivery: "original" }],
+    [{ name: "A.m4v", meta: { vcodec: "HEVC" } }, { playable: true, delivery: "original" }],
+    [{ name: "A.mkv", meta: { vcodec: "H.264" } }, { playable: true, delivery: "hls" }],
+    [{ name: "A.mkv", meta: { vcodec: "AV1" } }, { playable: true, delivery: "hls" }],
+    [{ name: "A.mkv", meta: { vcodec: "VC-1" } }, { playable: false, reason: /VC-1/ }],
+    [{ name: "A.mkv", meta: { vcodec: "MPEG-2" } }, { playable: false, reason: /MPEG-2/ }],
+    [{ name: "A.mp4", meta: { vcodec: "MPEG4" } }, { playable: false, reason: /codec/ }],
+    [{ name: "A.avi" }, { playable: false, reason: /AVI/ }],
+    [{ name: "A.ts", meta: { vcodec: "H.264" } }, { playable: false, reason: /MPEG-TS/ }],
+    [{ name: "A.mkv", meta: { error: true, vcodec: "VC-1" } }, { playable: true, delivery: "hls" }],
+  ];
+  for (const [input, want] of table) {
+    test(`${input.name} ${input.meta ? JSON.stringify(input.meta) : "(no probe)"}`, () => {
+      const got = info.classifyWebShareMovie(input);
+      assert.equal(got.playable, want.playable);
+      if (want.delivery) assert.equal(got.delivery, want.delivery);
+      else assert.equal(got.delivery, undefined);
+      if (want.reason) assert.match(got.unplayableReason, want.reason);
+    });
+  }
+
+  test("badges from cached meta", () => {
+    assert.deepEqual(info.classifyWebShareMovie({ name: "A.mkv", meta: { vcodec: "HEVC", width: 3840, height: 2160, hdr: "DV + HDR10", audioChannels: 8, audio: "TrueHD Atmos 7.1" } }).badges,
+      ["4K", "Dolby Vision", "7.1", "Atmos"]);
+    assert.deepEqual(info.classifyWebShareMovie({ name: "A.mkv", meta: { resolution: "4K", hdr: "HDR10", audioChannels: 6 } }).badges, ["4K", "HDR10", "5.1"]);
+    assert.deepEqual(info.classifyWebShareMovie({ name: "A.mkv", meta: { width: 1920, height: 800, hdr: "SDR", audioChannels: 2 } }).badges, ["1080p"]);
+  });
+});
+
+const hdr10Hevc = {
+  index: 0, codec_type: "video", codec_name: "hevc", profile: "Main 10", width: 3840, height: 2160, pix_fmt: "yuv420p10le",
+  avg_frame_rate: "24000/1001", color_primaries: "bt2020", color_transfer: "smpte2084", color_space: "bt2020nc",
+  side_data_list: [{ side_data_type: "Mastering display metadata" }, { side_data_type: "Content light level metadata" }],
+};
+const truehd = { codec_type: "audio", codec_name: "truehd", profile: "Dolby TrueHD + Dolby Atmos", channels: 8, tags: { language: "eng" }, disposition: { default: 1 } };
+const eac3 = { codec_type: "audio", codec_name: "eac3", channels: 6, tags: { language: "swe", title: "Swedish dub" } };
+const aac = { codec_type: "audio", codec_name: "aac", profile: "LC", channels: 2, tags: { language: "eng", title: "Commentary" } };
+const srt = { codec_type: "subtitle", codec_name: "subrip", tags: { language: "eng" }, disposition: { default: 0, forced: 1 } };
+const pgs = { codec_type: "subtitle", codec_name: "hdmv_pgs_subtitle", tags: { language: "swe" } };
+const ass = { codec_type: "subtitle", codec_name: "ass", tags: { language: "jpn" } };
+
+describe("movie plan from ffprobe JSON", () => {
+  test("4K HDR10 HEVC MKV with TrueHD, E-AC-3 and AAC", () => {
+    const plan = info.buildMoviePlan({
+      streams: [hdr10Hevc, truehd, eac3, aac, srt, pgs, ass],
+      format: { duration: "7200.5", bit_rate: "60000000" },
+    }, { name: "Movie.mkv", size: 54e9, local: true });
+    assert.equal(plan.classification.playable, true);
+    assert.equal(plan.classification.delivery, "hls");
+    assert.deepEqual(plan.classification.badges, ["4K", "HDR10", "7.1", "Atmos"]);
+    assert.equal(plan.video.label, "HEVC Main 10");
+    assert.equal(plan.video.hdr, "HDR10");
+    assert.equal(plan.video.videoRange, "PQ");
+    assert.equal(plan.video.frameRate, 23.976);
+    const [a0, a1, a2] = plan.audio;
+    assert.deepEqual([a0.id, a0.delivered, a0.variants, a0.aacChannels, a0.default], ["a0", "aac", ["aac"], 6, true]);
+    assert.equal(a0.label, "English · 7.1 · TrueHD Atmos");
+    assert.deepEqual([a1.delivered, a1.variants, a1.label], ["copy", ["copy", "aac"], "Swedish · 5.1 · E-AC-3 · Swedish dub"]);
+    assert.deepEqual([a2.delivered, a2.variants, a2.label], ["copy", ["copy"], "English · Stereo · AAC · Commentary"]);
+    const [s0, s1, s2] = plan.subtitles;
+    assert.deepEqual([s0.id, s0.available, s0.forced, s0.language], ["s0", true, true, "eng"]);
+    assert.equal(s1.available, false);
+    assert.match(s1.label, /PGS/);
+    assert.equal(s2.available, false);
+    const pb = info.playbackInfoFor(plan, "a0");
+    assert.equal(pb.mode, "compatible");
+    assert.equal(pb.hdr, "HDR10");
+    assert.equal(pb.width, 3840);
+    assert.equal(pb.bitrateKbps, 60000);
+    assert.match(pb.reason, /MKV repackaged to HLS/);
+    assert.match(pb.reason, /TrueHD Atmos 7\.1 converted to AAC 5\.1 \(Atmos not preserved\)/);
+  });
+
+  test("cloud movies list text subtitles as unavailable (extraction would read the whole file)", () => {
+    const plan = info.buildMoviePlan({ streams: [hdr10Hevc, srt], format: { duration: "10" } }, { name: "M.mkv", size: 1e9, local: false });
+    assert.equal(plan.subtitles[0].available, false);
+  });
+
+  test("HDR is read from signaling, never guessed", () => {
+    const v = (extra) => ({ codec_type: "video", codec_name: "hevc", width: 1920, height: 1080, ...extra });
+    assert.equal(info.hdrLabel(v({ color_transfer: "arib-std-b67", pix_fmt: "yuv420p10le" })), "HLG");
+    assert.equal(info.hdrLabel(v({ color_transfer: "bt709", pix_fmt: "yuv420p10le" })), "SDR");
+    assert.equal(info.hdrLabel(v({ pix_fmt: "yuv420p" })), "SDR");
+    assert.equal(info.hdrLabel(v({ pix_fmt: "yuv420p10le" })), undefined, "10-bit without signaling is unknown");
+    assert.equal(info.hdrLabel(v({ pix_fmt: "yuv420p10le", color_transfer: "smpte2084", side_data_list: [{ side_data_type: "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)" }] })), "HDR10+");
+  });
+
+  test("Dolby Vision profiles: 8.1/7 play their base layer, 5 is not playable", () => {
+    const dv = (profile, compat) => ({ ...hdr10Hevc, side_data_list: [{ side_data_type: "DOVI configuration record", dv_profile: profile, dv_level: 6, dv_bl_signal_compatibility_id: compat, rpu_present_flag: 1, bl_present_flag: 1, el_present_flag: profile === 7 ? 1 : 0 }] });
+    const p81 = info.buildMoviePlan({ streams: [dv(8, 1), aac], format: { duration: "100" } }, { name: "M.mkv", size: 1, local: true });
+    assert.equal(p81.classification.playable, true);
+    assert.equal(p81.video.hdr, "Dolby Vision");
+    assert.match(info.playbackInfoFor(p81).reason, /profile 8\.1 delivered as its HDR10 base layer/);
+    assert.ok(p81.classification.badges.includes("Dolby Vision"));
+    const p84 = info.buildMoviePlan({ streams: [{ ...dv(8, 4), color_transfer: "arib-std-b67" }], format: { duration: "100" } }, { name: "M.mkv", size: 1, local: true });
+    assert.match(info.playbackInfoFor(p84).reason, /HLG base layer/);
+    const p7 = info.buildMoviePlan({ streams: [dv(7, 6)], format: { duration: "100" } }, { name: "M.mkv", size: 1, local: true });
+    assert.equal(p7.classification.playable, true);
+    const p5 = info.buildMoviePlan({ streams: [{ ...dv(5, 0), color_transfer: undefined }], format: { duration: "100" } }, { name: "M.mkv", size: 1, local: true });
+    assert.equal(p5.classification.playable, false);
+    assert.match(p5.classification.unplayableReason, /profile 5/);
+  });
+
+  test("VC-1 and MPEG-2 MKVs are not playable; MP4 is original", () => {
+    for (const codec of ["vc1", "mpeg2video"]) {
+      const p = info.buildMoviePlan({ streams: [{ codec_type: "video", codec_name: codec, width: 1920, height: 1080, pix_fmt: "yuv420p" }], format: { duration: "10" } }, { name: "M.mkv", size: 1, local: true });
+      assert.equal(p.classification.playable, false);
+      assert.match(p.classification.unplayableReason, codec === "vc1" ? /VC-1/ : /MPEG-2/);
+    }
+    const mp4 = info.buildMoviePlan({ streams: [{ codec_type: "video", codec_name: "h264", profile: "High", width: 1280, height: 720, pix_fmt: "yuv420p" }, aac], format: { duration: "10" } }, { name: "M.mp4", size: 1, local: false });
+    assert.equal(mp4.classification.delivery, "original");
+    assert.equal(info.playbackInfoFor(mp4).mode, "original");
+    assert.equal(info.playbackInfoFor(mp4).videoCodec, "H.264 High");
+  });
+});
+
+describe("subtitles", () => {
+  test("SRT to WebVTT", () => {
+    const vtt = subs.srtToVtt("﻿1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>Hello</i> <font color=\"red\">there</font>\r\nA --> B & C\r\n\r\n2\n00:01:02,05 --> 00:01:04,100\n\n3\n00:02:00,000 --> 00:02:01,000\n<script>x</script>\n");
+    assert.equal(vtt, "WEBVTT\n\n00:00:01.500 --> 00:00:03.000\n<i>Hello</i> there\nA -&gt; B &amp; C\n\n00:02:00.000 --> 00:02:01.000\nx\n");
+  });
+
+  test("subtitle cache is bounded", () => {
+    const cache = new subs.SubtitleCache(100);
+    cache.set("a", "x".repeat(60));
+    cache.set("b", "y".repeat(60));
+    assert.equal(cache.get("a"), undefined);
+    assert.equal(cache.get("b").length, 60);
+    cache.set("huge", "z".repeat(200));
+    assert.equal(cache.get("huge"), undefined);
+    assert.ok(cache.size <= 100);
+  });
+});
+
+describe("sidecar subtitles and quality query", () => {
+  test("sidecar .srt is served as cached WebVTT without probing the movie (cloud source)", async () => {
+    let reads = 0;
+    let opens = 0;
+    const host = new hls.WebShareHls({
+      openSource: async (id) => {
+        opens += 1;
+        // A Drive movie: never streamed for a sidecar request.
+        return id === "drv" ? { size: 10, name: "m.mkv", local: false, version: "v1", createStream: () => { throw new Error("movie bytes read"); } } : null;
+      },
+      ffmpegPath: "/nonexistent/ffmpeg", ffprobePath: "/nonexistent/ffprobe",
+      listSidecarSubtitles: async (id) => id !== "drv" ? [] : [
+        { id: "sc0", label: "English", language: "en", readText: async () => { reads += 1; return "1\n00:00:01,000 --> 00:00:02,000\nHi <i>there</i>\n"; } },
+        { id: "sc0", label: "Duplicate", readText: async () => "" },
+        { id: "s1", label: "Bad id", readText: async () => "" },
+        { id: "sc1", label: "Broken", readText: async () => { throw new Error("/private/path/secret.srt"); } },
+        { id: "sc2", label: "Huge", readText: async () => "x".repeat(9 * 1024 * 1024) },
+      ],
+    });
+    try {
+      const vtt = (await readAll(await host.subtitle("drv", "sc0"))).toString();
+      assert.equal(vtt, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi <i>there</i>\n");
+      const again = await host.subtitle("drv", "sc0");
+      assert.equal(again.contentType, "text/vtt; charset=utf-8");
+      assert.equal(reads, 1, "converted VTT is cached");
+      assert.equal(await host.subtitle("drv", "sc9"), null, "unknown sidecar");
+      assert.equal(await host.subtitle("other", "sc0"), null, "unshared movie");
+      await assert.rejects(host.subtitle("drv", "sc1"), (err) => !/private/.test(err.message));
+      await assert.rejects(host.subtitle("drv", "sc2"), /Could not read subtitles/);
+      assert.ok(opens >= 1);
+      assert.ok(hls.isValidTrackId("sc0") && hls.isValidTrackId("sc12") && !hls.isValidTrackId("sc123") && !hls.isValidTrackId("sx1"));
+    } finally {
+      host.close();
+    }
+  });
+
+  test("?quality= parsing and propagation into media playlist URIs", () => {
+    assert.equal(hls.parseQuality(null), "auto");
+    assert.equal(hls.parseQuality(""), "auto");
+    for (const q of ["auto", "original", "1080p", "720p"]) assert.equal(hls.parseQuality(q), q);
+    assert.equal(hls.parseQuality("4k"), null);
+    const segs = [{ index: 0, duration: 5 }, { index: 1, duration: 4 }];
+    const plain = hls.buildMediaPlaylist(segs);
+    assert.match(plain, /URI="init\.mp4"/);
+    assert.match(plain, /^0\.m4s$/m);
+    const capped = hls.buildMediaPlaylist(segs, "?quality=720p");
+    assert.match(capped, /URI="init\.mp4\?quality=720p"/);
+    assert.match(capped, /^0\.m4s\?quality=720p$/m);
+    assert.match(capped, /^1\.m4s\?quality=720p$/m);
+  });
+});
+
+// ---------- commands and player state ----------
+
+describe("pass 2 commands and state", () => {
+  const screenId = "screenAAAAAAAAAAAAAAAA";
+  test("audio, subtitle and subtitleStyle commands", () => {
+    assert.deepEqual(ws.parseCommand({ type: "audio", screenId, trackId: "a1" }), { type: "audio", screenId, trackId: "a1" });
+    assert.deepEqual(ws.parseCommand({ type: "subtitle", screenId, trackId: null }), { type: "subtitle", screenId, trackId: null });
+    assert.deepEqual(ws.parseCommand({ type: "subtitle", screenId, trackId: "s0" }), { type: "subtitle", screenId, trackId: "s0" });
+    assert.deepEqual(ws.parseCommand({ type: "subtitleStyle", screenId, size: 1.5 }), { type: "subtitleStyle", screenId, size: 1.5 });
+    assert.deepEqual(ws.parseCommand({ type: "subtitleStyle", screenId, brightness: 0.2, size: 0.5 }), { type: "subtitleStyle", screenId, size: 0.5, brightness: 0.2 });
+    for (const bad of [
+      { type: "audio", screenId }, { type: "audio", screenId, trackId: "../a" }, { type: "audio", screenId, trackId: 1 },
+      { type: "subtitle", screenId }, { type: "subtitle", screenId, trackId: "s 1" },
+      { type: "subtitleStyle", screenId }, { type: "subtitleStyle", screenId, size: 3 }, { type: "subtitleStyle", screenId, brightness: 0.1 },
+      { type: "subtitleStyle", screenId, size: "1" }, { type: "audio", screenId: "x", trackId: "a1" },
+    ]) assert.equal(ws.parseCommand(bad), null, JSON.stringify(bad));
+  });
+
+  test("player state carries track ids", () => {
+    const base = { sessionSeq: 1, status: "playing", positionSec: 5, volume: 1, muted: false };
+    const st = ws.parsePlayerState({ ...base, audioTrackId: "a2", subtitleTrackId: null }, screenId);
+    assert.equal(st.audioTrackId, "a2");
+    assert.equal(st.subtitleTrackId, null);
+    assert.equal(ws.parsePlayerState({ ...base, subtitleTrackId: "s1" }, screenId).subtitleTrackId, "s1");
+    assert.equal(ws.parsePlayerState({ ...base, audioTrackId: "<x>" }, screenId), null);
+    assert.equal(ws.parsePlayerState({ ...base, subtitleTrackId: 3 }, screenId), null);
+  });
+
+  test("library sanitizer passes pass 2 fields and drops junk", () => {
+    const lib = ws.sanitizeLibrary({
+      movies: [
+        { id: "m1", title: "A", playable: true, delivery: "hls", badges: ["4K", "HDR10", 5, "x".repeat(50)], overview: "Story", drivePath: "secret" },
+        { id: "m2", title: "B", playable: false, delivery: "hls", unplayableReason: "Unsupported video codec (VC-1)" },
+        { id: "m3", title: "C", playable: true, delivery: "rtsp" },
+      ],
+      continueWatching: [],
+    });
+    assert.deepEqual(lib.movies[0], { id: "m1", title: "A", playable: true, delivery: "hls", overview: "Story", badges: ["4K", "HDR10", "x".repeat(20)] });
+    assert.deepEqual(lib.movies[1], { id: "m2", title: "B", playable: false, unplayableReason: "Unsupported video codec (VC-1)" });
+    assert.equal(lib.movies[2].delivery, undefined);
+  });
+});
+
+// ---------- route security ----------
+
+const HOST_A = "hostAAAAAAAAAAAAAAAAAAAA";
+
+function request(port, { method = "GET", reqPath = "/", headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+    const req = http.request({
+      hostname: "127.0.0.1", port, path: reqPath, method,
+      headers: { Host: `127.0.0.1:${port}`, ...(payload ? { "Content-Type": "application/json", "Content-Length": payload.length } : {}), ...headers },
+    }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => {
+        const buf = Buffer.concat(chunks);
+        let json;
+        try { json = JSON.parse(buf.toString("utf8")); } catch { /* not json */ }
+        resolve({ status: res.statusCode, headers: res.headers, body: buf, json });
+      });
+    });
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function pairDevice(port, role) {
+  const code = ws.getWebShareState().pairingCode;
+  const res = await request(port, {
+    method: "POST", reqPath: "/api/pair", headers: { Origin: `http://127.0.0.1:${port}`, "Sec-Fetch-Site": "same-origin" },
+    body: { code, role, deviceName: `${role} device` },
+  });
+  assert.equal(res.status, 200, res.body.toString());
+  ws.newWebSharePairingCode();
+  return { cookie: res.headers["set-cookie"][0].split(";")[0], deviceId: res.json.session.deviceId };
+}
+
+describe("pass 2 routes", () => {
+  const calls = [];
+  let shared = true;
+  const streaming = {
+    async movieInfo(id, call) {
+      calls.push(["info", id, call.client]);
+      if (!shared || id !== "movie1") return null;
+      return {
+        movieId: "evil", delivery: "hls", sourceUrl: "http://127.0.0.1:5572/secret",
+        audioTracks: [{ id: "a0", label: "English", codec: "TrueHD", delivered: "aac", channels: 8, path: "/Drive/x" }, { id: "../x", label: "bad", codec: "x", delivered: "copy" }],
+        subtitleTracks: [{ id: "s0", label: "English", available: true, language: "eng" }],
+        playback: { mode: "compatible", container: "MKV", videoCodec: "HEVC Main 10", hdr: "HDR10", width: 3840, drivePath: "x" },
+      };
+    },
+    async hls(id, subPath, query, call) {
+      calls.push(["hls", id, subPath, query.get("audio"), call.client]);
+      if (!shared || id !== "movie1") return null;
+      if (subPath === "boom.m3u8") throw new Error("ffmpeg failed reading /Users/secret/Drive/Movie.mkv");
+      if (subPath === "bad.mp4") return { contentType: "text/html", body: Buffer.from("<script>") };
+      if (subPath.endsWith(".m4s")) return { contentType: "video/mp4", body: Readable.from([Buffer.from("moofmdat")]) };
+      return { contentType: "application/vnd.apple.mpegurl", body: Buffer.from("#EXTM3U\n") };
+    },
+    async subtitle(id, trackId, call) {
+      calls.push(["subs", id, trackId, call.client]);
+      if (!shared || id !== "movie1" || trackId !== "s0") return null;
+      return { contentType: "text/vtt; charset=utf-8", body: Buffer.from("WEBVTT\n") };
+    },
+  };
+  let port;
+  let player;
+  let remote;
+
+  test("setup", async () => {
+    const pagesDir = path.join(tmpRoot, "pages");
+    fs.mkdirSync(pagesDir, { recursive: true });
+    for (const f of ["index.html", "player.html", "remote.html"]) fs.writeFileSync(path.join(pagesDir, f), "<!doctype html>");
+    const pairing = new WebSharePairing({ hostId: HOST_A, store: { load: () => null, save() {} }, ipMaxAttempts: 1000 });
+    const state = await ws.startWebShare({
+      pagesDir, bindAddress: "127.0.0.1", port: 0, pairing, watchNetworkMs: false,
+      async library() { return { movies: [{ id: "movie1", title: "M", playable: true, delivery: "hls" }], continueWatching: [] }; },
+      async openMedia() { return null; },
+      streaming,
+    });
+    assert.equal(state.running, true, state.error);
+    port = state.port;
+    player = await pairDevice(port, "player");
+    remote = await pairDevice(port, "remote");
+  });
+
+  test("CSP allows hls.js blob workers and MSE, nothing broader", async () => {
+    const res = await request(port, { reqPath: "/api/session" });
+    const csp = res.headers["content-security-policy"];
+    assert.match(csp, /worker-src 'self' blob:/);
+    assert.match(csp, /media-src 'self' blob:/);
+    assert.match(csp, /script-src 'self'(;|$)/);
+    assert.doesNotMatch(csp, /unsafe-eval|unsafe-inline|\*/);
+  });
+
+  test("HLS and subtitles need a paired player", async () => {
+    for (const reqPath of ["/hls/movie1/master.m3u8?audio=a0", "/hls/movie1/a0-copy/3.m4s", "/subs/movie1/s0.vtt"]) {
+      assert.equal((await request(port, { reqPath })).status, 401, reqPath);
+      assert.equal((await request(port, { reqPath, headers: { Cookie: remote.cookie } })).status, 403, reqPath);
+      const ok = await request(port, { reqPath, headers: { Cookie: player.cookie } });
+      assert.equal(ok.status, 200, reqPath);
+      assert.equal(ok.headers["cache-control"], "no-store");
+    }
+    const seg = await request(port, { reqPath: "/hls/movie1/a0-copy/3.m4s", headers: { Cookie: player.cookie } });
+    assert.equal(seg.headers["content-type"], "video/mp4");
+    assert.equal(seg.body.toString(), "moofmdat");
+    const master = calls.find((c) => c[0] === "hls" && c[2] === "master.m3u8");
+    assert.deepEqual(master, ["hls", "movie1", "master.m3u8", "a0", player.deviceId]);
+    assert.equal((await request(port, { method: "HEAD", reqPath: "/hls/movie1/master.m3u8", headers: { Cookie: player.cookie } })).status, 405);
+  });
+
+  test("traversal and malformed paths never reach the pipeline", async () => {
+    const before = calls.length;
+    for (const reqPath of [
+      "/hls/movie1/../../etc/passwd", "/hls/movie1/%2e%2e/master.m3u8", "/hls/movie1/a0-copy/..%2f..%2fx.m4s",
+      "/hls/movie1/a/b/c.m4s", "/hls/movie1/master.m3u8/", "/hls/movie1/", "/hls/movie1", "/hls/../movie1/master.m3u8",
+      "/hls/mo%20vie/master.m3u8", "/hls/movie1/x.exe", "/hls/movie1/.hidden.m3u8", "/hls/movie1/a0-copy/1.m4s%00",
+      "/subs/movie1/../s0.vtt", "/subs/movie1/s0.srt", "/subs/movie1/s0;rm.vtt", "/subs/movie1/%2e%2e.vtt", "/subs/movie1/s0.vtt/x",
+      "/subs/" + "m".repeat(129) + "/s0.vtt",
+    ]) {
+      const res = await request(port, { reqPath, headers: { Cookie: player.cookie } });
+      assert.ok([400, 404].includes(res.status), `${reqPath} -> ${res.status}`);
+    }
+    assert.equal(calls.length, before, "no pipeline calls for rejected paths");
+  });
+
+  test("unknown or unshared movie and bad tracks are 404; failures do not leak details", async () => {
+    assert.equal((await request(port, { reqPath: "/hls/movie2/master.m3u8", headers: { Cookie: player.cookie } })).status, 404);
+    assert.equal((await request(port, { reqPath: "/subs/movie1/s9.vtt", headers: { Cookie: player.cookie } })).status, 404);
+    const boom = await request(port, { reqPath: "/hls/movie1/boom.m3u8", headers: { Cookie: player.cookie } });
+    assert.equal(boom.status, 502);
+    assert.doesNotMatch(boom.body.toString(), /secret|Drive|ffmpeg/);
+    assert.equal((await request(port, { reqPath: "/hls/movie1/bad.mp4", headers: { Cookie: player.cookie } })).status, 500);
+    shared = false;
+    assert.equal((await request(port, { reqPath: "/hls/movie1/master.m3u8", headers: { Cookie: player.cookie } })).status, 404, "share rechecked per request");
+    assert.equal((await request(port, { reqPath: "/api/movie/movie1", headers: { Cookie: player.cookie } })).status, 404);
+    shared = true;
+  });
+
+  test("movie info: any paired role, sanitized", async () => {
+    assert.equal((await request(port, { reqPath: "/api/movie/movie1" })).status, 401);
+    const res = await request(port, { reqPath: "/api/movie/movie1", headers: { Cookie: remote.cookie } });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.movieId, "movie1");
+    assert.doesNotMatch(res.body.toString(), /secret|Drive|5572|drivePath|sourceUrl/);
+    assert.deepEqual(res.json.audioTracks, [{ id: "a0", label: "English", codec: "TrueHD", delivered: "aac", channels: 8 }]);
+    assert.deepEqual(res.json.playback, { mode: "compatible", container: "MKV", videoCodec: "HEVC Main 10", width: 3840, hdr: "HDR10" });
+    assert.equal((await request(port, { reqPath: "/api/movie/..%2fx", headers: { Cookie: remote.cookie } })).status, 404);
+  });
+
+  test("audio command is relayed to an online player only from a paired device", async () => {
+    const res = await request(port, { method: "POST", reqPath: "/api/command", headers: { Cookie: remote.cookie, Origin: `http://127.0.0.1:${port}` }, body: { type: "audio", screenId: player.deviceId, trackId: "a1" } });
+    assert.equal(res.status, 403, "no CSRF token");
+  });
+
+  test("teardown", async () => {
+    await ws.stopWebShare({ silent: true });
+  });
+});
+
+// ---------- integration: real FFmpeg ----------
+
+function findBin(name) {
+  const exe = process.platform === "win32" ? `${name}.exe` : name;
+  const candidates = [process.env[`LUMEX_${name.toUpperCase()}_BIN`], path.resolve(__dirname, "../resources-bin", exe)];
+  for (const c of candidates) if (c && fs.existsSync(c)) return c;
+  return null;
+}
+
+const ffmpeg = findBin("ffmpeg");
+const ffprobe = findBin("ffprobe");
+const fixture = path.resolve(__dirname, "../fixtures/development-60s.mp4");
+const canIntegrate = Boolean(ffmpeg && ffprobe && fs.existsSync(fixture));
+
+function localSource(file) {
+  const size = fs.statSync(file).size;
+  return { size, name: path.basename(file), local: true, createStream: (s, e) => fs.createReadStream(file, { start: s, end: e }) };
+}
+
+// The default launcher is the real media sandbox (Seatbelt on macOS). Elsewhere (Windows CI without
+// the built sandbox launcher) run FFmpeg directly so the pipeline logic is still covered.
+function testLaunch() {
+  if (process.platform === "darwin") return undefined;
+  return (bin, args) => ({ command: bin, args, env: process.env, cleanup() {} });
+}
+
+async function readAll(result) {
+  if (Buffer.isBuffer(result.body)) return result.body;
+  const chunks = [];
+  for await (const c of result.body) chunks.push(c);
+  return Buffer.concat(chunks);
+}
+
+function probePackets(file) {
+  const r = spawnSync(ffprobe, ["-v", "error", "-show_entries", "packet=stream_index,pts_time,dts_time,duration_time,flags", "-of", "json", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout).packets;
+}
+
+async function roundTrip(t, file, opts) {
+  const hlsHost = new hls.WebShareHls({
+    openSource: async (id) => (id === "fx" ? (opts.source ?? localSource(file)) : null),
+    ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(),
+  });
+  try {
+    const movie = await hlsHost.movieInfo("fx");
+    assert.equal(movie.delivery, "hls");
+    const master = (await readAll(await hlsHost.hls("fx", "master.m3u8", new URLSearchParams()))).toString();
+    const variants = [...master.matchAll(/^(a\d+-(?:copy|aac)|noaudio)\/index\.m3u8$/gm)].map((m) => m[1]);
+    assert.deepEqual(variants, opts.variants);
+    assert.match(master, opts.codecs);
+    const out = {};
+    for (const variant of variants) {
+      const playlist = (await readAll(await hlsHost.hls("fx", `${variant}/index.m3u8`, new URLSearchParams()))).toString();
+      const segs = [...playlist.matchAll(/^(\d+)\.m4s$/gm)].map((m) => Number(m[1]));
+      const durations = [...playlist.matchAll(/#EXTINF:([\d.]+),/g)].map((m) => Number(m[1]));
+      assert.ok(segs.length >= 3, "several segments");
+      const init = await readAll(await hlsHost.hls("fx", `${variant}/init.mp4`, new URLSearchParams()));
+      assert.equal(init.toString("latin1", 4, 8), "ftyp");
+      const parts = [init];
+      for (const n of segs) {
+        const seg = await readAll(await hlsHost.hls("fx", `${variant}/${n}.m4s`, new URLSearchParams(), { client: "dev" }));
+        assert.equal(seg.toString("latin1", 4, 8), "moof", `segment ${n} starts with a fragment`);
+        assert.ok(!seg.includes(Buffer.from("moov")), "segments carry no moov");
+        parts.push(seg);
+      }
+      const joined = path.join(tmpRoot, `${path.basename(file)}-${variant}.mp4`);
+      fs.writeFileSync(joined, Buffer.concat(parts));
+      const packets = probePackets(joined);
+      const video = packets.filter((p) => p.stream_index === 0);
+      const audio = packets.filter((p) => p.stream_index === 1);
+      // Video: every source frame arrives once, in decode order, and every segment starts on a keyframe.
+      const dts = video.map((p) => Number(p.dts_time));
+      for (let i = 1; i < dts.length; i += 1) assert.ok(dts[i] > dts[i - 1], `video dts increases at ${i}`);
+      assert.equal(video.length, opts.frames, "no lost or duplicated frames");
+      let boundary = 0;
+      for (let i = 0; i < segs.length; i += 1) {
+        const startPts = hls.HLS_TIMESTAMP_OFFSET_SEC + boundary;
+        const first = video.find((p) => Math.abs(Number(p.pts_time) - startPts) < 0.002);
+        assert.ok(first && first.flags.startsWith("K"), `segment ${i} begins with a keyframe at ${startPts}`);
+        boundary += durations[i];
+      }
+      // Audio: contiguous (copy: exact; AAC: per-segment priming overlaps are bounded).
+      let maxGap = 0;
+      for (let i = 1; i < audio.length; i += 1) {
+        const gap = Number(audio[i].pts_time) - (Number(audio[i - 1].pts_time) + Number(audio[i - 1].duration_time));
+        maxGap = Math.max(maxGap, Math.abs(gap));
+      }
+      out[variant] = { maxGap, audio: audio.length };
+      if (variant.endsWith("-copy")) assert.ok(maxGap < 0.001, `copied audio is contiguous (${maxGap})`);
+      else assert.ok(maxGap < (opts.maxAacGap ?? 0.05), `converted audio boundary error stays below 50 ms (${maxGap})`);
+      const lastVideo = video[video.length - 1];
+      assert.ok(Math.abs(Number(lastVideo.pts_time) - hls.HLS_TIMESTAMP_OFFSET_SEC - opts.duration) < 0.5, "duration matches the source");
+    }
+    t.diagnostic(JSON.stringify(out));
+    // Out-of-range segment and unknown audio track are rejected.
+    assert.equal(await hlsHost.hls("fx", `${variants[0]}/9999.m4s`, new URLSearchParams()), null);
+    assert.equal(await hlsHost.hls("fx", "master.m3u8", new URLSearchParams("audio=a9")), null);
+    assert.equal(await hlsHost.hls("nope", "master.m3u8", new URLSearchParams()), null);
+  } finally {
+    hlsHost.close();
+  }
+}
+
+describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or fixture missing" }, () => {
+  test("H.264 + AAC MKV (copy) round-trips into contiguous fMP4 HLS", async (t) => {
+    const mkv = path.join(tmpRoot, "fixture.mkv");
+    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]);
+    assert.equal(r.status, 0, String(r.stderr));
+    const frames = probePackets(mkv).filter((p) => p.stream_index === 0).length;
+    await roundTrip(t, mkv, { variants: ["a0-copy"], codecs: /CODECS="avc1\.64[0-9A-F]{4},mp4a\.40\.2"/, frames, duration: 60 });
+  });
+
+  // Cleaned uploads are FFmpeg's piped Matroska (unknown-size Segment, no Cues) plus Lumex's index:
+  // appended after the last cluster, or reserved behind a Void filler that segments must not read.
+  async function pipedMkv(transform) {
+    const { spawn } = require("node:child_process");
+    const { Readable: R } = require("node:stream");
+    const proc = spawn(ffmpeg, ["-v", "error", "-i", fixture, "-c", "copy", "-metadata", "DURATION=60.000000000", "-f", "matroska", "pipe:1"], { stdio: ["ignore", "pipe", "inherit"] });
+    const chunks = [];
+    for await (const c of transform(R.toWeb(proc.stdout))) chunks.push(Buffer.from(c));
+    return Buffer.concat(chunks);
+  }
+  const indexMod = () => require(path.join(distMain, "matroska-index.js"));
+
+  test("Lumex upload with appended Cues", async (t) => {
+    const file = path.join(tmpRoot, "appended.mkv");
+    fs.writeFileSync(file, await pipedMkv((body) => indexMod().appendMatroskaIndex(body)));
+    const frames = probePackets(fixture).filter((p) => p.stream_index === 0).length;
+    await roundTrip(t, file, { variants: ["a0-copy"], codecs: /avc1/, frames, duration: 60 });
+  });
+
+  test("Lumex upload with reserved Cues behind a Void filler", async (t) => {
+    const file = path.join(tmpRoot, "reserved.mkv");
+    let outcome;
+    const size = fs.statSync(fixture).size;
+    fs.writeFileSync(file, await pipedMkv((body) => indexMod().reserveMatroskaIndex(body, size + 8 * 1024 * 1024, (o, filler) => { outcome = { o, filler }; })));
+    assert.equal(outcome.o, "reserved");
+    assert.ok(outcome.filler > 4 * 1024 * 1024, `filler ${outcome.filler}`);
+    // Count bytes the worker inputs read: the filler must not be streamed.
+    let read = 0;
+    const src = localSource(file);
+    // Count what segment and init workers read (the probe prefix at offset 0 is a fixed 8 MiB).
+    const counting = { ...src, createStream: (s, e) => { const st = src.createStream(s, e); if (s > 0) st.on("data", (c) => { read += c.length; }); return st; } };
+    const frames = probePackets(fixture).filter((p) => p.stream_index === 0).length;
+    await roundTrip(t, file, { variants: ["a0-copy"], codecs: /avc1/, frames, duration: 60, source: counting });
+    assert.ok(read < size * 1.5, `filler not read (${read} bytes read for a ${size} byte movie, ${outcome.filler} byte filler)`);
+  });
+
+  test("TrueHD converted to AAC per segment (boundary error measured)", async (t) => {
+    const file = path.join(tmpRoot, "truehd.mkv");
+    const args = ["-v", "error", "-y", "-i", fixture, "-t", "30", "-c:v", "copy", "-c:a", "truehd", "-strict", "-2", "-ac", "2", file];
+    if (![ffmpeg, "ffmpeg"].some((bin) => spawnSync(bin, args).status === 0)) return t.skip("no FFmpeg with a TrueHD encoder for the fixture");
+    const frames = probePackets(file).filter((p) => p.stream_index === 0).length;
+    await roundTrip(t, file, { variants: ["a0-aac"], codecs: /mp4a\.40\.2/, frames, duration: 30, maxAacGap: 0.05 });
+  });
+
+  test("text subtitles extract to WebVTT; cancelled segments free their worker slots", async (t) => {
+    const srtFile = path.join(tmpRoot, "subs.srt");
+    fs.writeFileSync(srtFile, "1\n00:00:01,000 --> 00:00:02,500\nHello <i>world</i>\n\n2\n00:00:30,000 --> 00:00:31,000\nSecond\n");
+    const mkv = path.join(tmpRoot, "subbed.mkv");
+    // The bundled FFmpeg has no SRT demuxer; any FFmpeg on PATH can build this fixture instead.
+    const muxArgs = ["-v", "error", "-y", "-i", fixture, "-i", srtFile, "-map", "0", "-map", "1", "-c", "copy", "-c:s", "srt", "-metadata:s:s:0", "language=eng", mkv];
+    const made = [ffmpeg, "ffmpeg"].some((bin) => spawnSync(bin, muxArgs).status === 0);
+    if (!made) return t.skip("no FFmpeg with an SRT demuxer to build the subtitle fixture");
+    const host = new hls.WebShareHls({
+      openSource: async (id) => (id === "fx" ? localSource(mkv) : null),
+      ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(), maxConcurrentWorkers: 1,
+    });
+    try {
+      const movie = await host.movieInfo("fx");
+      assert.deepEqual(movie.subtitleTracks, [{ id: "s0", label: "English", available: true, language: "eng" }]);
+      const vtt = (await readAll(await host.subtitle("fx", "s0"))).toString();
+      assert.equal(vtt, "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHello <i>world</i>\n\n00:00:30.000 --> 00:00:31.000\nSecond\n");
+      assert.equal(await host.subtitle("fx", "s1"), null);
+      assert.equal(await host.subtitle("fx", "a0"), null);
+      // With one worker slot, an abandoned request must not block the next one.
+      await readAll(await host.hls("fx", "master.m3u8", new URLSearchParams()));
+      for (let i = 0; i < 3; i += 1) {
+        const abort = new AbortController();
+        const pending = host.hls("fx", "a0-copy/5.m4s", new URLSearchParams(), { signal: abort.signal, client: "dev" });
+        abort.abort();
+        await assert.rejects(pending, { name: "AbortError" });
+      }
+      // A seek supersedes the same client's far-away request.
+      const far = await host.hls("fx", "a0-copy/1.m4s", new URLSearchParams(), { client: "dev" });
+      const near = await host.hls("fx", "a0-copy/9.m4s", new URLSearchParams(), { client: "dev" });
+      assert.equal((await readAll(near)).toString("latin1", 4, 8), "moof");
+      assert.ok(far.body.destroyed, "the stale segment was cancelled");
+    } finally {
+      host.close();
+    }
+  });
+
+  test("HEVC 10-bit HDR10 with B-frames + AC-3 (copy and AAC variants)", async (t) => {
+    const mkv = path.join(tmpRoot, "hevc.mkv");
+    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-t", "20", "-c:v", "libx265", "-preset", "ultrafast",
+      "-x265-params", "keyint=48:min-keyint=48:bframes=3:log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+      "-pix_fmt", "yuv420p10le", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+      "-c:a", "ac3", "-ac", "2", mkv]);
+    if (r.status !== 0) return t.skip("this FFmpeg cannot encode the HEVC/AC-3 fixture");
+    const frames = probePackets(mkv).filter((p) => p.stream_index === 0).length;
+    await roundTrip(t, mkv, { variants: ["a0-copy", "a0-aac"], codecs: /CODECS="hvc1\.2\.4\.L\d+\.[0-9A-F.]+,ac-3"[^\n]*VIDEO-RANGE=PQ/, frames, duration: 20 });
+    // HDR signaling survives repackaging: check the decoded first frame, not just boxes.
+    const joined = path.join(tmpRoot, "hevc.mkv-a0-copy.mp4");
+    const fr = spawnSync(ffprobe, ["-v", "error", "-read_intervals", "%+#1", "-select_streams", "v", "-show_entries", "frame=color_transfer,color_primaries:stream=codec_tag_string", "-of", "json", joined], { encoding: "utf8" });
+    const parsed = JSON.parse(fr.stdout);
+    assert.equal(parsed.streams[0].codec_tag_string, "hvc1");
+    assert.equal(parsed.frames[0].color_transfer, "smpte2084");
+    assert.equal(parsed.frames[0].color_primaries, "bt2020");
+  });
+
+  test("TV Sharing quality cap transcodes and downscales HLS segments to HEVC (hvc1)", async (t) => {
+    const args = hls.buildSegmentArgs({
+      videoCodec: "hevc",
+      audio: { ordinal: 0, mode: "copy", aacChannels: 2 },
+      transcode: {
+        encoder: "hevc_videotoolbox",
+        maxBitrateMbps: 15,
+        maxResolution: 1080,
+        scale: true,
+        is10Bit: true,
+        colorPrimaries: "bt2020",
+        colorTransfer: "smpte2084",
+        colorSpace: "bt2020nc",
+      },
+    });
+    assert.ok(args.includes("hevc_videotoolbox"));
+    assert.ok(args.includes("hvc1"));
+    assert.ok(args.includes("-vf") && args[args.indexOf("-vf") + 1].includes("min(ih,1080)"));
+    assert.ok(args.includes("-maxrate") && args[args.indexOf("-maxrate") + 1] === "15M");
+
+    const mkv = path.join(tmpRoot, "downsample-1080p.mkv");
+    const r = spawnSync(ffmpeg, [
+      "-v", "error", "-y", "-i", fixture, "-t", "10",
+      "-vf", "scale=1920:1080", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "copy", mkv,
+    ]);
+    if (r.status !== 0) return t.skip("could not build 1080p fixture");
+
+    const host = new hls.WebShareHls({
+      openSource: async (id) => (id === "ds" ? localSource(mkv) : null),
+      ffmpegPath: ffmpeg,
+      ffprobePath: ffprobe,
+      getQualityCap: () => ({ maxBitrateMbps: 8, maxResolution: 720 }),
+    });
+    try {
+      const info = await host.movieInfo("ds");
+      assert.equal(info.playback.mode, "transcoded");
+      assert.equal(info.playback.deliveredVideoCodec, "HEVC");
+      assert.match(info.playback.reason, /720p/);
+      assert.match(info.playback.reason, /8 Mbps/);
+
+      const master = (await host.hls("ds", "master.m3u8", new URLSearchParams())).body.toString("utf8");
+      assert.match(master, /CODECS="hvc1\./);
+      assert.match(master, /RESOLUTION=1280x720/);
+
+      const init = (await host.hls("ds", "a0-copy/init.mp4", new URLSearchParams())).body;
+      const seg0 = await readAll(await host.hls("ds", "a0-copy/0.m4s", new URLSearchParams(), { client: "dev" }));
+      assert.equal(seg0.toString("latin1", 4, 8), "moof");
+      const seg1 = await readAll(await host.hls("ds", "a0-copy/1.m4s", new URLSearchParams(), { client: "dev" }));
+      assert.equal(seg1.toString("latin1", 4, 8), "moof");
+      const joined = path.join(tmpRoot, "downsample-out.mp4");
+      fs.writeFileSync(joined, Buffer.concat([init, seg0, seg1]));
+      const probe = JSON.parse(
+        spawnSync(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,codec_tag_string,width,height", "-of", "json", joined], { encoding: "utf8" }).stdout,
+      );
+      assert.equal(probe.streams[0].codec_name, "hevc");
+      assert.equal(probe.streams[0].codec_tag_string, "hvc1");
+      assert.equal(probe.streams[0].height, 720);
+    } finally {
+      host.close();
+    }
+  });
+
+  test("?quality= overrides the host cap: original copies, 720p transcodes, URIs keep the choice; sidecars listed", async (t) => {
+    const mkv = path.join(tmpRoot, "quality-1080p.mkv");
+    const r = spawnSync(ffmpeg, [
+      "-v", "error", "-y", "-i", fixture, "-t", "10",
+      "-vf", "scale=1920:1080", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "copy", mkv,
+    ]);
+    if (r.status !== 0) return t.skip("could not build 1080p fixture");
+    const host = new hls.WebShareHls({
+      openSource: async (id) => (id === "q" ? localSource(mkv) : null),
+      ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(),
+      // Host cap would downscale to 720p; per-browser choices must override it.
+      getQualityCap: () => ({ maxBitrateMbps: 8, maxResolution: 720 }),
+      listSidecarSubtitles: async () => [{ id: "sc0", label: "English (SRT)", language: "en", readText: async () => "1\n00:00:01,000 --> 00:00:02,000\nHi\n" }],
+    });
+    try {
+      const movie = await host.movieInfo("q");
+      assert.deepEqual(movie.subtitleTracks.at(-1), { id: "sc0", label: "English (SRT)", available: true, language: "en" });
+
+      const auto = (await host.hls("q", "master.m3u8", new URLSearchParams())).body.toString("utf8");
+      assert.match(auto, /CODECS="hvc1\./);
+      assert.match(auto, /^a0-copy\/index\.m3u8$/m, "auto keeps the legacy URIs");
+
+      const original = (await host.hls("q", "master.m3u8", new URLSearchParams("quality=original"))).body.toString("utf8");
+      assert.match(original, /CODECS="avc1\./, "original never transcodes");
+      assert.match(original, /RESOLUTION=1920x1080/);
+      assert.match(original, /^a0-copy\/index\.m3u8\?quality=original$/m);
+
+      const hd = (await host.hls("q", "master.m3u8", new URLSearchParams("quality=1080p"))).body.toString("utf8");
+      assert.match(hd, /CODECS="avc1\./, "a light 1080p source is under the 1080p/15 Mbps preset");
+      assert.match(hd, /^a0-copy\/index\.m3u8\?quality=1080p$/m);
+
+      const sd = (await host.hls("q", "master.m3u8", new URLSearchParams("audio=a0&quality=720p"))).body.toString("utf8");
+      assert.match(sd, /CODECS="hvc1\./);
+      assert.match(sd, /RESOLUTION=1280x720/);
+      assert.match(sd, /^a0-copy\/index\.m3u8\?quality=720p$/m);
+      const playlist = (await host.hls("q", "a0-copy/index.m3u8", new URLSearchParams("quality=720p"))).body.toString("utf8");
+      assert.match(playlist, /URI="init\.mp4\?quality=720p"/);
+      assert.match(playlist, /^0\.m4s\?quality=720p$/m);
+      assert.equal(await host.hls("q", "master.m3u8", new URLSearchParams("quality=4k")), null);
+
+      const decodeHeight = async (quality) => {
+        const q = new URLSearchParams(quality ? `quality=${quality}` : "");
+        const init = (await host.hls("q", "a0-copy/init.mp4", q)).body;
+        const seg0 = await readAll(await host.hls("q", "a0-copy/0.m4s", q, { client: `dev-${quality}` }));
+        const joined = path.join(tmpRoot, `quality-${quality}.mp4`);
+        fs.writeFileSync(joined, Buffer.concat([init, seg0]));
+        const out = spawnSync(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,height", "-of", "json", joined], { encoding: "utf8" });
+        return JSON.parse(out.stdout).streams[0];
+      };
+      assert.deepEqual(await decodeHeight("original"), { codec_name: "h264", height: 1080 });
+      assert.deepEqual(await decodeHeight("720p"), { codec_name: "hevc", height: 720 });
+
+      const vtt = (await readAll(await host.subtitle("q", "sc0"))).toString();
+      assert.equal(vtt, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n");
+    } finally {
+      host.close();
+    }
+  });
+
+  test("continuous session reuses one stream and one worker sequentially, restarts on seek, and cleans up on close()", async () => {
+    const mkv = path.join(tmpRoot, "continuous.mkv");
+    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]);
+    assert.equal(r.status, 0, String(r.stderr));
+
+    const { launchRemuxTool } = require(path.join(distMain, "remux-input.js"));
+    const baseSrc = localSource(mkv);
+    let streamCalls = 0;
+    let segmentLaunches = 0;
+    let activeStreams = [];
+    let liveWorkers = 0;
+    let workerClosed = 0;
+
+    const trackedSource = {
+      ...baseSrc,
+      createStream(start, end) {
+        streamCalls += 1;
+        const st = baseSrc.createStream(start, end);
+        activeStreams.push(st);
+        return st;
+      },
+    };
+
+    const trackedLaunch = (bin, args, kind) => {
+      if (kind === "segment") {
+        segmentLaunches += 1;
+        liveWorkers += 1;
+      }
+      const inner = process.platform === "darwin"
+        ? launchRemuxTool(bin, args)
+        : { command: bin, args, env: process.env, cleanup() {} };
+      return {
+        ...inner,
+        cleanup() {
+          inner.cleanup();
+          if (kind === "segment") {
+            liveWorkers -= 1;
+            workerClosed += 1;
+          }
+        },
+      };
+    };
+
+    const host = new hls.WebShareHls({
+      openSource: async (id) => (id === "c1" ? trackedSource : null),
+      ffmpegPath: ffmpeg,
+      ffprobePath: ffprobe,
+      launch: trackedLaunch,
+      maxWorkersPerMovie: 1,
+    });
+
+    try {
+      // Warm up probe, layout, playlist, and init before measuring segment playback.
+      const playlist = (await readAll(await host.hls("c1", "a0-copy/index.m3u8", new URLSearchParams()))).toString();
+      const segIndices = [...playlist.matchAll(/^(\d+)\.m4s$/gm)].map((m) => Number(m[1]));
+      assert.ok(segIndices.length >= 10, `expected >= 10 segments, got ${segIndices.length}`);
+      await readAll(await host.hls("c1", "a0-copy/init.mp4", new URLSearchParams()));
+
+      streamCalls = 0;
+      segmentLaunches = 0;
+      activeStreams = [];
+
+      // 1. Sequential playback (0, 1, 2) reuses 1 createStream call and 1 FFmpeg worker.
+      for (const n of [0, 1, 2]) {
+        const buf = await readAll(await host.hls("c1", `a0-copy/${n}.m4s`, new URLSearchParams(), { client: "dev" }));
+        assert.equal(buf.toString("latin1", 4, 8), "moof", `segment ${n} starts with moof`);
+        assert.ok(!buf.includes(Buffer.from("moov")), `segment ${n} has no moov`);
+      }
+      assert.equal(streamCalls, 1, "sequential 0/1/2 reuses one continuous source stream");
+      assert.equal(segmentLaunches, 1, "sequential 0/1/2 reuses one warm FFmpeg worker");
+      const firstSourceStream = activeStreams[0];
+
+      // 2. Seeking far ahead (to segment 9) tears down the old session and opens a fresh one.
+      const seg9 = await readAll(await host.hls("c1", "a0-copy/9.m4s", new URLSearchParams(), { client: "dev" }));
+      assert.equal(seg9.toString("latin1", 4, 8), "moof");
+      assert.equal(streamCalls, 2, "seek opens one new source stream");
+      assert.equal(segmentLaunches, 2, "seek spawns one new FFmpeg worker");
+      assert.ok(firstSourceStream.destroyed, "old source stream destroyed on seek");
+
+      // Sequential playback after the seek (segment 10) reuses the new continuous session.
+      const seg10 = await readAll(await host.hls("c1", "a0-copy/10.m4s", new URLSearchParams(), { client: "dev" }));
+      assert.equal(seg10.toString("latin1", 4, 8), "moof");
+      assert.equal(streamCalls, 2, "segment 10 reuses post-seek source stream");
+      assert.equal(segmentLaunches, 2, "segment 10 reuses post-seek FFmpeg worker");
+
+      // 3. Anonymous (no client id) sequential playback also reuses one continuous session.
+      const anonStartStreams = streamCalls;
+      const anonStartLaunches = segmentLaunches;
+      for (const n of [0, 1, 2]) {
+        const buf = await readAll(await host.hls("c1", `a0-copy/${n}.m4s`, new URLSearchParams()));
+        assert.equal(buf.toString("latin1", 4, 8), "moof");
+      }
+      assert.equal(streamCalls - anonStartStreams, 1, "anonymous sequential playback reuses one source stream");
+      assert.equal(segmentLaunches - anonStartLaunches, 1, "anonymous sequential playback reuses one worker");
+
+      // 4. close() terminates active continuous sessions and destroys open streams/workers.
+      const pendingStream = await host.hls("c1", "a0-copy/3.m4s", new URLSearchParams(), { client: "dev" });
+      const activeSourceBeforeClose = activeStreams[activeStreams.length - 1];
+      const closedBefore = workerClosed;
+      host.close();
+      assert.ok(pendingStream.body.destroyed, "active consumer stream destroyed on close()");
+      assert.ok(activeSourceBeforeClose.destroyed, "active source stream destroyed on close()");
+
+      // Wait briefly for killed worker processes to emit close and invoke cleanup().
+      const deadline = Date.now() + 3000;
+      while (liveWorkers > 0 && Date.now() < deadline) {
+        await new Promise((res) => setTimeout(res, 25));
+      }
+      assert.equal(liveWorkers, 0, "all segment workers terminated and cleaned up after close()");
+      assert.ok(workerClosed > closedBefore, "worker cleanup ran on close()");
+    } finally {
+      host.close();
+    }
+  });
+});

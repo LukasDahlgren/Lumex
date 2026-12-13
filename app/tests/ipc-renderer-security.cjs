@@ -96,6 +96,18 @@ function createIpcFixture({ getMainWindow } = {}) {
       startDlnaServer: () => calls.push(["startDlnaServer"]),
       stopDlnaServer: () => calls.push(["stopDlnaServer"]),
     },
+    "./web-share": {
+      getWebShareState: () => { calls.push(["getWebShareState"]); return { running: false, urls: [], devices: [] }; },
+      newWebSharePairingCode: () => { calls.push(["newWebSharePairingCode"]); return { running: false, urls: [], devices: [] }; },
+      revokeWebShareDevice: (id) => { calls.push(["revokeWebShareDevice", id]); return { running: false, urls: [], devices: [] }; },
+      setWebShareStateListener: () => {},
+      stopWebShare: async () => { calls.push(["stopWebShare"]); return { running: false, urls: [], devices: [] }; },
+    },
+    "../shared/web-share-protocol": loadPlainTsModule("src/shared/web-share-protocol.ts"),
+    "./web-share-host": {
+      initWebShareTrust: () => {},
+      startWebShareHost: async () => { calls.push(["startWebShareHost"]); return { running: true, urls: [], devices: [] }; },
+    },
     "./drive-activity": {
       getDriveActivity: () => { calls.push(["getDriveActivity"]); return { readPerSecond: 0, uploadPerSecond: 0, read24h: 0, upload24h: 0 }; },
     },

@@ -33,7 +33,7 @@ Keep the token private. You can also set `LUMEX_SYNC_URL` and `LUMEX_SYNC_TOKEN`
 - Position updates queue for sync within about a second of being saved when connected. Bringing the library into focus refreshes cloud state if it has been more than a second since the last exchange. A device left open polls about every 15 seconds. For an immediate handoff, click the sync status in the footer on the sending device, then on the receiving device.
 - Cloud media details are cached by path, size, and modification time. Lumex checks your sync server for cached details before probing an uncached video. Replacing the file can require a new probe.
 
-## Optional 3 GB Railway cache
+## Optional 5 GB Railway cache
 
 A sync server with a private Railway bucket can share encrypted preloads across launches and devices. Use a dedicated virtual-hosted bucket. Set the sync service variables below using [Railway bucket references](https://docs.railway.com/storage-buckets) and redeploy the server. Substitute your bucket name for `lumex-cache`.
 
@@ -45,10 +45,10 @@ CACHE_SECRET_ACCESS_KEY=${{lumex-cache.SECRET_ACCESS_KEY}}
 
 With those variables configured, updated clients use the cache automatically. Set `LUMEX_SHARED_CACHE=0` on a device to disable its participation. Without a bucket, a compatible crypt remote, or a working connection, normal provider playback remains available.
 
-- The desktop checks RAM first. On a miss it requests a short-lived URL from the sync service, then transfers directly to or from the private bucket. Preloads fill as you browse and watch. The rest of playback still comes from your provider.
+- The desktop checks RAM first. On a miss it requests a short-lived URL from the sync service, then transfers directly to or from the private bucket. Preloads fill as you browse and watch. When idle, the desktop also seeds the header and start of every other movie, newest first and one at a time, so any cold Play can start from the bucket. Seeding checks the bucket before reading the provider, keeps nothing in RAM, yields to every other preload, skips episodes, and stops while the bucket is over 80% full. The rest of playback still comes from your provider.
 - The desktop derives a cache secret locally using the same crypt settings on each device. It uses rclone's deterministic filename encryption on a reserved input with an in-memory backend, followed by HKDF. Each object is split into 1 MiB AES-256-GCM records under a per-object random salt and a key specific to its version and offset. Every record is bound to its position and the object length, and is verified before playback uses it, so a movie can start on the first record. The bucket receives ciphertext under random names. The cache index records opaque identifiers, object type, byte count and timestamps. Normal library sync still includes readable metadata, including provider file IDs when available.
 - The desktop matches path, size, modification time and available provider ID against the current library snapshot. Refresh the library after changing files outside Lumex. A new resume position can reuse the index and replace the old range.
-- The service counts encrypted objects and pending uploads against 3,000,000,000 bytes. It evicts least recently used objects for space and sweeps expired entries hourly. Headers with seek indexes and small subtitles last 90 days, starts 30 days, and resume ranges and TMDB lists 7 days. Newly reserved objects are protected from deletion for five minutes.
+- The service counts encrypted objects and pending uploads against 5,000,000,000 bytes. It evicts least recently used objects for space and sweeps expired entries hourly. Headers with seek indexes and small subtitles last 90 days, starts 30 days, and resume ranges and TMDB lists 7 days. Newly reserved objects are protected from deletion for five minutes.
 - The TMDB cache shares generic recommendation and similar-title lists. Ranking stays on each device. Descriptions, poster matches and artwork URLs already use the sync database. Image files still load from their original hosts.
 
 ## Read playback errors

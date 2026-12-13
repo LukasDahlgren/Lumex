@@ -344,6 +344,11 @@ test("buildRcloneDlnaArgs binds loopback only and applies media filters or files
   const allArgs = buildRcloneDlnaArgs({ internalPort: 45123, xmlName: "Lumex" });
   assert.ok(allArgs.includes("--addr=127.0.0.1:45123"), "rclone must bind loopback only");
   assert.ok(allArgs.includes("--read-only"));
+  assert.ok(!allArgs.some((a) => a.startsWith("--interface")));
+  assert.ok(
+    buildRcloneDlnaArgs({ internalPort: 45123, xmlName: "Lumex", ssdpInterface: "lo0" }).includes("--interface=lo0"),
+    "rclone SSDP must be confined to loopback when an interface is known",
+  );
   assert.equal(allArgs[allArgs.indexOf("--vfs-cache-mode") + 1], "off");
   assert.ok(!allArgs.includes("--cache-dir"));
   for (const flag of DLNA_MEDIA_FILTER_ARGS) {

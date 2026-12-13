@@ -25,11 +25,16 @@ function fixture(t) {
     "./cloud-sync": { getProgress: (p) => state.progress?.[p] ?? (p === "Resume.mkv" ? { positionSec: 120, durationSec: 600 } : null) },
     "./playback-memory": { prefetchMemoryPlan: () => ({ windowMiB: 48, continueCount: 1, favoriteCount: 2 }) },
     "./playback-trace": { tracePlayback() {} },
+    "./shared-cache": { isSharedCacheEnabled: () => Boolean(state.shared) },
     "./player": { hasActivePlayers: () => state.playing },
     "./rclone": {
       isPlaybackBackedOff: () => state.backedOff,
       updatePrefetchPriorities: (continuing, favorites) => Object.assign(state, { continuing, favorites }),
       hasCachedPrefetchTarget: (p, start, bytes) => warm.has(p + ":" + bytes),
+      seedPlaybackTarget: (p, options) => new Promise((resolve) => {
+        calls.push({ path: p, seed: true, ...options, finish(result = "stored") { resolve(result); } });
+        options.signal.addEventListener("abort", () => resolve("skipped"));
+      }),
       prefetchPlaybackTarget: (p, options) => new Promise((resolve) => {
         calls.push({ path: p, ...options, finish(ok = true) {
           if (ok && !options.signal.aborted) {
@@ -178,4 +183,72 @@ test("the last player closing retries only the still-open page after its dwell",
   ctx.moviePage = null;
   t.mock.timers.tick(350);
   assert.equal(calls.length, 1, "no re-fetch of the movie just played or a page already left");
+});
+
+test("after Continue Watching and Favorites, other movies are seeded into the shared cache and yield to everything", async (t) => {
+  const f = fixture(t);
+  f.state.shared = true;
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  const next = async (result) => {
+    f.calls.at(-1).finish(result);
+    await tick();
+    f.advance(900);
+  };
+  for (let i = 0; i < 3; i++) await next();
+  assert.deepEqual(f.calls.map((c) => [c.path, Boolean(c.seed)]),
+    [["Resume.mkv", false], ["A.mkv", false], ["B.mkv", false], ["B.mkv", true]],
+    "seeds start after Continue Watching and Favorites");
+  assert.equal(f.calls[3].windowBytes, 48 * 1024 ** 2);
+  await next("present");
+  assert.equal(f.calls[4].path, "A.mkv");
+  f.requestMoviePrefetch("C.mkv", "hover");
+  assert.equal(f.calls[4].signal.aborted, true, "a hover interrupts a seed");
+  assert.equal(f.calls[5].path, "C.mkv");
+  await next();
+  assert.deepEqual(f.calls.slice(6).map((c) => [c.path, c.seed]), [["C.mkv", true]]);
+  await next();
+  await next();
+  await next();
+  assert.deepEqual(f.calls.slice(6).map((c) => c.path), ["C.mkv", "Page.mkv", "A.mkv"],
+    "the interrupted seed runs again; locals, archived titles and episodes are never seeded");
+  const count = f.calls.length;
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  assert.equal(f.calls.length, count, "stored or present movies are not seeded twice in a session");
+});
+
+test("no seeding without a shared cache", async (t) => {
+  const f = fixture(t);
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  for (let i = 0; i < 3; i++) {
+    f.calls[i].finish();
+    await tick();
+    f.advance(900);
+  }
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls.every((c) => !c.seed));
+});
+
+test("a page or Play on the movie being seeded replaces the seed with a normal preload", async (t) => {
+  const f = fixture(t);
+  f.state.shared = true;
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(1500);
+  for (let i = 0; i < 3; i++) {
+    f.calls[i].finish();
+    await tick();
+    f.advance(900);
+  }
+  f.calls[3].finish("present");
+  await tick();
+  f.advance(900);
+  const seed = f.calls[4];
+  assert.deepEqual([seed.path, seed.seed], ["A.mkv", true]);
+  f.requestMoviePrefetch("A.mkv", "page");
+  assert.equal(seed.signal.aborted, true);
+  const page = f.calls[5];
+  assert.equal(page.seed, undefined);
+  assert.deepEqual(page.sidecars, ["A.en.srt"]);
 });

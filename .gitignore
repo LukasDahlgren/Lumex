@@ -26,6 +26,8 @@ playback-volume.json.tmp
 preferences.json
 playback-cache-settings.json
 dlna-settings.json
+web-share-settings.json
+web-share-trust.json
 sync-outbox-*.json
 drive-activity-outbox-*.json
 playback-outbox-*.json

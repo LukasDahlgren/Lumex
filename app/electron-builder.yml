@@ -58,6 +58,9 @@ mac:
   notarize: false
   category: public.app-category.video
   icon: build/icons/icon-mac.png
+  # TV Sharing answers SSDP discovery on the LAN; macOS gates that behind Local Network access.
+  extendInfo:
+    NSLocalNetworkUsageDescription: "Lumex uses your local network so TVs and other devices can find and play your shared movies (TV Sharing)."
   extraFiles:
     - from: assets/mac-native/Lumex Player.app
       to: Helpers/Lumex Player.app

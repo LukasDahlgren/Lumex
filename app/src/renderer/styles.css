@@ -2406,6 +2406,12 @@ body.keyboard-nav .settings-nav-item:focus-visible svg {
   text-overflow: ellipsis;
 }
 
+.web-share-code {
+  font-size: 28px !important;
+  letter-spacing: 0.18em;
+  font-weight: 700;
+}
+
 .dlna-device-row .btn {
   height: 26px;
   padding: 0 9px;

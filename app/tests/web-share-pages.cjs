@@ -1,0 +1,289 @@
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+
+const appRoot = path.resolve(__dirname, "..");
+const webShareDir = path.join(appRoot, "src", "web-share");
+const assetsDir = path.join(webShareDir, "assets");
+const htmlFiles = ["index.html", "player.html", "remote.html"];
+
+function readText(filePath) {
+  return fs.readFileSync(filePath, "utf8");
+}
+
+function listFilesByExt(dir, ext) {
+  const results = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...listFilesByExt(full, ext));
+    } else if (entry.name.endsWith(ext)) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
+describe("Web Sharing browser pages", () => {
+  it("contains index.html, player.html, and remote.html", () => {
+    for (const file of htmlFiles) {
+      const fullPath = path.join(webShareDir, file);
+      assert.ok(fs.existsSync(fullPath), `Expected ${file} to exist at ${fullPath}`);
+    }
+  });
+
+  it("enforces strict CSP hygiene: no inline scripts, styles, or event handlers", () => {
+    for (const file of htmlFiles) {
+      const html = readText(path.join(webShareDir, file));
+
+      // Every <script> tag must have a src attribute and empty inner content.
+      const scriptMatches = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+      assert.ok(scriptMatches.length > 0, `${file} should include at least one external script`);
+      for (const match of scriptMatches) {
+        const attrs = match[1];
+        const body = match[2].trim();
+        assert.match(attrs, /\bsrc=["']\/assets\/[^"']+["']/i, `${file}: script must load from /assets/*`);
+        assert.equal(body, "", `${file}: inline <script> body is forbidden`);
+      }
+
+      // No inline <style> blocks or style="..." attributes.
+      assert.doesNotMatch(html, /<style\b/i, `${file}: inline <style> tags are forbidden`);
+      assert.doesNotMatch(html, /\sstyle\s*=/i, `${file}: inline style attributes are forbidden`);
+
+      // No inline event handlers (onclick, onload, etc.).
+      assert.doesNotMatch(html, /\son[a-z]+\s*=/i, `${file}: inline event handler attributes are forbidden`);
+    }
+  });
+
+  it("references only local assets that exist on disk", () => {
+    for (const file of htmlFiles) {
+      const html = readText(path.join(webShareDir, file));
+
+      // Check stylesheet links and script sources.
+      const assetRefs = [
+        ...[...html.matchAll(/<link\b[^>]*\bhref=["']([^"']+)["']/gi)].map((m) => m[1]),
+        ...[...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)].map((m) => m[1]),
+        ...[...html.matchAll(/<img\b[^>]*\bsrc=["']([^"']+)["']/gi)].map((m) => m[1]),
+      ];
+
+      assert.ok(assetRefs.length > 0, `${file} should reference local assets`);
+      for (const ref of assetRefs) {
+        assert.ok(ref.startsWith("/assets/"), `${file}: asset reference "${ref}" must be under /assets/`);
+        assert.doesNotMatch(ref, /^https?:|^\/\//i, `${file}: external asset "${ref}" is forbidden`);
+        const rel = ref.slice("/assets/".length);
+        const onDisk = path.join(assetsDir, rel);
+        assert.ok(fs.existsSync(onDisk), `${file}: referenced asset missing on disk: ${onDisk}`);
+      }
+
+      // Ensure no external URLs in anchor/form/resource attributes.
+      assert.doesNotMatch(html, /\b(?:src|href)=["'](?:https?:|\/\/)/i, `${file}: external URLs are forbidden`);
+    }
+
+    // Check CSS url(...) references resolve locally under /assets/.
+    const cssFiles = listFilesByExt(assetsDir, ".css");
+    assert.ok(cssFiles.length >= 4, "Expected shared tokens.css and per-page CSS files");
+    for (const cssPath of cssFiles) {
+      const css = readText(cssPath);
+      const urlRefs = [...css.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi)].map((m) => m[1]);
+      for (const ref of urlRefs) {
+        assert.ok(ref.startsWith("/assets/"), `${path.basename(cssPath)}: CSS url "${ref}" must be under /assets/`);
+        const onDisk = path.join(assetsDir, ref.slice("/assets/".length));
+        assert.ok(fs.existsSync(onDisk), `${path.basename(cssPath)}: missing CSS asset on disk: ${onDisk}`);
+      }
+      assert.doesNotMatch(css, /https?:\/\//i, `${path.basename(cssPath)}: external URLs in CSS are forbidden`);
+    }
+  });
+
+  it("parses all JS modules cleanly and avoids unsafe DOM/eval APIs", () => {
+    const jsFiles = listFilesByExt(assetsDir, ".js");
+    assert.ok(jsFiles.length >= 4, "Expected api.js, library.js, player.js, remote.js");
+
+    for (const jsPath of jsFiles) {
+      // Syntax-check each module via `node --check`.
+      execFileSync(process.execPath, ["--check", jsPath], { stdio: "pipe" });
+
+      const code = readText(jsPath);
+      assert.doesNotMatch(code, /\beval\s*\(/, `${path.basename(jsPath)}: eval() is forbidden`);
+      assert.doesNotMatch(code, /\bnew\s+Function\s*\(/, `${path.basename(jsPath)}: new Function() is forbidden`);
+      assert.doesNotMatch(code, /\.innerHTML\b/, `${path.basename(jsPath)}: innerHTML is forbidden (use textContent/DOM APIs)`);
+      assert.doesNotMatch(code, /\.outerHTML\b/, `${path.basename(jsPath)}: outerHTML is forbidden`);
+      assert.doesNotMatch(code, /\binsertAdjacentHTML\s*\(/, `${path.basename(jsPath)}: insertAdjacentHTML is forbidden`);
+    }
+  });
+
+  it("matches web-share-protocol routes, CSRF header, and SSE events", () => {
+    const apiCode = readText(path.join(assetsDir, "api.js"));
+    const playerCode = readText(path.join(assetsDir, "player.js"));
+    const remoteCode = readText(path.join(assetsDir, "remote.js"));
+
+    assert.match(apiCode, /"x-lumex-csrf"/);
+    for (const route of [
+      "/api/session",
+      "/api/pair",
+      "/api/unpair",
+      "/api/library",
+      "/api/screens",
+      "/api/command",
+      "/api/state",
+      "/api/events",
+    ]) {
+      assert.ok(apiCode.includes(`"${route}"`), `api.js should reference ${route}`);
+    }
+    for (const sseEvent of ["state", "command", "screens", "revoked"]) {
+      assert.ok(apiCode.includes(`"${sseEvent}"`), `api.js should handle SSE event "${sseEvent}"`);
+    }
+
+    assert.ok(playerCode.includes("/media/"), "player.js should load streams from /media/:movieId");
+    assert.ok(playerCode.includes("sessionSeq"), "player.js should track monotonic sessionSeq");
+    assert.ok(playerCode.includes("needsGesture"), "player.js should set needsGesture when autoplay is blocked");
+
+    assert.ok(remoteCode.includes("onState"), "remote.js should render confirmed state from SSE state events");
+    assert.ok(remoteCode.includes("jumpForm"), "remote.js should support Jump to exact time dialog");
+  });
+
+  it("vendors hls.js locally: pinned dependency, copied by copy-renderer, no CDN references", () => {
+    const pkg = JSON.parse(readText(path.join(appRoot, "package.json")));
+    assert.match(pkg.dependencies["hls.js"] || "", /^1\.\d+\.\d+$/, "hls.js must be an exact-pinned 1.x dependency");
+
+    const copyScript = readText(path.join(appRoot, "scripts", "copy-renderer.mjs"));
+    assert.match(copyScript, /hls\.min\.js/);
+    assert.match(copyScript, /LICENSE/);
+    assert.match(copyScript, /"vendor"/);
+
+    const loader = readText(path.join(assetsDir, "hls-loader.js"));
+    assert.ok(loader.includes("/assets/vendor/hls.min.js"), "hls-loader.js should load the vendored build");
+
+    const cdnHost = /(?:cdn\.|cdnjs|jsdelivr|unpkg|googleapis|gstatic|cloudflare|bootstrapcdn)/i;
+    for (const file of listFilesByExt(webShareDir, ".js").concat(listFilesByExt(webShareDir, ".html"), listFilesByExt(webShareDir, ".css"))) {
+      assert.doesNotMatch(readText(file), cdnHost, `${path.basename(file)}: CDN references are forbidden`);
+    }
+    // Vendored bundle must stay out of src/ so the DOM-safety scan above only covers our own modules.
+    assert.ok(!fs.existsSync(path.join(assetsDir, "vendor")), "hls.js is copied from node_modules at build time, not committed under src/");
+  });
+
+  it("player.js plays HLS and original delivery, with audio, subtitle and info support", () => {
+    const player = readText(path.join(assetsDir, "player.js"));
+    for (const needle of [
+      "/hls/",
+      "master.m3u8",
+      "?audio=",
+      "/subs/",
+      "enableWorker: false",
+      "getMovieInfo",
+      "audioTrackId",
+      "subtitleTrackId",
+      'case "audio"',
+      'case "subtitle"',
+      'case "subtitleStyle"',
+      "getCueAsHTML",
+      "Not available in browser",
+      "localStorage",
+      "can't decode",
+    ]) {
+      const haystack = needle === "can't decode"
+        ? player + readText(path.join(assetsDir, "hls-loader.js"))
+        : needle === "Not available in browser" || needle === "localStorage" ? player : player;
+      assert.ok(haystack.includes(needle), `player.js should contain ${needle}`);
+    }
+    assert.ok(player.includes("/media/"), "original delivery must stay on /media/:id");
+    // Overlay (not native) rendering and the stage (not <video>) going fullscreen.
+    assert.match(player, /stage\.requestFullscreen/);
+    assert.match(player, /mode = state\.nativeFullscreen \? "showing" : "hidden"/);
+    // Subtitle style bounds from the protocol.
+    assert.match(player, /SUB_SIZE_MIN = 0\.5/);
+    assert.match(player, /SUB_SIZE_MAX = 2/);
+    assert.match(player, /SUB_BRIGHTNESS_MIN = 0\.2/);
+    // localStorage access is wrapped in try/catch.
+    assert.match(player, /try \{\s*stored = JSON\.parse\(localStorage/);
+    assert.match(player, /try \{\s*localStorage\.setItem/);
+    // Info panel keyboard toggle and HTML hooks.
+    assert.match(player, /case "i":/);
+    const html = readText(path.join(webShareDir, "player.html"));
+    for (const id of ["infoPanel", "infoBtn", "subtitleOverlay", "audioMenu", "subtitleMenu", "subSize", "subBrightness"]) {
+      assert.ok(html.includes(`id="${id}"`), `player.html should define #${id}`);
+    }
+  });
+
+  it("player offers an HLS quality menu and a buffered timeline bar", () => {
+    const player = readText(path.join(assetsDir, "player.js"));
+    const html = readText(path.join(webShareDir, "player.html"));
+    const css = readText(path.join(assetsDir, "player.css"));
+    for (const id of ["qualityWrap", "qualityBtn", "qualityMenu", "qualityList"]) {
+      assert.ok(html.includes(`id="${id}"`), `player.html should define #${id}`);
+    }
+    for (const value of ['"auto"', '"original"', '"1080p"', '"720p"']) {
+      assert.ok(player.includes(`value: ${value}`), `quality option ${value}`);
+    }
+    assert.ok(player.includes("Host setting") && player.includes("15 Mbps") && player.includes("8 Mbps"));
+    // Reloads the master with ?quality= next to ?audio=, keeping position, and remembers the choice.
+    assert.match(player, /params\.push\(`audio=/);
+    assert.match(player, /params\.push\(`quality=/);
+    assert.match(player, /async function switchQuality[\s\S]*?try \{\s*localStorage\.setItem\(QUALITY_KEY/);
+    assert.match(player, /async function reloadHls[\s\S]*?reportedPosition\(\)[\s\S]*?resumePlaying/);
+    assert.match(player, /\["audio", "quality", "subtitle"\]/);
+    // Buffered bar: video.buffered -> --buffered custom property via CSSOM (no inline style attributes).
+    assert.match(player, /video\.buffered/);
+    assert.match(player, /seekRange\.style\.setProperty\("--buffered"/);
+    assert.match(player, /\["progress", "seeking", "emptied"\]/);
+    assert.doesNotMatch(player, /setAttribute\(\s*"style"/);
+    assert.match(css, /\.timeline-range \{\s*--buffered: 0%;[\s\S]*?var\(--buffered\)/);
+  });
+
+  it("builds menus, info rows, and library/remote extras with DOM text APIs only", () => {
+    const player = readText(path.join(assetsDir, "player.js"));
+    const info = readText(path.join(assetsDir, "playback-info.js"));
+    const library = readText(path.join(assetsDir, "library.js"));
+    const remote = readText(path.join(assetsDir, "remote.js"));
+    const api = readText(path.join(assetsDir, "api.js"));
+
+    assert.match(player, /function appendOption[\s\S]*?textContent = label/);
+    assert.match(player, /dt\.textContent = label[\s\S]*?dd\.textContent = value/);
+    assert.ok(info.includes('"Display output", "Unknown"'), "display output must stay Unknown");
+
+    assert.ok(api.includes("/api/movie/"), "api.js should expose getMovieInfo");
+    assert.ok(library.includes("unplayableReason"), "library should show unplayableReason");
+    assert.ok(library.includes("movie.overview") && library.includes("movie.badges"), "library details show overview and badges");
+    assert.doesNotMatch(library, /pass 1 \(MP4\/M4V only\)/);
+    assert.ok(remote.includes('type: "audio"') && remote.includes('type: "subtitle"'), "remote should send audio and subtitle commands");
+    assert.ok(remote.includes("confirmed.audioTrackId") && remote.includes("confirmed.subtitleTrackId"), "remote reflects confirmed track ids");
+
+    // The playback-info helper is pure; exercise it.
+    const probe = `
+      import("${path.join(assetsDir, "playback-info.js").replace(/\\/g, "/")}").then((m) => {
+        const rows = m.buildPlaybackInfoRows({
+          playback: { mode: "compatible", reason: "MKV repackaged", container: "MKV", videoCodec: "HEVC Main 10", width: 3840, height: 2160, hdr: "HDR10", bitrateKbps: 24500 },
+          delivery: "hls",
+          audioTrack: { id: "a1", label: "English", codec: "TrueHD", channels: 8, delivered: "aac" },
+        });
+        console.log(JSON.stringify(rows));
+      });`;
+    const out = JSON.parse(execFileSync(process.execPath, ["-e", probe], { encoding: "utf8" }));
+    const map = Object.fromEntries(out);
+    assert.equal(map["Mode"], "Compatible");
+    assert.equal(map["Resolution"], "3840 × 2160");
+    assert.equal(map["HDR"], "HDR10");
+    assert.equal(map["Bitrate"], "24.5 Mbps");
+    assert.equal(map["Display output"], "Unknown");
+    assert.match(map["Audio"], /TrueHD · 7\.1 → AAC/);
+  });
+
+  it("copies src/web-share to dist/web-share in scripts/copy-renderer.mjs", () => {
+    const copyScriptPath = path.join(appRoot, "scripts", "copy-renderer.mjs");
+    execFileSync(process.execPath, ["--check", copyScriptPath], { stdio: "pipe" });
+    const copyScript = readText(copyScriptPath);
+    assert.match(copyScript, /src",\s*"web-share"/);
+    assert.match(copyScript, /dist",\s*"web-share"/);
+  });
+});
+
+it("sandboxed preload requires only electron and mirrors WEB_SHARE_IPC", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const src = fs.readFileSync(path.join(__dirname, "../src/preload/index.ts"), "utf8");
+  const valueImports = [...src.matchAll(/^import\s+(?!type\b)[^;]*from\s+"([^"]+)"/gm)].map((m) => m[1]);
+  assert.deepEqual(valueImports.filter((m) => m !== "electron"), [], "sandboxed preload cannot require local modules");
+  const proto = fs.readFileSync(path.join(__dirname, "../src/shared/web-share-protocol.ts"), "utf8");
+  for (const channel of proto.matchAll(/"(lumex:[\w-]+)"/g)) assert.ok(src.includes(`"${channel[1]}"`), `preload missing ${channel[1]}`);
+});

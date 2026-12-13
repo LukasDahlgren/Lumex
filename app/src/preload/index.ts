@@ -17,6 +17,16 @@ import type {
   UploadFilesRequest,
   WatchlistAddRequest,
 } from "../shared/types";
+import type { WebShareState } from "../shared/web-share-protocol";
+
+// Sandboxed preloads can only require "electron": keep these in sync with WEB_SHARE_IPC.
+const WEB_SHARE_IPC = {
+  getState: "lumex:getWebShareState",
+  setRunning: "lumex:setWebShareRunning",
+  newPairingCode: "lumex:newWebSharePairingCode",
+  revokeDevice: "lumex:revokeWebShareDevice",
+  stateEvent: "lumex:web-share-state",
+} as const;
 
 const api: LumexBridge = {
   windowAction: (action) => ipcRenderer.invoke("lumex:windowAction", action),
@@ -37,6 +47,15 @@ const api: LumexBridge = {
     const handler = (_event: IpcRendererEvent, state: DlnaState) => cb(state);
     ipcRenderer.on("lumex:dlna-state", handler);
     return () => ipcRenderer.removeListener("lumex:dlna-state", handler);
+  },
+  getWebShareState: () => ipcRenderer.invoke(WEB_SHARE_IPC.getState),
+  setWebShareRunning: (running: boolean) => ipcRenderer.invoke(WEB_SHARE_IPC.setRunning, running),
+  newWebSharePairingCode: () => ipcRenderer.invoke(WEB_SHARE_IPC.newPairingCode),
+  revokeWebShareDevice: (deviceId: string) => ipcRenderer.invoke(WEB_SHARE_IPC.revokeDevice, deviceId),
+  onWebShareState: (cb) => {
+    const handler = (_event: IpcRendererEvent, state: WebShareState) => cb(state);
+    ipcRenderer.on(WEB_SHARE_IPC.stateEvent, handler);
+    return () => ipcRenderer.removeListener(WEB_SHARE_IPC.stateEvent, handler);
   },
   getDlnaSettings: () => ipcRenderer.invoke("lumex:getDlnaSettings"),
   updateDlnaSettings: (patch: Partial<DlnaSettings>) =>

@@ -1,0 +1,495 @@
+/* Lumex Web Sharing — shared design tokens & base components.
+ * Tokens copied from app/src/renderer/styles.css to match the desktop app. */
+
+@font-face {
+  font-family: "Inter";
+  src: url("/assets/fonts/Inter.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg: #000000;
+  --surface: #0e0e0e;
+  --surface-2: #141414;
+  --surface-hover: #1a1a1a;
+  --surface-active: #202020;
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --divider: rgba(255, 255, 255, 0.055);
+  --text: #f3f3f3;
+  --text-2: #a8a8a8;
+  --muted: #808080;
+  --accent: #ededed;
+  --accent-hover: #d4d4d4;
+  --accent-soft: rgba(255, 255, 255, 0.08);
+  --accent-border: rgba(255, 255, 255, 0.24);
+  --accent-text: #dedede;
+  --on-accent: #111111;
+  --green: #34d399;
+  --yellow: #fbbf24;
+  --red: #f87171;
+  --radius-lg: 14px;
+  --radius-md: 10px;
+  --radius-sm: 7px;
+  --sidebar-width: 264px;
+  --base: #000000;
+  --pane-bg: var(--surface);
+  --pane-inset: 10px;
+  --pane-radius: 12px;
+  --sidebar-duration: 0.32s;
+  --sidebar-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --shelf-card-w: 272px;
+  --shelf-gap: 15px;
+  --poster-gap: 20px;
+  --poster-row-gap: 28px;
+  --poster-w: 156px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: dark;
+  background: var(--bg);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  background: var(--base);
+  color: var(--text);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* Subtle ambient glow on the base layer (matches desktop styles.css). */
+.ambient-glow {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0.14;
+}
+
+.ambient-glow span {
+  position: absolute;
+  left: -300px;
+  top: -300px;
+  width: 600px;
+  height: 600px;
+  border-radius: 50%;
+}
+
+.ambient-glow span:nth-child(1) {
+  background: radial-gradient(closest-side, rgb(70 110 255) 0%, transparent 100%);
+  transform: translate(12vw, 45vh);
+}
+
+.ambient-glow span:nth-child(2) {
+  background: radial-gradient(closest-side, rgb(150 80 255) 0%, transparent 100%);
+  transform: translate(92vw, 85vh);
+}
+
+.ambient-glow span:nth-child(3) {
+  background: radial-gradient(closest-side, rgb(255 100 140) 0%, transparent 100%);
+  transform: translate(55vw, -4vh);
+}
+
+/* Reset focus rings per design.md: keyboard focus reuses hover style. */
+button,
+input,
+select,
+a {
+  font-family: inherit;
+  outline: none;
+}
+
+button {
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  cursor: default;
+  touch-action: manipulation;
+}
+
+a[href],
+.link-btn {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Buttons (desktop parity) */
+.btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  min-height: 36px;
+  padding: 7px 14px;
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: default;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: background 0.14s var(--sidebar-ease), border-color 0.14s var(--sidebar-ease), color 0.14s var(--sidebar-ease), transform 0.08s var(--sidebar-ease);
+  white-space: nowrap;
+  user-select: none;
+}
+
+a.btn {
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled),
+body.keyboard-nav .btn:focus-visible:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.btn:disabled,
+.btn[aria-disabled="true"] {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.btn-primary:hover:not(:disabled),
+body.keyboard-nav .btn-primary:focus-visible:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--on-accent);
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-2);
+}
+
+.btn-ghost:hover:not(:disabled),
+body.keyboard-nav .btn-ghost:focus-visible:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.btn-danger {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.28);
+  color: var(--red);
+}
+
+.btn-danger:hover:not(:disabled),
+body.keyboard-nav .btn-danger:focus-visible:not(:disabled) {
+  background: rgba(248, 113, 113, 0.2);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+.btn-pill {
+  border-radius: 999px;
+  padding-inline: 16px;
+}
+
+.btn-icon {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  transition: background 0.14s var(--sidebar-ease), color 0.14s var(--sidebar-ease), border-color 0.14s var(--sidebar-ease);
+}
+
+.btn-icon:hover:not(:disabled),
+body.keyboard-nav .btn-icon:focus-visible:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.btn-icon:disabled {
+  opacity: 0.38;
+  pointer-events: none;
+}
+
+/* Status pills & dots */
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+
+.status-dot.is-online {
+  background: var(--green);
+}
+
+.status-dot.is-warn {
+  background: var(--yellow);
+}
+
+.status-dot.is-error {
+  background: var(--red);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.pill.is-online {
+  color: var(--green);
+  border-color: rgba(52, 211, 153, 0.28);
+  background: rgba(52, 211, 153, 0.08);
+}
+
+.pill.is-warn {
+  color: var(--yellow);
+  border-color: rgba(251, 191, 36, 0.28);
+  background: rgba(251, 191, 36, 0.08);
+}
+
+.pill.is-error {
+  color: var(--red);
+  border-color: rgba(248, 113, 113, 0.28);
+  background: rgba(248, 113, 113, 0.08);
+}
+
+/* Brand mark */
+.lumex-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  color: var(--text);
+  user-select: none;
+}
+
+/* Form fields */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field-label {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-2);
+}
+
+.field-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13.5px;
+  transition: border-color 0.14s var(--sidebar-ease), background 0.14s var(--sidebar-ease);
+}
+
+.field-input::placeholder {
+  color: var(--muted);
+}
+
+.field-input:hover,
+.field-input:focus {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+/* Dialogs */
+dialog.lumex-dialog {
+  width: min(380px, calc(100vw - 24px));
+  margin: auto;
+  padding: 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
+}
+
+dialog.lumex-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.dialog-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+/* Toast notifications */
+.toast-region {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  width: min(360px, calc(100vw - 32px));
+}
+
+.toast {
+  background: var(--surface-active);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 9px 16px;
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  text-align: center;
+  pointer-events: auto;
+}
+
+.toast.is-error {
+  border-color: rgba(248, 113, 113, 0.4);
+  color: #fecaca;
+}
+
+.toast.is-ok {
+  border-color: rgba(52, 211, 153, 0.36);
+  color: #d1fae5;
+}
+
+/* Role mismatch / state notice card */
+.notice-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.notice-card {
+  width: min(400px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.notice-card h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.notice-card p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

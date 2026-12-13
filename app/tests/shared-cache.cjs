@@ -103,7 +103,8 @@ function bucket(secret) {
     const route = new URL(target).pathname;
     if (route.endsWith("/reserve")) return Response.json({ url, id });
     if (route.endsWith("/complete/" + id)) return new Response(null, { status: 204 });
-    return Response.json({ url, bytes: (state.serve ?? state.stored).length });
+    const body = state.serve ?? state.stored;
+    return Response.json(body ? { url, bytes: body.length } : {});
   };
   return { state, cache: new SharedCache(connection, async () => secret, request) };
 }
@@ -173,4 +174,30 @@ test("tampered, reordered and truncated objects stop at the last verified record
   assert.equal(result.failed, true);
   state.serve = undefined;
   assert.deepEqual(await cache.read("resume", "movie.mkv", "v/1", data.length), data);
+});
+
+test("seeding checks presence without downloading and waits for uploads to settle", async () => {
+  const secret = crypto.randomBytes(32);
+  const { state, cache } = bucket(secret);
+  assert.equal(await cache.has("start", "movie.mkv", "v/1"), false);
+  const upload = cache.write("start", "movie.mkv", "v/1", crypto.randomBytes(2 * 1024 * 1024));
+  await cache.settled();
+  await upload;
+  assert.ok(state.stored);
+  assert.equal(await cache.has("start", "movie.mkv", "v/1"), true);
+});
+
+test("usage is optional: an older server without the route doesn't switch the cache off", async () => {
+  let lookups = 0;
+  const cache = new SharedCache(connection, async () => crypto.randomBytes(32), async (target) => {
+    const route = new URL(target).pathname;
+    if (route.endsWith("/usage")) return new Response(null, { status: 404 });
+    lookups++;
+    return Response.json({});
+  });
+  assert.equal(await cache.usage(), undefined);
+  assert.equal(await cache.has("index", "movie.mkv", "v/1"), false);
+  assert.equal(lookups, 1, "lookups still run after a missing usage route");
+  const current = new SharedCache(connection, async () => Buffer.alloc(32), async () => Response.json({ bytes: 10, limit: 100 }));
+  assert.deepEqual(await current.usage(), { bytes: 10, limit: 100 });
 });

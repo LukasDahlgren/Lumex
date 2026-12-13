@@ -8006,37 +8006,46 @@ function renderDlnaDeviceLists(settings = dlnaSettings) {
   }
 }
 
+let webShareRunning = false;
+let webShareUrl = "";
+
 function renderDlnaState(state = dlnaState) {
   dlnaState = state;
   const dlnaStatus = showingDlnaStop ? "stopping" : state.status;
+  const anyRunning = dlnaStatus === "running" || (dlnaStatus === "stopped" && webShareRunning);
   const pendingCount = Array.isArray(state.pendingDevices) ? state.pendingDevices.length : 0;
-  dlnaBtn.classList.toggle("is-running", dlnaStatus === "running");
+  dlnaBtn.classList.toggle("is-running", anyRunning);
   dlnaBtn.classList.toggle("is-stopping", dlnaStatus === "stopping");
   dlnaBtn.disabled = dlnaStatus === "starting" || dlnaStatus === "stopping";
-  const baseLabel = {
-    stopped: "Start TV Sharing",
-    starting: "Starting TV Sharing…",
-    running: "Stop TV Sharing",
-    stopping: "Stopping TV Sharing…",
-  }[dlnaStatus] || "Start TV Sharing";
-  (dlnaBtnLabel || dlnaBtn).textContent = dlnaStatus === "running" && pendingCount > 0
+  const baseLabel = dlnaStatus === "stopping"
+    ? "Stopping Sharing…"
+    : dlnaStatus === "starting"
+      ? "Starting Sharing…"
+      : anyRunning
+        ? "Stop Sharing"
+        : "Start Sharing";
+  (dlnaBtnLabel || dlnaBtn).textContent = anyRunning && pendingCount > 0
     ? `${baseLabel} (${pendingCount})`
     : baseLabel;
 
-  if (dlnaStatus === "running") {
-    const parts = [state.name || dlnaName];
-    if (state.lanIp && state.port) parts.push(`${state.lanIp}:${state.port}`);
-    if (state.mode === "single-movie") {
-      parts.push(`Single movie: ${state.singleMovieTitle || state.singleMoviePath || ""}`);
-    } else if (["cleaned-only", "deep-cleaned-only"].includes(state.mode)) {
-      parts.push(state.mode === "deep-cleaned-only" ? "Deep Cleaned only" : "Cleaned only");
+  if (anyRunning) {
+    const parts = [];
+    if (webShareRunning) parts.push(webShareUrl || "Web active");
+    if (dlnaStatus === "running") {
+      parts.push(state.name || dlnaName);
+      if (state.lanIp && state.port) parts.push(`${state.lanIp}:${state.port}`);
+      if (state.mode === "single-movie") {
+        parts.push(`Single movie: ${state.singleMovieTitle || state.singleMoviePath || ""}`);
+      } else if (["cleaned-only", "deep-cleaned-only"].includes(state.mode)) {
+        parts.push(state.mode === "deep-cleaned-only" ? "Deep Cleaned only" : "Cleaned only");
+      }
     }
     if (pendingCount > 0) {
       parts.push(`${pendingCount} pending ${pendingCount === 1 ? "device" : "devices"}`);
     }
     dlnaBtn.title = parts.join(" · ");
   } else {
-    dlnaBtn.title = "Share your cloud movies with TVs on your network";
+    dlnaBtn.title = "Share your movies to the web and allowed TVs on your network";
   }
 
   renderDlnaPendingBanner(state);
@@ -8729,7 +8738,7 @@ if (dlnaBtn && lumex.getDlnaState) {
     renderDlnaState(state);
   }).catch(() => {});
   dlnaBtn.addEventListener("click", async () => {
-    const stopping = dlnaState.status === "running";
+    const stopping = dlnaState.status === "running" || webShareRunning;
     const stopAnimation = stopping ? new Promise((resolve) => setTimeout(resolve, 500)) : null;
     if (stopping) {
       showingDlnaStop = true;
@@ -8738,27 +8747,35 @@ if (dlnaBtn && lumex.getDlnaState) {
     dlnaBtn.disabled = true;
     try {
       if (stopping) {
-        await lumex.setDlnaRunning(false);
+        const jobs = [lumex.setDlnaRunning(false)];
+        if (typeof lumex.setWebShareRunning === "function") jobs.push(lumex.setWebShareRunning(false));
+        await Promise.allSettled(jobs);
       } else {
         await loadDlnaSettings();
-        await lumex.setDlnaRunning(true, {
-          name: dlnaSettings.name,
-          cleanedOnly: Boolean(dlnaSettings.cleanedOnly),
-          deepCleanedOnly: Boolean(dlnaSettings.deepCleanedOnly),
-          selectedOnly: Boolean(dlnaSettings.selectedOnly),
-          selectedPaths: dlnaSettings.selectedPaths,
-          idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,
-          requireApproval: dlnaSettings.requireApproval,
-          maxBitrateMbps: dlnaSettings.maxBitrateMbps,
-          maxResolution: dlnaSettings.maxResolution,
-          startAtSeconds: dlnaSettings.startAtSeconds,
-          resumeFromProgress: Boolean(dlnaSettings.resumeFromProgress),
-        });
+        const jobs = [
+          lumex.setDlnaRunning(true, {
+            name: dlnaSettings.name,
+            cleanedOnly: Boolean(dlnaSettings.cleanedOnly),
+            deepCleanedOnly: Boolean(dlnaSettings.deepCleanedOnly),
+            selectedOnly: Boolean(dlnaSettings.selectedOnly),
+            selectedPaths: dlnaSettings.selectedPaths,
+            idleTimeoutMinutes: dlnaSettings.idleTimeoutMinutes,
+            requireApproval: dlnaSettings.requireApproval,
+            maxBitrateMbps: dlnaSettings.maxBitrateMbps,
+            maxResolution: dlnaSettings.maxResolution,
+            startAtSeconds: dlnaSettings.startAtSeconds,
+            resumeFromProgress: Boolean(dlnaSettings.resumeFromProgress),
+          }),
+        ];
+        if (typeof lumex.setWebShareRunning === "function") jobs.push(lumex.setWebShareRunning(true));
+        const results = await Promise.allSettled(jobs);
+        const rejected = results.find((r) => r.status === "rejected");
+        if (rejected && results.every((r) => r.status === "rejected")) throw rejected.reason;
       }
       renderDlnaState(await lumex.getDlnaState());
     } catch (err) {
       if (!stopping) dlnaBtn.disabled = false;
-      showToast(err.message || "Could not change TV Sharing state", "err");
+      showToast(err.message || "Could not change Sharing state", "err");
     } finally {
       if (stopAnimation) {
         await stopAnimation;
@@ -8767,6 +8784,134 @@ if (dlnaBtn && lumex.getDlnaState) {
       }
     }
   });
+}
+
+// Web Sharing (settings pane): state comes from the main process via lumex:web-share-state.
+{
+  const wsToggle = $("webShareToggleBtn");
+  if (wsToggle && typeof lumex.getWebShareState === "function") {
+    const wsStatus = $("webShareStatus");
+    const wsSub = $("webShareStatusSub");
+    const wsError = $("webShareError");
+    const wsDetails = $("webShareDetails");
+    const wsUrls = $("webShareUrls");
+    const wsCode = $("webShareCode");
+    const wsExpiry = $("webShareCodeExpiry");
+    const wsNewCode = $("webShareNewCodeBtn");
+    const wsDevices = $("webShareDevices");
+    let wsState = null;
+    let wsTimer = null;
+
+    const wsRow = (title, sub) => {
+      const row = document.createElement("div");
+      row.className = "dlna-device-row";
+      const info = document.createElement("div");
+      info.className = "dlna-device-info";
+      const strong = document.createElement("strong");
+      strong.textContent = title;
+      info.appendChild(strong);
+      if (sub) {
+        const span = document.createElement("span");
+        span.textContent = sub;
+        info.appendChild(span);
+      }
+      row.appendChild(info);
+      return row;
+    };
+    const wsSeen = (iso) => {
+      const t = iso ? Date.parse(iso) : NaN;
+      if (!Number.isFinite(t)) return "never seen";
+      const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+      if (mins < 1) return "seen just now";
+      if (mins < 60) return `seen ${mins} min ago`;
+      if (mins < 1440) return `seen ${Math.round(mins / 60)} h ago`;
+      return `seen ${Math.round(mins / 1440)} d ago`;
+    };
+    const wsTick = () => {
+      const exp = wsState?.running && wsState.pairingCode && wsState.pairingCodeExpiresAt
+        ? Date.parse(wsState.pairingCodeExpiresAt)
+        : NaN;
+      if (!Number.isFinite(exp)) {
+        wsExpiry.textContent = "";
+        return;
+      }
+      const left = Math.max(0, Math.round((exp - Date.now()) / 1000));
+      wsExpiry.textContent = left > 0
+        ? `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`
+        : "Expired. Press New code.";
+    };
+    const wsRender = (state) => {
+      wsState = state;
+      const running = !!state.running;
+      webShareRunning = running;
+      webShareUrl = running && Array.isArray(state.urls) && state.urls[0] ? state.urls[0] : "";
+      renderDlnaState();
+      wsStatus.textContent = running ? "On" : "Off";
+      wsSub.textContent = running ? (webShareUrl || `Listening on port ${state.port ?? ""}`.trim()) : "Not sharing";
+      wsToggle.textContent = running ? "Turn off" : "Turn on";
+      wsToggle.disabled = false;
+      wsError.textContent = state.error || "";
+      wsDetails.hidden = !running;
+      wsUrls.replaceChildren();
+      for (const url of state.urls || []) wsUrls.appendChild(wsRow(url));
+      wsCode.textContent = state.pairingCode || "------";
+      wsDevices.replaceChildren();
+      const devices = state.devices || [];
+      if (devices.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "folder-hint dlna-device-empty";
+        empty.textContent = "No paired devices yet.";
+        wsDevices.appendChild(empty);
+      }
+      for (const dev of devices) {
+        const role = dev.role === "player" ? "Screen" : "Remote";
+        const row = wsRow(dev.name, `${role}${dev.guest ? " · Guest" : ""} · ${wsSeen(dev.lastSeenAt || dev.pairedAt)}`);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn";
+        btn.textContent = "Revoke";
+        btn.addEventListener("click", async () => {
+          btn.disabled = true;
+          try {
+            wsRender(await lumex.revokeWebShareDevice(dev.deviceId));
+          } catch (err) {
+            btn.disabled = false;
+            showToast(err?.message || "Could not revoke device", "err");
+          }
+        });
+        row.appendChild(btn);
+        wsDevices.appendChild(row);
+      }
+      wsTick();
+      if (running && !wsTimer) wsTimer = setInterval(wsTick, 1000);
+      if (!running && wsTimer) {
+        clearInterval(wsTimer);
+        wsTimer = null;
+      }
+    };
+
+    wsToggle.addEventListener("click", async () => {
+      wsToggle.disabled = true;
+      try {
+        wsRender(await lumex.setWebShareRunning(!wsState?.running));
+      } catch (err) {
+        wsToggle.disabled = false;
+        showToast(err?.message || "Could not change Web Sharing", "err");
+      }
+    });
+    wsNewCode.addEventListener("click", async () => {
+      wsNewCode.disabled = true;
+      try {
+        wsRender(await lumex.newWebSharePairingCode());
+      } catch (err) {
+        showToast(err?.message || "Could not create a new code", "err");
+      } finally {
+        wsNewCode.disabled = false;
+      }
+    });
+    lumex.onWebShareState(wsRender);
+    lumex.getWebShareState().then(wsRender).catch(() => {});
+  }
 }
 
 // The setup assistant (setup-wizard.js) hands off its final choice here.
