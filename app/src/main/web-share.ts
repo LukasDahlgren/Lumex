@@ -62,6 +62,10 @@ export interface WebShareDependencies {
   openArt?(movieId: string, kind: string): Promise<WebSharePoster | null>;
   /** Continue Watching, from the receiver's playback clock. Throttled by the host. */
   onProgress?(movieId: string, positionSec: number, durationSec: number | undefined): void;
+  /** Optional: POST /api/favorite. Resolve false when the movie is not shared. Absent = 404. */
+  setFavorite?(movieId: string, on: boolean): Promise<boolean>;
+  /** Optional: POST /api/watchlist. Resolve false when the movie is not shared. Absent = 404. */
+  setWatchlist?(movieId: string, on: boolean): Promise<boolean>;
 }
 
 /** One generated HLS/WebVTT response. web-share.ts only accepts the content types below. */
@@ -425,6 +429,7 @@ export function sanitizeLibrary(lib: WebShareLibrary): WebShareLibrary {
       out.rating = Math.round(m.rating * 10) / 10;
     }
     if (m.favorite === true) out.favorite = true;
+    if (m.inWatchlist === true) out.inWatchlist = true;
     if (typeof m.addedAt === "string" && m.addedAt.length <= 40 && !Number.isNaN(Date.parse(m.addedAt))) {
       out.addedAt = m.addedAt;
     }
@@ -432,7 +437,9 @@ export function sanitizeLibrary(lib: WebShareLibrary): WebShareLibrary {
   }
   const continueWatching = (Array.isArray(lib?.continueWatching) ? lib.continueWatching : [])
     .filter((id): id is string => typeof id === "string" && ids.has(id));
-  return { movies, continueWatching };
+  const watchlist = [...new Set((Array.isArray(lib?.watchlist) ? lib.watchlist : [])
+    .filter((id): id is string => typeof id === "string" && ids.has(id)))];
+  return { movies, continueWatching, watchlist };
 }
 
 function cleanLabel(v: unknown, max: number): string | undefined {
@@ -744,6 +751,7 @@ class WebShareServer {
         deviceName: ctx.device.name,
         csrfToken: this.pairing.csrfTokenFor(ctx.credential) ?? undefined,
         hostName,
+        ...(ctx.device.guest ? { guest: true } : {}),
       };
     } else {
       if (ctx.credential !== undefined) ctx.res.setHeader("Set-Cookie", clearCookie(ctx.secure));
@@ -1072,7 +1080,7 @@ class WebShareServer {
       const body = await readJsonBody(req);
       return this.handlePair(ctx, body);
     }
-    if (!["/api/unpair", "/api/command", "/api/state"].includes(pathname)) {
+    if (!["/api/unpair", "/api/command", "/api/state", "/api/favorite", "/api/watchlist"].includes(pathname)) {
       return sendJson(res, 404, { error: "not_found" });
     }
     const device = this.requireDevice(ctx);
@@ -1085,9 +1093,27 @@ class WebShareServer {
         return sendJson(res, 200, { ok: true });
       case "/api/command":
         return this.handleCommand(ctx, device, body);
+      case "/api/favorite":
+      case "/api/watchlist":
+        return this.handleListToggle(ctx, device, body);
       default:
         return this.handleState(ctx, device, body);
     }
+  }
+
+  /** Favorites and Watchlist belong to the host's owner (Railway-synced), so guests can only read them. */
+  private async handleListToggle(ctx: RequestContext, device: AuthenticatedDevice, body: unknown): Promise<void> {
+    const isFavorite = ctx.pathname === "/api/favorite";
+    const apply = isFavorite ? this.opts.setFavorite : this.opts.setWatchlist;
+    if (!apply) return sendJson(ctx.res, 404, { error: "not_found" });
+    if (device.guest) return sendJson(ctx.res, 403, { ok: false, error: "guest" });
+    const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+    if (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId) || typeof b.on !== "boolean") {
+      return sendJson(ctx.res, 400, { ok: false, error: "bad_request" });
+    }
+    const found = await apply.call(this.opts, b.movieId, b.on);
+    if (!found) return sendJson(ctx.res, 404, { ok: false, error: "not_found" });
+    return sendJson(ctx.res, 200, { ok: true, movieId: b.movieId, on: b.on });
   }
 
   private handlePair(ctx: RequestContext, body: unknown): void {

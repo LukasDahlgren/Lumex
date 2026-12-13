@@ -339,7 +339,8 @@ function updatePlaybackUi() {
   const showBuffering = (state.status === "loading" || state.status === "buffering" || seekLoading()) &&
     !state.needsGesture && !state.error;
   $("bufferingOverlay").hidden = !showBuffering;
-  $("bufferingLabel").textContent = state.status === "loading" ? "Loading…" : "Buffering…";
+  // Spinner only: the center transport would sit on top of it while loading.
+  $("hudCenterTransport").hidden = showBuffering;
 
   $("gestureOverlay").hidden = !state.needsGesture || Boolean(state.error);
   $("errorOverlay").hidden = !state.error;

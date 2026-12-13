@@ -1,14 +1,15 @@
 /**
- * Lumex Web Sharing: the app-style library page (app.html).
+ * Lumex Web Sharing: the home page (app.html) for paired browsers.
  *
- * Glue between the paired-device API (/assets/api.js, used read-only), the read-only bridge, the
- * desktop's Home shelf ranking (window.LumexShelves from /assets/renderer/home-shelves.js) and the
- * desktop-markup builders in view.js. Desktop-only actions (download, clean, delete, settings, Drive)
- * have no markup here at all. Pairing happens on "/", so an unpaired browser is sent there.
+ * A simple, top-bar take on the desktop library: a hero, Continue Watching / Watchlist / Favorites /
+ * Recently Added rows, an All Movies grid, search, and a detail sheet. Favorites and Watchlist toggles
+ * go to the host, which applies them through the desktop's Railway-synced stores. Pairing happens on
+ * "/", so an unpaired browser is sent there.
  */
 
 import {
   connectEvents,
+  getCachedSession,
   getScreens,
   getSession,
   onUnpaired,
@@ -21,25 +22,28 @@ import * as view from "./view.js";
 
 const $ = (id) => document.getElementById(id);
 const SELECTED_SCREEN_KEY = "lumex_selected_screen_id"; // shared with assets/library.js
-const mainPane = $("mainPane");
+const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
 
-// The only `lumex` this page has: read-only, everything else rejects without touching the network.
-const lumex = createWebBridge({ fetch: window.fetch.bind(window) });
+const lumex = createWebBridge({
+  fetch: window.fetch.bind(window),
+  csrfToken: () => getCachedSession()?.csrfToken || "",
+});
 Object.defineProperty(window, "lumex", { value: lumex, writable: false, configurable: false });
-
-const shelfMemo = window.LumexShelves?.createShelfMemo?.() || null;
 
 const state = {
   session: null,
   items: [],
   continueIds: [],
+  watchlistIds: [],
   screens: [],
   selectedScreenId: readStoredScreen(),
-  view: "home", // "home" | "continue" | "favorites"
   query: "",
   rendered: [],
-  page: null, // { id, scrollTop }
+  heroId: "",
+  detailId: "",
+  busy: false,
   events: null,
+  lastFocus: null,
 };
 
 function readStoredScreen() {
@@ -55,185 +59,155 @@ function goPair() {
   window.location.replace("/");
 }
 
-// ---------- Toast (desktop markup, CSSOM only) ----------
+const canEdit = () => Boolean(state.session?.paired) && state.session?.guest !== true;
+
+// ---------- Toast ----------
 
 let toastTimer = 0;
 function showToast(message, tone = "info") {
   const toast = $("toast");
   $("toastText").textContent = message;
-  toast.classList.remove("ok", "err");
-  if (tone === "ok") toast.classList.add("ok");
-  if (tone === "error") toast.classList.add("err");
+  toast.dataset.tone = tone;
   toast.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toast.classList.remove("show"), 3200);
 }
 
-// ---------- Library rendering ----------
+// ---------- Library ----------
 
 const byId = () => new Map(state.items.map((item) => [item.id, item]));
 
-function continueItems() {
+function listFrom(ids) {
   const map = byId();
-  return state.continueIds.map((id) => map.get(id)).filter(Boolean);
+  return ids.map((id) => map.get(id)).filter(Boolean);
 }
 
-/** Favorites in title order, as the desktop's Favorites shelf and filter. */
-function favoriteItems() {
-  return view.sortByTitle(state.items.filter((item) => item.favorite));
+const continueItems = () => listFrom(state.continueIds).filter((item) => view.resumePosition(item.progress) > 0);
+const watchlistItems = () => listFrom(state.watchlistIds).filter((item) => item.inWatchlist);
+const favoriteItems = () => view.sortByTitle(state.items.filter((item) => item.favorite));
+
+function chooseHero() {
+  const lists = {
+    continueItems: continueItems(),
+    watchlistItems: watchlistItems(),
+    favoriteItems: favoriteItems(),
+    allItems: state.items,
+  };
+  // Keep the same hero across re-renders (toggles, tab refocus) while it still qualifies.
+  const current = state.heroId && byId().get(state.heroId);
+  if (current?.backdrop) return current;
+  const hero = view.pickHero(lists, (list) => list[Math.floor(Math.random() * Math.min(list.length, 8))]);
+  state.heroId = hero?.id || "";
+  return hero;
 }
 
-function statsBar(shown, total) {
-  const bar = $("statsBar");
-  const count = document.createElement("span");
-  const strong = document.createElement("strong");
-  strong.textContent = String(shown);
-  count.append(strong, document.createTextNode(shown !== total ? ` of ${total}` : ` ${total === 1 ? "movie" : "movies"}`));
-  const sep = document.createElement("span");
-  sep.className = "sep";
-  sep.textContent = "·";
-  const host = document.createElement("span");
-  host.textContent = `Streaming from ${state.session?.hostName || "Lumex"}`;
-  bar.replaceChildren(count, sep, host);
-}
-
-function renderSidebar() {
-  const active = state.query ? "" : state.view;
-  $("folderNav").replaceChildren(view.buildSidebarNav(document, {
-    homeCount: state.items.length,
-    continueCount: continueItems().length,
-    favoritesCount: favoriteItems().length,
-    active,
-  }));
-}
-
-function renderMovies() {
-  renderSidebar();
-  const list = $("movieList");
+function renderHome() {
+  const home = $("home");
   const rendered = [];
   const query = state.query.trim();
-  const total = state.items.length;
-  list.classList.remove("is-home", "is-continue-page");
-  document.body.classList.toggle("library-home", !query && state.view === "home");
+  const sections = [];
+  document.body.classList.toggle("has-hero", false);
 
   if (query) {
-    $("pageTitle").textContent = "";
     const matches = view.sortByTitle(view.searchItems(state.items, query));
-    statsBar(matches.length, total);
-    if (!matches.length) {
-      const p = document.createElement("p");
-      p.className = "search-no-match";
-      p.textContent = `No movies in your library match "${query}"`;
-      list.replaceChildren(p);
+    if (matches.length) {
+      sections.push(view.buildGrid(document, "search", `Results for "${query}"`, matches, rendered,
+        `${matches.length} ${matches.length === 1 ? "movie" : "movies"}`));
     } else {
-      list.replaceChildren(...matches.map((item) => {
-        const card = view.buildPosterCard(document, item, rendered.length);
-        rendered.push(item);
-        return card;
-      }));
+      sections.push(view.buildEmpty(document, `No matches for "${query}"`, "Try a different title or genre."));
     }
-  } else if (state.view === "continue") {
-    $("pageTitle").textContent = "Continue Watching";
-    const items = continueItems();
-    statsBar(items.length, items.length);
-    list.classList.add("is-continue-page");
-    list.replaceChildren(...items.map((item) => {
-      const card = view.buildLandscapeCard(document, item, rendered.length);
-      rendered.push(item);
-      return card;
-    }));
-    if (!items.length) list.replaceChildren(view.buildEmpty(document, "Nothing in progress", "Movies you start watching show up here."));
-  } else if (state.view === "favorites") {
-    $("pageTitle").textContent = "Favorites";
-    const items = favoriteItems();
-    statsBar(items.length, items.length);
-    list.replaceChildren(...items.map((item) => {
-      const card = view.buildPosterCard(document, item, rendered.length);
-      rendered.push(item);
-      return card;
-    }));
-    if (!items.length) list.replaceChildren(view.buildEmpty(document, "No favorites yet", "Movies marked as favorites in Lumex on the host show up here."));
+  } else if (!state.items.length) {
+    sections.push(view.buildEmpty(document, "No shared movies yet", "Choose movies to share in Lumex on the host computer."));
   } else {
-    $("pageTitle").textContent = "";
-    statsBar(total, total);
-    if (!total) {
-      list.replaceChildren(view.buildEmpty(document, "No shared movies yet", "Choose movies to share in Lumex on the host computer."));
-    } else {
-      list.classList.add("is-home");
-      const sections = [];
-      const cont = continueItems();
-      if (cont.length) sections.push(view.buildHomeRow(document, "continue", "Continue Watching", cont, rendered));
-      const favs = favoriteItems();
-      if (favs.length) sections.push(view.buildHomeRow(document, "favorites", "Favorites", favs, rendered));
-      // Desktop Home shelves, never repeating Continue Watching or Favorites. Row ids are prefixed as on the desktop.
-      const shelves = shelfMemo ? shelfMemo(state.items, { now: Date.now(), exclude: [...cont, ...favs] }) : [];
-      for (const shelf of shelves) {
-        sections.push(view.buildHomeRow(document, `shelf-${shelf.id}`, shelf.title, shelf.items, rendered));
-      }
-      sections.push(view.buildAllMoviesSection(document, view.sortByTitle(state.items), rendered));
-      list.replaceChildren(...sections);
-      list.querySelectorAll(".home-row-strip").forEach((strip) => {
-        strip.addEventListener("scroll", syncRowScrollButtons, { passive: true });
-      });
-      queueMicrotask(syncRowScrollButtons);
+    const hero = chooseHero();
+    if (hero) {
+      sections.push(view.buildHero(document, hero, rendered.length));
+      rendered.push(hero);
+      document.body.classList.add("has-hero");
     }
+    const cont = continueItems();
+    if (cont.length) sections.push(view.buildRow(document, "continue", "Continue Watching", cont, rendered, { wide: true }));
+    const wl = watchlistItems();
+    if (wl.length) sections.push(view.buildRow(document, "watchlist", "My Watchlist", wl, rendered));
+    const favs = favoriteItems();
+    if (favs.length) sections.push(view.buildRow(document, "favorites", "Favorites", favs, rendered));
+    const recent = view.recentlyAdded(state.items);
+    if (recent.length >= 4) sections.push(view.buildRow(document, "recent", "Recently Added", recent, rendered));
+    sections.push(view.buildGrid(document, "all", "All Movies", view.sortByTitle(state.items), rendered,
+      `${state.items.length} ${state.items.length === 1 ? "movie" : "movies"}`));
+  }
+
+  const rows = document.createElement("div");
+  rows.className = "rows";
+  const [first, ...rest] = sections;
+  if (first?.classList?.contains("hero")) {
+    rows.append(...rest);
+    home.replaceChildren(first, rows);
+  } else {
+    rows.classList.add("is-plain");
+    rows.append(...sections);
+    home.replaceChildren(rows);
   }
   state.rendered = rendered;
+  home.querySelectorAll(".row-strip").forEach((strip) => strip.addEventListener("scroll", syncRowArrows, { passive: true }));
+  queueMicrotask(syncRowArrows);
+  syncTopbar();
 }
 
-/** Shows a shelf's scroll arrows only when it overflows (syncHomeRowScrollButtons). */
-function syncRowScrollButtons() {
-  document.querySelectorAll("#movieList .home-row").forEach((section) => {
-    const strip = section.querySelector(".home-row-strip");
-    const nav = section.querySelector(".home-row-nav");
+/** Arrows show only when a row overflows, and disable at either end. */
+function syncRowArrows() {
+  document.querySelectorAll("#home .row").forEach((row) => {
+    const strip = row.querySelector(".row-strip");
+    const nav = row.querySelector(".row-nav");
     if (!strip || !nav) return;
-    const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
-    nav.hidden = maxScroll <= 2;
-    if (nav.hidden) return;
-    const prev = nav.querySelector('[data-row-scroll="prev"]');
-    const next = nav.querySelector('[data-row-scroll="next"]');
+    const max = Math.max(0, strip.scrollWidth - strip.clientWidth);
+    nav.hidden = max <= 2;
+    const [prev, next] = nav.querySelectorAll("button");
     if (prev) prev.disabled = strip.scrollLeft <= 1;
-    if (next) next.disabled = strip.scrollLeft >= maxScroll - 1;
+    if (next) next.disabled = strip.scrollLeft >= max - 1;
   });
 }
 
-function scrollRowStrip(btn) {
-  const strip = btn.closest(".home-row")?.querySelector(".home-row-strip");
+function scrollRow(btn) {
+  const strip = btn.closest(".row")?.querySelector(".row-strip");
   if (!strip) return;
-  const delta = Math.max(240, Math.round(strip.clientWidth * 0.8));
-  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-  strip.scrollBy({ left: btn.dataset.rowScroll === "next" ? delta : -delta, behavior: reduced ? "auto" : "smooth" });
+  const delta = Math.max(240, Math.round(strip.clientWidth * 0.85));
+  strip.scrollBy({ left: btn.dataset.rowScroll === "next" ? delta : -delta, behavior: reducedMotion() ? "auto" : "smooth" });
 }
 
-// ---------- Movie page ----------
+// ---------- Detail sheet ----------
 
 function currentScreen() {
   return state.screens.find((s) => s.deviceId === state.selectedScreenId) || null;
 }
 
 function pickDefaultScreen() {
-  if (currentScreen() || !state.screens.length) {
-    if (!state.screens.length) state.selectedScreenId = "";
+  if (!state.screens.length) {
+    state.selectedScreenId = "";
     return;
   }
+  if (currentScreen()) return;
   const first = state.screens.find((s) => s.online) || state.screens[0];
   state.selectedScreenId = first.deviceId;
   storeScreen(first.deviceId);
 }
 
-function renderMoviePage() {
-  if (!state.page) return;
-  const item = byId().get(state.page.id);
-  if (!item) return closeMoviePage(false);
-  const focusedAction = document.activeElement?.dataset?.pageAction;
-  $("moviePageContent").replaceChildren(view.buildMoviePage(document, item, {
+function renderDetail() {
+  if (!state.detailId) return;
+  const item = byId().get(state.detailId);
+  if (!item) return closeDetail(false);
+  const focused = document.activeElement?.dataset?.action;
+  const sheet = $("detailSheet");
+  sheet.replaceChildren(view.buildDetail(document, item, {
     role: state.session?.role,
     screen: currentScreen(),
+    canEdit: canEdit(),
+    busy: state.busy,
   }));
-  if (focusedAction) $("moviePageContent").querySelector(`[data-page-action="${focusedAction}"]`)?.focus({ preventScroll: true });
+  if (focused) sheet.querySelector(`[data-action="${focused}"]`)?.focus({ preventScroll: true });
 }
 
-/** Adds what /api/movie/:id knows about the picture (4K, HDR) to the facts row; optional. */
+/** Adds what /api/movie/:id knows about the picture (4K, HDR); optional. */
 function loadMovieInfo(item) {
   lumex.getMovieInfo(item.id).then((info) => {
     const pb = info?.playback;
@@ -243,49 +217,69 @@ function loadMovieInfo(item) {
     else if (Number(pb.width) >= 1200) badges.add("HD");
     if (typeof pb.hdr === "string" && pb.hdr !== "SDR") badges.add(pb.hdr);
     item.badges = [...badges];
-    if (state.page?.id === item.id) renderMoviePage();
+    if (state.detailId === item.id) renderDetail();
   }).catch(() => {});
 }
 
-function openMoviePage(item, { push = true } = {}) {
+function openDetail(item, { push = true } = {}) {
   if (!item) return;
-  const wasOpen = Boolean(state.page);
-  state.page = { id: item.id, scrollTop: wasOpen ? state.page.scrollTop : mainPane.scrollTop };
-  $("moviePage").classList.add("slide-in");
-  $("moviePage").hidden = false;
-  $("moviePageBack").disabled = false;
-  $("railBackBtn").hidden = false;
-  renderMoviePage();
+  if (!state.detailId) state.lastFocus = document.activeElement;
+  state.detailId = item.id;
+  $("detailLayer").hidden = false;
+  document.body.classList.add("detail-open");
+  renderDetail();
+  $("detailSheet").scrollTop = 0;
   loadMovieInfo(item);
   if (push) history.pushState({ movieId: item.id }, "");
-  $("moviePageTitle")?.focus({ preventScroll: true });
-  mainPane.scrollTo(0, 0);
+  $("detailSheet").focus({ preventScroll: true });
 }
 
-function closeMoviePage(restoreFocus = true) {
-  if (!state.page) return;
-  const { id, scrollTop } = state.page;
-  state.page = null;
-  $("moviePage").hidden = true;
-  $("moviePage").classList.remove("slide-in");
-  $("moviePageContent").replaceChildren();
-  $("moviePageBack").disabled = true;
-  $("railBackBtn").hidden = true;
-  mainPane.scrollTo(0, scrollTop);
-  if (restoreFocus) {
-    const idx = state.rendered.findIndex((m) => m.id === id);
-    ($("movieList").querySelector(`.movie-card[data-idx="${idx}"]`) || $("searchInput")).focus({ preventScroll: true });
+function closeDetail(restoreFocus = true) {
+  if (!state.detailId) return;
+  state.detailId = "";
+  $("detailLayer").hidden = true;
+  $("detailSheet").replaceChildren();
+  document.body.classList.remove("detail-open");
+  if (restoreFocus && state.lastFocus?.isConnected) state.lastFocus.focus({ preventScroll: true });
+  state.lastFocus = null;
+}
+
+/** UI close: unwind the history entry the sheet pushed, so browser Back and our close agree. */
+function navigateBack() {
+  if (!state.detailId) return;
+  if (history.state?.movieId) history.back();
+  else closeDetail();
+}
+
+// ---------- Favorites & Watchlist ----------
+
+async function toggleList(item, kind) {
+  if (!item || !canEdit()) return;
+  const field = kind === "favorite" ? "favorite" : "inWatchlist";
+  const next = !item[field];
+  const prevWatchlist = state.watchlistIds;
+  // Optimistic: flip now, put it back if the host refuses.
+  item[field] = next;
+  if (kind === "watchlist") {
+    state.watchlistIds = next ? [item.id, ...prevWatchlist.filter((id) => id !== item.id)] : prevWatchlist.filter((id) => id !== item.id);
+  }
+  renderDetail();
+  renderHome();
+  try {
+    await (kind === "favorite" ? lumex.setFavorite(item.id, next) : lumex.setWatchlist(item.id, next));
+    const label = kind === "favorite" ? "Favorites" : "Watchlist";
+    showToast(next ? `Added to ${label}` : `Removed from ${label}`, "ok");
+  } catch (err) {
+    if (err?.status === 401) return goPair();
+    item[field] = !next;
+    if (kind === "watchlist") state.watchlistIds = prevWatchlist;
+    renderDetail();
+    renderHome();
+    showToast(err?.code === "guest" ? "Guest sessions can't change lists." : "Couldn't save that change.", "error");
   }
 }
 
-/** UI back: unwind the history entry the page pushed, so browser Back and our Back agree. */
-function navigateBack() {
-  if (!state.page) return;
-  if (history.state?.movieId) history.back();
-  else closeMoviePage();
-}
-
-// ---------- Playback (same flow as assets/library.js) ----------
+// ---------- Playback ----------
 
 async function play(item, fromStart) {
   if (!item) return;
@@ -305,6 +299,7 @@ async function play(item, fromStart) {
 
   const screen = currentScreen();
   if (!screen) {
+    if (!state.detailId) openDetail(item);
     openScreenDialog();
     return;
   }
@@ -312,79 +307,76 @@ async function play(item, fromStart) {
     showToast(`${screen.name} is offline.`, "error");
     return;
   }
-  const buttons = $("moviePageContent").querySelectorAll("[data-page-action^='play']");
-  buttons.forEach((b) => { b.disabled = true; });
+  state.busy = true;
+  renderDetail();
   try {
     const command = { type: "play", screenId: screen.deviceId, movieId: item.id };
     if (startSec > 0) command.startSec = startSec;
     const res = await sendCommand(command);
     if (res && res.ok === false) {
       showToast(res.error || `Could not start playback on ${screen.name}.`, "error");
-      renderMoviePage();
       return;
     }
     const remote = new URL("/remote", window.location.origin);
     remote.searchParams.set("screenId", screen.deviceId);
     window.location.href = remote.pathname + remote.search;
   } catch (err) {
-    if (err?.status !== 401) {
-      showToast("Failed to send the play command.", "error");
-      renderMoviePage();
-    }
+    if (err?.status !== 401) showToast("Failed to send the play command.", "error");
+  } finally {
+    state.busy = false;
+    renderDetail();
   }
 }
 
-// ---------- Screens (remote devices) ----------
+// ---------- Screens (remote role) ----------
 
-function renderScreenPicker() {
+function renderScreenChip() {
   const isRemote = state.session?.role === "remote";
-  $("screenPickerWrap").hidden = !isRemote;
+  $("screenChip").hidden = !isRemote;
   if (!isRemote) return;
   pickDefaultScreen();
   const screen = currentScreen();
-  $("screenPickerName").textContent = screen ? screen.name : "No screens";
-  $("screenPickerDot").style.background = screen?.online ? "var(--green)" : "";
-  renderMoviePage();
+  $("screenChipName").textContent = screen ? screen.name : "No screens";
+  $("screenChipDot").classList.toggle("is-online", Boolean(screen?.online));
+  renderDetail();
 }
 
 function openScreenDialog() {
-  const list = $("screenChoices");
-  list.replaceChildren(...state.screens.map((s) => view.buildScreenChoice(document, s, s.deviceId === state.selectedScreenId)));
+  $("screenChoices").replaceChildren(...state.screens.map((s) => view.buildScreenChoice(document, s, s.deviceId === state.selectedScreenId)));
   $("screenChoicesEmpty").hidden = state.screens.length > 0;
-  $("screenDialog").showModal();
+  if (!$("screenDialog").open) $("screenDialog").showModal();
 }
 
-// ---------- Search & sidebar ----------
+// ---------- Top bar, search, menu ----------
+
+function syncTopbar() {
+  const solid = window.scrollY > 24 || !document.body.classList.contains("has-hero");
+  $("topbar").classList.toggle("is-solid", solid);
+}
 
 function setQuery(value) {
   state.query = value;
   if ($("searchInput").value !== value) $("searchInput").value = value;
-  $("clearSearchBtn").classList.toggle("visible", Boolean(value));
-  $("searchKbd").style.display = value ? "none" : "";
-  if (state.page && value) navigateBack();
-  renderMovies();
+  $("searchClear").hidden = !value;
+  if (state.detailId && value) navigateBack();
+  renderHome();
+  window.scrollTo(0, 0);
+}
+
+function setSearchOpen(open) {
+  $("searchBox").classList.toggle("is-open", open);
+  if (open) $("searchInput").focus();
 }
 
 function goHome() {
-  state.view = "home";
-  if (state.page) navigateBack();
+  if (state.detailId) navigateBack();
   setQuery("");
+  setSearchOpen(false);
 }
 
-const collapseQuery = window.matchMedia("(max-width: 959px)");
-
-function setSidebarOpen(open) {
-  const collapsed = document.body.classList.contains("sidebar-collapsed");
-  const next = Boolean(open) && collapsed;
-  document.body.classList.toggle("sidebar-open", next);
-  $("sidebarOpenBtn").setAttribute("aria-expanded", String(next));
-  $("sidebarCloseBtn").tabIndex = next ? 0 : -1;
-  $("sidebar").inert = collapsed && !next;
-}
-
-function applySidebarCollapse() {
-  document.body.classList.toggle("sidebar-collapsed", collapseQuery.matches);
-  setSidebarOpen(false);
+function setMenuOpen(open) {
+  $("menu").hidden = !open;
+  $("menuBtn").setAttribute("aria-expanded", String(open));
 }
 
 function setConnection(connected) {
@@ -392,23 +384,7 @@ function setConnection(connected) {
   $("connectionText").textContent = connected ? "Connected" : "Reconnecting";
 }
 
-// ---------- Wiring ----------
-
-function cardItem(target) {
-  const card = target.closest?.(".movie-card[data-idx]");
-  return card ? { card, item: state.rendered[Number(card.dataset.idx)] } : null;
-}
-
-function activateCard(target) {
-  const info = target.closest?.("[data-action='open-page']");
-  if (info) return openMoviePage(state.rendered[Number(info.dataset.idx)]);
-  const hit = cardItem(target);
-  if (!hit?.item) return;
-  // Continue Watching cards resume on click, like the desktop; the info button opens the page.
-  const resumes = hit.card.closest("[data-home-row='continue'], #movieList.is-continue-page");
-  if (resumes && view.resumePosition(hit.item.progress) > 0) play(hit.item, false);
-  else openMoviePage(hit.item);
-}
+// ---------- Images ----------
 
 function wireImages(root) {
   root.addEventListener("load", (e) => {
@@ -420,118 +396,112 @@ function wireImages(root) {
   root.addEventListener("error", (e) => {
     const img = e.target;
     if (img?.tagName !== "IMG") return;
-    img.classList.add("is-failed");
-    // Title logos fall back to text, as the desktop's handleCardArtImageError does.
-    if (img.dataset.titleLogo) return img.replaceWith(document.createTextNode(img.alt || ""));
-    if (img.classList.contains("card-art-logo")) {
+    const title = img.alt || "";
+    if (/(?:^|\s)(?:hero-title-logo|detail-title-logo)(?:\s|$)/.test(img.className)) {
+      img.replaceWith(document.createTextNode(title));
+    } else if (img.classList.contains("wide-logo")) {
       const text = document.createElement("span");
-      text.className = "card-art-title-text";
-      text.textContent = img.alt || "";
-      return img.replaceWith(text);
+      text.className = "wide-title-text";
+      text.textContent = title;
+      img.replaceWith(text);
+    } else if (img.classList.contains("poster-img") || img.classList.contains("wide-img") || img.classList.contains("wide-poster")) {
+      const card = img.closest("[data-idx]");
+      const item = card ? state.rendered[Number(card.dataset.idx)] : null;
+      img.replaceWith(view.buildPosterFallback(document, view.titleOf(item)));
+    } else {
+      img.remove();
     }
-    if (img.classList.contains("movie-page-backdrop")) {
-      img.closest(".movie-page-hero")?.classList.remove("has-backdrop");
-      return img.remove();
-    }
-    const media = img.closest(".card-art-media");
-    if (media) {
-      // A failed card backdrop drops to the framed poster, then to the placeholder.
-      const hit = cardItem(img);
-      if (img.classList.contains("card-art-backdrop") && hit?.item?.poster) {
-        return media.replaceWith(view.buildCardArtMedia(document, { ...hit.item, cardBackdrop: "" }));
-      }
-      return media.replaceChildren(view.buildArtPlaceholder(document));
-    }
-    if (img.classList.contains("poster-img")) {
-      const hit = cardItem(img);
-      return img.replaceWith(view.buildPosterFallback(document, view.titleOf(hit?.item)));
-    }
-    img.remove();
   }, true);
 }
+
+// ---------- Wiring ----------
 
 function bindEvents() {
   setupKeyboardNav();
   onUnpaired(goPair);
-  wireImages($("movieList"));
-  wireImages($("moviePageContent"));
+  wireImages($("home"));
+  wireImages($("detailSheet"));
 
-  $("movieList").addEventListener("click", (e) => {
-    const scrollBtn = e.target.closest("button[data-row-scroll]");
-    if (scrollBtn) return scrollRowStrip(scrollBtn);
-    activateCard(e.target);
-  });
-  $("movieList").addEventListener("keydown", (e) => {
-    if ((e.key === "Enter" || e.key === " ") && e.target.matches?.(".movie-card")) {
-      e.preventDefault();
-      activateCard(e.target);
+  $("home").addEventListener("click", (e) => {
+    const arrow = e.target.closest("button[data-row-scroll]");
+    if (arrow) return scrollRow(arrow);
+    const heroAction = e.target.closest(".hero [data-action]");
+    if (heroAction) {
+      const item = state.rendered[Number(heroAction.closest(".hero").dataset.idx)];
+      return heroAction.dataset.action === "play" ? play(item, false) : openDetail(item);
     }
+    const card = e.target.closest("[data-idx]:not(.hero)");
+    if (!card) return;
+    const item = state.rendered[Number(card.dataset.idx)];
+    // Continue Watching cards resume right away, like the desktop.
+    if (card.dataset.resume === "true" && view.resumePosition(item?.progress) > 0) play(item, false);
+    else openDetail(item);
   });
-  window.addEventListener("resize", syncRowScrollButtons);
+  window.addEventListener("resize", syncRowArrows);
+  window.addEventListener("scroll", syncTopbar, { passive: true });
 
-  $("moviePageContent").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-page-action]");
+  $("detailSheet").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-action]");
     if (!btn || btn.disabled) return;
-    const item = state.page && byId().get(state.page.id);
-    const action = btn.dataset.pageAction;
-    if (action === "play") play(item, false);
+    const item = state.detailId && byId().get(state.detailId);
+    const action = btn.dataset.action;
+    if (action === "close") navigateBack();
+    else if (action === "play") play(item, false);
     else if (action === "play-start") play(item, true);
+    else if (action === "favorite" || action === "watchlist") toggleList(item, action);
     else if (action === "choose-screen") openScreenDialog();
   });
-
-  $("folderNav").addEventListener("click", (e) => {
-    const btn = e.target.closest(".sidebar-item");
-    if (!btn) return;
-    const filter = btn.dataset.sidebarFilter;
-    state.view = filter === "continue" || filter === "favorites" ? filter : "home";
-    if (state.page) navigateBack();
-    setSidebarOpen(false);
-    setQuery("");
-  });
-  $("sidebarHomeBtn").addEventListener("click", goHome);
-  $("moviePageBack").addEventListener("click", navigateBack);
-  $("railBackBtn").addEventListener("click", navigateBack);
+  $("detailScrim").addEventListener("click", navigateBack);
   window.addEventListener("popstate", (e) => {
-    const id = e.state?.movieId;
-    const item = id && byId().get(id);
-    if (item) openMoviePage(item, { push: false });
-    else closeMoviePage();
+    const item = e.state?.movieId && byId().get(e.state.movieId);
+    if (item) openDetail(item, { push: false });
+    else closeDetail();
   });
 
+  $("brandBtn").addEventListener("click", goHome);
+  $("searchToggle").addEventListener("click", () => setSearchOpen(true));
   $("searchInput").addEventListener("input", (e) => setQuery(e.target.value));
-  $("clearSearchBtn").addEventListener("click", () => {
+  $("searchInput").addEventListener("blur", () => {
+    if (!state.query) setSearchOpen(false);
+  });
+  $("searchClear").addEventListener("click", () => {
     setQuery("");
     $("searchInput").focus();
   });
+
+  $("menuBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    setMenuOpen($("menu").hidden);
+  });
+  document.addEventListener("click", (e) => {
+    if (!$("menu").hidden && !e.target.closest(".menu-wrap")) setMenuOpen(false);
+  });
+
   document.addEventListener("keydown", (e) => {
     if ($("screenDialog").open) return;
     const inInput = /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "");
     if (e.key === "/" && !inInput) {
       e.preventDefault();
-      if (document.body.classList.contains("sidebar-collapsed")) setSidebarOpen(true);
-      $("searchInput").focus();
+      setSearchOpen(true);
       $("searchInput").select();
     } else if (e.key === "Escape") {
-      if (inInput && state.query) setQuery("");
-      else if (state.page) navigateBack();
-      else if (document.body.classList.contains("sidebar-open")) setSidebarOpen(false);
+      if (!$("menu").hidden) setMenuOpen(false);
+      else if (state.detailId) navigateBack();
+      else if (inInput) {
+        setQuery("");
+        $("searchInput").blur();
+      }
     }
   });
 
-  applySidebarCollapse();
-  collapseQuery.addEventListener("change", applySidebarCollapse);
-  $("sidebarOpenBtn").addEventListener("click", () => setSidebarOpen(true));
-  $("sidebarCloseBtn").addEventListener("click", () => setSidebarOpen(false));
-  $("sidebarScrim").addEventListener("click", () => setSidebarOpen(false));
-
-  $("screenPickerBtn").addEventListener("click", openScreenDialog);
+  $("screenChip").addEventListener("click", openScreenDialog);
   $("screenDialogClose").addEventListener("click", () => $("screenDialog").close());
   $("screenChoices").addEventListener("change", (e) => {
     if (e.target?.name !== "screen") return;
     state.selectedScreenId = e.target.value;
     storeScreen(e.target.value);
     $("screenDialog").close();
-    renderScreenPicker();
+    renderScreenChip();
   });
 
   $("disconnectBtn").addEventListener("click", async () => {
@@ -540,7 +510,7 @@ function bindEvents() {
     goPair();
   });
 
-  // Resume points change while watching elsewhere; refresh when the tab comes back.
+  // Resume points and lists change elsewhere (desktop, other devices); refresh when the tab comes back.
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && state.session) loadLibrary();
   });
@@ -551,12 +521,12 @@ async function loadLibrary() {
     const data = await lumex.getLibrary();
     state.items = data.files;
     state.continueIds = data.continueWatching;
-    renderMovies();
-    renderMoviePage();
+    state.watchlistIds = data.watchlist;
+    renderHome();
+    renderDetail();
   } catch (err) {
     if (err?.status === 401) return goPair();
-    $("statsBar").textContent = "Could not load the shared library.";
-    showToast("Could not load the shared library.", "error");
+    $("home").replaceChildren(view.buildEmpty(document, "Could not load the shared library", "Check that Lumex is still sharing on the host."));
   }
 }
 
@@ -564,9 +534,9 @@ async function init() {
   bindEvents();
   let session;
   try {
-    session = await getSession(); // also caches the CSRF token sendCommand needs
+    session = await getSession(); // also caches the CSRF token for POSTs
   } catch {
-    $("statsBar").textContent = "Unable to reach the Lumex host.";
+    $("home").replaceChildren(view.buildEmpty(document, "Unable to reach the Lumex host", "Make sure Web Sharing is on."));
     return;
   }
   if (!session?.paired) return goPair();
@@ -575,17 +545,21 @@ async function init() {
   const isPlayer = session.role === "player";
   $("modeLink").href = isPlayer ? "/player" : "/remote";
   $("modeLinkLabel").textContent = isPlayer ? "Open Player" : "Open Remote";
+  $("menuDeviceName").textContent = session.deviceName || "This device";
+  $("menuHostName").textContent = `${session.guest ? "Guest · " : ""}Streaming from ${session.hostName || "Lumex"}`;
+  $("avatarInitial").textContent = (session.deviceName || "L").trim().charAt(0).toUpperCase() || "L";
 
   const screens = session.role === "remote" ? getScreens().catch(() => []) : Promise.resolve([]);
   await loadLibrary();
-  state.screens = Array.isArray(await screens) ? await screens : [];
-  renderScreenPicker();
+  const list = await screens;
+  state.screens = Array.isArray(list) ? list : [];
+  renderScreenChip();
 
   state.events = connectEvents({
     onConnectionChange: setConnection,
-    onScreens: (list) => {
-      state.screens = list;
-      renderScreenPicker();
+    onScreens: (next) => {
+      state.screens = next;
+      renderScreenChip();
     },
     onRevoked: goPair,
   });

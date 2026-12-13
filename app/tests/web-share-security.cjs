@@ -360,11 +360,17 @@ test("library output is whitelisted to contract fields", () => {
       { id: "m2", title: "B", playable: true, posterUrl: "/api/poster/m2" },
     ],
     continueWatching: ["m1", "../etc", "zzz"],
+    watchlist: ["m2", "m2", "zzz", 5],
   });
   assert.deepEqual(out, {
     movies: [{ id: "m1", title: "A", playable: true }, { id: "m2", title: "B", playable: true, posterUrl: "/api/poster/m2" }],
     continueWatching: ["m1"],
+    watchlist: ["m2"],
   });
+  const flags = sanitizeLibrary({ movies: [{ id: "m1", title: "A", playable: true, inWatchlist: true, favorite: true }, { id: "m2", title: "B", playable: true, inWatchlist: "yes" }], continueWatching: [] });
+  assert.equal(flags.movies[0].inWatchlist, true);
+  assert.equal(flags.movies[0].favorite, true);
+  assert.equal(flags.movies[1].inWatchlist, undefined);
 });
 
 // ---------- HTTP server ----------
@@ -596,6 +602,43 @@ test("SSE: command routing, state reports, stale sessionSeq and progress", async
   assert.deepEqual(progress.at(-1), { movieId: "movie1", pos: 42, dur: 100 });
 
   pAgain.close(); oEvents.close(); rEvents.close();
+});
+
+test("Favorites and Watchlist toggles: paired owners only, CSRF, validated ids", async (t) => {
+  const calls = [];
+  const { port } = await startTestServer({
+    opts: {
+      async setFavorite(id, on) { calls.push(["favorite", id, on]); return id === "movie1"; },
+      async setWatchlist(id, on) { calls.push(["watchlist", id, on]); return id === "movie1"; },
+    },
+  });
+  t.after(() => stopWebShare({ silent: true }));
+  const owner = await pairDevice(port, "remote");
+  const guest = await pairDevice(port, "player", { guest: true });
+  assert.equal(owner.session.guest, undefined);
+  const guestSession = await request(port, { reqPath: "/api/session", headers: { Cookie: guest.cookie } });
+  assert.equal(guestSession.json.guest, true);
+
+  const post = (reqPath, dev, body, headers = authed(dev)) => request(port, { method: "POST", reqPath, headers, body });
+  assert.equal((await post("/api/favorite", owner, { movieId: "movie1", on: true })).status, 200);
+  assert.equal((await post("/api/watchlist", owner, { movieId: "movie1", on: false })).status, 200);
+  assert.equal((await post("/api/favorite", owner, { movieId: "movie2", on: true })).status, 404, "not shared");
+  assert.equal((await post("/api/favorite", owner, { movieId: "../x", on: true })).status, 400);
+  assert.equal((await post("/api/favorite", owner, { movieId: "movie1", on: "yes" })).status, 400);
+  assert.equal((await post("/api/favorite", owner, { movieId: "movie1", on: true }, { Cookie: owner.cookie })).status, 403, "CSRF");
+  assert.equal((await request(port, { method: "POST", reqPath: "/api/watchlist", body: { movieId: "movie1", on: true } })).status, 401);
+  const asGuest = await post("/api/watchlist", guest, { movieId: "movie1", on: true });
+  assert.equal(asGuest.status, 403);
+  assert.equal(asGuest.json.error, "guest");
+  assert.deepEqual(calls, [["favorite", "movie1", true], ["watchlist", "movie1", false], ["favorite", "movie2", true]]);
+});
+
+test("list toggles 404 when the host doesn't provide them", async (t) => {
+  const { port } = await startTestServer();
+  t.after(() => stopWebShare({ silent: true }));
+  const owner = await pairDevice(port, "remote");
+  const res = await request(port, { method: "POST", reqPath: "/api/favorite", headers: authed(owner), body: { movieId: "movie1", on: true } });
+  assert.equal(res.status, 404);
 });
 
 test("revocation closes SSE streams and invalidates the cookie", async (t) => {

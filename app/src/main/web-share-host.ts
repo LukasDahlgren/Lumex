@@ -9,7 +9,7 @@ import path from "node:path";
 import type { Readable } from "node:stream";
 import type { DlnaSettings } from "../shared/types";
 import type { WebShareLibrary, WebShareMovie, WebShareState } from "../shared/web-share-protocol";
-import { recordPlayback, savePlaybackProgress, getProgress } from "./cloud-sync";
+import { recordPlayback, savePlaybackProgress, getProgress, notifyCloudChange } from "./cloud-sync";
 import { getDataDir } from "./config";
 import { readCachedDescription } from "./description-cache";
 import { diagnosticLog } from "./diagnostic-log";
@@ -23,7 +23,9 @@ import {
   showPosterKey,
 } from "./media";
 import { assertVideoHeader, HEADER_BYTES } from "./media-safety";
+import { scheduleContinueWatchingPrefetch } from "./playback-prefetch";
 import { createPlayerStreams, ensureStreamServer } from "./rclone";
+import { matchWatchlistWithLibrary, type OwnedMovieIdentity } from "./recommendations";
 import { findSidecarSubtitles, MAX_SIDECAR_SUBTITLE_BYTES } from "./sidecar-subtitles";
 import {
   getDlnaSettings,
@@ -35,9 +37,11 @@ import {
   isVideoItem,
   lookupMetaCached,
   readJsonFile,
+  setMovieFavorite,
   writeJsonAtomic,
 } from "./store";
 import { fetchPublicHttpsBuffer } from "./url-pipe";
+import { addToWatchlist, getWatchlistItems, removeFromWatchlist } from "./watchlist-store";
 import {
   configureWebShareTrust,
   getWebShareState,
@@ -289,6 +293,8 @@ interface ResolvedMovieMetadata {
   year?: number;
   overview?: string;
   remotePosterUrl: string | null;
+  /** Movies only (never a TV show id for an episode). */
+  tmdbId?: number;
 }
 
 function resolveMovieMetadata(entry: SharedEntry): ResolvedMovieMetadata {
@@ -318,11 +324,14 @@ function resolveMovieMetadata(entry: SharedEntry): ResolvedMovieMetadata {
   const rawOverview = typeof desc?.overview === "string" ? desc.overview.trim() : "";
   const overview = rawOverview ? rawOverview.slice(0, MAX_OVERVIEW_CHARS) : undefined;
 
+  const tmdbId = !episode && Number.isSafeInteger(desc?.tmdbId) && (desc?.tmdbId as number) > 0 ? desc?.tmdbId : undefined;
+
   return {
     title: display.title || entry.title.replace(/\.[^.]+$/, ""),
     ...(year !== undefined ? { year } : {}),
     ...(overview ? { overview } : {}),
     remotePosterUrl,
+    ...(tmdbId !== undefined ? { tmdbId } : {}),
   };
 }
 
@@ -403,12 +412,73 @@ async function openPoster(movieId: string): Promise<WebSharePoster | null> {
 
 // ---------- Library ----------
 
+function ownedIdentity(entry: SharedEntry, meta: ResolvedMovieMetadata): OwnedMovieIdentity {
+  return {
+    path: entry.relPath,
+    tmdbId: meta.tmdbId ?? null,
+    title: meta.title,
+    year: meta.year !== undefined ? String(meta.year) : "",
+  };
+}
+
+/** Watchlist items matched to shared movies (by TMDB id, path or title+year), in Watchlist order. */
+function watchlistMatches(entries: Map<string, SharedEntry>): Array<{ itemId: string; movieId: string }> {
+  const idByPath = new Map<string, string>();
+  const identities: OwnedMovieIdentity[] = [];
+  for (const [id, entry] of entries) {
+    idByPath.set(entry.relPath, id);
+    identities.push(ownedIdentity(entry, resolveMovieMetadata(entry)));
+  }
+  const out: Array<{ itemId: string; movieId: string }> = [];
+  for (const view of matchWatchlistWithLibrary(getWatchlistItems(), identities)) {
+    const movieId = view.matchedLibraryPath ? idByPath.get(view.matchedLibraryPath) : undefined;
+    if (movieId) out.push({ itemId: view.id, movieId });
+  }
+  return out;
+}
+
+async function setFavorite(movieId: string, on: boolean): Promise<boolean> {
+  const entry = sharedEntries().get(movieId);
+  if (!entry) return false;
+  // Same path as the desktop's lumex:setMovieFavorite: the override syncs to Railway.
+  setMovieFavorite(entry.relPath, on);
+  scheduleContinueWatchingPrefetch();
+  notifyCloudChange({ reload: true });
+  return true;
+}
+
+async function setWatchlist(movieId: string, on: boolean): Promise<boolean> {
+  const entries = sharedEntries();
+  const entry = entries.get(movieId);
+  if (!entry) return false;
+  if (on) {
+    const meta = resolveMovieMetadata(entry);
+    // The desktop's watchlist store syncs TMDB/Drive-keyed items to Railway.
+    addToWatchlist({
+      tmdbId: meta.tmdbId ?? null,
+      libraryPath: entry.relPath,
+      title: meta.title,
+      year: meta.year !== undefined ? String(meta.year) : "",
+      ...(meta.remotePosterUrl && /^https:\/\//i.test(meta.remotePosterUrl) ? { posterUrl: meta.remotePosterUrl } : {}),
+    });
+  } else {
+    for (const match of watchlistMatches(entries)) {
+      if (match.movieId === movieId) removeFromWatchlist(match.itemId);
+    }
+  }
+  notifyCloudChange({ reload: false, watchlistChanged: true });
+  return true;
+}
+
 async function buildLibrary(): Promise<WebShareLibrary> {
   const movies: WebShareMovie[] = [];
   const recent: Array<{ id: string; at: string }> = [];
   const cacheDir = getWebSharePosterCacheDir();
+  const entries = sharedEntries();
+  const watchlist = [...new Set(watchlistMatches(entries).map((m) => m.movieId))];
+  const onWatchlist = new Set(watchlist);
 
-  for (const [id, entry] of sharedEntries()) {
+  for (const [id, entry] of entries) {
     const progress = getProgress(entry.relPath);
     const resume = progress && !progress.watched && progress.positionSec >= CONTINUE_MIN_SEC
       ? progress.positionSec
@@ -434,12 +504,13 @@ async function buildLibrary(): Promise<WebShareLibrary> {
       ...(!cls.playable && cls.unplayableReason ? { unplayableReason: cls.unplayableReason } : {}),
       ...(cls.badges?.length ? { badges: cls.badges } : {}),
       ...richMeta,
+      ...(onWatchlist.has(id) ? { inWatchlist: true } : {}),
     });
     if (resume !== undefined) recent.push({ id, at: progress?.lastPlayedAt || "" });
   }
   movies.sort((a, b) => a.title.localeCompare(b.title));
   recent.sort((a, b) => b.at.localeCompare(a.at));
-  return { movies, continueWatching: recent.slice(0, 20).map((r) => r.id) };
+  return { movies, continueWatching: recent.slice(0, 20).map((r) => r.id), watchlist };
 }
 
 async function openArt(movieId: string, kind: string): Promise<WebSharePoster | null> {
@@ -949,6 +1020,8 @@ export async function startWebShareHost(
       ? { bindAddress: "127.0.0.1", customDomain, trustLoopbackProxy: true }
       : {}),
     onProgress,
+    setFavorite,
+    setWatchlist,
     onState: wrappedOnState,
   });
 

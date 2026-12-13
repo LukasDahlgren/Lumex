@@ -1,7 +1,7 @@
 /**
- * The app-style Web Sharing library page (src/web-share/app.html + app-ui/**): CSP-safe markup,
- * a read-only `lumex` bridge with a fixed allowlist, desktop modules that stay inside it, and a
- * DOM-stub render smoke of the desktop-markup builders.
+ * The Web Sharing home page (src/web-share/app.html + app-ui/**): CSP-safe markup, a narrow `lumex`
+ * bridge with a fixed allowlist (browse + Favorites/Watchlist toggles), styles that cover every class
+ * the page uses, and a DOM-stub render smoke of the view builders.
  */
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -15,15 +15,13 @@ const load = (rel) => import(pathToFileURL(path.join(root, rel)).href);
 
 const APP_HTML = read("web-share/app.html");
 const APP_UI_FILES = fs.readdirSync(path.join(root, "web-share/app-ui")).filter((f) => f.endsWith(".js")).map((f) => `web-share/app-ui/${f}`);
-const STYLES = read("renderer/styles.css");
-const EXPECTED_METHODS = ["getLibrary", "getMovieInfo"];
+const STYLES = read("web-share/assets/tokens.css") + read("web-share/app-ui/app.css");
+const EXPECTED_METHODS = ["getLibrary", "getMovieInfo", "setFavorite", "setWatchlist"];
 
 /** Published path (under /assets/) -> source file, as the copy step must lay them out. */
 const SERVED = {
-  "/assets/renderer/styles.css": "renderer/styles.css",
-  "/assets/renderer/home-shelves.js": "renderer/home-shelves.js",
-  "/assets/renderer/format-logos/hdr.svg": "renderer/format-logos/hdr.svg",
-  "/assets/renderer/format-logos/dolby-vision.png": "renderer/format-logos/dolby-vision.png",
+  "/assets/tokens.css": "web-share/assets/tokens.css",
+  "/assets/app-ui/app.css": "web-share/app-ui/app.css",
   "/assets/app-ui/app.js": "web-share/app-ui/app.js",
   "/assets/app-ui/bridge.js": "web-share/app-ui/bridge.js",
   "/assets/app-ui/view.js": "web-share/app-ui/view.js",
@@ -34,7 +32,7 @@ const SERVED = {
 
 test("app.html has no inline scripts, styles or handlers", () => {
   const scripts = [...APP_HTML.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
-  assert.ok(scripts.length >= 2);
+  assert.ok(scripts.length >= 1);
   for (const [, attrs, body] of scripts) {
     assert.match(attrs, /\ssrc="[^"]+"/, "every script is external");
     assert.equal(body.trim(), "", "no inline script body");
@@ -58,7 +56,16 @@ test("app.html references only local assets that exist in the source tree", () =
     assert.ok(SERVED[ref], `mapped: ${ref}`);
     assert.ok(fs.existsSync(path.join(root, SERVED[ref])), `exists: ${ref}`);
   }
-  assert.ok(refs.includes("/assets/renderer/styles.css"), "uses the desktop stylesheet");
+  assert.ok(refs.includes("/assets/app-ui/app.css"), "uses its own stylesheet");
+  assert.ok(!refs.includes("/assets/renderer/styles.css"), "not the desktop stylesheet");
+});
+
+test("home page uses a top bar, not the desktop sidebar", () => {
+  assert.match(APP_HTML, /<header class="topbar"/);
+  assert.doesNotMatch(APP_HTML, /class="sidebar/);
+  for (const id of ["searchInput", "screenChip", "menuBtn", "modeLink", "disconnectBtn", "home", "detailSheet", "screenDialog", "toast"]) {
+    assert.match(APP_HTML, new RegExp(`id="${id}"`), id);
+  }
 });
 
 test("modules import only same-origin assets that are mapped", () => {
@@ -72,20 +79,12 @@ test("modules import only same-origin assets that are mapped", () => {
   }
 });
 
-test("page code never parses untrusted HTML or sets style attributes", () => {
+test("page code never parses HTML or sets style attributes", () => {
   for (const file of APP_UI_FILES) {
     const src = read(file);
     assert.doesNotMatch(src, /\.(innerHTML|outerHTML)\s*=/, file);
-    assert.doesNotMatch(src, /document\.write|\beval\s*\(|new Function\b|setTimeout\(\s*["'`]/, file);
+    assert.doesNotMatch(src, /insertAdjacentHTML|document\.write|\beval\s*\(|new Function\b|setTimeout\(\s*["'`]/, file);
     assert.doesNotMatch(src, /setAttribute\(\s*["']style["']/, file);
-  }
-  const view = read("web-share/app-ui/view.js");
-  const parses = [...view.matchAll(/insertAdjacentHTML\(([^)]*)\)/g)];
-  assert.equal(parses.length, 1, "one HTML insertion point");
-  assert.match(parses[0][1], /^"beforeend", markup$/);
-  assert.match(view, /const markup = ICONS\[name\];/, "and it only takes constant ICONS");
-  for (const file of APP_UI_FILES.filter((f) => !f.endsWith("view.js"))) {
-    assert.doesNotMatch(read(file), /insertAdjacentHTML/, file);
   }
 });
 
@@ -99,34 +98,29 @@ test("every api.js export the page imports exists", async () => {
   for (const name of names) assert.equal(typeof api[name], "function", `api.js exports ${name}`);
 });
 
-test("copied desktop icons match app.js verbatim", async () => {
-  const { ICONS } = await load("web-share/app-ui/view.js");
-  const desktop = read("renderer/app.js");
-  for (const [name, svg] of Object.entries(ICONS)) {
-    assert.ok(desktop.includes(`  ${name}: \`${svg}\`,`), `ICONS.${name} drifted from app.js`);
-    assert.doesNotMatch(svg, /style=|<script|\son\w+=/i);
-  }
-});
-
-test("every class the page uses is styled by the desktop styles.css", () => {
+test("every class the page uses is styled", () => {
   const classes = new Set();
   const add = (list) => list.split(/\s+/).filter(Boolean).forEach((c) => classes.add(c));
   for (const [, list] of APP_HTML.matchAll(/\sclass="([^"]+)"/g)) add(list);
-  const view = read("web-share/app-ui/view.js");
-  for (const [, list] of view.matchAll(/\bel\(doc, "[a-z0-9]+", "([a-z0-9 -]+)"/g)) add(list);
-  for (const [, list] of view.matchAll(/\bbutton\(doc, "([a-z0-9 -]+)"/g)) add(list);
-  for (const [, list] of view.matchAll(/landscape \? "([a-z -]+)" : "([a-z -]+)"/g)) add(list);
   for (const file of APP_UI_FILES) {
-    for (const [, name] of read(file).matchAll(/classList\.(?:add|toggle|remove|contains)\("([a-z0-9-]+)"/g)) add(name);
-    for (const [, name] of read(file).matchAll(/className = "([a-z0-9 -]+)"/g)) add(name);
+    const src = read(file);
+    for (const [, list] of src.matchAll(/\bel\(doc, "[a-z0-9]+", "([a-z0-9 -]+)"/g)) add(list);
+    for (const [, list] of src.matchAll(/\b(?:img|button)\(doc, "([a-z0-9 -]+)"/g)) add(list);
+    for (const [, list] of src.matchAll(/\bcardShell\(doc, item, idx, "([a-z0-9 -]+)"/g)) add(list);
+    for (const [, a, b] of src.matchAll(/\? "([a-z0-9]+-[a-z0-9 -]+)" : "([a-z0-9]+-[a-z0-9 -]+)"/g)) { add(a); add(b); }
+    for (const [, name] of src.matchAll(/classList\.(?:add|toggle|remove|contains)\("([a-z0-9-]+)"/g)) add(name);
+    for (const [, name] of src.matchAll(/className = "([a-z0-9 -]+)"/g)) add(name);
   }
-  // A class must be styled by styles.css, or be one the desktop markup itself carries unstyled
-  // (hooks such as .card-art and .sidebar-brand-heading).
-  const desktopMarkup = read("renderer/index.html") + read("renderer/app.js");
-  const missing = [...classes].filter((c) => !new RegExp(`\\.${c.replace(/-/g, "\\-")}(?![\\w-])`).test(STYLES)
-    && !new RegExp(`class="[^"]*\\b${c}\\b`).test(desktopMarkup));
+  // Hooks that exist for scripts and tests only.
+  for (const hook of ["icon", "has-hero", "detail-open", "screen-choice-text", "menu-wrap"]) classes.delete(hook);
+  const missing = [...classes].filter((c) => !new RegExp(`\\.${c.replace(/-/g, "\\-")}(?![\\w-])`).test(STYLES));
   assert.deepEqual(missing, [], `unstyled: ${missing.join(", ")}`);
   assert.ok(classes.size > 40, `scanned ${classes.size} classes`);
+});
+
+test("every animation and transition is off with reduced motion", () => {
+  const css = read("web-share/app-ui/app.css");
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*animation: none !important;[\s\S]*transition: none !important;/);
 });
 
 // ---------- bridge ----------
@@ -145,15 +139,16 @@ function fakeFetch(routes) {
 
 const LIBRARY = {
   movies: [
-    { id: "a1", title: "Alien", year: 1979, durationSec: 7020, resumeSec: 1800, playable: true, posterUrl: "/api/poster/a1" },
-    { id: "b2", title: "<img src=x onerror=alert(1)>", durationSec: 5400, playable: false, posterUrl: "https://evil.example/p.jpg" },
+    { id: "a1", title: "Alien", year: 1979, durationSec: 7020, resumeSec: 1800, playable: true, posterUrl: "/api/poster/a1", inWatchlist: true },
+    { id: "b2", title: "<img src=x onerror=alert(1)>", durationSec: 5400, playable: false, posterUrl: "https://evil.example/p.jpg", inWatchlist: "yes" },
     { id: "../etc", title: "bad id", playable: true },
     { id: "a1", title: "duplicate", playable: true },
   ],
   continueWatching: ["a1", "missing", "../etc"],
+  watchlist: ["a1", "a1", "b2", "nope", 7],
 };
 
-test("bridge exposes exactly the allowlisted read-only methods", async () => {
+test("bridge exposes exactly the allowlisted methods", async () => {
   const { BRIDGE_METHODS, createWebBridge } = await load("web-share/app-ui/bridge.js");
   assert.deepEqual([...BRIDGE_METHODS], EXPECTED_METHODS);
   const fetch = fakeFetch({});
@@ -170,7 +165,8 @@ test("bridge rejects every other desktop IPC call without touching the network",
   const fetch = fakeFetch({});
   const bridge = createWebBridge({ fetch });
   for (const name of ["deleteMovie", "deleteCloudMovie", "cleanMovie", "startDownload", "setPreferences", "syncDrive",
-    "setMovieWatched", "getMovieDescription", "revokeWebShareDevice", "setWebShareRunning", "openDataDir", "playMovie"]) {
+    "setMovieWatched", "setMovieFavorite", "addToWatchlist", "getMovieDescription", "revokeWebShareDevice", "setWebShareRunning",
+    "openDataDir", "playMovie"]) {
     assert.equal(typeof bridge[name], "function", name);
     await assert.rejects(bridge[name]("x"), (err) => err instanceof BridgeError && err.code === "unavailable_on_web", name);
   }
@@ -183,17 +179,20 @@ test("bridge rejects every other desktop IPC call without touching the network",
   assert.equal(fetch.calls.length, 0);
 });
 
-test("bridge maps /api/library into desktop-shaped items and drops unsafe fields", async () => {
+test("bridge maps /api/library into items and drops unsafe fields", async () => {
   const { createWebBridge } = await load("web-share/app-ui/bridge.js");
   const fetch = fakeFetch({ "/api/library": { body: LIBRARY } });
   const lib = await createWebBridge({ fetch }).getLibrary();
   assert.deepEqual(fetch.calls.map((c) => [c.url, c.init.method, c.init.credentials]), [["/api/library", "GET", "same-origin"]]);
   assert.deepEqual(lib.files.map((f) => f.path), ["a1", "b2"]);
   assert.deepEqual(lib.continueWatching, ["a1"]);
+  assert.deepEqual(lib.watchlist, ["a1", "b2"], "deduped, only known ids");
   const [alien, bad] = lib.files;
   assert.deepEqual(alien._parsed, { title: "Alien", year: "1979" });
   assert.deepEqual(alien.progress, { positionSec: 1800, durationSec: 7020 });
   assert.equal(alien.poster, "/api/poster/a1");
+  assert.equal(alien.inWatchlist, true);
+  assert.equal(bad.inWatchlist, false, "only a real boolean counts");
   assert.equal(bad.poster, "", "off-host poster URL dropped");
   assert.equal(bad.playable, false);
 });
@@ -213,17 +212,34 @@ test("bridge movie info validates ids, treats 404 as none and surfaces auth erro
   assert.deepEqual(fetch.calls.map((c) => c.url), ["/api/movie/a1", "/api/movie/zz", "/api/library"]);
 });
 
-test("desktop modules the page loads call no lumex method outside the allowlist", () => {
-  const scripts = [...APP_HTML.matchAll(/<script\b[^>]*\ssrc="([^"]+)"/g)].map((m) => SERVED[m[1]]);
-  const files = new Set([...scripts, ...APP_UI_FILES, "web-share/assets/api.js"]);
-  for (const file of files) {
+test("bridge list toggles POST JSON with the CSRF header and validate ids", async () => {
+  const { createWebBridge } = await load("web-share/app-ui/bridge.js");
+  const fetch = fakeFetch({
+    "/api/favorite": { body: { ok: true } },
+    "/api/watchlist": { status: 403, body: { ok: false, error: "guest" } },
+  });
+  const bridge = createWebBridge({ fetch, csrfToken: () => "tok" });
+  assert.equal(await bridge.setFavorite("a1", true), true);
+  await assert.rejects(bridge.setWatchlist("a1", false), { status: 403, code: "guest" });
+  await assert.rejects(bridge.setFavorite("../x", true), { code: "bad_movie_id" });
+  assert.equal(fetch.calls.length, 2, "bad ids never reach the network");
+  const [fav, wl] = fetch.calls;
+  assert.equal(fav.init.method, "POST");
+  assert.equal(fav.init.credentials, "same-origin");
+  assert.equal(fav.init.headers["Content-Type"], "application/json");
+  assert.equal(fav.init.headers["x-lumex-csrf"], "tok");
+  assert.deepEqual(JSON.parse(fav.init.body), { movieId: "a1", on: true });
+  assert.deepEqual(JSON.parse(wl.init.body), { movieId: "a1", on: false });
+});
+
+test("page code calls no lumex method outside the allowlist", () => {
+  for (const file of [...APP_UI_FILES, "web-share/assets/api.js"]) {
     const src = read(file);
     const used = [...src.matchAll(/\blumex\??\.\s*([A-Za-z_$][\w$]*)/g)].map((m) => m[1]);
     const outside = used.filter((name) => !EXPECTED_METHODS.includes(name));
     assert.deepEqual(outside, [], `${file} calls ${outside.join(", ")}`);
     assert.doesNotMatch(src, /\blumex\s*\[/, `${file}: no computed lumex access`);
   }
-  assert.ok(files.has("renderer/home-shelves.js"));
 });
 
 // ---------- render smoke (no jsdom) ----------
@@ -236,231 +252,145 @@ class Node {
     this.dataset = {};
     this.style = {};
     this.className = "";
-    this.html = [];
     this._text = "";
   }
   get classList() {
     const self = this;
-    return { contains: (c) => self.className.split(/\s+/).includes(c) };
+    return {
+      contains: (c) => String(self.className || self.attributes.class || "").split(/\s+/).includes(c),
+      add: (c) => { self.className = `${self.className} ${c}`.trim(); },
+    };
   }
   setAttribute(k, v) { this.attributes[k] = String(v); }
   getAttribute(k) { return this.attributes[k] ?? null; }
   append(...nodes) { for (const n of nodes) this.children.push(typeof n === "string" ? new Text(n) : n); }
-  insertAdjacentHTML(pos, markup) { this.html.push(markup); this.children.push({ svg: markup }); }
   set textContent(v) { this._text = String(v); this.children = []; }
   get textContent() { return this._text + this.children.map((c) => c.textContent || "").join(""); }
   all() { return [this, ...this.children.flatMap((c) => (c instanceof Node ? c.all() : []))]; }
   find(cls) { return this.all().filter((n) => n.classList.contains(cls)); }
+  action(name) { return this.all().find((n) => n.dataset.action === name) || null; }
 }
 class Text { constructor(t) { this.textContent = t; } }
-const doc = { createElement: (t) => new Node(t), createTextNode: (t) => new Text(t) };
+const doc = {
+  createElement: (t) => new Node(t),
+  createElementNS: (_ns, t) => new Node(t),
+  createTextNode: (t) => new Text(t),
+};
+
+const RICH = {
+  id: "r1", title: "Heat", year: 1995, durationSec: 10200, resumeSec: 3000, playable: true, posterUrl: "/api/poster/r1",
+  backdropUrl: "/api/art/r1/backdrop", cardBackdropUrl: "/api/art/r1/card-backdrop", logoUrl: "/api/art/r1/logo",
+  tagline: "A Los Angeles crime saga", genres: ["Crime", "Drama"], rating: 8.3, favorite: true, addedAt: "2026-12-01T10:00:00Z",
+  badges: ["4K", "Dolby Vision"], overview: "<b>bold</b>",
+};
 
 async function items() {
   const { toLibraryItem } = await load("web-share/app-ui/bridge.js");
   return {
     alien: toLibraryItem(LIBRARY.movies[0]),
-    xss: toLibraryItem({ ...LIBRARY.movies[1], posterUrl: undefined, badges: ["4K", "Dolby Vision"], overview: "<b>bold</b>" }),
+    xss: toLibraryItem({ ...LIBRARY.movies[1], posterUrl: undefined, overview: "<b>bold</b>" }),
+    heat: toLibraryItem(RICH),
   };
 }
 
-test("poster and landscape cards use the desktop structure with text-only titles", async () => {
+test("poster and wide cards render text-only titles and progress", async () => {
   const view = await load("web-share/app-ui/view.js");
-  const { alien, xss } = await items();
+  const { alien, xss, heat } = await items();
 
   const poster = view.buildPosterCard(doc, alien, 3);
-  assert.equal(poster.className, "movie-card");
+  assert.equal(poster.tagName, "BUTTON");
   assert.equal(poster.dataset.idx, "3");
-  const frame = poster.find("card-poster")[0];
-  assert.equal(frame.className, "card-poster has-progress");
-  assert.equal(frame.find("poster-img")[0].src, "/api/poster/a1");
-  assert.equal(poster.find("card-poster-progress")[0].children[0].style.width, `${(1800 / 7020 * 100).toFixed(1)}%`);
-
-  assert.equal(frame.find("poster-img")[0].className, "poster-img", "first build fades in");
-  view.loadedImageUrls.add("/api/poster/a1");
-  const again = view.buildPosterCard(doc, alien, 3);
-  assert.equal(again.find("poster-img")[0].className, "poster-img is-loaded", "re-render doesn't replay the fade");
-  assert.equal(view.buildMoviePage(doc, alien).find("movie-page-poster")[0].className, "movie-page-poster is-loaded");
-  view.loadedImageUrls.clear();
+  assert.equal(poster.attributes["aria-label"], "Alien (1979)");
+  assert.equal(poster.find("poster-img")[0].src, "/api/poster/a1");
+  assert.equal(poster.find("progress").length, 1);
 
   const fallback = view.buildPosterCard(doc, xss, 0);
-  const title = fallback.find("poster-fallback-title")[0];
-  assert.equal(title.textContent, "<img src=x onerror=alert(1)>", "kept as text");
-  assert.ok(fallback.all().every((n) => n.html.every((h) => h === view.ICONS.film)), "only constant icons parsed");
+  assert.equal(fallback.find("poster-img").length, 0);
+  assert.equal(fallback.find("art-fallback-title")[0].textContent, "<img src=x onerror=alert(1)>");
 
-  const wide = view.buildLandscapeCard(doc, alien, 1);
-  assert.equal(wide.className, "movie-card is-landscape");
-  assert.equal(wide.find("card-art-poster-blur").length, 1);
-  assert.equal(wide.find("card-art-title-text")[0].textContent, "Alien");
-  assert.equal(wide.find("card-art-meta")[0].textContent, "1h 27m left");
-  assert.equal(wide.find("card-info-btn")[0].dataset.action, "open-page");
+  const wide = view.buildWideCard(doc, heat, 1);
+  assert.equal(wide.dataset.resume, "true");
+  assert.equal(wide.find("wide-img")[0].src, "/api/art/r1/card-backdrop");
+  assert.equal(wide.find("wide-logo")[0].alt, "Heat");
+  assert.match(wide.find("wide-caption-meta")[0].textContent, /left$/);
 });
 
-test("home rows feed the desktop shelf ranking and keep data-idx in render order", async () => {
+test("rows keep data-idx in render order", async () => {
   const view = await load("web-share/app-ui/view.js");
-  const shelves = require("../src/renderer/home-shelves.js");
-  const { toLibraryItem } = await load("web-share/app-ui/bridge.js");
-  const library = ["One", "Two", "Three", "Four"].map((t, i) => toLibraryItem({ id: `m${i}`, title: t, durationSec: 90 * 60, playable: true }));
-  const built = shelves.buildHomeShelves(library, { now: Date.now(), settings: { order: ["tonight"], hidden: [] } });
-  assert.equal(built[0]?.id, "tonight", "desktop shelf logic works on bridge items");
-
+  const { alien, heat } = await items();
   const rendered = [];
-  const row = view.buildHomeRow(doc, "continue", "Continue Watching", library.slice(0, 2), rendered);
-  const all = view.buildAllMoviesSection(doc, view.sortByTitle(library), rendered);
-  assert.equal(row.dataset.homeRow, "continue");
-  assert.equal(row.find("home-row-nav")[0].hidden, true);
-  assert.deepEqual(all.find("movie-card").map((c) => c.dataset.idx), ["2", "3", "4", "5"]);
-  assert.deepEqual(rendered.map((m) => m.path), ["m0", "m1", "m3", "m0", "m2", "m1"]);
-  assert.deepEqual(view.searchItems(library, "tw").map((m) => m.path), ["m1"]);
+  const row = view.buildRow(doc, "watchlist", "My Watchlist", [alien, heat], rendered);
+  const grid = view.buildGrid(doc, "all", "All Movies", [heat], rendered, "1 movie");
+  assert.deepEqual(rendered.map((i) => i.id), ["a1", "r1", "r1"]);
+  assert.deepEqual(row.find("poster-card").map((c) => c.dataset.idx), ["0", "1"]);
+  assert.deepEqual(grid.find("poster-card").map((c) => c.dataset.idx), ["2"]);
+  assert.equal(row.find("row-title")[0].textContent, "My Watchlist");
 });
 
-test("movie page shows only play actions, per device role", async () => {
+test("hero shows art, logo, facts and resume", async () => {
   const view = await load("web-share/app-ui/view.js");
-  const { alien, xss } = await items();
-  const actions = (page) => page.all().filter((n) => n.dataset.pageAction).map((n) => n.dataset.pageAction);
-
-  const player = view.buildMoviePage(doc, alien, { role: "player" });
-  assert.deepEqual(actions(player), ["play", "play-start"]);
-  assert.equal(player.find("btn-primary")[0].textContent, "Resume 30:00");
-  assert.equal(player.find("movie-page-facts")[0].textContent, "1979 · 1h 57m");
-
-  const offline = view.buildMoviePage(doc, alien, { role: "remote", screen: { name: "TV", online: false } });
-  assert.deepEqual(actions(offline), ["play", "play-start", "choose-screen"]);
-  assert.equal(offline.find("btn-primary")[0].disabled, true);
-  assert.match(offline.find("movie-page-meta")[0].textContent, /TV is offline/);
-
-  const online = view.buildMoviePage(doc, alien, { role: "remote", screen: { name: "TV", online: true } });
-  assert.equal(online.find("btn-primary")[0].disabled, undefined);
-  assert.equal(online.find("btn-primary")[0].textContent, "Resume 30:00 on TV");
-
-  const blocked = view.buildMoviePage(doc, xss, { role: "player" });
-  assert.equal(blocked.find("btn-primary")[0].disabled, true);
-  assert.equal(blocked.find("movie-page-synopsis")[0].textContent, "<b>bold</b>");
-  assert.equal(blocked.find("movie-page-uhd")[0].textContent, "4K");
-  assert.equal(blocked.find("movie-page-format-logo")[0].src, view.FORMAT_LOGOS.dolbyVision);
-  for (const page of [player, offline, blocked]) {
-    const labels = page.all().map((n) => n.textContent).join(" ");
-    assert.doesNotMatch(labels, /Download|Delete|Clean|Settings|Archive|Drive/);
-  }
+  const { heat } = await items();
+  const hero = view.buildHero(doc, heat, 0);
+  assert.equal(hero.find("hero-img")[0].src, "/api/art/r1/backdrop");
+  assert.equal(hero.find("hero-title-logo")[0].alt, "Heat");
+  assert.match(hero.textContent, /1995/);
+  assert.match(hero.textContent, /2h 50m/);
+  assert.match(hero.textContent, /4K/);
+  assert.match(hero.textContent, /Dolby Vision/);
+  assert.match(hero.action("play").textContent, /Resume/);
+  assert.equal(hero.find("hero-overview")[0].textContent, "<b>bold</b>", "overview stays text");
 });
 
-test("pure helpers mirror the desktop's resume and duration rules", async () => {
+test("detail sheet shows list toggles only when the device may edit", async () => {
   const view = await load("web-share/app-ui/view.js");
-  assert.equal(view.resumePosition({ positionSec: 4, durationSec: 100 }), 0);
+  const { heat, xss } = await items();
+  const owner = view.buildDetail(doc, heat, { role: "player", canEdit: true });
+  assert.equal(owner.action("favorite").attributes["aria-pressed"], "true");
+  assert.equal(owner.action("favorite").attributes["aria-label"], "Remove from Favorites");
+  assert.equal(owner.action("watchlist").attributes["aria-pressed"], "false");
+  assert.ok(owner.action("play-start"), "resume offers start over");
+  assert.equal(owner.action("choose-screen"), null, "players don't pick screens");
+  assert.doesNotMatch(owner.textContent, /Michael Mann|Al Pacino/, "no credits");
+
+  const guest = view.buildDetail(doc, heat, { role: "remote", canEdit: false, screen: { name: "TV", online: true } });
+  assert.equal(guest.action("favorite"), null);
+  assert.equal(guest.action("watchlist"), null);
+  assert.match(guest.action("choose-screen").textContent, /TV/);
+
+  const unplayable = view.buildDetail(doc, xss, { canEdit: true });
+  assert.equal(unplayable.action("play").disabled, true);
+  assert.equal(unplayable.find("detail-notice").length, 1);
+});
+
+test("pure helpers: resume rules, hero pick, recently added, search", async () => {
+  const view = await load("web-share/app-ui/view.js");
+  assert.equal(view.resumePosition({ positionSec: 3, durationSec: 100 }), 0);
   assert.equal(view.resumePosition({ positionSec: 6990, durationSec: 7020 }), 0, "finished");
-  assert.equal(view.resumePosition({ positionSec: 600, durationSec: 7020 }), 600);
+  assert.equal(view.resumePosition({ positionSec: 1800, durationSec: 7020 }), 1800);
   assert.equal(view.formatDuration(7020), "1h 57m");
-  assert.equal(view.formatDuration(0), "");
-  assert.equal(view.playLabel({ progress: { positionSec: 4520, durationSec: 7020 } }), "Resume 75:20");
+  assert.equal(view.playLabel({ progress: { positionSec: 1800, durationSec: 7020 } }), "Resume");
+  assert.equal(view.playLabel({}), "Play");
+
+  const a = { id: "a", backdrop: "" }; const b = { id: "b", backdrop: "/x" }; const c = { id: "c", backdrop: "/y" };
+  assert.equal(view.pickHero({ continueItems: [a, c], watchlistItems: [b], allItems: [a, b, c] }).id, "b", "only the first in-progress movie leads");
+  assert.equal(view.pickHero({ continueItems: [c], watchlistItems: [b] }).id, "c");
+  assert.equal(view.pickHero({ allItems: [a] }), null);
+
+  const recent = view.recentlyAdded([{ id: "o", addedAt: "2020-01-01" }, { id: "n", addedAt: "2026-01-01" }, { id: "u" }]);
+  assert.deepEqual(recent.map((i) => i.id), ["n", "o"]);
+
+  const { heat, alien } = await items();
+  assert.deepEqual(view.searchItems([heat, alien], "crime").map((i) => i.id), ["r1"]);
+  assert.deepEqual(view.searchItems([heat, alien], "alien 1979").map((i) => i.id), ["a1"]);
 });
 
-// ---------- pass 3: TMDB / Railway metadata ----------
-
-const RICH = {
-  id: "r1", title: "Heat", year: 1995, durationSec: 170 * 60, playable: true, posterUrl: "/api/poster/r1",
-  backdropUrl: "/api/art/r1/backdrop", cardBackdropUrl: "/api/art/r1/card-backdrop", logoUrl: "/api/art/r1/logo",
-  tagline: "A Los Angeles crime saga", director: "Michael Mann", genres: ["Crime", "Drama", "Crime", 7],
-  cast: ["Al Pacino", "Robert De Niro"], rating: 8.3, favorite: true, addedAt: "2026-12-01T10:00:00Z",
-};
-
-test("bridge carries rich metadata and only same-movie /api/art URLs", async () => {
-  const { toLibraryItem } = await load("web-share/app-ui/bridge.js");
-  const heat = toLibraryItem(RICH);
-  assert.equal(heat.backdrop, "/api/art/r1/backdrop");
-  assert.equal(heat.cardBackdrop, "/api/art/r1/card-backdrop");
-  assert.equal(heat.logo, "/api/art/r1/logo");
-  assert.deepEqual(heat.genres, ["Crime", "Drama"]);
-  assert.equal(heat.favorite, true);
-  assert.equal(heat.modTime, "2026-12-01T10:00:00.000Z", "Recently Added shelves read the file date");
-  assert.deepEqual(heat.facets, { genres: ["Crime", "Drama"], directors: ["Michael Mann"], runtimeMin: 170, imdbRating: 8.3 });
-
-  const hostile = toLibraryItem({
-    ...RICH, backdropUrl: "https://evil.example/b.jpg", cardBackdropUrl: "/api/art/OTHER/card-backdrop",
-    logoUrl: "/api/art/r1/logo.svg", rating: 99, favorite: "yes", addedAt: "not a date",
-  });
-  assert.equal(hostile.backdrop, "");
-  assert.equal(hostile.cardBackdrop, "", "another movie's art is dropped");
-  assert.equal(hostile.logo, "");
-  assert.equal(hostile.rating, undefined);
-  assert.equal(hostile.favorite, false);
-  assert.equal(hostile.modTime, undefined);
-});
-
-test("landscape cards use TMDB card art and title logos like the desktop", async () => {
-  const view = await load("web-share/app-ui/view.js");
-  const { toLibraryItem } = await load("web-share/app-ui/bridge.js");
-  const card = view.buildLandscapeCard(doc, toLibraryItem(RICH), 0);
-  assert.equal(card.find("card-art-backdrop")[0].src, "/api/art/r1/card-backdrop");
-  assert.equal(card.find("card-art-poster-blur").length, 0);
-  const logo = card.find("card-art-logo")[0];
-  assert.equal(logo.src, "/api/art/r1/logo");
-  assert.equal(logo.alt, "Heat");
-  assert.equal(card.find("card-art-title-text").length, 0);
-
-  const fallback = view.buildCardArtMedia(doc, { ...toLibraryItem(RICH), cardBackdrop: "" });
-  assert.equal(fallback.find("card-art-poster").length, 1, "no card art: framed poster");
-});
-
-test("movie page renders the desktop hero with backdrop, logo, genres, rating and credits", async () => {
-  const view = await load("web-share/app-ui/view.js");
-  const { toLibraryItem } = await load("web-share/app-ui/bridge.js");
-  const page = view.buildMoviePage(doc, toLibraryItem({ ...RICH, overview: "<i>Cops</i> and robbers." }), { role: "player" });
-  const hero = page.find("movie-page-hero")[0];
-  assert.equal(hero.className, "movie-page-hero has-backdrop");
-  assert.equal(hero.children[0].className, "movie-page-backdrop is-active");
-  assert.equal(hero.children[0].src, "/api/art/r1/backdrop");
-  const heading = page.all().find((n) => n.attributes && n.id === "moviePageTitle");
-  const logo = heading.children[0];
-  assert.equal(logo.tagName, "IMG");
-  assert.equal(logo.alt, "Heat");
-  assert.equal(logo.dataset.titleLogo, "true");
-  assert.equal(page.find("movie-page-genres")[0].textContent, "Crime · Drama");
-  const synopses = page.find("movie-page-synopsis").map((n) => n.textContent);
-  assert.deepEqual(synopses, ["A Los Angeles crime saga", "<i>Cops</i> and robbers."]);
-  assert.equal(page.find("movie-page-imdb")[0].textContent, "★ 8.3 IMDb");
-  assert.match(page.find("movie-page-facts")[0].textContent, /^★ 8\.3 IMDb · 1995 · 2h 50m$/);
-  assert.deepEqual(page.find("movie-page-starring").map((n) => n.textContent),
-    ["Directed by Michael Mann", "Starring Al Pacino, Robert De Niro"]);
-  assert.ok(page.all().every((n) => n.html.every((h) => Object.values(view.ICONS).includes(h))));
-
-  const plain = view.buildMoviePage(doc, toLibraryItem({ id: "p1", title: "Plain", playable: true }), { role: "player" });
-  assert.equal(plain.find("movie-page-hero")[0].className, "movie-page-hero");
-  assert.equal(plain.all().find((n) => n.id === "moviePageTitle").textContent, "Plain");
-});
-
-test("sidebar lists Favorites and search covers genres, director and cast", async () => {
-  const view = await load("web-share/app-ui/view.js");
-  const { toLibraryItem } = await load("web-share/app-ui/bridge.js");
-  const nav = view.buildSidebarNav(doc, { homeCount: 3, continueCount: 0, favoritesCount: 1, active: "favorites" });
-  const items = nav.find("sidebar-item");
-  assert.deepEqual(items.map((b) => b.title), ["Home", "Favorites"]);
-  assert.equal(items[1].dataset.sidebarFilter, "favorites");
-  assert.equal(items[1].className, "sidebar-item active");
-  assert.equal(items[1].find("chip-count")[0].textContent, "1");
-
-  const library = [toLibraryItem(RICH), toLibraryItem({ id: "o1", title: "Other", playable: true })];
-  for (const q of ["mann", "crime", "de niro"]) assert.deepEqual(view.searchItems(library, q).map((m) => m.id), ["r1"], q);
-});
-
-test("rich facets light up the desktop's rating and recent shelves", () => {
-  const shelves = require("../src/renderer/home-shelves.js");
-  return load("web-share/app-ui/bridge.js").then(({ toLibraryItem }) => {
-    const now = Date.parse("2026-12-13T12:00:00Z");
-    const library = ["A", "B", "C", "D"].map((t, i) => toLibraryItem({
-      id: `s${i}`, title: t, durationSec: 120 * 60, playable: true, rating: 7.5 + i / 10,
-      genres: ["Drama"], addedAt: "2026-12-05T00:00:00Z",
-    }));
-    const ids = shelves.buildHomeShelves(library, { now, settings: { order: ["rated", "recent"], hidden: [] } }).map((s) => s.id);
-    assert.ok(ids.includes("rated"), `rated shelf: ${ids}`);
-  });
-});
-
-test("app glue wires the Favorites view, shelf and art fallbacks", () => {
+test("app glue wires toggles, guests and resume", () => {
   const glue = read("web-share/app-ui/app.js");
-  assert.match(glue, /buildHomeRow\(document, "favorites", "Favorites"/);
-  assert.match(glue, /exclude: \[\.\.\.cont, \.\.\.favs\]/);
-  assert.match(glue, /filter === "favorites"/);
-  assert.match(glue, /dataset\.titleLogo/);
-  assert.match(glue, /classList\.contains\("card-art-backdrop"\)/);
+  assert.match(glue, /lumex\.setFavorite\(item\.id, next\)/);
+  assert.match(glue, /lumex\.setWatchlist\(item\.id, next\)/);
+  assert.match(glue, /state\.session\?\.guest !== true/);
+  assert.match(glue, /csrfToken: \(\) => getCachedSession\(\)\?\.csrfToken/);
+  assert.match(glue, /card\.dataset\.resume === "true"/);
 });
 
 // ---------- web-share-tmdb.ts (compiled; skipped without a build) ----------

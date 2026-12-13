@@ -1,17 +1,19 @@
 /**
- * Read-only stand-in for the desktop's `window.lumex` on the Web Sharing site.
+ * Narrow stand-in for the desktop's `window.lumex` on the Web Sharing site.
  *
  * The desktop renderer talks to the main process through ~110 IPC methods (Drive deletion,
  * cleaning, downloads, settings…). None of those may be reachable from the LAN, so this bridge
- * implements only the browse calls the shared library page needs, over the paired-device JSON API
- * (src/shared/web-share-protocol.ts). Every other name resolves to a function that rejects (or, for
- * `on*` subscriptions, a no-op) without touching the network.
+ * implements only the browse calls plus the Favorites / Watchlist toggles, over the paired-device
+ * JSON API (src/shared/web-share-protocol.ts). The host applies those toggles through the desktop's
+ * own Railway-synced stores. Every other name resolves to a function that rejects (or, for `on*`
+ * subscriptions, a no-op) without touching the network.
  *
- * No imports: the glue injects `fetch`, so Node tests can load this module directly.
+ * No imports: the glue injects `fetch` and the CSRF token getter, so Node tests can load this module directly.
  */
 
 /** The only methods the bridge implements. Keep in sync with tests/web-share-app-ui.cjs. */
-export const BRIDGE_METHODS = Object.freeze(["getLibrary", "getMovieInfo"]);
+export const BRIDGE_METHODS = Object.freeze(["getLibrary", "getMovieInfo", "setFavorite", "setWatchlist"]);
+const CSRF_HEADER = "x-lumex-csrf";
 
 const MOVIE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const POSTER_URL_RE = /^\/api\/poster\/[A-Za-z0-9_-]{1,128}$/;
@@ -91,6 +93,7 @@ export function toLibraryItem(movie) {
     isVideo: true,
     archived: false,
     favorite: movie.favorite === true,
+    inWatchlist: movie.inWatchlist === true,
     // The desktop's "New in your library" / "Forgotten" shelves key on the file date.
     ...(addedAt ? { modTime: addedAt, addedAt } : {}),
     _parsed: { title, year },
@@ -118,8 +121,33 @@ export function toLibraryItem(movie) {
 }
 
 /** Builds the bridge. `fetch` must be same-origin; the page's CSP (connect-src 'self') enforces it too. */
-export function createWebBridge({ fetch: fetchImpl } = {}) {
+export function createWebBridge({ fetch: fetchImpl, csrfToken = () => "" } = {}) {
   if (typeof fetchImpl !== "function") throw new TypeError("createWebBridge needs fetch");
+
+  async function postJson(path, body) {
+    const token = csrfToken();
+    const response = await fetchImpl(path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        ...(typeof token === "string" && token ? { [CSRF_HEADER]: token } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      let code = `http_${response.status}`;
+      try { code = (await response.json())?.error || code; } catch { /* keep the status code */ }
+      throw new BridgeError(code, response.status);
+    }
+    return true;
+  }
+
+  function toggle(path, movieId, on) {
+    if (typeof movieId !== "string" || !MOVIE_ID_RE.test(movieId)) return Promise.reject(new BridgeError("bad_movie_id"));
+    return postJson(path, { movieId, on: on === true });
+  }
 
   async function getJson(path) {
     const response = await fetchImpl(path, { method: "GET", credentials: "same-origin", headers: { Accept: "application/json" } });
@@ -147,7 +175,9 @@ export function createWebBridge({ fetch: fetchImpl } = {}) {
       }
       const continueWatching = (Array.isArray(data?.continueWatching) ? data.continueWatching : [])
         .filter((id) => typeof id === "string" && ids.has(id));
-      return { files, continueWatching };
+      const watchlist = [...new Set((Array.isArray(data?.watchlist) ? data.watchlist : [])
+        .filter((id) => typeof id === "string" && ids.has(id)))];
+      return { files, continueWatching, watchlist };
     },
 
     /** WebShareMovieInfo for one movie, or null when the host has none (or doesn't serve the route yet). */
@@ -155,6 +185,16 @@ export function createWebBridge({ fetch: fetchImpl } = {}) {
       if (typeof movieId !== "string" || !MOVIE_ID_RE.test(movieId)) throw new BridgeError("bad_movie_id");
       const info = await getJson(`/api/movie/${movieId}`);
       return info && typeof info === "object" && !Array.isArray(info) ? info : null;
+    },
+
+    /** Adds or removes a Favorite on the host (synced to Railway like the desktop's heart). */
+    setFavorite(movieId, on) {
+      return toggle("/api/favorite", movieId, on);
+    },
+
+    /** Adds or removes a Watchlist entry on the host (synced to Railway like the desktop's Watchlist). */
+    setWatchlist(movieId, on) {
+      return toggle("/api/watchlist", movieId, on);
     },
   };
 

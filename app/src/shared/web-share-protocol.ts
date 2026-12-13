@@ -62,6 +62,8 @@ export interface WebShareSession {
   /** Present when paired; echo it in WEB_SHARE_CSRF_HEADER on POSTs. */
   csrfToken?: string;
   hostName: string;
+  /** Guest sessions can browse and play but not change Favorites or the Watchlist. */
+  guest?: boolean;
 }
 
 export interface PairRequest {
@@ -103,6 +105,8 @@ export interface WebShareMovie {
   cast?: string[];
   rating?: number;
   favorite?: boolean;
+  /** On the owner's Watchlist (synced through Lumex's Railway state). */
+  inWatchlist?: boolean;
   addedAt?: string;
 }
 
@@ -153,6 +157,14 @@ export interface WebShareMovieInfo {
 export interface WebShareLibrary {
   movies: WebShareMovie[];
   continueWatching: string[]; // movie ids
+  /** Shared movies on the Watchlist, in Watchlist order (movie ids). */
+  watchlist?: string[];
+}
+
+/** POST /api/favorite and /api/watchlist body. Guests may not change the owner's lists. */
+export interface WebShareListToggle {
+  movieId: string;
+  on: boolean;
 }
 
 export interface WebShareScreen {

@@ -19,7 +19,7 @@ if (existsSync(srcWebShare)) {
   mkdirSync(distWebShare, { recursive: true });
   cpSync(srcWebShare, distWebShare, { recursive: true });
 
-  // App-style library page (app.html) reuses the desktop stylesheet, home shelves and icons.
+  // The home page (app.html) loads its modules and stylesheet from /assets/app-ui/ and the app icon.
   const webShareAppUi = path.join(srcWebShare, "app-ui");
   if (existsSync(webShareAppUi)) {
     const destAppUi = path.join(distWebShare, "assets", "app-ui");
@@ -27,12 +27,7 @@ if (existsSync(srcWebShare)) {
     cpSync(webShareAppUi, destAppUi, { recursive: true });
   }
   const destWebRenderer = path.join(distWebShare, "assets", "renderer");
-  const destFormatLogos = path.join(destWebRenderer, "format-logos");
-  mkdirSync(destFormatLogos, { recursive: true });
-  cpSync(path.join(srcRenderer, "styles.css"), path.join(destWebRenderer, "styles.css"));
-  cpSync(path.join(srcRenderer, "home-shelves.js"), path.join(destWebRenderer, "home-shelves.js"));
-  cpSync(path.join(srcRenderer, "format-logos", "hdr.svg"), path.join(destFormatLogos, "hdr.svg"));
-  cpSync(path.join(srcRenderer, "format-logos", "dolby-vision.png"), path.join(destFormatLogos, "dolby-vision.png"));
+  mkdirSync(destWebRenderer, { recursive: true });
   cpSync(path.resolve(appRoot, "build", "icons", "icon.png"), path.join(destWebRenderer, "icon.png"));
 }
 
