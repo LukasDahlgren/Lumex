@@ -20,13 +20,31 @@ function findRclone() {
 }
 
 function loadIsolatedModule(filePath, mocks) {
-  const mod = new Module(filePath, module);
-  mod.filename = filePath;
-  mod.paths = Module._nodeModulePaths(path.dirname(filePath));
-  mod.require = (req) =>
-    req in mocks ? mocks[req] : Module.prototype.require.call(mod, req);
-  mod._compile(fs.readFileSync(filePath, "utf8"), filePath);
-  return mod.exports;
+  const baseDir = path.dirname(filePath);
+  const subDir = path.join(baseDir, path.basename(filePath, path.extname(filePath))) + path.sep;
+  const loaded = new Map();
+  const loadOne = (targetPath) => {
+    if (loaded.has(targetPath)) return loaded.get(targetPath);
+    const mod = new Module(targetPath, module);
+    mod.filename = targetPath;
+    mod.paths = Module._nodeModulePaths(path.dirname(targetPath));
+    loaded.set(targetPath, mod.exports);
+    mod.require = (req) => {
+      if (req in mocks) return mocks[req];
+      if (req.startsWith(".")) {
+        const resolved = path.resolve(path.dirname(targetPath), req);
+        const relFromBase = "./" + path.relative(baseDir, resolved).replace(/\\/g, "/");
+        if (relFromBase in mocks) return mocks[relFromBase];
+        const jsFile = resolved.endsWith(".js") ? resolved : `${resolved}.js`;
+        if (jsFile.startsWith(subDir) && fs.existsSync(jsFile)) return loadOne(jsFile);
+      }
+      return Module.prototype.require.call(mod, req);
+    };
+    mod._compile(fs.readFileSync(targetPath, "utf8"), targetPath);
+    loaded.set(targetPath, mod.exports);
+    return mod.exports;
+  };
+  return loadOne(filePath);
 }
 
 test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcStats authenticated)", { timeout: 20_000 }, async (t) => {

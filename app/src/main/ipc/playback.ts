@@ -1,0 +1,372 @@
+import * as fs from "fs";
+import type { BrowserWindow } from "electron";
+import type { PlaybackAction, PlayMovieOptions, PlayResponse, StreamEnsureResponse } from "../../shared/types";
+import { getProgress } from "../cloud-sync";
+import { getResolvedBins } from "../config";
+import { traceDrivePlayConfirmed } from "../drive-request-trace";
+import { getDriveThroughputEstimate } from "../drive-throughput";
+import { movieHdr, prepareHdrPlayback } from "../hdr";
+import { showHdrPrompt } from "../hdr-prompt";
+import { prewarmMacHdr } from "../mac-hdr";
+import {
+  buildLibraryFilePayload,
+  getPlaybackAudioLanguage,
+  resolveDisplay,
+  scheduleLocalProbe,
+  scheduleProbe,
+} from "../media";
+import { assertMediaSource, assertVideoFilename } from "../media-safety";
+import {
+  cancelAllSpeculativePrefetches,
+  cancelSpeculativeMoviePrefetch,
+  noteMoviePlayed,
+  requestMoviePrefetch,
+  scheduleContinueWatchingPrefetch,
+} from "../playback-prefetch";
+import { markPlaybackRequested, tracePlayback } from "../playback-trace";
+import {
+  controlPlayback,
+  discardPrestartedPlayer,
+  getActivePlayback,
+  launchPlayer,
+  prestartWindowsPlayer,
+  setHighQualityVideo,
+} from "../player";
+import {
+  allowPlaybackPrefetch,
+  createPlayerStreams,
+  ensureStreamServer,
+  isStreamServerRunning,
+} from "../rclone";
+import { getResumePoint, getResumeStart } from "../resume-position";
+import { findSidecarSubtitles } from "../sidecar-subtitles";
+import { getLibrarySnapshot, getLocalLibraryEntry, upsertLocalLibraryItem } from "../store";
+import { readHighQualityVideo } from "../video-picture";
+import { prewarmWindowsHdr } from "../windows-hdr";
+import { usesWindowsPlayerSandbox } from "../windows-player";
+import { errorMessage, playerBin, sanitizeRelPath, type IpcContext } from "./shared";
+
+/** Asks whether to resume a started movie. `resumeDirectly` skips the prompt (Continue Watching). */
+export async function choosePlaybackStart(
+  window: BrowserWindow | null,
+  relPath: string,
+  title: string,
+  resumeDirectly = false,
+): Promise<number | null> {
+  const progress = getProgress(relPath);
+  const point = getResumePoint(progress);
+  if (!point) return 0;
+  const resume = getResumeStart(progress);
+  if (resumeDirectly) return resume;
+  // Show where the viewer stopped, matching the library's "Resume" label; playback
+  // itself starts a few seconds earlier.
+  const seconds = Math.floor(point);
+  const timestamp = `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  const choice = await showHdrPrompt(window, {
+    type: "info", title: "Resume movie", message: "Continue watching?",
+    detail: `${title}\nResume from ${timestamp}, or start from the beginning.`,
+    format: "CONTINUE WATCHING", buttons: ["Resume", "Start from beginning", "Cancel"], defaultId: 0, cancelId: 2,
+  });
+  return choice === 0 ? resume : choice === 1 ? 0 : null;
+}
+
+export function registerPlaybackIpcHandlers(ctx: IpcContext): void {
+  const { handleTrusted, getMainWindow } = ctx;
+
+  handleTrusted("lumex:getActivePlayback", () => getActivePlayback());
+  handleTrusted("lumex:controlPlayback", (_event, id: string, action: PlaybackAction, positionSec?: number) =>
+    controlPlayback(id, action, positionSec),
+  );
+
+  const playMovie = async (_event: Electron.IpcMainInvokeEvent, relPath: string, resumeDirectly = false): Promise<PlayResponse> => {
+    const started = performance.now();
+    let pendingStreams: ReturnType<typeof createPlayerStreams> | undefined;
+    let lastStage = started;
+    const timing = (stage: string) => {
+      const now = performance.now();
+      tracePlayback(`${stage}: ${Math.round(now - lastStage)}ms (${Math.round(now - started)}ms since Play)`);
+      lastStage = now;
+    };
+    try {
+      const cleanPath = sanitizeRelPath(relPath);
+      if (!cleanPath) {
+        return { ok: false, error: "Invalid path" };
+      }
+
+      if (!playerBin()) {
+        return { ok: false, error: "Lumex plays movies on Windows and macOS only." };
+      }
+      const bins = getResolvedBins();
+
+      const localEntry = getLocalLibraryEntry(cleanPath);
+      if (localEntry) {
+        let st: fs.Stats | null = null;
+        try {
+          st = fs.statSync(localEntry.localPath);
+        } catch {
+          st = null;
+        }
+        if (!st || !st.isFile()) {
+          return {
+            ok: false,
+            error: `Local file not found on disk: ${localEntry.localPath}`,
+            missing: true,
+            path: cleanPath,
+          };
+        }
+
+        const refreshed = upsertLocalLibraryItem(localEntry.localPath);
+        const current = refreshed ? refreshed.item : localEntry;
+
+        const { file } = buildLibraryFilePayload(
+          {
+            Path: current.path,
+            Name: current.name,
+            Size: current.size,
+            ModTime: current.modTime,
+            MimeType: current.mimeType,
+          },
+          {
+            source: "local",
+            localPath: current.localPath,
+            missingOnDisk: false,
+          },
+        );
+
+        await assertMediaSource(current.localPath, current.name);
+        timing("local file check");
+        const { title, year } = resolveDisplay(cleanPath, file.name);
+        const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly);
+        if (start === null) return { ok: false, cancelled: true };
+        const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow(), "hdr-capable");
+        timing("HDR preparation (including any user prompt)");
+        if (!ready) return { ok: false, cancelled: true };
+        cancelAllSpeculativePrefetches?.(true);
+        _event.sender.send("lumex:playback-opening", cleanPath);
+        const audioLanguage = await getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
+        const launched = await launchPlayer(current.localPath, cleanPath, title, undefined, start, audioLanguage);
+        timing("player launch");
+        if (!launched.ok) {
+          return { ok: false, error: launched.error || "Failed to launch media player" };
+        }
+
+        let probing = false;
+        if (file.isVideo && file.meta === null && bins.ffprobe) {
+          scheduleLocalProbe(file.cacheKey, current.localPath);
+          file.probing = true;
+          probing = true;
+        }
+
+        return {
+          ok: true,
+          file,
+          probing,
+        };
+      }
+
+      // Trust the library snapshot; stream errors handle missing remote files.
+      const libraryFiles = getLibrarySnapshot().files;
+      const updatedItem = libraryFiles.find((item) => item.Path === cleanPath);
+      if (!updatedItem) return { ok: false, error: "Movie not found in library", path: cleanPath };
+      timing("cached library lookup");
+
+      const { file } = buildLibraryFilePayload(updatedItem);
+      const { title, year } = resolveDisplay(cleanPath, file.name);
+      // Start the local stream server and begin prefetching startup bytes into RAM while any resume
+      // or HDR prompt runs. No movie URL is registered or given to a player until playback is confirmed.
+      void ensureStreamServer("", 60);
+      const predictedStart = getResumeStart(getProgress(cleanPath));
+      requestMoviePrefetch?.(cleanPath, "play", predictedStart);
+      const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly);
+      if (start === null) return { ok: false, cancelled: true };
+      if (start !== predictedStart) requestMoviePrefetch?.(cleanPath, "play", start);
+      const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), "hdr-capable");
+      timing("HDR preparation (including any user prompt)");
+      if (!ready) return { ok: false, cancelled: true };
+
+      const confirmedAt = performance.now();
+      tracePlayback("final playback confirmation accepted");
+      traceDrivePlayConfirmed();
+      cancelAllSpeculativePrefetches?.();
+      _event.sender.send("lumex:playback-opening", cleanPath);
+      const audioLanguage = getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
+      const serve = await ensureStreamServer("", 60);
+      timing("stream server preparation");
+      if (!serve.ok) {
+        return {
+          ok: false,
+          error: serve.error || "Failed to start local stream server",
+        };
+      }
+
+      const streams = createPlayerStreams();
+      pendingStreams = streams;
+      const url = streams.register(cleanPath, "movie");
+      if (!url) return { ok: false, error: "Could not register the movie stream" };
+      allowPlaybackPrefetch(cleanPath);
+      let sourceCheck: Promise<void> | undefined;
+      if (usesWindowsPlayerSandbox()) {
+        // The Windows media broker checks the header on the first bytes mpv reads, before mpv
+        // receives any of them, which saves a separate cloud round trip.
+        assertVideoFilename(updatedItem.Name);
+      } else {
+        // The check fills the proxy's head cache. The player starts meanwhile and gets the URL once it passes.
+        sourceCheck = assertMediaSource(url, updatedItem.Name);
+        sourceCheck.catch(() => {});
+      }
+      // Sidecar subtitles come from the last library scan, so Play makes no extra cloud listing.
+      const subtitles = findSidecarSubtitles(cleanPath, libraryFiles).flatMap((sub) => {
+        const subUrl = streams.register(sub.relPath, "subtitle");
+        return subUrl ? [{ url: subUrl, name: sub.name, title: sub.title, ...(sub.lang ? { lang: sub.lang } : {}) }] : [];
+      });
+      if (subtitles.length) tracePlayback(`sidecar subtitles: ${subtitles.length}`);
+      const launched = await launchPlayer(url, cleanPath, title, undefined, start, await audioLanguage, subtitles, sourceCheck, streams.release);
+      if (launched.ok) pendingStreams = undefined; // The player now owns this movie and its sidecars.
+      timing("player launch");
+      tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);
+      if (!launched.ok) {
+        return {
+          ok: false,
+          error: launched.error || "Failed to launch media player",
+        };
+      }
+
+      noteMoviePlayed?.(cleanPath);
+      let probing = false;
+      if (file.isVideo && file.meta === null && bins.ffprobe) {
+        scheduleProbe(file.cacheKey, cleanPath);
+        file.probing = true;
+        probing = true;
+      }
+
+      return {
+        ok: true,
+        streamBase: serve.streamBase,
+        file,
+        probing,
+      };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    } finally {
+      pendingStreams?.release();
+    }
+  };
+
+  handleTrusted("lumex:playMovie", async (event, relPath: string, opts?: PlayMovieOptions): Promise<PlayResponse> => {
+    markPlaybackRequested();
+    tracePlayback("Play requested");
+    // On Windows, start a hidden player now so its start-up overlaps the prompts and stream preparation.
+    prestartWindowsPlayer();
+    const result = await playMovie(event, relPath, opts?.resume === true);
+    if (!result.ok) {
+      discardPrestartedPlayer();
+      cancelAllSpeculativePrefetches?.(true);
+      scheduleContinueWatchingPrefetch?.();
+    }
+    return result;
+  });
+
+  // Starts rclone and, as soon as the playback proxy has its port, the macOS player helper, when a Drive
+  // play looks likely, so Play does not wait about a second for it. No movie is registered or read;
+  // the idle watchdog stops the server again if nothing plays.
+  handleTrusted("lumex:prewarmStream", async (): Promise<void> => {
+    if (isStreamServerRunning()) return;
+    tracePlayback("stream server prewarm requested");
+    await ensureStreamServer("", 60);
+  });
+
+  // Proactively fetches a Drive movie's header, Cues, bounded start/resume window, and sidecars into
+  // RAM (and warms the Windows HDR display check if the movie is HDR) ahead of a likely Play click.
+  handleTrusted("lumex:prefetchMovie", async (_event, relPath: string, reason?: "page" | "hover"): Promise<void> => {
+    const cleanPath = sanitizeRelPath(relPath);
+    if (!cleanPath || getLocalLibraryEntry(cleanPath)) return;
+    const item = getLibrarySnapshot().files.find((entry) => entry.Path === cleanPath);
+    if (!item) return;
+    const priority = reason === "page" ? "page" : "hover";
+    requestMoviePrefetch?.(cleanPath, priority);
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      const { file } = buildLibraryFilePayload(item);
+      if (movieHdr?.(item.Name, file.meta)) {
+        prewarmWindowsHdr?.(win.getNativeWindowHandle());
+        prewarmMacHdr?.(win);
+      }
+    }
+  });
+
+  handleTrusted("lumex:cancelMoviePrefetch", async (_event, relPath?: string): Promise<void> => {
+    if (relPath === undefined || relPath === null) {
+      cancelSpeculativeMoviePrefetch?.();
+      return;
+    }
+    const cleanPath = sanitizeRelPath(relPath);
+    if (!cleanPath) return;
+    cancelSpeculativeMoviePrefetch?.(cleanPath);
+  });
+
+  // Passive single-stream Drive speed from recent prefetch fills; null until one has been measured.
+  handleTrusted("lumex:getDriveThroughput", async () => getDriveThroughputEstimate());
+
+  handleTrusted("lumex:prefetchContinueWatching", async (): Promise<void> => {
+    scheduleContinueWatchingPrefetch?.();
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      const files = getLibrarySnapshot().files;
+      const hasContinueHdr = files.some((item) => {
+        if (getLocalLibraryEntry(item.Path) || getResumeStart(getProgress(item.Path)) <= 0) return false;
+        const { file } = buildLibraryFilePayload(item);
+        return Boolean(movieHdr?.(item.Name, file.meta));
+      });
+      if (hasContinueHdr) {
+        prewarmWindowsHdr?.(win.getNativeWindowHandle());
+        prewarmMacHdr?.(win);
+      }
+    }
+  });
+
+  handleTrusted(
+    "lumex:ensureStream",
+    async (_event, relPath?: string): Promise<StreamEnsureResponse> => {
+      try {
+        let cleanPath: string | undefined;
+        if (relPath !== undefined && relPath !== null) {
+          if (typeof relPath !== "string") {
+            return { ok: false, error: "Invalid path" };
+          }
+          if (relPath.trim() !== "") {
+            const validated = sanitizeRelPath(relPath);
+            if (!validated) {
+              return { ok: false, error: "Invalid path" };
+            }
+            cleanPath = validated;
+          }
+        }
+        if (cleanPath && getLocalLibraryEntry(cleanPath)) {
+          return { ok: false, error: "Local movies play directly from disk. Use the local file path instead of a Drive stream URL." };
+        }
+        const serve = await ensureStreamServer(cleanPath, 300);
+        if (!serve.ok) {
+          return {
+            ok: false,
+            error: serve.error || "Failed to start local stream server",
+          };
+        }
+        if (cleanPath && serve.url) await assertMediaSource(serve.url, cleanPath);
+        return {
+          ok: true,
+          streamBase: serve.streamBase,
+          ...(serve.url ? { url: serve.url } : {}),
+        };
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) };
+      }
+    },
+  );
+
+  handleTrusted("lumex:getVideoQuality", () => ({ high: readHighQualityVideo() }));
+  handleTrusted("lumex:setVideoQuality", (_event, high: unknown) => {
+    if (typeof high !== "boolean") return { ok: false, error: "Invalid setting" };
+    setHighQualityVideo(high);
+    return { ok: true };
+  });
+}

@@ -67,10 +67,18 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
     "./windows-player": { nativeWindowsPlayer: () => ({ executable: "test-player", library: "test-library" }), usesWindowsPlayerSandbox: () => false },
     "./hdr": { prepareHdrPlayback: (name, meta) => { hdrChecks.push({ name, meta }); return allowPlayback; } },
   };
+  const mainDir = path.join(distRoot, "main");
   const originalLoad = Module._load;
   Module._load = function (request, parent, isMain) {
     if (request === "electron") return electron;
-    if (parent?.filename.startsWith(path.join(distRoot, "main")) && request in mocks) return mocks[request];
+    if (parent?.filename.startsWith(mainDir)) {
+      if (request in mocks) return mocks[request];
+      if (request.startsWith(".")) {
+        const resolved = path.resolve(path.dirname(parent.filename), request);
+        const relFromMain = "./" + path.relative(mainDir, resolved).replace(/\\/g, "/");
+        if (relFromMain in mocks) return mocks[relFromMain];
+      }
+    }
     return originalLoad.call(this, request, parent, isMain);
   };
 
@@ -239,8 +247,10 @@ test("renderer routes local actions separately from cloud uploads", async () => 
   });
   const source = fs.readFileSync(path.join(__dirname, "../src/renderer/app.js"), "utf8");
   // Evaluate actual event wiring, replacing only the automatic startup calls.
-  // shows.js loads before app.js in index.html and defines window.createLumexShows.
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/renderer/shows.js"), "utf8"), context);
+  // shows.js, cloud-import.js, and tv-settings.js load before app.js in index.html.
+  for (const script of ["shows.js", "cloud-import.js", "tv-settings.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/renderer", script), "utf8"), context);
+  }
   vm.runInContext(source.slice(0, source.indexOf("/* Boot */")) + `
     window.testApi = { loadLibrary, copyUrl, setAddMode, setAddMovieDialog, openDeleteModal };
   })();`, context);

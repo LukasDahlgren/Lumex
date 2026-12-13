@@ -274,7 +274,7 @@ function updateTimelineUi(overrideSec = null) {
     setRangeFill(seekRange);
   }
   $("elapsedLabel").textContent = formatClock(current, forceHours);
-  $("durationLabel").textContent = formatClock(duration, forceHours);
+  $("durationLabel").textContent = duration > 0 ? `-${formatClock(Math.max(0, duration - current), forceHours)}` : "--:--";
   seekRange.setAttribute("aria-valuetext", formatClock(current, forceHours));
 }
 

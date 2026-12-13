@@ -19,6 +19,8 @@
   <script src="./up-next.js" defer></script>
   <script src="./skip-markers-ui.js" defer></script>
   <script src="./setup-wizard.js" defer></script>
+  <script src="./cloud-import.js" defer></script>
+  <script src="./tv-settings.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body class="library-home">
@@ -330,18 +332,6 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
             <span>TV (DLNA)</span>
           </button>
-          <button class="settings-nav-item" id="settingsTabTvLibrary" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTvLibrary" data-settings-tab="tv-library" tabindex="-1">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/></svg>
-            <span>Shared movies</span>
-          </button>
-          <button class="settings-nav-item" id="settingsTabTvQuality" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTvQuality" data-settings-tab="tv-quality" tabindex="-1">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
-            <span>Stream quality</span>
-          </button>
-          <button class="settings-nav-item" id="settingsTabTvDevices" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTvDevices" data-settings-tab="tv-devices" tabindex="-1">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M12 20h.01"/></svg>
-            <span>Allowed TVs</span>
-          </button>
         </div>
       </nav>
 
@@ -438,10 +428,128 @@
           </div>
         </section>
 
+        <section class="settings-pane" id="settingsPaneWebShare" role="tabpanel" aria-labelledby="settingsTabWebShare" data-settings-pane="web-share" hidden>
+          <div class="settings-pane-head">
+            <h4>Web &amp; pairing</h4>
+            <p>Stream your library to a browser, phone, or TV app on your home network.</p>
+          </div>
+
+          <div class="settings-card web-share-card" id="webShareCard">
+            <div class="settings-card-row web-share-status-row">
+              <div class="web-share-status-main">
+                <span class="web-share-dot" id="webShareDot" aria-hidden="true"></span>
+                <div class="web-share-status-text">
+                  <strong id="webShareStatus">Off</strong>
+                  <span id="webShareStatusSub">Not sharing</span>
+                </div>
+              </div>
+              <button class="btn btn-primary" id="webShareToggleBtn" type="button">Turn on</button>
+            </div>
+            <p class="folder-error web-share-error" id="webShareError" role="alert"></p>
+
+            <div class="web-share-details" id="webShareDetails" hidden>
+              <div class="settings-card-row web-share-code-row">
+                <div class="web-share-code-block">
+                  <span class="web-share-label">Pairing code</span>
+                  <div class="web-share-code-line">
+                    <strong id="webShareCode" class="web-share-code" aria-live="polite">------</strong>
+                    <span id="webShareCodeExpiry" class="web-share-expiry"></span>
+                  </div>
+                </div>
+                <button class="btn" id="webShareNewCodeBtn" type="button">New code</button>
+              </div>
+              <div class="settings-card-row web-share-urls-row">
+                <span class="web-share-label">Open on your device</span>
+                <div class="web-share-url-list" id="webShareUrls"></div>
+              </div>
+            </div>
+
+            <div class="settings-card-row web-share-foot-row">
+              <p class="folder-hint">Start Sharing in the sidebar turns on Web Sharing and TV (DLNA) together.</p>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <h5 class="settings-card-title">Trusted devices</h5>
+            <div class="settings-card web-share-devices-card" id="webShareDevices"></div>
+          </div>
+
+          <div class="settings-group">
+            <h5 class="settings-card-title">Stream quality</h5>
+            <div class="settings-card">
+              <div class="settings-card-row">
+                <div class="field settings-range-field">
+                  <div class="settings-range-head">
+                    <label for="dlnaMaxBitrateSlider">Max stream bitrate (transcode above limit)</label>
+                    <span id="dlnaMaxBitrateValue" class="settings-range-value">50 Mbps</span>
+                  </div>
+                  <input id="dlnaMaxBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="50" aria-describedby="dlnaMaxBitrateHint" />
+                  <div class="settings-range-scale" aria-hidden="true">
+                    <span>8 Mbps</span>
+                    <span>50 Mbps</span>
+                    <span>100 Mbps</span>
+                    <span>Original</span>
+                  </div>
+                </div>
+                <p class="folder-hint" id="dlnaMaxBitrateHint">Transcodes videos above 50 Mbps to fit streaming bandwidth. Applies to Web Sharing and TV (DLNA).</p>
+              </div>
+              <div class="settings-card-row">
+                <label class="field settings-select-field">
+                  <span>Max stream resolution</span>
+                  <select id="dlnaMaxResolutionSelect" class="settings-select" aria-describedby="dlnaMaxResolutionHint">
+                    <option value="0">Original</option>
+                    <option value="1080">1080p</option>
+                    <option value="720">720p</option>
+                  </select>
+                </label>
+                <p class="folder-hint" id="dlnaMaxResolutionHint">Scales video to fit the selected resolution. When Dolby Vision or HDR10+ is detected, both limits are bypassed to preserve the original HDR.</p>
+              </div>
+            </div>
+          </div>
+
+          <details class="settings-advanced" id="sharingAdvancedDetails">
+            <summary class="settings-advanced-summary">
+              <svg class="settings-advanced-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+              <span class="settings-advanced-title">Advanced</span>
+              <span class="settings-advanced-meta" id="sharingFiltersSummary">Shared library filters</span>
+            </summary>
+            <div class="settings-card">
+              <label class="settings-check-row settings-card-row">
+                <input id="dlnaCleanedOnlyCheck" type="checkbox" />
+                <span class="settings-check-text">
+                  <strong>Only share cleaned movies</strong>
+                  <span class="folder-hint">Restricts Web Sharing and TV (DLNA) to movies marked as cleaned.</span>
+                </span>
+              </label>
+              <label class="settings-check-row settings-card-row">
+                <input id="dlnaDeepCleanedOnlyCheck" type="checkbox" />
+                <span class="settings-check-text">
+                  <strong>Deep Cleaned only</strong>
+                  <span class="folder-hint">Only share re-encoded movies, including picked and single movies. Excludes remuxed movies and overrides the cleaned-only filter.</span>
+                </span>
+              </label>
+              <label class="settings-check-row settings-card-row">
+                <input id="dlnaSelectedOnlyCheck" type="checkbox" />
+                <span class="settings-check-text">
+                  <strong>Only share picked movies</strong>
+                  <span class="folder-hint">Restricts sharing to movies you pick below or via right-click.</span>
+                </span>
+              </label>
+              <div class="dlna-picked-section" id="dlnaSelectedSection" hidden>
+                <div class="dlna-picked-head">
+                  <span id="dlnaPickedCount">0 picked</span>
+                  <button class="btn" id="dlnaClearPickedBtn" type="button">Clear</button>
+                </div>
+                <div class="dlna-picked-list" id="dlnaSelectedMoviesList"></div>
+              </div>
+            </div>
+          </details>
+        </section>
+
         <section class="settings-pane" id="settingsPaneTv" role="tabpanel" aria-labelledby="settingsTabTv" data-settings-pane="tv" hidden>
           <div class="settings-pane-head">
-            <h4>TV Sharing</h4>
-            <p>How Lumex appears and behaves on TVs on your network.</p>
+            <h4>TV (DLNA)</h4>
+            <p>DLNA server for smart TVs on your network. Stream quality and library filters live under Web &amp; pairing.</p>
           </div>
           <div class="settings-card">
             <div class="settings-card-row">
@@ -449,13 +557,13 @@
                 <span>Name shown on your TV</span>
                 <input id="dlnaNameInput" maxlength="64" required autocomplete="off" aria-describedby="dlnaNameHint" />
               </label>
-              <p class="folder-hint" id="dlnaNameHint">Changes apply the next time you start TV Sharing.</p>
+              <p class="folder-hint" id="dlnaNameHint">Changes apply the next time you start sharing.</p>
             </div>
             <label class="settings-check-row settings-card-row">
               <input id="dlnaRequireApprovalCheck" type="checkbox" checked />
               <span class="settings-check-text">
                 <strong>Require device approval</strong>
-                <span class="folder-hint">New devices on your Wi-Fi must be approved before browsing.</span>
+                <span class="folder-hint">New TVs on your Wi-Fi must be approved before browsing.</span>
               </span>
             </label>
             <div class="settings-card-row">
@@ -472,105 +580,8 @@
             </div>
           </div>
 
-          <h5 class="settings-card-title">Starting point</h5>
-          <div class="settings-card">
-            <div class="settings-card-row">
-              <label class="field">
-                <span>Start stream at timepoint (optional)</span>
-                <input id="dlnaStartTimeInput" type="text" placeholder="00:00:00 (e.g. 01:23:45 or 90)" autocomplete="off" aria-describedby="dlnaStartTimeHint" />
-              </label>
-              <p class="folder-hint" id="dlnaStartTimeHint">Starts the next TV stream from this timestamp (remuxes or transcodes via ffmpeg). Leave blank for the beginning.</p>
-            </div>
-            <label class="settings-check-row settings-card-row">
-              <input id="dlnaResumeProgressCheck" type="checkbox" />
-              <span class="settings-check-text">
-                <strong>Resume movies from saved progress</strong>
-                <span class="folder-hint">When no manual timepoint is set, movies picked on the TV start from their saved resume position.</span>
-              </span>
-            </label>
-          </div>
-        </section>
-
-        <section class="settings-pane" id="settingsPaneTvLibrary" role="tabpanel" aria-labelledby="settingsTabTvLibrary" data-settings-pane="tv-library" hidden>
-          <div class="settings-pane-head">
-            <h4>Shared movies</h4>
-            <p>Choose which movies your TVs can browse.</p>
-          </div>
-          <div class="settings-card">
-            <label class="settings-check-row settings-card-row">
-              <input id="dlnaCleanedOnlyCheck" type="checkbox" />
-              <span class="settings-check-text">
-                <strong>Only share cleaned movies</strong>
-                <span class="folder-hint">Restricts TV Sharing to movies marked as cleaned.</span>
-              </span>
-            </label>
-            <label class="settings-check-row settings-card-row">
-              <input id="dlnaDeepCleanedOnlyCheck" type="checkbox" />
-              <span class="settings-check-text">
-                <strong>Deep Cleaned only</strong>
-                <span class="folder-hint">Only share re-encoded movies, including picked and single movies. Excludes remuxed movies and overrides the cleaned-only filter.</span>
-              </span>
-            </label>
-            <label class="settings-check-row settings-card-row">
-              <input id="dlnaSelectedOnlyCheck" type="checkbox" />
-              <span class="settings-check-text">
-                <strong>Only share picked movies</strong>
-                <span class="folder-hint">Restricts TV Sharing to movies you pick below or via right-click.</span>
-              </span>
-            </label>
-            <div class="dlna-picked-section" id="dlnaSelectedSection" hidden>
-              <div class="dlna-picked-head">
-                <span id="dlnaPickedCount">0 picked</span>
-                <button class="btn" id="dlnaClearPickedBtn" type="button">Clear</button>
-              </div>
-              <div class="dlna-picked-list" id="dlnaSelectedMoviesList"></div>
-            </div>
-          </div>
-        </section>
-
-        <section class="settings-pane" id="settingsPaneTvQuality" role="tabpanel" aria-labelledby="settingsTabTvQuality" data-settings-pane="tv-quality" hidden>
-          <div class="settings-pane-head">
-            <h4>Stream quality</h4>
-            <p>Limits that keep playback smooth on slower TVs and networks.</p>
-          </div>
-          <div class="settings-card">
-            <div class="settings-card-row">
-              <div class="field settings-range-field">
-                <div class="settings-range-head">
-                  <label for="dlnaMaxBitrateSlider">Max TV bitrate (transcode above limit)</label>
-                  <span id="dlnaMaxBitrateValue" class="settings-range-value">50 Mbps</span>
-                </div>
-                <input id="dlnaMaxBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="50" aria-describedby="dlnaMaxBitrateHint" />
-                <div class="settings-range-scale" aria-hidden="true">
-                  <span>8 Mbps</span>
-                  <span>50 Mbps</span>
-                  <span>100 Mbps</span>
-                  <span>Original</span>
-                </div>
-              </div>
-              <p class="folder-hint" id="dlnaMaxBitrateHint">Transcodes videos above 50 Mbps to fit TV bandwidth.</p>
-            </div>
-            <div class="settings-card-row">
-              <label class="field settings-select-field">
-                <span>Max TV resolution</span>
-                <select id="dlnaMaxResolutionSelect" class="settings-select" aria-describedby="dlnaMaxResolutionHint">
-                  <option value="0">Original</option>
-                  <option value="1080">1080p</option>
-                  <option value="720">720p</option>
-                </select>
-              </label>
-              <p class="folder-hint" id="dlnaMaxResolutionHint">Scales video to fit the selected resolution. When Dolby Vision or HDR10+ is detected, both limits are bypassed to preserve the original HDR.</p>
-            </div>
-          </div>
-        </section>
-
-        <section class="settings-pane" id="settingsPaneTvDevices" role="tabpanel" aria-labelledby="settingsTabTvDevices" data-settings-pane="tv-devices" hidden>
-          <div class="settings-pane-head">
-            <h4>Devices</h4>
-            <p>TVs allowed to browse your library without asking.</p>
-          </div>
           <div class="settings-group" id="dlnaAllowedSection">
-            <h5 class="settings-card-title">Allowed devices</h5>
+            <h5 class="settings-card-title">Allowed TVs</h5>
             <div class="dlna-device-list" id="dlnaAllowedList"></div>
             <div class="dlna-add-device-row">
               <input id="dlnaAddIpInput" type="text" placeholder="TV IP (e.g. 192.168.1.50)" autocomplete="off" aria-label="TV IP address" />
@@ -580,43 +591,33 @@
             <p class="folder-error" id="dlnaDeviceError" role="alert"></p>
           </div>
           <div class="settings-group" id="dlnaBlockedSection" hidden>
-            <h5 class="settings-card-title">Blocked devices</h5>
+            <h5 class="settings-card-title">Blocked TVs</h5>
             <div class="dlna-device-list" id="dlnaBlockedList"></div>
           </div>
-        </section>
 
-        <section class="settings-pane" id="settingsPaneWebShare" role="tabpanel" aria-labelledby="settingsTabWebShare" data-settings-pane="web-share" hidden>
-          <div class="settings-pane-head">
-            <h4>Web Sharing</h4>
-            <p>Let a browser or phone on your home network play and control your library.</p>
-          </div>
-          <div class="settings-card">
-            <div class="settings-card-row dlna-device-row">
-              <div class="dlna-device-info">
-                <strong id="webShareStatus">Off</strong>
-                <span id="webShareStatusSub">Not sharing</span>
+          <details class="settings-advanced" id="dlnaStartingPointDetails">
+            <summary class="settings-advanced-summary">
+              <svg class="settings-advanced-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+              <span class="settings-advanced-title">Starting point</span>
+              <span class="settings-advanced-meta">Resume &amp; manual timestamp</span>
+            </summary>
+            <div class="settings-card">
+              <div class="settings-card-row">
+                <label class="field">
+                  <span>Start stream at timepoint (optional)</span>
+                  <input id="dlnaStartTimeInput" type="text" placeholder="00:00:00 (e.g. 01:23:45 or 90)" autocomplete="off" aria-describedby="dlnaStartTimeHint" />
+                </label>
+                <p class="folder-hint" id="dlnaStartTimeHint">Starts the next TV stream from this timestamp (remuxes or transcodes via ffmpeg). Leave blank for the beginning.</p>
               </div>
-              <button class="btn" id="webShareToggleBtn" type="button">Turn on</button>
+              <label class="settings-check-row settings-card-row">
+                <input id="dlnaResumeProgressCheck" type="checkbox" />
+                <span class="settings-check-text">
+                  <strong>Resume movies from saved progress</strong>
+                  <span class="folder-hint">When no manual timepoint is set, movies picked on the TV start from their saved resume position.</span>
+                </span>
+              </label>
             </div>
-            <p class="folder-error" id="webShareError" role="alert"></p>
-            <p class="folder-hint">Start Sharing in the sidebar turns on both Web Sharing and TV (DLNA) together.</p>
-          </div>
-          <div class="settings-group" id="webShareDetails" hidden>
-            <h5 class="settings-card-title">Open on your device</h5>
-            <div class="dlna-device-list" id="webShareUrls"></div>
-            <h5 class="settings-card-title">Pairing code</h5>
-            <div class="dlna-device-row">
-              <div class="dlna-device-info">
-                <strong id="webShareCode" class="web-share-code" aria-live="polite">------</strong>
-                <span id="webShareCodeExpiry"></span>
-              </div>
-              <button class="btn" id="webShareNewCodeBtn" type="button">New code</button>
-            </div>
-          </div>
-          <div class="settings-group">
-            <h5 class="settings-card-title">Trusted devices</h5>
-            <div class="dlna-device-list" id="webShareDevices"></div>
-          </div>
+          </details>
         </section>
       </div>
     </div>

@@ -16,4 +16,5 @@
 - [Windows and macOS verification](development/platform-verification.md)
 - [macOS playback startup work](development/macos-playback-startup.md)
 - [UI design guidelines](../design.md)
+- [Large-file refactoring backlog](development/large-file-refactoring.md)
 - [Security roadmap](development/security-roadmap.md)

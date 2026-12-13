@@ -11,13 +11,32 @@ const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const repo = path.resolve(__dirname, "../..");
 
 function loadModule(filename, mocks) {
-  const exports = {};
-  const requireFromModule = createRequire(filename);
-  vm.runInNewContext(fs.readFileSync(filename, "utf8"), {
-    exports, require: (name) => name in mocks ? mocks[name] : requireFromModule(name),
-    Buffer, setTimeout, clearTimeout, setInterval, clearInterval, process,
-  }, { filename });
-  return exports;
+  const baseDir = path.dirname(filename);
+  const subDir = path.join(baseDir, path.basename(filename, path.extname(filename))) + path.sep;
+  const loaded = new Map();
+  const loadOne = (targetFile) => {
+    if (loaded.has(targetFile)) return loaded.get(targetFile);
+    const exports = {};
+    loaded.set(targetFile, exports);
+    const requireFromModule = createRequire(targetFile);
+    vm.runInNewContext(fs.readFileSync(targetFile, "utf8"), {
+      exports,
+      require: (name) => {
+        if (name in mocks) return mocks[name];
+        if (name.startsWith(".")) {
+          const resolved = path.resolve(path.dirname(targetFile), name);
+          const relFromBase = "./" + path.relative(baseDir, resolved).replace(/\\/g, "/");
+          if (relFromBase in mocks) return mocks[relFromBase];
+          const jsFile = resolved.endsWith(".js") ? resolved : `${resolved}.js`;
+          if (jsFile.startsWith(subDir) && fs.existsSync(jsFile)) return loadOne(jsFile);
+        }
+        return requireFromModule(name);
+      },
+      Buffer, setTimeout, clearTimeout, setInterval, clearInterval, process,
+    }, { filename: targetFile });
+    return exports;
+  };
+  return loadOne(filename);
 }
 
 test("library reads cannot request a Drive scan through a legacy refresh flag", async () => {

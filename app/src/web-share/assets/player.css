@@ -103,28 +103,31 @@
   background: #000000;
 }
 
-/* Buffering overlay */
+/* Buffering overlay — clean centered spinner matching Windows player-hud.h */
 .stage-center-status {
   position: absolute;
   inset: 0;
+  z-index: 22;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 10px;
   pointer-events: none;
-  color: var(--text);
+  color: rgba(255, 255, 255, 0.88);
   font-size: 13px;
-  font-weight: 550;
-  background: rgba(0, 0, 0, 0.28);
+  font-weight: 500;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+  background: transparent;
 }
 
 .spinner {
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
-  border: 2.5px solid rgba(255, 255, 255, 0.22);
-  border-top-color: var(--accent);
+  border: 3px solid rgba(255, 255, 255, 0.18);
+  border-top-color: #ffffff;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.6));
   animation: spin 0.8s linear infinite;
 }
 
@@ -196,12 +199,11 @@
   margin-top: 6px;
 }
 
-/* ---------- HUD overlays ---------- */
+/* ---------- HUD overlays (1:1 Windows native player-hud.h layout) ---------- */
 .player-hud-top,
+.hud-center-transport,
 .player-hud-bottom {
   position: absolute;
-  left: 0;
-  right: 0;
   z-index: 20;
   opacity: 0;
   pointer-events: none;
@@ -209,6 +211,7 @@
 }
 
 .player-stage.hud-visible .player-hud-top,
+.player-stage.hud-visible .hud-center-transport,
 .player-stage.hud-visible .player-hud-bottom {
   opacity: 1;
   pointer-events: auto;
@@ -216,84 +219,166 @@
 
 .player-hud-top {
   top: 0;
+  left: 0;
+  right: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: calc(18px + env(safe-area-inset-top)) clamp(18px, 3vw, 32px) 44px;
-  background: linear-gradient(
-    180deg,
-    rgba(0, 0, 0, 0.72) 0%,
-    rgba(0, 0, 0, 0.44) 38%,
-    rgba(0, 0, 0, 0.16) 72%,
-    rgba(0, 0, 0, 0) 100%
-  );
+  padding: calc(18px + env(safe-area-inset-top)) clamp(18px, 3vw, 28px) 24px;
+  pointer-events: none;
+}
+
+.player-stage.hud-visible .player-hud-top .hud-top-left,
+.player-stage.hud-visible .player-hud-top .hud-top-right {
+  pointer-events: auto;
 }
 
 .hud-top-left {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-width: 0;
+  gap: 10px;
 }
 
-.hud-top-left > .hud-btn {
-  border-radius: 999px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.02) 100%),
-    rgba(28, 28, 30, 0.74);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 6px 18px rgba(0, 0, 0, 0.42);
+.hud-conn-pill {
+  opacity: 0.72;
 }
 
-.hud-top-left > .hud-btn:hover,
-body.keyboard-nav .hud-top-left > .hud-btn:focus-visible {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.10) 100%),
-    rgba(28, 28, 30, 0.78);
+/* Big centered transport icons on the picture (no plates, soft drop shadow — exact player-hud.h) */
+.hud-center-transport {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+}
+
+.hud-center-btn {
+  appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.88);
+  filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.65));
+  cursor: default;
+  transition: color 0.14s var(--sidebar-ease), transform 0.12s var(--sidebar-ease);
+}
+
+.hud-center-btn:hover,
+body.keyboard-nav .hud-center-btn:focus-visible {
+  outline: none;
+  color: #ffffff;
+}
+
+.hud-center-btn:active {
+  transform: scale(0.92);
+}
+
+.hud-play-btn {
+  width: 72px;
+  height: 72px;
+}
+
+.play-glyph {
+  width: 48px;
+  height: 48px;
+  fill: currentColor;
+  stroke: none;
+}
+
+.hud-skip-btn {
+  width: 56px;
+  height: 56px;
+}
+
+.hud-skip-btn .skip-icon {
+  width: 40px;
+  height: 40px;
+  stroke-width: 1.45;
+}
+
+.skip-num {
+  position: absolute;
+  top: 24px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+/* Deep ease-in bottom scrim (320px, peak 0.84) with no control bar plate — exact player-hud.h */
+.player-hud-bottom {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 120px clamp(18px, 3vw, 32px) calc(22px + env(safe-area-inset-bottom));
+  background: linear-gradient(
+    0deg,
+    rgba(0, 0, 0, 0.84) 0%,
+    rgba(0, 0, 0, 0.68) 28%,
+    rgba(0, 0, 0, 0.38) 58%,
+    rgba(0, 0, 0, 0.12) 82%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+
+.hud-bar {
+  width: min(1080px, 100%);
+  margin: 0 auto;
+  padding: 0 18px;
 }
 
 .hud-title-group {
-  min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  margin: 0 6px 10px;
 }
 
 .hud-movie-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.015em;
-  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.65);
+  color: #ffffff;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .hud-movie-meta {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.72);
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65);
+  font-size: 13px;
+  color: rgba(228, 228, 228, 0.78);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  white-space: nowrap;
 }
 
-.player-hud-bottom {
-  bottom: 0;
-  padding: 56px clamp(18px, 3vw, 32px) calc(20px + env(safe-area-inset-bottom));
-  background: linear-gradient(
-    0deg,
-    rgba(0, 0, 0, 0.82) 0%,
-    rgba(0, 0, 0, 0.56) 36%,
-    rgba(0, 0, 0, 0.22) 70%,
-    rgba(0, 0, 0, 0) 100%
-  );
-}
-
-/* Timeline */
+/* Row 1: elapsed · scrubber · remaining on one row (exact player-hud.h) */
 .timeline-wrap {
   position: relative;
-  margin-bottom: 12px;
+  display: grid;
+  grid-template-columns: 58px 1fr 58px;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
   font-variant-numeric: tabular-nums;
+}
+
+.timeline-time {
+  font-size: 12.5px;
+  color: rgba(228, 228, 228, 0.88);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  white-space: nowrap;
+}
+
+.timeline-remaining {
+  text-align: right;
 }
 
 .timeline-preview {
@@ -372,114 +457,97 @@ body.keyboard-nav .timeline-range:focus-visible {
   margin-top: -4px;
 }
 
-/* Control bar buttons — Windows painted Fluent pills (matches app/native/windows/player-glass.h) */
+/* Row 2: volume (left) · track tools & fullscreen (right), no pill plate — exact player-hud.h */
 .hud-controls-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-height: 44px;
 }
 
-.hud-group {
+.hud-right-controls {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 999px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.02) 100%),
-    rgba(28, 28, 30, 0.74);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 24px rgba(0, 0, 0, 0.45);
+  gap: 2px;
 }
 
 .hud-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 38px;
-  min-height: 38px;
-  border-radius: 999px;
-  color: var(--text);
-  transition: background 0.14s var(--sidebar-ease), transform 0.12s var(--sidebar-ease);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.9);
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.55));
+  transition: background 0.14s var(--sidebar-ease), color 0.14s var(--sidebar-ease), transform 0.12s var(--sidebar-ease);
 }
 
 .hud-btn:hover,
 body.keyboard-nav .hud-btn:focus-visible {
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.hud-btn:active {
-  transform: scale(0.95);
-}
-
-.hud-btn .icon {
-  width: 20px;
-  height: 20px;
-}
-
-.hud-play-btn {
-  min-width: 42px;
-  min-height: 42px;
-  border-radius: 50%;
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
 }
 
-.hud-play-btn:hover,
-body.keyboard-nav .hud-play-btn:focus-visible {
-  background: rgba(255, 255, 255, 0.24);
+.hud-btn:active {
+  transform: scale(0.93);
 }
 
-.play-glyph {
-  width: 21px;
-  height: 21px;
-  fill: currentColor;
-  stroke: none;
-}
-
-.hud-skip-btn {
-  position: relative;
-  min-width: 40px;
-  min-height: 40px;
-  border-radius: 50%;
-}
-
-.hud-skip-btn .skip-icon {
-  width: 28px;
-  height: 28px;
-  stroke-width: 1.5;
-}
-
-.skip-num {
+.hud-btn[aria-expanded="true"]::after,
+.hud-btn[aria-pressed="true"]::after {
+  content: "";
   position: absolute;
-  top: 17px;
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: -0.04em;
+  bottom: 2px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+.hud-btn .icon {
+  width: 19px;
+  height: 19px;
 }
 
 .hud-volume {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding-right: 10px;
-  margin-left: 2px;
-  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  gap: 4px;
 }
 
 .volume-range {
   width: 96px;
-  height: 30px;
+  height: 26px;
 }
 
 @media (max-width: 560px) {
+  .hud-bar {
+    padding: 0;
+  }
+
   .volume-range {
-    width: 68px;
+    width: 64px;
   }
 
   .hud-movie-title {
-    font-size: 14px;
+    font-size: 16px;
+  }
+
+  .hud-center-transport {
+    gap: 18px;
+  }
+
+  .hud-play-btn {
+    width: 58px;
+    height: 58px;
+  }
+
+  .play-glyph {
+    width: 38px;
+    height: 38px;
   }
 }
 

@@ -9,26 +9,44 @@ const ts = require("typescript");
 const appRoot = path.resolve(__dirname, "..");
 
 function loadIpcModule(mocks) {
-  const filename = path.join(appRoot, "src/main/ipc.ts");
-  const source = fs.readFileSync(filename, "utf8");
-  const transpiled = ts.transpileModule(source, {
-    fileName: filename,
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-      esModuleInterop: true,
-    },
-  }).outputText;
+  const mainDir = path.join(appRoot, "src/main");
+  const ipcSubdir = path.join(mainDir, "ipc") + path.sep;
+  const loaded = new Map();
 
-  const instance = new Module(filename, module);
-  instance.filename = filename;
-  instance.require = (request) => {
-    if (request in mocks) return mocks[request];
-    if (request.startsWith(".")) return {};
-    return require(request);
+  const loadTs = (filename) => {
+    if (loaded.has(filename)) return loaded.get(filename);
+    const source = fs.readFileSync(filename, "utf8");
+    const transpiled = ts.transpileModule(source, {
+      fileName: filename,
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        esModuleInterop: true,
+      },
+    }).outputText;
+
+    const instance = new Module(filename, module);
+    instance.filename = filename;
+    loaded.set(filename, instance.exports);
+    instance.require = (request) => {
+      if (request in mocks) return mocks[request];
+      if (request.startsWith(".")) {
+        const resolved = path.resolve(path.dirname(filename), request);
+        const relFromMain = path.relative(mainDir, resolved).replace(/\\/g, "/");
+        const mockKey = relFromMain.startsWith(".") ? relFromMain : `./${relFromMain}`;
+        if (mockKey in mocks) return mocks[mockKey];
+        const tsFile = resolved.endsWith(".ts") ? resolved : `${resolved}.ts`;
+        if (tsFile.startsWith(ipcSubdir) && fs.existsSync(tsFile)) return loadTs(tsFile);
+        return {};
+      }
+      return require(request);
+    };
+    instance._compile(transpiled, filename);
+    loaded.set(filename, instance.exports);
+    return instance.exports;
   };
-  instance._compile(transpiled, filename);
-  return instance.exports;
+
+  return loadTs(path.join(mainDir, "ipc.ts"));
 }
 
 /** A dependency-free main module, used for real instead of a stub (validation must not be mocked away). */
@@ -617,8 +635,10 @@ function createRendererFixture(bridgeOverrides = {}) {
   });
 
   const source = fs.readFileSync(path.join(appRoot, "src/renderer/app.js"), "utf8");
-  // shows.js loads before app.js in index.html and defines window.createLumexShows.
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/renderer/shows.js"), "utf8"), context);
+  // shows.js, cloud-import.js, and tv-settings.js load before app.js in index.html.
+  for (const script of ["shows.js", "cloud-import.js", "tv-settings.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/renderer", script), "utf8"), context);
+  }
   vm.runInContext(
     source.slice(0, source.indexOf("\ninitPreferences();")) + `
       window.testApi = {
@@ -898,7 +918,7 @@ ${xssTag}${xssAttr}`,
 
 test("renderer DLNA UI uses XSS-safe DOM APIs and exposes Phase 4 security controls", () => {
   const html = fs.readFileSync(path.join(appRoot, "src/renderer/index.html"), "utf8");
-  const js = fs.readFileSync(path.join(appRoot, "src/renderer/app.js"), "utf8");
+  const js = fs.readFileSync(path.join(appRoot, "src/renderer/tv-settings.js"), "utf8");
 
   for (const id of [
     "dlnaApprovalBanner",
@@ -918,8 +938,8 @@ test("renderer DLNA UI uses XSS-safe DOM APIs and exposes Phase 4 security contr
   }
 
   const dlnaStart = js.indexOf("function renderDlnaPendingBanner(");
-  const dlnaEnd = js.indexOf('$("cloudSyncStatus").addEventListener');
-  assert.ok(dlnaStart > 0 && dlnaEnd > dlnaStart, "DLNA UI block should exist in app.js");
+  const dlnaEnd = js.indexOf("return { shareMovieToTv");
+  assert.ok(dlnaStart > 0 && dlnaEnd > dlnaStart, "DLNA UI block should exist in tv-settings.js");
   const dlnaBlock = js.slice(dlnaStart, dlnaEnd);
 
   assert.ok(!dlnaBlock.includes("innerHTML"), "DLNA UI block must not use innerHTML");

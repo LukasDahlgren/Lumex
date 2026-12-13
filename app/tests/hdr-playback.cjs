@@ -202,6 +202,9 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     "./hdr": { prepareHdrPlayback: async (name, meta) => {
       events.push("hdr"); assert.equal(name, item.Name); assert.equal(meta.hdr, "HDR10"); return allowPlayback;
     } },
+    "./web-share": { setWebShareStateListener() {} },
+    "./web-share-host": { initWebShareTrust() {} },
+    "../shared/web-share-protocol": { WEB_SHARE_IPC: { getState: "lumex:webShare:getState", setRunning: "lumex:webShare:setRunning", newPairingCode: "lumex:webShare:newPairingCode", revokeDevice: "lumex:webShare:revokeDevice", stateEvent: "lumex:webShare:state" } },
     "./player": { prestartWindowsPlayer: () => events.push("prestart"), discardPrestartedPlayer: () => events.push("discard"), launchPlayer: async (_url, _path, title, onLoaded, start, audioLanguage, subtitles, sourceCheck) => {
       launchedSubtitles = subtitles;
       // The player may start during the header check but gets the URL only once it passes.
@@ -214,13 +217,32 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
       return { ok: true };
     } },
   };
-  const filename = path.join(distRoot, "main/ipc.js");
-  const instance = new Module(filename, module);
-  instance.filename = filename;
-  instance.require = (request) => request in mocks ? mocks[request]
-    : request.startsWith(".") ? {} : require(request);
-  instance._compile(fs.readFileSync(filename, "utf8"), filename);
-  instance.exports.registerIpcHandlers(() => playbackWindow, () => {});
+  const mainDir = path.join(distRoot, "main");
+  const ipcSubdir = path.join(mainDir, "ipc") + path.sep;
+  const loaded = new Map();
+  const loadCompiled = (targetFile) => {
+    if (loaded.has(targetFile)) return loaded.get(targetFile);
+    const mod = new Module(targetFile, module);
+    mod.filename = targetFile;
+    loaded.set(targetFile, mod.exports);
+    mod.require = (request) => {
+      if (request in mocks) return mocks[request];
+      if (request.startsWith(".")) {
+        const resolved = path.resolve(path.dirname(targetFile), request);
+        const relFromMain = path.relative(mainDir, resolved).replace(/\\/g, "/");
+        const mockKey = relFromMain.startsWith(".") ? relFromMain : `./${relFromMain}`;
+        if (mockKey in mocks) return mocks[mockKey];
+        const withExt = resolved.endsWith(".js") ? resolved : `${resolved}.js`;
+        if (withExt.startsWith(ipcSubdir) && fs.existsSync(withExt)) return loadCompiled(withExt);
+        return {};
+      }
+      return require(request);
+    };
+    mod._compile(fs.readFileSync(targetFile, "utf8"), targetFile);
+    loaded.set(targetFile, mod.exports);
+    return mod.exports;
+  };
+  loadCompiled(path.join(mainDir, "ipc.js")).registerIpcHandlers(() => playbackWindow, () => {});
   const play = handlers.get("lumex:playMovie");
   assert.equal((await play({ sender: { send: () => {} } }, item.Path)).cancelled, true);
   assert.deepEqual(events, ["prestart", "server", "hdr", "discard"]);

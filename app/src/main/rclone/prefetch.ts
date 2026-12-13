@@ -1,0 +1,457 @@
+import * as http from "http";
+import { tracePlayback } from "../playback-trace";
+import { mediaCache, sharedCacheUsage, sharedUploadsSettled } from "../shared-cache";
+import { HEAD_CACHE_BYTES, PlaybackRangeCache } from "../playback-range-cache";
+import { prefetchMemoryPlan } from "../playback-memory";
+import { validRange } from "../playback-resume";
+import { traceDrive, isDriveTraceEnabled } from "../drive-trace";
+import { LibraryRawItem } from "../../shared/types";
+import { normalizePlaybackRelPath } from "./process";
+import {
+  PlaybackTarget,
+  awaitBackend,
+  backendPathFor,
+  isStreamServerRunning,
+  playbackBackoffError,
+  streamState,
+} from "./state";
+
+// In-memory startup caches (header, Cues, start/resume windows) bounded by total RAM budget.
+const MAX_RANGE_CACHES = 16;
+const IDLE_MEDIA_WINDOW_EVICT_MS = 30 * 60 * 1000;
+const MAX_SIDECAR_CACHE_BYTES = 4 * 1024 * 1024;
+const MAX_SIDECAR_TOTAL_BYTES = 24 * 1024 * 1024;
+const PREFETCH_SIDECAR_TIMEOUT_MS = 10_000;
+const MAX_PREFETCH_SIDECARS_PER_MOVIE = 4;
+const PREFETCH_DENIAL_GRACE_MS = 10_000;
+// Only a confirmed play (or an explicit prefetch) uses the range cache; probes and copied URLs stream directly.
+const PLAYBACK_PREFETCH_WINDOW_MS = 60_000;
+
+const rangeCaches = new Map<string, PlaybackRangeCache>();
+let pinnedRangeCaches: ReadonlySet<string> = new Set();
+let favoriteHeaders: ReadonlySet<string> = new Set();
+let libraryVersions = new Map<string, LibraryRawItem>();
+const sidecarCache = new Map<string, { data: Buffer; contentType: string; movieRelPath: string }>();
+let sidecarCacheBytes = 0;
+let idleCacheEvictTimer: NodeJS.Timeout | null = null;
+const prefetchAllowedUntil = new Map<string, number>();
+
+export function getCachedSidecar(relPath: string): { data: Buffer; contentType: string; movieRelPath: string } | undefined {
+  return sidecarCache.get(relPath);
+}
+
+/** A range request the proxy makes itself, ahead of the player or to resume a dropped response. */
+export async function openBackendRange(
+  relPath: string,
+  start: number,
+  end?: number,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<http.IncomingMessage> {
+  if (options?.signal?.aborted) throw new Error("Range request aborted");
+  if (streamState.activePrefetchCounts.has(relPath) && !isStreamServerRunning() && !streamState.backendRecovery) {
+    const ensured = await streamState.ensureStreamServer("", 180);
+    if (!ensured.ok) throw new Error("Stream backend unavailable");
+  }
+  const backend = await awaitBackend();
+  if (!backend) throw new Error("Stream backend unavailable");
+  if (options?.signal?.aborted) throw new Error("Range request aborted");
+  if (playbackBackoffError()) throw new Error("Playback is paused after a provider refusal");
+  const { port, authorization } = backend;
+  const range = `bytes=${start}-${end ?? ""}`;
+  const started = performance.now();
+  if (isDriveTraceEnabled()) traceDrive("stream:cache-req", `GET ${relPath} range=${range}`);
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: "127.0.0.1",
+      port,
+      method: "GET",
+      path: backendPathFor(relPath),
+      headers: { Authorization: authorization, Range: range, "Accept-Encoding": "identity" },
+    }, (response) => {
+      cleanup();
+      tracePlayback(`stream cache GET ${range} response: ${Math.round(performance.now() - started)}ms (HTTP ${response.statusCode})`);
+      streamState.lastStreamActivityMs = Date.now();
+      resolve(response);
+    });
+    const onAbort = () => {
+      cleanup();
+      req.destroy(new Error("Range request aborted"));
+    };
+    const cleanup = () => {
+      options?.signal?.removeEventListener("abort", onAbort);
+      req.setTimeout(0);
+    };
+    req.once("error", (err) => {
+      cleanup();
+      reject(err);
+    });
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+        return;
+      }
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    if (options?.timeoutMs && options.timeoutMs > 0) {
+      req.setTimeout(options.timeoutMs, () => {
+        cleanup();
+        req.destroy(new Error("Range request timed out"));
+      });
+    }
+    req.end();
+  });
+}
+
+function scheduleIdleMediaWindowEvict(): void {
+  if (idleCacheEvictTimer) clearTimeout(idleCacheEvictTimer);
+  idleCacheEvictTimer = setTimeout(() => {
+    idleCacheEvictTimer = null;
+    if (streamState.activePlayersChecker() || streamState.activePrefetches > 0 || streamState.activeProxyRequests.size > 0) {
+      scheduleIdleMediaWindowEvict();
+      return;
+    }
+    let freed = 0;
+    for (const cache of rangeCaches.values()) freed += cache.evictMediaWindows();
+    if (freed > 0) {
+      tracePlayback(`stream cache: evicted ${Math.round(freed / (1024 * 1024))} MiB of idle prefetch windows`);
+    }
+  }, IDLE_MEDIA_WINDOW_EVICT_MS);
+  idleCacheEvictTimer.unref();
+}
+
+/** Total Buffer bytes currently held across all in-memory movie and sidecar caches. */
+export function getPrefetchCacheMemoryBytes(): number {
+  let total = sidecarCacheBytes;
+  for (const cache of rangeCaches.values()) total += cache.memoryBytes();
+  return total;
+}
+
+function enforceRangeCacheBudget(protectRelPath?: string): void {
+  const budgetBytes = prefetchMemoryPlan().budgetMiB * 1024 * 1024;
+  let total = getPrefetchCacheMemoryBytes();
+  // Pass 1a: evict large media windows from non-pinned (browsed page/hover) entries first so
+  // Continue Watching resumes survive casual library browsing.
+  if (total > budgetBytes) {
+    for (const [relPath, cache] of rangeCaches) {
+      if (total <= budgetBytes) break;
+      if (relPath === protectRelPath || cache.inUse || pinnedRangeCaches.has(relPath)) continue;
+      total -= cache.evictMediaWindows();
+    }
+  }
+  // Pass 1b: if still over budget, evict media windows from oldest pinned entries (keeping header + Cues).
+  if (total > budgetBytes) {
+    for (const [relPath, cache] of rangeCaches) {
+      if (total <= budgetBytes) break;
+      if (relPath === protectRelPath || cache.inUse || !pinnedRangeCaches.has(relPath)) continue;
+      total -= cache.evictMediaWindows();
+    }
+  }
+  // Keep compact Favorite headers and indexes even after their large page windows are gone.
+  // Stable sort preserves least-recently-used order within each priority.
+  const rank = (path: string) => favoriteHeaders.has(path) ? 2 : pinnedRangeCaches.has(path) ? 1 : 0;
+  if (total <= budgetBytes && rangeCaches.size <= MAX_RANGE_CACHES) return;
+  for (const [relPath, cache] of [...rangeCaches].sort(([a], [b]) => rank(a) - rank(b))) {
+    if (total <= budgetBytes && rangeCaches.size <= MAX_RANGE_CACHES) break;
+    if (relPath === protectRelPath || cache.inUse) continue;
+    disposeRangeCache(relPath);
+    total = getPrefetchCacheMemoryBytes();
+  }
+}
+
+/** Lets the proxy cache the start of `relPath` and prefetch its index for a play that was just confirmed. */
+export function allowPlaybackPrefetch(relPath: string): void {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (clean) prefetchAllowedUntil.set(clean, Date.now() + PLAYBACK_PREFETCH_WINDOW_MS);
+}
+
+export function isConfirmedPlayback(relPath: string): boolean {
+  const until = prefetchAllowedUntil.get(relPath);
+  if (until !== undefined && until <= Date.now()) prefetchAllowedUntil.delete(relPath);
+  if (until !== undefined && until > Date.now()) return true;
+  // Keep cold-seek capture working throughout an active play session (even after >60 s or pause).
+  return streamState.activePlayersChecker() && streamState.pathToTokens.has(relPath);
+}
+
+/** Refresh shelf membership without touching warm bytes. A new library snapshot can replace a
+ * movie or subtitle at the same path, including while the streaming backend is idle. */
+export function updatePrefetchPriorities(
+  continuing: ReadonlySet<string>, favorites: ReadonlySet<string>, files: LibraryRawItem[],
+): void {
+  pinnedRangeCaches = continuing;
+  favoriteHeaders = favorites;
+  const next = new Map(files.map((item) => [item.Path, item]));
+  for (const path of [...rangeCaches.keys(), ...sidecarCache.keys()]) {
+    const prev = libraryVersions.get(path);
+    const item = next.get(path);
+    if (prev && (!item || prev.Size !== item.Size || prev.ModTime !== item.ModTime || prev.ID !== item.ID)) {
+      disposeRangeCache(path);
+    }
+  }
+  libraryVersions = next;
+}
+
+export function usesRangeCache(relPath: string): boolean {
+  if (isConfirmedPlayback(relPath)) return true;
+  return rangeCaches.has(relPath);
+}
+
+/** True when header, Cues, window, and sidecars for `(relPath, startSec, windowBytes)` are already in RAM. */
+export function hasCachedPrefetchTarget(
+  relPath: string,
+  startSec = 0,
+  windowBytes?: number,
+  sidecars?: readonly string[],
+): boolean {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (!clean) return false;
+  const cache = rangeCaches.get(clean);
+  if (!cache) return false;
+  const targetBytes = windowBytes ?? prefetchMemoryPlan().windowMiB * 1024 * 1024;
+  if (!cache.hasCachedTarget(startSec, targetBytes)) return false;
+  if (sidecars?.length) {
+    for (const sub of sidecars.slice(0, MAX_PREFETCH_SIDECARS_PER_MOVIE)) {
+      const cleanSub = normalizePlaybackRelPath(sub);
+      if (cleanSub && !sidecarCache.has(cleanSub)) return false;
+    }
+  }
+  return true;
+}
+
+export function rangeCacheFor(target: PlaybackTarget): PlaybackRangeCache {
+  let cache = rangeCaches.get(target.relPath);
+  if (cache) {
+    rangeCaches.delete(target.relPath);
+  } else {
+    const relPath = target.relPath;
+    cache = new PlaybackRangeCache(
+      (start, end, options) => openBackendRange(relPath, start, end, options),
+      relPath,
+      () => streamState.unindexedPlaybackListener?.(relPath),
+      () => enforceRangeCacheBudget(relPath),
+    );
+  }
+  rangeCaches.set(target.relPath, cache);
+  scheduleIdleMediaWindowEvict();
+  enforceRangeCacheBudget(target.relPath);
+  return cache;
+}
+
+export function disposeRangeCache(relPath?: string): void {
+  for (const [path, cache] of [...rangeCaches]) {
+    if (relPath !== undefined && path !== relPath) continue;
+    rangeCaches.delete(path);
+    cache.dispose();
+  }
+  if (relPath === undefined) {
+    prefetchAllowedUntil.clear();
+    sidecarCache.clear();
+    sidecarCacheBytes = 0;
+    if (idleCacheEvictTimer) { clearTimeout(idleCacheEvictTimer); idleCacheEvictTimer = null; }
+  } else {
+    prefetchAllowedUntil.delete(relPath);
+    for (const [subPath, sidecar] of [...sidecarCache]) {
+      if (subPath === relPath || sidecar.movieRelPath === relPath) {
+        sidecarCache.delete(subPath);
+        sidecarCacheBytes = Math.max(0, sidecarCacheBytes - sidecar.data.length);
+      }
+    }
+  }
+}
+
+export function detachRangeCacheStreams(): void {
+  for (const cache of rangeCaches.values()) cache.detachBackendStreams();
+}
+
+function rememberSidecar(clean: string, movieRelPath: string, data: Buffer, contentType: string): void {
+  if (sidecarCache.has(clean)) return;
+  while (sidecarCacheBytes + data.length > MAX_SIDECAR_TOTAL_BYTES && sidecarCache.size > 0) {
+    const oldestKey = sidecarCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = sidecarCache.get(oldestKey);
+    sidecarCache.delete(oldestKey);
+    if (oldest) sidecarCacheBytes = Math.max(0, sidecarCacheBytes - oldest.data.length);
+  }
+  if (data.length <= MAX_SIDECAR_TOTAL_BYTES) {
+    sidecarCache.set(clean, { data, contentType, movieRelPath });
+    sidecarCacheBytes += data.length;
+    tracePlayback(`stream cache: cached sidecar subtitle (${Math.round(data.length / 1024)} KiB) in memory`);
+  }
+}
+
+async function prefetchSidecarFile(relPath: string, movieRelPath: string, signal?: AbortSignal): Promise<void> {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (!clean || sidecarCache.has(clean) || signal?.aborted || playbackBackoffError()) return;
+  let response: http.IncomingMessage | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const onAbort = () => response?.destroy();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const item = libraryVersions.get(clean);
+    const shared = mediaCache(item);
+    if (shared && shared.size <= MAX_SIDECAR_CACHE_BYTES) {
+      const data = await shared.read("subtitle", 0, shared.size, signal);
+      if (signal?.aborted || libraryVersions.get(clean) !== item) return;
+      if (data?.length === shared.size) {
+        rememberSidecar(clean, movieRelPath, data, "application/octet-stream");
+        return;
+      }
+    }
+    response = await openBackendRange(clean, 0, MAX_SIDECAR_CACHE_BYTES - 1, {
+      signal,
+      timeoutMs: PREFETCH_SIDECAR_TIMEOUT_MS,
+    });
+    response.on("error", () => {});
+    const totalSize = validRange(response, 0, undefined);
+    if (signal?.aborted || totalSize === undefined || totalSize <= 0 || totalSize > MAX_SIDECAR_CACHE_BYTES) {
+      response.destroy();
+      return;
+    }
+    const contentType = typeof response.headers["content-type"] === "string"
+      ? response.headers["content-type"]
+      : "application/octet-stream";
+    timer = setTimeout(() => response?.destroy(), PREFETCH_SIDECAR_TIMEOUT_MS);
+    timer.unref();
+    const chunks: Buffer[] = [];
+    let received = 0;
+    for await (const chunk of response as AsyncIterable<Buffer>) {
+      if (signal?.aborted) { response.destroy(); return; }
+      received += chunk.length;
+      if (received > totalSize) { response.destroy(); return; }
+      chunks.push(chunk);
+    }
+    if (received !== totalSize || signal?.aborted) return;
+    const data = Buffer.concat(chunks, totalSize);
+    if (shared?.size === totalSize) shared.write("subtitle", 0, data);
+    rememberSidecar(clean, movieRelPath, data, contentType);
+  } catch {
+    response?.destroy();
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+export interface PrefetchTargetOptions {
+  /** Expected playback start position in seconds (0 for beginning). */
+  startSec?: number;
+  /** Override media window size in bytes (defaults to RAM-scaled prefetchMemoryPlan().windowMiB). */
+  windowBytes?: number;
+  /** Optional relative paths of sidecar subtitle files to cache alongside the movie. */
+  sidecars?: readonly string[];
+  /** Cancels speculative background work cleanly when preempted or leaving a page. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Proactively fetches a movie's header, Matroska Cues, bounded start/resume media window, and
+ * sidecar subtitles into the loopback proxy's RAM cache. Never registers a public URL or writes to disk.
+ */
+export async function prefetchPlaybackTarget(relPath: string, options: PrefetchTargetOptions = {}): Promise<boolean> {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (!clean || options.signal?.aborted || playbackBackoffError()) return false;
+  const startSec = options.startSec ?? 0;
+  const windowBytes = options.windowBytes ?? prefetchMemoryPlan().windowMiB * 1024 * 1024;
+  // Already satisfied in RAM: return without waking an idled-out rclone or resetting idle timers.
+  if (hasCachedPrefetchTarget(clean, startSec, windowBytes, options.sidecars)) {
+    return true;
+  }
+  streamState.activePrefetches += 1;
+  const trackedPaths = [
+    clean,
+    ...(options.sidecars ?? [])
+      .slice(0, MAX_PREFETCH_SIDECARS_PER_MOVIE)
+      .map((s) => normalizePlaybackRelPath(s))
+      .filter((s): s is string => Boolean(s)),
+  ];
+  const cleanSidecars = trackedPaths.slice(1);
+  for (const p of trackedPaths) {
+    streamState.activePrefetchCounts.set(p, (streamState.activePrefetchCounts.get(p) ?? 0) + 1);
+  }
+  try {
+    // Let a complete shared hit warm RAM without even starting the Drive backend.
+    const shared = mediaCache(libraryVersions.get(clean));
+    if (!shared || isStreamServerRunning()) {
+      const ensured = await streamState.ensureStreamServer("", 180);
+      if (!ensured.ok || options.signal?.aborted) return false;
+    }
+    const cache = rangeCacheFor({ relPath: clean, encodedName: "" });
+    const ok = await cache.prefetch({
+      startSec,
+      windowBytes,
+      shared,
+      signal: options.signal,
+    });
+    if (ok && cleanSidecars.length && !options.signal?.aborted) {
+      for (const sidecar of cleanSidecars) {
+        if (options.signal?.aborted) break;
+        await prefetchSidecarFile(sidecar, clean, options.signal);
+      }
+    }
+    enforceRangeCacheBudget(clean);
+    return ok;
+  } catch {
+    return false;
+  } finally {
+    streamState.activePrefetches = Math.max(0, streamState.activePrefetches - 1);
+    const graceUntil = Date.now() + PREFETCH_DENIAL_GRACE_MS;
+    for (const p of trackedPaths) {
+      const next = (streamState.activePrefetchCounts.get(p) ?? 1) - 1;
+      if (next <= 0) streamState.activePrefetchCounts.delete(p);
+      else streamState.activePrefetchCounts.set(p, next);
+      streamState.recentPrefetchUntil.set(p, graceUntil);
+    }
+  }
+}
+
+/** Stop seeding while the shared cache is this full, so seeds never evict each other or real preloads. */
+const SEED_MAX_FILL = 0.8;
+const SEED_USAGE_TTL_MS = 60_000;
+let seedUsage: { at: number; room: boolean } | undefined;
+
+async function sharedCacheHasRoom(signal?: AbortSignal): Promise<boolean> {
+  if (seedUsage && Date.now() - seedUsage.at < SEED_USAGE_TTL_MS) return seedUsage.room;
+  const usage = await sharedCacheUsage(signal);
+  // Older servers can't report usage: don't seed blindly into their LRU.
+  const room = usage !== undefined && usage.bytes < usage.limit * SEED_MAX_FILL;
+  seedUsage = { at: Date.now(), room };
+  return room;
+}
+
+export type SeedResult = "stored" | "present" | "skipped";
+
+/**
+ * Puts a movie's header, seek index and start window in the shared cache without keeping them in
+ * RAM. Movies already stored cost two lookups and no media bytes. "skipped" means no cache, no
+ * room, or a failed fill, and the caller should stop or retry later.
+ */
+export async function seedPlaybackTarget(relPath: string, options: { windowBytes: number; signal?: AbortSignal }): Promise<SeedResult> {
+  const clean = normalizePlaybackRelPath(relPath);
+  const item = clean ? libraryVersions.get(clean) : undefined;
+  const shared = mediaCache(item);
+  if (!clean || !shared?.has || options.signal?.aborted || playbackBackoffError()) return "skipped";
+  const startOffset = Math.min(shared.size, HEAD_CACHE_BYTES);
+  const [index, start] = await Promise.all([
+    shared.has("index", 0, options.signal),
+    startOffset >= shared.size ? true : shared.has("start", startOffset, options.signal),
+  ]);
+  if (index && start) return "present";
+  if (options.signal?.aborted || !(await sharedCacheHasRoom(options.signal))) return "skipped";
+  // The client drops an upload that would queue behind another full window, so start clean.
+  await sharedUploadsSettled();
+  if (options.signal?.aborted) return "skipped";
+  const wasCached = rangeCaches.has(clean);
+  const ok = await prefetchPlaybackTarget(clean, { startSec: 0, windowBytes: options.windowBytes, signal: options.signal });
+  if (ok) await sharedUploadsSettled();
+  seedUsage = undefined;
+  // Seeding fills the bucket, not RAM: drop what this job added unless something else wants it.
+  // An interrupted seed may have handed its movie to a page or Play, so leave that alone.
+  const cache = rangeCaches.get(clean);
+  if (!options.signal?.aborted && cache && !cache.inUse && !streamState.activePrefetchCounts.has(clean) && !pinnedRangeCaches.has(clean)) {
+    if (!wasCached && !favoriteHeaders.has(clean)) disposeRangeCache(clean);
+    else cache.evictMediaWindows();
+  }
+  if (!ok || options.signal?.aborted) return "skipped";
+  // A window already in RAM, or an upload the client declined, leaves nothing new in the bucket.
+  const stored = await Promise.all([shared.has("index", 0), startOffset >= shared.size ? true : shared.has("start", startOffset)]);
+  return stored.every(Boolean) ? "stored" : "skipped";
+}

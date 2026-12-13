@@ -1945,9 +1945,31 @@ test("Renderer URL allowlist, diagnostic log permissions, DLNA LAN selection, an
     "./hdr-prompt": {},
     "./native-mac-player": {},
   };
-  ipcMod.require = (req) => (req in ipcMocks ? ipcMocks[req] : Module.prototype.require.call(ipcMod, req));
-  ipcMod._compile(fs.readFileSync(ipcFile, "utf8"), ipcFile);
-  const { isAllowedRendererUrl, registerIpcHandlers } = ipcMod.exports;
+  const mainDir = path.join(dist, "main");
+  const ipcSubdir = path.join(mainDir, "ipc") + path.sep;
+  const loadedIpc = new Map();
+  const loadIpcFile = (targetFile) => {
+    if (loadedIpc.has(targetFile)) return loadedIpc.get(targetFile);
+    const mod = new Module(targetFile, module);
+    mod.filename = targetFile;
+    mod.paths = Module._nodeModulePaths(path.dirname(targetFile));
+    loadedIpc.set(targetFile, mod.exports);
+    mod.require = (req) => {
+      if (req in ipcMocks) return ipcMocks[req];
+      if (req.startsWith(".")) {
+        const resolved = path.resolve(path.dirname(targetFile), req);
+        const relFromMain = "./" + path.relative(mainDir, resolved).replace(/\\/g, "/");
+        if (relFromMain in ipcMocks) return ipcMocks[relFromMain];
+        const jsFile = resolved.endsWith(".js") ? resolved : `${resolved}.js`;
+        if (jsFile.startsWith(ipcSubdir) && fs.existsSync(jsFile)) return loadIpcFile(jsFile);
+      }
+      return Module.prototype.require.call(mod, req);
+    };
+    mod._compile(fs.readFileSync(targetFile, "utf8"), targetFile);
+    loadedIpc.set(targetFile, mod.exports);
+    return mod.exports;
+  };
+  const { isAllowedRendererUrl, registerIpcHandlers } = loadIpcFile(ipcFile);
   const rendererHtml = path.join(dist, "renderer", "index.html");
   const { pathToFileURL } = require("node:url");
   assert.equal(isAllowedRendererUrl(pathToFileURL(rendererHtml).href, rendererHtml), true);
