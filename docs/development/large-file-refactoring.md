@@ -1,6 +1,6 @@
 # Large-file refactoring backlog
 
-Tracks large source files and how they were split. The first pass covered `app.js`, `ipc.ts`, `main.m` and `rclone.ts`. Split the files listed under "Split when next touched" when you next make substantive changes in each area.
+Tracks large source files and how they were split. The first pass covered `ipc.ts`, `main.m` and `rclone.ts`; `app.js` was split on 2026-12-14. Split the files listed under "Split when next touched" when you next make substantive changes in each area.
 
 ## How the splits are done
 
@@ -10,6 +10,16 @@ Tracks large source files and how they were split. The first pass covered `app.j
 - Watch the tests that load a module in isolation with mocked requires (`loadIsolatedModule`, `Module._load` checks on `parent.filename`, or `mod.require` overrides). Code moved out of that module no longer gets the mocks. Load the new module with the same mocks (see `tests/deep-clean-queue.cjs`), or point the parent check at the new file (see `tests/media-cache.cjs` and `tests/media-safety.cjs`).
 - Re-exports compile to read-only getters. When a test replaces an export on the module object (`store.getDlnaSettings = ...`), keep that name a plain `export const` in the parent (see `store.ts`).
 - After each split, run `npm run typecheck` and the headless suites (`test:stream`, `test:local`, `test:safety`, `test:sync`, `test:updater`, `test:player`). Also compare `Object.keys(require("dist/main/<file>.js"))` before and after.
+
+## How the renderer (app.js) is split
+
+`app.js` is one closure loaded as a plain `<script>`, so its modules follow the pattern `shows.js` and `tv-settings.js` already used:
+
+- Each module in `app/src/renderer/app/` is an IIFE that sets `window.Lumex<Name> = { init(host) }`. `index.html` loads them before `app.js`. The moved code keeps its body; it destructures its helpers from `host` at the top of `init`.
+- `app.js` calls `init` at the spot where the code used to run, so event listeners are registered in the same order. Shared state that `app.js` owns (`allMovies`, `moviePage`, `activeFolder`, ...) goes through `host` getters and setters and is read as `host.allMovies` in the module. State only the module uses moves into the module; `app.js` reads it through a getter on the returned object (`storage.page`, `playback.activePlayback`, `editModal.editingMovie`).
+- `const` bindings are not hoisted. When a module needs a helper from a module that initializes later, pass it as a getter (`get playback() { return playback; }`) and call it as `host.playback`, or pass an arrow wrapper (`pollJobs: () => pollJobs()`). A function passed directly to an earlier `init` fails at startup with a ReferenceError.
+- Tests that evaluate the renderer load the modules with `tests/helpers/renderer-app.cjs` (`loadAppModules`, `appSource`, `moduleSource`). Tests that slice one function out of a module read it with `moduleSource("<file>.js")` and give it a `host` object.
+- The windowed suites (`test:folders-ui`, `test:window-controls`) also exercise the renderer. Run one when you next change renderer wiring.
 
 ## Done
 
@@ -24,6 +34,7 @@ Split on 2026-12-14 with no behavior change. Line counts are from before and aft
 | `app/src/main/web-share.ts` | 1,745 | 1,335 | `web-share-http.ts` (host checks, ranges, cookies, responses), `web-share-sanitize.ts` |
 | `app/src/main/store.ts` | 1,209 | 826 | `store-dlna-settings.ts`, `store-shared-state.ts` (sync merge rules), `json-file.ts` |
 | `app/src/main/web-share-host.ts` | 1,105 | 849 | `web-share-host-posters.ts` (poster disk cache), `web-share-host-media.ts` (loopback reads, header checks) |
+| `app/src/renderer/app.js` | 7,645 | 2,689 | 18 plain scripts in `app/src/renderer/app/`: `icons.js`, `format.js` (pure helpers), `custom-select.js`, `card-art.js`, `ambient.js` (backdrop rotation, glow), `movie-page.js`, `movie-actions.js` (page clicks, card menu), `folder-dialogs.js`, `folder-pickers.js`, `add-movie.js` (Add Movie drawer), `edit-modal.js`, `delete-modal.js`, `storage-page.js`, `playback.js` (mini player, prefetch), `transfers.js` (sidebar jobs, Deep Clean queue), `download-dialog.js`, `discover-search.js`, `lifecycle.js` (updates, quit prompt) |
 
 ## Split when next touched
 
