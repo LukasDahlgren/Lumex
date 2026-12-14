@@ -21,6 +21,7 @@ import {
   shouldScaleDlnaVideo,
   type DlnaHwDecode,
   type DlnaMediaProbe,
+  dlnaAudioNeedsConversion,
 } from "./dlna-transcode";
 import {
   matroskaAppendedCues,
@@ -219,6 +220,8 @@ export interface DlnaMediaDisplay {
   durationSec?: number | null;
   width?: number | null;
   height?: number | null;
+  /** Library audio codec (ffprobe codec_name), used to predict an audio-only conversion at Browse time. */
+  audioCodec?: string | null;
 }
 
 /** A Browse item served as a live MP4 stream (transcode or timepoint remux). */
@@ -423,6 +426,7 @@ export class DlnaProxy {
   private readonly loggedPassthrough = new Set<string>();
   /** Paths whose Browse entry promised a live MPEG-TS stream, so GET must answer through FFmpeg. */
   private readonly advertisedLive = new Set<string>();
+  private readonly loggedAudioConversion = new Set<string>();
   /** Paths whose VideoToolbox hardware decode failed at startup; subsequent attempts decode on CPU. */
   private readonly vtSoftwareDecode = new Set<string>();
   /** Bounded cache of Matroska header + Cues for fast range-based seeking on DLNA streams. */
@@ -796,7 +800,9 @@ export class DlnaProxy {
 
       const timeSeekSec = parseDlnaTimeSeekSeconds(req.headers["timeseekrange.dlna.org"]);
       const effectiveStartSec = this.getEffectiveStartSeconds(classified.relPath);
-      const needsProbe = this.ffprobeBin && (this.maxBitrateMbps > 0 || this.maxResolution > 0);
+      // Probe every video: besides the bitrate/resolution caps, DTS or TrueHD audio plays silently on
+      // most TVs and has to be converted to AC3 even when the video can go out untouched.
+      const needsProbe = Boolean(this.ffprobeBin);
       const advertisedLive = this.advertisedLive.has(classified.relPath);
       if (
         (method === "GET" || method === "HEAD") &&
@@ -829,7 +835,17 @@ export class DlnaProxy {
         }
         // A path advertised as a live MP4 must stay one even when the probe decided against
         // transcoding, so the TV never receives a different container than Browse described.
-        if (timeSeekSec > 0 || effectiveStartSec > 0 || advertisedLive) {
+        // TV-incompatible audio: copy the video and convert only the audio. A mid-file byte Range on a
+        // path Browse described as the original file cannot be answered by a live stream, so that one
+        // still goes to the original (the TV is seeking in a byte-addressed file).
+        const audioRemux =
+          probe !== null &&
+          dlnaAudioNeedsConversion(probe.audioCodec) &&
+          (advertisedLive || isRangeStartingAtZero(req.headers.range));
+        if (audioRemux) {
+          this.logAudioConversionOnce(classified.relPath, probe.audioCodec, probe.audioChannels);
+        }
+        if (timeSeekSec > 0 || effectiveStartSec > 0 || advertisedLive || audioRemux) {
           this.policy.onActivity?.();
           await this.serveFfmpegMedia(req, res, rawUrl, classified.relPath, { kind: "remux", probe });
           return;
@@ -879,7 +895,9 @@ export class DlnaProxy {
         audioChannels: 2,
       });
     }
-    if (!(startSec > 0) && !transcode) {
+    // Audio TVs cannot decode (DTS, TrueHD) goes out as a live stream with only the audio converted.
+    const audioConversion = dlnaAudioNeedsConversion(probe ? probe.audioCodec : hint?.audioCodec);
+    if (!(startSec > 0) && !transcode && !audioConversion) {
       this.advertisedLive.delete(relPath);
       return false;
     }
@@ -890,6 +908,13 @@ export class DlnaProxy {
     this.advertisedLive.add(relPath);
     const fullSec = probe?.durationSec || Number(hint?.durationSec) || 0;
     return fullSec > startSec ? { durationSec: fullSec - startSec } : {};
+  }
+
+  private logAudioConversionOnce(relPath: string, audioCodec: string, channels: number): void {
+    if (this.loggedAudioConversion.has(relPath)) return;
+    if (this.loggedAudioConversion.size >= MAX_PROBE_CACHE_ENTRIES) this.loggedAudioConversion.clear();
+    this.loggedAudioConversion.add(relPath);
+    diagnosticLog("app", `[DLNA] ${relPath}: ${audioCodec} audio (${channels} ch) is not TV-compatible; converting the audio to AC3 and copying the video`);
   }
 
   private logPassthroughOnce(relPath: string, detail: string): void {

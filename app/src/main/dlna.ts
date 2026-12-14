@@ -582,6 +582,7 @@ export function startDlnaServer(
                 durationSec: meta?.duration ?? null,
                 width: meta?.width ?? null,
                 height: meta?.height ?? (meta?.resolution ? RESOLUTION_LABEL_HEIGHT[meta.resolution] ?? null : null),
+                audioCodec: meta?.audioCodec ?? null,
               };
             },
             resolveMediaStartSeconds: (relPath) => {

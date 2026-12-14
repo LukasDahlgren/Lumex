@@ -379,6 +379,16 @@ function appendDlnaAudioArgs(args: string[], probe?: DlnaMediaProbe | null): voi
   args.push(...dlnaAudioCodecArgs(probe));
 }
 
+/**
+ * True when a known audio codec cannot play on TVs (DTS, TrueHD, FLAC, Opus, PCM and similar), so the
+ * original file would play silently and the audio has to be converted to AC3. An unknown codec (empty)
+ * or a file without audio returns false.
+ */
+export function dlnaAudioNeedsConversion(audioCodec: string | null | undefined): boolean {
+  const codec = String(audioCodec || "").trim().toLowerCase();
+  return Boolean(codec) && !TV_PASSTHROUGH_AUDIO_CODECS.has(codec);
+}
+
 /** TV-compatible audio codec options: copy when passthrough-safe, else AC3 (5.1 at 640k or stereo). */
 export function dlnaAudioCodecArgs(probe?: DlnaMediaProbe | null): string[] {
   if (!probe || (probe.audioCodec && TV_PASSTHROUGH_AUDIO_CODECS.has(probe.audioCodec))) return ["-c:a", "copy"];

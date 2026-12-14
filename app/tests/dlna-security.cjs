@@ -1137,6 +1137,49 @@ test("sandboxed DLNA FFmpeg resumes and transcodes an actual MKV through the bro
   ]);
 });
 
+test("sandboxed DLNA FFmpeg converts DTS audio to AC3 and copies the video with no caps set", { timeout: 45_000 }, async (t) => {
+  const { findFfmpeg, findFfprobe } = require(path.join(dist, "main/config.js"));
+  const { windowsSandboxLauncherPath } = require(path.join(dist, "main/windows-media-sandbox.js"));
+  const ffmpeg = findFfmpeg();
+  const ffprobe = findFfprobe();
+  if (!ffmpeg || !ffprobe ||
+      (process.platform === "win32" && !fs.existsSync(windowsSandboxLauncherPath())) ||
+      !["win32", "darwin"].includes(process.platform)) {
+    t.skip("Requires FFmpeg, FFprobe, and the platform media sandbox");
+    return;
+  }
+  const { DEV_VIDEO_FIXTURE } = require("./ffmpeg-fixtures.cjs");
+  // DTS 5.1 when this FFmpeg can encode it (dca is experimental), otherwise FLAC: both play silently on TVs.
+  const makeMkv = (audio) => spawnSync(ffmpeg, [
+    "-v", "error", "-i", DEV_VIDEO_FIXTURE, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+    "-t", "3", "-map", "0:v:0", "-map", "1:a:0", "-vf", "fps=10,scale=640:360",
+    "-c:v", "libx264", "-preset", "ultrafast", "-g", "10", "-bf", "0",
+    ...audio, "-ac", "6", "-f", "matroska", "pipe:1",
+  ], { timeout: 15_000, maxBuffer: 20 * 1024 * 1024 });
+  let mkv = makeMkv(["-c:a", "dca", "-strict", "-2"]);
+  if (mkv.status !== 0) mkv = makeMkv(["-c:a", "flac"]);
+  assert.equal(mkv.status, 0, mkv.stderr?.toString());
+  const upstream = await createMockUpstream({ "r/Movies/Heat.mkv": mkv.stdout });
+  t.after(() => upstream.server.close());
+  const proxy = new DlnaProxy({
+    bindHost: "127.0.0.1", preferredPort: 0, upstreamPort: upstream.port,
+    ffmpegBin: ffmpeg, ffprobeBin: ffprobe, disableSsdp: true,
+    policy: { isRequireApproval: () => false, isAllowedIp: () => true, isBlockedIp: () => false, onPendingDevice: () => {} },
+  });
+  const port = await proxy.start();
+  t.after(() => proxy.stop());
+  const response = await sendHttp({ port, reqPath: "/r/Movies/Heat.mkv" });
+  assert.equal(response.status, 200, response.body.toString());
+  assert.equal(response.headers["content-type"], "video/mpeg");
+  const probe = spawnSync(ffprobe, [
+    "-v", "error", "-show_entries", "stream=codec_type,codec_name,channels", "-of", "json", "pipe:0",
+  ], { input: response.body, timeout: 10_000 });
+  assert.equal(probe.status, 0, probe.stderr?.toString());
+  const streams = JSON.parse(probe.stdout).streams;
+  assert.deepEqual(streams.find((s) => s.codec_type === "video")?.codec_name, "h264", "the video is copied, not re-encoded");
+  assert.deepEqual(streams.find((s) => s.codec_type === "audio"), { codec_type: "audio", codec_name: "ac3", channels: 6 });
+});
+
 test("DLNA conversion uses sandboxed pipe input, limits concurrent children, and blocks poster SSRF", async (t) => {
   const {
     buildDlnaTranscodeArgs,
@@ -1445,6 +1488,52 @@ test("DLNA converts DTS audio to 5.1 AC3 for MPEG-TS TV compatibility", () => {
     assert.equal(args[args.indexOf("-ac") + 1], "6");
     assert.equal(args[args.indexOf("-f") + 1], "mpegts");
   }
+});
+
+test("DLNA converts only the audio when DTS or TrueHD would play silently on a TV", async (t) => {
+  const { dlnaAudioNeedsConversion } = require(path.join(dist, "main/dlna-transcode.js"));
+  for (const codec of ["dts", "truehd", "flac", "opus", "pcm_s24le", " DTS "]) assert.equal(dlnaAudioNeedsConversion(codec), true, codec);
+  for (const codec of ["ac3", "eac3", "aac", "mp3", "", null, undefined]) assert.equal(dlnaAudioNeedsConversion(codec), false, String(codec));
+
+  const policy = { isRequireApproval: () => false, isAllowedIp: () => true, isBlockedIp: () => false, onPendingDevice() {} };
+  // Browse: library metadata predicts the conversion with no caps set, so the TV is told it gets MPEG-TS.
+  const make = (audioCodec) => new DlnaProxy({
+    bindHost: "127.0.0.1", preferredPort: 0, upstreamPort: 1, disableSsdp: true, policy,
+    resolveMediaDisplay: () => ({ title: "Heat", durationSec: 10_200, audioCodec }),
+  });
+  assert.deepEqual(make("truehd").liveStreamFor("heat.mkv", 30_000_000_000), { durationSec: 10_200 });
+  assert.equal(make("eac3").liveStreamFor("heat.mkv", 30_000_000_000), false);
+  assert.equal(make(null).liveStreamFor("heat.mkv", 30_000_000_000), false);
+  const probed = make("aac");
+  probed.probeCache.set("heat.mkv", { durationSec: 10_200, bitrateMbps: 20, audioCodec: "dts", audioChannels: 6, width: 1920, height: 1080 });
+  assert.ok(probed.liveStreamFor("heat.mkv", 30_000_000_000), "a probe outranks library metadata");
+
+  // GET: every video is probed (no caps), and DTS goes through the remux path with its probe.
+  const upstream = await createMockUpstream({ "r/Movies/Heat.mkv": Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]) });
+  t.after(() => upstream.server.close());
+  const proxy = new DlnaProxy({
+    bindHost: "127.0.0.1", preferredPort: 0, upstreamPort: upstream.port, disableSsdp: true, policy,
+    ffmpegBin: "/stub/ffmpeg", ffprobeBin: "/stub/ffprobe",
+  });
+  let audioCodec = "dts";
+  const served = [];
+  proxy.verifyMediaHeaderPreflight = async () => true;
+  proxy.getOrProbeMedia = async () => ({ durationSec: 60, bitrateMbps: 8, width: 1920, height: 1080, audioCodec, audioChannels: 6 });
+  proxy.serveFfmpegMedia = async (_req, res, _raw, relPath, mode) => {
+    served.push({ relPath, kind: mode.kind, audioCodec: mode.probe?.audioCodec });
+    res.writeHead(200, { "Content-Type": "video/mpeg" });
+    res.end();
+  };
+  const port = await proxy.start();
+  t.after(() => proxy.stop());
+  assert.equal((await sendHttp({ port, reqPath: "/r/Movies/Heat.mkv" })).headers["content-type"], "video/mpeg");
+  assert.deepEqual(served, [{ relPath: "Movies/Heat.mkv", kind: "remux", audioCodec: "dts" }]);
+  // A mid-file byte seek on a file Browse described as the original cannot become a live stream.
+  await sendHttp({ port, reqPath: "/r/Movies/Heat.mkv", headers: { Range: "bytes=4-" } });
+  assert.equal(served.length, 1);
+  audioCodec = "eac3";
+  await sendHttp({ port, reqPath: "/r/Movies/Heat.mkv" });
+  assert.equal(served.length, 1, "TV-compatible audio goes out as the original file");
 });
 
 test("DLNA VideoToolbox hardware decode eligibility matches macOS sandbox rules", () => {
