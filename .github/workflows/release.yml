@@ -163,8 +163,8 @@ jobs:
         run: |
           $ProgressPreference = 'SilentlyContinue'
           $archive = Join-Path $env:RUNNER_TEMP 'libmpv-dev.7z'
-          Invoke-WebRequest 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261204/mpv-dev-x86_64-20261204-git-97f1d50712.7z' -OutFile $archive
-          $expected = 'EAB23D8F7CCDC68E09C12372338A23FEE8E279E6F74DDCCC5B449CF2919AD201'
+          Invoke-WebRequest 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261207/mpv-dev-x86_64-20261207-git-afd386480c.7z' -OutFile $archive
+          $expected = 'B3A816437948ED2BD93400F671006004F6C87C900023A18A7678F43BD8B9D1F6'
           if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
             throw 'libmpv development archive failed SHA-256 verification'
           }
