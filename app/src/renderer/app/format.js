@@ -128,6 +128,8 @@ function isMovieCleaned(m) {
   return Boolean(m?.meta?.sanitized?.cleanedAt);
 }
 
+// Mirrors src/main/resume-position.ts; keep the two in sync. The credits window is the
+// last 6% of the file, at least 5 s and at most 8 min.
 function isPlaybackFinished(positionSec, durationSec) {
   if (!Number.isFinite(durationSec) || durationSec <= 0 || !Number.isFinite(positionSec)) return false;
   return durationSec - positionSec <= Math.min(480, Math.max(5, durationSec * 0.06));

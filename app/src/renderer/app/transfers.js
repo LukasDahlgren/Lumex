@@ -719,8 +719,6 @@ async function runSidebarJobAction(action, entry, btn) {
   await pollJobs();
 }
 
-/* Missing Tool Setup Banner & Platform Init */
-
 $("sidebarJobs").addEventListener("click", (event) => {
   const actionBtn = event.target.closest("button[data-sj-action]");
   if (actionBtn) {
