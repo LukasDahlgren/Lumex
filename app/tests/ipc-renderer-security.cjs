@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { appSource, loadAppModules } = require("./helpers/renderer-app.cjs");
 const Module = require("node:module");
 const vm = require("node:vm");
 const { test } = require("node:test");
@@ -583,7 +584,7 @@ function createRendererFixture(bridgeOverrides = {}) {
   }
   // Static IDs that app.js renders into templates at runtime (e.g. the Home view's
   // All Movies controls slot). Dynamic `${...}` IDs are skipped, so typos still fail.
-  const rendererSource = fs.readFileSync(path.join(appRoot, "src/renderer/app.js"), "utf8");
+  const rendererSource = appSource();
   for (const match of rendererSource.matchAll(/id="([A-Za-z][\w-]*)"/g)) {
     if (!nodes.has(match[1])) nodes.set(match[1], makeNode());
   }
@@ -639,6 +640,7 @@ function createRendererFixture(bridgeOverrides = {}) {
   for (const script of ["shows.js", "cloud-import.js", "tv-settings.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/renderer", script), "utf8"), context);
   }
+  loadAppModules(context);
   vm.runInContext(
     source.slice(0, source.indexOf("\ninitPreferences();")) + `
       window.testApi = {
@@ -647,17 +649,17 @@ function createRendererFixture(bridgeOverrides = {}) {
         renderFolders,
         renderEditPosterPreview,
         searchPostersForModal,
-        renderMiniPlayer,
-        renderTransferThumbnail,
-        buildSidebarJobs,
-        renderSidebarJobCard,
-        renderSidebarJobRow,
+        refreshPlayback,
+        bridge: lumex,
+        renderTransferThumbnail: transfers.renderTransferThumbnail,
+        buildSidebarJobs: transfers.buildSidebarJobs,
+        renderSidebarJobCard: transfers.renderSidebarJobCard,
+        renderSidebarJobRow: transfers.renderSidebarJobRow,
         renderMovieFileDetails,
         shareMovieToTv,
         setState: (s) => {
           if ("movieFolders" in s) movieFolders = s.movieFolders;
           if ("allMovies" in s) allMovies = s.allMovies;
-          if ("activePlayback" in s) activePlayback = s.activePlayback;
         },
         safeImageUrl,
       };
@@ -837,10 +839,8 @@ test("renderer escapes XSS payloads and rejects unsafe poster URL schemes across
   const goodPreviewHtml = nodes.get("editPosterPreview").innerHTML;
 
   // Test mini-player with javascript: poster
-  api.setState({
-    activePlayback: [{ id: "p1", path: evilMovie.path, title: xssTag, status: "playing", positionSec: 10, durationSec: 100 }],
-  });
-  api.renderMiniPlayer();
+  api.bridge.getActivePlayback = async () => [{ id: "p1", path: evilMovie.path, title: xssTag, status: "playing", positionSec: 10, durationSec: 100 }];
+  await api.refreshPlayback();
   const miniPosterHtml = nodes.get("miniPlayerPoster").innerHTML;
 
   // Test transfer job body, thumbnail, and rates with malicious fields
@@ -914,6 +914,7 @@ ${xssTag}${xssAttr}`,
   assert.ok(goodPreviewHtml.includes('src="https://image.tmdb.org/t/p/w500/preview.jpg"'), "Valid https poster should render in edit preview");
   assert.ok(!badPreviewHtml.includes("<img"), "javascript: poster preview must fall back to icon");
   assert.ok(!miniPosterHtml.includes("<img"), "javascript: mini-player poster must fall back to icon");
+  assert.match(miniPosterHtml, /<svg/, "the mini player rendered its fallback icon");
 });
 
 test("renderer DLNA UI uses XSS-safe DOM APIs and exposes Phase 4 security controls", () => {
@@ -987,7 +988,7 @@ test("lumex:cleanMovie validates Drive paths and renderer exposes Phase 3 cleane
   const localRes = await localHandlers.get("lumex:cleanMovie")(localTrusted, "Sci-Fi/Film.mkv");
   assert.equal(localRes.ok, true);
 
-  const js = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");
+  const js = appSource();
   assert.ok(js.includes("function isMovieCleaned("), "Renderer must define isMovieCleaned");
   assert.ok(js.includes('text: "Cleaned"'), "Renderer must show Cleaned badge");
   assert.ok(js.includes("Clean movie (for TV/DLNA)"), "Renderer must expose Clean movie (for TV/DLNA) action");

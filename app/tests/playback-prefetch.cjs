@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const Module = require("node:module");
 const path = require("node:path");
 const { test } = require("node:test");
+const { moduleSource } = require("./helpers/renderer-app.cjs");
 
 const main = path.join(process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist"), "main");
 const tick = () => new Promise(setImmediate);
@@ -156,13 +157,14 @@ test("a page interrupting background work cannot strand the queue or start downl
 
 test("the last player closing retries only the still-open page after its dwell", async (t) => {
   const vm = require("node:vm");
-  const source = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");
+  const source = moduleSource("playback.js");
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const calls = [];
   const page = { path: "A.mkv", isVideo: true };
   const ctx = vm.createContext({
     setTimeout, clearTimeout, activePlayback: [], livePlaybackKey: "Resume.mkv", moviePage: page,
-    playbackPollInFlight: false, playbackPollTimer: 0, isQuitting: false, document: { hidden: true },
+    host: { get moviePage() { return ctx.moviePage; }, isQuitting: false },
+    playbackPollInFlight: false, playbackPollTimer: 0, document: { hidden: true },
     moviePageMovie: () => ctx.moviePage, isLocalMovie: () => false, isMovieMissing: () => false,
     lumex: { getActivePlayback: async () => [], prefetchMovie: async (...args) => calls.push(args) },
     LumexShows: { onPlaybackSessions() {} }, renderMiniPlayer() {}, refreshMovieMarkers() {},

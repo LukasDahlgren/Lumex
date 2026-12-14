@@ -7,6 +7,7 @@ const path = require("node:path");
 const { Readable, PassThrough } = require("node:stream");
 const { test } = require("node:test");
 const vm = require("node:vm");
+const { moduleSource } = require("./helpers/renderer-app.cjs");
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const main = name => path.join(dist, "main", name + ".js");
 const { watchDownloadProgress } = require(main("download-progress"));
@@ -126,7 +127,7 @@ test("Conversion ETA follows output time, ignoring diagnostics, duplicates, jump
 });
 
 test("Transfer progress includes encoding after the network finishes and hides stale estimates", () => {
-  const js = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");
+  const js = moduleSource("transfers.js");
   const details = vm.runInNewContext(js.slice(js.indexOf("function sidebarJobDetails("), js.indexOf("function sidebarJobActions(")) + "\nsidebarJobDetails",
     { humanSize: String, formatTimeShort: s => s + "s", describeSourceTransfer: () => "", Date: { now: () => 25000 } });
   const job = { kind: "download", sourceBytes: 123, sourceStats: { complete: true, bytesRead: 123 },
@@ -144,14 +145,15 @@ test("Transfer progress includes encoding after the network finishes and hides s
 });
 
 test("Download dialog updates size, synchronizes precise input and slider, and resets to original", () => {
-  const js = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");
   const controls = {};
   const $ = id => controls[id] ??= { classList: { remove() {}, toggle() {} }, setAttribute() {},
     get valueAsNumber() { return Number(this.value); }, get validity() { return { valid: this.valueAsNumber >= 0.5 && this.valueAsNumber <= 200 }; },
     showModal() {}, close() {} };
   const sent = [];
-  const context = { $, humanSize: String, movieAverageBitrate: () => 80e6,
-    appInfo: { platform: "darwin" }, getMetaVideoCodec: meta => meta.vcodec, driveThroughput: null, refreshDriveThroughput() {}, startMovieDownload: (p, q) => sent.push([p, q]) };
+  const host = { appInfo: { platform: "darwin" }, driveThroughput: null };
+  const context = { $, host, humanSize: String, movieAverageBitrate: () => 80e6,
+    getMetaVideoCodec: meta => meta.vcodec, refreshDriveThroughput() {}, startMovieDownload: (p, q) => sent.push([p, q]) };
+  const js = moduleSource("download-dialog.js");
   const open = vm.runInNewContext(js.slice(js.indexOf("function downloadTimeEstimate("), js.indexOf("async function startMovieDownload(")) + "\ndownloadMovie",
     context);
   const movie = { path: "Film.mkv", size: 72e9, meta: { duration: 7200, audioTracks: 1 } };
@@ -162,7 +164,7 @@ test("Download dialog updates size, synchronizes precise input and slider, and r
   assert.equal($("downloadSpeedBasis").textContent, "(assumed)");
   assert.equal(speed.placeholder, "40");
   assert.equal(time.textContent, "30 min");
-  context.driveThroughput = { bitsPerSecond: 400e6 };
+  host.driveThroughput = { bitsPerSecond: 400e6 };
   speed.oninput();
   assert.equal($("downloadSpeedBasis").textContent, "(measured)");
   assert.equal(speed.placeholder, "50");

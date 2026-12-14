@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
+const { moduleSource } = require("./helpers/renderer-app.cjs");
 
 function node() {
   const classes = new Set();
@@ -21,12 +22,12 @@ function fixture() {
   get("movieList").querySelectorAll = () => [movieCard];
   const movie = { path: "Film.mkv", _parsed: { title: "Film" }, poster: "https://example.com/poster.jpg" };
   const context = vm.createContext({
-    $: get, activePlayback: [], launchingMoviePath: null, moviePage: null,
-    // Launch-spinner scoping (app.js keeps these at top level, outside the evaluated slice).
+    $: get, activePlayback: [], launchingMoviePath: null, host: { moviePage: null },
+    // Launch-spinner scoping (playback.js keeps these at top level, outside the evaluated slice).
     launchScope: null, playbackLaunchInFlight: false, movieItemScope: () => "list",
     window: { _renderedMovies: [movie] },
   });
-  const source = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");
+  const source = moduleSource("playback.js");
   vm.runInContext(source.slice(source.indexOf("function updatePlaybackIndicators()"), source.indexOf("function renderMiniPlayer()")), context);
   return { movieCard, context, update: (items) => { context.activePlayback = items; context.updatePlaybackIndicators(); } };
 }
