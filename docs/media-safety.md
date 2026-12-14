@@ -6,6 +6,7 @@ Lumex is designed around **client-side encryption** and **isolated, safe media h
 
 - **Encrypted storage (`rclone crypt`)**: Video contents, filenames, and folder names are encrypted on your device before leaving for your cloud storage provider (`movies-crypt:`) and decrypted locally on the fly during playback.
 - **Owner-only secret permissions**: Lumex restricts access to `rclone.conf`, sync/updater credentials, app data, sockets, and diagnostic logs using `0600`/`0700` permissions on macOS and owner + `SYSTEM` NTFS DACLs on Windows. On Windows startup, missing first-run paths are skipped, while any failure to restrict an existing private directory or credential file fails closed with an actionable error instead of continuing unprotected.
+- **Locked Electron fuses**: Packaged builds on both platforms ignore `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS`/`NODE_EXTRA_CA_CERTS` and `--inspect`, so the app cannot be run as a plain Node.js interpreter or attached to a debugger, and they load the app only from `app.asar`, whose header hash Electron checks at startup. `app/scripts/electron-fuses.cjs` flips them before signing and packaging fails if any is wrong.
 - **No secret leakage in process arguments**: Per-job authenticated `rclone` RC credentials and stream bearer tokens are passed over IPC rather than `argv`, child process environments are scrubbed, and diagnostic logs redact tokens.
 
 ## OS-level sandboxing

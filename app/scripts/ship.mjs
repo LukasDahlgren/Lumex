@@ -41,7 +41,7 @@ run(npmCmd, ["run", "build"], appRoot);
 if (!skipTests) {
   run(npmCmd, ["run", "test:headless:built"], appRoot);
 
-  const releaseTests = ["release-assets.cjs", "mac-signature.cjs"]
+  const releaseTests = ["release-assets.cjs", "mac-signature.cjs", "electron-fuses.cjs"]
     .map((file) => path.join("tests", file))
     .filter((rel) => existsSync(path.join(appRoot, rel)));
   if (releaseTests.length > 0) {

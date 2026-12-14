@@ -1,7 +1,7 @@
 appId: com.lukasdahlgren.lumex
 productName: Lumex
 beforePack: scripts/verify-native-player.cjs
-afterPack: scripts/brand-mac-helpers.cjs
+afterPack: scripts/after-pack.cjs
 afterSign: scripts/verify-mac-signature.cjs
 directories:
   output: release

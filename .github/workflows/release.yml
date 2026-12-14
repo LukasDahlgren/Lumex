@@ -192,9 +192,9 @@ jobs:
           node --test --test-name-pattern=Windows tests/process-isolation.cjs
 
       # After the FFmpeg builds: verify-native-player.cjs checks the bundled ffmpeg/ffprobe.
-      - name: Verify release and macOS signature hooks
+      - name: Verify release, Electron fuse and macOS signature hooks
         working-directory: app
-        run: node --test tests/release-assets.cjs tests/mac-signature.cjs tests/ship.cjs tests/media-provenance.cjs
+        run: node --test tests/release-assets.cjs tests/mac-signature.cjs tests/electron-fuses.cjs tests/ship.cjs tests/media-provenance.cjs
 
       - name: Run headless test suites
         working-directory: app
