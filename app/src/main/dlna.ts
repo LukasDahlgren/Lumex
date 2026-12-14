@@ -22,6 +22,7 @@ import {
 import { diagnosticLog } from "./diagnostic-log";
 import { createEphemeralRcAuth, trackRcDriveReads } from "./rclone/rc-stats";
 import { sharingActivity } from "./sharing-activity";
+import { createMacResolver, isApprovedFor, isBlockedFor, isMacChangedFor, learnMissingMac } from "./lan-mac";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
 import {
   DlnaProxy,
@@ -95,7 +96,14 @@ let lastActivityAt = Date.now();
 let pendingStopReason: DlnaStopReason | undefined;
 let startGeneration = 0;
 
-const sessionAllowedIps = new Set<string>();
+/** "Allow once" approvals for this share: IP -> MAC seen when allowed (null when unknown). */
+const sessionAllowedIps = new Map<string, string | null>();
+/** Cached ARP lookups so approvals can be bound to a device's MAC as well as its IP. */
+const resolveClientMac = createMacResolver();
+
+function sessionAllowedEntries(): Array<{ ip: string; mac?: string }> {
+  return Array.from(sessionAllowedIps, ([ip, mac]) => (mac ? { ip, mac } : { ip }));
+}
 
 /**
  * Pick a private RFC 1918 LAN IPv4 address so DLNA never binds 0.0.0.0 across VPNs or public interfaces.
@@ -174,7 +182,7 @@ function buildStateSnapshot(overrides: Partial<DlnaState> = {}): DlnaState {
     ...overrides,
     allowedIps: settings.allowedIps,
     blockedIps: settings.blockedIps,
-    sessionAllowedIps: Array.from(sessionAllowedIps),
+    sessionAllowedIps: Array.from(sessionAllowedIps.keys()),
     pendingDevices: proxy ? proxy.getPendingDevices() : [],
     activeStreams: proxy ? proxy.getActiveStreams() : 0,
   };
@@ -284,19 +292,22 @@ export function respondDlnaDevice(
   const pendingEntry = pendingList.find((d) => d.ip === ip);
   const cleanLabel = typeof label === "string" && label.trim() ? label.trim().slice(0, 64) : undefined;
   const userAgent = pendingEntry?.userAgent;
+  // Bind the decision to the hardware address the device was seen with, when the ARP cache had it.
+  const mac = pendingEntry?.mac;
 
   const settings = readStoreDlnaSettings();
   const allowed = settings.allowedIps.filter((d) => d.ip !== ip);
   const blocked = settings.blockedIps.filter((d) => d.ip !== ip);
 
   if (decision === "allow-once") {
-    sessionAllowedIps.add(ip);
+    sessionAllowedIps.set(ip, mac ?? null);
     writeStoreDlnaSettings({ blockedIps: blocked });
     proxy?.removePendingDevice(ip);
   } else if (decision === "remember") {
     sessionAllowedIps.delete(ip);
     allowed.push({
       ip,
+      ...(mac ? { mac } : {}),
       ...(cleanLabel ? { label: cleanLabel } : {}),
       ...(userAgent ? { userAgent } : {}),
       addedAt: utcNowIso(),
@@ -307,6 +318,7 @@ export function respondDlnaDevice(
     sessionAllowedIps.delete(ip);
     blocked.push({
       ip,
+      ...(mac ? { mac } : {}),
       ...(cleanLabel ? { label: cleanLabel } : {}),
       ...(userAgent ? { userAgent } : {}),
       blockedAt: utcNowIso(),
@@ -489,6 +501,7 @@ export function startDlnaServer(
   pendingStopReason = undefined;
   const generation = ++startGeneration;
   sessionAllowedIps.clear();
+  resolveClientMac.clear();
   sharingActivity.clearSource("dlna");
   lastActivityAt = Date.now();
 
@@ -592,11 +605,20 @@ export function startDlnaServer(
             },
             policy: {
               isRequireApproval: () => Boolean(targetIp) || (state.requireApproval ?? readStoreDlnaSettings().requireApproval),
-              isAllowedIp: (ip) =>
-                targetIp
-                  ? ip === targetIp
-                  : sessionAllowedIps.has(ip) || readStoreDlnaSettings().allowedIps.some((d) => d.ip === ip),
-              isBlockedIp: (ip) => readStoreDlnaSettings().blockedIps.some((d) => d.ip === ip),
+              resolveMac: (ip) => resolveClientMac(ip),
+              isAllowedIp: (ip, mac = null) => {
+                if (targetIp) return ip === targetIp;
+                if (isApprovedFor(sessionAllowedEntries(), ip, mac)) return true;
+                const remembered = readStoreDlnaSettings().allowedIps;
+                if (!isApprovedFor(remembered, ip, mac)) return false;
+                // Approvals saved before MAC binding learn the device's MAC the next time it connects.
+                const learned = learnMissingMac(remembered, ip, mac);
+                if (learned) writeStoreDlnaSettings({ allowedIps: learned });
+                return true;
+              },
+              isMacChanged: (ip, mac) =>
+                !targetIp && isMacChangedFor([...sessionAllowedEntries(), ...readStoreDlnaSettings().allowedIps], ip, mac),
+              isBlockedIp: (ip, mac = null) => isBlockedFor(readStoreDlnaSettings().blockedIps, ip, mac),
               onPendingDevice: () => {
                 publishState({}, onState);
               },

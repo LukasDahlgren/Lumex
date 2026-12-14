@@ -727,6 +727,8 @@ export type DlnaDeviceDecision = "allow-once" | "remember" | "block" | "remove";
 
 export interface DlnaAllowedDevice {
   ip: string;
+  /** Hardware address seen when approved (lowercase, colon-separated). Absent for approvals saved before MAC binding. */
+  mac?: string;
   label?: string;
   userAgent?: string;
   addedAt: string;
@@ -734,6 +736,7 @@ export interface DlnaAllowedDevice {
 
 export interface DlnaBlockedDevice {
   ip: string;
+  mac?: string;
   label?: string;
   userAgent?: string;
   blockedAt: string;
@@ -741,6 +744,10 @@ export interface DlnaBlockedDevice {
 
 export interface DlnaPendingDevice {
   ip: string;
+  /** From the host's ARP cache; absent when unknown. */
+  mac?: string;
+  /** This IP was approved for a different hardware address. */
+  macChanged?: boolean;
   userAgent?: string;
   firstSeenAt: string;
   lastSeenAt: string;

@@ -6,6 +6,7 @@ import { sameMediaClassification, sanitizeMediaClassification, type MediaClassif
 import { sanitizeSkipMarkers } from "./skip-markers";
 import { loadFolders, removeFolderMovie, removeFolderMovies, renameFolderMovie } from "./folders";
 import { loadWatchlistState } from "./watchlist-store";
+import { normalizeMac } from "./lan-mac";
 import {
   DlnaAllowedDevice,
   DlnaBlockedDevice,
@@ -1050,6 +1051,8 @@ function sanitizeAllowedDevices(raw: unknown): DlnaAllowedDevice[] {
       ip,
       addedAt: typeof rec.addedAt === "string" && rec.addedAt ? rec.addedAt : utcNowIso(),
     };
+    const mac = normalizeMac(rec.mac);
+    if (mac) entry.mac = mac;
     if (typeof rec.label === "string" && rec.label.trim()) {
       entry.label = rec.label.trim().slice(0, 64);
     }
@@ -1076,6 +1079,8 @@ function sanitizeBlockedDevices(raw: unknown): DlnaBlockedDevice[] {
       ip,
       blockedAt: typeof rec.blockedAt === "string" && rec.blockedAt ? rec.blockedAt : utcNowIso(),
     };
+    const mac = normalizeMac(rec.mac);
+    if (mac) entry.mac = mac;
     if (typeof rec.label === "string" && rec.label.trim()) {
       entry.label = rec.label.trim().slice(0, 64);
     }

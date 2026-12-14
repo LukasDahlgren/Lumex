@@ -223,11 +223,23 @@ function renderDlnaPendingBanner(state) {
     ipEl.className = "dlna-pending-ip";
     ipEl.textContent = dev.ip || "";
     info.appendChild(ipEl);
+    if (dev.macChanged) {
+      const changedEl = document.createElement("span");
+      changedEl.className = "dlna-pending-ua";
+      changedEl.textContent = "A different device is using this approved address.";
+      info.appendChild(changedEl);
+    }
     if (dev.userAgent) {
       const uaEl = document.createElement("span");
       uaEl.className = "dlna-pending-ua";
       uaEl.textContent = dev.userAgent;
       info.appendChild(uaEl);
+    }
+    if (dev.mac) {
+      const macEl = document.createElement("span");
+      macEl.className = "dlna-pending-ua";
+      macEl.textContent = `MAC ${dev.mac}`;
+      info.appendChild(macEl);
     }
 
     const actions = document.createElement("div");
@@ -289,7 +301,7 @@ function renderDlnaDeviceLists(settings = dlnaSettings) {
         const ipEl = document.createElement("strong");
         ipEl.textContent = dev.ip || "";
         info.appendChild(ipEl);
-        const detail = dev.label || dev.userAgent || "";
+        const detail = [dev.label || dev.userAgent || "", dev.mac ? `MAC ${dev.mac}` : ""].filter(Boolean).join(" · ");
         if (detail) {
           const metaEl = document.createElement("span");
           metaEl.textContent = detail;
@@ -335,7 +347,7 @@ function renderDlnaDeviceLists(settings = dlnaSettings) {
       const ipEl = document.createElement("strong");
       ipEl.textContent = dev.ip || "";
       info.appendChild(ipEl);
-      const detail = dev.label || dev.userAgent || "";
+      const detail = [dev.label || dev.userAgent || "", dev.mac ? `MAC ${dev.mac}` : ""].filter(Boolean).join(" · ");
       if (detail) {
         const metaEl = document.createElement("span");
         metaEl.textContent = detail;

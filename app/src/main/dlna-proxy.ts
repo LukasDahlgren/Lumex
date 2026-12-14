@@ -206,8 +206,16 @@ function isRangeStartingAtZero(rangeHeader: string | undefined): boolean {
 
 export interface DlnaAccessPolicy {
   isRequireApproval: () => boolean;
-  isAllowedIp: (ip: string) => boolean;
-  isBlockedIp: (ip: string) => boolean;
+  /**
+   * `mac` is the client's hardware address from the ARP cache when `resolveMac` is set, or null when
+   * it is unknown. An approval stored with a MAC only matches that MAC.
+   */
+  isAllowedIp: (ip: string, mac?: string | null) => boolean;
+  isBlockedIp: (ip: string, mac?: string | null) => boolean;
+  /** True when this IP was approved for a different MAC (the UI says the device changed). */
+  isMacChanged?: (ip: string, mac: string | null) => boolean;
+  /** Look up the client's MAC (cached ARP). Omit to decide on IP alone. */
+  resolveMac?: (ip: string) => Promise<string | null>;
   onPendingDevice: (device: DlnaPendingDevice) => void;
   onActivity?: () => void;
   onActiveStreamsChange?: (count: number) => void;
@@ -617,12 +625,17 @@ export class DlnaProxy {
     return crypto.randomUUID();
   }
 
-  private recordPendingDevice(ip: string, userAgent?: string): void {
+  private recordPendingDevice(ip: string, userAgent?: string, mac?: string | null, macChanged = false): void {
     const now = utcNowIso();
     const existing = this.pendingMap.get(ip);
     if (existing) {
       existing.lastSeenAt = now;
       if (userAgent && !existing.userAgent) existing.userAgent = userAgent.slice(0, 200);
+      // The approval applies to the MAC seen most recently for this IP.
+      if (mac) existing.mac = mac;
+      else delete existing.mac;
+      if (macChanged) existing.macChanged = true;
+      else delete existing.macChanged;
       this.policy.onPendingDevice({ ...existing });
       return;
     }
@@ -641,6 +654,8 @@ export class DlnaProxy {
     const entry: DlnaPendingDevice = {
       ip,
       ...(userAgent ? { userAgent: userAgent.slice(0, 200) } : {}),
+      ...(mac ? { mac } : {}),
+      ...(macChanged ? { macChanged: true } : {}),
       firstSeenAt: now,
       lastSeenAt: now,
     };
@@ -754,14 +769,22 @@ export class DlnaProxy {
 
     // 127.0.0.1 is always permitted for local self-checks; LAN IPs go through approval policy.
     if (clientIp !== "127.0.0.1") {
-      if (this.policy.isBlockedIp(clientIp)) {
+      let mac: string | null = null;
+      if (this.policy.resolveMac) {
+        try {
+          mac = await this.policy.resolveMac(clientIp);
+        } catch {
+          mac = null;
+        }
+      }
+      if (this.policy.isBlockedIp(clientIp, mac)) {
         res.writeHead(403, { "Content-Type": "text/plain" });
         res.end("Forbidden: device is blocked");
         return;
       }
-      if (this.policy.isRequireApproval() && !this.policy.isAllowedIp(clientIp)) {
+      if (this.policy.isRequireApproval() && !this.policy.isAllowedIp(clientIp, mac)) {
         const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined;
-        this.recordPendingDevice(clientIp, ua);
+        this.recordPendingDevice(clientIp, ua, mac, this.policy.isMacChanged?.(clientIp, mac) ?? false);
         res.writeHead(403, { "Content-Type": "text/plain" });
         res.end("Forbidden: device pending approval in Lumex");
         return;
