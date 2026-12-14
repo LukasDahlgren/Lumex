@@ -1,13 +1,12 @@
 import { watchMacWorkerMemory, MAC_WORKER_MEMORY_MIB, MAC_WORKER_CPU_PERCENT } from "./mac-worker-limits";
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
-import dgram from "node:dgram";
 import http from "node:http";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream/promises";
 import type { DlnaPendingDevice } from "../shared/types";
-import { VIDEO_EXTS, utcNowIso } from "./config";
+import { utcNowIso } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import {
   buildDlnaRemuxSeekArgs,
@@ -35,247 +34,78 @@ import {
   matroskaHeaderFeed,
   matroskaIndexLayout,
 } from "./matroska";
-import { liveGpuVideoPlan, liveVideoFromDlnaProbe, LiveGpuTranscode, prewarmLiveGpu, startDlnaGpuTranscode, type LiveGpuVideoPlan } from "./gpu-live";
+import {
+  liveGpuVideoPlan,
+  liveVideoFromDlnaProbe,
+  LiveGpuTranscode,
+  prewarmLiveGpu,
+  startDlnaGpuTranscode,
+  type LiveGpuVideoPlan,
+} from "./gpu-live";
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
-import { isNvdecStartupError, launchNvdecWorker, reportNvdecStartupFailure, selectNvdecDecode, type NvdecSource } from "./nvdec";
+import {
+  isNvdecStartupError,
+  launchNvdecWorker,
+  reportNvdecStartupFailure,
+  selectNvdecDecode,
+  type NvdecSource,
+} from "./nvdec";
 import { sharingActivity, type SharingStreamHandle } from "./sharing-activity";
 import { isLoopbackHttpUrl } from "./sandbox";
-import { extractMatroskaSubtitle, indexedTextOrdinals, readMatroskaSubtitleIndex, type MatroskaSubtitleIndex, type RangeReader } from "./matroska-subtitles";
+import {
+  extractMatroskaSubtitle,
+  indexedTextOrdinals,
+  readMatroskaSubtitleIndex,
+  type MatroskaSubtitleIndex,
+  type RangeReader,
+} from "./matroska-subtitles";
 import { fetchPublicHttpsBuffer } from "./url-pipe";
+import {
+  ALLOWED_METHODS,
+  ALLOWED_SUBTITLE_EXTS,
+  type DlnaAccessPolicy,
+  classifyDlnaRequest,
+  dlnaSubtitleTrackUrl,
+  isRangeStartingAtZero,
+  normalizeClientIp,
+} from "./dlna-access";
+import {
+  type DlnaItemCaptions,
+  type DlnaLiveStreamInfo,
+  type DlnaMediaDisplay,
+  LIVE_STREAM_DLNA_FEATURES,
+  MAX_XML_REWRITE_BYTES,
+  chooseDlnaCaption,
+  dlnaMediaUrlPath,
+  escapeXmlText,
+  estimateDlnaBitrateMbps,
+  rewriteDidlLiteXml,
+  unescapeXmlText,
+} from "./dlna-didl";
+import { DlnaSsdpResponder } from "./dlna-ssdp";
 
-const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST", "SUBSCRIBE", "UNSUBSCRIBE"]);
-const ALLOWED_SUBTITLE_EXTS = new Set([".srt"]);
-/** Embedded text subtitles of a shared movie, served as SRT: `/dlna-subs/<n>.srt?path=<movie>`. */
-const DLNA_SUBTITLE_RE = /^\/dlna-subs\/(\d{1,3})\.srt$/;
+export {
+  type DlnaAccessPolicy,
+  classifyDlnaRequest,
+  dlnaSubtitleTrackUrl,
+  isAllowedDlnaMediaPath,
+  isRfc1918Ipv4,
+  normalizeClientIp,
+  sanitizeMediaRelPath,
+} from "./dlna-access";
 
-export function dlnaSubtitleTrackUrl(baseUrl: string, relPath: string, ordinal: number): string {
-  return `${baseUrl}/dlna-subs/${ordinal}.srt?path=${encodeURIComponent(relPath)}`;
-}
+export {
+  type DlnaCaptionChoice,
+  type DlnaItemCaptions,
+  type DlnaLiveStreamInfo,
+  type DlnaMediaDisplay,
+  chooseDlnaCaption,
+  dlnaMediaUrlPath,
+  estimateDlnaBitrateMbps,
+  rewriteDidlLiteXml,
+} from "./dlna-didl";
+
 const MAX_PENDING_DEVICES = 20;
-const MAX_XML_REWRITE_BYTES = 10 * 1024 * 1024;
-const SSDP_MULTICAST_ADDR = "239.255.255.250";
-const SSDP_PORT = 1900;
-
-const UPNP_CONTROL_PATHS = new Set([
-  "/",
-  "/rootDesc.xml",
-  "/ctl",
-  "/evt",
-  "/ContentDirectory.xml",
-  "/ConnectionManager.xml",
-  "/AVTransport.xml",
-]);
-
-export function isRfc1918Ipv4(address: string): boolean {
-  const parts = address.split(".").map((n) => Number(n));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  if (parts[0] === 10) return true;
-  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-  if (parts[0] === 192 && parts[1] === 168) return true;
-  return false;
-}
-
-/**
- * Normalize a socket remoteAddress (including IPv4-mapped IPv6 ::ffff:192.168.x.x).
- * Returns the IPv4 string if it is RFC 1918 private or 127.0.0.1, otherwise null.
- */
-export function normalizeClientIp(raw: string | undefined): string | null {
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  let ip = raw.trim();
-  if (/^::ffff:/i.test(ip)) {
-    ip = ip.slice(7);
-  }
-  if (ip === "127.0.0.1") return ip;
-  if (isRfc1918Ipv4(ip)) return ip;
-  return null;
-}
-
-/**
- * Validate and normalize a relative Drive media path.
- * Rejects traversal, control chars, dotfiles, and empty segments.
- */
-export function sanitizeMediaRelPath(raw: string): string | null {
-  if (typeof raw !== "string" || !raw || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(raw)) {
-    return null;
-  }
-  const normalized = raw.replace(/\\/g, "/").replace(/^\/+/, "");
-  if (!normalized) return null;
-  const segments = normalized.split("/");
-  for (const seg of segments) {
-    if (!seg || seg === "." || seg === ".." || seg.startsWith(".")) {
-      return null;
-    }
-  }
-  return normalized;
-}
-
-export function isAllowedDlnaMediaPath(relPath: string): { allowed: boolean; isVideo: boolean; isSubtitle: boolean } {
-  const clean = sanitizeMediaRelPath(relPath);
-  if (!clean) return { allowed: false, isVideo: false, isSubtitle: false };
-  const ext = path.extname(clean).toLowerCase();
-  if (VIDEO_EXTS.has(ext)) return { allowed: true, isVideo: true, isSubtitle: false };
-  if (ALLOWED_SUBTITLE_EXTS.has(ext)) return { allowed: true, isVideo: false, isSubtitle: true };
-  return { allowed: false, isVideo: false, isSubtitle: false };
-}
-
-function isUpnpControlPath(pathname: string): boolean {
-  if (UPNP_CONTROL_PATHS.has(pathname)) return true;
-  if (pathname.startsWith("/static/")) {
-    const clean = sanitizeMediaRelPath(pathname.slice("/static/".length));
-    if (!clean) return false;
-    const ext = path.extname(clean).toLowerCase();
-    return ext === ".xml" || ext === ".png" || ext === ".jpg" || ext === ".jpeg";
-  }
-  return false;
-}
-
-/**
- * Extract the target media relative path from a DLNA HTTP request URL, if it is a media request.
- * Returns:
- * - { kind: "control" } for UPnP description/control/event/static endpoints
- * - { kind: "media", relPath } for media resource requests (/res?path=..., /res/<path>, or direct file path)
- * - { kind: "invalid" } for malformed URLs, traversal, dotfiles, or disallowed paths
- */
-export function classifyDlnaRequest(rawUrl: string):
-  | { kind: "control" }
-  | { kind: "poster"; relPath: string }
-  | { kind: "subtitle-track"; relPath: string; ordinal: number }
-  | { kind: "media"; relPath: string; isVideo: boolean; isSubtitle: boolean }
-  | { kind: "invalid"; reason: string } {
-  if (typeof rawUrl !== "string" || !rawUrl) {
-    return { kind: "invalid", reason: "Empty request URL" };
-  }
-  const rawPathPart = rawUrl.split("?")[0] || "";
-  if (rawPathPart.includes("..") || /%2e%2e/i.test(rawPathPart) || rawPathPart.includes("\\")) {
-    return { kind: "invalid", reason: "Path traversal rejected" };
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl, "http://localhost");
-  } catch {
-    return { kind: "invalid", reason: "Malformed request URL" };
-  }
-
-  let decodedPathname: string;
-  try {
-    decodedPathname = decodeURIComponent(parsed.pathname);
-  } catch {
-    return { kind: "invalid", reason: "Malformed URL encoding" };
-  }
-
-  if (decodedPathname.includes("\0") || decodedPathname.includes("..")) {
-    return { kind: "invalid", reason: "Path traversal rejected" };
-  }
-
-  if (isUpnpControlPath(decodedPathname)) {
-    return { kind: "control" };
-  }
-
-  if (decodedPathname === "/dlna-poster") {
-    const qPath = parsed.searchParams.get("path");
-    if (!qPath) return { kind: "invalid", reason: "Missing poster path parameter" };
-    const clean = sanitizeMediaRelPath(qPath);
-    if (!clean) return { kind: "invalid", reason: "Disallowed or hidden poster path" };
-    const check = isAllowedDlnaMediaPath(clean);
-    if (!check.allowed || !check.isVideo) {
-      return { kind: "invalid", reason: "Disallowed poster target" };
-    }
-    return { kind: "poster", relPath: clean };
-  }
-
-  const subtitleMatch = DLNA_SUBTITLE_RE.exec(decodedPathname);
-  if (subtitleMatch) {
-    const qPath = parsed.searchParams.get("path");
-    const track = subtitleMatch[1];
-    if (!qPath || Number(track) > 127) return { kind: "invalid", reason: "Invalid subtitle request" };
-    const clean = sanitizeMediaRelPath(qPath);
-    const check = clean ? isAllowedDlnaMediaPath(clean) : null;
-    if (!clean || !check?.allowed || !check.isVideo) return { kind: "invalid", reason: "Disallowed subtitle target" };
-    return { kind: "subtitle-track", relPath: clean, ordinal: Number(track) };
-  }
-
-  // rclone serves media at /r/<escaped path>. Keep legacy /res forms supported.
-  let candidatePath: string | null = null;
-  if (decodedPathname.startsWith("/r/")) {
-    candidatePath = decodedPathname.slice("/r/".length);
-  } else if (decodedPathname === "/res") {
-    const qPath = parsed.searchParams.get("path");
-    if (!qPath) return { kind: "invalid", reason: "Missing media path parameter" };
-    candidatePath = qPath;
-  } else if (decodedPathname.startsWith("/res/")) {
-    candidatePath = decodedPathname.slice("/res/".length);
-  } else {
-    candidatePath = decodedPathname.replace(/^\/+/, "");
-  }
-
-  const clean = sanitizeMediaRelPath(candidatePath);
-  if (!clean) {
-    return { kind: "invalid", reason: "Disallowed or hidden media path" };
-  }
-  const check = isAllowedDlnaMediaPath(clean);
-  if (!check.allowed) {
-    return { kind: "invalid", reason: "Disallowed file extension" };
-  }
-  return { kind: "media", relPath: clean, isVideo: check.isVideo, isSubtitle: check.isSubtitle };
-}
-
-function isRangeStartingAtZero(rangeHeader: string | undefined): boolean {
-  if (!rangeHeader) return true;
-  const m = /^bytes\s*=\s*(\d+)\s*-/i.exec(rangeHeader.trim());
-  if (!m) return true;
-  return Number(m[1]) === 0;
-}
-
-export interface DlnaAccessPolicy {
-  isRequireApproval: () => boolean;
-  /**
-   * `mac` is the client's hardware address from the ARP cache when `resolveMac` is set, or null when
-   * it is unknown. An approval stored with a MAC only matches that MAC.
-   */
-  isAllowedIp: (ip: string, mac?: string | null) => boolean;
-  isBlockedIp: (ip: string, mac?: string | null) => boolean;
-  /** True when this IP was approved for a different MAC (the UI says the device changed). */
-  isMacChanged?: (ip: string, mac: string | null) => boolean;
-  /** Look up the client's MAC (cached ARP). Omit to decide on IP alone. */
-  resolveMac?: (ip: string) => Promise<string | null>;
-  onPendingDevice: (device: DlnaPendingDevice) => void;
-  onActivity?: () => void;
-  onActiveStreamsChange?: (count: number) => void;
-}
-
-export interface DlnaMediaDisplay {
-  title: string;
-  posterUrl?: string | null;
-  /** Library metadata used to predict a transcode before the file is probed. */
-  durationSec?: number | null;
-  width?: number | null;
-  height?: number | null;
-  /** Library audio codec (ffprobe codec_name), used to predict an audio-only conversion at Browse time. */
-  audioCodec?: string | null;
-}
-
-/** A Browse item served as a live MP4 stream (transcode or timepoint remux). */
-export interface DlnaLiveStreamInfo {
-  durationSec?: number;
-}
-
-/** Longest runtime assumed when a file's duration is unknown, giving a lower-bound bitrate. */
-const MAX_ASSUMED_RUNTIME_SEC = 4 * 3600;
-
-/** Bitrate from size and duration, or a lower bound (size over 4 hours) when the duration is unknown. */
-export function estimateDlnaBitrateMbps(sizeBytes: number, durationSec: number): number {
-  if (!(sizeBytes > 0)) return 0;
-  return (sizeBytes * 8) / (durationSec > 0 ? durationSec : MAX_ASSUMED_RUNTIME_SEC) / 1_000_000;
-}
-
-function formatDidlDuration(totalSec: number): string {
-  const ms = Math.max(0, Math.round(totalSec * 1000));
-  const h = Math.floor(ms / 3_600_000);
-  const m = Math.floor((ms % 3_600_000) / 60_000);
-  const sec = Math.floor((ms % 60_000) / 1000);
-  return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}.${String(ms % 1000).padStart(3, "0")}`;
-}
 
 const MAX_POSTER_CACHE_ENTRIES = 256;
 const MAX_POSTER_BYTES = 5 * 1024 * 1024;
@@ -283,185 +113,8 @@ const MAX_PROBE_CACHE_ENTRIES = 256;
 const MAX_CONCURRENT_TRANSCODES = 2;
 const TRANSCODE_FIRST_BYTE_TIMEOUT_MS = 30_000;
 
-function escapeXmlText(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&apos;");
-}
-
-const XML_ENTITY_MAP: Record<string, string> = {
-  "&lt;": "<",
-  "&gt;": ">",
-  "&quot;": '"',
-  "&#34;": '"',
-  "&#x22;": '"',
-  "&apos;": "'",
-  "&#39;": "'",
-  "&#x27;": "'",
-  "&amp;": "&",
-};
-
-function unescapeXmlText(value: string): string {
-  return value.replace(/&(?:lt|gt|quot|apos|amp|#34|#x22|#39|#x27);/gi, (entity) => {
-    return XML_ENTITY_MAP[entity.toLowerCase()] ?? entity;
-  });
-}
-
-function extractVideoRelPathFromRes(itemXml: string): string | null {
-  const resRegex = /<res\b[^>]*>([\s\S]*?)<\/res>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = resRegex.exec(itemXml)) !== null) {
-    const rawHref = unescapeXmlText(match[1].trim());
-    if (!rawHref) continue;
-    try {
-      const u = new URL(rawHref, "http://localhost");
-      const classified = classifyDlnaRequest(`${u.pathname}${u.search}`);
-      if (classified.kind === "media" && classified.isVideo) {
-        return classified.relPath;
-      }
-    } catch {
-      // Ignore malformed <res> URL
-    }
-  }
-  return null;
-}
-
 const CAPTION_INDEX_WAIT_MS = 8_000;
 const MAX_SUBTITLE_DOCUMENTS = 16;
-
-/** rclone's URL path for a shared file (`/r/<escaped path>`). */
-export function dlnaMediaUrlPath(relPath: string): string {
-  return `/r/${relPath.split("/").map(encodeURIComponent).join("/")}`;
-}
-
-export type DlnaCaptionChoice = { kind: "embedded"; ordinal: number } | { kind: "sidecar"; url: string };
-
-/**
- * The subtitle a TV shows by default (it gets only one): the movie's default text track, then a
- * sidecar .srt, then any full text track, then a forced one. Image tracks are never sent as SRT.
- */
-export function chooseDlnaCaption(index: MatroskaSubtitleIndex | null, sidecarUrls: string[]): DlnaCaptionChoice | null {
-  const readable = index ? indexedTextOrdinals(index) : new Set<number>();
-  const text = index ? index.tracks.filter((t) => readable.has(t.ordinal)) : [];
-  const preferred = text.find((t) => t.default && !t.forced);
-  if (preferred) return { kind: "embedded", ordinal: preferred.ordinal };
-  if (sidecarUrls.length) return { kind: "sidecar", url: sidecarUrls[0] };
-  const full = text.find((t) => !t.forced) ?? text[0];
-  return full ? { kind: "embedded", ordinal: full.ordinal } : null;
-}
-
-const LIVE_STREAM_DLNA_FEATURES = "DLNA.ORG_OP=10;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000";
-const SRT_PROTOCOL_INFO = "http-get:*:text/srt:*";
-const SEC_NAMESPACE = "http://www.sec.co.kr/";
-
-/** Whether a DIDL-Lite `<res>` URL is a subtitle file rather than the movie. */
-function isSubtitleResUrl(rawHref: string): boolean {
-  try {
-    const u = new URL(unescapeXmlText(rawHref.trim()), "http://localhost");
-    if (DLNA_SUBTITLE_RE.test(u.pathname)) return true;
-    const classified = classifyDlnaRequest(`${u.pathname}${u.search}`);
-    return classified.kind === "media" && classified.isSubtitle;
-  } catch {
-    return false;
-  }
-}
-
-/** Subtitles for one movie in a Browse result: extra resources and the one TVs show (CaptionInfo). */
-export interface DlnaItemCaptions {
-  /** Embedded tracks served as SRT by the proxy, added as `<res>` entries. */
-  extraUrls: string[];
-  /** The subtitle Samsung/LG TVs load (`sec:CaptionInfoEx`), if any. */
-  captionUrl?: string;
-}
-
-export function rewriteDidlLiteXml(
-  didlXml: string,
-  baseUrl: string,
-  resolveMediaDisplay?: (relPath: string) => DlnaMediaDisplay | null,
-  isLiveStream?: (relPath: string, sizeBytes: number) => boolean | DlnaLiveStreamInfo,
-  resolveCaptions?: (relPath: string, sidecarUrls: string[]) => DlnaItemCaptions | null,
-): string {
-  if (!resolveMediaDisplay && !isLiveStream && !resolveCaptions) return didlXml;
-  let usesSecNamespace = false;
-  const result = didlXml.replace(/<item\b[^>]*>[\s\S]*?<\/item>/gi, (itemXml) => {
-    const relPath = extractVideoRelPathFromRes(itemXml);
-    if (!relPath) return itemXml;
-    const display = resolveMediaDisplay ? resolveMediaDisplay(relPath) : null;
-    const sizeBytes = Number(/<res\b[^>]*\ssize="(\d+)"/i.exec(itemXml)?.[1] ?? 0);
-    const liveResult = isLiveStream ? isLiveStream(relPath, sizeBytes) : false;
-    const live = Boolean(liveResult);
-    const liveDurationSec = typeof liveResult === "object" ? liveResult.durationSec : undefined;
-    // rclone lists sidecar .srt files as extra resources of the movie (with an x-subrip MIME type).
-    const sidecarUrls: string[] = [];
-    for (const m of itemXml.matchAll(/<res\b[^>]*>([\s\S]*?)<\/res>/gi)) {
-      if (isSubtitleResUrl(m[1])) sidecarUrls.push(unescapeXmlText(m[1].trim()));
-    }
-    const captions = resolveCaptions ? resolveCaptions(relPath, sidecarUrls) : null;
-    if (!display && !live && !sidecarUrls.length && !captions?.extraUrls.length && !captions?.captionUrl) return itemXml;
-
-    let updated = itemXml;
-    if (display?.title) {
-      const escapedTitle = escapeXmlText(display.title);
-      if (/<dc:title\b[^>]*>[\s\S]*?<\/dc:title>/i.test(updated)) {
-        updated = updated.replace(
-          /<dc:title\b[^>]*>[\s\S]*?<\/dc:title>/i,
-          `<dc:title>${escapedTitle}</dc:title>`,
-        );
-      }
-    }
-
-    if (display?.posterUrl && /^https:\/\//i.test(display.posterUrl.trim())) {
-      const posterProxyUrl = `${baseUrl}/dlna-poster?path=${encodeURIComponent(relPath)}`;
-      const artTag = `<upnp:albumArtURI>${escapeXmlText(posterProxyUrl)}</upnp:albumArtURI>`;
-      updated = updated.replace(/<upnp:albumArtURI\b[^>]*>[\s\S]*?<\/upnp:albumArtURI>/gi, "");
-      updated = updated.replace(/<\/item>$/i, `${artTag}</item>`);
-    }
-
-    // Subtitle resources keep their URL; TVs match them by a text/srt protocolInfo.
-    updated = updated.replace(/<res\b([^>]*)>([\s\S]*?)<\/res>/gi, (whole, attrs: string, href: string) => {
-      if (!isSubtitleResUrl(href)) return whole;
-      const cleanAttrs = attrs.replace(/\s+protocolInfo="[^"]*"/gi, "");
-      return `<res${cleanAttrs} protocolInfo="${SRT_PROTOCOL_INFO}">${href}</res>`;
-    });
-
-    if (live) {
-      updated = updated.replace(/<res\b([^>]*)>([\s\S]*?)<\/res>/gi, (whole, attrs: string, href: string) => {
-        if (isSubtitleResUrl(href)) return whole;
-        const withoutSize = attrs.replace(/\s+size="[^"]*"/gi, "");
-        const withProtocol = /\sprotocolInfo="[^"]*"/i.test(withoutSize)
-          ? withoutSize.replace(
-              /protocolInfo="[^"]*"/i,
-              `protocolInfo="http-get:*:video/mpeg:${LIVE_STREAM_DLNA_FEATURES}"`,
-            )
-          : `${withoutSize} protocolInfo="http-get:*:video/mpeg:${LIVE_STREAM_DLNA_FEATURES}"`;
-        // MPEG-TS has no container duration header; TVs read the movie length from DIDL-Lite.
-        const withDuration = liveDurationSec && liveDurationSec > 0
-          ? `${withProtocol.replace(/\s+duration="[^"]*"/gi, "")} duration="${formatDidlDuration(liveDurationSec)}"`
-          : withProtocol;
-        return `<res${withDuration}>${href}</res>`;
-      });
-    }
-
-    const extra = (captions?.extraUrls ?? [])
-      .map((url) => `<res protocolInfo="${SRT_PROTOCOL_INFO}">${escapeXmlText(url)}</res>`)
-      .join("");
-    const captionUrl = captions?.captionUrl ?? sidecarUrls[0];
-    const secTags = captionUrl
-      ? `<sec:CaptionInfoEx sec:type="srt">${escapeXmlText(captionUrl)}</sec:CaptionInfoEx><sec:CaptionInfo sec:type="srt">${escapeXmlText(captionUrl)}</sec:CaptionInfo>`
-      : "";
-    if (secTags) usesSecNamespace = true;
-    if (extra || secTags) {
-      updated = updated.replace(/<sec:CaptionInfo(?:Ex)?\b[^>]*>[\s\S]*?<\/sec:CaptionInfo(?:Ex)?>/gi, "");
-      updated = updated.replace(/<\/item>$/i, `${extra}${secTags}</item>`);
-    }
-    return updated;
-  });
-  if (!usesSecNamespace || /xmlns:sec=/i.test(result)) return result;
-  return result.replace(/<DIDL-Lite\b/i, `<DIDL-Lite xmlns:sec="${SEC_NAMESPACE}"`);
-}
 
 const DEVICE_ICON_PATH = "/static/lumex-120.png";
 
@@ -2015,166 +1668,5 @@ export class DlnaProxy {
     });
 
     req.pipe(upstreamReq);
-  }
-}
-
-interface SsdpOptions {
-  lanIp: string;
-  proxyPort: number;
-  uuid: string;
-  serverLabel: string;
-}
-
-const SSDP_SEARCH_TARGETS = [
-  "upnp:rootdevice",
-  "urn:schemas-upnp-org:device:MediaServer:1",
-  "urn:schemas-upnp-org:service:ContentDirectory:1",
-  "urn:schemas-upnp-org:service:ConnectionManager:1",
-];
-
-class DlnaSsdpResponder {
-  private readonly opts: SsdpOptions;
-  private socket: dgram.Socket | null = null;
-  private announceTimer: NodeJS.Timeout | null = null;
-  private stopped = false;
-
-  constructor(opts: SsdpOptions) {
-    this.opts = opts;
-  }
-
-  start(): void {
-    if (this.socket || this.stopped) return;
-    try {
-      const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
-      this.socket = sock;
-
-      sock.on("error", (err) => {
-        diagnosticLog("app", `[DLNA][SSDP] UDP socket error (continuing without SSDP): ${err.message}`);
-        this.closeSocket();
-      });
-
-      sock.on("message", (msg, rinfo) => {
-        this.handleMessage(msg.toString("utf8"), rinfo);
-      });
-
-      sock.bind(SSDP_PORT, () => {
-        if (this.stopped || !this.socket) return;
-        try {
-          sock.setMulticastInterface(this.opts.lanIp);
-          sock.addMembership(SSDP_MULTICAST_ADDR, this.opts.lanIp);
-          sock.setMulticastTTL(4);
-        } catch (err) {
-          diagnosticLog("app", `[DLNA][SSDP] Multicast setup warning: ${(err as Error).message}`);
-        }
-        this.sendNotify("ssdp:alive");
-        this.announceTimer = setInterval(() => this.sendNotify("ssdp:alive"), 60_000);
-        this.announceTimer.unref();
-      });
-    } catch (err) {
-      diagnosticLog("app", `[DLNA][SSDP] Failed to start SSDP responder: ${(err as Error).message}`);
-      this.closeSocket();
-    }
-  }
-
-  stop(): void {
-    this.stopped = true;
-    if (this.announceTimer) {
-      clearInterval(this.announceTimer);
-      this.announceTimer = null;
-    }
-    if (this.socket) {
-      try {
-        this.sendNotify("ssdp:byebye");
-      } catch {
-        // Best-effort byebye
-      }
-      this.closeSocket();
-    }
-  }
-
-  private closeSocket(): void {
-    const sock = this.socket;
-    this.socket = null;
-    if (sock) {
-      try {
-        sock.close();
-      } catch {
-        // Ignore close error
-      }
-    }
-  }
-
-  private locationUrl(): string {
-    return `http://${this.opts.lanIp}:${this.opts.proxyPort}/rootDesc.xml`;
-  }
-
-  private usnFor(target: string): string {
-    if (target === `uuid:${this.opts.uuid}`) return target;
-    return `uuid:${this.opts.uuid}::${target}`;
-  }
-
-  private sendNotify(nts: "ssdp:alive" | "ssdp:byebye"): void {
-    if (!this.socket) return;
-    const targets = [`uuid:${this.opts.uuid}`, ...SSDP_SEARCH_TARGETS];
-    for (const nt of targets) {
-      const lines = [
-        "NOTIFY * HTTP/1.1",
-        `HOST: ${SSDP_MULTICAST_ADDR}:${SSDP_PORT}`,
-        `NT: ${nt}`,
-        `NTS: ${nts}`,
-        `USN: ${this.usnFor(nt)}`,
-        ...(nts === "ssdp:alive"
-          ? [
-              `LOCATION: ${this.locationUrl()}`,
-              "CACHE-CONTROL: max-age=1800",
-              `SERVER: ${this.opts.serverLabel}`,
-            ]
-          : []),
-        "",
-        "",
-      ];
-      const payload = Buffer.from(lines.join("\r\n"), "utf8");
-      try {
-        this.socket.send(payload, 0, payload.length, SSDP_PORT, SSDP_MULTICAST_ADDR);
-      } catch {
-        // Ignore transient UDP send errors
-      }
-    }
-  }
-
-  private handleMessage(raw: string, rinfo: dgram.RemoteInfo): void {
-    if (!this.socket || !raw.startsWith("M-SEARCH ")) return;
-    if (!normalizeClientIp(rinfo.address)) return;
-    const stMatch = /^ST:\s*(.+)$/im.exec(raw);
-    if (!stMatch) return;
-    const st = stMatch[1].trim();
-    const uuidTarget = `uuid:${this.opts.uuid}`;
-    const matchedTargets =
-      st === "ssdp:all"
-        ? [uuidTarget, ...SSDP_SEARCH_TARGETS]
-        : st === uuidTarget || SSDP_SEARCH_TARGETS.includes(st)
-          ? [st]
-          : [];
-
-    for (const target of matchedTargets) {
-      const lines = [
-        "HTTP/1.1 200 OK",
-        "CACHE-CONTROL: max-age=1800",
-        `DATE: ${new Date().toUTCString()}`,
-        "EXT:",
-        `LOCATION: ${this.locationUrl()}`,
-        `SERVER: ${this.opts.serverLabel}`,
-        `ST: ${target}`,
-        `USN: ${this.usnFor(target)}`,
-        "",
-        "",
-      ];
-      const payload = Buffer.from(lines.join("\r\n"), "utf8");
-      try {
-        this.socket.send(payload, 0, payload.length, rinfo.port, rinfo.address);
-      } catch {
-        // Ignore transient UDP send errors
-      }
-    }
   }
 }
