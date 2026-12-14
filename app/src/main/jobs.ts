@@ -8,13 +8,36 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { promisify } from "node:util";
 import { Notification } from "electron";
-import type { DownloadQuality, DeepCleanQueueState, LibraryRawItem, CopyUrlRequest, ImportCloudRequest, TransferJob, UploadFilesRequest } from "../shared/types";
-import { createRcloneEnv, findFfmpeg, findFreePort, getDataDir, getDeepCleanQueuePath, getResolvedBins, REMOTE, utcNowIso } from "./config";
-import { ensureStreamServer, fetchRcStats, getStreamPid, markStreamDirty, normalizeSourceRemote, statSourceRemoteFile, verifyRemoteFile } from "./rclone";
-import { getSanitizedDrivePaths, migrateMetaCachePath, renameLibraryItem, renameOverridePath, setMetaEntry, upsertLibraryItem } from "./store";
+import type {
+  DownloadQuality,
+  DeepCleanQueueState,
+  LibraryRawItem,
+  CopyUrlRequest,
+  ImportCloudRequest,
+  TransferJob,
+  UploadFilesRequest,
+} from "../shared/types";
+import {
+  createRcloneEnv,
+  findFfmpeg,
+  findFreePort,
+  getDeepCleanQueuePath,
+  getResolvedBins,
+  REMOTE,
+  utcNowIso,
+} from "./config";
+import {
+  ensureStreamServer,
+  fetchRcStats,
+  getStreamPid,
+  markStreamDirty,
+  normalizeSourceRemote,
+  statSourceRemoteFile,
+  verifyRemoteFile,
+} from "./rclone";
+import { getSanitizedDrivePaths, setMetaEntry, upsertLibraryItem } from "./store";
 import { parseFfprobeData, runFfprobe, scheduleProbe } from "./media";
-import { renamePlayback } from "./cloud-sync";
-import { hasActivePlayers, renameActivePlayback } from "./player";
+import { hasActivePlayers } from "./player";
 import { resolveIconPath } from "./tray";
 import { openUrlForRamPipe } from "./url-pipe";
 import { prioritizePlayback } from "./playback-bandwidth";
@@ -25,10 +48,19 @@ import { setFolderMembership } from "./folders";
 import { setTransferProcessPaused } from "./transfer-process";
 import { recordDriveCounter } from "./drive-activity";
 import { createEphemeralRcAuth } from "./rclone/rc-stats";
-
-import { finishCleanSwap, type CleanSwap } from "./clean-swap";
-import { parseRcloneTransfer, scanExternalTransfers as scanExternalRcloneTransfers, stopExternalTransfer as stopExternalRcloneTransfer } from "./jobs-external";
+import { type CleanSwap } from "./clean-swap";
+import {
+  parseRcloneTransfer,
+  scanExternalTransfers as scanExternalRcloneTransfers,
+  stopExternalTransfer as stopExternalRcloneTransfer,
+} from "./jobs-external";
 import { createDeepCleanQueue, isCleanStageFor, type DeepCleanOutcome, type DeepCleanQueue } from "./deep-clean-queue";
+import { cleanJournalDir, cleanRecovery, pendingCleanPaths, recoverCleanSwap, writeCleanJournal } from "./jobs-clean-recovery";
+
+export {
+  getPendingCleanSwapPaths,
+  startCleanRecovery,
+} from "./jobs-clean-recovery";
 
 const execFileAsync = promisify(execFile);
 
@@ -111,7 +143,6 @@ const pausedSources = new Map<string, { wait: Promise<void>; resume: () => void 
 const jobQueue: QueueItem[] = [];
 let activeWorkers = 0;
 let jobsChangeListener: ((activeCount: number) => void) | null = null;
-
 
 export function setJobsChangeListener(listener: ((activeCount: number) => void) | null): void {
   jobsChangeListener = listener;
@@ -707,111 +738,6 @@ async function cleanupStagedRemoteFile(rcloneBin: string | null | undefined, sta
       diagnosticLog("app", `Could not remove unfinished staging object: ${stagedPath}`);
     }
   }
-}
-
-function cleanJournalDir(): string {
-  return path.join(getDataDir(), ".lumex-clean-recovery");
-}
-
-function writeCleanJournal(swap: CleanSwap): string {
-  const dir = cleanJournalDir();
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const journal = path.join(dir, `${crypto.randomUUID()}.json`);
-  fs.writeFileSync(journal + ".tmp", JSON.stringify(swap), { flag: "wx", mode: 0o600, flush: true });
-  fs.renameSync(journal + ".tmp", journal);
-  return journal;
-}
-
-async function recoverCleanSwap(journal: string, swap: CleanSwap, rclone: string, publish: boolean): Promise<boolean> {
-  const options = { windowsHide: true, env: createRcloneEnv(), timeout: 60_000 };
-  const result = await finishCleanSwap(swap, {
-    async stat(relPath) {
-      const result = await verifyRemoteFile(relPath);
-      if (result.status === "error") throw new Error(result.error || "Could not check the movie in cloud storage.");
-      return result.info;
-    },
-    async move(from, to) {
-      try {
-        await execFileAsync(rclone, ["moveto", REMOTE + from, REMOTE + to, "--immutable", "--retries", "1"], options);
-      } finally {
-        markStreamDirty(from);
-        markStreamDirty(to);
-      }
-    },
-    async trash(relPath) {
-      await execFileAsync(rclone, ["deletefile", REMOTE + relPath, "--drive-use-trash=true"], options);
-      markStreamDirty(relPath);
-    },
-    commit(file: LibraryRawItem) {
-      const { original, target } = swap;
-      if (target !== original) {
-        renameLibraryItem(original, target);
-        renameOverridePath(original, target);
-        migrateMetaCachePath(original, target);
-        renamePlayback(original, target);
-        renameActivePlayback(original, target);
-        markStreamDirty(original);
-      }
-      const updated = upsertLibraryItem(target, { size: file.Size, modTime: file.ModTime, mimeType: file.MimeType });
-      const cacheKey = `${updated.Path}|${updated.Size}|${updated.ModTime}`;
-      setMetaEntry(cacheKey, swap.meta);
-      markStreamDirty(target);
-    },
-  }, publish);
-  fs.unlinkSync(journal);
-  return result;
-}
-
-/**
- * Remote paths named by unfinished clean-swap journals. Until recovery finishes, the backup
- * can be the only copy of a movie, so none of these may be deleted. `unreadable` is set when a
- * journal exists but can't be parsed, so callers can protect every working file instead.
- */
-export function getPendingCleanSwapPaths(): { paths: Set<string>; unreadable: boolean } {
-  const paths = new Set<string>();
-  let unreadable = false;
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(cleanJournalDir()).filter((entry) => /^[a-f0-9-]{36}\.json$/.test(entry));
-  } catch (error) {
-    return { paths, unreadable: (error as NodeJS.ErrnoException)?.code !== "ENOENT" };
-  }
-  for (const name of names) {
-    try {
-      const swap = JSON.parse(fs.readFileSync(path.join(cleanJournalDir(), name), "utf8")) as Partial<CleanSwap>;
-      for (const entry of [swap.original, swap.target, swap.stage, swap.backup]) {
-        if (typeof entry === "string" && entry) paths.add(entry);
-      }
-    } catch {
-      unreadable = true;
-    }
-  }
-  return { paths, unreadable };
-}
-
-let cleanRecovery = Promise.resolve();
-const pendingCleanPaths = new Set<string>();
-
-export function startCleanRecovery(): void {
-  cleanRecovery = (async () => {
-    const dir = cleanJournalDir();
-    if (!fs.existsSync(dir)) return;
-    const { rclone } = getResolvedBins();
-    for (const name of fs.readdirSync(dir).filter((entry) => /^[a-f0-9-]{36}\.json$/.test(entry))) {
-      const journal = path.join(dir, name);
-      try {
-        const swap = JSON.parse(fs.readFileSync(journal, "utf8")) as CleanSwap;
-        pendingCleanPaths.add(swap.original);
-        pendingCleanPaths.add(swap.target);
-        if (!rclone) continue;
-        await recoverCleanSwap(journal, swap, rclone, false);
-        pendingCleanPaths.delete(swap.original);
-        pendingCleanPaths.delete(swap.target);
-      } catch (error) {
-        diagnosticLog("app", `Movie cleaner recovery pending: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-  })().catch((error) => diagnosticLog("app", `Could not read movie cleaner recovery: ${String(error)}`));
 }
 
 async function openMovieBody(relPath: string, expectedBytes: number, readSignal: AbortSignal) {
