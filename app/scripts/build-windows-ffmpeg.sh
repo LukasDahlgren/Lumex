@@ -108,7 +108,7 @@ if ! "${SRC_DIR}/configure" \
   --enable-encoder=hevc_nvenc,libx264,libx265,rawvideo,aac,ac3,subrip,srt \
   --enable-parser=h264,hevc,av1,vp9,vp8,mpegvideo,mpeg4video,vc1,aac,aac_latm,ac3,dca,mlp,flac,opus,vorbis,mpegaudio \
   --enable-bsf=aac_adtstoasc,av1_metadata,extract_extradata,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe,vp9_superframe_split,null \
-  --enable-filter=pad,fps,setparams,scale,hwdownload,format,aformat,aresample,null,anull,buffersink,abuffersink,buffer,abuffer,fifo,afifo,copy,acopy; then
+  --enable-filter=pad,fps,setparams,scale,hwdownload,format,lutrgb,colorchannelmixer,aformat,aresample,null,anull,buffersink,abuffersink,buffer,abuffer,fifo,afifo,copy,acopy; then
   echo "FFmpeg configure failed; tail of ffbuild/config.log:" >&2
   tail -n 60 ffbuild/config.log >&2 || true
   exit 1
@@ -133,6 +133,11 @@ for decoder in h264 hevc; do
 done
 ./ffmpeg.exe -hide_banner -filters 2>&1 | grep ' hwdownload ' >/dev/null ||
   { echo "ERROR: hwdownload is missing" >&2; exit 1; }
+# Web Sharing's H.264 fallback tone-maps HDR to SDR with these (src/main/hdr-tonemap.ts).
+for filter in lutrgb colorchannelmixer; do
+  ./ffmpeg.exe -hide_banner -filters 2>&1 | grep " ${filter} " >/dev/null ||
+    { echo "ERROR: ${filter} is missing" >&2; exit 1; }
+done
 
 # Verify zero GUI, network, or external MinGW runtime DLL imports, and confirm
 # CFG (GUARD_CF) + CET shadow-stack compatibility (CET_COMPAT) PE metadata.

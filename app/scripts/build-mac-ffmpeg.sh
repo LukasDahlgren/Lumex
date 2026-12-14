@@ -196,7 +196,7 @@ if ! "${SRC}/ffmpeg-${FFMPEG_VERSION}/configure" \
   --enable-encoder=hevc_videotoolbox,libx264,libx265,rawvideo,aac,ac3,subrip,srt \
   --enable-parser=h264,hevc,av1,vp9,vp8,mpegvideo,mpeg4video,vc1,aac,aac_latm,ac3,dca,mlp,flac,opus,vorbis,mpegaudio \
   --enable-bsf=aac_adtstoasc,av1_metadata,extract_extradata,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe,vp9_superframe_split,null \
-  --enable-filter=pad,fps,setparams,scale,scale_vt,format,aformat,aresample,null,anull,buffersink,abuffersink,buffer,abuffer,fifo,afifo,copy,acopy; then
+  --enable-filter=pad,fps,setparams,scale,scale_vt,format,lutrgb,colorchannelmixer,aformat,aresample,null,anull,buffersink,abuffersink,buffer,abuffer,fifo,afifo,copy,acopy; then
   echo "FFmpeg configure failed; tail of ffbuild/config.log:" >&2
   tail -n 60 ffbuild/config.log >&2 || true
   exit 1
@@ -246,6 +246,10 @@ for decoder in h264 hevc; do
     { echo "ERROR: VideoToolbox decoding for ${decoder} is missing" >&2; exit 1; }
 done
 ./ffmpeg -hide_banner -filters | grep ' scale_vt ' >/dev/null || { echo "ERROR: scale_vt is missing" >&2; exit 1; }
+# Web Sharing's H.264 fallback tone-maps HDR to SDR with these (src/main/hdr-tonemap.ts).
+for filter in lutrgb colorchannelmixer; do
+  ./ffmpeg -hide_banner -filters | grep " ${filter} " >/dev/null || { echo "ERROR: ${filter} is missing" >&2; exit 1; }
+done
 x265_formats="$(./ffmpeg -hide_banner -h encoder=libx265 | grep 'Supported pixel formats')"
 for fmt in yuv420p10le yuv420p12le; do
   grep -q "${fmt}" <<< "${x265_formats}" || { echo "ERROR: libx265 lacks ${fmt} (multilib link failed)" >&2; exit 1; }

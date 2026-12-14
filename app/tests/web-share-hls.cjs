@@ -326,6 +326,96 @@ describe("sidecar subtitles and quality query", () => {
   });
 });
 
+// ---------- H.264 fallback and HDR -> SDR tone mapping ----------
+
+describe("H.264 fallback (?video=h264)", () => {
+  const tonemap = require(path.join(distMain, "hdr-tonemap.js"));
+  const valueOf = (args, flag) => args[args.indexOf(flag) + 1];
+  const hdr = {
+    maxBitrateMbps: 12, maxResolution: 1080, scale: true, is10Bit: true,
+    colorPrimaries: "bt2020", colorTransfer: "smpte2084", colorSpace: "bt2020nc", colorRange: "tv",
+  };
+
+  test("?video= parsing and propagation next to ?quality=", () => {
+    assert.equal(hls.parseVideoFormat(null), "auto");
+    assert.equal(hls.parseVideoFormat(""), "auto");
+    assert.equal(hls.parseVideoFormat("auto"), "auto");
+    assert.equal(hls.parseVideoFormat("h264"), "h264");
+    assert.equal(hls.parseVideoFormat("hevc"), null);
+    assert.equal(hls.parseVideoFormat("H264"), null);
+    assert.equal(hls.streamQuery({ quality: "auto", video: "auto" }), "");
+    assert.equal(hls.streamQuery({ quality: "720p", video: "auto" }), "?quality=720p");
+    assert.equal(hls.streamQuery({ quality: "auto", video: "h264" }), "?video=h264");
+    assert.equal(hls.streamQuery({ quality: "720p", video: "h264" }), "?quality=720p&video=h264");
+    const playlist = hls.buildMediaPlaylist([{ index: 0, duration: 5 }], hls.streamQuery({ quality: "1080p", video: "h264" }));
+    assert.match(playlist, /URI="init\.mp4\?quality=1080p&video=h264"/);
+    assert.match(playlist, /^0\.m4s\?quality=1080p&video=h264$/m);
+  });
+
+  test("libx264 with PQ tone mapping: software only, 8-bit BT.709, avc1", () => {
+    const args = hls.buildSegmentArgs({ videoCodec: "hevc", audio: { ordinal: 0, mode: "aac", aacChannels: 2 }, transcode: { ...hdr, encoder: "libx264", toneMap: "PQ" } });
+    assert.equal(valueOf(args, "-c:v"), "libx264");
+    assert.equal(valueOf(args, "-profile:v"), "high");
+    assert.equal(valueOf(args, "-pix_fmt"), "yuv420p");
+    assert.equal(valueOf(args, "-tag:v"), "avc1");
+    assert.equal(valueOf(args, "-maxrate"), "12M");
+    for (const flag of ["-hwaccel:v:0", "-hwaccel"]) assert.equal(args.includes(flag), false, `${flag}: libx264 never uses hardware decode`);
+    const vf = valueOf(args, "-vf");
+    assert.match(vf, /^scale=w='min\(iw,1920\)':h='min\(ih,1080\)'.*in_color_matrix=bt2020:in_range=tv/);
+    assert.match(vf, /format=gbrp16le,lutrgb=.*,colorchannelmixer=rr=1\.6605.*,lutrgb=.*,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p$/);
+    assert.equal(valueOf(args, "-color_trc"), "bt709");
+    assert.equal(valueOf(args, "-color_primaries"), "bt709");
+    assert.equal(valueOf(args, "-colorspace"), "bt709");
+    assert.equal(args.filter((a) => a === "-color_trc").length, 1, "source HDR tags are not written");
+    for (const flag of ["-copyts", "-output_ts_offset", "-g"]) assert.ok(args.includes(flag), flag);
+  });
+
+  test("libx264 without tone mapping keeps source color tags and the plain scaler", () => {
+    const args = hls.buildSegmentArgs({ videoCodec: "hevc", transcode: { ...hdr, encoder: "libx264" } });
+    assert.equal(valueOf(args, "-tag:v"), "avc1");
+    assert.doesNotMatch(valueOf(args, "-vf"), /lutrgb/);
+    assert.equal(valueOf(args, "-color_trc"), "smpte2084");
+    const sdr = hls.buildSegmentArgs({ videoCodec: "hevc", transcode: { ...hdr, encoder: "libx264", scale: false, colorTransfer: "bt709", colorPrimaries: "bt709", colorSpace: "bt709" } });
+    assert.equal(sdr.includes("-vf"), false);
+    assert.equal(valueOf(sdr, "-pix_fmt"), "yuv420p", "10-bit SDR sources drop to 8 bits for browsers");
+  });
+
+  test("HEVC transcodes keep hvc1", () => {
+    const args = hls.buildSegmentArgs({ videoCodec: "hevc", transcode: { ...hdr, encoder: "libx265" } });
+    assert.equal(valueOf(args, "-tag:v"), "hvc1");
+  });
+
+  test("tone-map helpers: transfer detection, HLG curve, filter availability parsing", () => {
+    assert.equal(tonemap.hdrTransferOf({ videoRange: "PQ" }), "PQ");
+    assert.equal(tonemap.hdrTransferOf({ colorTransfer: "arib-std-b67" }), "HLG");
+    assert.equal(tonemap.hdrTransferOf({ videoRange: "SDR", colorTransfer: "bt709" }), undefined);
+    assert.equal(tonemap.hdrTransferOf(undefined), undefined);
+    const hlg = tonemap.hdrToSdrFilters({ transfer: "HLG", colorRange: "pc" });
+    assert.match(hlg[0], /^scale=flags=bicubic:in_color_matrix=bt2020:in_range=pc:out_range=pc$/);
+    assert.match(hlg[2], /exp\(\(ld\(0\)-0\.55991073\)\/0\.17883277\)/);
+    // No ";" (filtergraph separator) or unquoted "," inside the lutrgb expressions.
+    for (const f of hlg) if (f.startsWith("lutrgb")) assert.doesNotMatch(f, /;/);
+    const listing = [
+      "Filters:",
+      "  T.. = Timeline support",
+      " ... colorchannelmixer V->V       Adjust colors by mixing color channels.",
+      " T.C lutrgb            V->V       Compute and apply a lookup table to the RGB input video.",
+      " ..C scale             V->V       Scale the input video size and/or convert the image format.",
+      " ... format            V->V       Convert the input video to one of the specified pixel formats.",
+    ].join("\r\n");
+    assert.equal(tonemap.hasToneMapFilters(listing), true, "CRLF output (Windows) parses");
+    assert.equal(tonemap.hasToneMapFilters(listing.replace(/lutrgb/, "lutyuv")), false);
+  });
+
+  test("movieInfo exposes the source video the browser needs to choose", async () => {
+    // Structural check on a plan; the FFmpeg round trip below covers real files.
+    const plan = info.buildMoviePlan({ streams: [hdr10Hevc], format: { duration: "60" } }, { name: "Movie.mkv", size: 1e9, local: true });
+    assert.equal(plan.video.codec, "hevc");
+    assert.equal(plan.video.videoRange, "PQ");
+    assert.equal(plan.video.is10Bit, true);
+  });
+});
+
 // ---------- commands and player state ----------
 
 describe("pass 2 commands and state", () => {
@@ -997,6 +1087,64 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       assert.equal(probe.streams[0].codec_name, "hevc");
       assert.equal(probe.streams[0].codec_tag_string, "hvc1");
       assert.equal(probe.streams[0].height, 720);
+    } finally {
+      host.close();
+    }
+  });
+
+  test("?video=h264: HEVC 10-bit HDR10 becomes 8-bit SDR H.264 (tone-mapped, capped at 1080p)", async (t) => {
+    const mkv = path.join(tmpRoot, "h264-fallback-hdr.mkv");
+    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-t", "10", "-vf", "scale=2560:1440", "-c:v", "libx265", "-preset", "ultrafast",
+      "-x265-params", "keyint=48:min-keyint=48:log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+      "-pix_fmt", "yuv420p10le", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-c:a", "copy", mkv]);
+    if (r.status !== 0) return t.skip("this FFmpeg cannot encode the HEVC fixture");
+    const filters = spawnSync(ffmpeg, ["-hide_banner", "-filters"], { encoding: "utf8" }).stdout || "";
+    const tonemap = require(path.join(distMain, "hdr-tonemap.js"));
+    if (!tonemap.hasToneMapFilters(filters)) return t.skip("this FFmpeg lacks lutrgb/colorchannelmixer");
+    const host = new hls.WebShareHls({
+      openSource: async (id) => (id === "hx" ? localSource(mkv) : null),
+      ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(),
+      detectToneMap: async () => true,
+    });
+    const q = new URLSearchParams("video=h264");
+    try {
+      const movie = await host.movieInfo("hx");
+      assert.deepEqual(
+        { codec: movie.sourceVideo.codec, is10Bit: movie.sourceVideo.is10Bit, range: movie.sourceVideo.range, height: movie.sourceVideo.height },
+        { codec: "hevc", is10Bit: true, range: "PQ", height: 1440 },
+      );
+      const master = (await host.hls("hx", "master.m3u8", q)).body.toString("utf8");
+      assert.match(master, /CODECS="avc1\.64[0-9A-F]{4},mp4a\.40\.2"/);
+      assert.match(master, /RESOLUTION=1920x1080/);
+      assert.match(master, /VIDEO-RANGE=SDR/);
+      assert.match(master, /^a0-copy\/index\.m3u8\?video=h264$/m);
+      const playlist = (await host.hls("hx", "a0-copy/index.m3u8", q)).body.toString("utf8");
+      assert.match(playlist, /^0\.m4s\?video=h264$/m);
+      // Unknown formats are refused rather than silently served as HEVC.
+      assert.equal(await host.hls("hx", "master.m3u8", new URLSearchParams("video=vp9")), null);
+      // The default stream is still the HEVC copy.
+      assert.match((await host.hls("hx", "master.m3u8", new URLSearchParams())).body.toString("utf8"), /CODECS="hvc1\./);
+
+      const init = (await host.hls("hx", "a0-copy/init.mp4", q)).body;
+      const seg0 = await readAll(await host.hls("hx", "a0-copy/0.m4s", q, { client: "dev" }));
+      const seg1 = await readAll(await host.hls("hx", "a0-copy/1.m4s", q, { client: "dev" }));
+      assert.equal(seg0.toString("latin1", 4, 8), "moof");
+      const joined = path.join(tmpRoot, "h264-fallback-out.mp4");
+      fs.writeFileSync(joined, Buffer.concat([init, seg0, seg1]));
+      const probe = JSON.parse(spawnSync(ffprobe, ["-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1",
+        "-show_entries", "stream=codec_name,codec_tag_string,profile,pix_fmt,height:frame=color_transfer,color_primaries",
+        "-of", "json", joined], { encoding: "utf8" }).stdout);
+      assert.equal(probe.streams[0].codec_name, "h264");
+      assert.equal(probe.streams[0].codec_tag_string, "avc1");
+      assert.equal(probe.streams[0].profile, "High");
+      assert.equal(probe.streams[0].pix_fmt, "yuv420p");
+      assert.equal(probe.streams[0].height, 1080);
+      assert.equal(probe.frames[0].color_transfer, "bt709");
+      assert.equal(probe.frames[0].color_primaries, "bt709");
+      // Tone mapping keeps a normal picture: mean luma of the first frame within SDR video range.
+      const stats = spawnSync(ffmpeg, ["-v", "info", "-i", joined, "-frames:v", "1", "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG", "-f", "null", "-"], { encoding: "utf8" });
+      const yavg = Number((/YAVG=([\d.]+)/.exec(stats.stderr) || [])[1]);
+      assert.ok(yavg > 16 && yavg < 235, `mean luma ${yavg}`);
     } finally {
       host.close();
     }

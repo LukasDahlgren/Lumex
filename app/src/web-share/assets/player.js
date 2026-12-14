@@ -1,6 +1,6 @@
 /**
  * Lumex Web Sharing — Receiving Screen Player (GET /player).
- * Plays /s/:token/media/:movieId (delivery "original") or /s/:token/hls/:movieId/master.m3u8?audio=&quality=
+ * Plays /s/:token/media/:movieId (delivery "original") or /s/:token/hls/:movieId/master.m3u8?audio=&quality=&video=
  * (delivery "hls"; the per-stream token comes from GET /api/stream/:movieId;
  * native in Safari, vendored hls.js elsewhere), obeys SSE `command` events, renders subtitles in
  * its own overlay, and reports confirmed WebSharePlayerState via POST /api/state.
@@ -29,6 +29,7 @@ import {
   setMediaAction,
   setMediaPosition,
 } from "/assets/keep-awake.js";
+import { chooseVideoFormat, h264DeliveryLabel, h264ReasonText } from "/assets/video-format.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -105,6 +106,9 @@ const state = {
   audioTrackId: null,
   subtitleTrackId: null,
   quality: loadQuality(),
+  // WebShareVideoFormat for HLS: "h264" when this browser can't decode the source or show its HDR.
+  videoFormat: "auto",
+  videoFormatReason: null, // "codec" | "hdr" | "error" while videoFormat is "h264"
   ignoreErrorsUntil: 0,
   reloading: false, // source swap in flight (audio switch / retry): ignore element errors, keep reported position
   resumePlaying: true,
@@ -576,12 +580,51 @@ function streamUrl(kind, movieId, rest = "") {
   return `/s/${encodeURIComponent(state.streamToken || "")}/${kind}/${encodeURIComponent(movieId)}${rest}`;
 }
 
-function hlsUrl(movieId, audioTrackId, quality) {
+function hlsUrl(movieId, audioTrackId, quality, videoFormat) {
   const base = streamUrl("hls", movieId, "/master.m3u8");
   const params = [];
   if (audioTrackId) params.push(`audio=${encodeURIComponent(audioTrackId)}`);
   if (quality && quality !== "auto") params.push(`quality=${encodeURIComponent(quality)}`);
+  if (videoFormat === "h264") params.push("video=h264");
   return params.length ? `${base}?${params.join("&")}` : base;
+}
+
+function videoFormatEnv() {
+  return {
+    nativeHls: isNativeHlsPreferred(video),
+    canPlayType: (type) => video.canPlayType(type),
+    MediaSource: window.MediaSource || window.ManagedMediaSource,
+    mediaCapabilities: navigator.mediaCapabilities,
+    matchMedia: typeof window.matchMedia === "function" ? (query) => window.matchMedia(query) : null,
+  };
+}
+
+/** Pick ?video= for the current movie and quality. A runtime decode failure ("error") sticks. */
+async function decideVideoFormat(quality = state.quality) {
+  if (state.videoFormatReason === "error") return;
+  const source = state.delivery === "hls" && state.info ? state.info.sourceVideo : null;
+  let choice = { format: "auto", reason: null };
+  try {
+    choice = await chooseVideoFormat(source, quality, videoFormatEnv());
+  } catch {
+    // Capability APIs failed: keep the source codec; the decode-error fallback still applies.
+  }
+  state.videoFormat = choice.format;
+  state.videoFormatReason = choice.reason;
+}
+
+/**
+ * The browser rejected the stream it was sent: ask the host for H.264 once per movie. Returns true
+ * when a reload started (the caller must not report the error).
+ */
+function fallBackToH264() {
+  if (!state.movieId || state.delivery !== "hls" || state.videoFormat === "h264") return false;
+  if (!state.info || !state.info.sourceVideo) return false;
+  reloadHls(() => {
+    state.videoFormat = "h264";
+    state.videoFormatReason = "error";
+  });
+  return true;
 }
 
 function describeHlsError(data) {
@@ -644,11 +687,13 @@ async function attachHlsJs(movieId, url, startSec, seq) {
       hls.startLoad();
       return;
     }
-    if (data.type === Hls.ErrorTypes.MEDIA_ERROR && data.details !== "bufferAddCodecError" && state.hlsRecoveries.media < 1) {
+    const codecError = data.details === "manifestIncompatibleCodecsError" || data.details === "bufferAddCodecError" || data.details === "bufferIncompatibleCodecsError";
+    if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !codecError && state.hlsRecoveries.media < 1) {
       state.hlsRecoveries.media += 1;
       hls.recoverMediaError();
       return;
     }
+    if ((codecError || data.type === Hls.ErrorTypes.MEDIA_ERROR) && fallBackToH264()) return;
     failPlayback(describeHlsError(data));
   });
   // Real bytes/second of each segment, so the info panel can show the bitrate at the playhead.
@@ -696,7 +741,7 @@ async function attachSource(startSec, seq) {
     video.load();
     return;
   }
-  const url = hlsUrl(movieId, state.audioTrackId, state.quality);
+  const url = hlsUrl(movieId, state.audioTrackId, state.quality, state.videoFormat);
   if (isNativeHlsPreferred(video)) {
     video.src = url;
     video.load();
@@ -725,6 +770,8 @@ async function startMovie(movieId, startSec = 0) {
   state.info = null;
   state.audioTrackId = null;
   state.subtitleTrackId = null;
+  state.videoFormat = "auto";
+  state.videoFormatReason = null;
   state.lastPositionSec = 0;
   state.pendingStartSec = Number.isFinite(startSec) && startSec > 0 ? startSec : null;
   cancelNudge();
@@ -748,6 +795,8 @@ async function startMovie(movieId, startSec = 0) {
   state.info = info;
   state.delivery = deliveryFor(movieId, info);
   state.audioTrackId = pickDefaultAudio(info);
+  await decideVideoFormat();
+  if (seq !== state.sessionSeq || state.movieId !== movieId) return;
   renderTrackMenus();
   renderInfoPanel();
 
@@ -779,6 +828,10 @@ async function switchQuality(quality) {
     renderTrackMenus();
     return;
   }
+  // "Original" keeps HDR on an SDR display, so the video format can change with the quality.
+  const movieId = state.movieId;
+  await decideVideoFormat(quality);
+  if (state.movieId !== movieId) return;
   await reloadHls(() => {
     state.quality = quality;
   });
@@ -1174,6 +1227,9 @@ function bindVideoEvents() {
   video.addEventListener("error", () => {
     // hls.js reports its own fatal errors; element errors during a source swap are noise.
     if (!state.movieId || state.hls || performance.now() < state.ignoreErrorsUntil) return;
+    // Native HLS (Safari) reports decode failures here; try the H.264 stream before giving up.
+    const code = video.error && video.error.code;
+    if ((code === 3 || code === 4) && fallBackToH264()) return;
     state.needsGesture = false;
     setStatus("error", describeMediaError(video.error));
   });
@@ -1708,8 +1764,18 @@ function renderInfoPanel() {
   const panel = $("infoPanel");
   if (panel.hidden || !state.movieId) return;
   const info = state.info;
+  let playback = info && info.playback;
+  if (playback && state.delivery === "hls" && state.videoFormat === "h264") {
+    const source = info.sourceVideo;
+    playback = {
+      ...playback,
+      mode: "transcoded",
+      deliveredVideoCodec: h264DeliveryLabel(source),
+      reason: [h264ReasonText(state.videoFormatReason, source), playback.reason].filter(Boolean).join("; "),
+    };
+  }
   const rows = buildPlaybackInfoRows({
-    playback: info && info.playback,
+    playback,
     delivery: state.delivery,
     audioTrack: info && (info.audioTracks || []).find((t) => t.id === state.audioTrackId),
     subtitleTrack: subtitleTracks().find((t) => t.id === state.subtitleTrackId),

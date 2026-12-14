@@ -273,6 +273,66 @@ describe("Web Sharing browser pages", () => {
     assert.match(map["Audio"], /TrueHD · 7\.1 → AAC/);
   });
 
+  it("chooses H.264 when the browser can't decode the source or show its HDR", () => {
+    const player = readText(path.join(assetsDir, "player.js"));
+    assert.ok(player.includes('params.push("video=h264")'), "player requests ?video=h264");
+    assert.match(player, /fallBackToH264\(\)\) return;/, "decode errors retry with H.264 before failing");
+
+    const probe = `
+      import(${JSON.stringify(require("node:url").pathToFileURL(path.join(assetsDir, "video-format.js")).href)}).then(async (m) => {
+        const hevcHdr = { codec: "hevc", width: 3840, height: 2160, frameRate: 23.976, is10Bit: true, range: "PQ" };
+        const hevcSdr = { codec: "hevc", width: 1920, height: 1080, is10Bit: false, range: "SDR" };
+        const h264 = { codec: "h264", width: 1920, height: 1080, range: "SDR" };
+        const mse = (supported) => ({ isTypeSupported: (t) => supported.some((c) => t.includes(c)) });
+        const mc = (supported) => ({ decodingInfo: async (cfg) => ({ supported: supported.some((c) => cfg.video.contentType.includes(c)) }) });
+        const hdrScreen = (hdr) => (q) => ({ matches: q === "(dynamic-range: high)" && hdr });
+        const firefox = { MediaSource: mse(["avc1"]), mediaCapabilities: mc(["avc1"]), matchMedia: hdrScreen(false) };
+        const chromeHevcHdr = { MediaSource: mse(["avc1", "hvc1"]), mediaCapabilities: mc(["avc1", "hvc1"]), matchMedia: hdrScreen(true) };
+        const chromeHevcSdr = { ...chromeHevcHdr, matchMedia: hdrScreen(false) };
+        const mseOnlySaysNo = { MediaSource: mse(["avc1"]), matchMedia: hdrScreen(true) };
+        const mcSaysNo = { MediaSource: mse(["avc1", "hvc1"]), mediaCapabilities: mc(["avc1"]), matchMedia: hdrScreen(true) };
+        const throwing = { MediaSource: { isTypeSupported: () => { throw new Error("x"); } }, mediaCapabilities: { decodingInfo: async () => { throw new Error("x"); } } };
+        const safari = { nativeHls: true, canPlayType: (t) => (t.includes("hvc1") ? "maybe" : "probably"), matchMedia: hdrScreen(true) };
+        const oldSafari = { nativeHls: true, canPlayType: (t) => (t.includes("hvc1") ? "" : "probably"), matchMedia: hdrScreen(false) };
+        const out = {
+          firefoxHdr: await m.chooseVideoFormat(hevcHdr, "auto", firefox),
+          firefoxH264: await m.chooseVideoFormat(h264, "auto", firefox),
+          hdrScreen: await m.chooseVideoFormat(hevcHdr, "auto", chromeHevcHdr),
+          sdrScreen: await m.chooseVideoFormat(hevcHdr, "auto", chromeHevcSdr),
+          sdrScreenOriginal: await m.chooseVideoFormat(hevcHdr, "original", chromeHevcSdr),
+          sdrSource: await m.chooseVideoFormat(hevcSdr, "auto", chromeHevcSdr),
+          mseOnly: await m.chooseVideoFormat(hevcSdr, "auto", mseOnlySaysNo),
+          mcNo: await m.chooseVideoFormat(hevcSdr, "auto", mcSaysNo),
+          unknownApis: await m.chooseVideoFormat(hevcSdr, "auto", throwing),
+          safari: await m.chooseVideoFormat(hevcHdr, "auto", safari),
+          oldSafari: await m.chooseVideoFormat(hevcSdr, "auto", oldSafari),
+          noSource: await m.chooseVideoFormat(undefined, "auto", firefox),
+          codecs: [m.probeCodecString(hevcHdr), m.probeCodecString(hevcSdr), m.probeCodecString(h264), m.probeCodecString({ codec: "h264", is10Bit: true }), m.probeCodecString({ codec: "mpeg2video" })],
+          labels: [m.h264DeliveryLabel(hevcHdr), m.h264DeliveryLabel(hevcSdr), m.h264ReasonText("codec", hevcSdr), m.h264ReasonText("hdr", hevcHdr)],
+        };
+        console.log(JSON.stringify(out));
+      });`;
+    const out = JSON.parse(execFileSync(process.execPath, ["-e", probe], { encoding: "utf8" }));
+    const h264 = { format: "h264", reason: "codec" };
+    const auto = { format: "auto", reason: null };
+    assert.deepEqual(out.firefoxHdr, h264, "Firefox has no HEVC");
+    assert.deepEqual(out.firefoxH264, auto, "8-bit H.264 sources are already playable");
+    assert.deepEqual(out.hdrScreen, auto, "HEVC HDR on an HDR screen stays the copy");
+    assert.deepEqual(out.sdrScreen, { format: "h264", reason: "hdr" }, "HDR on an SDR screen is tone-mapped");
+    assert.deepEqual(out.sdrScreenOriginal, auto, "Original quality keeps the HDR copy");
+    assert.deepEqual(out.sdrSource, auto);
+    assert.deepEqual(out.mseOnly, h264, "MSE rejection alone is enough");
+    assert.deepEqual(out.mcNo, h264, "MediaCapabilities rejection is enough");
+    assert.deepEqual(out.unknownApis, auto, "unknown answers keep the copy (runtime fallback still applies)");
+    assert.deepEqual(out.safari, auto);
+    assert.deepEqual(out.oldSafari, h264);
+    assert.deepEqual(out.noSource, auto);
+    assert.deepEqual(out.codecs, ["hvc1.2.4.L153.B0", "hvc1.1.6.L123.B0", "avc1.640029", "avc1.6E0029", null]);
+    assert.deepEqual(out.labels.slice(0, 2), ["H.264 (HDR → SDR)", "H.264"]);
+    assert.match(out.labels[2], /cannot play HEVC/);
+    assert.match(out.labels[3], /does not show HDR/);
+  });
+
   it("copies src/web-share to dist/web-share in scripts/copy-renderer.mjs", () => {
     const copyScriptPath = path.join(appRoot, "scripts", "copy-renderer.mjs");
     execFileSync(process.execPath, ["--check", copyScriptPath], { stdio: "pipe" });

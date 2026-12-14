@@ -21,6 +21,7 @@ import { PassThrough, Readable, Transform, Writable, type TransformCallback } fr
 import type {
   WebShareMovieInfo,
   WebShareQuality,
+  WebShareVideoFormat,
 } from "../shared/web-share-protocol";
 import { findFfmpeg, findFfprobe } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
@@ -47,6 +48,7 @@ import {
 import { launchRemuxTool, REMUX_ALLOCATION_ARGS } from "./remux-input";
 import { LiveGpuTranscode, liveGpuVideoPlan, prewarmLiveGpu, liveMuxerArgs, liveNvencArgs, type LiveGpuVideoPlan, type LiveVideoSource } from "./gpu-live";
 import { hdrProbeArgs } from "./hdr10-metadata";
+import { detectToneMapSupport, hdrToSdrFilters, hdrTransferOf, SDR_BT709_COLOR_ARGS, type HdrTransfer } from "./hdr-tonemap";
 import type { WebShareStreaming, WebShareStreamResult } from "./web-share";
 import {
   buildMoviePlan,
@@ -110,6 +112,8 @@ export interface WebShareHlsOptions {
   listSidecarSubtitles?(movieId: string): Promise<WebShareSidecarSubtitle[]>;
   /** Override encoder detection (tests). Defaults to detectDlnaVideoEncoder. */
   detectEncoder?(ffmpegBin: string): Promise<DlnaVideoEncoder>;
+  /** Override the tone-mapping filter check for `?video=h264` (tests). Defaults to detectToneMapSupport. */
+  detectToneMap?(ffmpegBin: string): Promise<boolean>;
   /**
    * Run `hevc_nvenc` transcodes in the split GPU worker set (strict demux/decode, `--nvdec`,
    * raw-frame `--encode-raw`, strict mux; see gpu-live.ts). Defaults to Windows without a `launch`
@@ -177,6 +181,13 @@ const QUALITY_PRESETS: Record<"1080p" | "720p", { maxResolution: 720 | 1080; max
   "1080p": { maxResolution: 1080, maxBitrateMbps: 15 },
   "720p": { maxResolution: 720, maxBitrateMbps: 8 },
 };
+/**
+ * `?video=h264` (browsers without HEVC, or HDR sources on SDR displays): software libx264, 8-bit
+ * SDR, at most 1080p and this bitrate unless the quality choice asks for less. libx264 is in both
+ * bundled FFmpeg builds; no H.264 hardware encoder is (NVENC and VideoToolbox are HEVC-only there).
+ */
+const H264_MAX_RESOLUTION = 1080;
+const H264_MAX_BITRATE_MBPS = 12;
 const LAYOUT_REASONS = /^(Unknown duration|No seek index \(Cues\)|Seek index has too few entries|Keyframes do not start clusters \(clean the movie to fix\)|Unsupported Matroska layout|Seek index too large|Matroska header too large)$/;
 
 // ---------- EBML helpers ----------
@@ -805,7 +816,10 @@ class Fmp4FragmentParser extends Writable {
 // ---------- FFmpeg arguments ----------
 
 export interface SegmentTranscodeOptions {
-  encoder: DlnaVideoEncoder;
+  /** `libx264` only for `?video=h264`; every other value is an HEVC encoder. */
+  encoder: DlnaVideoEncoder | "libx264";
+  /** libx264 only: convert this HDR transfer to BT.709 SDR (hdr-tonemap.ts). */
+  toneMap?: HdrTransfer;
   maxBitrateMbps: number;
   maxResolution: number;
   scale: boolean;
@@ -885,7 +899,14 @@ export function buildSegmentArgs(input: SegmentArgsInput): string[] {
   ];
   if (input.audio) args.push("-map", `0:a:${input.audio.ordinal}`);
   if (tc) {
-    if (hwDecode) {
+    const h264 = tc.encoder === "libx264";
+    if (h264 && tc.toneMap) {
+      args.push("-vf", hdrToSdrFilters({
+        transfer: tc.toneMap,
+        colorRange: tc.colorRange,
+        maxResolution: tc.scale ? tc.maxResolution : 0,
+      }).join(","));
+    } else if (hwDecode) {
       // Frames stay as VideoToolbox surfaces (10-bit sources stay P010), so no -pix_fmt below.
       args.push("-vf", `scale_vt=${hwDecode.width}:${hwDecode.height}`);
     } else if (tc.scale && tc.maxResolution > 0) {
@@ -902,11 +923,25 @@ export function buildSegmentArgs(input: SegmentArgsInput): string[] {
       ["-colorspace", tc.colorSpace],
       ["-color_range", tc.colorRange],
     ];
-    for (const [opt, val] of colorOpts) {
-      if (val && val !== "unknown" && val !== "unspecified") args.push(opt, val);
+    if (h264 && tc.toneMap) args.push(...SDR_BT709_COLOR_ARGS);
+    else {
+      for (const [opt, val] of colorOpts) {
+        if (val && val !== "unknown" && val !== "unspecified") args.push(opt, val);
+      }
     }
     const rateArgs = hlsRateArgs(tc);
-    if (tc.encoder === "hevc_nvenc") {
+    if (h264) {
+      // High profile 8-bit 4:2:0 is what every browser decodes (Hi10P is not), so 10-bit sources
+      // are reduced to 8 bits here; tone-mapped output is already yuv420p.
+      args.push(
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        ...rateArgs,
+        "-g", "48",
+        "-profile:v", "high",
+        "-pix_fmt", "yuv420p",
+      );
+    } else if (tc.encoder === "hevc_nvenc") {
       args.push(
         "-c:v", "hevc_nvenc",
         "-preset", "p4",
@@ -940,7 +975,7 @@ export function buildSegmentArgs(input: SegmentArgsInput): string[] {
       );
     }
     // hvc1 (parameter sets in the sample entry) is what Safari requires for HEVC in MP4.
-    args.push("-tag:v", "hvc1");
+    args.push("-tag:v", h264 ? "avc1" : "hvc1");
   } else {
     args.push("-c:v", "copy");
     // hvc1 (parameter sets in the sample entry) is what Safari requires for HEVC in MP4.
@@ -1820,6 +1855,17 @@ export class WebShareHls implements WebShareStreaming {
       ],
       playback: playbackInfoFor(plan),
     };
+    if (plan.video && delivery === "hls") {
+      const v = plan.video;
+      info.sourceVideo = {
+        codec: v.codec,
+        ...(v.width ? { width: v.width } : {}),
+        ...(v.height ? { height: v.height } : {}),
+        ...(v.frameRate ? { frameRate: v.frameRate } : {}),
+        ...(v.is10Bit ? { is10Bit: true } : {}),
+        ...(v.videoRange ? { range: v.videoRange } : {}),
+      };
+    }
     if (plan.classification.playable && delivery === "hls") {
       const cap = this.activeCapDecision(plan, "auto");
       if (cap) {
@@ -1850,7 +1896,9 @@ export class WebShareHls implements WebShareStreaming {
     const plan = await entry.plan;
     if (!plan.classification.playable || plan.classification.delivery !== "hls") return null;
     const quality = parseQuality(query.get("quality"));
-    if (!quality) return null;
+    const video = parseVideoFormat(query.get("video"));
+    if (!quality || !video) return null;
+    const choice: StreamChoice = { quality, video };
 
     if (req.kind === "master") {
       const audioParam = query.get("audio");
@@ -1861,7 +1909,7 @@ export class WebShareHls implements WebShareStreaming {
       } else {
         track = plan.audio.find((a) => a.default) ?? plan.audio[0];
       }
-      const master = await this.masterPlaylist(entry, source, plan, track, quality, call.signal, movieId);
+      const master = await this.masterPlaylist(entry, source, plan, track, choice, call.signal, movieId);
       return { contentType: "application/vnd.apple.mpegurl", body: Buffer.from(master, "utf8") };
     }
 
@@ -1874,16 +1922,16 @@ export class WebShareHls implements WebShareStreaming {
     }
     const layout = await this.layout(entry, source, plan, call.signal, movieId);
     if (req.kind === "playlist") {
-      return { contentType: "application/vnd.apple.mpegurl", body: Buffer.from(buildMediaPlaylist(layout.segments, qualityQuery(quality)), "utf8") };
+      return { contentType: "application/vnd.apple.mpegurl", body: Buffer.from(buildMediaPlaylist(layout.segments, streamQuery(choice)), "utf8") };
     }
     if (req.kind === "init") {
-      const init = await this.init(entry, source, plan, layout, variant, quality, call.signal);
+      const init = await this.init(entry, source, plan, layout, variant, choice, call.signal);
       return { contentType: "video/mp4", body: init };
     }
     if (req.kind !== "segment") return null;
     const segment = layout.segments[req.index];
     if (!segment) return null;
-    const body = await this.segment(movieId, entry, source, plan, layout, variant, segment, quality, call);
+    const body = await this.segment(movieId, entry, source, plan, layout, variant, segment, choice, call);
     return { contentType: "video/mp4", body };
   }
 
@@ -2086,9 +2134,10 @@ export class WebShareHls implements WebShareStreaming {
   private async resolveTranscode(
     entry: MovieEntry,
     plan: MoviePlan,
-    quality: WebShareQuality,
+    choice: StreamChoice,
   ): Promise<{ options: SegmentTranscodeOptions; capKey: string; nvdecSource?: NvdecSource } | null> {
-    const decision = this.activeCapDecision(plan, quality);
+    const decision = this.activeCapDecision(plan, choice.quality);
+    if (choice.video === "h264") return this.resolveH264(plan, decision);
     if (!decision) return null;
     const ffmpegBin = this.ffmpeg();
     const detect = this.opts.detectEncoder ?? detectDlnaVideoEncoder;
@@ -2124,6 +2173,37 @@ export class WebShareHls implements WebShareStreaming {
     };
   }
 
+  /**
+   * `?video=h264`: always a libx264 transcode, capped at 1080p / H264_MAX_BITRATE_MBPS (or the quality
+   * choice when lower), tone-mapped to SDR when the source is HDR and FFmpeg has the filters.
+   */
+  private async resolveH264(
+    plan: MoviePlan,
+    decision: { maxBitrateMbps: number; maxResolution: number } | null,
+  ): Promise<{ options: SegmentTranscodeOptions; capKey: string }> {
+    const maxResolution = decision && decision.maxResolution > 0 ? Math.min(decision.maxResolution, H264_MAX_RESOLUTION) : H264_MAX_RESOLUTION;
+    const maxBitrateMbps = decision && decision.maxBitrateMbps > 0 ? Math.min(decision.maxBitrateMbps, H264_MAX_BITRATE_MBPS) : H264_MAX_BITRATE_MBPS;
+    const scale = typeof plan.video?.height === "number" && plan.video.height > maxResolution;
+    const transfer = hdrTransferOf(plan.video);
+    const detect = this.opts.detectToneMap ?? detectToneMapSupport;
+    const toneMap = transfer && await detect(this.ffmpeg()) ? transfer : undefined;
+    return {
+      capKey: `h264-${Math.round(maxBitrateMbps)}-${scale ? maxResolution : 0}${toneMap ? `-sdr${toneMap}` : ""}`,
+      options: {
+        encoder: "libx264",
+        maxBitrateMbps,
+        maxResolution,
+        scale,
+        is10Bit: plan.video?.is10Bit === true,
+        colorPrimaries: plan.video?.colorPrimaries,
+        colorTransfer: plan.video?.colorTransfer,
+        colorSpace: plan.video?.colorSpace,
+        colorRange: plan.video?.colorRange,
+        ...(toneMap ? { toneMap } : {}),
+      },
+    };
+  }
+
   private gpuWorkers(): boolean {
     return this.opts.gpuWorkers ?? (process.platform === "win32" && !this.opts.launch);
   }
@@ -2143,14 +2223,14 @@ export class WebShareHls implements WebShareStreaming {
     }));
   }
 
-  private async masterPlaylist(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, track: AudioPlan | undefined, quality: WebShareQuality, signal?: AbortSignal, movieId?: string): Promise<string> {
+  private async masterPlaylist(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, track: AudioPlan | undefined, choice: StreamChoice, signal?: AbortSignal, movieId?: string): Promise<string> {
     const layout = await this.layout(entry, source, plan, signal, movieId);
-    const tc = await this.resolveTranscode(entry, plan, quality);
+    const tc = await this.resolveTranscode(entry, plan, choice);
     const capKey = tc?.capKey ?? "copy";
     const first: VariantKey = track ? { audioOrdinal: track.ordinal, mode: track.variants[0] } : { audioOrdinal: null, mode: "none" };
     let codecJob = entry.videoCodecStrings.get(capKey);
     if (!codecJob) {
-      codecJob = this.init(entry, source, plan, layout, first, quality).then(videoCodecString);
+      codecJob = this.init(entry, source, plan, layout, first, choice).then(videoCodecString);
       entry.videoCodecStrings.set(capKey, codecJob);
       codecJob.catch(() => { entry.videoCodecStrings.delete(capKey); });
     }
@@ -2174,14 +2254,14 @@ export class WebShareHls implements WebShareStreaming {
         ? `${video},${audioCodecString(track, mode, entry.profile.get(track.ordinal))}`
         : video;
       variants.push({
-        path: `${variantName(key)}/index.m3u8${qualityQuery(quality)}`,
+        path: `${variantName(key)}/index.m3u8${streamQuery(choice)}`,
         codecs,
         bandwidth: avg * 1.5,
         averageBandwidth: avg,
         width: outWidth,
         height: outHeight,
         frameRate: plan.video?.frameRate,
-        videoRange: plan.video?.videoRange,
+        videoRange: tc?.options.toneMap ? "SDR" : plan.video?.videoRange,
       });
     }
     return buildMasterPlaylist(variants);
@@ -2193,8 +2273,8 @@ export class WebShareHls implements WebShareStreaming {
     return s;
   }
 
-  private async init(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, quality: WebShareQuality, signal?: AbortSignal): Promise<Buffer> {
-    const tc = await this.resolveTranscode(entry, plan, quality);
+  private async init(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, choice: StreamChoice, signal?: AbortSignal): Promise<Buffer> {
+    const tc = await this.resolveTranscode(entry, plan, choice);
     const cacheKey = `${variantName(variant)}|${tc?.capKey ?? "copy"}`;
     let job = entry.inits.get(cacheKey);
     if (!job) {
@@ -2204,13 +2284,13 @@ export class WebShareHls implements WebShareStreaming {
           // so a rejected stream (unsupported profile, older Mac) switches this movie to software decode.
           diagnosticLog("app", `[WebShare] VideoToolbox decode failed; using software decode: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
           entry.softwareDecode = true;
-          return this.init(entry, source, plan, layout, variant, quality);
+          return this.init(entry, source, plan, layout, variant, choice);
         }
         const stderr = (err as { stderr?: string } | null)?.stderr ?? (err instanceof Error ? err.message : String(err));
         if (tc?.options.hwDecode === "nvdec" && tc.nvdecSource && isNvdecStartupError(stderr)) {
           reportNvdecStartupFailure(this.ffmpeg(), tc.nvdecSource);
           entry.softwareDecode = true;
-          return this.init(entry, source, plan, layout, variant, quality);
+          return this.init(entry, source, plan, layout, variant, choice);
         }
         throw err;
       });
@@ -2315,12 +2395,12 @@ export class WebShareHls implements WebShareStreaming {
     layout: MatroskaLayout,
     variant: VariantKey,
     seg: HlsSegment,
-    quality: WebShareQuality,
+    choice: StreamChoice,
     call: HlsCallOptions,
   ): Promise<Readable> {
     call.signal?.throwIfAborted();
     const entryKey = entry.key;
-    const tc = await this.resolveTranscode(entry, plan, quality);
+    const tc = await this.resolveTranscode(entry, plan, choice);
     call.signal?.throwIfAborted();
     const capKey = tc?.capKey ?? "copy";
     const vName = variantName(variant);
@@ -2375,7 +2455,7 @@ export class WebShareHls implements WebShareStreaming {
       if (tc?.options.hwDecode === "nvdec" && tc.nvdecSource && stderr && isNvdecStartupError(stderr)) {
         reportNvdecStartupFailure(this.ffmpeg(), tc.nvdecSource);
         entry.softwareDecode = true;
-        return this.segment(movieId, entry, source, plan, layout, variant, seg, quality, call);
+        return this.segment(movieId, entry, source, plan, layout, variant, seg, choice, call);
       }
       throw err;
     }
@@ -2525,9 +2605,24 @@ export function parseQuality(value: string | null): WebShareQuality | null {
   return value === "original" || value === "1080p" || value === "720p" ? value : null;
 }
 
-/** Query suffix that carries a non-default quality into variant, init and segment URIs. */
-function qualityQuery(quality: WebShareQuality): string {
-  return quality === "auto" ? "" : `?quality=${quality}`;
+/** Quality and video format the browser asked for in the master URL. */
+export interface StreamChoice {
+  quality: WebShareQuality;
+  video: WebShareVideoFormat;
+}
+
+/** `?video=` value; missing or empty means "auto" (the source codec). Unknown values are rejected (null). */
+export function parseVideoFormat(value: string | null): WebShareVideoFormat | null {
+  if (value === null || value === "" || value === "auto") return "auto";
+  return value === "h264" ? "h264" : null;
+}
+
+/** Query suffix that carries a non-default quality and video format into variant, init and segment URIs. */
+export function streamQuery(choice: StreamChoice): string {
+  const params: string[] = [];
+  if (choice.quality !== "auto") params.push(`quality=${choice.quality}`);
+  if (choice.video !== "auto") params.push(`video=${choice.video}`);
+  return params.length ? `?${params.join("&")}` : "";
 }
 
 async function readSidecarVtt(track: WebShareSidecarSubtitle): Promise<string> {

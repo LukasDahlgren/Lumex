@@ -159,6 +159,22 @@ export interface WebShareMovie {
 
 export type WebShareDelivery = "original" | "hls";
 export type WebShareQuality = "auto" | "original" | "1080p" | "720p";
+/**
+ * HLS `?video=`: "auto" keeps the source codec (HEVC is usually copied); "h264" asks for an 8-bit
+ * H.264 transcode (at most 1080p), tone-mapped to SDR when the source is HDR. The player picks
+ * "h264" when the browser cannot decode the source or cannot show HDR.
+ */
+export type WebShareVideoFormat = "auto" | "h264";
+
+/** Source video facts the browser needs to choose a {@link WebShareVideoFormat} (HLS only). */
+export interface WebShareSourceVideo {
+  codec: string; // ffprobe codec name, e.g. "hevc", "h264", "av1"
+  width?: number;
+  height?: number;
+  frameRate?: number;
+  is10Bit?: boolean;
+  range?: "SDR" | "PQ" | "HLG";
+}
 
 export interface WebShareTrack {
   id: string; // opaque, stable per movie
@@ -199,6 +215,8 @@ export interface WebShareMovieInfo {
   audioTracks: WebShareAudioTrack[];
   subtitleTracks: WebShareSubtitleTrack[];
   playback: WebSharePlaybackInfo;
+  /** Present for HLS delivery: lets the player request `?video=h264` before it hits a decode error. */
+  sourceVideo?: WebShareSourceVideo;
 }
 
 export interface WebShareLibrary {
