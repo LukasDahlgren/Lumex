@@ -293,6 +293,7 @@ function createWorld(t, { cloud = new Map(), dataDir } = {}) {
   };
   t.after(() => { global.fetch = originalFetch; });
 
+  mocks["./jobs-external"] = loadIsolatedModule(path.join(dist, "main/jobs-external.js"), mocks);
   const jobs = loadIsolatedModule(path.join(dist, "main/jobs.js"), mocks);
   t.after(() => { try { jobs.stopAllJobs(); } catch { /* already stopped */ } });
   const queueFile = path.join(dataDir, "deep-clean-queue.json");
