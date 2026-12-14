@@ -6,11 +6,7 @@ import { sameMediaClassification, sanitizeMediaClassification, type MediaClassif
 import { sanitizeSkipMarkers } from "./skip-markers";
 import { loadFolders, removeFolderMovie, removeFolderMovies, renameFolderMovie } from "./folders";
 import { loadWatchlistState } from "./watchlist-store";
-import { normalizeMac } from "./lan-mac";
 import {
-  DlnaAllowedDevice,
-  DlnaBlockedDevice,
-  DlnaSettings,
   LibraryCacheFile,
   LibraryRawItem,
   LocalLibraryFile,
@@ -24,7 +20,6 @@ import {
 import {
   REMOTE,
   VIDEO_EXTS,
-  getDlnaSettingsPath,
   getLibraryCachePath,
   getLocalLibraryPath,
   getMetaCachePath,
@@ -32,6 +27,30 @@ import {
   getPosterCachePath,
   utcNowIso,
 } from "./config";
+import { readJsonFile, writeJsonAtomic } from "./json-file";
+import * as dlnaSettings from "./store-dlna-settings";
+import {
+  type SharedStateFeatures,
+  mergeOverrideMedia,
+  mergeSharedMetaEntry,
+  sanitizeSharedMeta,
+  sanitizeSharedOverrides,
+  sanitizeSharedPosters,
+} from "./store-shared-state";
+
+// Plain exports rather than re-exports, so tests can still stub them on this module.
+export const getDlnaSettings = dlnaSettings.getDlnaSettings;
+export const loadDlnaSettings = dlnaSettings.loadDlnaSettings;
+export const updateDlnaSettings = dlnaSettings.updateDlnaSettings;
+
+export {
+  type SharedStateFeatures,
+} from "./store-shared-state";
+
+export {
+  readJsonFile,
+  writeJsonAtomic,
+} from "./json-file";
 
 let libraryCache: LibraryCacheFile = {
   version: 1,
@@ -50,58 +69,6 @@ let localLibrary: LocalLibraryFile = {
 let metaCache: Record<string, MediaMeta> = {};
 let posterCache: Record<string, PosterCacheEntry> = {};
 let overrides: Record<string, MovieOverride> = {};
-
-const DEFAULT_DLNA_SETTINGS: DlnaSettings = {
-  name: "Lumex",
-  requireApproval: true,
-  cleanedOnly: false,
-  deepCleanedOnly: false,
-  selectedOnly: false,
-  selectedPaths: [],
-  idleTimeoutMinutes: 30,
-  maxBitrateMbps: 0,
-  startAtSeconds: 0,
-  resumeFromProgress: false,
-  burnImageSubtitles: true,
-  allowedIps: [],
-  blockedIps: [],
-};
-
-let dlnaSettings: DlnaSettings = {
-  ...DEFAULT_DLNA_SETTINGS,
-  allowedIps: [],
-  blockedIps: [],
-};
-let dlnaSettingsLoaded = false;
-
-export function writeJsonAtomic(filePath: string, data: unknown): void {
-  const dir = path.dirname(filePath);
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.mkdirSync(dir, { recursive: true });
-    const serialized = JSON.stringify(data, null, 2);
-    fs.writeFileSync(tmpPath, serialized, { encoding: "utf-8" });
-    fs.renameSync(tmpPath, filePath);
-  } catch {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.unlinkSync(tmpPath);
-      }
-    } catch {
-      // Ignore cleanup error
-    }
-  }
-}
-
-export function readJsonFile<T>(filePath: string): T | null {
-  try {
-    if (!fs.existsSync(filePath)) return null;
-    const raw = fs.readFileSync(filePath, { encoding: "utf-8" });
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
-}
 
 /** Upload and clean-swap working files. A clean backup can be the only copy of a movie mid-swap. */
 const LUMEX_TEMP_FILE = /(?:^|\/)(?:\.lumex-ingest-[0-9a-f-]{36}\.partial|\.lumex-clean-[0-9a-f-]{36}\.(?:stage\.mkv|backup))$/i;
@@ -624,136 +591,6 @@ export function getSharedState(): Record<string, unknown> {
   };
 }
 
-const FORBIDDEN_STATE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-function isSafeHttpPosterUrl(value: unknown): value is string {
-  if (typeof value !== "string" || !value.trim()) return false;
-  try {
-    const parsed = new URL(value.trim());
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-
-function sanitizeSharedOverrides(raw: unknown): Record<string, MovieOverride> {
-  const out: Record<string, MovieOverride> = {};
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
-  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
-    if (FORBIDDEN_STATE_KEYS.has(key) || !val || typeof val !== "object" || Array.isArray(val)) continue;
-    const item = val as Record<string, unknown>;
-    const clean: MovieOverride = {};
-    if (typeof item.title === "string") clean.title = item.title;
-    if (typeof item.year === "string") clean.year = item.year;
-    if (isSafeHttpPosterUrl(item.poster)) clean.poster = item.poster.trim();
-    if (typeof item.archived === "boolean") clean.archived = item.archived;
-    if (typeof item.favorite === "boolean") clean.favorite = item.favorite;
-    const media = sanitizeMediaClassification(item.media);
-    if (media) clean.media = media;
-    const markers = sanitizeSkipMarkers(item.markers);
-    if (markers) clean.markers = markers;
-    if (Object.keys(clean).length > 0) out[key] = clean;
-  }
-  return out;
-}
-
-function sanitizeSharedMeta(raw: unknown): Record<string, MediaMeta> {
-  const out: Record<string, MediaMeta> = {};
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
-  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
-    if (FORBIDDEN_STATE_KEYS.has(key) || !val || typeof val !== "object" || Array.isArray(val)) continue;
-    const entry: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-      if (!FORBIDDEN_STATE_KEYS.has(k)) entry[k] = v;
-    }
-    out[key] = entry as MediaMeta;
-  }
-  return out;
-}
-
-function sanitizeSharedPosters(raw: unknown): Record<string, PosterCacheEntry> {
-  const out: Record<string, PosterCacheEntry> = {};
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
-  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
-    if (FORBIDDEN_STATE_KEYS.has(key) || !val || typeof val !== "object" || Array.isArray(val)) continue;
-    const item = val as Record<string, unknown>;
-    const posterUrl = isSafeHttpPosterUrl(item.posterUrl) ? item.posterUrl.trim() : null;
-    const url = isSafeHttpPosterUrl(item.url) ? item.url.trim() : undefined;
-    const entry: PosterCacheEntry = { posterUrl };
-    if (url) entry.url = url;
-    if (typeof item.title === "string") entry.title = item.title;
-    if (typeof item.year === "string") entry.year = item.year;
-    if (typeof item.source === "string") entry.source = item.source;
-    if (typeof item.ts === "number" && Number.isFinite(item.ts)) entry.ts = item.ts;
-    out[key] = entry;
-  }
-  return out;
-}
-
-function isMediaMetaPopulated(meta: MediaMeta | undefined): meta is MediaMeta {
-  return Boolean(meta && !meta.error && !(meta.sanitized && Object.keys(meta).length === 1));
-}
-
-function mergeSharedMetaEntry(localMeta: MediaMeta | undefined, remoteMeta: MediaMeta): MediaMeta {
-  if (!localMeta) return remoteMeta;
-  // Never let a remote error or sanitized-only/older snapshot overwrite a valid local probe.
-  if (remoteMeta.error && !localMeta.error) return localMeta;
-  if (isMediaMetaPopulated(localMeta)) {
-    const remoteIsSanitizedOnly = Boolean(remoteMeta.sanitized && Object.keys(remoteMeta).length === 1);
-    if (remoteIsSanitizedOnly) {
-      return { ...localMeta, sanitized: remoteMeta.sanitized };
-    }
-    if (!remoteMeta.error) {
-      const localProbedAt = typeof localMeta.probedAt === "number" ? localMeta.probedAt : 0;
-      const remoteProbedAt = typeof remoteMeta.probedAt === "number" ? remoteMeta.probedAt : 0;
-      if (localProbedAt >= remoteProbedAt) {
-        return remoteMeta.sanitized && !localMeta.sanitized
-          ? { ...localMeta, sanitized: remoteMeta.sanitized }
-          : localMeta;
-      }
-    }
-  }
-  return localMeta.sanitized && !remoteMeta.sanitized
-    ? { ...remoteMeta, sanitized: localMeta.sanitized }
-    : remoteMeta;
-}
-
-/** Server capabilities reported with a sync exchange. */
-export interface SharedStateFeatures {
-  /** The server stores and returns the override `media` classification. */
-  overrideMedia?: boolean;
-  /** False for a sync server that does not store skip markers yet; this device then keeps its own markers. */
-  overrideMarkers?: boolean;
-}
-
-const overrideMediaSyncPath = () => path.join(path.dirname(getOverridesPath()), "override-media-sync.json");
-
-function overrideMediaUploaded(): boolean {
-  return readJsonFile<{ uploaded?: boolean }>(overrideMediaSyncPath())?.uploaded === true;
-}
-
-/**
- * Keeps classifications that the server could not have stored.
- * - Old server (no capability): every local `media` on a shared path is kept, since its
- *   snapshot never carries one and would otherwise erase them.
- * - First exchange with a capable server: local values the server has no value for are
- *   kept and uploaded once. After that, the server's snapshot is authoritative, so a value
- *   another device cleared stays cleared.
- */
-function mergeOverrideMedia(remote: Record<string, MovieOverride>, features: SharedStateFeatures): Record<string, MovieOverride> {
-  const capable = features.overrideMedia === true;
-  if (capable && overrideMediaUploaded()) return remote;
-  const merged = { ...remote };
-  for (const [key, local] of Object.entries(overrides)) {
-    if (!isSharedPath(key) || !local.media || merged[key]?.media) continue;
-    merged[key] = { ...merged[key], media: local.media };
-    if (capable) queueSync("/api/overrides", { path: key, media: local.media });
-  }
-  if (capable) writeJsonAtomic(overrideMediaSyncPath(), { uploaded: true });
-  else if (overrideMediaUploaded()) writeJsonAtomic(overrideMediaSyncPath(), { uploaded: false });
-  return merged;
-}
-
 /** Returns whether any library, override, metadata, or poster data changed. */
 export function applySharedState(state: Record<string, unknown>, features: SharedStateFeatures = {}): boolean {
   const remote = state.library as LibraryCacheFile;
@@ -769,7 +606,7 @@ export function applySharedState(state: Record<string, unknown>, features: Share
     files: remote.files.map(normalizeLibraryItem).filter((item): item is LibraryRawItem => Boolean(item && isSharedPath(item.Path))),
   };
   if (state.overrides) {
-    const mergedRemote = mergeOverrideMedia(sanitizeSharedOverrides(state.overrides), features);
+    const mergedRemote = mergeOverrideMedia(sanitizeSharedOverrides(state.overrides), features, overrides);
     if (features.overrideMarkers === false) {
       for (const [key, local] of Object.entries(overrides)) {
         if (!isSharedPath(key) || !local.markers) continue;
@@ -972,226 +809,6 @@ export function renameLocalLibraryItem(
   renameFolderMovie(cleanOld, newVirtualPath);
   saveLocalLibrary();
   return { ...existing };
-}
-
-function isValidLanIpString(ip: unknown): ip is string {
-  if (typeof ip !== "string") return false;
-  const trimmed = ip.trim();
-  const parts = trimmed.split(".").map((n) => Number(n));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  if (parts[0] === 10) return true;
-  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-  if (parts[0] === 192 && parts[1] === 168) return true;
-  return false;
-}
-
-function sanitizeDlnaName(raw: unknown): string {
-  if (typeof raw !== "string") return DEFAULT_DLNA_SETTINGS.name;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 64 || /[\p{Cc}\p{Cs}\uFFFE\uFFFF]/u.test(trimmed)) {
-    return DEFAULT_DLNA_SETTINGS.name;
-  }
-  return trimmed;
-}
-
-function sanitizeIdleTimeoutMinutes(raw: unknown): number {
-  const n = typeof raw === "number" ? Math.trunc(raw) : Number.parseInt(String(raw ?? ""), 10);
-  if (!Number.isFinite(n)) return DEFAULT_DLNA_SETTINGS.idleTimeoutMinutes;
-  if (n <= 0) return 0;
-  return Math.max(5, Math.min(240, n));
-}
-
-function sanitizeDlnaMaxResolution(raw: unknown): 0 | 720 | 1080 {
-  return raw === 720 || raw === 1080 ? raw : 0;
-}
-
-function sanitizeMaxBitrateMbps(raw: unknown): number {
-  if (raw === undefined || raw === null) return DEFAULT_DLNA_SETTINGS.maxBitrateMbps ?? 0;
-  const n = typeof raw === "number" ? Math.trunc(raw) : Number.parseInt(String(raw ?? ""), 10);
-  if (!Number.isFinite(n)) return DEFAULT_DLNA_SETTINGS.maxBitrateMbps ?? 0;
-  if (n <= 0) return 0;
-  return Math.max(8, Math.min(200, n));
-}
-
-function sanitizeStartAtSeconds(raw: unknown): number {
-  if (raw === undefined || raw === null) return 0;
-  const n = typeof raw === "number" ? raw : Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  return Math.min(86_400, Math.round(n * 1000) / 1000);
-}
-
-function sanitizeSelectedPaths(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of raw) {
-    if (typeof item !== "string") continue;
-    const clean = item.trim().replace(/\\/g, "/").replace(/^\/+/, "");
-    if (!clean || clean.includes("\0")) continue;
-    const segs = clean.split("/");
-    if (segs.some((s) => !s || s === "." || s === ".." || s.startsWith("."))) continue;
-    if (seen.has(clean)) continue;
-    seen.add(clean);
-    out.push(clean);
-  }
-  return out;
-}
-
-function sanitizeAllowedDevices(raw: unknown): DlnaAllowedDevice[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const out: DlnaAllowedDevice[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    if (!isValidLanIpString(rec.ip)) continue;
-    const ip = rec.ip.trim();
-    if (seen.has(ip)) continue;
-    seen.add(ip);
-    const entry: DlnaAllowedDevice = {
-      ip,
-      addedAt: typeof rec.addedAt === "string" && rec.addedAt ? rec.addedAt : utcNowIso(),
-    };
-    const mac = normalizeMac(rec.mac);
-    if (mac) entry.mac = mac;
-    if (typeof rec.label === "string" && rec.label.trim()) {
-      entry.label = rec.label.trim().slice(0, 64);
-    }
-    if (typeof rec.userAgent === "string" && rec.userAgent.trim()) {
-      entry.userAgent = rec.userAgent.trim().slice(0, 200);
-    }
-    out.push(entry);
-  }
-  return out;
-}
-
-function sanitizeBlockedDevices(raw: unknown): DlnaBlockedDevice[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const out: DlnaBlockedDevice[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    if (!isValidLanIpString(rec.ip)) continue;
-    const ip = rec.ip.trim();
-    if (seen.has(ip)) continue;
-    seen.add(ip);
-    const entry: DlnaBlockedDevice = {
-      ip,
-      blockedAt: typeof rec.blockedAt === "string" && rec.blockedAt ? rec.blockedAt : utcNowIso(),
-    };
-    const mac = normalizeMac(rec.mac);
-    if (mac) entry.mac = mac;
-    if (typeof rec.label === "string" && rec.label.trim()) {
-      entry.label = rec.label.trim().slice(0, 64);
-    }
-    if (typeof rec.userAgent === "string" && rec.userAgent.trim()) {
-      entry.userAgent = rec.userAgent.trim().slice(0, 200);
-    }
-    out.push(entry);
-  }
-  return out;
-}
-
-function saveDlnaSettings(): void {
-  const filePath = getDlnaSettingsPath();
-  writeJsonAtomic(filePath, dlnaSettings);
-  if (process.platform !== "win32") {
-    try {
-      fs.chmodSync(filePath, 0o600);
-    } catch {
-      // Best-effort permission hardening
-    }
-  }
-}
-
-export function loadDlnaSettings(): void {
-  const raw = readJsonFile<Record<string, unknown>>(getDlnaSettingsPath());
-  dlnaSettingsLoaded = true;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    dlnaSettings = {
-      ...DEFAULT_DLNA_SETTINGS,
-      allowedIps: [],
-      blockedIps: [],
-    };
-    return;
-  }
-  dlnaSettings = {
-    name: sanitizeDlnaName(raw.name),
-    requireApproval: typeof raw.requireApproval === "boolean" ? raw.requireApproval : DEFAULT_DLNA_SETTINGS.requireApproval,
-    cleanedOnly: typeof raw.cleanedOnly === "boolean" ? raw.cleanedOnly : DEFAULT_DLNA_SETTINGS.cleanedOnly,
-    deepCleanedOnly: typeof raw.deepCleanedOnly === "boolean" ? raw.deepCleanedOnly : DEFAULT_DLNA_SETTINGS.deepCleanedOnly,
-    selectedOnly: typeof raw.selectedOnly === "boolean" ? raw.selectedOnly : DEFAULT_DLNA_SETTINGS.selectedOnly,
-    selectedPaths: sanitizeSelectedPaths(raw.selectedPaths),
-    idleTimeoutMinutes: sanitizeIdleTimeoutMinutes(raw.idleTimeoutMinutes),
-    maxBitrateMbps: sanitizeMaxBitrateMbps(raw.maxBitrateMbps),
-    maxResolution: sanitizeDlnaMaxResolution(raw.maxResolution),
-    startAtSeconds: sanitizeStartAtSeconds(raw.startAtSeconds),
-    resumeFromProgress: typeof raw.resumeFromProgress === "boolean" ? raw.resumeFromProgress : DEFAULT_DLNA_SETTINGS.resumeFromProgress,
-    burnImageSubtitles: typeof raw.burnImageSubtitles === "boolean" ? raw.burnImageSubtitles : DEFAULT_DLNA_SETTINGS.burnImageSubtitles,
-    allowedIps: sanitizeAllowedDevices(raw.allowedIps),
-    blockedIps: sanitizeBlockedDevices(raw.blockedIps),
-  };
-}
-
-export function getDlnaSettings(): DlnaSettings {
-  if (!dlnaSettingsLoaded) loadDlnaSettings();
-  return {
-    ...dlnaSettings,
-    selectedPaths: [...(dlnaSettings.selectedPaths ?? [])],
-    allowedIps: dlnaSettings.allowedIps.map((d) => ({ ...d })),
-    blockedIps: dlnaSettings.blockedIps.map((d) => ({ ...d })),
-  };
-}
-
-export function updateDlnaSettings(patch: Partial<DlnaSettings>): DlnaSettings {
-  if (!dlnaSettingsLoaded) loadDlnaSettings();
-  if (patch && typeof patch === "object") {
-    if ("name" in patch && patch.name !== undefined) {
-      dlnaSettings.name = sanitizeDlnaName(patch.name);
-    }
-    if ("requireApproval" in patch && typeof patch.requireApproval === "boolean") {
-      dlnaSettings.requireApproval = patch.requireApproval;
-    }
-    if ("deepCleanedOnly" in patch && typeof patch.deepCleanedOnly === "boolean") {
-      dlnaSettings.deepCleanedOnly = patch.deepCleanedOnly;
-    }
-    if ("cleanedOnly" in patch && typeof patch.cleanedOnly === "boolean") {
-      dlnaSettings.cleanedOnly = patch.cleanedOnly;
-    }
-    if ("selectedOnly" in patch && typeof patch.selectedOnly === "boolean") {
-      dlnaSettings.selectedOnly = patch.selectedOnly;
-    }
-    if ("selectedPaths" in patch && patch.selectedPaths !== undefined) {
-      dlnaSettings.selectedPaths = sanitizeSelectedPaths(patch.selectedPaths);
-    }
-    if ("idleTimeoutMinutes" in patch && patch.idleTimeoutMinutes !== undefined) {
-      dlnaSettings.idleTimeoutMinutes = sanitizeIdleTimeoutMinutes(patch.idleTimeoutMinutes);
-    }
-    if ("maxResolution" in patch && patch.maxResolution !== undefined) {
-      dlnaSettings.maxResolution = sanitizeDlnaMaxResolution(patch.maxResolution);
-    }
-    if ("maxBitrateMbps" in patch && patch.maxBitrateMbps !== undefined) {
-      dlnaSettings.maxBitrateMbps = sanitizeMaxBitrateMbps(patch.maxBitrateMbps);
-    }
-    if ("startAtSeconds" in patch && patch.startAtSeconds !== undefined) {
-      dlnaSettings.startAtSeconds = sanitizeStartAtSeconds(patch.startAtSeconds);
-    }
-    if ("resumeFromProgress" in patch && typeof patch.resumeFromProgress === "boolean") {
-      dlnaSettings.resumeFromProgress = patch.resumeFromProgress;
-    }
-    if ("burnImageSubtitles" in patch && typeof patch.burnImageSubtitles === "boolean") {
-      dlnaSettings.burnImageSubtitles = patch.burnImageSubtitles;
-    }
-    if ("allowedIps" in patch && patch.allowedIps !== undefined) {
-      dlnaSettings.allowedIps = sanitizeAllowedDevices(patch.allowedIps);
-    }
-    if ("blockedIps" in patch && patch.blockedIps !== undefined) {
-      dlnaSettings.blockedIps = sanitizeBlockedDevices(patch.blockedIps);
-    }
-  }
-  saveDlnaSettings();
-  return getDlnaSettings();
 }
 
 /** Return Drive movie relative paths whose current MediaMeta is marked sanitized. */
