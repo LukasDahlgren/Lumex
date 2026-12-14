@@ -41,7 +41,7 @@ test("metadata reuses Railway and persists exact-version results without cloud m
   let probeSucceeds = true;
   const originalLoad = Module._load;
   Module._load = function (request, parent, isMain) {
-    if (parent?.filename === path.join(dist, "main/media.js")) {
+    if (parent?.filename === path.join(dist, "main/media-probe.js")) {
       if (request === "./media-safety") return {
         ...require(path.join(dist, "main/media-safety")), assertMediaSource: async () => {},
       };

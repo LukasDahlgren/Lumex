@@ -155,7 +155,7 @@ test('metadata probing rejects disguised files before spawn and kills excessive 
   const file = path.join(root, 'Movie.mp4');
   const spawns = [], kills = [];
   let excessive = false;
-  const filename = path.resolve(__dirname, '../dist/main/media.js');
+  const filename = path.resolve(__dirname, '../dist/main/media-probe.js');
   const instance = new Module(filename, module);
   instance.filename = filename;
   instance.paths = Module._nodeModulePaths(path.dirname(filename));

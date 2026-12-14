@@ -1769,7 +1769,7 @@ test("Child process env strips LUMEX_SYNC_TOKEN and all parent secrets across he
   const tmpFile = path.join(os.tmpdir(), `gw-env-probe-${process.pid}.mp4`);
   fs.writeFileSync(tmpFile, Buffer.from("000000186674797069736f6d0000000069736f6d6d703432", "hex"));
   t.after(() => fs.rmSync(tmpFile, { force: true }));
-  const mediaFile = path.join(dist, "main/media.js");
+  const mediaFile = path.join(dist, "main/media-probe.js");
   const mediaMod = new Module(mediaFile, module);
   mediaMod.filename = mediaFile;
   mediaMod.paths = Module._nodeModulePaths(path.dirname(mediaFile));
