@@ -7,6 +7,7 @@ import { runFfprobe } from "./media";
 import { nvdecInputArgs, nvdecPixelFormat, type VideoHwDecode } from "./nvdec";
 import { launchRemuxTool, REMUX_FORMATS } from "./remux-input";
 import { isLoopbackHttpUrl } from "./sandbox";
+import { subtitleBurnInFilterGraph } from "./subtitle-burn";
 
 const execFileAsync = promisify(execFile);
 
@@ -46,6 +47,64 @@ export interface DlnaMediaProbe {
   hdr10?: Hdr10Metadata;
   audioCodec: string;
   audioChannels: number;
+  /** Subtitle streams in file order (FFmpeg `0:s:N`). */
+  subtitles?: DlnaSubtitleStream[];
+}
+
+export interface DlnaSubtitleStream {
+  ordinal: number;
+  codec: string;
+  forced: boolean;
+  default: boolean;
+  language?: string;
+  /** Canvas of an image subtitle (PGS/VobSub), when FFprobe reports it. */
+  width?: number;
+  height?: number;
+}
+
+/** Bitmap subtitle codecs that can only reach a TV burned into the picture, with their decoder. */
+export const DLNA_IMAGE_SUBTITLE_DECODERS: Readonly<Record<string, string>> = {
+  hdmv_pgs_subtitle: "pgssub",
+  dvd_subtitle: "dvdsub",
+  dvb_subtitle: "dvbsub",
+};
+
+/**
+ * The image subtitle to burn into a TV transcode, or undefined. TVs cannot show PGS/VobSub over
+ * DLNA, so the one track the muxer marked to show (forced first, then default) is drawn into the
+ * video. When the TV already gets a text subtitle (CaptionInfo.sec), only a forced track is burned.
+ */
+export function chooseDlnaBurnInSubtitle(probe: DlnaMediaProbe, hasTextCaption: boolean): DlnaSubtitleStream | undefined {
+  const image = (probe.subtitles ?? []).filter((s) => DLNA_IMAGE_SUBTITLE_DECODERS[s.codec]);
+  return image.find((s) => s.forced) ?? (hasTextCaption ? undefined : image.find((s) => s.default));
+}
+
+const burnInSupport = new Map<string, Promise<Set<string>>>();
+
+/**
+ * Image subtitle codecs the bundled FFmpeg can burn in (it needs the codec's decoder and the
+ * overlay filter). Builds before the subtitle decoders were added report an empty set.
+ */
+export function dlnaBurnInCodecs(ffmpegBin: string): Promise<Set<string>> {
+  let pending = burnInSupport.get(ffmpegBin);
+  if (!pending) {
+    pending = (async () => {
+      try {
+        const [decoders, filters] = await Promise.all([
+          runEncoderCheck(ffmpegBin, ["-hide_banner", "-decoders"], 5_000),
+          runEncoderCheck(ffmpegBin, ["-hide_banner", "-filters"], 5_000),
+        ]);
+        if (!/^\s*\S+\s+overlay\s/m.test(filters)) return new Set<string>();
+        return new Set(Object.entries(DLNA_IMAGE_SUBTITLE_DECODERS)
+          .filter(([, decoder]) => new RegExp(`^\\s*S\\S*\\s+${decoder}\\s`, "m").test(decoders))
+          .map(([codec]) => codec));
+      } catch {
+        return new Set<string>();
+      }
+    })();
+    burnInSupport.set(ffmpegBin, pending);
+  }
+  return pending;
 }
 
 const HARDWARE_ENCODER_PRIORITY: DlnaVideoEncoder[] = [
@@ -159,6 +218,7 @@ export async function probeDlnaMedia(
         bit_rate?: string;
         channels?: number;
         tags?: Record<string, string>;
+        disposition?: Record<string, number>;
       }>;
       frames?: unknown[];
     };
@@ -167,6 +227,20 @@ export async function probeDlnaMedia(
     const video = streams.find((s) => s.codec_type === "video");
     if (!video) return null;
     const audio = streams.find((s) => s.codec_type === "audio");
+    const subtitles: DlnaSubtitleStream[] = streams
+      .filter((s) => s.codec_type === "subtitle")
+      .slice(0, 128)
+      .map((s, ordinal) => {
+        const lang = String(s.tags?.language || "").toLowerCase();
+        return {
+          ordinal,
+          codec: String(s.codec_name || "").toLowerCase(),
+          forced: s.disposition?.forced === 1,
+          default: s.disposition?.default === 1,
+          ...(/^[a-z]{2,3}$/.test(lang) && lang !== "und" ? { language: lang } : {}),
+          ...(Number(s.width) > 0 && Number(s.height) > 0 ? { width: Number(s.width), height: Number(s.height) } : {}),
+        };
+      });
 
     const durationSec = Math.max(0, Number(parsed.format?.duration) || 0);
     let bitrateBps = Number(parsed.format?.bit_rate) || 0;
@@ -234,6 +308,7 @@ export async function probeDlnaMedia(
       ...(hdr10 ? { hdr10 } : {}),
       audioCodec: String(audio?.codec_name || "").toLowerCase(),
       audioChannels: Number(audio?.channels) || 2,
+      ...(subtitles.length ? { subtitles } : {}),
     };
   } catch (err) {
     diagnosticLog("app", `[DLNA] ffprobe failed for ${upstreamUrl}: ${(err as Error).message}`);
@@ -451,7 +526,7 @@ function dlnaMpegTsOutputArgs(outputTsOffsetSec = 0): string[] {
   ];
 }
 
-function dlnaPipeInputArgs(startSec: number, inputOptions: string[] = []): string[] {
+function dlnaPipeInputArgs(startSec: number, inputOptions: string[] = [], videoMap = "0:v:0"): string[] {
   return [
     "-hide_banner",
     "-nostdin",
@@ -463,7 +538,7 @@ function dlnaPipeInputArgs(startSec: number, inputOptions: string[] = []): strin
     // The broker streams from byte zero. Output seeking discards the prefix
     // sequentially and stream copy starts video at the next keyframe.
     ...(Number.isFinite(startSec) && startSec > 0 ? ["-ss", startSec.toFixed(3)] : []),
-    "-map", "0:v:0",
+    "-map", videoMap,
     "-map", "0:a:0?",
     "-sn",
     "-dn",
@@ -485,6 +560,8 @@ export function buildDlnaTranscodeArgs(opts: {
   outputTsOffsetSec?: number;
   /** "nvdec" (Windows + hevc_nvenc) or "videotoolbox" (macOS + hevc_videotoolbox) decodes on the GPU. */
   hwDecode?: DlnaHwDecode;
+  /** Image subtitle drawn into the picture (chooseDlnaBurnInSubtitle). Forces CPU decoding. */
+  burnSubtitle?: DlnaSubtitleStream;
 }): string[] {
   const rateArgs = opts.encoder === "hevc_nvenc" && opts.maxBitrateMbps <= 0
     ? ["-crf", "23"]
@@ -493,27 +570,36 @@ export function buildDlnaTranscodeArgs(opts: {
   const scaling = shouldScaleDlnaVideo(opts.probe, maxResolution);
   // VideoToolbox decode keeps 4K HEVC off the CPU (and out of the worker CPU-rate throttle).
   // launchRemuxTool grants the decoder service only for this exact `-hwaccel:v:0` + `scale_vt=W:H` form.
-  const vtDecode = opts.hwDecode === "videotoolbox"
+  const burn = opts.burnSubtitle && opts.probe.width > 0 && opts.probe.height > 0 ? opts.burnSubtitle : undefined;
+  // Subtitle overlay needs frames in memory, so GPU-surface decoding is off while burning in.
+  const vtDecode = !burn
+    && opts.hwDecode === "videotoolbox"
     && opts.encoder === "hevc_videotoolbox"
     && opts.probe.width > 0
     && opts.probe.height > 0
     ? (scaling ? cappedDlnaVideoSize(opts.probe.width, opts.probe.height, maxResolution) : { width: opts.probe.width, height: opts.probe.height })
     : undefined;
-  const nvdec = opts.hwDecode === "nvdec" && opts.encoder === "hevc_nvenc";
+  const nvdec = !burn && opts.hwDecode === "nvdec" && opts.encoder === "hevc_nvenc";
   const inputOptions = vtDecode
     ? ["-hwaccel:v:0", "videotoolbox", "-hwaccel_output_format:v:0", "videotoolbox_vld"]
     : nvdec ? nvdecInputArgs(0)
     : [];
-  const args = dlnaPipeInputArgs(opts.startSec ?? 0, inputOptions);
+  const args = dlnaPipeInputArgs(opts.startSec ?? 0, inputOptions, burn ? "[lumexv]" : "0:v:0");
 
-  if (vtDecode) {
-    // Frames stay as VideoToolbox surfaces (10-bit sources stay P010), so no -pix_fmt below.
-    args.push("-vf", `scale_vt=${vtDecode.width}:${vtDecode.height}`);
-  } else if (scaling) {
+  let scaleFilter: string | undefined;
+  if (scaling && !vtDecode) {
     const maxWidth = Math.round(maxResolution * 16 / 9);
     const range = opts.probe.colorRange;
     const rangeOptions = range === "pc" || range === "tv" ? `:in_range=${range}:out_range=${range}` : "";
-    args.push("-vf", `scale=w='min(iw,${maxWidth})':h='min(ih,${maxResolution})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos${rangeOptions}`);
+    scaleFilter = `scale=w='min(iw,${maxWidth})':h='min(ih,${maxResolution})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos${rangeOptions}`;
+  }
+  if (burn) {
+    args.push("-filter_complex", subtitleBurnInFilterGraph({ subtitleOrdinal: burn.ordinal, width: opts.probe.width, height: opts.probe.height, after: scaleFilter }));
+  } else if (vtDecode) {
+    // Frames stay as VideoToolbox surfaces (10-bit sources stay P010), so no -pix_fmt below.
+    args.push("-vf", `scale_vt=${vtDecode.width}:${vtDecode.height}`);
+  } else if (scaleFilter) {
+    args.push("-vf", scaleFilter);
   }
   const colorOptions = [
     ["-color_primaries", opts.probe.colorPrimaries],

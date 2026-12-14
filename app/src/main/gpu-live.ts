@@ -137,6 +137,8 @@ export interface LiveGpuTranscodeOptions {
   muxerArgs: string[];
   /** Upper bound for the frame gate; defaults to 48 hours. */
   durationSec?: number;
+  /** Image subtitle drawn into the frames by the strict decoder (requires the CPU decoder). */
+  burnSubtitle?: { ordinal: number; width: number; height: number };
 }
 
 /**
@@ -161,7 +163,7 @@ export class LiveGpuTranscode extends EventEmitter {
     const { geometry, filter } = o.video;
     const nvdec = o.decoder === "nvdec";
     const live = { ...o.source, live: true };
-    const decode = { geometry, filter, videoOrdinal: o.videoOrdinal, startSec: o.startSec, live: true };
+    const decode = { geometry, filter, videoOrdinal: o.videoOrdinal, startSec: o.startSec, live: true, burnSubtitle: nvdec ? undefined : o.burnSubtitle };
     const trim = o.audio?.trimSec && o.audio.trimSec > 0 && !o.source.copyts ? ["-ss", o.audio.trimSec.toFixed(3)] : [];
     this.decoder = o.decoder;
     this.pipe = startGpuPipeline({
@@ -237,6 +239,8 @@ export function startDlnaGpuTranscode(o: {
   startSec: number;
   /** Output MPEG-TS timestamp offset (the TV's clock after a seek). */
   outputTsOffsetSec: number;
+  /** Image subtitle to burn in; the caller passes decoder "cpu" with it. */
+  burnSubtitle?: { ordinal: number; width: number; height: number };
 }): LiveGpuTranscode {
   const { probe } = o;
   const startSec = Number.isFinite(o.startSec) && o.startSec > 0 ? o.startSec : 0;
@@ -253,6 +257,7 @@ export function startDlnaGpuTranscode(o: {
     muxerArgs: liveMuxerArgs(Boolean(probe.audioCodec), 0, [
       ...(offset > 0 ? ["-output_ts_offset", offset.toFixed(3)] : []), "-f", "mpegts", "pipe:1"]),
     durationSec: probe.durationSec,
+    ...(o.burnSubtitle ? { burnSubtitle: o.burnSubtitle } : {}),
   });
 }
 

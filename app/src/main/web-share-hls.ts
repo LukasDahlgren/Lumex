@@ -60,6 +60,7 @@ import {
   type WebShareClassification,
 } from "./web-share-media-info";
 import { buildSubtitleArgs, MAX_SUBTITLE_BYTES, SubtitleCache, srtToVtt } from "./web-share-subs";
+import { extractMatroskaSubtitle, indexedTextOrdinals, readMatroskaSubtitleIndex, type MatroskaSubtitleIndex } from "./matroska-subtitles";
 
 // ---------- Integration types ----------
 
@@ -1233,6 +1234,8 @@ interface MovieEntry {
   videoCodecStrings: Map<string, Promise<string | undefined>>;
   /** Hardware decode (VideoToolbox or NVDEC) rejected this movie once; transcode with software decoding from now on. */
   softwareDecode?: boolean;
+  /** Matroska subtitle tracks and their indexed blocks (null: not Matroska or unreadable). */
+  subIndex?: Promise<MatroskaSubtitleIndex | null>;
 }
 
 interface SegmentConsumer {
@@ -1828,6 +1831,7 @@ export class WebShareHls implements WebShareStreaming {
     const entry = this.entry(movieId, source);
     const plan = await entry.plan;
     const sidecars = await this.sidecars(movieId);
+    const readable = await this.readableSubtitleOrdinals(entry, source, plan, call.signal);
     call.signal?.throwIfAborted();
     const delivery = plan.classification.delivery ?? (plan.container === "MP4" || plan.container === "M4V" ? "original" : "hls");
     const info: WebShareMovieInfo = {
@@ -1840,8 +1844,8 @@ export class WebShareHls implements WebShareStreaming {
         ...(channels ? { channels } : {}),
       })),
       subtitleTracks: [
-        ...plan.subtitles.map(({ id, label, language, default: def, forced, available }) => ({
-          id, label, available,
+        ...plan.subtitles.map(({ id, label, language, default: def, forced, available, ordinal }) => ({
+          id, label, available: available || readable.has(ordinal),
           ...(language ? { language } : {}),
           ...(def ? { default: true } : {}),
           ...(forced ? { forced: true } : {}),
@@ -1944,13 +1948,25 @@ export class WebShareHls implements WebShareStreaming {
     const entry = this.entry(movieId, source);
     const plan = await entry.plan;
     const track = plan.subtitles.find((s) => s.id === trackId);
-    if (!track || !track.available) return null;
+    if (!track) return null;
+    const index = await this.subtitleIndex(entry, source, call.signal);
+    const indexed = index ? indexedTextOrdinals(index).has(track.ordinal) : false;
+    if (!track.available && !indexed) return null;
     const key = `${entry.key}\u0000${track.ordinal}`;
     let vtt = this.subs.get(key);
     if (vtt === undefined) {
       let job = this.subJobs.get(key);
       if (!job) {
-        job = this.extractSubtitle(source, track.ordinal).finally(() => this.subJobs.delete(key));
+        // Indexed Matroska blocks are a few small reads; otherwise FFmpeg reads the whole (local) file.
+        job = (indexed && index
+          ? extractMatroskaSubtitle((start, end, signal) => readRange(source, start, end, signal), index, track.ordinal)
+            .then((srt) => srtToVtt(srt))
+            .catch((err) => {
+              if (!track.available) throw err;
+              diagnosticLog("app", `[WebShare] Indexed subtitle read failed (${(err as Error).message}); extracting with FFmpeg`);
+              return this.extractSubtitle(source, track.ordinal);
+            })
+          : this.extractSubtitle(source, track.ordinal)).finally(() => this.subJobs.delete(key));
         this.subJobs.set(key, job);
       }
       vtt = await waitWithSignal(job, call.signal);
@@ -2040,6 +2056,25 @@ export class WebShareHls implements WebShareStreaming {
     this.classifications.delete(movieId);
     this.classifications.set(movieId, c);
     if (this.classifications.size > 5000) this.classifications.delete(this.classifications.keys().next().value as string);
+  }
+
+  /** The Matroska subtitle index of a movie, read once per movie version; null when it has none. */
+  private subtitleIndex(entry: MovieEntry, source: WebShareSource, signal?: AbortSignal): Promise<MatroskaSubtitleIndex | null> {
+    if (!/\.(mkv|webm)$/i.test(source.name)) return Promise.resolve(null);
+    if (!entry.subIndex) {
+      entry.subIndex = readMatroskaSubtitleIndex((start, end) => readRange(source, start, end), source.size).catch((err) => {
+        diagnosticLog("app", `[WebShare] Subtitle index unavailable: ${(err as Error).message}`);
+        return null;
+      });
+    }
+    return waitWithSignal(entry.subIndex, signal);
+  }
+
+  /** Embedded subtitle ordinals that can be read without the whole file (indexed Matroska text). */
+  private async readableSubtitleOrdinals(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, signal?: AbortSignal): Promise<Set<number>> {
+    if (!plan.subtitles.some((s) => !s.available)) return new Set();
+    const index = await this.subtitleIndex(entry, source, signal);
+    return index ? indexedTextOrdinals(index) : new Set();
   }
 
   private ffmpeg(): string {

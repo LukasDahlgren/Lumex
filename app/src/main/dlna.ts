@@ -33,8 +33,10 @@ import {
 import { resolveDisplay, resolveMoviePoster } from "./media";
 import { getProgress } from "./cloud-sync";
 import { getResumeStart } from "./resume-position";
+import { sidecarSrtPaths } from "./sidecar-subtitles";
 import {
   getDlnaSettings as readStoreDlnaSettings,
+  getLibrarySnapshot,
   getMetaCache,
   getSanitizedDrivePaths,
   updateDlnaSettings as writeStoreDlnaSettings,
@@ -471,7 +473,11 @@ export function startDlnaServer(
       return;
     }
   }
-  if (filesFromList) allowedPaths = new Set(filesFromList);
+  if (filesFromList) {
+    // Sidecar subtitles of the shared movies; the proxy serves only .srt files in this set.
+    filesFromList = [...filesFromList, ...sidecarSrtPaths(filesFromList, getLibrarySnapshot().files)];
+    allowedPaths = new Set(filesFromList);
+  }
 
   const bins = getResolvedBins(true);
   const rclone = bins.rclone;

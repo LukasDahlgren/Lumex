@@ -19,6 +19,8 @@ const ID = {
   CueTrackPositions: 0xb7,
   CueTrack: 0xf7,
   CueClusterPosition: 0xf1,
+  CueRelativePosition: 0xf0,
+  CueDuration: 0xb2,
   Tracks: 0x1654ae6b,
   TrackEntry: 0xae,
   TrackNumber: 0xd7,
@@ -29,6 +31,7 @@ const ID = {
   BlockGroup: 0xa0,
   Block: 0xa1,
   ReferenceBlock: 0xfb,
+  BlockDuration: 0x9b,
 } as const;
 
 const MAX_HEADER_ELEMENT_BYTES = 1024 * 1024;
@@ -116,7 +119,7 @@ export function seekEntry(id: number, position: number): Buffer {
 }
 
 interface Container { id: number; end: number }
-interface CuePoint { time: number; track: number; position: number }
+interface CuePoint { time: number; track: number; position: number; relative?: number; duration?: number }
 
 /** Follows a streamed Matroska file and builds the Cues FFmpeg could not write. */
 export class MatroskaStreamIndexer {
@@ -129,9 +132,12 @@ export class MatroskaStreamIndexer {
   /** Set once the stream turns out not to need (or not to allow) an appended index. */
   private stopped?: "failed" | "indexed";
   private videoTracks = new Set<number>();
+  /** Every subtitle block is cued with its position in the cluster, as FFmpeg and mkvmerge do,
+   * so a single line can be read without the rest of the file (matroska-subtitles.ts). */
+  private subtitleTracks = new Set<number>();
   private firstTrack?: number;
-  private cluster?: { position: number; timestamp?: number; cued: Set<number> };
-  private group?: { track?: number; time?: number; reference: boolean };
+  private cluster?: { position: number; dataStart: number; timestamp?: number; cued: Set<number> };
+  private group?: { track?: number; time?: number; reference: boolean; start: number; duration?: number };
   private readonly cues: CuePoint[] = [];
 
   push(chunk: Uint8Array): void {
@@ -187,11 +193,15 @@ export class MatroskaStreamIndexer {
     if (this.stopped || this.segmentData === undefined || this.skip || this.collect || this.pending.length) return undefined;
     this.closeContainers();
     if (this.stack.some(container => container.id !== ID.Segment) || !this.cues.length) return undefined;
-    const points = this.cues.map(cue => ebmlElement(ID.CuePoint, Buffer.concat([
+    // Subtitle blocks are cued as they pass, which can be slightly out of time order.
+    const ordered = this.cues.map((cue, i) => ({ cue, i })).sort((a, b) => a.cue.time - b.cue.time || a.i - b.i);
+    const points = ordered.map(({ cue }) => ebmlElement(ID.CuePoint, Buffer.concat([
       ebmlElement(ID.CueTime, encodeUint(cue.time)),
       ebmlElement(ID.CueTrackPositions, Buffer.concat([
         ebmlElement(ID.CueTrack, encodeUint(cue.track)),
         ebmlElement(ID.CueClusterPosition, encodeUint(cue.position)),
+        ...(cue.relative !== undefined ? [ebmlElement(ID.CueRelativePosition, encodeUint(cue.relative))] : []),
+        ...(cue.duration !== undefined ? [ebmlElement(ID.CueDuration, encodeUint(cue.duration))] : []),
       ])),
     ])));
     return ebmlElement(ID.Cues, Buffer.concat(points));
@@ -252,7 +262,7 @@ export class MatroskaStreamIndexer {
       }
       if (id === ID.Cluster) {
         if (size === undefined) return this.stop("failed");
-        this.cluster = { position: elementStart - this.segmentData!, cued: new Set() };
+        this.cluster = { position: elementStart - this.segmentData!, dataStart: this.position, cued: new Set() };
         this.stack.push({ id, end });
         return;
       }
@@ -266,11 +276,12 @@ export class MatroskaStreamIndexer {
       if (id === ID.SimpleBlock) {
         return this.collectBody(size, BLOCK_HEADER_BYTES, (body) => {
           const block = this.readBlock(body);
-          if (block && body.length > block.flagsAt && body[block.flagsAt] & 0x80) this.keyframe(block.track, block.time);
+          if (block && this.subtitleTracks.has(block.track)) this.subtitle(block.track, block.time, elementStart);
+          else if (block && body.length > block.flagsAt && body[block.flagsAt] & 0x80) this.keyframe(block.track, block.time);
         });
       }
       if (id === ID.BlockGroup) {
-        this.group = { reference: false };
+        this.group = { reference: false, start: elementStart };
         this.stack.push({ id, end });
         return;
       }
@@ -284,6 +295,9 @@ export class MatroskaStreamIndexer {
         });
       }
       if (id === ID.ReferenceBlock && this.group) this.group.reference = true;
+      if (id === ID.BlockDuration && size <= 8) {
+        return this.collectBody(size, size, (body) => { if (this.group) this.group.duration = readUint(body); });
+      }
       return this.skipBody(size);
     }
     return this.skipBody(size);
@@ -301,6 +315,7 @@ export class MatroskaStreamIndexer {
       if (number === undefined) continue;
       this.firstTrack ??= number;
       if (type === 1) this.videoTracks.add(number);
+      if (type === 0x11) this.subtitleTracks.add(number);
     }
   }
 
@@ -315,7 +330,18 @@ export class MatroskaStreamIndexer {
   private endGroup(): void {
     const group = this.group;
     this.group = undefined;
-    if (group && !group.reference && group.track !== undefined && group.time !== undefined) this.keyframe(group.track, group.time);
+    if (!group || group.track === undefined || group.time === undefined) return;
+    if (this.subtitleTracks.has(group.track)) this.subtitle(group.track, group.time, group.start, group.duration);
+    else if (!group.reference) this.keyframe(group.track, group.time);
+  }
+
+  private subtitle(track: number, time: number, elementStart: number, duration?: number): void {
+    const cluster = this.cluster;
+    if (!cluster || this.cues.length >= MAX_CUE_POINTS) return;
+    this.cues.push({
+      time, track, position: cluster.position, relative: elementStart - cluster.dataStart,
+      ...(duration !== undefined ? { duration } : {}),
+    });
   }
 
   /** Cues the first keyframe of each indexed track in a cluster, as FFmpeg does for seekable output. */

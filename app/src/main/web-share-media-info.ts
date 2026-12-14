@@ -513,10 +513,11 @@ export function buildMoviePlan(
     };
   }
   const audio = buildAudioTracks(streams);
-  // Extracting a subtitle track reads the whole file; only local files are cheap enough.
+  // FFmpeg extraction reads the whole file, so only local files get it. Cloud Matroska text tracks
+  // whose blocks the seek index lists are read line by line instead (web-share-hls.ts).
   const subtitles = buildSubtitleTracks(streams, {
     textAvailable: source.local,
-    unavailableReason: "Subtitles of cloud movies need the whole file; not available yet",
+    unavailableReason: "Cloud movie whose seek index does not list its subtitle lines",
   });
   const def = audio.find((a) => a.default) ?? audio[0];
   classification.badges = badgesFor({

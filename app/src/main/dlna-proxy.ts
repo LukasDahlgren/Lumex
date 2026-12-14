@@ -13,6 +13,8 @@ import {
   buildDlnaRemuxSeekArgs,
   buildDlnaTranscodeArgs,
   canDecodeDlnaWithVideoToolbox,
+  chooseDlnaBurnInSubtitle,
+  dlnaBurnInCodecs,
   dlnaPassthroughReason,
   parseDlnaTimeSeekSeconds,
   probeDlnaMedia,
@@ -21,6 +23,7 @@ import {
   shouldScaleDlnaVideo,
   type DlnaHwDecode,
   type DlnaMediaProbe,
+  type DlnaSubtitleStream,
   dlnaAudioNeedsConversion,
 } from "./dlna-transcode";
 import {
@@ -36,10 +39,17 @@ import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
 import { isNvdecStartupError, launchNvdecWorker, reportNvdecStartupFailure, selectNvdecDecode, type NvdecSource } from "./nvdec";
 import { sharingActivity, type SharingStreamHandle } from "./sharing-activity";
 import { isLoopbackHttpUrl } from "./sandbox";
+import { extractMatroskaSubtitle, indexedTextOrdinals, readMatroskaSubtitleIndex, type MatroskaSubtitleIndex, type RangeReader } from "./matroska-subtitles";
 import { fetchPublicHttpsBuffer } from "./url-pipe";
 
 const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST", "SUBSCRIBE", "UNSUBSCRIBE"]);
 const ALLOWED_SUBTITLE_EXTS = new Set([".srt"]);
+/** Embedded text subtitles of a shared movie, served as SRT: `/dlna-subs/<n>.srt?path=<movie>`. */
+const DLNA_SUBTITLE_RE = /^\/dlna-subs\/(\d{1,3})\.srt$/;
+
+export function dlnaSubtitleTrackUrl(baseUrl: string, relPath: string, ordinal: number): string {
+  return `${baseUrl}/dlna-subs/${ordinal}.srt?path=${encodeURIComponent(relPath)}`;
+}
 const MAX_PENDING_DEVICES = 20;
 const MAX_XML_REWRITE_BYTES = 10 * 1024 * 1024;
 const SSDP_MULTICAST_ADDR = "239.255.255.250";
@@ -128,6 +138,7 @@ function isUpnpControlPath(pathname: string): boolean {
 export function classifyDlnaRequest(rawUrl: string):
   | { kind: "control" }
   | { kind: "poster"; relPath: string }
+  | { kind: "subtitle-track"; relPath: string; ordinal: number }
   | { kind: "media"; relPath: string; isVideo: boolean; isSubtitle: boolean }
   | { kind: "invalid"; reason: string } {
   if (typeof rawUrl !== "string" || !rawUrl) {
@@ -170,6 +181,17 @@ export function classifyDlnaRequest(rawUrl: string):
       return { kind: "invalid", reason: "Disallowed poster target" };
     }
     return { kind: "poster", relPath: clean };
+  }
+
+  const subtitleMatch = DLNA_SUBTITLE_RE.exec(decodedPathname);
+  if (subtitleMatch) {
+    const qPath = parsed.searchParams.get("path");
+    const track = subtitleMatch[1];
+    if (!qPath || Number(track) > 127) return { kind: "invalid", reason: "Invalid subtitle request" };
+    const clean = sanitizeMediaRelPath(qPath);
+    const check = clean ? isAllowedDlnaMediaPath(clean) : null;
+    if (!clean || !check?.allowed || !check.isVideo) return { kind: "invalid", reason: "Disallowed subtitle target" };
+    return { kind: "subtitle-track", relPath: clean, ordinal: Number(track) };
   }
 
   // rclone serves media at /r/<escaped path>. Keep legacy /res forms supported.
@@ -306,16 +328,64 @@ function extractVideoRelPathFromRes(itemXml: string): string | null {
   return null;
 }
 
+const CAPTION_INDEX_WAIT_MS = 8_000;
+const MAX_SUBTITLE_DOCUMENTS = 16;
+
+/** rclone's URL path for a shared file (`/r/<escaped path>`). */
+export function dlnaMediaUrlPath(relPath: string): string {
+  return `/r/${relPath.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+export type DlnaCaptionChoice = { kind: "embedded"; ordinal: number } | { kind: "sidecar"; url: string };
+
+/**
+ * The subtitle a TV shows by default (it gets only one): the movie's default text track, then a
+ * sidecar .srt, then any full text track, then a forced one. Image tracks are never sent as SRT.
+ */
+export function chooseDlnaCaption(index: MatroskaSubtitleIndex | null, sidecarUrls: string[]): DlnaCaptionChoice | null {
+  const readable = index ? indexedTextOrdinals(index) : new Set<number>();
+  const text = index ? index.tracks.filter((t) => readable.has(t.ordinal)) : [];
+  const preferred = text.find((t) => t.default && !t.forced);
+  if (preferred) return { kind: "embedded", ordinal: preferred.ordinal };
+  if (sidecarUrls.length) return { kind: "sidecar", url: sidecarUrls[0] };
+  const full = text.find((t) => !t.forced) ?? text[0];
+  return full ? { kind: "embedded", ordinal: full.ordinal } : null;
+}
+
 const LIVE_STREAM_DLNA_FEATURES = "DLNA.ORG_OP=10;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000";
+const SRT_PROTOCOL_INFO = "http-get:*:text/srt:*";
+const SEC_NAMESPACE = "http://www.sec.co.kr/";
+
+/** Whether a DIDL-Lite `<res>` URL is a subtitle file rather than the movie. */
+function isSubtitleResUrl(rawHref: string): boolean {
+  try {
+    const u = new URL(unescapeXmlText(rawHref.trim()), "http://localhost");
+    if (DLNA_SUBTITLE_RE.test(u.pathname)) return true;
+    const classified = classifyDlnaRequest(`${u.pathname}${u.search}`);
+    return classified.kind === "media" && classified.isSubtitle;
+  } catch {
+    return false;
+  }
+}
+
+/** Subtitles for one movie in a Browse result: extra resources and the one TVs show (CaptionInfo). */
+export interface DlnaItemCaptions {
+  /** Embedded tracks served as SRT by the proxy, added as `<res>` entries. */
+  extraUrls: string[];
+  /** The subtitle Samsung/LG TVs load (`sec:CaptionInfoEx`), if any. */
+  captionUrl?: string;
+}
 
 export function rewriteDidlLiteXml(
   didlXml: string,
   baseUrl: string,
   resolveMediaDisplay?: (relPath: string) => DlnaMediaDisplay | null,
   isLiveStream?: (relPath: string, sizeBytes: number) => boolean | DlnaLiveStreamInfo,
+  resolveCaptions?: (relPath: string, sidecarUrls: string[]) => DlnaItemCaptions | null,
 ): string {
-  if (!resolveMediaDisplay && !isLiveStream) return didlXml;
-  return didlXml.replace(/<item\b[^>]*>[\s\S]*?<\/item>/gi, (itemXml) => {
+  if (!resolveMediaDisplay && !isLiveStream && !resolveCaptions) return didlXml;
+  let usesSecNamespace = false;
+  const result = didlXml.replace(/<item\b[^>]*>[\s\S]*?<\/item>/gi, (itemXml) => {
     const relPath = extractVideoRelPathFromRes(itemXml);
     if (!relPath) return itemXml;
     const display = resolveMediaDisplay ? resolveMediaDisplay(relPath) : null;
@@ -323,7 +393,13 @@ export function rewriteDidlLiteXml(
     const liveResult = isLiveStream ? isLiveStream(relPath, sizeBytes) : false;
     const live = Boolean(liveResult);
     const liveDurationSec = typeof liveResult === "object" ? liveResult.durationSec : undefined;
-    if (!display && !live) return itemXml;
+    // rclone lists sidecar .srt files as extra resources of the movie (with an x-subrip MIME type).
+    const sidecarUrls: string[] = [];
+    for (const m of itemXml.matchAll(/<res\b[^>]*>([\s\S]*?)<\/res>/gi)) {
+      if (isSubtitleResUrl(m[1])) sidecarUrls.push(unescapeXmlText(m[1].trim()));
+    }
+    const captions = resolveCaptions ? resolveCaptions(relPath, sidecarUrls) : null;
+    if (!display && !live && !sidecarUrls.length && !captions?.extraUrls.length && !captions?.captionUrl) return itemXml;
 
     let updated = itemXml;
     if (display?.title) {
@@ -343,8 +419,16 @@ export function rewriteDidlLiteXml(
       updated = updated.replace(/<\/item>$/i, `${artTag}</item>`);
     }
 
+    // Subtitle resources keep their URL; TVs match them by a text/srt protocolInfo.
+    updated = updated.replace(/<res\b([^>]*)>([\s\S]*?)<\/res>/gi, (whole, attrs: string, href: string) => {
+      if (!isSubtitleResUrl(href)) return whole;
+      const cleanAttrs = attrs.replace(/\s+protocolInfo="[^"]*"/gi, "");
+      return `<res${cleanAttrs} protocolInfo="${SRT_PROTOCOL_INFO}">${href}</res>`;
+    });
+
     if (live) {
-      updated = updated.replace(/<res\b([^>]*)>/gi, (_m, attrs: string) => {
+      updated = updated.replace(/<res\b([^>]*)>([\s\S]*?)<\/res>/gi, (whole, attrs: string, href: string) => {
+        if (isSubtitleResUrl(href)) return whole;
         const withoutSize = attrs.replace(/\s+size="[^"]*"/gi, "");
         const withProtocol = /\sprotocolInfo="[^"]*"/i.test(withoutSize)
           ? withoutSize.replace(
@@ -356,12 +440,26 @@ export function rewriteDidlLiteXml(
         const withDuration = liveDurationSec && liveDurationSec > 0
           ? `${withProtocol.replace(/\s+duration="[^"]*"/gi, "")} duration="${formatDidlDuration(liveDurationSec)}"`
           : withProtocol;
-        return `<res${withDuration}>`;
+        return `<res${withDuration}>${href}</res>`;
       });
     }
 
+    const extra = (captions?.extraUrls ?? [])
+      .map((url) => `<res protocolInfo="${SRT_PROTOCOL_INFO}">${escapeXmlText(url)}</res>`)
+      .join("");
+    const captionUrl = captions?.captionUrl ?? sidecarUrls[0];
+    const secTags = captionUrl
+      ? `<sec:CaptionInfoEx sec:type="srt">${escapeXmlText(captionUrl)}</sec:CaptionInfoEx><sec:CaptionInfo sec:type="srt">${escapeXmlText(captionUrl)}</sec:CaptionInfo>`
+      : "";
+    if (secTags) usesSecNamespace = true;
+    if (extra || secTags) {
+      updated = updated.replace(/<sec:CaptionInfo(?:Ex)?\b[^>]*>[\s\S]*?<\/sec:CaptionInfo(?:Ex)?>/gi, "");
+      updated = updated.replace(/<\/item>$/i, `${extra}${secTags}</item>`);
+    }
     return updated;
   });
+  if (!usesSecNamespace || /xmlns:sec=/i.test(result)) return result;
+  return result.replace(/<DIDL-Lite\b/i, `<DIDL-Lite xmlns:sec="${SEC_NAMESPACE}"`);
 }
 
 const DEVICE_ICON_PATH = "/static/lumex-120.png";
@@ -439,6 +537,13 @@ export class DlnaProxy {
   private readonly vtSoftwareDecode = new Set<string>();
   /** Bounded cache of Matroska header + Cues for fast range-based seeking on DLNA streams. */
   private readonly mkvSeekCache = new Map<string, { head: Buffer; headerFeed: Buffer; cues: Buffer } | null>();
+  /** Matroska subtitle tracks and indexed blocks per movie (null: none, or not Matroska). */
+  private readonly subtitleIndexes = new Map<string, Promise<MatroskaSubtitleIndex | null>>();
+  private readonly subtitleIndexReady = new Map<string, MatroskaSubtitleIndex | null>();
+  /** Finished SRT documents, keyed by movie and track. */
+  private readonly subtitleSrt = new Map<string, Promise<string>>();
+  /** Sidecar subtitle URLs rclone listed for each movie in Browse results. */
+  private readonly sidecarUrls = new Map<string, string[]>();
 
   private readonly deviceIcon?: Buffer;
 
@@ -808,8 +913,22 @@ export class DlnaProxy {
       return;
     }
 
+    if (classified.kind === "subtitle-track") {
+      if (!this.checkMediaPathScope(classified.relPath, res)) return;
+      this.policy.onActivity?.();
+      await this.serveSubtitleTrack(req, res, classified.relPath, classified.ordinal);
+      return;
+    }
+
     if (classified.kind === "media") {
       if (!this.checkMediaPathScope(classified.relPath, res)) return;
+
+      // Samsung TVs ask for the subtitle with `getCaptionInfo.sec: 1` and load the URL in
+      // `CaptionInfo.sec` alongside the movie (sidecar .srt, or an embedded text track as SRT).
+      if (classified.isVideo && (method === "GET" || method === "HEAD") && req.headers["getcaptioninfo.sec"] !== undefined) {
+        const captionUrl = await this.captionUrlFor(classified.relPath);
+        if (captionUrl && !res.headersSent) res.setHeader("CaptionInfo.sec", captionUrl);
+      }
 
       // For mid-file Range seeks on video files, ensure byte-0 header is verified first.
       if (method === "GET" && classified.isVideo && !isRangeStartingAtZero(req.headers.range)) {
@@ -946,8 +1065,117 @@ export class DlnaProxy {
     diagnosticLog("app", `[DLNA] Not transcoding ${relPath}: ${detail}`);
   }
 
+  // ----- subtitles -----
+
+  private baseUrl(): string {
+    return `http://${this.bindHost}:${this.boundPort}`;
+  }
+
+  /** The subtitle index of a Matroska movie, read once with a few small upstream range reads. */
+  private subtitleIndexFor(relPath: string): Promise<MatroskaSubtitleIndex | null> {
+    if (!/\.(mkv|webm)$/i.test(relPath)) return Promise.resolve(null);
+    const cached = this.subtitleIndexes.get(relPath);
+    if (cached) return cached;
+    const rawUrl = dlnaMediaUrlPath(relPath);
+    const read: RangeReader = async (start, end) => {
+      const got = await this.fetchUpstreamRange(rawUrl, start, end);
+      if (!got) throw new Error("Upstream read failed");
+      return got.data;
+    };
+    const task = (async () => {
+      let size = this.mediaSizes.get(relPath);
+      if (!size) {
+        const probe = await this.fetchUpstreamRange(rawUrl, 0, 15);
+        size = probe?.totalSize;
+        if (!size) return null;
+        this.rememberMediaSize(relPath, size);
+      }
+      return readMatroskaSubtitleIndex(read, size);
+    })().catch((err) => {
+      diagnosticLog("app", `[DLNA] Subtitle index unavailable for ${relPath}: ${(err as Error).message}`);
+      return null;
+    }).then((index) => {
+      this.subtitleIndexReady.set(relPath, index);
+      if (this.subtitleIndexReady.size > MAX_PROBE_CACHE_ENTRIES) this.subtitleIndexReady.delete(this.subtitleIndexReady.keys().next().value!);
+      return index;
+    });
+    this.subtitleIndexes.set(relPath, task);
+    if (this.subtitleIndexes.size > MAX_PROBE_CACHE_ENTRIES) this.subtitleIndexes.delete(this.subtitleIndexes.keys().next().value!);
+    // A failed read (null) may succeed later; drop it so the next request retries.
+    void task.then((index) => { if (!index && this.subtitleIndexes.get(relPath) === task) this.subtitleIndexes.delete(relPath); });
+    return task;
+  }
+
+  /** Browse: remember rclone's sidecars and add embedded tracks once their index is known. */
+  private browseCaptions(baseUrl: string, relPath: string, sidecars: string[]): DlnaItemCaptions | null {
+    if (sidecars.length) {
+      this.sidecarUrls.set(relPath, sidecars);
+      if (this.sidecarUrls.size > MAX_PROBE_CACHE_ENTRIES) this.sidecarUrls.delete(this.sidecarUrls.keys().next().value!);
+    }
+    const index = this.subtitleIndexReady.get(relPath);
+    const choice = chooseDlnaCaption(index ?? null, sidecars);
+    const extraUrls = index ? [...indexedTextOrdinals(index)].map((n) => dlnaSubtitleTrackUrl(baseUrl, relPath, n)) : [];
+    const captionUrl = choice?.kind === "embedded" ? dlnaSubtitleTrackUrl(baseUrl, relPath, choice.ordinal) : choice?.url;
+    return { extraUrls, ...(captionUrl ? { captionUrl } : {}) };
+  }
+
+  /** The one subtitle a TV gets in `CaptionInfo.sec`, waiting briefly for the movie's index. */
+  private async captionUrlFor(relPath: string): Promise<string | undefined> {
+    const index = await Promise.race([
+      this.subtitleIndexFor(relPath),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), CAPTION_INDEX_WAIT_MS).unref()),
+    ]);
+    const choice = chooseDlnaCaption(index, this.sidecarUrls.get(relPath) ?? []);
+    if (!choice) return undefined;
+    return choice.kind === "embedded" ? dlnaSubtitleTrackUrl(this.baseUrl(), relPath, choice.ordinal) : choice.url;
+  }
+
+  private async serveSubtitleTrack(req: http.IncomingMessage, res: http.ServerResponse, relPath: string, ordinal: number): Promise<void> {
+    const index = await this.subtitleIndexFor(relPath);
+    if (!index || !indexedTextOrdinals(index).has(ordinal)) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Subtitle track not available");
+      return;
+    }
+    const key = `${relPath}\u0000${ordinal}`;
+    let job = this.subtitleSrt.get(key);
+    if (!job) {
+      const rawUrl = dlnaMediaUrlPath(relPath);
+      job = extractMatroskaSubtitle(async (start, end) => {
+        const got = await this.fetchUpstreamRange(rawUrl, start, end);
+        if (!got) throw new Error("Upstream read failed");
+        return got.data;
+      }, index, ordinal);
+      this.subtitleSrt.set(key, job);
+      job.catch(() => { if (this.subtitleSrt.get(key) === job) this.subtitleSrt.delete(key); });
+      while (this.subtitleSrt.size > MAX_SUBTITLE_DOCUMENTS) this.subtitleSrt.delete(this.subtitleSrt.keys().next().value!);
+    }
+    let body: Buffer;
+    try {
+      // A BOM helps TVs that otherwise read SRT as Latin-1.
+      body = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(await job, "utf8")]);
+    } catch (err) {
+      diagnosticLog("app", `[DLNA] Subtitle extraction failed for ${relPath}: ${(err as Error).message}`);
+      if (!res.headersSent) {
+        res.writeHead(502, { "Content-Type": "text/plain" });
+        res.end("Subtitle extraction failed");
+      }
+      return;
+    }
+    if (res.destroyed || res.writableEnded) return;
+    res.writeHead(200, {
+      "Content-Type": "text/srt; charset=utf-8",
+      "Content-Length": String(body.length),
+      "Cache-Control": "no-store",
+      "transferMode.dlna.org": "Interactive",
+    });
+    res.end((req.method || "GET").toUpperCase() === "HEAD" ? undefined : body);
+  }
+
   private checkMediaPathScope(relPath: string, res: http.ServerResponse): boolean {
-    if (this.singleMoviePath && relPath !== this.singleMoviePath) {
+    // The shared set also lists the movies' sidecar .srt files (dlna.ts).
+    const sharedSidecar = Boolean(this.allowedPaths?.has(relPath)) && ALLOWED_SUBTITLE_EXTS.has(path.posix.extname(relPath).toLowerCase());
+    if (this.singleMoviePath && relPath !== this.singleMoviePath && !sharedSidecar) {
       res.writeHead(403, { "Content-Type": "text/plain" });
       res.end("Forbidden: only the selected movie is shared");
       return false;
@@ -1271,6 +1499,17 @@ export class DlnaProxy {
     let gpuVideo: LiveGpuVideoPlan | null = null;
     let gpuEncoder = false;
     const seekTag = inputByteOffset > 0 ? `, seek=cues@${inputByteOffset}` : "";
+    let burn: DlnaSubtitleStream | undefined;
+    if (mode.kind === "transcode") {
+      // PGS/VobSub cannot travel to a TV as text, so a forced (or, without a text subtitle, default)
+      // image track is drawn into the picture while the video is re-encoded anyway.
+      const candidate = chooseDlnaBurnInSubtitle(mode.probe, Boolean(await this.captionUrlFor(relPath)));
+      if (candidate) {
+        if ((await dlnaBurnInCodecs(ffmpeg)).has(candidate.codec)) burn = candidate;
+        else this.logPassthroughOnce(`${relPath}\u0000burn`, `subtitles: this FFmpeg build cannot burn in ${candidate.codec}`);
+      }
+      if (res.destroyed || res.writableEnded) return;
+    }
     if (mode.kind === "transcode") {
       let encoder = await selectDlnaTranscodeEncoder(ffmpeg, mode.probe, this.maxBitrateMbps);
       if (encoder === "hevc_nvenc" && process.platform === "win32") {
@@ -1282,7 +1521,9 @@ export class DlnaProxy {
           diagnosticLog("app", `[DLNA] ${relPath}: frame size, pixel aspect or frame rate not supported by the GPU broker; using libx265`);
         }
       }
-      if (encoder === "hevc_videotoolbox") {
+      if (burn) {
+        // The overlay needs decoded frames in memory: no GPU-surface decoding while burning in.
+      } else if (encoder === "hevc_videotoolbox") {
         if (!this.vtSoftwareDecode.has(relPath) && canDecodeDlnaWithVideoToolbox(mode.probe)) {
           hwDecode = "videotoolbox";
         }
@@ -1307,10 +1548,11 @@ export class DlnaProxy {
         startSec: ffmpegSeekSec,
         outputTsOffsetSec: startSec,
         hwDecode,
+        ...(burn ? { burnSubtitle: burn } : {}),
       });
       diagnosticLog(
         "app",
-        `[DLNA] Transcoding ${relPath} (via ${encoder}${gpuEncoder ? " GPU workers" : ""}, decode=${hwDecode ?? "cpu"}, bitrate limit=${this.maxBitrateMbps || "off"}, max resolution=${this.maxResolution || "original"}, start=${startSec.toFixed(1)}s${seekTag})`,
+        `[DLNA] Transcoding ${relPath} (via ${encoder}${gpuEncoder ? " GPU workers" : ""}, decode=${hwDecode ?? "cpu"}, bitrate limit=${this.maxBitrateMbps || "off"}, max resolution=${this.maxResolution || "original"}, start=${startSec.toFixed(1)}s${seekTag}${burn ? `, burning in ${burn.codec} subtitle ${burn.ordinal}` : ""})`,
       );
     } else {
       args = buildDlnaRemuxSeekArgs({ startSec: ffmpegSeekSec, outputTsOffsetSec: startSec, probe: mode.probe });
@@ -1346,6 +1588,7 @@ export class DlnaProxy {
             maxBitrateMbps: this.maxBitrateMbps,
             startSec: ffmpegSeekSec,
             outputTsOffsetSec: startSec,
+            ...(burn ? { burnSubtitle: { ordinal: burn.ordinal, width: mode.probe.width, height: mode.probe.height } } : {}),
           });
         }
         // NVDEC transcodes need the --nvdec worker; everything else stays in strict --remux.
@@ -1585,17 +1828,15 @@ export class DlnaProxy {
               rewritten = rewritten.replace(/<iconList\s*\/>|<iconList>[\s\S]*?<\/iconList>/, "");
               rewritten = rewritten.replace("<serviceList>", icons + "<serviceList>");
             }
-            if (
-              (this.resolveMediaDisplay || this.ffmpegBin) &&
-              rewritten.includes("&lt;DIDL-Lite")
-            ) {
+            if (rewritten.includes("&lt;DIDL-Lite")) {
               const baseUrl = `http://${this.bindHost}:${this.boundPort}`;
               const isLiveStream = this.ffmpegBin
                 ? (relPath: string, sizeBytes: number) => this.liveStreamFor(relPath, sizeBytes)
                 : undefined;
+              const captions = (relPath: string, sidecars: string[]) => this.browseCaptions(baseUrl, relPath, sidecars);
               rewritten = rewritten.replace(/<Result>([\s\S]*?)<\/Result>/gi, (_m, inner: string) => {
                 const unescaped = unescapeXmlText(inner);
-                const updatedDidl = rewriteDidlLiteXml(unescaped, baseUrl, this.resolveMediaDisplay, isLiveStream);
+                const updatedDidl = rewriteDidlLiteXml(unescaped, baseUrl, this.resolveMediaDisplay, isLiveStream, captions);
                 return `<Result>${escapeXmlText(updatedDidl)}</Result>`;
               });
             }

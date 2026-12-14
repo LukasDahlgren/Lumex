@@ -133,3 +133,25 @@ export function findSidecarSubtitles(videoRelPath: string, files: readonly Libra
   }
   return out;
 }
+
+/**
+ * `.srt` sidecars of each movie, for TV Sharing: rclone lists a subtitle next to a movie only when
+ * it is in `--files-from`, and TVs take SRT (CaptionInfo.sec and DIDL-Lite subtitle resources).
+ */
+export function sidecarSrtPaths(moviePaths: readonly string[], files: readonly LibraryFileLike[]): string[] {
+  const byDir = new Map<string, LibraryFileLike[]>();
+  for (const file of files) {
+    if (typeof file?.Path !== "string" || !file.Path.toLowerCase().endsWith(".srt")) continue;
+    const { dir } = splitPath(file.Path);
+    let list = byDir.get(dir);
+    if (!list) byDir.set(dir, list = []);
+    list.push(file);
+  }
+  const out = new Set<string>();
+  for (const movie of moviePaths) {
+    const candidates = byDir.get(splitPath(movie).dir);
+    if (!candidates) continue;
+    for (const sub of findSidecarSubtitles(movie, candidates)) out.add(sub.relPath);
+  }
+  return [...out];
+}

@@ -1,3 +1,4 @@
+import { subtitleBurnInFilterGraph } from "./subtitle-burn";
 import { DOWNLOAD_PROGRESS_ARGS, watchDownloadProgress, type ConversionListener } from "./download-progress";
 import type { DownloadQuality, TransferJob } from "../shared/types";
 import { canDecodeDownloadInHardware, downloadAudioLanguages, downloadDimensions, downloadFilter } from "./download-quality";
@@ -85,19 +86,25 @@ export interface StrictSourceOptions {
  * repeating the first one into a gap), so raw frame N is at `startSec + N / fps`. */
 export function rawDecodeArgs(o: StrictSourceOptions & {
   geometry: GpuGeometry; filter: string; nvdec: boolean; videoOrdinal: number; startSec?: number;
+  /** Image subtitle drawn into the frames (CPU decoding only; the NVDEC worker sees video alone). */
+  burnSubtitle?: { ordinal: number; width: number; height: number };
 }): string[] {
   const { rate, pixelFormat } = o.geometry;
   const download = o.nvdec ? `hwdownload,format=${pixelFormat},` : "";
   const start = Number((o.startSec ?? 0).toFixed(6));
+  const chain = `${download}fps=${rate}:start_time=${start}${o.filter ? `,${o.filter}` : ""}`;
+  const burn = o.burnSubtitle && !o.nvdec ? o.burnSubtitle : undefined;
+  const filters = burn
+    ? ["-filter_complex", subtitleBurnInFilterGraph({ videoOrdinal: o.videoOrdinal, subtitleOrdinal: burn.ordinal, width: burn.width, height: burn.height, after: chain }), "-map", "[lumexv]"]
+    : ["-vf", chain];
   return ["-nostdin", "-v", "error", ...(o.live ? [] : ["-xerror"]), ...REMUX_ALLOCATION_ARGS,
     "-max_streams", o.nvdec ? "1" : "128", "-threads", o.nvdec ? "1" : DECODER_THREADS,
     // The NVDEC worker keeps the strict demuxer's timeline, so its fps grid lines up with the sidecar.
     ...(o.copyts ? ["-copyts"] : []),
     "-protocol_whitelist", o.local ? "fd,pipe" : "pipe", "-format_whitelist", o.nvdec ? "matroska" : o.formats,
     ...(o.nvdec ? ["-hwaccel:v:0", "cuda", "-hwaccel_output_format:v:0", "cuda"] : o.inputArgs ?? []),
-    "-i", o.local ? "fd:" : "pipe:0", "-map", o.nvdec ? "0:v:0" : `0:v:${o.videoOrdinal}`, "-an", "-sn",
-    "-filter_threads", o.filter.startsWith("scale=") ? "3" : "1", "-vf",
-    `${download}fps=${rate}:start_time=${start}${o.filter ? `,${o.filter}` : ""}`, "-pix_fmt", pixelFormat, "-threads:v", "1",
+    "-i", o.local ? "fd:" : "pipe:0", ...(burn ? [] : ["-map", o.nvdec ? "0:v:0" : `0:v:${o.videoOrdinal}`]), "-an", "-sn",
+    "-filter_threads", o.filter.startsWith("scale=") ? "3" : "1", ...filters, "-pix_fmt", pixelFormat, "-threads:v", "1",
     // The fps filter already produced a constant-rate sequence; do not let the CLI drop or repeat frames.
     ...(o.live ? ["-fps_mode:v", "passthrough"] : []), "-f", "rawvideo"];
 }
