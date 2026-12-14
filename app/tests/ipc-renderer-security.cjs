@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { appSource, loadAppModules } = require("./helpers/renderer-app.cjs");
 const Module = require("node:module");
 const vm = require("node:vm");
 const { test } = require("node:test");
@@ -583,7 +584,7 @@ function createRendererFixture(bridgeOverrides = {}) {
   }
   // Static IDs that app.js renders into templates at runtime (e.g. the Home view's
   // All Movies controls slot). Dynamic `${...}` IDs are skipped, so typos still fail.
-  const rendererSource = fs.readFileSync(path.join(appRoot, "src/renderer/app.js"), "utf8");
+  const rendererSource = appSource();
   for (const match of rendererSource.matchAll(/id="([A-Za-z][\w-]*)"/g)) {
     if (!nodes.has(match[1])) nodes.set(match[1], makeNode());
   }
@@ -639,6 +640,7 @@ function createRendererFixture(bridgeOverrides = {}) {
   for (const script of ["shows.js", "cloud-import.js", "tv-settings.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/renderer", script), "utf8"), context);
   }
+  loadAppModules(context);
   vm.runInContext(
     source.slice(0, source.indexOf("\ninitPreferences();")) + `
       window.testApi = {
@@ -987,7 +989,7 @@ test("lumex:cleanMovie validates Drive paths and renderer exposes Phase 3 cleane
   const localRes = await localHandlers.get("lumex:cleanMovie")(localTrusted, "Sci-Fi/Film.mkv");
   assert.equal(localRes.ok, true);
 
-  const js = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");
+  const js = appSource();
   assert.ok(js.includes("function isMovieCleaned("), "Renderer must define isMovieCleaned");
   assert.ok(js.includes('text: "Cleaned"'), "Renderer must show Cleaned badge");
   assert.ok(js.includes("Clean movie (for TV/DLNA)"), "Renderer must expose Clean movie (for TV/DLNA) action");

@@ -2,6 +2,12 @@
 "use strict";
 
 const lumex = window.lumex;
+const {
+  humanSize, escapeHtml, safeImageUrl, basenameFromPath, parseTitle, formatDuration, formatDate,
+  getMetaVideoCodec, getMetaAudio, isDv, isImax, isMovieCleaned,
+  isPlaybackFinished, resumePosition, resumeStart, hasResumeTimestamp, formatResumeClock, playbackLabel,
+  formatSpeed, formatTimeShort,
+} = window.LumexFormat;
 
 if (/Windows/i.test(navigator.userAgent)) {
   document.body.classList.add("platform-win32");
@@ -21,36 +27,7 @@ lumex?.onTitlebarHover?.((hovered) => {
   document.body.classList.toggle("titlebar-hovered", hovered);
 });
 
-const ICONS = {
-  cloud: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a5 5 0 1 1 .8-9.94A7 7 0 0 1 21 11a3.5 3.5 0 0 1-1.5 7Z"/></svg>`,
-  local: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>`,
-  play: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/></svg>`,
-  copy: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
-  download: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>`,
-  edit: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>`,
-  archive: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>`,
-  unarchive: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M12 17v-5"/><path d="m9.5 14.5 2.5-2.5 2.5 2.5"/></svg>`,
-  trash: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`,
-  check: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`,
-  eye: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
-  info: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>`,
-  folder: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`,
-  film: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/></svg>`,
-  tv: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>`,
-  reset: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
-  stop: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
-  closeSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
-  chevronLeft: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>`,
-  chevronRight: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`,
-  home: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`,
-  playCircle: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/></svg>`,
-  clock: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
-  star: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.5 6.3-.9Z"/></svg>`,
-  plus: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
-  external: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`,
-  warning: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`,
-  link: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
-};
+const ICONS = window.LumexIcons;
 
 const VIDEO_EXT_RE = /\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv|mpg|mpeg|flv|iso)$/i;
 
@@ -446,18 +423,6 @@ function currentMovie(path) {
   return allMovies.find((entry) => entry.path === path) || null;
 }
 
-function humanSize(bytes) {
-  const u = ["B", "KB", "MB", "GB", "TB"];
-  let b = Number(bytes) || 0;
-  let i = 0;
-  while (b >= 1024 && i < u.length - 1) {
-    b /= 1024;
-    i++;
-  }
-  if (i === 0) return `${b} ${u[i]}`;
-  return `${b >= 100 ? b.toFixed(1) : b.toFixed(2)} ${u[i]}`;
-}
-
 let driveActivityTimer;
 $("driveActivityToggle").addEventListener("click", () => {
   const details = $("driveActivityDetails");
@@ -498,112 +463,6 @@ async function pollDriveActivity() {
   } finally {
     if (!isQuitting && driveActivityVisible()) driveActivityTimer = setTimeout(pollDriveActivity, 2000);
   }
-}
-
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  }[c]));
-}
-
-function safeImageUrl(rawUrl) {
-  if (typeof rawUrl !== "string") return "";
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return "";
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      return parsed.href;
-    }
-  } catch {}
-  return "";
-}
-
-function basenameFromPath(filePath) {
-  const clean = String(filePath || "").replace(/\\/g, "/");
-  const idx = clean.lastIndexOf("/");
-  return idx >= 0 ? clean.slice(idx + 1) : clean;
-}
-
-function parseTitle(filename) {
-  let s = filename.replace(/\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv)$/i, "");
-  s = s.replace(/[._]/g, " ").replace(/\s+/g, " ").trim();
-
-  let year = null;
-  let cutIdx = s.length;
-
-  const parenYear = s.match(/\(\s*((?:19|20)\d{2})\s*\)/);
-  if (parenYear && parenYear.index > 0) {
-    year = parenYear[1];
-    cutIdx = Math.min(cutIdx, parenYear.index);
-  } else {
-    const yearRe = /\b((?:19\d{2}|20[0-3]\d))\b/g;
-    let m;
-    while ((m = yearRe.exec(s)) !== null) {
-      if (m.index > 0) {
-        year = m[1];
-        cutIdx = Math.min(cutIdx, m.index);
-        break;
-      }
-    }
-  }
-
-  const tagRe = /(?:^|\s)(?:2160p|1080p|720p|480p|4K|UHD|HDR10\+?P?|HDR|DV|Dolby|BluRay|Blu-Ray|BDRip|BRRip|WEB-DL|WEBRip|HDTV|REMUX|IMAX|REPACK\d*|REMASTERED|HYBRID|PROPER|EXTENDED|UNRATED|10bit|8bit|HEVC|x265|x264|H\.?265|H\.?264|AVC|AV1|DTS(?:-HD)?|TrueHD|Atmos|DDP\d?|DD\+|FLAC|AAC|EAC3|AC3|7\.1|5\.1|2\.0|7 1|5 1|2 0|Multi|FRENCH|GERMAN|SPANISH|HINDI|ESub|MSubs|\[)/i;
-  const tagMatch = s.match(tagRe);
-  if (tagMatch && tagMatch.index > 0) {
-    cutIdx = Math.min(cutIdx, tagMatch.index);
-  }
-
-  let title = s.slice(0, cutIdx).replace(/[\s\-–—._([{~]+$/, "").trim();
-  if (!title) title = s;
-  return { title, year };
-}
-
-function formatDuration(sec) {
-  const n = Number(sec);
-  if (!Number.isFinite(n) || n <= 0) return "";
-  const h = Math.floor(n / 3600);
-  const m = Math.floor((n % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
-}
-
-function formatDate(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-}
-
-function getMetaVideoCodec(meta) {
-  if (!meta) return "";
-  return meta.vcodec || meta.videoCodec || "";
-}
-
-function getMetaAudio(meta) {
-  if (!meta) return "";
-  if (meta.audio) return meta.audio;
-  const parts = [];
-  if (meta.audioCodec) parts.push(meta.audioCodec);
-  if (meta.audioLayout) parts.push(meta.audioLayout);
-  else if (meta.audioChannels) parts.push(`${meta.audioChannels}ch`);
-  return parts.join(" ");
-}
-
-function isDv(m) {
-  return Boolean(m.meta && m.meta.hdr && (m.meta.hdr.includes("DV") || m.meta.hdr.includes("Dolby")));
-}
-
-function isImax(m) {
-  const imaxTag = /(?:^|[^a-z0-9])imax(?=$|[^a-z0-9])/i;
-  return m.meta?.imax === true || imaxTag.test(m.name || "") || imaxTag.test(m.override?.title || "");
-}
-
-function isMovieCleaned(m) {
-  return Boolean(m?.meta?.sanitized?.cleanedAt);
 }
 
 function canCleanCloudMovie(movie) {
@@ -1393,47 +1252,6 @@ function getActiveUrl() {
 
 // Mirrors src/main/resume-position.ts; keep the two in sync. The credits window is the
 // last 6% of the file, at least 5 s and at most 8 min.
-function isPlaybackFinished(positionSec, durationSec) {
-  if (!Number.isFinite(durationSec) || durationSec <= 0 || !Number.isFinite(positionSec)) return false;
-  return durationSec - positionSec <= Math.min(480, Math.max(5, durationSec * 0.06));
-}
-
-/** Where the viewer stopped, or 0 when there is nothing worth resuming. */
-function resumePosition(progress) {
-  if (!progress || !Number.isFinite(progress.positionSec) || progress.positionSec <= 5) return 0;
-  if (isPlaybackFinished(progress.positionSec, progress.durationSec)) return 0;
-  return progress.positionSec;
-}
-
-/** Where resumed playback starts: 10 s before the saved point, never below 0. */
-function resumeStart(progress) {
-  const point = resumePosition(progress);
-  return point > 0 ? Math.max(0, point - 10) : 0;
-}
-
-function hasResumeTimestamp(movie) {
-  return resumePosition(movie?.progress) > 0;
-}
-
-function formatResumeClock(sec) {
-  const total = Math.floor(sec);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = String(total % 60).padStart(2, "0");
-  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
-}
-
-function playbackLabel(movie) {
-  const progress = movie.progress;
-  const resume = resumePosition(progress);
-  if (resume) {
-    const minutes = Math.floor(resume / 60);
-    const seconds = Math.floor(resume % 60).toString().padStart(2, "0");
-    return `Resume ${minutes}:${seconds}`;
-  }
-  if (progress?.watched) return "Watched";
-  return progress?.lastPlayedAt ? `Played ${formatDate(progress.lastPlayedAt)}` : "";
-}
 
 let movieContextMenu = null;
 let movieContextTarget = null;
@@ -5736,22 +5554,6 @@ async function copyUrl(movie, btnEl) {
 let lastDoneJobs = 0;
 let lastExtPids = new Set();
 let pendingStopJob = null;
-
-function formatSpeed(bps) {
-  if (bps == null || !Number.isFinite(bps) || bps <= 0) return "";
-  return `${humanSize(bps)}/s`;
-}
-
-function formatTimeShort(sec) {
-  if (sec == null || !Number.isFinite(sec) || sec < 0) return "";
-  const s = Math.floor(sec);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const rem = s % 60;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${rem}s`;
-  return `${rem}s`;
-}
 
 function getJobPct(st) {
   if (!st) return null;

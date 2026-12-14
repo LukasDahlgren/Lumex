@@ -17,7 +17,7 @@
     "build": "tsc -p tsconfig.json && node scripts/copy-renderer.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "fixture:video": "node scripts/generate-dev-video.mjs",
-    "test:local": "npm run build:ts && node --test tests/local-library.cjs tests/episodes.cjs tests/shows-renderer.cjs tests/setup-wizard.cjs",
+    "test:local": "npm run build:ts && node --test tests/local-library.cjs tests/episodes.cjs tests/shows-renderer.cjs tests/setup-wizard.cjs tests/renderer-format.cjs",
     "test:sync": "node tests/run-sync.mjs",
     "test:shelves": "node --test tests/home-shelves.cjs",
     "test:updater": "node tests/run-updater.mjs",

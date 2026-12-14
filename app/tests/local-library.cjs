@@ -5,6 +5,7 @@ const path = require("node:path");
 const Module = require("node:module");
 const { test } = require("node:test");
 const vm = require("node:vm");
+const { appSource, loadAppModules } = require("./helpers/renderer-app.cjs");
 const distRoot = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 
 test("local library lifecycle never uses Drive or upload jobs", async (t) => {
@@ -209,7 +210,7 @@ test("renderer routes local actions separately from cloud uploads", async () => 
   };
   for (const match of html.matchAll(/id="([^"]+)"/g)) nodes.set(match[1], makeNode());
   // Elements app.js renders itself (e.g. Home's controls slot) exist once their view is rendered.
-  const rendered = new Set([...fs.readFileSync(path.join(__dirname, "../src/renderer/app.js"), "utf8")
+  const rendered = new Set([...appSource()
     .matchAll(/id="([A-Za-z][\w-]*)"/g)].map((match) => match[1]));
   const generic = { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, addEventListener() {}, style: {} };
   const copied = [];
@@ -251,6 +252,7 @@ test("renderer routes local actions separately from cloud uploads", async () => 
   for (const script of ["shows.js", "cloud-import.js", "tv-settings.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/renderer", script), "utf8"), context);
   }
+  loadAppModules(context);
   vm.runInContext(source.slice(0, source.indexOf("/* Boot */")) + `
     window.testApi = { loadLibrary, copyUrl, setAddMode, setAddMovieDialog, openDeleteModal };
   })();`, context);
