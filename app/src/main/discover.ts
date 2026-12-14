@@ -471,10 +471,21 @@ export async function getCreditsSuggestionsForMovie(relPath: string, limit = 6):
   }));
 }
 
+/** Other parts of a TMDB collection (franchise), or [] when the movie belongs to none. */
+async function fetchCollectionParts(belongsToCollection: unknown): Promise<TmdbRecommendationCandidate[]> {
+  const collectionId = (belongsToCollection as { id?: unknown } | null | undefined)?.id;
+  if (typeof collectionId !== "number" || !Number.isSafeInteger(collectionId) || collectionId <= 0) return [];
+  const collection = await tmdbSem.run(() => getTmdbJson(`collection/${collectionId}`, { language: "en-US" }));
+  return tmdbRecords(collection.parts)
+    .map(parseTmdbRecommendation)
+    .filter((item): item is TmdbRecommendationCandidate => Boolean(item));
+}
+
 /**
  * "More like this" for a movie page. Uses the TMDB ID the movie's description lookup already resolved,
  * so it reveals nothing new to TMDB and does not depend on the Discover opt-in.
- * One request (recommendations + similar appended), cached on disk for a week; stale cache serves offline.
+ * One request (recommendations + similar appended), plus page 2 of recommendations when TMDB has one and the
+ * movie's collection when it belongs to a franchise. Cached on disk for a week; stale cache serves offline.
  */
 export async function getSimilarMovies(tmdbId: number, limit?: number): Promise<DiscoverSuggestion[]> {
   if (!Number.isSafeInteger(tmdbId) || tmdbId <= 0) return [];
@@ -488,11 +499,27 @@ export async function getSimilarMovies(tmdbId: number, limit?: number): Promise<
       const data = await tmdbSem.run(() =>
         getTmdbJson(`movie/${tmdbId}`, { language: "en-US", append_to_response: "recommendations,similar" }),
       );
-      const parse = (value: unknown) => tmdbRecords((value as { results?: unknown } | undefined)?.results)
+      const parse = (value: unknown) => tmdbRecords(value)
         .map(parseTmdbRecommendation)
         .filter((item): item is TmdbRecommendationCandidate => Boolean(item));
-      const fetched = { recommendations: parse(data.recommendations), similar: parse(data.similar) };
-      writeCachedSimilar(tmdbId, fetched);
+      const recPage = data.recommendations as { results?: unknown; total_pages?: unknown } | undefined;
+      const recommendations = parse(recPage?.results);
+      // The extra requests are best-effort; when one fails, show what we have and skip caching so it retries.
+      let complete = true;
+      const extra = await Promise.all([
+        typeof recPage?.total_pages === "number" && recPage.total_pages > 1
+          ? tmdbSem.run(() => getTmdbJson(`movie/${tmdbId}/recommendations`, { language: "en-US", page: "2" }))
+            .then((page2) => parse(page2.results))
+            .catch(() => { complete = false; return []; })
+          : Promise.resolve([]),
+        fetchCollectionParts(data.belongs_to_collection).catch(() => { complete = false; return []; }),
+      ]);
+      const fetched = {
+        recommendations: [...recommendations, ...extra[0]],
+        similar: parse((data.similar as { results?: unknown } | undefined)?.results),
+        collection: extra[1],
+      };
+      if (complete) writeCachedSimilar(tmdbId, fetched);
       lists = { ...fetched, stale: false };
     } catch {
       lists = readCachedSimilar(tmdbId, { allowStale: true });
@@ -511,6 +538,7 @@ export async function getSimilarMovies(tmdbId: number, limit?: number): Promise<
     seedTmdbId: tmdbId,
     recommendations: lists.recommendations,
     similar: lists.similar,
+    collection: lists.collection,
     libraryMovies: owned,
     feedback: getDiscoverFeedback(),
     ...(limit ? { limit } : {}),

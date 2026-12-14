@@ -23,6 +23,11 @@ interface SimilarCacheEntry {
   fetchedAt: number;
   recommendations: TmdbRecommendationCandidate[];
   similar: TmdbRecommendationCandidate[];
+  /**
+   * Other parts of the movie's TMDB collection (franchise), empty when it has none.
+   * Missing on entries written before franchises were fetched; those refetch once when online.
+   */
+  collection?: TmdbRecommendationCandidate[];
 }
 
 interface TmdbIdCacheEntry {
@@ -110,6 +115,7 @@ function load(): DiscoverCacheFile {
           fetchedAt: entry.fetchedAt,
           recommendations: sanitizeCandidates(entry.recommendations),
           similar: sanitizeCandidates(entry.similar),
+          ...(Array.isArray(entry.collection) ? { collection: sanitizeCandidates(entry.collection) } : {}),
         };
       }
     }
@@ -171,7 +177,12 @@ export async function restoreDiscoverList(kind: "recommendations" | "similar", t
   if (kind === "recommendations" && Array.isArray(entry.items)) {
     data.recommendations[id] = { fetchedAt, items: sanitizeCandidates(entry.items) };
   } else if (kind === "similar" && Array.isArray(entry.recommendations) && Array.isArray(entry.similar)) {
-    data.similar[id] = { fetchedAt, recommendations: sanitizeCandidates(entry.recommendations), similar: sanitizeCandidates(entry.similar) };
+    data.similar[id] = {
+      fetchedAt,
+      recommendations: sanitizeCandidates(entry.recommendations),
+      similar: sanitizeCandidates(entry.similar),
+      ...(Array.isArray(entry.collection) ? { collection: sanitizeCandidates(entry.collection) } : {}),
+    };
   } else return;
   persist();
 }
@@ -199,23 +210,34 @@ export function writeCachedRecommendations(tmdbId: number, items: TmdbRecommenda
 export function readCachedSimilar(
   tmdbId: number,
   opts?: { allowStale?: boolean },
-): { recommendations: TmdbRecommendationCandidate[]; similar: TmdbRecommendationCandidate[]; stale: boolean } | null {
+): {
+  recommendations: TmdbRecommendationCandidate[];
+  similar: TmdbRecommendationCandidate[];
+  collection: TmdbRecommendationCandidate[];
+  stale: boolean;
+} | null {
   const entry = load().similar[String(tmdbId)];
   if (!entry) return null;
-  const stale = Date.now() - entry.fetchedAt > RECOMMENDATIONS_TTL_MS;
+  // Entries from before franchise lookups count as stale so they refetch once, but still serve offline.
+  const stale = Date.now() - entry.fetchedAt > RECOMMENDATIONS_TTL_MS || !entry.collection;
   if (stale && !opts?.allowStale) return null;
-  return { recommendations: entry.recommendations, similar: entry.similar, stale };
+  return { recommendations: entry.recommendations, similar: entry.similar, collection: entry.collection || [], stale };
 }
 
 export function writeCachedSimilar(
   tmdbId: number,
-  lists: { recommendations: TmdbRecommendationCandidate[]; similar: TmdbRecommendationCandidate[] },
+  lists: {
+    recommendations: TmdbRecommendationCandidate[];
+    similar: TmdbRecommendationCandidate[];
+    collection: TmdbRecommendationCandidate[];
+  },
 ): void {
   const data = load();
   data.similar[String(tmdbId)] = {
     fetchedAt: Date.now(),
     recommendations: sanitizeCandidates(lists.recommendations),
     similar: sanitizeCandidates(lists.similar),
+    collection: sanitizeCandidates(lists.collection),
   };
   writeSharedTmdb("similar/" + tmdbId, data.similar[String(tmdbId)]);
   persist();

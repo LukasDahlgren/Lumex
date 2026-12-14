@@ -680,10 +680,18 @@ export const SIMILAR_CONFIG = {
   RANK_DECAY: 0.15,
   MIN_VOTE_AVERAGE: 6.0,
   MIN_VOTE_COUNT: 100,
+  /** Strong matches (in both lists, or near the top of recommendations) get a lower quality floor. */
+  STRONG_REC_RANK: 5,
+  STRONG_MIN_VOTE_AVERAGE: 5.0,
+  STRONG_MIN_VOTE_COUNT: 30,
+  /** Movies already in the library still show (marked) but rank below what the user does not have. */
+  OWNED_FACTOR: 0.7,
   /** Bayesian prior: ratings from few votes are pulled towards PRIOR_RATING. */
   PRIOR_VOTES: 400,
   PRIOR_RATING: 6.4,
+  /** Cap on non-franchise picks; franchise parts come first and have their own cap. */
   MAX_RESULTS: 12,
+  MAX_FRANCHISE: 10,
 } as const;
 
 /** IMDb-style weighted rating, so a 7.9 from 150 votes does not beat a 7.6 from 20,000. */
@@ -693,15 +701,45 @@ export function weightedRating(voteAverage: number, voteCount: number): number {
   return (v / (v + m)) * voteAverage + (m / (v + m)) * SIMILAR_CONFIG.PRIOR_RATING;
 }
 
+function similarSuggestion(
+  candidate: TmdbRecommendationCandidate,
+  score: number,
+  owned: OwnedMovieIdentity | null,
+  franchise: boolean,
+): DiscoverSuggestion {
+  return {
+    tmdbId: candidate.id,
+    title: candidate.title,
+    originalTitle: candidate.originalTitle,
+    year: candidate.year,
+    posterUrl: candidate.posterUrl,
+    backdropUrl: candidate.backdropUrl,
+    overview: candidate.overview,
+    voteAverage: Math.round(candidate.voteAverage * 10) / 10,
+    voteCount: candidate.voteCount,
+    genreIds: candidate.genreIds || [],
+    genres: genreNamesFromIds(candidate.genreIds || []),
+    score: Math.round(score * 1000) / 1000,
+    seedReasons: [],
+    explanation: "",
+    ...(owned ? { inLibrary: true, libraryPath: owned.path } : {}),
+    ...(franchise ? { franchise: true } : {}),
+  };
+}
+
 /**
- * Ranks "More like this" for one movie page from TMDB's recommendations and similar lists.
- * Movies in both lists, near the top of either, and with a solid weighted rating come first.
- * Owned, dismissed, seen, unreleased, and the movie itself are left out.
+ * Ranks "More like this" for one movie page.
+ * Other parts of the movie's collection (sequels, prequels) come first in release order, with no rating floor.
+ * Then TMDB's recommendations and similar lists: movies in both lists, near the top of either, and with a
+ * solid weighted rating come first. Movies in the library stay in (marked `inLibrary`) but rank lower.
+ * Dismissed, seen, unreleased, and the movie itself are left out.
  */
 export function rankSimilarMovies(options: {
   seedTmdbId: number;
   recommendations: TmdbRecommendationCandidate[];
   similar: TmdbRecommendationCandidate[];
+  /** Parts of the seed's TMDB collection (may include the seed itself). */
+  collection?: TmdbRecommendationCandidate[];
   libraryMovies: OwnedMovieIdentity[];
   feedback?: DiscoverFeedbackState;
   /** Release years after this are unreleased (defaults to the current year). */
@@ -720,55 +758,66 @@ export function rankSimilarMovies(options: {
   for (const entry of Object.values(feedback.dismissed || {})) if (Number.isSafeInteger(entry?.tmdbId)) excluded.add(entry.tmdbId);
   for (const entry of Object.values(feedback.seen || {})) if (Number.isSafeInteger(entry?.tmdbId)) excluded.add(entry.tmdbId);
 
-  const relevance = new Map<number, { candidate: TmdbRecommendationCandidate; score: number }>();
-  const addList = (list: TmdbRecommendationCandidate[], weight: number) => {
+  const usable = (candidate: TmdbRecommendationCandidate) =>
+    Boolean(candidate) && Number.isSafeInteger(candidate.id) && !excluded.has(candidate.id)
+    && candidate.adult !== true && (!candidate.mediaType || candidate.mediaType === "movie")
+    && /^\d{4}$/.test(candidate.year) && Number(candidate.year) <= currentYear;
+  const ownedMatch = (candidate: TmdbRecommendationCandidate) => findMatchingLibraryMovie({
+    tmdbId: candidate.id,
+    title: candidate.title,
+    originalTitle: candidate.originalTitle,
+    year: candidate.year,
+  }, libraryMovies);
+
+  const franchise: DiscoverSuggestion[] = [];
+  const franchiseIds = new Set<number>();
+  const collection = [...(options.collection || [])]
+    .filter(usable)
+    .sort((a, b) => Number(a.year) - Number(b.year) || a.id - b.id);
+  for (const candidate of collection) {
+    if (franchiseIds.has(candidate.id) || franchise.length >= SIMILAR_CONFIG.MAX_FRANCHISE) continue;
+    franchiseIds.add(candidate.id);
+    franchise.push(similarSuggestion(candidate, 0, ownedMatch(candidate), true));
+  }
+
+  const relevance = new Map<number, {
+    candidate: TmdbRecommendationCandidate;
+    score: number;
+    lists: number;
+    bestRecRank: number;
+  }>();
+  const addList = (list: TmdbRecommendationCandidate[], weight: number, isRecommendations: boolean) => {
     const seen = new Set<number>();
     list.forEach((candidate, rank) => {
       if (!candidate || !Number.isSafeInteger(candidate.id) || seen.has(candidate.id)) return;
       seen.add(candidate.id);
-      const entry = relevance.get(candidate.id) || { candidate, score: 0 };
+      const entry = relevance.get(candidate.id) || { candidate, score: 0, lists: 0, bestRecRank: Infinity };
       entry.score += weight / (1 + SIMILAR_CONFIG.RANK_DECAY * rank);
+      entry.lists += 1;
+      if (isRecommendations) entry.bestRecRank = Math.min(entry.bestRecRank, rank);
       relevance.set(candidate.id, entry);
     });
   };
-  addList(options.recommendations || [], SIMILAR_CONFIG.RECOMMENDATIONS_WEIGHT);
-  addList(options.similar || [], SIMILAR_CONFIG.SIMILAR_WEIGHT);
+  addList(options.recommendations || [], SIMILAR_CONFIG.RECOMMENDATIONS_WEIGHT, true);
+  addList(options.similar || [], SIMILAR_CONFIG.SIMILAR_WEIGHT, false);
 
   const ranked: DiscoverSuggestion[] = [];
-  for (const { candidate, score } of relevance.values()) {
-    if (excluded.has(candidate.id)) continue;
-    if (candidate.adult === true || (candidate.mediaType && candidate.mediaType !== "movie")) continue;
-    if (!/^\d{4}$/.test(candidate.year) || Number(candidate.year) > currentYear) continue;
-    if (candidate.voteAverage < SIMILAR_CONFIG.MIN_VOTE_AVERAGE || candidate.voteCount < SIMILAR_CONFIG.MIN_VOTE_COUNT) continue;
-    if (findMatchingLibraryMovie({
-      tmdbId: candidate.id,
-      title: candidate.title,
-      originalTitle: candidate.originalTitle,
-      year: candidate.year,
-    }, libraryMovies)) continue;
+  for (const { candidate, score, lists, bestRecRank } of relevance.values()) {
+    if (franchiseIds.has(candidate.id) || !usable(candidate)) continue;
+    const strong = lists > 1 || bestRecRank < SIMILAR_CONFIG.STRONG_REC_RANK;
+    const minAverage = strong ? SIMILAR_CONFIG.STRONG_MIN_VOTE_AVERAGE : SIMILAR_CONFIG.MIN_VOTE_AVERAGE;
+    const minCount = strong ? SIMILAR_CONFIG.STRONG_MIN_VOTE_COUNT : SIMILAR_CONFIG.MIN_VOTE_COUNT;
+    if (candidate.voteAverage < minAverage || candidate.voteCount < minCount) continue;
+    const owned = ownedMatch(candidate);
 
     // Quality scales relevance between 0.6x (weighted 5.0) and 1.0x (weighted 8.0+).
     const quality = Math.min(1, Math.max(0, (weightedRating(candidate.voteAverage, candidate.voteCount) - 5) / 3));
-    ranked.push({
-      tmdbId: candidate.id,
-      title: candidate.title,
-      originalTitle: candidate.originalTitle,
-      year: candidate.year,
-      posterUrl: candidate.posterUrl,
-      backdropUrl: candidate.backdropUrl,
-      overview: candidate.overview,
-      voteAverage: Math.round(candidate.voteAverage * 10) / 10,
-      voteCount: candidate.voteCount,
-      genreIds: candidate.genreIds || [],
-      genres: genreNamesFromIds(candidate.genreIds || []),
-      score: Math.round(score * (0.6 + 0.4 * quality) * 1000) / 1000,
-      seedReasons: [],
-      explanation: "",
-    });
+    const ownedFactor = owned ? SIMILAR_CONFIG.OWNED_FACTOR : 1;
+    ranked.push(similarSuggestion(candidate, score * (0.6 + 0.4 * quality) * ownedFactor, owned, false));
   }
 
   ranked.sort((a, b) => b.score - a.score || b.voteCount - a.voteCount || a.tmdbId - b.tmdbId);
-  return ranked.slice(0, Math.max(0, limit));
+  return [...franchise, ...ranked.slice(0, Math.max(0, limit))];
 }
 
 /**

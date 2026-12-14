@@ -461,16 +461,16 @@ function similarCandidate(id, title, extra = {}) {
   };
 }
 
-test("rankSimilarMovies favors movies in both lists and near the top, and filters owned, seen, unreleased, and weak picks", () => {
+test("rankSimilarMovies favors movies in both lists and near the top, marks owned, and filters seen, unreleased, and weak picks", () => {
   const recommendations = [
     similarCandidate(1, "Top Pick"),
     similarCandidate(2, "Owned Movie"),
     similarCandidate(3, "Both Lists"),
     similarCandidate(4, "Upcoming", { year: "2031" }),
-    similarCandidate(5, "Weak", { voteAverage: 5.4 }),
-    similarCandidate(6, "Obscure", { voteCount: 40 }),
     similarCandidate(7, "Dismissed"),
     similarCandidate(99, "The Seed Itself"),
+    similarCandidate(5, "Weak", { voteAverage: 5.4 }),
+    similarCandidate(6, "Obscure", { voteCount: 40 }),
   ];
   const similar = [similarCandidate(3, "Both Lists"), similarCandidate(8, "Similar Only")];
   const ranked = recs.rankSimilarMovies({
@@ -481,7 +481,55 @@ test("rankSimilarMovies favors movies in both lists and near the top, and filter
     feedback: { dismissed: { 7: { tmdbId: 7, title: "Dismissed", year: "2015", updatedAt: "" } }, seen: {} },
     currentYear: 2026,
   });
-  assert.deepEqual(ranked.map((s) => s.title), ["Both Lists", "Top Pick", "Similar Only"]);
+  assert.deepEqual(ranked.map((s) => s.title), ["Both Lists", "Top Pick", "Owned Movie", "Similar Only"]);
+  const owned = ranked.find((s) => s.title === "Owned Movie");
+  assert.equal(owned.inLibrary, true);
+  assert.equal(owned.libraryPath, "Owned Movie (2015).mkv");
+  assert.equal(ranked.find((s) => s.title === "Top Pick").inLibrary, undefined);
+});
+
+test("rankSimilarMovies relaxes the quality floor for strong matches only", () => {
+  const ranked = recs.rankSimilarMovies({
+    seedTmdbId: 99,
+    recommendations: [
+      similarCandidate(1, "Weak But Top", { voteAverage: 5.6, voteCount: 60 }),
+      similarCandidate(2, "Filler A"), similarCandidate(3, "Filler B"), similarCandidate(4, "Filler C"),
+      similarCandidate(5, "Filler D"),
+      similarCandidate(6, "Weak And Low", { voteAverage: 5.6, voteCount: 60 }),
+      similarCandidate(7, "Weak In Both", { voteAverage: 5.2, voteCount: 45 }),
+      similarCandidate(8, "Too Weak Even In Both", { voteAverage: 4.5, voteCount: 2000 }),
+    ],
+    similar: [similarCandidate(7, "Weak In Both", { voteAverage: 5.2, voteCount: 45 }), similarCandidate(8, "Too Weak Even In Both", { voteAverage: 4.5, voteCount: 2000 })],
+    libraryMovies: [],
+    currentYear: 2026,
+  });
+  const titles = ranked.map((s) => s.title);
+  assert.ok(titles.includes("Weak But Top"));
+  assert.ok(titles.includes("Weak In Both"));
+  assert.ok(!titles.includes("Weak And Low"));
+  assert.ok(!titles.includes("Too Weak Even In Both"));
+});
+
+test("rankSimilarMovies puts franchise parts first in release order, with no rating floor, owned ones marked", () => {
+  const ranked = recs.rankSimilarMovies({
+    seedTmdbId: 20,
+    recommendations: [similarCandidate(1, "Great Unrelated", { voteAverage: 8.5, voteCount: 30000 }), similarCandidate(22, "Sequel Two", { year: "2004", voteAverage: 5.1, voteCount: 3000 })],
+    similar: [],
+    collection: [
+      similarCandidate(22, "Sequel Two", { year: "2004", voteAverage: 5.1, voteCount: 3000 }),
+      similarCandidate(20, "The Original", { year: "1999" }),
+      similarCandidate(21, "Sequel One", { year: "2001", voteAverage: 4.8, voteCount: 50 }),
+      similarCandidate(19, "Prequel", { year: "1995" }),
+      similarCandidate(23, "Announced Part", { year: "2030" }),
+    ],
+    libraryMovies: [{ path: "Movies/Sequel One (2001).mkv", tmdbId: 21, title: "Sequel One", year: "2001" }],
+    currentYear: 2026,
+  });
+  assert.deepEqual(ranked.map((s) => s.title), ["Prequel", "Sequel One", "Sequel Two", "Great Unrelated"]);
+  assert.equal(ranked[1].franchise, true);
+  assert.equal(ranked[1].inLibrary, true);
+  assert.equal(ranked[1].libraryPath, "Movies/Sequel One (2001).mkv");
+  assert.equal(ranked[3].franchise, undefined);
 });
 
 test("rankSimilarMovies breaks equal relevance with weighted rating, not raw average", () => {
@@ -518,7 +566,8 @@ test("getSimilarMovies makes one TMDB request, caches it on disk, and works with
     if (url.pathname === "/3/movie/406") {
       return Response.json({
         id: 406,
-        recommendations: { results: [{ id: 501, title: "Les Misérables", release_date: "2019-11-20", vote_average: 7.6, vote_count: 1658 }] },
+        belongs_to_collection: null,
+        recommendations: { results: [{ id: 501, title: "Les Misérables", release_date: "2019-11-20", vote_average: 7.6, vote_count: 1658 }], total_pages: 1 },
         similar: { results: [{ id: 502, title: "Divines", release_date: "2016-08-31", vote_average: 7.6, vote_count: 702 }] },
       });
     }
@@ -535,6 +584,88 @@ test("getSimilarMovies makes one TMDB request, caches it on disk, and works with
   const cached = await discover.getSimilarMovies(406);
   assert.deepEqual(cached.map((s) => s.tmdbId), [501, 502]);
   assert.equal(requests.length, 1, "second call must hit the on-disk cache");
+});
+
+test("getSimilarMovies fetches the franchise and page 2 of recommendations, and caches them", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    requests.push(url.pathname + (url.searchParams.get("page") ? `?page=${url.searchParams.get("page")}` : ""));
+    if (url.pathname === "/3/movie/600") {
+      return Response.json({
+        id: 600,
+        belongs_to_collection: { id: 9000, name: "Fixture Collection" },
+        recommendations: { results: [{ id: 701, title: "Unrelated Hit", release_date: "2010-01-01", vote_average: 7.8, vote_count: 9000 }], total_pages: 2 },
+        similar: { results: [] },
+      });
+    }
+    if (url.pathname === "/3/movie/600/recommendations") {
+      return Response.json({ results: [{ id: 702, title: "Page Two Pick", release_date: "2012-01-01", vote_average: 7.1, vote_count: 4000 }] });
+    }
+    if (url.pathname === "/3/collection/9000") {
+      return Response.json({
+        id: 9000,
+        parts: [
+          { id: 600, title: "Fixture One", release_date: "2005-05-05", vote_average: 7, vote_count: 5000 },
+          { id: 601, title: "Fixture Two", release_date: "2008-05-05", vote_average: 5.2, vote_count: 900 },
+        ],
+      });
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  const first = await discover.getSimilarMovies(600);
+  assert.deepEqual(first.map((s) => s.title), ["Fixture Two", "Unrelated Hit", "Page Two Pick"]);
+  assert.equal(first[0].franchise, true);
+  assert.deepEqual([...requests].sort(), ["/3/collection/9000", "/3/movie/600", "/3/movie/600/recommendations?page=2"]);
+
+  discoverCache.resetDiscoverCacheMemory();
+  media.clearTmdbResponseCache();
+  const cached = await discover.getSimilarMovies(600);
+  assert.deepEqual(cached.map((s) => s.title), ["Fixture Two", "Unrelated Hit", "Page Two Pick"]);
+  assert.equal(requests.length, 3, "second call must hit the on-disk cache");
+});
+
+test("getSimilarMovies refetches a cached list from before franchise lookups, and serves it offline", async (t) => {
+  fs.writeFileSync(config.getDiscoverCachePath(), JSON.stringify({
+    version: 1,
+    recommendations: {},
+    tmdbIds: {},
+    similar: {
+      610: {
+        fetchedAt: Date.now(),
+        recommendations: [similarCandidate(801, "Old Cached Pick")],
+        similar: [],
+      },
+    },
+  }));
+  discoverCache.resetDiscoverCacheMemory();
+  let online = false;
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    requests.push(url.pathname);
+    if (!online) throw new Error("offline");
+    if (url.pathname === "/3/movie/610") {
+      return Response.json({
+        id: 610,
+        belongs_to_collection: { id: 9100 },
+        recommendations: { results: [{ id: 801, title: "Old Cached Pick", release_date: "2015-01-01", vote_average: 7.2, vote_count: 2000 }], total_pages: 1 },
+        similar: { results: [] },
+      });
+    }
+    if (url.pathname === "/3/collection/9100") {
+      return Response.json({ parts: [{ id: 611, title: "Its Sequel", release_date: "2018-01-01", vote_average: 6, vote_count: 800 }] });
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  const offline = await discover.getSimilarMovies(610);
+  assert.deepEqual(offline.map((s) => s.title), ["Old Cached Pick"]);
+  online = true;
+  media.clearTmdbResponseCache();
+  const refreshed = await discover.getSimilarMovies(610);
+  assert.deepEqual(refreshed.map((s) => s.title), ["Its Sequel", "Old Cached Pick"]);
 });
 
 test("encrypted TMDB lists fill a fresh local cache with the original expiry and sanitized candidates", async (t) => {

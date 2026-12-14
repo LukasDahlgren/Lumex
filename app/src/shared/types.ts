@@ -194,6 +194,11 @@ export interface DiscoverSuggestion {
   seedReasons: DiscoverSeedReason[];
   explanation: string;
   inWatchlist?: boolean;
+  /** "More like this" only: the movie is already in the library, at `libraryPath`. */
+  inLibrary?: boolean;
+  libraryPath?: string;
+  /** "More like this" only: another part of the same TMDB collection (sequel, prequel). */
+  franchise?: boolean;
 }
 
 export interface DiscoverSettings {

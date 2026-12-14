@@ -1748,7 +1748,7 @@ function renderMovieAbout(description, imdbRating, reveal = "", { castExpanded =
   </section>`;
 }
 
-/** "More like this": TMDB recommendations + similar for the open movie, minus what the library already has. */
+/** "More like this": the movie's franchise first, then TMDB recommendations + similar. Owned titles are marked. */
 function loadSimilarMovies(page, tmdbId) {
   if (page.similarFor === tmdbId) return;
   page.similarFor = tmdbId;
@@ -1765,11 +1765,14 @@ function renderSimilarMovies(items) {
   const cards = items.map((item) => {
     const poster = safeImageUrl(item.posterUrl || "");
     const label = item.year ? `${item.title} (${item.year})` : item.title;
-    return `<li><button class="movie-card discover-card movie-similar-card" type="button" data-page-action="open-similar" data-tmdb-id="${item.tmdbId}" title="${escapeHtml(label)}" aria-label="${escapeHtml(`${label}, not in your library`)}">
+    const owned = Boolean(item.inLibrary && item.libraryPath && allMovies.some((m) => m.path === item.libraryPath));
+    const status = [item.franchise ? "same series" : "", owned ? "in your library" : "not in your library"].filter(Boolean).join(", ");
+    return `<li><button class="movie-card discover-card movie-similar-card" type="button" data-page-action="open-similar" data-tmdb-id="${item.tmdbId}" title="${escapeHtml(label)}" aria-label="${escapeHtml(`${label}, ${status}`)}">
       <div class="card-poster">
         ${poster
           ? `<img class="poster-img${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
           : `<div class="poster-fallback">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(label)}</span></div>`}
+        ${owned ? `<span class="discover-card-badge">In library</span>` : item.franchise ? `<span class="discover-card-badge">Same series</span>` : ""}
       </div>
     </button></li>`;
   }).join("");
@@ -2439,7 +2442,9 @@ $("moviePageContent").addEventListener("click", (event) => {
     }
     if (action === "open-similar") {
       const item = moviePage.similar?.find((entry) => entry.tmdbId === Number(button.dataset.tmdbId));
-      if (item) openDiscoverMoviePage({
+      const ownedMovie = item?.inLibrary && item.libraryPath ? allMovies.find((m) => m.path === item.libraryPath) : null;
+      if (ownedMovie) openMoviePage(ownedMovie);
+      else if (item) openDiscoverMoviePage({
         id: item.tmdbId,
         title: item.title,
         originalTitle: item.originalTitle,
