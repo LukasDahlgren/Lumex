@@ -1180,13 +1180,14 @@ private:
         const int minVolW = isp(60);
         const int volW = std::clamp(isp(96), minVolW,
             std::max(minVolW, static_cast<int>(audioBtnRect.left - barRect.left) - pad - btn - isp(24)));
-        muteRect = square(barRect.left + pad - isp(4) + btn / 2, btn);
+        // The speaker glyph's left edge (centre - 8) lines up with the time and title text.
+        muteRect = square(barRect.left + pad + isp(8), btn);
         volSliderRect = {muteRect.right + isp(4), cy - isp(13), muteRect.right + isp(4) + volW, cy + isp(13)};
         volumeCluster = {muteRect.left, muteRect.top, volSliderRect.right, muteRect.bottom};
 
         // In fullscreen the title sits just above the bar, left-aligned with it; windowed mode shows it in the caption.
         const int titleH = isp(30);
-        titleRect = {barRect.left + isp(6), barRect.top - isp(8) - titleH, barRect.right - isp(6), barRect.top - isp(8)};
+        titleRect = {barRect.left + pad, barRect.top - isp(8) - titleH, barRect.right - pad, barRect.top - isp(8)};
 
         // The skip pill sits right-aligned above the title row. Its width follows the label
         // (about 8 px per character of Segoe UI Semibold at this size).
@@ -1933,7 +1934,7 @@ private:
 
         // No control surface: the controls sit straight on a deep bottom scrim whose
         // edge eases to zero so no line shows across the picture.
-        const float bottomH = std::min<float>(static_cast<float>(height), sp(320.0f));
+        const float bottomH = std::min<float>(static_cast<float>(height), sp(fullscreen ? 230.0f : 190.0f));
         glass::paintScrim(g, RectF(0, height - bottomH, static_cast<float>(width), bottomH), 0.84f, true);
         // Text gets a soft drop shadow so it stays legible over bright frames.
         const SolidBrush textShadow(Color(glass::alphaByte(0.55f), 0, 0, 0));
@@ -1945,8 +1946,10 @@ private:
         };
         if (fullscreen) {
             const SolidBrush titleBrush(ink(1.0f));
-            StringFormat leftFmt;
-            leftFmt.SetFormatFlags(StringFormatFlagsNoWrap);
+            // Typographic layout drops GDI+'s per-font side padding, so the title, elapsed time and
+            // speaker glyph all start on the same column.
+            StringFormat leftFmt(StringFormat::GenericTypographic());
+            leftFmt.SetFormatFlags(leftFmt.GetFormatFlags() | StringFormatFlagsNoWrap);
             leftFmt.SetTrimming(StringTrimmingEllipsisCharacter);
             leftFmt.SetLineAlignment(StringAlignmentCenter);
             shadowedText(title, fonts.title.get(), glass::toRectF(titleRect), &leftFmt, &titleBrush);
@@ -1955,11 +1958,11 @@ private:
         // Row 1: elapsed, scrubber, remaining.
         {
             const SolidBrush timeBrush(ink(0.88f, 228));
-            StringFormat leftFmt;
-            leftFmt.SetFormatFlags(StringFormatFlagsNoWrap);
+            StringFormat leftFmt(StringFormat::GenericTypographic());
+            leftFmt.SetFormatFlags(leftFmt.GetFormatFlags() | StringFormatFlagsNoWrap);
             leftFmt.SetLineAlignment(StringAlignmentCenter);
-            StringFormat rightFmt;
-            rightFmt.SetFormatFlags(StringFormatFlagsNoWrap);
+            StringFormat rightFmt(StringFormat::GenericTypographic());
+            rightFmt.SetFormatFlags(rightFmt.GetFormatFlags() | StringFormatFlagsNoWrap);
             rightFmt.SetAlignment(StringAlignmentFar);
             rightFmt.SetLineAlignment(StringAlignmentCenter);
             const std::wstring elapsed = loaded ? formatClock(position) : L"0:00";
@@ -2015,6 +2018,19 @@ private:
             inkFade = fade;
             g.Restore(state);
         };
+        // The HUD is a per-pixel-alpha layered window: Windows passes clicks through fully
+        // transparent pixels whatever WM_NCHITTEST says. A 1-alpha disc (invisible) behind each
+        // centre button makes its whole circle clickable instead of just the glyph's ink.
+        if (!loading) {
+            const auto hitState = g.Save();
+            g.SetSmoothingMode(SmoothingModeNone);
+            const SolidBrush hitFill(Color(1, 0, 0, 0));
+            for (const RECT* r : {&backRect, &playRect, &forwardRect}) {
+                g.FillEllipse(&hitFill, static_cast<INT>(r->left), static_cast<INT>(r->top),
+                    static_cast<INT>(r->right - r->left), static_cast<INT>(r->bottom - r->top));
+            }
+            g.Restore(hitState);
+        }
         drawSkip(backRect, iBack, false);
         if (inkFade > 0.004f) {
             const float fade = inkFade;
@@ -2283,6 +2299,14 @@ private:
         return std::clamp((x - x0) / static_cast<double>(x1 - x0), 0.0, 1.0);
     }
 
+    // The centre transport buttons take clicks on a full circle around the glyph, not just its ink.
+    static bool inDisc(const RECT& r, POINT pt) {
+        const double rx = (r.right - r.left) * 0.5;
+        const double dx = pt.x - (r.left + rx);
+        const double dy = pt.y - (r.top + r.bottom) * 0.5;
+        return rx > 0 && dx * dx + dy * dy <= rx * rx;
+    }
+
     ControlId hitTestControl(POINT pt, int* outTrackIdx = nullptr, int* outCardIdx = nullptr) const {
         if (outTrackIdx) *outTrackIdx = -1;
         if (outCardIdx) *outCardIdx = -1;
@@ -2323,9 +2347,9 @@ private:
         }
         if (fade() <= 0.05f) return ControlId::None;
         if (skipActionable() && PtInRect(&skipRect, pt)) return ControlId::SkipBtn;
-        if (!loading && PtInRect(&playRect, pt)) return ControlId::PlayPause;
-        if (!loading && PtInRect(&backRect, pt)) return ControlId::Back10;
-        if (!loading && PtInRect(&forwardRect, pt)) return ControlId::Forward10;
+        if (!loading && inDisc(playRect, pt)) return ControlId::PlayPause;
+        if (!loading && inDisc(backRect, pt)) return ControlId::Back10;
+        if (!loading && inDisc(forwardRect, pt)) return ControlId::Forward10;
         if (PtInRect(&muteRect, pt)) return ControlId::Mute;
         RECT volHit = volSliderRect;
         InflateRect(&volHit, 0, ip(6));
