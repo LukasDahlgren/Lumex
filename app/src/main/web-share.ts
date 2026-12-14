@@ -3,6 +3,7 @@
  * Server-Sent Events and byte-range media to paired browsers on the private LAN.
  * Contract: src/shared/web-share-protocol.ts. Trust logic: ./web-share-pairing.
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -144,6 +145,13 @@ const TRACK_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 /** Host-generated paths below /hls/:movieId/: one optional directory and a playlist/init/segment file. */
 const HLS_SUBPATH_RE = /^(?:[a-z0-9-]{1,16}\/)?[a-z0-9-]{1,16}\.(?:m3u8|mp4|m4s)$/;
 const SUBS_PATH_RE = /^\/subs\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-]{1,32})\.vtt$/;
+/** Media, HLS and subtitle URLs carry a per-stream token as their first path segment: /s/:token/... */
+const STREAM_TOKEN_PATH_RE = /^\/s\/([A-Za-z0-9_-]{32})(\/(?:media|hls|subs)\/.*)$/;
+/** A stream token nobody has used for this long expires, unless the player page that asked for it is still connected. */
+export const STREAM_TOKEN_IDLE_MS = 10 * 60_000;
+/** Hard cap on a stream token's life, connected or not. */
+export const STREAM_TOKEN_MAX_AGE_MS = 12 * 60 * 60_000;
+const MAX_STREAM_TOKENS_PER_DEVICE = 8;
 const DELIVERIES = new Set(["original", "hls"]);
 const HDR_LABELS = new Set(["SDR", "HDR10", "HDR10+", "HLG", "Dolby Vision"]);
 const PLAYBACK_MODES = new Set(["original", "compatible", "transcoded"]);
@@ -530,6 +538,13 @@ interface SseClient {
   role: WebShareRole;
 }
 
+interface StreamToken {
+  deviceId: string;
+  movieId: string;
+  issuedAt: number;
+  lastUsedAt: number;
+}
+
 interface RequestContext {
   req: http.IncomingMessage;
   res: http.ServerResponse;
@@ -538,6 +553,8 @@ interface RequestContext {
   pathname: string;
   search: URLSearchParams;
   credential?: string;
+  /** Per-stream token from an /s/:token/... URL (media, HLS and subtitle requests only). */
+  streamToken?: string;
   device: AuthenticatedDevice | null;
 }
 
@@ -564,6 +581,8 @@ class WebShareServer {
    * segments keep coming so it does not flicker between requests.
    */
   private readonly hlsActivity = new Map<string, { movieId: string; handle: SharingStreamHandle; timer: NodeJS.Timeout | null }>();
+  /** Per-stream tokens issued in this sharing session; they die with the server. */
+  private readonly streamTokens = new Map<string, StreamToken>();
   private heartbeat: NodeJS.Timeout | null = null;
   private readonly unsubscribe: Array<() => void> = [];
   private closed = false;
@@ -620,6 +639,7 @@ class WebShareServer {
     this.playbackInfo.clear();
     for (const a of this.hlsActivity.values()) if (a.timer) clearTimeout(a.timer);
     this.hlsActivity.clear();
+    this.streamTokens.clear();
     sharingActivity.clearSource("web");
     await new Promise<void>((resolve) => {
       this.server.close(() => resolve());
@@ -684,16 +704,33 @@ class WebShareServer {
         return sendJson(res, 400, { error: "bad_request" });
       }
       const url = new URL(rawUrl, "http://web-share.invalid");
-      const credential = parseCookies(req.headers.cookie).get(WEB_SHARE_COOKIE);
+      let pathname = url.pathname;
+      let streamToken: string | undefined;
+      const tokenMatch = STREAM_TOKEN_PATH_RE.exec(pathname);
+      if (tokenMatch) {
+        streamToken = tokenMatch[1];
+        pathname = tokenMatch[2];
+      }
+      let credential = parseCookies(req.headers.cookie).get(WEB_SHARE_COOKIE);
+      let rotated: string | undefined;
+      const device = credential
+        ? this.pairing.authenticate(credential, ip, (next) => { rotated = next; })
+        : null;
+      if (device && rotated) {
+        // The device's secret was replaced for this sharing session; the browser stores the new one.
+        res.setHeader("Set-Cookie", buildCookie(rotated, device.guest, secure));
+        credential = rotated;
+      }
       const ctx: RequestContext = {
         req,
         res,
         ip,
         secure,
-        pathname: url.pathname,
+        pathname,
         search: url.searchParams,
         credential,
-        device: credential ? this.pairing.authenticate(credential, ip) : null,
+        ...(streamToken ? { streamToken } : {}),
+        device,
       };
       if (ctx.device) {
         const ua = req.headers["user-agent"];
@@ -764,6 +801,7 @@ class WebShareServer {
         if (pathname.startsWith("/api/poster/")) return this.servePoster(ctx, pathname.slice("/api/poster/".length));
         if (pathname.startsWith("/api/art/")) return this.serveArt(ctx, pathname.slice("/api/art/".length));
         if (pathname.startsWith("/api/movie/")) return this.serveMovieInfo(ctx, pathname.slice("/api/movie/".length));
+        if (pathname.startsWith("/api/stream/")) return this.issueStreamToken(ctx, pathname.slice("/api/stream/".length));
         return sendJson(res, 404, { error: "not_found" });
     }
   }
@@ -860,6 +898,7 @@ class WebShareServer {
     const device = this.requireDevice(ctx, "player");
     const { res, req } = ctx;
     if (!MOVIE_ID_RE.test(movieId)) return sendJson(res, 404, { error: "not_found" });
+    this.requireStreamToken(ctx, device, movieId);
     // Access is rechecked on every request: the integrator decides whether the movie is still shared.
     const source = await this.opts.openMedia(movieId);
     if (this.closed || !this.pairing.getDevice(device.deviceId)) throw new HttpError(401, { error: "unpaired" });
@@ -967,6 +1006,58 @@ class WebShareServer {
     return out;
   }
 
+  // ----- Stream tokens -----
+
+  /**
+   * GET /api/stream/:movieId (player role): a short-lived token for this device and movie. Media,
+   * HLS and subtitle URLs carry it as /s/:token/..., so a copied URL works only for the device that
+   * asked, only for that movie, and only during this sharing session.
+   */
+  private async issueStreamToken(ctx: RequestContext, movieId: string): Promise<void> {
+    const device = this.requireDevice(ctx, "player");
+    if (!MOVIE_ID_RE.test(movieId)) return sendJson(ctx.res, 404, { error: "not_found" });
+    const lib = sanitizeLibrary(await this.opts.library());
+    const movie = lib.movies.find((m) => m.id === movieId);
+    if (!movie || !movie.playable) return sendJson(ctx.res, 404, { error: "not_found" });
+    if (this.closed || !this.pairing.getDevice(device.deviceId)) throw new HttpError(401, { error: "unpaired" });
+    this.pruneStreamTokens();
+    const mine = [...this.streamTokens].filter(([, t]) => t.deviceId === device.deviceId);
+    mine.sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
+    while (mine.length >= MAX_STREAM_TOKENS_PER_DEVICE) this.streamTokens.delete(mine.shift()![0]);
+    const token = crypto.randomBytes(24).toString("base64url");
+    const now = this.now();
+    this.streamTokens.set(token, { deviceId: device.deviceId, movieId, issuedAt: now, lastUsedAt: now });
+    ctx.res.setHeader("Cache-Control", "no-store");
+    return sendJson(ctx.res, 200, { token, idleTimeoutSec: Math.round(STREAM_TOKEN_IDLE_MS / 1000) });
+  }
+
+  private streamTokenAlive(t: StreamToken, now: number, online: Set<string>): boolean {
+    if (now - t.issuedAt >= STREAM_TOKEN_MAX_AGE_MS) return false;
+    return now - t.lastUsedAt < STREAM_TOKEN_IDLE_MS || online.has(t.deviceId);
+  }
+
+  private pruneStreamTokens(): void {
+    const now = this.now();
+    const online = this.onlinePlayerIds();
+    for (const [key, t] of this.streamTokens) {
+      if (!this.streamTokenAlive(t, now, online)) this.streamTokens.delete(key);
+    }
+  }
+
+  /** Throws 403 unless the request carries a live stream token issued to this device for this movie. */
+  private requireStreamToken(ctx: RequestContext, device: AuthenticatedDevice, movieId: string): void {
+    const t = ctx.streamToken ? this.streamTokens.get(ctx.streamToken) : undefined;
+    const now = this.now();
+    if (!t || t.deviceId !== device.deviceId || t.movieId !== movieId) {
+      throw new HttpError(403, { error: "stream_token" });
+    }
+    if (!this.streamTokenAlive(t, now, this.onlinePlayerIds())) {
+      this.streamTokens.delete(ctx.streamToken!);
+      throw new HttpError(403, { error: "stream_token" });
+    }
+    t.lastUsedAt = now;
+  }
+
   // ----- Pass 2: movie info, HLS, subtitles -----
 
   /** Abort signal that fires when the browser goes away before the response finished. */
@@ -1012,6 +1103,7 @@ class WebShareServer {
       const trackId = m[2];
       run = (call) => streaming.subtitle(movieId, trackId, call);
     }
+    this.requireStreamToken(ctx, device, movieId);
     const signal = this.requestSignal(ctx);
     let result: WebShareStreamResult | null;
     try {
@@ -1145,6 +1237,7 @@ class WebShareServer {
     this.latestState.delete(deviceId);
     this.servedMovies.delete(deviceId);
     this.progressMark.delete(deviceId);
+    for (const [key, t] of this.streamTokens) if (t.deviceId === deviceId) this.streamTokens.delete(key);
     if (!this.closed) this.broadcastScreens();
   }
 
@@ -1502,6 +1595,8 @@ export async function startWebShare(opts: WebShareStartOptions): Promise<WebShar
     return buildState();
   }
   active = srv;
+  // Trusted browsers get a fresh secret the first time they connect in this session.
+  pairing!.beginSession();
   pairing!.issueCode();
 
   const watchMs = opts.watchNetworkMs ?? (opts.bindAddress ? false : DEFAULT_NETWORK_WATCH_MS);

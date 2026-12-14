@@ -172,6 +172,14 @@ export function getMovieInfo(movieId) {
   return movieInfoCache.get(key);
 }
 
+/**
+ * A short-lived token for streaming one movie to this player. Never cached: media, HLS and subtitle
+ * URLs carry it as /s/:token/..., and a new one is fetched for every source attach.
+ */
+export async function getStreamToken(movieId) {
+  return apiFetch(`/api/stream/${encodeURIComponent(String(movieId))}`);
+}
+
 export async function getScreens() {
   return apiFetch("/api/screens");
 }

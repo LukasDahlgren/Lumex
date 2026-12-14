@@ -9,7 +9,8 @@
 
 export const WEB_SHARE_DEFAULT_PORT = 47100;
 
-/** HttpOnly, SameSite=Strict cookie holding the per-browser device credential. */
+/** HttpOnly, SameSite=Strict cookie holding the per-browser device credential. A trusted device's secret is
+ * replaced the first time it connects in each sharing session (the response sets the new cookie). */
 export const WEB_SHARE_COOKIE = "lumex_device";
 /** Every state-changing request (POST) must send this header with the value from GET /api/session. */
 export const WEB_SHARE_CSRF_HEADER = "x-lumex-csrf";
@@ -40,19 +41,28 @@ export type WebShareRole = "player" | "remote";
 //        event: "command" data: WebShareCommand       (to the targeted player only)
 //        event: "screens" data: WebShareScreen[]
 //        event: "revoked" data: {}                    (then the stream closes)
-// GET  /media/:movieId             byte-range video (player role only; Original mode, MP4/M4V only in pass 1)
+// GET  /api/stream/:movieId        -> WebShareStreamToken (player role). The token is bound to this device
+//        and movie and to the current sharing session. It expires after 10 idle minutes unless the
+//        player's event stream stays connected, and after 12 hours at most.
+// GET  /s/:token/media/:movieId     byte-range video (player role only; Original mode, MP4/M4V only in pass 1)
 //
 //
 // ---- Pass 2 additions ----
 // GET  /api/movie/:movieId         -> WebShareMovieInfo           (any paired role; may probe on first call)
-// GET  /hls/:movieId/master.m3u8?audio=<trackId>   HLS master playlist (player role)
-// GET  /hls/:movieId/<anything the playlists reference>  init segment, media playlists, fMP4 segments (player role)
-//        Paths after /hls/:movieId/ are host-generated; the browser never builds them itself.
+// GET  /s/:token/hls/:movieId/master.m3u8?audio=<trackId>   HLS master playlist (player role)
+// GET  /s/:token/hls/:movieId/<anything the playlists reference>  init segment, media playlists, fMP4 segments
+//        Paths after /hls/:movieId/ are host-generated and relative, so they keep the token.
 //        Each request rechecks share + role, like /media.
-// GET  /subs/:movieId/:trackId.vtt  WebVTT text subtitles (player role)
+// GET  /s/:token/subs/:movieId/:trackId.vtt  WebVTT text subtitles (player role)
+//        A missing, expired or foreign token answers 403 { error: "stream_token" }.
 // GET  /api/poster/:movieId        poster image (any paired role), referenced by WebShareMovie.posterUrl
 //
 // Errors: 401 { error: "unpaired" }, 403 { error: "forbidden" }, 429 { error: "rate_limited" }.
+
+export interface WebShareStreamToken {
+  token: string;
+  idleTimeoutSec: number;
+}
 
 export interface WebShareSession {
   paired: boolean;

@@ -25,6 +25,11 @@ const MAX_DEVICES = 64;
 const MAX_IP_LENGTH = 64;
 /** Persist lastSeenAt at most this often per device. */
 const LAST_SEEN_PERSIST_MS = 10 * 60_000;
+/**
+ * After a trusted device's secret rotates, its old cookie keeps working this long so requests the
+ * browser already had in flight (several tabs, parallel fetches) do not fail before the new cookie lands.
+ */
+export const DEFAULT_ROTATION_GRACE_MS = 2 * 60_000;
 
 export const DEFAULT_IP_WINDOW_MS = 60_000;
 export const DEFAULT_IP_MAX_ATTEMPTS = 10;
@@ -66,6 +71,8 @@ export interface WebSharePairingOptions {
   ipMaxAttempts?: number;
   /** Called when the code, device list or trust changes (for state pushes). */
   onChange?: () => void;
+  /** How long a rotated-out secret stays valid. */
+  rotationGraceMs?: number;
 }
 
 export interface PairingCodeInfo {
@@ -94,6 +101,13 @@ interface DeviceEntry {
   lastSeenAt?: number;
   lastPersistedSeenAt?: number;
   lastIp?: string;
+  /** Sharing session in which this device's secret was last issued (in memory only). */
+  sessionEpoch: number;
+  /** The rotated-out secret's hash, accepted until `previousValidUntil` (in memory only). */
+  previousTokenHash?: string;
+  previousValidUntil?: number;
+  /** The newest credential, re-sent to requests that still carry the old one during the grace period. */
+  rotatedCredential?: string;
 }
 
 interface ActiveCode {
@@ -177,6 +191,9 @@ export class WebSharePairing {
   private readonly ipAttempts = new Map<string, number[]>();
   private readonly revokeListeners = new Set<(deviceId: string) => void>();
   private code: ActiveCode | null = null;
+  private readonly rotationGraceMs: number;
+  /** Increments with every sharing session; trusted secrets issued in an older one rotate on first use. */
+  private sessionEpoch = 0;
 
   constructor(opts: WebSharePairingOptions = {}) {
     this.store = opts.store;
@@ -185,6 +202,7 @@ export class WebSharePairing {
     this.maxFailedAttempts = opts.maxFailedAttempts ?? PAIRING_MAX_FAILED_ATTEMPTS;
     this.ipWindowMs = opts.ipWindowMs ?? DEFAULT_IP_WINDOW_MS;
     this.ipMaxAttempts = opts.ipMaxAttempts ?? DEFAULT_IP_MAX_ATTEMPTS;
+    this.rotationGraceMs = opts.rotationGraceMs ?? DEFAULT_ROTATION_GRACE_MS;
     if (opts.onChange) this.changeListeners.add(opts.onChange);
 
     let loaded: WebShareTrustData | null | undefined = null;
@@ -219,6 +237,8 @@ export class WebSharePairing {
           lastSeenAt: lastSeen,
           lastPersistedSeenAt: lastSeen,
           lastIp: cleanIp(rec.lastIp),
+          // Loaded secrets belong to an earlier run, so they rotate the first time they are used.
+          sessionEpoch: -1,
         });
       }
     }
@@ -342,6 +362,7 @@ export class WebSharePairing {
       pairedAt: this.now(),
       lastSeenAt: this.now(),
       lastIp: cleanIp(clientIp),
+      sessionEpoch: this.sessionEpoch,
     };
     this.devices.set(deviceId, entry);
     if (!guest || replacedTrusted) this.persist();
@@ -378,32 +399,86 @@ export class WebSharePairing {
 
   // ---------- Credentials ----------
 
-  /** Resolve a cookie credential to its device, or null. Updates lastSeenAt (and lastIp when given). */
-  authenticate(credential: string | undefined | null, clientIp?: string): AuthenticatedDevice | null {
+  /**
+   * Start a new sharing session. Every trusted device's secret is replaced the first time it is used
+   * in the new session, so a cookie copied in an earlier session stops working once the real device
+   * has connected again.
+   */
+  beginSession(): void {
+    this.sessionEpoch += 1;
+  }
+
+  /**
+   * Resolve a cookie credential to its device, or null. Updates lastSeenAt (and lastIp when given).
+   *
+   * A trusted device whose secret was issued in an earlier sharing session gets a new secret here;
+   * `onCredential` receives the credential the browser should store from now on (the integrator
+   * sends it as Set-Cookie). The old secret keeps working for a short grace period only.
+   */
+  authenticate(
+    credential: string | undefined | null,
+    clientIp?: string,
+    onCredential?: (credential: string) => void,
+  ): AuthenticatedDevice | null {
     const parsed = parseCredential(credential);
     if (!parsed) return null;
     const entry = this.devices.get(parsed.deviceId);
     const expected = entry?.tokenHash ?? "0".repeat(64);
     const actual = hashDeviceSecret(this.hostId, parsed.deviceId, parsed.secret);
-    if (!timingSafeEqualString(actual, expected) || !entry) return null;
     const now = this.now();
+    let usedPrevious = false;
+    if (!timingSafeEqualString(actual, expected) || !entry) {
+      if (
+        !entry ||
+        !entry.previousTokenHash ||
+        entry.previousValidUntil === undefined ||
+        now >= entry.previousValidUntil ||
+        !timingSafeEqualString(actual, entry.previousTokenHash)
+      ) {
+        return null;
+      }
+      usedPrevious = true;
+    }
+    if (entry.previousValidUntil !== undefined && now >= entry.previousValidUntil) {
+      entry.previousTokenHash = undefined;
+      entry.previousValidUntil = undefined;
+      entry.rotatedCredential = undefined;
+    }
     entry.lastSeenAt = now;
     const ip = cleanIp(clientIp);
     const ipChanged = ip !== undefined && ip !== entry.lastIp;
     if (ipChanged) entry.lastIp = ip;
-    if (!entry.guest && (ipChanged || now - (entry.lastPersistedSeenAt ?? 0) >= LAST_SEEN_PERSIST_MS)) {
+    let rotated = false;
+    if (usedPrevious) {
+      if (entry.rotatedCredential) onCredential?.(entry.rotatedCredential);
+    } else if (!entry.guest && entry.sessionEpoch !== this.sessionEpoch) {
+      const secret = randomId(32);
+      const next = `${CREDENTIAL_PREFIX}.${entry.deviceId}.${secret}`;
+      entry.previousTokenHash = entry.tokenHash;
+      entry.previousValidUntil = now + this.rotationGraceMs;
+      entry.rotatedCredential = next;
+      entry.tokenHash = hashDeviceSecret(this.hostId, entry.deviceId, secret);
+      entry.sessionEpoch = this.sessionEpoch;
+      rotated = true;
+      onCredential?.(next);
+    }
+    if (!entry.guest && (rotated || ipChanged || now - (entry.lastPersistedSeenAt ?? 0) >= LAST_SEEN_PERSIST_MS)) {
       entry.lastPersistedSeenAt = now;
       this.persist();
     }
     return { deviceId: entry.deviceId, name: entry.name, role: entry.role, guest: entry.guest };
   }
 
-  /** CSRF token derived from the credential secret (stateless, survives restarts). */
+  /**
+   * CSRF token for the device named by the credential. Keyed by the host identity (which never
+   * leaves the host) and the device id, so it is stateless, survives restarts and stays the same when
+   * the device's secret rotates; open pages keep working. Only call it for an authenticated credential.
+   */
   csrfTokenFor(credential: string | undefined | null): string | null {
     const parsed = parseCredential(credential);
     if (!parsed) return null;
     return crypto
-      .createHmac("sha256", parsed.secret)
+      .createHmac("sha256", this.hostId)
       .update(`${CSRF_DOMAIN}\0${this.hostId}\0${parsed.deviceId}`, "utf8")
       .digest("base64url");
   }

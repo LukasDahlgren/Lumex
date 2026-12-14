@@ -1,6 +1,7 @@
 /**
  * Lumex Web Sharing — Receiving Screen Player (GET /player).
- * Plays /media/:movieId (delivery "original") or /hls/:movieId/master.m3u8?audio=&quality= (delivery "hls";
+ * Plays /s/:token/media/:movieId (delivery "original") or /s/:token/hls/:movieId/master.m3u8?audio=&quality=
+ * (delivery "hls"; the per-stream token comes from GET /api/stream/:movieId;
  * native in Safari, vendored hls.js elsewhere), obeys SSE `command` events, renders subtitles in
  * its own overlay, and reports confirmed WebSharePlayerState via POST /api/state.
  */
@@ -11,6 +12,7 @@ import {
   formatDurationHuman,
   getLibrary,
   getMovieInfo,
+  getStreamToken,
   getSession,
   onUnpaired,
   postPlayerState,
@@ -84,6 +86,7 @@ const state = {
   statePostInFlight: false,
   statePostQueued: false,
   // Pass 2
+  streamToken: null, // per-stream token for /s/:token/... URLs (current movie only)
   hls: null, // active hls.js instance (null for native HLS / original)
   hlsCodecs: "", // CODECS attribute from the master playlist, for readable errors
   hlsStartSec: 0,
@@ -493,8 +496,13 @@ function loadQuality() {
   return QUALITY_OPTIONS.some((o) => o.value === stored) ? stored : "auto";
 }
 
+/** Media, HLS and subtitle URLs for the current stream token. */
+function streamUrl(kind, movieId, rest = "") {
+  return `/s/${encodeURIComponent(state.streamToken || "")}/${kind}/${encodeURIComponent(movieId)}${rest}`;
+}
+
 function hlsUrl(movieId, audioTrackId, quality) {
-  const base = `/hls/${encodeURIComponent(movieId)}/master.m3u8`;
+  const base = streamUrl("hls", movieId, "/master.m3u8");
   const params = [];
   if (audioTrackId) params.push(`audio=${encodeURIComponent(audioTrackId)}`);
   if (quality && quality !== "auto") params.push(`quality=${encodeURIComponent(quality)}`);
@@ -592,10 +600,24 @@ async function attachHlsJs(movieId, url, startSec, seq) {
 /** Point the <video> at the right source for the current movie/delivery/audio track. */
 async function attachSource(startSec, seq) {
   const movieId = state.movieId;
+  // Every attach (start, retry, audio or quality switch) gets a fresh token, so an expired one never sticks.
+  let token = null;
+  try {
+    const answer = await getStreamToken(movieId);
+    token = answer && typeof answer.token === "string" ? answer.token : null;
+  } catch (err) {
+    if (err && err.status === 401) return;
+  }
+  if (seq !== state.sessionSeq || state.movieId !== movieId) return;
+  if (!token) {
+    failPlayback("Could not start the stream. The movie may no longer be shared.");
+    return;
+  }
+  state.streamToken = token;
   teardownHls();
   video.removeAttribute("src");
   if (state.delivery !== "hls") {
-    video.src = `/media/${encodeURIComponent(movieId)}`;
+    video.src = streamUrl("media", movieId);
     video.load();
     return;
   }
@@ -718,6 +740,7 @@ async function stopPlayback() {
   state.info = null;
   state.audioTrackId = null;
   state.subtitleTrackId = null;
+  state.streamToken = null;
   cancelNudge();
   endSeekLoad();
   closeMenus();
@@ -1395,7 +1418,8 @@ function applySubtitleTrack() {
   el.kind = "subtitles";
   el.label = meta.label || "Subtitles";
   if (meta.language) el.srclang = meta.language;
-  el.src = `/subs/${encodeURIComponent(state.movieId)}/${encodeURIComponent(id)}.vtt`;
+  if (!state.streamToken) return;
+  el.src = streamUrl("subs", state.movieId, `/${encodeURIComponent(id)}.vtt`);
   video.appendChild(el);
   state.subTrackEl = el;
   setSubtitleTrackMode();

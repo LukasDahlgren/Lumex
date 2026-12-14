@@ -146,6 +146,14 @@ async function pairDevice(port, role, { guest = false, name = `${role} device` }
   return { cookie, setCookie, session: res.json.session, csrf: res.json.session.csrfToken };
 }
 
+/** A per-stream token for this player and movie, and a helper that prefixes paths with it. */
+async function streamToken(port, dev, movieId = "movie1") {
+  const res = await request(port, { reqPath: `/api/stream/${movieId}`, headers: { Cookie: dev.cookie } });
+  assert.equal(res.status, 200, res.body.toString());
+  assert.equal(res.headers["cache-control"], "no-store");
+  return res.json.token;
+}
+
 function authed(dev, extra = {}) {
   return { Cookie: dev.cookie, "x-lumex-csrf": dev.csrf, ...extra };
 }
@@ -332,6 +340,64 @@ test("a different host id cannot use a stored credential", () => {
   assert.notEqual(hashDeviceSecret(HOST_B, deviceId, secret), copied.devices[0].tokenHash);
   // CSRF tokens are host-bound too.
   assert.notEqual(a.csrfTokenFor(r.credential), b.csrfTokenFor(r.credential));
+});
+
+test("trusted secrets rotate once per sharing session, with a short grace for the old one", () => {
+  const store = memoryStore();
+  const clock = makeClock();
+  const p = new WebSharePairing({ hostId: HOST_A, store, now: clock.now });
+  const paired = p.pair({ code: p.issueCode().code, role: "player", deviceName: "TV" }, "10.0.0.2");
+  const guest = p.pair({ code: p.issueCode().code, role: "remote", deviceName: "Guest", guest: true }, "10.0.0.3");
+  const csrf = p.csrfTokenFor(paired.credential);
+  // Same session as pairing: no rotation.
+  let issued = null;
+  assert.ok(p.authenticate(paired.credential, "10.0.0.2", (c) => { issued = c; }));
+  assert.equal(issued, null);
+
+  p.beginSession();
+  assert.ok(p.authenticate(paired.credential, "10.0.0.2", (c) => { issued = c; }));
+  assert.ok(issued && issued !== paired.credential, "a new credential is issued in a new session");
+  const { deviceId, secret } = parseCredential(issued);
+  assert.equal(deviceId, parseCredential(paired.credential).deviceId, "the device keeps its id");
+  assert.equal(store.data.devices[0].tokenHash, hashDeviceSecret(HOST_A, deviceId, secret), "the new hash is persisted at once");
+  assert.ok(!JSON.stringify(store.data).includes(secret));
+  assert.equal(p.csrfTokenFor(issued), csrf, "CSRF stays the same so open pages keep working");
+
+  // In-flight requests with the old cookie still pass during the grace period and get the new cookie again.
+  let again = null;
+  assert.ok(p.authenticate(paired.credential, "10.0.0.2", (c) => { again = c; }));
+  assert.equal(again, issued);
+  // The new credential does not rotate again in this session.
+  let third = null;
+  assert.ok(p.authenticate(issued, "10.0.0.2", (c) => { third = c; }));
+  assert.equal(third, null);
+  clock.advance(ws.STREAM_TOKEN_IDLE_MS); // well past the 2 minute grace
+  assert.equal(p.authenticate(paired.credential), null, "the old secret stops working after the grace period");
+  assert.ok(p.authenticate(issued));
+
+  // Guests are per session anyway and never rotate.
+  let guestIssued = null;
+  assert.ok(p.authenticate(guest.credential, "10.0.0.3", (c) => { guestIssued = c; }));
+  assert.equal(guestIssued, null);
+
+  // A restart (reload from the store) rotates on first use too.
+  const reloaded = new WebSharePairing({ store, now: clock.now });
+  let afterRestart = null;
+  assert.ok(reloaded.authenticate(issued, "10.0.0.2", (c) => { afterRestart = c; }));
+  assert.ok(afterRestart && afterRestart !== issued);
+});
+
+test("a copied cookie stops working once the real device connects in a new session", () => {
+  const clock = makeClock();
+  const p = new WebSharePairing({ hostId: HOST_A, store: memoryStore(), now: clock.now });
+  const paired = p.pair({ code: p.issueCode().code, role: "player", deviceName: "TV" }, "10.0.0.2");
+  const copied = paired.credential;
+  p.beginSession();
+  let fresh = null;
+  p.authenticate(paired.credential, "10.0.0.2", (c) => { fresh = c; });
+  clock.advance(3 * 60_000);
+  assert.equal(p.authenticate(copied, "10.0.0.9"), null);
+  assert.ok(p.authenticate(fresh, "10.0.0.2"));
 });
 
 test("revoke and dropGuests notify listeners", () => {
@@ -524,7 +590,10 @@ test("HTTP: headers, host, method, CSRF, body and role enforcement", async (t) =
 
   // Remote cannot GET media; player can.
   assert.equal((await request(port, { reqPath: "/media/movie1", headers: { Cookie: remote.cookie } })).status, 403);
-  assert.equal((await request(port, { reqPath: "/media/movie1", headers: { Cookie: player.cookie } })).status, 200);
+  assert.equal((await request(port, { reqPath: "/media/movie1", headers: { Cookie: player.cookie } })).status, 403, "media needs a stream token");
+  const playerToken = await streamToken(port, player);
+  assert.equal((await request(port, { reqPath: `/s/${playerToken}/media/movie1`, headers: { Cookie: remote.cookie } })).status, 403);
+  assert.equal((await request(port, { reqPath: `/s/${playerToken}/media/movie1`, headers: { Cookie: player.cookie } })).status, 200);
 
   // Player cannot command another screen, but may command itself; remote targets need a player id.
   assert.equal((await request(port, {
@@ -571,8 +640,9 @@ test("HTTP: media byte ranges", async (t) => {
   const { port } = await startTestServer();
   t.after(() => stopWebShare({ silent: true }));
   const player = await pairDevice(port, "player");
+  const token = await streamToken(port, player);
   const get = (range, method = "GET", id = "movie1") => request(port, {
-    method, reqPath: `/media/${id}`, headers: { Cookie: player.cookie, ...(range ? { Range: range } : {}) },
+    method, reqPath: `/s/${token}/media/${id}`, headers: { Cookie: player.cookie, ...(range ? { Range: range } : {}) },
   });
 
   const full = await get();
@@ -610,7 +680,8 @@ test("HTTP: media byte ranges", async (t) => {
   await get("bytes=0-0");
   await get("bytes=1-1");
   assert.equal(openMediaCalls, before + 2);
-  assert.equal((await get(undefined, "GET", "movie2")).status, 404);
+  assert.equal((await get(undefined, "GET", "movie2")).status, 403, "a token is bound to its movie");
+  assert.equal((await request(port, { reqPath: "/api/stream/movie2", headers: { Cookie: player.cookie } })).status, 404, "no token for unplayable movies");
   assert.equal((await get(undefined, "GET", "..%2Fsecret")).status, 404);
 
   // The host Sharing dashboard counts media body bytes per paired device (HEAD and 416s send none).
@@ -655,7 +726,7 @@ test("SSE: command routing, state reports, stale sessionSeq and progress", async
   assert.equal(st.data.screenId, player.session.deviceId);
   // Progress is only recorded for media actually streamed to this screen.
   assert.equal(progress.length, 0);
-  await request(port, { reqPath: "/media/movie1", headers: { Cookie: player.cookie, Range: "bytes=0-0" } });
+  await request(port, { reqPath: `/s/${await streamToken(port, player)}/media/movie1`, headers: { Cookie: player.cookie, Range: "bytes=0-0" } });
   await report({ sessionSeq: 2, movieId: "movie1", status: "paused", positionSec: 31, durationSec: 100, volume: 1, muted: false });
   assert.deepEqual(progress.at(-1), { movieId: "movie1", pos: 31, dur: 100 });
   // Stale sessionSeq is ignored.
@@ -762,6 +833,72 @@ test("stop ends streams and expires guests; trusted devices survive a restart", 
   ({ port } = await startTestServer({ pairing: new WebSharePairing({ hostId: HOST_B, store: memoryStore(store.data) }), clock }));
   assert.equal((await request(port, { reqPath: "/api/library", headers: { Cookie: trusted.cookie } })).status, 401);
   await stopWebShare({ silent: true });
+});
+
+test("HTTP: a restarted share sets a rotated cookie and old stream tokens die", async () => {
+  const store = memoryStore();
+  const clock = makeClock();
+  const pairing = new WebSharePairing({ now: clock.now, hostId: HOST_A, store, ipMaxAttempts: 1000 });
+  let { port } = await startTestServer({ pairing, clock });
+  const player = await pairDevice(port, "player");
+  const oldToken = await streamToken(port, player);
+  await stopWebShare({ silent: true });
+
+  ({ port } = await startTestServer({ pairing, clock }));
+  const first = await request(port, { reqPath: "/api/session", headers: { Cookie: player.cookie } });
+  assert.equal(first.json.paired, true);
+  const setCookie = first.headers["set-cookie"][0];
+  assert.match(setCookie, /HttpOnly/);
+  assert.match(setCookie, /SameSite=Strict/);
+  assert.match(setCookie, /Max-Age=/);
+  const rotatedCookie = setCookie.split(";")[0];
+  assert.notEqual(rotatedCookie, player.cookie);
+  assert.equal(first.json.csrfToken, player.csrf, "CSRF token is unchanged by rotation");
+  // POSTs with the rotated cookie and the page's existing CSRF token still work.
+  const fresh = { ...player, cookie: rotatedCookie };
+  assert.equal((await request(port, {
+    method: "POST", reqPath: "/api/state", headers: authed(fresh),
+    body: { sessionSeq: 1, status: "idle", positionSec: 0, volume: 1, muted: false },
+  })).status, 200);
+  // Tokens from the previous session are gone.
+  assert.equal((await request(port, { reqPath: `/s/${oldToken}/media/movie1`, headers: { Cookie: rotatedCookie } })).status, 403);
+  // After the grace period the old cookie is refused and cleared.
+  clock.advance(3 * 60_000);
+  const stale = await request(port, { reqPath: "/api/session", headers: { Cookie: player.cookie } });
+  assert.equal(stale.json.paired, false);
+  assert.match(stale.headers["set-cookie"][0], /Max-Age=0/);
+  assert.equal((await request(port, { reqPath: "/api/library", headers: { Cookie: rotatedCookie } })).status, 200);
+  await stopWebShare({ silent: true });
+});
+
+test("HTTP: stream tokens expire when idle unless the player stays connected, and on revoke", async (t) => {
+  const { port, clock } = await startTestServer();
+  t.after(() => stopWebShare({ silent: true }));
+  const player = await pairDevice(port, "player");
+  const media = (token) => request(port, { reqPath: `/s/${token}/media/movie1`, headers: { Cookie: player.cookie, Range: "bytes=0-0" } });
+
+  const idle = await streamToken(port, player);
+  assert.equal((await media(idle)).status, 206);
+  clock.advance(ws.STREAM_TOKEN_IDLE_MS - 1000);
+  assert.equal((await media(idle)).status, 206, "use keeps it alive");
+  clock.advance(ws.STREAM_TOKEN_IDLE_MS + 1);
+  const expired = await media(idle);
+  assert.equal(expired.status, 403);
+  assert.equal(expired.json.error, "stream_token");
+
+  // A connected player page (paused for a long time) keeps its token, up to the hard cap.
+  const kept = await streamToken(port, player);
+  const sse = await openSse(port, player);
+  await sse.waitFor("screens");
+  clock.advance(ws.STREAM_TOKEN_IDLE_MS * 3);
+  assert.equal((await media(kept)).status, 206);
+  clock.advance(ws.STREAM_TOKEN_MAX_AGE_MS);
+  assert.equal((await media(kept)).status, 403, "hard cap");
+
+  const revoked = await streamToken(port, player);
+  revokeWebShareDevice(player.session.deviceId);
+  await sse.endedPromise;
+  assert.equal((await media(revoked)).status, 401);
 });
 
 test("network change hook stops sharing", async () => {

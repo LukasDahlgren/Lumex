@@ -395,11 +395,11 @@ function request(port, { method = "GET", reqPath = "/", headers = {}, body } = {
   });
 }
 
-async function pairDevice(port, role) {
+async function pairDevice(port, role, deviceName = `${role} device`) {
   const code = ws.getWebShareState().pairingCode;
   const res = await request(port, {
     method: "POST", reqPath: "/api/pair", headers: { Origin: `http://127.0.0.1:${port}`, "Sec-Fetch-Site": "same-origin" },
-    body: { code, role, deviceName: `${role} device` },
+    body: { code, role, deviceName },
   });
   assert.equal(res.status, 200, res.body.toString());
   ws.newWebSharePairingCode();
@@ -437,6 +437,8 @@ describe("pass 2 routes", () => {
   let port;
   let player;
   let remote;
+  let token;
+  const S = (reqPath) => `/s/${token}${reqPath}`;
 
   test("setup", async () => {
     const pagesDir = path.join(tmpRoot, "pages");
@@ -453,6 +455,24 @@ describe("pass 2 routes", () => {
     port = state.port;
     player = await pairDevice(port, "player");
     remote = await pairDevice(port, "remote");
+    const issued = await request(port, { reqPath: "/api/stream/movie1", headers: { Cookie: player.cookie } });
+    assert.equal(issued.status, 200);
+    token = JSON.parse(issued.body.toString()).token;
+  });
+
+  test("HLS and subtitles need a stream token issued to this player for this movie", async () => {
+    assert.equal((await request(port, { reqPath: "/api/stream/movie1" })).status, 401);
+    assert.equal((await request(port, { reqPath: "/api/stream/movie1", headers: { Cookie: remote.cookie } })).status, 403);
+    const other = await pairDevice(port, "player", "Other screen");
+    for (const reqPath of ["/hls/movie1/master.m3u8", "/subs/movie1/s0.vtt"]) {
+      const bare = await request(port, { reqPath, headers: { Cookie: player.cookie } });
+      assert.equal(bare.status, 403, `${reqPath} without a token`);
+      assert.equal(JSON.parse(bare.body.toString()).error, "stream_token");
+      const forged = await request(port, { reqPath: `/s/${"A".repeat(32)}${reqPath}`, headers: { Cookie: player.cookie } });
+      assert.equal(forged.status, 403, `${reqPath} with an unknown token`);
+      const foreign = await request(port, { reqPath: S(reqPath), headers: { Cookie: other.cookie } });
+      assert.equal(foreign.status, 403, `${reqPath} with another device's token`);
+    }
   });
 
   test("CSP allows hls.js blob workers and MSE, nothing broader", async () => {
@@ -465,29 +485,29 @@ describe("pass 2 routes", () => {
   });
 
   test("HLS and subtitles need a paired player", async () => {
-    for (const reqPath of ["/hls/movie1/master.m3u8?audio=a0", "/hls/movie1/a0-copy/3.m4s", "/subs/movie1/s0.vtt"]) {
+    for (const reqPath of [S("/hls/movie1/master.m3u8?audio=a0"), S("/hls/movie1/a0-copy/3.m4s"), S("/subs/movie1/s0.vtt")]) {
       assert.equal((await request(port, { reqPath })).status, 401, reqPath);
       assert.equal((await request(port, { reqPath, headers: { Cookie: remote.cookie } })).status, 403, reqPath);
       const ok = await request(port, { reqPath, headers: { Cookie: player.cookie } });
       assert.equal(ok.status, 200, reqPath);
       assert.equal(ok.headers["cache-control"], "no-store");
     }
-    const seg = await request(port, { reqPath: "/hls/movie1/a0-copy/3.m4s", headers: { Cookie: player.cookie } });
+    const seg = await request(port, { reqPath: S("/hls/movie1/a0-copy/3.m4s"), headers: { Cookie: player.cookie } });
     assert.equal(seg.headers["content-type"], "video/mp4");
     assert.equal(seg.body.toString(), "moofmdat");
     const master = calls.find((c) => c[0] === "hls" && c[2] === "master.m3u8");
     assert.deepEqual(master, ["hls", "movie1", "master.m3u8", "a0", player.deviceId]);
-    assert.equal((await request(port, { method: "HEAD", reqPath: "/hls/movie1/master.m3u8", headers: { Cookie: player.cookie } })).status, 405);
+    assert.equal((await request(port, { method: "HEAD", reqPath: S("/hls/movie1/master.m3u8"), headers: { Cookie: player.cookie } })).status, 405);
   });
 
   test("traversal and malformed paths never reach the pipeline", async () => {
     const before = calls.length;
     for (const reqPath of [
-      "/hls/movie1/../../etc/passwd", "/hls/movie1/%2e%2e/master.m3u8", "/hls/movie1/a0-copy/..%2f..%2fx.m4s",
-      "/hls/movie1/a/b/c.m4s", "/hls/movie1/master.m3u8/", "/hls/movie1/", "/hls/movie1", "/hls/../movie1/master.m3u8",
-      "/hls/mo%20vie/master.m3u8", "/hls/movie1/x.exe", "/hls/movie1/.hidden.m3u8", "/hls/movie1/a0-copy/1.m4s%00",
-      "/subs/movie1/../s0.vtt", "/subs/movie1/s0.srt", "/subs/movie1/s0;rm.vtt", "/subs/movie1/%2e%2e.vtt", "/subs/movie1/s0.vtt/x",
-      "/subs/" + "m".repeat(129) + "/s0.vtt",
+      S("/hls/movie1/../../etc/passwd"), S("/hls/movie1/%2e%2e/master.m3u8"), S("/hls/movie1/a0-copy/..%2f..%2fx.m4s"),
+      S("/hls/movie1/a/b/c.m4s"), S("/hls/movie1/master.m3u8/"), S("/hls/movie1/"), S("/hls/movie1"), S("/hls/../movie1/master.m3u8"),
+      S("/hls/mo%20vie/master.m3u8"), S("/hls/movie1/x.exe"), S("/hls/movie1/.hidden.m3u8"), S("/hls/movie1/a0-copy/1.m4s%00"),
+      S("/subs/movie1/../s0.vtt"), S("/subs/movie1/s0.srt"), S("/subs/movie1/s0;rm.vtt"), S("/subs/movie1/%2e%2e.vtt"), S("/subs/movie1/s0.vtt/x"),
+      S("/subs/") + "m".repeat(129) + "/s0.vtt",
     ]) {
       const res = await request(port, { reqPath, headers: { Cookie: player.cookie } });
       assert.ok([400, 404].includes(res.status), `${reqPath} -> ${res.status}`);
@@ -496,14 +516,15 @@ describe("pass 2 routes", () => {
   });
 
   test("unknown or unshared movie and bad tracks are 404; failures do not leak details", async () => {
-    assert.equal((await request(port, { reqPath: "/hls/movie2/master.m3u8", headers: { Cookie: player.cookie } })).status, 404);
-    assert.equal((await request(port, { reqPath: "/subs/movie1/s9.vtt", headers: { Cookie: player.cookie } })).status, 404);
-    const boom = await request(port, { reqPath: "/hls/movie1/boom.m3u8", headers: { Cookie: player.cookie } });
+    assert.equal((await request(port, { reqPath: S("/hls/movie2/master.m3u8"), headers: { Cookie: player.cookie } })).status, 403, "token is bound to its movie");
+    assert.equal((await request(port, { reqPath: "/api/stream/movie2", headers: { Cookie: player.cookie } })).status, 404, "no token for unshared movies");
+    assert.equal((await request(port, { reqPath: S("/subs/movie1/s9.vtt"), headers: { Cookie: player.cookie } })).status, 404);
+    const boom = await request(port, { reqPath: S("/hls/movie1/boom.m3u8"), headers: { Cookie: player.cookie } });
     assert.equal(boom.status, 502);
     assert.doesNotMatch(boom.body.toString(), /secret|Drive|ffmpeg/);
-    assert.equal((await request(port, { reqPath: "/hls/movie1/bad.mp4", headers: { Cookie: player.cookie } })).status, 500);
+    assert.equal((await request(port, { reqPath: S("/hls/movie1/bad.mp4"), headers: { Cookie: player.cookie } })).status, 500);
     shared = false;
-    assert.equal((await request(port, { reqPath: "/hls/movie1/master.m3u8", headers: { Cookie: player.cookie } })).status, 404, "share rechecked per request");
+    assert.equal((await request(port, { reqPath: S("/hls/movie1/master.m3u8"), headers: { Cookie: player.cookie } })).status, 404, "share rechecked per request");
     assert.equal((await request(port, { reqPath: "/api/movie/movie1", headers: { Cookie: player.cookie } })).status, 404);
     shared = true;
   });

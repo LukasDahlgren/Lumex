@@ -136,7 +136,9 @@ describe("Web Sharing browser pages", () => {
       assert.ok(apiCode.includes(`"${sseEvent}"`), `api.js should handle SSE event "${sseEvent}"`);
     }
 
-    assert.ok(playerCode.includes("/media/"), "player.js should load streams from /media/:movieId");
+    assert.ok(playerCode.includes('streamUrl("media"'), "player.js should load streams from /s/:token/media/:movieId");
+    assert.ok(playerCode.includes("getStreamToken"), "player.js should fetch a per-stream token before attaching a source");
+    assert.ok(apiCode.includes("/api/stream/"), "api.js should request stream tokens");
     assert.ok(playerCode.includes("sessionSeq"), "player.js should track monotonic sessionSeq");
     assert.ok(playerCode.includes("needsGesture"), "player.js should set needsGesture when autoplay is blocked");
 
@@ -167,10 +169,11 @@ describe("Web Sharing browser pages", () => {
   it("player.js plays HLS and original delivery, with audio, subtitle and info support", () => {
     const player = readText(path.join(assetsDir, "player.js"));
     for (const needle of [
-      "/hls/",
+      'streamUrl("hls"',
       "master.m3u8",
       "?audio=",
-      "/subs/",
+      'streamUrl("subs"',
+      "/s/${",
       "enableWorker: false",
       "getMovieInfo",
       "audioTrackId",
@@ -188,7 +191,7 @@ describe("Web Sharing browser pages", () => {
         : needle === "Not available in browser" || needle === "localStorage" ? player : player;
       assert.ok(haystack.includes(needle), `player.js should contain ${needle}`);
     }
-    assert.ok(player.includes("/media/"), "original delivery must stay on /media/:id");
+    assert.ok(player.includes('streamUrl("media"'), "original delivery must stay on /s/:token/media/:id");
     // Overlay (not native) rendering and the stage (not <video>) going fullscreen, or the home page's
     // frame when Play was pressed on this device (it is not the top document then).
     assert.match(player, /const fullscreenTarget = hostFrame \|\| stage;/);
