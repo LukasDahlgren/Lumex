@@ -63,3 +63,40 @@ function buildMkv({ tracks, lines, cueSubtitles = true, clusterSizeWidth = 0 }) 
 }
 
 module.exports = { buildMkv };
+
+/**
+ * A PGS (.sup) stream: a white box in the lower part of a `width`x`height` canvas, shown at each
+ * [start, end) second pair.
+ */
+function buildSup(width, height, shows) {
+  const seg = (pts, type, data) => {
+    const head = Buffer.alloc(13);
+    head.write("PG", 0, "ascii");
+    head.writeUInt32BE(Math.round(pts * 90000), 2);
+    head.writeUInt32BE(0, 6);
+    head[10] = type;
+    head.writeUInt16BE(data.length, 11);
+    return Buffer.concat([head, data]);
+  };
+  const u16 = (...values) => Buffer.concat(values.map((v) => { const b = Buffer.alloc(2); b.writeUInt16BE(v); return b; }));
+  const x = width >> 2, y = (height * 3) >> 2, w = width >> 1, h = Math.max(2, Math.floor(height / 10));
+  const parts = [];
+  shows.forEach(([start, end], i) => {
+    parts.push(seg(start, 0x16, Buffer.concat([u16(width, height), Buffer.from([0x10]), u16(i * 2), Buffer.from([0x80, 0, 0, 1]), u16(0), Buffer.from([0, 0]), u16(x, y)])));
+    parts.push(seg(start, 0x17, Buffer.concat([Buffer.from([1, 0]), u16(x, y, w, h)])));
+    parts.push(seg(start, 0x14, Buffer.from([0, 0, 1, 235, 128, 128, 255])));
+    const rows = [];
+    for (let r = 0; r < h; r += 1) rows.push(Buffer.from([0, 0xc0 | (w >> 8), w & 0xff, 1, 0, 0]));
+    const rle = Buffer.concat(rows);
+    const len = Buffer.alloc(3);
+    len.writeUIntBE(rle.length + 4, 0, 3);
+    parts.push(seg(start, 0x15, Buffer.concat([u16(0), Buffer.from([0, 0xc0]), len, u16(w, h), rle])));
+    parts.push(seg(start, 0x80, Buffer.alloc(0)));
+    parts.push(seg(end, 0x16, Buffer.concat([u16(width, height), Buffer.from([0x10]), u16(i * 2 + 1), Buffer.from([0, 0, 0, 0])])));
+    parts.push(seg(end, 0x17, Buffer.concat([Buffer.from([1, 0]), u16(0, 0, 10, 10)])));
+    parts.push(seg(end, 0x80, Buffer.alloc(0)));
+  });
+  return Buffer.concat(parts);
+}
+
+module.exports.buildSup = buildSup;

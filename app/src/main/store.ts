@@ -62,6 +62,7 @@ const DEFAULT_DLNA_SETTINGS: DlnaSettings = {
   maxBitrateMbps: 0,
   startAtSeconds: 0,
   resumeFromProgress: false,
+  burnImageSubtitles: true,
   allowedIps: [],
   blockedIps: [],
 };
@@ -1127,6 +1128,7 @@ export function loadDlnaSettings(): void {
     maxResolution: sanitizeDlnaMaxResolution(raw.maxResolution),
     startAtSeconds: sanitizeStartAtSeconds(raw.startAtSeconds),
     resumeFromProgress: typeof raw.resumeFromProgress === "boolean" ? raw.resumeFromProgress : DEFAULT_DLNA_SETTINGS.resumeFromProgress,
+    burnImageSubtitles: typeof raw.burnImageSubtitles === "boolean" ? raw.burnImageSubtitles : DEFAULT_DLNA_SETTINGS.burnImageSubtitles,
     allowedIps: sanitizeAllowedDevices(raw.allowedIps),
     blockedIps: sanitizeBlockedDevices(raw.blockedIps),
   };
@@ -1177,6 +1179,9 @@ export function updateDlnaSettings(patch: Partial<DlnaSettings>): DlnaSettings {
     }
     if ("resumeFromProgress" in patch && typeof patch.resumeFromProgress === "boolean") {
       dlnaSettings.resumeFromProgress = patch.resumeFromProgress;
+    }
+    if ("burnImageSubtitles" in patch && typeof patch.burnImageSubtitles === "boolean") {
+      dlnaSettings.burnImageSubtitles = patch.burnImageSubtitles;
     }
     if ("allowedIps" in patch && patch.allowedIps !== undefined) {
       dlnaSettings.allowedIps = sanitizeAllowedDevices(patch.allowedIps);

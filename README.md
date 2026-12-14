@@ -93,7 +93,7 @@ Click **Add** (or press `N`) to choose how a video enters your library. All clou
 - Stream original 4K, HDR, and Dolby Vision videos from any `rclone`-encrypted cloud storage or local disk with `mpv`.
 - Browse posters, filter by format, resume playback where you left off, maintain a cross-device Watchlist with automatic library matching, and optionally opt into locally computed Discover recommendations with legal where-to-watch availability (powered by JustWatch).
 - Upload local files or direct HTTPS links in the background—encrypted by default, with optional container cleaning and Deep Clean.
-- Share videos to a smart TV over a hardened, approval-gated DLNA proxy on your local network.
+- Share videos to a smart TV over a hardened, approval-gated DLNA proxy on your local network. Text subtitles (embedded or a `.srt` next to the movie) reach the TV as SRT, and Blu-ray/DVD image subtitles (PGS, VobSub) are burned into the picture when the TV has no text subtitle to show (on by default; turn it off in TV Sharing settings).
 - Optionally sync your cloud library index, watch history, playback position, and virtual folders across computers using a self-hosted sync server (not required for streaming—single-device playback works without any server). [Cross-device sync](docs/setup/cloud-sync.md).
 
 ## More guides

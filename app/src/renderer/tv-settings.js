@@ -52,6 +52,7 @@ const DLNA_BITRATE_MAX_MBPS = 200;
 const DLNA_BITRATE_ORIGINAL_SLIDER_VALUE = 201;
 const dlnaStartTimeInput = $("dlnaStartTimeInput");
 const dlnaResumeProgressCheck = $("dlnaResumeProgressCheck");
+const dlnaBurnSubtitlesCheck = $("dlnaBurnSubtitlesCheck");
 const dlnaAllowedList = $("dlnaAllowedList");
 const dlnaBlockedSection = $("dlnaBlockedSection");
 const dlnaBlockedList = $("dlnaBlockedList");
@@ -72,6 +73,7 @@ let dlnaSettings = {
   maxBitrateMbps: 0,
   startAtSeconds: 0,
   resumeFromProgress: false,
+  burnImageSubtitles: true,
   allowedIps: [],
   blockedIps: [],
 };
@@ -186,6 +188,7 @@ function normalizeDlnaSettings(raw) {
     maxBitrateMbps: Number.isFinite(maxBitrate) && maxBitrate >= 0 ? maxBitrate : 0,
     startAtSeconds: Number.isFinite(startAt) && startAt > 0 ? Math.min(86_400, startAt) : 0,
     resumeFromProgress: Boolean(raw?.resumeFromProgress),
+    burnImageSubtitles: raw?.burnImageSubtitles !== false,
     allowedIps: Array.isArray(raw?.allowedIps) ? raw.allowedIps : [],
     blockedIps: Array.isArray(raw?.blockedIps) ? raw.blockedIps : [],
   };
@@ -959,6 +962,7 @@ if (settingsDialog) {
     if (dlnaResumeProgressCheck) {
       dlnaResumeProgressCheck.checked = Boolean(settings.resumeFromProgress);
     }
+    if (dlnaBurnSubtitlesCheck) dlnaBurnSubtitlesCheck.checked = settings.burnImageSubtitles !== false;
     if (dlnaAddIpInput) dlnaAddIpInput.value = "";
     if (dlnaAddLabelInput) dlnaAddLabelInput.value = "";
     if (dlnaDeviceError) dlnaDeviceError.textContent = "";
@@ -1083,6 +1087,7 @@ if (settingsDialog) {
       maxBitrateMbps: dlnaMaxBitrateSlider ? dlnaBitrateSliderToMbps(dlnaMaxBitrateSlider.value) : 0,
       startAtSeconds,
       resumeFromProgress: dlnaResumeProgressCheck ? dlnaResumeProgressCheck.checked : false,
+      burnImageSubtitles: dlnaBurnSubtitlesCheck ? dlnaBurnSubtitlesCheck.checked : true,
     };
     try {
       if (typeof lumex.updateDlnaSettings === "function") {

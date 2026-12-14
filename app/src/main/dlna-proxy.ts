@@ -14,6 +14,7 @@ import {
   buildDlnaTranscodeArgs,
   canDecodeDlnaWithVideoToolbox,
   chooseDlnaBurnInSubtitle,
+  detectDlnaVideoEncoder,
   dlnaBurnInCodecs,
   dlnaPassthroughReason,
   parseDlnaTimeSeekSeconds,
@@ -494,6 +495,8 @@ export interface DlnaProxyOptions {
   ffprobeBin?: string | null;
   resolveMediaDisplay?: (relPath: string) => DlnaMediaDisplay | null;
   resolveMediaStartSeconds?: (relPath: string) => number;
+  /** TV Sharing setting (on by default): transcode just to burn in a PGS/VobSub/DVB subtitle. */
+  shouldBurnImageSubtitles?: () => boolean;
 }
 
 export class DlnaProxy {
@@ -516,6 +519,8 @@ export class DlnaProxy {
   private readonly ffprobeBin: string | null;
   private readonly resolveMediaDisplay?: (relPath: string) => DlnaMediaDisplay | null;
   private readonly resolveMediaStartSeconds?: (relPath: string) => number;
+  private readonly shouldBurnImageSubtitles: () => boolean;
+  private burnCodecs: Set<string> | null = null;
 
   private server: http.Server | null = null;
   private ssdp: DlnaSsdpResponder | null = null;
@@ -568,6 +573,9 @@ export class DlnaProxy {
     this.ffprobeBin = opts.ffprobeBin || null;
     this.resolveMediaDisplay = opts.resolveMediaDisplay;
     this.resolveMediaStartSeconds = opts.resolveMediaStartSeconds;
+    this.shouldBurnImageSubtitles = opts.shouldBurnImageSubtitles ?? (() => true);
+    // Which image subtitle codecs this FFmpeg build can burn in (decoders + overlay), known before Browse.
+    if (this.ffmpegBin) void dlnaBurnInCodecs(this.ffmpegBin).then((codecs) => { this.burnCodecs = codecs; });
   }
 
   private getEffectiveStartSeconds(relPath: string): number {
@@ -964,7 +972,14 @@ export class DlnaProxy {
           needsProbe
             ? await this.getOrProbeMedia(rawUrl, classified.relPath)
             : null;
-        if (probe && this.probeNeedsTranscode(probe)) {
+        // Whether the TV gets a text subtitle decides if an image subtitle must be burned in.
+        if (probe && this.imageBurnCandidate(classified.relPath, probe)) await this.captionUrlFor(classified.relPath);
+        const burnOnly = probe !== null && !this.probeExceedsLimits(probe) && Boolean(this.burnInFor(classified.relPath, probe));
+        // Like audio-only conversion: a mid-file byte Range on a path Browse described as the original
+        // file cannot be answered by a live stream, so that one still goes to the original.
+        if (burnOnly && !advertisedLive && !isRangeStartingAtZero(req.headers.range)) {
+          this.logPassthroughOnce(`${classified.relPath}\u0000range`, "byte-range request for a file Browse listed as the original; subtitles are not burned in");
+        } else if (probe && this.probeNeedsTranscode(probe, classified.relPath)) {
           const passthroughReason = dlnaPassthroughReason(probe);
           if (!passthroughReason) {
             this.policy.onActivity?.();
@@ -999,8 +1014,32 @@ export class DlnaProxy {
     this.forwardToUpstream(req, res, classified);
   }
 
-  private probeNeedsTranscode(probe: DlnaMediaProbe): boolean {
+  private probeExceedsLimits(probe: DlnaMediaProbe): boolean {
     return shouldTranscodeForBitrate(probe, this.maxBitrateMbps) || shouldScaleDlnaVideo(probe, this.maxResolution);
+  }
+
+  /** Over the TV limits, or (with `relPath`) carrying an image subtitle that must be burned in. */
+  private probeNeedsTranscode(probe: DlnaMediaProbe, relPath?: string): boolean {
+    return this.probeExceedsLimits(probe) || (relPath !== undefined && Boolean(this.burnInFor(relPath, probe)));
+  }
+
+  /** A forced/default image subtitle this build could burn in, before knowing about text tracks. */
+  private imageBurnCandidate(relPath: string, probe: DlnaMediaProbe): boolean {
+    if (!this.burnCodecs?.size || !this.shouldBurnImageSubtitles()) return false;
+    const candidate = chooseDlnaBurnInSubtitle(probe, false);
+    return Boolean(candidate && this.burnCodecs.has(candidate.codec) && relPath);
+  }
+
+  /**
+   * The image subtitle to burn into this movie's TV stream: only when the setting is on, this FFmpeg
+   * can decode it, and the TV gets no text subtitle (known sidecar or indexed embedded track).
+   */
+  private burnInFor(relPath: string, probe: DlnaMediaProbe): DlnaSubtitleStream | undefined {
+    if (!this.imageBurnCandidate(relPath, probe)) return undefined;
+    const index = this.subtitleIndexReady.get(relPath) ?? null;
+    const hasText = chooseDlnaCaption(index, this.sidecarUrls.get(relPath) ?? []) !== null;
+    const candidate = chooseDlnaBurnInSubtitle(probe, hasText);
+    return candidate && this.burnCodecs!.has(candidate.codec) ? candidate : undefined;
   }
 
   private rememberMediaSize(relPath: string, sizeBytes: number): void {
@@ -1020,7 +1059,7 @@ export class DlnaProxy {
     let transcode = false;
     const probe = this.probeCache.get(relPath);
     if (probe) {
-      transcode = this.probeNeedsTranscode(probe);
+      transcode = this.probeNeedsTranscode(probe, relPath);
     } else if (this.maxBitrateMbps > 0 || this.maxResolution > 0) {
       const durationSec = Number(hint?.durationSec) || 0;
       const size = sizeBytes || this.mediaSizes.get(relPath) || 0;
@@ -1499,19 +1538,30 @@ export class DlnaProxy {
     let gpuVideo: LiveGpuVideoPlan | null = null;
     let gpuEncoder = false;
     const seekTag = inputByteOffset > 0 ? `, seek=cues@${inputByteOffset}` : "";
+    // PGS/VobSub/DVB cannot travel to a TV as text, so the forced (or default) image track is drawn
+    // into the picture when the TV gets no text subtitle.
     let burn: DlnaSubtitleStream | undefined;
+    let rateMbps = this.maxBitrateMbps;
     if (mode.kind === "transcode") {
-      // PGS/VobSub cannot travel to a TV as text, so a forced (or, without a text subtitle, default)
-      // image track is drawn into the picture while the video is re-encoded anyway.
-      const candidate = chooseDlnaBurnInSubtitle(mode.probe, Boolean(await this.captionUrlFor(relPath)));
-      if (candidate) {
-        if ((await dlnaBurnInCodecs(ffmpeg)).has(candidate.codec)) burn = candidate;
-        else this.logPassthroughOnce(`${relPath}\u0000burn`, `subtitles: this FFmpeg build cannot burn in ${candidate.codec}`);
-      }
+      if (this.burnCodecs === null) this.burnCodecs = await dlnaBurnInCodecs(ffmpeg);
+      await this.captionUrlFor(relPath);
       if (res.destroyed || res.writableEnded) return;
+      burn = this.burnInFor(relPath, mode.probe);
+      const wanted = this.shouldBurnImageSubtitles() ? chooseDlnaBurnInSubtitle(mode.probe, false) : undefined;
+      if (wanted && !this.burnCodecs.has(wanted.codec)) {
+        this.logPassthroughOnce(`${relPath}\u0000burn`, `subtitles: this FFmpeg build cannot burn in ${wanted.codec}`);
+      }
+      // A burn-in without TV limits keeps about the source's quality. VideoToolbox and Windows NVENC
+      // have a constant-quality mode; other hardware encoders need a bitrate to stay off libx265.
+      if (burn && rateMbps <= 0) {
+        const hw = await detectDlnaVideoEncoder(ffmpeg);
+        if (hw === "hevc_qsv" || hw === "hevc_amf" || (hw === "hevc_nvenc" && process.platform !== "win32")) {
+          rateMbps = Math.max(8, Math.min(100, Math.round(mode.probe.bitrateMbps || 20)));
+        }
+      }
     }
     if (mode.kind === "transcode") {
-      let encoder = await selectDlnaTranscodeEncoder(ffmpeg, mode.probe, this.maxBitrateMbps);
+      let encoder = await selectDlnaTranscodeEncoder(ffmpeg, mode.probe, rateMbps);
       if (encoder === "hevc_nvenc" && process.platform === "win32") {
         // The strict worker cannot load the NVIDIA driver, so NVENC runs only on validated raw frames.
         gpuVideo = liveGpuVideoPlan(liveVideoFromDlnaProbe(mode.probe), this.maxResolution, "lanczos");
@@ -1541,7 +1591,7 @@ export class DlnaProxy {
       }
       if (res.destroyed || res.writableEnded) return;
       args = buildDlnaTranscodeArgs({
-        maxBitrateMbps: this.maxBitrateMbps,
+        maxBitrateMbps: rateMbps,
         maxResolution: this.maxResolution,
         encoder,
         probe: mode.probe,
@@ -1552,7 +1602,7 @@ export class DlnaProxy {
       });
       diagnosticLog(
         "app",
-        `[DLNA] Transcoding ${relPath} (via ${encoder}${gpuEncoder ? " GPU workers" : ""}, decode=${hwDecode ?? "cpu"}, bitrate limit=${this.maxBitrateMbps || "off"}, max resolution=${this.maxResolution || "original"}, start=${startSec.toFixed(1)}s${seekTag}${burn ? `, burning in ${burn.codec} subtitle ${burn.ordinal}` : ""})`,
+        `[DLNA] Transcoding ${relPath} (via ${encoder}${gpuEncoder ? " GPU workers" : ""}, decode=${hwDecode ?? "cpu"}, bitrate limit=${rateMbps || "off"}, max resolution=${this.maxResolution || "original"}, start=${startSec.toFixed(1)}s${seekTag}${burn ? `, burning in ${burn.codec} subtitle ${burn.ordinal}` : ""})`,
       );
     } else {
       args = buildDlnaRemuxSeekArgs({ startSec: ffmpegSeekSec, outputTsOffsetSec: startSec, probe: mode.probe });
@@ -1585,7 +1635,7 @@ export class DlnaProxy {
             probe: mode.probe,
             video: gpuVideo,
             decoder: hwDecode === "nvdec" ? "nvdec" : "cpu",
-            maxBitrateMbps: this.maxBitrateMbps,
+            maxBitrateMbps: rateMbps,
             startSec: ffmpegSeekSec,
             outputTsOffsetSec: startSec,
             ...(burn ? { burnSubtitle: { ordinal: burn.ordinal, width: mode.probe.width, height: mode.probe.height } } : {}),

@@ -604,6 +604,7 @@ export function startDlnaServer(
                 audioCodec: meta?.audioCodec ?? null,
               };
             },
+            shouldBurnImageSubtitles: () => readStoreDlnaSettings().burnImageSubtitles !== false,
             resolveMediaStartSeconds: (relPath) => {
               const enabled = state.resumeFromProgress ?? readStoreDlnaSettings().resumeFromProgress;
               if (!enabled) return 0;

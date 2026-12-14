@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { Readable } = require("node:stream");
 const { test, describe } = require("node:test");
-const { buildMkv } = require("./helpers/mkv-subtitles.cjs");
+const { buildMkv, buildSup } = require("./helpers/mkv-subtitles.cjs");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const proxyMod = require(path.join(dist, "main/dlna-proxy.js"));
@@ -97,10 +97,10 @@ describe("TV Sharing image subtitle burn-in", () => {
     ],
   };
 
-  test("forced image tracks are burned; a default one only when the TV has no text subtitle", () => {
-    assert.equal(transcode.chooseDlnaBurnInSubtitle(probe, true).ordinal, 2);
+  test("the forced (else default) image track is burned only when the TV has no text subtitle", () => {
+    assert.equal(transcode.chooseDlnaBurnInSubtitle(probe, true), undefined);
+    assert.equal(transcode.chooseDlnaBurnInSubtitle(probe, false).ordinal, 2);
     const noForced = { ...probe, subtitles: probe.subtitles.slice(0, 2) };
-    assert.equal(transcode.chooseDlnaBurnInSubtitle(noForced, true), undefined);
     assert.equal(transcode.chooseDlnaBurnInSubtitle(noForced, false).ordinal, 1);
     assert.equal(transcode.chooseDlnaBurnInSubtitle({ ...probe, subtitles: [{ ordinal: 0, codec: "subrip", forced: true, default: true }] }, false), undefined);
   });
@@ -240,4 +240,55 @@ test("Web Sharing offers a cloud movie's indexed text tracks and serves them as 
   } finally {
     host.close();
   }
+});
+
+// Real FFmpeg through the proxy. On macOS and Windows the media workers need the native sandbox
+// launchers, which the platform suites build; this runs where FFmpeg is launched directly (Linux CI).
+// LUMEX_TEST_FFMPEG can name another FFmpeg (or a wrapper) for the proxy's transcode.
+const proxyFfmpeg = process.env.LUMEX_TEST_FFMPEG || "ffmpeg";
+const burnSkip = !hasFfmpeg ? "ffmpeg is not installed"
+  : process.platform !== "linux" ? "needs the native media sandbox (covered by the hand checks)"
+  : !/pgssub/.test(spawnSync(proxyFfmpeg, ["-hide_banner", "-decoders"], { encoding: "utf8" }).stdout) ? "this FFmpeg has no PGS decoder"
+  : !process.env.LUMEX_TEST_FFMPEG && !/dolbyvision/.test(spawnSync("ffmpeg", ["-hide_banner", "-h", "encoder=libx265"], { encoding: "utf8" }).stdout)
+    ? "this FFmpeg's libx265 predates -dolbyvision (set LUMEX_TEST_FFMPEG)" : false;
+
+test("TV Sharing transcodes just to burn in a default PGS track, and the setting turns it off", { skip: burnSkip, timeout: 180_000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-burn-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sup = path.join(dir, "s.sup");
+  fs.writeFileSync(sup, buildSup(320, 180, [[0.5, 2.5], [4, 6]]));
+  const file = path.join(dir, "P.mkv");
+  const made = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-t", "6", "-i", "testsrc=size=320x180:rate=25", "-i", sup,
+    "-map", "0", "-map", "1", "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-c:s", "copy", "-disposition:s:0", "default", file], { windowsHide: true });
+  assert.equal(made.status, 0, String(made.stderr));
+  const mkv = fs.readFileSync(file);
+  const upstream = await mockRclone({ "Movies/P.mkv": mkv });
+  t.after(() => { upstream.server.closeAllConnections?.(); upstream.server.close(); });
+  let burnOn = true;
+  const proxy = new proxyMod.DlnaProxy({
+    bindHost: "127.0.0.1", preferredPort: 0, upstreamHost: "127.0.0.1", upstreamPort: upstream.port, disableSsdp: true,
+    ffmpegBin: proxyFfmpeg, ffprobeBin: "ffprobe", shouldBurnImageSubtitles: () => burnOn,
+    policy: { isRequireApproval: () => false, isAllowedIp: () => true, isBlockedIp: () => false, onPendingDevice: () => {} },
+  });
+  const port = await proxy.start();
+  t.after(() => proxy.stop());
+  await transcode.dlnaBurnInCodecs(proxyFfmpeg);
+
+  const live = await get(port, "/r/Movies/P.mkv");
+  assert.equal(live.status, 200);
+  assert.equal(live.headers["content-type"], "video/mpeg", "a live transcode, not the original file");
+  const ts = path.join(dir, "out.ts");
+  fs.writeFileSync(ts, live.body);
+  // Inside the subtitle box (x 80..240, y 135..153) at 1.5 s the picture is white; at 3.2 s it is not.
+  const whiteAt = (sec) => {
+    const r = spawnSync("ffmpeg", ["-v", "error", "-i", ts, "-vf", `select=gte(t\\,${sec}),crop=150:12:85:138`, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"], { maxBuffer: 1 << 20 });
+    return r.stdout.length ? r.stdout.filter((b) => b > 225).length / r.stdout.length : 0;
+  };
+  assert.ok(whiteAt(1.5) > 0.9, "subtitle drawn while shown");
+  assert.ok(whiteAt(3.2) < 0.5, "and gone after it ends");
+
+  burnOn = false;
+  const original = await get(port, "/r/Movies/P.mkv");
+  assert.equal(original.status, 200);
+  assert.ok(original.body.equals(mkv), "with the setting off the original file is sent");
 });

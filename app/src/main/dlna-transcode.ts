@@ -70,13 +70,14 @@ export const DLNA_IMAGE_SUBTITLE_DECODERS: Readonly<Record<string, string>> = {
 };
 
 /**
- * The image subtitle to burn into a TV transcode, or undefined. TVs cannot show PGS/VobSub over
- * DLNA, so the one track the muxer marked to show (forced first, then default) is drawn into the
- * video. When the TV already gets a text subtitle (CaptionInfo.sec), only a forced track is burned.
+ * The image subtitle to burn into a TV stream, or undefined. TVs cannot show PGS/VobSub over DLNA,
+ * so when the TV gets no text subtitle (CaptionInfo.sec), the one image track the muxer marked to
+ * show (forced first, then default) is drawn into the video.
  */
 export function chooseDlnaBurnInSubtitle(probe: DlnaMediaProbe, hasTextCaption: boolean): DlnaSubtitleStream | undefined {
+  if (hasTextCaption) return undefined;
   const image = (probe.subtitles ?? []).filter((s) => DLNA_IMAGE_SUBTITLE_DECODERS[s.codec]);
-  return image.find((s) => s.forced) ?? (hasTextCaption ? undefined : image.find((s) => s.default));
+  return image.find((s) => s.forced) ?? image.find((s) => s.default);
 }
 
 const burnInSupport = new Map<string, Promise<Set<string>>>();

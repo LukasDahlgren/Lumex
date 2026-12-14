@@ -765,6 +765,8 @@ export interface DlnaSettings {
   maxResolution?: 0 | 720 | 1080;
   startAtSeconds?: number;
   resumeFromProgress?: boolean;
+  /** Transcode to burn in a forced/default PGS, VobSub or DVB subtitle when the TV gets no text one. Default on. */
+  burnImageSubtitles?: boolean;
   allowedIps: DlnaAllowedDevice[];
   blockedIps: DlnaBlockedDevice[];
 }
