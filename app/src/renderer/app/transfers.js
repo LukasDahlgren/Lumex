@@ -9,7 +9,7 @@
 
 function initTransfers(host) {
 const {
-  $, lumex, ICONS,
+  $, lumex, ICONS, SIDEBAR_JOB_ICONS,
   basenameFromPath, escapeHtml, formatSpeed, formatTimeShort, humanSize, parseTitle, safeImageUrl, summarizeUrl,
   showToast, loadLibrary, openMoviePage, playMovie, refreshCloudState, renderMoviePage,
 } = host;
@@ -317,21 +317,6 @@ async function refreshDeepCleanQueue() {
 
 /* Sidebar jobs: one full card for the selected job, then compact rows (three visible, the rest scroll). */
 const SIDEBAR_JOB_STATE_ORDER = { running: 0, paused: 1, queued: 2, failed: 3, stopped: 4, done: 5 };
-const SIDEBAR_JOB_ICONS = {
-  upload: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17V5M6 10l6-6 6 6M5 21h14"/></svg>',
-  download: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M6 10l6 6 6-6M5 21h14"/></svg>',
-  clean: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg>',
-  cli: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-5-6-5M12 19h8"/></svg>',
-  pause: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6v12M15 6v12"/></svg>',
-  resume: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
-  stop: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></svg>',
-  remove: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>',
-  retry: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
-  play: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
-  up: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>',
-  down: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
-};
-
 let sidebarJobs = [];
 let sidebarJobSelectedKey = null;
 let sidebarJobsSummary = "";
@@ -778,7 +763,6 @@ $("confirmStopBtn").addEventListener("click", async () => {
 
 
 return {
-  SIDEBAR_JOB_ICONS,
   /** Sidebar entries from the last poll: transfers first, then Deep Clean items. */
   get sidebarJobs() { return sidebarJobs; },
   get deepCleanIdleOnly() { return deepCleanIdleOnly; },

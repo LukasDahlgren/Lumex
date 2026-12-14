@@ -649,7 +649,8 @@ function createRendererFixture(bridgeOverrides = {}) {
         renderFolders,
         renderEditPosterPreview,
         searchPostersForModal,
-        renderMiniPlayer,
+        refreshPlayback,
+        bridge: lumex,
         renderTransferThumbnail: transfers.renderTransferThumbnail,
         buildSidebarJobs: transfers.buildSidebarJobs,
         renderSidebarJobCard: transfers.renderSidebarJobCard,
@@ -659,7 +660,6 @@ function createRendererFixture(bridgeOverrides = {}) {
         setState: (s) => {
           if ("movieFolders" in s) movieFolders = s.movieFolders;
           if ("allMovies" in s) allMovies = s.allMovies;
-          if ("activePlayback" in s) activePlayback = s.activePlayback;
         },
         safeImageUrl,
       };
@@ -839,10 +839,8 @@ test("renderer escapes XSS payloads and rejects unsafe poster URL schemes across
   const goodPreviewHtml = nodes.get("editPosterPreview").innerHTML;
 
   // Test mini-player with javascript: poster
-  api.setState({
-    activePlayback: [{ id: "p1", path: evilMovie.path, title: xssTag, status: "playing", positionSec: 10, durationSec: 100 }],
-  });
-  api.renderMiniPlayer();
+  api.bridge.getActivePlayback = async () => [{ id: "p1", path: evilMovie.path, title: xssTag, status: "playing", positionSec: 10, durationSec: 100 }];
+  await api.refreshPlayback();
   const miniPosterHtml = nodes.get("miniPlayerPoster").innerHTML;
 
   // Test transfer job body, thumbnail, and rates with malicious fields
@@ -916,6 +914,7 @@ ${xssTag}${xssAttr}`,
   assert.ok(goodPreviewHtml.includes('src="https://image.tmdb.org/t/p/w500/preview.jpg"'), "Valid https poster should render in edit preview");
   assert.ok(!badPreviewHtml.includes("<img"), "javascript: poster preview must fall back to icon");
   assert.ok(!miniPosterHtml.includes("<img"), "javascript: mini-player poster must fall back to icon");
+  assert.match(miniPosterHtml, /<svg/, "the mini player rendered its fallback icon");
 });
 
 test("renderer DLNA UI uses XSS-safe DOM APIs and exposes Phase 4 security controls", () => {
