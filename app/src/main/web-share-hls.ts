@@ -44,6 +44,7 @@ import {
   type LiveVideoSource,
 } from "./gpu-live";
 import { detectToneMapSupport, hdrTransferOf } from "./hdr-tonemap";
+import { detectFlacSupport } from "./flac-support";
 import type { WebShareStreaming, WebShareStreamResult } from "./web-share";
 import {
   buildMoviePlan,
@@ -70,9 +71,11 @@ import {
   buildProbeArgs,
   buildSegmentArgs,
   canDecodeWithVideoToolbox,
+  hlsAudioCodecArgs,
   hlsFmp4OutputArgs,
   hlsRateArgs,
   usesNvdec,
+  type HlsAudioOutput,
 } from "./web-share-hls-ffmpeg-args";
 import { extractInitSegment, videoCodecString } from "./web-share-hls-fmp4";
 import { BlockSlicer, type MatroskaLayout, readMatroskaLayout } from "./web-share-hls-matroska";
@@ -84,6 +87,7 @@ import {
   type VariantKey,
   buildMasterPlaylist,
   buildMediaPlaylist,
+  parseAudioFormat,
   parseHlsPath,
   parseQuality,
   parseVideoFormat,
@@ -124,6 +128,7 @@ export {
   buildSegmentPlan,
   isValidHlsSubPath,
   isValidTrackId,
+  parseAudioFormat,
   parseHlsPath,
   parseQuality,
   parseVideoFormat,
@@ -197,6 +202,8 @@ export interface WebShareHlsOptions {
   detectEncoder?(ffmpegBin: string): Promise<DlnaVideoEncoder>;
   /** Override the tone-mapping filter check for `?video=h264` (tests). Defaults to detectToneMapSupport. */
   detectToneMap?(ffmpegBin: string): Promise<boolean>;
+  /** Override the FLAC encoder check for `?sound=flac` (tests). Defaults to detectFlacSupport. */
+  detectFlac?(ffmpegBin: string): Promise<boolean>;
   /**
    * Run `hevc_nvenc` transcodes in the split GPU worker set (strict demux/decode, `--nvdec`,
    * raw-frame `--encode-raw`, strict mux; see gpu-live.ts). Defaults to Windows without a `launch`
@@ -302,14 +309,16 @@ export class WebShareHls implements WebShareStreaming {
     const readable = await this.readableSubtitleOrdinals(entry, source, plan, call.signal);
     call.signal?.throwIfAborted();
     const delivery = plan.classification.delivery ?? (plan.container === "MP4" || plan.container === "M4V" ? "original" : "hls");
+    const flac = delivery === "hls" && plan.audio.some((a) => a.lossless) && await this.flacSupported();
     const info: WebShareMovieInfo = {
       movieId,
       delivery,
-      audioTracks: plan.audio.map(({ id, label, language, default: def, codec, channels, delivered }) => ({
+      audioTracks: plan.audio.map(({ id, label, language, default: def, codec, channels, delivered, lossless }) => ({
         id, label, codec, delivered,
         ...(language ? { language } : {}),
         ...(def ? { default: true } : {}),
         ...(channels ? { channels } : {}),
+        ...(lossless && flac ? { lossless: true } : {}),
       })),
       subtitleTracks: [
         ...plan.subtitles.map(({ id, label, language, default: def, forced, available, ordinal }) => ({
@@ -325,7 +334,7 @@ export class WebShareHls implements WebShareStreaming {
           ...(forced ? { forced: true } : {}),
         })),
       ],
-      playback: playbackInfoFor(plan),
+      playback: playbackInfoFor(plan, undefined, { flac }),
     };
     if (plan.video && delivery === "hls") {
       const v = plan.video;
@@ -369,8 +378,9 @@ export class WebShareHls implements WebShareStreaming {
     if (!plan.classification.playable || plan.classification.delivery !== "hls") return null;
     const quality = parseQuality(query.get("quality"));
     const video = parseVideoFormat(query.get("video"));
-    if (!quality || !video) return null;
-    const choice: StreamChoice = { quality, video };
+    const sound = parseAudioFormat(query.get("sound"));
+    if (!quality || !video || !sound) return null;
+    const choice: StreamChoice = { quality, video, sound };
 
     if (req.kind === "master") {
       const audioParam = query.get("audio");
@@ -386,7 +396,10 @@ export class WebShareHls implements WebShareStreaming {
     }
 
     const variant = req.variant;
-    if (variant.mode !== "none") {
+    if (variant.mode === "flac") {
+      const track = plan.audio.find((a) => a.ordinal === variant.audioOrdinal);
+      if (!track || !track.lossless || !(await this.flacSupported())) return null;
+    } else if (variant.mode !== "none") {
       const track = plan.audio.find((a) => a.ordinal === variant.audioOrdinal);
       if (!track || !track.variants.includes(variant.mode)) return null;
     } else if (plan.audio.length) {
@@ -549,6 +562,15 @@ export class WebShareHls implements WebShareStreaming {
     const bin = this.opts.ffmpegPath ?? findFfmpeg();
     if (!bin) throw new Error("FFmpeg is not available");
     return bin;
+  }
+
+  /** Whether lossless tracks can be sent as FLAC (`?sound=flac`): FFmpeg needs the flac encoder. */
+  private async flacSupported(): Promise<boolean> {
+    try {
+      return await (this.opts.detectFlac ?? detectFlacSupport)(this.ffmpeg());
+    } catch {
+      return false;
+    }
   }
 
   private launch(bin: string, args: string[], kind: "probe" | "segment" | "subtitle", nvdec = false): WorkerLaunch {
@@ -720,7 +742,7 @@ export class WebShareHls implements WebShareStreaming {
       bin: this.ffmpeg(),
       video: liveVideoFromPlan(plan.video),
       transcode: { ...transcode, gpu },
-      audio: track && variant.mode !== "none" ? { ordinal: track.ordinal, mode: variant.mode, aacChannels: track.aacChannels } : undefined,
+      audio: track && variant.mode !== "none" ? { ordinal: track.ordinal, mode: variant.mode, aacChannels: track.aacChannels, ...(track.channels ? { channels: track.channels } : {}) } : undefined,
       startSec: startSeg.start,
       durationSec: plan.durationSec,
     }));
@@ -730,7 +752,12 @@ export class WebShareHls implements WebShareStreaming {
     const layout = await this.layout(entry, source, plan, signal, movieId);
     const tc = await this.resolveTranscode(entry, plan, choice);
     const capKey = tc?.capKey ?? "copy";
-    const first: VariantKey = track ? { audioOrdinal: track.ordinal, mode: track.variants[0] } : { audioOrdinal: null, mode: "none" };
+    // `?sound=flac` lists only the FLAC variant: the player asked because it can decode FLAC, and a
+    // single variant keeps hls.js and Safari from picking the AAC one. A decode failure makes the
+    // player ask again without it.
+    const flac = Boolean(track?.lossless) && choice.sound === "flac" && await this.flacSupported();
+    const modes: Array<"copy" | "aac" | "flac" | "none"> = !track ? ["none"] : flac ? ["flac"] : track.variants;
+    const first: VariantKey = track && modes[0] !== "none" ? { audioOrdinal: track.ordinal, mode: modes[0] } : { audioOrdinal: null, mode: "none" };
     let codecJob = entry.videoCodecStrings.get(capKey);
     if (!codecJob) {
       codecJob = this.init(entry, source, plan, layout, first, choice).then(videoCodecString);
@@ -750,7 +777,6 @@ export class WebShareHls implements WebShareStreaming {
       outWidth = Math.max(2, Math.round((outWidth * ratio) / 2) * 2);
     }
     const variants: MasterVariant[] = [];
-    const modes: Array<"copy" | "aac" | "none"> = track ? track.variants : ["none"];
     for (const mode of modes) {
       const key: VariantKey = mode === "none" ? { audioOrdinal: null, mode } : { audioOrdinal: track!.ordinal, mode };
       const codecs = track && mode !== "none"
@@ -885,7 +911,7 @@ export class WebShareHls implements WebShareStreaming {
     const track = variant.mode === "none" ? undefined : plan.audio.find((a) => a.ordinal === variant.audioOrdinal);
     return buildSegmentArgs({
       videoCodec: plan.video?.codec ?? "",
-      ...(track && variant.mode !== "none" ? { audio: { ordinal: track.ordinal, mode: variant.mode, aacChannels: track.aacChannels } } : {}),
+      ...(track && variant.mode !== "none" ? { audio: { ordinal: track.ordinal, mode: variant.mode, aacChannels: track.aacChannels, ...(track.channels ? { channels: track.channels } : {}) } } : {}),
       ...(transcode ? { transcode } : {}),
     });
   }
@@ -1017,12 +1043,11 @@ export function startHlsGpuTranscode(o: {
   bin: string;
   video: LiveVideoSource;
   transcode: SegmentTranscodeOptions & { gpu: LiveGpuVideoPlan };
-  audio?: { ordinal: number; mode: "copy" | "aac"; aacChannels: number };
+  audio?: HlsAudioOutput;
   startSec: number;
   durationSec?: number;
 }): LiveGpuTranscode {
   const { transcode: tc } = o;
-  const channels = o.audio && o.audio.aacChannels >= 6 ? 6 : 2;
   const startSec = Number.isFinite(o.startSec) && o.startSec > 0 ? o.startSec : 0;
   const rate = tc.maxBitrateMbps > 0 ? hlsRateArgs(tc) : ["-cq", "23", "-b:v", "0"];
   return new LiveGpuTranscode({
@@ -1034,7 +1059,7 @@ export function startHlsGpuTranscode(o: {
     startSec,
     audio: o.audio ? {
       ordinal: o.audio.ordinal,
-      codecArgs: o.audio.mode === "copy" ? ["-c:a", "copy"] : ["-c:a", "aac", "-ac", String(channels), "-b:a", channels === 6 ? "384k" : "192k"],
+      codecArgs: hlsAudioCodecArgs(o.audio),
     } : undefined,
     encoderArgs: liveNvencArgs(o.video, tc.gpu.geometry, rate),
     // hvc1 (parameter sets in the sample entry) is what Safari requires for HEVC in MP4.

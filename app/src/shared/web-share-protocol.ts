@@ -53,6 +53,7 @@ export type WebShareRole = "player" | "remote";
 // ---- Pass 2 additions ----
 // GET  /api/movie/:movieId         -> WebShareMovieInfo           (any paired role; may probe on first call)
 // GET  /s/:token/hls/:movieId/master.m3u8?audio=<trackId>   HLS master playlist (player role)
+//        Optional: &quality=<WebShareQuality> &video=h264 &sound=flac (lossless tracks only).
 // GET  /s/:token/hls/:movieId/<anything the playlists reference>  init segment, media playlists, fMP4 segments
 //        Paths after /hls/:movieId/ are host-generated and relative, so they keep the token.
 //        Each request rechecks share + role, like /media.
@@ -165,6 +166,12 @@ export type WebShareQuality = "auto" | "original" | "1080p" | "720p";
  * "h264" when the browser cannot decode the source or cannot show HDR.
  */
 export type WebShareVideoFormat = "auto" | "h264";
+/**
+ * HLS `?sound=`: "auto" is the normal delivery (AAC, AC-3 and E-AC-3 copied, everything else AAC);
+ * "flac" asks for the selected track as lossless FLAC in fMP4 with every channel kept. Only honored
+ * for tracks with `lossless: true`. The player asks for it when the browser can decode FLAC.
+ */
+export type WebShareAudioFormat = "auto" | "flac";
 
 /** Source video facts the browser needs to choose a {@link WebShareVideoFormat} (HLS only). */
 export interface WebShareSourceVideo {
@@ -188,6 +195,8 @@ export interface WebShareAudioTrack extends WebShareTrack {
   channels?: number;
   /** "copy" when passed through, "aac" etc. when converted for the browser. */
   delivered: string;
+  /** The source is lossless (TrueHD, DTS-HD MA, FLAC, ALAC, PCM) and the host can send it as FLAC (`?sound=flac`). */
+  lossless?: boolean;
 }
 
 export interface WebShareSubtitleTrack extends WebShareTrack {

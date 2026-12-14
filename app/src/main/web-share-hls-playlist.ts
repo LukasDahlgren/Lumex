@@ -1,5 +1,5 @@
 // HLS segment plans, playlists and the host-generated paths and query options that address them.
-import type { WebShareQuality, WebShareVideoFormat } from "../shared/web-share-protocol";
+import type { WebShareAudioFormat, WebShareQuality, WebShareVideoFormat } from "../shared/web-share-protocol";
 import { type CuePoint } from "./web-share-hls-matroska";
 
 const MIN_SEGMENT_SEC = 4;
@@ -7,7 +7,7 @@ export const MAX_SEGMENT_SEC_WARN = 20;
 const MERGE_TAIL_SEC = 1;
 
 /** Host-generated HLS paths below /hls/:movieId/. */
-const HLS_PATH_RE = /^(?:master\.m3u8|(a(\d{1,2})-(copy|aac)|noaudio)\/(index\.m3u8|init\.mp4|(\d{1,6})\.m4s))$/;
+const HLS_PATH_RE = /^(?:master\.m3u8|(a(\d{1,2})-(copy|aac|flac)|noaudio)\/(index\.m3u8|init\.mp4|(\d{1,6})\.m4s))$/;
 export const TRACK_ID_RE = /^([as]|sc)(\d{1,2})$/;
 
 export interface HlsSegment {
@@ -132,7 +132,7 @@ export type HlsRequest =
   | { kind: "playlist" | "init"; variant: VariantKey }
   | { kind: "segment"; variant: VariantKey; index: number };
 
-export type VariantKey = { audioOrdinal: number; mode: "copy" | "aac" } | { audioOrdinal: null; mode: "none" };
+export type VariantKey = { audioOrdinal: number; mode: "copy" | "aac" | "flac" } | { audioOrdinal: null; mode: "none" };
 
 export function parseHlsPath(subPath: string): HlsRequest | null {
   const m = HLS_PATH_RE.exec(subPath);
@@ -140,7 +140,7 @@ export function parseHlsPath(subPath: string): HlsRequest | null {
   if (subPath === "master.m3u8") return { kind: "master" };
   const variant: VariantKey = m[1] === "noaudio"
     ? { audioOrdinal: null, mode: "none" }
-    : { audioOrdinal: Number(m[2]), mode: m[3] as "copy" | "aac" };
+    : { audioOrdinal: Number(m[2]), mode: m[3] as "copy" | "aac" | "flac" };
   if (m[4] === "index.m3u8") return { kind: "playlist", variant };
   if (m[4] === "init.mp4") return { kind: "init", variant };
   const index = Number(m[5]);
@@ -158,10 +158,18 @@ export function parseQuality(value: string | null): WebShareQuality | null {
   return value === "original" || value === "1080p" || value === "720p" ? value : null;
 }
 
-/** Quality and video format the browser asked for in the master URL. */
+/** Quality, video and audio format the browser asked for in the master URL. */
 export interface StreamChoice {
   quality: WebShareQuality;
   video: WebShareVideoFormat;
+  /** Only read by the master playlist: the variant path (`aN-flac`) carries it from there on. */
+  sound?: WebShareAudioFormat;
+}
+
+/** `?sound=` value; missing or empty means "auto". Unknown values are rejected (null). */
+export function parseAudioFormat(value: string | null): WebShareAudioFormat | null {
+  if (value === null || value === "" || value === "auto") return "auto";
+  return value === "flac" ? "flac" : null;
 }
 
 /** `?video=` value; missing or empty means "auto" (the source codec). Unknown values are rejected (null). */

@@ -71,6 +71,17 @@ export const WEB_VIDEO_CODECS = new Set(["h264", "hevc", "av1"]);
 export const COPY_AUDIO_CODECS = new Set(["aac", "ac3", "eac3"]);
 /** Audio the browser cannot be expected to decode everywhere; always paired with AAC. */
 export const DOLBY_COPY_CODECS = new Set(["ac3", "eac3"]);
+/** Lossless sources that can be sent as FLAC (`?sound=flac`); DTS counts only with the MA (lossless) extension. */
+const LOSSLESS_AUDIO_CODECS = new Set(["truehd", "mlp", "flac", "alac"]);
+/** FLAC carries at most 8 channels. */
+export const FLAC_MAX_CHANNELS = 8;
+
+export function isLosslessAudio(s: Pick<ProbeStream, "codec_name" | "profile">): boolean {
+  const codec = String(s.codec_name || "").toLowerCase();
+  if (LOSSLESS_AUDIO_CODECS.has(codec) || codec.startsWith("pcm_")) return true;
+  return codec === "dts" && /\bma\b|master audio/i.test(String(s.profile || ""));
+}
+
 /** Text subtitle codecs the bundled FFmpeg can turn into SRT (and we into WebVTT). */
 export const TEXT_SUBTITLE_CODECS = new Set(["subrip", "srt", "webvtt", "mov_text", "text"]);
 const IMAGE_SUBTITLE_CODECS = new Set(["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub", "dvb_teletext"]);
@@ -221,7 +232,12 @@ export interface AudioPlan extends WebShareAudioTrack {
   variants: Array<"copy" | "aac">;
   /** Channels of the AAC variant. */
   aacChannels: number;
+  /** Source is lossless, so `?sound=flac` may send it as FLAC (see WebShareAudioTrack.lossless). */
+  lossless?: boolean;
 }
+
+/** How one audio variant is delivered: copied, converted to AAC, or converted to lossless FLAC. */
+export type AudioMode = "copy" | "aac" | "flac";
 
 export interface SubtitlePlan extends WebShareSubtitleTrack {
   ordinal: number;
@@ -275,6 +291,7 @@ export function buildAudioTracks(streams: ProbeStream[]): AudioPlan[] {
     if (lang && /^[a-z]{2,3}$/.test(lang) && lang !== "und") track.language = lang;
     if (channels) track.channels = channels;
     if (s.disposition?.default === 1) track.default = true;
+    if (isLosslessAudio(s)) track.lossless = true;
     out.push(track);
   }
   if (out.length && !out.some((t) => t.default)) out[0].default = true;
@@ -539,12 +556,15 @@ export function buildMoviePlan(
 }
 
 /** The Playback information block for a plan and the selected audio track. */
-export function playbackInfoFor(plan: MoviePlan, audioTrackId?: string): WebSharePlaybackInfo {
+export function playbackInfoFor(plan: MoviePlan, audioTrackId?: string, opts: { flac?: boolean } = {}): WebSharePlaybackInfo {
   const delivery = plan.classification.delivery;
   const reasons: string[] = [];
   if (delivery === "hls") reasons.push(`${plan.container} repackaged to HLS without re-encoding video`);
   const track = plan.audio.find((a) => a.id === audioTrackId) ?? plan.audio.find((a) => a.default) ?? plan.audio[0];
-  if (track && track.variants[0] === "aac") {
+  if (track && delivery === "hls" && track.lossless && opts.flac) {
+    const ch = track.channels ? ` ${channelLabel(Math.min(track.channels, FLAC_MAX_CHANNELS))}` : "";
+    reasons.push(`${track.codec} sent as lossless FLAC${ch}${/atmos/i.test(track.codec) ? " (Atmos objects not preserved)" : ""} where the browser supports it, otherwise AAC ${track.aacChannels === 6 ? "5.1" : "stereo"}`);
+  } else if (track && track.variants[0] === "aac") {
     const out = track.aacChannels === 6 ? "AAC 5.1" : "AAC stereo";
     const lost = /atmos/i.test(track.codec) ? " (Atmos not preserved)" : "";
     reasons.push(`${track.codec}${track.channels && track.channels > track.aacChannels ? ` ${channelLabel(track.channels)}` : ""} converted to ${out}${lost}`);

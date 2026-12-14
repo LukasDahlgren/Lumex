@@ -5,7 +5,7 @@ import { REMUX_ALLOCATION_ARGS } from "./remux-input";
 import { type LiveGpuVideoPlan } from "./gpu-live";
 import { hdrProbeArgs } from "./hdr10-metadata";
 import { hdrToSdrFilters, SDR_BT709_COLOR_ARGS, type HdrTransfer } from "./hdr-tonemap";
-import { type AudioPlan } from "./web-share-media-info";
+import { type AudioMode, type AudioPlan, FLAC_MAX_CHANNELS } from "./web-share-media-info";
 
 export const PROBE_PREFIX_BYTES = 8 * 1024 * 1024;
 
@@ -71,8 +71,31 @@ export function cappedVideoSize(width: number, height: number, maxResolution: nu
 
 export interface SegmentArgsInput {
   videoCodec: string;
-  audio?: { ordinal: number; mode: "copy" | "aac"; aacChannels: number };
+  audio?: HlsAudioOutput;
   transcode?: SegmentTranscodeOptions;
+}
+
+/** One audio track in an HLS variant. `channels` is the source count (FLAC keeps up to 8). */
+export interface HlsAudioOutput {
+  ordinal: number;
+  mode: AudioMode;
+  aacChannels: number;
+  channels?: number;
+}
+
+/**
+ * Encoder args for an HLS audio variant, shared by the segment worker and the GPU muxer.
+ * FLAC keeps every channel and the source bit depth (24-bit TrueHD/DTS-HD MA stays 24-bit);
+ * compression level 1 keeps the encode cheap, since bandwidth on a LAN matters less than CPU.
+ */
+export function hlsAudioCodecArgs(audio: HlsAudioOutput): string[] {
+  if (audio.mode === "copy") return ["-c:a", "copy"];
+  if (audio.mode === "flac") {
+    const tooMany = typeof audio.channels === "number" && audio.channels > FLAC_MAX_CHANNELS;
+    return ["-c:a", "flac", "-compression_level", "1", ...(tooMany ? ["-ac", String(FLAC_MAX_CHANNELS)] : [])];
+  }
+  const ch = audio.aacChannels >= 6 ? 6 : 2;
+  return ["-c:a", "aac", "-ac", String(ch), "-b:a", ch === 6 ? "384k" : "192k"];
 }
 
 const FMP4_FLAGS = "frag_keyframe+empty_moov+default_base_moof+frag_discont+delay_moov+write_colr+skip_trailer";
@@ -181,13 +204,7 @@ export function buildSegmentArgs(input: SegmentArgsInput): string[] {
     // hvc1 (parameter sets in the sample entry) is what Safari requires for HEVC in MP4.
     if (input.videoCodec === "hevc") args.push("-tag:v", "hvc1");
   }
-  if (input.audio) {
-    if (input.audio.mode === "copy") args.push("-c:a", "copy");
-    else {
-      const ch = input.audio.aacChannels >= 6 ? 6 : 2;
-      args.push("-c:a", "aac", "-ac", String(ch), "-b:a", ch === 6 ? "384k" : "192k");
-    }
-  }
+  if (input.audio) args.push(...hlsAudioCodecArgs(input.audio));
   args.push(
     "-sn", "-dn",
     "-map_metadata", "-1",
@@ -214,8 +231,10 @@ export function buildProbeArgs(): string[] {
   ];
 }
 
-export function audioCodecString(track: AudioPlan, mode: "copy" | "aac", profile?: string): string {
+export function audioCodecString(track: AudioPlan, mode: AudioMode, profile?: string): string {
   if (mode === "aac") return "mp4a.40.2";
+  // The MP4 sample entry name, as Apple's HLS spec and hls.js expect for FLAC.
+  if (mode === "flac") return "fLaC";
   const c = track.codec;
   if (/^E-AC-3/.test(c)) return "ec-3";
   if (/^AC-3/.test(c)) return "ac-3";

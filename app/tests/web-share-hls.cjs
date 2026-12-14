@@ -127,7 +127,8 @@ describe("segment plan and playlists", () => {
     assert.deepEqual(hls.parseHlsPath("a2-aac/index.m3u8"), { kind: "playlist", variant: { audioOrdinal: 2, mode: "aac" } });
     assert.deepEqual(hls.parseHlsPath("noaudio/init.mp4"), { kind: "init", variant: { audioOrdinal: null, mode: "none" } });
     assert.deepEqual(hls.parseHlsPath("a0-copy/17.m4s"), { kind: "segment", variant: { audioOrdinal: 0, mode: "copy" }, index: 17 });
-    for (const bad of ["../master.m3u8", "a0-copy/../init.mp4", "a0-flac/1.m4s", "a0-copy/1.ts", "a0-copy/-1.m4s",
+    assert.deepEqual(hls.parseHlsPath("a1-flac/3.m4s"), { kind: "segment", variant: { audioOrdinal: 1, mode: "flac" }, index: 3 });
+    for (const bad of ["../master.m3u8", "a0-copy/../init.mp4", "a0-opus/1.m4s", "a0-FLAC/1.m4s", "a0-copy/1.ts", "a0-copy/-1.m4s",
       "a999-copy/1.m4s", "a0-copy/1.m4s?x", "a0-copy//1.m4s", "A0-copy/1.m4s", "a0-copy/1234567.m4s", "x/master.m3u8"]) {
       assert.equal(hls.parseHlsPath(bad), null, bad);
     }
@@ -327,6 +328,59 @@ describe("sidecar subtitles and quality query", () => {
 });
 
 // ---------- H.264 fallback and HDR -> SDR tone mapping ----------
+
+describe("lossless audio (?sound=flac)", () => {
+  const valueOf = (args, flag) => args[args.indexOf(flag) + 1];
+  const plan = (streams) => info.buildMoviePlan({ streams: [hdr10Hevc, ...streams], format: { duration: "100" } }, { name: "M.mkv", size: 1, local: true });
+
+  test("lossless sources are marked; lossy ones are not", () => {
+    const dts = (profile) => ({ codec_type: "audio", codec_name: "dts", profile, channels: 6 });
+    const p = plan([truehd, eac3, aac, dts("DTS-HD MA"), dts("DTS-HD MA + DTS:X"), dts("DTS"), dts("DTS-HD HRA"),
+      { codec_type: "audio", codec_name: "flac", channels: 2 }, { codec_type: "audio", codec_name: "pcm_s24le", channels: 6 },
+      { codec_type: "audio", codec_name: "opus", channels: 2 }]);
+    assert.deepEqual(p.audio.map((a) => Boolean(a.lossless)), [true, false, false, true, true, false, false, true, true, false]);
+    // The normal variants are unchanged: FLAC is only ever asked for.
+    assert.deepEqual(p.audio[0].variants, ["aac"]);
+  });
+
+  test("?sound= parsing", () => {
+    assert.equal(hls.parseAudioFormat(null), "auto");
+    assert.equal(hls.parseAudioFormat(""), "auto");
+    assert.equal(hls.parseAudioFormat("auto"), "auto");
+    assert.equal(hls.parseAudioFormat("flac"), "flac");
+    assert.equal(hls.parseAudioFormat("FLAC"), null);
+    assert.equal(hls.parseAudioFormat("alac"), null);
+  });
+
+  test("FLAC keeps every channel (at most 8) and the source bit depth; codec string fLaC", () => {
+    const args = (channels) => hls.buildSegmentArgs({ videoCodec: "hevc", audio: { ordinal: 0, mode: "flac", aacChannels: 6, channels } });
+    const eight = args(8);
+    assert.equal(valueOf(eight, "-c:a"), "flac");
+    assert.ok(!eight.includes("-ac"), "no downmix");
+    assert.ok(!eight.includes("-sample_fmt"), "no bit depth change");
+    assert.equal(valueOf(args(10), "-ac"), "8");
+    assert.equal(valueOf(eight, "-c:v"), "copy");
+    const ffargs = require(path.join(distMain, "web-share-hls-ffmpeg-args.js"));
+    const p = plan([truehd]);
+    assert.equal(ffargs.audioCodecString(p.audio[0], "flac"), "fLaC");
+    assert.deepEqual(ffargs.hlsAudioCodecArgs({ ordinal: 0, mode: "aac", aacChannels: 6 }), ["-c:a", "aac", "-ac", "6", "-b:a", "384k"]);
+    assert.deepEqual(ffargs.hlsAudioCodecArgs({ ordinal: 0, mode: "copy", aacChannels: 2 }), ["-c:a", "copy"]);
+  });
+
+  test("Playback information names FLAC only when the host can send it", () => {
+    const p = plan([truehd]);
+    assert.match(info.playbackInfoFor(p, "a0").reason, /converted to AAC 5\.1/);
+    const reason = info.playbackInfoFor(p, "a0", { flac: true }).reason;
+    assert.match(reason, /TrueHD Atmos sent as lossless FLAC 7\.1 \(Atmos objects not preserved\) where the browser supports it, otherwise AAC 5\.1/);
+  });
+
+  test("FLAC encoder detection reads -encoders output", () => {
+    const flac = require(path.join(distMain, "flac-support.js"));
+    assert.equal(flac.hasFlacEncoder(" A....D flac                 FLAC (Free Lossless Audio Codec)\n"), true);
+    assert.equal(flac.hasFlacEncoder(" A....D aac                  AAC (Advanced Audio Coding)\n V....D flacish   x\n"), false);
+    assert.equal(flac.hasFlacEncoder(""), false);
+  });
+});
 
 describe("H.264 fallback (?video=h264)", () => {
   const tonemap = require(path.join(distMain, "hdr-tonemap.js"));
@@ -861,12 +915,14 @@ async function roundTrip(t, file, opts) {
   const hlsHost = new hls.WebShareHls({
     openSource: async (id) => (id === "fx" ? (opts.source ?? localSource(file)) : null),
     ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(),
+    ...(opts.detectFlac ? { detectFlac: opts.detectFlac } : {}),
   });
   try {
     const movie = await hlsHost.movieInfo("fx");
     assert.equal(movie.delivery, "hls");
-    const master = (await readAll(await hlsHost.hls("fx", "master.m3u8", new URLSearchParams()))).toString();
-    const variants = [...master.matchAll(/^(a\d+-(?:copy|aac)|noaudio)\/index\.m3u8$/gm)].map((m) => m[1]);
+    if (opts.onInfo) opts.onInfo(movie);
+    const master = (await readAll(await hlsHost.hls("fx", "master.m3u8", new URLSearchParams(opts.masterQuery || "")))).toString();
+    const variants = [...master.matchAll(/^(a\d+-(?:copy|aac|flac)|noaudio)\/index\.m3u8$/gm)].map((m) => m[1]);
     assert.deepEqual(variants, opts.variants);
     assert.match(master, opts.codecs);
     const out = {};
@@ -916,6 +972,9 @@ async function roundTrip(t, file, opts) {
     // Out-of-range segment and unknown audio track are rejected.
     assert.equal(await hlsHost.hls("fx", `${variants[0]}/9999.m4s`, new URLSearchParams()), null);
     assert.equal(await hlsHost.hls("fx", "master.m3u8", new URLSearchParams("audio=a9")), null);
+    assert.equal(await hlsHost.hls("fx", "master.m3u8", new URLSearchParams("sound=opus")), null);
+    // FLAC variants exist only for lossless tracks on a host whose FFmpeg can encode FLAC.
+    if (!variants.some((v) => v.endsWith("-flac"))) assert.equal(await hlsHost.hls("fx", "a0-flac/init.mp4", new URLSearchParams()), null);
     assert.equal(await hlsHost.hls("nope", "master.m3u8", new URLSearchParams()), null);
   } finally {
     hlsHost.close();
@@ -973,6 +1032,35 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     if (![ffmpeg, "ffmpeg"].some((bin) => spawnSync(bin, args).status === 0)) return t.skip("no FFmpeg with a TrueHD encoder for the fixture");
     const frames = probePackets(file).filter((p) => p.stream_index === 0).length;
     await roundTrip(t, file, { variants: ["a0-aac"], codecs: /mp4a\.40\.2/, frames, duration: 30, maxAacGap: 0.05 });
+  });
+
+  test("TrueHD 5.1 24-bit sent as lossless FLAC with every channel (?sound=flac)", async (t) => {
+    const file = path.join(tmpRoot, "truehd-51.mkv");
+    const args = ["-v", "error", "-y", "-i", fixture, "-t", "30", "-c:v", "copy", "-af", "pan=5.1(side)|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0,aformat=sample_fmts=s32",
+      "-c:a", "truehd", "-strict", "-2", file];
+    if (![ffmpeg, "ffmpeg"].some((bin) => spawnSync(bin, args).status === 0)) return t.skip("no FFmpeg with a TrueHD encoder for the fixture");
+    const hasFlac = require(path.join(distMain, "flac-support.js")).hasFlacEncoder(spawnSync(ffmpeg, ["-hide_banner", "-encoders"], { encoding: "utf8" }).stdout || "");
+    if (!hasFlac) return t.skip("this FFmpeg has no FLAC encoder (rebuild the bundled FFmpeg)");
+    const frames = probePackets(file).filter((p) => p.stream_index === 0).length;
+    let lossless;
+    await roundTrip(t, file, {
+      variants: ["a0-flac"], codecs: /CODECS="avc1\.[0-9A-F]+,fLaC"/, frames, duration: 30, masterQuery: "sound=flac",
+      onInfo: (movie) => { lossless = movie.audioTracks[0].lossless; },
+    });
+    assert.equal(lossless, true);
+    const joined = path.join(tmpRoot, "truehd-51.mkv-a0-flac.mp4");
+    const pr = spawnSync(ffprobe, ["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name,channels,bits_per_raw_sample", "-of", "json", joined], { encoding: "utf8" });
+    const stream = JSON.parse(pr.stdout).streams[0];
+    assert.deepEqual([stream.codec_name, stream.channels, Number(stream.bits_per_raw_sample)], ["flac", 6, 24]);
+    // Lossless: the decoded PCM is bit-identical to the decoded TrueHD, across every segment boundary.
+    const pcmMd5 = (f) => spawnSync(ffmpeg, ["-v", "error", "-i", f, "-map", "0:a", "-c:a", "pcm_s32le", "-f", "md5", "-"], { encoding: "utf8" }).stdout.trim();
+    assert.equal(pcmMd5(joined), pcmMd5(file));
+    // Without a FLAC encoder the track is not offered as lossless and ?sound=flac keeps the AAC path.
+    await roundTrip(t, file, {
+      variants: ["a0-aac"], codecs: /mp4a\.40\.2/, frames, duration: 30, masterQuery: "sound=flac", detectFlac: async () => false,
+      onInfo: (movie) => { lossless = movie.audioTracks[0].lossless; },
+    });
+    assert.equal(lossless, undefined);
   });
 
   test("text subtitles extract to WebVTT; cancelled segments free their worker slots", async (t) => {

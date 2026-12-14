@@ -30,6 +30,7 @@ import {
   setMediaPosition,
 } from "/assets/keep-awake.js";
 import { chooseVideoFormat, h264DeliveryLabel, h264ReasonText } from "/assets/video-format.js";
+import { chooseAudioFormat } from "/assets/audio-format.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -109,6 +110,8 @@ const state = {
   // WebShareVideoFormat for HLS: "h264" when this browser can't decode the source or show its HDR.
   videoFormat: "auto",
   videoFormatReason: null, // "codec" | "hdr" | "error" while videoFormat is "h264"
+  audioFormat: "auto", // "flac" while the lossless track is sent as FLAC (?sound=flac)
+  flacFailed: false, // the browser could not play FLAC for this movie: stay on AAC
   ignoreErrorsUntil: 0,
   reloading: false, // source swap in flight (audio switch / retry): ignore element errors, keep reported position
   resumePlaying: true,
@@ -580,12 +583,13 @@ function streamUrl(kind, movieId, rest = "") {
   return `/s/${encodeURIComponent(state.streamToken || "")}/${kind}/${encodeURIComponent(movieId)}${rest}`;
 }
 
-function hlsUrl(movieId, audioTrackId, quality, videoFormat) {
+function hlsUrl(movieId, audioTrackId, quality, videoFormat, audioFormat) {
   const base = streamUrl("hls", movieId, "/master.m3u8");
   const params = [];
   if (audioTrackId) params.push(`audio=${encodeURIComponent(audioTrackId)}`);
   if (quality && quality !== "auto") params.push(`quality=${encodeURIComponent(quality)}`);
   if (videoFormat === "h264") params.push("video=h264");
+  if (audioFormat === "flac") params.push("sound=flac");
   return params.length ? `${base}?${params.join("&")}` : base;
 }
 
@@ -611,6 +615,38 @@ async function decideVideoFormat(quality = state.quality) {
   }
   state.videoFormat = choice.format;
   state.videoFormatReason = choice.reason;
+}
+
+function audioTrackById(trackId) {
+  const tracks = (state.info && state.info.audioTracks) || [];
+  return tracks.find((t) => t.id === trackId);
+}
+
+/** Pick ?sound= for a track and quality. A runtime FLAC failure sticks for the movie. */
+async function decideAudioFormat(trackId = state.audioTrackId, quality = state.quality) {
+  let format = "auto";
+  if (!state.flacFailed && state.delivery === "hls" && state.info) {
+    try {
+      const capped = Boolean(state.info.playback && state.info.playback.mode === "transcoded");
+      format = await chooseAudioFormat(audioTrackById(trackId), quality, { capped }, videoFormatEnv());
+    } catch {
+      format = "auto";
+    }
+  }
+  return format;
+}
+
+/**
+ * The browser rejected the lossless stream: go back to AAC for this movie. Tried before the H.264
+ * fallback, because FLAC is the newer and less proven half. Returns true when a reload started.
+ */
+function fallBackFromFlac() {
+  if (!state.movieId || state.delivery !== "hls" || state.audioFormat !== "flac") return false;
+  reloadHls(() => {
+    state.audioFormat = "auto";
+    state.flacFailed = true;
+  });
+  return true;
 }
 
 /**
@@ -693,7 +729,7 @@ async function attachHlsJs(movieId, url, startSec, seq) {
       hls.recoverMediaError();
       return;
     }
-    if ((codecError || data.type === Hls.ErrorTypes.MEDIA_ERROR) && fallBackToH264()) return;
+    if ((codecError || data.type === Hls.ErrorTypes.MEDIA_ERROR) && (fallBackFromFlac() || fallBackToH264())) return;
     failPlayback(describeHlsError(data));
   });
   // Real bytes/second of each segment, so the info panel can show the bitrate at the playhead.
@@ -741,7 +777,7 @@ async function attachSource(startSec, seq) {
     video.load();
     return;
   }
-  const url = hlsUrl(movieId, state.audioTrackId, state.quality, state.videoFormat);
+  const url = hlsUrl(movieId, state.audioTrackId, state.quality, state.videoFormat, state.audioFormat);
   if (isNativeHlsPreferred(video)) {
     video.src = url;
     video.load();
@@ -772,6 +808,8 @@ async function startMovie(movieId, startSec = 0) {
   state.subtitleTrackId = null;
   state.videoFormat = "auto";
   state.videoFormatReason = null;
+  state.audioFormat = "auto";
+  state.flacFailed = false;
   state.lastPositionSec = 0;
   state.pendingStartSec = Number.isFinite(startSec) && startSec > 0 ? startSec : null;
   cancelNudge();
@@ -796,7 +834,9 @@ async function startMovie(movieId, startSec = 0) {
   state.delivery = deliveryFor(movieId, info);
   state.audioTrackId = pickDefaultAudio(info);
   await decideVideoFormat();
+  const audioFormat = await decideAudioFormat();
   if (seq !== state.sessionSeq || state.movieId !== movieId) return;
+  state.audioFormat = audioFormat;
   renderTrackMenus();
   renderInfoPanel();
 
@@ -810,8 +850,12 @@ async function switchAudio(trackId) {
   if (!state.movieId || !state.info || state.delivery !== "hls") return;
   const tracks = state.info.audioTracks || [];
   if (!trackId || trackId === state.audioTrackId || !tracks.some((t) => t.id === trackId)) return;
+  const movieId = state.movieId;
+  const audioFormat = await decideAudioFormat(trackId);
+  if (state.movieId !== movieId) return;
   await reloadHls(() => {
     state.audioTrackId = trackId;
+    state.audioFormat = audioFormat;
   });
 }
 
@@ -831,9 +875,12 @@ async function switchQuality(quality) {
   // "Original" keeps HDR on an SDR display, so the video format can change with the quality.
   const movieId = state.movieId;
   await decideVideoFormat(quality);
+  // "Original" (and uncapped "Auto") send lossless tracks as FLAC; 1080p and 720p keep AAC.
+  const audioFormat = await decideAudioFormat(state.audioTrackId, quality);
   if (state.movieId !== movieId) return;
   await reloadHls(() => {
     state.quality = quality;
+    state.audioFormat = audioFormat;
   });
 }
 
@@ -1229,7 +1276,7 @@ function bindVideoEvents() {
     if (!state.movieId || state.hls || performance.now() < state.ignoreErrorsUntil) return;
     // Native HLS (Safari) reports decode failures here; try the H.264 stream before giving up.
     const code = video.error && video.error.code;
-    if ((code === 3 || code === 4) && fallBackToH264()) return;
+    if ((code === 3 || code === 4) && (fallBackFromFlac() || fallBackToH264())) return;
     state.needsGesture = false;
     setStatus("error", describeMediaError(video.error));
   });
@@ -1760,6 +1807,12 @@ function liveInfoRows() {
   return rows;
 }
 
+/** The selected track as the info panel should describe it: "→ FLAC" while lossless is in use. */
+function deliveredAudioTrack(track) {
+  if (!track || state.delivery !== "hls" || state.audioFormat !== "flac") return track;
+  return { ...track, delivered: "flac" };
+}
+
 function renderInfoPanel() {
   const panel = $("infoPanel");
   if (panel.hidden || !state.movieId) return;
@@ -1777,7 +1830,7 @@ function renderInfoPanel() {
   const rows = buildPlaybackInfoRows({
     playback,
     delivery: state.delivery,
-    audioTrack: info && (info.audioTracks || []).find((t) => t.id === state.audioTrackId),
+    audioTrack: deliveredAudioTrack(info && (info.audioTracks || []).find((t) => t.id === state.audioTrackId)),
     subtitleTrack: subtitleTracks().find((t) => t.id === state.subtitleTrackId),
     movie: state.moviesById.get(state.movieId),
   });

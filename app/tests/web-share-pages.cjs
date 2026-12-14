@@ -276,7 +276,7 @@ describe("Web Sharing browser pages", () => {
   it("chooses H.264 when the browser can't decode the source or show its HDR", () => {
     const player = readText(path.join(assetsDir, "player.js"));
     assert.ok(player.includes('params.push("video=h264")'), "player requests ?video=h264");
-    assert.match(player, /fallBackToH264\(\)\) return;/, "decode errors retry with H.264 before failing");
+    assert.match(player, /fallBackToH264\(\)\)+ return;/, "decode errors retry with H.264 before failing");
 
     const probe = `
       import(${JSON.stringify(require("node:url").pathToFileURL(path.join(assetsDir, "video-format.js")).href)}).then(async (m) => {
@@ -331,6 +331,60 @@ describe("Web Sharing browser pages", () => {
     assert.deepEqual(out.labels.slice(0, 2), ["H.264 (HDR → SDR)", "H.264"]);
     assert.match(out.labels[2], /cannot play HEVC/);
     assert.match(out.labels[3], /does not show HDR/);
+  });
+
+  it("asks for lossless FLAC only for lossless tracks, uncapped quality and browsers that decode it", () => {
+    const player = readText(path.join(assetsDir, "player.js"));
+    assert.ok(player.includes('params.push("sound=flac")'), "player requests ?sound=flac");
+    assert.match(player, /fallBackFromFlac\(\) \|\| fallBackToH264\(\)\)\) return;/, "decode errors drop FLAC before H.264");
+
+    const probe = `
+      import(${JSON.stringify(require("node:url").pathToFileURL(path.join(assetsDir, "audio-format.js")).href)}).then(async (m) => {
+        const truehd = { id: "a0", codec: "TrueHD Atmos", channels: 8, delivered: "aac", lossless: true };
+        const eac3 = { id: "a1", codec: "E-AC-3", channels: 6, delivered: "copy" };
+        const mse = (supported) => ({ isTypeSupported: (t) => supported.some((c) => t.includes(c)) });
+        const mc = (max) => ({ decodingInfo: async (cfg) => ({ supported: Number(cfg.audio.channels) <= max }) });
+        const chrome = { MediaSource: mse(['"flac"', '"fLaC"']), mediaCapabilities: mc(8) };
+        const oldEngine = { MediaSource: mse(['"flac"']) };
+        const stereoOnly = { MediaSource: mse(['"fLaC"']), mediaCapabilities: mc(2) };
+        const noFlac = { MediaSource: mse(["mp4a"]), mediaCapabilities: mc(8) };
+        const throwing = { MediaSource: { isTypeSupported: () => { throw new Error("x"); } } };
+        const safari = { nativeHls: true, canPlayType: (t) => (t.includes("flac") || t.includes("fLaC") ? "maybe" : "") };
+        const oldSafari = { nativeHls: true, canPlayType: () => "" };
+        const uncapped = { capped: false };
+        const out = {
+          chromeAuto: await m.chooseAudioFormat(truehd, "auto", uncapped, chrome),
+          chromeOriginal: await m.chooseAudioFormat(truehd, "original", { capped: true }, chrome),
+          cappedAuto: await m.chooseAudioFormat(truehd, "auto", { capped: true }, chrome),
+          q1080: await m.chooseAudioFormat(truehd, "1080p", uncapped, chrome),
+          q720: await m.chooseAudioFormat(truehd, "720p", uncapped, chrome),
+          lossy: await m.chooseAudioFormat(eac3, "original", uncapped, chrome),
+          noTrack: await m.chooseAudioFormat(undefined, "original", uncapped, chrome),
+          oldEngine: await m.chooseAudioFormat(truehd, "original", uncapped, oldEngine),
+          stereoOnly: await m.chooseAudioFormat(truehd, "original", uncapped, stereoOnly),
+          noFlac: await m.chooseAudioFormat(truehd, "original", uncapped, noFlac),
+          throwing: await m.chooseAudioFormat(truehd, "original", uncapped, throwing),
+          noApis: await m.chooseAudioFormat(truehd, "original", uncapped, {}),
+          safari: await m.chooseAudioFormat(truehd, "original", uncapped, safari),
+          oldSafari: await m.chooseAudioFormat(truehd, "original", uncapped, oldSafari),
+        };
+        console.log(JSON.stringify(out));
+      });`;
+    const out = JSON.parse(execFileSync(process.execPath, ["-e", probe], { encoding: "utf8" }));
+    assert.equal(out.chromeAuto, "flac", "Auto without a host cap gets FLAC");
+    assert.equal(out.chromeOriginal, "flac", "Original gets FLAC even when the host caps Auto");
+    assert.equal(out.cappedAuto, "auto", "a host cap keeps AAC on Auto");
+    assert.equal(out.q1080, "auto");
+    assert.equal(out.q720, "auto");
+    assert.equal(out.lossy, "auto", "lossy tracks are never sent as FLAC");
+    assert.equal(out.noTrack, "auto");
+    assert.equal(out.oldEngine, "flac", "the legacy 'flac' name counts");
+    assert.equal(out.stereoOnly, "auto", "MediaCapabilities can veto 7.1");
+    assert.equal(out.noFlac, "auto");
+    assert.equal(out.throwing, "auto", "unknown answers keep AAC");
+    assert.equal(out.noApis, "auto");
+    assert.equal(out.safari, "flac");
+    assert.equal(out.oldSafari, "auto");
   });
 
   it("copies src/web-share to dist/web-share in scripts/copy-renderer.mjs", () => {
