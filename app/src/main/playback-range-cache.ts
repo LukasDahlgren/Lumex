@@ -69,6 +69,8 @@ interface HeldStream {
   response: Promise<IncomingMessage | null>;
   ready?: boolean;
   timer?: NodeJS.Timeout;
+  /** Re-parks the response for the next reader when the reader that took it closed first. */
+  restore?: (response: IncomingMessage) => void;
 }
 
 interface FillHandle {
@@ -1226,6 +1228,9 @@ export class PlaybackRangeCache {
       }
 
       let sharedHit = false;
+      // A stored window shorter than this one (written by an older build with a smaller window
+      // size) is topped up from Drive once and then re-stored at full size, so later hits are whole.
+      let sharedShort = false;
       if (shared && size === shared.size) {
         const max = Math.min(size - winStart, 80 * 1024 ** 2);
         const abort = new AbortController();
@@ -1251,6 +1256,7 @@ export class PlaybackRangeCache {
           if (usable) return true;
         } else {
           sharedHit = true;
+          sharedShort = opened.length < needed;
           if (await this.fillFromShared(winKind, winStart, needed, opened, abort)) return true;
           if (this.disposed || signal?.aborted) return false;
         }
@@ -1265,8 +1271,9 @@ export class PlaybackRangeCache {
         const ok = await fill.ready;
         if (!ok || this.disposed || signal?.aborted) return false;
         await fill.done;
-        // After a short or interrupted shared hit, Drive only tops the window up; don't re-upload it.
-        if (!sharedHit && !this.disposed && !signal?.aborted && win.complete && win.data && win.length === needed && shared?.size === size) {
+        // After an interrupted shared hit, Drive only tops the window up; don't re-upload it.
+        // A short stored object is replaced once by the full-size window.
+        if ((!sharedHit || sharedShort) && !this.disposed && !signal?.aborted && win.complete && win.data && win.length === needed && shared?.size === size) {
           shared.write(winKind, winStart, win.data);
         }
         return !this.disposed && !signal?.aborted && win.complete;
@@ -1279,12 +1286,26 @@ export class PlaybackRangeCache {
     }
   }
 
-  private takeHeldFrom(position: number, get: () => HeldStream | undefined, clear: () => void): HeldStream | undefined {
+  private takeHeldFrom(position: number, get: () => HeldStream | undefined,
+    set: (held: HeldStream | undefined) => void): HeldStream | undefined {
     const held = get();
     if (!held || position < held.position || position > held.position + MAX_SKIP_BYTES) return undefined;
-    clear();
+    set(undefined);
     clearTimeout(held.timer);
+    // If the reader that took it goes away before using it (a startup seek closes the range
+    // while Drive is still answering), the next reader at this offset gets it back.
+    held.restore = (response) => {
+      if (get() || this.disposed) { response.destroy(); return; }
+      this.parkContinuation(response, held.position, held.leftover, set, (h) => get() === h);
+    };
     return held;
+  }
+
+  /** Puts a taken held stream back for the next reader instead of discarding it. */
+  private returnHeld(held: HeldStream, response: IncomingMessage | null): void {
+    if (!response) return;
+    if (held.restore && !response.destroyed && !response.readableEnded) held.restore(response);
+    else response.destroy();
   }
 
   private writeHeaders(res: ServerResponse, start: number, end: number): void {
@@ -1315,7 +1336,7 @@ export class PlaybackRangeCache {
   private async sendRemainder(res: ServerResponse, start: number, end: number, openEnded: boolean,
     preferredHeld?: HeldStream): Promise<void> {
     const held = openEnded
-      ? preferredHeld ?? this.takeHeldFrom(start, () => this.continuation, () => { this.continuation = undefined; })
+      ? preferredHeld ?? this.takeHeldFrom(start, () => this.continuation, (held) => { this.continuation = held; })
       : undefined;
     if (held) {
       const response = await held.response;
@@ -1325,8 +1346,10 @@ export class PlaybackRangeCache {
         this.pipe(res, response, held.leftover, skip, start, end);
         return;
       }
+      if (res.destroyed) { this.returnHeld(held, response); return; }
       response?.destroy();
     }
+    if (res.destroyed) return;
     const response = await this.open(start, openEnded ? undefined : end).catch(() => null);
     if (!response || res.destroyed || validRange(response, start, this.size) === undefined) {
       response?.destroy();
@@ -1466,7 +1489,7 @@ export class PlaybackRangeCache {
         if (res.destroyed) return true;
         if (position > end) { res.end(); return true; }
         const winHeld = openEnded
-          ? this.takeHeldFrom(position, () => nextWin.continuation, () => { nextWin.continuation = undefined; })
+          ? this.takeHeldFrom(position, () => nextWin.continuation, (held) => { nextWin.continuation = held; })
           : undefined;
         await this.sendRemainder(res, position, end, openEnded, winHeld);
         return true;
@@ -1505,7 +1528,7 @@ export class PlaybackRangeCache {
         if (res.destroyed) return true;
         if (position > end) { res.end(); return true; }
         const cuesHeld = openEnded
-          ? this.takeHeldFrom(position, () => cues.continuation, () => { cues.continuation = undefined; })
+          ? this.takeHeldFrom(position, () => cues.continuation, (held) => { cues.continuation = held; })
           : undefined;
         await this.sendRemainder(res, position, end, openEnded, cuesHeld);
         return true;
@@ -1524,7 +1547,7 @@ export class PlaybackRangeCache {
         if (res.destroyed) return true;
         if (position > end) { res.end(); return true; }
         const winHeld = openEnded
-          ? this.takeHeldFrom(position, () => win.continuation, () => { win.continuation = undefined; })
+          ? this.takeHeldFrom(position, () => win.continuation, (held) => { win.continuation = held; })
           : undefined;
         await this.sendRemainder(res, position, end, openEnded, winHeld);
         return true;
@@ -1533,13 +1556,14 @@ export class PlaybackRangeCache {
 
     // 4. Held continuation stream (past head, cues, or window).
     if (openEnded && this.size !== undefined && start < this.size) {
-      const held = this.takeHeldFrom(start, () => this.continuation, () => { this.continuation = undefined; })
-        ?? (this.cuesCache ? this.takeHeldFrom(start, () => this.cuesCache!.continuation, () => { this.cuesCache!.continuation = undefined; }) : undefined)
-        ?? this.windows.map((win) => this.takeHeldFrom(start, () => win.continuation, () => { win.continuation = undefined; })).find(Boolean);
+      const held = this.takeHeldFrom(start, () => this.continuation, (held) => { this.continuation = held; })
+        ?? (this.cuesCache ? this.takeHeldFrom(start, () => this.cuesCache!.continuation, (held) => { this.cuesCache!.continuation = held; }) : undefined)
+        ?? this.windows.map((win) => this.takeHeldFrom(start, () => win.continuation, (held) => { win.continuation = held; })).find(Boolean);
       if (held) {
         const response = await held.response;
         if (!response || this.disposed || res.destroyed) {
-          response?.destroy();
+          if (!this.disposed) this.returnHeld(held, response);
+          else response?.destroy();
           return false;
         }
         this.writeHeaders(res, start, this.size - 1);
@@ -1576,7 +1600,7 @@ export class PlaybackRangeCache {
         const position = await this.streamFromWindow(res, seekWin, start, end, true);
         if (res.destroyed) return true;
         if (position > end) { res.end(); return true; }
-        const seekHeld = this.takeHeldFrom(position, () => seekWin.continuation, () => { seekWin.continuation = undefined; });
+        const seekHeld = this.takeHeldFrom(position, () => seekWin.continuation, (held) => { seekWin.continuation = held; });
         await this.sendRemainder(res, position, end, true, seekHeld);
         return true;
       }

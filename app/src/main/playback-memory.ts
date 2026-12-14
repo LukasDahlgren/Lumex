@@ -40,13 +40,20 @@ export interface PrefetchMemoryPlan {
   favoriteCount: number;
 }
 
+/**
+ * Start and resume windows are also the objects stored in the shared preload cache, so they are one
+ * fixed size on every OS and RAM tier: a window stored by any device then covers the whole window on
+ * every other device with no Drive top-up. Keep it under the shared cache's per-object limit (80 MiB).
+ */
+export const PREFETCH_WINDOW_MiB = 64;
+
 const PREFETCH_TIERS: Array<{ minBytes: number; plan: PrefetchMemoryPlan }> = [
-  // 32 GB+: 80 MiB windows keep 6+ movies warm under a 512 MiB cap (~1 GiB total steady app RAM).
-  { minBytes: 28 * GiB, plan: { budgetMiB: 512, windowMiB: 80, continueCount: 3, favoriteCount: 6 } },
-  // 16 GB: 64 MiB windows keep 3 Continue Watching + 3 browsed pages warm under a 384 MiB cap.
-  { minBytes: 14 * GiB, plan: { budgetMiB: 384, windowMiB: 64, continueCount: 3, favoriteCount: 4 } },
+  // 32 GB+: keeps 6+ movies warm under a 512 MiB cap (~1 GiB total steady app RAM).
+  { minBytes: 28 * GiB, plan: { budgetMiB: 512, windowMiB: PREFETCH_WINDOW_MiB, continueCount: 3, favoriteCount: 6 } },
+  // 16 GB: keeps 3 Continue Watching + 3 browsed pages warm under a 384 MiB cap.
+  { minBytes: 14 * GiB, plan: { budgetMiB: 384, windowMiB: PREFETCH_WINDOW_MiB, continueCount: 3, favoriteCount: 4 } },
 ];
-const BASE_PREFETCH_PLAN: PrefetchMemoryPlan = { budgetMiB: 128, windowMiB: 48, continueCount: 1, favoriteCount: 2 };
+const BASE_PREFETCH_PLAN: PrefetchMemoryPlan = { budgetMiB: 160, windowMiB: PREFETCH_WINDOW_MiB, continueCount: 1, favoriteCount: 2 };
 
 export function prefetchMemoryPlan(totalBytes = os.totalmem()): PrefetchMemoryPlan {
   const tier = PREFETCH_TIERS.find((entry) => totalBytes >= entry.minBytes);

@@ -597,3 +597,81 @@ test("a tampered shared record keeps the verified prefix and Drive resumes at th
   assert.deepEqual(await readRange(t, cache, 0, cachedLength - 1), data.subarray(0, cachedLength));
   assert.equal(ranges.length, 1);
 });
+
+test("start and resume windows are one fixed size on every RAM tier, so a stored window is a whole hit everywhere", () => {
+  const { prefetchMemoryPlan, PREFETCH_WINDOW_MiB } = require(path.join(dist, "main/playback-memory.js"));
+  const GiB = 1024 ** 3;
+  for (const total of [8 * GiB, 15.8 * GiB, 31.8 * GiB, 64 * GiB]) {
+    assert.equal(prefetchMemoryPlan(total).windowMiB, PREFETCH_WINDOW_MiB);
+  }
+  // Must fit in one shared object (80 MiB less the sync server's margin) so it is never truncated.
+  assert.ok(PREFETCH_WINDOW_MiB * 1024 ** 2 <= 80 * 1024 ** 2 - 64 * 1024);
+});
+
+test("a shorter stored window is topped up from Drive once, re-stored at full size, then hits with no Drive reads", { timeout: 5000 }, async (t) => {
+  const head = 64 * 1024;
+  const { data, cachedLength, open, ranges, objects, writes, shared, target } = await sharedStartFixture(t, head);
+  // An older build stored a smaller window.
+  const short = 3 * head - 16 * 1024;
+  objects.set("start", objects.get("start").subarray(0, short));
+  shared.read = async kind => objects.get(kind);
+  const topped = new PlaybackRangeCache(open, "fixture.mp4", undefined, undefined, head);
+  t.after(() => topped.dispose());
+  assert.ok(await topped.prefetch({ ...target, windowBytes: cachedLength }));
+  assert.deepEqual(ranges, [`bytes=${head + short}-${cachedLength - 1}`], "only the missing bytes come from Drive");
+  assert.deepEqual(writes, ["start"], "the full window replaces the short object once");
+  assert.equal(objects.get("start").length, cachedLength - head);
+  ranges.length = 0;
+  writes.length = 0;
+  const next = new PlaybackRangeCache(open, "fixture.mp4", undefined, undefined, head);
+  t.after(() => next.dispose());
+  assert.ok(await next.prefetch(target));
+  assert.deepEqual(await readRange(t, next, 0, cachedLength - 1), data.subarray(0, cachedLength));
+  assert.deepEqual(ranges, [], "a full stored window needs no Drive top-up");
+  assert.deepEqual(writes, []);
+});
+
+test("a startup seek back to the cached start reuses the continuation the closed range already requested", { timeout: 10_000 }, async (t) => {
+  const head = 64 * 1024;
+  const data = Buffer.from(Array.from({ length: 8 * head }, (_, i) => i % 251));
+  const cachedLength = 4 * head;
+  const { open: rawOpen, ranges } = await backend(t, data);
+  const gate = Promise.withResolvers();
+  const open = async (start, end) => {
+    if (start === cachedLength && end === undefined) await gate.promise; // Drive is slow to answer.
+    return rawOpen(start, end);
+  };
+  const cache = new PlaybackRangeCache(open, "fixture.mp4", undefined, undefined, head);
+  t.after(() => cache.dispose());
+  assert.ok(await cache.prefetch({ startSec: 0, windowBytes: cachedLength }));
+  ranges.length = 0;
+
+  // Range #1 reads the whole cached start, takes the continuation, then mpv seeks and closes it.
+  let closed;
+  const closedOnce = new Promise(resolve => { closed = resolve; });
+  const first = http.createServer((_req, res) => {
+    res.once("close", closed);
+    void cache.serve(res, 0);
+  });
+  await new Promise(resolve => first.listen(0, "127.0.0.1", resolve));
+  t.after(() => first.close());
+  const abort = new AbortController();
+  const response = await fetch(`http://127.0.0.1:${first.address().port}/`, { signal: abort.signal });
+  const reader = response.body.getReader();
+  for (let total = 0; total < cachedLength;) total += (await reader.read()).value.length;
+  abort.abort();
+  await closedOnce;
+  gate.resolve();
+  await new Promise(resolve => setTimeout(resolve, 100));
+
+  // Range #2 from the start window's first byte reads past the window into the same continuation.
+  const all = await (async () => {
+    const server = http.createServer((_req, res) => { void cache.serve(res, head); });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    return Buffer.from(await (await fetch(`http://127.0.0.1:${server.address().port}/`)).arrayBuffer());
+  })();
+  assert.deepEqual(all, data.subarray(head));
+  assert.deepEqual(ranges.filter(range => range === `bytes=${cachedLength}-`), [`bytes=${cachedLength}-`],
+    "one Drive GET for the continuation after the cached start");
+});
