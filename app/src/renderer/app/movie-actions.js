@@ -1,0 +1,494 @@
+/**
+ * Movie actions: the movie page's click handling and options menu, the right-click card menu, and
+ * the watched, favorite, reprobe and timestamp actions they run. Extracted from app.js; app.js
+ * calls `window.LumexMovieActions.init(host)` where this code used to run, so its listeners keep
+ * their order. Library state, and helpers from modules that initialize later, are reached through
+ * `host` getters and setters.
+ */
+(() => {
+"use strict";
+
+function initMovieActions(host) {
+const {
+  $, lumex, ICONS, LumexShows, mainPane, lastOpeningBackdropByPath,
+  escapeHtml, formatResumeClock, resumePosition,
+  currentMovie, isContinueWatchingItem, markImageLoaded, navigateBack, openCleanConfirmModal, openFolderPicker,
+  playEnter, pollMeta, removeFromCache, renderBadges, renderMovies, scrollRowStrip, searchLibraryFor,
+  showToast, showUndoToast, toggleArchiveMovie, validateLibrarySelection,
+} = host;
+
+let movieContextMenu = null;
+let movieContextTarget = null;
+
+function closeMovieContextMenu(restoreFocus = false) {
+  if (!movieContextMenu) return;
+  movieContextMenu.remove();
+  movieContextMenu = null;
+  if (restoreFocus && movieContextTarget?.isConnected) movieContextTarget.focus({ preventScroll: true });
+  if (!restoreFocus) {
+    host.selectedIdx = -1;
+    movieContextTarget?.classList.remove("selected");
+  }
+  movieContextTarget = null;
+}
+
+function closeMoviePageOptions() {
+  const options = $("moviePageOptions");
+  if (!options?.matches(":popover-open")) return false;
+  options.hidePopover();
+  $("moviePageOptionsButton").focus({ preventScroll: true });
+  return true;
+}
+
+$("moviePageContent").addEventListener("click", (event) => {
+  const jobButton = event.target.closest("button[data-sj-action]");
+  if (jobButton) {
+    const entry = host.transfers.sidebarJobs.find((job) => job.key === jobButton.dataset.sjKey);
+    if (entry && !jobButton.disabled) void host.runSidebarJobAction(jobButton.dataset.sjAction, entry, jobButton);
+    return;
+  }
+  const scrollBtn = event.target.closest("button[data-row-scroll]");
+  if (scrollBtn) {
+    scrollRowStrip(scrollBtn);
+    return;
+  }
+  const button = event.target.closest("[data-page-action]");
+  const movie = host.moviePageMovie();
+  if (button && host.moviePage && button.dataset.pageAction === "back") {
+    navigateBack();
+    return;
+  }
+  if (button && host.moviePage && button.dataset.pageAction.startsWith("backdrop-")) {
+    const { pageAction, index } = button.dataset;
+    if (pageAction === "backdrop-go") host.showBackdrop(host.moviePage, Number(index));
+    return;
+  }
+  if (button && movie) {
+    const action = button.dataset.pageAction;
+    if (button.closest("#moviePageOptions")) closeMoviePageOptions();
+    if (action === "toggle-synopsis") {
+      host.moviePage.synopsisExpanded = !host.moviePage.synopsisExpanded;
+      host.renderMoviePage();
+      return;
+    }
+    if (action === "toggle-cast" || action === "toggle-studios") {
+      const key = action === "toggle-cast" ? "castExpanded" : "studiosExpanded";
+      host.moviePage[key] = !host.moviePage[key];
+      host.renderMoviePage();
+      return;
+    }
+    if (action === "open-similar") {
+      const item = host.moviePage.similar?.find((entry) => entry.tmdbId === Number(button.dataset.tmdbId));
+      const ownedMovie = item?.inLibrary && item.libraryPath ? host.allMovies.find((m) => m.path === item.libraryPath) : null;
+      if (ownedMovie) host.openMoviePage(ownedMovie);
+      else if (item) host.openDiscoverMoviePage({
+        id: item.tmdbId,
+        title: item.title,
+        originalTitle: item.originalTitle,
+        year: item.year,
+        posterUrl: item.posterUrl,
+        voteAverage: item.voteAverage,
+        wellKnown: true,
+      });
+      return;
+    }
+    if (action === "search-person") {
+      searchLibraryFor(button.dataset.person || "");
+      return;
+    }
+    if (action === "toggle-details") {
+      host.moviePage.fileDetailsExpanded = !host.moviePage.fileDetailsExpanded;
+      host.renderMoviePage();
+      return;
+    }
+    if (movie.discover) {
+      if (action === "discover-watchlist") void window.LumexDiscoverWatchlist?.toggleWatchlistForDiscoverItem(movie.discover);
+      else if (action === "find-index") void host.openMovieOnIndex(movie.discover);
+      else if (action === "add-link") {
+        host.setAddMode("url");
+        host.setAddMovieDialog(true);
+      }
+      return;
+    }
+    // A transfer page only shows the synopsis and file details toggles; its path is not a library path.
+    if (movie.transfer) return;
+    runMovieAction(action, movie, action === "copy" ? null : button);
+  }
+});
+$("moviePageContent").addEventListener("load", (event) => {
+  if (event.target.matches?.("img")) markImageLoaded(event.target);
+}, true);
+$("moviePageContent").addEventListener("error", (event) => {
+  if (event.target.matches(".movie-page-backdrop")) {
+    // Drop only the broken image; the hero keeps rotating through the rest.
+    const page = host.moviePage;
+    if (!page) return;
+    const index = page.backdrops.indexOf(event.target.getAttribute("src"));
+    if (index < 0) return;
+    page.backdrops.splice(index, 1);
+    if (index < page.backdropIndex) page.backdropIndex--;
+    page.backdropIndex = Math.min(page.backdropIndex, Math.max(0, page.backdrops.length - 1));
+    if (index === 0 && page.backdrops.length) lastOpeningBackdropByPath.set(page.path, page.backdrops[0]);
+    host.renderMoviePage();
+    return;
+  }
+  if (event.target.matches("img")) event.target.hidden = true;
+}, true);
+
+async function toggleMovieWatched(movie, btn) {
+  if (btn) btn.disabled = true;
+  const watched = !movie.progress?.watched;
+  try {
+    const result = await lumex.setMovieWatched(movie.path, watched);
+    if (!result.ok) throw new Error(result.error || "Could not save watched status");
+    movie.progress = result.progress;
+    const inContextMenu = Boolean(btn && movieContextMenu?.contains(btn));
+    if (inContextMenu) {
+      const label = watched ? "Mark as not watched" : "Mark as watched";
+      btn.classList.toggle("is-watched", watched);
+      btn.setAttribute("aria-pressed", watched ? "true" : "false");
+      btn.title = label;
+      btn.setAttribute("aria-label", label);
+    }
+    validateLibrarySelection();
+    renderMovies({ keepContextMenu: inContextMenu });
+    const path = movie.path;
+    showUndoToast(watched ? "Marked as watched" : "Marked as not watched", () => undoMovieWatched(path, watched));
+  } catch (err) { showToast(err.message || "Could not save watched status", "err"); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+/** Restore the watched flag; resume position and play count were never touched. */
+async function undoMovieWatched(path, watched) {
+  const movie = currentMovie(path);
+  if (!movie || Boolean(movie.progress?.watched) !== watched) return;
+  const result = await lumex.setMovieWatched(path, !watched);
+  if (!result?.ok) throw new Error(result?.error || "Could not save watched status");
+  (currentMovie(path) || movie).progress = result.progress;
+  validateLibrarySelection();
+  renderMovies();
+  showToast(watched ? "Marked as not watched" : "Marked as watched", "ok");
+}
+
+async function resetMovieTimestamp(movie, btn, message = "Timestamp reset") {
+  if (btn) btn.disabled = true;
+  try {
+    const result = await lumex.resetMovieProgress(movie.path);
+    if (!result.ok) throw new Error(result.error || "Could not reset timestamp");
+    movie.progress = result.progress;
+    validateLibrarySelection();
+    renderMovies();
+    showToast(message, "ok");
+  } catch (err) { showToast(err.message || "Could not reset timestamp", "err"); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+async function reprobeMovie(movie, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const result = await lumex.reprobeMovie(movie.path);
+    if (!result || !result.ok) throw new Error((result && result.error) || "Could not probe movie");
+    const current = host.allMovies.find((entry) => entry.path === movie.path);
+    for (const entry of new Set([movie, current, host.editModal.editingMovie])) {
+      if (entry?.path !== movie.path) continue;
+      entry.cacheKey = result.cacheKey;
+      entry.meta = null;
+      entry.probing = true;
+    }
+    if (host.editModal.editingMovie?.path === movie.path) $("editMovieBadges").innerHTML = renderBadges(host.editModal.editingMovie);
+    validateLibrarySelection();
+    renderMovies();
+    clearTimeout(window._metaPollTimer);
+    window._metaPollTimer = setTimeout(pollMeta, 800);
+    showToast("Probing media labels…", "ok");
+  } catch (err) { showToast(err.message || "Could not probe movie", "err"); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+async function toggleMovieFavorite(movie) {
+  if (!movie) return;
+  const nextFavorite = !movie.favorite;
+  const path = movie.path;
+  const label = movie._parsed ? movie._parsed.title : movie.name;
+  if (!await setMovieFavoriteState(movie, nextFavorite)) return;
+  showUndoToast(nextFavorite ? `Added "${label}" to Favorites` : `Removed "${label}" from Favorites`, async () => {
+    const current = currentMovie(path);
+    if (!current || Boolean(current.favorite) !== nextFavorite) return;
+    if (await setMovieFavoriteState(current, !nextFavorite)) {
+      showToast(nextFavorite ? `Removed "${label}" from Favorites` : `Added "${label}" to Favorites`, "ok");
+    }
+  });
+}
+
+/** Optimistically set the favorite flag, then save it. Resolves false (and reverts) on failure. */
+async function setMovieFavoriteState(movie, nextFavorite) {
+  const prevFavorite = Boolean(movie.favorite);
+  const keyboardFocus = document.activeElement?.matches(".movie-card, .movie-row");
+  movie.favorite = nextFavorite;
+  renderMovies();
+  if (nextFavorite && host.moviePage?.path === movie.path) {
+    playEnter($("moviePageContent").querySelector('[data-page-action="favorite"]'), "pop");
+  }
+  if (keyboardFocus) {
+    const index = window._renderedMovies.findIndex((entry) => entry.path === movie.path);
+    const focusTarget = index >= 0
+      ? $("movieList").querySelector(`:is(.movie-card, .movie-row)[data-idx="${index}"]`)
+      : $("folderNav").querySelector('[data-sidebar-filter="favorites"]');
+    focusTarget?.focus({ preventScroll: true });
+  }
+  try {
+    const data = await lumex.setMovieFavorite(movie.path, nextFavorite);
+    if (!data || !data.ok) throw new Error((data && data.error) || "Could not save favorites");
+    movie.favorite = Boolean(data.favorite);
+    movie.override = data.override || null;
+    return true;
+  } catch (err) {
+    movie.favorite = prevFavorite;
+    renderMovies();
+    showToast(err.message || "Could not save favorites", "err");
+    return false;
+  }
+}
+
+function runMovieAction(action, movie, btn = null) {
+  // Play on a movie that is already open raises its player instead of restarting it.
+  if (action === "play") { if (!host.focusLivePlayback(movie)) host.playMovie(movie, btn); }
+  else if (action === "share-tv") host.shareMovieToTv(movie, btn);
+  else if (action === "toggle-tv-pick") host.toggleTvPickMovie(movie);
+  else if (action === "clean") openCleanConfirmModal(movie);
+  else if (action === "copy") host.copyUrl(movie, btn);
+  else if (action === "download") host.downloadMovie(movie);
+  else if (action === "edit") host.openEditModal(movie, Boolean(btn?.closest(".movie-page-file-details")));
+  else if (action === "classify") LumexShows.openClassifyDialog([movie]);
+  else if (action === "skip-markers") void host.skipMarkersEditor()?.open(movie);
+  else if (action === "watched") toggleMovieWatched(movie, btn);
+  else if (action === "favorite") toggleMovieFavorite(movie);
+  else if (action === "watchlist") void window.LumexDiscoverWatchlist?.toggleWatchlistForLibraryMovie(movie);
+  else if (action === "reset-progress") resetMovieTimestamp(movie, btn);
+  else if (action === "reprobe") reprobeMovie(movie, btn);
+  else if (action === "folders") openFolderPicker({ movie });
+  else if (action === "archive") toggleArchiveMovie(movie, btn);
+  else if (action === "delete") host.openDeleteModal(movie);
+  else if (action === "remove-cache") removeFromCache(movie, btn);
+  else if (action === "details") {
+    if (host.moviePage?.path !== movie.path) host.openMoviePage(movie);
+    if (host.moviePage?.path !== movie.path) return;
+    if (!host.moviePage.fileDetailsExpanded) {
+      host.moviePage.fileDetailsExpanded = true;
+      host.renderMoviePage();
+    }
+    // Scroll to the heading after removing the entrance transform.
+    $("moviePage").classList.remove("slide-in");
+    requestAnimationFrame(() => {
+      if (host.moviePage?.path !== movie.path) return;
+      const heading = $("moviePageDetailsTitle");
+      if (!heading) return;
+      heading.focus({ preventScroll: true });
+      // Scroll only the pane: scrollIntoView would also scroll the clipped
+      // document and shift the page under the native window controls.
+      const target = heading.closest(".movie-page-detail-section") || heading;
+      const top = target.getBoundingClientRect().top - mainPane.getBoundingClientRect().top
+        - mainPane.clientTop + mainPane.scrollTop;
+      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      mainPane.scrollTo({ top: Math.max(0, top), behavior: reduceMotion ? "auto" : "smooth" });
+    });
+  }
+}
+
+function openMovieContextMenu(item, x, y) {
+  closeMovieContextMenu();
+  const idx = Number(item.dataset.idx);
+  const movie = (window._renderedMovies || [])[idx];
+  // Not-owned Watchlist cards have no file to play, mark, or move.
+  if (!movie || movie.discover) return;
+  host.selectedIdx = idx;
+  $("movieList").querySelectorAll(".movie-card, .movie-row").forEach((el) => {
+    el.classList.toggle("selected", el === item);
+  });
+  movieContextTarget = item;
+  const moviePath = movie.path;
+  const isWatched = Boolean(movie.progress?.watched);
+  const isFavorite = Boolean(movie.favorite);
+  const resume = resumePosition(movie.progress);
+  // A movie that is already open in a player can only be stopped, not started again.
+  const liveSession = host.playback.activePlayback.slice().reverse().find((entry) => entry.path === moviePath);
+  // Each inner array is one group; groups are split by a divider.
+  const groups = [
+    liveSession
+      ? [{ action: "stop-playback", icon: ICONS.stop, label: "Stop playing" }]
+      : resume
+      ? [
+        { action: "play", icon: ICONS.play, label: "Resume", hint: formatResumeClock(resume), cls: "primary", aria: `Resume from ${formatResumeClock(resume)}` },
+        { action: "play-start", icon: ICONS.reset, label: "Play from start" },
+      ]
+      : [{ action: "play", icon: ICONS.play, label: "Play", cls: "primary" }],
+    [
+      { action: "watched", icon: ICONS.eye, label: isWatched ? "Mark as not watched" : "Mark as watched", cls: isWatched ? "is-watched" : "" },
+      { action: "favorite", icon: ICONS.star, label: isFavorite ? "Remove from Favorites" : "Add to Favorites", cls: isFavorite ? "is-on" : "" },
+      ...(window.LumexDiscoverWatchlist?.SVG ? [{
+        action: "watchlist",
+        icon: window.LumexDiscoverWatchlist.isMovieInWatchlist(movie)
+          ? window.LumexDiscoverWatchlist.SVG.bookmarkFill
+          : window.LumexDiscoverWatchlist.SVG.bookmark,
+        label: window.LumexDiscoverWatchlist.isMovieInWatchlist(movie) ? "Remove from Watchlist" : "Add to Watchlist",
+        cls: window.LumexDiscoverWatchlist.isMovieInWatchlist(movie) ? "is-on" : "",
+      }] : []),
+    ],
+  ];
+  if (movie.isVideo !== false) {
+    groups.push([{ action: "classify", icon: LumexShows.TV_ICON, label: LumexShows.isEpisode(movie) ? "Edit episode info…" : "Movie or TV episode…" }]);
+  }
+  if (resume && !liveSession && isContinueWatchingItem(item)) {
+    groups.push([{ action: "remove-continue", icon: ICONS.closeSm, label: "Remove from Continue Watching", cls: "subtle" }]);
+  }
+  const menu = document.createElement("div");
+  menu.className = "movie-context-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", `Actions for ${movie._parsed.title}`);
+  menu.innerHTML = groups.map((group) => group.map(({ action, icon, label, hint, cls, aria }) => `
+      <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-item${cls ? ` ${cls}` : ""}"${aria ? ` aria-label="${escapeHtml(aria)}"` : ""}>${icon}<span>${escapeHtml(label)}</span>${hint ? `<span class="movie-menu-hint">${escapeHtml(hint)}</span>` : ""}</button>
+    `).join("")).join(`<div class="movie-menu-sep" role="separator"></div>`);
+  menu.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-context-action]");
+    if (!btn) return;
+    const action = btn.dataset.contextAction;
+    const currentMovie = host.allMovies.find((m) => m.path === moviePath) || movie;
+    closeMovieContextMenu(true);
+    if (action === "stop-playback") {
+      try {
+        const result = await lumex.controlPlayback(liveSession.id, "stop");
+        if (!result?.ok) throw new Error(result?.error || "Could not stop the player");
+      } catch (err) {
+        showToast(err.message || "Could not stop the player", "err");
+      }
+      host.refreshPlayback();
+      return;
+    }
+    if (action === "remove-continue") {
+      resetMovieTimestamp(currentMovie, null, "Removed from Continue Watching");
+      return;
+    }
+    if (action === "play-start") {
+      try {
+        const result = await lumex.resetMovieProgress(currentMovie.path);
+        if (!result?.ok) throw new Error(result?.error || "Could not reset timestamp");
+        currentMovie.progress = result.progress;
+      } catch (err) {
+        showToast(err.message || "Could not reset timestamp", "err");
+        return;
+      }
+      runMovieAction("play", currentMovie);
+      return;
+    }
+    runMovieAction(action, currentMovie);
+  });
+  menu.addEventListener("contextmenu", (e) => e.preventDefault());
+  document.body.appendChild(menu);
+  movieContextMenu = menu;
+  const margin = 8;
+  menu.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - menu.offsetWidth - margin))}px`;
+  menu.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - menu.offsetHeight - margin))}px`;
+  menu.querySelector("button").focus({ preventScroll: true });
+}
+
+for (const type of ["pointerover", "focusin"]) {
+  $("movieList").addEventListener(type, (e) => {
+    const btn = e.target.closest?.('button[data-action="play"][data-idx]');
+    if (btn) {
+      const movie = window._renderedMovies?.[Number(btn.dataset.idx)];
+      host.prewarmStreamFor(movie);
+      host.scheduleHoverPrefetch(movie);
+      return;
+    }
+    const item = e.target.closest?.(".movie-card[data-idx], .movie-row[data-idx]");
+    if (item && isContinueWatchingItem(item)) {
+      const movie = window._renderedMovies?.[Number(item.dataset.idx)];
+      host.prewarmStreamFor(movie);
+      host.scheduleHoverPrefetch(movie);
+    }
+  });
+}
+for (const type of ["pointerout", "focusout"]) {
+  $("movieList").addEventListener(type, (e) => {
+    const target = e.target.closest?.('button[data-action="play"][data-idx], .movie-card[data-idx], .movie-row[data-idx]');
+    if (!target) return;
+    if (e.relatedTarget && target.contains(e.relatedTarget)) return;
+    host.cancelHoverPrefetch();
+  });
+}
+
+$("movieList").addEventListener("contextmenu", (e) => {
+  const item = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
+  if (!item) return;
+  e.preventDefault();
+  const rect = item.getBoundingClientRect();
+  openMovieContextMenu(item, e.clientX || rect.left + 16, e.clientY || rect.top + 16);
+});
+document.addEventListener("pointerdown", (e) => {
+  if (!movieContextMenu || movieContextMenu.contains(e.target)) return;
+  // Keep focus in the menu until the outside click can be consumed.
+  if (e.button === 0) e.preventDefault();
+  else closeMovieContextMenu();
+}, true);
+document.addEventListener("click", (e) => {
+  if (!movieContextMenu || movieContextMenu.contains(e.target)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  closeMovieContextMenu();
+}, true);
+document.addEventListener("focusin", (e) => {
+  if (movieContextMenu && !movieContextMenu.contains(e.target)) closeMovieContextMenu();
+});
+window.addEventListener("blur", () => closeMovieContextMenu());
+window.addEventListener("resize", () => closeMovieContextMenu());
+document.addEventListener("scroll", (e) => {
+  if (movieContextMenu && !movieContextMenu.contains(e.target)) closeMovieContextMenu();
+}, true);
+document.addEventListener("keydown", (e) => {
+  if (!movieContextMenu) {
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+      const item = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
+      if (item) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const rect = item.getBoundingClientRect();
+        openMovieContextMenu(item, rect.left + 16, rect.top + 16);
+      }
+    }
+    return;
+  }
+  e.stopImmediatePropagation();
+  if (e.key === "Escape" || e.key === "Tab") {
+    if (e.key === "Escape") e.preventDefault();
+    closeMovieContextMenu(true);
+  } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+    e.preventDefault();
+    const items = [...movieContextMenu.querySelectorAll("button")];
+    const current = items.indexOf(document.activeElement);
+    const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+      : (current + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next].focus();
+  } else if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    document.activeElement.click();
+  } else {
+    e.preventDefault();
+  }
+}, true);
+
+
+return {
+  /** The open right-click menu element, or null. */
+  get movieContextMenu() { return movieContextMenu; },
+  /** The card the menu was opened on; renderMovies re-points it at the re-rendered card. */
+  get movieContextTarget() { return movieContextTarget; },
+  set movieContextTarget(value) { movieContextTarget = value; },
+  closeMovieContextMenu,
+  closeMoviePageOptions,
+  reprobeMovie,
+  runMovieAction,
+};
+}
+
+window.LumexMovieActions = { init: initMovieActions };
+})();
