@@ -50,12 +50,6 @@ let sharingCtl = null;
 const lastOpeningBackdropByPath = new Map();
 let selectedIdx = -1;
 let expandedPath = null;
-let pendingUrl = "";
-let addMode = "url";
-let queuedUploadPaths = [];
-let editingMovie = null;
-let editDisplayTouched = false;
-let editPosterTouched = false;
 let isQuitting = false;
 let preferencesReady = false;
 let cloudRefreshTimer = null;
@@ -64,11 +58,6 @@ let activeFolder = null;
 let sidebarMoreExpanded = false;
 let libraryExpanded = true;
 let foldersExpanded = true;
-let folderEditorMode = "create";
-let folderEditorId = null;
-let folderPickerTarget = null;
-let folderDialogBusy = false;
-let folderReturnFocus = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -669,100 +658,18 @@ function renderFolders(now) {
   $("activeFolderName").textContent = activeFolder ? movieFolders[activeFolder].name : "";
 }
 
-function acceptFolderResult(result) {
-  if (!result || !result.ok) throw new Error(result?.error || "Could not save folder changes");
-  movieFolders = result.folders || movieFolders;
-  return result;
-}
-
-function refreshFolderLibrary() {
-  selectedIdx = -1;
-  validateLibrarySelection();
-  renderMovies();
-}
-
-function openFolderEditor(mode = "create") {
-  if (mode !== "create" && !movieFolders[activeFolder]) return;
-  folderReturnFocus = document.activeElement;
-  folderEditorMode = mode;
-  folderEditorId = mode === "create" ? null : activeFolder;
-  const deleting = mode === "delete";
-  $("folderEditorHeading").textContent = deleting ? "Delete folder?" : mode === "rename" ? "Rename folder" : "New folder";
-  $("folderNameInput").value = folderEditorId ? movieFolders[folderEditorId].name : "";
-  $("folderNameInput").required = !deleting;
-  $("folderNameField").hidden = deleting;
-  $("folderEditorHint").textContent = deleting
-    ? `Delete “${movieFolders[folderEditorId].name}”? Your movies will stay in your library and any other folders.`
-    : "Organize your movies without moving any files.";
-  $("folderEditorSaveBtn").textContent = deleting ? "Delete folder" : mode === "rename" ? "Save name" : "Create folder";
-  $("folderEditorError").textContent = "";
-  $("folderEditor").showModal();
-  (deleting ? $("folderEditorSaveBtn") : $("folderNameInput")).focus();
-}
-
-/*
- * Deleting a folder never touches movies. It still asks for confirmation (the folder editor
- * in "delete" mode) because Undo is not a perfect restore: the cloud tombstones deleted
- * folder IDs, so the restored folder gets a new ID, and any movie deleted in the meantime
- * is left out. Undo is offered afterwards as a safety net.
- */
-let folderDeleteBusy = false;
-async function deleteActiveFolder() {
-  const id = activeFolder;
-  const folder = movieFolders[id];
-  if (!folder || folderDeleteBusy) return;
-  const snapshot = { name: folder.name, paths: [...folder.paths] };
-  folderDeleteBusy = true;
-  try {
-    acceptFolderResult(await lumex.deleteFolder(id));
-  } catch (err) {
-    showToast(err.message || "Could not delete folder", "err");
-    return;
-  } finally { folderDeleteBusy = false; }
-  // Leave the deleted folder for the library, unless the user already moved on.
-  if (activeFolder === id) navigateHome();
-  else refreshFolderLibrary();
-  showUndoToast(`Deleted folder “${snapshot.name}”. Movies kept in your library.`, async () => {
-    const result = acceptFolderResult(await lumex.restoreFolder(snapshot.name, snapshot.paths));
-    if (!movieFolders[result.id]) return;
-    navigateToView(result.id, "all");
-    showToast(`Restored folder “${snapshot.name}”`, "ok");
-  });
-}
-
-function pickerChoice(key, name, included, detail = "") {
-  return `<label class="folder-choice" data-choice-name="${escapeHtml(`${name} ${detail}`.toLowerCase())}"><input type="checkbox" data-key="${escapeHtml(key)}" data-original="${included}" ${included ? "checked" : ""} /><span><strong>${escapeHtml(name)}</strong>${detail ? `<small>${escapeHtml(detail)}</small>` : ""}</span></label>`;
-}
-
-function openFolderPicker(target) {
-  if (target.id && !movieFolders[target.id]) return;
-  folderReturnFocus = document.activeElement;
-  folderPickerTarget = target;
-  const movieMode = Boolean(target.movie);
-  $("folderPickerHeading").textContent = movieMode ? "Movie folders" : movieFolders[target.id].name;
-  $("folderPickerHint").textContent = movieMode
-    ? `Choose folders for “${target.movie._parsed.title}”.${isLocalMovie(target.movie) ? " Local movie membership stays on this computer." : " A movie can be in several folders."}`
-    : "Choose movies from your library. Unchecking a movie only removes it from this folder.";
-  $("folderChoices").innerHTML = movieMode
-    ? sortedFolders().map(([id, folder]) => pickerChoice(id, folder.name, folder.paths.includes(target.movie.path))).join("")
-    : [...allMovies].filter((movie) => movie.isVideo).sort((a, b) => a._parsed.title.localeCompare(b._parsed.title)).map((movie) =>
-      pickerChoice(movie.path, movie._parsed.title, movieFolders[target.id].paths.includes(movie.path),
-        [movie._parsed.year, movie.archived ? "Archived" : "", isLocalMovie(movie) ? "This computer" : "", movie.name].filter(Boolean).join(" · "))).join("");
-  if (!$("folderChoices").children.length) $("folderChoices").innerHTML = `<p class="folder-hint">${movieMode ? "Create your first folder below." : "Add some movies to your library first."}</p>`;
-  $("folderPickerCreateRow").hidden = !movieMode;
-  $("folderPickerSearch").value = "";
-  $("folderPickerNewName").value = "";
-  $("folderPickerError").textContent = "";
-  $("folderPickerSaveBtn").textContent = movieMode ? "Save folders" : "Save movies";
-  $("folderPicker").showModal();
-  $("folderPickerSearch").focus();
-}
-
-function setFolderBusy(dialog, busy) {
-  folderDialogBusy = busy;
-  dialog.querySelectorAll("button, input").forEach((el) => { el.disabled = busy; });
-}
-
+/* Library folder dialogs (app/folder-dialogs.js) */
+const { acceptFolderResult, refreshFolderLibrary, openFolderEditor, openFolderPicker } = window.LumexFolderDialogs.init({
+  $, lumex, escapeHtml, isLocalMovie, showToast, showUndoToast,
+  navigateHome, navigateToView, renderMovies, sortedFolders, validateLibrarySelection,
+  get activeFolder() { return activeFolder; },
+  set activeFolder(value) { activeFolder = value; },
+  set activeFilter(value) { activeFilter = value; },
+  get allMovies() { return allMovies; },
+  get movieFolders() { return movieFolders; },
+  set movieFolders(value) { movieFolders = value; },
+  set selectedIdx(value) { selectedIdx = value; },
+});
 let sidebarMoreCloseTimer = 0;
 $("sidebarMoreToggle").addEventListener("click", () => {
   sidebarMoreExpanded = !sidebarMoreExpanded;
@@ -876,86 +783,7 @@ $("folderNav").addEventListener("click", (event) => {
   if (button.dataset.sidebarFilter) navigateToView(null, button.dataset.sidebarFilter);
   else navigateToView(button.dataset.folderId, "all");
 });
-$("folderAddMoviesBtn").addEventListener("click", () => openFolderPicker({ id: activeFolder }));
 LumexShows.wire();
-$("folderRenameBtn").addEventListener("click", () => openFolderEditor("rename"));
-$("folderDeleteBtn").addEventListener("click", () => openFolderEditor("delete"));
-
-for (const id of ["folderEditor", "folderPicker"]) {
-  const dialog = $(id);
-  dialog.querySelectorAll("[data-close-folder-dialog]").forEach((button) => button.addEventListener("click", () => {
-    if (!folderDialogBusy) dialog.close();
-  }));
-  dialog.addEventListener("cancel", (event) => { if (folderDialogBusy) event.preventDefault(); });
-  dialog.addEventListener("close", () => {
-    if (folderReturnFocus?.isConnected) folderReturnFocus.focus();
-    else $("folderNav").querySelector("button")?.focus();
-  });
-}
-
-$("folderEditorForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (folderDialogBusy) return;
-  if (folderEditorMode === "delete") {
-    $("folderEditor").close();
-    await deleteActiveFolder();
-    return;
-  }
-  setFolderBusy($("folderEditor"), true);
-  try {
-    const name = $("folderNameInput").value.trim();
-    const result = acceptFolderResult(await (folderEditorMode === "create" ? lumex.createFolder(name)
-      : lumex.renameFolder(folderEditorId, name)));
-    if (folderEditorMode === "create") { activeFolder = result.id; activeFilter = "all"; }
-    refreshFolderLibrary();
-    $("folderEditor").close();
-    showToast("Folder saved", "ok");
-  } catch (err) { $("folderEditorError").textContent = err.message; }
-  finally { setFolderBusy($("folderEditor"), false); }
-});
-
-function filterFolderChoices() {
-  const query = $("folderPickerSearch").value.trim().toLowerCase();
-  $("folderChoices").querySelectorAll(".folder-choice").forEach((row) => { row.hidden = !row.dataset.choiceName.includes(query); });
-}
-$("folderPickerSearch").addEventListener("input", filterFolderChoices);
-$("folderPickerCreateBtn").addEventListener("click", async () => {
-  if (folderDialogBusy) return;
-  setFolderBusy($("folderPicker"), true);
-  try {
-    const result = acceptFolderResult(await lumex.createFolder($("folderPickerNewName").value.trim()));
-    if (!$("folderChoices").querySelector(".folder-choice")) $("folderChoices").innerHTML = "";
-    $("folderChoices").insertAdjacentHTML("beforeend", pickerChoice(result.id, movieFolders[result.id].name, false));
-    const addedInput = Array.from($("folderChoices").querySelectorAll("input[data-key]"))
-      .find((el) => el.dataset.key === String(result.id));
-    if (addedInput) addedInput.checked = true;
-    $("folderPickerNewName").value = "";
-    $("folderPickerSearch").value = "";
-    $("folderPickerError").textContent = "";
-    filterFolderChoices();
-    refreshFolderLibrary();
-  } catch (err) { $("folderPickerError").textContent = err.message; }
-  finally { setFolderBusy($("folderPicker"), false); }
-});
-$("folderPickerForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (folderDialogBusy || !folderPickerTarget) return;
-  setFolderBusy($("folderPicker"), true);
-  try {
-    for (const input of $("folderChoices").querySelectorAll("input[data-key]")) {
-      if (input.checked === (input.dataset.original === "true")) continue;
-      const target = folderPickerTarget;
-      acceptFolderResult(await lumex.setFolderMembership(target.movie ? input.dataset.key : target.id,
-        target.movie ? target.movie.path : input.dataset.key, input.checked));
-      input.dataset.original = String(input.checked);
-    }
-    refreshFolderLibrary();
-    $("folderPicker").close();
-    showToast("Movie folders saved", "ok");
-  } catch (err) { $("folderPickerError").textContent = err.message; refreshFolderLibrary(); }
-  finally { setFolderBusy($("folderPicker"), false); }
-});
-
 function validateLibrarySelection() {
   const validIds = ["all"];
   if (!activeFolder) {
@@ -1195,84 +1023,6 @@ function movieResolutionLabel(movie) {
   return meta.resolution === "1080p" || meta.resolution === "720p" ? "HD" : "";
 }
 
-function summarizeUrl(rawUrl) {
-  try {
-    const u = new URL(rawUrl);
-    const host = u.hostname.replace(/^www\./, "");
-    const segs = u.pathname.split("/").filter(Boolean);
-    let tail = "";
-    let detectedFile = "";
-    if (segs.length) {
-      let last = segs[segs.length - 1];
-      try { last = decodeURIComponent(last); } catch {}
-      tail = segs.length > 1 ? `/…/${last}` : `/${last}`;
-      if (VIDEO_EXT_RE.test(last)) {
-        detectedFile = last;
-      }
-    }
-    const meta = u.search
-      ? (rawUrl.length > 100 ? `signed · ${rawUrl.length} chars` : "query hidden")
-      : (rawUrl.length > 70 ? `${rawUrl.length} chars` : "");
-    return { host, tail, meta, detectedFile, label: `${host}${tail}` };
-  } catch {
-    return null;
-  }
-}
-
-function setUrlChip(rawUrl) {
-  const clean = (rawUrl || "").trim();
-  const info = summarizeUrl(clean);
-  if (!info || !/^https?:\/\//i.test(clean)) return false;
-
-  pendingUrl = clean;
-  $("urlInput").value = clean;
-  $("urlChipHost").textContent = info.host;
-  $("urlChipPath").textContent = info.tail || "/";
-  $("urlChipMeta").textContent = info.meta;
-  $("urlChipMeta").style.display = info.meta ? "" : "none";
-  $("urlChipTitle").title = `${info.host}${info.tail || "/"} (${clean.length} characters)`;
-  $("urlFieldBox").classList.add("has-chip");
-  $("nameInput").placeholder = info.detectedFile ? `Auto: ${info.detectedFile}` : "Auto-detect from URL";
-  return true;
-}
-
-function clearUrlChip(focusInput = true) {
-  pendingUrl = "";
-  $("urlInput").value = "";
-  $("urlFieldBox").classList.remove("has-chip");
-  $("nameInput").placeholder = "Auto-detect from URL";
-  if (focusInput) $("urlInput").focus();
-}
-
-function revealRawUrl() {
-  $("urlFieldBox").classList.remove("has-chip");
-  $("urlInput").value = pendingUrl;
-  $("urlInput").focus();
-  $("urlInput").select();
-}
-
-function getActiveUrl() {
-  return ($("urlFieldBox").classList.contains("has-chip") ? pendingUrl : $("urlInput").value).trim();
-}
-
-// Mirrors src/main/resume-position.ts; keep the two in sync. The credits window is the
-// last 6% of the file, at least 5 s and at most 8 min.
-
-let movieContextMenu = null;
-let movieContextTarget = null;
-
-function closeMovieContextMenu(restoreFocus = false) {
-  if (!movieContextMenu) return;
-  movieContextMenu.remove();
-  movieContextMenu = null;
-  if (restoreFocus && movieContextTarget?.isConnected) movieContextTarget.focus({ preventScroll: true });
-  if (!restoreFocus) {
-    selectedIdx = -1;
-    movieContextTarget?.classList.remove("selected");
-  }
-  movieContextTarget = null;
-}
-
 function openCleanConfirmModal(movie) {
   document.querySelector(".movie-clean-dialog")?.remove();
   const dialog = document.createElement("dialog");
@@ -1343,741 +1093,45 @@ function activateMovieItem(item, movie, idx) {
   openMoviePage(movie, idx, null, movie.discover || null);
 }
 
-/**
- * `returnIdx` is the card that opened the page; Home can show one movie in several rows.
- * Opening a page over another one remembers the old page so Back returns to it; `restore`
- * is a remembered page that Back is returning to (see moviePageSnapshot).
- */
-function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null, restore = null) {
-  const from = moviePage;
-  if (!restore) {
-    lastBack.at = -Infinity;
-    if (from) moviePageTrail.push(moviePageSnapshot(from));
-    else moviePageTrail = [];
-  }
-  // A page opened from another page returns to the same library card and scroll position.
-  const libraryScrollX = from ? from.libraryScrollX : mainPane.scrollLeft;
-  const libraryScrollY = from ? from.libraryScrollY : libraryScrollTop();
-  if (from) {
-    clearTimeout(from.backdropTimer);
-    from.backdropTimer = 0;
-  }
-  closeStoragePage(false);
-  closeSharingPage(false);
-  cancelHoverPrefetch();
-  prewarmStreamFor(movie);
-  moviePage = {
-    path: movie.path,
-    openedAt: Date.now(),
-    // Set while the page shows a TMDB search result the user does not own (see openDiscoverMoviePage).
-    discover,
-    discoverMovie: discover ? movie : null,
-    // Set while the page shows a transfer that has no library movie yet.
-    jobKey: transfer?.jobKey || null,
-    jobPoster: transfer?.jobPoster || "",
-    lastJobEntry: null,
-    returnIdx: from ? from.returnIdx : returnIdx,
-    libraryScrollX,
-    libraryScrollY,
-    metadataKey: null,
-    description: null,
-    synopsisExpanded: false,
-    fileDetailsExpanded: false,
-    castExpanded: false,
-    studiosExpanded: false,
-    markup: "",
-    backdropIndex: 0,
-    backdrops: [],
-    backdropPaused: false,
-    backdropTimer: 0,
-  };
-  if (restore) {
-    // Reuse what the page had loaded so it comes back as it was left, at the same scroll position.
-    const { synopsisExpanded, fileDetailsExpanded, castExpanded, studiosExpanded, lastJobEntry } = restore;
-    Object.assign(moviePage, { synopsisExpanded, fileDetailsExpanded, castExpanded, studiosExpanded, lastJobEntry });
-    if (!restore.descriptionPending && restore.metadataKey) {
-      const { metadataKey, description, imdbRating, backdrops, backdropIndex, similar } = restore;
-      Object.assign(moviePage, { metadataKey, description, imdbRating, backdrops, backdropIndex, similar });
-      if (similar) moviePage.similarFor = restore.similarFor;
-      // Requests still in flight when the page was left answered the old page object; ask again.
-      const page = moviePage;
-      if (!similar && restore.similarFor) loadSimilarMovies(page, restore.similarFor);
-      if (imdbRating == null && description?.imdbId) {
-        lumex.getImdbRating?.(description.imdbId, Boolean(discover)).then((rating) => {
-          if (moviePage !== page || page.metadataKey !== metadataKey) return;
-          page.imdbRating = rating;
-          renderMoviePage();
-        }).catch(() => {});
-      }
-    }
-  }
-  $("moviePage").classList.add("slide-in");
-  $("moviePage").hidden = false;
-  $("moviePageBack").disabled = false;
-  $("railBackBtn").hidden = false;
-  renderMoviePage();
-  if (!discover && !transfer) {
-    schedulePagePrefetch(movie);
-    if (!isLocalMovie(movie)) {
-      // The page prefetch itself usually produces a fresh sample a few seconds later.
-      refreshDriveThroughput();
-      const page = moviePage;
-      // Fast links finish the window in seconds; slow ones are sampled when the 30 s fill times out.
-      for (const delay of [8_000, 35_000]) setTimeout(() => { if (moviePage === page) refreshDriveThroughput(); }, delay);
-    }
-  }
-  $("moviePageTitle").focus({ preventScroll: true });
-  mainPane.scrollTo(0, restore?.scrollY || 0);
-}
-
-/** What openMoviePage needs to bring a page back the way it was left. */
-function moviePageSnapshot(page) {
-  const {
-    path, discover, discoverMovie, jobKey, jobPoster, lastJobEntry, returnIdx,
-    metadataKey, description, descriptionPending, imdbRating, backdrops, backdropIndex, similar, similarFor,
-    synopsisExpanded, fileDetailsExpanded, castExpanded, studiosExpanded,
-  } = page;
-  return {
-    path, discover, discoverMovie, jobKey, jobPoster, lastJobEntry, returnIdx,
-    metadataKey, description, descriptionPending, imdbRating, backdrops, backdropIndex, similar, similarFor,
-    synopsisExpanded, fileDetailsExpanded, castExpanded, studiosExpanded,
-    scrollY: page === moviePage ? mainPane.scrollTop : 0,
-  };
-}
-
-/** Reopens a remembered page; false when its movie is gone (deleted, or a transfer that vanished). */
-function reopenMoviePage(snapshot) {
-  const movie = moviePageMovie(snapshot);
-  if (!movie) return false;
-  const transfer = snapshot.jobKey ? { jobKey: snapshot.jobKey, jobPoster: snapshot.jobPoster } : null;
-  openMoviePage(movie, snapshot.returnIdx, transfer, snapshot.discover, snapshot);
-  return true;
-}
-
-/** Back on a movie page: the page it was opened from, else the library. */
-function moviePageBack() {
-  while (moviePageTrail.length) {
-    if (reopenMoviePage(moviePageTrail.pop())) return;
-  }
-  closeMoviePage();
-}
-
-// Passive single-stream Drive speed measured from prefetch fills (null until one has run).
-// Warn when it leaves less than ~30% headroom over the movie's average bitrate.
-const BANDWIDTH_HEADROOM = 1.3;
-let driveThroughput = null;
-function refreshDriveThroughput() {
-  lumex.getDriveThroughput?.().then((estimate) => {
-    const prev = driveThroughput?.bitsPerSecond ?? null;
-    driveThroughput = estimate || null;
-    if ($("downloadDialog").open) $("downloadCloudSpeed").dispatchEvent(new Event("input"));
-    if ((driveThroughput?.bitsPerSecond ?? null) !== prev && moviePage) renderMoviePage();
-  }).catch(() => {});
-}
-
-function movieAverageBitrate(movie) {
-  const meta = movie.meta?.error ? {} : (movie.meta || {});
-  if (meta.bitrate > 0) return meta.bitrate;
-  const duration = Number(meta.duration);
-  return movie.size > 0 && duration > 0 ? (movie.size * 8) / duration : 0;
-}
-
-function renderBandwidthWarning(movie) {
-  const speed = driveThroughput?.bitsPerSecond;
-  const bitrate = movieAverageBitrate(movie);
-  if (!(speed > 0) || !(bitrate > 0) || speed >= bitrate * BANDWIDTH_HEADROOM) return "";
-  const mbps = (bps) => Math.max(1, Math.round(bps / 1e6));
-  return `<p class="movie-page-meta movie-page-bandwidth-warning" role="note">${ICONS.warning}<span>Streaming from your cloud drive measured about ${mbps(speed)} Mb/s, but this movie averages ${mbps(bitrate)} Mb/s, so it may pause to buffer. This is most likely your internet connection, though the cloud host can also be slow at times.</span></p>`;
-}
-
-function moviePagePlayLabel(movie) {
-  if (liveControllablePlayback(movie)) return "Show player";
-  return hasResumeTimestamp(movie) ? playbackLabel(movie) : "Play";
-}
-
-const MOVIE_CAST_PREVIEW = 8;
-const MOVIE_STUDIOS_PREVIEW = 2;
-
-/** "(voice)" and "(uncredited)" become a muted tag so the character name scans cleanly. */
-function splitCastCharacter(character = "") {
-  const notes = [];
-  const name = character.replace(/\s*\(([^()]{1,24})\)/g, (_, note) => { notes.push(note.trim()); return ""; }).trim();
-  return { name, notes: notes.filter(Boolean) };
-}
-
-function castInitials(name) {
-  const words = name.split(/\s+/).filter(Boolean);
-  return ((words[0]?.[0] || "") + (words.length > 1 ? words.at(-1)[0] : "")).toUpperCase();
-}
-
-function renderMovieCast(roles, expanded) {
-  const shown = expanded ? roles : roles.slice(0, MOVIE_CAST_PREVIEW);
-  const people = shown.map(({ name, character, photoUrl }) => {
-    const photo = safeImageUrl(photoUrl);
-    const role = splitCastCharacter(character);
-    return `<li class="movie-cast-person">
-      <button class="movie-cast-link" type="button" data-page-action="search-person" data-person="${escapeHtml(name)}" title="Find ${escapeHtml(name)} in your library">
-        <span class="movie-cast-photo" aria-hidden="true">
-          <span class="movie-cast-initials">${escapeHtml(castInitials(name))}</span>
-          ${photo ? `<img class="${imageLoadedClass(photo).trim()}" src="${escapeHtml(photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
-        </span>
-        <span class="movie-cast-name">${escapeHtml(name)}</span>
-        ${role.name ? `<span class="movie-cast-role">${escapeHtml(role.name)}</span>` : ""}
-        ${role.notes.map((note) => `<span class="movie-cast-note">${escapeHtml(note)}</span>`).join("")}
-      </button>
-    </li>`;
-  }).join("");
-  const more = roles.length > MOVIE_CAST_PREVIEW
-    ? `<button class="btn movie-about-more" type="button" data-page-action="toggle-cast" aria-expanded="${Boolean(expanded)}" aria-controls="moviePageCast">${expanded ? "Show less" : `Show all ${roles.length}`}</button>`
-    : "";
-  return `<div class="movie-about-cast">
-    <div class="movie-about-subheading"><h3>Cast</h3>${more}</div>
-    <ul id="moviePageCast" class="movie-cast-list">${people}</ul>
-  </div>`;
-}
-
-function renderMovieAbout(description, imdbRating, reveal = "", { castExpanded = false, studiosExpanded = false } = {}) {
-  const { directors, writers, roles, releaseDate, swedishCertification, studios, originalLanguage } = description?.details || {};
-  const hasImdbRating = Number.isFinite(imdbRating);
-  const language = originalLanguage && new Intl.DisplayNames(undefined, { type: "language", fallback: "none" }).of(originalLanguage);
-  const released = releaseDate && new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" })
-    .format(new Date(releaseDate));
-  const castRoles = roles?.length ? roles : (description?.cast || []).map((name) => ({ name, character: "" }));
-  const studioList = studios || [];
-  const hiddenStudios = studiosExpanded ? 0 : Math.max(0, studioList.length - MOVIE_STUDIOS_PREVIEW);
-  const studioText = escapeHtml(studioList.slice(0, studioList.length - hiddenStudios).join(", "));
-  const studiosValue = studioList.length && `${studioText}${hiddenStudios || studioList.length > MOVIE_STUDIOS_PREVIEW
-    ? ` <button class="btn movie-about-more is-inline" type="button" data-page-action="toggle-studios" aria-expanded="${Boolean(studiosExpanded)}">${hiddenStudios ? `+${hiddenStudios} more` : "Less"}</button>`
-    : ""}`;
-  const rating = hasImdbRating
-    ? `<span class="movie-about-rating"><span class="movie-rating-star" aria-hidden="true">★</span><strong>${imdbRating.toFixed(1)}</strong><span class="movie-about-rating-scale">/ 10</span></span>`
-    : "";
-  const facts = [
-    [directors?.length > 1 ? "Directors" : "Director", escapeHtml(directors?.join(", ") || "")],
-    ["Writers", escapeHtml(writers?.join(", ") || "")],
-    ["Released", escapeHtml(released || "")],
-    ["Age rating (Sweden)", swedishCertification ? `<span class="movie-age-rating">${escapeHtml(swedishCertification)}</span>` : ""],
-    ["IMDb rating", rating],
-    ["Original language", escapeHtml(language || "")],
-    [studioList.length > 1 ? "Studios" : "Studio", studiosValue],
-  ].filter(([, html]) => html);
-  if (!castRoles.length && !facts.length) return "";
-  const attribution = [
-    hasImdbRating ? "Information courtesy of IMDb (https://www.imdb.com). Used with permission." : "",
-    description?.source === "TMDB" ? "Cast, credits and photos from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB." : "",
-  ].filter(Boolean);
-  return `<section class="movie-page-about movie-page-detail-section${reveal}" aria-labelledby="moviePageAboutTitle">
-    <div class="movie-page-detail-heading"><h2 id="moviePageAboutTitle">About the movie</h2></div>
-    ${castRoles.length ? renderMovieCast(castRoles, castExpanded) : ""}
-    ${facts.length ? `<dl class="movie-about-facts">${facts.map(([label, html]) => `<div class="movie-about-fact"><dt>${label}</dt><dd>${html}</dd></div>`).join("")}</dl>` : ""}
-    ${attribution.map((line) => `<p class="movie-page-attribution">${line}</p>`).join("")}
-  </section>`;
-}
-
-/** "More like this": the movie's franchise first, then TMDB recommendations + similar. Owned titles are marked. */
-function loadSimilarMovies(page, tmdbId) {
-  if (page.similarFor === tmdbId) return;
-  page.similarFor = tmdbId;
-  page.similar = null;
-  lumex.getSimilarMovies?.(tmdbId).then((res) => {
-    if (moviePage !== page || page.similarFor !== tmdbId) return;
-    page.similar = res?.ok ? res.items : [];
-    if (page.similar.length) renderMoviePage();
-  }).catch(() => {});
-}
-
-function renderSimilarMovies(items) {
-  if (!items?.length) return "";
-  const cards = items.map((item) => {
-    const poster = safeImageUrl(item.posterUrl || "");
-    const label = item.year ? `${item.title} (${item.year})` : item.title;
-    const owned = Boolean(item.inLibrary && item.libraryPath && allMovies.some((m) => m.path === item.libraryPath));
-    const status = [item.franchise ? "same series" : "", owned ? "in your library" : "not in your library"].filter(Boolean).join(", ");
-    return `<li><button class="movie-card discover-card movie-similar-card" type="button" data-page-action="open-similar" data-tmdb-id="${item.tmdbId}" title="${escapeHtml(label)}" aria-label="${escapeHtml(`${label}, ${status}`)}">
-      <div class="card-poster">
-        ${poster
-          ? `<img class="poster-img${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
-          : `<div class="poster-fallback">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(label)}</span></div>`}
-        ${owned ? `<span class="discover-card-badge">In library</span>` : item.franchise ? `<span class="discover-card-badge">Same series</span>` : ""}
-      </div>
-    </button></li>`;
-  }).join("");
-  return `<section class="movie-page-similar movie-page-detail-section" aria-labelledby="moviePageSimilarTitle">
-    <div class="movie-page-detail-heading">
-      <h2 id="moviePageSimilarTitle">More like this</h2>
-      <div class="home-row-nav" hidden>
-        <button class="home-row-scroll-btn" type="button" data-row-scroll="prev" aria-label="Scroll More like this left" title="Scroll left">${ICONS.chevronLeft}</button>
-        <button class="home-row-scroll-btn" type="button" data-row-scroll="next" aria-label="Scroll More like this right" title="Scroll right">${ICONS.chevronRight}</button>
-      </div>
-    </div>
-    <ul class="movie-similar-list home-row-strip">${cards}</ul>
-  </section>`;
-}
-
-// File details is a collapsible spec sheet: a one-line format summary at rest,
-// compact label/value rows when expanded. Movie facts (year, runtime, genres)
-// live in the hero and About the movie, so they are not repeated here.
-function renderMovieFileDetails(movie, expanded, action) {
-  const meta = movie.meta?.error ? {} : (movie.meta || {});
-  const local = isLocalMovie(movie);
-  const transfer = movie.transfer;
-  const fps = Number(meta.fps);
-  const resolution = [meta.resolution, meta.width && meta.height ? `${meta.width} × ${meta.height}` : ""]
-    .filter(Boolean).join(" · ");
-  const size = movie.size > 0 ? humanSize(movie.size) : "";
-  const copyButton = `<button class="btn btn-icon movie-spec-copy" type="button" data-page-action="copy" aria-label="${local ? "Copy local file path" : "Copy stream URL"}" title="${local ? "Copy local file path" : "Copy stream URL"}">${ICONS.copy}</button>`;
-  const streamUrl = !local && !transfer && streamBase ? movieLocation(movie) : "";
-  const summary = [meta.resolution, meta.hdr, getMetaVideoCodec(meta), getMetaAudio(meta), size, transfer ? transfer.type.label : local ? "Local" : "Cloud"]
-    .filter(Boolean);
-  const groups = [
-    ["Video", [
-      ["Resolution", resolution],
-      ["Presentation", isImax(movie) ? "IMAX" : ""],
-      ["Dynamic range", meta.hdr],
-      ["Video codec", getMetaVideoCodec(meta)],
-      ["Frame rate", Number.isFinite(fps) && fps > 0 ? `${Number(fps.toFixed(2))} fps` : ""],
-      ["Bit depth", meta.bitDepth > 0 ? `${meta.bitDepth}-bit` : ""],
-      ["Bitrate", meta.bitrate > 0 ? `${(meta.bitrate / 1e6).toFixed(1)} Mb/s` : ""],
-    ]],
-    ["Audio & subtitles", [
-      ["Audio format", getMetaAudio(meta)],
-      ["Audio tracks", meta.audioTracks],
-      ["Subtitle tracks", meta.subtitleTracks],
-      ["TV compatibility", isMovieCleaned(movie) ? (movie.meta.sanitized.mode === "reencode" ? "Deep Cleaned" : "Cleaned") : ""],
-    ]],
-    ["Skip markers", transfer || !window.LumexSkipMarkers ? []
-      : window.LumexSkipMarkers.summaryRows(movie, playback.activePlayback.slice().reverse().find((entry) => entry.path === movie.path))],
-    ["File", [
-      ...(transfer ? [
-        ["Source", { text: transfer.job.localPath || transfer.job.url || movie.name, mono: true }],
-        ["Destination", { text: transfer.job.dest || "", mono: true }],
-      ] : [
-        ["Location", { text: movie.localPath || movie.path, mono: true, extra: local ? copyButton : "" }],
-        ["Storage", local ? "On this computer" : "Cloud storage"],
-      ]),
-      ["Size", size],
-      ["Modified", movie.modTime && formatDate(movie.modTime)],
-      ["File analysis", movie.probing ? "Analyzing…" : ""],
-      ["Last probed", meta.probedAt > 0 ? formatDate(meta.probedAt) : ""],
-      ["Stream URL", streamUrl && { text: streamUrl, mono: true, extra: copyButton }],
-    ]],
-  ];
-  const specs = groups.map(([heading, fields]) => {
-    const rows = fields.filter(([, value]) => value != null && value !== "" && value.text !== "");
-    if (!rows.length) return "";
-    return `<div class="movie-spec-group">
-      <h3>${heading}</h3>
-      <dl>${rows.map(([label, value]) => {
-        const { text, mono, extra = "" } = typeof value === "object" ? value : { text: value };
-        return `<div class="movie-spec-row"><dt>${label}</dt><dd><span class="movie-spec-value${mono ? " is-mono" : ""}"${mono ? ` title="${escapeHtml(text)}"` : ""}>${escapeHtml(text)}</span>${extra}</dd></div>`;
-      }).join("")}</dl>
-    </div>`;
-  }).join("");
-  return `<section class="movie-page-file-details movie-page-detail-section${expanded ? " is-expanded" : ""}" aria-labelledby="moviePageDetailsTitle">
-    <h2 class="movie-page-file-heading">
-      <button id="moviePageDetailsTitle" class="movie-page-file-toggle" type="button" data-page-action="toggle-details" aria-expanded="${Boolean(expanded)}" aria-controls="moviePageFileSpecs">
-        <span class="movie-page-file-label">File details</span>
-        <span class="movie-page-file-summary">${summary.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</span>
-        <span class="movie-page-file-chevron" aria-hidden="true">${ICONS.chevronRight}</span>
-      </button>
-    </h2>
-    <div id="moviePageFileSpecs" class="movie-page-file-body"${expanded ? "" : " hidden"}>
-      <div class="movie-spec-grid">${specs}</div>
-      ${transfer ? "" : `<div class="movie-page-file-footer">${action("edit", "Edit movie", ICONS.edit)}${movie.isVideo && window.LumexSkipMarkers ? action("skip-markers", "Skip markers", ICONS.clock) : ""}</div>`}
-    </div>
-  </section>`;
-}
-
-function closeMoviePage(restoreFocus = true) {
-  if (!moviePage) return;
-  const { path, openedAt, returnIdx, libraryScrollX, libraryScrollY } = moviePage;
-  moviePageTrail = [];
-  cancelPagePrefetch(path);
-  if (openedAt && Date.now() - openedAt < 1500) {
-    lumex.cancelMoviePrefetch?.(path).catch(() => {});
-  }
-  const rendered = window._renderedMovies || [];
-  const index = rendered[returnIdx]?.path === path ? returnIdx : rendered.findIndex((movie) => movie.path === path);
-  clearTimeout(moviePage.backdropTimer);
-  animateMoviePageExit();
-  moviePage = null;
-  $("moviePage").hidden = true;
-  updateAmbientGlow();
-  playEnter(document.querySelector(".main-pane > .container"), "view-return");
-  $("moviePageBack").disabled = true;
-  $("railBackBtn").hidden = true;
-  $("moviePageContent").replaceChildren();
-  if (!restoreFocus) return;
-  const card = $("movieList").querySelector(`:is(.movie-card, .movie-row)[data-idx="${index}"]`);
-  (card || $("searchInput")).focus({ preventScroll: true });
-  mainPane.scrollTo(libraryScrollX, libraryScrollY);
-}
-
-function renderMoviePage() {
-  const page = moviePage;
-  if (!page) return;
-  const movie = moviePageMovie(page);
-  if (!movie) return moviePageBack();
-  const transfer = movie.transfer || null;
-  const { title, year } = movie._parsed;
-  const poster = safeImageUrl(movie.poster);
-  const metadataKey = JSON.stringify([title, year, poster]);
-  if (page.metadataKey !== metadataKey) {
-    page.metadataKey = metadataKey;
-    page.description = null;
-    page.imdbRating = null;
-    page.backdrops = [];
-    page.backdropIndex = 0;
-    // Movies the user doesn't own are only browsed: their description stays in memory, never on disk.
-    // An episode page describes its show; episode titles never go to the movie lookup.
-    const descriptionRequest = LumexShows.isEpisode(movie)
-      ? lumex.getShowDescription?.(movie.episode.show, movie.episode.showYear)
-      : lumex.getMovieDescription?.(title, year, poster, Boolean(page.discover));
-    page.descriptionPending = Boolean(descriptionRequest);
-    descriptionRequest?.catch(() => null).then((description) => {
-      if (moviePage !== page || page.metadataKey !== metadataKey) return;
-      page.descriptionPending = false;
-      page.description = description;
-      page.revealDescription = true;
-      if (description?.tmdbId && !LumexShows.isEpisode(movie) && !movie.transfer) loadSimilarMovies(page, description.tmdbId);
-      const urls = description?.backdropUrls?.length ? description.backdropUrls : [description?.backdropUrl];
-      const backdrops = [...new Set(urls.map(safeImageUrl).filter(Boolean))];
-      for (let i = backdrops.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [backdrops[i], backdrops[j]] = [backdrops[j], backdrops[i]];
-      }
-      if (backdrops.length > 1 && backdrops[0] === lastOpeningBackdropByPath.get(page.path)) {
-        const j = 1 + Math.floor(Math.random() * (backdrops.length - 1));
-        [backdrops[0], backdrops[j]] = [backdrops[j], backdrops[0]];
-      }
-      page.backdrops = backdrops;
-      if (backdrops.length) lastOpeningBackdropByPath.set(page.path, backdrops[0]);
-      const currentMovie = allMovies.find((entry) => entry.path === page.path);
-      if (currentMovie && description) {
-        const nextSearchText = [
-          description.overview,
-          ...(description.genres || []),
-          ...(description.cast || []),
-          description.imdbId,
-          ...(description.details?.directors || []),
-          ...(description.details?.writers || []),
-          ...(description.details?.roles || []).flatMap((r) => [r.name, r.character]),
-          ...(description.details?.studios || []),
-          description.details?.originalLanguage,
-          description.details?.swedishCertification,
-          description.details?.releaseDate,
-        ].filter(Boolean).join(" ").toLowerCase();
-        if (nextSearchText) currentMovie.searchText = nextSearchText;
-      }
-      if (currentMovie && description?.originalTitle && currentMovie.originalTitle !== description.originalTitle) {
-        currentMovie.originalTitle = description.originalTitle;
-        renderMovies();
-      } else {
-        renderMoviePage();
-      }
-      if (description?.imdbId) {
-        lumex.getImdbRating?.(description.imdbId, Boolean(page.discover)).then((rating) => {
-          if (moviePage !== page || page.metadataKey !== metadataKey) return;
-          page.imdbRating = rating;
-          renderMoviePage();
-        }).catch(() => {});
-      }
-    }).catch(() => {});
-  }
-  const description = page.description;
-  const backdrops = page.backdrops;
-  // Fade the description in on the one render where it arrives; later renders show it at rest.
-  const reveal = page.revealDescription ? " content-reveal" : "";
-  page.revealDescription = false;
-  const pendingCopy = page.descriptionPending
-    ? `<div class="movie-page-skeleton" aria-hidden="true"><span class="skel skel-genres"></span><span class="skel skel-line"></span><span class="skel skel-line"></span><span class="skel skel-line skel-short"></span></div>`
-    : "";
-  const useBackdropLayout = page.descriptionPending || backdrops.length > 0;
-  const duration = movie.meta?.duration || description?.runtime;
-  const genres = description?.genres.join(" · ");
-  const overview = description?.overview.trim() || "";
-  const excerptLimit = 235;
-  const hasMore = overview.length > excerptLimit;
-  const excerpt = hasMore ? overview.slice(0, excerptLimit).replace(/\s+\S*$/, "").trimEnd() + "…" : overview;
-  const synopsis = page.synopsisExpanded ? overview : excerpt;
-  const resolution = movieResolutionLabel(movie);
-  const hdr = movie.meta?.error ? "" : movie.meta?.hdr;
-  const dynamicRange = hdr && (isDv(movie)
-    ? '<img class="movie-page-format-logo" src="format-logos/dolby-vision.png" alt="Dolby Vision">'
-    : /^(HDR|HLG)/i.test(hdr) ? '<img class="movie-page-format-logo" src="format-logos/hdr.svg" alt="HDR">' : "");
-  const resolutionText = resolution === "4K" ? '<span class="movie-page-uhd">4K</span>' : resolution;
-  const certification = description?.details?.swedishCertification;
-  const heroRating = Number.isFinite(page.imdbRating)
-    ? `<span class="movie-page-imdb" title="IMDb rating"><span class="movie-rating-star" aria-hidden="true">★</span> ${page.imdbRating.toFixed(1)} <span class="movie-page-imdb-label">IMDb</span></span>`
-    : "";
-  const facts = [heroRating, escapeHtml(year || description?.year || ""), formatDuration(duration),
-    certification ? `<span class="movie-age-rating" title="Age rating (Sweden)">${escapeHtml(certification)}</span>` : "",
-    resolutionText, dynamicRange]
-    .filter(Boolean).join(" · ");
-  const played = Boolean(movie.progress?.watched);
-  const favorite = Boolean(movie.favorite);
-  const inWatchlist = Boolean(window.LumexDiscoverWatchlist?.isMovieInWatchlist?.(movie));
-  const dwSvg = window.LumexDiscoverWatchlist?.SVG;
-  const local = isLocalMovie(movie);
-  const missing = isMovieMissing(movie);
-  const action = (name, label, icon, variant = "", pressed) =>
-    `<button class="btn ${variant}" type="button" data-page-action="${name}"${pressed === undefined ? "" : ` aria-pressed="${pressed}"`}>${icon}<span>${escapeHtml(label)}</span></button>`;
-  // A divider goes before each of these: organize / info / progress / destructive.
-  const PAGE_OPTION_GROUP_STARTS = new Set(["details", "watched", "delete"]);
-  const options = [
-    ["folders", "Manage folders", ICONS.folder],
-    ["edit", "Edit movie", ICONS.edit],
-    ["details", "File details", ICONS.info],
-    ["copy", local ? "Copy local file path" : "Copy stream URL", ICONS.copy],
-    ...(!local && !missing ? [["download", "Download", ICONS.download]] : []),
-    ["watched", played ? "Mark as not watched" : "Mark as watched", ICONS.eye],
-    ...(hasResumeTimestamp(movie) ? [["reset-progress", "Reset timestamp", ICONS.reset]] : []),
-    ["archive", movie.archived ? "Restore from archive" : "Archive", movie.archived ? ICONS.unarchive : ICONS.archive],
-    ["delete", local ? "Remove local movie" : "Delete from cloud storage", ICONS.trash],
-    ...(missing ? [["remove-cache", "Remove missing entry", ICONS.trash]] : []),
-  ];
-  const markup = `
-    <div class="movie-page-overview">
-    <div class="movie-page-hero${useBackdropLayout ? " has-backdrop" : ""}${page.descriptionPending ? " is-pending" : ""}" aria-busy="${Boolean(page.descriptionPending)}">
-      ${backdrops.map((url, i) => `<img class="movie-page-backdrop${i === page.backdropIndex ? " is-active" : ""}${imageLoadedClass(url)}" src="${escapeHtml(url)}" alt="" referrerpolicy="no-referrer">`).join("")}
-      ${backdrops.length > 1 ? `<div class="movie-page-backdrop-nav" role="group" aria-label="Backdrops">${backdrops.map((_, i) => `<button class="movie-page-backdrop-dot${i === page.backdropIndex ? " is-active" : ""}" type="button" data-page-action="backdrop-go" data-index="${i}" aria-label="Show backdrop ${i + 1} of ${backdrops.length}"${i === page.backdropIndex ? ' aria-current="true"' : ""}></button>`).join("")}</div>` : ""}
-      <button class="btn movie-page-back-button" type="button" data-page-action="back" aria-label="Back to library" title="Back to library">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-      </button>
-      ${transfer || page.discover ? "" : `<div id="moviePageOptions" class="movie-page-options" popover="auto" role="group" aria-label="More movie actions">
-        ${options.map(([name, label, icon]) => `${PAGE_OPTION_GROUP_STARTS.has(name) && name !== options[0][0] ? `<div class="movie-menu-sep" role="separator"></div>` : ""}<button type="button" class="movie-menu-item${(name === "delete" || name === "remove-cache") ? " danger" : ""}" data-page-action="${name}"${name === "folders" ? " autofocus" : ""}${name === "watched" ? ` aria-pressed="${played}"` : ""}>${icon}${escapeHtml(label)}</button>`).join("")}
-      </div>`}
-      <div class="movie-page-intro">
-        ${poster ? `<img class="movie-page-poster${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" referrerpolicy="no-referrer">` : ""}
-        <div class="movie-page-copy">
-          <div class="movie-page-summary">
-            <h1 id="moviePageTitle" tabindex="-1">${escapeHtml(description?.originalTitle || movie.originalTitle || title)}</h1>
-            ${pendingCopy}
-            ${genres ? `<p class="movie-page-genres${reveal}">${escapeHtml(genres)}</p>` : ""}
-            ${overview ? `<p class="movie-page-synopsis${reveal}"><span id="moviePageSynopsis">${escapeHtml(synopsis)}</span>${hasMore ? ` <button class="btn movie-page-more" type="button" data-page-action="toggle-synopsis" aria-controls="moviePageSynopsis" aria-expanded="${Boolean(page.synopsisExpanded)}">${page.synopsisExpanded ? "Less" : "More"}</button>` : ""}</p>` : ""}
-            ${facts ? `<p class="movie-page-facts">${facts}</p>` : ""}
-            <div class="movie-page-actions movie-page-hero-actions">
-              ${movie.isVideo && !missing ? action("play", moviePagePlayLabel(movie), ICONS.play, "btn-primary") : ""}
-              ${page.discover ? action("find-index", "Find on index", ICONS.external, "btn-primary") + action("add-link", "Add link…", ICONS.link) : ""}
-              ${transfer || page.discover ? "" : `<button class="btn movie-page-favorite" type="button" data-page-action="favorite" aria-label="Favorite" aria-pressed="${favorite}" title="${favorite ? "Remove from Favorites" : "Add to Favorites"}">${ICONS.star}</button>`}
-              ${!transfer && dwSvg ? `<button class="btn movie-page-favorite" type="button" data-page-action="${page.discover ? "discover-watchlist" : "watchlist"}" aria-label="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}" aria-pressed="${inWatchlist}" title="${inWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}">${inWatchlist ? dwSvg.bookmarkFill : dwSvg.bookmark}</button>` : ""}
-              ${!local && !missing && !transfer && !page.discover ? action("share-tv", "Share to TV", ICONS.tv) : ""}
-              ${description?.imdbUrl ? `<a class="btn" href="${escapeHtml(description.imdbUrl)}" target="_blank" rel="noopener noreferrer">View on IMDb</a>` : ""}
-              ${transfer || page.discover ? "" : `<button id="moviePageOptionsButton" class="btn movie-page-icon-button movie-page-options-button" type="button" popovertarget="moviePageOptions" aria-label="More movie actions" title="More movie actions">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
-              </button>`}
-            </div>
-            ${transfer ? `<section id="moviePageTransfer" class="movie-page-transfer" aria-label="${escapeHtml(`${transfer.type.label} progress`)}">
-              <div class="movie-page-transfer-head"></div>
-              <div class="movie-page-transfer-progress"></div>
-              <div class="movie-page-transfer-rest"></div>
-              <div class="movie-page-actions movie-page-transfer-actions"></div>
-            </section>` : ""}
-            ${!local && !missing && !transfer && !page.discover && movie.isVideo ? renderBandwidthWarning(movie) : ""}
-            ${page.discover ? '<p class="movie-page-meta">Not in your library</p>' : ""}
-            ${missing ? '<p class="movie-page-meta">This file is missing.</p>' : ""}
-            ${movie.progress?.lastPlayedAt ? `<p class="movie-page-meta movie-page-last-played">Last played ${escapeHtml(formatDate(movie.progress.lastPlayedAt))}</p>` : ""}
-          </div>
-          ${description?.cast.length ? `<p class="movie-page-starring${reveal}">Starring ${escapeHtml(description.cast.join(", "))}</p>` : ""}
-        </div>
-      </div>
-    </div>
-    ${renderMovieAbout(description, page.imdbRating, reveal, page)}
-    </div>
-    ${page.discover ? "" : renderMovieFileDetails(movie, page.fileDetailsExpanded, action)}
-    ${renderSimilarMovies(page.similar)}`;
-  updateAmbientGlow();
-  if (markup === page.markup) {
-    patchMoviePageTransfer();
-    return;
-  }
-  const content = $("moviePageContent");
-  const focused = document.activeElement;
-  const focusedAction = focused?.dataset.pageAction;
-  const focusedDetails = focused?.id === "moviePageDetailsTitle";
-  const focusedOptionsButton = focused?.id === "moviePageOptionsButton";
-  const optionsOpen = $("moviePageOptions")?.matches(":popover-open");
-  const restoreFocus = content.contains(focused);
-  page.markup = markup;
-  content.innerHTML = markup;
-  patchMoviePageTransfer();
-  if (optionsOpen) {
-    // Reopen the rebuilt menu in place, without replaying its entrance.
-    $("moviePageOptions").classList.add("no-enter");
-    $("moviePageOptions").showPopover();
-  }
-  if (restoreFocus) {
-    const focusScope = focused?.closest(".movie-page-file-details")
-      ? content.querySelector(".movie-page-file-details") : content;
-    const target = (focusedDetails || focusedOptionsButton ? $(focused.id)
-      : focusScope?.querySelector(`[data-page-action="${focusedAction}"]`)) || $("moviePageTitle");
-    target.focus({ preventScroll: true });
-    if (focusedDetails) {
-      // Keep it visible by scrolling the pane only, never the clipped document.
-      const paneRect = mainPane.getBoundingClientRect();
-      const rect = target.getBoundingClientRect();
-      if (rect.top < paneRect.top) mainPane.scrollTop += rect.top - paneRect.top;
-      else if (rect.bottom > paneRect.bottom) mainPane.scrollTop += rect.bottom - paneRect.bottom;
-    }
-  }
-  updatePlaybackIndicators();
-  scheduleBackdropRotation(page);
-  const similarStrip = content.querySelector(".movie-page-similar .home-row-strip");
-  if (similarStrip) {
-    similarStrip.addEventListener("scroll", syncHomeRowScrollButtons, { passive: true });
-    queueMicrotask(syncHomeRowScrollButtons);
-  }
-}
-
-const BACKDROP_INTERVAL_MS = 8000;
-const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-
-/** Rotates on a timer that restarts after every change, so a manual step gets a full interval. */
-function scheduleBackdropRotation(page) {
-  clearTimeout(page.backdropTimer);
-  if (moviePage !== page || page.backdrops.length < 2 || page.backdropPaused || document.hidden || reducedMotion?.matches) return;
-  page.backdropTimer = setTimeout(() => {
-    if (moviePage === page) showBackdrop(page, page.backdropIndex + 1);
-  }, BACKDROP_INTERVAL_MS);
-}
-
-function showBackdrop(page, index) {
-  const count = page.backdrops.length;
-  if (count < 2) return false;
-  page.backdropIndex = ((index % count) + count) % count;
-  const content = $("moviePageContent");
-  content.querySelectorAll(".movie-page-backdrop").forEach((img, i) => img.classList.toggle("is-active", i === page.backdropIndex));
-  content.querySelectorAll(".movie-page-backdrop-dot").forEach((dot, i) => {
-    dot.classList.toggle("is-active", i === page.backdropIndex);
-    if (i === page.backdropIndex) dot.setAttribute("aria-current", "true"); else dot.removeAttribute("aria-current");
-  });
-  scheduleBackdropRotation(page);
-  updateAmbientGlow();
-  return true;
-}
-
-/* Ambient base-layer glow: tinted by the visible backdrop on a movie page, Gemini-like tones elsewhere. */
-const ambientColorCache = new Map();
-
-function ambientSampleUrl(url) {
-  try {
-    const parsed = new URL(url);
-    if (parsed.hostname === "image.tmdb.org") parsed.pathname = parsed.pathname.replace(/^\/t\/p\/[^/]+\//, "/t/p/w300/");
-    return parsed.href;
-  } catch { return url; }
-}
-
-/** Lifts a sampled color to a glow-friendly saturation and lightness, keeping its hue. */
-function ambientTone([r, g, b]) {
-  r /= 255; g /= 255; b /= 255;
-  const max = Math.max(r, g, b), min = Math.min(r, g, b), delta = max - min;
-  let h = 0;
-  if (delta) h = max === r ? ((g - b) / delta) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
-  const l = (max + min) / 2;
-  const s = delta ? delta / (1 - Math.abs(2 * l - 1)) : 0;
-  const sat = Math.min(0.9, s * 1.35);
-  return `hsl(${Math.round(((h * 60) + 360) % 360)} ${Math.round(sat * 100)}% ${Math.round(Math.min(0.62, Math.max(0.46, l)) * 100)}%)`;
-}
-
-function sampleAmbientColors(url) {
-  if (ambientColorCache.has(url)) return ambientColorCache.get(url);
-  const request = new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.referrerPolicy = "no-referrer";
-    img.onload = () => {
-      try {
-        const w = 24, h = 14;
-        const ctx = Object.assign(document.createElement("canvas"), { width: w, height: h }).getContext("2d", { willReadFrequently: true });
-        ctx.drawImage(img, 0, 0, w, h);
-        const data = ctx.getImageData(0, 0, w, h).data;
-        const regions = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
-        let vivid = null, vividScore = -1;
-        for (let y = 0; y < h; y++) {
-          for (let x = 0; x < w; x++) {
-            const i = (y * w + x) * 4, px = [data[i], data[i + 1], data[i + 2]];
-            const region = x < w / 2 && y >= h / 2 ? 0 : y < h / 2 ? 2 : 1;
-            regions[region][0] += px[0]; regions[region][1] += px[1]; regions[region][2] += px[2]; regions[region][3]++;
-            const score = (Math.max(...px) - Math.min(...px)) * (Math.max(...px) > 40 ? 1 : 0.2);
-            if (score > vividScore) { vividScore = score; vivid = px; }
-          }
-        }
-        const [lowerLeft, rest, top] = regions.map(([r, g, b, n]) => [r / n, g / n, b / n]);
-        // The vivid accent sits in the middle blob so the artwork's signature color always shows.
-        resolve([ambientTone(lowerLeft), ambientTone(vivid || rest), ambientTone(top)]);
-      } catch (error) { reject(error); }
-    };
-    img.onerror = reject;
-    img.src = ambientSampleUrl(url);
-  });
-  request.catch(() => ambientColorCache.delete(url));
-  ambientColorCache.set(url, request);
-  return request;
-}
-
-function updateAmbientGlow() {
-  const glow = $("ambientGlow");
-  const url = moviePage?.backdrops[moviePage.backdropIndex];
-  if (glow.dataset.source === (url || "")) return;
-  glow.dataset.source = url || "";
-  if (!url) {
-    glow.classList.remove("is-artwork");
-    ["--ambient-1", "--ambient-2", "--ambient-3"].forEach((name) => glow.style.removeProperty(name));
-    return;
-  }
-  sampleAmbientColors(url).then((colors) => {
-    if (glow.dataset.source !== url) return;
-    colors.forEach((color, i) => glow.style.setProperty(`--ambient-${i + 1}`, color));
-    glow.classList.add("is-artwork");
-  }).catch(() => {});
-}
-
-/** Fills the grain layer with a 128px tile of random black and white speckles (see .ambient-grain). */
-function paintAmbientGrain() {
-  const size = 128;
-  const canvas = Object.assign(document.createElement("canvas"), { width: size, height: size });
-  const ctx = canvas.getContext?.("2d");
-  const grain = $("ambientGrain");
-  if (!ctx || !grain) return;
-  const image = ctx.createImageData(size, size);
-  for (let i = 0; i < image.data.length; i += 4) {
-    const value = Math.random() < 0.5 ? 0 : 255;
-    image.data[i] = image.data[i + 1] = image.data[i + 2] = value;
-    image.data[i + 3] = Math.round(Math.random() * 255);
-  }
-  ctx.putImageData(image, 0, 0);
-  grain.style.backgroundImage = `url(${canvas.toDataURL("image/png")})`;
-}
-paintAmbientGrain();
-
-document.addEventListener("visibilitychange", () => document.body.classList.toggle("window-hidden", document.hidden));
-
-// Home's Spotlight shelf changes theme every hour. Rather than swapping a row while someone is browsing,
-// refresh Home when the window comes back (focus or unhide) in a new hour.
-let homeHourKey = window.LumexShelves?.localHourKey(Date.now());
-function refreshHomeForNewHour() {
-  const key = window.LumexShelves?.localHourKey(Date.now());
-  if (!key || key === homeHourKey || document.hidden) return;
-  homeHourKey = key;
-  if (!activeFolder && activeFilter === "all" && !moviePage && !$("searchInput").value.trim()) renderMovies();
-}
-window.addEventListener("focus", refreshHomeForNewHour);
-document.addEventListener("visibilitychange", refreshHomeForNewHour);
-lumex.onWindowMoving?.((moving) => document.body.classList.toggle("window-moving", moving));
-
-function setBackdropPaused(paused) {
-  if (!moviePage || moviePage.backdropPaused === paused) return;
-  moviePage.backdropPaused = paused;
-  scheduleBackdropRotation(moviePage);
-}
-
-// Hold the image still while the viewer is aiming at, or focused on, its controls.
-$("moviePageContent").addEventListener("pointerover", (event) => setBackdropPaused(Boolean(event.target.closest(".movie-page-backdrop-nav"))));
-$("moviePageContent").addEventListener("focusin", (event) => setBackdropPaused(Boolean(event.target.closest(".movie-page-backdrop-nav"))));
-$("moviePageContent").addEventListener("focusout", (event) => {
-  if (!event.relatedTarget?.closest?.(".movie-page-backdrop-nav")) setBackdropPaused(false);
+/* Movie page (app/movie-page.js) */
+const moviePageUi = window.LumexMoviePage.init({
+  libraryScrollTop,
+  get moviePageTrail() { return moviePageTrail; },
+  set moviePageTrail(value) { moviePageTrail = value; },
+  $, lumex, ICONS, LumexShows, mainPane, lastOpeningBackdropByPath,
+  escapeHtml, formatDate, formatDuration, getMetaAudio, getMetaVideoCodec, hasResumeTimestamp, humanSize,
+  imageLoadedClass, isDv, isImax, isLocalMovie, isMovieCleaned, isMovieMissing, movieLocation, movieResolutionLabel,
+  playbackLabel, safeImageUrl,
+  animateMoviePageExit, closeSharingPage, currentMovie, playEnter, renderMovies, syncHomeRowScrollButtons,
+  get moviePage() { return moviePage; },
+  set moviePage(value) { moviePage = value; },
+  get allMovies() { return allMovies; },
+  get lastBack() { return lastBack; },
+  get streamBase() { return streamBase; },
+  // Initialized further down in app.js; read when the page needs them.
+  get closeStoragePage() { return closeStoragePage; },
+  get cancelHoverPrefetch() { return cancelHoverPrefetch; },
+  get cancelPagePrefetch() { return cancelPagePrefetch; },
+  get liveControllablePlayback() { return liveControllablePlayback; },
+  get moviePageMovie() { return moviePageMovie; },
+  get patchMoviePageTransfer() { return patchMoviePageTransfer; },
+  get playback() { return playback; },
+  get prewarmStreamFor() { return prewarmStreamFor; },
+  get schedulePagePrefetch() { return schedulePagePrefetch; },
+  get scheduleBackdropRotation() { return scheduleBackdropRotation; },
+  get updateAmbientGlow() { return updateAmbientGlow; },
+  get updatePlaybackIndicators() { return updatePlaybackIndicators; },
 });
-document.addEventListener("visibilitychange", () => { if (moviePage) scheduleBackdropRotation(moviePage); });
+const {
+  moviePageBack, moviePageSnapshot, openMoviePage, closeMoviePage, renderMoviePage, renderMovieFileDetails, moviePagePlayLabel, movieAverageBitrate, refreshDriveThroughput,
+} = moviePageUi;
+/* Backdrop rotation and ambient glow (app/ambient.js) */
+const { reducedMotion, scheduleBackdropRotation, showBackdrop, updateAmbientGlow } = window.LumexAmbient.init({
+  $, lumex, renderMovies,
+  get moviePage() { return moviePage; },
+  get activeFilter() { return activeFilter; },
+  get activeFolder() { return activeFolder; },
+});
 reducedMotion?.addEventListener("change", () => { if (moviePage) scheduleBackdropRotation(moviePage); });
 
 /** Whether navigateBack has somewhere to go; touchpad swipes only fire Back when it does. */
@@ -2221,449 +1275,44 @@ document.addEventListener("wheel", (event) => {
     navigateBack("swipe");
   }
 }, { passive: true });
-function closeMoviePageOptions() {
-  const options = $("moviePageOptions");
-  if (!options?.matches(":popover-open")) return false;
-  options.hidePopover();
-  $("moviePageOptionsButton").focus({ preventScroll: true });
-  return true;
-}
-
-$("moviePageContent").addEventListener("click", (event) => {
-  const jobButton = event.target.closest("button[data-sj-action]");
-  if (jobButton) {
-    const entry = transfers.sidebarJobs.find((job) => job.key === jobButton.dataset.sjKey);
-    if (entry && !jobButton.disabled) void runSidebarJobAction(jobButton.dataset.sjAction, entry, jobButton);
-    return;
-  }
-  const scrollBtn = event.target.closest("button[data-row-scroll]");
-  if (scrollBtn) {
-    scrollRowStrip(scrollBtn);
-    return;
-  }
-  const button = event.target.closest("[data-page-action]");
-  const movie = moviePageMovie();
-  if (button && moviePage && button.dataset.pageAction === "back") {
-    navigateBack();
-    return;
-  }
-  if (button && moviePage && button.dataset.pageAction.startsWith("backdrop-")) {
-    const { pageAction, index } = button.dataset;
-    if (pageAction === "backdrop-go") showBackdrop(moviePage, Number(index));
-    return;
-  }
-  if (button && movie) {
-    const action = button.dataset.pageAction;
-    if (button.closest("#moviePageOptions")) closeMoviePageOptions();
-    if (action === "toggle-synopsis") {
-      moviePage.synopsisExpanded = !moviePage.synopsisExpanded;
-      renderMoviePage();
-      return;
-    }
-    if (action === "toggle-cast" || action === "toggle-studios") {
-      const key = action === "toggle-cast" ? "castExpanded" : "studiosExpanded";
-      moviePage[key] = !moviePage[key];
-      renderMoviePage();
-      return;
-    }
-    if (action === "open-similar") {
-      const item = moviePage.similar?.find((entry) => entry.tmdbId === Number(button.dataset.tmdbId));
-      const ownedMovie = item?.inLibrary && item.libraryPath ? allMovies.find((m) => m.path === item.libraryPath) : null;
-      if (ownedMovie) openMoviePage(ownedMovie);
-      else if (item) openDiscoverMoviePage({
-        id: item.tmdbId,
-        title: item.title,
-        originalTitle: item.originalTitle,
-        year: item.year,
-        posterUrl: item.posterUrl,
-        voteAverage: item.voteAverage,
-        wellKnown: true,
-      });
-      return;
-    }
-    if (action === "search-person") {
-      searchLibraryFor(button.dataset.person || "");
-      return;
-    }
-    if (action === "toggle-details") {
-      moviePage.fileDetailsExpanded = !moviePage.fileDetailsExpanded;
-      renderMoviePage();
-      return;
-    }
-    if (movie.discover) {
-      if (action === "discover-watchlist") void window.LumexDiscoverWatchlist?.toggleWatchlistForDiscoverItem(movie.discover);
-      else if (action === "find-index") void openMovieOnIndex(movie.discover);
-      else if (action === "add-link") {
-        setAddMode("url");
-        setAddMovieDialog(true);
-      }
-      return;
-    }
-    // A transfer page only shows the synopsis and file details toggles; its path is not a library path.
-    if (movie.transfer) return;
-    runMovieAction(action, movie, action === "copy" ? null : button);
-  }
+/* Movie page clicks, the card menu and movie actions (app/movie-actions.js) */
+const movieActions = window.LumexMovieActions.init({
+  $, lumex, ICONS, LumexShows, mainPane, lastOpeningBackdropByPath,
+  escapeHtml, formatResumeClock, resumePosition,
+  currentMovie, isContinueWatchingItem, markImageLoaded, navigateBack, openCleanConfirmModal, openFolderPicker,
+  playEnter, pollMeta, removeFromCache, renderBadges, renderMovies, scrollRowStrip, searchLibraryFor,
+  showToast, showUndoToast, toggleArchiveMovie, validateLibrarySelection,
+  get allMovies() { return allMovies; },
+  get moviePage() { return moviePage; },
+  set selectedIdx(value) { selectedIdx = value; },
+  // Some of these initialize further down in app.js; read when an action runs.
+  get cancelHoverPrefetch() { return cancelHoverPrefetch; },
+  get copyUrl() { return copyUrl; },
+  get downloadMovie() { return downloadMovie; },
+  get editModal() { return editModal; },
+  get focusLivePlayback() { return focusLivePlayback; },
+  get moviePageMovie() { return moviePageMovie; },
+  get openDeleteModal() { return openDeleteModal; },
+  get openDiscoverMoviePage() { return openDiscoverMoviePage; },
+  get openEditModal() { return openEditModal; },
+  get openMovieOnIndex() { return openMovieOnIndex; },
+  get openMoviePage() { return openMoviePage; },
+  get playMovie() { return playMovie; },
+  get playback() { return playback; },
+  get prewarmStreamFor() { return prewarmStreamFor; },
+  get refreshPlayback() { return refreshPlayback; },
+  get renderMoviePage() { return renderMoviePage; },
+  get runSidebarJobAction() { return runSidebarJobAction; },
+  get scheduleHoverPrefetch() { return scheduleHoverPrefetch; },
+  get setAddMode() { return setAddMode; },
+  get setAddMovieDialog() { return setAddMovieDialog; },
+  get shareMovieToTv() { return shareMovieToTv; },
+  get showBackdrop() { return showBackdrop; },
+  get skipMarkersEditor() { return skipMarkersEditor; },
+  get toggleTvPickMovie() { return toggleTvPickMovie; },
+  get transfers() { return transfers; },
 });
-$("moviePageContent").addEventListener("load", (event) => {
-  if (event.target.matches?.("img")) markImageLoaded(event.target);
-}, true);
-$("moviePageContent").addEventListener("error", (event) => {
-  if (event.target.matches(".movie-page-backdrop")) {
-    // Drop only the broken image; the hero keeps rotating through the rest.
-    const page = moviePage;
-    if (!page) return;
-    const index = page.backdrops.indexOf(event.target.getAttribute("src"));
-    if (index < 0) return;
-    page.backdrops.splice(index, 1);
-    if (index < page.backdropIndex) page.backdropIndex--;
-    page.backdropIndex = Math.min(page.backdropIndex, Math.max(0, page.backdrops.length - 1));
-    if (index === 0 && page.backdrops.length) lastOpeningBackdropByPath.set(page.path, page.backdrops[0]);
-    renderMoviePage();
-    return;
-  }
-  if (event.target.matches("img")) event.target.hidden = true;
-}, true);
-
-async function toggleMovieWatched(movie, btn) {
-  if (btn) btn.disabled = true;
-  const watched = !movie.progress?.watched;
-  try {
-    const result = await lumex.setMovieWatched(movie.path, watched);
-    if (!result.ok) throw new Error(result.error || "Could not save watched status");
-    movie.progress = result.progress;
-    const inContextMenu = Boolean(btn && movieContextMenu?.contains(btn));
-    if (inContextMenu) {
-      const label = watched ? "Mark as not watched" : "Mark as watched";
-      btn.classList.toggle("is-watched", watched);
-      btn.setAttribute("aria-pressed", watched ? "true" : "false");
-      btn.title = label;
-      btn.setAttribute("aria-label", label);
-    }
-    validateLibrarySelection();
-    renderMovies({ keepContextMenu: inContextMenu });
-    const path = movie.path;
-    showUndoToast(watched ? "Marked as watched" : "Marked as not watched", () => undoMovieWatched(path, watched));
-  } catch (err) { showToast(err.message || "Could not save watched status", "err"); }
-  finally { if (btn) btn.disabled = false; }
-}
-
-/** Restore the watched flag; resume position and play count were never touched. */
-async function undoMovieWatched(path, watched) {
-  const movie = currentMovie(path);
-  if (!movie || Boolean(movie.progress?.watched) !== watched) return;
-  const result = await lumex.setMovieWatched(path, !watched);
-  if (!result?.ok) throw new Error(result?.error || "Could not save watched status");
-  (currentMovie(path) || movie).progress = result.progress;
-  validateLibrarySelection();
-  renderMovies();
-  showToast(watched ? "Marked as not watched" : "Marked as watched", "ok");
-}
-
-async function resetMovieTimestamp(movie, btn, message = "Timestamp reset") {
-  if (btn) btn.disabled = true;
-  try {
-    const result = await lumex.resetMovieProgress(movie.path);
-    if (!result.ok) throw new Error(result.error || "Could not reset timestamp");
-    movie.progress = result.progress;
-    validateLibrarySelection();
-    renderMovies();
-    showToast(message, "ok");
-  } catch (err) { showToast(err.message || "Could not reset timestamp", "err"); }
-  finally { if (btn) btn.disabled = false; }
-}
-
-async function reprobeMovie(movie, btn) {
-  if (btn) btn.disabled = true;
-  try {
-    const result = await lumex.reprobeMovie(movie.path);
-    if (!result || !result.ok) throw new Error((result && result.error) || "Could not probe movie");
-    const current = allMovies.find((entry) => entry.path === movie.path);
-    for (const entry of new Set([movie, current, editingMovie])) {
-      if (entry?.path !== movie.path) continue;
-      entry.cacheKey = result.cacheKey;
-      entry.meta = null;
-      entry.probing = true;
-    }
-    if (editingMovie?.path === movie.path) $("editMovieBadges").innerHTML = renderBadges(editingMovie);
-    validateLibrarySelection();
-    renderMovies();
-    clearTimeout(window._metaPollTimer);
-    window._metaPollTimer = setTimeout(pollMeta, 800);
-    showToast("Probing media labels…", "ok");
-  } catch (err) { showToast(err.message || "Could not probe movie", "err"); }
-  finally { if (btn) btn.disabled = false; }
-}
-
-async function toggleMovieFavorite(movie) {
-  if (!movie) return;
-  const nextFavorite = !movie.favorite;
-  const path = movie.path;
-  const label = movie._parsed ? movie._parsed.title : movie.name;
-  if (!await setMovieFavoriteState(movie, nextFavorite)) return;
-  showUndoToast(nextFavorite ? `Added "${label}" to Favorites` : `Removed "${label}" from Favorites`, async () => {
-    const current = currentMovie(path);
-    if (!current || Boolean(current.favorite) !== nextFavorite) return;
-    if (await setMovieFavoriteState(current, !nextFavorite)) {
-      showToast(nextFavorite ? `Removed "${label}" from Favorites` : `Added "${label}" to Favorites`, "ok");
-    }
-  });
-}
-
-/** Optimistically set the favorite flag, then save it. Resolves false (and reverts) on failure. */
-async function setMovieFavoriteState(movie, nextFavorite) {
-  const prevFavorite = Boolean(movie.favorite);
-  const keyboardFocus = document.activeElement?.matches(".movie-card, .movie-row");
-  movie.favorite = nextFavorite;
-  renderMovies();
-  if (nextFavorite && moviePage?.path === movie.path) {
-    playEnter($("moviePageContent").querySelector('[data-page-action="favorite"]'), "pop");
-  }
-  if (keyboardFocus) {
-    const index = window._renderedMovies.findIndex((entry) => entry.path === movie.path);
-    const focusTarget = index >= 0
-      ? $("movieList").querySelector(`:is(.movie-card, .movie-row)[data-idx="${index}"]`)
-      : $("folderNav").querySelector('[data-sidebar-filter="favorites"]');
-    focusTarget?.focus({ preventScroll: true });
-  }
-  try {
-    const data = await lumex.setMovieFavorite(movie.path, nextFavorite);
-    if (!data || !data.ok) throw new Error((data && data.error) || "Could not save favorites");
-    movie.favorite = Boolean(data.favorite);
-    movie.override = data.override || null;
-    return true;
-  } catch (err) {
-    movie.favorite = prevFavorite;
-    renderMovies();
-    showToast(err.message || "Could not save favorites", "err");
-    return false;
-  }
-}
-
-function runMovieAction(action, movie, btn = null) {
-  // Play on a movie that is already open raises its player instead of restarting it.
-  if (action === "play") { if (!focusLivePlayback(movie)) playMovie(movie, btn); }
-  else if (action === "share-tv") shareMovieToTv(movie, btn);
-  else if (action === "toggle-tv-pick") toggleTvPickMovie(movie);
-  else if (action === "clean") openCleanConfirmModal(movie);
-  else if (action === "copy") copyUrl(movie, btn);
-  else if (action === "download") downloadMovie(movie);
-  else if (action === "edit") openEditModal(movie, Boolean(btn?.closest(".movie-page-file-details")));
-  else if (action === "classify") LumexShows.openClassifyDialog([movie]);
-  else if (action === "skip-markers") void skipMarkersEditor()?.open(movie);
-  else if (action === "watched") toggleMovieWatched(movie, btn);
-  else if (action === "favorite") toggleMovieFavorite(movie);
-  else if (action === "watchlist") void window.LumexDiscoverWatchlist?.toggleWatchlistForLibraryMovie(movie);
-  else if (action === "reset-progress") resetMovieTimestamp(movie, btn);
-  else if (action === "reprobe") reprobeMovie(movie, btn);
-  else if (action === "folders") openFolderPicker({ movie });
-  else if (action === "archive") toggleArchiveMovie(movie, btn);
-  else if (action === "delete") openDeleteModal(movie);
-  else if (action === "remove-cache") removeFromCache(movie, btn);
-  else if (action === "details") {
-    if (moviePage?.path !== movie.path) openMoviePage(movie);
-    if (moviePage?.path !== movie.path) return;
-    if (!moviePage.fileDetailsExpanded) {
-      moviePage.fileDetailsExpanded = true;
-      renderMoviePage();
-    }
-    // Scroll to the heading after removing the entrance transform.
-    $("moviePage").classList.remove("slide-in");
-    requestAnimationFrame(() => {
-      if (moviePage?.path !== movie.path) return;
-      const heading = $("moviePageDetailsTitle");
-      if (!heading) return;
-      heading.focus({ preventScroll: true });
-      // Scroll only the pane: scrollIntoView would also scroll the clipped
-      // document and shift the page under the native window controls.
-      const target = heading.closest(".movie-page-detail-section") || heading;
-      const top = target.getBoundingClientRect().top - mainPane.getBoundingClientRect().top
-        - mainPane.clientTop + mainPane.scrollTop;
-      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      mainPane.scrollTo({ top: Math.max(0, top), behavior: reduceMotion ? "auto" : "smooth" });
-    });
-  }
-}
-
-function openMovieContextMenu(item, x, y) {
-  closeMovieContextMenu();
-  const idx = Number(item.dataset.idx);
-  const movie = (window._renderedMovies || [])[idx];
-  // Not-owned Watchlist cards have no file to play, mark, or move.
-  if (!movie || movie.discover) return;
-  selectedIdx = idx;
-  $("movieList").querySelectorAll(".movie-card, .movie-row").forEach((el) => {
-    el.classList.toggle("selected", el === item);
-  });
-  movieContextTarget = item;
-  const moviePath = movie.path;
-  const isWatched = Boolean(movie.progress?.watched);
-  const isFavorite = Boolean(movie.favorite);
-  const resume = resumePosition(movie.progress);
-  // A movie that is already open in a player can only be stopped, not started again.
-  const liveSession = playback.activePlayback.slice().reverse().find((entry) => entry.path === moviePath);
-  // Each inner array is one group; groups are split by a divider.
-  const groups = [
-    liveSession
-      ? [{ action: "stop-playback", icon: ICONS.stop, label: "Stop playing" }]
-      : resume
-      ? [
-        { action: "play", icon: ICONS.play, label: "Resume", hint: formatResumeClock(resume), cls: "primary", aria: `Resume from ${formatResumeClock(resume)}` },
-        { action: "play-start", icon: ICONS.reset, label: "Play from start" },
-      ]
-      : [{ action: "play", icon: ICONS.play, label: "Play", cls: "primary" }],
-    [
-      { action: "watched", icon: ICONS.eye, label: isWatched ? "Mark as not watched" : "Mark as watched", cls: isWatched ? "is-watched" : "" },
-      { action: "favorite", icon: ICONS.star, label: isFavorite ? "Remove from Favorites" : "Add to Favorites", cls: isFavorite ? "is-on" : "" },
-      ...(window.LumexDiscoverWatchlist?.SVG ? [{
-        action: "watchlist",
-        icon: window.LumexDiscoverWatchlist.isMovieInWatchlist(movie)
-          ? window.LumexDiscoverWatchlist.SVG.bookmarkFill
-          : window.LumexDiscoverWatchlist.SVG.bookmark,
-        label: window.LumexDiscoverWatchlist.isMovieInWatchlist(movie) ? "Remove from Watchlist" : "Add to Watchlist",
-        cls: window.LumexDiscoverWatchlist.isMovieInWatchlist(movie) ? "is-on" : "",
-      }] : []),
-    ],
-  ];
-  if (movie.isVideo !== false) {
-    groups.push([{ action: "classify", icon: LumexShows.TV_ICON, label: LumexShows.isEpisode(movie) ? "Edit episode info…" : "Movie or TV episode…" }]);
-  }
-  if (resume && !liveSession && isContinueWatchingItem(item)) {
-    groups.push([{ action: "remove-continue", icon: ICONS.closeSm, label: "Remove from Continue Watching", cls: "subtle" }]);
-  }
-  const menu = document.createElement("div");
-  menu.className = "movie-context-menu";
-  menu.setAttribute("role", "menu");
-  menu.setAttribute("aria-label", `Actions for ${movie._parsed.title}`);
-  menu.innerHTML = groups.map((group) => group.map(({ action, icon, label, hint, cls, aria }) => `
-      <button type="button" role="menuitem" tabindex="-1" data-context-action="${action}" class="movie-menu-item${cls ? ` ${cls}` : ""}"${aria ? ` aria-label="${escapeHtml(aria)}"` : ""}>${icon}<span>${escapeHtml(label)}</span>${hint ? `<span class="movie-menu-hint">${escapeHtml(hint)}</span>` : ""}</button>
-    `).join("")).join(`<div class="movie-menu-sep" role="separator"></div>`);
-  menu.addEventListener("click", async (e) => {
-    const btn = e.target.closest("[data-context-action]");
-    if (!btn) return;
-    const action = btn.dataset.contextAction;
-    const currentMovie = allMovies.find((m) => m.path === moviePath) || movie;
-    closeMovieContextMenu(true);
-    if (action === "stop-playback") {
-      try {
-        const result = await lumex.controlPlayback(liveSession.id, "stop");
-        if (!result?.ok) throw new Error(result?.error || "Could not stop the player");
-      } catch (err) {
-        showToast(err.message || "Could not stop the player", "err");
-      }
-      refreshPlayback();
-      return;
-    }
-    if (action === "remove-continue") {
-      resetMovieTimestamp(currentMovie, null, "Removed from Continue Watching");
-      return;
-    }
-    if (action === "play-start") {
-      try {
-        const result = await lumex.resetMovieProgress(currentMovie.path);
-        if (!result?.ok) throw new Error(result?.error || "Could not reset timestamp");
-        currentMovie.progress = result.progress;
-      } catch (err) {
-        showToast(err.message || "Could not reset timestamp", "err");
-        return;
-      }
-      runMovieAction("play", currentMovie);
-      return;
-    }
-    runMovieAction(action, currentMovie);
-  });
-  menu.addEventListener("contextmenu", (e) => e.preventDefault());
-  document.body.appendChild(menu);
-  movieContextMenu = menu;
-  const margin = 8;
-  menu.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - menu.offsetWidth - margin))}px`;
-  menu.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - menu.offsetHeight - margin))}px`;
-  menu.querySelector("button").focus({ preventScroll: true });
-}
-
-for (const type of ["pointerover", "focusin"]) {
-  $("movieList").addEventListener(type, (e) => {
-    const btn = e.target.closest?.('button[data-action="play"][data-idx]');
-    if (btn) {
-      const movie = window._renderedMovies?.[Number(btn.dataset.idx)];
-      prewarmStreamFor(movie);
-      scheduleHoverPrefetch(movie);
-      return;
-    }
-    const item = e.target.closest?.(".movie-card[data-idx], .movie-row[data-idx]");
-    if (item && isContinueWatchingItem(item)) {
-      const movie = window._renderedMovies?.[Number(item.dataset.idx)];
-      prewarmStreamFor(movie);
-      scheduleHoverPrefetch(movie);
-    }
-  });
-}
-for (const type of ["pointerout", "focusout"]) {
-  $("movieList").addEventListener(type, (e) => {
-    const target = e.target.closest?.('button[data-action="play"][data-idx], .movie-card[data-idx], .movie-row[data-idx]');
-    if (!target) return;
-    if (e.relatedTarget && target.contains(e.relatedTarget)) return;
-    cancelHoverPrefetch();
-  });
-}
-
-$("movieList").addEventListener("contextmenu", (e) => {
-  const item = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
-  if (!item) return;
-  e.preventDefault();
-  const rect = item.getBoundingClientRect();
-  openMovieContextMenu(item, e.clientX || rect.left + 16, e.clientY || rect.top + 16);
-});
-document.addEventListener("pointerdown", (e) => {
-  if (!movieContextMenu || movieContextMenu.contains(e.target)) return;
-  // Keep focus in the menu until the outside click can be consumed.
-  if (e.button === 0) e.preventDefault();
-  else closeMovieContextMenu();
-}, true);
-document.addEventListener("click", (e) => {
-  if (!movieContextMenu || movieContextMenu.contains(e.target)) return;
-  e.preventDefault();
-  e.stopImmediatePropagation();
-  closeMovieContextMenu();
-}, true);
-document.addEventListener("focusin", (e) => {
-  if (movieContextMenu && !movieContextMenu.contains(e.target)) closeMovieContextMenu();
-});
-window.addEventListener("blur", () => closeMovieContextMenu());
-window.addEventListener("resize", () => closeMovieContextMenu());
-document.addEventListener("scroll", (e) => {
-  if (movieContextMenu && !movieContextMenu.contains(e.target)) closeMovieContextMenu();
-}, true);
-document.addEventListener("keydown", (e) => {
-  if (!movieContextMenu) {
-    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
-      const item = e.target.closest(".movie-card[data-idx], .movie-row[data-idx]");
-      if (item) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        const rect = item.getBoundingClientRect();
-        openMovieContextMenu(item, rect.left + 16, rect.top + 16);
-      }
-    }
-    return;
-  }
-  e.stopImmediatePropagation();
-  if (e.key === "Escape" || e.key === "Tab") {
-    if (e.key === "Escape") e.preventDefault();
-    closeMovieContextMenu(true);
-  } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
-    e.preventDefault();
-    const items = [...movieContextMenu.querySelectorAll("button")];
-    const current = items.indexOf(document.activeElement);
-    const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
-      : (current + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-    items[next].focus();
-  } else if (e.key === "Enter" || e.key === " ") {
-    e.preventDefault();
-    document.activeElement.click();
-  } else {
-    e.preventDefault();
-  }
-}, true);
+const { closeMovieContextMenu, closeMoviePageOptions, reprobeMovie, runMovieAction } = movieActions;
 
 function renderMovieCard(m, idx, opts = {}) {
   // Landscape episode cards show the show's art and name; the episode is on its own line.
@@ -2763,113 +1412,10 @@ function syncHomeRowScrollButtons() {
 
 window.addEventListener("resize", syncHomeRowScrollButtons);
 
-/* Landscape card art for the Home shelves: TMDB's 16:9 card backdrop and title logo.
-   Lookups are queued (a few at a time) and patch the card in place when they finish,
-   so a strip keeps its scroll position and focus. */
-const CARD_ART_CONCURRENCY = 3;
-const cardArtByPath = new Map();
-const cardArtQueue = [];
-let cardArtActive = 0;
-
-function cardArtFor(m) {
-  // Episodes use their show's art, which the main process looks up by show, not by file.
-  const episode = LumexShows.isEpisode(m) ? m.episode : null;
-  const title = episode ? episode.show : m._parsed.title;
-  const year = episode ? "" : m._parsed.year;
-  const poster = safeImageUrl(m.poster);
-  const key = JSON.stringify([title, year, poster]);
-  const existing = cardArtByPath.get(m.path);
-  if (existing && existing.key === key) return existing;
-  const canLookUp = typeof lumex.getMovieDescription === "function";
-  const entry = { key, status: canLookUp ? "pending" : "ready", backdrop: "", logo: "", posterFailed: false };
-  // A poster that is still being matched changes the key, so wait for it before looking up art.
-  if (!canLookUp || m.posterPending) return entry;
-  cardArtByPath.set(m.path, entry);
-  // The library payload carries art already in the description cache for this exact title, year, and poster.
-  const seeded = m.cardArt;
-  if (seeded && seeded.title === title && seeded.year === (/^\d{4}$/.test(year || "") ? year : "")
-    && safeImageUrl(seeded.poster) === poster) {
-    entry.status = "ready";
-    entry.backdrop = safeImageUrl(seeded.backdrop);
-    entry.logo = safeImageUrl(seeded.logo);
-    return entry;
-  }
-  cardArtQueue.push({ path: m.path, entry, title, year, poster, episode });
-  pumpCardArt();
-  return entry;
-}
-
-function pumpCardArt() {
-  while (cardArtActive < CARD_ART_CONCURRENCY && cardArtQueue.length) {
-    const job = cardArtQueue.shift();
-    if (cardArtByPath.get(job.path) !== job.entry) continue;
-    cardArtActive++;
-    Promise.resolve()
-      .then(() => (job.episode
-        ? lumex.getShowDescription?.(job.episode.show, job.episode.showYear)
-        : lumex.getMovieDescription(job.title, job.year, job.poster || undefined)))
-      .catch(() => null)
-      .then((description) => {
-        cardArtActive--;
-        if (cardArtByPath.get(job.path) === job.entry) {
-          job.entry.status = "ready";
-          job.entry.backdrop = safeImageUrl(description?.cardBackdropUrl);
-          job.entry.logo = safeImageUrl(description?.logoUrl);
-          patchLandscapeCards(job.path);
-        }
-        pumpCardArt();
-      });
-  }
-}
-
-function renderCardArtMedia(m, art) {
-  if (art.status === "pending") return "";
-  if (art.backdrop) {
-    return `<img class="card-art-backdrop poster-img${imageLoadedClass(art.backdrop)}" src="${escapeHtml(art.backdrop)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`;
-  }
-  const poster = art.posterFailed ? "" : safeImageUrl(m.poster);
-  if (!poster) return `<div class="card-art-placeholder">${ICONS.film}</div>`;
-  // No landscape art: frame the poster over a blurred, darkened copy of itself.
-  return `<img class="card-art-poster-blur" src="${escapeHtml(poster)}" alt="" aria-hidden="true" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
-    <img class="card-art-poster poster-img${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`;
-}
-
-function renderCardArtTitle(art, title) {
-  if (art.status === "pending") return `<span class="sr-only">${escapeHtml(title)}</span>`;
-  if (art.logo) {
-    return `<img class="card-art-logo" src="${escapeHtml(art.logo)}" alt="${escapeHtml(title)}" decoding="async" referrerpolicy="no-referrer" />`;
-  }
-  return `<span class="card-art-title-text">${escapeHtml(title)}</span>`;
-}
-
-/** Updates only the artwork layers so focus, selection, and buttons in the card survive. */
-function patchLandscapeCards(path) {
-  const movies = window._renderedMovies || [];
-  $("movieList").querySelectorAll(".movie-card.is-landscape[data-idx]").forEach((card) => {
-    const m = movies[Number(card.dataset.idx)];
-    if (!m || m.path !== path) return;
-    const art = cardArtByPath.get(path);
-    if (!art) return;
-    const frame = card.querySelector(".card-art");
-    const media = card.querySelector(".card-art-media");
-    const titleSlot = card.querySelector(".card-art-title");
-    frame?.classList.toggle("is-loading", art.status === "pending");
-    if (media) media.innerHTML = renderCardArtMedia(m, art);
-    if (titleSlot) titleSlot.innerHTML = renderCardArtTitle(art, LumexShows.isEpisode(m) ? m.episode.show : m.originalTitle || m._parsed.title);
-  });
-}
-
-/** Falls back from a failed card backdrop to the poster, from a poster to the placeholder, and from a logo to text. */
-function handleCardArtImageError(img) {
-  const card = img.closest(".movie-card.is-landscape");
-  const m = card && (window._renderedMovies || [])[Number(card.dataset.idx)];
-  const art = m && cardArtByPath.get(m.path);
-  if (!art) return;
-  if (img.classList.contains("card-art-backdrop")) art.backdrop = "";
-  else if (img.classList.contains("card-art-logo")) art.logo = "";
-  else art.posterFailed = true;
-  patchLandscapeCards(m.path);
-}
+/* Home shelf card art (app/card-art.js) */
+const { cardArtFor, renderCardArtMedia, renderCardArtTitle, handleCardArtImageError } = window.LumexCardArt.init({
+  $, lumex, ICONS, LumexShows, escapeHtml, imageLoadedClass, safeImageUrl,
+});
 
 function renderHomeRow(id, title, movies, rendered) {
   const cardsHtml = movies.map((m) => {
@@ -2906,9 +1452,9 @@ function animateLibraryViewChange() {
 }
 
 function renderMovies(opts = {}) {
-  const keepContextMenu = Boolean(opts.keepContextMenu && movieContextMenu);
+  const keepContextMenu = Boolean(opts.keepContextMenu && movieActions.movieContextMenu);
   if (!keepContextMenu) closeMovieContextMenu();
-  if (openCustomSelect && $("libraryControls")?.contains?.(openCustomSelect.trigger)) {
+  if (customSelect.openCustomSelect && $("libraryControls")?.contains?.(customSelect.openCustomSelect.trigger)) {
     closeCustomSelect(false);
   }
   const focusedControlId = document.activeElement?.id;
@@ -3037,10 +1583,10 @@ function renderMovies(opts = {}) {
       queueMicrotask(syncHomeRowScrollButtons);
 
       if (keepContextMenu) {
-        movieContextTarget = selectedIdx >= 0
+        movieActions.movieContextTarget = selectedIdx >= 0
           ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
           : null;
-        if (movieContextTarget) movieContextTarget.classList.add("selected");
+        if (movieActions.movieContextTarget) movieActions.movieContextTarget.classList.add("selected");
       }
       return;
     }
@@ -3062,7 +1608,7 @@ function renderMovies(opts = {}) {
   if (selectedIdx >= filtered.length) selectedIdx = filtered.length - 1;
 
   if (!filtered.length) {
-    if (keepContextMenu) movieContextTarget = null;
+    if (keepContextMenu) movieActions.movieContextTarget = null;
     if (activeFilter === "favorites" && !hasSearch) {
       list.innerHTML = `<div class="empty"><div class="empty-icon">${ICONS.star}</div><strong>No favorites yet</strong><span>Open a movie and choose Add to Favorites.</span></div>`;
       return;
@@ -3105,186 +1651,18 @@ function renderMovies(opts = {}) {
 
   list.innerHTML = filtered.map((m, idx) => renderMovieCard(m, idx, { landscape: isContinuePage })).join("");
   if (keepContextMenu) {
-    movieContextTarget = selectedIdx >= 0
+    movieActions.movieContextTarget = selectedIdx >= 0
       ? list.querySelector(`.movie-card[data-idx="${selectedIdx}"], .movie-row[data-idx="${selectedIdx}"]`)
       : null;
-    if (movieContextTarget) movieContextTarget.classList.add("selected");
+    if (movieActions.movieContextTarget) movieActions.movieContextTarget.classList.add("selected");
   }
 }
 
-/* Add Drawer: Direct URL, local library, local uploads, and cloud-to-cloud encryption */
-let openCustomSelect = null;
+/* Custom select menus (app/custom-select.js) */
+const customSelect = window.LumexCustomSelect.init({ $ });
+const { closeCustomSelect, wireCustomSelect, syncSelectDropdown } = customSelect;
 
-function closeCustomSelect(restoreFocus = false) {
-  if (!openCustomSelect) return;
-  const { trigger, menu } = openCustomSelect;
-  openCustomSelect = null;
-  menu.hidden = true;
-  trigger.setAttribute("aria-expanded", "false");
-  if (restoreFocus && typeof trigger.focus === "function") {
-    trigger.focus({ preventScroll: true });
-  }
-}
-
-function positionCustomSelectMenu(trigger, menu) {
-  if (typeof trigger.getBoundingClientRect !== "function") return;
-  const rect = trigger.getBoundingClientRect();
-  const margin = 8;
-  const gap = 6;
-  const minWidth = Number(menu.dataset?.minWidth) || 0;
-  const width = Math.min(Math.max(rect.width, minWidth), window.innerWidth - margin * 2);
-  const preferredLeft = menu.dataset?.align === "end" ? rect.right - width : rect.left;
-  const left = Math.max(margin, Math.min(preferredLeft, window.innerWidth - width - margin));
-  menu.style.left = `${Math.round(left)}px`;
-  menu.style.width = `${Math.round(width)}px`;
-  const menuHeight = menu.offsetHeight || 220;
-  const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
-  const spaceAbove = rect.top - margin - gap;
-  if (spaceBelow < menuHeight && spaceAbove > spaceBelow) {
-    const top = Math.max(margin, rect.top - gap - Math.min(menuHeight, spaceAbove));
-    menu.style.top = `${Math.round(top)}px`;
-    menu.style.maxHeight = `${Math.max(120, Math.floor(spaceAbove))}px`;
-  } else {
-    menu.style.top = `${Math.round(rect.bottom + gap)}px`;
-    menu.style.maxHeight = `${Math.max(120, Math.min(280, Math.floor(spaceBelow)))}px`;
-  }
-}
-
-function openCustomSelectMenu(trigger, menu, focusMode = "selected") {
-  if (trigger.disabled) return;
-  if (openCustomSelect && openCustomSelect.menu !== menu) {
-    closeCustomSelect(false);
-  }
-  const options = [...menu.querySelectorAll('[role="option"]:not(:disabled)')];
-  if (!options.length) return;
-  menu.hidden = false;
-  trigger.setAttribute("aria-expanded", "true");
-  positionCustomSelectMenu(trigger, menu);
-  openCustomSelect = { trigger, menu };
-  let target = options.find((opt) => opt.getAttribute("aria-selected") === "true") || options[0];
-  if (focusMode === "first") target = options[0];
-  else if (focusMode === "last") target = options[options.length - 1];
-  target?.focus({ preventScroll: true });
-}
-
-function wireCustomSelect({ triggerId, menuId, onSelect }) {
-  const trigger = $(triggerId);
-  const menu = $(menuId);
-  if (!trigger || !menu) return;
-
-  trigger.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (openCustomSelect?.menu === menu) closeCustomSelect(false);
-    else openCustomSelectMenu(trigger, menu, "selected");
-  });
-
-  trigger.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      e.stopPropagation();
-      openCustomSelectMenu(trigger, menu, "selected");
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      e.stopPropagation();
-      openCustomSelectMenu(trigger, menu, "last");
-    } else if (e.key === "Escape" && openCustomSelect?.menu === menu) {
-      e.preventDefault();
-      e.stopPropagation();
-      closeCustomSelect(true);
-    }
-  });
-
-  menu.addEventListener("click", (e) => {
-    const option = e.target.closest?.('[role="option"]');
-    if (!option || option.disabled) return;
-    const value = option.dataset.value ?? "";
-    closeCustomSelect(true);
-    onSelect(value);
-  });
-
-  menu.addEventListener("keydown", (e) => {
-    const options = [...menu.querySelectorAll('[role="option"]:not(:disabled)')];
-    if (!options.length) return;
-    const currentIdx = options.indexOf(document.activeElement);
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      e.stopPropagation();
-      options[(currentIdx + 1 + options.length) % options.length].focus({ preventScroll: true });
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      e.stopPropagation();
-      options[(currentIdx - 1 + options.length) % options.length].focus({ preventScroll: true });
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      e.stopPropagation();
-      options[0].focus({ preventScroll: true });
-    } else if (e.key === "End") {
-      e.preventDefault();
-      e.stopPropagation();
-      options[options.length - 1].focus({ preventScroll: true });
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      closeCustomSelect(true);
-    } else if (e.key === "Tab") {
-      closeCustomSelect(false);
-    } else if (e.key === "Enter" || e.key === " ") {
-      const focused = options[currentIdx];
-      if (focused) {
-        e.preventDefault();
-        e.stopPropagation();
-        focused.click();
-      }
-    }
-  });
-}
-
-function syncAddModeDropdown() {
-  const menu = $("addModeMenu");
-  const triggerText = $("addModeTriggerText");
-  const triggerIcon = $("addModeTriggerIcon");
-  if (!menu || !triggerText || !triggerIcon) return;
-  const options = [...menu.querySelectorAll('[role="option"]')];
-  for (const opt of options) {
-    const active = opt.dataset?.value === addMode;
-    opt.setAttribute("aria-selected", String(active));
-    if (active) {
-      const titleEl = opt.querySelector?.(".custom-select-option-title");
-      const iconEl = opt.querySelector?.(".custom-select-option-icon");
-      if (titleEl) triggerText.textContent = titleEl.textContent;
-      if (iconEl) triggerIcon.innerHTML = iconEl.innerHTML;
-    }
-  }
-}
-
-function syncSelectDropdown(selectId, triggerId, triggerTextId, menuId) {
-  const select = $(selectId);
-  const trigger = $(triggerId);
-  const triggerText = $(triggerTextId);
-  const menu = $(menuId);
-  if (!select || !trigger || !triggerText || !menu) return;
-  const options = Array.from(select.options || []);
-  const selected = options.find((opt) => opt.value === select.value) || options[0];
-  if (selected) triggerText.textContent = selected.textContent;
-  trigger.disabled = Boolean(select.disabled || !options.length);
-  if (typeof menu.replaceChildren !== "function") return;
-  menu.replaceChildren();
-  for (const opt of options) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "custom-select-option";
-    btn.setAttribute("role", "option");
-    btn.dataset.value = opt.value;
-    btn.setAttribute("aria-selected", String(opt.value === select.value));
-    const title = document.createElement("span");
-    title.className = "custom-select-option-title";
-    title.textContent = opt.textContent;
-    btn.appendChild(title);
-    btn.insertAdjacentHTML("beforeend", '<svg class="custom-select-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>');
-    menu.appendChild(btn);
-  }
-}
-
+/* Home filter and sort dropdowns */
 function syncHomeFilterDropdown() {
   syncSelectDropdown("homeFilterSelect", "homeFilterTrigger", "homeFilterTriggerText", "homeFilterMenu");
   const select = $("homeFilterSelect");
@@ -3299,759 +1677,44 @@ function syncSortDropdown() {
   syncSelectDropdown("sortSelect", "sortSelectTrigger", "sortSelectTriggerText", "sortSelectMenu");
 }
 
-function syncCloudRemoteDropdown() {
-  const select = $("cloudImportRemote");
-  const trigger = $("cloudImportRemoteTrigger");
-  const triggerText = $("cloudImportRemoteTriggerText");
-  const menu = $("cloudImportRemoteMenu");
-  if (!select || !trigger || !triggerText || !menu) return;
-  const options = Array.from(select.options || []);
-  const selected = options.find((opt) => opt.value === select.value) || options[0];
-  triggerText.textContent = selected ? selected.textContent : "Select remote";
-  const hasChoices = options.some((opt) => opt.value);
-  trigger.disabled = Boolean(select.disabled || !hasChoices);
-  if (typeof menu.replaceChildren !== "function") return;
-  menu.replaceChildren();
-  for (const opt of options) {
-    if (!opt.value) continue;
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "custom-select-option";
-    btn.setAttribute("role", "option");
-    btn.dataset.value = opt.value;
-    btn.setAttribute("aria-selected", String(opt.value === select.value));
-    const title = document.createElement("span");
-    title.className = "custom-select-option-title";
-    title.textContent = opt.textContent;
-    btn.appendChild(title);
-    btn.insertAdjacentHTML("beforeend", '<svg class="custom-select-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>');
-    menu.appendChild(btn);
-  }
-}
-
-/* Folder pickers. "Add to folder" (footer) picks one of the app's own library folders,
-   the sidebar collections; the movie joins it once the transfer finishes. "Drive location"
-   (Transfer options) picks a real cloud directory, derived from the library snapshot so
-   opening the dialog never scans Drive, plus directories created in this session. */
-const APP_FOLDER_INPUT = "addFolderInput";
-const DEST_PICKER_IDS = ["destInput", "uploadDestInput", "cloudImportDestInput"];
-const ALL_FOLDER_PICKER_IDS = [APP_FOLDER_INPUT, ...DEST_PICKER_IDS];
-const sessionDestFolders = new Set();
-let activeNewFolderPicker = null;
-const DEST_NONE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/></svg>';
-const DEST_ROOT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18a5 5 0 1 1 .8-9.94A7 7 0 0 1 21 11a3.5 3.5 0 0 1-1.5 7Z"/></svg>';
-const DEST_FOLDER_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
-
-function normalizeDestFolder(raw) {
-  const s = String(raw ?? "").trim().replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/^\/+|\/+$/g, "");
-  if (!s) return "";
-  const parts = s.split("/").map((part) => part.trim());
-  if (parts.some((part) => !part || part === "." || part === ".." || part.includes("\0"))) return null;
-  return parts.join("/");
-}
-
-function compareDestFolders(a, b) {
-  const aParts = a.split("/");
-  const bParts = b.split("/");
-  for (let i = 0; i < Math.min(aParts.length, bParts.length); i++) {
-    const diff = aParts[i].localeCompare(bParts[i], undefined, { sensitivity: "base", numeric: true });
-    if (diff) return diff;
-  }
-  return aParts.length - bParts.length;
-}
-
-function cloudLibraryFolders() {
-  const folders = new Set(sessionDestFolders);
-  for (const movie of allMovies) {
-    if (isLocalMovie(movie) || typeof movie.path !== "string") continue;
-    const parts = movie.path.replace(/^\/+/, "").split("/");
-    parts.pop();
-    // Register every ancestor so nested folders always have a visible parent.
-    for (let i = 1; i <= parts.length; i++) folders.add(parts.slice(0, i).join("/"));
-  }
-  folders.delete("");
-  return [...folders].sort(compareDestFolders);
-}
-
-function destPickerParts(inputId) {
-  const input = $(inputId);
-  const root = input?.closest?.("[data-dest-picker]");
-  if (!input || !root) return null;
-  return {
-    input,
-    root,
-    trigger: $(inputId.replace(/Input$/, "Trigger")),
-    triggerText: $(inputId.replace(/Input$/, "TriggerText")),
-    menu: $(inputId.replace(/Input$/, "Menu")),
-    select: root.querySelector("[data-dest-select]"),
-    form: root.querySelector("[data-new-folder-form]"),
-    nameInput: root.querySelector("[data-new-folder-input]"),
-    newBtn: root.querySelector("[data-new-folder-btn]"),
-  };
-}
-
-function appFolderEntries() {
-  return Object.entries(movieFolders)
-    .map(([id, folder]) => [id, folder.name])
-    .sort((a, b) => a[1].localeCompare(b[1], undefined, { sensitivity: "base", numeric: true }));
-}
-
-function renderDestPicker(inputId) {
-  const parts = destPickerParts(inputId);
-  if (!parts || !parts.menu) return;
-  if (inputId === APP_FOLDER_INPUT) {
-    renderAppFolderPicker(parts);
-    return;
-  }
-  const current = parts.input.value;
-  const folders = cloudLibraryFolders();
-  if (current && !folders.includes(current)) folders.push(current);
-  parts.triggerText.textContent = current ? current.split("/").join(" / ") : "Top level";
-  parts.trigger.title = current ? `Drive: ${current}` : "Save at the top level of your cloud library";
-  if (typeof parts.menu.replaceChildren !== "function") return;
-  parts.menu.replaceChildren();
-  const addOption = (value, label, depth, meta = "") => appendFolderOption(parts.menu, current, value, label, depth, meta);
-  addOption("", "Top level", 0);
-  for (const folder of folders.sort(compareDestFolders)) {
-    const segments = folder.split("/");
-    addOption(folder, segments[segments.length - 1], segments.length, sessionDestFolders.has(folder) ? "New" : "");
-  }
-}
-
-function renderAppFolderPicker(parts) {
-  const entries = appFolderEntries();
-  if (parts.input.value && !Object.hasOwn(movieFolders, parts.input.value)) parts.input.value = "";
-  const current = parts.input.value;
-  const name = current ? movieFolders[current].name : "";
-  parts.triggerText.textContent = name || "No folder";
-  parts.trigger.title = name ? `Add to folder: ${name}` : "Add to one of your folders";
-  parts.root.classList.toggle("has-value", Boolean(current));
-  if (typeof parts.menu.replaceChildren !== "function") return;
-  parts.menu.replaceChildren();
-  appendFolderOption(parts.menu, current, "", "No folder", 0, "", DEST_NONE_ICON);
-  for (const [id, folderName] of entries) appendFolderOption(parts.menu, current, id, folderName, 0);
-}
-
-function appendFolderOption(menu, current, value, label, depth, meta = "", iconHtml = "") {
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "custom-select-option dest-option";
-  btn.setAttribute("role", "option");
-  btn.dataset.value = value;
-  btn.setAttribute("aria-selected", String(value === current));
-  btn.title = label;
-  btn.style.setProperty("--dest-depth", String(depth));
-  const icon = document.createElement("span");
-  icon.className = "dest-option-icon";
-  icon.innerHTML = iconHtml || (value ? DEST_FOLDER_ICON : DEST_ROOT_ICON);
-  const title = document.createElement("span");
-  title.className = "custom-select-option-title";
-  title.textContent = label;
-  btn.append(icon, title);
-  if (meta) {
-    const tag = document.createElement("span");
-    tag.className = "dest-option-meta";
-    tag.textContent = meta;
-    btn.appendChild(tag);
-  }
-  btn.insertAdjacentHTML("beforeend", '<svg class="custom-select-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>');
-  menu.appendChild(btn);
-}
-
-function renderDestPickers() {
-  for (const id of ALL_FOLDER_PICKER_IDS) renderDestPicker(id);
-}
-
-/** App folder chosen in the Add Movie footer, or "" for none. */
-function selectedAddFolderId() {
-  const id = $(APP_FOLDER_INPUT)?.value || "";
-  return Object.hasOwn(movieFolders, id) ? id : "";
-}
-
-function setDestFolder(inputId, value) {
-  const parts = destPickerParts(inputId);
-  if (!parts) return;
-  parts.input.value = value;
-  renderDestPicker(inputId);
-}
-
-function setNewFolderMode(inputId, active, restoreFocus = true) {
-  const parts = destPickerParts(inputId);
-  if (!parts) return;
-  closeCustomSelect(false);
-  parts.form.hidden = !active;
-  parts.select.hidden = active;
-  parts.newBtn.hidden = active;
-  parts.root.classList.toggle("is-creating", active);
-  if (active) {
-    activeNewFolderPicker = inputId;
-    const parent = inputId === APP_FOLDER_INPUT ? "" : parts.input.value;
-    parts.nameInput.value = "";
-    parts.nameInput.placeholder = parent ? `New folder in ${parent.split("/").join(" / ")}` : "New folder name";
-    parts.nameInput.removeAttribute("aria-invalid");
-    parts.nameInput.focus({ preventScroll: true });
-  } else {
-    if (activeNewFolderPicker === inputId) activeNewFolderPicker = null;
-    if (restoreFocus) parts.trigger.focus({ preventScroll: true });
-  }
-}
-
-async function confirmNewAppFolder(parts) {
-  const name = parts.nameInput.value.trim();
-  if (!name) {
-    parts.nameInput.setAttribute("aria-invalid", "true");
-    parts.nameInput.focus({ preventScroll: true });
-    return;
-  }
-  const existing = appFolderEntries().find(([, folderName]) => folderName.toLowerCase() === name.toLowerCase());
-  if (existing) {
-    setNewFolderMode(APP_FOLDER_INPUT, false);
-    setDestFolder(APP_FOLDER_INPUT, existing[0]);
-    return;
-  }
-  parts.form.setAttribute("aria-busy", "true");
-  try {
-    const result = acceptFolderResult(await lumex.createFolder(name));
-    setNewFolderMode(APP_FOLDER_INPUT, false);
-    setDestFolder(APP_FOLDER_INPUT, result.id);
-    refreshFolderLibrary();
-  } catch (err) {
-    parts.nameInput.setAttribute("aria-invalid", "true");
-    showToast(err.message || "Could not create folder", "err");
-    parts.nameInput.focus({ preventScroll: true });
-  } finally {
-    parts.form.removeAttribute("aria-busy");
-  }
-}
-
-function confirmNewFolder(inputId) {
-  const parts = destPickerParts(inputId);
-  if (!parts) return;
-  if (inputId === APP_FOLDER_INPUT) {
-    void confirmNewAppFolder(parts);
-    return;
-  }
-  const name = normalizeDestFolder(parts.nameInput.value);
-  if (!name) {
-    parts.nameInput.setAttribute("aria-invalid", "true");
-    if (name === null) showToast("Folder names can't be empty, “.” or “..”", "err");
-    parts.nameInput.focus({ preventScroll: true });
-    return;
-  }
-  const full = normalizeDestFolder(parts.input.value ? `${parts.input.value}/${name}` : name);
-  if (!full) return;
-  const existing = cloudLibraryFolders().find((folder) => folder.toLowerCase() === full.toLowerCase());
-  if (!existing) sessionDestFolders.add(full);
-  setNewFolderMode(inputId, false);
-  // New folders become available in every pane; rclone creates them on the first transfer.
-  renderDestPickers();
-  setDestFolder(inputId, existing || full);
-}
-
-function wireDestPicker(inputId) {
-  const parts = destPickerParts(inputId);
-  if (!parts) return;
-  parts.trigger.addEventListener("click", () => renderDestPicker(inputId));
-  wireCustomSelect({
-    triggerId: parts.trigger.id,
-    menuId: parts.menu.id,
-    onSelect: (value) => setDestFolder(inputId, value),
-  });
-  parts.newBtn.addEventListener("click", () => setNewFolderMode(inputId, true));
-  parts.root.querySelector("[data-new-folder-confirm]").addEventListener("click", () => confirmNewFolder(inputId));
-  parts.root.querySelector("[data-new-folder-cancel]").addEventListener("click", () => setNewFolderMode(inputId, false));
-  parts.nameInput.addEventListener("input", () => parts.nameInput.removeAttribute("aria-invalid"));
-  parts.nameInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      e.stopPropagation();
-      confirmNewFolder(inputId);
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      setNewFolderMode(inputId, false);
-    }
-  });
-  renderDestPicker(inputId);
-}
-
-/* Animated Transfer options disclosure */
-function setAddOptionsOpen(toggleId, panelId, open) {
-  const toggle = $(toggleId);
-  const panel = $(panelId);
-  if (!toggle || !panel) return;
-  if (!open && activeNewFolderPicker && panel.contains(document.activeElement)) {
-    setNewFolderMode(activeNewFolderPicker, false, false);
-    toggle.focus({ preventScroll: true });
-  }
-  toggle.setAttribute("aria-expanded", String(open));
-  panel.classList.toggle("is-open", open);
-  panel.inert = !open;
-  if (panel._revealOnOpen) panel.removeEventListener("transitionend", panel._revealOnOpen);
-  panel._revealOnOpen = null;
-  if (open && typeof panel.scrollIntoView === "function") {
-    const reveal = () => {
-      if (panel.classList.contains("is-open")) panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    };
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      reveal();
-    } else {
-      panel._revealOnOpen = (e) => {
-        if (e.target !== panel || e.propertyName !== "grid-template-rows") return;
-        panel.removeEventListener("transitionend", panel._revealOnOpen);
-        panel._revealOnOpen = null;
-        reveal();
-      };
-      panel.addEventListener("transitionend", panel._revealOnOpen);
-    }
-  }
-}
-
-function wireAddOptions(toggleId, panelId) {
-  $(toggleId)?.addEventListener("click", () => {
-    setAddOptionsOpen(toggleId, panelId, $(toggleId).getAttribute("aria-expanded") !== "true");
-  });
-}
-
-function setAddMode(mode) {
-  addMode = ["url", "local", "upload", "cloud"].includes(mode) ? mode : "url";
-  closeCustomSelect(false);
-  if (activeNewFolderPicker) setNewFolderMode(activeNewFolderPicker, false, false);
-  for (const [key, suffix] of [["url", "Url"], ["local", "Local"], ["upload", "Upload"], ["cloud", "Cloud"]]) {
-    const active = key === addMode;
-    $(`addPane${suffix}`).hidden = !active;
-  }
-  $("addModeSelect").value = addMode;
-  syncAddModeDropdown();
-  $("startCopyBtn").hidden = addMode !== "url";
-  $("startUploadBtn").hidden = addMode !== "upload";
-  $("startCloudImportBtn").hidden = addMode !== "cloud";
-  if (addMode === "cloud" && !cloudImportRemotesLoaded()) {
-    void loadCloudImportRemotes();
-  }
-}
-
-const { loadCloudImportRemotes, scanCloudImportRemote, startCloudImport, remotesLoaded: cloudImportRemotesLoaded } = window.LumexCloudImport.init({
-  $,
-  lumex,
-  syncCloudRemoteDropdown,
-  humanSize,
-  showToast,
-  selectedAddFolderId,
-  getRemoteName: () => remoteName,
-  setAddMovieDialog,
-  // transfers.js is initialized further down, so resolve pollJobs when cloud-import calls it.
-  pollJobs: () => pollJobs(),
+/* Add Movie folder pickers (app/folder-pickers.js) */
+const folderPickers = window.LumexFolderPickers.init({
+  $, lumex,
+  acceptFolderResult, closeCustomSelect, isLocalMovie, refreshFolderLibrary, showToast, wireCustomSelect,
+  get allMovies() { return allMovies; },
+  get movieFolders() { return movieFolders; },
 });
-
-function setAddMovieDialog(open) {
-  const dialog = $("addMovieDialog");
-  if (dialog.open === open) return;
-  closeCustomSelect(false);
-  if (activeNewFolderPicker) setNewFolderMode(activeNewFolderPicker, false, false);
-  if (open) {
-    $(APP_FOLDER_INPUT).value = activeFolder && Object.hasOwn(movieFolders, activeFolder) ? activeFolder : "";
-    renderDestPickers();
-    closeMoviePage();
-    dialog.append($("dropOverlay"), $("toast"));
-    dialog.showModal();
-    const focusTarget = addMode === "url" && !$("urlFieldBox").classList.contains("has-chip")
-      ? $("urlInput")
-      : $("addModeTrigger");
-    focusTarget.focus();
-  } else {
-    dialog.close();
-    dialog.after($("dropOverlay"), $("toast"));
-    // The add trigger lives in the re-rendered sidebar nav, so look it up fresh.
-    const trigger = $("sidebar").inert ? $("sidebarOpenBtn") : $("toggleAddBtn");
-    trigger?.focus({ preventScroll: true });
-  }
-  $("toggleAddBtn")?.setAttribute("aria-expanded", String(open));
-}
-
-async function addLocalMovies(paths) {
-  if (!paths || !paths.length) return;
-  try {
-    const data = await lumex.addLocalMovies({ paths });
-    if (!data || !data.ok) throw new Error((data && data.error) || "Could not add local movies");
-    const folderId = selectedAddFolderId();
-    if (folderId) {
-      let failed = 0;
-      for (const file of data.files || []) {
-        try { acceptFolderResult(await lumex.setFolderMembership(folderId, file.path, true)); }
-        catch { failed += 1; }
-      }
-      if (failed) showToast(`Added, but ${failed} could not be put in “${movieFolders[folderId]?.name || "the folder"}”`, "err");
-    }
-    await loadLibrary(false);
-    const count = data.added || 0;
-    const updated = data.updated || 0;
-    const parts = [`Added ${count} local ${count === 1 ? "movie" : "movies"}`];
-    if (updated) parts.push(`${updated} already in library`);
-    if (data.skipped) parts.push(`${data.skipped} skipped`);
-    showToast(parts.join(" · "), "ok");
-  } catch (err) {
-    showToast(err.message || "Could not add local movies", "err");
-  }
-}
-
-async function pickLocalMovies(folder = false) {
-  const btn = $(folder ? "pickLocalFolderBtn" : "pickLocalFilesBtn");
-  btn.disabled = true;
-  try {
-    const paths = await (folder ? lumex.pickLocalFolder() : lumex.pickLocalFiles());
-    await addLocalMovies(paths);
-  } catch (err) {
-    showToast(err.message || "Could not open file picker", "err");
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-function renderUploadQueue() {
-  const queueEl = $("uploadFileQueue");
-  const startBtn = $("startUploadBtn");
-  const labelEl = $("startUploadBtnLabel");
-  const uploadPane = $("addPaneUpload");
-
-  if (!queuedUploadPaths.length) {
-    uploadPane?.classList.remove("has-files");
-    queueEl.hidden = true;
-    queueEl.innerHTML = "";
-    startBtn.disabled = true;
-    labelEl.textContent = "Encrypt & Upload";
-    return;
-  }
-
-  uploadPane?.classList.add("has-files");
-  queueEl.hidden = false;
-  startBtn.disabled = false;
-  labelEl.textContent = queuedUploadPaths.length === 1
-    ? "Encrypt & Upload"
-    : `Upload ${queuedUploadPaths.length} files`;
-
-  const chips = queuedUploadPaths.map((p, idx) => `
-    <span class="upload-file-chip" title="${escapeHtml(p)}">
-      <span class="upload-file-chip-name">${escapeHtml(basenameFromPath(p))}</span>
-      <button class="url-chip-btn" type="button" data-remove-upload-idx="${idx}" title="Remove file" aria-label="Remove file">
-        ${ICONS.closeSm}
-      </button>
-    </span>
-  `).join("");
-
-  queueEl.innerHTML = `
-    <div class="upload-queue-head">
-      <span>${queuedUploadPaths.length} ${queuedUploadPaths.length === 1 ? "file" : "files"} selected</span>
-      <button class="link-btn" type="button" data-clear-upload-queue="1">Clear all</button>
-    </div>
-    <div class="upload-queue-items">${chips}</div>
-  `;
-}
-
-function addPathsToUploadQueue(paths) {
-  if (!Array.isArray(paths) || !paths.length) return 0;
-  const existing = new Set(queuedUploadPaths);
-  let added = 0;
-  for (const p of paths) {
-    if (typeof p === "string" && p.trim() && !existing.has(p)) {
-      queuedUploadPaths.push(p);
-      existing.add(p);
-      added++;
-    }
-  }
-  renderUploadQueue();
-  return added;
-}
-
-async function pickUploadFiles() {
-  try {
-    const picked = await lumex.pickFilesToUpload();
-    if (Array.isArray(picked) && picked.length) {
-      addPathsToUploadQueue(picked);
-    }
-  } catch (err) {
-    showToast(err.message || "Could not open file picker", "err");
-  }
-}
-
-async function startLocalUpload(paths, dest = "", move = false, deepClean = false) {
-  if (!paths || !paths.length) {
-    showToast("Select at least one video file first", "err");
-    return false;
-  }
-  try {
-    const data = await lumex.uploadFiles({ paths, dest, move, deepClean, folderId: selectedAddFolderId() });
-    if (!data || !data.ok) {
-      throw new Error((data && data.error) || "Failed to start upload");
-    }
-    const count = (data.jobIds && data.jobIds.length) || paths.length;
-    showToast(
-      `Queued ${count} ${count === 1 ? "movie" : "movies"} for encrypted upload`,
-      "ok"
-    );
-    pollJobs();
-    return true;
-  } catch (err) {
-    showToast(err.message || "Failed to start upload", "err");
-    return false;
-  }
-}
-
-/* Edit Modal */
-const editFields = ["editTitleInput", "editYearInput", "editPosterInput", "editRawInput"];
-const editToggles = $("editModalBackdrop").querySelectorAll("button[aria-controls]");
-
-function setEditFieldsOpen(button, open) {
-  const panel = $(button.getAttribute("aria-controls"));
-  panel.hidden = !open;
-  editToggles.forEach((trigger) => {
-    if (trigger.getAttribute("aria-controls") === panel.id) {
-      trigger.setAttribute("aria-expanded", String(open));
-    }
-  });
-  if (open) {
-    const input = button.dataset.editFocus ? $(button.dataset.editFocus) : panel.querySelector("input");
-    input.focus();
-  }
-}
-
-function updateEditSaveState() {
-  $("editMovieFooter").hidden = !editFields.some((id) => {
-    const input = $(id);
-    return input.value.trim() !== input.defaultValue;
-  });
-}
-
-function updateEditModalHints() {
-  if (!editingMovie) return;
-  const rawVal = $("editRawInput").value.trim();
-  const auto = parseTitle(rawVal || editingMovie.name);
-  const rawChanged = Boolean(rawVal && rawVal !== editingMovie.name);
-  $("editRenameNotice").classList.toggle("visible", rawChanged);
-
-  if (!editDisplayTouched) {
-    $("editTitleInput").value = auto.title;
-    $("editYearInput").value = auto.year || "";
-  }
-
-  const titleVal = $("editTitleInput").value.trim();
-  const yearVal = $("editYearInput").value.trim();
-  const isCustom = editDisplayTouched && (titleVal !== auto.title || yearVal !== (auto.year || ""));
-  $("resetDisplayBtn").style.display = isCustom ? "" : "none";
-  $("editDisplayHint").textContent = isCustom
-    ? `From filename: ${auto.title}${auto.year ? " " + auto.year : ""}`
-    : "Title and year are taken from the filename.";
-  $("editMovieTitle").textContent = titleVal || auto.title;
-  $("editMovieYear").textContent = yearVal || "Set year";
-  $("editMovieSize").textContent = humanSize(editingMovie.size);
-  $("editMovieFilename").textContent = rawVal || editingMovie.name;
-  updateEditSaveState();
-}
-
-function renderEditPosterPreview(url) {
-  const box = $("editPosterPreview");
-  const safeUrl = safeImageUrl(url);
-  if (safeUrl) {
-    box.innerHTML = `<img src="${escapeHtml(safeUrl)}" alt="Poster preview" referrerpolicy="no-referrer" />`;
-  } else {
-    box.innerHTML = ICONS.film;
-  }
-}
-
-function updateEditPosterHints() {
-  if (!editingMovie) return;
-  const customVal = $("editPosterInput").value.trim();
-  const hasCustom = editPosterTouched && Boolean(customVal);
-  $("resetPosterBtn").style.display = hasCustom ? "" : "none";
-  $("editPosterHint").textContent = hasCustom
-    ? "Using a custom poster."
-    : "Search by title and year or paste an image URL.";
-  renderEditPosterPreview(hasCustom ? customVal : (editingMovie.poster || ""));
-
-  $("posterPickerGrid").querySelectorAll(".poster-choice").forEach((el) => {
-    el.classList.toggle("active", Boolean(customVal) && el.dataset.url === customVal);
-  });
-  updateEditSaveState();
-}
-
-async function searchPostersForModal() {
-  const title = $("editTitleInput").value.trim() || (editingMovie ? editingMovie._parsed.title : "");
-  const year = $("editYearInput").value.trim();
-  if (!title) {
-    showToast("Enter a movie title first", "err");
-    return;
-  }
-  const picker = $("posterPicker");
-  const grid = $("posterPickerGrid");
-  const btn = $("findPostersBtn");
-  picker.classList.add("open");
-  grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">Searching TMDB, IMDb &amp; iTunes…</div>`;
-  btn.disabled = true;
-  try {
-    const data = await lumex.searchPosters(title, year);
-    if (data && data.error) throw new Error(data.error);
-    const items = ((data && data.results) || []).filter((item) => Boolean(safeImageUrl(item?.posterUrl || item?.url || "")));
-    if (!items.length) {
-      grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">No posters found for "${escapeHtml(title)}". Try tweaking the title or pasting an image URL.</div>`;
-      return;
-    }
-    const currentUrl = $("editPosterInput").value.trim();
-    grid.innerHTML = items.map((item) => {
-      const fullUrl = safeImageUrl(item.posterUrl || item.url || "");
-      const thumbUrl = safeImageUrl(item.thumb || "") || fullUrl;
-      const label = [item.title, item.year].filter(Boolean).join(" · ");
-      const isAct = currentUrl && currentUrl === fullUrl;
-      return `
-        <button class="poster-choice ${isAct ? "active" : ""}" type="button" data-url="${escapeHtml(fullUrl)}" title="${escapeHtml(label)} (${escapeHtml(item.source || "")})">
-          <img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(item.title || "")}" loading="lazy" referrerpolicy="no-referrer" />
-          <div class="poster-choice-meta">${escapeHtml(item.year || item.source || "")} ${escapeHtml(item.title || "")}</div>
-        </button>`;
-    }).join("");
-  } catch (err) {
-    grid.innerHTML = `<div class="poster-picker-status" style="grid-column:1/-1;">${escapeHtml(err.message || "Poster search failed")}</div>`;
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-let editFromFileDetails = false;
-
-function openEditModal(movie, fromFileDetails = false) {
-  editFromFileDetails = fromFileDetails;
-  editingMovie = movie;
-  const display = resolveDisplay(movie);
-  editDisplayTouched = display.isCustom;
-  const ovPoster = (movie.override && typeof movie.override.poster === "string") ? movie.override.poster.trim() : "";
-  editPosterTouched = Boolean(ovPoster);
-  $("editReprobeBtn").hidden = !movie.isVideo || isMovieMissing(movie);
-  $("editCleanBtn").hidden = !canCleanCloudMovie(movie);
-
-  const filePath = (movie.localPath || movie.path).replace(/\\/g, "/");
-  const folder = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/") + 1) : "";
-  $("editFolderPrefix").textContent = folder;
-  $("editFolderPrefix").title = folder;
-  const local = isLocalMovie(movie);
-  $("editMovieFileLabel").textContent = local ? "Local file" : "Cloud file";
-  $("editMovieBadges").innerHTML = renderBadges(movie);
-  $("editRenameNotice").textContent = local ? "Renames local file" : "Renames in cloud";
-  $("editFilenameHint").textContent = local
-    ? "Renames the original file on this computer."
-    : "Renames the cloud file without transferring it.";
-  const initialValues = [display.title, display.year || "", ovPoster, movie.name];
-  editFields.forEach((id, index) => {
-    $(id).value = $(id).defaultValue = initialValues[index];
-  });
-  editToggles.forEach((button) => setEditFieldsOpen(button, false));
-  $("posterPicker").classList.remove("open");
-  $("posterPickerGrid").innerHTML = "";
-  updateEditModalHints();
-  updateEditPosterHints();
-
-  const backdrop = $("editModalBackdrop");
-  backdrop.inert = false;
-  backdrop.classList.add("open");
-  backdrop.setAttribute("aria-hidden", "false");
-  backdrop.querySelector(".modal-body").scrollTop = 0;
-  $("closeEditModalBtn").focus();
-}
-
-function closeEditModal() {
-  if ($("saveEditBtn").disabled) return;
-  const fromMoviePage = moviePage && moviePage.path === editingMovie?.path;
-  editingMovie = null;
-  const backdrop = $("editModalBackdrop");
-  backdrop.inert = true;
-  backdrop.classList.remove("open");
-  backdrop.setAttribute("aria-hidden", "true");
-  if (fromMoviePage) {
-    const edit = $("moviePageContent").querySelector('.movie-page-file-details [data-page-action="edit"]');
-    (editFromFileDetails && edit ? edit : $("moviePageOptionsButton")).focus({ preventScroll: true });
-  }
-}
-
-async function saveEditModal() {
-  const saveBtn = $("saveEditBtn");
-  if (!editingMovie || saveBtn.disabled || $("editMovieFooter").hidden) return;
-  const newName = $("editRawInput").value.trim();
-  if (!newName) {
-    showToast("Raw filename cannot be empty", "err");
-    setEditFieldsOpen($("editFilenameToggle"), true);
-    return;
-  }
-  if (newName.includes("/") || newName.includes("\\") || newName === "." || newName === "..") {
-    showToast("Filename cannot contain slashes", "err");
-    setEditFieldsOpen($("editFilenameToggle"), true);
-    return;
-  }
-
-  const posterVal = $("editPosterInput").value.trim();
-  if (editPosterTouched && posterVal && !/^https:\/\//i.test(posterVal)) {
-    showToast("Poster URL must start with https://", "err");
-    setEditFieldsOpen($("editPosterToggle"), true);
-    return;
-  }
-
-  const auto = parseTitle(newName);
-  const titleVal = $("editTitleInput").value.trim();
-  const yearVal = $("editYearInput").value.trim();
-  const rawChanged = newName !== editingMovie.name;
-  const shouldClearDisplay = !editDisplayTouched || (titleVal === auto.title && yearVal === (auto.year || ""));
-  const shouldClearPoster = !editPosterTouched || !posterVal;
-
-  const payload = {
-    path: editingMovie.path,
-    newName: rawChanged ? newName : "",
-    clearDisplay: shouldClearDisplay,
-    displayTitle: shouldClearDisplay ? "" : (titleVal || auto.title),
-    displayYear: shouldClearDisplay ? "" : yearVal,
-    clearPoster: shouldClearPoster,
-    posterUrl: shouldClearPoster ? "" : posterVal,
-  };
-
-  const prevText = saveBtn.textContent;
-  const modalBody = $("editModalBackdrop").querySelector(".modal-body");
-  modalBody.inert = true;
-  saveBtn.disabled = true;
-  const local = isLocalMovie(editingMovie);
-  saveBtn.textContent = rawChanged ? (local ? "Renaming local file…" : "Renaming in cloud…") : "Saving…";
-
-  try {
-    const data = await lumex.renameMovie(payload);
-    if (!data || !data.ok) throw new Error((data && data.error) || "Failed to save changes");
-
-    const oldPath = editingMovie.path;
-    if (data.path) editingMovie.path = data.path;
-    if (moviePage?.path === oldPath) moviePage.path = editingMovie.path;
-    for (const entry of moviePageTrail) if (entry.path === oldPath && !entry.discover) entry.path = editingMovie.path;
-    if (searchOrigin?.movie?.path === oldPath) searchOrigin.movie.path = editingMovie.path;
-    for (const entry of searchOrigin?.movieTrail || []) if (entry.path === oldPath) entry.path = editingMovie.path;
-    if (data.name) editingMovie.name = data.name;
-    if (data.localPath) editingMovie.localPath = data.localPath;
-    editingMovie.override = data.override || null;
-    editingMovie.archived = Boolean(editingMovie.override && editingMovie.override.archived);
-    editingMovie.favorite = Boolean(editingMovie.override && editingMovie.override.favorite);
-    editingMovie.posterKey = data.posterKey || editingMovie.posterKey;
-    editingMovie.poster = data.poster || null;
-    editingMovie.posterPending = Boolean(data.posterPending);
-    editingMovie.originalTitle = data.originalTitle;
-    editingMovie._parsed = resolveDisplay(editingMovie);
-    if (expandedPath === oldPath) expandedPath = editingMovie.path;
-
-    saveBtn.disabled = false;
-    closeEditModal();
-    renderMovies();
-    if (data.posterPending) {
-      setTimeout(pollPosters, 1000);
-    }
-    showToast(rawChanged ? (local ? "Renamed local file" : "Renamed in cloud storage") : "Movie updated", "ok");
-  } catch (err) {
-    showToast(err.message || "Failed to save changes", "err");
-  } finally {
-    modalBody.inert = false;
-    saveBtn.disabled = false;
-    saveBtn.textContent = prevText;
-  }
-}
+const {
+  APP_FOLDER_INPUT, ALL_FOLDER_PICKER_IDS, renderDestPickers, selectedAddFolderId, setNewFolderMode, wireDestPicker,
+} = folderPickers;
+/* Add Movie drawer (app/add-movie.js) */
+const addMovie = window.LumexAddMovie.init({
+  $, lumex, ICONS, VIDEO_EXT_RE, customSelect, folderPickers,
+  basenameFromPath, escapeHtml, humanSize, showToast,
+  acceptFolderResult, closeCustomSelect, closeMoviePage, loadLibrary, syncSelectDropdown, wireCustomSelect,
+  APP_FOLDER_INPUT, ALL_FOLDER_PICKER_IDS, renderDestPickers, selectedAddFolderId, setNewFolderMode, wireDestPicker,
+  // transfers.js is initialized further down, so resolve pollJobs when the drawer calls it.
+  pollJobs: () => pollJobs(),
+  get activeFolder() { return activeFolder; },
+  get movieFolders() { return movieFolders; },
+  get remoteName() { return remoteName; },
+});
+const {
+  summarizeUrl, setAddMode, setAddMovieDialog, addLocalMovies, addPathsToUploadQueue,
+  pickLocalMovies, pickUploadFiles, renderUploadQueue, startLocalUpload,
+} = addMovie;
+/* Edit movie dialog (app/edit-modal.js) */
+const editModal = window.LumexEditModal.init({
+  get moviePageTrail() { return moviePageTrail; },
+  get searchOrigin() { return searchOrigin; },
+  $, lumex, ICONS,
+  canCleanCloudMovie, escapeHtml, humanSize, isLocalMovie, isMovieMissing, parseTitle, renderBadges, resolveDisplay, safeImageUrl,
+  showToast, openCleanConfirmModal, pollPosters, renderMovies, reprobeMovie,
+  get expandedPath() { return expandedPath; },
+  set expandedPath(value) { expandedPath = value; },
+  get moviePage() { return moviePage; },
+});
+const { openEditModal, closeEditModal, updateEditPosterHints } = editModal;
 
 /* Polling: Posters & Metadata */
 async function pollPosters() {
@@ -4070,7 +1733,7 @@ async function pollPosters() {
         if (m.poster !== nextUrl || m.posterPending) {
           m.poster = nextUrl;
           m.posterPending = false;
-          if (m === editingMovie && !editPosterTouched) updateEditPosterHints();
+          if (m === editModal.editingMovie && !editModal.editPosterTouched) updateEditPosterHints();
           changed = true;
         }
       }
@@ -4092,7 +1755,7 @@ async function pollMeta() {
     const cache = (data && data.meta) || {};
     let changed = false;
     const pending = new Set(data.pendingKeys);
-    for (const m of new Set([...allMovies, editingMovie])) {
+    for (const m of new Set([...allMovies, editModal.editingMovie])) {
       if (!m || pending.has(m.cacheKey)) continue;
       const nextMeta = cache[m.cacheKey];
       if (m.probing || (nextMeta && !m.meta)) {
@@ -4102,7 +1765,7 @@ async function pollMeta() {
       }
     }
     if (changed) {
-      if (editingMovie) $("editMovieBadges").innerHTML = renderBadges(editingMovie);
+      if (editModal.editingMovie) $("editMovieBadges").innerHTML = renderBadges(editModal.editingMovie);
       validateLibrarySelection();
       renderMovies();
     }
@@ -4110,7 +1773,7 @@ async function pollMeta() {
       window._metaPollTimer = setTimeout(pollMeta, 1500);
     }
   } catch {
-    if (!isQuitting && (editingMovie?.probing || allMovies.some((movie) => movie.probing))) {
+    if (!isQuitting && (editModal.editingMovie?.probing || allMovies.some((movie) => movie.probing))) {
       window._metaPollTimer = setTimeout(pollMeta, 1500);
     }
   }
@@ -4282,114 +1945,17 @@ async function setMovieArchivedState(movie, archived) {
   }
 }
 
-/* Delete Modal */
-let pendingDeleteMovie = null;
-let deleteInFlight = false;
-
-function updateDeleteModalUI() {
-  const permanent = $("deletePermanentCheck").checked;
-  if (pendingDeleteMovie && isLocalMovie(pendingDeleteMovie)) {
-    $("deleteModalHeading").textContent = "Remove local movie?";
-    $("deletePermanentLabel").textContent = "Also move the original local file to this computer’s Trash / Recycle Bin";
-    $("deleteModalHint").textContent = permanent
-      ? "Removes the movie from Lumex and moves the original file to Trash / Recycle Bin."
-      : "Removes the movie from Lumex. The original file stays on this computer.";
-    if (!deleteInFlight) $("confirmDeleteBtn").textContent = permanent ? "Move to Trash" : "Remove from library";
-    return;
-  }
-  $("deleteModalHeading").textContent = "Delete movie from cloud storage?";
-  $("deletePermanentLabel").textContent = "Permanently delete (skip Trash where supported & free space immediately)";
-  $("deleteModalHint").textContent = permanent
-    ? "Warning: Permanently deletes the encrypted file from your cloud storage immediately. This cannot be undone."
-    : "Deletes the encrypted file from your cloud storage (moving it to Trash when supported by your provider) and removes it from Lumex.";
-  if (!deleteInFlight) {
-    $("confirmDeleteBtn").textContent = permanent ? "Delete permanently" : "Delete movie";
-  }
-}
-
-function openDeleteModal(movie) {
-  if (!movie) return;
-  pendingDeleteMovie = movie;
-  const display = movie._parsed || resolveDisplay(movie);
-  const titleLabel = display.year ? `${display.title} (${display.year})` : display.title;
-  const metaParts = [humanSize(movie.size)];
-  if (movie.meta && !movie.meta.error) {
-    if (movie.meta.resolution) metaParts.push(movie.meta.resolution);
-    if (movie.meta.hdr && movie.meta.hdr !== "SDR") metaParts.push(movie.meta.hdr);
-    if (movie.meta.duration) metaParts.push(formatDuration(movie.meta.duration));
-  }
-  if (movie.archived) metaParts.push("Archived");
-
-  $("deleteTargetName").textContent = titleLabel;
-  $("deleteTargetPath").textContent = movie.localPath || movie.path;
-  $("deleteTargetPath").style.display = movie.path !== titleLabel ? "" : "none";
-  $("deleteTargetMeta").textContent = metaParts.filter(Boolean).join(" · ");
-  $("deletePermanentCheck").checked = false;
-  $("deletePermanentCheck").disabled = false;
-  updateDeleteModalUI();
-
-  const backdrop = $("deleteModalBackdrop");
-  backdrop.classList.add("open");
-  backdrop.setAttribute("aria-hidden", "false");
-  setTimeout(() => $("cancelDeleteBtn").focus(), 40);
-}
-
-function closeDeleteModal(force = false) {
-  if (deleteInFlight && !force) return;
-  pendingDeleteMovie = null;
-  const backdrop = $("deleteModalBackdrop");
-  backdrop.classList.remove("open");
-  backdrop.setAttribute("aria-hidden", "true");
-}
-
-async function confirmDeleteMovie() {
-  if (!pendingDeleteMovie || deleteInFlight) return;
-  const target = pendingDeleteMovie;
-  const permanent = $("deletePermanentCheck").checked;
-  const label = target._parsed ? target._parsed.title : target.name;
-  const confirmBtn = $("confirmDeleteBtn");
-  const cancelBtn = $("cancelDeleteBtn");
-  const closeBtn = $("closeDeleteModalBtn");
-  const permCheck = $("deletePermanentCheck");
-
-  deleteInFlight = true;
-  confirmBtn.disabled = true;
-  cancelBtn.disabled = true;
-  closeBtn.disabled = true;
-  permCheck.disabled = true;
-  confirmBtn.textContent = isLocalMovie(target) ? "Removing…" : (permanent ? "Deleting permanently…" : "Deleting…");
-
-  try {
-    const data = await lumex.deleteMovie(target.path, permanent);
-    if (!data || !data.ok) throw new Error((data && data.error) || "Failed to delete movie");
-
-    allMovies = allMovies.filter((m) => m.path !== target.path);
-    totalBytes = allMovies.reduce((acc, m) => acc + (m.size || 0), 0);
-    if (expandedPath === target.path) expandedPath = null;
-    closeDeleteModal(true);
-    validateLibrarySelection();
-    renderMovies();
-    renderFooterStatus();
-    if (isLocalMovie(target)) {
-      showToast(data.trashedLocal ? `Moved "${label}" to Trash / Recycle Bin` : `Removed "${label}" from library`, "ok");
-    } else if (data.alreadyMissing) {
-      showToast(`Removed "${label}" (was already missing in cloud storage)`, "ok");
-    } else if (permanent) {
-      showToast(`Permanently deleted "${label}"`, "ok");
-    } else {
-      showToast(`Deleted "${label}" from cloud storage`, "ok");
-    }
-  } catch (err) {
-    showToast(err.message || "Failed to delete movie", "err");
-  } finally {
-    deleteInFlight = false;
-    confirmBtn.disabled = false;
-    cancelBtn.disabled = false;
-    closeBtn.disabled = false;
-    permCheck.disabled = false;
-    updateDeleteModalUI();
-  }
-}
+/* Delete movie dialog (app/delete-modal.js) */
+const { openDeleteModal, closeDeleteModal } = window.LumexDeleteModal.init({
+  $, lumex,
+  formatDuration, humanSize, isLocalMovie, resolveDisplay, showToast,
+  renderFooterStatus, renderMovies, validateLibrarySelection,
+  get allMovies() { return allMovies; },
+  set allMovies(value) { allMovies = value; },
+  get expandedPath() { return expandedPath; },
+  set expandedPath(value) { expandedPath = value; },
+  set totalBytes(value) { totalBytes = value; },
+});
 
 /* Sharing page (sharing-page.js renders it; app.js owns navigation). */
 function syncSharingNav() {
@@ -4492,10 +2058,11 @@ const { downloadMovie, copyUrl } = window.LumexDownloadDialog.init({
   getMetaVideoCodec, humanSize, isLocalMovie, movieAverageBitrate, movieLocation,
   pollJobs, refreshDriveThroughput, renderFooterStatus, showToast,
   get appInfo() { return appInfo; },
-  get driveThroughput() { return driveThroughput; },
+  get driveThroughput() { return moviePageUi.driveThroughput; },
   set streamBase(value) { streamBase = value; },
   set streamRunning(value) { streamRunning = value; },
 });
+/* Missing Tool Setup Banner & Platform Init */
 function showMissingToolBanner(info) {
   const missing = [];
   if (!info.rcloneBin) missing.push("rclone");
@@ -4557,7 +2124,7 @@ function hasFileDrag(e) {
 }
 
 function setDropOverlay(visible) {
-  const upload = $("addMovieDialog").open && addMode === "upload";
+  const upload = $("addMovieDialog").open && addMovie.addMode === "upload";
   $("dropHeading").textContent = upload ? `Drop movies to encrypt & upload to ${remoteName}` : "Drop movies to add to your local library";
   $("dropHint").textContent = upload ? "Encrypted on the fly via rclone directly to your cloud storage" : "Files stay on this computer. No cloud upload.";
   const el = $("dropOverlay");
@@ -4626,7 +2193,7 @@ window.addEventListener("drop", async (e) => {
     return;
   }
 
-  const uploadPaneActive = $("addMovieDialog").open && addMode === "upload";
+  const uploadPaneActive = $("addMovieDialog").open && addMovie.addMode === "upload";
   if (!uploadPaneActive) {
     await addLocalMovies(allPaths);
     return;
@@ -4679,14 +2246,6 @@ $("shortcutsDialog").addEventListener("click", (event) => {
 $("openDataDirBtn").addEventListener("click", () => {
   lumex.openDataDir().catch(() => {});
 });
-
-$("closeDeleteModalBtn").addEventListener("click", () => closeDeleteModal());
-$("cancelDeleteBtn").addEventListener("click", () => closeDeleteModal());
-$("deleteModalBackdrop").addEventListener("click", (e) => {
-  if (e.target === $("deleteModalBackdrop")) closeDeleteModal();
-});
-$("deletePermanentCheck").addEventListener("change", updateDeleteModalUI);
-$("confirmDeleteBtn").addEventListener("click", confirmDeleteMovie);
 
 function updateSearchControls() {
   const hasText = Boolean($("searchInput").value);
@@ -4853,384 +2412,26 @@ syncSortDropdown();
 
 
 $("refreshBtn").addEventListener("click", () => loadLibrary(true));
-$("closeAddBtn").addEventListener("click", () => setAddMovieDialog(false));
-
-$("cancelAddBtn").addEventListener("click", () => setAddMovieDialog(false));
-$("addMovieDialog").addEventListener("cancel", event => {
-  event.preventDefault();
-  if (openCustomSelect) {
-    closeCustomSelect(true);
-    return;
-  }
-  if (activeNewFolderPicker) {
-    setNewFolderMode(activeNewFolderPicker, false);
-    return;
-  }
-  setAddMovieDialog(false);
-});
-$("addModeSelect").addEventListener("change", event => setAddMode(event.target.value));
-$("cloudImportRemote").addEventListener("change", () => syncCloudRemoteDropdown());
-wireCustomSelect({
-  triggerId: "addModeTrigger",
-  menuId: "addModeMenu",
-  onSelect: (value) => setAddMode(value),
-});
-wireCustomSelect({
-  triggerId: "cloudImportRemoteTrigger",
-  menuId: "cloudImportRemoteMenu",
-  onSelect: (value) => {
-    const select = $("cloudImportRemote");
-    if (!select) return;
-    select.value = value;
-    syncCloudRemoteDropdown();
-  },
-});
 document.addEventListener("pointerdown", (e) => {
-  if (!openCustomSelect) return;
-  const { trigger, menu } = openCustomSelect;
+  if (!customSelect.openCustomSelect) return;
+  const { trigger, menu } = customSelect.openCustomSelect;
   if (trigger.contains?.(e.target) || menu.contains?.(e.target)) return;
   closeCustomSelect(false);
 }, true);
 window.addEventListener("resize", () => closeCustomSelect(false));
 document.querySelector(".add-movie-body")?.addEventListener("scroll", () => closeCustomSelect(false), { passive: true });
 document.querySelector(".main-pane")?.addEventListener("scroll", () => closeCustomSelect(false), { passive: true });
-wireAddOptions("transferOptionsToggle", "transferOptions");
-wireAddOptions("uploadOptionsToggle", "uploadOptions");
-wireAddOptions("cloudImportOptionsToggle", "cloudImportOptions");
-ALL_FOLDER_PICKER_IDS.forEach(wireDestPicker);
-$("scanCloudRemoteBtn").addEventListener("click", () => { void scanCloudImportRemote(); });
-$("cloudImportSubpath").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    void scanCloudImportRemote();
-  }
-});
-$("startCloudImportBtn").addEventListener("click", () => { void startCloudImport(); });
-$("pickLocalFilesBtn").addEventListener("click", () => pickLocalMovies());
-$("pickLocalFolderBtn").addEventListener("click", () => pickLocalMovies(true));
-$("pickUploadFilesBtn").addEventListener("click", pickUploadFiles);
 
-$("uploadFileQueue").addEventListener("click", (e) => {
-  const removeBtn = e.target.closest("button[data-remove-upload-idx]");
-  if (removeBtn) {
-    const idx = Number(removeBtn.dataset.removeUploadIdx);
-    if (Number.isInteger(idx) && idx >= 0 && idx < queuedUploadPaths.length) {
-      queuedUploadPaths.splice(idx, 1);
-      renderUploadQueue();
-    }
-    return;
-  }
-  if (e.target.closest("button[data-clear-upload-queue]")) {
-    queuedUploadPaths = [];
-    renderUploadQueue();
-  }
-});
-
-$("startUploadBtn").addEventListener("click", async () => {
-  const dest = $("uploadDestInput").value.trim();
-  const move = $("uploadMoveCheck").checked;
-  const deepClean = Boolean($("uploadDeepCleanCheck")?.checked);
-  const btn = $("startUploadBtn");
-  btn.disabled = true;
-  try {
-    const ok = await startLocalUpload([...queuedUploadPaths], dest, move, deepClean);
-    if (ok) {
-      queuedUploadPaths = [];
-      renderUploadQueue();
-      setAddMovieDialog(false);
-    }
-  } finally {
-    if (queuedUploadPaths.length) btn.disabled = false;
-  }
-});
-
-$("urlInput").addEventListener("paste", (e) => {
-  const pasted = (e.clipboardData || window.clipboardData)?.getData("text")?.trim() || "";
-  if (pasted && /^https?:\/\//i.test(pasted) && (pasted.length > 48 || pasted.includes("?"))) {
-    e.preventDefault();
-    setUrlChip(pasted);
-  }
-});
-
-$("urlInput").addEventListener("blur", () => {
-  const val = $("urlInput").value.trim();
-  if (val && /^https?:\/\//i.test(val) && (val.length > 48 || val.includes("?"))) {
-    setUrlChip(val);
-  }
-});
-
-$("editUrlChipBtn").addEventListener("click", revealRawUrl);
-$("clearUrlChipBtn").addEventListener("click", () => clearUrlChip(true));
-
-editToggles.forEach((button) => button.addEventListener("click", () => {
-  setEditFieldsOpen(button, Boolean(button.dataset.editFocus) || button.getAttribute("aria-expanded") === "false");
-}));
-$("editTitleInput").addEventListener("input", () => { editDisplayTouched = true; updateEditModalHints(); });
-$("editYearInput").addEventListener("input", () => { editDisplayTouched = true; updateEditModalHints(); });
-$("editRawInput").addEventListener("input", updateEditModalHints);
-$("editPosterInput").addEventListener("input", () => { editPosterTouched = true; updateEditPosterHints(); });
-$("resetDisplayBtn").addEventListener("click", () => {
-  editDisplayTouched = false;
-  updateEditModalHints();
-});
-$("resetPosterBtn").addEventListener("click", () => {
-  editPosterTouched = false;
-  $("editPosterInput").value = "";
-  updateEditPosterHints();
-});
-$("editReprobeBtn").addEventListener("click", () => { if (editingMovie) void reprobeMovie(editingMovie, $("editReprobeBtn")); });
-$("editCleanBtn").addEventListener("click", () => { if (editingMovie) { const movie = editingMovie; closeEditModal(); openCleanConfirmModal(movie); } });
-$("findPostersBtn").addEventListener("click", searchPostersForModal);
-$("posterPickerGrid").addEventListener("click", (e) => {
-  const choice = e.target.closest(".poster-choice[data-url]");
-  if (!choice) return;
-  $("editPosterInput").value = choice.dataset.url;
-  editPosterTouched = true;
-  updateEditPosterHints();
-});
-$("closeEditModalBtn").addEventListener("click", closeEditModal);
-$("cancelEditBtn").addEventListener("click", closeEditModal);
-$("saveEditBtn").addEventListener("click", saveEditModal);
-$("editModalBackdrop").addEventListener("click", (e) => {
-  if (e.target === $("editModalBackdrop")) closeEditModal();
-});
-editFields.forEach((id) => {
-  $(id).addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      saveEditModal();
-    }
-  });
-});
-
-/* Index search: the user's index search URL (Settings → Movie search), opened in the default browser.
-   The user grabs the download link there and pastes it into Add Movie → Direct URL; nothing is scraped. */
-const indexSearchUrlKey = "lumex.indexSearchUrl";
-const INDEX_PLACEHOLDER_RE = /\{(query|title|year|imdb|tmdb)\}/g;
-
-function getIndexSearchTemplate() {
-  try { return localStorage.getItem(indexSearchUrlKey) || ""; } catch { return ""; }
-}
-
-function isValidIndexTemplate(template) {
-  try {
-    const parsed = new URL(template.replace(INDEX_PLACEHOLDER_RE, "x"));
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-
-async function openMovieOnIndex(item) {
-  const template = getIndexSearchTemplate();
-  if (!template) {
-    showToast("Add your index search URL in Settings → Movie search", "err");
-    return;
-  }
-  if (!isValidIndexTemplate(template)) {
-    showToast("The index search URL in Settings isn't a valid http(s) address", "err");
-    return;
-  }
-  const imdb = template.includes("{imdb}") && item.id ? await lumex.getTmdbImdbId(item.id).catch(() => "") : "";
-  const values = {
-    query: item.title || "",
-    title: item.title || "",
-    year: item.year || "",
-    imdb,
-    tmdb: String(item.id || ""),
-  };
-  const url = template.replace(INDEX_PLACEHOLDER_RE, (_, key) => encodeURIComponent(values[key]));
-  // Indexes whose search never shows up in the URL: open the page as-is and put the title on the clipboard.
-  if (!/\{(query|title|year|imdb|tmdb)\}/.test(template)) {
-    try {
-      await navigator.clipboard.writeText(values.query);
-      showToast(`Copied "${values.query}". Paste it into your index's search`, "ok");
-    } catch {
-      showToast(`Search your index for "${values.query}"`, "ok");
-    }
-  }
-  // The main window's open handler sends http(s) URLs to the default browser.
-  window.open(url, "_blank", "noopener");
-}
-
-/* Library search → "Not in your library": TMDB results for the same query, minus movies the user owns.
-   `var` because renderMovies can run before this part of the script has executed. */
-// showAll reveals the lesser-known hits (few votes, little interest) for the current query only.
-var discoverState = { query: "", items: [], seq: 0, timer: 0, showAll: false };
-const DISCOVER_MIN_CHARS = 2;
-const DISCOVER_DELAY_MS = 300;
-
-function discoverEnabled() {
-  return Boolean(appInfo?.hasTmdbKey) && !activeFolder && activeFilter === "all";
-}
-
-function discoverQuery() {
-  return $("searchInput").value.trim();
-}
-
-function normalizeOwnedTitle(title) {
-  return String(title || "").toLowerCase().replace(/&/g, "and").normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, "");
-}
-
-/** Title + year match against the whole library, archived included; years may differ by one (regional releases). */
-function isOwnedTmdbMovie(item) {
-  const keys = new Set([normalizeOwnedTitle(item.title), normalizeOwnedTitle(item.originalTitle)].filter(Boolean));
-  const year = Number(item.year) || 0;
-  return allMovies.some((m) => {
-    if (!keys.has(normalizeOwnedTitle(m._parsed?.title)) && !keys.has(normalizeOwnedTitle(m.originalTitle))) return false;
-    const ownedYear = Number(m._parsed?.year) || 0;
-    return !year || !ownedYear || Math.abs(ownedYear - year) <= 1;
-  });
-}
-
-/** Hides the section whenever it no longer matches the search; called from renderMovies on every render. */
-function syncDiscoverVisibility() {
-  const section = document.getElementById("discoverResults");
-  if (!section) return;
-  const query = discoverQuery();
-  const visible = discoverEnabled() && query.length >= DISCOVER_MIN_CHARS && query === discoverState.query;
-  if (!visible) {
-    section.hidden = true;
-    return;
-  }
-  renderDiscoverResults();
-}
-
-function renderDiscoverResults() {
-  const section = $("discoverResults");
-  const unowned = discoverState.items.filter((item) => !isOwnedTmdbMovie(item));
-  if (!unowned.length) {
-    section.hidden = true;
-    return;
-  }
-  const hiddenCount = unowned.filter((item) => item.wellKnown === false).length;
-  const items = discoverState.showAll ? unowned : unowned.filter((item) => item.wellKnown !== false);
-  const toggle = hiddenCount
-    ? `<button class="discover-toggle" type="button" data-discover-toggle aria-expanded="${discoverState.showAll}">${
-      discoverState.showAll ? "Show fewer" : `Show ${hiddenCount} lesser-known`}</button>`
-    : "";
-  const cards = items.map((item) => {
-    const index = discoverState.items.indexOf(item);
-    const poster = safeImageUrl(item.posterUrl || "");
-    const label = [item.title, item.year].filter(Boolean).join(" (") + (item.year ? ")" : "");
-    return `
-      <button class="movie-card discover-card" type="button" data-discover-index="${index}" title="${escapeHtml(label)}" aria-label="${escapeHtml(`${label}, not in your library`)}">
-        <div class="card-poster">
-          ${poster
-            ? `<img class="poster-img${imageLoadedClass(poster)}" src="${escapeHtml(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
-            : `<div class="poster-fallback">${ICONS.film}<span class="poster-fallback-title">${escapeHtml(label)}</span></div>`}
-          <span class="discover-card-badge">Not added</span>
-        </div>
-      </button>`;
-  }).join("");
-  const markup = `
-    <div class="home-section-head"><h2 class="home-row-title" id="discoverResultsTitle">Not in your library</h2>${toggle}</div>
-    ${cards ? `<div class="movie-sheet is-grid discover-grid">${cards}</div>` : ""}`;
-  if (section.dataset.markup !== markup) {
-    section.dataset.markup = markup;
-    section.innerHTML = markup;
-  }
-  section.hidden = false;
-}
-
-async function runDiscoverSearch() {
-  const query = discoverQuery();
-  if (!discoverEnabled() || query.length < DISCOVER_MIN_CHARS) {
-    discoverState.query = "";
-    syncDiscoverVisibility();
-    return;
-  }
-  if (query === discoverState.query) return syncDiscoverVisibility();
-  const seq = ++discoverState.seq;
-  let results = [];
-  try {
-    results = (await lumex.searchTmdbMovies(query))?.results || [];
-  } catch {
-    results = [];
-  }
-  // A newer keystroke or a cleared search wins over this response.
-  if (seq !== discoverState.seq || query !== discoverQuery()) return;
-  discoverState.query = query;
-  discoverState.items = results;
-  discoverState.showAll = false;
-  syncDiscoverVisibility();
-}
-
-$("searchInput").addEventListener("input", () => {
-  clearTimeout(discoverState.timer);
-  if (discoverQuery() !== discoverState.query) $("discoverResults").hidden = true;
-  discoverState.timer = setTimeout(() => void runDiscoverSearch(), DISCOVER_DELAY_MS);
-});
-
-$("discoverResults").addEventListener("click", (e) => {
-  if (e.target.closest("[data-discover-toggle]")) {
-    discoverState.showAll = !discoverState.showAll;
-    renderDiscoverResults();
-    $("discoverResults").querySelector("[data-discover-toggle]")?.focus();
-    return;
-  }
-  const card = e.target.closest(".discover-card[data-discover-index]");
-  const item = card && discoverState.items[Number(card.dataset.discoverIndex)];
-  if (item) openDiscoverMoviePage(item);
-});
-
-/** A stand-in library entry for a movie the user does not own; the movie page shows it in "discover" mode. */
-function discoverMovieFor(item) {
-  return {
-    path: `tmdb:${item.id}`,
-    name: item.title,
-    _parsed: { title: item.title, year: item.year || null },
-    originalTitle: "",
-    poster: item.posterUrl || "",
-    isVideo: false,
-    size: 0,
-    discover: item,
-  };
-}
-
-function openDiscoverMoviePage(item) {
-  openMoviePage(discoverMovieFor(item), -1, null, item);
-}
-
-$("startCopyBtn").addEventListener("click", async () => {
-  const url = getActiveUrl();
-  if (!url) {
-    showToast("Paste a direct HTTP/HTTPS URL first", "err");
-    $("urlInput").focus();
-    return;
-  }
-  const payload = {
-    url,
-    filename: $("nameInput").value.trim(),
-    dest: $("destInput").value.trim(),
-    folderId: selectedAddFolderId(),
-    cookie: $("cookieInput").value.trim(),
-    deepClean: Boolean($("urlDeepCleanCheck")?.checked),
-  };
-  $("cookieInput").value = "";
-  try {
-    const data = await lumex.copyUrl(payload);
-    if (!data || !data.ok) {
-      showToast((data && data.error) || "Failed to start transfer", "err");
-      return;
-    }
-    clearUrlChip(false);
-    $("nameInput").value = "";
-    setAddMovieDialog(false);
-    showToast("Transfer started in background", "ok");
-    pollJobs();
-  } catch (err) {
-    showToast(err.message || "Failed to start transfer", "err");
-  } finally {
-    $("cookieInput").value = "";
-  }
-});
-
-["urlInput", "nameInput", "cookieInput"].forEach((id) => {
-  $(id).addEventListener("keydown", (e) => {
-    if (e.key === "Enter") $("startCopyBtn").click();
-  });
+/* Index search and "Not in your library" results (app/discover-search.js) */
+const {
+  indexSearchUrlKey, getIndexSearchTemplate, isValidIndexTemplate, openMovieOnIndex,
+  syncDiscoverVisibility, discoverMovieFor, openDiscoverMoviePage,
+} = window.LumexDiscoverSearch.init({
+  $, lumex, ICONS, escapeHtml, imageLoadedClass, safeImageUrl, showToast, openMoviePage,
+  get activeFilter() { return activeFilter; },
+  get activeFolder() { return activeFolder; },
+  get allMovies() { return allMovies; },
+  get appInfo() { return appInfo; },
 });
 
 /* Keyboard Shortcuts */
@@ -5266,7 +2467,7 @@ document.addEventListener("keydown", (e) => {
   }
 
   if (e.key === "Escape") {
-    if (openCustomSelect) {
+    if (customSelect.openCustomSelect) {
       e.preventDefault();
       closeCustomSelect(true);
     } else if (deleteModalOpen) {
@@ -5295,7 +2496,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
-  if (modalOpen || openCustomSelect) return;
+  if (modalOpen || customSelect.openCustomSelect) return;
 
   if (e.key === "/" && !inInput && !e.metaKey && !e.ctrlKey) {
     e.preventDefault();
@@ -5376,131 +2577,8 @@ window.addEventListener("beforeunload", () => {
   stopPlaybackPolling();
 });
 
-/* Auto-Updater UI */
-let latestUpdateState = null;
-let updateActionPending = false;
-const versionBtn = $("versionBtn");
-
-function renderUpdateAction() {
-  const state = latestUpdateState;
-  if (!state || !versionBtn) return;
-
-  const available = state.status === "available";
-  const downloading = state.status === "downloading";
-  const downloaded = state.status === "downloaded";
-  const hasUpdate = available || downloading || downloaded;
-
-  versionBtn.classList.toggle("has-update", hasUpdate);
-  versionBtn.disabled = downloading || updateActionPending;
-  if (hasUpdate) versionBtn.hidden = false;
-
-  $("versionLabel").toggleAttribute("hidden", hasUpdate);
-  $("updateDownloadIcon").toggleAttribute("hidden", !available);
-  $("updateRestartIcon").toggleAttribute("hidden", !downloaded);
-
-  const progress = $("updateProgress");
-  progress.hidden = !downloading;
-  progress.textContent = downloading ? `${state.percent ?? 0}%` : "";
-
-  if (!hasUpdate) {
-    versionBtn.title = "Check for updates";
-    versionBtn.removeAttribute("aria-label");
-    return;
-  }
-
-  const version = state.latestVersion ? ` v${state.latestVersion}` : "";
-  let label = state.canAutoInstall ? `Download Lumex${version}` : `Open Lumex${version} release downloads`;
-  if (downloading) label = `Downloading Lumex${version} (${progress.textContent})`;
-  if (downloaded) label = updateActionPending ? "Restarting Lumex…" : `Restart to install Lumex${version}`;
-  versionBtn.title = label;
-  versionBtn.setAttribute("aria-label", label);
-}
-
-function renderUpdateState(state) {
-  if (!state || typeof state !== "object") return;
-  latestUpdateState = state;
-  renderUpdateAction();
-
-  if (state.manual && state.status === "not-available") {
-    showToast(state.message || `Lumex v${state.currentVersion} is up to date.`, "ok");
-  } else if (state.manual && state.status === "error") {
-    showToast(`Update check failed: ${state.message || "unknown error"}`, "err");
-  }
-}
-
-if (versionBtn) {
-  versionBtn.addEventListener("click", async () => {
-    if (!lumex || updateActionPending) return;
-    const state = latestUpdateState;
-    const restarting = state?.status === "downloaded";
-    const downloading = state?.status === "downloading";
-    if (downloading) return;
-
-    if (restarting || state?.status === "available") {
-      updateActionPending = true;
-      renderUpdateAction();
-      let restartingSuccessfully = false;
-      try {
-        let result;
-        if (restarting) {
-          result = await lumex.installUpdate();
-        } else if (state.canAutoInstall) {
-          result = await lumex.downloadUpdate();
-        } else {
-          result = await lumex.openReleasePage();
-        }
-        if (!result?.ok) throw new Error(result?.error || "Update action failed.");
-        restartingSuccessfully = restarting;
-      } catch (err) {
-        showToast(err.message || "Update action failed.", "err");
-      } finally {
-        updateActionPending = restartingSuccessfully;
-        renderUpdateAction();
-      }
-      return;
-    }
-
-    if (typeof lumex.checkForUpdates !== "function") return;
-    showToast("Checking for updates...");
-    lumex.checkForUpdates().then(renderUpdateState).catch(() => {});
-  });
-}
-
-if (lumex && typeof lumex.onUpdateState === "function") {
-  lumex.onUpdateState((state) => {
-    renderUpdateState(state);
-  });
-}
-
-/* Quit confirmation while transfers run */
-let quitConfirmAnswered = true;
-
-function answerQuitConfirm(choice) {
-  if (quitConfirmAnswered) return;
-  quitConfirmAnswered = true;
-  const dialog = $("quitConfirmDialog");
-  if (dialog.open) dialog.close();
-  lumex?.answerQuitPrompt?.(choice).catch(() => {});
-}
-
-function showQuitConfirm({ canBackground }) {
-  const dialog = $("quitConfirmDialog");
-  quitConfirmAnswered = false;
-  $("quitConfirmKeepBtn").textContent = canBackground ? "Keep open" : "Keep running";
-  $("quitConfirmBackgroundBtn").hidden = !canBackground;
-  $("quitConfirmBackgroundHint").hidden = !canBackground;
-  if (!dialog.open) dialog.showModal();
-  $("quitConfirmKeepBtn").focus();
-}
-
-$("quitConfirmKeepBtn").addEventListener("click", () => answerQuitConfirm("keep"));
-$("quitConfirmQuitBtn").addEventListener("click", () => answerQuitConfirm("quit"));
-$("quitConfirmBackgroundBtn").addEventListener("click", () => answerQuitConfirm("background"));
-$("quitConfirmDialog").addEventListener("close", () => answerQuitConfirm("keep"));
-
-if (lumex && typeof lumex.onConfirmQuit === "function") {
-  lumex.onConfirmQuit(showQuitConfirm);
-}
+/* App updates and the quit confirmation (app/lifecycle.js) */
+const { renderUpdateState } = window.LumexAppLifecycle.init({ $, lumex, showToast });
 
 /* Native App Menu & Tray Actions */
 if (lumex && typeof lumex.onMenuAction === "function") {

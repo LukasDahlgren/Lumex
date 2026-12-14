@@ -49,7 +49,8 @@ function fixture(movies) {
     moviePageTrail = [];
     closed++;
   }`, context);
-  const source = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");
+  context.host = context;
+  const source = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app/movie-page.js"), "utf8");
   const start = source.indexOf("function openMoviePage(");
   const end = source.indexOf("// Passive single-stream Drive speed");
   assert.ok(start > 0 && end > start, "openMoviePage .. moviePageBack slice not found");
