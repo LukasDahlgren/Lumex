@@ -770,7 +770,6 @@ export class PlaybackRangeCache {
               : elementSize;
             if (cues.length > cues.targetBytes) {
               // Trim the excess into leftover for any live continuation.
-              const excess = cues.length - cues.targetBytes;
               cues.data = sliceChunks(cues.chunks, cues.length, 0, cues.targetBytes);
               const trimmedLeftover = Buffer.concat([
                 sliceChunks(cues.chunks, cues.length, cues.targetBytes, cues.length),
