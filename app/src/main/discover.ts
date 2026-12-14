@@ -1,3 +1,4 @@
+import { enrichSimilar, relatedRequests, type RelatedRequest } from "./movie-affinity";
 import { TMDB_API_KEY, utcNowIso } from "./config";
 import { getProgress } from "./cloud-sync";
 import { readCachedDescription } from "./description-cache";
@@ -482,10 +483,8 @@ async function fetchCollectionParts(belongsToCollection: unknown): Promise<TmdbR
 }
 
 /**
- * "More like this" for a movie page. Uses the TMDB ID the movie's description lookup already resolved,
- * so it reveals nothing new to TMDB and does not depend on the Discover opt-in.
- * One request (recommendations + similar appended), plus page 2 of recommendations when TMDB has one and the
- * movie's collection when it belongs to a franchise. Cached on disk for a week; stale cache serves offline.
+ * Cache public movie relationships for a week. Only TMDB movie, person, genre and keyword IDs
+ * are used for lookups. Library matching and feedback stay local and independent of Discover.
  */
 export async function getSimilarMovies(tmdbId: number, limit?: number): Promise<DiscoverSuggestion[]> {
   if (!Number.isSafeInteger(tmdbId) || tmdbId <= 0) return [];
@@ -497,7 +496,7 @@ export async function getSimilarMovies(tmdbId: number, limit?: number): Promise<
   if (!lists && TMDB_API_KEY) {
     try {
       const data = await tmdbSem.run(() =>
-        getTmdbJson(`movie/${tmdbId}`, { language: "en-US", append_to_response: "recommendations,similar" }),
+        getTmdbJson(`movie/${tmdbId}`, { language: "en-US", append_to_response: "recommendations,similar,credits,keywords" }),
       );
       const parse = (value: unknown) => tmdbRecords(value)
         .map(parseTmdbRecommendation)
@@ -513,10 +512,22 @@ export async function getSimilarMovies(tmdbId: number, limit?: number): Promise<
             .catch(() => { complete = false; return []; })
           : Promise.resolve([]),
         fetchCollectionParts(data.belongs_to_collection).catch(() => { complete = false; return []; }),
+        Promise.all(relatedRequests(data).map(async (request): Promise<[RelatedRequest, Record<string, unknown>]> => {
+          try {
+            const response = await tmdbSem.run(() => getTmdbJson(request.endpoint, { language: "en-US", ...request.params }));
+            return [request, response];
+          } catch {
+            complete = false;
+            return [request, {}];
+          }
+        })),
       ]);
+      recommendations.push(...extra[0]);
+      const similar = parse((data.similar as { results?: unknown } | undefined)?.results);
       const fetched = {
-        recommendations: [...recommendations, ...extra[0]],
-        similar: parse((data.similar as { results?: unknown } | undefined)?.results),
+        recommendations,
+        similar,
+        related: enrichSimilar(data, [...similar, ...recommendations], extra[2], parseTmdbRecommendation),
         collection: extra[1],
       };
       if (complete) writeCachedSimilar(tmdbId, fetched);
@@ -539,6 +550,7 @@ export async function getSimilarMovies(tmdbId: number, limit?: number): Promise<
     recommendations: lists.recommendations,
     similar: lists.similar,
     collection: lists.collection,
+    related: lists.related,
     libraryMovies: owned,
     feedback: getDiscoverFeedback(),
     ...(limit ? { limit } : {}),

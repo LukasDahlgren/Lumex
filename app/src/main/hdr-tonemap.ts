@@ -22,7 +22,7 @@ const execFileAsync = promisify(execFile);
 export type HdrTransfer = "PQ" | "HLG";
 
 /** FFmpeg filters the tone-mapping chain needs (all enabled in both build-*-ffmpeg.sh scripts). */
-export const TONEMAP_FILTERS = ["scale", "format", "lutrgb", "colorchannelmixer"] as const;
+export const TONEMAP_FILTERS = ["scale", "format", "lutrgb", "colorchannelmixer", "setparams"] as const;
 
 /** Nits of HDR reference (diffuse) white, mapped to SDR 100% (ITU-R BT.2408). */
 const REFERENCE_WHITE_NITS = 203;
@@ -96,6 +96,8 @@ export function hdrToSdrFilters(o: {
     lutrgb(`pow(val/maxval,${num(1 / 2.4)})*maxval`),
     "scale=out_color_matrix=bt709:out_range=tv",
     "format=yuv420p",
+    // FFmpeg can retain the source PQ/HLG tags on frames despite the encoder color options.
+    "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
   ];
 }
 
@@ -140,7 +142,7 @@ export function detectToneMapSupport(ffmpegBin: string): Promise<boolean> {
           env: launch.env,
         });
         const ok = hasToneMapFilters(stdout);
-        if (!ok) diagnosticLog("app", "[WebShare] FFmpeg lacks lutrgb/colorchannelmixer; HDR sources are converted to H.264 without tone mapping");
+        if (!ok) diagnosticLog("app", "[WebShare] FFmpeg lacks a required tone-mapping filter; HDR sources are converted to H.264 without tone mapping");
         return ok;
       } catch {
         return false;

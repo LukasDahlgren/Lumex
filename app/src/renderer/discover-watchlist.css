@@ -136,7 +136,7 @@ body.keyboard-nav .dw-poster-card:focus-visible .card-poster {
   box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
 }
 
-/* Slightly dimmed for watchlist items not yet in the library, matching .discover-card */
+/* Slightly dimmed for watchlist items not yet in the library. */
 .dw-poster-card.is-not-in-library .card-poster img {
   filter: saturate(0.75) brightness(0.84);
 }

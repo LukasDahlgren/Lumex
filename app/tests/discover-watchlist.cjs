@@ -461,7 +461,7 @@ function similarCandidate(id, title, extra = {}) {
   };
 }
 
-test("rankSimilarMovies favors movies in both lists and near the top, marks owned, and filters seen, unreleased, and weak picks", () => {
+test("rankSimilarMovies favors movies in both lists and near the top, marks owned, and filters dismissed, unreleased, and weak picks", () => {
   const recommendations = [
     similarCandidate(1, "Top Pick"),
     similarCandidate(2, "Owned Movie"),
@@ -577,7 +577,7 @@ test("getSimilarMovies makes one TMDB request, caches it on disk, and works with
   assert.equal(watchlistStore.getDiscoverSettings().enabled, false);
   const first = await discover.getSimilarMovies(406);
   assert.deepEqual(first.map((s) => s.tmdbId), [501, 502]);
-  assert.deepEqual(requests, ["/3/movie/406?recommendations,similar"]);
+  assert.deepEqual(requests, ["/3/movie/406?recommendations,similar,credits,keywords"]);
 
   discoverCache.resetDiscoverCacheMemory();
   media.clearTmdbResponseCache();
@@ -688,4 +688,66 @@ test("encrypted TMDB lists fill a fresh local cache with the original expiry and
   entries.set("recommendations/999", { ...entry, fetchedAt: 1 });
   await discoverCache.restoreDiscoverList("recommendations", 999);
   assert.equal(discoverCache.readCachedRecommendations(999, { allowStale: true }), null);
+});
+
+test("Similar keeps seen and owned titles at full strength and respects explicit dismissals", () => {
+  const options = {
+    seedTmdbId: 680, recommendations: [similarCandidate(500, "Reservoir Dogs"), similarCandidate(2, "Other")],
+    similar: [], libraryMovies: [],
+  };
+  const expected = recs.rankSimilarMovies(options);
+  const seen = { 500: { tmdbId: 500 } };
+  const actual = recs.rankSimilarMovies({
+    ...options, feedback: { seen, dismissed: {} },
+    libraryMovies: [{ tmdbId: 500, title: "Reservoir Dogs", path: "dogs.mkv", year: "1992" }],
+  });
+  assert.equal(actual[0].libraryPath, "dogs.mkv");
+  assert.equal(actual[0].score, expected[0].score);
+  assert.deepEqual(recs.rankSimilarMovies({ ...options, feedback: { seen, dismissed: seen } }).map(m => m.tmdbId), [2]);
+});
+
+test("filmographies recover missing movies, combine roles, and preserve ranking after a restart", async (t) => {
+  const requests = [];
+  const film = (id, title, overview, genres) => ({
+    id, title, overview, genre_ids: genres, vote_average: 8, vote_count: 10000, release_date: "1992-09-02",
+  });
+  const dogs = film(500, "Reservoir Dogs", "A gang of criminals plans a diamond robbery.", [80, 53]);
+  const other = film(22, "Different story", "Two astronauts explore distant planets.", [878]);
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    requests.push(url.pathname);
+    if (url.pathname === "/3/movie/680") return Response.json({
+      id: 680, overview: "Gangsters and thieves commit crimes.", genres: [{ id: 80 }, { id: 53 }],
+      credits: { crew: [{ id: 138, job: "Director" }, { id: 138, job: "Writer" }], cast: [{ id: 99 }] },
+      keywords: { keywords: [{ id: 123, name: "gangster" }] },
+      recommendations: { results: [other] }, similar: { results: [] },
+    });
+    if (url.pathname === "/3/person/138/movie_credits") return Response.json({
+      crew: [{ ...dogs, job: "Director" }, { ...dogs, job: "Writer" }, { ...other, job: "Director" }],
+    });
+    if (url.pathname === "/3/person/99/movie_credits") return Response.json({ cast: [{ ...dogs, order: 2 }] });
+    if (url.pathname === "/3/discover/movie") {
+      assert.equal(url.searchParams.get("with_keywords"), "123");
+      return Response.json({ results: [film(8, "Heist", "Bank robbery.", [80])] });
+    }
+    throw new Error("Unexpected request");
+  });
+  const first = await discover.getSimilarMovies(680);
+  assert.equal(first[0].tmdbId, 500);
+  assert.equal(first.filter(m => m.tmdbId === 500).length, 1);
+  assert.ok(first.some(m => m.tmdbId === 8));
+  discoverCache.resetDiscoverCacheMemory();
+  media.clearTmdbResponseCache();
+  assert.deepEqual(await discover.getSimilarMovies(680), first);
+  assert.equal(requests.length, 4);
+});
+
+test("local plot vectors connect related descriptions without identical words", () => {
+  const { enrichSimilar } = require(path.join(distDir, "main", "movie-affinity"));
+  const movies = [
+    similarCandidate(1, "A", { overview: "Astronauts explore distant planets in space." }),
+    similarCandidate(2, "B", { overview: "A detective investigates a brutal murder." }),
+  ];
+  enrichSimilar({ overview: "A spacecraft travels through the galaxy to Mars." }, movies, [], () => null);
+  assert.ok(movies[0].affinity > movies[1].affinity + 0.05);
 });

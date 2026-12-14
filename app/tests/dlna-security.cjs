@@ -1149,15 +1149,16 @@ test("sandboxed DLNA FFmpeg converts DTS audio to AC3 and copies the video with 
     return;
   }
   const { DEV_VIDEO_FIXTURE } = require("./ffmpeg-fixtures.cjs");
-  // DTS 5.1 when this FFmpeg can encode it (dca is experimental), otherwise FLAC: both play silently on TVs.
-  const makeMkv = (audio) => spawnSync(ffmpeg, [
-    "-v", "error", "-i", DEV_VIDEO_FIXTURE, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+  // The minimal build can decode DTS but cannot synthesize or encode it. Fixture recipe:
+  // ffmpeg -f lavfi -i sine=frequency=375:sample_rate=48000 -ac 6 -t 3 -c:a dca -strict -2 -b:a 768k dts-5.1.mka
+  // gzip -n dts-5.1.mka
+  const dts = require("node:zlib").gunzipSync(fs.readFileSync(path.join(__dirname, "../fixtures/dts-5.1.mka.gz")));
+  const mkv = spawnSync(ffmpeg, [
+    "-v", "error", "-i", DEV_VIDEO_FIXTURE, "-f", "matroska", "-i", "pipe:0",
     "-t", "3", "-map", "0:v:0", "-map", "1:a:0", "-vf", "fps=10,scale=640:360",
     "-c:v", "libx264", "-preset", "ultrafast", "-g", "10", "-bf", "0",
-    ...audio, "-ac", "6", "-f", "matroska", "pipe:1",
-  ], { timeout: 15_000, maxBuffer: 20 * 1024 * 1024 });
-  let mkv = makeMkv(["-c:a", "dca", "-strict", "-2"]);
-  if (mkv.status !== 0) mkv = makeMkv(["-c:a", "flac"]);
+    "-c:a", "copy", "-f", "matroska", "pipe:1",
+  ], { input: dts, timeout: 15_000, maxBuffer: 20 * 1024 * 1024 });
   assert.equal(mkv.status, 0, mkv.stderr?.toString());
   const upstream = await createMockUpstream({ "r/Movies/Heat.mkv": mkv.stdout });
   t.after(() => upstream.server.close());

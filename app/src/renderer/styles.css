@@ -4873,18 +4873,12 @@ body.keyboard-nav .discover-toggle:focus-visible {
   text-align: left;
 }
 
-/* Slightly dimmed so the grid still reads as "what you have" at a glance. */
-.discover-card .card-poster img { filter: saturate(0.7) brightness(0.82); }
-
 :where(body:not(:has(.movie-context-menu))) .discover-card:hover .card-poster,
 body.keyboard-nav .discover-card:focus-visible .card-poster {
   border-color: var(--border-strong);
   transform: translateY(-2px);
   box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
 }
-
-.discover-card:hover .card-poster img,
-body.keyboard-nav .discover-card:focus-visible .card-poster img { filter: none; }
 
 /* Movie page "More like this": one scrollable row of posters (a Home shelf strip with portrait cards). */
 .movie-similar-list {

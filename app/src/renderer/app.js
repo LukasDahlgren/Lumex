@@ -946,6 +946,19 @@ const viewHistory = [];
 let lastBack = { source: "", at: -Infinity };
 /** Where the user was when the current search started; Back clears the search and returns there. */
 let searchOrigin = null;
+/**
+ * Movie pages the open one was reached from (a "More like this" card, say), oldest first.
+ * Back steps through them before leaving for the library; closing the page outright empties it.
+ */
+let moviePageTrail = [];
+
+/** The library's scroll position, also while a movie, storage or sharing page covers it. */
+function libraryScrollTop() {
+  if (moviePage) return moviePage.libraryScrollY;
+  if (storagePage) return storagePage.returnScrollY;
+  if (sharingPage) return sharingPage.returnScrollY;
+  return mainPane?.scrollTop || 0;
+}
 
 function showLibraryView(folder, filter, scrollTop = 0) {
   closeMoviePage(false);
@@ -966,8 +979,9 @@ function navigateToView(folder, filter) {
   if (!folder && filter === "all") return navigateHome();
   lastBack.at = -Infinity;
   const sameView = activeFolder === folder && activeFilter === filter;
-  if (!sameView) viewHistory.push({ folder: activeFolder, filter: activeFilter, scrollTop: mainPane?.scrollTop || 0 });
-  showLibraryView(folder, filter, sameView ? mainPane?.scrollTop || 0 : 0);
+  const scrollTop = libraryScrollTop();
+  if (!sameView) viewHistory.push({ folder: activeFolder, filter: activeFilter, scrollTop });
+  showLibraryView(folder, filter, sameView ? scrollTop : 0);
 }
 
 function navigateHome() {
@@ -1585,9 +1599,25 @@ function activateMovieItem(item, movie, idx) {
   openMoviePage(movie, idx, null, movie.discover || null);
 }
 
-/** `returnIdx` is the card that opened the page; Home can show one movie in several rows. */
-function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null) {
-  lastBack.at = -Infinity;
+/**
+ * `returnIdx` is the card that opened the page; Home can show one movie in several rows.
+ * Opening a page over another one remembers the old page so Back returns to it; `restore`
+ * is a remembered page that Back is returning to (see moviePageSnapshot).
+ */
+function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null, restore = null) {
+  const from = moviePage;
+  if (!restore) {
+    lastBack.at = -Infinity;
+    if (from) moviePageTrail.push(moviePageSnapshot(from));
+    else moviePageTrail = [];
+  }
+  // A page opened from another page returns to the same library card and scroll position.
+  const libraryScrollX = from ? from.libraryScrollX : mainPane.scrollLeft;
+  const libraryScrollY = from ? from.libraryScrollY : libraryScrollTop();
+  if (from) {
+    clearTimeout(from.backdropTimer);
+    from.backdropTimer = 0;
+  }
   closeStoragePage(false);
   closeSharingPage(false);
   cancelHoverPrefetch();
@@ -1602,9 +1632,9 @@ function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null) 
     jobKey: transfer?.jobKey || null,
     jobPoster: transfer?.jobPoster || "",
     lastJobEntry: null,
-    returnIdx,
-    libraryScrollX: mainPane.scrollLeft,
-    libraryScrollY: mainPane.scrollTop,
+    returnIdx: from ? from.returnIdx : returnIdx,
+    libraryScrollX,
+    libraryScrollY,
     metadataKey: null,
     description: null,
     synopsisExpanded: false,
@@ -1617,6 +1647,26 @@ function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null) 
     backdropPaused: false,
     backdropTimer: 0,
   };
+  if (restore) {
+    // Reuse what the page had loaded so it comes back as it was left, at the same scroll position.
+    const { synopsisExpanded, fileDetailsExpanded, castExpanded, studiosExpanded, lastJobEntry } = restore;
+    Object.assign(moviePage, { synopsisExpanded, fileDetailsExpanded, castExpanded, studiosExpanded, lastJobEntry });
+    if (!restore.descriptionPending && restore.metadataKey) {
+      const { metadataKey, description, imdbRating, backdrops, backdropIndex, similar } = restore;
+      Object.assign(moviePage, { metadataKey, description, imdbRating, backdrops, backdropIndex, similar });
+      if (similar) moviePage.similarFor = restore.similarFor;
+      // Requests still in flight when the page was left answered the old page object; ask again.
+      const page = moviePage;
+      if (!similar && restore.similarFor) loadSimilarMovies(page, restore.similarFor);
+      if (imdbRating == null && description?.imdbId) {
+        lumex.getImdbRating?.(description.imdbId, Boolean(discover)).then((rating) => {
+          if (moviePage !== page || page.metadataKey !== metadataKey) return;
+          page.imdbRating = rating;
+          renderMoviePage();
+        }).catch(() => {});
+      }
+    }
+  }
   $("moviePage").classList.add("slide-in");
   $("moviePage").hidden = false;
   $("moviePageBack").disabled = false;
@@ -1633,7 +1683,39 @@ function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null) 
     }
   }
   $("moviePageTitle").focus({ preventScroll: true });
-  mainPane.scrollTo(0, 0);
+  mainPane.scrollTo(0, restore?.scrollY || 0);
+}
+
+/** What openMoviePage needs to bring a page back the way it was left. */
+function moviePageSnapshot(page) {
+  const {
+    path, discover, discoverMovie, jobKey, jobPoster, lastJobEntry, returnIdx,
+    metadataKey, description, descriptionPending, imdbRating, backdrops, backdropIndex, similar, similarFor,
+    synopsisExpanded, fileDetailsExpanded, castExpanded, studiosExpanded,
+  } = page;
+  return {
+    path, discover, discoverMovie, jobKey, jobPoster, lastJobEntry, returnIdx,
+    metadataKey, description, descriptionPending, imdbRating, backdrops, backdropIndex, similar, similarFor,
+    synopsisExpanded, fileDetailsExpanded, castExpanded, studiosExpanded,
+    scrollY: page === moviePage ? mainPane.scrollTop : 0,
+  };
+}
+
+/** Reopens a remembered page; false when its movie is gone (deleted, or a transfer that vanished). */
+function reopenMoviePage(snapshot) {
+  const movie = moviePageMovie(snapshot);
+  if (!movie) return false;
+  const transfer = snapshot.jobKey ? { jobKey: snapshot.jobKey, jobPoster: snapshot.jobPoster } : null;
+  openMoviePage(movie, snapshot.returnIdx, transfer, snapshot.discover, snapshot);
+  return true;
+}
+
+/** Back on a movie page: the page it was opened from, else the library. */
+function moviePageBack() {
+  while (moviePageTrail.length) {
+    if (reopenMoviePage(moviePageTrail.pop())) return;
+  }
+  closeMoviePage();
 }
 
 // Passive single-stream Drive speed measured from prefetch fills (null until one has run).
@@ -1865,6 +1947,7 @@ function renderMovieFileDetails(movie, expanded, action) {
 function closeMoviePage(restoreFocus = true) {
   if (!moviePage) return;
   const { path, openedAt, returnIdx, libraryScrollX, libraryScrollY } = moviePage;
+  moviePageTrail = [];
   clearTimeout(pagePrefetchTimer);
   pagePrefetchTimer = 0;
   if (pagePrefetchPath === path) pagePrefetchPath = "";
@@ -1892,7 +1975,7 @@ function renderMoviePage() {
   const page = moviePage;
   if (!page) return;
   const movie = moviePageMovie(page);
-  if (!movie) return closeMoviePage();
+  if (!movie) return moviePageBack();
   const transfer = movie.transfer || null;
   const { title, year } = movie._parsed;
   const poster = safeImageUrl(movie.poster);
@@ -2266,22 +2349,22 @@ function navigateBack(source = "ui") {
   // native app-command. Drop the echo from the other source; forward navigation resets this.
   const now = performance.now();
   if (lastBack.source !== source && now - lastBack.at < 150) return;
-  lastBack = { source, at: now };
-  if (moviePage) closeMoviePage();
+  if (moviePage) moviePageBack();
   else if (storagePage) storageNavigateBack();
   else if (sharingPage) closeSharingPage();
   else if ($("searchInput").value) leaveSearch();
   else navigateViewBack();
+  // Stamp after the step: returning to a page counts as forward navigation and would clear it.
+  lastBack = { source, at: now };
 }
 
 /** Remembers the page and scroll position a search is leaving, once per search. */
 function rememberSearchOrigin() {
   if (searchOrigin) return;
   searchOrigin = {
-    scrollTop: moviePage
-      ? moviePage.libraryScrollY
-      : storagePage ? storagePage.returnScrollY : sharingPage ? sharingPage.returnScrollY : mainPane?.scrollTop || 0,
-    movie: moviePage && !moviePage.jobKey ? { path: moviePage.path, returnIdx: moviePage.returnIdx } : null,
+    scrollTop: libraryScrollTop(),
+    movie: moviePage ? moviePageSnapshot(moviePage) : null,
+    movieTrail: moviePage ? [...moviePageTrail] : [],
     storageDir: storagePage ? storagePage.dir : null,
   };
 }
@@ -2297,8 +2380,9 @@ function leaveSearch() {
   if (mainPane) mainPane.scrollTop = origin?.scrollTop || 0;
   if (document.activeElement === $("searchInput")) $("searchInput").blur();
   if (origin?.movie) {
-    const movie = allMovies.find((entry) => entry.path === origin.movie.path);
-    if (movie) openMoviePage(movie, origin.movie.returnIdx);
+    // Back from the restored page keeps walking the pages that led to it.
+    moviePageTrail = [...origin.movieTrail, origin.movie];
+    moviePageBack();
   } else if (origin && origin.storageDir !== null) {
     openStoragePage();
     if (origin.storageDir) setStorageDir(origin.storageDir);
@@ -4195,6 +4279,9 @@ async function saveEditModal() {
     const oldPath = editingMovie.path;
     if (data.path) editingMovie.path = data.path;
     if (moviePage?.path === oldPath) moviePage.path = editingMovie.path;
+    for (const entry of moviePageTrail) if (entry.path === oldPath && !entry.discover) entry.path = editingMovie.path;
+    if (searchOrigin?.movie?.path === oldPath) searchOrigin.movie.path = editingMovie.path;
+    for (const entry of searchOrigin?.movieTrail || []) if (entry.path === oldPath) entry.path = editingMovie.path;
     if (data.name) editingMovie.name = data.name;
     if (data.localPath) editingMovie.localPath = data.localPath;
     editingMovie.override = data.override || null;
@@ -4893,7 +4980,7 @@ function openStoragePage() {
     return;
   }
   lastBack.at = -Infinity;
-  const returnScrollY = sharingPage ? sharingPage.returnScrollY : mainPane.scrollTop;
+  const returnScrollY = libraryScrollTop();
   closeMoviePage(false);
   closeSharingPage(false);
   setSidebarOpen(false);
@@ -4950,7 +5037,7 @@ function openSharingPage() {
     return;
   }
   lastBack.at = -Infinity;
-  const returnScrollY = storagePage ? storagePage.returnScrollY : mainPane.scrollTop;
+  const returnScrollY = libraryScrollTop();
   closeMoviePage(false);
   closeStoragePage(false);
   setSidebarOpen(false);
@@ -7292,16 +7379,14 @@ document.addEventListener("keydown", (e) => {
     } else if (isSidebarOverlayOpen()) {
       setSidebarOpen(false);
     } else if (moviePage) {
-      if (!closeMoviePageOptions()) closeMoviePage();
+      if (!closeMoviePageOptions()) moviePageBack();
     } else if (storagePage) {
       storageNavigateBack();
     } else if (sharingPage) {
       closeSharingPage();
     } else if ($("searchInput").value) {
-      searchOrigin = null;
-      $("searchInput").value = "";
-      updateSearchControls();
-      renderMovies();
+      // Like Back: a search started from a movie page (a cast name, say) returns to that page.
+      leaveSearch();
     } else if (expandedPath) {
       expandedPath = null;
       renderMovies();

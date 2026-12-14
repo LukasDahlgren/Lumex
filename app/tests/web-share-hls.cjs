@@ -416,7 +416,7 @@ describe("H.264 fallback (?video=h264)", () => {
     for (const flag of ["-hwaccel:v:0", "-hwaccel"]) assert.equal(args.includes(flag), false, `${flag}: libx264 never uses hardware decode`);
     const vf = valueOf(args, "-vf");
     assert.match(vf, /^scale=w='min\(iw,1920\)':h='min\(ih,1080\)'.*in_color_matrix=bt2020:in_range=tv/);
-    assert.match(vf, /format=gbrp16le,lutrgb=.*,colorchannelmixer=rr=1\.6605.*,lutrgb=.*,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p$/);
+    assert.match(vf, /format=gbrp16le,lutrgb=.*,colorchannelmixer=rr=1\.6605.*,lutrgb=.*,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv$/);
     assert.equal(valueOf(args, "-color_trc"), "bt709");
     assert.equal(valueOf(args, "-color_primaries"), "bt709");
     assert.equal(valueOf(args, "-colorspace"), "bt709");
@@ -455,9 +455,11 @@ describe("H.264 fallback (?video=h264)", () => {
       " ... colorchannelmixer V->V       Adjust colors by mixing color channels.",
       " T.C lutrgb            V->V       Compute and apply a lookup table to the RGB input video.",
       " ..C scale             V->V       Scale the input video size and/or convert the image format.",
+      " .. setparams         V->V       Force frame color properties.",
       " ... format            V->V       Convert the input video to one of the specified pixel formats.",
     ].join("\r\n");
     assert.equal(tonemap.hasToneMapFilters(listing), true, "CRLF output (Windows) parses");
+    assert.equal(tonemap.hasToneMapFilters(listing.replace(/setparams/, "setpts")), false);
     assert.equal(tonemap.hasToneMapFilters(listing.replace(/lutrgb/, "lutyuv")), false);
   });
 
@@ -1188,7 +1190,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     if (r.status !== 0) return t.skip("this FFmpeg cannot encode the HEVC fixture");
     const filters = spawnSync(ffmpeg, ["-hide_banner", "-filters"], { encoding: "utf8" }).stdout || "";
     const tonemap = require(path.join(distMain, "hdr-tonemap.js"));
-    if (!tonemap.hasToneMapFilters(filters)) return t.skip("this FFmpeg lacks lutrgb/colorchannelmixer");
+    if (!tonemap.hasToneMapFilters(filters)) return t.skip("this FFmpeg lacks a required tone-mapping filter");
     const host = new hls.WebShareHls({
       openSource: async (id) => (id === "hx" ? localSource(mkv) : null),
       ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(),
@@ -1230,8 +1232,13 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       assert.equal(probe.frames[0].color_transfer, "bt709");
       assert.equal(probe.frames[0].color_primaries, "bt709");
       // Tone mapping keeps a normal picture: mean luma of the first frame within SDR video range.
-      const stats = spawnSync(ffmpeg, ["-v", "info", "-i", joined, "-frames:v", "1", "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG", "-f", "null", "-"], { encoding: "utf8" });
-      const yavg = Number((/YAVG=([\d.]+)/.exec(stats.stderr) || [])[1]);
+      // Read the Y plane directly because the minimal build omits signalstats and metadata.
+      const pixels = 1920 * 1080;
+      const frame = spawnSync(ffmpeg, ["-v", "error", "-i", joined, "-frames:v", "1", "-pix_fmt", "yuv420p",
+        "-f", "rawvideo", "pipe:1"], { maxBuffer: pixels * 2 });
+      assert.equal(frame.status, 0, frame.stderr?.toString());
+      assert.equal(frame.stdout.length, pixels * 3 / 2);
+      const yavg = frame.stdout.subarray(0, pixels).reduce((sum, y) => sum + y, 0) / pixels;
       assert.ok(yavg > 16 && yavg < 235, `mean luma ${yavg}`);
     } finally {
       host.close();

@@ -117,6 +117,9 @@ export interface TasteProfile {
 }
 
 export interface TmdbRecommendationCandidate {
+  /** Seed-specific plot, genre and credit match for Similar Movies. */
+  affinity?: number;
+  sameDirector?: boolean;
   id: number;
   title: string;
   originalTitle: string;
@@ -684,8 +687,6 @@ export const SIMILAR_CONFIG = {
   STRONG_REC_RANK: 5,
   STRONG_MIN_VOTE_AVERAGE: 5.0,
   STRONG_MIN_VOTE_COUNT: 30,
-  /** Movies already in the library still show (marked) but rank below what the user does not have. */
-  OWNED_FACTOR: 0.7,
   /** Bayesian prior: ratings from few votes are pulled towards PRIOR_RATING. */
   PRIOR_VOTES: 400,
   PRIOR_RATING: 6.4,
@@ -730,14 +731,13 @@ function similarSuggestion(
 /**
  * Ranks "More like this" for one movie page.
  * Other parts of the movie's collection (sequels, prequels) come first in release order, with no rating floor.
- * Then TMDB's recommendations and similar lists: movies in both lists, near the top of either, and with a
- * solid weighted rating come first. Movies in the library stay in (marked `inLibrary`) but rank lower.
- * Dismissed, seen, unreleased, and the movie itself are left out.
+ * Blend list rank with story and credit matches. Ownership and watch history are labels only.
  */
 export function rankSimilarMovies(options: {
   seedTmdbId: number;
   recommendations: TmdbRecommendationCandidate[];
   similar: TmdbRecommendationCandidate[];
+  related?: TmdbRecommendationCandidate[];
   /** Parts of the seed's TMDB collection (may include the seed itself). */
   collection?: TmdbRecommendationCandidate[];
   libraryMovies: OwnedMovieIdentity[];
@@ -756,7 +756,7 @@ export function rankSimilarMovies(options: {
 
   const excluded = new Set<number>([seedTmdbId]);
   for (const entry of Object.values(feedback.dismissed || {})) if (Number.isSafeInteger(entry?.tmdbId)) excluded.add(entry.tmdbId);
-  for (const entry of Object.values(feedback.seen || {})) if (Number.isSafeInteger(entry?.tmdbId)) excluded.add(entry.tmdbId);
+
 
   const usable = (candidate: TmdbRecommendationCandidate) =>
     Boolean(candidate) && Number.isSafeInteger(candidate.id) && !excluded.has(candidate.id)
@@ -801,6 +801,7 @@ export function rankSimilarMovies(options: {
   addList(options.recommendations || [], SIMILAR_CONFIG.RECOMMENDATIONS_WEIGHT, true);
   addList(options.similar || [], SIMILAR_CONFIG.SIMILAR_WEIGHT, false);
 
+  addList(options.related || [], 0, false);
   const ranked: DiscoverSuggestion[] = [];
   for (const { candidate, score, lists, bestRecRank } of relevance.values()) {
     if (franchiseIds.has(candidate.id) || !usable(candidate)) continue;
@@ -810,14 +811,33 @@ export function rankSimilarMovies(options: {
     if (candidate.voteAverage < minAverage || candidate.voteCount < minCount) continue;
     const owned = ownedMatch(candidate);
 
-    // Quality scales relevance between 0.6x (weighted 5.0) and 1.0x (weighted 8.0+).
+    // A small quality bonus breaks close matches without letting blockbusters dominate.
     const quality = Math.min(1, Math.max(0, (weightedRating(candidate.voteAverage, candidate.voteCount) - 5) / 3));
-    const ownedFactor = owned ? SIMILAR_CONFIG.OWNED_FACTOR : 1;
-    ranked.push(similarSuggestion(candidate, score * (0.6 + 0.4 * quality) * ownedFactor, owned, false));
+    const relevanceScore = 0.22 * score + (candidate.affinity ?? 0);
+    ranked.push(similarSuggestion(candidate, relevanceScore * (0.60 + 0.40 * quality) + 0.09 * quality, owned, false));
   }
 
   ranked.sort((a, b) => b.score - a.score || b.voteCount - a.voteCount || a.tmdbId - b.tmdbId);
-  return [...franchise, ...ranked.slice(0, Math.max(0, limit))];
+  // Gradually make room for other filmmakers and avoid alternate cuts crowding the row.
+  const picks: DiscoverSuggestion[] = [];
+  const titles = new Set<string>();
+  let directorPicks = 0;
+  while (ranked.length && picks.length < limit) {
+    let best = -Infinity;
+    let index = 0;
+    for (const [i, item] of ranked.entries()) {
+      const sameDirector = relevance.get(item.tmdbId)?.candidate.sameDirector;
+      const score = item.score - (sameDirector ? Math.min(0.18, Math.max(0, directorPicks - 1) * 0.08) : 0);
+      if (score > best) { best = score; index = i; }
+    }
+    const [item] = ranked.splice(index, 1);
+    const title = item.title.toLowerCase();
+    if (titles.has(title)) continue;
+    titles.add(title);
+    if (relevance.get(item.tmdbId)?.candidate.sameDirector) directorPicks++;
+    picks.push(item);
+  }
+  return [...franchise, ...picks];
 }
 
 /**

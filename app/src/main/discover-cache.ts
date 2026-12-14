@@ -28,6 +28,7 @@ interface SimilarCacheEntry {
    * Missing on entries written before franchises were fetched; those refetch once when online.
    */
   collection?: TmdbRecommendationCandidate[];
+  related?: TmdbRecommendationCandidate[];
 }
 
 interface TmdbIdCacheEntry {
@@ -73,6 +74,8 @@ function sanitizeCandidate(raw: unknown): TmdbRecommendationCandidate | null {
   if (r.adult === true) return null;
   return {
     id,
+    ...(r.sameDirector === true ? { sameDirector: true } : {}),
+    ...(typeof r.affinity === "number" && Number.isFinite(r.affinity) ? { affinity: Math.min(1, Math.max(0, r.affinity)) } : {}),
     title,
     originalTitle,
     year,
@@ -116,6 +119,7 @@ function load(): DiscoverCacheFile {
           recommendations: sanitizeCandidates(entry.recommendations),
           similar: sanitizeCandidates(entry.similar),
           ...(Array.isArray(entry.collection) ? { collection: sanitizeCandidates(entry.collection) } : {}),
+          ...(Array.isArray(entry.related) ? { related: sanitizeCandidates(entry.related) } : {}),
         };
       }
     }
@@ -182,6 +186,7 @@ export async function restoreDiscoverList(kind: "recommendations" | "similar", t
       recommendations: sanitizeCandidates(entry.recommendations),
       similar: sanitizeCandidates(entry.similar),
       ...(Array.isArray(entry.collection) ? { collection: sanitizeCandidates(entry.collection) } : {}),
+      ...(Array.isArray(entry.related) ? { related: sanitizeCandidates(entry.related) } : {}),
     };
   } else return;
   persist();
@@ -214,14 +219,15 @@ export function readCachedSimilar(
   recommendations: TmdbRecommendationCandidate[];
   similar: TmdbRecommendationCandidate[];
   collection: TmdbRecommendationCandidate[];
+  related: TmdbRecommendationCandidate[];
   stale: boolean;
 } | null {
   const entry = load().similar[String(tmdbId)];
   if (!entry) return null;
-  // Entries from before franchise lookups count as stale so they refetch once, but still serve offline.
-  const stale = Date.now() - entry.fetchedAt > RECOMMENDATIONS_TTL_MS || !entry.collection;
+  // Entries from before plot and credit matching count as stale so they refetch once, but still serve offline.
+  const stale = Date.now() - entry.fetchedAt > RECOMMENDATIONS_TTL_MS || !entry.collection || !entry.related;
   if (stale && !opts?.allowStale) return null;
-  return { recommendations: entry.recommendations, similar: entry.similar, collection: entry.collection || [], stale };
+  return { recommendations: entry.recommendations, similar: entry.similar, collection: entry.collection || [], related: entry.related || [], stale };
 }
 
 export function writeCachedSimilar(
@@ -230,6 +236,7 @@ export function writeCachedSimilar(
     recommendations: TmdbRecommendationCandidate[];
     similar: TmdbRecommendationCandidate[];
     collection: TmdbRecommendationCandidate[];
+    related: TmdbRecommendationCandidate[];
   },
 ): void {
   const data = load();
@@ -238,6 +245,7 @@ export function writeCachedSimilar(
     recommendations: sanitizeCandidates(lists.recommendations),
     similar: sanitizeCandidates(lists.similar),
     collection: sanitizeCandidates(lists.collection),
+    related: sanitizeCandidates(lists.related),
   };
   writeSharedTmdb("similar/" + tmdbId, data.similar[String(tmdbId)]);
   persist();
