@@ -6,7 +6,6 @@
  */
 
 import {
-  clearSessionState,
   connectEvents,
   formatClock,
   formatDurationHuman,
@@ -18,10 +17,9 @@ import {
   setRangeFill,
   setupKeyboardNav,
   showToast,
-  unpairDevice,
 } from "/assets/api.js";
 import { canPlayHlsNatively, codecErrorMessage, isNativeHlsPreferred, loadHls } from "/assets/hls-loader.js";
-import { buildPlaybackInfoRows } from "/assets/playback-info.js";
+import { buildPlaybackInfoRows, formatBitrate } from "/assets/playback-info.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -90,6 +88,8 @@ const state = {
   hlsCodecs: "", // CODECS attribute from the master playlist, for readable errors
   hlsStartSec: 0,
   hlsRecoveries: { network: 0, media: 0 },
+  segmentRates: [], // [{ start, end, kbps }] per loaded main fragment, for the live bitrate row
+  infoTimer: null,
   info: null, // WebShareMovieInfo for the current movie (null if unavailable)
   delivery: "original",
   audioTrackId: null,
@@ -102,6 +102,7 @@ const state = {
   subStyle: { size: 1, brightness: 1 },
   subTrackEl: null,
   nativeFullscreen: false,
+  wantNativeFullscreen: false, // iPhone: open the native fullscreen player once playback starts
   openMenu: null,
 };
 
@@ -110,13 +111,37 @@ const SUB_SIZE_MAX = 2;
 const SUB_BRIGHTNESS_MIN = 0.2;
 const SUB_BRIGHTNESS_MAX = 1;
 
+/**
+ * Set when the home page opened this player in a frame (Play pressed on this device). Fullscreen then
+ * belongs to that frame element in the parent document, and leaving the player closes the frame.
+ */
+const hostFrame = (() => {
+  try {
+    if (window.parent === window || window.parent.location.origin !== window.location.origin) return null;
+    return window.frameElement || null;
+  } catch {
+    return null;
+  }
+})();
+const fullscreenDoc = hostFrame ? hostFrame.ownerDocument : document;
+const fullscreenTarget = hostFrame || stage;
+/** iPhone: no element fullscreen, only the native video player (webkitEnterFullscreen). */
+const nativeFullscreenOnly = typeof fullscreenTarget.requestFullscreen !== "function" &&
+  typeof fullscreenTarget.webkitRequestFullscreen !== "function" &&
+  typeof video.webkitEnterFullscreen === "function";
+
+function notifyHost(type) {
+  window.parent.postMessage({ type }, window.location.origin);
+}
+
 function redirectToPairing() {
   stopMediaElement();
   if (state.events) {
     state.events.close();
     state.events = null;
   }
-  window.location.replace("/?role=player");
+  if (hostFrame) notifyHost("lumex-player-unpaired");
+  else window.location.replace("/?role=player");
 }
 
 function getFiniteDuration() {
@@ -218,30 +243,26 @@ function updateConnectionUi(connected) {
   const pillClass = connected ? "pill is-online" : "pill is-warn";
   const dotClass = connected ? "status-dot is-online" : "status-dot is-warn";
 
-  $("readyConnPill").className = pillClass;
-  $("readyConnDot").className = dotClass;
-  $("readyConnLabel").textContent = connected ? "Connected" : "Reconnecting";
-
   $("hudConnPill").className = pillClass;
   $("hudConnDot").className = dotClass;
 }
 
 function isFullscreenActive() {
   return Boolean(
-    document.fullscreenElement ||
-    document.webkitFullscreenElement ||
+    fullscreenDoc.fullscreenElement ||
+    fullscreenDoc.webkitFullscreenElement ||
     video.webkitDisplayingFullscreen
   );
 }
 
 async function enterFullscreen() {
   try {
-    if (typeof stage.requestFullscreen === "function") {
-      await stage.requestFullscreen();
+    if (typeof fullscreenTarget.requestFullscreen === "function") {
+      await fullscreenTarget.requestFullscreen();
       return true;
     }
-    if (typeof stage.webkitRequestFullscreen === "function") {
-      stage.webkitRequestFullscreen();
+    if (typeof fullscreenTarget.webkitRequestFullscreen === "function") {
+      fullscreenTarget.webkitRequestFullscreen();
       return true;
     }
     if (typeof video.webkitEnterFullscreen === "function") {
@@ -256,10 +277,10 @@ async function enterFullscreen() {
 
 async function exitFullscreen() {
   try {
-    if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
-      await document.exitFullscreen();
-    } else if (document.webkitFullscreenElement && typeof document.webkitExitFullscreen === "function") {
-      document.webkitExitFullscreen();
+    if (fullscreenDoc.fullscreenElement && typeof fullscreenDoc.exitFullscreen === "function") {
+      await fullscreenDoc.exitFullscreen();
+    } else if (fullscreenDoc.webkitFullscreenElement && typeof fullscreenDoc.webkitExitFullscreen === "function") {
+      fullscreenDoc.webkitExitFullscreen();
     } else if (video.webkitDisplayingFullscreen && typeof video.webkitExitFullscreen === "function") {
       video.webkitExitFullscreen();
     }
@@ -321,7 +342,6 @@ function updateBufferedUi() {
 
 function updatePlaybackUi() {
   const hasMovie = Boolean(state.movieId);
-  $("readyView").hidden = hasMovie;
   stage.hidden = !hasMovie;
 
   if (!hasMovie) {
@@ -519,6 +539,7 @@ async function attachHlsJs(movieId, url, startSec, seq) {
   state.hlsCodecs = "";
   state.hlsStartSec = startSec;
   state.hlsRecoveries = { network: 0, media: 0 };
+  state.segmentRates = [];
   // enableWorker:false keeps the strict CSP free of worker-src blob:. media-src blob: is still required for MSE.
   const hls = new Hls({
     enableWorker: false,
@@ -546,6 +567,17 @@ async function attachHlsJs(movieId, url, startSec, seq) {
       return;
     }
     failPlayback(describeHlsError(data));
+  });
+  // Real bytes/second of each segment, so the info panel can show the bitrate at the playhead.
+  hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
+    const frag = data && data.frag;
+    if (state.hls !== hls || !frag || frag.type !== "main") return;
+    const bytes = frag.stats && frag.stats.loaded;
+    if (!(bytes > 0) || !(frag.duration > 0)) return;
+    const kbps = (bytes * 8) / frag.duration / 1000;
+    const rates = state.segmentRates.filter((r) => r.start !== frag.start);
+    rates.push({ start: frag.start, end: frag.start + frag.duration, kbps });
+    state.segmentRates = rates.slice(-120);
   });
   // play() before MSE is attached would be aborted by the source swap, so start once the manifest is parsed.
   hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -694,14 +726,26 @@ async function stopPlayback() {
 
   stopMediaElement();
   await exitFullscreen();
-  document.title = "Lumex · Player";
 
-  // Remove movieId query param so reloading returns cleanly to Ready to play
-  if (window.location.search) {
-    window.history.replaceState({}, "", "/player");
+  // Tell the host (and any remote) playback stopped before leaving, then go back to the home page.
+  state.status = "ready";
+  syncHeartbeat();
+  try {
+    await postPlayerState(buildStatePayload());
+  } catch {
+    // The home page reconnects either way.
   }
+  goHome();
+}
 
-  setStatus("ready");
+/** The player page only exists while a movie is on screen; otherwise this device is on the home page. */
+function goHome() {
+  if (state.events) {
+    state.events.close();
+    state.events = null;
+  }
+  if (hostFrame) notifyHost("lumex-player-closed");
+  else window.location.replace("/");
 }
 
 function isBuffered(targetSec) {
@@ -956,6 +1000,20 @@ function bindVideoEvents() {
 
   video.addEventListener("playing", () => {
     if (!state.movieId) return;
+    if (state.wantNativeFullscreen) {
+      state.wantNativeFullscreen = false;
+      if (!video.webkitDisplayingFullscreen) {
+        try {
+          video.webkitEnterFullscreen();
+        } catch {
+          // Stays inline; the HUD fullscreen button still works.
+        }
+      }
+      // iOS refused native fullscreen: show our HUD after all.
+      window.setTimeout(() => {
+        if (!video.webkitDisplayingFullscreen) stage.classList.remove("native-launch");
+      }, 1000);
+    }
     state.needsGesture = false;
     setStatus("playing");
     bumpHud();
@@ -975,12 +1033,9 @@ function bindVideoEvents() {
     }
   });
 
-  video.addEventListener("stalled", () => {
-    if (!state.movieId) return;
-    if (!video.paused && !video.ended) {
-      setStatus("buffering");
-    }
-  });
+  // No "stalled" handler: it only means the network fetch paused, which happens on every
+  // healthy stream once hls.js fills maxBufferLength and stops loading. Playback has not
+  // stopped, so no "playing" would follow to clear the spinner. "waiting" is the real signal.
 
   video.addEventListener("seeked", () => {
     if (!state.movieId) return;
@@ -992,6 +1047,11 @@ function bindVideoEvents() {
   video.addEventListener("timeupdate", () => {
     if (!state.movieId) return;
     if (!state.reloading && Number.isFinite(video.currentTime) && video.currentTime > 0) state.lastPositionSec = video.currentTime;
+    // Self-heal: if time advances with data ahead, playback is running even if "playing" never fired.
+    if (state.status === "buffering" && !video.paused && !video.seeking &&
+        video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+      setStatus("playing");
+    }
     updateBufferedUi();
     if (state.draggingSeek) return;
     updateTimelineUi();
@@ -1113,8 +1173,8 @@ function bindControls() {
     updateFullscreenButton();
     bumpHud();
   });
-  document.addEventListener("fullscreenchange", updateFullscreenButton);
-  document.addEventListener("webkitfullscreenchange", updateFullscreenButton);
+  fullscreenDoc.addEventListener("fullscreenchange", updateFullscreenButton);
+  fullscreenDoc.addEventListener("webkitfullscreenchange", updateFullscreenButton);
   video.addEventListener("webkitbeginfullscreen", () => {
     // iPhone-style fallback: only the <video> goes fullscreen, so our overlay is invisible; use native cue rendering there.
     state.nativeFullscreen = true;
@@ -1123,6 +1183,12 @@ function bindControls() {
   });
   video.addEventListener("webkitendfullscreen", () => {
     state.nativeFullscreen = false;
+    // iPhone, opened from Play on the home page: Done in the native player means "leave",
+    // so go back to the library instead of showing our HUD behind it.
+    if (hostFrame && nativeFullscreenOnly && state.movieId) {
+      stopPlayback();
+      return;
+    }
     setSubtitleTrackMode();
     updateFullscreenButton();
   });
@@ -1139,8 +1205,23 @@ function bindControls() {
   });
 
   // HUD activity tracking
-  stage.addEventListener("pointermove", bumpHud);
-  stage.addEventListener("pointerdown", bumpHud);
+  // A finger tap also fires small touch moves; only mouse/pen movement wakes the HUD, so tap-to-hide sticks.
+  stage.addEventListener("pointermove", (event) => {
+    if (event.pointerType !== "touch") bumpHud();
+  });
+  stage.addEventListener("pointerdown", (event) => {
+    // Touch: a tap on the picture (not a control) hides a visible HUD, as on native mobile players.
+    const onControl = event.target.closest && event.target.closest("button, input, a, label, .hud-menu, .info-panel, .gesture-overlay");
+    if (event.pointerType === "touch" && !onControl && stage.classList.contains("hud-visible") && hudCanHide()) {
+      if (state.hudTimer !== null) {
+        window.clearTimeout(state.hudTimer);
+        state.hudTimer = null;
+      }
+      stage.classList.remove("hud-visible");
+      return;
+    }
+    bumpHud();
+  });
 
   // Keyboard shortcuts while a movie is loaded
   document.addEventListener("keydown", (event) => {
@@ -1238,16 +1319,6 @@ function bindControls() {
   window.addEventListener("blur", commitNudge);
 
   bindTrackControls();
-
-  // Disconnect from ready screen
-  $("readyDisconnectBtn").addEventListener("click", async () => {
-    try {
-      await unpairDevice();
-    } catch {
-      clearSessionState();
-    }
-    redirectToPairing();
-  });
 }
 
 // ---------- Subtitles (cues rendered in our own overlay) ----------
@@ -1489,10 +1560,49 @@ function toggleMenu(name) {
 function setInfoPanelOpen(open) {
   $("infoPanel").hidden = !open;
   $("infoBtn").setAttribute("aria-pressed", open ? "true" : "false");
+  if (state.infoTimer !== null) {
+    window.clearInterval(state.infoTimer);
+    state.infoTimer = null;
+  }
   if (open) {
     closeMenus();
     renderInfoPanel();
+    // Live rows (bitrate, buffer, frames) change while playing; refresh while visible.
+    state.infoTimer = window.setInterval(renderInfoPanel, 1000);
   }
+}
+
+/** Measured bitrate of the segment(s) around the playhead (hls.js only), in kbps. */
+function currentSegmentKbps() {
+  const t = video.currentTime;
+  const near = state.segmentRates.filter((r) => r.end > t - 4 && r.start <= t + 4);
+  if (!near.length) return null;
+  const totalDuration = near.reduce((sum, r) => sum + (r.end - r.start), 0);
+  return near.reduce((sum, r) => sum + r.kbps * (r.end - r.start), 0) / totalDuration;
+}
+
+function bufferAheadSec() {
+  const t = video.currentTime;
+  const ranges = video.buffered;
+  for (let i = 0; i < ranges.length; i += 1) {
+    if (t >= ranges.start(i) - 0.25 && t <= ranges.end(i)) return Math.max(0, ranges.end(i) - t);
+  }
+  return 0;
+}
+
+function liveInfoRows() {
+  const rows = [];
+  const kbps = currentSegmentKbps();
+  if (kbps) rows.push(["Current bitrate", formatBitrate(kbps)]);
+  const estimate = state.hls && state.hls.bandwidthEstimate;
+  if (Number.isFinite(estimate) && estimate > 0) rows.push(["Connection", formatBitrate(estimate / 1000)]);
+  rows.push(["Buffer ahead", `${Math.round(bufferAheadSec())} s`]);
+  if (video.videoWidth > 0 && video.videoHeight > 0) rows.push(["Decoded size", `${video.videoWidth} × ${video.videoHeight}`]);
+  const quality = typeof video.getVideoPlaybackQuality === "function" ? video.getVideoPlaybackQuality() : null;
+  if (quality && quality.totalVideoFrames > 0) {
+    rows.push(["Dropped frames", `${quality.droppedVideoFrames} / ${quality.totalVideoFrames}`]);
+  }
+  return rows;
 }
 
 function renderInfoPanel() {
@@ -1510,6 +1620,7 @@ function renderInfoPanel() {
     const option = QUALITY_OPTIONS.find((o) => o.value === state.quality);
     if (option) rows.push(["Quality", option.value === "auto" ? `${option.label} (${option.note})` : option.label]);
   }
+  rows.push(...liveInfoRows());
   const dl = $("infoRows");
   dl.replaceChildren();
   for (const [label, value] of rows) {
@@ -1567,11 +1678,49 @@ async function init() {
     return;
   }
 
+  const query = new URLSearchParams(window.location.search);
+  if (hostFrame && query.get("standby") === "1") {
+    // Preloaded, hidden, by the home page on iPhones. Play calls this synchronously inside its tap,
+    // which is the only way iOS lets this frame's <video> play audibly and go native fullscreen.
+    window.lumexStartFromHost = (movieId, startSec) => {
+      window.lumexStartFromHost = null;
+      unlockNativeFullscreen();
+      beginPlayback(session, movieId, Number(startSec) || 0);
+    };
+    notifyHost("lumex-player-standby");
+    return;
+  }
+
+  const initialMovieId = query.get("movieId");
+  if (!initialMovieId) {
+    goHome();
+    return;
+  }
+  await beginPlayback(session, initialMovieId, Number(query.get("startSec")) || 0);
+}
+
+/**
+ * iPhone only (no element fullscreen): play() inside the user's tap lifts WebKit's gesture
+ * restrictions on this <video>, so the later real play() is audible and may enter fullscreen.
+ * Without playsinline the iPhone opens its native fullscreen player as playback starts.
+ */
+function unlockNativeFullscreen() {
+  if (typeof video.webkitEnterFullscreen !== "function") return;
+  video.removeAttribute("playsinline");
+  state.wantNativeFullscreen = true;
+  // Black with only the loading ring until iOS takes over, so our HUD never flashes first.
+  stage.classList.add("native-launch");
+  try {
+    video.play()?.catch?.(() => {});
+  } catch {
+    // Nothing loaded yet; the restriction is lifted either way.
+  }
+}
+
+async function beginPlayback(session, initialMovieId, initialStartSec) {
   state.session = session;
   const screenName = session.deviceName || "Web player";
-  $("readyScreenName").textContent = screenName;
   $("hudScreenLabel").textContent = screenName;
-  $("readyHostLabel").textContent = session.hostName ? `Connected to ${session.hostName}` : "";
 
   try {
     const library = await getLibrary();
@@ -1594,16 +1743,7 @@ async function init() {
   });
 
   updateVolumeUi();
-
-  const query = new URLSearchParams(window.location.search);
-  const initialMovieId = query.get("movieId");
-  const initialStartSec = Number(query.get("startSec")) || 0;
-
-  if (initialMovieId) {
-    await startMovie(initialMovieId, initialStartSec);
-  } else {
-    setStatus("ready");
-  }
+  await startMovie(initialMovieId, initialStartSec);
 }
 
 init();

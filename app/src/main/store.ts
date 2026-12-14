@@ -58,7 +58,7 @@ const DEFAULT_DLNA_SETTINGS: DlnaSettings = {
   selectedOnly: false,
   selectedPaths: [],
   idleTimeoutMinutes: 30,
-  maxBitrateMbps: 50,
+  maxBitrateMbps: 0,
   startAtSeconds: 0,
   resumeFromProgress: false,
   allowedIps: [],
@@ -1004,9 +1004,9 @@ function sanitizeDlnaMaxResolution(raw: unknown): 0 | 720 | 1080 {
 }
 
 function sanitizeMaxBitrateMbps(raw: unknown): number {
-  if (raw === undefined || raw === null) return DEFAULT_DLNA_SETTINGS.maxBitrateMbps ?? 50;
+  if (raw === undefined || raw === null) return DEFAULT_DLNA_SETTINGS.maxBitrateMbps ?? 0;
   const n = typeof raw === "number" ? Math.trunc(raw) : Number.parseInt(String(raw ?? ""), 10);
-  if (!Number.isFinite(n)) return DEFAULT_DLNA_SETTINGS.maxBitrateMbps ?? 50;
+  if (!Number.isFinite(n)) return DEFAULT_DLNA_SETTINGS.maxBitrateMbps ?? 0;
   if (n <= 0) return 0;
   return Math.max(8, Math.min(200, n));
 }

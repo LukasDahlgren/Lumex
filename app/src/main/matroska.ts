@@ -154,10 +154,11 @@ export function matroskaSegmentInfo(head: Buffer): { segmentData: number; timest
 }
 
 /**
- * Resolves the absolute Cluster byte offset for `targetSec` using the file's header and cached Cues.
- * Returns the last keyframe cluster at or before `targetSec` (or the earliest cue if none precedes it).
+ * Resolves the absolute Cluster byte offset and timestamp for `targetSec` using the file's
+ * header and cached Cues. Returns the last keyframe cluster at or before `targetSec`
+ * (or the earliest cue if none precedes it).
  */
-export function matroskaOffsetForTime(head: Buffer, cues: Buffer, targetSec: number): number | undefined {
+export function matroskaCueForTime(head: Buffer, cues: Buffer, targetSec: number): { offset: number; timeSec: number } | undefined {
   if (!Number.isFinite(targetSec) || targetSec < 0) return undefined;
   const info = matroskaSegmentInfo(head);
   if (!info) return undefined;
@@ -211,7 +212,44 @@ export function matroskaOffsetForTime(head: Buffer, cues: Buffer, targetSec: num
   const chosen = bestAtOrBefore ?? earliest;
   if (!chosen) return undefined;
   const absolute = info.segmentData + chosen.position;
-  return Number.isSafeInteger(absolute) ? absolute : undefined;
+  return Number.isSafeInteger(absolute) ? { offset: absolute, timeSec: chosen.timeSec } : undefined;
+}
+
+/**
+ * Resolves the absolute Cluster byte offset for `targetSec` using the file's header and cached Cues.
+ * Returns the last keyframe cluster at or before `targetSec` (or the earliest cue if none precedes it).
+ */
+export function matroskaOffsetForTime(head: Buffer, cues: Buffer, targetSec: number): number | undefined {
+  return matroskaCueForTime(head, cues, targetSec)?.offset;
+}
+
+/**
+ * Extracts a minimal streaming Matroska header (`EBML` + unknown-size `Segment` + `Info` + `Tracks`)
+ * so clusters starting at an arbitrary byte offset can be piped straight into FFmpeg.
+ */
+export function matroskaHeaderFeed(head: Buffer): Buffer | undefined {
+  const ebml = headerAt(head, 0);
+  if (!ebml || ebml.id !== 0x1a45dfa3 || ebml.size === undefined) return undefined;
+  const ebmlEnd = ebml.data + ebml.size;
+  if (ebmlEnd > head.length) return undefined;
+  const segment = headerAt(head, ebmlEnd);
+  if (!segment || segment.id !== 0x18538067) return undefined;
+  const limit = segment.size === undefined ? head.length : Math.min(head.length, segment.data + segment.size);
+  let infoEl: Buffer | undefined;
+  let tracksEl: Buffer | undefined;
+  for (let off = segment.data; off < limit;) {
+    const el = headerAt(head, off);
+    if (!el || el.id === 0x1f43b675 || el.size === undefined) break;
+    const end = el.data + el.size;
+    if (end > limit) break;
+    if (el.id === 0x1549a966) infoEl = head.subarray(off, end);
+    else if (el.id === 0x1654ae6b) tracksEl = head.subarray(off, end);
+    if (infoEl && tracksEl) break;
+    off = end;
+  }
+  if (!infoEl || !tracksEl) return undefined;
+  const unknownSegment = Buffer.from([0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+  return Buffer.concat([head.subarray(0, ebmlEnd), unknownSegment, infoEl, tracksEl]);
 }
 
 /** Where a streamed Matroska header can take a pointer to Cues appended after its last cluster. */

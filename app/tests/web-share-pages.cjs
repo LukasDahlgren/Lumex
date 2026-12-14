@@ -7,7 +7,8 @@ const { execFileSync } = require("node:child_process");
 const appRoot = path.resolve(__dirname, "..");
 const webShareDir = path.join(appRoot, "src", "web-share");
 const assetsDir = path.join(webShareDir, "assets");
-const htmlFiles = ["index.html", "player.html", "remote.html"];
+// app.html (the home page) maps build-copied assets and has its own checks in web-share-app-ui.cjs.
+const htmlFiles = ["player.html", "remote.html"];
 
 function readText(filePath) {
   return fs.readFileSync(filePath, "utf8");
@@ -27,8 +28,8 @@ function listFilesByExt(dir, ext) {
 }
 
 describe("Web Sharing browser pages", () => {
-  it("contains index.html, player.html, and remote.html", () => {
-    for (const file of htmlFiles) {
+  it("contains app.html, player.html, and remote.html", () => {
+    for (const file of ["app.html", ...htmlFiles]) {
       const fullPath = path.join(webShareDir, file);
       assert.ok(fs.existsSync(fullPath), `Expected ${file} to exist at ${fullPath}`);
     }
@@ -83,7 +84,7 @@ describe("Web Sharing browser pages", () => {
 
     // Check CSS url(...) references resolve locally under /assets/.
     const cssFiles = listFilesByExt(assetsDir, ".css");
-    assert.ok(cssFiles.length >= 4, "Expected shared tokens.css and per-page CSS files");
+    assert.ok(cssFiles.length >= 3, "Expected shared tokens.css and per-page CSS files");
     for (const cssPath of cssFiles) {
       const css = readText(cssPath);
       const urlRefs = [...css.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi)].map((m) => m[1]);
@@ -98,7 +99,7 @@ describe("Web Sharing browser pages", () => {
 
   it("parses all JS modules cleanly and avoids unsafe DOM/eval APIs", () => {
     const jsFiles = listFilesByExt(assetsDir, ".js");
-    assert.ok(jsFiles.length >= 4, "Expected api.js, library.js, player.js, remote.js");
+    assert.ok(jsFiles.length >= 4, "Expected api.js, hls-loader.js, player.js, remote.js");
 
     for (const jsPath of jsFiles) {
       // Syntax-check each module via `node --check`.
@@ -188,8 +189,12 @@ describe("Web Sharing browser pages", () => {
       assert.ok(haystack.includes(needle), `player.js should contain ${needle}`);
     }
     assert.ok(player.includes("/media/"), "original delivery must stay on /media/:id");
-    // Overlay (not native) rendering and the stage (not <video>) going fullscreen.
-    assert.match(player, /stage\.requestFullscreen/);
+    // Overlay (not native) rendering and the stage (not <video>) going fullscreen, or the home page's
+    // frame when Play was pressed on this device (it is not the top document then).
+    assert.match(player, /const fullscreenTarget = hostFrame \|\| stage;/);
+    assert.match(player, /fullscreenTarget\.requestFullscreen\(\)/);
+    // Embedded, leaving the player closes the frame instead of loading "/" inside it.
+    assert.match(player, /if \(hostFrame\) notifyHost\("lumex-player-closed"\);/);
     assert.match(player, /mode = state\.nativeFullscreen \? "showing" : "hidden"/);
     // Subtitle style bounds from the protocol.
     assert.match(player, /SUB_SIZE_MIN = 0\.5/);
@@ -234,7 +239,6 @@ describe("Web Sharing browser pages", () => {
   it("builds menus, info rows, and library/remote extras with DOM text APIs only", () => {
     const player = readText(path.join(assetsDir, "player.js"));
     const info = readText(path.join(assetsDir, "playback-info.js"));
-    const library = readText(path.join(assetsDir, "library.js"));
     const remote = readText(path.join(assetsDir, "remote.js"));
     const api = readText(path.join(assetsDir, "api.js"));
 
@@ -243,9 +247,6 @@ describe("Web Sharing browser pages", () => {
     assert.ok(info.includes('"Display output", "Unknown"'), "display output must stay Unknown");
 
     assert.ok(api.includes("/api/movie/"), "api.js should expose getMovieInfo");
-    assert.ok(library.includes("unplayableReason"), "library should show unplayableReason");
-    assert.ok(library.includes("movie.overview") && library.includes("movie.badges"), "library details show overview and badges");
-    assert.doesNotMatch(library, /pass 1 \(MP4\/M4V only\)/);
     assert.ok(remote.includes('type: "audio"') && remote.includes('type: "subtitle"'), "remote should send audio and subtitle commands");
     assert.ok(remote.includes("confirmed.audioTrackId") && remote.includes("confirmed.subtitleTrackId"), "remote reflects confirmed track ids");
 
@@ -264,7 +265,7 @@ describe("Web Sharing browser pages", () => {
     assert.equal(map["Mode"], "Compatible");
     assert.equal(map["Resolution"], "3840 × 2160");
     assert.equal(map["HDR"], "HDR10");
-    assert.equal(map["Bitrate"], "24.5 Mbps");
+    assert.equal(map["Source bitrate"], "24.5 Mbps");
     assert.equal(map["Display output"], "Unknown");
     assert.match(map["Audio"], /TrueHD · 7\.1 → AAC/);
   });

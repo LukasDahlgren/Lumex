@@ -1,7 +1,8 @@
 /* Lumex Web Sharing home page (app.html). Tokens and base components come from /assets/tokens.css. */
 
 :root {
-  --gutter: clamp(16px, 4vw, 56px);
+  /* At least the side safe areas, so a notched phone in landscape keeps content clear of the cutout. */
+  --gutter: max(clamp(16px, 4vw, 56px), env(safe-area-inset-left), env(safe-area-inset-right));
   --topbar-h: 64px;
   --poster-w: clamp(112px, 13vw, 176px);
   --wide-w: clamp(232px, 26vw, 340px);
@@ -674,7 +675,7 @@ body.keyboard-nav .wide-card:focus-visible .wide-frame {
   left: 14px;
   bottom: 16px;
   z-index: 1;
-  max-width: 55%;
+  max-width: min(55%, calc(100% - 72px));
   max-height: 38%;
   object-fit: contain;
   object-position: left bottom;
@@ -686,7 +687,7 @@ body.keyboard-nav .wide-card:focus-visible .wide-frame {
 .wide-title-text {
   position: absolute;
   left: 14px;
-  right: 14px;
+  right: 58px;
   bottom: 14px;
   z-index: 1;
   font-size: 16px;
@@ -722,6 +723,13 @@ body.keyboard-nav .wide-card:focus-visible .wide-play {
   .wide-play {
     opacity: 1;
     transform: none;
+  }
+
+  /* A tap leaves :hover set on touch screens; don't leave the card zoomed. */
+  .poster-card:hover .poster-frame,
+  .wide-card:hover .wide-frame {
+    transform: none;
+    box-shadow: 0 0 0 1px var(--border);
   }
 }
 
@@ -1004,6 +1012,15 @@ body.keyboard-nav .wide-card:focus-visible .wide-play {
     border: 0;
   }
 
+  .detail-close {
+    top: calc(12px + env(safe-area-inset-top));
+    right: calc(12px + env(safe-area-inset-right));
+  }
+
+  .detail-body {
+    padding-bottom: calc(34px + env(safe-area-inset-bottom));
+  }
+
   .detail-art {
     aspect-ratio: auto;
     max-height: none;
@@ -1088,6 +1105,219 @@ body.keyboard-nav .wide-card:focus-visible .wide-play {
   line-height: 1.5;
 }
 
+/* ---------- Unpaired: placeholder home + pairing popup ---------- */
+
+body.is-unpaired .topbar-right {
+  display: none;
+}
+
+.placeholder-row {
+  display: grid;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.placeholder-title {
+  width: 160px;
+  height: 16px;
+  margin-left: var(--gutter);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.placeholder-strip {
+  display: flex;
+  gap: var(--row-gap);
+  padding: 0 var(--gutter);
+}
+
+.placeholder-card {
+  flex: 0 0 var(--poster-w);
+  aspect-ratio: 2 / 3;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.pair-dialog {
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 24px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.7);
+}
+
+.pair-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.pair-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pair-header {
+  display: grid;
+  gap: 6px;
+}
+
+.pair-header h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.pair-subtitle {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.pair-code-input {
+  min-height: 56px;
+  padding: 12px 14px;
+  font-size: 26px;
+  font-weight: 650;
+  letter-spacing: 0.28em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.role-fieldset {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.role-fieldset legend {
+  padding: 0;
+  margin-bottom: 8px;
+}
+
+.role-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.role-option {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  transition: background 0.14s var(--ease), border-color 0.14s var(--ease);
+}
+
+.role-option input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.role-option:hover,
+body.keyboard-nav .role-option:has(input:focus-visible) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.role-option.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.role-option-icon {
+  color: var(--text-2);
+}
+
+.role-option.is-selected .role-option-icon {
+  color: var(--text);
+}
+
+.role-option-copy {
+  display: grid;
+  gap: 2px;
+}
+
+.role-option-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.role-option-copy small,
+.guest-check-copy small {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-2);
+}
+
+.guest-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  user-select: none;
+}
+
+.guest-check:hover,
+body.keyboard-nav .guest-check:has(input:focus-visible) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.guest-check input {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.guest-check-copy {
+  display: grid;
+  gap: 2px;
+}
+
+.guest-check-copy strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.pair-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(248, 113, 113, 0.1);
+  border: 1px solid rgba(248, 113, 113, 0.3);
+  color: var(--red);
+  font-size: 12.5px;
+}
+
+.pair-submit {
+  width: 100%;
+}
+
+@media (max-width: 420px) {
+  .pair-dialog {
+    padding: 20px 18px;
+  }
+}
+
 /* ---------- Toast ---------- */
 
 .toast {
@@ -1136,6 +1366,12 @@ body.keyboard-nav .wide-card:focus-visible .wide-play {
     flex: 1;
   }
 
+  .topbar-inner:has(.search.is-open) .brand,
+  .topbar-inner:has(.search.is-open) .screen-chip,
+  .topbar-inner:has(.search.is-open) .menu-wrap {
+    visibility: hidden;
+  }
+
   .screen-chip {
     max-width: 150px;
     padding: 0 12px;
@@ -1169,6 +1405,24 @@ body.keyboard-nav .wide-card:focus-visible .wide-play {
   .hero-overview {
     -webkit-line-clamp: 2;
   }
+
+  /* The screen picker opens as a bottom sheet, within thumb reach. */
+  .screen-dialog:modal {  /* :modal beats the UA dialog max-width */
+    width: 100%;
+    max-width: none;
+    margin: auto 0 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    border-width: 1px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+/* iOS Safari zooms the page when a field under 16px gets focus. */
+@media (pointer: coarse) {
+  .search input,
+  .field-input:not(.pair-code-input) {
+    font-size: 16px;
+  }
 }
 
 /* ---------- Motion ---------- */
@@ -1189,4 +1443,24 @@ body.keyboard-nav .wide-card:focus-visible .wide-play {
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Player opened from this page (see openEmbeddedPlayer): covers the viewport, fullscreen when allowed. */
+.player-frame {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #000;
+}
+body.player-open { overflow: hidden; }
+/* Preloaded iPhone player (see prepareStandbyPlayer): laid out but invisible until Play. */
+.player-frame.is-standby {
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
 }

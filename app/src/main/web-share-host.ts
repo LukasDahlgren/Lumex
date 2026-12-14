@@ -921,8 +921,20 @@ export function getWebShareHostState(): WebShareState {
   return withActiveMdnsUrl(getWebShareState());
 }
 
+/** movieId -> library path for the Sharing dashboard; refilled from the library only on a miss. */
+const movieRelPaths = new Map<string, string | null>();
+
+export function resolveWebShareMovieRelPath(movieId: string): string | undefined {
+  if (!movieRelPaths.has(movieId)) {
+    for (const [id, entry] of sharedEntries()) movieRelPaths.set(id, entry.relPath);
+    if (!movieRelPaths.has(movieId)) movieRelPaths.set(movieId, null);
+  }
+  return movieRelPaths.get(movieId) ?? undefined;
+}
+
 function clearSessionCaches(): void {
   progressSessions.clear();
+  movieRelPaths.clear();
   verifiedHeaders.clear();
   inFlightHeaderChecks.clear();
   attemptedPosterUrls.clear();

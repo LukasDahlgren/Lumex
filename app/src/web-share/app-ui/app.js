@@ -3,16 +3,21 @@
  *
  * A simple, top-bar take on the desktop library: a hero, Continue Watching / Watchlist / Favorites /
  * Recently Added rows, an All Movies grid, search, and a detail sheet. Favorites and Watchlist toggles
- * go to the host, which applies them through the desktop's Railway-synced stores. Pairing happens on
- * "/", so an unpaired browser is sent there.
+ * go to the host, which applies them through the desktop's Railway-synced stores. This is also the
+ * landing page: an unpaired browser sees a placeholder home with the pairing form in a popup, and
+ * loads the library only once paired.
  */
 
 import {
+  PAIRING_CODE_LENGTH,
   connectEvents,
+  defaultDeviceName,
+  describePairError,
   getCachedSession,
   getScreens,
   getSession,
   onUnpaired,
+  pairDevice,
   sendCommand,
   setupKeyboardNav,
   unpairDevice,
@@ -21,8 +26,13 @@ import { createWebBridge } from "./bridge.js";
 import * as view from "./view.js";
 
 const $ = (id) => document.getElementById(id);
-const SELECTED_SCREEN_KEY = "lumex_selected_screen_id"; // shared with assets/library.js
+const SELECTED_SCREEN_KEY = "lumex_selected_screen_id";
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+// /player and /remote send unpaired browsers to /?role=… so the popup preselects that role.
+const requestedRole = (() => {
+  const role = new URLSearchParams(window.location.search).get("role");
+  return role === "player" || role === "remote" ? role : "";
+})();
 
 const lumex = createWebBridge({
   fetch: window.fetch.bind(window),
@@ -44,6 +54,7 @@ const state = {
   busy: false,
   events: null,
   lastFocus: null,
+  userEditedDeviceName: false,
 };
 
 function readStoredScreen() {
@@ -54,9 +65,118 @@ function storeScreen(id) {
   try { sessionStorage.setItem(SELECTED_SCREEN_KEY, id); } catch { /* kept for this page only */ }
 }
 
+/** Session ended (unpaired, revoked, expired): reload "/", which opens the pairing popup. */
 function goPair() {
   state.events?.close();
   window.location.replace("/");
+}
+
+// ---------- Pairing popup ----------
+
+/** A placeholder home (poster-shaped blocks) behind the pairing popup; no library data is loaded. */
+function renderPlaceholderHome() {
+  const rows = document.createElement("div");
+  rows.className = "rows is-plain";
+  rows.setAttribute("aria-hidden", "true");
+  for (const count of [7, 7, 7]) {
+    const row = document.createElement("div");
+    row.className = "placeholder-row";
+    const title = document.createElement("span");
+    title.className = "placeholder-title";
+    const strip = document.createElement("div");
+    strip.className = "placeholder-strip";
+    for (let i = 0; i < count; i += 1) {
+      const card = document.createElement("span");
+      card.className = "placeholder-card";
+      strip.append(card);
+    }
+    row.append(title, strip);
+    rows.append(row);
+  }
+  $("home").replaceChildren(rows);
+}
+
+function setPairRole(role) {
+  const isPlayer = role !== "remote";
+  $("rolePlayerInput").checked = isPlayer;
+  $("roleRemoteInput").checked = !isPlayer;
+  $("rolePlayerCard").classList.toggle("is-selected", isPlayer);
+  $("roleRemoteCard").classList.toggle("is-selected", !isPlayer);
+  if (!state.userEditedDeviceName || !$("deviceNameInput").value.trim()) {
+    $("deviceNameInput").value = defaultDeviceName(isPlayer ? "player" : "remote");
+  }
+}
+
+function showPairDialog(hostName) {
+  document.body.classList.add("is-unpaired");
+  renderPlaceholderHome();
+  syncTopbar();
+  $("pairHostSubtitle").textContent = `Enter the 6-digit code shown on ${hostName || "Lumex"}.`;
+  setPairRole(requestedRole || "player");
+  $("pairError").hidden = true;
+  $("pairCodeInput").value = "";
+  if (!$("pairDialog").open) $("pairDialog").showModal();
+  $("pairCodeInput").focus();
+}
+
+function showPairError(message, focusId) {
+  $("pairError").textContent = message;
+  $("pairError").hidden = false;
+  if (focusId) $(focusId).focus();
+}
+
+async function submitPair(e) {
+  e.preventDefault();
+  $("pairError").hidden = true;
+  const code = $("pairCodeInput").value.replace(/\D/g, "");
+  const deviceName = $("deviceNameInput").value.trim();
+  if (code.length !== PAIRING_CODE_LENGTH) return showPairError("Enter the 6-digit pairing code.", "pairCodeInput");
+  if (!deviceName) return showPairError("Enter a name for this device.", "deviceNameInput");
+
+  const role = $("roleRemoteInput").checked ? "remote" : "player";
+  const submit = $("pairSubmitBtn");
+  submit.disabled = true;
+  submit.textContent = "Pairing…";
+  try {
+    const result = await pairDevice({ code, role, deviceName, guest: $("guestCheckbox").checked });
+    if (!result.ok || !result.session) {
+      showPairError(describePairError(result.error));
+      $("pairCodeInput").select();
+      return;
+    }
+    // Came from /remote: go back there. Players stay here; /player opens only for a movie.
+    if (requestedRole === "remote" && result.session.role === "remote") {
+      window.location.replace("/remote");
+      return;
+    }
+    if (requestedRole) history.replaceState(null, "", "/");
+    document.body.classList.remove("is-unpaired");
+    $("pairDialog").close();
+    $("home").replaceChildren(Object.assign(document.createElement("div"), { className: "loading", textContent: "Loading library…" }));
+    // Fresh session (pairing sets the cookie); it carries the CSRF token for later POSTs.
+    await enterHome(await getSession());
+  } catch {
+    showPairError(describePairError("network"));
+  } finally {
+    submit.disabled = false;
+    submit.textContent = "Pair device";
+  }
+}
+
+function bindPairDialog() {
+  // Nothing on the page works until this device is paired, so the popup can't be dismissed.
+  $("pairDialog").addEventListener("cancel", (e) => e.preventDefault());
+  // Browsers may still close a modal on repeated Escape; reopen it while unpaired.
+  $("pairDialog").addEventListener("close", () => {
+    if (document.body.classList.contains("is-unpaired")) $("pairDialog").showModal();
+  });
+  $("rolePlayerInput").addEventListener("change", () => setPairRole("player"));
+  $("roleRemoteInput").addEventListener("change", () => setPairRole("remote"));
+  $("deviceNameInput").addEventListener("input", () => { state.userEditedDeviceName = true; });
+  $("pairCodeInput").addEventListener("input", (e) => {
+    e.target.value = e.target.value.replace(/\D/g, "").slice(0, PAIRING_CODE_LENGTH);
+  });
+  $("pairForm").addEventListener("submit", submitPair);
 }
 
 const canEdit = () => Boolean(state.session?.paired) && state.session?.guest !== true;
@@ -281,6 +401,126 @@ async function toggleList(item, kind) {
 
 // ---------- Playback ----------
 
+/**
+ * Plays on this device in a fullscreen /player frame over the home page. It must run synchronously
+ * inside the click: a page navigation would drop the click's user activation, so the browser would
+ * block fullscreen and audible autoplay and the player would open paused behind its "Play" prompt.
+ */
+function openEmbeddedPlayer(movieId, startSec) {
+  if (startStandbyPlayer(movieId, startSec)) return;
+  closeEmbeddedPlayer();
+  const target = new URL("/player", window.location.origin);
+  target.searchParams.set("movieId", movieId);
+  if (startSec > 0) target.searchParams.set("startSec", String(Math.floor(startSec)));
+  target.searchParams.set("embed", "1");
+
+  // The player keeps its own event stream for this device while it is open.
+  state.events?.close();
+  state.events = null;
+
+  const frame = document.createElement("iframe");
+  frame.id = "playerFrame";
+  frame.className = "player-frame";
+  frame.title = "Player";
+  frame.allow = "autoplay; fullscreen";
+  frame.allowFullscreen = true;
+  frame.src = target.pathname + target.search;
+  // If the frame did not end up on the player (blocked, or redirected to pairing), play the old way.
+  frame.addEventListener("load", () => {
+    let onPlayer = false;
+    try { onPlayer = frame.contentWindow?.location.pathname === "/player"; } catch { /* cross-origin or blocked */ }
+    if (onPlayer || $("playerFrame") !== frame) return;
+    closeEmbeddedPlayer();
+    window.location.href = target.pathname + target.search.replace(/&?embed=1/, "");
+  });
+  document.body.append(frame);
+  document.body.classList.add("player-open");
+  try {
+    const request = frame.requestFullscreen?.() ?? frame.webkitRequestFullscreen?.();
+    // Phones (Android Chrome) can hold landscape while fullscreen; desktops and iOS just refuse.
+    request?.then?.(() => screen.orientation?.lock?.("landscape"))?.catch?.(() => {});
+  } catch {
+    // No element fullscreen (iPhone): the frame still covers the viewport.
+  }
+  frame.focus();
+}
+
+/** iPhone: only <video> can go fullscreen, natively, and only from inside the tap (see standby). */
+const nativeVideoFullscreenOnly = typeof HTMLVideoElement !== "undefined" &&
+  typeof HTMLVideoElement.prototype.webkitEnterFullscreen === "function" &&
+  typeof document.documentElement.requestFullscreen !== "function" &&
+  typeof document.documentElement.webkitRequestFullscreen !== "function";
+
+/**
+ * On iPhone a player frame is loaded ahead of time, hidden, with no movie. Play hands it the tap
+ * synchronously so its own <video> can start audibly in the native fullscreen player.
+ */
+function prepareStandbyPlayer() {
+  if (!nativeVideoFullscreenOnly || state.session?.role !== "player") return;
+  if ($("standbyPlayerFrame") || $("playerFrame")) return;
+  const frame = document.createElement("iframe");
+  frame.id = "standbyPlayerFrame";
+  frame.className = "player-frame is-standby";
+  frame.title = "Player";
+  frame.allow = "autoplay; fullscreen";
+  frame.setAttribute("aria-hidden", "true");
+  frame.tabIndex = -1;
+  frame.src = "/player?embed=1&standby=1";
+  document.body.append(frame);
+}
+
+function startStandbyPlayer(movieId, startSec) {
+  const frame = $("standbyPlayerFrame");
+  let start = null;
+  try { start = frame?.contentWindow?.lumexStartFromHost; } catch { /* not loaded yet */ }
+  if (typeof start !== "function") return false;
+  closeEmbeddedPlayer();
+  frame.id = "playerFrame";
+  frame.classList.remove("is-standby");
+  frame.removeAttribute("aria-hidden");
+  frame.removeAttribute("tabindex");
+  document.body.classList.add("player-open");
+  state.events?.close();
+  state.events = null;
+  start(movieId, startSec > 0 ? Math.floor(startSec) : 0);
+  return true;
+}
+
+function closeEmbeddedPlayer() {
+  const frame = $("playerFrame");
+  if (!frame) return false;
+  const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+  if (fsEl === frame) {
+    try {
+      const exit = document.exitFullscreen?.() ?? document.webkitExitFullscreen?.();
+      exit?.catch?.(() => {});
+    } catch {
+      // Already left fullscreen.
+    }
+  }
+  frame.remove();
+  document.body.classList.remove("player-open");
+  return true;
+}
+
+window.addEventListener("message", (e) => {
+  if (e.origin !== window.location.origin) return;
+  const fromPlayer = e.source === $("playerFrame")?.contentWindow;
+  const fromStandby = e.source === $("standbyPlayerFrame")?.contentWindow;
+  if (!fromPlayer && !fromStandby) return;
+  const type = e.data?.type;
+  if (type === "lumex-player-closed" && fromPlayer) {
+    closeEmbeddedPlayer();
+    if (state.session && !state.events) startEvents(state.session);
+    loadLibrary(); // resume points moved while it played
+    prepareStandbyPlayer();
+  } else if (type === "lumex-player-unpaired") {
+    closeEmbeddedPlayer();
+    $("standbyPlayerFrame")?.remove();
+    goPair();
+  }
+});
+
 async function play(item, fromStart) {
   if (!item) return;
   if (!item.playable) {
@@ -290,10 +530,7 @@ async function play(item, fromStart) {
   const startSec = fromStart ? 0 : Math.floor(view.resumePosition(item.progress));
 
   if (state.session?.role === "player") {
-    const target = new URL("/player", window.location.origin);
-    target.searchParams.set("movieId", item.id);
-    if (startSec > 0) target.searchParams.set("startSec", String(startSec));
-    window.location.href = target.pathname + target.search;
+    openEmbeddedPlayer(item.id, startSec);
     return;
   }
 
@@ -478,7 +715,7 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
-    if ($("screenDialog").open) return;
+    if ($("screenDialog").open || $("pairDialog").open || $("playerFrame")) return;
     const inInput = /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "");
     if (e.key === "/" && !inInput) {
       e.preventDefault();
@@ -532,6 +769,7 @@ async function loadLibrary() {
 
 async function init() {
   bindEvents();
+  bindPairDialog();
   let session;
   try {
     session = await getSession(); // also caches the CSRF token for POSTs
@@ -539,12 +777,16 @@ async function init() {
     $("home").replaceChildren(view.buildEmpty(document, "Unable to reach the Lumex host", "Make sure Web Sharing is on."));
     return;
   }
+  if (!session?.paired) return showPairDialog(session?.hostName);
+  await enterHome(session);
+}
+
+async function enterHome(session) {
   if (!session?.paired) return goPair();
   state.session = session;
 
-  const isPlayer = session.role === "player";
-  $("modeLink").href = isPlayer ? "/player" : "/remote";
-  $("modeLinkLabel").textContent = isPlayer ? "Open Player" : "Open Remote";
+  // A Player device plays from this page (see onCommand); only remotes have a separate page.
+  $("modeLink").hidden = session.role !== "remote";
   $("menuDeviceName").textContent = session.deviceName || "This device";
   $("menuHostName").textContent = `${session.guest ? "Guest · " : ""}Streaming from ${session.hostName || "Lumex"}`;
   $("avatarInitial").textContent = (session.deviceName || "L").trim().charAt(0).toUpperCase() || "L";
@@ -555,6 +797,11 @@ async function init() {
   state.screens = Array.isArray(list) ? list : [];
   renderScreenChip();
 
+  startEvents(session);
+  prepareStandbyPlayer();
+}
+
+function startEvents(session) {
   state.events = connectEvents({
     onConnectionChange: setConnection,
     onScreens: (next) => {
@@ -562,6 +809,19 @@ async function init() {
       renderScreenChip();
     },
     onRevoked: goPair,
+    // A remote picked a movie for this screen: open the player with it.
+    // No user gesture here, so the player may still ask for a tap to start audibly.
+    onCommand: (cmd) => {
+      if (session.role !== "player" || cmd?.type !== "play" || typeof cmd.movieId !== "string") return;
+      if (cmd.screenId && cmd.screenId !== session.deviceId) return;
+      if ($("playerFrame")) return; // the open player handles its own commands
+      const target = new URL("/player", window.location.origin);
+      target.searchParams.set("movieId", cmd.movieId);
+      const startSec = Number(cmd.startSec);
+      if (Number.isFinite(startSec) && startSec > 0) target.searchParams.set("startSec", String(Math.floor(startSec)));
+      state.events?.close();
+      window.location.href = target.pathname + target.search;
+    },
   });
 }
 

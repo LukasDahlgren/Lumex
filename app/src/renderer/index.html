@@ -21,6 +21,7 @@
   <script src="./setup-wizard.js" defer></script>
   <script src="./cloud-import.js" defer></script>
   <script src="./tv-settings.js" defer></script>
+  <script src="./sharing-page.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body class="library-home">
@@ -91,17 +92,13 @@
         <div class="sidebar-job-rows" id="sidebarJobRows" hidden></div>
         <span class="sr-only" id="sidebarJobsStatus" role="status" aria-live="polite"></span>
       </section>
-      <div class="sidebar-more" id="sidebarMore">
+      <div class="sidebar-more" id="sidebarMore" hidden>
         <button class="sidebar-item sidebar-more-toggle" id="sidebarMoreToggle" type="button" aria-expanded="false" aria-controls="sidebarMoreItems">
           <svg class="sidebar-more-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>
           <span class="sidebar-item-label">More</span>
         </button>
         <div class="sidebar-more-items" id="sidebarMoreItems" hidden>
           <div class="sidebar-more-filters" id="sidebarMoreFilters"></div>
-          <button class="sidebar-item sidebar-dlna-btn" id="dlnaBtn" type="button" title="Share your movies to the web and allowed TVs on your network">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
-            <span class="sidebar-item-label" id="dlnaBtnLabel">Start Sharing</span>
-          </button>
         </div>
       </div>
       <div class="sidebar-footer-row">
@@ -289,6 +286,55 @@
         <span class="sr-only" id="storageStatus" role="status" aria-live="polite"></span>
       </div>
     </main>
+    <main id="sharingPage" class="sharing-page" aria-labelledby="sharingPageTitle" hidden>
+      <div class="storage-inner sharing-inner">
+        <div class="storage-head">
+          <div class="storage-head-text">
+            <h2 id="sharingPageTitle" tabindex="-1">Sharing</h2>
+            <p id="sharingSummary" class="sharing-summary">Start Sharing turns on Web Sharing and TV (DLNA) together.</p>
+          </div>
+          <div class="sharing-head-actions">
+            <button class="btn btn-ghost" id="sharingSettingsBtn" type="button" title="Stream quality and shared library filters">Stream settings</button>
+            <button class="btn btn-primary sharing-toggle-btn" id="sharingToggleBtn" type="button" title="Turn on Web Sharing and TV (DLNA) together"><span id="sharingToggleLabel">Start Sharing</span></button>
+          </div>
+        </div>
+        <div class="sharing-layout">
+          <section class="settings-card sharing-devices-card" aria-labelledby="sharingClientsTitle">
+            <h5 class="sharing-section-label" id="sharingClientsTitle">Online now</h5>
+            <div class="sharing-clients" id="sharingClients"></div>
+            <div class="sharing-paired" id="sharingPairedGroup" hidden>
+              <h5 class="sharing-section-label">Paired</h5>
+              <div id="webShareDevices"></div>
+            </div>
+          </section>
+          <aside class="sharing-rail" aria-label="Pairing and addresses">
+            <section class="settings-card sharing-rail-card web-share-card" id="webShareCard" aria-labelledby="webSharePairTitle">
+              <h5 class="sharing-rail-label" id="webSharePairTitle">Pair a new device</h5>
+              <p class="folder-error web-share-error" id="webShareError" role="alert"></p>
+              <p class="sharing-rail-hint" id="webShareOffHint">Web Sharing is off. Start Sharing to pair a phone, tablet or browser.</p>
+              <div class="web-share-details" id="webShareDetails" hidden>
+                <strong id="webShareCode" class="web-share-code" aria-live="polite">------</strong>
+                <p class="sharing-rail-hint"><span id="webShareCodeHint">Open the link on your device and enter the code.</span> <span id="webShareCodeExpiry" class="web-share-expiry"></span></p>
+                <div class="sharing-rail-actions">
+                  <button class="btn btn-primary" id="webShareCopyBtn" type="button">Copy link</button>
+                  <button class="btn" id="webShareNewCodeBtn" type="button">New code</button>
+                </div>
+              </div>
+            </section>
+            <section class="settings-card sharing-rail-card" id="sharingDlnaCard" aria-labelledby="sharingAddressesTitle">
+              <h5 class="sharing-rail-label" id="sharingAddressesTitle">Addresses</h5>
+              <dl class="sharing-kv">
+                <div><dt>Web</dt><dd id="webShareUrls" class="sharing-kv-mono">Off</dd></div>
+                <div><dt>TV name</dt><dd id="sharingDlnaStatus">Off</dd></div>
+                <div id="sharingDlnaLanRow" hidden><dt>LAN</dt><dd id="sharingDlnaStatusSub"></dd></div>
+              </dl>
+              <p class="folder-error web-share-error" id="sharingDlnaError" role="alert"></p>
+              <p class="sharing-rail-hint" id="sharingDlnaHint"><span id="sharingDlnaNote"></span>Approve TVs in <button class="link-btn" type="button" data-open-tv-settings>TV settings</button>.</p>
+            </section>
+          </aside>
+        </div>
+      </div>
+    </main>
   </div>
 </div>
 
@@ -326,7 +372,7 @@
           <div class="settings-nav-group" role="presentation">Sharing</div>
           <button class="settings-nav-item" id="settingsTabWebShare" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneWebShare" data-settings-tab="web-share" tabindex="-1">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/></svg>
-            <span>Web &amp; pairing</span>
+            <span>Sharing</span>
           </button>
           <button class="settings-nav-item" id="settingsTabTv" type="button" role="tab" aria-selected="false" aria-controls="settingsPaneTv" data-settings-tab="tv" tabindex="-1">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
@@ -430,48 +476,15 @@
 
         <section class="settings-pane" id="settingsPaneWebShare" role="tabpanel" aria-labelledby="settingsTabWebShare" data-settings-pane="web-share" hidden>
           <div class="settings-pane-head">
-            <h4>Web &amp; pairing</h4>
-            <p>Stream your library to a browser, phone, or TV app on your home network.</p>
+            <h4>Sharing</h4>
+            <p>Stream quality and which movies Web Sharing and TV (DLNA) share.</p>
           </div>
 
-          <div class="settings-card web-share-card" id="webShareCard">
+          <div class="settings-card">
             <div class="settings-card-row web-share-status-row">
-              <div class="web-share-status-main">
-                <span class="web-share-dot" id="webShareDot" aria-hidden="true"></span>
-                <div class="web-share-status-text">
-                  <strong id="webShareStatus">Off</strong>
-                  <span id="webShareStatusSub">Not sharing</span>
-                </div>
-              </div>
-              <button class="btn btn-primary" id="webShareToggleBtn" type="button">Turn on</button>
+              <p class="folder-hint">Start or stop sharing, pair devices and see what is streaming on the Sharing page in the sidebar.</p>
+              <button class="btn" id="settingsOpenSharingBtn" type="button">Open Sharing</button>
             </div>
-            <p class="folder-error web-share-error" id="webShareError" role="alert"></p>
-
-            <div class="web-share-details" id="webShareDetails" hidden>
-              <div class="settings-card-row web-share-code-row">
-                <div class="web-share-code-block">
-                  <span class="web-share-label">Pairing code</span>
-                  <div class="web-share-code-line">
-                    <strong id="webShareCode" class="web-share-code" aria-live="polite">------</strong>
-                    <span id="webShareCodeExpiry" class="web-share-expiry"></span>
-                  </div>
-                </div>
-                <button class="btn" id="webShareNewCodeBtn" type="button">New code</button>
-              </div>
-              <div class="settings-card-row web-share-urls-row">
-                <span class="web-share-label">Open on your device</span>
-                <div class="web-share-url-list" id="webShareUrls"></div>
-              </div>
-            </div>
-
-            <div class="settings-card-row web-share-foot-row">
-              <p class="folder-hint">Start Sharing in the sidebar turns on Web Sharing and TV (DLNA) together.</p>
-            </div>
-          </div>
-
-          <div class="settings-group">
-            <h5 class="settings-card-title">Trusted devices</h5>
-            <div class="settings-card web-share-devices-card" id="webShareDevices"></div>
           </div>
 
           <div class="settings-group">
@@ -481,9 +494,9 @@
                 <div class="field settings-range-field">
                   <div class="settings-range-head">
                     <label for="dlnaMaxBitrateSlider">Max stream bitrate (transcode above limit)</label>
-                    <span id="dlnaMaxBitrateValue" class="settings-range-value">50 Mbps</span>
+                    <span id="dlnaMaxBitrateValue" class="settings-range-value">Original (Direct Play)</span>
                   </div>
-                  <input id="dlnaMaxBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="50" aria-describedby="dlnaMaxBitrateHint" />
+                  <input id="dlnaMaxBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="201" aria-describedby="dlnaMaxBitrateHint" />
                   <div class="settings-range-scale" aria-hidden="true">
                     <span>8 Mbps</span>
                     <span>50 Mbps</span>
@@ -491,7 +504,7 @@
                     <span>Original</span>
                   </div>
                 </div>
-                <p class="folder-hint" id="dlnaMaxBitrateHint">Transcodes videos above 50 Mbps to fit streaming bandwidth. Applies to Web Sharing and TV (DLNA).</p>
+                <p class="folder-hint" id="dlnaMaxBitrateHint">Streams the original file without bitrate-based transcoding. Applies to Web Sharing and TV (DLNA).</p>
               </div>
               <div class="settings-card-row">
                 <label class="field settings-select-field">
@@ -549,7 +562,7 @@
         <section class="settings-pane" id="settingsPaneTv" role="tabpanel" aria-labelledby="settingsTabTv" data-settings-pane="tv" hidden>
           <div class="settings-pane-head">
             <h4>TV (DLNA)</h4>
-            <p>DLNA server for smart TVs on your network. Stream quality and library filters live under Web &amp; pairing.</p>
+            <p>DLNA server for smart TVs on your network. Stream quality and library filters live under Sharing.</p>
           </div>
           <div class="settings-card">
             <div class="settings-card-row">
@@ -724,9 +737,9 @@
         <div class="field settings-range-field">
           <div class="settings-range-head">
             <label for="dlnaShareBitrateSlider">Max TV bitrate (transcode above limit)</label>
-            <span id="dlnaShareBitrateValue" class="settings-range-value">50 Mbps</span>
+            <span id="dlnaShareBitrateValue" class="settings-range-value">Original (Direct Play)</span>
           </div>
-          <input id="dlnaShareBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="50" aria-describedby="dlnaShareBitrateHint" />
+          <input id="dlnaShareBitrateSlider" class="settings-range" type="range" min="8" max="201" step="1" value="201" aria-describedby="dlnaShareBitrateHint" />
           <div class="settings-range-scale" aria-hidden="true">
             <span>8 Mbps</span>
             <span>50 Mbps</span>
@@ -734,7 +747,7 @@
             <span>Original</span>
           </div>
         </div>
-        <p class="folder-hint" id="dlnaShareBitrateHint">Transcodes videos above 50 Mbps to fit TV bandwidth.</p>
+        <p class="folder-hint" id="dlnaShareBitrateHint">Streams the original file without bitrate-based transcoding.</p>
         <label class="field settings-select-field">
           <span>Max TV resolution</span>
           <select id="dlnaShareResolutionSelect" class="settings-select" aria-describedby="dlnaShareResolutionHint">

@@ -25,6 +25,22 @@
   }
 }
 
+/* A phone held sideways is wider than 460px but still a phone: keep the full-bleed layout. */
+@media (max-height: 500px) and (pointer: coarse) {
+  .remote-body {
+    background: var(--surface);
+  }
+
+  .remote-body .remote {
+    margin-block: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    padding-left: max(clamp(16px, 5vw, 24px), env(safe-area-inset-left));
+    padding-right: max(clamp(16px, 5vw, 24px), env(safe-area-inset-right));
+  }
+}
+
 @media (min-width: 461px) {
   .remote {
     margin-block: 20px;
@@ -373,6 +389,10 @@ body.keyboard-nav .remote-toggle:focus-visible:not(:disabled) {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+}
+
+.remote-tracks + .remote-footer-actions {
+  margin-top: 10px;
 }
 
 .remote-stop-btn,

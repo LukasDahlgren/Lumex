@@ -22,6 +22,7 @@ const TOKEN_HASH_RE = /^[0-9a-f]{64}$/;
 const MAX_DEVICE_NAME = 40;
 const MAX_TRACKED_IPS = 1024;
 const MAX_DEVICES = 64;
+const MAX_IP_LENGTH = 64;
 /** Persist lastSeenAt at most this often per device. */
 const LAST_SEEN_PERSIST_MS = 10 * 60_000;
 
@@ -36,6 +37,8 @@ export interface WebShareTrustRecord {
   tokenHash: string;
   pairedAt: string;
   lastSeenAt?: string;
+  /** LAN address the device last connected from; used to spot a browser pairing again. */
+  lastIp?: string;
 }
 
 export interface WebShareTrustData {
@@ -90,6 +93,7 @@ interface DeviceEntry {
   pairedAt: number;
   lastSeenAt?: number;
   lastPersistedSeenAt?: number;
+  lastIp?: string;
 }
 
 interface ActiveCode {
@@ -148,6 +152,10 @@ export function sanitizeDeviceName(raw: unknown): string | null {
 
 function isRole(value: unknown): value is WebShareRole {
   return value === "player" || value === "remote";
+}
+
+function cleanIp(value: unknown): string | undefined {
+  return typeof value === "string" && value && value.length <= MAX_IP_LENGTH ? value : undefined;
 }
 
 function parseIso(value: unknown): number | undefined {
@@ -210,6 +218,7 @@ export class WebSharePairing {
           pairedAt: parseIso(rec.pairedAt) ?? this.now(),
           lastSeenAt: lastSeen,
           lastPersistedSeenAt: lastSeen,
+          lastIp: cleanIp(rec.lastIp),
         });
       }
     }
@@ -275,10 +284,15 @@ export class WebSharePairing {
   /**
    * Attempt to pair. Synchronous by design: validation and consumption of the code happen
    * without yielding, so two concurrent correct submissions cannot both succeed.
+   *
+   * Pairing again from the same browser replaces its old entry instead of adding another: the
+   * device named by `previousCredential` (the browser's existing cookie), and any device of the same
+   * kind (trusted or guest) with the same name that last connected from the same IP.
    */
   pair(
     req: { code?: unknown; role?: unknown; deviceName?: unknown; guest?: unknown },
     clientIp: string,
+    previousCredential?: string | null,
   ): PairAttemptResult {
     if (this.isRateLimited(clientIp)) return { ok: false, error: "rate_limited" };
     this.recordAttempt(clientIp);
@@ -310,10 +324,13 @@ export class WebSharePairing {
     this.code = null;
 
     const guest = req.guest === true;
-    if (!guest && this.trustedCount() >= MAX_DEVICES) {
+    const replaced = this.findReplacedDevices(name, guest, clientIp, previousCredential);
+    const replacedTrusted = replaced.filter((e) => !e.guest).length;
+    if (!guest && this.trustedCount() - replacedTrusted >= MAX_DEVICES) {
       this.changed();
       return { ok: false, error: "bad_request" };
     }
+    for (const old of replaced) this.devices.delete(old.deviceId);
     const deviceId = randomId(18);
     const secret = randomId(32);
     const entry: DeviceEntry = {
@@ -324,9 +341,11 @@ export class WebSharePairing {
       tokenHash: hashDeviceSecret(this.hostId, deviceId, secret),
       pairedAt: this.now(),
       lastSeenAt: this.now(),
+      lastIp: cleanIp(clientIp),
     };
     this.devices.set(deviceId, entry);
-    if (!guest) this.persist();
+    if (!guest || replacedTrusted) this.persist();
+    this.notifyRevoked(replaced.map((e) => e.deviceId));
     this.changed();
     return {
       ok: true,
@@ -335,10 +354,32 @@ export class WebSharePairing {
     };
   }
 
+  private findReplacedDevices(
+    name: string,
+    guest: boolean,
+    clientIp: string,
+    previousCredential?: string | null,
+  ): DeviceEntry[] {
+    const out = new Map<string, DeviceEntry>();
+    const parsed = parseCredential(previousCredential);
+    const prev = parsed ? this.devices.get(parsed.deviceId) : undefined;
+    if (prev && parsed && timingSafeEqualString(hashDeviceSecret(this.hostId, parsed.deviceId, parsed.secret), prev.tokenHash)) {
+      out.set(prev.deviceId, prev);
+    }
+    const ip = cleanIp(clientIp);
+    const key = name.toLocaleLowerCase();
+    if (ip) {
+      for (const e of this.devices.values()) {
+        if (e.guest === guest && e.lastIp === ip && e.name.toLocaleLowerCase() === key) out.set(e.deviceId, e);
+      }
+    }
+    return [...out.values()];
+  }
+
   // ---------- Credentials ----------
 
-  /** Resolve a cookie credential to its device, or null. Updates lastSeenAt. */
-  authenticate(credential: string | undefined | null): AuthenticatedDevice | null {
+  /** Resolve a cookie credential to its device, or null. Updates lastSeenAt (and lastIp when given). */
+  authenticate(credential: string | undefined | null, clientIp?: string): AuthenticatedDevice | null {
     const parsed = parseCredential(credential);
     if (!parsed) return null;
     const entry = this.devices.get(parsed.deviceId);
@@ -347,7 +388,10 @@ export class WebSharePairing {
     if (!timingSafeEqualString(actual, expected) || !entry) return null;
     const now = this.now();
     entry.lastSeenAt = now;
-    if (!entry.guest && now - (entry.lastPersistedSeenAt ?? 0) >= LAST_SEEN_PERSIST_MS) {
+    const ip = cleanIp(clientIp);
+    const ipChanged = ip !== undefined && ip !== entry.lastIp;
+    if (ipChanged) entry.lastIp = ip;
+    if (!entry.guest && (ipChanged || now - (entry.lastPersistedSeenAt ?? 0) >= LAST_SEEN_PERSIST_MS)) {
       entry.lastPersistedSeenAt = now;
       this.persist();
     }
@@ -404,6 +448,7 @@ export class WebSharePairing {
           tokenHash: e.tokenHash,
           pairedAt: new Date(e.pairedAt).toISOString(),
           ...(e.lastSeenAt !== undefined ? { lastSeenAt: new Date(e.lastSeenAt).toISOString() } : {}),
+          ...(e.lastIp ? { lastIp: e.lastIp } : {}),
         })),
     };
   }

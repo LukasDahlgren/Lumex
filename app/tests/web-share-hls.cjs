@@ -23,6 +23,7 @@ const ws = require(path.join(distMain, "web-share.js"));
 const { WebSharePairing } = require(path.join(distMain, "web-share-pairing.js"));
 const hls = require(path.join(distMain, "web-share-hls.js"));
 const info = require(path.join(distMain, "web-share-media-info.js"));
+const nvdec = require(path.join(distMain, "nvdec.js"));
 const subs = require(path.join(distMain, "web-share-subs.js"));
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-webshare-hls-"));
@@ -440,7 +441,7 @@ describe("pass 2 routes", () => {
   test("setup", async () => {
     const pagesDir = path.join(tmpRoot, "pages");
     fs.mkdirSync(pagesDir, { recursive: true });
-    for (const f of ["index.html", "player.html", "remote.html"]) fs.writeFileSync(path.join(pagesDir, f), "<!doctype html>");
+    for (const f of ["app.html", "player.html", "remote.html"]) fs.writeFileSync(path.join(pagesDir, f), "<!doctype html>");
     const pairing = new WebSharePairing({ hostId: HOST_A, store: { load: () => null, save() {} }, ipMaxAttempts: 1000 });
     const state = await ws.startWebShare({
       pagesDir, bindAddress: "127.0.0.1", port: 0, pairing, watchNetworkMs: false,
@@ -525,6 +526,184 @@ describe("pass 2 routes", () => {
 
   test("teardown", async () => {
     await ws.stopWebShare({ silent: true });
+  });
+});
+
+describe("VideoToolbox decode for capped transcodes", () => {
+  const { launchRemuxTool } = require(path.join(distMain, "remux-input.js"));
+  const hdrTranscode = {
+    maxBitrateMbps: 20, maxResolution: 0, scale: false, is10Bit: true,
+    colorPrimaries: "bt2020", colorTransfer: "smpte2084", colorSpace: "bt2020nc", colorRange: "tv",
+    width: 3840, height: 2160, hardwareDecode: true,
+  };
+  const segmentArgs = (transcode) => hls.buildSegmentArgs({ videoCodec: "hevc", audio: { ordinal: 0, mode: "aac", aacChannels: 6 }, transcode });
+  const valueOf = (args, flag) => args[args.indexOf(flag) + 1];
+
+  test("plan carries the pixel format the gate needs", () => {
+    const plan = info.buildMoviePlan({ streams: [hdr10Hevc], format: { duration: "60" } }, { name: "Movie.mkv", size: 1e9, local: true });
+    assert.equal(plan.video.pixelFormat, "yuv420p10le");
+    assert.equal(hls.canDecodeWithVideoToolbox(plan.video), true);
+  });
+
+  test("gate: HEVC 8/10-bit and 8-bit H.264 4:2:0 with known even sizes only", () => {
+    const ok = { codec: "hevc", pixelFormat: "yuv420p10le", width: 3840, height: 2160 };
+    assert.equal(hls.canDecodeWithVideoToolbox(ok), true);
+    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, pixelFormat: "yuv420p" }), true);
+    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, codec: "h264", pixelFormat: "yuv420p", width: 1920, height: 1080 }), true);
+    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, codec: "h264" }), false, "10-bit H.264 has no VideoToolbox decoder");
+    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, pixelFormat: "yuv422p10le" }), false);
+    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, codec: "av1" }), false);
+    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, pixelFormat: undefined }), false);
+    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, width: undefined }), false);
+    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, width: 3839 }), false);
+    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, width: 7680, height: 4320 }), false);
+    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, colorRange: "pc" }), false, "full range keeps the software scaler");
+    assert.equal(hls.canDecodeWithVideoToolbox({ ...ok, colorRange: "tv" }), true);
+    assert.equal(hls.canDecodeWithVideoToolbox(undefined), false);
+  });
+
+  test("hevc_videotoolbox decodes on the media engine before -i and keeps HDR10 Main10 tags", () => {
+    const args = segmentArgs({ ...hdrTranscode, encoder: "hevc_videotoolbox" });
+    const input = args.indexOf("-i");
+    assert.ok(args.indexOf("-hwaccel:v:0") >= 0 && args.indexOf("-hwaccel:v:0") < input, "hwaccel is an input option");
+    assert.equal(valueOf(args, "-hwaccel:v:0"), "videotoolbox");
+    assert.ok(args.indexOf("-hwaccel_output_format:v:0") < input);
+    assert.equal(valueOf(args, "-hwaccel_output_format:v:0"), "videotoolbox_vld");
+    assert.equal(valueOf(args, "-vf"), "scale_vt=3840:2160", "no cap: scale_vt keeps the source size");
+    assert.equal(args.includes("-pix_fmt"), false, "VideoToolbox surfaces feed the encoder directly");
+    assert.equal(valueOf(args, "-profile:v"), "main10");
+    assert.equal(valueOf(args, "-color_trc"), "smpte2084");
+    assert.equal(valueOf(args, "-color_primaries"), "bt2020");
+    assert.equal(valueOf(args, "-colorspace"), "bt2020nc");
+    // Seeking/restart behaviour is untouched.
+    for (const flag of ["-copyts", "-output_ts_offset", "-tag:v"]) assert.ok(args.includes(flag), flag);
+    assert.equal(args.includes("-ss"), false);
+  });
+
+  test("a resolution cap scales on the media engine to the same size the software filter picks", () => {
+    const args = segmentArgs({ ...hdrTranscode, encoder: "hevc_videotoolbox", maxResolution: 1080, scale: true, width: 3840, height: 1600 });
+    assert.equal(valueOf(args, "-vf"), "scale_vt=1920:800");
+    assert.deepEqual(hls.cappedVideoSize(3840, 2160, 1080), { width: 1920, height: 1080 });
+    assert.deepEqual(hls.cappedVideoSize(3840, 2160, 720), { width: 1280, height: 720 });
+    // Values checked against FFmpeg 9.1 scale=...:force_original_aspect_ratio=decrease:force_divisible_by=2.
+    assert.deepEqual(hls.cappedVideoSize(3840, 1600, 720), { width: 1280, height: 534 });
+    assert.deepEqual(hls.cappedVideoSize(4096, 2160, 1080), { width: 1920, height: 1012 });
+    assert.deepEqual(hls.cappedVideoSize(3840, 1614, 1080), { width: 1920, height: 808 });
+    assert.deepEqual(hls.cappedVideoSize(1920, 1088, 1080), { width: 1906, height: 1080 });
+    assert.deepEqual(hls.cappedVideoSize(3000, 1700, 720), { width: 1270, height: 720 });
+  });
+
+  test("the macOS sandbox grants the VideoToolbox decoder for exactly these args", { skip: process.platform !== "darwin" && "Seatbelt profile is macOS-only" }, () => {
+    const profileOf = (args) => {
+      const launch = launchRemuxTool("/usr/bin/true", args);
+      return launch.args[launch.args.indexOf("-p") + 1];
+    };
+    assert.match(profileOf(segmentArgs({ ...hdrTranscode, encoder: "hevc_videotoolbox" })), /com\.apple\.coremedia\.videodecoder/);
+    assert.match(profileOf(segmentArgs({ ...hdrTranscode, encoder: "hevc_videotoolbox", maxResolution: 720, scale: true })), /com\.apple\.coremedia\.videodecoder/);
+    assert.doesNotMatch(profileOf(segmentArgs({ ...hdrTranscode, encoder: "hevc_videotoolbox", hardwareDecode: false })), /videodecoder/);
+  });
+
+  test("no hardware decode for other encoders, ungated sources, or stream copy", () => {
+    for (const encoder of ["libx265", "hevc_nvenc", "hevc_qsv", "hevc_amf"]) {
+      const args = segmentArgs({ ...hdrTranscode, encoder });
+      assert.equal(args.some((a) => a.startsWith("-hwaccel")), false, encoder);
+      assert.equal(args.some((a) => a.startsWith("scale_vt")), false, encoder);
+    }
+    const nvenc = segmentArgs({ ...hdrTranscode, encoder: "hevc_nvenc", maxResolution: 1080, scale: true });
+    assert.match(valueOf(nvenc, "-vf"), /^scale=w='min\(iw,1920\)':h='min\(ih,1080\)'.*flags=fast_bilinear:in_range=tv:out_range=tv$/);
+    assert.equal(valueOf(nvenc, "-pix_fmt"), "p010le");
+
+    const software = segmentArgs({ ...hdrTranscode, encoder: "hevc_videotoolbox", hardwareDecode: false, maxResolution: 1080, scale: true });
+    assert.equal(software.some((a) => a.startsWith("-hwaccel")), false);
+    assert.match(valueOf(software, "-vf"), /flags=fast_bilinear/);
+    assert.equal(valueOf(software, "-pix_fmt"), "p010le");
+    const noSize = segmentArgs({ ...hdrTranscode, encoder: "hevc_videotoolbox", width: undefined });
+    assert.equal(noSize.some((a) => a.startsWith("-hwaccel")), false, "scale_vt needs the source size");
+
+    const copy = hls.buildSegmentArgs({ videoCodec: "hevc" });
+    assert.equal(copy.some((a) => a.startsWith("-hwaccel")), false);
+    assert.equal(valueOf(copy, "-c:v"), "copy");
+  });
+});
+
+describe("NVDEC decode for Windows hevc_nvenc transcodes", () => {
+  const segmentArgs = (transcode) => hls.buildSegmentArgs({
+    videoCodec: "hevc",
+    audio: { ordinal: 0, mode: "aac", aacChannels: 6 },
+    transcode,
+  });
+  const valueOf = (args, flag) => args[args.indexOf(flag) + 1];
+
+  test("hevc_nvenc with hwDecode=nvdec places nvdecInputArgs before -i and uses nv12 (8-bit) or p010le (10-bit)", () => {
+    const sdr = segmentArgs({
+      encoder: "hevc_nvenc", maxBitrateMbps: 15, maxResolution: 0, scale: false, is10Bit: false, hwDecode: "nvdec",
+    });
+    const sdrInput = sdr.indexOf("-i");
+    assert.ok(sdrInput > 0);
+    assert.deepEqual(sdr.slice(sdrInput - 4, sdrInput), nvdec.nvdecInputArgs(0), "nvdecInputArgs(0) directly before -i");
+    assert.equal(sdr[sdrInput + 1], "pipe:0");
+    assert.equal(valueOf(sdr, "-c:v"), "hevc_nvenc");
+    assert.equal(valueOf(sdr, "-profile:v"), "main");
+    assert.equal(valueOf(sdr, "-pix_fmt"), "nv12");
+    assert.equal(sdr.includes("-vf"), false, "no scaling filter when scale=false");
+
+    const sdrScaled = segmentArgs({
+      encoder: "hevc_nvenc", maxBitrateMbps: 8, maxResolution: 1080, scale: true, is10Bit: false,
+      colorRange: "tv", hwDecode: "nvdec",
+    });
+    assert.deepEqual(sdrScaled.slice(sdrScaled.indexOf("-i") - 4, sdrScaled.indexOf("-i")), nvdec.nvdecInputArgs(0));
+    assert.equal(valueOf(sdrScaled, "-pix_fmt"), "nv12");
+    assert.match(valueOf(sdrScaled, "-vf"), /^scale=w='min\(iw,1920\)':h='min\(ih,1080\)'.*flags=fast_bilinear:in_range=tv:out_range=tv$/);
+
+    const hdr = segmentArgs({
+      encoder: "hevc_nvenc", maxBitrateMbps: 20, maxResolution: 0, scale: false, is10Bit: true,
+      colorPrimaries: "bt2020", colorTransfer: "smpte2084", colorSpace: "bt2020nc", colorRange: "tv",
+      hwDecode: "nvdec",
+    });
+    assert.deepEqual(hdr.slice(hdr.indexOf("-i") - 4, hdr.indexOf("-i")), nvdec.nvdecInputArgs(0));
+    assert.equal(valueOf(hdr, "-profile:v"), "main10");
+    assert.equal(valueOf(hdr, "-pix_fmt"), "p010le");
+    assert.equal(valueOf(hdr, "-color_primaries"), "bt2020");
+    assert.equal(valueOf(hdr, "-color_trc"), "smpte2084");
+    assert.equal(valueOf(hdr, "-colorspace"), "bt2020nc");
+    assert.equal(valueOf(hdr, "-color_range"), "tv");
+    assert.equal(hdr.includes("-vf"), false);
+
+    const hdrScaled = segmentArgs({
+      encoder: "hevc_nvenc", maxBitrateMbps: 15, maxResolution: 1080, scale: true, is10Bit: true,
+      colorPrimaries: "bt2020", colorTransfer: "smpte2084", colorSpace: "bt2020nc", colorRange: "tv",
+      hwDecode: "nvdec",
+    });
+    assert.deepEqual(hdrScaled.slice(hdrScaled.indexOf("-i") - 4, hdrScaled.indexOf("-i")), nvdec.nvdecInputArgs(0));
+    assert.equal(valueOf(hdrScaled, "-pix_fmt"), "p010le");
+    assert.match(valueOf(hdrScaled, "-vf"), /^scale=w='min\(iw,1920\)':h='min\(ih,1080\)'.*flags=fast_bilinear:in_range=tv:out_range=tv$/);
+    assert.equal(valueOf(hdrScaled, "-color_trc"), "smpte2084");
+
+    // Without hwDecode, 8-bit hevc_nvenc keeps yuv420p and no -hwaccel.
+    const cpuNvenc = segmentArgs({
+      encoder: "hevc_nvenc", maxBitrateMbps: 15, maxResolution: 0, scale: false, is10Bit: false,
+    });
+    assert.equal(cpuNvenc.some((a) => a.startsWith("-hwaccel")), false);
+    assert.equal(valueOf(cpuNvenc, "-pix_fmt"), "yuv420p");
+  });
+
+  test("hwDecode=nvdec is ignored for non-hevc_nvenc encoders", () => {
+    for (const encoder of ["libx265", "hevc_videotoolbox", "hevc_qsv", "hevc_amf"]) {
+      const args = segmentArgs({
+        encoder, maxBitrateMbps: 15, maxResolution: 1080, scale: true, is10Bit: false,
+        width: 3840, height: 2160, hwDecode: "nvdec",
+      });
+      assert.equal(args.some((a) => a.startsWith("-hwaccel")), false, encoder);
+      assert.equal(args.includes("cuda"), false, encoder);
+      assert.equal(args.includes("nv12"), false, encoder);
+    }
+    // VideoToolbox hardwareDecode continues to take precedence cleanly when encoder is hevc_videotoolbox.
+    const vt = segmentArgs({
+      encoder: "hevc_videotoolbox", maxBitrateMbps: 15, maxResolution: 1080, scale: true, is10Bit: true,
+      width: 3840, height: 2160, hardwareDecode: true, hwDecode: "nvdec",
+    });
+    assert.equal(valueOf(vt, "-hwaccel:v:0"), "videotoolbox");
+    assert.equal(vt.includes("cuda"), false);
   });
 });
 
@@ -799,6 +978,183 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       assert.equal(probe.streams[0].height, 720);
     } finally {
       host.close();
+    }
+  });
+
+  test("VideoToolbox decode runs in the worker sandbox and falls back to software when rejected", { skip: process.platform !== "darwin" && "VideoToolbox is macOS-only" }, async (t) => {
+    const { launchRemuxTool } = require(path.join(distMain, "remux-input.js"));
+    const mkv = path.join(tmpRoot, "vt-decode-1080p.mkv");
+    const r = spawnSync(ffmpeg, [
+      "-v", "error", "-y", "-i", fixture, "-t", "6",
+      "-vf", "scale=1920:1080", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "48", "-c:a", "copy", mkv,
+    ]);
+    if (r.status !== 0) return t.skip("could not build 1080p fixture");
+    const probeEnc = spawnSync(ffmpeg, ["-hide_banner", "-encoders"], { encoding: "utf8" });
+    if (!/hevc_videotoolbox/.test(probeEnc.stdout)) return t.skip("this FFmpeg has no hevc_videotoolbox");
+
+    const run = async (rejectHardware) => {
+      const launches = [];
+      const host = new hls.WebShareHls({
+        openSource: async (id) => (id === "vt" ? localSource(mkv) : null),
+        ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+        detectEncoder: async () => "hevc_videotoolbox",
+        getQualityCap: () => ({ maxBitrateMbps: 8, maxResolution: 720 }),
+        launch: (bin, args, kind) => {
+          const hw = args.includes("-hwaccel:v:0");
+          if (kind === "segment") launches.push(hw);
+          // Simulate VideoToolbox rejecting the stream (no init segment, non-zero exit).
+          if (hw && rejectHardware) return { command: "/usr/bin/false", args: [], env: process.env, cleanup() {} };
+          return kind === "segment" ? launchRemuxTool(bin, args) : launchRemuxTool(bin, args, undefined, 60);
+        },
+      });
+      try {
+        const master = (await host.hls("vt", "master.m3u8", new URLSearchParams())).body.toString("utf8");
+        assert.match(master, /CODECS="hvc1\./);
+        const init = (await host.hls("vt", "a0-copy/init.mp4", new URLSearchParams())).body;
+        const seg0 = await readAll(await host.hls("vt", "a0-copy/0.m4s", new URLSearchParams(), { client: "dev" }));
+        const joined = path.join(tmpRoot, `vt-decode-${rejectHardware}.mp4`);
+        fs.writeFileSync(joined, Buffer.concat([init, seg0]));
+        const probe = JSON.parse(spawnSync(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height", "-of", "json", joined], { encoding: "utf8" }).stdout);
+        assert.deepEqual(probe.streams[0], { codec_name: "hevc", width: 1280, height: 720 });
+        // A seek from another client starts a fresh worker mid-file.
+        const playlist = (await host.hls("vt", "a0-copy/index.m3u8", new URLSearchParams())).body.toString("utf8");
+        const last = Math.max(...[...playlist.matchAll(/^(\d+)\.m4s$/gm)].map((m) => Number(m[1])));
+        assert.ok(last >= 1, "fixture has more than one segment");
+        const before = launches.length;
+        const later = await readAll(await host.hls("vt", `a0-copy/${last}.m4s`, new URLSearchParams(), { client: "seek" }));
+        assert.equal(later.toString("latin1", 4, 8), "moof");
+        assert.equal(launches.length, before + 1, "the seek started its own worker");
+        const seekJoined = path.join(tmpRoot, `vt-decode-seek-${rejectHardware}.mp4`);
+        fs.writeFileSync(seekJoined, Buffer.concat([init, later]));
+        const seekProbe = spawnSync(ffprobe, ["-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=nb_read_frames,height", "-of", "json", seekJoined], { encoding: "utf8" });
+        const seekStream = JSON.parse(seekProbe.stdout).streams[0];
+        assert.equal(seekStream.height, 720);
+        assert.ok(Number(seekStream.nb_read_frames) > 0, "the later segment decodes after the init");
+        return launches;
+      } finally {
+        host.close();
+      }
+    };
+
+    const accelerated = await run(false);
+    assert.ok(accelerated.length > 0 && accelerated.every(Boolean), "every segment worker decoded with VideoToolbox (no fallback)");
+    const fallback = await run(true);
+    const firstHw = fallback.indexOf(true);
+    assert.equal(firstHw, 0, "VideoToolbox was tried first");
+    assert.equal(fallback.slice(firstHw + 1).includes(true), false, "after a rejection the movie stays on software decode");
+  });
+
+  test("NVDEC startup failure falls back cleanly to CPU decode for init and segment workers", async (t) => {
+    const mkv = path.join(tmpRoot, "nvdec-fallback-1080p.mkv");
+    const r = spawnSync(ffmpeg, [
+      "-v", "error", "-y", "-i", fixture, "-t", "6",
+      "-vf", "scale=1920:1080", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "48", "-c:a", "copy", mkv,
+    ]);
+    if (r.status !== 0) return t.skip("could not build 1080p fixture");
+
+    const rewriteNvencToLibx265 = (args) => {
+      const out = [];
+      for (let i = 0; i < args.length; i += 1) {
+        if (args[i] === "-c:v" && args[i + 1] === "hevc_nvenc") {
+          out.push("-c:v", "libx265", "-preset", "ultrafast");
+          i += 1;
+          continue;
+        }
+        if (["-preset", "-tune", "-rc", "-profile:v"].includes(args[i])) {
+          i += 1;
+          continue;
+        }
+        if (args[i] === "-threads:v:0" || args[i] === "-hwaccel:v:0") {
+          i += 1;
+          continue;
+        }
+        if (args[i] === "-pix_fmt" && args[i + 1] === "nv12") {
+          out.push("-pix_fmt", "yuv420p");
+          i += 1;
+          continue;
+        }
+        out.push(args[i]);
+      }
+      return out;
+    };
+
+    const failScript = (stderrMsg) => ({
+      command: process.execPath,
+      args: ["-e", `process.stderr.write(${JSON.stringify(stderrMsg)}); process.exit(1);`],
+      env: process.env,
+      cleanup() {},
+    });
+
+    // 1. Failure during init falls back to CPU decode and caches the failure.
+    nvdec.resetNvdecTrialsForTests();
+    try {
+      const launches = [];
+      const host = new hls.WebShareHls({
+        openSource: async (id) => (id === "nv1" ? localSource(mkv) : null),
+        ffmpegPath: ffmpeg,
+        ffprobePath: ffprobe,
+        detectEncoder: async () => "hevc_nvenc",
+        selectNvdec: async (_bin, encoder, source) => (nvdec.isNvdecCandidate(encoder, source) ? "nvdec" : undefined),
+        getQualityCap: () => ({ maxBitrateMbps: 8, maxResolution: 720 }),
+        launch: (bin, args, kind) => {
+          if (kind !== "segment") return { command: bin, args, env: process.env, cleanup() {} };
+          const hasNvdec = args.includes("-hwaccel:v:0") && args[args.indexOf("-hwaccel:v:0") + 1] === "cuda";
+          const pixFmt = args[args.indexOf("-pix_fmt") + 1];
+          launches.push({ hasNvdec, pixFmt });
+          if (hasNvdec) return failScript("Cannot load libcuda.so.1\nDevice creation failed: -12\n");
+          return { command: bin, args: rewriteNvencToLibx265(args), env: process.env, cleanup() {} };
+        },
+      });
+      try {
+        const init = (await host.hls("nv1", "a0-copy/init.mp4", new URLSearchParams())).body;
+        assert.equal(init.toString("latin1", 4, 8), "ftyp");
+        const seg0 = await readAll(await host.hls("nv1", "a0-copy/0.m4s", new URLSearchParams(), { client: "dev" }));
+        assert.equal(seg0.toString("latin1", 4, 8), "moof");
+        assert.equal(launches[0].hasNvdec, true, "NVDEC tried first");
+        assert.equal(launches[0].pixFmt, "nv12", "NVDEC 8-bit uses nv12");
+        assert.equal(launches.slice(1).some((l) => l.hasNvdec), false, "subsequent retries stay on CPU decode");
+        assert.equal(launches[1].pixFmt, "yuv420p", "CPU fallback uses yuv420p");
+      } finally {
+        host.close();
+      }
+      // reportNvdecStartupFailure poisoned the shared nvdec trial cache for this (bin, codec, bit depth).
+      assert.equal(await nvdec.canDecodeWithNvdec(ffmpeg, { codec: "h264", is10Bit: false, pixelFormat: "yuv420p", width: 1920, height: 1080 }), false);
+    } finally {
+      nvdec.resetNvdecTrialsForTests();
+    }
+
+    // 2. Failure during a segment worker's startup (after init succeeded) also falls back cleanly to CPU decode.
+    try {
+      const launches = [];
+      let segmentCalls = 0;
+      const host = new hls.WebShareHls({
+        openSource: async (id) => (id === "nv2" ? localSource(mkv) : null),
+        ffmpegPath: ffmpeg,
+        ffprobePath: ffprobe,
+        detectEncoder: async () => "hevc_nvenc",
+        selectNvdec: async (_bin, encoder, source) => (nvdec.isNvdecCandidate(encoder, source) ? "nvdec" : undefined),
+        getQualityCap: () => ({ maxBitrateMbps: 8, maxResolution: 720 }),
+        launch: (bin, args, kind) => {
+          if (kind !== "segment") return { command: bin, args, env: process.env, cleanup() {} };
+          segmentCalls += 1;
+          const hasNvdec = args.includes("-hwaccel:v:0") && args[args.indexOf("-hwaccel:v:0") + 1] === "cuda";
+          launches.push(hasNvdec);
+          // Let the first launch (init) succeed, fail the second launch (segment 0) with a CUDA startup error.
+          if (segmentCalls === 2 && hasNvdec) return failScript("Failed to initialise CUDA hwaccel\n");
+          return { command: bin, args: rewriteNvencToLibx265(args), env: process.env, cleanup() {} };
+        },
+      });
+      try {
+        const init = (await host.hls("nv2", "a0-copy/init.mp4", new URLSearchParams())).body;
+        assert.equal(init.toString("latin1", 4, 8), "ftyp");
+        const seg0 = await readAll(await host.hls("nv2", "a0-copy/0.m4s", new URLSearchParams(), { client: "dev" }));
+        assert.equal(seg0.toString("latin1", 4, 8), "moof");
+        assert.deepEqual(launches, [true, true, false], "init=nvdec, segment failed on nvdec, retried on CPU");
+      } finally {
+        host.close();
+      }
+    } finally {
+      nvdec.resetNvdecTrialsForTests();
     }
   });
 

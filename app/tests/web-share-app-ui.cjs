@@ -95,7 +95,7 @@ test("every api.js export the page imports exists", async () => {
   assert.ok(block, "app.js imports api.js");
   const names = block[1].split(",").map((n) => n.trim()).filter(Boolean);
   assert.ok(names.length >= 5);
-  for (const name of names) assert.equal(typeof api[name], "function", `api.js exports ${name}`);
+  for (const name of names) assert.ok(typeof api[name] === "function" || name === "PAIRING_CODE_LENGTH", `api.js exports ${name}`);
 });
 
 test("every class the page uses is styled", () => {
@@ -391,6 +391,33 @@ test("app glue wires toggles, guests and resume", () => {
   assert.match(glue, /state\.session\?\.guest !== true/);
   assert.match(glue, /csrfToken: \(\) => getCachedSession\(\)\?\.csrfToken/);
   assert.match(glue, /card\.dataset\.resume === "true"/);
+});
+
+test("Play on a Player device opens a fullscreen frame inside the click", () => {
+  const glue = read("web-share/app-ui/app.js");
+  // Navigating to /player would drop the click's user activation (paused, not fullscreen).
+  const fn = glue.slice(glue.indexOf("function openEmbeddedPlayer"), glue.indexOf("function closeEmbeddedPlayer"));
+  assert.ok(fn.length > 0, "openEmbeddedPlayer exists");
+  assert.doesNotMatch(fn, /\bawait\b/, "no await before requesting fullscreen");
+  assert.match(fn, /frame\.allow = "autoplay; fullscreen"/);
+  assert.match(fn, /frame\.requestFullscreen\?\.\(\)/);
+  assert.match(glue, /state\.session\?\.role === "player"\) \{\s*openEmbeddedPlayer\(item\.id, startSec\);/);
+});
+
+test("iPhone Play hands the tap to a preloaded player frame for native fullscreen", () => {
+  const glue = read("web-share/app-ui/app.js");
+  assert.match(glue, /frame\.src = "\/player\?embed=1&standby=1"/);
+  const fn = glue.slice(glue.indexOf("function startStandbyPlayer"), glue.indexOf("function closeEmbeddedPlayer"));
+  assert.ok(fn.length > 0, "startStandbyPlayer exists");
+  assert.doesNotMatch(fn, /\bawait\b/, "the standby player starts synchronously inside the tap");
+  assert.match(fn, /start\(movieId, /);
+  const player = read("web-share/assets/player.js");
+  const unlock = player.slice(player.indexOf("function unlockNativeFullscreen"), player.indexOf("async function beginPlayback"));
+  assert.match(unlock, /video\.removeAttribute\("playsinline"\)/);
+  assert.match(unlock, /video\.play\(\)/);
+  // Done in the native player goes back to the library, not to our HUD.
+  assert.match(player, /if \(hostFrame && nativeFullscreenOnly && state\.movieId\) \{\s*stopPlayback\(\);/);
+  assert.match(player, /window\.lumexStartFromHost = \(movieId, startSec\) => \{\s*window\.lumexStartFromHost = null;\s*unlockNativeFullscreen\(\);/);
 });
 
 // ---------- web-share-tmdb.ts (compiled; skipped without a build) ----------

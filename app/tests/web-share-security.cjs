@@ -35,7 +35,7 @@ for (let i = 0; i < MEDIA.length; i += 1) MEDIA[i] = i % 251;
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-webshare-test-"));
 const pagesDir = path.join(tmpRoot, "pages");
 fs.mkdirSync(path.join(pagesDir, "assets"), { recursive: true });
-fs.writeFileSync(path.join(pagesDir, "index.html"), "<!doctype html><title>index</title>");
+fs.writeFileSync(path.join(pagesDir, "app.html"), "<!doctype html><title>app</title>");
 fs.writeFileSync(path.join(pagesDir, "player.html"), "<!doctype html><title>player</title>");
 fs.writeFileSync(path.join(pagesDir, "remote.html"), "<!doctype html><title>remote</title>");
 fs.writeFileSync(path.join(pagesDir, "assets", "app.js"), "console.log(1)");
@@ -275,6 +275,49 @@ test("only a SHA-256 hash of the device secret is stored; guests are never persi
   assert.equal(reloaded.authenticate(r2.credential), null);
 });
 
+test("pairing again from the same browser replaces its old entry instead of adding one", () => {
+  const store = memoryStore();
+  const p = new WebSharePairing({ hostId: HOST_A, store });
+  const revoked = [];
+  p.onRevoke((id) => revoked.push(id));
+  const pairAs = (name, ip, extra = {}, prev) =>
+    p.pair({ code: p.issueCode().code, role: "player", deviceName: name, ...extra }, ip, prev);
+
+  // Same name from the same IP (cookie lost): replaced.
+  const first = pairAs("MacBook", "10.0.0.2");
+  const second = pairAs("MacBook", "10.0.0.2");
+  assert.equal(p.listDevices().length, 1);
+  assert.equal(p.authenticate(first.credential), null);
+  assert.deepEqual(revoked, [first.device.deviceId]);
+  assert.equal(store.data.devices.length, 1);
+  assert.equal(store.data.devices[0].lastIp, "10.0.0.2");
+
+  // A different machine with the default name, or the same name on another IP, is kept.
+  const other = pairAs("MacBook", "10.0.0.3");
+  assert.equal(p.listDevices().length, 2);
+
+  // The browser's existing cookie is replaced even under a new name and role.
+  const renamed = p.pair({ code: p.issueCode().code, role: "remote", deviceName: "Phone" }, "10.0.0.9", second.credential);
+  assert.equal(renamed.ok, true);
+  assert.equal(p.authenticate(second.credential), null);
+  assert.deepEqual(p.listDevices().map((d) => d.deviceId).sort(), [other.device.deviceId, renamed.device.deviceId].sort());
+
+  // A forged previous credential replaces nothing.
+  const forged = `v1.${other.device.deviceId}.${"A".repeat(43)}`;
+  pairAs("Laptop", "10.0.0.20", {}, forged);
+  assert.ok(p.getDevice(other.device.deviceId));
+
+  // Guests never replace trusted devices (and vice versa).
+  pairAs("MacBook", "10.0.0.3", { guest: true });
+  assert.ok(p.getDevice(other.device.deviceId));
+
+  // lastIp follows the device as it is seen, and survives a reload.
+  p.authenticate(renamed.credential, "10.0.0.10");
+  const reloaded = new WebSharePairing({ store });
+  reloaded.pair({ code: reloaded.issueCode().code, role: "remote", deviceName: "phone" }, "10.0.0.10");
+  assert.equal(reloaded.getDevice(renamed.device.deviceId), null);
+});
+
 test("a different host id cannot use a stored credential", () => {
   const store = memoryStore();
   const a = new WebSharePairing({ hostId: HOST_A, store });
@@ -403,6 +446,11 @@ test("HTTP: headers, host, method, CSRF, body and role enforcement", async (t) =
   assert.equal((await request(port, { reqPath: "/api/library" })).status, 401);
   assert.equal((await request(port, { reqPath: "/media/movie1" })).status, 401);
   assert.equal((await request(port, { reqPath: "/api/events" })).status, 401);
+  // The home page is the landing page for unpaired browsers too (pairing is a popup on it).
+  const landing = await request(port, { reqPath: "/" });
+  assert.equal(landing.status, 200);
+  assert.match(landing.body.toString(), /<title>app<\/title>/);
+  assert.match((await request(port, { reqPath: "/?role=player" })).body.toString(), /<title>app<\/title>/);
 
   // Pair (pre-session, no CSRF token yet): must be JSON and same-origin.
   const code = getWebShareState().pairingCode;
@@ -441,12 +489,28 @@ test("HTTP: headers, host, method, CSRF, body and role enforcement", async (t) =
   assert.deepEqual(lib.json.continueWatching, ["movie1"]);
 
   // Pages by role.
-  assert.equal((await request(port, { reqPath: "/player", headers: { Cookie: player.cookie } })).status, 200);
+  const playerPage = await request(port, { reqPath: "/player", headers: { Cookie: player.cookie } });
+  assert.equal(playerPage.status, 200);
+  // Only /player may be framed, and only by the home page on the same origin (Play opens it in a fullscreen frame).
+  assert.match(playerPage.headers["content-security-policy"], /frame-ancestors 'self'/);
+  assert.doesNotMatch(playerPage.headers["content-security-policy"], /frame-ancestors 'none'/);
+  assert.equal(playerPage.headers["x-frame-options"], "SAMEORIGIN");
+  const homePage = await request(port, { reqPath: "/", headers: { Cookie: player.cookie } });
+  assert.match(homePage.headers["content-security-policy"], /frame-ancestors 'none'/);
+  assert.match(homePage.headers["content-security-policy"], /frame-src 'self'/);
+  assert.equal(homePage.headers["x-frame-options"], "DENY");
   assert.equal((await request(port, { reqPath: "/player", headers: { Cookie: remote.cookie } })).status, 403);
   assert.equal((await request(port, { reqPath: "/remote", headers: { Cookie: player.cookie } })).status, 403);
   const redirect = await request(port, { reqPath: "/remote" });
   assert.equal(redirect.status, 302);
   assert.equal(redirect.headers.location, "/?role=remote");
+  // The home page is a Player's resting screen; only a paired Remote is sent on to its own page.
+  const playerHome = await request(port, { reqPath: "/?role=player", headers: { Cookie: player.cookie } });
+  assert.equal(playerHome.status, 200);
+  assert.match(playerHome.body.toString(), /<title>app<\/title>/);
+  const remoteHome = await request(port, { reqPath: "/?role=remote", headers: { Cookie: remote.cookie } });
+  assert.equal(remoteHome.status, 302);
+  assert.equal(remoteHome.headers.location, "/remote");
 
   // CSRF: missing / wrong -> 403.
   const cmd = { type: "pause", screenId: player.session.deviceId };
@@ -548,6 +612,14 @@ test("HTTP: media byte ranges", async (t) => {
   assert.equal(openMediaCalls, before + 2);
   assert.equal((await get(undefined, "GET", "movie2")).status, 404);
   assert.equal((await get(undefined, "GET", "..%2Fsecret")).status, 404);
+
+  // The host Sharing dashboard counts media body bytes per paired device (HEAD and 416s send none).
+  const { sharingActivity } = require(path.join(distMain, "sharing-activity.js"));
+  const web = sharingActivity.snapshot().filter((c) => c.source === "web");
+  assert.equal(web.length, 1);
+  assert.equal(web[0].bytesSent, 1000 + 10 + 5 + 2 + 1 + 1);
+  assert.equal(web[0].movieId, "movie1");
+  assert.equal(web[0].delivery, "direct");
 });
 
 test("SSE: command routing, state reports, stale sessionSeq and progress", async (t) => {

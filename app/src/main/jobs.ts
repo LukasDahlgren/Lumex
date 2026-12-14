@@ -24,6 +24,7 @@ import { diagnosticLog } from "./diagnostic-log";
 import { setFolderMembership } from "./folders";
 import { setTransferProcessPaused } from "./transfer-process";
 import { recordDriveCounter } from "./drive-activity";
+import { createEphemeralRcAuth } from "./rclone/rc-stats";
 
 import { finishCleanSwap, type CleanSwap } from "./clean-swap";
 import { createDeepCleanQueue, isCleanStageFor, type DeepCleanOutcome, type DeepCleanQueue } from "./deep-clean-queue";
@@ -122,13 +123,6 @@ const streamingUploadTotals = new Map<string, { estimate?: number; final?: numbe
 const changingPause = new Set<string>();
 const publishingJobs = new Set<string>();
 const ingestPaths = new Set<string>();
-
-function createEphemeralRcAuth(): { rcUser: string; rcPass: string; rcAuthHeader: string } {
-  const rcUser = "lumex";
-  const rcPass = crypto.randomBytes(24).toString("hex");
-  const rcAuthHeader = `Basic ${Buffer.from(`${rcUser}:${rcPass}`).toString("base64")}`;
-  return { rcUser, rcPass, rcAuthHeader };
-}
 
 function isSameLocalFile(localPath: string, expectedStat: fs.Stats): boolean {
   try {
@@ -563,7 +557,7 @@ function drainQueue(): void {
   }
 }
 
-function attachRcloneOutput(proc: ChildProcess, jobId: string): void {
+function attachRcloneOutput(proc: ChildProcess, jobId: string, direction: "read" | "upload" = "upload"): void {
   let block: string[] = [];
   let stdoutBuf = "";
   let stderrBuf = "";
@@ -596,7 +590,7 @@ function attachRcloneOutput(proc: ChildProcess, jobId: string): void {
       try {
         const entry = JSON.parse(line);
         if (entry && typeof entry.msg === "string") {
-          recordDriveCounter("upload", proc, entry.stats?.bytes);
+          recordDriveCounter(direction, proc, entry.stats?.bytes);
           const level = String(entry.level || "info").toUpperCase().padEnd(5);
           const object = typeof entry.object === "string" ? `${entry.object}: ` : "";
           const message = `${entry.time || ""} ${level}: ${object}${entry.msg}`;
@@ -1111,7 +1105,8 @@ async function runDownloadJob(item: Extract<QueueItem, { kind: "download" }>): P
       jobProcs.set(jobId, proc);
       jobRcAddrs.set(jobId, rcAddr);
       jobRcAuths.set(jobId, rcAuthHeader);
-      attachRcloneOutput(proc, jobId);
+      // copyto from the remote is a Drive download.
+      attachRcloneOutput(proc, jobId, "read");
       let spawnError: Error | undefined;
       proc.on("error", (error) => { spawnError = error; });
       const code = await new Promise<number | null>((resolve) => proc.once("close", resolve));

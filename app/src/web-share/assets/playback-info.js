@@ -44,7 +44,8 @@ export function buildPlaybackInfoRows({ playback, delivery, audioTrack, subtitle
   if (width > 0 && height > 0) rows.push(["Resolution", `${width} × ${height}`]);
   rows.push(["HDR", playback.hdr || "SDR"]);
   const bitrate = formatBitrate(playback.bitrateKbps);
-  if (bitrate) rows.push(["Bitrate", bitrate]);
+  // File average from ffprobe; the live "Current bitrate" row is appended by player.js.
+  if (bitrate) rows.push(["Source bitrate", bitrate]);
 
   if (audioTrack) {
     const bits = [audioTrack.codec];

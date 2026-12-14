@@ -69,6 +69,9 @@ let activeFilter = "all";
 let moviePage = null;
 // Cloud Storage page. Drive is listed once per session when the page first opens; Refresh lists it again. Never polled.
 let storagePage = null;
+/** { returnScrollY } while the Sharing page is open (sharing-page.js renders it). */
+let sharingPage = null;
+let sharingCtl = null;
 let storageCache = null;
 let storageListing = null;
 const lastOpeningBackdropByPath = new Map();
@@ -722,6 +725,19 @@ function renderFolders(now) {
   ].filter((item) => item.id === "favorites" || item.id === "watchlist" || item.count > 0 || (item.id === "recent" && !activeFolder && activeFilter === item.id));
 
   if (!activeFolder && libraryItems.some((item) => activeFilter === item.id)) libraryExpanded = true;
+  // Sharing gets its own group under the Home / Continue Watching block. Rendered here (not in
+  // index.html) because folderNav is rebuilt on every render.
+  const sharingHtml = `
+    <div class="sidebar-group sidebar-sharing-group">
+      <button class="sidebar-item sidebar-sharing-btn" id="sharingNavBtn" type="button" aria-pressed="false" title="Share your movies to browsers and TVs on your network">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
+        <span class="sidebar-item-label">Sharing</span>
+        <span class="chip-count" id="sharingNavPending" hidden></span>
+        <span class="sidebar-sharing-live" id="sharingNavLive" hidden></span>
+      </button>
+    </div>
+  `;
+
   const libraryHtml = libraryItems.length > 0 ? `
     <div class="sidebar-section">
       <div class="sidebar-section-head">
@@ -775,7 +791,9 @@ function renderFolders(now) {
     </div>
   `;
 
-  $("folderNav").innerHTML = topHtml + libraryHtml + foldersHtml;
+  $("folderNav").innerHTML = topHtml + sharingHtml + libraryHtml + foldersHtml;
+  syncSharingNav();
+  sharingCtl?.refreshNav();
   const moreWrap = $("sidebarMore");
   const moreItems = $("sidebarMoreItems");
   const moreFilters = $("sidebarMoreFilters");
@@ -793,7 +811,8 @@ function renderFolders(now) {
   } else {
     moreFilters.innerHTML = "";
   }
-  moreWrap.hidden = false;
+  // More only holds Archived now; hide it when there is nothing to show.
+  moreWrap.hidden = archivedCount === 0;
   moreItems.hidden = !sidebarMoreExpanded;
   moreToggle.setAttribute("aria-expanded", String(sidebarMoreExpanded));
   $("folderToolbar").hidden = !activeFolder;
@@ -931,6 +950,7 @@ let searchOrigin = null;
 function showLibraryView(folder, filter, scrollTop = 0) {
   closeMoviePage(false);
   closeStoragePage(false);
+  closeSharingPage(false);
   setSidebarOpen(false);
   activeFolder = folder;
   activeFilter = filter;
@@ -988,6 +1008,7 @@ $("folderNav").addEventListener("click", (event) => {
   }
   if (button.hasAttribute("data-new-folder")) return openFolderEditor();
   if (button.id === "toggleAddBtn") return setAddMovieDialog(!$("addMovieDialog").open);
+  if (button.id === "sharingNavBtn") return sharingPage ? closeSharingPage() : openSharingPage();
   if (button.dataset.sidebarFilter) navigateToView(null, button.dataset.sidebarFilter);
   else navigateToView(button.dataset.folderId, "all");
 });
@@ -1568,6 +1589,7 @@ function activateMovieItem(item, movie, idx) {
 function openMoviePage(movie, returnIdx = -1, transfer = null, discover = null) {
   lastBack.at = -Infinity;
   closeStoragePage(false);
+  closeSharingPage(false);
   cancelHoverPrefetch();
   prewarmStreamFor(movie);
   moviePage = {
@@ -2232,7 +2254,7 @@ reducedMotion?.addEventListener("change", () => { if (moviePage) scheduleBackdro
 
 /** Whether navigateBack has somewhere to go; touchpad swipes only fire Back when it does. */
 function hasBackTarget() {
-  return Boolean(moviePage || storagePage || $("searchInput").value || activeFolder || activeFilter !== "all");
+  return Boolean(moviePage || storagePage || sharingPage || $("searchInput").value || activeFolder || activeFilter !== "all");
 }
 
 function navigateBack(source = "ui") {
@@ -2244,6 +2266,7 @@ function navigateBack(source = "ui") {
   lastBack = { source, at: now };
   if (moviePage) closeMoviePage();
   else if (storagePage) storageNavigateBack();
+  else if (sharingPage) closeSharingPage();
   else if ($("searchInput").value) leaveSearch();
   else navigateViewBack();
 }
@@ -2252,7 +2275,9 @@ function navigateBack(source = "ui") {
 function rememberSearchOrigin() {
   if (searchOrigin) return;
   searchOrigin = {
-    scrollTop: moviePage ? moviePage.libraryScrollY : storagePage ? storagePage.returnScrollY : mainPane?.scrollTop || 0,
+    scrollTop: moviePage
+      ? moviePage.libraryScrollY
+      : storagePage ? storagePage.returnScrollY : sharingPage ? sharingPage.returnScrollY : mainPane?.scrollTop || 0,
     movie: moviePage && !moviePage.jobKey ? { path: moviePage.path, returnIdx: moviePage.returnIdx } : null,
     storageDir: storagePage ? storagePage.dir : null,
   };
@@ -4863,8 +4888,9 @@ function openStoragePage() {
     return;
   }
   lastBack.at = -Infinity;
-  const returnScrollY = mainPane.scrollTop;
+  const returnScrollY = sharingPage ? sharingPage.returnScrollY : mainPane.scrollTop;
   closeMoviePage(false);
+  closeSharingPage(false);
   setSidebarOpen(false);
   storagePage = {
     dir: "",
@@ -4899,6 +4925,50 @@ function closeStoragePage(restoreFocus = true) {
   $("storageList").replaceChildren();
   $("moviePageBack").disabled = true;
   $("railBackBtn").hidden = true;
+  playEnter(document.querySelector(".main-pane > .container"), "view-return");
+  if (!restoreFocus) return;
+  mainPane.scrollTop = returnScrollY;
+  $("statsBar").focus({ preventScroll: true });
+}
+
+function syncSharingNav() {
+  const btn = $("sharingNavBtn");
+  if (!btn) return;
+  btn.classList.toggle("active", Boolean(sharingPage));
+  btn.setAttribute("aria-pressed", String(Boolean(sharingPage)));
+}
+
+function openSharingPage() {
+  if (!$("sharingPage")) return;
+  if (sharingPage) {
+    $("sharingPageTitle").focus({ preventScroll: true });
+    return;
+  }
+  lastBack.at = -Infinity;
+  const returnScrollY = storagePage ? storagePage.returnScrollY : mainPane.scrollTop;
+  closeMoviePage(false);
+  closeStoragePage(false);
+  setSidebarOpen(false);
+  sharingPage = { returnScrollY };
+  $("sharingPage").hidden = false;
+  playEnter($("sharingPage"));
+  $("moviePageBack").disabled = false;
+  $("railBackBtn").hidden = false;
+  mainPane.scrollTop = 0;
+  sharingCtl?.show();
+  syncSharingNav();
+  $("sharingPageTitle").focus({ preventScroll: true });
+}
+
+function closeSharingPage(restoreFocus = true) {
+  if (!sharingPage) return;
+  const { returnScrollY } = sharingPage;
+  sharingPage = null;
+  sharingCtl?.hide();
+  $("sharingPage").hidden = true;
+  $("moviePageBack").disabled = true;
+  $("railBackBtn").hidden = true;
+  syncSharingNav();
   playEnter(document.querySelector(".main-pane > .container"), "view-return");
   if (!restoreFocus) return;
   mainPane.scrollTop = returnScrollY;
@@ -6727,6 +6797,7 @@ $("searchInput").addEventListener("input", () => {
   else searchOrigin = null;
   closeMoviePage(false);
   closeStoragePage(false);
+  closeSharingPage(false);
   updateSearchControls();
   selectedIdx = -1;
   renderMovies();
@@ -6743,6 +6814,7 @@ function searchLibraryFor(text) {
 $("clearSearchBtn").addEventListener("click", () => {
   closeMoviePage(false);
   closeStoragePage(false);
+  closeSharingPage(false);
   searchOrigin = null;
   $("searchInput").value = "";
   updateSearchControls();
@@ -7201,7 +7273,7 @@ document.addEventListener("keydown", (e) => {
   const stopModalOpen = $("stopModalBackdrop").classList.contains("open");
   const deleteModalOpen = $("deleteModalBackdrop").classList.contains("open");
   const modalOpen = editModalOpen || stopModalOpen || deleteModalOpen;
-  if ($("addMovieDialog").open || ((moviePage || storagePage) && document.querySelector("dialog[open]"))) return;
+  if ($("addMovieDialog").open || ((moviePage || storagePage || sharingPage) && document.querySelector("dialog[open]"))) return;
   // Keys on the toast's Undo button belong to it, not to the selected movie (A would re-archive).
   if (e.target?.closest?.("#toast")) {
     if (e.key === "Escape") {
@@ -7239,6 +7311,8 @@ document.addEventListener("keydown", (e) => {
       if (!closeMoviePageOptions()) closeMoviePage();
     } else if (storagePage) {
       storageNavigateBack();
+    } else if (sharingPage) {
+      closeSharingPage();
     } else if ($("searchInput").value) {
       searchOrigin = null;
       $("searchInput").value = "";
@@ -7279,7 +7353,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
-  if (moviePage || storagePage) return;
+  if (moviePage || storagePage || sharingPage) return;
 
   const list = window._renderedMovies || [];
   if (!list.length) return;
@@ -7503,6 +7577,24 @@ const { shareMovieToTv, toggleTvPickMovie } = window.LumexTvSettings.init({
   isValidIndexTemplate,
   indexSearchUrlKey,
   renderMovies,
+});
+
+sharingCtl = window.LumexSharingPage?.init({
+  $,
+  lumex,
+  showToast,
+  showUndoToast,
+  getAllMovies: () => allMovies,
+  posterUrl: (movie) => safeImageUrl(movie?.poster || ""),
+  openSettingsToTab: (tabName) => {
+    $("settingsBtn")?.click();
+    setTimeout(() => $("settingsDialog")?.querySelector(`[data-settings-tab="${tabName}"]`)?.click(), 0);
+  },
+}) || null;
+sharingCtl?.refreshNav();
+$("settingsOpenSharingBtn")?.addEventListener("click", () => {
+  $("settingsDialog")?.close();
+  openSharingPage();
 });
 
 // The setup assistant (setup-wizard.js) hands off its final choice here.

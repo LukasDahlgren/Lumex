@@ -1,6 +1,16 @@
+import type { ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
 import { recordDriveCounter } from "../drive-activity";
 import { JobStats } from "../../shared/types";
 import { streamState } from "./state";
+
+/** Per-process rc credentials, passed via RCLONE_RC_USER / RCLONE_RC_PASS so they stay out of argv. */
+export function createEphemeralRcAuth(): { rcUser: string; rcPass: string; rcAuthHeader: string } {
+  const rcUser = "lumex";
+  const rcPass = crypto.randomBytes(24).toString("hex");
+  const rcAuthHeader = `Basic ${Buffer.from(`${rcUser}:${rcPass}`).toString("base64")}`;
+  return { rcUser, rcPass, rcAuthHeader };
+}
 
 async function fetchRcCounters(rcAddr: string, authorization?: string): Promise<Record<string, unknown> | null> {
   if (!rcAddr) return null;
@@ -24,14 +34,29 @@ async function fetchRcCounters(rcAddr: string, authorization?: string): Promise<
   }
 }
 
+/** Other long-lived rclone servers that read from Drive (TV Sharing), sampled with the stream server. */
+const readSources = new Map<ChildProcess, { rcAddr: string; authorization: string }>();
+
+export function trackRcDriveReads(proc: ChildProcess, rcAddr: string, authorization: string): void {
+  readSources.set(proc, { rcAddr, authorization });
+  proc.once("exit", () => readSources.delete(proc));
+}
+
 let samplingStreamReads = false;
 export async function sampleStreamDriveReads(): Promise<void> {
+  if (samplingStreamReads) return;
+  const sources = [...readSources];
   const proc = streamState.streamProc;
-  if (samplingStreamReads || !proc || !streamState.streamRcdAddr || !streamState.streamRcdAuthHeader) return;
+  if (proc && streamState.streamRcdAddr && streamState.streamRcdAuthHeader) {
+    sources.push([proc, { rcAddr: streamState.streamRcdAddr, authorization: streamState.streamRcdAuthHeader }]);
+  }
+  if (sources.length === 0) return;
   samplingStreamReads = true;
   try {
-    const data = await fetchRcCounters(streamState.streamRcdAddr, streamState.streamRcdAuthHeader);
-    if (data) recordDriveCounter("read", proc, data.bytes);
+    await Promise.all(sources.map(async ([source, { rcAddr, authorization }]) => {
+      const data = await fetchRcCounters(rcAddr, authorization);
+      if (data) recordDriveCounter("read", source, data.bytes);
+    }));
   } finally {
     samplingStreamReads = false;
   }

@@ -12,7 +12,8 @@ const FUTURE_TOLERANCE_MS = 5 * MINUTE_MS;
 const RATE_WINDOW_MS = 5_000;
 const SYNC_POLL_MS = 60_000;
 const SYNC_RETRY_MS = 30_000;
-const MAX_PENDING_EVENTS = 100;
+/** The server accepts at most this many events per request. */
+const SYNC_BATCH_EVENTS = 100;
 
 type Direction = "read" | "upload";
 type Totals = Record<Direction, number>;
@@ -28,20 +29,55 @@ export interface DriveActivitySyncConfig {
   historyFilename?: string;
   request?: typeof fetch;
 }
+interface LocalStorageFiles {
+  filename: string;
+  historyFilename: string;
+}
 
+/*
+ * Every byte goes unsent -> pending outbox event -> server. The outbox is persisted whether or not
+ * cloud sync is connected (a local outbox before/without it), so nothing recorded is lost to a
+ * restart, an offline stretch, or a server snapshot. The snapshot file is only a cache of the
+ * server's 24h buckets (or empty without cloud sync); it never holds unsynced bytes.
+ */
 const counters = new WeakMap<object, number>();
 const recent: { time: number; direction: Direction; bytes: number }[] = [];
-let buckets: Map<number, Bucket> | undefined;
-let localDirty = false;
+let snapshot: Map<number, Bucket> | undefined;
 const unsent = new Map<number, Bucket>();
-let pending: DriveActivityEvent[] = [];
+let pending: DriveActivityEvent[] | undefined;
+/** The newest pending event while no sync request has included it yet; flushes merge into it. */
+let openEventId: string | undefined;
 let connection: DriveActivitySyncConfig | undefined;
+let localFilesOverride: LocalStorageFiles | undefined;
 let saveTimer: NodeJS.Timeout | undefined;
 let syncTimer: NodeJS.Timeout | undefined;
 let syncing: Promise<void> | null = null;
 
+function localFiles(): LocalStorageFiles {
+  if (localFilesOverride) return localFilesOverride;
+  const dir = getDataDir();
+  return {
+    filename: path.join(dir, "drive-activity-outbox-local.json"),
+    historyFilename: path.join(dir, "drive-activity.json"),
+  };
+}
+
+/** Test hook: where the outbox and snapshot live while cloud sync is not connected. */
+export function setDriveActivityLocalFiles(files?: LocalStorageFiles): void {
+  localFilesOverride = files;
+  if (!connection) {
+    snapshot = undefined;
+    pending = undefined;
+    openEventId = undefined;
+  }
+}
+
 function historyPath(): string {
-  return connection?.historyFilename || path.join(getDataDir(), "drive-activity.json");
+  return connection?.historyFilename || localFiles().historyFilename;
+}
+
+function outboxPath(): string {
+  return connection?.filename || localFiles().filename;
 }
 
 function isValidBucket(value: unknown): value is Bucket {
@@ -71,42 +107,42 @@ function normalizeBuckets(list: unknown, now: number): Map<number, Bucket> {
   return map;
 }
 
-function currentBuckets(now: number): Map<number, Bucket> {
-  if (!buckets) {
-    buckets = normalizeBuckets(readJsonFile<Bucket[]>(historyPath()), now);
+function snapshotBuckets(now: number): Map<number, Bucket> {
+  if (!snapshot) {
+    snapshot = normalizeBuckets(readJsonFile<Bucket[]>(historyPath()), now);
   }
-  for (const minute of buckets.keys()) {
-    if (!isWithinWindow(minute, now)) buckets.delete(minute);
+  for (const minute of snapshot.keys()) {
+    if (!isWithinWindow(minute, now)) snapshot.delete(minute);
   }
-  return buckets;
+  return snapshot;
 }
 
+function pendingEvents(now: number): DriveActivityEvent[] {
+  pending ??= loadPending(outboxPath(), now);
+  return pending;
+}
+
+/** Drops buckets that left the 24h window. Never drops in-window bytes. */
 function prunePending(now: number): boolean {
+  const events = pendingEvents(now);
   let changed = false;
   const next: DriveActivityEvent[] = [];
-  for (const event of pending) {
+  for (const event of events) {
     const filtered = event.buckets.filter((bucket) => isWithinWindow(bucket.minute, now) && (bucket.read > 0 || bucket.upload > 0));
     if (filtered.length !== event.buckets.length) changed = true;
     if (filtered.length > 0) {
-      next.push({ id: event.id, buckets: filtered });
-    } else {
-      changed = true;
+      next.push(filtered.length === event.buckets.length ? event : { id: event.id, buckets: filtered });
     }
-  }
-  if (next.length > MAX_PENDING_EVENTS) {
-    next.splice(0, next.length - MAX_PENDING_EVENTS);
-    changed = true;
   }
   if (changed) pending = next;
   return changed;
 }
 
-function persistPending(target = connection): void {
-  if (!target) return;
+function persistPending(filename = outboxPath()): void {
   try {
-    writeAtomic(target.filename, pending);
+    writeAtomic(filename, pending ?? []);
   } catch {
-    // Best-effort; in-memory pending events still retry while the app runs.
+    // Best-effort; in-memory pending events still count and retry while the app runs.
   }
 }
 
@@ -122,7 +158,7 @@ function loadPending(filename: string, now: number): DriveActivityEvent[] {
       const valid = [...normalizeBuckets(candidate.buckets, now).values()];
       if (valid.length > 0) loaded.push({ id: candidate.id, buckets: valid });
     }
-    return loaded.slice(-MAX_PENDING_EVENTS);
+    return loaded;
   } catch {
     return [];
   }
@@ -143,10 +179,23 @@ export function startDriveActivitySync(config: DriveActivitySyncConfig): void {
     syncTimer = undefined;
   }
   const now = Date.now();
+  // Bytes recorded before cloud sync connected (startup, or while it was off) go up with this outbox.
+  const carried = connection ? [] : pendingEvents(now);
+  const localOutbox = connection ? undefined : localFiles().filename;
   connection = config;
-  buckets = undefined;
-  pending = loadPending(config.filename, now);
-  if (unsent.size > 0) flushDriveActivity();
+  snapshot = undefined;
+  const loaded = loadPending(config.filename, now);
+  const ids = new Set(loaded.map((event) => event.id));
+  pending = [...loaded, ...carried.filter((event) => !ids.has(event.id))];
+  if (!pending.some((event) => event.id === openEventId)) openEventId = undefined;
+  if (carried.length > 0 && localOutbox) {
+    persistPending(config.filename);
+    try {
+      writeAtomic(localOutbox, []);
+    } catch {
+      // Event IDs are idempotent on the server, so a stale local copy can't double-count.
+    }
+  }
   scheduleSync(0);
 }
 
@@ -156,11 +205,10 @@ export function stopDriveActivitySync(): void {
     clearTimeout(syncTimer);
     syncTimer = undefined;
   }
-  if (saveTimer) {
-    clearTimeout(saveTimer);
-    saveTimer = undefined;
-  }
   connection = undefined;
+  snapshot = undefined;
+  pending = undefined;
+  openEventId = undefined;
 }
 
 export function flushDriveActivity(): void {
@@ -168,26 +216,29 @@ export function flushDriveActivity(): void {
     clearTimeout(saveTimer);
     saveTimer = undefined;
   }
+  if (unsent.size === 0) return;
   const now = Date.now();
-  if (connection) {
-    if (unsent.size === 0) return;
-    const eventBuckets: Bucket[] = [];
-    for (const bucket of unsent.values()) {
-      if (isWithinWindow(bucket.minute, now) && (bucket.read > 0 || bucket.upload > 0)) {
-        eventBuckets.push({ ...bucket });
-      }
-    }
-    unsent.clear();
-    if (eventBuckets.length === 0) return;
-    pending.push({ id: randomUUID(), buckets: eventBuckets });
-    prunePending(now);
-    persistPending();
-    scheduleSync(0);
-    return;
+  const events = pendingEvents(now);
+  let open = openEventId ? events.find((event) => event.id === openEventId) : undefined;
+  if (!open) {
+    open = { id: randomUUID(), buckets: [] };
+    events.push(open);
+    openEventId = open.id;
   }
-  if (!localDirty) return;
-  localDirty = false;
-  writeJsonAtomic(historyPath(), [...currentBuckets(now).values()]);
+  for (const bucket of unsent.values()) {
+    if (!isWithinWindow(bucket.minute, now) || (bucket.read === 0 && bucket.upload === 0)) continue;
+    const existing = open.buckets.find((entry) => entry.minute === bucket.minute);
+    if (existing) {
+      existing.read += bucket.read;
+      existing.upload += bucket.upload;
+    } else {
+      open.buckets.push({ ...bucket });
+    }
+  }
+  unsent.clear();
+  prunePending(now);
+  persistPending();
+  scheduleSync(0);
 }
 
 export function syncDriveActivityNow(): Promise<void> {
@@ -204,8 +255,10 @@ async function runSyncOnce(): Promise<void> {
   const active = connection;
   if (!active) return;
   const now = Date.now();
-  if (prunePending(now)) persistPending(active);
-  const batch = pending.slice(0, MAX_PENDING_EVENTS);
+  if (prunePending(now)) persistPending(active.filename);
+  const batch = pendingEvents(now).slice(0, SYNC_BATCH_EVENTS);
+  // Once an event is sent it is immutable: the server may commit it even if the response is lost.
+  if (batch.some((event) => event.id === openEventId)) openEventId = undefined;
   let nextDelay = SYNC_RETRY_MS;
   try {
     const response = await (active.request || fetch)(`${active.url}/api/drive-activity/sync`, {
@@ -220,16 +273,16 @@ async function runSyncOnce(): Promise<void> {
     });
     if (response.ok) {
       const result = await response.json() as { acknowledged?: unknown; buckets?: unknown };
-      if (Array.isArray(result?.acknowledged) && Array.isArray(result?.buckets)) {
+      if (connection === active && Array.isArray(result?.acknowledged) && Array.isArray(result?.buckets)) {
         const acked = new Set(result.acknowledged.filter((id): id is string => typeof id === "string"));
-        if (acked.size > 0) {
+        if (acked.size > 0 && pending) {
           const before = pending.length;
           pending = pending.filter((event) => !acked.has(event.id));
-          if (pending.length !== before) persistPending(active);
+          if (pending.length !== before) persistPending(active.filename);
         }
-        buckets = normalizeBuckets(result.buckets, Date.now());
-        writeJsonAtomic(active.historyFilename || path.join(getDataDir(), "drive-activity.json"), [...buckets.values()]);
-        nextDelay = pending.length > 0 ? 1_000 : SYNC_POLL_MS;
+        snapshot = normalizeBuckets(result.buckets, Date.now());
+        writeJsonAtomic(active.historyFilename || localFiles().historyFilename, [...snapshot.values()]);
+        nextDelay = (pending?.length ?? 0) > 0 ? 1_000 : SYNC_POLL_MS;
       }
     } else {
       await response.body?.cancel();
@@ -251,17 +304,9 @@ export function recordDriveCounter(direction: Direction, source: object, value: 
 
   const time = Date.now();
   const minute = Math.floor(time / MINUTE_MS) * MINUTE_MS;
-  if (connection) {
-    const bucket = unsent.get(minute) ?? { minute, read: 0, upload: 0 };
-    bucket[direction] += bytes;
-    unsent.set(minute, bucket);
-  } else {
-    const history = currentBuckets(time);
-    const bucket = history.get(minute) ?? { minute, read: 0, upload: 0 };
-    bucket[direction] += bytes;
-    history.set(minute, bucket);
-    localDirty = true;
-  }
+  const bucket = unsent.get(minute) ?? { minute, read: 0, upload: 0 };
+  bucket[direction] += bytes;
+  unsent.set(minute, bucket);
   pruneRecent(time);
   recent.push({ time, direction, bytes });
   saveTimer ??= setTimeout(flushDriveActivity, RATE_WINDOW_MS);
@@ -278,22 +323,14 @@ export function getDriveActivity(): DriveActivity {
   const rates = { read: 0, upload: 0 };
   const totals = { read: 0, upload: 0 };
   for (const sample of recent) rates[sample.direction] += sample.bytes;
-  for (const bucket of currentBuckets(now).values()) {
+  const add = (bucket: Bucket) => {
+    if (!isWithinWindow(bucket.minute, now)) return;
     totals.read += bucket.read;
     totals.upload += bucket.upload;
-  }
-  for (const event of pending) {
-    for (const bucket of event.buckets) {
-      if (!isWithinWindow(bucket.minute, now)) continue;
-      totals.read += bucket.read;
-      totals.upload += bucket.upload;
-    }
-  }
-  for (const bucket of unsent.values()) {
-    if (!isWithinWindow(bucket.minute, now)) continue;
-    totals.read += bucket.read;
-    totals.upload += bucket.upload;
-  }
+  };
+  for (const bucket of snapshotBuckets(now).values()) add(bucket);
+  for (const event of pendingEvents(now)) event.buckets.forEach(add);
+  for (const bucket of unsent.values()) add(bucket);
   return {
     readPerSecond: rates.read / (RATE_WINDOW_MS / 1000),
     uploadPerSecond: rates.upload / (RATE_WINDOW_MS / 1000),

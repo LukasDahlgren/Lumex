@@ -1,5 +1,5 @@
 import { buildMacPlayer } from "./build-mac-player.mjs";
-import { cpSync, existsSync, mkdirSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,6 +16,8 @@ if (existsSync(srcRenderer)) {
 }
 
 if (existsSync(srcWebShare)) {
+  // Start clean so pages deleted from src/web-share are not still served from dist.
+  rmSync(distWebShare, { recursive: true, force: true });
   mkdirSync(distWebShare, { recursive: true });
   cpSync(srcWebShare, distWebShare, { recursive: true });
 

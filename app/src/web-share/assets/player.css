@@ -6,81 +6,6 @@
   user-select: none;
 }
 
-/* ---------- Ready to play waiting view ---------- */
-.ready-shell {
-  min-height: 100vh;
-  min-height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  padding: calc(18px + env(safe-area-inset-top)) clamp(18px, 4vw, 36px) calc(20px + env(safe-area-inset-bottom));
-}
-
-.ready-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.ready-header-right {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.ready-center {
-  margin: auto;
-  max-width: 480px;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  padding: 32px 0;
-}
-
-.ready-screen-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 14px;
-  border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  color: var(--text-2);
-  font-size: 13px;
-  font-weight: 550;
-}
-
-.ready-center h1 {
-  margin: 4px 0 0;
-  font-size: clamp(26px, 4.5vw, 36px);
-  font-weight: 650;
-  letter-spacing: -0.035em;
-}
-
-.ready-hint {
-  margin: 0;
-  color: var(--text-2);
-  font-size: 14px;
-  max-width: 380px;
-}
-
-.ready-actions {
-  margin-top: 10px;
-}
-
-.ready-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--muted);
-  font-size: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--divider);
-}
-
 /* ---------- Cinema video stage ---------- */
 .player-stage {
   position: fixed;
@@ -225,7 +150,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: calc(18px + env(safe-area-inset-top)) clamp(18px, 3vw, 28px) 24px;
+  padding: calc(18px + env(safe-area-inset-top)) max(clamp(18px, 3vw, 28px), env(safe-area-inset-right)) 24px
+    max(clamp(18px, 3vw, 28px), env(safe-area-inset-left));
   pointer-events: none;
 }
 
@@ -315,7 +241,8 @@ body.keyboard-nav .hud-center-btn:focus-visible {
   left: 0;
   right: 0;
   bottom: 0;
-  padding: 120px clamp(18px, 3vw, 32px) calc(22px + env(safe-area-inset-bottom));
+  padding: 120px max(clamp(18px, 3vw, 32px), env(safe-area-inset-right)) calc(22px + env(safe-area-inset-bottom))
+    max(clamp(18px, 3vw, 32px), env(safe-area-inset-left));
   background: linear-gradient(
     0deg,
     rgba(0, 0, 0, 0.84) 0%,
@@ -750,4 +677,44 @@ body.keyboard-nav .menu-option:focus-visible {
 .info-close .icon {
   width: 16px;
   height: 16px;
+}
+
+/* ---------- Phones (after the base menu rules so these win) ---------- */
+@media (max-width: 560px) {
+  /* Menus anchor to the controls row instead of their button, so they stay on screen. */
+  .hud-controls-row {
+    position: relative;
+  }
+
+  .hud-menu-wrap {
+    position: static;
+  }
+
+  .hud-menu {
+    width: min(300px, 100%);
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.02) 100%),
+      rgba(28, 28, 30, 0.97);
+  }
+}
+
+/* Touch screens: browsers ignore page volume on iOS, so keep only mute; give menu rows finger-sized targets. */
+@media (hover: none) and (pointer: coarse) {
+  #volumeRange {
+    display: none;
+  }
+
+  .menu-option {
+    min-height: 44px;
+  }
+}
+
+/* iPhone, started from Play: nothing but the loading ring until the native fullscreen player opens.
+   The gesture and error overlays still show if iOS blocks playback. */
+.player-stage.native-launch .player-hud-top,
+.player-stage.native-launch .hud-center-transport,
+.player-stage.native-launch .player-hud-bottom,
+.player-stage.native-launch .subtitle-overlay,
+.player-stage.native-launch .info-panel {
+  display: none !important;
 }

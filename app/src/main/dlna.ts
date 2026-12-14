@@ -13,12 +13,15 @@ import type {
   DlnaStartOptions,
   DlnaState,
   DlnaStopReason,
+  MediaMeta,
 } from "../shared/types";
 import {
   buildVfsPlaybackArgs, createRcloneEnv, findFfmpeg, findFfprobe, getDlnaCacheDir, getResolvedBins,
   REMOTE, usesPlaybackDiskCache, utcNowIso, VIDEO_EXTS,
 } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
+import { createEphemeralRcAuth, trackRcDriveReads } from "./rclone/rc-stats";
+import { sharingActivity } from "./sharing-activity";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
 import {
   DlnaProxy,
@@ -31,9 +34,33 @@ import { getProgress } from "./cloud-sync";
 import { getResumeStart } from "./resume-position";
 import {
   getDlnaSettings as readStoreDlnaSettings,
+  getMetaCache,
   getSanitizedDrivePaths,
   updateDlnaSettings as writeStoreDlnaSettings,
 } from "./store";
+
+const RESOLUTION_LABEL_HEIGHT: Record<string, number> = { "4K": 2160, "1440p": 1440, "1080p": 1080, "720p": 720 };
+let libraryMetaIndex: { builtAt: number; byPath: Map<string, MediaMeta> } | null = null;
+
+/** Library metadata (duration, resolution) keyed by Drive path, rebuilt at most once a minute. */
+function lookupLibraryMeta(relPath: string): MediaMeta | null {
+  if (!libraryMetaIndex || Date.now() - libraryMetaIndex.builtAt > 60_000) {
+    const byPath = new Map<string, MediaMeta>();
+    // A Deep Cleaned copy gets a new cache entry under the same name, often without a duration
+    // (streamed MKVs have none); fill its gaps from the older entries.
+    for (const [key, meta] of Object.entries(getMetaCache())) {
+      const name = key.split("|", 1)[0];
+      if (!name || !meta || meta.error) continue;
+      const merged: MediaMeta = { ...(byPath.get(name) ?? {}) };
+      for (const [field, value] of Object.entries(meta)) {
+        if (value !== null && value !== undefined) (merged as Record<string, unknown>)[field] = value;
+      }
+      byPath.set(name, merged);
+    }
+    libraryMetaIndex = { builtAt: Date.now(), byPath };
+  }
+  return libraryMetaIndex.byPath.get(relPath) ?? null;
+}
 
 const VPN_OR_VIRTUAL_IFACE_RE = /^(?:utun|tun|tap|wg|ppp|zt|tailscale|docker|br-|veth|virbr|vmnet|bridge|awdl|llw|anpi|lo)/i;
 const PREFERRED_LAN_IFACE_RE = /^(?:en0|en1|eth0|wi-fi|wifi|ethernet)/i;
@@ -170,7 +197,15 @@ export function getDlnaSettings(): DlnaSettings {
 }
 
 export function updateDlnaSettings(patch: Partial<DlnaSettings>, onState?: (s: DlnaState) => void): DlnaSettings {
+  const previous = readStoreDlnaSettings();
   const updated = writeStoreDlnaSettings(patch);
+  // Only push changed caps, so saving unrelated settings keeps a single-movie share's own limits.
+  if (
+    updated.maxBitrateMbps !== previous.maxBitrateMbps ||
+    updated.maxResolution !== previous.maxResolution
+  ) {
+    proxy?.setTranscodeLimits(updated.maxBitrateMbps, updated.maxResolution);
+  }
   if ("startAtSeconds" in patch) {
     proxy?.setStartAtSeconds(updated.startAtSeconds ?? 0);
   }
@@ -320,7 +355,7 @@ export function startDlnaServer(
       ? opts.maxBitrateMbps <= 0
         ? 0
         : Math.max(8, Math.min(200, Math.trunc(opts.maxBitrateMbps)))
-      : (settings.maxBitrateMbps ?? 50);
+      : (settings.maxBitrateMbps ?? 0);
   const startAtSeconds =
     typeof opts.startAtSeconds === "number" && Number.isFinite(opts.startAtSeconds) && opts.startAtSeconds > 0
       ? Math.min(86_400, Math.round(opts.startAtSeconds * 1000) / 1000)
@@ -451,6 +486,7 @@ export function startDlnaServer(
   pendingStopReason = undefined;
   const generation = ++startGeneration;
   sessionAllowedIps.clear();
+  sharingActivity.clearSource("dlna");
   lastActivityAt = Date.now();
 
   publishState({
@@ -475,6 +511,8 @@ export function startDlnaServer(
   void (async () => {
     try {
       const internalPort = await getEphemeralLoopbackPort();
+      // Loopback rc with per-process credentials so the 24h Drive meter counts TV Sharing reads.
+      const rcAddr = `127.0.0.1:${await getEphemeralLoopbackPort()}`;
       if (generation !== startGeneration || state.status !== "starting") return;
       if (filesFromList) {
         filesFromTempPath = writeFilesFromTemp(filesFromList);
@@ -497,12 +535,14 @@ export function startDlnaServer(
         ssdpInterface: selectLoopbackInterfaceName(),
       });
 
-      const child = spawn(rclone, args, {
+      const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
+      const child = spawn(rclone, [...args, "--rc", "--rc-addr", rcAddr], {
         stdio: ["ignore", "ignore", "pipe"],
         windowsHide: true,
-        env: createRcloneEnv({ RCLONE_VFS_HANDLE_CACHING: "0" }),
+        env: createRcloneEnv({ RCLONE_VFS_HANDLE_CACHING: "0", RCLONE_RC_USER: rcUser, RCLONE_RC_PASS: rcPass }),
       });
       server = child;
+      trackRcDriveReads(child, rcAddr, rcAuthHeader);
 
       let rcloneError = "";
       const startup = setTimeout(() => {
@@ -537,7 +577,14 @@ export function startDlnaServer(
               const { title, year } = resolveDisplay(relPath, fileName);
               const displayTitle = year ? `${title} (${year})` : title;
               const { poster } = resolveMoviePoster(relPath, fileName, true);
-              return { title: displayTitle, posterUrl: poster };
+              const meta = lookupLibraryMeta(relPath);
+              return {
+                title: displayTitle,
+                posterUrl: poster,
+                durationSec: meta?.duration ?? null,
+                width: meta?.width ?? null,
+                height: meta?.height ?? (meta?.resolution ? RESOLUTION_LABEL_HEIGHT[meta.resolution] ?? null : null),
+              };
             },
             resolveMediaStartSeconds: (relPath) => {
               const enabled = state.resumeFromProgress ?? readStoreDlnaSettings().resumeFromProgress;
@@ -628,6 +675,7 @@ export function startDlnaServer(
         clearWatchTimers();
         cleanupFilesFromTemp();
         sessionAllowedIps.clear();
+        sharingActivity.clearSource("dlna");
         server = null;
         const activeProxy = proxy;
         proxy = null;

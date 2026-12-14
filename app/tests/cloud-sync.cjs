@@ -581,6 +581,74 @@ test("drive activity syncs to Railway idempotently and restores 24h totals after
   assert.equal(activity.getDriveActivity().upload24h, 8192);
 });
 
+test("drive activity never drops bytes: offline backlog, pre-connect bytes, and restarts", async (t) => {
+  const root = fixture(t);
+  const activity = require(path.join(dist, "main/drive-activity"));
+  const localFiles = { filename: path.join(root, "local-outbox.json"), historyFilename: path.join(root, "drive-activity.json") };
+  activity.setDriveActivityLocalFiles(localFiles);
+  t.after(() => {
+    activity.stopDriveActivitySync();
+    activity.setDriveActivityLocalFiles();
+  });
+
+  // A stale server snapshot is only a cache; local bytes must stack on it, not replace it.
+  fs.writeFileSync(localFiles.historyFilename, JSON.stringify([{ minute: Math.floor(Date.now() / 60_000) * 60_000, read: 100, upload: 0 }]));
+
+  // Bytes recorded before cloud sync connects are kept in a local outbox.
+  const before = {};
+  activity.recordDriveCounter("read", before, 1000);
+  activity.flushDriveActivity();
+  assert.equal(activity.getDriveActivity().read24h, 1100);
+  assert.equal(JSON.parse(fs.readFileSync(localFiles.filename, "utf8")).length, 1);
+
+  const receipts = new Set();
+  const cloudBuckets = new Map();
+  let online = false;
+  let maxBatch = 0;
+  const mockServer = async (_url, options) => {
+    if (!online) throw new Error("offline");
+    const body = JSON.parse(options.body);
+    maxBatch = Math.max(maxBatch, body.events.length);
+    for (const event of body.events) {
+      if (receipts.has(event.id)) continue;
+      receipts.add(event.id);
+      for (const bucket of event.buckets) {
+        const existing = cloudBuckets.get(bucket.minute) || { minute: bucket.minute, read: 0, upload: 0 };
+        existing.read += bucket.read;
+        existing.upload += bucket.upload;
+        cloudBuckets.set(bucket.minute, existing);
+      }
+    }
+    return { ok: true, json: async () => ({ acknowledged: body.events.map((e) => e.id), buckets: [...cloudBuckets.values()] }) };
+  };
+
+  const outboxPath = path.join(root, "drive-activity-outbox.json");
+  const config = { url: "http://localhost", token: "fixture", filename: outboxPath, historyFilename: localFiles.historyFilename, request: mockServer };
+  activity.startDriveActivitySync(config);
+  assert.deepEqual(JSON.parse(fs.readFileSync(localFiles.filename, "utf8")), [], "local outbox handed to the cloud outbox");
+
+  // Long offline stretch: far more flushes and failed syncs than the old 100-event cap.
+  const reader = {};
+  for (let i = 1; i <= 250; i++) {
+    activity.recordDriveCounter("read", reader, i * 10);
+    activity.flushDriveActivity();
+    if (i % 2 === 0) await activity.syncDriveActivityNow();
+  }
+  assert.equal(activity.getDriveActivity().read24h, 100 + 1000 + 2500);
+
+  // Restart while still offline: everything comes back from disk.
+  activity.stopDriveActivitySync();
+  activity.startDriveActivitySync(config);
+  assert.equal(activity.getDriveActivity().read24h, 100 + 1000 + 2500);
+
+  // Back online: the backlog drains in server-sized batches and the snapshot replaces the stale cache.
+  online = true;
+  for (let i = 0; i < 5; i++) await activity.syncDriveActivityNow();
+  assert.ok(maxBatch <= 100);
+  assert.deepEqual(JSON.parse(fs.readFileSync(outboxPath, "utf8")), []);
+  assert.equal(activity.getDriveActivity().read24h, 1000 + 2500);
+});
+
 test("resume rewinds a little before the saved point and never below zero", () => {
   const { getResumePoint, getResumeStart, RESUME_REWIND_SEC } = require(path.join(dist, "main/resume-position"));
   const at = (positionSec, durationSec = 3600) => ({ positionSec, durationSec, watched: false, playCount: 1 });

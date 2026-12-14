@@ -152,7 +152,7 @@ let cachedDataDir: string | null = null;
 function migrateDevelopmentData(): void {
   const files = new Set([
     ".gwatch-sync.json", ".lumex-sync.json", "github-token",
-    "dlna-settings.json", "drive-activity.json", "library-cache.json",
+    "dlna-settings.json", "drive-activity.json", "drive-activity-outbox-local.json", "library-cache.json",
     "local-library.json", "media-cache.json", "media-overrides.json",
     "movie-folders.json", "movie-playback-settings.json",
     "playback-volume.json", "poster-cache.json", "preferences.json",

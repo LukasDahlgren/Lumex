@@ -57,6 +57,7 @@ const api: LumexBridge = {
     ipcRenderer.on(WEB_SHARE_IPC.stateEvent, handler);
     return () => ipcRenderer.removeListener(WEB_SHARE_IPC.stateEvent, handler);
   },
+  getSharingActivity: () => ipcRenderer.invoke("lumex:getSharingActivity"),
   getDlnaSettings: () => ipcRenderer.invoke("lumex:getDlnaSettings"),
   updateDlnaSettings: (patch: Partial<DlnaSettings>) =>
     ipcRenderer.invoke("lumex:updateDlnaSettings", patch),

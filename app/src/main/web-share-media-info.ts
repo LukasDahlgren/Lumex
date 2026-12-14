@@ -409,6 +409,7 @@ export interface MoviePlan {
     note?: string;
     videoRange: "SDR" | "PQ" | "HLG" | undefined;
     is10Bit?: boolean;
+    pixelFormat?: string;
     colorPrimaries?: string;
     colorTransfer?: string;
     colorSpace?: string;
@@ -477,6 +478,7 @@ export function buildMoviePlan(
       ...(note ? { note } : {}),
       videoRange,
       is10Bit: bitDepth >= 10,
+      ...(pixFmt ? { pixelFormat: pixFmt } : {}),
       colorPrimaries: cleanColor(v.color_primaries),
       colorTransfer: cleanColor(v.color_transfer),
       colorSpace: cleanColor(v.color_space),

@@ -103,7 +103,7 @@ if ! "${SRC_DIR}/configure" \
   --enable-hwaccel=h264_nvdec,hevc_nvdec \
   --enable-protocol=file,pipe,fd \
   --enable-demuxer=matroska,mov,avi,asf,mpegts,rawvideo \
-  --enable-muxer=matroska,mp4,rawvideo,null,srt \
+  --enable-muxer=matroska,mp4,mpegts,rawvideo,null,srt \
   --enable-decoder=h264,hevc,libdav1d,vp9,vp8,mpeg2video,mpeg4,vc1,rawvideo,aac,ac3,eac3,dca,truehd,mlp,flac,opus,vorbis,mp3,mp2,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_u8,subrip,srt,webvtt,movtext \
   --enable-encoder=hevc_nvenc,libx264,libx265,rawvideo,aac,ac3,subrip,srt \
   --enable-parser=h264,hevc,av1,vp9,vp8,mpegvideo,mpeg4video,vc1,aac,aac_latm,ac3,dca,mlp,flac,opus,vorbis,mpegaudio \

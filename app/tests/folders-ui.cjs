@@ -853,9 +853,9 @@ app.whenReady().then(async () => {
     await pageAction("archive");
     await closePage();
     await until("document.querySelectorAll('.movie-card').length === 2");
-    assert.equal(await run("document.getElementById('sidebarMore').hidden"), false, "More menu should be visible for TV Sharing");
-    assert.equal(await run("Boolean(document.querySelector('#sidebarMoreItems #dlnaBtn'))"), true, "Start TV Sharing should live inside the sidebar More menu");
-    assert.equal(await run("Boolean(document.querySelector('.header-actions #dlnaBtn'))"), false, "Start TV Sharing should not remain in header actions");
+    assert.equal(await run("document.getElementById('sidebarMore').hidden"), false, "More menu should be visible once a movie is archived");
+    assert.equal(await run("Boolean(document.querySelector('#folderNav > .sidebar-sharing-group > #sharingNavBtn'))"), true, "Sharing should be a visible sidebar item, not folded into More");
+    assert.equal(await run("Boolean(document.querySelector('#sharingPage #sharingToggleBtn'))"), true, "Start/Stop Sharing should live on the Sharing page");
     assert.equal(await run("document.getElementById('sidebarMoreItems').hidden"), true, "More section should be collapsed by default");
     await click("#sidebarMoreToggle");
     assert.equal(await run("document.getElementById('sidebarMoreItems').hidden"), false);
@@ -973,10 +973,10 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.getElementById('dlnaDeepCleanedOnlyCheck').checked"), true);
     await click("#settingsCancelBtn");
     win.webContents.send("test:dlna-state", { status: "running", name: "Fixture TV", mode: "deep-cleaned-only" });
-    await until("document.getElementById('dlnaBtn').classList.contains('is-running')");
-    assert.match(await run("document.getElementById('dlnaBtn').title"), /Deep Cleaned only/);
+    await until("document.getElementById('sharingToggleBtn').classList.contains('is-running')");
+    assert.match(await run("document.getElementById('sharingToggleBtn').title"), /Deep Cleaned only/);
     win.webContents.send("test:dlna-state", { status: "stopped" });
-    await until("!document.getElementById('dlnaBtn').classList.contains('is-running')");
+    await until("!document.getElementById('sharingToggleBtn').classList.contains('is-running')");
 
     // Deleting a folder asks for confirmation; once confirmed, the toast also offers Undo.
     const deletedFolder = structuredClone(folders[id]);

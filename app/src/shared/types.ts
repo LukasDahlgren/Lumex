@@ -800,6 +800,44 @@ export interface DlnaState {
   stopReason?: DlnaStopReason;
 }
 
+export type SharingSource = "dlna" | "web";
+/** direct = original bytes, remux = repackaged (e.g. MKV to HLS), transcode = re-encoded video. */
+export type SharingDelivery = "direct" | "remux" | "transcode";
+
+/** One connected DLNA renderer (keyed by IP) or paired Web Sharing device (keyed by device id). */
+export interface SharingActivityClient {
+  source: SharingSource;
+  key: string;
+  /** Web Sharing device name. DLNA clients have none; the renderer uses the allowed-device label or user agent. */
+  name?: string;
+  role?: "player" | "remote";
+  ip?: string;
+  userAgent?: string;
+  /** Web: has a live event connection. DLNA: streaming now or made a request in the last minute. */
+  online: boolean;
+  firstSeenAt?: number; // epoch ms, this sharing session
+  lastSeenAt?: number;
+  activeStreams: number;
+  streamingSince?: number;
+  bytesSent: number;
+  /** Averaged over the last few seconds. */
+  bitsPerSecond: number;
+  /** Library path of what it is (or last was) streaming. */
+  relPath?: string;
+  delivery?: SharingDelivery;
+  deliveredCodec?: string;
+  /** Web players report playback state; DLNA renderers do not. */
+  player?: { status: string; positionSec: number; durationSec?: number; error?: string };
+}
+
+export interface SharingActivity {
+  generatedAt: number;
+  dlnaRunning: boolean;
+  webRunning: boolean;
+  totals: { activeStreams: number; bitsPerSecond: number; bytesSent: number; clientsOnline: number };
+  clients: SharingActivityClient[];
+}
+
 export interface DriveActivity {
   readPerSecond: number;
   uploadPerSecond: number;
@@ -865,6 +903,7 @@ export interface LumexBridge {
   newWebSharePairingCode: () => Promise<WebShareState>;
   revokeWebShareDevice: (deviceId: string) => Promise<WebShareState>;
   onWebShareState: (cb: (state: WebShareState) => void) => () => void;
+  getSharingActivity: () => Promise<SharingActivity>;
   getDlnaSettings: () => Promise<DlnaSettings>;
   updateDlnaSettings: (patch: Partial<DlnaSettings>) => Promise<DlnaSettings>;
   respondDlnaDevice: (ip: string, decision: DlnaDeviceDecision, label?: string) => Promise<DlnaState>;

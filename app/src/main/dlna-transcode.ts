@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { diagnosticLog } from "./diagnostic-log";
 import { runFfprobe } from "./media";
+import { nvdecInputArgs, nvdecPixelFormat, type VideoHwDecode } from "./nvdec";
 import { launchRemuxTool, REMUX_FORMATS } from "./remux-input";
 import { isLoopbackHttpUrl } from "./sandbox";
 
@@ -18,11 +19,18 @@ export interface DlnaMediaProbe {
   durationSec: number;
   bitrateMbps: number;
   videoCodec: string;
+  /** FFprobe `pix_fmt` of the video stream (lower case), when known. */
+  pixelFormat?: string;
   is10Bit: boolean;
   width: number;
   height: number;
   isHdr: boolean;
   hasDynamicHdr: boolean;
+  hasDolbyVision?: boolean;
+  /** Dolby Vision profile from the stream's DOVI configuration record (5, 7, 8, ...). */
+  dolbyVisionProfile?: number;
+  /** dv_bl_signal_compatibility_id: 0 = none (profile 5), 1/6 = HDR10, 2 = SDR, 4 = HLG. */
+  dolbyVisionBaseCompatibility?: number;
   colorPrimaries?: string;
   colorTransfer?: string;
   colorSpace?: string;
@@ -43,7 +51,6 @@ const TV_PASSTHROUGH_AUDIO_CODECS = new Set([
   "eac3",
   "aac",
   "mp3",
-  "dts",
 ]);
 
 const encoderCache = new Map<string, DlnaVideoEncoder>();
@@ -91,6 +98,20 @@ export function shouldScaleDlnaVideo(probe: DlnaMediaProbe, maxResolution: numbe
 }
 
 /**
+ * Why a video that exceeds the TV limits must still be sent untouched, or null when it can be
+ * re-encoded. Dolby Vision profiles 7 and 8 and HDR10+ carry an HDR10/HLG/SDR base layer that
+ * re-encodes to plain static HDR; profile 5 has no such base layer and would come out discolored.
+ */
+export function dlnaPassthroughReason(probe: DlnaMediaProbe): string | null {
+  if (!probe.hasDolbyVision) return null;
+  if (probe.dolbyVisionProfile === undefined) return "Dolby Vision with an unreadable profile";
+  if (probe.dolbyVisionProfile === 5 || probe.dolbyVisionBaseCompatibility === 0) {
+    return `Dolby Vision profile ${probe.dolbyVisionProfile} has no HDR10 base layer`;
+  }
+  return null;
+}
+
+/**
  * Probe an upstream loopback media URL with sandboxed `ffprobe` (via stdin pipe)
  * to inspect bitrate, bit depth, and audio codec.
  */
@@ -119,7 +140,7 @@ export async function probeDlnaMedia(
         color_transfer?: string;
         color_space?: string;
         color_range?: string;
-        side_data_list?: Array<{ side_data_type?: string }>;
+        side_data_list?: Array<{ side_data_type?: string; dv_profile?: number; dv_bl_signal_compatibility_id?: number }>;
         bits_per_raw_sample?: string;
         bit_rate?: string;
         channels?: number;
@@ -154,6 +175,11 @@ export async function probeDlnaMedia(
     const hasDynamicHdr = video.side_data_list?.some((data) =>
       /dovi|dolby vision|hdr10\+|dynamic hdr|2094/i.test(data.side_data_type ?? ""),
     ) ?? false;
+    const doviRecord = video.side_data_list?.find((data) =>
+      /dovi|dolby vision/i.test(data.side_data_type ?? ""),
+    );
+    const finiteNumber = (value: unknown) =>
+      typeof value === "number" && Number.isFinite(value) ? value : undefined;
     const is10Bit =
       isHdr ||
       pixFmt.includes("10") ||
@@ -164,9 +190,13 @@ export async function probeDlnaMedia(
       durationSec,
       bitrateMbps: bitrateBps > 0 ? bitrateBps / 1_000_000 : 0,
       videoCodec: String(video.codec_name || "").toLowerCase(),
+      pixelFormat: pixFmt || undefined,
       is10Bit,
       isHdr,
       hasDynamicHdr,
+      hasDolbyVision: Boolean(doviRecord),
+      dolbyVisionProfile: finiteNumber(doviRecord?.dv_profile),
+      dolbyVisionBaseCompatibility: finiteNumber(doviRecord?.dv_bl_signal_compatibility_id),
       width: Number(video.width) || 0,
       height: Number(video.height) || 0,
       colorPrimaries: video.color_primaries,
@@ -198,7 +228,8 @@ async function runEncoderCheck(ffmpegBin: string, args: string[], timeout: numbe
   }
 }
 
-async function canRunEncoder(ffmpegBin: string, encoder: DlnaVideoEncoder): Promise<boolean> {
+async function canRunEncoder(ffmpegBin: string, encoder: DlnaVideoEncoder, tenBit = false): Promise<boolean> {
+  const bytesPerSample = tenBit ? 2 : 1;
   const launch = launchRemuxTool(ffmpegBin, [
     "-hide_banner",
     "-nostdin",
@@ -206,12 +237,13 @@ async function canRunEncoder(ffmpegBin: string, encoder: DlnaVideoEncoder): Prom
     "-protocol_whitelist", "pipe",
     "-format_whitelist", "rawvideo",
     "-f", "rawvideo",
-    "-pixel_format", "nv12",
+    "-pixel_format", tenBit ? "p010le" : "nv12",
     "-video_size", "256x256",
     "-framerate", "24",
     "-i", "pipe:0",
     "-frames:v", "1",
     "-c:v", encoder,
+    ...(tenBit ? ["-profile:v", "main10", "-pix_fmt", "p010le"] : []),
     "-f", "null",
     "pipe:1",
   ]);
@@ -227,7 +259,7 @@ async function canRunEncoder(ffmpegBin: string, encoder: DlnaVideoEncoder): Prom
     proc.on("error", () => { failed = true; });
     proc.stdin.on("error", () => {});
     const exit = new Promise<number | null>((resolve) => proc.once("close", resolve));
-    proc.stdin.end(Buffer.alloc(256 * 256 * 1.5));
+    proc.stdin.end(Buffer.alloc(256 * 256 * 1.5 * bytesPerSample));
     return (await exit) === 0 && !failed;
   } catch {
     return false;
@@ -276,6 +308,36 @@ export async function detectDlnaVideoEncoder(ffmpegBin: string): Promise<DlnaVid
   }
 }
 
+const hdrEncoderCache = new Map<string, Promise<DlnaVideoEncoder>>();
+
+/**
+ * Pick the encoder for a DLNA transcode. HDR (10-bit) sources use the hardware encoder only when it
+ * can encode Main10; otherwise they fall back to libx265, as does a transcode without a bitrate cap
+ * on encoders that have no constant-quality mode here.
+ */
+export async function selectDlnaTranscodeEncoder(
+  ffmpegBin: string,
+  probe: DlnaMediaProbe,
+  maxBitrateMbps: number,
+): Promise<DlnaVideoEncoder> {
+  const encoder = await detectDlnaVideoEncoder(ffmpegBin);
+  if (maxBitrateMbps <= 0 && encoder !== "hevc_videotoolbox") return "libx265";
+  if (!probe.is10Bit) return encoder;
+  if (encoder !== "hevc_videotoolbox" && encoder !== "hevc_nvenc") return "libx265";
+  const key = `${ffmpegBin}\0${encoder}`;
+  let pending = hdrEncoderCache.get(key);
+  if (!pending) {
+    pending = canRunEncoder(ffmpegBin, encoder, true).then((ok) => {
+      diagnosticLog("app", ok
+        ? `[DLNA] Using hardware 10-bit encoder for HDR: ${encoder}`
+        : `[DLNA] ${encoder} cannot encode 10-bit; HDR uses libx265`);
+      return ok ? encoder : "libx265";
+    });
+    hdrEncoderCache.set(key, pending);
+  }
+  return pending;
+}
+
 /**
  * Append TV-compatible audio stream arguments (copy when passthrough-safe, else transcode to AC3).
  */
@@ -293,20 +355,58 @@ function appendDlnaAudioArgs(args: string[], probe?: DlnaMediaProbe | null): voi
   args.push("-c:a", "ac3", "-ac", String(channels), "-b:a", audioBitrate);
 }
 
-const DLNA_FMP4_OUTPUT_ARGS = [
-  "-strict", "unofficial",
-  "-f", "mp4",
-  "-movflags", "frag_keyframe+empty_moov+default_base_moof+delay_moov",
-  "pipe:1",
-];
+export type DlnaHwDecode = VideoHwDecode | "videotoolbox";
 
-function dlnaPipeInputArgs(startSec: number): string[] {
+/**
+ * Sources VideoToolbox decodes to 4:2:0 surfaces on every supported Mac; others keep software decoding.
+ * Matches the sandboxed `videotoolbox_vld` + `scale_vt` constraints in `launchRemuxTool`.
+ */
+export function canDecodeDlnaWithVideoToolbox(probe: DlnaMediaProbe): boolean {
+  const { videoCodec, pixelFormat, width, height, colorRange } = probe;
+  if (!width || !height || width % 2 || height % 2 || width > 4096 || height > 2304) return false;
+  if (colorRange === "pc") return false;
+  return videoCodec === "hevc"
+    ? pixelFormat === "yuv420p" || pixelFormat === "yuv420p10le"
+    : videoCodec === "h264" && pixelFormat === "yuv420p";
+}
+
+/** Output size matching software `scale=...:force_original_aspect_ratio=decrease:force_divisible_by=2`. */
+export function cappedDlnaVideoSize(width: number, height: number, maxResolution: number): { width: number; height: number } {
+  const maxWidth = Math.round((maxResolution * 16) / 9);
+  const w = Math.min(width, maxWidth);
+  const h = Math.min(height, maxResolution);
+  const rescaleEven = (a: number, b: number, c: number) => Math.floor((a * b + c) / (2 * c)) * 2;
+  const even = (n: number) => Math.max(2, Math.floor(n / 2) * 2);
+  return {
+    width: even(Math.min(rescaleEven(h, width, height), w)),
+    height: even(Math.min(rescaleEven(w, height, width), h)),
+  };
+}
+
+/**
+ * Live MPEG-TS output. Unlike fragmented MP4 (TVs misread the first ~2 s moof as the whole movie)
+ * or chunked Matroska (Samsung TVs reject non-seekable MKVs without Content-Length), MPEG-TS is
+ * designed for live chunked HTTP streaming (`DLNA.ORG_OP=10`), uses DIDL-Lite's `duration` for
+ * the timeline, and natively carries HEVC 10-bit HDR10 + AC3/EAC3/AAC.
+ */
+function dlnaMpegTsOutputArgs(outputTsOffsetSec = 0): string[] {
+  return [
+    ...(Number.isFinite(outputTsOffsetSec) && outputTsOffsetSec > 0
+      ? ["-output_ts_offset", outputTsOffsetSec.toFixed(3)]
+      : []),
+    "-f", "mpegts",
+    "pipe:1",
+  ];
+}
+
+function dlnaPipeInputArgs(startSec: number, inputOptions: string[] = []): string[] {
   return [
     "-hide_banner",
     "-nostdin",
     "-loglevel", "warning",
     "-protocol_whitelist", "pipe",
     "-format_whitelist", REMUX_FORMATS,
+    ...inputOptions,
     "-i", "pipe:0",
     // The broker streams from byte zero. Output seeking discards the prefix
     // sequentially and stream copy starts video at the next keyframe.
@@ -321,7 +421,7 @@ function dlnaPipeInputArgs(startSec: number): string[] {
 }
 
 /**
- * Build ffmpeg CLI arguments to transcode a high-bitrate video into a TV-friendly fragmented MP4 stream.
+ * Build ffmpeg CLI arguments to transcode a high-bitrate video into a TV-friendly live MPEG-TS stream.
  */
 export function buildDlnaTranscodeArgs(opts: {
   maxBitrateMbps: number;
@@ -329,17 +429,40 @@ export function buildDlnaTranscodeArgs(opts: {
   encoder: DlnaVideoEncoder;
   probe: DlnaMediaProbe;
   startSec?: number;
+  /** Output MPEG-TS timestamp offset in seconds (defaults to startSec so TV clocks match seeks). */
+  outputTsOffsetSec?: number;
+  /** "nvdec" (Windows + hevc_nvenc) or "videotoolbox" (macOS + hevc_videotoolbox) decodes on the GPU. */
+  hwDecode?: DlnaHwDecode;
 }): string[] {
   const maxMbps = Math.max(8, Math.min(200, Math.round(opts.maxBitrateMbps)));
   const targetMbps = Math.max(6, Math.round(maxMbps * 0.8));
   const bufMbps = maxMbps * 2;
   const rateArgs = opts.maxBitrateMbps > 0
     ? ["-b:v", `${targetMbps}M`, "-maxrate", `${maxMbps}M`, "-bufsize", `${bufMbps}M`]
-    : ["-crf", "23"];
-  const args = dlnaPipeInputArgs(opts.startSec ?? 0);
-
+    : opts.encoder === "hevc_videotoolbox"
+      ? ["-q:v", "65"]
+      : ["-crf", "23"];
   const maxResolution = opts.maxResolution ?? 0;
-  if (shouldScaleDlnaVideo(opts.probe, maxResolution)) {
+  const scaling = shouldScaleDlnaVideo(opts.probe, maxResolution);
+  // VideoToolbox decode keeps 4K HEVC off the CPU (and out of the worker CPU-rate throttle).
+  // launchRemuxTool grants the decoder service only for this exact `-hwaccel:v:0` + `scale_vt=W:H` form.
+  const vtDecode = opts.hwDecode === "videotoolbox"
+    && opts.encoder === "hevc_videotoolbox"
+    && opts.probe.width > 0
+    && opts.probe.height > 0
+    ? (scaling ? cappedDlnaVideoSize(opts.probe.width, opts.probe.height, maxResolution) : { width: opts.probe.width, height: opts.probe.height })
+    : undefined;
+  const nvdec = opts.hwDecode === "nvdec" && opts.encoder === "hevc_nvenc";
+  const inputOptions = vtDecode
+    ? ["-hwaccel:v:0", "videotoolbox", "-hwaccel_output_format:v:0", "videotoolbox_vld"]
+    : nvdec ? nvdecInputArgs(0)
+    : [];
+  const args = dlnaPipeInputArgs(opts.startSec ?? 0, inputOptions);
+
+  if (vtDecode) {
+    // Frames stay as VideoToolbox surfaces (10-bit sources stay P010), so no -pix_fmt below.
+    args.push("-vf", `scale_vt=${vtDecode.width}:${vtDecode.height}`);
+  } else if (scaling) {
     const maxWidth = Math.round(maxResolution * 16 / 9);
     const range = opts.probe.colorRange;
     const rangeOptions = range === "pc" || range === "tv" ? `:in_range=${range}:out_range=${range}` : "";
@@ -365,9 +488,19 @@ export function buildDlnaTranscodeArgs(opts: {
       "-g", "48",
       ...(opts.probe.is10Bit
         ? ["-profile:v", "main10", "-pix_fmt", "p010le"]
-        : ["-profile:v", "main", "-pix_fmt", "yuv420p"]),
+        // NVDEC frames arrive as nv12, which NVENC takes natively (no 4K CPU conversion).
+        : ["-profile:v", "main", "-pix_fmt", nvdec ? nvdecPixelFormat(false) : "yuv420p"]),
     );
-  } else if (opts.encoder === "hevc_qsv" || opts.encoder === "hevc_amf" || opts.encoder === "hevc_videotoolbox") {
+  } else if (opts.encoder === "hevc_videotoolbox") {
+    args.push(
+      "-c:v", "hevc_videotoolbox",
+      ...rateArgs,
+      "-g", "48",
+      "-realtime", "1",
+      ...(opts.probe.is10Bit ? ["-profile:v", "main10"] : ["-profile:v", "main"]),
+      ...(vtDecode ? [] : ["-pix_fmt", opts.probe.is10Bit ? "p010le" : "yuv420p"]),
+    );
+  } else if (opts.encoder === "hevc_qsv" || opts.encoder === "hevc_amf") {
     args.push(
       "-c:v", opts.encoder,
       ...rateArgs,
@@ -379,13 +512,15 @@ export function buildDlnaTranscodeArgs(opts: {
       "-preset", "veryfast",
       ...rateArgs,
       "-g", "48",
+      // A re-encoded base layer no longer matches the source RPU; send plain HDR10 instead.
+      "-dolbyvision", "0",
       ...(opts.probe.is10Bit ? ["-pix_fmt", "yuv420p10le"] : ["-pix_fmt", "yuv420p"]),
     );
   }
 
   appendDlnaAudioArgs(args, opts.probe);
 
-  args.push(...DLNA_FMP4_OUTPUT_ARGS);
+  args.push(...dlnaMpegTsOutputArgs(opts.outputTsOffsetSec ?? opts.startSec ?? 0));
   return args;
 }
 
@@ -394,6 +529,7 @@ export function buildDlnaTranscodeArgs(opts: {
  */
 export function buildDlnaRemuxSeekArgs(opts: {
   startSec: number;
+  outputTsOffsetSec?: number;
   probe?: DlnaMediaProbe | null;
 }): string[] {
   const args = dlnaPipeInputArgs(opts.startSec);
@@ -403,6 +539,6 @@ export function buildDlnaRemuxSeekArgs(opts: {
     args.push("-c:v", "copy");
     appendDlnaAudioArgs(args, opts.probe);
   }
-  args.push(...DLNA_FMP4_OUTPUT_ARGS);
+  args.push(...dlnaMpegTsOutputArgs(opts.outputTsOffsetSec ?? opts.startSec));
   return args;
 }

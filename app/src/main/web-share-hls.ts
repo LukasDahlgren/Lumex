@@ -34,6 +34,15 @@ import {
 } from "./mac-worker-limits";
 import { matroskaAppendedCues, matroskaCuesOffset, matroskaIndexLayout, matroskaSegmentInfo } from "./matroska";
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
+import {
+  isNvdecStartupError,
+  nvdecInputArgs,
+  nvdecPixelFormat,
+  reportNvdecStartupFailure,
+  selectNvdecDecode,
+  type NvdecSource,
+  type VideoHwDecode,
+} from "./nvdec";
 import { launchRemuxTool, REMUX_ALLOCATION_ARGS } from "./remux-input";
 import type { WebShareStreaming, WebShareStreamResult } from "./web-share";
 import {
@@ -97,6 +106,8 @@ export interface WebShareHlsOptions {
   listSidecarSubtitles?(movieId: string): Promise<WebShareSidecarSubtitle[]>;
   /** Override encoder detection (tests). Defaults to detectDlnaVideoEncoder. */
   detectEncoder?(ffmpegBin: string): Promise<DlnaVideoEncoder>;
+  /** Override NVDEC decode selection (tests). Defaults to selectNvdecDecode. */
+  selectNvdec?(ffmpegBin: string, encoder: DlnaVideoEncoder, source: NvdecSource): Promise<VideoHwDecode | undefined>;
   maxConcurrentWorkers?: number;
   maxWorkersPerMovie?: number;
 }
@@ -793,6 +804,43 @@ export interface SegmentTranscodeOptions {
   colorTransfer?: string;
   colorSpace?: string;
   colorRange?: string;
+  /** Source size; required for VideoToolbox decoding (scale_vt takes no expressions). */
+  width?: number;
+  height?: number;
+  /**
+   * Decode with VideoToolbox and keep frames on the media engine (`videotoolbox_vld` + `scale_vt`),
+   * the only hardware-decode form the macOS worker sandbox allows. Unlike plain `-hwaccel`, a
+   * rejected stream has no software fallback, so only set this for {@link canDecodeWithVideoToolbox}.
+   */
+  hardwareDecode?: boolean;
+  /**
+   * Decode with NVDEC on Windows (`-threads:v:0 1 -hwaccel:v:0 cuda`) when encoding with
+   * `hevc_nvenc`; ignored for all other encoders.
+   */
+  hwDecode?: VideoHwDecode;
+}
+
+/** Sources VideoToolbox decodes to 4:2:0 surfaces on every supported Mac; others keep software decoding. */
+export function canDecodeWithVideoToolbox(video: { codec?: string; pixelFormat?: string; width?: number; height?: number; colorRange?: string } | undefined): boolean {
+  if (!video) return false;
+  const { codec, pixelFormat, width, height, colorRange } = video;
+  if (!width || !height || width % 2 || height % 2 || width > 4096 || height > 2304) return false;
+  // scale_vt takes no in_range/out_range; full-range sources keep the software scaler.
+  if (colorRange === "pc") return false;
+  return codec === "hevc" ? pixelFormat === "yuv420p" || pixelFormat === "yuv420p10le"
+    : codec === "h264" && pixelFormat === "yuv420p";
+}
+
+/** Output size of the software `scale=...:force_original_aspect_ratio=decrease:force_divisible_by=2` cap. */
+export function cappedVideoSize(width: number, height: number, maxResolution: number): { width: number; height: number } {
+  const maxWidth = Math.round((maxResolution * 16) / 9);
+  const w = Math.min(width, maxWidth);
+  const h = Math.min(height, maxResolution);
+  // FFmpeg's ff_scale_adjust_dimensions: av_rescale (round half up) to the nearest multiple of 2,
+  // computed from the pre-clamp w/h, then rounded down to even.
+  const rescaleEven = (a: number, b: number, c: number) => Math.floor((a * b + c) / (2 * c)) * 2;
+  const even = (n: number) => Math.max(2, Math.floor(n / 2) * 2);
+  return { width: even(Math.min(rescaleEven(h, width, height), w)), height: even(Math.min(rescaleEven(w, height, width), h)) };
 }
 
 export interface SegmentArgsInput {
@@ -804,19 +852,31 @@ export interface SegmentArgsInput {
 const FMP4_FLAGS = "frag_keyframe+empty_moov+default_base_moof+frag_discont+delay_moov+write_colr+skip_trailer";
 
 export function buildSegmentArgs(input: SegmentArgsInput): string[] {
+  const tc = input.transcode;
+  // VideoToolbox decode keeps 4K HEVC off the CPU (and out of the worker CPU-rate throttle).
+  // launchRemuxTool grants the decoder service only for this exact `-hwaccel:v:N` + `scale_vt=W:H` form.
+  const hwDecode = tc?.encoder === "hevc_videotoolbox" && tc.hardwareDecode === true && tc.width && tc.height
+    ? (tc.scale && tc.maxResolution > 0 ? cappedVideoSize(tc.width, tc.height, tc.maxResolution) : { width: tc.width, height: tc.height })
+    : undefined;
+  const nvdec = tc?.encoder === "hevc_nvenc" && tc.hwDecode === "nvdec";
   const args = [
     "-hide_banner", "-nostdin", "-loglevel", "error",
     ...REMUX_ALLOCATION_ARGS,
     "-protocol_whitelist", "pipe",
     "-format_whitelist", HLS_INPUT_FORMATS,
     "-f", "matroska",
+    ...(hwDecode ? ["-hwaccel:v:0", "videotoolbox", "-hwaccel_output_format:v:0", "videotoolbox_vld"]
+      : nvdec ? nvdecInputArgs(0)
+      : []),
     "-i", "pipe:0",
     "-map", "0:v:0",
   ];
   if (input.audio) args.push("-map", `0:a:${input.audio.ordinal}`);
-  if (input.transcode) {
-    const tc = input.transcode;
-    if (tc.scale && tc.maxResolution > 0) {
+  if (tc) {
+    if (hwDecode) {
+      // Frames stay as VideoToolbox surfaces (10-bit sources stay P010), so no -pix_fmt below.
+      args.push("-vf", `scale_vt=${hwDecode.width}:${hwDecode.height}`);
+    } else if (tc.scale && tc.maxResolution > 0) {
       const maxWidth = Math.round((tc.maxResolution * 16) / 9);
       const rangeOpt = tc.colorRange === "pc" || tc.colorRange === "tv" ? `:in_range=${tc.colorRange}:out_range=${tc.colorRange}` : "";
       args.push(
@@ -848,7 +908,10 @@ export function buildSegmentArgs(input: SegmentArgsInput): string[] {
         "-rc", "vbr",
         ...rateArgs,
         "-g", "48",
-        ...(tc.is10Bit ? ["-profile:v", "main10", "-pix_fmt", "p010le"] : ["-profile:v", "main", "-pix_fmt", "yuv420p"]),
+        ...(tc.is10Bit
+          ? ["-profile:v", "main10", "-pix_fmt", "p010le"]
+          // NVDEC frames arrive as nv12, which NVENC takes natively (no 4K CPU conversion).
+          : ["-profile:v", "main", "-pix_fmt", nvdec ? nvdecPixelFormat(false) : "yuv420p"]),
       );
     } else if (tc.encoder === "hevc_videotoolbox") {
       args.push(
@@ -856,7 +919,8 @@ export function buildSegmentArgs(input: SegmentArgsInput): string[] {
         ...rateArgs,
         "-g", "48",
         "-realtime", "1",
-        ...(tc.is10Bit ? ["-profile:v", "main10", "-pix_fmt", "p010le"] : ["-profile:v", "main", "-pix_fmt", "yuv420p"]),
+        ...(tc.is10Bit ? ["-profile:v", "main10"] : ["-profile:v", "main"]),
+        ...(hwDecode ? [] : ["-pix_fmt", tc.is10Bit ? "p010le" : "yuv420p"]),
       );
     } else if (tc.encoder === "hevc_qsv" || tc.encoder === "hevc_amf") {
       args.push("-c:v", tc.encoder, ...rateArgs, "-g", "48");
@@ -1132,6 +1196,8 @@ interface MovieEntry {
   layout?: Promise<MatroskaLayout>;
   inits: Map<string, Promise<Buffer>>;
   videoCodecStrings: Map<string, Promise<string | undefined>>;
+  /** Hardware decode (VideoToolbox or NVDEC) rejected this movie once; transcode with software decoding from now on. */
+  softwareDecode?: boolean;
 }
 
 interface SegmentConsumer {
@@ -1196,6 +1262,7 @@ class ContinuousHlsSession {
   private highestRequested: number;
   private currentHasVideo = false;
   private totalBufferedBytes = 0;
+  private hasProducedAny = false;
   private hasServedAny = false;
   private workerEnded = false;
   private closed = false;
@@ -1379,16 +1446,18 @@ class ContinuousHlsSession {
     // Fail promptly if the worker dies unexpectedly even while stdout is backpressured.
     void worker.exited.then((code) => {
       if (code !== 0 && !this.closed && !this.failed) {
-        diagnosticLog("app", `[WebShare] HLS segment worker failed (${code}): ${worker.stderr().slice(0, 300)}`);
-        this.fail(new Error("Segment failed"));
+        const stderr = worker.stderr();
+        diagnosticLog("app", `[WebShare] HLS segment worker failed (${code}): ${stderr.slice(0, 300)}`);
+        this.failWorker(stderr);
       }
     });
 
     const [, code] = await Promise.all([parserDone, worker.exited]);
     if (this.closed || this.failed) return;
     if (code !== 0) {
-      diagnosticLog("app", `[WebShare] HLS segment worker failed (${code}): ${worker.stderr().slice(0, 300)}`);
-      this.fail(new Error("Segment failed"));
+      const stderr = worker.stderr();
+      diagnosticLog("app", `[WebShare] HLS segment worker failed (${code}): ${stderr.slice(0, 300)}`);
+      this.failWorker(stderr);
       return;
     }
 
@@ -1405,6 +1474,7 @@ class ContinuousHlsSession {
 
   private onFragment(frag: Fmp4Fragment): void {
     if (this.closed || this.failed) return;
+    this.hasProducedAny = true;
     const segs = this.deps.layout.segments;
     if (
       this.currentHasVideo
@@ -1600,6 +1670,12 @@ class ContinuousHlsSession {
     if (!this.closed && !this.failed) {
       this.parser?.resumeIfNeeded();
     }
+  }
+
+  private failWorker(stderr: string): void {
+    const err = new Error("Segment failed") as Error & { startupStderr?: string };
+    if (!this.hasProducedAny && stderr) err.startupStderr = stderr;
+    this.fail(err);
   }
 
   private fail(err: Error): void {
@@ -1800,7 +1876,7 @@ export class WebShareHls implements WebShareStreaming {
     if (req.kind !== "segment") return null;
     const segment = layout.segments[req.index];
     if (!segment) return null;
-    const body = await this.segment(movieId, entry.key, source, plan, layout, variant, segment, quality, call);
+    const body = await this.segment(movieId, entry, source, plan, layout, variant, segment, quality, call);
     return { contentType: "video/mp4", body };
   }
 
@@ -2000,13 +2076,24 @@ export class WebShareHls implements WebShareStreaming {
     return { maxBitrateMbps, maxResolution, scale, capKey: `tc-${Math.round(maxBitrateMbps)}-${scale ? maxResolution : 0}` };
   }
 
-  private async resolveTranscode(plan: MoviePlan, quality: WebShareQuality): Promise<{ options: SegmentTranscodeOptions; capKey: string } | null> {
+  private async resolveTranscode(
+    entry: MovieEntry,
+    plan: MoviePlan,
+    quality: WebShareQuality,
+  ): Promise<{ options: SegmentTranscodeOptions; capKey: string; nvdecSource?: NvdecSource } | null> {
     const decision = this.activeCapDecision(plan, quality);
     if (!decision) return null;
+    const ffmpegBin = this.ffmpeg();
     const detect = this.opts.detectEncoder ?? detectDlnaVideoEncoder;
-    const encoder = await detect(this.ffmpeg());
+    const encoder = await detect(ffmpegBin);
+    const hardwareDecode = encoder === "hevc_videotoolbox" && !entry.softwareDecode && canDecodeWithVideoToolbox(plan.video);
+    const nvdecSource = encoder === "hevc_nvenc" && !entry.softwareDecode ? nvdecSourceFor(plan) : undefined;
+    const selectNvdec = this.opts.selectNvdec ?? selectNvdecDecode;
+    const hwDecode = nvdecSource ? await selectNvdec(ffmpegBin, encoder, nvdecSource) : undefined;
+    const decodeTag = hardwareDecode ? "-vtdec" : hwDecode === "nvdec" ? "-nvdec" : "";
     return {
-      capKey: `${decision.capKey}-${encoder}`,
+      capKey: `${decision.capKey}-${encoder}${decodeTag}`,
+      ...(hwDecode === "nvdec" && nvdecSource ? { nvdecSource } : {}),
       options: {
         encoder,
         maxBitrateMbps: decision.maxBitrateMbps,
@@ -2017,13 +2104,15 @@ export class WebShareHls implements WebShareStreaming {
         colorTransfer: plan.video?.colorTransfer,
         colorSpace: plan.video?.colorSpace,
         colorRange: plan.video?.colorRange,
+        ...(hardwareDecode ? { width: plan.video!.width, height: plan.video!.height, hardwareDecode } : {}),
+        ...(hwDecode ? { hwDecode } : {}),
       },
     };
   }
 
   private async masterPlaylist(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, track: AudioPlan | undefined, quality: WebShareQuality, signal?: AbortSignal, movieId?: string): Promise<string> {
     const layout = await this.layout(entry, source, plan, signal, movieId);
-    const tc = await this.resolveTranscode(plan, quality);
+    const tc = await this.resolveTranscode(entry, plan, quality);
     const capKey = tc?.capKey ?? "copy";
     const first: VariantKey = track ? { audioOrdinal: track.ordinal, mode: track.variants[0] } : { audioOrdinal: null, mode: "none" };
     let codecJob = entry.videoCodecStrings.get(capKey);
@@ -2072,11 +2161,26 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   private async init(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, layout: MatroskaLayout, variant: VariantKey, quality: WebShareQuality, signal?: AbortSignal): Promise<Buffer> {
-    const tc = await this.resolveTranscode(plan, quality);
+    const tc = await this.resolveTranscode(entry, plan, quality);
     const cacheKey = `${variantName(variant)}|${tc?.capKey ?? "copy"}`;
     let job = entry.inits.get(cacheKey);
     if (!job) {
-      job = this.makeInit(source, plan, layout, variant, tc?.options);
+      job = this.makeInit(source, plan, layout, variant, tc?.options).catch((err) => {
+        if (tc?.options.hardwareDecode) {
+          // The init doubles as the VideoToolbox trial: the vld path has no software fallback,
+          // so a rejected stream (unsupported profile, older Mac) switches this movie to software decode.
+          diagnosticLog("app", `[WebShare] VideoToolbox decode failed; using software decode: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
+          entry.softwareDecode = true;
+          return this.init(entry, source, plan, layout, variant, quality);
+        }
+        const stderr = (err as { stderr?: string } | null)?.stderr ?? (err instanceof Error ? err.message : String(err));
+        if (tc?.options.hwDecode === "nvdec" && tc.nvdecSource && isNvdecStartupError(stderr)) {
+          reportNvdecStartupFailure(this.ffmpeg(), tc.nvdecSource);
+          entry.softwareDecode = true;
+          return this.init(entry, source, plan, layout, variant, quality);
+        }
+        throw err;
+      });
       entry.inits.set(cacheKey, job);
       job.catch(() => entry.inits.delete(cacheKey));
     }
@@ -2145,7 +2249,12 @@ export class WebShareHls implements WebShareStreaming {
       feedWorker(worker, layout.headerFeed, body, new BlockSlicer({ videoTracks: layout.videoTracks, endTicks: layout.segments[1]?.startTicks, onEnd: () => body.destroy() }));
       await worker.exited;
       clearTimeout(timer);
-      if (!init) throw new Error(`Could not prepare the stream${worker.stderr() ? `: ${worker.stderr().slice(0, 200)}` : ""}`);
+      if (!init) {
+        const stderr = worker.stderr();
+        const err = new Error(`Could not prepare the stream${stderr ? `: ${stderr.slice(0, 200)}` : ""}`) as Error & { stderr?: string };
+        if (stderr) err.stderr = stderr;
+        throw err;
+      }
       return init;
     } finally {
       abort.abort();
@@ -2164,7 +2273,7 @@ export class WebShareHls implements WebShareStreaming {
 
   private async segment(
     movieId: string,
-    entryKey: string,
+    entry: MovieEntry,
     source: WebShareSource,
     plan: MoviePlan,
     layout: MatroskaLayout,
@@ -2174,7 +2283,8 @@ export class WebShareHls implements WebShareStreaming {
     call: HlsCallOptions,
   ): Promise<Readable> {
     call.signal?.throwIfAborted();
-    const tc = await this.resolveTranscode(plan, quality);
+    const entryKey = entry.key;
+    const tc = await this.resolveTranscode(entry, plan, quality);
     call.signal?.throwIfAborted();
     const capKey = tc?.capKey ?? "copy";
     const vName = variantName(variant);
@@ -2220,7 +2330,17 @@ export class WebShareHls implements WebShareStreaming {
       session.start();
     }
 
-    return await session.readSegment(seg.index, call.signal);
+    try {
+      return await session.readSegment(seg.index, call.signal);
+    } catch (err) {
+      const stderr = (err as { startupStderr?: string } | null)?.startupStderr;
+      if (tc?.options.hwDecode === "nvdec" && tc.nvdecSource && stderr && isNvdecStartupError(stderr)) {
+        reportNvdecStartupFailure(this.ffmpeg(), tc.nvdecSource);
+        entry.softwareDecode = true;
+        return this.segment(movieId, entry, source, plan, layout, variant, seg, quality, call);
+      }
+      throw err;
+    }
   }
 
   private async extractSubtitle(source: WebShareSource, ordinal: number): Promise<string> {
@@ -2248,6 +2368,18 @@ export class WebShareHls implements WebShareStreaming {
       release();
     }
   }
+}
+
+function nvdecSourceFor(plan: MoviePlan): NvdecSource | undefined {
+  const v = plan.video;
+  if (!v || !v.codec || !v.width || !v.height) return undefined;
+  return {
+    codec: v.codec,
+    is10Bit: v.is10Bit === true,
+    pixelFormat: v.pixelFormat,
+    width: v.width,
+    height: v.height,
+  };
 }
 
 function entryKeyFor(movieId: string, source: WebShareSource): string {

@@ -414,10 +414,14 @@ export function defaultDeviceName(role) {
     if (/Android/i.test(ua)) return "Android phone";
     return "Phone remote";
   }
+  // Phone UAs also say "Mac OS X" (iPhone) or "Linux" (Android), so check them first.
+  if (/iPhone/i.test(ua)) return "iPhone";
+  // iPadOS reports a desktop Mac user agent; touch support tells them apart.
+  if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return "iPad";
+  if (/AppleTV|SmartTV|TV/i.test(ua)) return "Living Room TV";
+  if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? "Android phone" : "Android tablet";
   if (/Macintosh|Mac OS X/i.test(ua)) return "MacBook";
   if (/Windows/i.test(ua)) return "Windows PC";
-  if (/iPad/i.test(ua)) return "iPad";
-  if (/AppleTV|SmartTV|TV/i.test(ua)) return "Living Room TV";
   return "Web player";
 }
 

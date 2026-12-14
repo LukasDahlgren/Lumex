@@ -33,43 +33,6 @@
   </main>
 
   <!-- Ready to play waiting view -->
-  <main class="ready-shell" id="readyView" hidden>
-    <header class="ready-header">
-      <div class="lumex-brand">
-        <svg width="22" height="26" viewBox="0 0 26 30" aria-hidden="true">
-          <path fill="#aaa" d="M0 3Q0-1 4 1L6 2V24L0 28Z"/>
-          <path fill="#eee" d="M0 3Q0-1 4 1L23 12L17 15L0 6Z"/>
-          <path fill="#d2d2d2" d="M0 24L23 12Q28 15 23 18L4 29Q0 31 0 27Z"/>
-        </svg>
-        <span>Lumex</span>
-      </div>
-      <div class="ready-header-right">
-        <span class="pill is-online" id="readyConnPill">
-          <span class="status-dot is-online" id="readyConnDot"></span>
-          <span id="readyConnLabel">Connected</span>
-        </span>
-        <a class="btn" href="/">Browse Library</a>
-      </div>
-    </header>
-
-    <section class="ready-center" aria-labelledby="readyHeading">
-      <div class="ready-screen-badge">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2.5"/><path d="M8 21h8"/></svg>
-        <span id="readyScreenName">Screen</span>
-      </div>
-      <h1 id="readyHeading">Ready to play</h1>
-      <p class="ready-hint" id="readyHint">Pick a movie from the Shared Library or from a paired phone remote.</p>
-      <div class="ready-actions">
-        <a class="btn btn-primary btn-pill" href="/">Open Shared Library</a>
-      </div>
-    </section>
-
-    <footer class="ready-footer">
-      <span id="readyHostLabel"></span>
-      <button class="btn btn-ghost" id="readyDisconnectBtn" type="button">Disconnect screen</button>
-    </footer>
-  </main>
-
   <!-- Active video playback stage -->
   <main class="player-stage hud-visible" id="playerStage" hidden>
     <video id="videoEl" class="player-video" playsinline preload="metadata"></video>
@@ -116,7 +79,7 @@
         <p class="gesture-hint" id="errorMessage"></p>
         <div class="gesture-actions">
           <button class="btn btn-primary btn-pill" id="retryBtn" type="button">Retry</button>
-          <button class="btn btn-pill" id="errorReadyBtn" type="button">Back to Ready</button>
+          <button class="btn btn-pill" id="errorReadyBtn" type="button">Back to library</button>
         </div>
       </div>
     </div>

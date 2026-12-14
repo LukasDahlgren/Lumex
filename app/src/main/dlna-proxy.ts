@@ -12,15 +12,28 @@ import { diagnosticLog } from "./diagnostic-log";
 import {
   buildDlnaRemuxSeekArgs,
   buildDlnaTranscodeArgs,
-  detectDlnaVideoEncoder,
+  canDecodeDlnaWithVideoToolbox,
+  dlnaPassthroughReason,
   parseDlnaTimeSeekSeconds,
   probeDlnaMedia,
+  selectDlnaTranscodeEncoder,
   shouldTranscodeForBitrate,
   shouldScaleDlnaVideo,
+  type DlnaHwDecode,
   type DlnaMediaProbe,
 } from "./dlna-transcode";
+import {
+  matroskaAppendedCues,
+  matroskaCueForTime,
+  matroskaCuesOffset,
+  matroskaElementTotalSize,
+  matroskaHeaderFeed,
+  matroskaIndexLayout,
+} from "./matroska";
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
 import { launchRemuxTool } from "./remux-input";
+import { isNvdecStartupError, reportNvdecStartupFailure, selectNvdecDecode, type NvdecSource } from "./nvdec";
+import { sharingActivity, type SharingStreamHandle } from "./sharing-activity";
 import { isLoopbackHttpUrl } from "./sandbox";
 import { fetchPublicHttpsBuffer } from "./url-pipe";
 
@@ -202,6 +215,32 @@ export interface DlnaAccessPolicy {
 export interface DlnaMediaDisplay {
   title: string;
   posterUrl?: string | null;
+  /** Library metadata used to predict a transcode before the file is probed. */
+  durationSec?: number | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+/** A Browse item served as a live MP4 stream (transcode or timepoint remux). */
+export interface DlnaLiveStreamInfo {
+  durationSec?: number;
+}
+
+/** Longest runtime assumed when a file's duration is unknown, giving a lower-bound bitrate. */
+const MAX_ASSUMED_RUNTIME_SEC = 4 * 3600;
+
+/** Bitrate from size and duration, or a lower bound (size over 4 hours) when the duration is unknown. */
+export function estimateDlnaBitrateMbps(sizeBytes: number, durationSec: number): number {
+  if (!(sizeBytes > 0)) return 0;
+  return (sizeBytes * 8) / (durationSec > 0 ? durationSec : MAX_ASSUMED_RUNTIME_SEC) / 1_000_000;
+}
+
+function formatDidlDuration(totalSec: number): string {
+  const ms = Math.max(0, Math.round(totalSec * 1000));
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor((ms % 3_600_000) / 60_000);
+  const sec = Math.floor((ms % 60_000) / 1000);
+  return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}.${String(ms % 1000).padStart(3, "0")}`;
 }
 
 const MAX_POSTER_CACHE_ENTRIES = 256;
@@ -262,14 +301,17 @@ export function rewriteDidlLiteXml(
   didlXml: string,
   baseUrl: string,
   resolveMediaDisplay?: (relPath: string) => DlnaMediaDisplay | null,
-  isLiveStream?: (relPath: string) => boolean,
+  isLiveStream?: (relPath: string, sizeBytes: number) => boolean | DlnaLiveStreamInfo,
 ): string {
   if (!resolveMediaDisplay && !isLiveStream) return didlXml;
   return didlXml.replace(/<item\b[^>]*>[\s\S]*?<\/item>/gi, (itemXml) => {
     const relPath = extractVideoRelPathFromRes(itemXml);
     if (!relPath) return itemXml;
     const display = resolveMediaDisplay ? resolveMediaDisplay(relPath) : null;
-    const live = isLiveStream ? isLiveStream(relPath) : false;
+    const sizeBytes = Number(/<res\b[^>]*\ssize="(\d+)"/i.exec(itemXml)?.[1] ?? 0);
+    const liveResult = isLiveStream ? isLiveStream(relPath, sizeBytes) : false;
+    const live = Boolean(liveResult);
+    const liveDurationSec = typeof liveResult === "object" ? liveResult.durationSec : undefined;
     if (!display && !live) return itemXml;
 
     let updated = itemXml;
@@ -296,10 +338,14 @@ export function rewriteDidlLiteXml(
         const withProtocol = /\sprotocolInfo="[^"]*"/i.test(withoutSize)
           ? withoutSize.replace(
               /protocolInfo="[^"]*"/i,
-              `protocolInfo="http-get:*:video/mp4:${LIVE_STREAM_DLNA_FEATURES}"`,
+              `protocolInfo="http-get:*:video/mpeg:${LIVE_STREAM_DLNA_FEATURES}"`,
             )
-          : `${withoutSize} protocolInfo="http-get:*:video/mp4:${LIVE_STREAM_DLNA_FEATURES}"`;
-        return `<res${withProtocol}>`;
+          : `${withoutSize} protocolInfo="http-get:*:video/mpeg:${LIVE_STREAM_DLNA_FEATURES}"`;
+        // MPEG-TS has no container duration header; TVs read the movie length from DIDL-Lite.
+        const withDuration = liveDurationSec && liveDurationSec > 0
+          ? `${withProtocol.replace(/\s+duration="[^"]*"/gi, "")} duration="${formatDidlDuration(liveDurationSec)}"`
+          : withProtocol;
+        return `<res${withDuration}>`;
       });
     }
 
@@ -339,8 +385,8 @@ export class DlnaProxy {
   private readonly policy: DlnaAccessPolicy;
   private readonly disableSsdp: boolean;
   private readonly deviceName: string;
-  private readonly maxBitrateMbps: number;
-  private readonly maxResolution: number;
+  private maxBitrateMbps = 0;
+  private maxResolution = 0;
   private startAtSeconds: number;
   private readonly ffmpegBin: string | null;
   private readonly ffprobeBin: string | null;
@@ -359,6 +405,13 @@ export class DlnaProxy {
   private readonly inFlightProbes = new Map<string, Promise<DlnaMediaProbe | null>>();
   private readonly posterCache = new Map<string, { contentType: string; data: Buffer }>();
   private readonly activeTranscodes = new Set<ChildProcess>();
+  private readonly loggedPassthrough = new Set<string>();
+  /** Paths whose Browse entry promised a live MPEG-TS stream, so GET must answer through FFmpeg. */
+  private readonly advertisedLive = new Set<string>();
+  /** Paths whose VideoToolbox hardware decode failed at startup; subsequent attempts decode on CPU. */
+  private readonly vtSoftwareDecode = new Set<string>();
+  /** Bounded cache of Matroska header + Cues for fast range-based seeking on DLNA streams. */
+  private readonly mkvSeekCache = new Map<string, { head: Buffer; headerFeed: Buffer; cues: Buffer } | null>();
 
   private readonly deviceIcon?: Buffer;
 
@@ -373,11 +426,7 @@ export class DlnaProxy {
     this.policy = opts.policy;
     this.disableSsdp = Boolean(opts.disableSsdp || process.env.LUMEX_DLNA_DISABLE_SSDP === "1");
     this.deviceName = opts.deviceName || "Lumex";
-    this.maxResolution = opts.maxResolution === 720 || opts.maxResolution === 1080 ? opts.maxResolution : 0;
-    this.maxBitrateMbps =
-      typeof opts.maxBitrateMbps === "number" && Number.isFinite(opts.maxBitrateMbps) && opts.maxBitrateMbps > 0
-        ? opts.maxBitrateMbps
-        : 0;
+    this.setTranscodeLimits(opts.maxBitrateMbps, opts.maxResolution);
     this.startAtSeconds =
       typeof opts.startAtSeconds === "number" && Number.isFinite(opts.startAtSeconds) && opts.startAtSeconds > 0
         ? opts.startAtSeconds
@@ -392,6 +441,16 @@ export class DlnaProxy {
     if (this.startAtSeconds > 0) return this.startAtSeconds;
     const resolved = this.resolveMediaStartSeconds?.(relPath) ?? 0;
     return typeof resolved === "number" && Number.isFinite(resolved) && resolved > 0 ? resolved : 0;
+  }
+
+  /** Apply new bitrate/resolution caps; streams that start afterwards use them. */
+  setTranscodeLimits(maxBitrateMbps: number | undefined, maxResolution: number | undefined): void {
+    this.maxResolution = maxResolution === 720 || maxResolution === 1080 ? maxResolution : 0;
+    this.maxBitrateMbps =
+      typeof maxBitrateMbps === "number" && Number.isFinite(maxBitrateMbps) && maxBitrateMbps > 0
+        ? maxBitrateMbps
+        : 0;
+    this.loggedPassthrough.clear();
   }
 
   setStartAtSeconds(seconds: number): void {
@@ -681,6 +740,8 @@ export class DlnaProxy {
         res.end("Forbidden: device pending approval in Lumex");
         return;
       }
+      const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined;
+      sharingActivity.touch("dlna", clientIp, { ip: clientIp, ...(ua ? { userAgent: ua } : {}) });
     }
 
     const rawUrl = req.url || "/";
@@ -714,11 +775,12 @@ export class DlnaProxy {
       const timeSeekSec = parseDlnaTimeSeekSeconds(req.headers["timeseekrange.dlna.org"]);
       const effectiveStartSec = this.getEffectiveStartSeconds(classified.relPath);
       const needsProbe = this.ffprobeBin && (this.maxBitrateMbps > 0 || this.maxResolution > 0);
+      const advertisedLive = this.advertisedLive.has(classified.relPath);
       if (
         (method === "GET" || method === "HEAD") &&
         classified.isVideo &&
         this.ffmpegBin &&
-        (timeSeekSec > 0 || effectiveStartSec > 0 || needsProbe)
+        (timeSeekSec > 0 || effectiveStartSec > 0 || needsProbe || advertisedLive)
       ) {
         if (!this.verifiedMediaPaths.has(classified.relPath)) {
           const ok = await this.verifyMediaHeaderPreflight(rawUrl, classified.relPath);
@@ -732,14 +794,20 @@ export class DlnaProxy {
           needsProbe
             ? await this.getOrProbeMedia(rawUrl, classified.relPath)
             : null;
-        if (probe && !probe.hasDynamicHdr && (
-          shouldTranscodeForBitrate(probe, this.maxBitrateMbps) || shouldScaleDlnaVideo(probe, this.maxResolution)
-        )) {
-          this.policy.onActivity?.();
-          await this.serveFfmpegMedia(req, res, rawUrl, classified.relPath, { kind: "transcode", probe });
-          return;
+        if (probe && this.probeNeedsTranscode(probe)) {
+          const passthroughReason = dlnaPassthroughReason(probe);
+          if (!passthroughReason) {
+            this.policy.onActivity?.();
+            await this.serveFfmpegMedia(req, res, rawUrl, classified.relPath, { kind: "transcode", probe });
+            return;
+          }
+          this.logPassthroughOnce(classified.relPath, `${passthroughReason}; sending the original video (${probe.bitrateMbps.toFixed(1)} Mbps, ${probe.width}x${probe.height})`);
+        } else if (probe) {
+          this.logPassthroughOnce(classified.relPath, `within limits (${probe.bitrateMbps.toFixed(1)} Mbps, ${probe.width}x${probe.height}); sending the original video`);
         }
-        if (timeSeekSec > 0 || effectiveStartSec > 0) {
+        // A path advertised as a live MP4 must stay one even when the probe decided against
+        // transcoding, so the TV never receives a different container than Browse described.
+        if (timeSeekSec > 0 || effectiveStartSec > 0 || advertisedLive) {
           this.policy.onActivity?.();
           await this.serveFfmpegMedia(req, res, rawUrl, classified.relPath, { kind: "remux", probe });
           return;
@@ -749,6 +817,63 @@ export class DlnaProxy {
 
     this.policy.onActivity?.();
     this.forwardToUpstream(req, res, classified);
+  }
+
+  private probeNeedsTranscode(probe: DlnaMediaProbe): boolean {
+    return shouldTranscodeForBitrate(probe, this.maxBitrateMbps) || shouldScaleDlnaVideo(probe, this.maxResolution);
+  }
+
+  private rememberMediaSize(relPath: string, sizeBytes: number): void {
+    if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0 || this.mediaSizes.has(relPath)) return;
+    if (this.mediaSizes.size >= MAX_PROBE_CACHE_ENTRIES) {
+      const oldest = this.mediaSizes.keys().next().value;
+      if (oldest) this.mediaSizes.delete(oldest);
+    }
+    this.mediaSizes.set(relPath, sizeBytes);
+  }
+
+  /** Predict, at Browse time, whether GET will go through FFmpeg, and advertise it as live. */
+  private liveStreamFor(relPath: string, sizeBytes: number): false | DlnaLiveStreamInfo {
+    this.rememberMediaSize(relPath, sizeBytes);
+    const startSec = this.getEffectiveStartSeconds(relPath);
+    const hint = this.resolveMediaDisplay?.(relPath) ?? null;
+    let transcode = false;
+    const probe = this.probeCache.get(relPath);
+    if (probe) {
+      transcode = this.probeNeedsTranscode(probe);
+    } else if (this.maxBitrateMbps > 0 || this.maxResolution > 0) {
+      const durationSec = Number(hint?.durationSec) || 0;
+      const size = sizeBytes || this.mediaSizes.get(relPath) || 0;
+      transcode = this.probeNeedsTranscode({
+        durationSec,
+        bitrateMbps: estimateDlnaBitrateMbps(size, durationSec),
+        videoCodec: "",
+        is10Bit: false,
+        isHdr: false,
+        hasDynamicHdr: false,
+        width: Number(hint?.width) || 0,
+        height: Number(hint?.height) || 0,
+        audioCodec: "",
+        audioChannels: 2,
+      });
+    }
+    if (!(startSec > 0) && !transcode) {
+      this.advertisedLive.delete(relPath);
+      return false;
+    }
+    if (this.advertisedLive.size >= MAX_PROBE_CACHE_ENTRIES) {
+      const oldest = this.advertisedLive.values().next().value;
+      if (oldest) this.advertisedLive.delete(oldest);
+    }
+    this.advertisedLive.add(relPath);
+    const fullSec = probe?.durationSec || Number(hint?.durationSec) || 0;
+    return fullSec > startSec ? { durationSec: fullSec - startSec } : {};
+  }
+
+  private logPassthroughOnce(relPath: string, detail: string): void {
+    if (this.loggedPassthrough.has(relPath)) return;
+    this.loggedPassthrough.add(relPath);
+    diagnosticLog("app", `[DLNA] Not transcoding ${relPath}: ${detail}`);
   }
 
   private checkMediaPathScope(relPath: string, res: http.ServerResponse): boolean {
@@ -837,6 +962,25 @@ export class DlnaProxy {
     res.end(cached.data);
   }
 
+  /** Feeds the host Sharing dashboard; local self-checks (loopback) are not client activity. */
+  private startActivity(
+    req: http.IncomingMessage,
+    relPath: string,
+    delivery: "direct" | "remux" | "transcode",
+  ): SharingStreamHandle | null {
+    const ip = normalizeClientIp(req.socket.remoteAddress);
+    if (!ip || ip === "127.0.0.1") return null;
+    const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined;
+    return sharingActivity.startStream({
+      source: "dlna",
+      clientKey: ip,
+      ip,
+      relPath,
+      delivery,
+      ...(ua ? { userAgent: ua } : {}),
+    });
+  }
+
   private getOrProbeMedia(rawUrl: string, relPath: string): Promise<DlnaMediaProbe | null> {
     if (this.probeCache.has(relPath)) {
       return Promise.resolve(this.probeCache.get(relPath) ?? null);
@@ -853,6 +997,14 @@ export class DlnaProxy {
       fileSizeBytes: this.mediaSizes.get(relPath),
     })
       .then((probe) => {
+        // Probed bitrates can be missing or come from a single small stream tag (e.g. subtitles),
+        // so never report less than size over duration (or the 4-hour lower bound).
+        const size = this.mediaSizes.get(relPath) ?? 0;
+        if (probe && size > 0) {
+          const durationSec = probe.durationSec || Number(this.resolveMediaDisplay?.(relPath)?.durationSec) || 0;
+          const estimate = estimateDlnaBitrateMbps(size, durationSec);
+          if (!(probe.bitrateMbps >= estimate)) probe = { ...probe, bitrateMbps: estimate };
+        }
         if (this.probeCache.size >= MAX_PROBE_CACHE_ENTRIES) {
           const oldest = this.probeCache.keys().next().value;
           if (oldest) this.probeCache.delete(oldest);
@@ -867,6 +1019,116 @@ export class DlnaProxy {
     return task;
   }
 
+  private fetchUpstreamRange(
+    rawUrl: string,
+    start: number,
+    end: number,
+  ): Promise<{ data: Buffer; totalSize?: number } | null> {
+    if (!isLoopbackHttpUrl(`http://${this.upstreamHost}:${this.upstreamPort}`)) return Promise.resolve(null);
+    const maxBytes = Math.max(1, end - start + 1);
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (value: { data: Buffer; totalSize?: number } | null) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      const req = http.request({
+        hostname: this.upstreamHost,
+        port: this.upstreamPort,
+        path: rawUrl,
+        method: "GET",
+        headers: { Range: `bytes=${start}-${end}`, "Accept-Encoding": "identity" },
+        timeout: 10_000,
+      }, (res) => {
+        const status = res.statusCode ?? 0;
+        if ((status !== 206 && !(status === 200 && start === 0)) || (res.headers["content-encoding"] ?? "identity") !== "identity") {
+          res.resume();
+          done(null);
+          return;
+        }
+        const cr = String(res.headers["content-range"] || "");
+        const totalMatch = /\/(\d+)$/.exec(cr);
+        const totalSize = totalMatch
+          ? Number(totalMatch[1])
+          : status === 200
+            ? Number(res.headers["content-length"] || 0) || undefined
+            : undefined;
+        const chunks: Buffer[] = [];
+        let got = 0;
+        res.on("data", (c: Buffer) => {
+          const remaining = maxBytes - got;
+          if (remaining <= 0) {
+            req.destroy();
+            return;
+          }
+          chunks.push(c.length > remaining ? c.subarray(0, remaining) : c);
+          got += Math.min(c.length, remaining);
+          if (got >= maxBytes) req.destroy();
+        });
+        res.on("end", () => done({ data: Buffer.concat(chunks), totalSize }));
+        res.on("close", () => done(chunks.length ? { data: Buffer.concat(chunks), totalSize } : null));
+        res.on("error", () => done(null));
+      });
+      req.on("timeout", () => { req.destroy(); done(null); });
+      req.on("error", () => done(null));
+      req.end();
+    });
+  }
+
+  private async resolveMkvSeekIndex(
+    rawUrl: string,
+    relPath: string,
+  ): Promise<{ head: Buffer; headerFeed: Buffer; cues: Buffer } | null> {
+    if (!/\.(mkv|webm)$/i.test(relPath)) return null;
+    if (this.mkvSeekCache.has(relPath)) return this.mkvSeekCache.get(relPath) ?? null;
+
+    const cacheSet = (val: { head: Buffer; headerFeed: Buffer; cues: Buffer } | null) => {
+      if (this.mkvSeekCache.size >= 16) {
+        const oldest = this.mkvSeekCache.keys().next().value;
+        if (oldest) this.mkvSeekCache.delete(oldest);
+      }
+      this.mkvSeekCache.set(relPath, val);
+      return val;
+    };
+
+    const headRes = await this.fetchUpstreamRange(rawUrl, 0, 1024 * 1024 - 1);
+    if (!headRes || headRes.data.length < 16) return null;
+    const head = headRes.data;
+    if (head[0] !== 0x1a || head[1] !== 0x45 || head[2] !== 0xdf || head[3] !== 0xa3) {
+      return cacheSet(null);
+    }
+    const headerFeed = matroskaHeaderFeed(head);
+    if (!headerFeed) return cacheSet(null);
+
+    const totalSize = headRes.totalSize || this.mediaSizes.get(relPath) || 0;
+    let cuesOffset = matroskaCuesOffset(head);
+    if (cuesOffset === undefined && totalSize > 128 * 1024) {
+      const layout = matroskaIndexLayout(head, true);
+      if (layout) {
+        const tailStart = totalSize - 128 * 1024;
+        const tailRes = await this.fetchUpstreamRange(rawUrl, tailStart, totalSize - 1);
+        if (tailRes) {
+          const rel = matroskaAppendedCues(tailRes.data, tailStart, layout.segmentData);
+          if (rel !== undefined) cuesOffset = layout.segmentData + rel;
+        }
+      }
+    }
+    if (cuesOffset === undefined || (totalSize > 0 && cuesOffset >= totalSize)) {
+      return cacheSet(null);
+    }
+
+    const cuesHead = await this.fetchUpstreamRange(rawUrl, cuesOffset, cuesOffset + 15);
+    if (!cuesHead || cuesHead.data.length < 4) return null;
+    const cuesTotal = matroskaElementTotalSize(cuesHead.data, 0x1c53bb6b);
+    if (!cuesTotal || cuesTotal > 4 * 1024 * 1024 || (totalSize > 0 && cuesOffset + cuesTotal > totalSize)) {
+      return cacheSet(null);
+    }
+    const cuesRes = await this.fetchUpstreamRange(rawUrl, cuesOffset, cuesOffset + cuesTotal - 1);
+    if (!cuesRes || cuesRes.data.length < cuesTotal) return null;
+    return cacheSet({ head, headerFeed, cues: cuesRes.data });
+  }
+
   private async serveFfmpegMedia(
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -876,11 +1138,19 @@ export class DlnaProxy {
   ): Promise<void> {
     if (res.destroyed || res.writableEnded) return;
     const method = (req.method || "GET").toUpperCase();
+    const headerStartSec = parseDlnaTimeSeekSeconds(req.headers["timeseekrange.dlna.org"]);
+    const startSec = Math.min(86_400, headerStartSec || this.getEffectiveStartSeconds(relPath));
+    const fullDurationSec = mode.probe?.durationSec || Number(this.resolveMediaDisplay?.(relPath)?.durationSec) || 0;
     const dlnaHeaders: http.OutgoingHttpHeaders = {
-      "Content-Type": "video/mp4",
+      "Content-Type": "video/mpeg",
       "Accept-Ranges": "none",
       "transferMode.dlna.org": "Streaming",
       "contentFeatures.dlna.org": LIVE_STREAM_DLNA_FEATURES,
+      ...(fullDurationSec > 0
+        ? {
+            "TimeSeekRange.dlna.org": `npt=${Math.min(startSec, fullDurationSec).toFixed(3)}-${fullDurationSec.toFixed(3)}/${fullDurationSec.toFixed(3)}`,
+          }
+        : {}),
     };
 
     if (method === "HEAD") {
@@ -902,36 +1172,69 @@ export class DlnaProxy {
       return;
     }
 
-    const headerStartSec = parseDlnaTimeSeekSeconds(req.headers["timeseekrange.dlna.org"]);
-    const startSec = Math.min(86_400, headerStartSec || this.getEffectiveStartSeconds(relPath));
     if (!isLoopbackHttpUrl(`http://${this.upstreamHost}:${this.upstreamPort}`)) {
       res.writeHead(502, { "Content-Type": "text/plain" });
       res.end("DLNA media upstream must be on loopback");
       return;
     }
 
+    let inputByteOffset = 0;
+    let inputPrefix: Buffer | undefined;
+    let ffmpegSeekSec = startSec;
+    if (startSec > 0) {
+      const mkvIndex = await this.resolveMkvSeekIndex(rawUrl, relPath);
+      if (res.destroyed || res.writableEnded) return;
+      if (mkvIndex) {
+        const cue = matroskaCueForTime(mkvIndex.head, mkvIndex.cues, startSec);
+        if (cue && cue.offset > 0 && cue.timeSec <= startSec) {
+          inputByteOffset = cue.offset;
+          inputPrefix = mkvIndex.headerFeed;
+          ffmpegSeekSec = Math.max(0, startSec - cue.timeSec);
+        }
+      }
+    }
+
     let args: string[];
+    let nvdecSource: NvdecSource | undefined;
+    let hwDecode: DlnaHwDecode | undefined;
+    const seekTag = inputByteOffset > 0 ? `, seek=cues@${inputByteOffset}` : "";
     if (mode.kind === "transcode") {
-      const encoder = this.maxBitrateMbps <= 0 || mode.probe.isHdr
-        ? "libx265"
-        : await detectDlnaVideoEncoder(ffmpeg);
+      const encoder = await selectDlnaTranscodeEncoder(ffmpeg, mode.probe, this.maxBitrateMbps);
+      if (encoder === "hevc_videotoolbox") {
+        if (!this.vtSoftwareDecode.has(relPath) && canDecodeDlnaWithVideoToolbox(mode.probe)) {
+          hwDecode = "videotoolbox";
+        }
+      } else {
+        const source: NvdecSource = {
+          codec: mode.probe.videoCodec,
+          is10Bit: mode.probe.is10Bit,
+          pixelFormat: mode.probe.pixelFormat,
+          width: mode.probe.width,
+          height: mode.probe.height,
+        };
+        // Decided (and trial-tested once per codec/bit depth) before the TV gets any bytes.
+        hwDecode = await selectNvdecDecode(ffmpeg, encoder, source);
+        if (hwDecode === "nvdec") nvdecSource = source;
+      }
       if (res.destroyed || res.writableEnded) return;
       args = buildDlnaTranscodeArgs({
         maxBitrateMbps: this.maxBitrateMbps,
         maxResolution: this.maxResolution,
         encoder,
         probe: mode.probe,
-        startSec,
+        startSec: ffmpegSeekSec,
+        outputTsOffsetSec: startSec,
+        hwDecode,
       });
       diagnosticLog(
         "app",
-        `[DLNA] Transcoding ${relPath} (via ${encoder}, bitrate limit=${this.maxBitrateMbps || "off"}, max resolution=${this.maxResolution || "original"}, start=${startSec.toFixed(1)}s)`,
+        `[DLNA] Transcoding ${relPath} (via ${encoder}, decode=${hwDecode ?? "cpu"}, bitrate limit=${this.maxBitrateMbps || "off"}, max resolution=${this.maxResolution || "original"}, start=${startSec.toFixed(1)}s${seekTag})`,
       );
     } else {
-      args = buildDlnaRemuxSeekArgs({ startSec, probe: mode.probe });
+      args = buildDlnaRemuxSeekArgs({ startSec: ffmpegSeekSec, outputTsOffsetSec: startSec, probe: mode.probe });
       diagnosticLog(
         "app",
-        `[DLNA] Remuxing ${relPath} from timepoint start=${startSec.toFixed(1)}s`,
+        `[DLNA] Remuxing ${relPath} from timepoint start=${startSec.toFixed(1)}s${seekTag}`,
       );
     }
 
@@ -975,7 +1278,9 @@ export class DlnaProxy {
     if (!proc) return;
     this.activeTranscodes.add(proc);
 
+    let stopped = false;
     const stop = () => {
+      stopped = true;
       upstreamReq.destroy();
       if (!proc.killed && proc.exitCode == null) proc.kill("SIGKILL");
     };
@@ -986,10 +1291,12 @@ export class DlnaProxy {
     firstByteTimer.unref();
 
     let streamTracked = false;
+    let activity: SharingStreamHandle | null = null;
     const markStart = () => {
       if (streamTracked) return;
       streamTracked = true;
       this.activeStreams += 1;
+      activity = this.startActivity(req, relPath, mode.kind === "transcode" ? "transcode" : "remux");
       this.policy.onActiveStreamsChange?.(this.activeStreams);
     };
     const markEnd = () => {
@@ -997,6 +1304,8 @@ export class DlnaProxy {
       this.activeTranscodes.delete(proc);
       if (!streamTracked) return;
       streamTracked = false;
+      activity?.end();
+      activity = null;
       this.activeStreams = Math.max(0, this.activeStreams - 1);
       this.policy.onActiveStreamsChange?.(this.activeStreams);
     };
@@ -1017,8 +1326,9 @@ export class DlnaProxy {
       }
     };
 
-    proc.stdout?.on("data", (chunk: Buffer) => {
+    const writeOut = (chunk: Buffer) => {
       ensureHeaders();
+      activity?.addBytes(chunk.length);
       if (!res.writableEnded && !res.destroyed) {
         const ok = res.write(chunk);
         if (!ok) {
@@ -1026,7 +1336,8 @@ export class DlnaProxy {
           res.once("drain", () => proc.stdout?.resume());
         }
       }
-    });
+    };
+    proc.stdout?.on("data", writeOut);
 
     proc.once("error", (err) => {
       diagnosticLog("app", `[DLNA] Transcode spawn error for ${relPath}: ${err.message}`);
@@ -1041,6 +1352,17 @@ export class DlnaProxy {
       if (code !== 0 && !res.destroyed) {
         diagnosticLog("app", `[DLNA] Transcode exited with code ${code} for ${relPath}: ${stderrTail.trim()}`);
       }
+      // FFmpeg exits before any output when the CUDA device cannot be opened.
+      if (nvdecSource && code !== 0 && code !== null && !headersSent && !stopped && isNvdecStartupError(stderrTail)) {
+        reportNvdecStartupFailure(ffmpeg, nvdecSource);
+      } else if (hwDecode === "videotoolbox" && code !== 0 && code !== null && !headersSent && !stopped) {
+        if (this.vtSoftwareDecode.size >= MAX_PROBE_CACHE_ENTRIES) {
+          const oldest = this.vtSoftwareDecode.values().next().value;
+          if (oldest) this.vtSoftwareDecode.delete(oldest);
+        }
+        this.vtSoftwareDecode.add(relPath);
+        diagnosticLog("app", `[DLNA] VideoToolbox hardware decode failed at startup for ${relPath}; retrying on CPU next`);
+      }
       if (code !== 0 || !headersSent) {
         fail();
       } else if (!res.writableEnded && !res.destroyed) {
@@ -1050,16 +1372,19 @@ export class DlnaProxy {
 
     // Only the main process can access rclone. Never forward a TV-supplied
     // Range, credentials or encoding header to the FFmpeg input broker.
+    const upstreamHeaders: http.OutgoingHttpHeaders = { "Accept-Encoding": "identity" };
+    if (inputByteOffset > 0) upstreamHeaders.Range = `bytes=${inputByteOffset}-`;
     const upstreamReq = http.request({
       hostname: this.upstreamHost,
       port: this.upstreamPort,
       path: rawUrl,
       method: "GET",
-      headers: { "Accept-Encoding": "identity" },
+      headers: upstreamHeaders,
       timeout: TRANSCODE_FIRST_BYTE_TIMEOUT_MS,
     }, (upstreamRes) => {
       upstreamReq.setTimeout(0);
-      if (upstreamRes.statusCode !== 200 || (upstreamRes.headers["content-encoding"] ?? "identity") !== "identity") {
+      const expectedStatus = inputByteOffset > 0 ? 206 : 200;
+      if (upstreamRes.statusCode !== expectedStatus || (upstreamRes.headers["content-encoding"] ?? "identity") !== "identity") {
         stop();
         return;
       }
@@ -1067,6 +1392,9 @@ export class DlnaProxy {
         upstreamRes.on("data", () => {
           if (!headersSent) firstByteTimer.refresh();
         });
+      }
+      if (inputPrefix && !proc.stdin!.destroyed) {
+        proc.stdin!.write(inputPrefix);
       }
       void pipeline(upstreamRes, proc.stdin!).catch(() => {
         if (this.activeTranscodes.has(proc)) stop();
@@ -1106,15 +1434,19 @@ export class DlnaProxy {
       !this.verifiedMediaPaths.has(classified.relPath);
 
     let streamTracked = false;
+    let activity: SharingStreamHandle | null = null;
     const markStreamStart = () => {
       if (streamTracked || !isMediaGet) return;
       streamTracked = true;
       this.activeStreams += 1;
+      if (classified.kind === "media") activity = this.startActivity(req, classified.relPath, "direct");
       this.policy.onActiveStreamsChange?.(this.activeStreams);
     };
     const markStreamEnd = () => {
       if (!streamTracked) return;
       streamTracked = false;
+      activity?.end();
+      activity = null;
       this.activeStreams = Math.max(0, this.activeStreams - 1);
       this.policy.onActiveStreamsChange?.(this.activeStreams);
     };
@@ -1160,7 +1492,7 @@ export class DlnaProxy {
             ) {
               const baseUrl = `http://${this.bindHost}:${this.boundPort}`;
               const isLiveStream = this.ffmpegBin
-                ? (relPath: string) => this.getEffectiveStartSeconds(relPath) > 0
+                ? (relPath: string, sizeBytes: number) => this.liveStreamFor(relPath, sizeBytes)
                 : undefined;
               rewritten = rewritten.replace(/<Result>([\s\S]*?)<\/Result>/gi, (_m, inner: string) => {
                 const unescaped = unescapeXmlText(inner);
@@ -1187,6 +1519,8 @@ export class DlnaProxy {
           });
           return;
         }
+
+        if (isMediaGet) upstreamRes.on("data", (chunk: Buffer) => activity?.addBytes(chunk.length));
 
         if (needsInlineHeaderCheck && statusCode >= 200 && statusCode < 300 && classified.kind === "media") {
           const buffered: Buffer[] = [];

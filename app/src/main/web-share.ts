@@ -26,6 +26,7 @@ import {
 } from "../shared/web-share-protocol";
 import { selectPrivateLanAddress } from "./dlna";
 import { normalizeClientIp } from "./dlna-proxy";
+import { sharingActivity, type SharingStreamHandle } from "./sharing-activity";
 import {
   WebSharePairing,
   type AuthenticatedDevice,
@@ -96,7 +97,7 @@ export interface WebShareStreaming {
 export interface WebShareStartOptions extends WebShareDependencies {
   /** Pass 2: GET /api/movie/:id, /hls/:id/..., /subs/:id/:track.vtt. Absent = those routes 404. */
   streaming?: WebShareStreaming;
-  /** Directory with index.html, player.html, remote.html and assets/ (dist/web-share). */
+  /** Directory with app.html, player.html, remote.html and assets/ (dist/web-share). */
   pagesDir: string;
   /** Persistence for trusted devices. Used when the pairing manager is first created. */
   trustStore?: WebShareTrustStore;
@@ -125,6 +126,8 @@ export interface WebShareStartOptions extends WebShareDependencies {
 
 const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST"]);
 const MAX_BODY_BYTES = 16 * 1024;
+/** An HLS player that has not fetched a segment for this long is no longer counted as streaming. */
+const HLS_ACTIVITY_IDLE_MS = 20_000;
 const MAX_URL_LENGTH = 2048;
 const MAX_STATIC_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_STREAMS_PER_DEVICE = 4;
@@ -160,8 +163,13 @@ export const WEB_SHARE_CSP = [
   "manifest-src 'self'",
   "base-uri 'none'",
   "form-action 'self'",
+  // The home page opens /player in a frame (see WEB_SHARE_PLAYER_CSP).
+  "frame-src 'self'",
   "frame-ancestors 'none'",
 ].join("; ");
+
+/** /player may be framed by the home page only, so pressing Play there can go fullscreen and start audibly in one click. */
+const WEB_SHARE_PLAYER_CSP = WEB_SHARE_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'");
 
 const STATIC_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -183,10 +191,10 @@ const STATIC_TYPES: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
-const PAGES: Record<string, { file: string; role?: WebShareRole; pairedOnly?: boolean }> = {
-  "/": { file: "index.html" },
+const PAGES: Record<string, { file: string; role?: WebShareRole; pairedOnly?: boolean; sameOriginFrame?: boolean }> = {
+  "/": { file: "app.html" },
   "/app": { file: "app.html", pairedOnly: true },
-  "/player": { file: "player.html", role: "player" },
+  "/player": { file: "player.html", role: "player", sameOriginFrame: true },
   "/remote": { file: "remote.html", role: "remote" },
 };
 
@@ -507,6 +515,15 @@ export function sanitizeMovieInfo(info: WebShareMovieInfo, movieId: string): Web
 
 // ---------- Server ----------
 
+export interface WebShareDeviceActivity {
+  deviceId: string;
+  name: string;
+  role: WebShareRole;
+  online: boolean;
+  state?: WebSharePlayerState;
+  playback?: WebShareMovieInfo["playback"] & { movieId: string };
+}
+
 interface SseClient {
   res: http.ServerResponse;
   deviceId: string;
@@ -540,6 +557,13 @@ class WebShareServer {
   private readonly latestState = new Map<string, WebSharePlayerState>();
   private readonly servedMovies = new Map<string, Set<string>>();
   private readonly progressMark = new Map<string, { movieId: string; at: number; status: string }>();
+  /** Last movie-info answer per device: how its current movie is delivered (for the host dashboard). */
+  private readonly playbackInfo = new Map<string, { movieId: string; playback: WebShareMovieInfo["playback"] }>();
+  /**
+   * HLS arrives as many short segment requests; keep one dashboard stream per device open while
+   * segments keep coming so it does not flicker between requests.
+   */
+  private readonly hlsActivity = new Map<string, { movieId: string; handle: SharingStreamHandle; timer: NodeJS.Timeout | null }>();
   private heartbeat: NodeJS.Timeout | null = null;
   private readonly unsubscribe: Array<() => void> = [];
   private closed = false;
@@ -593,6 +617,10 @@ class WebShareServer {
     this.latestState.clear();
     this.servedMovies.clear();
     this.progressMark.clear();
+    this.playbackInfo.clear();
+    for (const a of this.hlsActivity.values()) if (a.timer) clearTimeout(a.timer);
+    this.hlsActivity.clear();
+    sharingActivity.clearSource("web");
     await new Promise<void>((resolve) => {
       this.server.close(() => resolve());
       this.server.closeAllConnections?.();
@@ -665,8 +693,12 @@ class WebShareServer {
         pathname: url.pathname,
         search: url.searchParams,
         credential,
-        device: credential ? this.pairing.authenticate(credential) : null,
+        device: credential ? this.pairing.authenticate(credential, ip) : null,
       };
+      if (ctx.device) {
+        const ua = req.headers["user-agent"];
+        sharingActivity.touch("web", ctx.device.deviceId, { ip, ...(typeof ua === "string" ? { userAgent: ua } : {}) });
+      }
       if (method === "POST") return await this.handlePost(ctx);
       return await this.handleGet(ctx, method === "HEAD");
     } catch (err) {
@@ -682,17 +714,19 @@ class WebShareServer {
     const { pathname, res } = ctx;
     const page = PAGES[pathname];
     if (page) {
+      if (page.sameOriginFrame) {
+        res.setHeader("Content-Security-Policy", WEB_SHARE_PLAYER_CSP);
+        res.setHeader("X-Frame-Options", "SAMEORIGIN");
+      }
       if (page.role) {
         if (!ctx.device) return redirect(res, `/?role=${page.role}`);
         if (ctx.device.role !== page.role) return sendJson(res, 403, { error: "forbidden" });
       } else if (page.pairedOnly) {
         if (!ctx.device) return redirect(res, "/");
       } else if (ctx.device) {
-        const wanted = ctx.search.get("role");
-        if (wanted === ctx.device.role) return redirect(res, `/${wanted}`);
-        if (pathname === "/" && fs.existsSync(path.join(this.pagesRoot, "app.html"))) {
-          return this.serveStatic(res, "app.html", head, true);
-        }
+        // "/" is the home page for everyone; unpaired browsers pair in a popup on it and load no library data.
+        // Remotes have their own page; a Player stays here and opens /player only for a movie.
+        if (ctx.device.role === "remote" && ctx.search.get("role") === "remote") return redirect(res, "/remote");
       }
       return this.serveStatic(res, page.file, head, true);
     }
@@ -871,11 +905,66 @@ class WebShareServer {
     let set = this.mediaStreams.get(device.deviceId);
     if (!set) this.mediaStreams.set(device.deviceId, (set = new Set()));
     set.add(stream);
+    const activity = sharingActivity.startStream({
+      source: "web",
+      clientKey: device.deviceId,
+      ip: ctx.ip,
+      movieId,
+      delivery: "direct",
+    });
+    stream.on("data", (chunk: Buffer) => activity.addBytes(chunk.length));
     res.on("close", () => {
       stream.destroy();
       set!.delete(stream);
+      activity.end();
     });
     await pipeline(stream, res).catch(() => undefined);
+  }
+
+  /** Bytes for one HLS request, attributed to the device's lingering dashboard stream. */
+  private hlsBytes(ctx: RequestContext, deviceId: string, movieId: string): (n: number) => void {
+    let entry = this.hlsActivity.get(deviceId);
+    if (entry && entry.movieId !== movieId) {
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.handle.end();
+      this.hlsActivity.delete(deviceId);
+      entry = undefined;
+    }
+    if (!entry) {
+      const mode = this.playbackInfo.get(deviceId);
+      const delivery = mode?.movieId === movieId && mode.playback.mode === "transcoded"
+        ? "transcode"
+        : mode?.movieId === movieId && mode.playback.mode === "original" ? "direct" : "remux";
+      const handle = sharingActivity.startStream({ source: "web", clientKey: deviceId, ip: ctx.ip, movieId, delivery });
+      entry = { movieId, handle, timer: null };
+      this.hlsActivity.set(deviceId, entry);
+    }
+    const current = entry;
+    if (current.timer) clearTimeout(current.timer);
+    current.timer = setTimeout(() => {
+      current.handle.end();
+      if (this.hlsActivity.get(deviceId) === current) this.hlsActivity.delete(deviceId);
+    }, HLS_ACTIVITY_IDLE_MS);
+    current.timer.unref?.();
+    return (n) => current.handle.addBytes(n);
+  }
+
+  /** Per paired device: live connection, latest player report and delivery, for the host dashboard. */
+  deviceActivity(): WebShareDeviceActivity[] {
+    const out: WebShareDeviceActivity[] = [];
+    for (const d of this.pairing.listDevices()) {
+      const state = this.latestState.get(d.deviceId);
+      const info = this.playbackInfo.get(d.deviceId);
+      out.push({
+        deviceId: d.deviceId,
+        name: d.name,
+        role: d.role,
+        online: Boolean(this.sse.get(d.deviceId)?.size),
+        ...(state ? { state } : {}),
+        ...(info ? { playback: { movieId: info.movieId, ...info.playback } } : {}),
+      });
+    }
+    return out;
   }
 
   // ----- Pass 2: movie info, HLS, subtitles -----
@@ -899,6 +988,7 @@ class WebShareServer {
     if (this.closed || !this.pairing.getDevice(device.deviceId)) throw new HttpError(401, { error: "unpaired" });
     const clean = info && sanitizeMovieInfo(info, movieId);
     if (!clean) return sendJson(ctx.res, 404, { error: "not_found" });
+    this.playbackInfo.set(device.deviceId, { movieId, playback: clean.playback });
     return sendJson(ctx.res, 200, clean);
   }
 
@@ -946,11 +1036,14 @@ class WebShareServer {
     res.statusCode = 200;
     res.setHeader("Content-Type", result.contentType);
     res.setHeader("Cache-Control", "no-store");
+    const countBytes = pathname.startsWith("/hls/") ? this.hlsBytes(ctx, device.deviceId, movieId) : null;
     if (Buffer.isBuffer(result.body)) {
       res.setHeader("Content-Length", result.body.length);
+      countBytes?.(result.body.length);
       return void res.end(result.body);
     }
     const stream = result.body;
+    if (countBytes) stream.on("data", (chunk: Buffer) => countBytes(chunk.length));
     let set = this.mediaStreams.get(device.deviceId);
     if (!set) this.mediaStreams.set(device.deviceId, (set = new Set()));
     set.add(stream);
@@ -1121,6 +1214,7 @@ class WebShareServer {
     const result = this.pairing.pair(
       { code: b.code, role: b.role, deviceName: b.deviceName, guest: b.guest },
       ctx.ip,
+      ctx.credential,
     );
     if (!result.ok) {
       const status = result.error === "rate_limited" ? 429 : result.error === "bad_request" ? 400 : 403;
@@ -1386,7 +1480,7 @@ export async function startWebShare(opts: WebShareStartOptions): Promise<WebShar
     lastError = "No private LAN address found. Connect to a home network (Wi-Fi or Ethernet) and try again.";
     return emitState();
   }
-  if (!fs.existsSync(path.join(opts.pagesDir, "index.html"))) {
+  if (!fs.existsSync(path.join(opts.pagesDir, "app.html"))) {
     lastError = "Web Sharing pages are missing from this build.";
     return emitState();
   }
@@ -1460,6 +1554,11 @@ export function newWebSharePairingCode(): WebShareState {
 export function revokeWebShareDevice(deviceId: string): WebShareState {
   pairing?.revoke(deviceId);
   return buildState();
+}
+
+/** Live per-device activity for the host Sharing dashboard (empty while stopped). */
+export function getWebShareDeviceActivity(): WebShareDeviceActivity[] {
+  return active ? active.deviceActivity() : [];
 }
 
 export function setWebShareStateListener(cb: ((s: WebShareState) => void) | null): void {
