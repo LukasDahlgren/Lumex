@@ -9,7 +9,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { getProgress, recordPlayback, savePlaybackProgress } from "./cloud-sync";
 import { getOverride, setMovieMarkers } from "./store";
-import { PlaybackSkipController, type SkipPlayerAdapter } from "./playback-skip";
+import { PlaybackSkipController, type SkipPlayerAdapter, type UpNextDisplayState } from "./playback-skip";
+import { buildUpNextItemsForPath, fetchUpNextPosterBase64, toPlayerUpNextCards, type UpNextItem } from "./up-next";
 import {
   describeTrack,
   KnownTrack,
@@ -75,9 +76,15 @@ interface Player {
   debugResend?: boolean;
   /** Windows: the current movie plays its Dolby Vision base layer only (see syncWindowsDolbyVision). */
   dolbyVisionDropped?: boolean;
-  /** Skip Intro / Skip Credits and the credits window for the current movie. */
+  /** Skip Intro / Skip Credits and in-player Up Next state for the current movie. */
   skip?: PlaybackSkipController;
-  /** The viewer closed the credits window: the final save records the movie as finished. */
+  /** Current movie's Up Next items mapped by opaque card ID (paths stay in main only). */
+  upNextItems?: Map<string, UpNextItem>;
+  /** Incremented on each Up Next open/movie switch so stale poster fetches never leak. */
+  upNextToken?: number;
+  /** Guards against double-triggering an Up Next selection while the next movie loads. */
+  upNextSelecting?: boolean;
+  /** The viewer closed from credits/Up Next: the final save records the movie as finished. */
   finishing?: boolean;
 }
 
@@ -89,8 +96,8 @@ let windowHandlers: {
   onPlaybackClosed?: () => void;
   onPlayerRestored?: () => void;
   onPlaybackRejected?: (message: string) => void;
-  /** The player shrank into its credits window (true) or went back to full screen (false). */
-  onCompactChange?: (compact: boolean, playback: ActivePlayback) => void;
+  /** The viewer picked a card from the in-player Up Next row (or EOF next-episode autoplay fired). */
+  onPlayUpNext?: (relPath: string) => Promise<void> | void;
 } = {};
 let activeLaunches = 0;
 
@@ -417,7 +424,7 @@ export interface LaunchPlayerResult {
   error?: string;
 }
 
-/** How Lumex shows skip prompts and the credits window in each native player. */
+/** How Lumex shows skip prompts and the in-player Up Next row in each native player. */
 function skipAdapter(player: Player): SkipPlayerAdapter {
   const report = (what: string) => (error: unknown) => {
     if (!isAlive(player)) return;
@@ -434,21 +441,47 @@ function skipAdapter(player: Player): SkipPlayerAdapter {
       if (player.proc instanceof NativePlayerSession) void player.proc.seek(positionSec, player.abort.signal).catch(report("skip seek"));
       else if (player.windows) void sendPlayerCommand(player, ["seek", positionSec, "absolute"]).catch(report("skip seek"));
     },
-    setCompact: (compact) => {
-      tracePlayback(`credits window ${compact ? "opened" : "closed"}`);
+    showUpNext: (state: UpNextDisplayState | null) => {
+      tracePlayback(state ? `up next row shown (${state.items.length} items${state.ended ? ", eof" : ""}${state.autoplaySec ? `, autoplay ${state.autoplaySec}s` : ""})` : "up next row hidden");
       const proc = player.proc;
       if (proc instanceof NativePlayerSession) {
-        void proc.setCompact(compact, player.abort.signal).then(() => {
-          // Activation has to come from Lumex, outside the helper's sandbox.
-          if (!compact) { focusPlayerWindow(proc.pid); return proc.focus(player.abort.signal); }
-        }).catch(report("credits window"));
+        if (!state) {
+          void proc.setUpNext({ visible: false }, player.abort.signal).catch(report("up next"));
+        } else {
+          void proc.setUpNext({
+            visible: true,
+            ended: state.ended,
+            autoplaySec: state.autoplaySec,
+            items: state.items,
+          }, player.abort.signal).catch(report("up next"));
+        }
       } else if (player.windows) {
-        void sendPlayerCommand(player, ["script-message", "lumex-compact", compact ? "on" : "off"]).then(() => {
-          if (!compact) focusPlayerWindow(playerPid(player));
-        }).catch(report("credits window"));
+        if (!state) {
+          void sendPlayerCommand(player, ["script-message", "lumex-up-next", "hide"]).catch(report("up next"));
+        } else {
+          const args: string[] = [
+            "script-message", "lumex-up-next", "show",
+            state.ended ? "1" : "0",
+            String(state.autoplaySec),
+            String(state.items.length),
+          ];
+          for (const item of state.items) {
+            args.push(item.id, item.kind, item.title, item.subtitle);
+          }
+          void sendPlayerCommand(player, args).catch(report("up next"));
+        }
       }
     },
   };
+}
+
+function sendUpNextPoster(player: Player, id: string, base64: string): void {
+  if (!isAlive(player)) return;
+  if (player.proc instanceof NativePlayerSession) {
+    void player.proc.setUpNextPoster(id, base64, player.abort.signal).catch(() => {});
+  } else if (player.windows) {
+    void sendPlayerCommand(player, ["script-message", "lumex-up-next-poster", id, base64]).catch(() => {});
+  }
 }
 
 /** Saves a manual marker at the player's position; it syncs with the movie's override. */
@@ -467,12 +500,12 @@ function markPlayback(player: Player, kind: "intro-end" | "credits-start"): bool
 }
 
 /**
- * Closing the credits window ends the movie. Reaching the credits counts as having watched it, on
- * top of the usual rule (the end, or the last few minutes), because credits can be longer than that:
- * the final progress save is recorded like a played-out file (watched, no resume point).
+ * Closing from the Up Next row or credits ends the movie. Reaching the credits counts as having
+ * watched it, on top of the usual rule (the end, or the last few minutes), because credits can be
+ * longer than that: the final progress save is recorded like a played-out file (watched, no resume point).
  */
 async function finishPlayback(player: Player): Promise<void> {
-  if (player.skip?.reachedCredits || player.skip?.compact) player.finishing = true;
+  if (player.skip?.reachedCredits || player.skip?.upNextVisible || player.ended) player.finishing = true;
   if (player.proc instanceof NativePlayerSession) await player.proc.quit(player.abort.signal);
   else await sendPlayerCommand(player, ["quit"]);
 }
@@ -713,14 +746,46 @@ function trackPlayback(
     durationSec: null,
     controllable: false,
   };
-  // A reused player may still be the previous movie's credits window.
-  if (player.skip?.compact) skipAdapter(player).setCompact(false);
+  // A reused player may still be showing the previous movie's Up Next row.
+  if (player.skip?.upNextVisible) skipAdapter(player).showUpNext(null);
   player.skip?.dispose();
+  player.upNextItems = undefined;
+  player.upNextSelecting = false;
+  player.upNextToken = (player.upNextToken ?? 0) + 1;
+  const resolveUpNext = () => {
+    const items = buildUpNextItemsForPath(relPath);
+    player.upNextItems = new Map(items.map((item) => [item.id, item]));
+    return toPlayerUpNextCards(items);
+  };
+  const streamUpNextPosters = () => {
+    const items = player.upNextItems;
+    if (!items || !items.size) return;
+    const token = (player.upNextToken ?? 0) + 1;
+    player.upNextToken = token;
+    for (const item of items.values()) {
+      if (!item.posterUrl) continue;
+      void fetchUpNextPosterBase64(item.posterUrl).then((base64) => {
+        if (!base64 || !observing || !isAlive(player) || player.upNextToken !== token || !player.skip?.upNextVisible) return;
+        sendUpNextPoster(player, item.id, base64);
+      }).catch(() => {});
+    }
+  };
+  const preheatUpNext = () => {
+    try {
+      const items = buildUpNextItemsForPath(relPath);
+      if (items.length && player.proc instanceof NativePlayerSession) {
+        void player.proc.setUpNext({ visible: false, armEof: true }, player.abort.signal).catch(() => {});
+      }
+      for (const item of items) {
+        if (item.posterUrl) void fetchUpNextPosterBase64(item.posterUrl).catch(() => {});
+      }
+    } catch { /* Up Next preheat must never interrupt playback. */ }
+  };
   const skip = new PlaybackSkipController(skipAdapter(player), {
-    onCompactChange: (compact) => {
-      if (!player.playback) return;
-      player.playback.compact = compact;
-      try { windowHandlers.onCompactChange?.(compact, { ...player.playback }); } catch { /* Window changes must not interrupt playback. */ }
+    resolveUpNext,
+    onUpNextPreheat: preheatUpNext,
+    onUpNextChange: (state) => {
+      if (state && state.items.length) streamUpNextPosters();
     },
   });
   player.skip = skip;
@@ -759,11 +824,27 @@ function trackPlayback(
       mark: (kind: "intro-end" | "credits-start") => {
         if (observing) markPlayback(player, kind);
       },
-      compactExpand: () => {
-        if (observing) skip.expand();
+      upNextSelect: (id: string) => {
+        if (!observing || player.upNextSelecting) return;
+        const item = player.upNextItems?.get(id);
+        if (!item) return;
+        player.upNextSelecting = true;
+        if (player.skip?.reachedCredits || player.skip?.upNextVisible || player.ended) player.finishing = true;
+        tracePlayback(`up next selected: ${item.path}`);
+        void Promise.resolve(windowHandlers.onPlayUpNext?.(item.path)).catch((error) => {
+          diagnosticLog("app", `[playback] ${new Date().toISOString()} up next launch failed: ${error instanceof Error ? error.message : String(error)}`);
+        }).finally(() => {
+          if (observing) player.upNextSelecting = false;
+        });
       },
-      compactClose: () => {
-        if (observing) void finishPlayback(player).catch(() => {});
+      upNextDismiss: () => {
+        if (!observing) return;
+        const { wasEnded } = skip.dismissUpNext();
+        if (wasEnded) void finishPlayback(player).catch(() => {});
+      },
+      upNextClose: () => {
+        if (!observing) return;
+        void finishPlayback(player).catch(() => {});
       },
       playerRestored: () => {
         try { windowHandlers.onPlayerRestored?.(); } catch { /* Window changes must not interrupt playback. */ }
@@ -780,7 +861,14 @@ function trackPlayback(
         player.windows?.broker.traceStats("at file-loaded");
         void restoreSettings();
         onLoaded();
-        if (player.proc instanceof NativePlayerSession) void player.proc.focus().catch(() => {});
+        if (player.proc instanceof NativePlayerSession) {
+          void player.proc.focus().catch(() => {});
+          // Arm macOS EOF stay-open (no network reads) so the window does not flicker out before Up Next opens.
+          try {
+            const hasUpNext = buildUpNextItemsForPath(relPath).length > 0;
+            void player.proc.setUpNext({ visible: false, armEof: hasUpNext }, player.abort.signal).catch(() => {});
+          } catch { /* Non-fatal. */ }
+        }
         else focusPlayerWindow(playerPid(player));
         if (relPath) session = recordPlayback(relPath, title || relPath, resumeAnchor.startPosition);
       },
@@ -789,7 +877,7 @@ function trackPlayback(
         const done = ended || player.finishing === true;
         if (relPath && session) savePlaybackProgress(relPath, session, resumeAnchor.persist(position, done), duration, done, final);
       },
-      state: (state: { positionSec: number; durationSec: number | null; paused: boolean; starting?: boolean; connected: boolean; loaded: boolean; ended: boolean }) => {
+      state: (state: { positionSec: number; durationSec: number | null; paused: boolean; starting?: boolean; connected: boolean; loaded: boolean; ended: boolean; eof?: boolean }) => {
         if (!player.playback) return;
         player.playback.positionSec = state.positionSec;
         player.playback.durationSec = state.durationSec;
@@ -1141,8 +1229,7 @@ export function getActivePlayback(): ActivePlayback[] {
 
 /** Reopening Lumex also brings back its current movie, without starting playback. */
 export async function restoreActivePlayerWindows(): Promise<void> {
-  // The credits window stays where it is while the library shows what to watch next.
-  await Promise.all(getActivePlayback().filter((playback) => playback.controllable && !playback.compact)
+  await Promise.all(getActivePlayback().filter((playback) => playback.controllable)
     .map((playback) => controlPlayback(playback.id, "focus")));
 }
 
@@ -1172,10 +1259,9 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
   const player = [...activePlayers].find((player) => player.playback?.id === id && !player.ended);
   if (!player?.playback?.controllable) return { ok: false, error: "Player controls are not available" };
 
-  // Skip and credits actions are the same on both platforms; the controller talks to the player.
+  // Skip and Up Next actions are the same on both platforms; the controller talks to the player.
   try {
-    if (action === "expand") return { ok: Boolean(player.skip?.expand()) || !player.skip?.compact };
-    if (action === "skip-credits") return { ok: Boolean(player.skip?.enterCompact()) || Boolean(player.skip?.compact) };
+    if (action === "skip-credits") return { ok: Boolean(player.skip?.openUpNext(false)) || Boolean(player.skip?.upNextVisible) };
     if (action === "mark-intro-end" || action === "mark-credits-start") {
       return markPlayback(player, action === "mark-intro-end" ? "intro-end" : "credits-start")
         ? { ok: true } : { ok: false, error: "The marker could not be set here" };

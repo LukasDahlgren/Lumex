@@ -1,5 +1,161 @@
 // Included by main.m only; part of its single translation unit.
 // Native controls are siblings of mpv's Metal surface in the same window.
+@interface UpNextCardView : NSView
+@property (copy) NSString *itemId;
+@property BOOL isEpisode;
+@property NSInteger cardIndex;
+@property (nonatomic) BOOL highlighted;
+@property NSView *posterFrame;
+@property NSView *posterImageView;
+@property NSImageView *placeholderIcon;
+@property NSTextField *episodeBadge;
+@property NSView *playBadge;
+@property NSView *countdownTrack;
+@property NSView *countdownFill;
+@property NSTextField *titleLabel;
+@property NSTextField *subtitleLabel;
+@property (copy) void (^onSelect)(NSInteger index);
+- (void)setPosterImage:(NSImage *)image;
+- (void)setCountdownFraction:(double)fraction visible:(BOOL)visible;
+@end
+
+@implementation UpNextCardView
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.wantsLayer = YES;
+        self.layer.cornerRadius = 10;
+        self.layer.masksToBounds = YES;
+        self.layer.borderWidth = 1;
+        self.layer.borderColor = NSColor.clearColor.CGColor;
+        self.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.03].CGColor;
+
+        self.posterFrame = [[NSView alloc] initWithFrame:NSZeroRect];
+        self.posterFrame.wantsLayer = YES;
+        self.posterFrame.layer.cornerRadius = 7;
+        self.posterFrame.layer.masksToBounds = YES;
+        self.posterFrame.layer.backgroundColor = [NSColor colorWithWhite:0.10 alpha:0.92].CGColor;
+        [self addSubview:self.posterFrame];
+
+        self.posterImageView = [[NSView alloc] initWithFrame:NSZeroRect];
+        self.posterImageView.wantsLayer = YES;
+        self.posterImageView.layer.contentsGravity = kCAGravityResizeAspectFill;
+        self.posterImageView.layer.masksToBounds = YES;
+        self.posterImageView.hidden = YES;
+        [self.posterFrame addSubview:self.posterImageView];
+
+        self.placeholderIcon = [[NSImageView alloc] initWithFrame:NSZeroRect];
+        self.placeholderIcon.image = [NSImage imageWithSystemSymbolName:@"film" accessibilityDescription:@""];
+        self.placeholderIcon.contentTintColor = [NSColor colorWithWhite:1 alpha:0.28];
+        self.placeholderIcon.imageScaling = NSImageScaleProportionallyDown;
+        [self.posterFrame addSubview:self.placeholderIcon];
+
+        self.episodeBadge = [NSTextField labelWithString:@"NEXT"];
+        self.episodeBadge.wantsLayer = YES;
+        self.episodeBadge.font = [NSFont systemFontOfSize:9.5 weight:NSFontWeightBold];
+        self.episodeBadge.textColor = [NSColor colorWithWhite:0.96 alpha:1];
+        self.episodeBadge.alignment = NSTextAlignmentCenter;
+        self.episodeBadge.layer.backgroundColor = [NSColor colorWithWhite:0.06 alpha:0.78].CGColor;
+        self.episodeBadge.layer.borderWidth = 1;
+        self.episodeBadge.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.24].CGColor;
+        self.episodeBadge.hidden = YES;
+        [self.posterFrame addSubview:self.episodeBadge];
+
+        self.playBadge = [[NSView alloc] initWithFrame:NSZeroRect];
+        self.playBadge.wantsLayer = YES;
+        self.playBadge.layer.backgroundColor = [NSColor colorWithWhite:0.06 alpha:0.70].CGColor;
+        self.playBadge.layer.borderWidth = 1;
+        self.playBadge.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.28].CGColor;
+        self.playBadge.hidden = YES;
+        NSImageView *playGlyph = [[NSImageView alloc] initWithFrame:NSZeroRect];
+        playGlyph.image = [NSImage imageWithSystemSymbolName:@"play.fill" accessibilityDescription:@"Play"];
+        playGlyph.contentTintColor = [NSColor colorWithWhite:0.96 alpha:1];
+        playGlyph.imageScaling = NSImageScaleProportionallyDown;
+        playGlyph.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [self.playBadge addSubview:playGlyph];
+        [self.posterFrame addSubview:self.playBadge];
+
+        self.countdownTrack = [[NSView alloc] initWithFrame:NSZeroRect];
+        self.countdownTrack.wantsLayer = YES;
+        self.countdownTrack.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.32].CGColor;
+        self.countdownTrack.hidden = YES;
+        self.countdownFill = [[NSView alloc] initWithFrame:NSZeroRect];
+        self.countdownFill.wantsLayer = YES;
+        self.countdownFill.layer.backgroundColor = [NSColor colorWithWhite:0.96 alpha:0.96].CGColor;
+        [self.countdownTrack addSubview:self.countdownFill];
+        [self.posterFrame addSubview:self.countdownTrack];
+
+        self.titleLabel = [NSTextField labelWithString:@""];
+        self.titleLabel.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold];
+        self.titleLabel.textColor = [NSColor colorWithWhite:0.96 alpha:1];
+        self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self addSubview:self.titleLabel];
+
+        self.subtitleLabel = [NSTextField labelWithString:@""];
+        self.subtitleLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
+        self.subtitleLabel.textColor = [NSColor colorWithWhite:0.70 alpha:1];
+        self.subtitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self addSubview:self.subtitleLabel];
+    }
+    return self;
+}
+- (void)setPosterImage:(NSImage *)image {
+    if (!image) {
+        self.posterImageView.layer.contents = nil;
+        self.posterImageView.hidden = YES;
+        self.placeholderIcon.hidden = NO;
+        return;
+    }
+    self.posterImageView.layer.contents = image;
+    self.posterImageView.hidden = NO;
+    self.placeholderIcon.hidden = YES;
+}
+- (void)setHighlighted:(BOOL)highlighted {
+    _highlighted = highlighted;
+    self.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:highlighted ? 0.13 : 0.03].CGColor;
+    CGFloat rimAlpha = highlighted ? 0.34 : (self.isEpisode ? 0.16 : 0.0);
+    self.layer.borderColor = [NSColor colorWithWhite:1 alpha:rimAlpha].CGColor;
+    self.playBadge.hidden = !highlighted;
+    self.subtitleLabel.textColor = [NSColor colorWithWhite:highlighted ? 0.84 : 0.66 alpha:1];
+}
+- (void)setCountdownFraction:(double)fraction visible:(BOOL)visible {
+    self.countdownTrack.hidden = !visible;
+    if (!visible) return;
+    CGFloat w = self.countdownTrack.bounds.size.width;
+    CGFloat h = self.countdownTrack.bounds.size.height;
+    self.countdownFill.frame = NSMakeRect(0, 0, round(w * MIN(1.0, MAX(0.0, fraction))), h);
+}
+- (void)layout {
+    [super layout];
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    CGFloat pad = 6;
+    CGFloat textH = 38;
+    CGFloat posterY = pad + textH + 6;
+    CGFloat posterH = MAX(32, h - posterY - pad);
+    CGFloat posterW = MAX(24, w - pad * 2);
+    self.posterFrame.frame = NSMakeRect(pad, posterY, posterW, posterH);
+    self.posterImageView.frame = self.posterFrame.bounds;
+    CGFloat iconS = MIN(26, posterW * 0.3);
+    self.placeholderIcon.frame = NSMakeRect(round((posterW - iconS) / 2), round((posterH - iconS) / 2), iconS, iconS);
+    self.episodeBadge.frame = NSMakeRect(6, MAX(0, posterH - 24), 44, 18);
+    self.episodeBadge.layer.cornerRadius = 9;
+    CGFloat playD = 34;
+    self.playBadge.frame = NSMakeRect(round((posterW - playD) / 2), round((posterH - playD) / 2), playD, playD);
+    self.playBadge.layer.cornerRadius = playD / 2;
+    if (self.playBadge.subviews.firstObject) {
+        self.playBadge.subviews.firstObject.frame = NSMakeRect(10, 9, playD - 18, playD - 18);
+    }
+    self.countdownTrack.frame = NSMakeRect(0, 0, posterW, 3.5);
+    self.titleLabel.frame = NSMakeRect(pad, pad + 18, posterW, 18);
+    self.subtitleLabel.frame = NSMakeRect(pad, pad, posterW, 16);
+}
+- (void)mouseUp:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    if (NSPointInRect(pt, self.bounds) && self.onSelect) {
+        self.onSelect(self.cardIndex);
+    }
+}
+@end
+
 @interface NativeHUD : NSView <NSPopoverDelegate>
 @property (weak) Prototype *player;
 @property NSView *transport;
@@ -56,19 +212,34 @@
 @property NSString *skipKind;
 @property NSString *skipLabel;
 @property NSTimeInterval skipShownAt;
-// The credits window: the regular controls give way to Back to full screen and Close.
-@property (nonatomic) BOOL compact;
-@property CinemaMaterialPanel *compactPanel;
-@property NSButton *expandButton;
-@property NSButton *closeButton;
+// In-player Up Next row: slides up over the bottom at credits or EOF.
+@property (nonatomic) BOOL upNextVisible;
+@property BOOL upNextEnded;
+@property BOOL upNextAutoplay;
+@property BOOL upNextFired;
+@property NSTimeInterval upNextAutoplayTotal;
+@property NSTimeInterval upNextAutoplayStartedAt;
+@property NSInteger upNextSelected;
+@property NSPoint upNextLastMouse;
+@property CinemaMaterialPanel *upNextPanel;
+@property NSTextField *upNextHeaderLabel;
+@property NSButton *upNextCancelButton;
+@property NSButton *upNextCloseButton;
+@property NSMutableArray<UpNextCardView *> *upNextCardViews;
+@property NSMutableDictionary<NSString *, NSImage *> *upNextPosters;
 - (void)wake;
 - (void)resumeDisplay;
 - (void)refresh;
 - (void)updateVideoCover;
 - (void)toggleInspector;
 - (void)setSkipPrompt:(NSString *)kind label:(NSString *)label;
-- (void)setCompact:(BOOL)compact;
 - (BOOL)activateSkipPrompt;
+- (void)setUpNextItems:(NSArray<NSDictionary *> *)items ended:(BOOL)ended autoplaySec:(NSInteger)autoplaySec;
+- (void)hideUpNext;
+- (void)setUpNextPoster:(NSString *)itemId imageData:(NSData *)data;
+- (void)moveUpNextSelection:(NSInteger)delta;
+- (void)activateSelectedUpNext;
+- (void)cancelUpNextAutoplay;
 @end
 
 @implementation NativeHUD
@@ -189,11 +360,43 @@
         self.skipPanel.hidden = YES;
         [self addSubview:self.skipPanel];
         self.skipButton = [self button:@"Skip" symbol:nil action:@selector(skipPressed:) in:self.skipPanel.content];
-        self.compactPanel = [CinemaMaterialPanel new];
-        self.compactPanel.hidden = YES;
-        [self addSubview:self.compactPanel];
-        self.expandButton = [self button:@"Back to full screen" symbol:@"arrow.up.left.and.arrow.down.right" action:@selector(compactExpand:) in:self.compactPanel.content];
-        self.closeButton = [self button:@"Close" symbol:@"xmark" action:@selector(compactClose:) in:self.compactPanel.content];
+        self.upNextPanel = [CinemaMaterialPanel new];
+        self.upNextPanel.hidden = YES;
+        self.upNextPanel.cornerRadius = 16;
+        [self addSubview:self.upNextPanel];
+        self.upNextHeaderLabel = [NSTextField labelWithString:@"Up Next"];
+        self.upNextHeaderLabel.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+        self.upNextHeaderLabel.textColor = [NSColor colorWithWhite:0.96 alpha:1];
+        self.upNextHeaderLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self.upNextPanel.content addSubview:self.upNextHeaderLabel];
+        self.upNextCancelButton = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(upNextCancelPressed:)];
+        self.upNextCancelButton.bordered = NO;
+        self.upNextCancelButton.wantsLayer = YES;
+        self.upNextCancelButton.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        self.upNextCancelButton.contentTintColor = [NSColor colorWithWhite:0.86 alpha:1];
+        self.upNextCancelButton.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.08].CGColor;
+        self.upNextCancelButton.layer.borderWidth = 1;
+        self.upNextCancelButton.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.16].CGColor;
+        self.upNextCancelButton.hidden = YES;
+        [self.upNextCancelButton setAccessibilityLabel:@"Cancel autoplay"];
+        [self.upNextPanel.content addSubview:self.upNextCancelButton];
+        self.upNextCloseButton = [NSButton buttonWithTitle:@"Close" target:self action:@selector(upNextClosePressed:)];
+        self.upNextCloseButton.bordered = NO;
+        self.upNextCloseButton.wantsLayer = YES;
+        self.upNextCloseButton.image = [NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Close"];
+        self.upNextCloseButton.imagePosition = NSImageLeading;
+        self.upNextCloseButton.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:11 weight:NSFontWeightSemibold];
+        self.upNextCloseButton.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+        self.upNextCloseButton.contentTintColor = [NSColor colorWithWhite:0.95 alpha:1];
+        self.upNextCloseButton.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.10].CGColor;
+        self.upNextCloseButton.layer.borderWidth = 1;
+        self.upNextCloseButton.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.18].CGColor;
+        self.upNextCloseButton.toolTip = @"Stop and mark watched";
+        [self.upNextCloseButton setAccessibilityLabel:@"Stop and mark watched"];
+        [self.upNextPanel.content addSubview:self.upNextCloseButton];
+        self.upNextCardViews = [NSMutableArray new];
+        self.upNextPosters = [NSMutableDictionary new];
+        self.upNextLastMouse = NSMakePoint(-1, -1);
         self.inspector = [[PlaybackInspectorView alloc] initWithFrame:NSZeroRect];
         self.inspector.hidden = YES;
         [self addSubview:self.inspector];
@@ -225,9 +428,10 @@
 }
 - (BOOL)displaySettled {
     Prototype *p = self.player;
+    if (self.upNextVisible) return !self.upNextAutoplay || self.upNextFired;
     if (!self.transport.hidden || self.transportLoading || self.dropProgress > 0) return NO;
     if (p.buffering || p.startupTransition || p.fullscreenTransition || p.seekLoading) return NO;
-    if (!self.skipPanel.hidden || !self.compactPanel.hidden) return NO;
+    if (!self.skipPanel.hidden) return NO;
     return self.inspector.hidden && !self.popover.shown && !self.scrub.userTracking;
 }
 - (NSRect)transportRestFrame:(NSButton *)button {
@@ -436,15 +640,58 @@
     self.skipPanel.frame = NSMakeRect(MAX(inset, barRight - skipW), NSMaxY(self.bottom.frame) + 12*scale, skipW, skipH);
     self.skipPanel.cornerRadius = skipH/2;
     self.skipButton.frame = NSMakeRect(0, 0, skipW, skipH);
-    // Credits window: two round buttons in the top-right corner.
-    CGFloat cb = 28, pad = 4;
-    NSSize compactSize = NSMakeSize(2*cb + 2*pad + 4, cb + 2*pad);
-    self.compactPanel.frame = NSMakeRect(MAX(0, w - compactSize.width - 10), MAX(0, h - compactSize.height - 10), compactSize.width, compactSize.height);
-    self.compactPanel.cornerRadius = compactSize.height/2;
-    self.expandButton.frame = NSMakeRect(pad, pad, cb, cb);
-    self.closeButton.frame = NSMakeRect(pad + cb + 4, pad, cb, cb);
-    for (NSButton *b in @[self.expandButton, self.closeButton])
-        b.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightSemibold];
+    // In-player Up Next row: compact horizontal glass card centered at the bottom.
+    if (self.upNextCardViews.count > 0) {
+        CGFloat padU = round(14 * scale);
+        CGFloat hdrH = round(30 * scale);
+        CGFloat gapU = round(12 * scale);
+        CGFloat maxPanelW = MIN(MAX(0, w - 2 * inset), round(940 * scale));
+        CGFloat minCardW = round(108 * scale);
+        CGFloat maxCardW = round(154 * scale);
+        NSInteger maxFit = MAX(1, (NSInteger)floor((maxPanelW - padU * 2 + gapU) / MAX(1, minCardW + gapU)));
+        NSInteger visCount = MIN((NSInteger)self.upNextCardViews.count, MIN(5, maxFit));
+        if (self.upNextSelected >= visCount) self.upNextSelected = MAX(0, visCount - 1);
+        CGFloat cardW = MIN(maxCardW, MAX(minCardW, floor((maxPanelW - padU * 2 - gapU * MAX(0, visCount - 1)) / MAX(1, visCount))));
+        CGFloat textH = 38;
+        CGFloat cardPad = 6;
+        CGFloat maxPosterH = MAX(84 * scale, h - inset * 3 - padU * 2 - hdrH - 10 * scale - cardPad * 2 - 6 - textH);
+        CGFloat posterW = MAX(60 * scale, cardW - cardPad * 2);
+        CGFloat posterH = MIN(maxPosterH, round(posterW * 1.5));
+        if (posterH < round(posterW * 1.5)) {
+            posterW = MAX(56 * scale, round(posterH * 2.0 / 3.0));
+            cardW = posterW + cardPad * 2;
+        }
+        CGFloat cardH = cardPad + posterH + 6 + textH + cardPad;
+        CGFloat cardsRowW = visCount * cardW + MAX(0, visCount - 1) * gapU;
+        CGFloat panelW = MIN(maxPanelW, MAX(round(340 * scale), padU * 2 + cardsRowW));
+        CGFloat panelH = padU + hdrH + round(10 * scale) + cardH + padU;
+        CGFloat panelX = round((w - panelW) / 2);
+        CGFloat panelY = MAX(inset, round(20 * scale));
+        self.upNextPanel.frame = NSMakeRect(panelX, panelY, panelW, panelH);
+        self.upNextPanel.cornerRadius = 16;
+        CGFloat hdrY = panelH - padU - hdrH;
+        CGFloat closeW = round(74 * scale), btnH = round(28 * scale);
+        CGFloat btnY = hdrY + round((hdrH - btnH) / 2);
+        self.upNextCloseButton.frame = NSMakeRect(panelW - padU - closeW, btnY, closeW, btnH);
+        self.upNextCloseButton.layer.cornerRadius = btnH / 2;
+        CGFloat cancelW = round(68 * scale);
+        self.upNextCancelButton.frame = NSMakeRect(NSMinX(self.upNextCloseButton.frame) - round(8 * scale) - cancelW, btnY, cancelW, btnH);
+        self.upNextCancelButton.layer.cornerRadius = btnH / 2;
+        self.upNextCancelButton.hidden = !self.upNextAutoplay;
+        CGFloat hdrRight = (self.upNextAutoplay ? NSMinX(self.upNextCancelButton.frame) : NSMinX(self.upNextCloseButton.frame)) - round(10 * scale);
+        self.upNextHeaderLabel.frame = NSMakeRect(padU, hdrY + round((hdrH - 20) / 2), MAX(80, hdrRight - padU), 20);
+        CGFloat cardsLeft = round((panelW - cardsRowW) / 2);
+        for (NSInteger i = 0; i < (NSInteger)self.upNextCardViews.count; i++) {
+            UpNextCardView *card = self.upNextCardViews[(NSUInteger)i];
+            if (i < visCount) {
+                card.hidden = NO;
+                card.frame = NSMakeRect(cardsLeft + i * (cardW + gapU), padU, cardW, cardH);
+                card.highlighted = (i == self.upNextSelected);
+            } else {
+                card.hidden = YES;
+            }
+        }
+    }
     [CATransaction commit];
 }
 - (NSView *)hitTest:(NSPoint)point {
@@ -547,26 +794,57 @@
     [CATransaction commit];
 }
 - (void)setHUDOpacity:(CGFloat)opacity {
-    self.transport.alphaValue = opacity; self.bottom.alphaValue = opacity; self.compactPanel.alphaValue = opacity;
+    self.transport.alphaValue = opacity; self.bottom.alphaValue = opacity;
     [CATransaction begin]; [CATransaction setDisableActions:YES]; self.fade.opacity = opacity; [CATransaction commit];
 }
 - (void)wake {
-    [self resumeDisplay]; [self setPlaybackCursorHidden:NO]; [self setHUDOpacity:1];
+    [self resumeDisplay]; [self setPlaybackCursorHidden:NO];
     self.activity = NSProcessInfo.processInfo.systemUptime;
-    // The credits window only offers Back to full screen and Close.
-    BOOL compact = self.compact;
-    self.transport.hidden = compact; self.bottom.hidden = compact; self.fade.hidden = compact;
-    self.compactPanel.hidden = !compact;
+    if (self.upNextVisible) {
+        self.transport.hidden = YES; self.bottom.hidden = YES; self.skipPanel.hidden = YES;
+        self.fade.hidden = NO;
+        [CATransaction begin]; [CATransaction setDisableActions:YES]; self.fade.opacity = 1; [CATransaction commit];
+        self.upNextPanel.hidden = NO;
+        return;
+    }
+    [self setHUDOpacity:1];
+    self.transport.hidden = NO; self.bottom.hidden = NO; self.fade.hidden = NO;
+    self.upNextPanel.hidden = YES;
 }
 - (NSString *)time:(double)t { NSInteger n = MAX(0,(NSInteger)t); return n >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld",(long)(n/3600),(long)(n/60%60),(long)(n%60)] : [NSString stringWithFormat:@"%ld:%02ld",(long)(n/60),(long)(n%60)]; }
 - (void)updateVisibilityAtPoint:(NSPoint)point now:(NSTimeInterval)now {
+    if (self.upNextVisible) {
+        self.transport.hidden = YES; self.bottom.hidden = YES; self.skipPanel.hidden = YES;
+        self.fade.hidden = NO;
+        [CATransaction begin]; [CATransaction setDisableActions:YES]; self.fade.opacity = 1; [CATransaction commit];
+        self.upNextPanel.hidden = NO;
+        [self setPlaybackCursorHidden:NO];
+        if (self.pointerActivity) {
+            BOOL moved = self.upNextLastMouse.x >= 0 && (fabs(point.x - self.upNextLastMouse.x) > 0.5 || fabs(point.y - self.upNextLastMouse.y) > 0.5);
+            self.upNextLastMouse = point;
+            if (moved && NSPointInRect(point, self.upNextPanel.frame)) {
+                NSPoint inPanel = [self.upNextPanel.content convertPoint:point fromView:self];
+                for (NSInteger i = 0; i < (NSInteger)self.upNextCardViews.count; i++) {
+                    UpNextCardView *card = self.upNextCardViews[(NSUInteger)i];
+                    if (!card.hidden && NSPointInRect(inPanel, card.frame)) {
+                        if (self.upNextAutoplay) [self cancelUpNextAutoplay];
+                        if (self.upNextSelected != i) {
+                            self.upNextSelected = i;
+                            [self syncUpNextCardHighlights];
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        return;
+    }
     // Keep the loading ring visible throughout startup/refilling.
     Prototype *p = self.player;
     if (self.transportLoading || p.buffering || p.startupTransition || p.fullscreenTransition || p.seekLoading) { [self wake]; return; }
     // Opening the movie beneath a stationary pointer is not a hover interaction.
     BOOL hover = self.popover.shown || (self.pointerActivity && !self.bottom.hidden &&
-        (NSPointInRect(point,self.bottom.frame) || NSPointInRect(point,self.transport.frame) || NSPointInRect(point,self.skipPanel.frame)))
-        || (self.compact && !self.compactPanel.hidden && NSPointInRect(point,self.compactPanel.frame));
+        (NSPointInRect(point,self.bottom.frame) || NSPointInRect(point,self.transport.frame) || NSPointInRect(point,self.skipPanel.frame)));
     NSTimeInterval idle = now-self.activity;
     CGFloat progress = hover ? 0 : MIN(1, MAX(0, (idle-2.25)/0.25));
     if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) progress = idle >= 2.5 && !hover ? 1 : 0;
@@ -574,7 +852,7 @@
     BOOL hide = !hover && idle >= 2.5;
     [self setPlaybackCursorHidden:hide && NSApp.isActive && self.window.keyWindow && NSPointInRect(point,self.bounds)];
     if (hide) {
-        self.transport.hidden = YES; self.bottom.hidden = YES; self.fade.hidden = YES; self.compactPanel.hidden = YES;
+        self.transport.hidden = YES; self.bottom.hidden = YES; self.fade.hidden = YES;
     }
 }
 /** The pill shows for a few seconds after it appears, then only while the rest of the HUD does. */
@@ -582,7 +860,7 @@
     BOOL notice = [self.skipKind isEqualToString:@"notice"];
     BOOL fresh = now - self.skipShownAt < 6;
     BOOL hudShown = !self.bottom.hidden;
-    BOOL show = self.skipKind != nil && !self.compact && (notice || fresh || hudShown);
+    BOOL show = self.skipKind != nil && !self.upNextVisible && (notice || fresh || hudShown);
     if (self.skipPanel.hidden == !show) return;
     self.skipPanel.hidden = !show;
 }
@@ -606,20 +884,150 @@
     [self updateSkipVisibility:now];
 }
 - (BOOL)activateSkipPrompt {
-    if (!self.skipKind || [self.skipKind isEqualToString:@"notice"] || self.compact) return NO;
+    if (!self.skipKind || [self.skipKind isEqualToString:@"notice"] || self.upNextVisible) return NO;
     [self.player sendNotification:@"event" params:@{ @"type": @"skip", @"kind": self.skipKind }];
     return YES;
 }
 - (void)skipPressed:(id)sender { [self wake]; [self activateSkipPrompt]; }
-- (void)compactExpand:(id)sender { [self.player sendNotification:@"event" params:@{ @"type": @"compact-expand" }]; }
-- (void)compactClose:(id)sender { [self.player sendNotification:@"event" params:@{ @"type": @"compact-close" }]; }
-- (void)setCompact:(BOOL)compact {
-    if (compact == _compact) return;
-    _compact = compact;
-    if (compact) { [self.popover close]; self.inspector.hidden = YES; }
+- (void)syncUpNextCardHighlights {
+    for (NSInteger i = 0; i < (NSInteger)self.upNextCardViews.count; i++) {
+        self.upNextCardViews[(NSUInteger)i].highlighted = (i == self.upNextSelected);
+    }
+}
+- (void)updateUpNextHeaderWithRemaining:(NSTimeInterval)remaining {
+    if (self.upNextAutoplay && self.upNextAutoplayTotal > 0) {
+        NSInteger secs = MAX(1, (NSInteger)ceil(remaining));
+        self.upNextHeaderLabel.stringValue = [NSString stringWithFormat:@"Up Next  ·  Playing in %lds", (long)secs];
+    } else if (!self.upNextEnded) {
+        self.upNextHeaderLabel.stringValue = @"Up Next  ·  Esc to hide";
+    } else {
+        self.upNextHeaderLabel.stringValue = @"Up Next";
+    }
+    self.upNextCancelButton.hidden = !self.upNextAutoplay;
+}
+- (void)setUpNextItems:(NSArray<NSDictionary *> *)items ended:(BOOL)ended autoplaySec:(NSInteger)autoplaySec {
+    if (items.count == 0) { [self hideUpNext]; return; }
+    BOOL wasVisible = self.upNextVisible;
+    [self.popover close];
+    for (UpNextCardView *old in self.upNextCardViews) [old removeFromSuperview];
+    [self.upNextCardViews removeAllObjects];
+    __weak typeof(self) weakSelf = self;
+    NSInteger idx = 0;
+    for (NSDictionary *entry in items) {
+        if (idx >= 5) break;
+        NSString *itemId = [entry[@"id"] isKindOfClass:NSString.class] ? entry[@"id"] : [NSString stringWithFormat:@"%ld", (long)idx];
+        BOOL isEp = [entry[@"kind"] isKindOfClass:NSString.class] && [entry[@"kind"] isEqualToString:@"episode"];
+        NSString *title = [entry[@"title"] isKindOfClass:NSString.class] ? entry[@"title"] : @"";
+        NSString *subtitle = [entry[@"subtitle"] isKindOfClass:NSString.class] ? entry[@"subtitle"] : @"";
+        UpNextCardView *card = [[UpNextCardView alloc] initWithFrame:NSZeroRect];
+        card.itemId = itemId;
+        card.isEpisode = isEp;
+        card.cardIndex = idx;
+        card.episodeBadge.hidden = !isEp;
+        card.titleLabel.stringValue = title;
+        card.subtitleLabel.stringValue = subtitle;
+        [card setAccessibilityLabel:title];
+        NSImage *cached = self.upNextPosters[itemId];
+        if (cached) [card setPosterImage:cached];
+        card.onSelect = ^(NSInteger chosen) {
+            NativeHUD *strong = weakSelf;
+            if (!strong) return;
+            strong.upNextSelected = chosen;
+            [strong activateSelectedUpNext];
+        };
+        [self.upNextPanel.content addSubview:card];
+        [self.upNextCardViews addObject:card];
+        idx++;
+    }
+    self.upNextVisible = YES;
+    self.upNextEnded = ended;
+    self.upNextFired = NO;
+    self.upNextLastMouse = NSMakePoint(-1, -1);
+    self.upNextSelected = wasVisible ? MIN(self.upNextSelected, MAX(0, (NSInteger)self.upNextCardViews.count - 1)) : 0;
+    UpNextCardView *lead = self.upNextCardViews.firstObject;
+    self.upNextAutoplay = ended && lead != nil && lead.isEpisode && autoplaySec > 0;
+    self.upNextAutoplayTotal = self.upNextAutoplay ? MIN(30, MAX(1, autoplaySec)) : 0;
+    self.upNextAutoplayStartedAt = NSProcessInfo.processInfo.systemUptime;
+    [self updateUpNextHeaderWithRemaining:self.upNextAutoplayTotal];
+    [self syncUpNextCardHighlights];
+    [self layout];
+    if (!wasVisible) {
+        BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+        self.upNextPanel.hidden = NO;
+        if (!reduceMotion) {
+            self.upNextPanel.alphaValue = 0;
+            NSRect targetFrame = self.upNextPanel.frame;
+            self.upNextPanel.frame = NSOffsetRect(targetFrame, 0, -24);
+            [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+                ctx.duration = 0.22;
+                ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+                ctx.allowsImplicitAnimation = YES;
+                self.upNextPanel.animator.alphaValue = 1;
+                self.upNextPanel.animator.frame = targetFrame;
+            } completionHandler:nil];
+        } else {
+            self.upNextPanel.alphaValue = 1;
+        }
+    }
     [self wake];
     [self updateSkipVisibility:NSProcessInfo.processInfo.systemUptime];
 }
+- (void)hideUpNext {
+    BOOL wasVisible = self.upNextVisible;
+    self.upNextVisible = NO;
+    self.upNextEnded = NO;
+    self.upNextAutoplay = NO;
+    self.upNextFired = NO;
+    self.upNextPanel.hidden = YES;
+    self.upNextPanel.alphaValue = 1;
+    for (UpNextCardView *card in self.upNextCardViews) [card removeFromSuperview];
+    [self.upNextCardViews removeAllObjects];
+    [self.upNextPosters removeAllObjects];
+    if (wasVisible) {
+        [self wake];
+        [self updateSkipVisibility:NSProcessInfo.processInfo.systemUptime];
+    }
+}
+- (void)setUpNextPoster:(NSString *)itemId imageData:(NSData *)data {
+    if (!itemId.length || data.length == 0) return;
+    NSImage *image = [[NSImage alloc] initWithData:data];
+    if (!image || image.size.width <= 0 || image.size.height <= 0) return;
+    self.upNextPosters[itemId] = image;
+    for (UpNextCardView *card in self.upNextCardViews) {
+        if ([card.itemId isEqualToString:itemId]) {
+            [card setPosterImage:image];
+            break;
+        }
+    }
+}
+- (void)moveUpNextSelection:(NSInteger)delta {
+    if (!self.upNextVisible || self.upNextCardViews.count == 0) return;
+    NSInteger visCount = 0;
+    for (UpNextCardView *card in self.upNextCardViews) if (!card.hidden) visCount++;
+    if (visCount <= 0) return;
+    [self cancelUpNextAutoplay];
+    self.upNextSelected = MIN(visCount - 1, MAX(0, self.upNextSelected + delta));
+    [self syncUpNextCardHighlights];
+    [self resumeDisplay];
+}
+- (void)activateSelectedUpNext {
+    if (!self.upNextVisible || self.upNextFired || self.upNextSelected < 0 || self.upNextSelected >= (NSInteger)self.upNextCardViews.count) return;
+    UpNextCardView *card = self.upNextCardViews[(NSUInteger)self.upNextSelected];
+    if (!card.itemId.length) return;
+    self.upNextFired = YES;
+    self.upNextAutoplay = NO;
+    [card setCountdownFraction:0 visible:NO];
+    [self.player sendNotification:@"event" params:@{ @"type": @"up-next-select", @"id": card.itemId }];
+}
+- (void)cancelUpNextAutoplay {
+    if (!self.upNextAutoplay) return;
+    self.upNextAutoplay = NO;
+    if (self.upNextCardViews.firstObject) [self.upNextCardViews.firstObject setCountdownFraction:0 visible:NO];
+    [self updateUpNextHeaderWithRemaining:0];
+    self.needsLayout = YES;
+}
+- (void)upNextCancelPressed:(id)sender { [self cancelUpNextAutoplay]; }
+- (void)upNextClosePressed:(id)sender { [self.player sendNotification:@"event" params:@{ @"type": @"up-next-close" }]; }
 - (void)refresh {
     Prototype *p = self.player;
     NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
@@ -642,6 +1050,18 @@
     // Short gaps (a seek landing just before paused-for-cache turns on) keep the merged state
     // instead of springing the buttons out and straight back in.
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (self.upNextVisible && self.upNextAutoplay && !self.upNextFired && self.upNextAutoplayTotal > 0) {
+        NSTimeInterval elapsed = MAX(0, now - self.upNextAutoplayStartedAt);
+        NSTimeInterval left = MAX(0, self.upNextAutoplayTotal - elapsed);
+        [self updateUpNextHeaderWithRemaining:left];
+        if (self.upNextCardViews.firstObject) {
+            [self.upNextCardViews.firstObject setCountdownFraction:MIN(1.0, elapsed / self.upNextAutoplayTotal) visible:YES];
+        }
+        if (left <= 0) {
+            self.upNextSelected = 0;
+            [self activateSelectedUpNext];
+        }
+    }
     BOOL loading = p.buffering || p.startupTransition || p.fullscreenTransition || p.seekLoading;
     if (loading) self.loadingSeenAt = now;
     [self setTransportLoading:loading || (self.transportLoading && now - self.loadingSeenAt < 0.15) animated:YES];

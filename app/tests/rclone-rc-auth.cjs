@@ -733,7 +733,7 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
   const source = path.join(root, "Local source.mp4");
   childProcess.execFileSync(ffmpegBin, [
     "-hide_banner", "-loglevel", "error", "-i", DEV_VIDEO_FIXTURE,
-    "-t", "2", "-vf", "fps=24,scale=320:240", "-an",
+    "-t", "2", "-vf", "fps=24,scale=320:180", "-an",
     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", source,
   ], { windowsHide: true, timeout: 10_000 });
   const uploaded = await runLocal(source);

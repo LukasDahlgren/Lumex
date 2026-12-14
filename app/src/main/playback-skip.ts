@@ -1,6 +1,6 @@
 /**
- * Per-playback Skip Intro / Skip Credits state. Lumex owns the decisions; the native players only
- * draw the prompt, hide it after a few seconds, and report the viewer's choice back.
+ * Per-playback Skip Intro / Skip Credits and in-player Up Next state. Lumex owns the decisions;
+ * the native players only draw the prompt or Up Next row and report the viewer's choice back.
  */
 import {
   detectChapterMarkers,
@@ -12,6 +12,7 @@ import {
   type SkipMarkers,
   type SkipPromptKind,
 } from "./skip-markers";
+import { MAX_UP_NEXT_ITEMS, UP_NEXT_AUTOPLAY_SEC, type UpNextPlayerCard } from "./up-next";
 
 /** "notice" is a short confirmation with no action, e.g. after setting a marker. */
 export type NativePromptKind = SkipPromptKind | "notice";
@@ -21,17 +22,32 @@ export interface NativeSkipPrompt {
   label: string;
 }
 
+export interface UpNextDisplayState {
+  items: UpNextPlayerCard[];
+  /** True once the file reached EOF; enables autoplay countdown when the lead card is the next episode. */
+  ended: boolean;
+  /** Countdown seconds before autoplaying the next episode at EOF (0 when disabled). */
+  autoplaySec: number;
+}
+
 export interface SkipPlayerAdapter {
   showPrompt(prompt: NativeSkipPrompt | null): void;
   seek(positionSec: number): void;
-  setCompact(compact: boolean): void;
+  /** Shows the in-player Up Next row over the bottom of the picture, or hides it when null. */
+  showUpNext(state: UpNextDisplayState | null): void;
 }
 
 export interface SkipControllerOptions {
-  /** Called whenever the credits window opens or closes. */
-  onCompactChange?: (compact: boolean) => void;
-  /** After the credits start on their own, how long Skip Credits stays before the player shrinks. */
-  autoCompactDelayMs?: number;
+  /** Resolves the current Up Next cards (next episode first, then ranked suggestions). */
+  resolveUpNext?: () => UpNextPlayerCard[];
+  /** Called whenever the in-player Up Next row opens, updates (e.g. EOF), or closes. */
+  onUpNextChange?: (state: UpNextDisplayState | null) => void;
+  /** Called once when playback enters the credits/up-next prompt window so posters can preload. */
+  onUpNextPreheat?: () => void;
+  /** After the credits start on their own, how long Skip Credits stays before the Up Next row opens. */
+  autoUpNextDelayMs?: number;
+  /** Autoplay countdown at EOF when the first card is a next episode (seconds). */
+  autoplaySec?: number;
   noticeMs?: number;
 }
 
@@ -41,6 +57,8 @@ export interface SkipPlaybackState {
   starting?: boolean;
   loaded: boolean;
   ended: boolean;
+  /** True when `ended` came from natural end-of-file (not stop/quit/error). */
+  eof?: boolean;
 }
 
 const PROMPT_LABELS: Record<SkipPromptKind, string> = {
@@ -48,9 +66,9 @@ const PROMPT_LABELS: Record<SkipPromptKind, string> = {
   credits: "Skip Credits",
   "up-next": "Up Next",
 };
-// Larger jumps are seeks; only playing across the credits start opens the credits window by itself.
+// Larger jumps are seeks; only playing across the credits start opens the Up Next row by itself.
 const NATURAL_STEP_SEC = 3;
-const AUTO_COMPACT_DELAY_MS = 8000;
+const AUTO_UP_NEXT_DELAY_MS = 8000;
 const NOTICE_MS = 2500;
 
 function formatTime(seconds: number): string {
@@ -71,14 +89,16 @@ export class PlaybackSkipController {
   private shownKind: NativePromptKind | null | "unset" = "unset";
   private noticeUntil = 0;
   private noticeTimer: NodeJS.Timeout | null = null;
-  private autoCompactTimer: NodeJS.Timeout | null = null;
+  private autoUpNextTimer: NodeJS.Timeout | null = null;
   private resolved: ResolvedSkipMarkers = {};
   private active = false;
-  /** The credits window opened once this session; it never reopens by itself after that. */
-  private creditsHandled = false;
+  /** The Up Next row opened or was dismissed during credits; it never reopens by itself until EOF. */
+  private upNextHandled = false;
+  private preheated = false;
   private disposed = false;
-  compact = false;
-  /** The viewer reached the credits (crossed them, skipped to them, or the window opened). */
+  upNextVisible = false;
+  upNextEnded = false;
+  /** The viewer reached the credits (crossed them, opened Up Next, or reached EOF). */
   reachedCredits = false;
 
   constructor(private adapter: SkipPlayerAdapter, private options: SkipControllerOptions = {}) {}
@@ -118,44 +138,52 @@ export class PlaybackSkipController {
       if (this.chapters.length) this.auto = detectChapterMarkers(this.chapters, this.duration);
       this.resolved = resolveSkipMarkers(this.manual, this.auto, this.duration);
     }
-    // Nothing is offered while the movie is still held at start-up, or after it ended.
     this.active = state.loaded && !state.starting && !state.ended;
-    if (state.ended) this.cancelAutoCompact();
+    if (state.ended) {
+      this.cancelAutoUpNext();
+      if (state.eof) {
+        this.reachedCredits = true;
+        this.openUpNext(true);
+      } else if (this.upNextVisible) {
+        this.hideUpNext();
+      }
+      this.refreshPrompt();
+      return;
+    }
     if (!this.active) { this.refreshPrompt(); return; }
     this.position = state.positionSec;
     const credits = this.resolved.creditsStart;
     if (credits !== undefined && this.position >= credits) this.reachedCredits = true;
     if (credits !== undefined && previous !== null && previous < credits && this.position >= credits
-      && this.position - previous <= NATURAL_STEP_SEC && !this.creditsHandled && !this.compact) {
-      this.scheduleAutoCompact();
+      && this.position - previous <= NATURAL_STEP_SEC && !this.upNextHandled && !this.upNextVisible) {
+      this.scheduleAutoUpNext();
     }
-    // Seeking back before the credits cancels a pending shrink.
-    if (credits !== undefined && this.position < credits) this.cancelAutoCompact();
+    // Seeking back before the credits cancels a pending auto-open.
+    if (credits !== undefined && this.position < credits) this.cancelAutoUpNext();
     this.refreshPrompt();
   }
 
-  private scheduleAutoCompact(): void {
-    if (this.autoCompactTimer) return;
-    this.autoCompactTimer = setTimeout(() => {
-      this.autoCompactTimer = null;
-      if (!this.disposed && this.active && !this.compact && !this.creditsHandled) this.enterCompact();
-    }, this.options.autoCompactDelayMs ?? AUTO_COMPACT_DELAY_MS);
-    this.autoCompactTimer.unref?.();
+  private scheduleAutoUpNext(): void {
+    if (this.autoUpNextTimer) return;
+    this.autoUpNextTimer = setTimeout(() => {
+      this.autoUpNextTimer = null;
+      if (!this.disposed && this.active && !this.upNextVisible && !this.upNextHandled) this.openUpNext(false);
+    }, this.options.autoUpNextDelayMs ?? AUTO_UP_NEXT_DELAY_MS);
+    this.autoUpNextTimer.unref?.();
   }
 
-  private cancelAutoCompact(): void {
-    if (this.autoCompactTimer) clearTimeout(this.autoCompactTimer);
-    this.autoCompactTimer = null;
+  private cancelAutoUpNext(): void {
+    if (this.autoUpNextTimer) clearTimeout(this.autoUpNextTimer);
+    this.autoUpNextTimer = null;
   }
 
   private currentPrompt(): NativeSkipPrompt | null {
     if (!this.active || this.position === null) return null;
-    // The credits window has its own controls; the player shows no prompt while compact.
-    if (this.compact) return null;
+    if (this.upNextVisible) return null;
     const prompt = skipPromptAt(this.position, this.resolved, this.duration);
     if (!prompt) return null;
-    // After the viewer went back to full screen, the credits prompt stays away.
-    if (prompt.kind !== "intro" && this.creditsHandled) return null;
+    // After the viewer dismissed the Up Next row, the credits prompt stays away.
+    if (prompt.kind !== "intro" && this.upNextHandled) return null;
     return { kind: prompt.kind, label: PROMPT_LABELS[prompt.kind] };
   }
 
@@ -163,6 +191,10 @@ export class PlaybackSkipController {
     if (this.disposed || Date.now() < this.noticeUntil) return;
     const prompt = this.currentPrompt();
     const kind = prompt?.kind ?? null;
+    if ((kind === "credits" || kind === "up-next") && !this.preheated) {
+      this.preheated = true;
+      this.options.onUpNextPreheat?.();
+    }
     if (kind === this.shownKind) return;
     this.shownKind = kind;
     this.adapter.showPrompt(prompt);
@@ -195,33 +227,57 @@ export class PlaybackSkipController {
       return true;
     }
     if (prompt.kind === "credits" || prompt.kind === "up-next") {
-      this.enterCompact();
+      if (!this.openUpNext(false)) {
+        this.upNextHandled = true;
+        this.notify("Nothing unwatched to suggest");
+      }
       return true;
     }
     return false;
   }
 
-  /** Shrinks the player into the credits window (also from the library's Skip Credits action). */
-  enterCompact(): boolean {
-    if (this.disposed || this.compact) return false;
-    this.cancelAutoCompact();
-    this.compact = true;
-    this.creditsHandled = true;
-    if (this.resolved.creditsStart === undefined || (this.position ?? 0) >= this.resolved.creditsStart) this.reachedCredits = true;
+  /** Opens (or updates to EOF mode) the in-player Up Next row. Returns false when nothing is available. */
+  openUpNext(ended = false): boolean {
+    if (this.disposed) return false;
+    if (this.upNextVisible && this.upNextEnded === ended) return false;
+    this.cancelAutoUpNext();
+    const items = (this.options.resolveUpNext?.() ?? []).slice(0, MAX_UP_NEXT_ITEMS);
+    if (!items.length) {
+      if (this.upNextVisible) this.hideUpNext();
+      return false;
+    }
+    const autoplaySec = ended && items[0].kind === "episode"
+      ? Math.max(0, Math.min(30, Math.round(this.options.autoplaySec ?? UP_NEXT_AUTOPLAY_SEC)))
+      : 0;
+    this.upNextVisible = true;
+    this.upNextEnded = ended;
+    this.upNextHandled = true;
+    if (ended || this.resolved.creditsStart === undefined || (this.position ?? 0) >= this.resolved.creditsStart) {
+      this.reachedCredits = true;
+    }
     this.refreshPrompt();
-    this.adapter.setCompact(true);
-    this.options.onCompactChange?.(true);
+    const state: UpNextDisplayState = { items, ended, autoplaySec };
+    this.adapter.showUpNext(state);
+    this.options.onUpNextChange?.(state);
     return true;
   }
 
-  /** Back to full screen. The credits window does not reopen by itself afterwards. */
-  expand(): boolean {
-    if (this.disposed || !this.compact) return false;
-    this.compact = false;
-    this.adapter.setCompact(false);
-    this.options.onCompactChange?.(false);
+  private hideUpNext(): void {
+    if (!this.upNextVisible) return;
+    this.upNextVisible = false;
+    this.upNextEnded = false;
+    this.adapter.showUpNext(null);
+    this.options.onUpNextChange?.(null);
+  }
+
+  /** Dismisses the Up Next row (Esc). During credits it stays away; at EOF returns wasEnded: true. */
+  dismissUpNext(): { dismissed: boolean; wasEnded: boolean } {
+    if (this.disposed || !this.upNextVisible) return { dismissed: false, wasEnded: false };
+    const wasEnded = this.upNextEnded;
+    this.upNextHandled = true;
+    this.hideUpNext();
     this.refreshPrompt();
-    return true;
+    return { dismissed: true, wasEnded };
   }
 
   /** Sets a manual marker at the current position; returns the new manual markers, or null. */
@@ -245,7 +301,7 @@ export class PlaybackSkipController {
 
   dispose(): void {
     this.disposed = true;
-    this.cancelAutoCompact();
+    this.cancelAutoUpNext();
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
     this.noticeTimer = null;
   }

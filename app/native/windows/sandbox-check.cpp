@@ -314,7 +314,26 @@ bool userCetAvailable() {
 // full ASLR, Control Flow Guard, and CET shadow stacks (when supported by hardware).
 // Strict non-GUI workers (probe/remux/decoder/muxer) also enforce ACG, win32k syscall
 // lockdown, strict CFG, and strict CET shadow stacks (blocking non-CET binaries).
-bool mitigationsApplied(bool strictNoGui) {
+// Mitigation sets the launcher applies: compatibility (player, raw GPU encoder), the NVDEC worker
+// (ACG and strict CET mode, but non-strict CFG, no non-CET blocking and no win32k lockdown for the
+// NVIDIA driver), and strict.
+enum class Mitigations { compatible, nvdec, strict };
+
+// Whether this process can load the NVIDIA CUDA driver. Only the --nvdec worker may.
+bool cudaDriverLoads() {
+    const HMODULE cuda = LoadLibraryExW(L"nvcuda.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (cuda) FreeLibrary(cuda);
+    return cuda != nullptr;
+}
+
+bool cudaDriverInstalled() {
+    wchar_t systemDir[MAX_PATH]{};
+    if (!GetSystemDirectoryW(systemDir, MAX_PATH)) return false;
+    return GetFileAttributesW((std::wstring(systemDir) + L"\\nvcuda.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool mitigationsApplied(Mitigations level) {
+    const bool strictNoGui = level == Mitigations::strict;
     PROCESS_MITIGATION_CHILD_PROCESS_POLICY child{};
     PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY extensions{};
     PROCESS_MITIGATION_IMAGE_LOAD_POLICY images{};
@@ -355,6 +374,17 @@ bool mitigationsApplied(bool strictNoGui) {
                 cfg.StrictMode, cetHardware, cet.EnableUserShadowStack, cet.EnableUserShadowStackStrictMode,
                 cet.BlockNonCetBinaries);
         }
+    }
+    if (level == Mitigations::nvdec) {
+        PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamicCode{};
+        if (!mitigation(ProcessDynamicCodePolicy, dynamicCode)) return false;
+        void* rwx = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        const bool rwxBlocked = !rwx && GetLastError() == ERROR_DYNAMIC_CODE_BLOCKED;
+        if (rwx) VirtualFree(rwx, 0, MEM_RELEASE);
+        passed = passed && dynamicCode.ProhibitDynamicCode && rwxBlocked &&
+            (!cetHardware || cet.EnableUserShadowStackStrictMode);
+        if (!passed) fprintf(stderr, "NVDEC mitigations: acg=%u rwxBlocked=%u cetHw=%u cetStrict=%u\n",
+            dynamicCode.ProhibitDynamicCode, rwxBlocked, cetHardware, cet.EnableUserShadowStackStrictMode);
     }
     if (!passed) fprintf(stderr, "Mitigations: child=%u ext=%u lowimg=%u relocate=%u bottomup=%u highentropy=%u cfg=%u cetHw=%u cetEn=%u\n",
         child.NoChildProcessCreation, extensions.DisableExtensionPoints, images.NoLowMandatoryLabelImages,
@@ -398,7 +428,8 @@ bool profileIsPerLaunch() {
 int wmain(int argc, wchar_t** argv) {
     const bool player = argc == 8 && std::wstring(argv[1]).find(L"--input-ipc-client=") == 0;
     const bool gpuEncoder = argc == 7 && std::wstring(argv[1]) == L"read-only-temp-gpu";
-    const bool remux = gpuEncoder || (argc == 7 && std::wstring(argv[1]) == L"read-only-temp");
+    const bool nvdec = argc == 7 && std::wstring(argv[1]) == L"read-only-temp-nvdec";
+    const bool remux = gpuEncoder || nvdec || (argc == 7 && std::wstring(argv[1]) == L"read-only-temp");
     const int first = player ? 3 : remux ? 2 : 1;
     if (argc != first + 5) return 1;
     wchar_t systemDir[MAX_PATH]{};
@@ -443,16 +474,18 @@ int wmain(int argc, wchar_t** argv) {
     std::vector<Check> checks = {
         {player ? "AppContainer LPAC player capabilities"
                 : gpuEncoder ? "AppContainer LPAC GPU encoder capability"
-                             : "AppContainer without capabilities",
+                : nvdec ? "AppContainer LPAC NVDEC capability"
+                        : "AppContainer without capabilities",
             player ? inAppContainerWithCapabilities({L"lpacCom", L"lpacMedia", L"registryRead"})
-                   : gpuEncoder ? inAppContainerWithCapabilities({L"registryRead"})
-                                : inAppContainerWithCapabilities({})},
+                   : gpuEncoder || nvdec ? inAppContainerWithCapabilities({L"registryRead"})
+                                         : inAppContainerWithCapabilities({})},
         {"ALL APPLICATION PACKAGES policy", appPackagesPolicy},
         {"job", IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) && inJob},
         {"job memory limit", memoryLimited},
         {"job CPU limit", cpuLimited},
         {"crash termination", crashesTerminate},
-        {"process mitigations", mitigationsApplied(!player && !gpuEncoder)},
+        {"process mitigations", mitigationsApplied(player || gpuEncoder ? Mitigations::compatible
+            : nvdec ? Mitigations::nvdec : Mitigations::strict)},
         {"per-launch AppContainer", profileIsPerLaunch()},
         {"temporary write policy", temporaryPolicy},
         {"staged executable write", paths && fileDenied(executable, GENERIC_WRITE, OPEN_EXISTING)},
@@ -466,6 +499,11 @@ int wmain(int argc, wchar_t** argv) {
             networkDenied(L"127.0.0.1", static_cast<unsigned short>(wcstoul(argv[first + 3], nullptr, 10)), true))},
         {"outbound TCP", networkUnavailable || (!startupError && networkDenied(L"1.1.1.1", 443))},
     };
+    // Strict workers must not load the CUDA driver at all; the NVDEC worker must, when it is installed.
+    if (!player && !gpuEncoder) {
+        checks.push_back(nvdec ? Check{"CUDA driver load", !cudaDriverInstalled() || cudaDriverLoads()}
+                               : Check{"CUDA driver blocked", !cudaDriverLoads()});
+    }
     if (player) {
         checks.push_back({"LPAC media/display registry",
             regKeyReadable(L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}") &&

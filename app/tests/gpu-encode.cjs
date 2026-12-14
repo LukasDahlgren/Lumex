@@ -166,13 +166,24 @@ test("Windows isolated GPU Deep Clean preserves HDR, audio, subtitles and finish
 });
 
 test("Windows custom downloads request NVDEC only on the primary supported stream and require hardware frames", () => {
-  const { windowsVideoDecodeArgs } = require(path.join(dist, "main/gpu-encode.js"));
+  const { windowsVideoDecodeArgs, windowsVideoDemuxArgs } = require(path.join(dist, "main/gpu-encode.js"));
+  const { REMUX_FORMATS } = require(path.join(dist, "main/remux-input.js"));
   const v = { ordinal: 1, width: 3840, height: 2160, frameRate: 24, is10Bit: true, codec: "hevc", pixelFormat: "yuv420p10le" };
   const streams = { duration: 10, video: [v], audio: [], subtitles: [] };
   const quality = { resolution: "source", videoKbps: 30000 };
+  // The strict demuxer parses the movie and copies only the selected video stream into Matroska.
+  const demux = windowsVideoDemuxArgs(streams, quality);
+  assert.equal(demux[demux.indexOf("-format_whitelist") + 1], REMUX_FORMATS);
+  assert.deepEqual(demux.slice(demux.indexOf("-i"), demux.indexOf("-c:v") + 2),
+    ["-i", "pipe:0", "-map", "0:v:1", "-an", "-sn", "-c:v", "copy"]);
+  assert.ok(!demux.includes("cuda"));
+  assert.equal(demux.at(-1), "matroska");
+  // The --nvdec worker reads only that one-stream Matroska, never the movie's own container.
   const args = windowsVideoDecodeArgs(streams, quality, false, true);
-  assert.deepEqual(args.slice(args.indexOf("-hwaccel:v:1"), args.indexOf("-map") + 2),
-    ["-hwaccel:v:1", "cuda", "-hwaccel_output_format:v:1", "cuda", "-i", "pipe:0", "-map", "0:v:1"]);
+  assert.deepEqual(args.slice(args.indexOf("-hwaccel:v:0"), args.indexOf("-map") + 2),
+    ["-hwaccel:v:0", "cuda", "-hwaccel_output_format:v:0", "cuda", "-i", "pipe:0", "-map", "0:v:0"]);
+  assert.equal(args[args.indexOf("-format_whitelist") + 1], "matroska");
+  assert.equal(args[args.indexOf("-max_streams") + 1], "1");
   assert.equal(args[args.indexOf("-protocol_whitelist") + 1], "pipe");
   assert.ok(args.includes("hwdownload,format=p010le,fps=24:start_time=0,pad=3840:2160"));
   assert.equal(args.at(-1), "rawvideo");
@@ -182,8 +193,11 @@ test("Windows custom downloads request NVDEC only on the primary supported strea
   assert.equal(scaled[scaled.indexOf("-filter_threads") + 1], "3");
   for (const [q, local] of [[quality, true], [undefined, false], [undefined, true]]) {
     assert.throws(() => windowsVideoDecodeArgs(streams, q, local, true), /Unsupported hardware/);
+    if (!local) assert.throws(() => windowsVideoDemuxArgs(streams, q), /Unsupported hardware/);
     const cpu = windowsVideoDecodeArgs(streams, q, local, false);
     assert.ok(!cpu.includes("cuda"));
+    assert.equal(cpu[cpu.indexOf("-format_whitelist") + 1], REMUX_FORMATS);
+    assert.equal(cpu[cpu.indexOf("-map") + 1], "0:v:1");
     assert.equal(cpu[cpu.indexOf("-threads") + 1], "0");
   }
   for (const change of [{ codec: "av1" }, { codec: "h264" }, { pixelFormat: "yuv422p10le" }, { width: 3839 }]) {
@@ -192,7 +206,7 @@ test("Windows custom downloads request NVDEC only on the primary supported strea
   }
 });
 
-test("NVDEC trial requires one exact raw frame, successful strict worker exit and a live caller", async t => {
+test("NVDEC trial runs strict demux -> --nvdec decode and requires one exact raw frame, a successful exit and a live caller", async t => {
   const { EventEmitter } = require("node:events");
   const { PassThrough } = require("node:stream");
   const { tryNvdec } = require(path.join(dist, "main/gpu-encode.js"));
@@ -205,18 +219,33 @@ test("NVDEC trial requires one exact raw frame, successful strict worker exit an
   const controller = new AbortController();
   let bytes, code, killed = 0, cleanups = 0, cancel = false;
   t.mock.method(input, "launchRemuxTool", (bin, args) => {
-    assert.equal(args[args.indexOf("-frames:v") + 1], "1");
+    assert.ok(!args.includes("cuda"), "the strict demuxer never loads CUDA");
+    assert.equal(args[args.indexOf("-c:v") + 1], "copy");
     assert.equal(args.at(-1), "pipe:1");
     return { command: "sandbox", args: ["--remux", bin, ...args], cleanup: () => cleanups++ };
   });
+  t.mock.method(input, "launchNvdecTool", (bin, args) => {
+    assert.equal(args[args.indexOf("-frames:v") + 1], "1");
+    assert.equal(args[args.indexOf("-format_whitelist") + 1], "matroska");
+    assert.equal(args.at(-1), "pipe:1");
+    return { command: "sandbox", args: ["--nvdec", bin, ...args], cleanup: () => cleanups++ };
+  });
   t.mock.method(require("node:child_process"), "spawn", (command, args, opts) => {
     assert.equal(command, "sandbox");
-    assert.equal(args[0], "--remux");
     assert.deepEqual(opts.stdio, ["pipe", "pipe", "ignore"]);
     const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(),
-      kill() { killed++; } });
+      exitCode: null, signalCode: null, kill() { if (args[0] === "--nvdec") killed++; } });
+    if (args[0] === "--remux") {
+      // Demuxer: forward the probe prefix as its "video-only Matroska".
+      proc.stdin.once("data", chunk => {
+        assert.deepEqual(chunk, prefix);
+        proc.stdout.end(Buffer.from("demuxed"));
+      });
+      return proc;
+    }
+    assert.equal(args[0], "--nvdec");
     proc.stdin.once("data", chunk => {
-      assert.deepEqual(chunk, prefix);
+      assert.deepEqual(chunk, Buffer.from("demuxed"));
       queueMicrotask(() => {
         if (cancel) controller.abort(new Error("cancel trial"));
         proc.stdout.write(Buffer.alloc(10));
@@ -237,5 +266,129 @@ test("NVDEC trial requires one exact raw frame, successful strict worker exit an
   assert.equal(await tryNvdec("ffmpeg", Buffer.alloc(input.PROBE_PREFIX_BYTES + 1), streams, quality, controller.signal), false);
   cancel = true;
   await assert.rejects(trial(), /cancel trial/);
-  assert.equal(cleanups, 6);
+  assert.equal(cleanups, 12);
+});
+
+test("live sharing GPU plan: square-pixel ≤60 fps video only, exact frame rate, decoder-side scaling", () => {
+  const { liveGpuVideoPlan } = require(path.join(dist, "main/gpu-live.js"));
+  const uhd = { width: 3840, height: 2160, is10Bit: true, frameRate: 23.976, frameRateRational: "24000/1001", sampleAspectRatio: 1, colorRange: "tv" };
+  assert.deepEqual(liveGpuVideoPlan(uhd, 0, "lanczos"), {
+    geometry: { width: 3840, height: 2160, fps: 24000 / 1001, rate: "24000/1001", pixelFormat: "p010le", frameBytes: 3840 * 2160 * 3 },
+    filter: "",
+  });
+  assert.deepEqual(liveGpuVideoPlan({ ...uhd, is10Bit: false }, 1080, "fast_bilinear"), {
+    geometry: { width: 1920, height: 1080, fps: 24000 / 1001, rate: "24000/1001", pixelFormat: "nv12", frameBytes: 1920 * 1080 * 1.5 },
+    filter: "scale=1920:1080:flags=fast_bilinear:in_range=tv:out_range=tv",
+  });
+  // Without a rational the NTSC rates are still exact.
+  assert.equal(liveGpuVideoPlan({ ...uhd, frameRateRational: undefined, frameRate: 29.97 }, 0, "lanczos").geometry.rate, "30000/1001");
+  for (const change of [{ sampleAspectRatio: 4 / 3 }, { width: 7680, height: 4320 }, { frameRateRational: "120/1" }, { width: 3839 },
+    { frameRate: undefined, frameRateRational: undefined }, { width: 0 }]) {
+    assert.equal(liveGpuVideoPlan({ ...uhd, ...change }, 0, "lanczos"), null, JSON.stringify(change));
+  }
+});
+
+test("HDR10 mastering display and content light level come only from validated first-frame side data", () => {
+  const { hdr10MetadataFromProbeFrames, hdr10MetadataFromSideData } = require(path.join(dist, "main/hdr10-metadata.js"));
+  const mastering = { side_data_type: "Mastering display metadata", red_x: "34000/50000", red_y: "16000/50000",
+    green_x: "13250/50000", green_y: "34500/50000", blue_x: "7500/50000", blue_y: "3000/50000",
+    white_point_x: "15635/50000", white_point_y: "16450/50000", min_luminance: "50/10000", max_luminance: "10000000/10000" };
+  const cll = { side_data_type: "Content light level metadata", max_content: 1000, max_average: 400 };
+  assert.deepEqual(hdr10MetadataFromProbeFrames([{ media_type: "audio" }, { media_type: "video", side_data_list: [mastering, cll] }]), {
+    masteringDisplay: "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50)",
+    contentLight: "1000,400",
+  });
+  assert.equal(hdr10MetadataFromSideData([{ ...mastering, red_x: "2/1" }, { ...cll, max_content: 70000 }]), undefined);
+  assert.equal(hdr10MetadataFromSideData([{ ...mastering, max_luminance: "x;-y" }]), undefined);
+  assert.equal(hdr10MetadataFromProbeFrames(undefined), undefined);
+});
+
+/** Start a live GPU transcode with fake workers; return each worker's sandbox mode and FFmpeg args. */
+function captureLiveWorkers(t, start) {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  const sandbox = require(path.join(dist, "main/windows-media-sandbox.js"));
+  const input = require(path.join(dist, "main/remux-input.js"));
+  const workers = [];
+  const fake = (mode) => (bin, args) => ({ command: "sandbox", args: [mode, bin, ...args], env: {}, cleanup() {} });
+  t.mock.method(input, "launchRemuxTool", fake("--remux"));
+  t.mock.method(input, "launchNvdecTool", fake("--nvdec"));
+  t.mock.method(sandbox, "prepareWindowsMediaSandbox", fake("--raw"));
+  t.mock.method(require("node:child_process"), "spawn", (_command, args, opts) => {
+    const stdio = opts.stdio.map((kind) => kind === "pipe" ? new PassThrough() : null);
+    const proc = Object.assign(new EventEmitter(), { stdin: stdio[0], stdout: stdio[1], stderr: stdio[2], stdio,
+      exitCode: null, signalCode: null, kill() { proc.signalCode = "SIGKILL"; proc.emit("exit", null, "SIGKILL"); proc.emit("close", null, "SIGKILL"); } });
+    opts.signal?.addEventListener("abort", () => proc.kill(), { once: true });
+    workers.push({ mode: args[0], args: args.slice(args.indexOf("ffmpeg") + 1), stdio: opts.stdio.length });
+    return proc;
+  });
+  const transcode = start();
+  transcode.kill();
+  return workers;
+}
+
+const HDR_PROBE = { durationSec: 600, bitrateMbps: 60, videoCodec: "hevc", pixelFormat: "yuv420p10le", is10Bit: true, isHdr: true,
+  hasDynamicHdr: false, width: 3840, height: 2160, colorPrimaries: "bt2020", colorTransfer: "smpte2084", colorSpace: "bt2020nc",
+  colorRange: "tv", frameRate: 24000 / 1001, frameRateRational: "24000/1001", sampleAspectRatio: 1,
+  hdr10: { masteringDisplay: "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50)", contentLight: "1000,400" },
+  audioCodec: "dts", audioChannels: 6 };
+
+test("Windows TV Sharing GPU transcode: strict demux + AC3 sidecar, --nvdec video only, raw NVENC with HDR10, strict MPEG-TS mux", (t) => {
+  const live = require(path.join(dist, "main/gpu-live.js"));
+  const video = live.liveGpuVideoPlan(live.liveVideoFromDlnaProbe(HDR_PROBE), 1080, "lanczos");
+  const workers = captureLiveWorkers(t, () => live.startDlnaGpuTranscode({
+    bin: "ffmpeg", probe: HDR_PROBE, video, decoder: "nvdec", maxBitrateMbps: 40, startSec: 2.5, outputTsOffsetSec: 602.5 }));
+  assert.deepEqual(workers.map((w) => [w.mode, w.stdio]), [["--remux-pipe", 4], ["--nvdec", 3], ["--encode-raw", 3], ["--remux-pipe", 4]]);
+  const [demux, nvdec, encoder, muxer] = workers.map((w) => w.args);
+  // Strict demuxer: the movie, video copy on pipe:1, DTS -> AC3 5.1 trimmed to the seek on pipe:3.
+  assert.equal(demux[demux.indexOf("-format_whitelist") + 1], "matroska,webm,mov,avi,asf,mpegts");
+  assert.ok(!demux.includes("-xerror") && !demux.includes("-copyts") && !demux.includes("cuda"));
+  assert.deepEqual(demux.slice(demux.indexOf("-map"), demux.indexOf("pipe:1") + 1),
+    ["-map", "0:v:0", "-an", "-sn", "-c:v", "copy", "-map_metadata", "-1", "-map_chapters", "-1",
+      "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:1"]);
+  assert.deepEqual(demux.slice(demux.indexOf("pipe:1") + 1), ["-map", "0:a:0", "-ss", "2.500", "-c:a", "ac3", "-ac", "6", "-b:a", "640k",
+    "-vn", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:3"]);
+  // NVDEC worker: only that one-stream Matroska, hardware frames required, frame grid from the seek, scaled before the pipe.
+  assert.deepEqual(nvdec.slice(nvdec.indexOf("-max_streams"), nvdec.indexOf("-i") + 2), ["-max_streams", "1", "-threads", "1", "-copyts",
+    "-protocol_whitelist", "pipe", "-format_whitelist", "matroska", "-hwaccel:v:0", "cuda", "-hwaccel_output_format:v:0", "cuda", "-i", "pipe:0"]);
+  assert.equal(nvdec[nvdec.indexOf("-vf") + 1], "hwdownload,format=p010le,fps=24000/1001:start_time=2.5,scale=1920:1080:flags=lanczos:in_range=tv:out_range=tv");
+  assert.deepEqual(nvdec.slice(-7), ["-threads:v", "1", "-fps_mode:v", "passthrough", "-f", "rawvideo", "pipe:1"]);
+  // NVENC worker: raw frames only, HDR10 SEI from input options, VUI tags, no B-frames.
+  assert.deepEqual(encoder.slice(encoder.indexOf("-protocol_whitelist"), encoder.indexOf("-i") + 2), ["-protocol_whitelist", "pipe",
+    "-format_whitelist", "rawvideo", "-f", "rawvideo", "-pixel_format", "p010le", "-video_size", "1920x1080", "-framerate", "24000/1001",
+    "-mastering_display", HDR_PROBE.hdr10.masteringDisplay, "-content_light", "1000,400", "-i", "pipe:0"]);
+  assert.deepEqual(encoder.slice(encoder.indexOf("-i") + 2, encoder.indexOf("-map_metadata")), ["-map", "0:v:0",
+    "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv", "-filter_threads", "1",
+    "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", "-b:v", "32M", "-maxrate", "40M", "-bufsize", "80M", "-g", "48",
+    "-bf", "0", "-surfaces", "8", "-rc-lookahead", "0", "-profile:v", "main10", "-pix_fmt", "p010le",
+    "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-color_range", "tv"]);
+  // Strict muxer: our own Matroska inputs, TV clock continues at the seek point.
+  assert.ok(muxer.includes("-copyts") && !muxer.includes("-itsoffset"));
+  assert.deepEqual(muxer.slice(muxer.indexOf("-map")), ["-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-map_metadata", "-1",
+    "-map_chapters", "-1", "-flush_packets", "1", "-output_ts_offset", "602.500", "-f", "mpegts", "pipe:1"]);
+  assert.deepEqual(muxer.filter((a) => a === "-format_whitelist").length, 2);
+});
+
+test("Windows Web Sharing GPU transcode keeps source timestamps: CPU decode from the segment keyframe, muxer offsets the NVENC video", (t) => {
+  const hls = require(path.join(dist, "main/web-share-hls.js"));
+  const live = require(path.join(dist, "main/gpu-live.js"));
+  const source = { ...live.liveVideoFromDlnaProbe(HDR_PROBE), hdr10: undefined, is10Bit: false, colorPrimaries: undefined, colorTransfer: undefined, colorSpace: undefined };
+  const gpu = live.liveGpuVideoPlan(source, 0, "fast_bilinear");
+  const workers = captureLiveWorkers(t, () => hls.startHlsGpuTranscode({ bin: "ffmpeg", video: source,
+    transcode: { encoder: "hevc_nvenc", maxBitrateMbps: 0, maxResolution: 0, scale: false, is10Bit: false, gpu },
+    audio: { ordinal: 1, mode: "aac", aacChannels: 6 }, startSec: 48.048, durationSec: 600 }));
+  assert.deepEqual(workers.map((w) => [w.mode, w.stdio]), [["--remux-pipe", 4], ["--encode-raw", 3], ["--remux-pipe", 4]]);
+  const [decoder, encoder, muxer] = workers.map((w) => w.args);
+  assert.deepEqual(decoder.slice(decoder.indexOf("-copyts"), decoder.indexOf("-i") + 2), ["-copyts", "-protocol_whitelist", "pipe",
+    "-format_whitelist", "matroska,webm", "-f", "matroska", "-i", "pipe:0"]);
+  assert.equal(decoder[decoder.indexOf("-vf") + 1], "fps=24000/1001:start_time=48.048");
+  assert.equal(decoder[decoder.indexOf("-threads") + 1], "0");
+  assert.deepEqual(decoder.slice(decoder.indexOf("pipe:1") + 1, decoder.indexOf("-vn")), ["-map", "0:a:1", "-c:a", "aac", "-ac", "6", "-b:a", "384k"]);
+  assert.ok(!encoder.includes("-mastering_display"));
+  assert.deepEqual(encoder.slice(encoder.indexOf("-rc"), encoder.indexOf("-g")), ["-rc", "vbr", "-cq", "23", "-b:v", "0"]);
+  assert.deepEqual(encoder.slice(encoder.indexOf("-profile:v"), encoder.indexOf("-profile:v") + 4), ["-profile:v", "main", "-pix_fmt", "nv12"]);
+  assert.deepEqual(muxer.slice(muxer.indexOf("-itsoffset"), muxer.indexOf("-itsoffset") + 4), ["-itsoffset", "48.048000", "-i", "pipe:0"]);
+  assert.deepEqual(muxer.slice(muxer.indexOf("-tag:v")), ["-tag:v", "hvc1", "-avoid_negative_ts", "disabled", "-output_ts_offset", "10",
+    "-video_track_timescale", "90000", "-use_editlist", "0", "-movflags",
+    "frag_keyframe+empty_moov+default_base_moof+frag_discont+delay_moov+write_colr+skip_trailer", "-frag_duration", "1000000", "-f", "mp4", "pipe:1"]);
 });

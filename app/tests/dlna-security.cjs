@@ -13,6 +13,7 @@ const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const {
   DlnaProxy,
   classifyDlnaRequest,
+  deriveProxyDeviceUuid,
   normalizeClientIp,
   rewriteDidlLiteXml,
   sanitizeMediaRelPath,
@@ -20,6 +21,7 @@ const {
 const {
   DLNA_MEDIA_FILTER_ARGS,
   buildRcloneDlnaArgs,
+  selectLoopbackInterfaceName,
   selectPrivateLanAddress,
 } = require(path.join(dist, "main/dlna.js"));
 
@@ -340,6 +342,68 @@ test("DlnaProxy enforces singleMoviePath and cleaned-only allowedPaths scoping",
   assert.equal((await sendHttp({ port: cleanedPort, reqPath: "/res?path=Movies%2FOther.mkv" })).status, 403);
 });
 
+test("rclone SSDP is confined to lo0 on macOS and left unconfined on Windows", () => {
+  const macIfaces = {
+    en0: [{ address: "192.168.1.20", family: "IPv4", internal: false }],
+    lo0: [{ address: "127.0.0.1", family: "IPv4", internal: true }],
+  };
+  const winIfaces = {
+    Ethernet: [{ address: "192.168.1.168", family: "IPv4", internal: false }],
+    "Loopback Pseudo-Interface 1": [{ address: "127.0.0.1", family: "IPv4", internal: true }],
+  };
+  // macOS: lo0 is UP|MULTICAST, so rclone accepts it and only announces on loopback.
+  const macIface = selectLoopbackInterfaceName(macIfaces, "darwin");
+  assert.equal(macIface, "lo0");
+  const macArgs = buildRcloneDlnaArgs({ internalPort: 45123, xmlName: "Lumex", ssdpInterface: macIface });
+  assert.deepEqual(macArgs.filter((a) => a.startsWith("--interface")), ["--interface=lo0"]);
+
+  // Windows: rclone refuses "Loopback Pseudo-Interface 1" (not MULTICAST) and exits, so no --interface.
+  const winIface = selectLoopbackInterfaceName(winIfaces, "win32");
+  assert.equal(winIface, null);
+  const winArgs = buildRcloneDlnaArgs({ internalPort: 45123, xmlName: "Lumex", ssdpInterface: winIface });
+  assert.ok(!winArgs.some((a) => a.startsWith("--interface")), "Windows must not pass --interface to rclone");
+  assert.ok(winArgs.includes("--addr=127.0.0.1:45123"), "rclone HTTP must still bind loopback only");
+
+  // Apart from --interface, both platforms get identical rclone args.
+  assert.deepEqual(macArgs.filter((a) => !a.startsWith("--interface")), winArgs);
+});
+
+test("DlnaProxy distinctUuid serves rootDesc under a stable UUID that differs from rclone's", async (t) => {
+  const upstream = await createMockUpstream({});
+  t.after(() => {
+    upstream.server.closeAllConnections?.();
+    upstream.server.close();
+  });
+  const makeProxy = (distinctUuid) => new DlnaProxy({
+    bindHost: "127.0.0.1",
+    preferredPort: 0,
+    upstreamHost: "127.0.0.1",
+    upstreamPort: upstream.port,
+    disableSsdp: true,
+    distinctUuid,
+    policy: { isRequireApproval: () => false, isAllowedIp: () => true, isBlockedIp: () => false, onPendingDevice: () => {} },
+  });
+
+  const derived = deriveProxyDeviceUuid("test-device-1234");
+  assert.match(derived, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.notEqual(derived, "test-device-1234");
+  assert.equal(deriveProxyDeviceUuid("test-device-1234"), derived, "UUID must be stable across sessions");
+
+  const distinct = makeProxy(true);
+  const distinctPort = await distinct.start();
+  t.after(() => distinct.stop());
+  const distinctDesc = (await sendHttp({ port: distinctPort, reqPath: "/rootDesc.xml" })).body.toString("utf8");
+  assert.ok(distinctDesc.includes(`<UDN>uuid:${derived}</UDN>`), "rootDesc must carry the proxy's own UUID");
+  assert.ok(!distinctDesc.includes("test-device-1234"), "rclone's UUID must not reach LAN clients");
+
+  // macOS path (rclone confined to lo0): rclone's UUID passes through unchanged.
+  const shared = makeProxy(false);
+  const sharedPort = await shared.start();
+  t.after(() => shared.stop());
+  const sharedDesc = (await sendHttp({ port: sharedPort, reqPath: "/rootDesc.xml" })).body.toString("utf8");
+  assert.ok(sharedDesc.includes("<UDN>uuid:test-device-1234</UDN>"));
+});
+
 test("buildRcloneDlnaArgs binds loopback only and applies media filters or files-from-raw", () => {
   const allArgs = buildRcloneDlnaArgs({ internalPort: 45123, xmlName: "Lumex" });
   assert.ok(allArgs.includes("--addr=127.0.0.1:45123"), "rclone must bind loopback only");
@@ -359,7 +423,6 @@ test("buildRcloneDlnaArgs binds loopback only and applies media filters or files
     internalPort: 45124,
     xmlName: "Lumex",
     filesFromPath: "/tmp/files-from.txt",
-    cacheDir: "/tmp/dlna-cache",
   });
   assert.ok(scopedArgs.includes("--addr=127.0.0.1:45124"));
   assert.ok(scopedArgs.includes("--files-from-raw"));
@@ -370,8 +433,8 @@ test("buildRcloneDlnaArgs binds loopback only and applies media filters or files
   assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-read-chunk-size-limit") + 1], "2G");
   assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-read-chunk-streams") + 1], "0");
   assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-read-ahead") + 1], "0");
-  assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-cache-mode") + 1], "full");
-  assert.equal(scopedArgs[scopedArgs.indexOf("--cache-dir") + 1], "/tmp/dlna-cache");
+  assert.equal(scopedArgs[scopedArgs.indexOf("--vfs-cache-mode") + 1], "off");
+  assert.ok(!scopedArgs.includes("--cache-dir"));
 });
 
 test("Local DlnaSettings persistence is isolated from cloud sync and tracks sanitized Drive paths", (t) => {
@@ -550,6 +613,8 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
   };
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-dlna-start-"));
   const cacheDir = path.join(temp, "tv-cache");
+  fs.mkdirSync(cacheDir);
+  fs.writeFileSync(path.join(cacheDir, "stale.bin"), "old cache");
   const spawns = [];
   const listedMovies = [];
   cp.spawn = (_bin, args) => {
@@ -612,9 +677,10 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
   assert.equal(spawns.length, 1, "cancelled and duplicate starts must not spawn extra rclone processes");
   assert.deepEqual(listedMovies, [["Picked/Clean.mkv"]]);
   const [args] = spawns;
-  const usesCache = process.platform !== "darwin";
-  assert.equal(args[args.indexOf("--vfs-cache-mode") + 1], usesCache ? "full" : "off");
-  assert.equal(fs.existsSync(cacheDir), usesCache);
+  assert.equal(args[args.indexOf("--vfs-cache-mode") + 1], "off", "TV Sharing never writes a disk cache");
+  assert.ok(!args.includes("--cache-dir"));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(fs.existsSync(cacheDir), false, "a disk cache left by older builds is removed");
   dlna.stopDlnaServer();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(dlna.getDlnaState().status, "stopped");
@@ -813,7 +879,7 @@ test("DLNA NVDEC arguments decode on the GPU before -i and keep HDR, scaling, se
   }
 });
 
-test("NVDEC selection is Windows/NVENC-only, trial-tested in the strict worker, cached and demoted on failure", async (t) => {
+test("NVDEC selection is Windows/NVENC-only, trial-tested in the --nvdec worker, cached and demoted on failure", async (t) => {
   const { EventEmitter } = require("node:events");
   const { PassThrough } = require("node:stream");
   const childProcess = require("node:child_process");
@@ -830,9 +896,17 @@ test("NVDEC selection is Windows/NVENC-only, trial-tested in the strict worker, 
     launched.push(args);
     return { command: "sandbox", args: ["--remux", bin, ...args], env: {}, cleanup: () => cleanups++ };
   });
+  t.mock.method(input, "launchNvdecTool", (bin, args, ...rest) => {
+    assert.deepEqual(rest, []);
+    launched.push(args);
+    return { command: "sandbox", args: ["--nvdec", bin, ...args], env: {}, cleanup: () => cleanups++ };
+  });
   t.mock.method(childProcess, "spawn", (command, args, opts) => {
     assert.equal(command, "sandbox");
-    assert.equal(args[0], "--remux", "NVDEC never runs in the relaxed --encode-raw worker");
+    // Only the CUDA decode gets the --nvdec worker (strict + registryRead); the CPU clip encode
+    // stays strict, and nothing here starts the --encode-raw worker.
+    const cuda = args.includes("cuda");
+    assert.equal(args[0], cuda ? "--nvdec" : "--remux");
     assert.deepEqual(opts.stdio, ["pipe", "pipe", "ignore"]);
     const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill() {} });
     const chunks = [];
@@ -898,6 +972,11 @@ test("NVDEC selection is Windows/NVENC-only, trial-tested in the strict worker, 
   assert.equal(await nvdec.selectNvdecDecode("ffmpeg", "hevc_nvenc", source, "win32"), undefined);
   assert.equal(launched.length, before);
   assert.equal(cleanups, launched.length);
+
+  // Live TV/Web Sharing transcodes: only an NVDEC decode gets the --nvdec worker.
+  for (const [hwDecode, mode] of [["nvdec", "--nvdec"], [undefined, "--remux"], ["videotoolbox", "--remux"]]) {
+    assert.equal(nvdec.launchNvdecWorker("ffmpeg", ["-i", "pipe:0"], hwDecode).args[0], mode);
+  }
   nvdec.resetNvdecTrialsForTests();
 });
 
@@ -1160,7 +1239,8 @@ test("DLNA conversion uses sandboxed pipe input, limits concurrent children, and
   const liveChildren = [];
   const inputs = [];
   cp.spawn = (cmd, args, options) => {
-    spawnedEnvs.push(options?.env || {});
+    // Count only this test's live transcodes; a background probe from an earlier test can land here.
+    if (args.includes("-output_ts_offset")) spawnedEnvs.push(options?.env || {});
     if (process.platform === "win32") {
       assert.equal(path.basename(cmd), "LumexMediaSandbox.exe");
       assert.equal(args[0], "--remux");
@@ -1243,6 +1323,8 @@ test("DLNA conversion uses sandboxed pipe input, limits concurrent children, and
   const s2 = await openStreamingReq();
   assert.equal(s1.res.statusCode, 200);
   assert.equal(s2.res.statusCode, 200);
+  // Headers can arrive before the second worker spawns; wait briefly instead of racing it.
+  for (let i = 0; i < 100 && spawnedEnvs.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(spawnedEnvs.length, 2);
   assert.deepEqual(inputs, [makeValidMkvBuffer(), makeValidMkvBuffer()]);
   for (const env of spawnedEnvs) {

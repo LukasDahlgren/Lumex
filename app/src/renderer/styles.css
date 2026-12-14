@@ -4525,15 +4525,29 @@ body.keyboard-nav .movie-card.selected .card-poster {
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
 }
 
-/* Opens above the action row's ⋯ button, flipping below when there is no room. */
+/* Drops down from the action row's ⋯ button, left-aligned to it. Flips above when there is
+   no room below, and right-aligns when it would run off the right edge. */
 .movie-page-options {
   position-anchor: --movie-page-options;
   inset: auto;
-  bottom: calc(anchor(top) + 6px);
+  top: calc(anchor(bottom) + 6px);
   left: anchor(left);
   margin: 0;
   position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  /* Compact popover: size to its labels, with dropdown-height rows. */
+  width: max-content;
+  min-width: 184px;
+  max-width: min(244px, calc(100vw - 16px));
+  padding: 4px;
+  border-radius: 10px;
 }
+.movie-page-options .movie-menu-item {
+  gap: 9px;
+  min-height: 30px;
+  padding: 6px 10px;
+}
+.movie-page-options .movie-menu-item svg { width: 15px; height: 15px; }
+.movie-page-options .movie-menu-sep { margin: 3px 6px; }
 
 .movie-page-options [aria-pressed="true"] svg { color: var(--green); opacity: 1; }
 
@@ -6617,13 +6631,8 @@ body.keyboard-nav .card-info-btn:focus-visible {
   }
 
   .movie-page-options:popover-open:not(.no-enter) {
-    transform-origin: bottom left;
-    animation: motion-menu-rise 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-
-  @keyframes motion-menu-rise {
-    from { opacity: 0; transform: scale(0.96) translateY(4px); }
-    to { opacity: 1; transform: none; }
+    transform-origin: top left;
+    animation: motion-menu-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
   @keyframes motion-menu-in {
@@ -7247,36 +7256,6 @@ body.keyboard-nav .episode-row:focus-visible { background: var(--surface-hover);
   .show-card:hover .card-poster, body.keyboard-nav .show-card:focus-visible .card-poster { transform: none; }
 }
 
-/* Up Next: suggestions while the player plays the credits in its corner window (up-next.js). */
-.up-next-dialog { width: min(760px, calc(100vw - 32px)); }
-.up-next-head { align-items: flex-start; }
-.up-next-head-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.up-next-status { margin: 0; color: var(--text-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.up-next-head-actions { display: flex; gap: 8px; flex-shrink: 0; }
-.up-next-body { max-height: min(560px, calc(100vh - 160px)); overflow-y: auto; }
-.up-next-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 14px; }
-.up-next-card {
-  display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 6px; border: 1px solid transparent;
-  border-radius: var(--radius-md); background: transparent; color: var(--text); text-align: left; font: inherit; cursor: default;
-  transition: background-color 0.16s var(--sidebar-ease), border-color 0.16s var(--sidebar-ease);
-}
-.up-next-card:hover,
-body.keyboard-nav .up-next-card:focus-visible { background: var(--surface-hover); border-color: var(--border); outline: none; }
-.up-next-card:focus-visible { outline: none; }
-.up-next-card.is-lead { border-color: var(--border-strong); }
-.up-next-poster {
-  display: grid; place-items: center; aspect-ratio: 2 / 3; width: 100%; overflow: hidden; border-radius: var(--radius-sm);
-  background: var(--surface); color: var(--muted);
-}
-.up-next-poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.up-next-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.up-next-title { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.up-next-meta { display: flex; gap: 6px; align-items: center; color: var(--text-2); font-size: 11px; min-width: 0; }
-.up-next-reason { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 560px) {
-  .up-next-head { flex-direction: column; }
-}
-
 /* Skip markers editor on the movie page (skip-markers-ui.js). */
 .skip-markers-dialog { width: min(480px, calc(100vw - 32px)); }
 .skip-markers-row { display: flex; flex-direction: column; gap: 6px; }
@@ -7285,9 +7264,6 @@ body.keyboard-nav .up-next-card:focus-visible { background: var(--surface-hover)
 .skip-markers-field input { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
 .skip-markers-field .btn { flex-shrink: 0; }
 .skip-markers-error { color: var(--red); }
-@media (prefers-reduced-motion: reduce) {
-  .up-next-card { transition: none; }
-}
 
 /* First-run setup assistant (setup-wizard.js). */
 .setup-settings-row { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

@@ -2,14 +2,39 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const { test } = require("node:test");
 
-const { rankUpNext, buildUpNext, registerNextEpisodeProvider } = require(path.resolve(__dirname, "../src/renderer/up-next.js"));
+const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
+const {
+  rankUpNext,
+  findNextEpisode,
+  buildUpNext,
+  normalizeUpNextPosterUrl,
+  sanitizeUpNextPosterBytes,
+  fetchUpNextPosterBase64,
+  MAX_POSTER_IPC_BYTES,
+} = require(path.join(dist, "main/up-next.js"));
 const { parseTime, formatTime, describe, summaryRows } = require(path.resolve(__dirname, "../src/renderer/skip-markers-ui.js"));
 
 const NOW = Date.parse("2026-12-11T12:00:00Z");
 const daysAgo = (days) => new Date(NOW - days * 86_400_000).toISOString();
-const movie = (name, extra = {}) => ({ path: `${name}.mkv`, isVideo: true, modTime: daysAgo(400), _parsed: { title: name }, ...extra });
+const movie = (name, extra = {}) => ({ path: `${name}.mkv`, isVideo: true, modTime: daysAgo(400), title: name, ...extra });
+const episode = (show, season, ep, extra = {}) => ({
+  path: `${show}/S${season}E${ep}.mkv`,
+  isVideo: true,
+  modTime: daysAgo(400),
+  title: `${show} S${season}E${ep}`,
+  episode: {
+    show,
+    showKey: extra.showKey || show.toLowerCase(),
+    showYear: extra.showYear || "",
+    season,
+    episode: ep,
+    ...(extra.episodeTitle ? { episodeTitle: extra.episodeTitle } : {}),
+    source: "auto",
+  },
+  ...extra.movie,
+});
 
-test("suggestions leave out the current, watched, archived and missing titles", () => {
+test("suggestions leave out the current, watched, archived, missing and episode titles", () => {
   const current = movie("Current", { genres: ["Drama"] });
   const ranked = rankUpNext(current, [
     current,
@@ -17,6 +42,7 @@ test("suggestions leave out the current, watched, archived and missing titles", 
     movie("Archived", { archived: true }),
     movie("Missing", { missingOnDrive: true }),
     movie("Folder.txt", { isVideo: false }),
+    episode("Show", 1, 1),
     movie("Plain"),
   ], { now: NOW });
   assert.deepEqual(ranked.map((entry) => entry.movie.path), ["Plain.mkv"]);
@@ -33,8 +59,8 @@ test("collection, then director, outrank Continue Watching, recently added and a
     movie("Director", { directors: ["jane doe"] }),
     movie("Sequel"),
     movie("Old"),
-  ], { folders, now: NOW });
-  assert.deepEqual(ranked.map((entry) => entry.movie._parsed.title), ["Sequel", "Director", "Resume", "Recent", "Genre", "Old"]);
+  ], { folders, now: NOW, limit: 8 });
+  assert.deepEqual(ranked.map((entry) => entry.title), ["Sequel", "Director", "Resume", "Recent", "Genre", "Old"]);
   assert.deepEqual(ranked.map((entry) => entry.reason), ["In Heist films", "Same director", "Continue watching", "Recently added", "crime", "Unwatched"]);
 });
 
@@ -45,31 +71,71 @@ test("finished-but-unmarked progress does not count as Continue Watching, and ti
     movie("AtCredits", { modTime: daysAgo(200), progress: { watched: false, positionSec: 5900, durationSec: 6000 } }),
     movie("Newer", { modTime: daysAgo(50) }),
   ], { now: NOW, limit: 2 });
-  assert.deepEqual(ranked.map((entry) => entry.movie._parsed.title), ["Newer", "Older"]);
+  assert.deepEqual(ranked.map((entry) => entry.title), ["Newer", "Older"]);
 });
 
-test("a registered next-episode provider puts its card first and out of the suggestions", async () => {
-  const current = movie("S01E01");
-  const next = movie("S01E02");
-  const movies = [current, next, movie("Other", { modTime: daysAgo(2) })];
-  const seen = [];
-  const remove = registerNextEpisodeProvider(({ current: playing, movies: library }) => {
-    seen.push([playing.path, library.length]);
-    return playing.path === "S01E01.mkv" ? { movie: next } : null;
+test("next episode goes first ahead of movie suggestions and skips watched or special episodes", () => {
+  const e1 = episode("Lost", 1, 1, { episodeTitle: "Pilot" });
+  const e2 = episode("Lost", 1, 2, { episodeTitle: "Pilot Part 2", movie: { progress: { watched: true, positionSec: 0 } } });
+  const e3 = episode("Lost", 1, 3, { episodeTitle: "Tabula Rasa" });
+  const sp = episode("Lost", 0, 1, { episodeTitle: "Special" });
+  const other = movie("Other", { modTime: daysAgo(2), year: "2025" });
+  const movies = [sp, e3, e1, e2, other];
+
+  assert.equal(findNextEpisode(e1, movies)?.path, e3.path);
+  const cards = buildUpNext(e1, movies, { now: NOW, limit: 3 });
+  assert.deepEqual(cards.map((card) => [card.kind, card.movie.path, card.title, card.subtitle]), [
+    ["episode", e3.path, "S01E03 · Tabula Rasa", "Next episode"],
+    ["movie", "Other.mkv", "Other", "2025 · Recently added"],
+  ]);
+
+  // Yearless episode joins the single yeared show of the same name.
+  const dw1 = episode("Doctor Who", 1, 1, { showKey: "doctor who|2005", showYear: "2005" });
+  const dw2 = episode("Doctor Who", 1, 2, { showKey: "doctor who", showYear: "" });
+  assert.equal(findNextEpisode(dw1, [dw1, dw2])?.path, dw2.path);
+});
+
+test("poster URL normalization and byte sanitization enforce HTTPS and strict size bounds", async () => {
+  assert.equal(
+    normalizeUpNextPosterUrl("https://image.tmdb.org/t/p/w342/abc.jpg"),
+    "https://image.tmdb.org/t/p/w185/abc.jpg",
+  );
+  assert.equal(normalizeUpNextPosterUrl("http://image.tmdb.org/t/p/w342/abc.jpg"), null);
+  assert.equal(normalizeUpNextPosterUrl("file:///etc/passwd"), null);
+  assert.equal(normalizeUpNextPosterUrl("javascript:alert(1)"), null);
+
+  const validJpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(128, 0x11)]);
+  const b64 = sanitizeUpNextPosterBytes(validJpeg, null);
+  assert.equal(b64, validJpeg.toString("base64"));
+
+  // Non-image bytes and oversized buffers are rejected.
+  assert.equal(sanitizeUpNextPosterBytes(Buffer.from("<html>not an image</html>"), null), null);
+  const tooBig = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(MAX_POSTER_IPC_BYTES + 100, 0x22)]);
+  assert.equal(sanitizeUpNextPosterBytes(tooBig, null), null);
+
+  // With nativeImage available, large posters are resized and re-encoded to bounded JPEG.
+  const resizedBytes = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(512, 0x33)]);
+  let resizedTo = null;
+  const fakeNativeImage = {
+    createFromBuffer: () => ({
+      isEmpty: () => false,
+      getSize: () => ({ width: 500, height: 750 }),
+      resize: (opts) => {
+        resizedTo = opts;
+        return { toJPEG: () => resizedBytes };
+      },
+      toJPEG: () => resizedBytes,
+    }),
+  };
+  const fetched = await fetchUpNextPosterBase64("https://image.tmdb.org/t/p/w500/poster.jpg", {
+    fetcher: async (url) => {
+      assert.equal(url, "https://image.tmdb.org/t/p/w185/poster.jpg");
+      return { ok: true, data: tooBig };
+    },
+    nativeImage: fakeNativeImage,
   });
-  const failing = registerNextEpisodeProvider(() => { throw new Error("provider bug"); });
-  try {
-    const cards = await buildUpNext(current, movies, { now: NOW, limit: 3 });
-    assert.deepEqual(cards.map((card) => [card.kind, card.movie.path, card.reason]),
-      [["episode", "S01E02.mkv", "Next episode"], ["movie", "Other.mkv", "Recently added"]]);
-    assert.deepEqual(seen, [["S01E01.mkv", 3]]);
-  } finally {
-    remove();
-    failing();
-  }
-  const plain = await buildUpNext(current, movies, { now: NOW });
-  assert.equal(plain[0].kind, "movie");
-  assert.throws(() => registerNextEpisodeProvider("nope"), TypeError);
+  assert.equal(resizedTo.width, 160);
+  assert.equal(fetched, resizedBytes.toString("base64"));
 });
 
 test("marker times parse and format as h:mm:ss", () => {

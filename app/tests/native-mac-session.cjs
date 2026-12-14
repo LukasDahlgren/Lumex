@@ -193,7 +193,7 @@ test('helper trace lines are bounded strings and never end playback', () => {
   assert.equal(session.ended, false);
 });
 
-test('skip, marker and credits-window events are validated and reach the observer', () => {
+test('skip, marker and Up Next events are validated and reach the observer', () => {
   const { validateHelperMessage, NativePlayerSession } = loadModule();
   const event = (params) => validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method: 'event', params }));
   assert.deepEqual(event({ type: 'skip', kind: 'intro' }), { kind: 'event', type: 'skip', skip: 'intro' });
@@ -201,7 +201,14 @@ test('skip, marker and credits-window events are validated and reach the observe
   assert.equal(event({ type: 'skip' }), null);
   assert.deepEqual(event({ type: 'mark', kind: 'credits-start' }), { kind: 'event', type: 'mark', mark: 'credits-start' });
   assert.equal(event({ type: 'mark', kind: 'credits-start; rm' }), null);
-  assert.deepEqual(event({ type: 'compact-close', kind: 'x' }), { kind: 'event', type: 'compact-close' });
+  assert.deepEqual(event({ type: 'up-next-select', id: '0' }), { kind: 'event', type: 'up-next-select', id: '0' });
+  assert.equal(event({ type: 'up-next-select', id: '../secret.mkv' }), null);
+  assert.equal(event({ type: 'up-next-select', id: '123' }), null);
+  assert.equal(event({ type: 'up-next-select', id: 0 }), null);
+  assert.deepEqual(event({ type: 'up-next-dismiss', extra: 'x' }), { kind: 'event', type: 'up-next-dismiss' });
+  assert.deepEqual(event({ type: 'up-next-close' }), { kind: 'event', type: 'up-next-close' });
+  assert.equal(event({ type: 'compact-expand' }), null);
+  assert.equal(event({ type: 'compact-close' }), null);
   const status = validateHelperMessage(JSON.stringify({ jsonrpc: '2.0', method: 'status', params: {
     chapters: [{ title: 'Credits', time: 50 }, { title: 'Intro', time: 0 }, { title: 'bad', time: -1 }, { time: 'x' }, 'junk'],
   } }));
@@ -212,15 +219,18 @@ test('skip, marker and credits-window events are validated and reach the observe
   session.observer = {
     loaded() {}, progress() {}, chapters: (list) => seen.push(['chapters', list.length]),
     skip: (kind) => seen.push(['skip', kind]), mark: (kind) => seen.push(['mark', kind]),
-    compactExpand: () => seen.push(['expand']), compactClose: () => seen.push(['close']),
+    upNextSelect: (id) => seen.push(['select', id]),
+    upNextDismiss: () => seen.push(['dismiss']),
+    upNextClose: () => seen.push(['close']),
   };
   session.tracks = [];
   session.dispatchValidatedMessage(event({ type: 'skip', kind: 'credits' }));
   session.dispatchValidatedMessage(event({ type: 'mark', kind: 'intro-end' }));
-  session.dispatchValidatedMessage(event({ type: 'compact-expand' }));
-  session.dispatchValidatedMessage(event({ type: 'compact-close' }));
+  session.dispatchValidatedMessage(event({ type: 'up-next-select', id: '2' }));
+  session.dispatchValidatedMessage(event({ type: 'up-next-dismiss' }));
+  session.dispatchValidatedMessage(event({ type: 'up-next-close' }));
   session.dispatchValidatedMessage(status);
-  assert.deepEqual(seen, [['skip', 'credits'], ['mark', 'intro-end'], ['expand'], ['close'], ['chapters', 2]]);
+  assert.deepEqual(seen, [['skip', 'credits'], ['mark', 'intro-end'], ['select', '2'], ['dismiss'], ['close'], ['chapters', 2]]);
 });
 
 test('opening playback hands focus from the library to the ready fullscreen helper once', () => {

@@ -30,9 +30,9 @@ import {
   matroskaHeaderFeed,
   matroskaIndexLayout,
 } from "./matroska";
+import { liveGpuVideoPlan, liveVideoFromDlnaProbe, LiveGpuTranscode, prewarmLiveGpu, startDlnaGpuTranscode, type LiveGpuVideoPlan } from "./gpu-live";
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
-import { launchRemuxTool } from "./remux-input";
-import { isNvdecStartupError, reportNvdecStartupFailure, selectNvdecDecode, type NvdecSource } from "./nvdec";
+import { isNvdecStartupError, launchNvdecWorker, reportNvdecStartupFailure, selectNvdecDecode, type NvdecSource } from "./nvdec";
 import { sharingActivity, type SharingStreamHandle } from "./sharing-activity";
 import { isLoopbackHttpUrl } from "./sandbox";
 import { fetchPublicHttpsBuffer } from "./url-pipe";
@@ -355,6 +355,12 @@ export function rewriteDidlLiteXml(
 
 const DEVICE_ICON_PATH = "/static/lumex-120.png";
 
+/** Stable UUID for the proxy's device, derived from rclone's so TVs keep recognising it across sessions. */
+export function deriveProxyDeviceUuid(upstreamUuid: string): string {
+  const hex = crypto.createHash("md5").update(`lumex-dlna-proxy:${upstreamUuid}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
 export interface DlnaProxyOptions {
   deviceIcon?: Buffer;
   bindHost: string;
@@ -365,6 +371,12 @@ export interface DlnaProxyOptions {
   allowedPaths?: Set<string>;
   policy: DlnaAccessPolicy;
   disableSsdp?: boolean;
+  /**
+   * Announce and describe the device under a UUID derived from (not equal to) rclone's. Set when
+   * rclone's own SSDP cannot be confined to loopback (Windows), so its unreachable announcements
+   * use a different UUID from the device LAN clients should open.
+   */
+  distinctUuid?: boolean;
   deviceName?: string;
   maxBitrateMbps?: number;
   maxResolution?: 0 | 720 | 1080;
@@ -384,6 +396,9 @@ export class DlnaProxy {
   private readonly allowedPaths?: Set<string>;
   private readonly policy: DlnaAccessPolicy;
   private readonly disableSsdp: boolean;
+  private readonly distinctUuid: boolean;
+  /** rclone's UDN and the proxy's replacement when `distinctUuid` is set. */
+  private udnRewrite: { from: string; to: string } | null = null;
   private readonly deviceName: string;
   private maxBitrateMbps = 0;
   private maxResolution = 0;
@@ -404,7 +419,7 @@ export class DlnaProxy {
   private readonly probeCache = new Map<string, DlnaMediaProbe | null>();
   private readonly inFlightProbes = new Map<string, Promise<DlnaMediaProbe | null>>();
   private readonly posterCache = new Map<string, { contentType: string; data: Buffer }>();
-  private readonly activeTranscodes = new Set<ChildProcess>();
+  private readonly activeTranscodes = new Set<ChildProcess | LiveGpuTranscode>();
   private readonly loggedPassthrough = new Set<string>();
   /** Paths whose Browse entry promised a live MPEG-TS stream, so GET must answer through FFmpeg. */
   private readonly advertisedLive = new Set<string>();
@@ -425,6 +440,7 @@ export class DlnaProxy {
     this.allowedPaths = opts.allowedPaths;
     this.policy = opts.policy;
     this.disableSsdp = Boolean(opts.disableSsdp || process.env.LUMEX_DLNA_DISABLE_SSDP === "1");
+    this.distinctUuid = Boolean(opts.distinctUuid);
     this.deviceName = opts.deviceName || "Lumex";
     this.setTranscodeLimits(opts.maxBitrateMbps, opts.maxResolution);
     this.startAtSeconds =
@@ -476,6 +492,7 @@ export class DlnaProxy {
 
   async start(): Promise<number> {
     if (this.server) return this.boundPort;
+    prewarmLiveGpu(this.ffmpegBin);
 
     const srv = http.createServer((req, res) => {
       void this.handleRequest(req, res);
@@ -510,15 +527,19 @@ export class DlnaProxy {
       }
     }
 
-    if (!this.disableSsdp) {
-      const uuid = await this.discoverUpstreamUuid();
-      this.ssdp = new DlnaSsdpResponder({
-        lanIp: this.bindHost,
-        proxyPort: this.boundPort,
-        uuid,
-        serverLabel: `Lumex/1.0 UPnP/1.0 ${this.deviceName}`,
-      });
-      this.ssdp.start();
+    if (this.distinctUuid || !this.disableSsdp) {
+      const upstreamUuid = await this.discoverUpstreamUuid();
+      const uuid = this.distinctUuid ? deriveProxyDeviceUuid(upstreamUuid) : upstreamUuid;
+      this.udnRewrite = this.distinctUuid ? { from: `uuid:${upstreamUuid}`, to: `uuid:${uuid}` } : null;
+      if (!this.disableSsdp) {
+        this.ssdp = new DlnaSsdpResponder({
+          lanIp: this.bindHost,
+          proxyPort: this.boundPort,
+          uuid,
+          serverLabel: `Lumex/1.0 UPnP/1.0 ${this.deviceName}`,
+        });
+        this.ssdp.start();
+      }
     }
 
     return this.boundPort;
@@ -532,6 +553,7 @@ export class DlnaProxy {
     const srv = this.server;
     this.server = null;
     this.boundPort = 0;
+    this.udnRewrite = null;
     this.verifiedMediaPaths.clear();
     this.inFlightPreflight.clear();
     this.probeCache.clear();
@@ -1197,9 +1219,21 @@ export class DlnaProxy {
     let args: string[];
     let nvdecSource: NvdecSource | undefined;
     let hwDecode: DlnaHwDecode | undefined;
+    // Windows NVENC: split GPU worker set (strict demux/decode, --nvdec, raw-frame --encode-raw, strict mux).
+    let gpuVideo: LiveGpuVideoPlan | null = null;
+    let gpuEncoder = false;
     const seekTag = inputByteOffset > 0 ? `, seek=cues@${inputByteOffset}` : "";
     if (mode.kind === "transcode") {
-      const encoder = await selectDlnaTranscodeEncoder(ffmpeg, mode.probe, this.maxBitrateMbps);
+      let encoder = await selectDlnaTranscodeEncoder(ffmpeg, mode.probe, this.maxBitrateMbps);
+      if (encoder === "hevc_nvenc" && process.platform === "win32") {
+        // The strict worker cannot load the NVIDIA driver, so NVENC runs only on validated raw frames.
+        gpuVideo = liveGpuVideoPlan(liveVideoFromDlnaProbe(mode.probe), this.maxResolution, "lanczos");
+        gpuEncoder = Boolean(gpuVideo);
+        if (!gpuVideo) {
+          encoder = "libx265";
+          diagnosticLog("app", `[DLNA] ${relPath}: frame size, pixel aspect or frame rate not supported by the GPU broker; using libx265`);
+        }
+      }
       if (encoder === "hevc_videotoolbox") {
         if (!this.vtSoftwareDecode.has(relPath) && canDecodeDlnaWithVideoToolbox(mode.probe)) {
           hwDecode = "videotoolbox";
@@ -1228,7 +1262,7 @@ export class DlnaProxy {
       });
       diagnosticLog(
         "app",
-        `[DLNA] Transcoding ${relPath} (via ${encoder}, decode=${hwDecode ?? "cpu"}, bitrate limit=${this.maxBitrateMbps || "off"}, max resolution=${this.maxResolution || "original"}, start=${startSec.toFixed(1)}s${seekTag})`,
+        `[DLNA] Transcoding ${relPath} (via ${encoder}${gpuEncoder ? " GPU workers" : ""}, decode=${hwDecode ?? "cpu"}, bitrate limit=${this.maxBitrateMbps || "off"}, max resolution=${this.maxResolution || "original"}, start=${startSec.toFixed(1)}s${seekTag})`,
       );
     } else {
       args = buildDlnaRemuxSeekArgs({ startSec: ffmpegSeekSec, outputTsOffsetSec: startSec, probe: mode.probe });
@@ -1255,7 +1289,19 @@ export class DlnaProxy {
     };
     const proc = (() => {
       try {
-        const launch = launchRemuxTool(ffmpeg, args);
+        if (gpuVideo && mode.kind === "transcode") {
+          return startDlnaGpuTranscode({
+            bin: ffmpeg,
+            probe: mode.probe,
+            video: gpuVideo,
+            decoder: hwDecode === "nvdec" ? "nvdec" : "cpu",
+            maxBitrateMbps: this.maxBitrateMbps,
+            startSec: ffmpegSeekSec,
+            outputTsOffsetSec: startSec,
+          });
+        }
+        // NVDEC transcodes need the --nvdec worker; everything else stays in strict --remux.
+        const launch = launchNvdecWorker(ffmpeg, args, hwDecode);
         try {
           const child = spawn(launch.command, launch.args, {
             stdio: ["pipe", "pipe", "pipe"],
@@ -1349,11 +1395,13 @@ export class DlnaProxy {
       markEnd();
       upstreamReq.destroy();
       res.off("close", stop);
+      const diagnostics = proc instanceof LiveGpuTranscode ? proc.diagnostics() : stderrTail.trim();
       if (code !== 0 && !res.destroyed) {
-        diagnosticLog("app", `[DLNA] Transcode exited with code ${code} for ${relPath}: ${stderrTail.trim()}`);
+        diagnosticLog("app", `[DLNA] Transcode exited with code ${code} for ${relPath}: ${diagnostics}`);
       }
+      const nvdecFailed = proc instanceof LiveGpuTranscode ? proc.nvdecStartupFailed() : isNvdecStartupError(stderrTail);
       // FFmpeg exits before any output when the CUDA device cannot be opened.
-      if (nvdecSource && code !== 0 && code !== null && !headersSent && !stopped && isNvdecStartupError(stderrTail)) {
+      if (nvdecSource && code !== 0 && code !== null && !headersSent && !stopped && nvdecFailed) {
         reportNvdecStartupFailure(ffmpeg, nvdecSource);
       } else if (hwDecode === "videotoolbox" && code !== 0 && code !== null && !headersSent && !stopped) {
         if (this.vtSoftwareDecode.size >= MAX_PROBE_CACHE_ENTRIES) {
@@ -1481,6 +1529,9 @@ export class DlnaProxy {
               .replaceAll(`${this.upstreamHost}:${this.upstreamPort}`, `${this.bindHost}:${this.boundPort}`)
               .replaceAll(`127.0.0.1:${this.upstreamPort}`, `${this.bindHost}:${this.boundPort}`)
               .replaceAll(`localhost:${this.upstreamPort}`, `${this.bindHost}:${this.boundPort}`);
+            if (this.udnRewrite && route === "/rootDesc.xml") {
+              rewritten = rewritten.replaceAll(this.udnRewrite.from, this.udnRewrite.to);
+            }
             if (this.deviceIcon && route === "/rootDesc.xml" && statusCode === 200) {
               const icons = `<iconList><icon><mimetype>image/png</mimetype><width>120</width><height>120</height><depth>32</depth><url>${DEVICE_ICON_PATH}</url></icon></iconList>`;
               rewritten = rewritten.replace(/<iconList\s*\/>|<iconList>[\s\S]*?<\/iconList>/, "");

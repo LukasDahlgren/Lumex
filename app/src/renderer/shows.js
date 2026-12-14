@@ -656,36 +656,7 @@ window.createLumexShows = (app) => {
     }
   }
 
-  /** The unwatched episode following `movie` in its show, used while `movie` is still in its credits. */
-  function nextEpisodeAfter(movie) {
-    if (!isEpisode(movie)) return null;
-    const show = showForMovie(movie);
-    if (!show) return null;
-    const regular = show.episodes.filter((m) => m.episode.season !== 0);
-    const order = regular.length && movie.episode.season !== 0 ? regular : show.episodes;
-    const idx = order.findIndex((m) => m.path === movie.path);
-    if (idx >= 0) {
-      const after = order.slice(idx + 1).find((m) => !m.progress?.watched);
-      if (after) return after;
-    }
-    const fallback = nextEpisode(show);
-    return fallback && fallback.movie.path !== movie.path ? fallback.movie : null;
-  }
-
   function wire() {
-    if (typeof window !== "undefined" && window.LumexUpNext && !wire._upNextRegistered) {
-      wire._upNextRegistered = true;
-      window.LumexUpNext.registerNextEpisodeProvider(({ current }) => {
-        const next = nextEpisodeAfter(current);
-        if (!next) return null;
-        const ep = next.episode;
-        return {
-          movie: next,
-          title: episodeDisplayTitle(ep),
-          reason: `Next episode · ${episodeCode(ep)}`,
-        };
-      });
-    }
     const dialog = app.$("classifyDialog");
     if (!dialog || dialog.dataset.wired) return;
     dialog.dataset.wired = "1";
@@ -708,7 +679,6 @@ window.createLumexShows = (app) => {
     invalidate,
     showForMovie,
     nextEpisode,
-    nextEpisodeAfter,
     continueWatching,
     listsEpisode,
     isShowView,

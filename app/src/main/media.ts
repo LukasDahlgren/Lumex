@@ -1478,7 +1478,9 @@ export async function runFfprobe(
   ffprobeBin: string,
   url: string,
   timeoutMs = 30_000,
-  filename = url
+  filename = url,
+  /** Extra ffprobe options placed before `-i` (e.g. first-frame side data entries). */
+  extraArgs: string[] = [],
 ): Promise<string | null> {
   const isRemote = /^https?:\/\//i.test(url);
   let inspectedRemoteStream: ReadableStream<Uint8Array> | null = null;
@@ -1529,6 +1531,7 @@ export async function runFfprobe(
     "json",
     "-show_streams",
     "-show_format",
+    ...extraArgs,
     "-i",
     isRemote ? "-" : windows ? "fd:" : resolvedLocalPath!,
   ];

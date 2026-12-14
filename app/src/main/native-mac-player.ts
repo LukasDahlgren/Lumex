@@ -25,6 +25,7 @@ import { focusPlayerWindow } from "./player-focus";
 import { tracePlayback } from "./playback-trace";
 import { playbackMemoryPlan } from "./playback-memory";
 import { sanitizeChapters, type ChapterEntry } from "./skip-markers";
+import type { UpNextPlayerCard } from "./up-next";
 import type { OverlayStats, OverlayTrack } from "../shared/types";
 
 const MAX_RPC_BUFFER_BYTES = 256 * 1024;
@@ -93,9 +94,10 @@ function resolveDarwinMetalCacheDir(): string | undefined {
 }
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ALLOWED_EVENT_TYPES = new Set(["start-file", "file-loaded", "end-file", "quit-requested", "toggle-stats", "user-activity", "trace",
-  "skip", "mark", "compact-expand", "compact-close"]);
+  "skip", "mark", "up-next-select", "up-next-dismiss", "up-next-close"]);
 const ALLOWED_SKIP_KINDS = new Set(["intro", "credits", "up-next"]);
 const ALLOWED_MARK_KINDS = new Set(["intro-end", "credits-start"]);
+const UP_NEXT_ID_RE = /^[0-9]{1,2}$/;
 const ALLOWED_END_REASONS = new Set(["eof", "stop", "quit", "error", "redirect", "unknown"]);
 
 export interface HelperStatus {
@@ -151,8 +153,9 @@ export type ValidatedHelperMessage =
   | { kind: "event"; type: "skip"; skip: "intro" | "credits" | "up-next" }
   /** The viewer asked to set a marker at the current position. */
   | { kind: "event"; type: "mark"; mark: "intro-end" | "credits-start" }
-  /** The credits window's Back to full screen / Close buttons. */
-  | { kind: "event"; type: "compact-expand" | "compact-close" }
+  /** The viewer selected an item, dismissed (Esc), or clicked Close in the in-player Up Next row. */
+  | { kind: "event"; type: "up-next-select"; id: string }
+  | { kind: "event"; type: "up-next-dismiss" | "up-next-close" }
   | { kind: "status"; status: HelperStatus }
   | { kind: "window-state"; state: HelperWindowState };
 
@@ -166,8 +169,9 @@ export interface NativeObserveCallbacks {
   chapters?: (chapters: ChapterEntry[]) => void;
   skip?: (kind: "intro" | "credits" | "up-next") => void;
   mark?: (kind: "intro-end" | "credits-start") => void;
-  compactExpand?: () => void;
-  compactClose?: () => void;
+  upNextSelect?: (id: string) => void;
+  upNextDismiss?: () => void;
+  upNextClose?: () => void;
   progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
   state?: (state: {
     positionSec: number;
@@ -177,6 +181,7 @@ export interface NativeObserveCallbacks {
     connected: boolean;
     loaded: boolean;
     ended: boolean;
+    eof?: boolean;
   }) => void;
 }
 
@@ -386,7 +391,11 @@ export function validateHelperMessage(rawLine: string): ValidatedHelperMessage |
       if (typeof params.kind !== "string" || !ALLOWED_MARK_KINDS.has(params.kind)) return null;
       return { kind: "event", type: "mark", mark: params.kind as "intro-end" | "credits-start" };
     }
-    if (type === "compact-expand" || type === "compact-close") return { kind: "event", type };
+    if (type === "up-next-select") {
+      if (typeof params.id !== "string" || !UP_NEXT_ID_RE.test(params.id)) return null;
+      return { kind: "event", type: "up-next-select", id: params.id };
+    }
+    if (type === "up-next-dismiss" || type === "up-next-close") return { kind: "event", type };
     return { kind: "event", type: type as "start-file" | "file-loaded" | "quit-requested" | "toggle-stats" | "user-activity" };
   }
 
@@ -479,6 +488,7 @@ export class NativePlayerSession extends EventEmitter {
   private loaded = false;
   private awaitingStartFile = false;
   private ended = false;
+  private eof = false;
   private finished = false;
   private paused = false;
   private starting = false;
@@ -718,13 +728,16 @@ export class NativePlayerSession extends EventEmitter {
         try { this.observer?.skip?.(msg.skip); } catch { /* UI must not interrupt playback. */ }
       } else if (msg.type === "mark") {
         try { this.observer?.mark?.(msg.mark); } catch { /* UI must not interrupt playback. */ }
-      } else if (msg.type === "compact-expand") {
-        try { this.observer?.compactExpand?.(); } catch { /* UI must not interrupt playback. */ }
-      } else if (msg.type === "compact-close") {
-        try { this.observer?.compactClose?.(); } catch { /* UI must not interrupt playback. */ }
+      } else if (msg.type === "up-next-select") {
+        try { this.observer?.upNextSelect?.(msg.id); } catch { /* UI must not interrupt playback. */ }
+      } else if (msg.type === "up-next-dismiss") {
+        try { this.observer?.upNextDismiss?.(); } catch { /* UI must not interrupt playback. */ }
+      } else if (msg.type === "up-next-close") {
+        try { this.observer?.upNextClose?.(); } catch { /* UI must not interrupt playback. */ }
       } else if (msg.type === "start-file") {
         this.awaitingStartFile = false;
         this.ended = false;
+        this.eof = false;
         this.loaded = false;
         this.finished = false;
         this.position = null;
@@ -737,7 +750,8 @@ export class NativePlayerSession extends EventEmitter {
       } else if (msg.type === "end-file") {
         if (this.awaitingStartFile) return;
         this.ended = true;
-        this.saveObserverProgress(true, msg.reason === "eof", true);
+        this.eof = msg.reason === "eof";
+        this.saveObserverProgress(true, this.eof, true);
         this.notifyObserverState();
       }
       return;
@@ -814,6 +828,7 @@ export class NativePlayerSession extends EventEmitter {
         connected: this.connected,
         loaded: this.loaded,
         ended: this.ended,
+        eof: this.eof,
       });
     } catch {
       /* UI must not interrupt playback. */
@@ -827,6 +842,7 @@ export class NativePlayerSession extends EventEmitter {
     this.awaitingStartFile = this.ready;
     this.loaded = false;
     this.ended = false;
+    this.eof = false;
     this.finished = false;
     this.position = null;
     this.duration = null;
@@ -912,6 +928,7 @@ export class NativePlayerSession extends EventEmitter {
     this.openingFocusPending = true;
     this.loaded = false;
     this.ended = false;
+    this.eof = false;
     this.finished = false;
     this.position = null;
     this.duration = null;
@@ -1019,9 +1036,35 @@ export class NativePlayerSession extends EventEmitter {
     await this.callRpc("setSkipPrompt", { kind, label: label.slice(0, 80) }, 3000, signal);
   }
 
-  /** Shrinks the player into a small floating corner window for the credits, or restores full screen. */
-  async setCompact(compact: boolean, signal?: AbortSignal): Promise<void> {
-    await this.callRpc("setCompact", { compact }, 3000, signal);
+  /** Shows or hides the in-player Up Next row (and optionally arms EOF stay-open). */
+  async setUpNext(
+    payload: {
+      visible: boolean;
+      ended?: boolean;
+      autoplaySec?: number;
+      armEof?: boolean;
+      items?: UpNextPlayerCard[];
+    },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const params: Record<string, unknown> = { visible: payload.visible };
+    if (payload.ended !== undefined) params.ended = payload.ended;
+    if (payload.autoplaySec !== undefined) params.autoplaySec = Math.max(0, Math.min(30, Math.round(payload.autoplaySec)));
+    if (payload.armEof !== undefined) params.armEof = payload.armEof;
+    if (payload.items !== undefined) {
+      params.items = payload.items.slice(0, 6).map((item) => ({
+        id: item.id.slice(0, 16),
+        kind: item.kind,
+        title: item.title.slice(0, 100),
+        subtitle: item.subtitle.slice(0, 80),
+      }));
+    }
+    await this.callRpc("setUpNext", params, 3000, signal);
+  }
+
+  /** Sends one bounded base64 JPEG/PNG poster thumbnail for an Up Next item. */
+  async setUpNextPoster(id: string, data: string, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setUpNextPoster", { id: id.slice(0, 16), data }, 3000, signal);
   }
 
   async setFullscreen(fullscreen: boolean, signal?: AbortSignal): Promise<void> {

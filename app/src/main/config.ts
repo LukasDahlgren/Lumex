@@ -43,7 +43,6 @@ export const VIDEO_EXTS: Set<string> = new Set([
 ]);
 
 export const STREAM_IDLE_GRACE_MS = 60_000;
-export const DEFAULT_PLAYBACK_CACHE_GIB = 10;
 
 export function isDevPlayback(): boolean {
   if (getElectronApp()?.isPackaged === true) {
@@ -59,23 +58,16 @@ export function isDirectPlayback(): boolean {
   return process.argv.includes("--direct-playback");
 }
 
-export function usesPlaybackDiskCache(): boolean {
-  return process.platform !== "darwin";
-}
-
-export function buildVfsPlaybackArgs(cacheDir?: string, maxSizeGiB = DEFAULT_PLAYBACK_CACHE_GIB): string[] {
-  const args = [
+/** rclone VFS flags for streaming. Playback and TV Sharing buffer in memory only; no disk cache. */
+export function buildVfsPlaybackArgs(): string[] {
+  return [
     "--buffer-size", "16M",
     "--vfs-read-ahead", "0",
     "--vfs-read-chunk-size", "128M",
     "--vfs-read-chunk-size-limit", "2G",
     "--vfs-read-chunk-streams", "0",
-    "--vfs-cache-mode", cacheDir ? "full" : "off",
+    "--vfs-cache-mode", "off",
   ];
-  if (cacheDir) {
-    args.push("--cache-dir", cacheDir, "--vfs-cache-max-age", "24h", "--vfs-cache-max-size", `${maxSizeGiB}G`);
-  }
-  return args;
 }
 
 const STRIPPED_RCLONE_ENV_KEYS = new Set([

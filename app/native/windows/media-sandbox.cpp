@@ -22,6 +22,7 @@ constexpr wchar_t probeRole[] = L"probe";
 constexpr wchar_t playerRole[] = L"player";
 constexpr wchar_t remuxRole[] = L"remux";
 constexpr wchar_t rawEncoderRole[] = L"rawencoder";
+constexpr wchar_t nvdecRole[] = L"nvdec";
 constexpr wchar_t profileMappings[] =
     L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings";
 
@@ -47,7 +48,8 @@ DWORD profileOwner(std::wstring name) {
     const size_t roleEnd = name.find(L'.', prefix);
     if (roleEnd == std::wstring::npos) return 0;
     const std::wstring role = name.substr(prefix, roleEnd - prefix);
-    if (role != probeRole && role != playerRole && role != remuxRole && role != rawEncoderRole) return 0;
+    if (role != probeRole && role != playerRole && role != remuxRole && role != rawEncoderRole &&
+        role != nvdecRole) return 0;
     const size_t pidEnd = name.find(L'.', roleEnd + 1);
     if (pidEnd == std::wstring::npos || pidEnd == roleEnd + 1 || pidEnd - roleEnd - 1 > 10) return 0;
     for (size_t i = roleEnd + 1; i < pidEnd; ++i) if (!iswdigit(name[i])) return 0;
@@ -319,8 +321,11 @@ int wmain(int argc, wchar_t** argv) {
     const bool nativePlayer = argc > 1 && std::wstring(argv[1]) == L"--native-player-stream";
     const bool player = nativePlayer || (argc > 1 && std::wstring(argv[1]) == L"--player-stream");
     const bool rawEncoder = argc > 1 && std::wstring(argv[1]) == L"--encode-raw";
+    // NVDEC decoding: the strict remux worker plus only the registryRead capability, which
+    // nvcuda.dll needs to find the NVIDIA driver. It still receives media only on stdio.
+    const bool nvdec = argc > 1 && std::wstring(argv[1]) == L"--nvdec";
     const bool extraPipe = argc > 1 && std::wstring(argv[1]) == L"--remux-pipe";
-    const bool remux = rawEncoder || extraPipe || (argc > 1 && std::wstring(argv[1]) == L"--remux");
+    const bool remux = rawEncoder || nvdec || extraPipe || (argc > 1 && std::wstring(argv[1]) == L"--remux");
     const int first = player ? 4 : remux ? 2 : 1;
     if (argc < first + 3) return failure(L"arguments", ERROR_INVALID_PARAMETER);
     wchar_t* end = nullptr;
@@ -332,7 +337,7 @@ int wmain(int argc, wchar_t** argv) {
     removeStaleProfiles();
     SECURITY_CAPABILITIES capabilities{};
     const std::wstring profile = uniqueProfileName(
-        player ? playerRole : rawEncoder ? rawEncoderRole : remux ? remuxRole : probeRole);
+        player ? playerRole : rawEncoder ? rawEncoderRole : nvdec ? nvdecRole : remux ? remuxRole : probeRole);
     if (profile.empty()) return failure(L"generate AppContainer name", ERROR_GEN_FAILURE);
     const wchar_t* profileName = profile.c_str();
     // A fresh name must not already exist; never reuse another launch's container.
@@ -352,8 +357,9 @@ int wmain(int argc, wchar_t** argv) {
         }
         capabilities.Capabilities = workerCapabilities.attributes.data();
         capabilities.CapabilityCount = static_cast<DWORD>(workerCapabilities.attributes.size());
-    } else if (rawEncoder) {
-        // Minimal LPAC capability needed by NVIDIA's NVENC user-mode driver (display/adapter registry keys).
+    } else if (rawEncoder || nvdec) {
+        // Minimal LPAC capability needed by NVIDIA's CUDA/NVENC user-mode driver (display/adapter
+        // registry keys). Without it nvcuda.dll cannot locate the driver and fails to load.
         if (!workerCapabilities.add(L"registryRead")) return failure(L"derive LPAC capability");
         capabilities.Capabilities = workerCapabilities.attributes.data();
         capabilities.CapabilityCount = static_cast<DWORD>(workerCapabilities.attributes.size());
@@ -535,7 +541,16 @@ int wmain(int argc, wchar_t** argv) {
     // The pinned libmpv and the GPU encoder's vendor DLL require compatibility
     // mode for CFG and CET. Evaluate ACG separately with real GPU drivers and WARP
     // before prohibiting dynamic code in the player.
-    if (!player && !rawEncoder) {
+    //
+    // The NVDEC worker keeps ACG but loads the NVIDIA driver (nvcuda.dll and its DriverStore
+    // modules), which is built without CFG or CETCOMPAT and calls D3DKMT through win32k.
+    // Measured with driver 621.47: strict CFG and BLOCK_NON_CET_BINARIES stop nvcuda.dll from
+    // loading, and the win32k lockdown makes cuInit fail. Only those three are dropped: it keeps
+    // ACG and strict CET shadow-stack mode (CFG stays on in compatibility mode).
+    if (nvdec) {
+        mitigations[0] |= PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON;
+        mitigations[1] |= PROCESS_CREATION_MITIGATION_POLICY2_CET_USER_SHADOW_STACKS_STRICT_MODE;
+    } else if (!player && !rawEncoder) {
         mitigations[0] |= PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON |
             PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON;
         mitigations[1] |= PROCESS_CREATION_MITIGATION_POLICY2_STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON |

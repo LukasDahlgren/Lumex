@@ -237,14 +237,35 @@ test("Windows piped mux output becomes a locally seekable file with Cues in the 
   assert.equal(bytes.readUInt32BE(data.length), 0x1c53bb6b);
 });
 
+// Load a main module with mocks, including its split submodules (e.g. rclone/*.js import
+// "../config"), so the mocks reach them and no test touches the real rclone config.
 function isolated(name, mocks) {
   const filename = main(name);
-  const mod = new Module(filename, module);
-  mod.filename = filename;
-  mod.paths = Module._nodeModulePaths(path.dirname(filename));
-  mod.require = id => id in mocks ? mocks[id] : Module.prototype.require.call(mod, id);
-  mod._compile(fs.readFileSync(filename, "utf8"), filename);
-  return mod.exports;
+  const baseDir = path.dirname(filename);
+  const subDir = path.join(baseDir, path.basename(filename, ".js")) + path.sep;
+  const loaded = new Map();
+  const loadOne = target => {
+    if (loaded.has(target)) return loaded.get(target);
+    const mod = new Module(target, module);
+    mod.filename = target;
+    mod.paths = Module._nodeModulePaths(path.dirname(target));
+    loaded.set(target, mod.exports);
+    mod.require = id => {
+      if (id in mocks) return mocks[id];
+      if (id.startsWith(".")) {
+        const resolved = path.resolve(path.dirname(target), id);
+        const fromBase = "./" + path.relative(baseDir, resolved).replace(/\\/g, "/");
+        if (fromBase in mocks) return mocks[fromBase];
+        const js = resolved.endsWith(".js") ? resolved : `${resolved}.js`;
+        if (js.startsWith(subDir) && fs.existsSync(js)) return loadOne(js);
+      }
+      return Module.prototype.require.call(mod, id);
+    };
+    mod._compile(fs.readFileSync(target, "utf8"), target);
+    loaded.set(target, mod.exports);
+    return mod.exports;
+  };
+  return loadOne(filename);
 }
 
 test("Custom download converts a local encrypted 4K fixture, preserving source and seekable tracks", {

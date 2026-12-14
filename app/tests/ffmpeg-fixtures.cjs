@@ -124,8 +124,42 @@ function buildSubtitleMkv(tracks) {
   ]);
 }
 
+/**
+ * Minimal Matroska with one A_PCM/INT/LIT (pcm_s16le) track: a 440 Hz tone on every channel. The
+ * bundled FFmpeg has no PCM encoder, so tests that need audio Lumex must re-encode (not pass through)
+ * mux this next to their video with `-c copy`. Small `blockMs` values give dense audio packets, as in
+ * TrueHD remuxes, which sit in front of the first video packet.
+ */
+function buildPcmMkv({ seconds, channels = 6, sampleRate = 48000, blockMs = 100 }) {
+  const header = ebmlMaster("1a45dfa3", ebmlUint("4286", 1), ebmlUint("42f7", 1), ebmlUint("42f2", 4),
+    ebmlUint("42f3", 8), ebmlText("4282", "matroska"), ebmlUint("4287", 4), ebmlUint("4285", 2));
+  const float = (idHex, value) => { const b = Buffer.alloc(8); b.writeDoubleBE(value); return ebmlEl(idHex, b); };
+  const info = ebmlMaster("1549a966", ebmlUint("2ad7b1", 1_000_000), float("4489", seconds * 1000),
+    ebmlText("4d80", "lumex-test"), ebmlText("5741", "lumex-test"));
+  const track = ebmlMaster("ae", ebmlUint("d7", 1), ebmlUint("73c5", 1), ebmlUint("83", 2), ebmlText("86", "A_PCM/INT/LIT"),
+    ebmlMaster("e1", float("b5", sampleRate), ebmlUint("9f", channels), ebmlUint("6264", 16)));
+  const clusters = [];
+  const samples = sampleRate * blockMs / 1000;
+  for (let ms = 0, n = 0; ms < seconds * 1000; ms += blockMs) {
+    const pcm = Buffer.alloc(samples * channels * 2);
+    for (let i = 0; i < samples; i++, n++) {
+      const v = Math.round(Math.sin((2 * Math.PI * 440 * n) / sampleRate) * 8000);
+      for (let c = 0; c < channels; c++) pcm.writeInt16LE(v, (i * channels + c) * 2);
+    }
+    // SimpleBlock: track 1, relative timestamp 0, keyframe flag.
+    clusters.push(ebmlMaster("1f43b675", ebmlUint("e7", ms), ebmlEl("a3", Buffer.concat([Buffer.from([0x81, 0, 0, 0x80]), pcm]))));
+  }
+  return Buffer.concat([header, ebmlMaster("18538067", info, ebmlMaster("1654ae6b", track), ...clusters)]);
+}
+
+/** x265 options for a 10-bit HDR10 fixture with ST 2086 mastering display and content light level SEI. */
+const HDR10_X265_PARAMS = "hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:" +
+  "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400";
+
 module.exports = {
   DEV_VIDEO_FIXTURE,
+  HDR10_X265_PARAMS,
+  buildPcmMkv,
   VP8_BLACK_16X16_FRAME,
   TRAILING_MOOV_SUB_MP4,
   buildSubtitleMkv,

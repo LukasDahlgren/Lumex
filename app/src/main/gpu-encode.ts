@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import type { FileHandle } from "node:fs/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { prepareWindowsMediaSandbox } from "./windows-media-sandbox";
-import { launchRemuxTool, PROBE_PREFIX_BYTES, REMUX_ALLOCATION_ARGS, REMUX_FORMATS, type ValidatedRemuxStreams } from "./remux-input";
+import { launchNvdecTool, launchRemuxTool, PROBE_PREFIX_BYTES, REMUX_ALLOCATION_ARGS, REMUX_FORMATS, type ValidatedRemuxStreams } from "./remux-input";
 import { inspectVideoStream, ENCODED_HEADER_TIMEOUT_MS } from "./media-safety";
 import { pumpStreamWithRamBuffer } from "./url-pipe";
 import { REMUX_STALL_MS } from "./remux-resources";
@@ -31,81 +31,164 @@ function launchRawEncoder(bin: string, args: string[]) {
   return { ...launch, args: ["--encode-raw", ...launch.args] };
 }
 
+/** Output geometry of a GPU pipeline. `rate` is the FFmpeg frame rate ("24" or "24000/1001"). */
+export interface GpuGeometry {
+  width: number;
+  height: number;
+  fps: number;
+  rate: string;
+  pixelFormat: "p010le" | "nv12";
+  frameBytes: number;
+}
+
+/** Sizes the raw-frame broker and the NVENC worker accept. */
+export function gpuGeometryFor(width: number, height: number, fps: number, is10Bit: boolean, rate = String(fps)): GpuGeometry | null {
+  if (!Number.isFinite(fps) || width < 256 || height < 128 || width > 4096 || height > 4096 || width % 2 || height % 2 ||
+      fps > 60 || fps <= 0 || !/^\d{1,6}(?:\/\d{1,6})?$/.test(rate)) return null;
+  const frameBytes = width * height * (is10Bit ? 3 : 1.5);
+  return { width, height, fps, rate, pixelFormat: is10Bit ? "p010le" : "nv12", frameBytes };
+}
+
 export function gpuVideoGeometry(streams: ValidatedRemuxStreams, quality?: DownloadQuality) {
   const v = streams.video[0];
   if (!v || !v.width || !v.height || !v.frameRate || !streams.duration) return null;
   if (v.sampleAspectRatio !== undefined && v.sampleAspectRatio !== 1) return null;
   const { width, height } = downloadDimensions(v.width, v.height, quality);
-  if (width < 256 || height < 128 || width > 4096 || height > 4096 || v.frameRate > 60 || v.frameRate <= 0) return null;
-  const frameBytes = width * height * (v.is10Bit ? 3 : 1.5);
-  return { width, height, fps: v.frameRate, pixelFormat: v.is10Bit ? "p010le" : "nv12", frameBytes };
+  return gpuGeometryFor(width, height, v.frameRate, v.is10Bit);
 }
 
-/** Both the trial and real decode use the capability-free remux sandbox.
- * hwdownload requires GPU frames, so FFmpeg cannot silently pass a CPU decode as NVDEC. */
+function assertNvdecInput(streams: ValidatedRemuxStreams, quality: DownloadQuality | undefined, local: boolean) {
+  if (local || !quality || !streams.video[0] || !canDecodeDownloadInHardware(streams.video[0])) {
+    throw new GpuEncodeError("Unsupported hardware download input.");
+  }
+}
+
+/** Where the strict source worker reads the movie from and how its timestamps are kept. */
+export interface StrictSourceOptions {
+  /** Container formats the strict worker may open. */
+  formats: string;
+  /** Extra input options placed directly before `-i` (e.g. `-f matroska`). */
+  inputArgs?: string[];
+  /** Read from an inherited file descriptor instead of a pipe. */
+  local?: boolean;
+  /** Keep source timestamps (Web Sharing HLS); otherwise FFmpeg rebases them to zero. */
+  copyts?: boolean;
+  /** Live sharing transcodes: tolerate recoverable stream errors instead of `-xerror`. */
+  live?: boolean;
+}
+
+/** Raw-frame decoder arguments (output follows). CPU decoding reads the movie in the strict remux
+ * worker. NVDEC (`--nvdec` worker, see launchNvdecTool) reads only the video-only Matroska that the
+ * strict demuxer (videoDemuxArgs) writes, so the movie's container, audio and subtitles are never
+ * parsed in the CUDA worker. hwdownload requires GPU frames, so FFmpeg cannot silently pass a CPU
+ * decode as NVDEC. The fps filter starts the frame grid at `startSec` (trimming earlier frames and
+ * repeating the first one into a gap), so raw frame N is at `startSec + N / fps`. */
+export function rawDecodeArgs(o: StrictSourceOptions & {
+  geometry: GpuGeometry; filter: string; nvdec: boolean; videoOrdinal: number; startSec?: number;
+}): string[] {
+  const { rate, pixelFormat } = o.geometry;
+  const download = o.nvdec ? `hwdownload,format=${pixelFormat},` : "";
+  const start = Number((o.startSec ?? 0).toFixed(6));
+  return ["-nostdin", "-v", "error", ...(o.live ? [] : ["-xerror"]), ...REMUX_ALLOCATION_ARGS,
+    "-max_streams", o.nvdec ? "1" : "128", "-threads", o.nvdec ? "1" : DECODER_THREADS,
+    // The NVDEC worker keeps the strict demuxer's timeline, so its fps grid lines up with the sidecar.
+    ...(o.copyts ? ["-copyts"] : []),
+    "-protocol_whitelist", o.local ? "fd,pipe" : "pipe", "-format_whitelist", o.nvdec ? "matroska" : o.formats,
+    ...(o.nvdec ? ["-hwaccel:v:0", "cuda", "-hwaccel_output_format:v:0", "cuda"] : o.inputArgs ?? []),
+    "-i", o.local ? "fd:" : "pipe:0", "-map", o.nvdec ? "0:v:0" : `0:v:${o.videoOrdinal}`, "-an", "-sn",
+    "-filter_threads", o.filter.startsWith("scale=") ? "3" : "1", "-vf",
+    `${download}fps=${rate}:start_time=${start}${o.filter ? `,${o.filter}` : ""}`, "-pix_fmt", pixelFormat, "-threads:v", "1",
+    // The fps filter already produced a constant-rate sequence; do not let the CLI drop or repeat frames.
+    ...(o.live ? ["-fps_mode:v", "passthrough"] : []), "-f", "rawvideo"];
+}
+
+/** Strict remux-worker demuxer in front of the NVDEC worker: it parses the movie and copies only
+ * the primary video stream into Matroska (output follows). Audio/subtitle sidecars are added by
+ * the caller, so their decoding also stays in the strict worker. */
+export function videoDemuxArgs(o: StrictSourceOptions & { videoOrdinal: number }): string[] {
+  return ["-nostdin", "-v", "error", ...(o.live ? [] : ["-xerror"]), ...REMUX_ALLOCATION_ARGS, "-max_streams", "128", "-threads", "1",
+    ...(o.copyts ? ["-copyts"] : []),
+    "-protocol_whitelist", "pipe", "-format_whitelist", o.formats, ...(o.inputArgs ?? []), "-i", "pipe:0",
+    "-map", `0:v:${o.videoOrdinal}`, "-an", "-sn", "-c:v", "copy", "-map_metadata", "-1", "-map_chapters", "-1",
+    "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska"];
+}
+
+/** Download/Deep Clean raw-frame decoder (see rawDecodeArgs). */
 export function windowsVideoDecodeArgs(streams: ValidatedRemuxStreams, quality: DownloadQuality | undefined,
   local: boolean, nvdec: boolean): string[] {
   const geometry = gpuVideoGeometry(streams, quality);
   if (!geometry) throw new GpuEncodeError("Unsupported decoder geometry.");
-  const { width, height, fps, pixelFormat } = geometry;
   const video = streams.video[0];
-  if (nvdec && (local || !quality || !canDecodeDownloadInHardware(video))) {
-    throw new GpuEncodeError("Unsupported hardware download input.");
-  }
-  const filter = quality ? downloadFilter(video.width!, video.height!, quality) : `pad=${width}:${height}`;
-  const download = nvdec ? `hwdownload,format=${pixelFormat},` : "";
-  return ["-nostdin", "-v", "error", "-xerror", ...REMUX_ALLOCATION_ARGS, "-max_streams", "128",
-    "-threads", nvdec ? "1" : DECODER_THREADS, "-protocol_whitelist", local ? "fd,pipe" : "pipe",
-    "-format_whitelist", REMUX_FORMATS,
-    ...(nvdec ? [`-hwaccel:v:${video.ordinal}`, "cuda", `-hwaccel_output_format:v:${video.ordinal}`, "cuda"] : []),
-    "-i", local ? "fd:" : "pipe:0", "-map", `0:v:${video.ordinal}`, "-an", "-sn",
-    "-filter_threads", filter.startsWith("scale=") ? "3" : "1", "-vf",
-    `${download}fps=${fps}:start_time=0,${filter}`, "-pix_fmt", pixelFormat, "-threads:v", "1", "-f", "rawvideo"];
+  if (nvdec) assertNvdecInput(streams, quality, local);
+  const filter = quality ? downloadFilter(video.width!, video.height!, quality) : `pad=${geometry.width}:${geometry.height}`;
+  return rawDecodeArgs({ formats: REMUX_FORMATS, local, geometry, filter, nvdec, videoOrdinal: video.ordinal });
 }
 
-/** Reuse the bounded probe bytes before consuming the replay stream. Discard all
- * output; only one complete frame and a successful sandbox exit count as support. */
+/** Download/Deep Clean strict demuxer for the NVDEC worker (see videoDemuxArgs). */
+export function windowsVideoDemuxArgs(streams: ValidatedRemuxStreams, quality: DownloadQuality | undefined): string[] {
+  assertNvdecInput(streams, quality, false);
+  return videoDemuxArgs({ formats: REMUX_FORMATS, videoOrdinal: streams.video[0].ordinal });
+}
+
+/** Reuse the bounded probe bytes before consuming the replay stream, through the same strict
+ * demuxer and `--nvdec` worker as the real decode. Discard all output; only one complete frame and
+ * a successful NVDEC worker exit count as support. */
 export async function tryNvdec(bin: string, prefix: Buffer, streams: ValidatedRemuxStreams,
   quality: DownloadQuality, signal: AbortSignal): Promise<boolean> {
   signal.throwIfAborted();
   const geometry = gpuVideoGeometry(streams, quality);
   if (!geometry || !prefix.length || prefix.length > PROBE_PREFIX_BYTES || !canDecodeDownloadInHardware(streams.video[0])) return false;
-  const args = [...windowsVideoDecodeArgs(streams, quality, false, true),
-    "-frames:v", "1", "-abort_on", "empty_output", "pipe:1"];
-  const launch = launchRemuxTool(bin, args);
+  const demuxLaunch = launchRemuxTool(bin, [...windowsVideoDemuxArgs(streams, quality), "pipe:1"]);
+  let launch: ReturnType<typeof launchNvdecTool> | undefined;
+  const trial = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+  const options = { stdio: ["pipe", "pipe", "ignore"] as ["pipe", "pipe", "ignore"], windowsHide: true, signal: trial,
+    killSignal: "SIGKILL" as const };
+  let demux: ChildProcess | undefined;
   try {
-    const trial = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-    const proc = spawn(launch.command, launch.args, {
-      stdio: ["pipe", "pipe", "ignore"], env: launch.env, windowsHide: true, signal: trial, killSignal: "SIGKILL",
-    });
+    launch = launchNvdecTool(bin, [...windowsVideoDecodeArgs(streams, quality, false, true),
+      "-frames:v", "1", "-abort_on", "empty_output", "pipe:1"]);
+    demux = spawn(demuxLaunch.command, demuxLaunch.args, { ...options, env: demuxLaunch.env });
+    const proc = spawn(launch.command, launch.args, { ...options, env: launch.env });
     let bytes = 0;
     let failed = false;
     const exited = new Promise<number | null>(resolve => proc.once("close", resolve));
+    demux.on("error", () => { failed = true; });
     proc.on("error", () => { failed = true; });
-    proc.stdout.on("error", () => { failed = true; });
-    proc.stdout.on("data", (chunk: Buffer) => {
+    proc.stdout!.on("error", () => { failed = true; });
+    proc.stdout!.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
       if (bytes > geometry.frameBytes && !failed) {
         failed = true;
         proc.kill("SIGKILL");
       }
     });
-    proc.stdin.on("error", () => {}); // The decoder may close stdin after the first frame.
-    proc.stdin.end(prefix);
+    // Either worker may close its input once it has what it needs.
+    demux.stdin!.on("error", () => {});
+    demux.stdout!.on("error", () => {});
+    proc.stdin!.on("error", () => {});
+    demux.stdout!.pipe(proc.stdin!);
+    demux.stdin!.end(prefix);
     const code = await exited;
     signal.throwIfAborted();
     return !trial.aborted && !failed && code === 0 && bytes === geometry.frameBytes;
-  } finally { launch.cleanup(); }
+  } finally {
+    if (demux && demux.exitCode === null && demux.signalCode === null) demux.kill("SIGKILL");
+    demuxLaunch.cleanup();
+    launch?.cleanup();
+  }
 }
 
-/** Probe only generated pixels in the raw-only GPU worker; never hand it a movie. */
-export function canEncodeRawNvenc(bin: string): Promise<boolean> {
-  const known = nvencChecks.get(bin);
+/** Probe only generated pixels in the raw-only GPU worker; never hand it a movie. `tenBit` checks
+ * Main10 (p010le) encoding, which HDR sharing needs. Cached per binary and bit depth. */
+export function canEncodeRawNvenc(bin: string, tenBit = false): Promise<boolean> {
+  const key = tenBit ? `${bin}\0main10` : bin;
+  const known = nvencChecks.get(key);
   if (known) return known;
   const checking = (async () => {
-    const launch = launchRawEncoder(bin, ["-nostdin", "-v", "error", "-f", "rawvideo", "-pixel_format", "nv12",
+    const launch = launchRawEncoder(bin, ["-nostdin", "-v", "error", "-f", "rawvideo", "-pixel_format", tenBit ? "p010le" : "nv12",
       "-video_size", "256x256", "-framerate", "24", "-i", "pipe:0", "-frames:v", "1", "-c:v", "hevc_nvenc",
-      "-surfaces", "8", "-rc-lookahead", "0", "-bf", "0", "-f", "null", "pipe:1"]);
+      "-surfaces", "8", "-rc-lookahead", "0", "-bf", "0", ...(tenBit ? ["-profile:v", "main10", "-pix_fmt", "p010le"] : []),
+      "-f", "null", "pipe:1"]);
     try {
       const proc = spawn(launch.command, launch.args, { stdio: ["pipe", "ignore", "ignore"], env: launch.env,
         windowsHide: true, signal: AbortSignal.timeout(8000), killSignal: "SIGKILL" });
@@ -113,11 +196,11 @@ export function canEncodeRawNvenc(bin: string): Promise<boolean> {
       proc.on("error", () => { failed = true; });
       proc.stdin.on("error", () => {});
       const exit = new Promise<number | null>(resolve => proc.once("close", resolve));
-      proc.stdin.end(Buffer.alloc(256 * 256 * 1.5));
+      proc.stdin.end(Buffer.alloc(256 * 256 * 1.5 * (tenBit ? 2 : 1)));
       return await exit === 0 && !failed;
     } finally { launch.cleanup(); }
   })().catch(() => false);
-  nvencChecks.set(bin, checking);
+  nvencChecks.set(key, checking);
   return checking;
 }
 
@@ -151,6 +234,166 @@ export function rawFrameGate(frameBytes: number, maxFrames: number): Transform {
   });
 }
 
+/** Worker roles of a GPU pipeline. Only "NVDEC decoder" loads CUDA, only "GPU encoder" loads NVENC. */
+export type GpuRole = "Strict decoder" | "Strict demuxer" | "NVDEC decoder" | "GPU encoder" | "Strict muxer";
+export type GpuDecoder = "cpu" | "nvdec";
+
+/**
+ * One GPU transcode, shared by downloads/Deep Clean and live TV/Web Sharing. Arguments are built by
+ * the caller; this only starts and connects the sandboxed workers:
+ *
+ *   source (strict --remux) ─pipe:1─▶ [NVDEC (--nvdec)] ─raw─▶ rawFrameGate ─▶ NVENC (--encode-raw) ─▶ muxer (strict --remux)
+ *          └──────────────── pipe:3 audio/subtitle sidecar (Matroska) ─────────────────────────────────▶ muxer pipe:3
+ *
+ * The movie container, audio and subtitles are parsed only by the strict source worker. With NVDEC
+ * it copies just the video stream (`sourceArgs` from videoDemuxArgs) for the `--nvdec` worker;
+ * otherwise it decodes on the CPU itself (rawDecodeArgs). The parent validates every raw frame
+ * before the NVENC worker sees it.
+ */
+export interface GpuPipelineSpec {
+  bin: string;
+  signal: AbortSignal;
+  decoder: GpuDecoder;
+  /** Strict source worker arguments, ending with its video output on pipe:1. */
+  sourceArgs: string[];
+  /** Extra source outputs written as Matroska to pipe:3 (audio/subtitle sidecar for the muxer). */
+  sidecarArgs?: string[];
+  /** NVDEC worker arguments (raw frames on pipe:1); required when `decoder` is "nvdec". */
+  nvdecArgs?: string[];
+  /** Raw-frame NVENC worker arguments (rawvideo on pipe:0, encoded video on pipe:1). */
+  encoderArgs: string[];
+  /** Strict muxer arguments: encoded video on pipe:0, sidecar on pipe:3, output on pipe:1. */
+  muxerArgs: string[];
+  frameBytes: number;
+  maxFrames: number;
+  /** Source movie as an inherited read-only descriptor instead of the source worker's stdin. */
+  local?: FileHandle;
+  /** Report the GPU encoder's progress (downloads). */
+  report?: { listener: ConversionListener; duration: number };
+  /** Bytes buffered between the encoder and the muxer (lets the source reach a late sidecar packet). */
+  encodedBufferBytes?: number;
+}
+
+export interface GpuPipeline {
+  /** The source worker's stdin (absent for a local descriptor). */
+  input?: Writable;
+  /** Muxed output. */
+  output: Readable;
+  /** Aborted when the pipeline fails or is stopped. */
+  signal: AbortSignal;
+  /** Every internal process and pipe; add the caller's own with `protect`. */
+  operations: Promise<unknown>[];
+  protect(operation: Promise<unknown>): Promise<void>;
+  fail(error: unknown): void;
+  failure(): unknown;
+  /** The GPU worker exited with its own non-zero code (not one we killed). */
+  encoderCrashed(): boolean;
+  progress: { demuxed: number; decoded: number; encoded: number; sidecar: number; muxed: number };
+  /** Last 2 KiB of a worker's diagnostics. */
+  stderr(role: GpuRole): string;
+  /** A worker's exit code: undefined while running or when not started. */
+  exitCode(role: GpuRole): number | null | undefined;
+  /** Kill every worker that is still running and remove their sandbox profiles. */
+  dispose(): void;
+}
+
+export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
+  const guard = new AbortController();
+  const signal = AbortSignal.any([spec.signal, guard.signal]);
+  const launches: ReturnType<typeof launchRemuxTool>[] = [];
+  const children: ChildProcess[] = [];
+  const tails = new Map<GpuRole, string>();
+  const codes = new Map<GpuRole, number | null>();
+  const progress = { demuxed: 0, decoded: 0, encoded: 0, sidecar: 0, muxed: 0 };
+  const operations: Promise<unknown>[] = [];
+  let failure: unknown;
+  let encoderCrashed = false;
+  let disposed = false;
+  const fail = (error: unknown) => { if (!failure && !spec.signal.aborted) failure = error; guard.abort(error); };
+  const protect = async (operation: Promise<unknown>) => { try { await operation; } catch (error) { fail(error); throw error; } };
+  const countBytes = (stage: keyof typeof progress, bufferBytes = 64 * 1024) => new Transform({
+    readableHighWaterMark: bufferBytes,
+    transform(chunk: Buffer, _encoding, callback) {
+      progress[stage] += chunk.length;
+      callback(null, chunk);
+    },
+  });
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    guard.abort();
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    for (const launch of launches) launch.cleanup();
+  };
+  const start = (role: GpuRole, args: string[], extraPipe = false, mode: "strict" | "nvdec" | "gpu" = "strict", local = false) => {
+    const gpu = mode === "gpu";
+    const report = gpu ? spec.report : undefined;
+    if (report) args.unshift(...DOWNLOAD_PROGRESS_ARGS);
+    const launch = gpu ? launchRawEncoder(spec.bin, args) : mode === "nvdec" ? launchNvdecTool(spec.bin, args)
+      : launchRemuxTool(spec.bin, args);
+    if (extraPipe) launch.args[0] = "--remux-pipe";
+    launches.push(launch);
+    const proc = spawn(launch.command, launch.args, {
+      stdio: extraPipe ? [local ? spec.local!.fd : "pipe", "pipe", "pipe", "pipe"] : [local ? spec.local!.fd : "pipe", "pipe", "pipe"],
+      env: launch.env, windowsHide: true, signal, killSignal: "SIGKILL",
+    });
+    children.push(proc);
+    if (report && proc.stderr) watchDownloadProgress(proc.stderr, report.duration, report.listener);
+    proc.stderr?.on("data", (chunk: Buffer) => { tails.set(role, ((tails.get(role) ?? "") + chunk.toString("utf8")).slice(-2048)); });
+    proc.on("error", error => fail(error));
+    const failed = () => gpu ? new GpuEncodeError(`${role} failed.`) : new Error(`${role} failed.`);
+    proc.once("exit", (code, exitSignal) => {
+      if (gpu && code !== null && code !== 0 && exitSignal === null) encoderCrashed = true;
+      if (code !== 0 && !signal.aborted) fail(failed());
+    });
+    const exited = new Promise<void>(resolve => proc.once("close", code => {
+      codes.set(role, code);
+      if (code !== 0 && !signal.aborted) fail(failed());
+      resolve();
+    }));
+    return { proc, exited };
+  };
+  const sidecar = Boolean(spec.sidecarArgs?.length);
+  const nvdec = spec.decoder === "nvdec";
+  if (nvdec && !spec.nvdecArgs) throw new Error("NVDEC decoder arguments are missing.");
+  const muxOutput = countBytes("muxed");
+  try {
+    const source = start(nvdec ? "Strict demuxer" : "Strict decoder", [...spec.sourceArgs, ...(spec.sidecarArgs ?? [])],
+      sidecar, "strict", Boolean(spec.local));
+    const decoder = nvdec ? start("NVDEC decoder", [...spec.nvdecArgs!], false, "nvdec") : source;
+    // This worker receives fixed-size validated raw pixels, not source containers, audio or subtitles.
+    const encoder = start("GPU encoder", [...spec.encoderArgs], false, "gpu");
+    const muxer = start("Strict muxer", [...spec.muxerArgs], sidecar);
+    operations.push(source.exited, encoder.exited, muxer.exited,
+      protect(pipeline(muxer.proc.stdout!, muxOutput, { signal })),
+      protect(pipeline(decoder.proc.stdout!, countBytes("decoded"), rawFrameGate(spec.frameBytes, spec.maxFrames), encoder.proc.stdin!, { signal })),
+      // Allow the source to reach a delayed first audio/subtitle packet while
+      // the muxer is still opening that input. Never buffer the whole movie.
+      protect(pipeline(encoder.proc.stdout!, countBytes("encoded", spec.encodedBufferBytes ?? 16 * 1024 * 1024), muxer.proc.stdin!, { signal })));
+    // Compressed video only, so a small buffer lets the demuxer reach a delayed sidecar packet.
+    if (nvdec) operations.push(decoder.exited,
+      protect(pipeline(source.proc.stdout!, countBytes("demuxed", 4 * 1024 * 1024), decoder.proc.stdin!, { signal })));
+    if (sidecar) operations.push(protect(pipeline(source.proc.stdio[3] as Readable, countBytes("sidecar"), muxer.proc.stdio[3] as Writable, { signal })));
+    return {
+      input: spec.local ? undefined : source.proc.stdin!,
+      output: muxOutput,
+      signal,
+      operations,
+      protect,
+      fail,
+      failure: () => failure,
+      encoderCrashed: () => encoderCrashed,
+      progress,
+      stderr: role => (tails.get(role) ?? "").replace(/pipe:\d/g, "pipe").trim(),
+      exitCode: role => codes.get(role),
+      dispose,
+    };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
+
 export async function encodeWithGpu(opts: {
   bin: string; streams: ValidatedRemuxStreams; local?: FileHandle;
   quality?: DownloadQuality;
@@ -178,121 +421,89 @@ export async function encodeWithGpu(opts: {
   } finally { release(); }
 }
 
+/** HDR colour tags for the NVENC worker: `setparams` frame properties plus matching VUI options. */
+export function gpuColorArgs(v: { colorPrimaries?: string; colorTransfer?: string; colorSpace?: string; colorRange?: string }) {
+  const color: string[] = [];
+  const frameColor: string[] = [];
+  for (const [option, value] of [["-color_primaries", v.colorPrimaries], ["-color_trc", v.colorTransfer],
+    ["-colorspace", v.colorSpace], ["-color_range", v.colorRange]] as const) {
+    if (value && value !== "unknown" && value !== "unspecified" && /^[a-z0-9_-]+$/i.test(value)) {
+      color.push(option, value);
+      frameColor.push(`${option === "-color_range" ? "range" : option.slice(1)}=${value}`);
+    }
+  }
+  return { color, filter: frameColor.length ? ["-vf", `setparams=${frameColor.join(":")}`, "-filter_threads", "1"] : [] };
+}
+
 async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promise<number> {
   const geometry = gpuVideoGeometry(opts.streams, opts.quality);
   if (!geometry) throw new GpuEncodeError("Video dimensions or frame rate are not supported by the GPU broker.");
   const { width, height, fps, pixelFormat, frameBytes } = geometry;
   const { streams } = opts;
   const sidecar = streams.audio.length + streams.subtitles.length > 0;
-  const guard = new AbortController();
-  const signal = AbortSignal.any([opts.signal, guard.signal]);
-  const launches: ReturnType<typeof launchRemuxTool>[] = [];
-  const children: ChildProcess[] = [];
-  let failure: unknown;
-  let outputBytes = 0;
-  const progress = { decoded: 0, encoded: 0, sidecar: 0, muxed: 0 };
-  const countBytes = (stage: keyof typeof progress, bufferBytes = 64 * 1024) => new Transform({
-    readableHighWaterMark: bufferBytes,
-    transform(chunk: Buffer, _encoding, callback) {
-      progress[stage] += chunk.length;
-      callback(null, chunk);
-    },
-  });
-  let lastOutput = performance.now();
-  // Set when the GPU worker exits with its own non-zero code (not one we killed).
-  let encoderCrashed = false;
-  const fail =(error: unknown) => { if (!failure && !opts.signal.aborted) failure = error; guard.abort(error); };
-  const start = (role: string, args: string[], extraPipe = false, gpu = false, local = false) => {
-    const report = role === "Strict muxer" ? opts.onConversion : undefined;
-    if (report) args.unshift(...DOWNLOAD_PROGRESS_ARGS);
-    const launch = gpu ? launchRawEncoder(opts.bin, args) : launchRemuxTool(opts.bin, args);
-    if (extraPipe) launch.args[0] = "--remux-pipe";
-    launches.push(launch);
-    const proc = spawn(launch.command, launch.args, {
-      stdio: extraPipe ? [local ? opts.local!.fd : "pipe", "pipe", "pipe", "pipe"] : [local ? opts.local!.fd : "pipe", "pipe", "pipe"],
-      env: launch.env, windowsHide: true, signal, killSignal: "SIGKILL",
-    });
-    children.push(proc);
-    if (report && proc.stderr) watchDownloadProgress(proc.stderr, streams.duration!, report);
-    else proc.stderr?.resume();
-    proc.on("error", error => fail(error));
-    proc.once("exit", (code, exitSignal) => {
-      if (gpu && code !== null && code !== 0 && exitSignal === null) encoderCrashed = true;
-      if (code !== 0 && !signal.aborted) fail(role === "GPU encoder" ? new GpuEncodeError(`${role} failed.`) : new Error(`${role} failed.`));
-    });
-    const exited = new Promise<void>(resolve => proc.once("close", code => {
-      if (code !== 0 && !signal.aborted) fail(role === "GPU encoder" ? new GpuEncodeError(`${role} failed.`) : new Error(`${role} failed.`));
-      resolve();
-    }));
-    return { proc, exited };
-  };
-  const color: string[] = [];
-  const frameColor: string[] = [];
   const v = streams.video[0];
-  for (const [option, value] of [["-color_primaries", v.colorPrimaries], ["-color_trc", v.colorTransfer],
-    ["-colorspace", v.colorSpace], ["-color_range", v.colorRange]]) {
-    if (value && value !== "unknown" && value !== "unspecified" && /^[a-z0-9_-]+$/i.test(value)) {
-      color.push(option!, value);
-      frameColor.push(`${option === "-color_range" ? "range" : option!.slice(1)}=${value}`);
-    }
-  }
+  const { color, filter: colorFilter } = gpuColorArgs(v);
   const languages = streams.subtitles.flatMap((s, i) => s.language ? [`-metadata:s:s:${i}`, `language=${s.language}`] : []);
   if (opts.quality) languages.push(...downloadAudioLanguages(streams));
   const maxFrames = Math.ceil((streams.duration! + 5) * fps);
   const sideCommon = ["-nostdin", "-v", "error", "-xerror", ...REMUX_ALLOCATION_ARGS, "-max_streams", "128", "-threads", "2"];
+  let lastOutput = performance.now();
+  let outputBytes = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
+  let gpu: GpuPipeline | undefined;
   try {
-    // The movie container and compressed audio/video are parsed ONLY in LPAC.
+    // The movie's container, audio and subtitles are parsed only in the strict capability-free worker.
     let decoderType: DownloadDecoder = "cpu";
     if (opts.quality && opts.probePrefix && !opts.local && canDecodeDownloadInHardware(v)) {
-      decoderType = await tryNvdec(opts.bin, opts.probePrefix, streams, opts.quality, signal) ? "nvdec" : "cpu-fallback";
+      decoderType = await tryNvdec(opts.bin, opts.probePrefix, streams, opts.quality, opts.signal) ? "nvdec" : "cpu-fallback";
     }
-    signal.throwIfAborted();
+    opts.signal.throwIfAborted();
     if (opts.quality) opts.onDownloadDecoder?.(decoderType);
-    const decoderArgs = [...windowsVideoDecodeArgs(streams, opts.quality, Boolean(opts.local), decoderType === "nvdec"), "pipe:1"];
-    if (sidecar) decoderArgs.push(...streams.audio.flatMap(a => ["-map", `0:a:${a.ordinal}`]),
-      ...streams.subtitles.flatMap(s => ["-map", `0:s:${s.ordinal}`]),
-      "-c:a", "aac", "-b:a", streams.audio.some(a => (a.channels ?? 2) >= 6) ? "512k" : "192k", "-c:s", "srt",
-      "-map_metadata", "-1", "-map_chapters", "-1", ...languages,
-      "-max_interleave_delta", "100000",
-      "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:3");
-    const decoder = start("Strict decoder", decoderArgs, sidecar, false, Boolean(opts.local));
-    // This worker receives fixed-size validated raw pixels, not source containers, audio or subtitles.
-    const encoder = start("GPU encoder", [...sideCommon, "-protocol_whitelist", "pipe", "-format_whitelist", "rawvideo",
-      "-f", "rawvideo", "-pixel_format", pixelFormat, "-video_size", `${width}x${height}`, "-framerate", String(fps), "-i", "pipe:0",
-      "-map", "0:v:0", "-c:v", "hevc_nvenc", "-preset", opts.quality?.prioritizeSpeed ? "p2" : "p4", "-tune", "hq", "-rc", "vbr",
-      ...(opts.quality ? ["-b:v", `${opts.quality.videoKbps}k`] : ["-cq", "22", "-b:v", "0"]),
-      ...(frameColor.length ? ["-vf", `setparams=${frameColor.join(":")}`, "-filter_threads", "1"] : []),
-      "-surfaces", "8", "-rc-lookahead", "0", "-bf", "0", "-profile:v", v.is10Bit ? "main10" : "main", "-pix_fmt", pixelFormat,
-      ...color, "-map_metadata", "-1", "-metadata", `DURATION=${streams.duration!.toFixed(9)}`,
-      "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:1"], false, true);
+    const nvdec = decoderType === "nvdec";
     // Both inputs are our own no-B-frame HEVC / AAC / SRT outputs. Keep PTS,
     // but let the final container derive DTS: FFmpeg's cross-input scheduler
     // otherwise chokes video while waiting for the first packet of sparse tracks.
     const inputArgs = ["-fflags", "+igndts+nofillin", "-probesize", "32768", "-analyzeduration", "1", "-fpsprobesize", "0", "-protocol_whitelist", "pipe", "-format_whitelist", "matroska"];
-    const muxer = start("Strict muxer", [...sideCommon, ...inputArgs, "-i", "pipe:0",
-      ...(sidecar ? [...inputArgs, "-i", "pipe:3"] : []), "-map", "0:v:0",
-      ...(sidecar ? [...streams.audio.flatMap((_a, i) => ["-map", `1:a:${i}`]), ...streams.subtitles.flatMap((_s, i) => ["-map", `1:s:${i}`])] : []),
-      "-c", "copy", "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...languages,
-      "-metadata", `DURATION=${streams.duration!.toFixed(9)}`, "-max_interleave_delta", "100000", "-cluster_time_limit", "1000", "-flush_packets", "1",
-      "-f", "matroska", "pipe:1"], sidecar);
-    const protect = async (operation: Promise<unknown>) => { try { await operation; } catch (error) { fail(error); throw error; } };
-    const muxOutput = countBytes("muxed");
-    const operations: Promise<unknown>[] = [decoder.exited, encoder.exited, muxer.exited,
-      protect(pipeline(muxer.proc.stdout!, muxOutput, { signal })),
-      protect(pipeline(decoder.proc.stdout!, countBytes("decoded"), rawFrameGate(frameBytes, maxFrames), encoder.proc.stdin!, { signal })),
-      // Allow the decoder to reach a delayed first audio/subtitle packet while
-      // the muxer is still opening that input. Never buffer the whole movie.
-      protect(pipeline(encoder.proc.stdout!, countBytes("encoded", 16 * 1024 * 1024), muxer.proc.stdin!, { signal }))];
-    if (sidecar) operations.push(protect(pipeline(decoder.proc.stdio[3] as Readable, countBytes("sidecar"), muxer.proc.stdio[3] as Writable, { signal })));
+    gpu = startGpuPipeline({
+      bin: opts.bin, signal: opts.signal, local: opts.local, frameBytes, maxFrames,
+      decoder: nvdec ? "nvdec" : "cpu",
+      report: opts.onConversion ? { listener: opts.onConversion, duration: streams.duration! } : undefined,
+      // With NVDEC the strict worker demuxes (video copy on pipe:1) and the --nvdec worker decodes.
+      sourceArgs: nvdec ? [...windowsVideoDemuxArgs(streams, opts.quality), "pipe:1"]
+        : [...windowsVideoDecodeArgs(streams, opts.quality, Boolean(opts.local), false), "pipe:1"],
+      nvdecArgs: nvdec ? [...windowsVideoDecodeArgs(streams, opts.quality, false, true), "pipe:1"] : undefined,
+      sidecarArgs: sidecar ? [...streams.audio.flatMap(a => ["-map", `0:a:${a.ordinal}`]),
+        ...streams.subtitles.flatMap(s => ["-map", `0:s:${s.ordinal}`]),
+        "-c:a", "aac", "-b:a", streams.audio.some(a => (a.channels ?? 2) >= 6) ? "512k" : "192k", "-c:s", "srt",
+        "-map_metadata", "-1", "-map_chapters", "-1", ...languages,
+        "-max_interleave_delta", "100000",
+        "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:3"] : undefined,
+      encoderArgs: [...sideCommon, "-protocol_whitelist", "pipe", "-format_whitelist", "rawvideo",
+        "-f", "rawvideo", "-pixel_format", pixelFormat, "-video_size", `${width}x${height}`, "-framerate", String(fps), "-i", "pipe:0",
+        "-map", "0:v:0", "-c:v", "hevc_nvenc", "-preset", opts.quality?.prioritizeSpeed ? "p2" : "p4", "-tune", "hq", "-rc", "vbr",
+        ...(opts.quality ? ["-b:v", `${opts.quality.videoKbps}k`] : ["-cq", "22", "-b:v", "0"]),
+        ...colorFilter,
+        "-surfaces", "8", "-rc-lookahead", "0", "-bf", "0", "-profile:v", v.is10Bit ? "main10" : "main", "-pix_fmt", pixelFormat,
+        ...color, "-map_metadata", "-1", "-metadata", `DURATION=${streams.duration!.toFixed(9)}`,
+        "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:1"],
+      muxerArgs: [...sideCommon, ...inputArgs, "-i", "pipe:0",
+        ...(sidecar ? [...inputArgs, "-i", "pipe:3"] : []), "-map", "0:v:0",
+        ...(sidecar ? [...streams.audio.flatMap((_a, i) => ["-map", `1:a:${i}`]), ...streams.subtitles.flatMap((_s, i) => ["-map", `1:s:${i}`])] : []),
+        "-c", "copy", "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", ...languages,
+        "-metadata", `DURATION=${streams.duration!.toFixed(9)}`, "-max_interleave_delta", "100000", "-cluster_time_limit", "1000", "-flush_packets", "1",
+        "-f", "matroska", "pipe:1"],
+    });
+    const { protect, operations, signal } = gpu;
     if (opts.body) operations.push(protect(opts.inputBytes
-      ? pumpStreamWithRamBuffer(opts.body, decoder.proc.stdin!, opts.inputBytes, { ...opts.sourceOptions, signal })
-      : pipeline(Readable.fromWeb(opts.body as NodeReadableStream<Uint8Array>), decoder.proc.stdin!, { signal })));
+      ? pumpStreamWithRamBuffer(opts.body, gpu.input!, opts.inputBytes, { ...opts.sourceOptions, signal })
+      : pipeline(Readable.fromWeb(opts.body as NodeReadableStream<Uint8Array>), gpu.input!, { signal })));
+    const fail = gpu.fail;
     timer = setInterval(() => {
       if (opts.sourceOptions?.waitWhilePaused?.()) lastOutput = performance.now();
       else if (performance.now() - lastOutput >= REMUX_STALL_MS) fail(new Error("GPU cleaning output stalled for three minutes."));
     }, 1000);
     timer.unref();
+    const muxOutput = gpu.output;
     operations.push(protect((async () => {
       const checked = await inspectVideoStream(Readable.toWeb(muxOutput) as ReadableStream<Uint8Array>, "clean.mkv", signal,
         { timeoutMs: ENCODED_HEADER_TIMEOUT_MS, stage: "GPU Deep Clean output" });
@@ -312,12 +523,14 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     })()));
     await Promise.allSettled(operations);
     opts.signal.throwIfAborted();
+    const failure = gpu.failure();
+    const { progress } = gpu;
     if (failure instanceof Error && failure.message === "GPU Deep Clean output header check timed out.") {
-      throw new Error(`${failure.message} Pipeline bytes: decoded=${progress.decoded}, encoded=${progress.encoded}, audio/subtitles=${progress.sidecar}, muxed=${progress.muxed}.`);
+      throw new Error(`${failure.message} Pipeline bytes: demuxed=${progress.demuxed}, decoded=${progress.decoded}, encoded=${progress.encoded}, audio/subtitles=${progress.sidecar}, muxed=${progress.muxed}.`);
     }
     // A dead encoder usually surfaces first as a write error on its stdin
     // (EPIPE, or EOF on Windows), which wins the race to fail(). Report the cause.
-    if (failure && encoderCrashed && !(failure instanceof GpuEncodeError) && isBrokenPipe(failure)) {
+    if (failure && gpu.encoderCrashed() && !(failure instanceof GpuEncodeError) && isBrokenPipe(failure)) {
       throw new GpuEncodeError("GPU encoder failed.", { cause: failure });
     }
     if (failure) throw failure;
@@ -325,8 +538,6 @@ async function runGpuPipeline(opts: Parameters<typeof encodeWithGpu>[0]): Promis
     return outputBytes;
   } finally {
     clearInterval(timer);
-    guard.abort();
-    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    for (const launch of launches) launch.cleanup();
+    gpu?.dispose();
   }
 }

@@ -1,16 +1,18 @@
 import { spawn } from "node:child_process";
 import { diagnosticLog } from "./diagnostic-log";
 import { canDecodeDownloadInHardware } from "./download-quality";
-import { launchRemuxTool, REMUX_ALLOCATION_ARGS } from "./remux-input";
+import { launchNvdecTool, launchRemuxTool, REMUX_ALLOCATION_ARGS } from "./remux-input";
 
 /**
- * NVDEC hardware decoding for single-process live transcodes (TV Sharing, Web Sharing HLS)
- * that already encode with `hevc_nvenc`.
+ * NVDEC hardware decoding for live transcodes (TV Sharing, Web Sharing HLS) that encode with
+ * `hevc_nvenc`.
  *
- * Sandbox: NVDEC runs inside the same strict, capability-free `--remux` worker that parses the
- * movie, exactly like the custom-download decoder in gpu-encode.ts. No capability or mitigation
- * is relaxed. gpu-encode splits decode and encode only because its NVENC worker (`--encode-raw`)
- * is weaker and must never see container or compressed bytes; nothing here starts that worker.
+ * Sandbox: the strict capability-free `--remux` worker cannot load nvcuda.dll, so NVDEC decodes in
+ * the `--nvdec` worker (launchNvdecTool): the same Job Object limits, ACG, no network, no child
+ * processes and stdio-only media, plus only the LPAC `registryRead` capability, with non-strict CFG,
+ * no non-CET binary blocking and no win32k lockdown (the driver needs them). On Windows, live
+ * transcodes use the split GPU worker set (gpu-live.ts), so that worker only reads the one-stream
+ * video Matroska a strict worker writes. The trial below decodes in the same `--nvdec` worker.
  */
 
 export interface NvdecSource {
@@ -88,9 +90,15 @@ function trialKey(bin: string, source: NvdecSource): string {
   return `${bin}\0${source.codec}\0${source.is10Bit ? 10 : 8}`;
 }
 
-/** Run one strict worker with `input` on stdin; resolve its stdout, or null on any failure. */
-async function runStrictWorker(bin: string, args: string[], input: Buffer, maxBytes: number): Promise<Buffer | null> {
-  const launch = launchRemuxTool(bin, args);
+/** Start a single-process transcode in the worker its decoder needs: `--nvdec` only for NVDEC, else strict
+ * `--remux`. Windows sharing selects NVDEC only together with the split GPU worker set (gpu-live.ts). */
+export function launchNvdecWorker(bin: string, args: string[], hwDecode: string | undefined) {
+  return hwDecode === "nvdec" ? launchNvdecTool(bin, args) : launchRemuxTool(bin, args);
+}
+
+/** Run one worker with `input` on stdin; resolve its stdout, or null on any failure. */
+async function runWorker(bin: string, args: string[], input: Buffer, maxBytes: number, nvdec: boolean): Promise<Buffer | null> {
+  const launch = launchNvdecWorker(bin, args, nvdec ? "nvdec" : undefined);
   try {
     const proc = spawn(launch.command, launch.args, {
       stdio: ["pipe", "pipe", "ignore"], env: launch.env, windowsHide: true,
@@ -121,8 +129,9 @@ async function runStrictWorker(bin: string, args: string[], input: Buffer, maxBy
 }
 
 /**
- * Prove NVDEC works for this codec and bit depth in the strict sandbox before any stream starts:
- * encode one synthetic 256x256 frame on the CPU, then decode it with NVDEC and require exactly one
+ * Prove NVDEC works for this codec and bit depth in the `--nvdec` worker before any stream starts:
+ * encode one synthetic 256x256 frame on the CPU in the strict worker, then decode it with NVDEC in
+ * the same `--nvdec` worker the live transcode will use, and require exactly one
  * downloaded frame. Cached per FFmpeg binary, codec and bit depth (failures included).
  */
 export function canDecodeWithNvdec(bin: string, source: NvdecSource): Promise<boolean> {
@@ -132,9 +141,9 @@ export function canDecodeWithNvdec(bin: string, source: NvdecSource): Promise<bo
   const label = `${source.codec} ${source.is10Bit ? "10-bit" : "8-bit"}`;
   const checking = (async () => {
     const frameBytes = TRIAL_SIZE * TRIAL_SIZE * 1.5 * (source.is10Bit ? 2 : 1);
-    const clip = await runStrictWorker(bin, trialClipArgs(source), Buffer.alloc(frameBytes), MAX_TRIAL_CLIP_BYTES);
+    const clip = await runWorker(bin, trialClipArgs(source), Buffer.alloc(frameBytes), MAX_TRIAL_CLIP_BYTES, false);
     if (!clip?.length) return false;
-    const frame = await runStrictWorker(bin, nvdecTrialArgs(source.is10Bit), clip, frameBytes);
+    const frame = await runWorker(bin, nvdecTrialArgs(source.is10Bit), clip, frameBytes, true);
     return frame?.length === frameBytes;
   })().catch(() => false).then(ok => {
     diagnosticLog("app", ok

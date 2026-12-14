@@ -269,10 +269,11 @@ test("Windows media AppContainers block private files, child processes, and netw
   assert.equal(control.ok, true);
   await control.arrayBuffer();
   const containers = new Set();
-  for (const mode of ["probe", "player", "remux", "raw-encoder"]) {
+  for (const mode of ["probe", "player", "remux", "raw-encoder", "nvdec"]) {
     const checks = [decoy, config, outside, String(server.address().port), aapDecoy];
     if (mode === "remux") checks.unshift("read-only-temp");
     if (mode === "raw-encoder") checks.unshift("read-only-temp-gpu");
+    if (mode === "nvdec") checks.unshift("read-only-temp-nvdec");
     const sandbox = prepareWindowsMediaSandbox(tool, checks);
     t.after(sandbox.cleanup);
     if (mode === "player") {
@@ -286,6 +287,7 @@ test("Windows media AppContainers block private files, child processes, and netw
     }
     if (mode === "remux") args.unshift("--remux");
     if (mode === "raw-encoder") args.unshift("--encode-raw");
+    if (mode === "nvdec") args.unshift("--nvdec");
     const proc = spawn(sandbox.command, args, {
       stdio: mode === "player" ? ["ignore", "pipe", "pipe", "overlapped", "pipe"] : ["ignore", "pipe", "pipe"],
       env: sandbox.env, windowsHide: true, timeout: 15_000,
@@ -300,11 +302,15 @@ test("Windows media AppContainers block private files, child processes, and netw
         ? "AppContainer LPAC player capabilities"
         : mode === "raw-encoder"
           ? "AppContainer LPAC GPU encoder capability"
+          // Exactly {registryRead}: the NVDEC worker gets no other capability.
+          : mode === "nvdec" ? "AppContainer LPAC NVDEC capability"
           : "AppContainer without capabilities",
       "ALL APPLICATION PACKAGES policy", "job", "job memory limit", "job CPU limit",
       "crash termination", "process mitigations", "per-launch AppContainer", "temporary write policy",
       "staged executable write", "workspace write", "user profile read", "rclone config read",
       "outside write", "cmd child", "PowerShell child", "loopback TCP", "outbound TCP",
+      // Strict workers cannot load the CUDA driver; only --nvdec can.
+      ...(mode === "probe" || mode === "remux" ? ["CUDA driver blocked"] : mode === "nvdec" ? ["CUDA driver load"] : []),
       ...(mode === "player" ? [
         "LPAC media/display registry", "LPAC WASAPI audio", "LPAC DirectWrite and fonts",
         "LPAC inherited player pipes",
@@ -338,6 +344,39 @@ test("Windows media AppContainers block private files, child processes, and netw
   }
   assert.equal(fs.existsSync(outside), false);
   assert.equal(loopbackHits, 1, "Only the unsandboxed control should reach the listener");
+});
+
+test("Windows NVDEC decodes only in the --nvdec worker; the strict --remux worker cannot load CUDA", {
+  skip: process.platform !== "win32" && "Windows NVDEC sandbox test",
+}, async (t) => {
+  const { windowsMediaBinaryPath } = require(path.join(dist, "main/windows-media-sandbox.js"));
+  const { launchNvdecTool, launchRemuxTool } = require(path.join(dist, "main/remux-input.js"));
+  const ffmpeg = windowsMediaBinaryPath("ffmpeg.exe");
+  const { DEV_VIDEO_FIXTURE } = require("./ffmpeg-fixtures.cjs");
+  const system32 = path.join(process.env.SystemRoot || "C:\\Windows", "System32");
+  if (!fs.existsSync(path.join(system32, "nvcuda.dll"))) return t.skip("No NVIDIA CUDA driver on this machine");
+  if (!/Supported hardware devices:.*cuda/.test(execFileSync(ffmpeg, ["-hide_banner", "-h", "decoder=h264"],
+    { encoding: "utf8", windowsHide: true, timeout: 10_000 }))) return t.skip("Bundled FFmpeg was built without NVDEC");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-nvdec-sandbox-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const clip = path.join(root, "clip.mkv");
+  execFileSync(ffmpeg, ["-nostdin", "-v", "error", "-i", DEV_VIDEO_FIXTURE, "-t", "0.5", "-an", "-vf", "scale=256:144",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", clip], { windowsHide: true, timeout: 30_000 });
+  const args = ["-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "pipe", "-format_whitelist", "matroska",
+    "-hwaccel:v:0", "cuda", "-hwaccel_output_format:v:0", "cuda", "-i", "pipe:0", "-map", "0:v:0",
+    "-vf", "hwdownload,format=nv12", "-frames:v", "1", "-f", "rawvideo", "pipe:1"];
+  const decode = (launch) => {
+    try {
+      return spawnSync(launch.command, launch.args, { input: fs.readFileSync(clip), env: launch.env,
+        windowsHide: true, timeout: 30_000, maxBuffer: 1024 * 1024 });
+    } finally { launch.cleanup(); }
+  };
+  const strict = decode(launchRemuxTool(ffmpeg, args));
+  assert.notEqual(strict.status, 0);
+  assert.match(String(strict.stderr), /Cannot load nvcuda\.dll|Could not dynamically load CUDA/);
+  const nvdec = decode(launchNvdecTool(ffmpeg, args));
+  assert.equal(nvdec.status, 0, String(nvdec.stderr));
+  assert.equal(nvdec.stdout.length, 256 * 144 * 1.5, "exactly one hardware-downloaded nv12 frame");
 });
 
 test("Windows native binaries enable CFG and CET shadow-stack compatibility", {

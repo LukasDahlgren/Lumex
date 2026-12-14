@@ -209,6 +209,8 @@ test("the macOS helper keeps URLs across a warm-load retry and retires them on r
     observe(observer) { observer.ready(); return () => {}; }
     async setVideoQuality() {}
     async setSkipPrompt() {}
+    async setUpNext() {}
+    async setUpNextPoster() {}
     async stop() {}
     async load() { if (this === sessions[0]) throw new Error("warm load failed"); }
     kill() { this.exitCode = 0; this.emit("exit", 0, null); }

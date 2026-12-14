@@ -1,6 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { diagnosticLog } from "./diagnostic-log";
+import { canEncodeRawNvenc } from "./gpu-encode";
+import { hdr10MetadataFromProbe, hdrProbeArgs, type Hdr10Metadata } from "./hdr10-metadata";
 import { runFfprobe } from "./media";
 import { nvdecInputArgs, nvdecPixelFormat, type VideoHwDecode } from "./nvdec";
 import { launchRemuxTool, REMUX_FORMATS } from "./remux-input";
@@ -35,6 +37,13 @@ export interface DlnaMediaProbe {
   colorTransfer?: string;
   colorSpace?: string;
   colorRange?: string;
+  /** Average frame rate (fps) and its exact FFmpeg rational, when known. */
+  frameRate?: number;
+  frameRateRational?: string;
+  /** Sample aspect ratio (1 = square pixels), when known. */
+  sampleAspectRatio?: number;
+  /** HDR10 mastering display / content light level from the first video frame. */
+  hdr10?: Hdr10Metadata;
   audioCodec: string;
   audioChannels: number;
 }
@@ -126,7 +135,9 @@ export async function probeDlnaMedia(
     return null;
   }
   try {
-    const stdout = await runFfprobe(ffprobeBin, upstreamUrl, timeoutMs, opts?.filename || upstreamUrl);
+    // On Windows the first video frames' side data carries HDR10 mastering metadata, which a GPU transcode
+    // (raw frames between sandboxes) has to pass to NVENC explicitly.
+    const stdout = await runFfprobe(ffprobeBin, upstreamUrl, timeoutMs, opts?.filename || upstreamUrl, hdrProbeArgs());
     if (!stdout) return null;
     const parsed = JSON.parse(stdout || "{}") as {
       format?: { duration?: string; bit_rate?: string; size?: string };
@@ -142,10 +153,14 @@ export async function probeDlnaMedia(
         color_range?: string;
         side_data_list?: Array<{ side_data_type?: string; dv_profile?: number; dv_bl_signal_compatibility_id?: number }>;
         bits_per_raw_sample?: string;
+        avg_frame_rate?: string;
+        r_frame_rate?: string;
+        sample_aspect_ratio?: string;
         bit_rate?: string;
         channels?: number;
         tags?: Record<string, string>;
       }>;
+      frames?: unknown[];
     };
 
     const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
@@ -186,6 +201,16 @@ export async function probeDlnaMedia(
       pixFmt.includes("p010") ||
       String(video.bits_per_raw_sample || "") === "10";
 
+    const rational = [video.avg_frame_rate, video.r_frame_rate]
+      .map((raw) => String(raw || ""))
+      .find((raw) => {
+        const match = /^(\d{1,6})\/(\d{1,6})$/.exec(raw);
+        return Boolean(match && Number(match[1]) > 0 && Number(match[2]) > 0 && Number(match[1]) / Number(match[2]) <= 240);
+      });
+    const [rateNum, rateDen] = rational ? rational.split("/").map(Number) : [0, 1];
+    const sar = /^(\d{1,6}):(\d{1,6})$/.exec(String(video.sample_aspect_ratio || ""));
+    const hdr10 = isHdr ? hdr10MetadataFromProbe(video.side_data_list, parsed.frames) : undefined;
+
     return {
       durationSec,
       bitrateMbps: bitrateBps > 0 ? bitrateBps / 1_000_000 : 0,
@@ -203,6 +228,10 @@ export async function probeDlnaMedia(
       colorTransfer: video.color_transfer,
       colorSpace: video.color_space,
       colorRange: video.color_range,
+      ...(rational ? { frameRate: rateNum / rateDen, frameRateRational: rational } : {}),
+      // FFmpeg reports 0:1 for "unknown", which is square pixels.
+      ...(sar && Number(sar[1]) > 0 && Number(sar[2]) > 0 ? { sampleAspectRatio: Number(sar[1]) / Number(sar[2]) } : {}),
+      ...(hdr10 ? { hdr10 } : {}),
       audioCodec: String(audio?.codec_name || "").toLowerCase(),
       audioChannels: Number(audio?.channels) || 2,
     };
@@ -229,6 +258,9 @@ async function runEncoderCheck(ffmpegBin: string, args: string[], timeout: numbe
 }
 
 async function canRunEncoder(ffmpegBin: string, encoder: DlnaVideoEncoder, tenBit = false): Promise<boolean> {
+  // The strict worker cannot load the NVIDIA driver. On Windows NVENC only ever runs in the raw-frame
+  // `--encode-raw` worker (see gpu-live.ts), so probe it there with generated pixels.
+  if (encoder === "hevc_nvenc" && process.platform === "win32") return canEncodeRawNvenc(ffmpegBin, tenBit);
   const bytesPerSample = tenBit ? 2 : 1;
   const launch = launchRemuxTool(ffmpegBin, [
     "-hide_banner",
@@ -321,7 +353,9 @@ export async function selectDlnaTranscodeEncoder(
   maxBitrateMbps: number,
 ): Promise<DlnaVideoEncoder> {
   const encoder = await detectDlnaVideoEncoder(ffmpegBin);
-  if (maxBitrateMbps <= 0 && encoder !== "hevc_videotoolbox") return "libx265";
+  // Without a bitrate cap only encoders with a constant-quality mode here stay in hardware
+  // (VideoToolbox `-q:v`, and Windows NVENC `-cq` in the split GPU workers).
+  if (maxBitrateMbps <= 0 && encoder !== "hevc_videotoolbox" && !(encoder === "hevc_nvenc" && process.platform === "win32")) return "libx265";
   if (!probe.is10Bit) return encoder;
   if (encoder !== "hevc_videotoolbox" && encoder !== "hevc_nvenc") return "libx265";
   const key = `${ffmpegBin}\0${encoder}`;
@@ -342,17 +376,25 @@ export async function selectDlnaTranscodeEncoder(
  * Append TV-compatible audio stream arguments (copy when passthrough-safe, else transcode to AC3).
  */
 function appendDlnaAudioArgs(args: string[], probe?: DlnaMediaProbe | null): void {
-  if (!probe) {
-    args.push("-c:a", "copy");
-    return;
-  }
-  if (probe.audioCodec && TV_PASSTHROUGH_AUDIO_CODECS.has(probe.audioCodec)) {
-    args.push("-c:a", "copy");
-    return;
-  }
+  args.push(...dlnaAudioCodecArgs(probe));
+}
+
+/** TV-compatible audio codec options: copy when passthrough-safe, else AC3 (5.1 at 640k or stereo). */
+export function dlnaAudioCodecArgs(probe?: DlnaMediaProbe | null): string[] {
+  if (!probe || (probe.audioCodec && TV_PASSTHROUGH_AUDIO_CODECS.has(probe.audioCodec))) return ["-c:a", "copy"];
   const channels = probe.audioChannels >= 6 ? 6 : 2;
-  const audioBitrate = channels >= 6 ? "640k" : "384k";
-  args.push("-c:a", "ac3", "-ac", String(channels), "-b:a", audioBitrate);
+  return ["-c:a", "ac3", "-ac", String(channels), "-b:a", channels >= 6 ? "640k" : "384k"];
+}
+
+/** Video rate control for a DLNA transcode (bitrate cap, or constant quality without one). */
+export function dlnaRateArgs(maxBitrateMbps: number, encoder: DlnaVideoEncoder): string[] {
+  const maxMbps = Math.max(8, Math.min(200, Math.round(maxBitrateMbps)));
+  const targetMbps = Math.max(6, Math.round(maxMbps * 0.8));
+  return maxBitrateMbps > 0
+    ? ["-b:v", `${targetMbps}M`, "-maxrate", `${maxMbps}M`, "-bufsize", `${maxMbps * 2}M`]
+    : encoder === "hevc_videotoolbox"
+      ? ["-q:v", "65"]
+      : encoder === "hevc_nvenc" ? ["-cq", "23", "-b:v", "0"] : ["-crf", "23"];
 }
 
 export type DlnaHwDecode = VideoHwDecode | "videotoolbox";
@@ -434,14 +476,9 @@ export function buildDlnaTranscodeArgs(opts: {
   /** "nvdec" (Windows + hevc_nvenc) or "videotoolbox" (macOS + hevc_videotoolbox) decodes on the GPU. */
   hwDecode?: DlnaHwDecode;
 }): string[] {
-  const maxMbps = Math.max(8, Math.min(200, Math.round(opts.maxBitrateMbps)));
-  const targetMbps = Math.max(6, Math.round(maxMbps * 0.8));
-  const bufMbps = maxMbps * 2;
-  const rateArgs = opts.maxBitrateMbps > 0
-    ? ["-b:v", `${targetMbps}M`, "-maxrate", `${maxMbps}M`, "-bufsize", `${bufMbps}M`]
-    : opts.encoder === "hevc_videotoolbox"
-      ? ["-q:v", "65"]
-      : ["-crf", "23"];
+  const rateArgs = opts.encoder === "hevc_nvenc" && opts.maxBitrateMbps <= 0
+    ? ["-crf", "23"]
+    : dlnaRateArgs(opts.maxBitrateMbps, opts.encoder);
   const maxResolution = opts.maxResolution ?? 0;
   const scaling = shouldScaleDlnaVideo(opts.probe, maxResolution);
   // VideoToolbox decode keeps 4K HEVC off the CPU (and out of the worker CPU-rate throttle).

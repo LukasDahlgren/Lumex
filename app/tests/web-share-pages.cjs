@@ -252,7 +252,7 @@ describe("Web Sharing browser pages", () => {
 
     // The playback-info helper is pure; exercise it.
     const probe = `
-      import("${path.join(assetsDir, "playback-info.js").replace(/\\/g, "/")}").then((m) => {
+      import(${JSON.stringify(require("node:url").pathToFileURL(path.join(assetsDir, "playback-info.js")).href)}).then((m) => {
         const rows = m.buildPlaybackInfoRows({
           playback: { mode: "compatible", reason: "MKV repackaged", container: "MKV", videoCodec: "HEVC Main 10", width: 3840, height: 2160, hdr: "HDR10", bitrateKbps: 24500 },
           delivery: "hls",

@@ -8,6 +8,7 @@
  *  - not playable: other video codecs or containers (transcoding is out of scope).
  * HDR and Dolby Vision are read from the stream's color fields and side data, never guessed.
  */
+import { hdr10MetadataFromProbe, type Hdr10Metadata } from "./hdr10-metadata";
 import path from "node:path";
 import type {
   WebShareAudioTrack,
@@ -41,6 +42,7 @@ export interface ProbeStream {
   bits_per_raw_sample?: string | number;
   avg_frame_rate?: string;
   r_frame_rate?: string;
+  sample_aspect_ratio?: string;
   color_primaries?: string;
   color_transfer?: string;
   color_space?: string;
@@ -56,6 +58,8 @@ export interface ProbeStream {
 
 export interface ProbeOutput {
   streams?: ProbeStream[];
+  /** First frames (FIRST_FRAME_HDR_PROBE_ARGS): HDR10 side data of the first video frame. */
+  frames?: unknown[];
   format?: { format_name?: string; duration?: string | number; bit_rate?: string | number; size?: string | number };
 }
 
@@ -403,6 +407,12 @@ export interface MoviePlan {
     width?: number;
     height?: number;
     frameRate?: number;
+    /** Exact frame rate as FFmpeg prints it ("24000/1001"), when known. */
+    frameRateRational?: string;
+    /** Sample aspect ratio (1 = square pixels), when known. */
+    sampleAspectRatio?: number;
+    /** HDR10 mastering display / content light level of the first frame (GPU transcodes). */
+    hdr10?: Hdr10Metadata;
     hdr?: HdrLabel;
     dolbyVision?: DolbyVisionInfo;
     /** Extra explanation for the info panel (Dolby Vision base layer etc.). */
@@ -417,6 +427,19 @@ export interface MoviePlan {
   };
   audio: AudioPlan[];
   subtitles: SubtitlePlan[];
+}
+
+function frameRateRational(s: ProbeStream): string | undefined {
+  for (const raw of [s.avg_frame_rate, s.r_frame_rate]) {
+    const m = /^(\d{1,6})\/(\d{1,6})$/.exec(String(raw || ""));
+    if (m && Number(m[1]) > 0 && Number(m[2]) > 0 && Number(m[1]) / Number(m[2]) <= 240) return `${m[1]}/${m[2]}`;
+  }
+  return undefined;
+}
+
+function sampleAspectRatio(s: ProbeStream): number | undefined {
+  const m = /^(\d{1,6}):(\d{1,6})$/.exec(String(s.sample_aspect_ratio || ""));
+  return m && Number(m[1]) > 0 && Number(m[2]) > 0 ? Number(m[1]) / Number(m[2]) : undefined;
 }
 
 function frameRate(s: ProbeStream): number | undefined {
@@ -460,6 +483,7 @@ export function buildMoviePlan(
       }
     }
     const trc = String(v.color_transfer || "").toLowerCase();
+    const hdr10 = trc === "smpte2084" ? hdr10MetadataFromProbe(v.side_data_list, probe?.frames) : undefined;
     const videoRange = trc === "smpte2084" ? "PQ" : trc === "arib-std-b67" ? "HLG" : hdr === "SDR" ? "SDR" : undefined;
     const pixFmt = String(v.pix_fmt || "").toLowerCase();
     const bitDepth = num(v.bits_per_raw_sample) ?? (pixFmt.includes("10") || pixFmt.includes("12") ? 10 : 8);
@@ -473,6 +497,9 @@ export function buildMoviePlan(
       width: num(v.width),
       height: num(v.height),
       frameRate: frameRate(v),
+      ...(frameRateRational(v) ? { frameRateRational: frameRateRational(v) } : {}),
+      ...(sampleAspectRatio(v) !== undefined ? { sampleAspectRatio: sampleAspectRatio(v) } : {}),
+      ...(hdr10 ? { hdr10 } : {}),
       hdr,
       ...(dv ? { dolbyVision: dv } : {}),
       ...(note ? { note } : {}),

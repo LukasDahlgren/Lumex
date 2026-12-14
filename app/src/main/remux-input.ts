@@ -120,6 +120,20 @@ export function launchRemuxTool(
   };
 }
 
+/**
+ * Windows NVDEC worker: the strict remux sandbox plus only the LPAC `registryRead` capability, which
+ * nvcuda.dll needs to find the NVIDIA driver. It keeps ACG, the Job Object limits, no network, no
+ * child processes, stdio-only media and strict CET mode, but runs with non-strict CFG, no non-CET binary blocking and no win32k lockdown
+ * because the driver needs them (see media-sandbox.cpp). Use it only for FFmpeg
+ * runs that decode with `-hwaccel cuda`; CUDA never loads anywhere else. Other platforms have no
+ * NVDEC and get the regular remux worker.
+ */
+export function launchNvdecTool(bin: string, args: string[]) {
+  if (process.platform !== "win32") return launchRemuxTool(bin, args);
+  const sandbox = prepareWindowsMediaSandbox(bin, args);
+  return { ...sandbox, args: ["--nvdec", ...sandbox.args] };
+}
+
 /** Keep a bounded prefix for probing and replay every byte from the same response. */
 export async function bufferRemuxPrefix(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
   const reader = body.getReader();

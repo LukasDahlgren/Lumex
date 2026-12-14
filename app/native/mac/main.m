@@ -230,8 +230,8 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property (nonatomic) NSArray<NSDictionary *> *chapterList;
 @property NSUInteger chapterListRevision;
 @property NSUInteger sentChapterListRevision;
-// The small floating credits window (Lumex shows what to watch next while the credits play).
-@property BOOL compactMode;
+// Keep the window open on EOF when Lumex has Up Next suggestions ready to display.
+@property BOOL upNextArmedForEof;
 // Subtitle chooser. Selecting an embedded subtitle track makes mpv's demuxer drop its whole
 // read-ahead and re-read the movie from 10 s back, a stall of seconds on Drive. So the English
 // track stays selected in the primary slot (sid) and the Swedish one in the secondary slot
@@ -1129,12 +1129,70 @@ static void mpvWakeup(void *ctx);
         return;
     }
 
-    if ([method isEqualToString:@"setCompact"]) {
-        if (![params[@"compact"] isKindOfClass:NSNumber.class]) {
-            [self sendRpcError:requestId code:-32602 message:@"Invalid compact"];
+    if ([method isEqualToString:@"setUpNext"]) {
+        if (![params[@"visible"] isKindOfClass:NSNumber.class]) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid up next state"];
             return;
         }
-        [self applyCompact:[params[@"compact"] boolValue]];
+        if ([params[@"armEof"] isKindOfClass:NSNumber.class]) {
+            self.upNextArmedForEof = [params[@"armEof"] boolValue];
+        }
+        BOOL visible = [params[@"visible"] boolValue];
+        if (!visible) {
+            [self.hud hideUpNext];
+            [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+            return;
+        }
+        NSArray *rawItems = [params[@"items"] isKindOfClass:NSArray.class] ? params[@"items"] : nil;
+        if (!rawItems || rawItems.count == 0 || rawItems.count > 6) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid up next items"];
+            return;
+        }
+        NSMutableArray<NSDictionary *> *sanitized = [NSMutableArray arrayWithCapacity:rawItems.count];
+        for (id entry in rawItems) {
+            if (![entry isKindOfClass:NSDictionary.class]) continue;
+            NSDictionary *dict = (NSDictionary *)entry;
+            NSString *itemId = [dict[@"id"] isKindOfClass:NSString.class] ? dict[@"id"] : nil;
+            NSString *kind = [dict[@"kind"] isKindOfClass:NSString.class] ? dict[@"kind"] : nil;
+            NSString *title = [dict[@"title"] isKindOfClass:NSString.class] ? dict[@"title"] : @"";
+            NSString *subtitle = [dict[@"subtitle"] isKindOfClass:NSString.class] ? dict[@"subtitle"] : @"";
+            if (!itemId.length || itemId.length > 16) continue;
+            if (!([kind isEqualToString:@"episode"] || [kind isEqualToString:@"movie"])) continue;
+            if (title.length > 100) title = [title substringToIndex:100];
+            if (subtitle.length > 80) subtitle = [subtitle substringToIndex:80];
+            [sanitized addObject:@{ @"id": itemId, @"kind": kind, @"title": title, @"subtitle": subtitle }];
+        }
+        if (sanitized.count == 0) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid up next items"];
+            return;
+        }
+        BOOL ended = [params[@"ended"] isKindOfClass:NSNumber.class] && [params[@"ended"] boolValue];
+        NSInteger autoplaySec = [params[@"autoplaySec"] isKindOfClass:NSNumber.class]
+            ? MAX(0, MIN(30, [params[@"autoplaySec"] integerValue])) : 0;
+        self.upNextArmedForEof = YES;
+        [self.hud setUpNextItems:sanitized ended:ended autoplaySec:autoplaySec];
+        NSWindow *win = [self activeWindow];
+        if (win && !win.isVisible) {
+            [win makeKeyAndOrderFront:nil];
+            [self sendWindowStateForce:YES];
+        }
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"setUpNextPoster"]) {
+        NSString *itemId = [params[@"id"] isKindOfClass:NSString.class] ? params[@"id"] : nil;
+        NSString *b64 = [params[@"data"] isKindOfClass:NSString.class] ? params[@"data"] : nil;
+        if (!itemId.length || itemId.length > 16 || !b64.length || b64.length > 48 * 1024) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid up next poster"];
+            return;
+        }
+        NSData *imgData = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+        if (!imgData || imgData.length == 0 || imgData.length > 36 * 1024) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid up next poster data"];
+            return;
+        }
+        [self.hud setUpNextPoster:itemId imageData:imgData];
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
@@ -1603,15 +1661,9 @@ static void mpvWakeup(void *ctx);
     if (self.hosted && !self.fullscreenTransition && !(self.window.styleMask & NSWindowStyleMaskFullScreen))
         [self.window setFrame:[self windowedFrameForScreen:self.window.screen] display:YES];
 }
-/** Where the window goes when it leaves fullscreen: the usual windowed frame, or the credits corner. */
+/** Where the window goes when it leaves fullscreen. */
 - (NSRect)windowedFrameForScreen:(NSScreen *)screen {
-    screen = screen ?: NSScreen.mainScreen;
-    if (!self.compactMode) return windowedPlaybackFrame(screen);
-    NSRect visible = screen.visibleFrame;
-    CGFloat boxWidth = round(MIN(560, MAX(360, visible.size.width * 0.28)));
-    NSSize size = fitAspect(NSMakeSize(boxWidth, round(boxWidth * 9 / 16)), effectivePlaybackAspect());
-    CGFloat margin = 24;
-    return NSMakeRect(NSMaxX(visible) - size.width - margin, NSMinY(visible) + margin, size.width, size.height);
+    return windowedPlaybackFrame(screen ?: NSScreen.mainScreen);
 }
 /** Records the movie's display aspect from video-out-params and reshapes a windowed player to it. */
 - (void)updateVideoAspect:(const mpv_node *)node {
@@ -1633,49 +1685,15 @@ static void mpvWakeup(void *ctx);
     // Locks user resizes even if the setFrame:display: hook never sees them; the hook overrides its anchoring.
     win.contentAspectRatio = NSMakeSize(aspect, 1);
     if (!win || win.inLiveResize || self.fullscreenTransition || self.fsExitAwaitingRender || [self isWindowFullscreen:win]) return;
-    NSRect target;
-    if (self.compactMode) {
-        target = [self windowedFrameForScreen:win.screen];
-    } else {
-        // Keep the window's area and center, within the display and above the minimum size.
-        NSRect frame = win.frame;
-        NSRect visible = (win.screen ?: NSScreen.mainScreen).visibleFrame;
-        CGFloat width = sqrt(frame.size.width * frame.size.height * aspect);
-        width = MIN(width, MIN(visible.size.width, visible.size.height * aspect));
-        width = round(MAX(width, minimumPlaybackSize(aspect).width));
-        CGFloat height = round(width / aspect);
-        target = NSMakeRect(round(NSMidX(frame) - width / 2), round(NSMidY(frame) - height / 2), width, height);
-    }
+    // Keep the window's area and center, within the display and above the minimum size.
+    NSRect frame = win.frame;
+    NSRect visible = (win.screen ?: NSScreen.mainScreen).visibleFrame;
+    CGFloat width = sqrt(frame.size.width * frame.size.height * aspect);
+    width = MIN(width, MIN(visible.size.width, visible.size.height * aspect));
+    width = round(MAX(width, minimumPlaybackSize(aspect).width));
+    CGFloat height = round(width / aspect);
+    NSRect target = NSMakeRect(round(NSMidX(frame) - width / 2), round(NSMidY(frame) - height / 2), width, height);
     if (!NSEqualRects(target, win.frame)) [win setFrame:target display:YES];
-}
-/** The credits window floats above the library and hides the traffic lights; Close goes through Lumex. */
-- (void)applyCompactChrome:(NSWindow *)win {
-    if (!win) return;
-    win.level = self.compactMode ? NSFloatingWindowLevel : NSNormalWindowLevel;
-    for (NSNumber *kind in @[@(NSWindowCloseButton), @(NSWindowMiniaturizeButton), @(NSWindowZoomButton)])
-        [win standardWindowButton:(NSWindowButton)kind.integerValue].hidden = self.compactMode;
-}
-/**
- * Shrinks into the credits window, or goes back to fullscreen. Leaving fullscreen lands straight on
- * the corner frame (windowedFrameForScreen), so the video is resized once, under the usual
- * fullscreen-exit hold.
- */
-- (void)applyCompact:(BOOL)compact {
-    if (!self.hosted || compact == self.compactMode) return;
-    NSWindow *win = [self activeWindow];
-    self.compactMode = compact;
-    [self applyCompactChrome:win];
-    [self.hud setCompact:compact];
-    BOOL fullscreen = [self isWindowFullscreen:win];
-    if (compact && !fullscreen) {
-        if (win) [win setFrame:[self windowedFrameForScreen:win.screen] display:YES];
-    } else if (compact != !fullscreen) {
-        int flag = compact ? 0 : 1;
-        self.fullscreenTransition = YES;
-        if (mpv_set_property_async(self.mpv, 0, "fullscreen", MPV_FORMAT_FLAG, &flag) < 0) self.fullscreenTransition = NO;
-    }
-    [self sendStatusForce:YES];
-    [self sendWindowStateForce:YES];
 }
 - (void)applyFullscreen {
     if (!self.fullscreenTransition && self.desiredFullscreen != !!(self.window.styleMask & NSWindowStyleMaskFullScreen))
@@ -1787,6 +1805,22 @@ static void mpvWakeup(void *ctx);
             [weakKeySelf sendNotification:@"event" params:@{ @"type": @"mark",
                 @"kind": [key isEqualToString:@"["] ? @"intro-end" : @"credits-start" }];
             return nil;
+        }
+        // In-player Up Next row: arrow keys move selection, Enter plays it, Esc dismisses the row.
+        if (weakKeySelf.hosted && weakKeySelf.hud.upNextVisible) {
+            if ([key isEqualToString:@"LEFT"] || [key isEqualToString:@"RIGHT"]) {
+                [weakKeySelf.hud moveUpNextSelection:[key isEqualToString:@"LEFT"] ? -1 : 1];
+                return nil;
+            }
+            if ([key isEqualToString:@"ENTER"]) {
+                [weakKeySelf.hud activateSelectedUpNext];
+                return nil;
+            }
+            if ([key isEqualToString:@"ESC"]) {
+                [weakKeySelf sendNotification:@"event" params:@{ @"type": @"up-next-dismiss" }];
+                return nil;
+            }
+            if ([key isEqualToString:@"SPACE"] && weakKeySelf.hud.upNextEnded) return nil;
         }
         if ([key isEqualToString:@"UP"] || [key isEqualToString:@"DOWN"]) {
             [weakKeySelf command:@[@"add", @"volume", [key isEqualToString:@"UP"] ? @"5" : @"-5"]];
@@ -2035,6 +2069,8 @@ static void mpvWakeup(void *ctx);
         }
         if (self.hosted && event->event_id == MPV_EVENT_START_FILE) {
             [self clearPendingSeek];
+            self.upNextArmedForEof = NO;
+            [self.hud hideUpNext];
             self.cachedRanges = @[];
             self.hasPosition = NO;
             self.hasDuration = NO;
@@ -2188,14 +2224,6 @@ static void mpvWakeup(void *ctx);
                     [self cancelRenderSync:@"fs"];
                 }
                 [self applyFullscreen];
-                NSWindow *win = [self activeWindow];
-                if (self.hosted && nextFs && self.compactMode) {
-                    // The viewer went fullscreen from the credits window; tell Lumex it was left.
-                    self.compactMode = NO;
-                    [self applyCompactChrome:win];
-                    [self.hud setCompact:NO];
-                    [self sendNotification:@"event" params:@{ @"type": @"compact-expand" }];
-                }
                 if (self.hosted && wasFs && !nextFs) {
                     self.fullscreenTransition = YES;
                     // The startup hold keeps the movie paused and redraws at the new size itself.
@@ -2385,7 +2413,7 @@ static void mpvWakeup(void *ctx);
                 }
                 [self sendNotification:@"event" params:payload];
             }
-            if (self.hosted && end->reason == MPV_END_FILE_REASON_EOF) {
+            if (self.hosted && end->reason == MPV_END_FILE_REASON_EOF && !self.hud.upNextVisible && !self.upNextArmedForEof) {
                 [[self activeWindow] orderOut:nil];
                 [self sendWindowStateForce:YES];
             }

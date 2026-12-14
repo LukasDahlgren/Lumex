@@ -2,7 +2,7 @@
 
 Open hardening work only. The threat model is a malicious movie file: downloaded, uploaded to the cloud, then probed, cleaned, played, or shared to a TV. For what is already in place, see [media-safety.md](../media-safety.md); for how it was verified, see [platform-verification.md](platform-verification.md) and git history.
 
-Status as of 2026-12-11.
+Status as of 2026-12-14.
 
 ## Windows
 
@@ -15,7 +15,15 @@ Status as of 2026-12-11.
 - The pinned `libmpv-2.dll` passes the x64, DEP and high-entropy ASLR checks in `app/scripts/verify-windows-pe.cjs`. It lacks `GUARD_CF` and `CET_COMPAT`. Before enabling strict CFG and CET for the player, replace the DLL with an instrumented build and verify playback with GPU and audio drivers on CET-capable hardware.
 - Test dynamic code prohibition (ACG) separately. Check hardware decoding, D3D11/WARP software rendering, HDR, subtitles and seeking with ACG enabled before changing the player policy.
 
-### 3. Hardware and manual verification
+### 3. NVDEC worker (`--nvdec`)
+
+The strict capability-free worker cannot load `nvcuda.dll`, so NVDEC decoding has its own sandbox mode (`--nvdec` in `app/native/windows/media-sandbox.cpp`, `launchNvdecTool` in `app/src/main/remux-input.ts`). It is the strict worker plus only the LPAC `registryRead` capability. Job limits (2 GiB, 50% CPU), no network, no child processes, a read-only temp directory, stdio-only media, ACG and strict CET shadow-stack mode stay on. With driver 621.47 on the RTX 3070, `nvcuda.dll` has neither `GUARD_CF` nor `CETCOMPAT`: strict CFG and non-CET binary blocking stop it from loading, and the win32k lockdown makes `cuInit` fail. This mode therefore drops only those three: it runs with non-strict CFG, no non-CET binary blocking and no win32k lockdown. Custom downloads, TV Sharing and Web Sharing keep movie parsing strict: a strict demuxer copies only the video stream into Matroska for the `--nvdec` decoder and writes the audio/subtitle sidecar itself, and the parent still validates raw frames before NVENC. Open items:
+
+- **Driver updates:** recheck whether a newer NVIDIA driver ships `nvcuda.dll` with CFG/CETCOMPAT or runs `cuInit` without win32k calls. If it does, restore that mitigation for `--nvdec` (one switch in `media-sandbox.cpp`; `tests/process-isolation.cjs` checks the current set).
+- **Main-process raw-frame relay:** TV and Web Sharing on Windows now use the same split as downloads (see [media-safety.md](../media-safety.md)): encoder detection probes NVENC only in the raw-frame worker, and the movie container and audio are parsed only in strict workers. Raw frames pass through the Electron main process (about 600 MB/s per direction for 4K 10-bit), which limits uncapped 4K 10-bit to about 24–28 fps and keeps the main event loop busy while a 4K stream runs. A broker helper process (or a shared-memory ring validated by the parent) would take that load off the main process.
+- **CET hardware:** strict CET mode with the NVIDIA driver has only run on a non-CET CPU, where it is not enforced. Run `npm run test:win-nvdec` on a CET-capable machine. A failure there makes the one-frame trials fail and downloads and Sharing fall back to CPU decoding; the fix would be CET compatibility mode for `--nvdec` only.
+
+### 4. Hardware and manual verification
 
 - **CET-capable CPU:** everything else was verified on a non-CET CPU. Confirm `EnableUserShadowStack=1` and `EnableUserShadowStackStrictMode=1` on an 11th-gen+ Intel or AMD Zen 3+ machine.
 - **Background Deep Clean queue:** run a real Drive movie through it, quit mid-run and relaunch, and check "Only start when nothing is playing" with a movie playing.

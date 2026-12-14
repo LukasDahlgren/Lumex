@@ -165,7 +165,7 @@ test("the last player closing retries only the still-open page after its dwell",
     playbackPollInFlight: false, playbackPollTimer: 0, isQuitting: false, document: { hidden: true },
     moviePageMovie: () => ctx.moviePage, isLocalMovie: () => false, isMovieMissing: () => false,
     lumex: { getActivePlayback: async () => [], prefetchMovie: async (...args) => calls.push(args) },
-    LumexShows: { onPlaybackSessions() {} }, renderMiniPlayer() {}, upNextPanel() {}, refreshMovieMarkers() {},
+    LumexShows: { onPlaybackSessions() {} }, renderMiniPlayer() {}, refreshMovieMarkers() {},
     $: () => ({ querySelector: () => null }), updatePlaybackIndicators() {},
   });
   vm.runInContext(source.slice(source.indexOf("const STREAM_PREWARM_INTERVAL_MS"), source.indexOf("function liveControllablePlayback")) +

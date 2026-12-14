@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { ActivePlayback } from "../shared/types";
 import {
   app,
   dialog,
@@ -14,6 +13,7 @@ import {
 } from "electron";
 import { getDataDir, getWindowStatePath } from "./config";
 import { isAllowedRendererUrl, registerIpcHandlers, stopSharingPowerSaveBlocker } from "./ipc";
+import { playMovieFromUpNext } from "./ipc/playback";
 import { setDriveThroughputBusyCheck } from "./drive-throughput";
 import { stopDlnaServer } from "./dlna";
 import { stopWebShare } from "./web-share";
@@ -247,29 +247,6 @@ function restoreMainWindowAfterPlayback(): void {
     mainWindow.focus();
   }
   refreshTrayMenu();
-}
-
-/**
- * The player shrank into its credits window: bring the library forward so it can show what to
- * watch next, and tell it to open that panel. Going back to full screen hands the foreground back.
- */
-function handleCreditsWindow(compact: boolean, playback: ActivePlayback): void {
-  if (isQuitting) return;
-  if (compact) {
-    showMainWindow();
-    if (process.platform === "win32" && mainWindow && !mainWindow.isDestroyed()) {
-      // The same foreground-lock bypass as after playback; the topmost credits window stays above.
-      mainWindow.setAlwaysOnTop(true);
-      mainWindow.moveTop();
-      mainWindow.focus();
-      mainWindow.setAlwaysOnTop(false);
-    } else if (process.platform === "darwin") {
-      app.focus({ steal: true });
-    }
-  } else {
-    hideMainWindowForPlayback();
-  }
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:credits-window", { ...playback, compact });
 }
 
 function restoreMinimizedMainWindowForPlayback(): void {
@@ -953,7 +930,9 @@ if (!gotSingleInstanceLock) {
           if (!isQuitting) scheduleContinueWatchingPrefetch();
         },
         onPlayerRestored: restoreMinimizedMainWindowForPlayback,
-        onCompactChange: handleCreditsWindow,
+        onPlayUpNext: (relPath) => {
+          void playMovieFromUpNext(relPath, () => mainWindow);
+        },
         onPlaybackRejected: (message) => {
           if (!mainWindow || mainWindow.isDestroyed()) return;
           mainWindow.show();

@@ -1,12 +1,14 @@
 #pragma once
 
 #include <gdiplus.h>
+#include <objidl.h>
 #include "player-glass.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -168,6 +170,125 @@ inline std::wstring formatClock(double seconds, bool negative = false) {
     return buf;
 }
 
+// Strict, bounded base64 decoder and read-only in-memory IStream so GDI+ decodes bounded poster
+// bytes passed over IPC with zero filesystem access and without linking ole32/shlwapi.
+inline bool decodeBase64Bounded(const char* input, std::vector<BYTE>& out, size_t maxBytes) {
+    out.clear();
+    if (!input || !*input) return false;
+    static const auto valOf = [](unsigned char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    const size_t len = std::strlen(input);
+    if (len == 0 || (len % 4) != 0 || (len / 4) * 3 > maxBytes + 3) return false;
+    out.reserve((len / 4) * 3);
+    for (size_t i = 0; i < len; i += 4) {
+        const unsigned char c0 = static_cast<unsigned char>(input[i]);
+        const unsigned char c1 = static_cast<unsigned char>(input[i + 1]);
+        const unsigned char c2 = static_cast<unsigned char>(input[i + 2]);
+        const unsigned char c3 = static_cast<unsigned char>(input[i + 3]);
+        const int v0 = valOf(c0), v1 = valOf(c1);
+        if (v0 < 0 || v1 < 0) return false;
+        const bool pad2 = (c2 == '='), pad3 = (c3 == '=');
+        if (pad2 && !pad3) return false;
+        if ((pad2 || pad3) && i + 4 != len) return false;
+        const int v2 = pad2 ? 0 : valOf(c2);
+        const int v3 = pad3 ? 0 : valOf(c3);
+        if (v2 < 0 || v3 < 0) return false;
+        const uint32_t triple = (static_cast<uint32_t>(v0) << 18) | (static_cast<uint32_t>(v1) << 12) |
+            (static_cast<uint32_t>(v2) << 6) | static_cast<uint32_t>(v3);
+        out.push_back(static_cast<BYTE>((triple >> 16) & 0xff));
+        if (!pad2) out.push_back(static_cast<BYTE>((triple >> 8) & 0xff));
+        if (!pad3) out.push_back(static_cast<BYTE>(triple & 0xff));
+        if (out.size() > maxBytes) { out.clear(); return false; }
+    }
+    return !out.empty();
+}
+
+class MemoryIStream final : public IStream {
+public:
+    explicit MemoryIStream(const BYTE* bytes, size_t count) : data(bytes), size(count) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        static constexpr GUID kIUnknown = {0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+        static constexpr GUID kISeqStream = {0x0C733A30, 0x2A1C, 0x11CE, {0xAD, 0xE5, 0x00, 0xAA, 0x00, 0x44, 0x77, 0x3D}};
+        static constexpr GUID kIStream = {0x0000000C, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+        if (std::memcmp(&riid, &kIUnknown, sizeof(GUID)) == 0 ||
+            std::memcmp(&riid, &kISeqStream, sizeof(GUID)) == 0 ||
+            std::memcmp(&riid, &kIStream, sizeof(GUID)) == 0) {
+            *ppv = static_cast<IStream*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override { return refs > 0 ? --refs : 0; }
+    HRESULT STDMETHODCALLTYPE Read(void* pv, ULONG cb, ULONG* pcbRead) override {
+        if (!pv) return STG_E_INVALIDPOINTER;
+        const size_t avail = pos < size ? size - pos : 0;
+        const ULONG take = static_cast<ULONG>(std::min<size_t>(avail, cb));
+        if (take > 0) std::memcpy(pv, data + pos, take);
+        pos += take;
+        if (pcbRead) *pcbRead = take;
+        return take == cb ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Write(const void*, ULONG, ULONG*) override { return STG_E_ACCESSDENIED; }
+    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER dlibMove, DWORD dwOrigin, ULARGE_INTEGER* plibNewPosition) override {
+        int64_t base = 0;
+        if (dwOrigin == STREAM_SEEK_SET) base = 0;
+        else if (dwOrigin == STREAM_SEEK_CUR) base = static_cast<int64_t>(pos);
+        else if (dwOrigin == STREAM_SEEK_END) base = static_cast<int64_t>(size);
+        else return STG_E_INVALIDFUNCTION;
+        const int64_t next = base + dlibMove.QuadPart;
+        if (next < 0) return STG_E_INVALIDFUNCTION;
+        pos = static_cast<size_t>(std::min<int64_t>(next, static_cast<int64_t>(size)));
+        if (plibNewPosition) plibNewPosition->QuadPart = pos;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CopyTo(IStream*, ULARGE_INTEGER, ULARGE_INTEGER*, ULARGE_INTEGER*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Revert() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG* pstatstg, DWORD) override {
+        if (!pstatstg) return STG_E_INVALIDPOINTER;
+        std::memset(pstatstg, 0, sizeof(*pstatstg));
+        pstatstg->type = STGTY_STREAM;
+        pstatstg->cbSize.QuadPart = size;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Clone(IStream**) override { return E_NOTIMPL; }
+private:
+    const BYTE* data = nullptr;
+    size_t size = 0;
+    size_t pos = 0;
+    ULONG refs = 1;
+};
+
+inline std::unique_ptr<Gdiplus::Bitmap> decodePosterBitmap(const char* base64) {
+    std::vector<BYTE> bytes;
+    if (!decodeBase64Bounded(base64, bytes, 36 * 1024)) return nullptr;
+    MemoryIStream stream(bytes.data(), bytes.size());
+    std::unique_ptr<Gdiplus::Bitmap> src(Gdiplus::Bitmap::FromStream(&stream, FALSE));
+    if (!src || src->GetLastStatus() != Gdiplus::Ok) return nullptr;
+    const UINT w = src->GetWidth();
+    const UINT h = src->GetHeight();
+    if (w == 0 || h == 0 || w > 640 || h > 960) return nullptr;
+    auto copy = std::make_unique<Gdiplus::Bitmap>(static_cast<INT>(w), static_cast<INT>(h), PixelFormat32bppPARGB);
+    if (copy->GetLastStatus() != Gdiplus::Ok) return nullptr;
+    Gdiplus::Graphics g(copy.get());
+    g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+    g.DrawImage(src.get(), 0, 0, static_cast<INT>(w), static_cast<INT>(h));
+    return copy;
+}
+
 
 class PlayerHud {
 public:
@@ -186,8 +307,9 @@ public:
         FullscreenBtn,
         PictureBtn,
         SkipBtn,
-        CompactExpandBtn,
-        CompactCloseBtn,
+        UpNextCloseBtn,
+        UpNextCancelAutoBtn,
+        UpNextCardBase = 80,
         PopupTrackBase = 100,
         PopupSubSizeSlider = 500,
         PopupSubBrightSlider = 501,
@@ -204,6 +326,14 @@ public:
     static constexpr int kPictureLimit = 30;
     static constexpr const char* kPictureProps[kPictureCount] = {"brightness", "contrast", "gamma", "saturation"};
 
+    struct UpNextCard {
+        std::string id;
+        bool isEpisode = false;
+        std::wstring title;
+        std::wstring subtitle;
+        std::unique_ptr<Gdiplus::Bitmap> poster;
+    };
+
     struct Callbacks {
         std::function<void()> onPlayPause;
         std::function<void(double)> onSeekRelative;
@@ -218,10 +348,11 @@ public:
         std::function<void(const char*, int)> onPicture;
         std::function<void()> onActivity;
         std::function<void()> onNeedFrame;
-        // Skip Intro / Skip Credits / Up Next, and the credits window's two buttons.
+        // Skip Intro / Skip Credits / Up Next pill, and the in-player Up Next row actions.
         std::function<void()> onSkip;
-        std::function<void()> onCompactExpand;
-        std::function<void()> onCompactClose;
+        std::function<void(const std::string&)> onUpNextSelect;
+        std::function<void()> onUpNextDismiss;
+        std::function<void()> onUpNextClose;
     };
 
     using InspectorEntry = glass::InfoEntry;
@@ -255,11 +386,12 @@ public:
     // True while any animation still has frames to produce.
     bool needsFrames() const {
         if (!window || resizing) return false;
-        const bool wantVisible = hudTargetVisible || popup != PopupKind::None;
+        const bool wantVisible = hudTargetVisible || popup != PopupKind::None || upNextVisible || upNextOpen.v > 0.004f;
         if (hudT != (wantVisible ? 1.0f : 0.0f)) return true;
         if (hasDirty || allDirty) return IsWindowVisible(window) != FALSE;
         for (const auto& c : ctl) if (c.hover.busy() || c.press.busy() || c.active.busy()) return true;
         if (loading || loadT > 0.0f) return true;
+        if (upNextOpen.busy() || (upNextVisible && upNextAutoplay && !upNextFired)) return true;
         return playMorph.busy() || muteMorph.busy() || wave2.busy() || fsMorph.busy() ||
             popupOpen.busy() || contentFade.busy() || hlAlpha.busy() || tipAnim.busy() ||
             std::fabs(scrollCur - static_cast<float>(popupScroll)) > 0.5f || cardMoving() ||
@@ -271,8 +403,9 @@ public:
         POINT pt = screenPt;
         ScreenToClient(window, &pt);
         if (popup != PopupKind::None && PtInRect(&popupRect, pt)) return true;
+        if (upNextVisible && PtInRect(&upNextPanelRect, pt)) return true;
         if (fade() <= 0.01f) return false;
-        if (compact) return PtInRect(&compactPillRect, pt) != FALSE;
+        if (upNextVisible) return false;
         return PtInRect(&barHitRect, pt) != FALSE || PtInRect(&transportRect, pt) != FALSE ||
             (!skipKind.empty() && PtInRect(&skipRect, pt) != FALSE);
     }
@@ -287,21 +420,108 @@ public:
         allDirty = true;
         wake();
     }
-    bool skipActionable() const { return !compact && !skipKind.empty() && skipKind != "notice"; }
+    bool skipActionable() const { return !upNextVisible && !skipKind.empty() && skipKind != "notice"; }
     const std::string& skipPromptKind() const { return skipKind; }
 
-    // The credits window: only Back to full screen and Close are shown.
-    void setCompact(bool on) {
-        if (compact == on) return;
-        compact = on;
-        if (on) closePopup();
+    // In-player Up Next row: slides up at credits or EOF; keeps existing posters when upgrading to EOF.
+    void setUpNext(std::vector<UpNextCard> cards, bool ended, int autoplaySec) {
+        if (cards.empty()) {
+            hideUpNext();
+            return;
+        }
+        const bool wasVisible = upNextVisible;
+        for (auto& next : cards) {
+            for (auto& old : upNextCards) {
+                if (old.id == next.id && old.title == next.title && old.poster) {
+                    next.poster = std::move(old.poster);
+                    break;
+                }
+            }
+        }
+        closePopup();
+        upNextCards = std::move(cards);
+        upNextVisible = true;
+        upNextEnded = ended;
+        upNextFired = false;
+        upNextHoveredCard = -1;
+        upNextLastMouse = {-1, -1};
+        if (!wasVisible) upNextSelected = 0;
+        else upNextSelected = std::clamp(upNextSelected, 0, static_cast<int>(upNextCards.size()) - 1);
+        upNextAutoplay = ended && !upNextCards.empty() && upNextCards[0].isEpisode && autoplaySec > 0;
+        upNextAutoplayTotal = upNextAutoplay ? static_cast<double>(std::clamp(autoplaySec, 1, 30)) : 0.0;
+        upNextAutoplayLeft = upNextAutoplayTotal;
+        hudTargetVisible = true;
+        if (reduceMotion) hudT = 1.0f;
+        upNextOpen.set(1.0f, reduceMotion);
         hovered = ControlId::None;
         pressed = ControlId::None;
         computeGeometry();
         allDirty = true;
         wake();
     }
-    bool isCompact() const { return compact; }
+
+    void hideUpNext() {
+        if (!upNextVisible && upNextOpen.v <= 0.004f) {
+            upNextCards.clear();
+            return;
+        }
+        upNextVisible = false;
+        upNextEnded = false;
+        upNextAutoplay = false;
+        upNextAutoplayTotal = 0.0;
+        upNextAutoplayLeft = 0.0;
+        upNextFired = false;
+        upNextHoveredCard = -1;
+        upNextOpen.set(0.0f, reduceMotion);
+        if (reduceMotion) upNextCards.clear();
+        hovered = ControlId::None;
+        pressed = ControlId::None;
+        computeGeometry();
+        allDirty = true;
+        wake();
+    }
+
+    void setUpNextPoster(const std::string& id, const char* base64) {
+        if (!base64 || !*base64) return;
+        for (size_t i = 0; i < upNextCards.size(); ++i) {
+            if (upNextCards[i].id != id) continue;
+            auto bmp = decodePosterBitmap(base64);
+            if (!bmp) return;
+            upNextCards[i].poster = std::move(bmp);
+            if (static_cast<int>(i) < upNextVisibleCount) invalidate(upNextCardRects[i], dp(8.0f));
+            else allDirty = true;
+            wake();
+            return;
+        }
+    }
+
+    bool isUpNextVisible() const { return upNextVisible; }
+    bool isUpNextEnded() const { return upNextVisible && upNextEnded; }
+
+    void moveUpNextSelection(int delta) {
+        if (!upNextVisible || upNextVisibleCount <= 0) return;
+        const int next = std::clamp(upNextSelected + delta, 0, upNextVisibleCount - 1);
+        upNextAutoplay = false;
+        if (next != upNextSelected) upNextSelected = next;
+        invalidate(upNextPanelRect, dp(12.0f));
+        wake();
+    }
+
+    void activateSelectedUpNext() {
+        if (!upNextVisible || upNextFired || upNextSelected < 0 || upNextSelected >= static_cast<int>(upNextCards.size())) return;
+        upNextFired = true;
+        upNextAutoplay = false;
+        invalidate(upNextPanelRect, dp(8.0f));
+        wake();
+        if (callbacks.onUpNextSelect) callbacks.onUpNextSelect(upNextCards[upNextSelected].id);
+    }
+
+    void cancelUpNextAutoplay() {
+        if (!upNextAutoplay) return;
+        upNextAutoplay = false;
+        invalidate(upNextPanelRect, dp(8.0f));
+        wake();
+    }
 
     void suspendForResize() {
         resizing = true;
@@ -498,7 +718,7 @@ public:
         const float dt = std::clamp(dtSeconds, 0.0f, 0.1f);
         const bool rm = reduceMotion;
 
-        const bool wantVisible = hudTargetVisible || popup != PopupKind::None;
+        const bool wantVisible = hudTargetVisible || popup != PopupKind::None || upNextVisible || upNextOpen.v > 0.004f;
         const float hudGoal = wantVisible ? 1.0f : 0.0f;
         if (hudT != hudGoal) {
             const float step = rm ? 1.0f : dt / (wantVisible ? 0.20f : 0.32f);
@@ -506,11 +726,28 @@ public:
         }
         const float a = glass::smoothstep(hudT);
         const bool visible = IsWindowVisible(window) != FALSE;
-        if (a <= 0.003f && popup == PopupKind::None && shown == PopupKind::None) {
+        if (a <= 0.003f && popup == PopupKind::None && shown == PopupKind::None && !upNextVisible && upNextOpen.v <= 0.004f) {
             if (visible) ShowWindow(window, SW_HIDE);
             hovered = ControlId::None;
             hoveredTrackIdx = -1;
             return false;
+        }
+        if (upNextOpen.step(dt, 14.0f)) {
+            allDirty = true;
+            if (!upNextVisible && upNextOpen.v <= 0.004f) {
+                upNextOpen.v = 0.0f;
+                upNextCards.clear();
+                computeGeometry();
+            }
+        }
+        if (upNextVisible && upNextAutoplay && !upNextFired && !upNextCards.empty()) {
+            upNextAutoplayLeft = std::max(0.0, upNextAutoplayLeft - static_cast<double>(dt));
+            invalidate(upNextPanelRect, dp(8.0f));
+            if (upNextAutoplayLeft <= 0.0) {
+                upNextFired = true;
+                upNextAutoplay = false;
+                if (callbacks.onUpNextSelect) callbacks.onUpNextSelect(upNextCards[0].id);
+            }
         }
 
         for (int i = 0; i < kCount; ++i) {
@@ -622,14 +859,14 @@ public:
 private:
     static constexpr int kCount = 21;
     enum Idx { iBack, iPlay, iFwd, iMute, iVol, iSeek, iAudio, iSub, iInfo, iFull, iSubSize, iSubBright,
-        iPic, iPicSlider0, iPicSlider1, iPicSlider2, iPicSlider3, iPicReset, iSkip, iCompactExpand, iCompactClose };
+        iPic, iPicSlider0, iPicSlider1, iPicSlider2, iPicSlider3, iPicReset, iSkip, iUpNextClose, iUpNextCancelAuto };
     static constexpr ControlId kIds[kCount] = {
         ControlId::Back10, ControlId::PlayPause, ControlId::Forward10, ControlId::Mute,
         ControlId::VolumeSlider, ControlId::SeekSlider, ControlId::AudioBtn, ControlId::SubBtn,
         ControlId::InfoBtn, ControlId::FullscreenBtn, ControlId::PopupSubSizeSlider,
         ControlId::PopupSubBrightSlider, ControlId::PictureBtn, ControlId::PopupPicSlider0,
         ControlId::PopupPicSlider1, ControlId::PopupPicSlider2, ControlId::PopupPicSlider3,
-        ControlId::PopupPicReset, ControlId::SkipBtn, ControlId::CompactExpandBtn, ControlId::CompactCloseBtn};
+        ControlId::PopupPicReset, ControlId::SkipBtn, ControlId::UpNextCloseBtn, ControlId::UpNextCancelAutoBtn};
     static ControlId picSliderId(int index) {
         return static_cast<ControlId>(static_cast<int>(ControlId::PopupPicSlider0) + index);
     }
@@ -735,10 +972,23 @@ private:
     RECT barRect{}, barHitRect{}, titleRect{}, elapsedRect{}, seekSliderRect{}, remainingRect{}, seekRow{};
     RECT popupRect{}, popupListRect{}, subSizeSliderRect{}, subBrightSliderRect{};
     RECT picBtnRect{}, picSliderRect[kPictureCount]{}, picResetRect{};
-    RECT skipRect{}, compactExpandRect{}, compactCloseRect{}, compactPillRect{};
+    RECT skipRect{};
     std::string skipKind;
     std::wstring skipLabel;
-    bool compact = false;
+    bool upNextVisible = false;
+    bool upNextEnded = false;
+    bool upNextAutoplay = false;
+    double upNextAutoplayTotal = 0.0;
+    double upNextAutoplayLeft = 0.0;
+    bool upNextFired = false;
+    int upNextSelected = 0;
+    int upNextHoveredCard = -1;
+    int upNextVisibleCount = 0;
+    POINT upNextLastMouse{-1, -1};
+    glass::Anim upNextOpen;
+    std::vector<UpNextCard> upNextCards;
+    RECT upNextPanelRect{}, upNextCloseRect{}, upNextCancelAutoRect{};
+    std::array<RECT, 6> upNextCardRects{};
 
     // --- units -----------------------------------------------------------------------------
     float dp(float v) const { return v * (dpi / 96.0f); }
@@ -819,8 +1069,8 @@ private:
         case iPic: return picBtnRect;
         case iPicReset: return picResetRect;
         case iSkip: return skipRect;
-        case iCompactExpand: return compactExpandRect;
-        case iCompactClose: return compactCloseRect;
+        case iUpNextClose: return upNextCloseRect;
+        case iUpNextCancelAuto: return upNextCancelAutoRect;
         default: return picSliderRect[std::clamp(i - iPicSlider0, 0, kPictureCount - 1)];
         }
     }
@@ -840,7 +1090,7 @@ private:
         switch (id) {
         case ControlId::Back10: case ControlId::PlayPause: case ControlId::Forward10: case ControlId::Mute:
         case ControlId::AudioBtn: case ControlId::SubBtn: case ControlId::InfoBtn: case ControlId::FullscreenBtn:
-        case ControlId::PictureBtn: case ControlId::CompactExpandBtn: case ControlId::CompactCloseBtn:
+        case ControlId::PictureBtn: case ControlId::UpNextCloseBtn:
             return id;
         default: return ControlId::None;
         }
@@ -856,8 +1106,7 @@ private:
         case ControlId::PictureBtn: return L"Picture";
         case ControlId::InfoBtn: return L"Playback info";
         case ControlId::FullscreenBtn: return fullscreen ? L"Exit full screen" : L"Full screen";
-        case ControlId::CompactExpandBtn: return L"Back to full screen";
-        case ControlId::CompactCloseBtn: return L"Close";
+        case ControlId::UpNextCloseBtn: return L"Stop and mark watched";
         default: return L"";
         }
     }
@@ -948,16 +1197,58 @@ private:
             const int skipBottom = titleRect.top - isp(10);
             skipRect = {barRect.right - skipW, skipBottom - skipH, barRect.right, skipBottom};
         }
-        // The credits window: two round buttons in the bottom-right corner, clear of the caption bar.
-        {
-            const int b = ip(32);
-            const int m = ip(12);
-            compactCloseRect = {width - m - b, height - m - b, width - m, height - m};
-            compactExpandRect = {compactCloseRect.left - ip(6) - b, compactCloseRect.top, compactCloseRect.left - ip(6), compactCloseRect.bottom};
-            compactPillRect = {compactExpandRect.left - ip(5), compactExpandRect.top - ip(5), compactCloseRect.right + ip(5), compactCloseRect.bottom + ip(5)};
+        // In-player Up Next row: compact horizontal strip at the bottom of the picture.
+        upNextPanelRect = {};
+        upNextCloseRect = {};
+        upNextCancelAutoRect = {};
+        upNextCardRects.fill({});
+        upNextVisibleCount = 0;
+        if ((upNextVisible || upNextOpen.v > 0.004f) && !upNextCards.empty()) {
+            const int padU = isp(14);
+            const int hdrH = isp(30);
+            const int gapU = isp(12);
+            const int maxPanelW = std::min(width - inset * 2, isp(940));
+            const int minCardW = isp(108);
+            const int maxCardW = isp(154);
+            const int maxFit = std::max(1, (maxPanelW - padU * 2 + gapU) / std::max(1, minCardW + gapU));
+            upNextVisibleCount = std::min<int>(static_cast<int>(upNextCards.size()), std::min(5, maxFit));
+            if (upNextSelected >= upNextVisibleCount) upNextSelected = std::max(0, upNextVisibleCount - 1);
+            int cardW = std::clamp(
+                (maxPanelW - padU * 2 - gapU * std::max(0, upNextVisibleCount - 1)) / std::max(1, upNextVisibleCount),
+                minCardW, maxCardW);
+            const int textH = isp(42);
+            const int cardPad = isp(6);
+            const int maxPosterH = std::max(isp(84), height - inset * 3 - padU * 2 - hdrH - isp(10) - cardPad * 2 - isp(8) - textH);
+            int posterW = std::max(isp(60), cardW - cardPad * 2);
+            int posterH = std::min(maxPosterH, posterW * 3 / 2);
+            if (posterH < posterW * 3 / 2) {
+                posterW = std::max(isp(56), posterH * 2 / 3);
+                cardW = posterW + cardPad * 2;
+            }
+            const int cardH = cardPad + posterH + isp(8) + textH + cardPad;
+            const int cardsRowW = upNextVisibleCount * cardW + std::max(0, upNextVisibleCount - 1) * gapU;
+            const int panelW = std::min(maxPanelW, std::max(isp(340), padU * 2 + cardsRowW));
+            const int panelH = padU + hdrH + isp(10) + cardH + padU;
+            const int panelLeft = (width - panelW) / 2;
+            const int panelTop = std::max(inset, height - inset - panelH);
+            upNextPanelRect = {panelLeft, panelTop, panelLeft + panelW, panelTop + panelH};
+            const int closeW = isp(74);
+            const int closeH = isp(28);
+            const int btnY = panelTop + padU + (hdrH - closeH) / 2;
+            upNextCloseRect = {panelLeft + panelW - padU - closeW, btnY, panelLeft + panelW - padU, btnY + closeH};
+            if (upNextAutoplay) {
+                const int cancelW = isp(68);
+                upNextCancelAutoRect = {upNextCloseRect.left - isp(8) - cancelW, btnY, upNextCloseRect.left - isp(8), btnY + closeH};
+            }
+            const int cardsTop = panelTop + padU + hdrH + isp(10);
+            const int cardsLeft = panelLeft + (panelW - cardsRowW) / 2;
+            for (int i = 0; i < upNextVisibleCount; ++i) {
+                const int cx = cardsLeft + i * (cardW + gapU);
+                upNextCardRects[i] = {cx, cardsTop, cx + cardW, cardsTop + cardH};
+            }
         }
-        if (compact) {
-            // Nothing else is drawn or clickable, so clicks reach the picture (double-click: full screen).
+        if (upNextVisible) {
+            // While the Up Next row is open, hide regular playback controls so they never overlap it.
             barRect = {};
             barHitRect = {};
             transportRect = {};
@@ -1407,42 +1698,210 @@ private:
         g.DrawString(text, -1, fonts.tip.get(), box, &fmt, &brush);
     }
 
-    // Credits window controls: a small glass pill with Back to full screen and Close.
-    void paintCompact(Gdiplus::Graphics& g) {
+    // In-player Up Next row: Fluent translucent glass card with poster cards and Close button.
+    void paintUpNext(Gdiplus::Graphics& g) {
         using namespace Gdiplus;
-        glass::GlassStyle style;
-        style.fill = 0.86f;
-        style.shadow = 0.8f;
-        const RectF pill = glass::toRectF(compactPillRect);
-        glass::paintGlass(g, pill, pill.Height * 0.5f, dpiScale(), style);
-        drawButtonPlate(g, compactExpandRect, iCompactExpand, true);
-        drawButtonPlate(g, compactCloseRect, iCompactClose, true);
-        Pen pen(ink(0.96f), dp(1.7f));
-        pen.SetStartCap(LineCapRound);
-        pen.SetEndCap(LineCapRound);
-        pen.SetLineJoin(LineJoinRound);
-        {
-            // Two arrows pointing out to opposite corners.
-            const float cx = (compactExpandRect.left + compactExpandRect.right) * 0.5f;
-            const float cy = (compactExpandRect.top + compactExpandRect.bottom) * 0.5f;
-            const float o = dp(6.0f), arm = dp(3.6f), in = dp(1.6f);
-            for (int s = -1; s <= 1; s += 2) {
-                const PointF head[3] = {PointF(cx + s * (o - arm), cy - s * o), PointF(cx + s * o, cy - s * o), PointF(cx + s * o, cy - s * (o - arm))};
-                g.DrawLines(&pen, head, 3);
-                g.DrawLine(&pen, PointF(cx + s * o, cy - s * o), PointF(cx + s * in, cy - s * in));
+        const float open = upNextOpen.v;
+        if (open <= 0.004f || upNextVisibleCount <= 0 || upNextPanelRect.right <= upNextPanelRect.left) return;
+        const float e = glass::smoothstep(open);
+        const float slideY = reduceMotion ? 0.0f : (1.0f - glass::easeOutCubic(open)) * dp(28.0f);
+
+        const float scrimH = std::min<float>(static_cast<float>(height),
+            static_cast<float>(upNextPanelRect.bottom - upNextPanelRect.top) + sp(140.0f));
+        glass::paintScrim(g, RectF(0, height - scrimH, static_cast<float>(width), scrimH), 0.78f * e, true);
+
+        const auto saved = g.Save();
+        g.TranslateTransform(0.0f, slideY);
+
+        const RectF panelBox = glass::toRectF(upNextPanelRect);
+        glass::GlassStyle panelStyle;
+        panelStyle.fill = 0.88f;
+        panelStyle.shadow = 1.0f;
+        panelStyle.opacity = e;
+        glass::paintGlass(g, panelBox, dp(14.0f), dpiScale(), panelStyle);
+
+        const SolidBrush textMain(ink(e));
+        const SolidBrush textSec(ink(e * 0.72f, 224));
+        const SolidBrush textMut(ink(e * 0.54f, 200));
+        StringFormat leftFmt;
+        leftFmt.SetFormatFlags(StringFormatFlagsNoWrap);
+        leftFmt.SetTrimming(StringTrimmingEllipsisCharacter);
+        leftFmt.SetLineAlignment(StringAlignmentCenter);
+        StringFormat centreFmt;
+        centreFmt.SetFormatFlags(StringFormatFlagsNoWrap);
+        centreFmt.SetTrimming(StringTrimmingEllipsisCharacter);
+        centreFmt.SetAlignment(StringAlignmentCenter);
+        centreFmt.SetLineAlignment(StringAlignmentCenter);
+
+        const float padU = sp(14.0f);
+        const float hdrH = sp(30.0f);
+        const float hdrRight = (upNextCancelAutoRect.right > upNextCancelAutoRect.left ? upNextCancelAutoRect.left : upNextCloseRect.left) - sp(10.0f);
+        const RectF hdrRect(panelBox.X + padU, panelBox.Y + padU, std::max(dp(80.0f), hdrRight - (panelBox.X + padU)), hdrH);
+        std::wstring headerText = L"Up Next";
+        if (upNextAutoplay && upNextAutoplayTotal > 0.0) {
+            const int secs = std::max(1, static_cast<int>(std::ceil(upNextAutoplayLeft)));
+            wchar_t buf[64]{};
+            std::swprintf(buf, std::size(buf), L"Up Next  \x00B7  Playing in %ds", secs);
+            headerText = buf;
+        } else if (!upNextEnded) {
+            headerText = L"Up Next  \x00B7  Esc to hide";
+        }
+        g.DrawString(headerText.c_str(), -1, fonts.heading.get(), hdrRect, &leftFmt, &textMain);
+
+        // Optional Cancel autoplay button (EOF next-episode countdown only).
+        if (upNextAutoplay && upNextCancelAutoRect.right > upNextCancelAutoRect.left) {
+            const RectF cb = glass::toRectF(upNextCancelAutoRect);
+            const auto& c = ctl[iUpNextCancelAuto];
+            GraphicsPath path;
+            glass::addRoundedRect(path, cb, cb.Height * 0.5f);
+            const SolidBrush fill(Color(glass::alphaByte((0.08f + 0.08f * c.hover.v + 0.06f * c.press.v) * e), 255, 255, 255));
+            const Pen rim(Color(glass::alphaByte((0.14f + 0.10f * c.hover.v) * e), 255, 255, 255), dp(1.0f));
+            g.FillPath(&fill, &path);
+            g.DrawPath(&rim, &path);
+            g.DrawString(L"Cancel", -1, fonts.small.get(), cb, &centreFmt, &textSec);
+        }
+
+        // Close button: stops credits/EOF and marks the movie watched.
+        if (upNextCloseRect.right > upNextCloseRect.left) {
+            const RectF cb = glass::toRectF(upNextCloseRect);
+            const auto& c = ctl[iUpNextClose];
+            GraphicsPath path;
+            glass::addRoundedRect(path, cb, cb.Height * 0.5f);
+            const SolidBrush fill(Color(glass::alphaByte((0.09f + 0.09f * c.hover.v + 0.06f * c.press.v) * e), 255, 255, 255));
+            const Pen rim(Color(glass::alphaByte((0.16f + 0.12f * c.hover.v) * e), 255, 255, 255), dp(1.0f));
+            g.FillPath(&fill, &path);
+            g.DrawPath(&rim, &path);
+            // Small x icon + "Close" label.
+            const float ix = cb.X + sp(14.0f);
+            const float iy = cb.Y + cb.Height * 0.5f;
+            const float io = sp(3.6f);
+            Pen xpen(ink(0.92f * e), dp(1.5f));
+            xpen.SetStartCap(LineCapRound);
+            xpen.SetEndCap(LineCapRound);
+            g.DrawLine(&xpen, ix - io, iy - io, ix + io, iy + io);
+            g.DrawLine(&xpen, ix - io, iy + io, ix + io, iy - io);
+            const RectF lbl(cb.X + sp(20.0f), cb.Y, cb.Width - sp(24.0f), cb.Height);
+            g.DrawString(L"Close", -1, fonts.small.get(), lbl, &centreFmt, &textMain);
+        }
+
+        // Cards row.
+        const float cardPad = sp(6.0f);
+        const float textH = sp(42.0f);
+        for (int i = 0; i < upNextVisibleCount && i < static_cast<int>(upNextCards.size()); ++i) {
+            const auto& card = upNextCards[i];
+            const RectF box = glass::toRectF(upNextCardRects[i]);
+            const bool active = (i == upNextSelected) || (i == upNextHoveredCard);
+            const bool isPressed = pressed == ControlId::UpNextCardBase && upNextHoveredCard == i;
+
+            GraphicsPath cardPath;
+            glass::addRoundedRect(cardPath, box, dp(10.0f));
+            const float bgAlpha = isPressed ? 0.18f : active ? 0.12f : 0.03f;
+            const SolidBrush cardFill(Color(glass::alphaByte(bgAlpha * e), 255, 255, 255));
+            g.FillPath(&cardFill, &cardPath);
+            if (active || card.isEpisode) {
+                const float rimAlpha = active ? 0.34f : 0.14f;
+                const Pen cardRim(Color(glass::alphaByte(rimAlpha * e), 255, 255, 255), dp(1.0f));
+                g.DrawPath(&cardRim, &cardPath);
             }
+
+            const RectF posterBox(box.X + cardPad, box.Y + cardPad, box.Width - cardPad * 2.0f,
+                std::max(dp(40.0f), box.Height - cardPad * 2.0f - sp(8.0f) - textH));
+            GraphicsPath posterClip;
+            glass::addRoundedRect(posterClip, posterBox, dp(7.0f));
+            {
+                const auto pSave = g.Save();
+                g.SetClip(&posterClip, CombineModeIntersect);
+                const SolidBrush phFill(Color(glass::alphaByte(0.92f * e), 24, 24, 27));
+                g.FillRectangle(&phFill, posterBox);
+
+                if (card.poster && card.poster->GetWidth() > 0 && card.poster->GetHeight() > 0) {
+                    const float imgW = static_cast<float>(card.poster->GetWidth());
+                    const float imgH = static_cast<float>(card.poster->GetHeight());
+                    const float boxAspect = posterBox.Width / std::max(1.0f, posterBox.Height);
+                    const float imgAspect = imgW / imgH;
+                    float srcX = 0.0f, srcY = 0.0f, srcW = imgW, srcH = imgH;
+                    if (imgAspect > boxAspect) {
+                        srcW = imgH * boxAspect;
+                        srcX = (imgW - srcW) * 0.5f;
+                    } else {
+                        srcH = imgW / boxAspect;
+                        srcY = (imgH - srcH) * 0.5f;
+                    }
+                    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+                    ImageAttributes attrs;
+                    if (e < 0.995f) {
+                        ColorMatrix cm = {{{1,0,0,0,0}, {0,1,0,0,0}, {0,0,1,0,0}, {0,0,0,e,0}, {0,0,0,0,1}}};
+                        attrs.SetColorMatrix(&cm);
+                    }
+                    g.DrawImage(card.poster.get(), posterBox, srcX, srcY, srcW, srcH, UnitPixel, &attrs);
+                } else {
+                    // Subtle neutral film icon placeholder when no poster bytes are available.
+                    const float cx = posterBox.X + posterBox.Width * 0.5f;
+                    const float cy = posterBox.Y + posterBox.Height * 0.5f;
+                    const float fw = sp(22.0f), fh = sp(16.0f);
+                    Pen fpen(ink(0.32f * e), dp(1.4f));
+                    GraphicsPath fp;
+                    glass::addRoundedRect(fp, RectF(cx - fw * 0.5f, cy - fh * 0.5f, fw, fh), dp(3.0f));
+                    g.DrawPath(&fpen, &fp);
+                }
+
+                // Subtle top-left badge on the Next Episode lead card.
+                if (card.isEpisode) {
+                    const RectF badge(posterBox.X + sp(6.0f), posterBox.Y + sp(6.0f), sp(44.0f), sp(18.0f));
+                    GraphicsPath bp;
+                    glass::addRoundedRect(bp, badge, badge.Height * 0.5f);
+                    const SolidBrush bFill(Color(glass::alphaByte(0.76f * e), 14, 14, 16));
+                    const Pen bRim(Color(glass::alphaByte(0.24f * e), 255, 255, 255), dp(1.0f));
+                    g.FillPath(&bFill, &bp);
+                    g.DrawPath(&bRim, &bp);
+                    const Font badgeFont(L"Segoe UI", sp(9.5f), FontStyleBold, UnitPixel);
+                    g.DrawString(L"NEXT", -1, &badgeFont, badge, &centreFmt, &textMain);
+                }
+
+                // Soft play indicator on the selected/hovered card.
+                if (active) {
+                    const float d = sp(34.0f);
+                    const float cx = posterBox.X + posterBox.Width * 0.5f;
+                    const float cy = posterBox.Y + posterBox.Height * 0.5f;
+                    const SolidBrush circle(Color(glass::alphaByte(0.68f * e), 14, 14, 16));
+                    const Pen circleRim(Color(glass::alphaByte(0.28f * e), 255, 255, 255), dp(1.0f));
+                    g.FillEllipse(&circle, cx - d * 0.5f, cy - d * 0.5f, d, d);
+                    g.DrawEllipse(&circleRim, cx - d * 0.5f, cy - d * 0.5f, d, d);
+                    const float triS = sp(6.5f);
+                    const PointF tri[3] = {
+                        PointF(cx - triS * 0.45f, cy - triS * 0.85f),
+                        PointF(cx + triS * 0.95f, cy),
+                        PointF(cx - triS * 0.45f, cy + triS * 0.85f),
+                    };
+                    g.FillPolygon(&textMain, tri, 3);
+                }
+
+                // EOF next-episode autoplay countdown bar along the bottom of card 0's poster.
+                if (i == 0 && upNextAutoplay && upNextAutoplayTotal > 0.0) {
+                    const float frac = static_cast<float>(std::clamp(1.0 - (upNextAutoplayLeft / upNextAutoplayTotal), 0.0, 1.0));
+                    const float barH = dp(3.5f);
+                    const RectF track(posterBox.X, posterBox.GetBottom() - barH, posterBox.Width, barH);
+                    const SolidBrush trackBg(Color(glass::alphaByte(0.35f * e), 255, 255, 255));
+                    g.FillRectangle(&trackBg, track);
+                    const SolidBrush trackFg(ink(0.96f * e));
+                    g.FillRectangle(&trackFg, RectF(track.X, track.Y, track.Width * frac, track.Height));
+                }
+                g.Restore(pSave);
+            }
+
+            const float textTop = posterBox.GetBottom() + sp(7.0f);
+            const RectF titleBox(box.X + cardPad, textTop, box.Width - cardPad * 2.0f, sp(19.0f));
+            const RectF subBox(box.X + cardPad, textTop + sp(19.0f), box.Width - cardPad * 2.0f, sp(17.0f));
+            g.DrawString(card.title.c_str(), -1, active ? fonts.itemBold.get() : fonts.item.get(), titleBox, &leftFmt, &textMain);
+            g.DrawString(card.subtitle.c_str(), -1, fonts.small.get(), subBox, &leftFmt, active ? &textSec : &textMut);
         }
-        {
-            const float cx = (compactCloseRect.left + compactCloseRect.right) * 0.5f;
-            const float cy = (compactCloseRect.top + compactCloseRect.bottom) * 0.5f;
-            const float o = dp(5.0f);
-            g.DrawLine(&pen, PointF(cx - o, cy - o), PointF(cx + o, cy + o));
-            g.DrawLine(&pen, PointF(cx - o, cy + o), PointF(cx + o, cy - o));
+
+        if (tipAnim.v > 0.01f && tipLabel == ControlId::UpNextCloseBtn && upNextCloseRect.right > upNextCloseRect.left) {
+            drawBubble(g, tipText(tipLabel), (upNextCloseRect.left + upNextCloseRect.right) * 0.5f,
+                static_cast<float>(upNextCloseRect.top) - dp(6.0f), tipAnim.v * e);
         }
-        if (tipAnim.v > 0.01f && (tipLabel == ControlId::CompactExpandBtn || tipLabel == ControlId::CompactCloseBtn)) {
-            const RECT r = ctlRect(idxOf(tipLabel));
-            drawBubble(g, tipText(tipLabel), (r.left + r.right) * 0.5f, static_cast<float>(compactPillRect.top) - dp(6.0f), tipAnim.v);
-        }
+
+        g.Restore(saved);
     }
 
     // Skip Intro / Skip Credits / Up Next (or a notice): a glass pill above the title row.
@@ -1467,8 +1926,8 @@ private:
     void paintContent(Gdiplus::Graphics& g) {
         using namespace Gdiplus;
         ensureFonts();
-        if (compact) {
-            paintCompact(g);
+        if (upNextVisible) {
+            paintUpNext(g);
             return;
         }
 
@@ -1602,6 +2061,7 @@ private:
         }
 
         paintPopup(g);
+        if (upNextOpen.v > 0.004f) paintUpNext(g);
     }
 
     void paintPopup(Gdiplus::Graphics& g) {
@@ -1823,8 +2283,9 @@ private:
         return std::clamp((x - x0) / static_cast<double>(x1 - x0), 0.0, 1.0);
     }
 
-    ControlId hitTestControl(POINT pt, int* outTrackIdx = nullptr) const {
+    ControlId hitTestControl(POINT pt, int* outTrackIdx = nullptr, int* outCardIdx = nullptr) const {
         if (outTrackIdx) *outTrackIdx = -1;
+        if (outCardIdx) *outCardIdx = -1;
         if (popup != PopupKind::None && PtInRect(&popupRect, pt)) {
             if (popup == PopupKind::Subtitles) {
                 if (PtInRect(&subSizeSliderRect, pt)) return ControlId::PopupSubSizeSlider;
@@ -1849,12 +2310,18 @@ private:
             }
             return ControlId::None;
         }
-        if (fade() <= 0.05f) return ControlId::None;
-        if (compact) {
-            if (PtInRect(&compactExpandRect, pt)) return ControlId::CompactExpandBtn;
-            if (PtInRect(&compactCloseRect, pt)) return ControlId::CompactCloseBtn;
+        if (upNextVisible) {
+            if (PtInRect(&upNextCloseRect, pt)) return ControlId::UpNextCloseBtn;
+            if (upNextAutoplay && PtInRect(&upNextCancelAutoRect, pt)) return ControlId::UpNextCancelAutoBtn;
+            for (int i = 0; i < upNextVisibleCount; ++i) {
+                if (PtInRect(&upNextCardRects[i], pt)) {
+                    if (outCardIdx) *outCardIdx = i;
+                    return ControlId::UpNextCardBase;
+                }
+            }
             return ControlId::None;
         }
+        if (fade() <= 0.05f) return ControlId::None;
         if (skipActionable() && PtInRect(&skipRect, pt)) return ControlId::SkipBtn;
         if (!loading && PtInRect(&playRect, pt)) return ControlId::PlayPause;
         if (!loading && PtInRect(&backRect, pt)) return ControlId::Back10;
@@ -1930,6 +2397,7 @@ private:
             POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             ScreenToClient(hwnd, &pt);
             if (hud->popup != PopupKind::None) return HTCLIENT;
+            if (hud->upNextVisible && PtInRect(&hud->upNextPanelRect, pt)) return HTCLIENT;
             if (hud->hitTestControl(pt) != ControlId::None) return HTCLIENT;
             if (hud->fade() > 0.05f && PtInRect(&hud->barRect, pt)) return HTCLIENT;
             return HTTRANSPARENT;
@@ -1944,8 +2412,24 @@ private:
                 return 0;
             }
             int trackIdx = -1;
-            const auto hit = hud->hitTestControl(pt, &trackIdx);
+            int cardIdx = -1;
+            const auto hit = hud->hitTestControl(pt, &trackIdx, &cardIdx);
             if (hit == ControlId::SeekSlider) hud->invalidate(hud->ctlRect(iSeek), hud->dp(6.0f));
+            if (hud->upNextVisible) {
+                const bool moved = hud->upNextLastMouse.x >= 0 && (pt.x != hud->upNextLastMouse.x || pt.y != hud->upNextLastMouse.y);
+                hud->upNextLastMouse = pt;
+                if (moved && cardIdx >= 0) {
+                    hud->upNextAutoplay = false;
+                    if (hud->upNextSelected != cardIdx) {
+                        hud->upNextSelected = cardIdx;
+                        hud->invalidate(hud->upNextPanelRect, hud->dp(8.0f));
+                    }
+                }
+                if (cardIdx != hud->upNextHoveredCard) {
+                    hud->upNextHoveredCard = cardIdx;
+                    hud->invalidate(hud->upNextPanelRect, hud->dp(8.0f));
+                }
+            }
             if (hit != hud->hovered || trackIdx != hud->hoveredTrackIdx) {
                 hud->hovered = hit;
                 hud->hoveredTrackIdx = trackIdx;
@@ -1957,6 +2441,10 @@ private:
             if (hud->activeDrag == ControlId::None) {
                 hud->hovered = ControlId::None;
                 hud->hoveredTrackIdx = -1;
+                if (hud->upNextHoveredCard != -1) {
+                    hud->upNextHoveredCard = -1;
+                    hud->invalidate(hud->upNextPanelRect, hud->dp(8.0f));
+                }
                 hud->wake();
             }
             return 0;
@@ -1985,7 +2473,8 @@ private:
             if (hud->callbacks.onActivity) hud->callbacks.onActivity();
             const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             int trackIdx = -1;
-            const auto hit = hud->hitTestControl(pt, &trackIdx);
+            int cardIdx = -1;
+            const auto hit = hud->hitTestControl(pt, &trackIdx, &cardIdx);
             if (hud->popup != PopupKind::None && !PtInRect(&hud->popupRect, pt) &&
                 hit != ControlId::AudioBtn && hit != ControlId::SubBtn && hit != ControlId::InfoBtn &&
                 hit != ControlId::PictureBtn) {
@@ -2009,6 +2498,12 @@ private:
             if (hit != ControlId::None) {
                 hud->pressed = hit;
                 hud->hoveredTrackIdx = trackIdx;
+                if (hit == ControlId::UpNextCardBase && cardIdx >= 0) {
+                    hud->upNextHoveredCard = cardIdx;
+                    hud->upNextSelected = cardIdx;
+                    hud->upNextAutoplay = false;
+                    hud->invalidate(hud->upNextPanelRect, hud->dp(8.0f));
+                }
                 SetCapture(hwnd);
                 hud->wake();
                 return 0;
@@ -2021,6 +2516,7 @@ private:
             // drag state. Read both first or no button ever fires.
             const auto draggedControl = hud->activeDrag;
             const auto wasPressed = hud->pressed;
+            const int pressedCard = hud->upNextHoveredCard;
             if (GetCapture() == hwnd) ReleaseCapture();
             hud->activeDrag = ControlId::None;
             hud->pressed = ControlId::None;
@@ -2032,7 +2528,8 @@ private:
                 return 0;
             }
             int trackIdx = -1;
-            const auto hit = hud->hitTestControl(pt, &trackIdx);
+            int cardIdx = -1;
+            const auto hit = hud->hitTestControl(pt, &trackIdx, &cardIdx);
             if (wasPressed != ControlId::None && wasPressed == hit) {
                 switch (hit) {
                 case ControlId::PlayPause: if (hud->callbacks.onPlayPause) hud->callbacks.onPlayPause(); break;
@@ -2041,8 +2538,14 @@ private:
                 case ControlId::Mute: if (hud->callbacks.onMuteToggle) hud->callbacks.onMuteToggle(); break;
                 case ControlId::FullscreenBtn: if (hud->callbacks.onFullscreenToggle) hud->callbacks.onFullscreenToggle(); break;
                 case ControlId::SkipBtn: if (hud->callbacks.onSkip) hud->callbacks.onSkip(); break;
-                case ControlId::CompactExpandBtn: if (hud->callbacks.onCompactExpand) hud->callbacks.onCompactExpand(); break;
-                case ControlId::CompactCloseBtn: if (hud->callbacks.onCompactClose) hud->callbacks.onCompactClose(); break;
+                case ControlId::UpNextCloseBtn: if (hud->callbacks.onUpNextClose) hud->callbacks.onUpNextClose(); break;
+                case ControlId::UpNextCancelAutoBtn: hud->cancelUpNextAutoplay(); break;
+                case ControlId::UpNextCardBase:
+                    if (cardIdx >= 0 && cardIdx == pressedCard && cardIdx < static_cast<int>(hud->upNextCards.size())) {
+                        hud->upNextSelected = cardIdx;
+                        hud->activateSelectedUpNext();
+                    }
+                    break;
                 case ControlId::AudioBtn: hud->togglePopup(PopupKind::Audio); break;
                 case ControlId::SubBtn: hud->togglePopup(PopupKind::Subtitles); break;
                 case ControlId::PictureBtn: hud->togglePopup(PopupKind::Picture); break;

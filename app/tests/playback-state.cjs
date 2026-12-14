@@ -7,7 +7,7 @@ const { test } = require("node:test");
 const { createMpvPipe, fakeWindowsPlayer } = require("./helpers/fake-windows-player.cjs");
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 
-function fixture(t, saved = null) {
+function fixture(t, saved = null, upNextItems = []) {
   const commands = [];
   const windowsPlayer = fakeWindowsPlayer(dist, { onCommand: (command, record) => { commands.push({ record, command }); } });
   t.after(windowsPlayer.cleanup);
@@ -26,6 +26,11 @@ function fixture(t, saved = null) {
       getProgress: () => saved && { ...saved },
       recordPlayback: (_path, _title, position) => { recorded.push(position); return "session"; },
       savePlaybackProgress: (_path, _session, position, _duration, ended, final) => saves.push({ position, ended, final }),
+    },
+    "./up-next": {
+      buildUpNextItemsForPath: () => upNextItems,
+      toPlayerUpNextCards: (items) => items.map(({ id, kind, title, subtitle }) => ({ id, kind, title, subtitle })),
+      fetchUpNextPosterBase64: async () => null,
     },
     "./playback-ipc": { observePlayback: (_ipc, callbacks) => {
       observers.push(callbacks);
@@ -194,8 +199,14 @@ test("a start chosen away from the saved point is not anchored", async (t) => {
   assert.equal(f.saves.at(-1).position, 3);
 });
 
-test("credits from chapters open the credits window, and closing it saves the movie as finished", async (t) => {
-  const f = fixture(t);
+test("credits from chapters open the in-player Up Next row, selection validates IDs, and closing marks watched", async (t) => {
+  const items = [
+    { id: "0", path: "Next.mkv", kind: "episode", title: "S01E02 · Next", subtitle: "Next episode", posterUrl: null },
+    { id: "1", path: "Other.mkv", kind: "movie", title: "Other", subtitle: "2025 · Unwatched", posterUrl: null },
+  ];
+  const f = fixture(t, null, items);
+  const chosen = [];
+  f.player.setPlayerWindowHandlers({ onPlayUpNext: (relPath) => { chosen.push(relPath); } });
   await f.player.launchPlayer("Film.mkv", "Film.mkv", "Film");
   f.observers[0].loaded();
   f.observers[0].chapters([{ title: "Story", time: 0 }, { title: "End Credits", time: 250 }]);
@@ -206,13 +217,53 @@ test("credits from chapters open the credits window, and closing it saves the mo
   f.state(0, { positionSec: 252 });
   assert.deepEqual(f.commands.map((item) => item.command), [["script-message", "lumex-skip-prompt", "credits", "Skip Credits"]]);
   assert.equal((await f.player.controlPlayback(playing.id, "skip-credits")).ok, true);
-  assert.equal(f.player.getActivePlayback()[0].compact, true);
-  assert.deepEqual(f.commands.at(-1).command, ["script-message", "lumex-compact", "on"]);
+  assert.deepEqual(f.commands.at(-1).command, [
+    "script-message", "lumex-up-next", "show", "0", "0", "2",
+    "0", "episode", "S01E02 · Next", "Next episode",
+    "1", "movie", "Other", "2025 · Unwatched",
+  ]);
+  // Unknown IDs from the player are rejected; a valid opaque ID routes to main's mapped path.
+  f.observers[0].upNextSelect("99");
+  assert.deepEqual(chosen, []);
+  f.observers[0].upNextSelect("0");
+  assert.deepEqual(chosen, ["Next.mkv"]);
+  // Closing from Up Next marks the movie finished on its final save.
   assert.equal((await f.player.controlPlayback(playing.id, "finish")).ok, true);
   assert.deepEqual(f.commands.at(-1).command, ["quit"]);
-  // The stop's final save is recorded like a played-out file: watched, with no resume point.
   f.observers[0].progress(255, 300, false, true);
   assert.deepEqual(f.saves.at(-1), { position: 255, ended: true, final: true });
+});
+
+test("mpv client-messages validate Up Next selection, dismiss, close, and EOF reason", { timeout: 10000 }, async (t) => {
+  const { MpvInheritedIpc } = require(path.join(dist, "main/mpv-inherited-ipc"));
+  const pipe = createMpvPipe((request, reply) => reply.reply(request));
+  const ipc = new MpvInheritedIpc(pipe);
+  const events = [];
+  const states = [];
+  const { observePlayback } = require(path.join(dist, "main/playback-ipc"));
+  const stop = observePlayback(ipc, {
+    loaded() {}, progress() {},
+    state: (s) => states.push(s),
+    upNextSelect: (id) => events.push(["select", id]),
+    upNextDismiss: () => events.push(["dismiss"]),
+    upNextClose: () => events.push(["close"]),
+  });
+  t.after(() => { stop(); ipc.close(); });
+  pipe.send({ event: "start-file" });
+  pipe.send({ event: "file-loaded" });
+  pipe.send({ event: "client-message", args: ["lumex-up-next-select", "1"] });
+  pipe.send({ event: "client-message", args: ["lumex-up-next-select", "../evil.mkv"] });
+  pipe.send({ event: "client-message", args: ["lumex-up-next-select", "999"] });
+  pipe.send({ event: "client-message", args: ["lumex-up-next-dismiss"] });
+  pipe.send({ event: "client-message", args: ["lumex-up-next-close"] });
+  pipe.send({ event: "end-file", reason: "eof" });
+  const deadline = Date.now() + 1000;
+  while (states.at(-1)?.ended !== true) {
+    if (Date.now() > deadline) throw new Error("EOF did not arrive");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(events, [["select", "1"], ["dismiss"], ["close"]]);
+  assert.equal(states.at(-1).eof, true);
 });
 
 test("stopping before the credits keeps the resume point", async (t) => {

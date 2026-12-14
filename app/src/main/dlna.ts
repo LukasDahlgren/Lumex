@@ -17,7 +17,7 @@ import type {
 } from "../shared/types";
 import {
   buildVfsPlaybackArgs, createRcloneEnv, findFfmpeg, findFfprobe, getDlnaCacheDir, getResolvedBins,
-  REMOTE, usesPlaybackDiskCache, utcNowIso, VIDEO_EXTS,
+  REMOTE, utcNowIso, VIDEO_EXTS,
 } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
 import { createEphemeralRcAuth, trackRcDriveReads } from "./rclone/rc-stats";
@@ -224,13 +224,17 @@ export function updateDlnaSettings(patch: Partial<DlnaSettings>, onState?: (s: D
 }
 
 /**
- * Name of the IPv4 loopback interface ("lo0" on macOS, "Loopback Pseudo-Interface 1" on Windows).
- * rclone runs its own SSDP announcer on every interface by default and advertises its loopback
- * address, which LAN clients cannot reach and which shares the proxy's UUID.
+ * Name of the IPv4 loopback interface to confine rclone's SSDP to ("lo0" on macOS), or null.
+ * rclone runs its own SSDP announcer on every interface by default and advertises a rootDesc on
+ * its 127.0.0.1-only port, which LAN clients cannot reach. On Windows rclone (v1.70.3) refuses
+ * "Loopback Pseudo-Interface 1" because Go doesn't flag it MULTICAST, and has no flag to turn SSDP
+ * off, so there it keeps announcing and the proxy uses its own UUID instead (`distinctUuid`).
  */
 export function selectLoopbackInterfaceName(
   interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces(),
+  platform: NodeJS.Platform = process.platform,
 ): string | null {
+  if (platform === "win32") return null;
   for (const [name, entries] of Object.entries(interfaces || {})) {
     if (entries?.some((e) => e.internal && e.address === "127.0.0.1")) return name;
   }
@@ -241,7 +245,6 @@ export function buildRcloneDlnaArgs(opts: {
   internalPort: number;
   xmlName: string;
   filesFromPath?: string;
-  cacheDir?: string;
   ssdpInterface?: string | null;
 }): string[] {
   const args = [
@@ -251,7 +254,7 @@ export function buildRcloneDlnaArgs(opts: {
     `--addr=127.0.0.1:${opts.internalPort}`,
     `--name=${opts.xmlName}`,
     "--read-only",
-    ...buildVfsPlaybackArgs(opts.cacheDir),
+    ...buildVfsPlaybackArgs(),
     "--dir-cache-time", "24h",
     "--poll-interval", "0",
     "-v",
@@ -518,21 +521,15 @@ export function startDlnaServer(
         filesFromTempPath = writeFilesFromTemp(filesFromList);
       }
 
-      const dlnaCacheDir = usesPlaybackDiskCache() ? getDlnaCacheDir() : undefined;
-      if (dlnaCacheDir && process.platform !== "win32") {
-        fs.mkdirSync(dlnaCacheDir, { recursive: true, mode: 0o700 });
-        fs.chmodSync(dlnaCacheDir, 0o700);
-      } else if (dlnaCacheDir) {
-        fs.mkdirSync(dlnaCacheDir, { recursive: true });
-        protectWindowsPrivatePath(dlnaCacheDir, "directory");
-      }
+      // TV Sharing streams from memory only. Remove the disk cache older builds left behind.
+      fs.rm(getDlnaCacheDir(), { recursive: true, force: true, maxRetries: 2 }, () => {});
 
+      const ssdpInterface = selectLoopbackInterfaceName();
       const args = buildRcloneDlnaArgs({
         internalPort,
         xmlName,
         filesFromPath: filesFromTempPath || undefined,
-        cacheDir: dlnaCacheDir,
-        ssdpInterface: selectLoopbackInterfaceName(),
+        ssdpInterface,
       });
 
       const { rcUser, rcPass, rcAuthHeader } = createEphemeralRcAuth();
@@ -564,6 +561,7 @@ export function startDlnaServer(
             preferredPort: DLNA_DEFAULT_PORT,
             upstreamHost: "127.0.0.1",
             upstreamPort: internalPort,
+            distinctUuid: !ssdpInterface,
             singleMoviePath,
             allowedPaths,
             deviceName: name,

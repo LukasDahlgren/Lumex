@@ -320,11 +320,6 @@ struct Player {
     WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
     LONG_PTR savedStyle = 0;
     bool full = false;
-    // The credits window: a small topmost corner window while Lumex shows what to watch next.
-    bool compact = false;
-    bool compactFromFull = false;
-    WINDOWPLACEMENT compactReturnPlacement{sizeof(WINDOWPLACEMENT), 0, 0, {}, {}, {}};
-    LONG_PTR compactReturnStyle = 0;
     bool dragging = false;
     bool seekPending = false;
     int dragOffset = 0;
@@ -618,6 +613,12 @@ struct Player {
             wakeControls();
             return;
         }
+        // Keep the in-player Up Next row and pointer visible until the viewer picks or dismisses it.
+        if (hud.isUpNextVisible()) {
+            wakeControls();
+            setCursorHidden(false);
+            return;
+        }
         if (leftPlayer && !hud.isDragging() && !hud.isPopupOpen()) {
             hideControls();
             setCursorHidden(false);
@@ -700,6 +701,23 @@ struct Player {
         if (message.message == WM_KEYDOWN) wakeControls();
         if ((GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU)) & 0x8000) return false;
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (hud.isUpNextVisible() && !shift) {
+            const bool isDown = message.message == WM_KEYDOWN;
+            const bool repeat = (message.lParam & (1L << 30)) != 0;
+            if (message.wParam == VK_LEFT || message.wParam == VK_RIGHT) {
+                if (isDown) hud.moveUpNextSelection(message.wParam == VK_LEFT ? -1 : 1);
+                return true;
+            }
+            if (message.wParam == VK_RETURN) {
+                if (isDown && !repeat) hud.activateSelectedUpNext();
+                return true;
+            }
+            if (message.wParam == VK_ESCAPE) {
+                if (isDown && !repeat) notifyLumex("lumex-up-next-dismiss");
+                return true;
+            }
+            if (message.wParam == VK_SPACE && hud.isUpNextEnded()) return true;
+        }
         for (const auto& shortcut : shortcuts) {
             if (shortcut.key != message.wParam || shortcut.shift != shift) continue;
             // The startup hold owns pause until the movie starts.
@@ -726,60 +744,7 @@ struct Player {
         mpv.command(handle, 0, args);
     }
 
-    /**
-     * Shrinks into the credits window, or goes back to full screen. From fullscreen this goes straight
-     * to the corner in one SetWindowPos; restoring the windowed placement first would resize twice.
-     * The usual resize hold covers the new size. The earlier windowed placement is kept for a later
-     * fullscreen exit.
-     */
-    void setCompact(bool on) {
-        if (on == compact || !window) return;
-        compact = on;
-        hud.setCompact(on);
-        if (on) {
-            MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
-            if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
-            const RECT work = monitor.rcWork;
-            const int dpi = GetDpiForWindow(window);
-            const auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
-            const int w = std::clamp(static_cast<int>(work.right - work.left) * 28 / 100, px(360), px(560));
-            const int h = w * 9 / 16;
-            const int margin = px(24);
-            const auto style = GetWindowLongPtrW(window, GWL_STYLE);
-            compactFromFull = full;
-            if (full) {
-                compactReturnPlacement = savedPlacement;
-                compactReturnStyle = savedStyle;
-                SetWindowLongPtrW(window, GWL_STYLE, (savedStyle & ~static_cast<LONG_PTR>(WS_VISIBLE)) | (style & WS_VISIBLE));
-                full = false;
-                const auto corners = DWMWCP_ROUND;
-                DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
-            } else {
-                compactReturnPlacement.length = sizeof(WINDOWPLACEMENT);
-                GetWindowPlacement(window, &compactReturnPlacement);
-                compactReturnStyle = style;
-            }
-            SetWindowPos(window, HWND_TOPMOST, work.right - margin - w, work.bottom - margin - h, w, h,
-                SWP_FRAMECHANGED | SWP_NOACTIVATE);
-            layout();
-            beginResizeHold();
-        } else {
-            SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            if (!full) toggleFullscreen();
-            // A later fullscreen exit returns to where the window was before the credits.
-            savedPlacement = compactReturnPlacement;
-            savedStyle = compactReturnStyle;
-        }
-        wakeControls();
-    }
-
     void toggleFullscreen() {
-        // Full screen from the credits window (F, double-click) leaves it; Lumex closes its panel.
-        if (compact) {
-            setCompact(false);
-            notifyLumex("lumex-compact-expand");
-            return;
-        }
         const auto style = GetWindowLongPtrW(window, GWL_STYLE);
         const auto visible = style & WS_VISIBLE;
         if (full) {
@@ -1295,6 +1260,7 @@ struct Player {
                 positionCurrent = false;
                 requestedSub.clear();
                 visibleSub = "no";
+                hud.hideUpNext();
             } else if (event->event_id == MPV_EVENT_FILE_LOADED) {
                 loaded = true;
                 fileLoadedAt = GetTickCount64();
@@ -1325,9 +1291,42 @@ struct Player {
                     }
                     continue;
                 }
-                // Lumex: "lumex-compact on|off" opens or closes the credits window.
-                if (message && message->num_args == 2 && std::strcmp(message->args[0], "lumex-compact") == 0) {
-                    setCompact(std::strcmp(message->args[1], "on") == 0);
+                // Lumex: "lumex-up-next hide" or "lumex-up-next show <ended:0|1> <autoplaySec> <count> <id kind title subtitle>..."
+                if (message && message->num_args >= 2 && std::strcmp(message->args[0], "lumex-up-next") == 0) {
+                    if (std::strcmp(message->args[1], "hide") == 0) {
+                        hud.hideUpNext();
+                    } else if (std::strcmp(message->args[1], "show") == 0 && message->num_args >= 5) {
+                        const bool endedFlag = std::strcmp(message->args[2], "1") == 0;
+                        const int autoplaySec = std::clamp(std::atoi(message->args[3]), 0, 30);
+                        const int count = std::clamp(std::atoi(message->args[4]), 0, 6);
+                        if (count > 0 && message->num_args == 5 + count * 4) {
+                            std::vector<PlayerHud::UpNextCard> cards;
+                            cards.reserve(static_cast<size_t>(count));
+                            for (int i = 0; i < count; ++i) {
+                                const int base = 5 + i * 4;
+                                PlayerHud::UpNextCard card;
+                                card.id = message->args[base];
+                                if (card.id.size() > 16) card.id.resize(16);
+                                card.isEpisode = std::strcmp(message->args[base + 1], "episode") == 0;
+                                card.title = wideString(message->args[base + 2]);
+                                if (card.title.size() > 100) card.title.resize(100);
+                                card.subtitle = wideString(message->args[base + 3]);
+                                if (card.subtitle.size() > 80) card.subtitle.resize(80);
+                                cards.push_back(std::move(card));
+                            }
+                            hud.setUpNext(std::move(cards), endedFlag, autoplaySec);
+                            wakeControls();
+                        }
+                    }
+                    continue;
+                }
+                // Lumex: "lumex-up-next-poster <id> <base64>" delivers bounded poster bytes in memory.
+                if (message && message->num_args == 3 && std::strcmp(message->args[0], "lumex-up-next-poster") == 0) {
+                    const char* id = message->args[1];
+                    const char* b64 = message->args[2];
+                    if (id && *id && std::strlen(id) <= 16 && b64 && std::strlen(b64) <= 48 * 1024) {
+                        hud.setUpNextPoster(id, b64);
+                    }
                     continue;
                 }
                 if (!message || message->num_args != 1) continue;
@@ -1362,7 +1361,8 @@ struct Player {
                 if (std::strcmp(action, "lumex-native-inspector") == 0) toggleInspector();
                 if (std::strcmp(action, "lumex-native-fullscreen") == 0) toggleFullscreen();
                 if (std::strcmp(action, "lumex-native-escape") == 0) {
-                    if (hud.isPopupOpen()) hud.closePopup();
+                    if (hud.isUpNextVisible()) notifyLumex("lumex-up-next-dismiss");
+                    else if (hud.isPopupOpen()) hud.closePopup();
                     else if (inspectorWanted) toggleInspector();
                     else if (full) toggleFullscreen();
                 }
@@ -1993,8 +1993,11 @@ int wmain(int argc, wchar_t** argv) {
     player.hud.callbacks.onSkip = [&] {
         if (player.hud.skipActionable()) player.notifyLumex("lumex-skip", player.hud.skipPromptKind().c_str());
     };
-    player.hud.callbacks.onCompactExpand = [&] { player.notifyLumex("lumex-compact-expand"); };
-    player.hud.callbacks.onCompactClose = [&] { player.notifyLumex("lumex-compact-close"); };
+    player.hud.callbacks.onUpNextSelect = [&](const std::string& id) {
+        player.notifyLumex("lumex-up-next-select", id.c_str());
+    };
+    player.hud.callbacks.onUpNextDismiss = [&] { player.notifyLumex("lumex-up-next-dismiss"); };
+    player.hud.callbacks.onUpNextClose = [&] { player.notifyLumex("lumex-up-next-close"); };
     player.hud.callbacks.onNeedFrame = [&] { player.driver.request(); };
     player.caption.onNeedFrame = [&] { player.driver.request(); };
     player.driver.start(player.window);

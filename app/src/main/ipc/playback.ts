@@ -70,6 +70,211 @@ export async function choosePlaybackStart(
   return choice === 0 ? resume : choice === 1 ? 0 : null;
 }
 
+async function playMovieCore(
+  relPath: string,
+  getMainWindow: () => BrowserWindow | null,
+  options: { resumeDirectly?: boolean; skipPrompts?: boolean; notifyOpening?: (cleanPath: string) => void } = {},
+): Promise<PlayResponse> {
+  const { resumeDirectly = false, skipPrompts = false, notifyOpening } = options;
+  const started = performance.now();
+  let pendingStreams: ReturnType<typeof createPlayerStreams> | undefined;
+  let lastStage = started;
+  const timing = (stage: string) => {
+    const now = performance.now();
+    tracePlayback(`${stage}: ${Math.round(now - lastStage)}ms (${Math.round(now - started)}ms since Play)`);
+    lastStage = now;
+  };
+  try {
+    const cleanPath = sanitizeRelPath(relPath);
+    if (!cleanPath) {
+      return { ok: false, error: "Invalid path" };
+    }
+
+    if (!playerBin()) {
+      return { ok: false, error: "Lumex plays movies on Windows and macOS only." };
+    }
+    const bins = getResolvedBins();
+
+    const localEntry = getLocalLibraryEntry(cleanPath);
+    if (localEntry) {
+      let st: fs.Stats | null = null;
+      try {
+        st = fs.statSync(localEntry.localPath);
+      } catch {
+        st = null;
+      }
+      if (!st || !st.isFile()) {
+        return {
+          ok: false,
+          error: `Local file not found on disk: ${localEntry.localPath}`,
+          missing: true,
+          path: cleanPath,
+        };
+      }
+
+      const refreshed = upsertLocalLibraryItem(localEntry.localPath);
+      const current = refreshed ? refreshed.item : localEntry;
+
+      const { file } = buildLibraryFilePayload(
+        {
+          Path: current.path,
+          Name: current.name,
+          Size: current.size,
+          ModTime: current.modTime,
+          MimeType: current.mimeType,
+        },
+        {
+          source: "local",
+          localPath: current.localPath,
+          missingOnDisk: false,
+        },
+      );
+
+      await assertMediaSource(current.localPath, current.name);
+      timing("local file check");
+      const { title, year } = resolveDisplay(cleanPath, file.name);
+      const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly || skipPrompts);
+      if (start === null) return { ok: false, cancelled: true };
+      if (!skipPrompts) {
+        const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow(), "hdr-capable");
+        timing("HDR preparation (including any user prompt)");
+        if (!ready) return { ok: false, cancelled: true };
+      }
+      cancelAllSpeculativePrefetches?.(true);
+      notifyOpening?.(cleanPath);
+      const audioLanguage = await getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
+      const launched = await launchPlayer(current.localPath, cleanPath, title, undefined, start, audioLanguage);
+      timing("player launch");
+      if (!launched.ok) {
+        return { ok: false, error: launched.error || "Failed to launch media player" };
+      }
+
+      let probing = false;
+      if (file.isVideo && file.meta === null && bins.ffprobe) {
+        scheduleLocalProbe(file.cacheKey, current.localPath);
+        file.probing = true;
+        probing = true;
+      }
+
+      return {
+        ok: true,
+        file,
+        probing,
+      };
+    }
+
+    // Trust the library snapshot; stream errors handle missing remote files.
+    const libraryFiles = getLibrarySnapshot().files;
+    const updatedItem = libraryFiles.find((item) => item.Path === cleanPath);
+    if (!updatedItem) return { ok: false, error: "Movie not found in library", path: cleanPath };
+    timing("cached library lookup");
+
+    const { file } = buildLibraryFilePayload(updatedItem);
+    const { title, year } = resolveDisplay(cleanPath, file.name);
+    // Start the local stream server and begin prefetching startup bytes into RAM while any resume
+    // or HDR prompt runs. No movie URL is registered or given to a player until playback is confirmed.
+    void ensureStreamServer("", 60);
+    const predictedStart = getResumeStart(getProgress(cleanPath));
+    requestMoviePrefetch?.(cleanPath, "play", predictedStart);
+    const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly || skipPrompts);
+    if (start === null) return { ok: false, cancelled: true };
+    if (start !== predictedStart) requestMoviePrefetch?.(cleanPath, "play", start);
+    if (!skipPrompts) {
+      const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), "hdr-capable");
+      timing("HDR preparation (including any user prompt)");
+      if (!ready) return { ok: false, cancelled: true };
+    }
+
+    const confirmedAt = performance.now();
+    tracePlayback("final playback confirmation accepted");
+    traceDrivePlayConfirmed();
+    cancelAllSpeculativePrefetches?.();
+    notifyOpening?.(cleanPath);
+    const audioLanguage = getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
+    const serve = await ensureStreamServer("", 60);
+    timing("stream server preparation");
+    if (!serve.ok) {
+      return {
+        ok: false,
+        error: serve.error || "Failed to start local stream server",
+      };
+    }
+
+    const streams = createPlayerStreams();
+    pendingStreams = streams;
+    const url = streams.register(cleanPath, "movie");
+    if (!url) return { ok: false, error: "Could not register the movie stream" };
+    allowPlaybackPrefetch(cleanPath);
+    let sourceCheck: Promise<void> | undefined;
+    if (usesWindowsPlayerSandbox()) {
+      // The Windows media broker checks the header on the first bytes mpv reads, before mpv
+      // receives any of them, which saves a separate cloud round trip.
+      assertVideoFilename(updatedItem.Name);
+    } else {
+      // The check fills the proxy's head cache. The player starts meanwhile and gets the URL once it passes.
+      sourceCheck = assertMediaSource(url, updatedItem.Name);
+      sourceCheck.catch(() => {});
+    }
+    // Sidecar subtitles come from the last library scan, so Play makes no extra cloud listing.
+    const subtitles = findSidecarSubtitles(cleanPath, libraryFiles).flatMap((sub) => {
+      const subUrl = streams.register(sub.relPath, "subtitle");
+      return subUrl ? [{ url: subUrl, name: sub.name, title: sub.title, ...(sub.lang ? { lang: sub.lang } : {}) }] : [];
+    });
+    if (subtitles.length) tracePlayback(`sidecar subtitles: ${subtitles.length}`);
+    const launched = await launchPlayer(url, cleanPath, title, undefined, start, await audioLanguage, subtitles, sourceCheck, streams.release);
+    if (launched.ok) pendingStreams = undefined; // The player now owns this movie and its sidecars.
+    timing("player launch");
+    tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);
+    if (!launched.ok) {
+      return {
+        ok: false,
+        error: launched.error || "Failed to launch media player",
+      };
+    }
+
+    noteMoviePlayed?.(cleanPath);
+    let probing = false;
+    if (file.isVideo && file.meta === null && bins.ffprobe) {
+      scheduleProbe(file.cacheKey, cleanPath);
+      file.probing = true;
+      probing = true;
+    }
+
+    return {
+      ok: true,
+      streamBase: serve.streamBase,
+      file,
+      probing,
+    };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err) };
+  } finally {
+    pendingStreams?.release();
+  }
+}
+
+/** Switches the active native player to an item picked from the in-player Up Next row. */
+export async function playMovieFromUpNext(
+  relPath: string,
+  getMainWindow: () => BrowserWindow | null,
+): Promise<PlayResponse> {
+  markPlaybackRequested();
+  tracePlayback("Up Next play requested");
+  const result = await playMovieCore(relPath, getMainWindow, {
+    resumeDirectly: true,
+    skipPrompts: true,
+    notifyOpening: (cleanPath) => {
+      const win = getMainWindow();
+      if (win && !win.isDestroyed()) win.webContents.send("lumex:playback-opening", cleanPath);
+    },
+  });
+  if (!result.ok) {
+    cancelAllSpeculativePrefetches?.(true);
+    scheduleContinueWatchingPrefetch?.();
+  }
+  return result;
+}
+
 export function registerPlaybackIpcHandlers(ctx: IpcContext): void {
   const { handleTrusted, getMainWindow } = ctx;
 
@@ -78,186 +283,15 @@ export function registerPlaybackIpcHandlers(ctx: IpcContext): void {
     controlPlayback(id, action, positionSec),
   );
 
-  const playMovie = async (_event: Electron.IpcMainInvokeEvent, relPath: string, resumeDirectly = false): Promise<PlayResponse> => {
-    const started = performance.now();
-    let pendingStreams: ReturnType<typeof createPlayerStreams> | undefined;
-    let lastStage = started;
-    const timing = (stage: string) => {
-      const now = performance.now();
-      tracePlayback(`${stage}: ${Math.round(now - lastStage)}ms (${Math.round(now - started)}ms since Play)`);
-      lastStage = now;
-    };
-    try {
-      const cleanPath = sanitizeRelPath(relPath);
-      if (!cleanPath) {
-        return { ok: false, error: "Invalid path" };
-      }
-
-      if (!playerBin()) {
-        return { ok: false, error: "Lumex plays movies on Windows and macOS only." };
-      }
-      const bins = getResolvedBins();
-
-      const localEntry = getLocalLibraryEntry(cleanPath);
-      if (localEntry) {
-        let st: fs.Stats | null = null;
-        try {
-          st = fs.statSync(localEntry.localPath);
-        } catch {
-          st = null;
-        }
-        if (!st || !st.isFile()) {
-          return {
-            ok: false,
-            error: `Local file not found on disk: ${localEntry.localPath}`,
-            missing: true,
-            path: cleanPath,
-          };
-        }
-
-        const refreshed = upsertLocalLibraryItem(localEntry.localPath);
-        const current = refreshed ? refreshed.item : localEntry;
-
-        const { file } = buildLibraryFilePayload(
-          {
-            Path: current.path,
-            Name: current.name,
-            Size: current.size,
-            ModTime: current.modTime,
-            MimeType: current.mimeType,
-          },
-          {
-            source: "local",
-            localPath: current.localPath,
-            missingOnDisk: false,
-          },
-        );
-
-        await assertMediaSource(current.localPath, current.name);
-        timing("local file check");
-        const { title, year } = resolveDisplay(cleanPath, file.name);
-        const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly);
-        if (start === null) return { ok: false, cancelled: true };
-        const ready = await prepareHdrPlayback(current.name, file.meta, getMainWindow(), "hdr-capable");
-        timing("HDR preparation (including any user prompt)");
-        if (!ready) return { ok: false, cancelled: true };
-        cancelAllSpeculativePrefetches?.(true);
-        _event.sender.send("lumex:playback-opening", cleanPath);
-        const audioLanguage = await getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
-        const launched = await launchPlayer(current.localPath, cleanPath, title, undefined, start, audioLanguage);
-        timing("player launch");
-        if (!launched.ok) {
-          return { ok: false, error: launched.error || "Failed to launch media player" };
-        }
-
-        let probing = false;
-        if (file.isVideo && file.meta === null && bins.ffprobe) {
-          scheduleLocalProbe(file.cacheKey, current.localPath);
-          file.probing = true;
-          probing = true;
-        }
-
-        return {
-          ok: true,
-          file,
-          probing,
-        };
-      }
-
-      // Trust the library snapshot; stream errors handle missing remote files.
-      const libraryFiles = getLibrarySnapshot().files;
-      const updatedItem = libraryFiles.find((item) => item.Path === cleanPath);
-      if (!updatedItem) return { ok: false, error: "Movie not found in library", path: cleanPath };
-      timing("cached library lookup");
-
-      const { file } = buildLibraryFilePayload(updatedItem);
-      const { title, year } = resolveDisplay(cleanPath, file.name);
-      // Start the local stream server and begin prefetching startup bytes into RAM while any resume
-      // or HDR prompt runs. No movie URL is registered or given to a player until playback is confirmed.
-      void ensureStreamServer("", 60);
-      const predictedStart = getResumeStart(getProgress(cleanPath));
-      requestMoviePrefetch?.(cleanPath, "play", predictedStart);
-      const start = await choosePlaybackStart(getMainWindow(), cleanPath, title, resumeDirectly);
-      if (start === null) return { ok: false, cancelled: true };
-      if (start !== predictedStart) requestMoviePrefetch?.(cleanPath, "play", start);
-      const ready = await prepareHdrPlayback(updatedItem.Name, file.meta, getMainWindow(), "hdr-capable");
-      timing("HDR preparation (including any user prompt)");
-      if (!ready) return { ok: false, cancelled: true };
-
-      const confirmedAt = performance.now();
-      tracePlayback("final playback confirmation accepted");
-      traceDrivePlayConfirmed();
-      cancelAllSpeculativePrefetches?.();
-      _event.sender.send("lumex:playback-opening", cleanPath);
-      const audioLanguage = getPlaybackAudioLanguage(cleanPath, title, year, file.poster || undefined);
-      const serve = await ensureStreamServer("", 60);
-      timing("stream server preparation");
-      if (!serve.ok) {
-        return {
-          ok: false,
-          error: serve.error || "Failed to start local stream server",
-        };
-      }
-
-      const streams = createPlayerStreams();
-      pendingStreams = streams;
-      const url = streams.register(cleanPath, "movie");
-      if (!url) return { ok: false, error: "Could not register the movie stream" };
-      allowPlaybackPrefetch(cleanPath);
-      let sourceCheck: Promise<void> | undefined;
-      if (usesWindowsPlayerSandbox()) {
-        // The Windows media broker checks the header on the first bytes mpv reads, before mpv
-        // receives any of them, which saves a separate cloud round trip.
-        assertVideoFilename(updatedItem.Name);
-      } else {
-        // The check fills the proxy's head cache. The player starts meanwhile and gets the URL once it passes.
-        sourceCheck = assertMediaSource(url, updatedItem.Name);
-        sourceCheck.catch(() => {});
-      }
-      // Sidecar subtitles come from the last library scan, so Play makes no extra cloud listing.
-      const subtitles = findSidecarSubtitles(cleanPath, libraryFiles).flatMap((sub) => {
-        const subUrl = streams.register(sub.relPath, "subtitle");
-        return subUrl ? [{ url: subUrl, name: sub.name, title: sub.title, ...(sub.lang ? { lang: sub.lang } : {}) }] : [];
-      });
-      if (subtitles.length) tracePlayback(`sidecar subtitles: ${subtitles.length}`);
-      const launched = await launchPlayer(url, cleanPath, title, undefined, start, await audioLanguage, subtitles, sourceCheck, streams.release);
-      if (launched.ok) pendingStreams = undefined; // The player now owns this movie and its sidecars.
-      timing("player launch");
-      tracePlayback(`final confirmation to mpv handoff: ${Math.round(performance.now() - confirmedAt)}ms`);
-      if (!launched.ok) {
-        return {
-          ok: false,
-          error: launched.error || "Failed to launch media player",
-        };
-      }
-
-      noteMoviePlayed?.(cleanPath);
-      let probing = false;
-      if (file.isVideo && file.meta === null && bins.ffprobe) {
-        scheduleProbe(file.cacheKey, cleanPath);
-        file.probing = true;
-        probing = true;
-      }
-
-      return {
-        ok: true,
-        streamBase: serve.streamBase,
-        file,
-        probing,
-      };
-    } catch (err) {
-      return { ok: false, error: errorMessage(err) };
-    } finally {
-      pendingStreams?.release();
-    }
-  };
-
   handleTrusted("lumex:playMovie", async (event, relPath: string, opts?: PlayMovieOptions): Promise<PlayResponse> => {
     markPlaybackRequested();
     tracePlayback("Play requested");
     // On Windows, start a hidden player now so its start-up overlaps the prompts and stream preparation.
     prestartWindowsPlayer();
-    const result = await playMovie(event, relPath, opts?.resume === true);
+    const result = await playMovieCore(relPath, getMainWindow, {
+      resumeDirectly: opts?.resume === true,
+      notifyOpening: (cleanPath) => event.sender.send("lumex:playback-opening", cleanPath),
+    });
     if (!result.ok) {
       discardPrestartedPlayer();
       cancelAllSpeculativePrefetches?.(true);

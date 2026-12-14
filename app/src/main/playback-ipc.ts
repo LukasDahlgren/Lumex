@@ -44,12 +44,14 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
   skip?: (kind: "intro" | "credits" | "up-next") => void;
   /** The viewer asked to set a marker at the current position. */
   mark?: (kind: "intro-end" | "credits-start") => void;
-  compactExpand?: () => void;
-  compactClose?: () => void;
+  /** The viewer selected an item, dismissed (Esc), or clicked Close in the in-player Up Next row. */
+  upNextSelect?: (id: string) => void;
+  upNextDismiss?: () => void;
+  upNextClose?: () => void;
   loaded: () => void;
   progress: (position: number, duration: number | null, ended: boolean, final: boolean) => void;
   /** `starting` is true while the player holds a new movie paused until it can play smoothly. */
-  state?: (state: { positionSec: number; durationSec: number | null; paused: boolean; starting: boolean; connected: boolean; loaded: boolean; ended: boolean }) => void;
+  state?: (state: { positionSec: number; durationSec: number | null; paused: boolean; starting: boolean; connected: boolean; loaded: boolean; ended: boolean; eof?: boolean }) => void;
   cache?: (seconds: number | undefined, eof: boolean) => void;
   buffering?: (waiting: boolean) => void;
 }): () => void {
@@ -63,10 +65,11 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
   let starting = false;
   let connected = false;
   let ended = false;
+  let eof = false;
   // The shared connection can still deliver state from the previous movie while switching.
   let started = false;
   const notify = () => {
-    try { callbacks.state?.({ positionSec: position ?? 0, durationSec: duration, paused, starting, connected, loaded, ended }); } catch { /* UI must not interrupt playback. */ }
+    try { callbacks.state?.({ positionSec: position ?? 0, durationSec: duration, paused, starting, connected, loaded, ended, eof }); } catch { /* UI must not interrupt playback. */ }
   };
   const save = (force = false, ended = false, final = false) => {
     if (position === null || (!force && Date.now() - lastSave < 10_000)) return;
@@ -112,8 +115,8 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
       if (event.args[0] === "lumex-quit-app") callbacks.quitRequested?.();
       if (event.args[0] === "lumex-player-restored") callbacks.playerRestored?.();
       try {
-        if (event.args[0] === "lumex-compact-expand") callbacks.compactExpand?.();
-        if (event.args[0] === "lumex-compact-close") callbacks.compactClose?.();
+        if (event.args[0] === "lumex-up-next-dismiss") callbacks.upNextDismiss?.();
+        if (event.args[0] === "lumex-up-next-close") callbacks.upNextClose?.();
       } catch { /* UI must not interrupt playback. */ }
     }
     if (event.event === "client-message" && Array.isArray(event.args) && event.args.length === 2 && started && loaded) {
@@ -121,12 +124,13 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
       try {
         if (name === "lumex-skip" && (value === "intro" || value === "credits" || value === "up-next")) callbacks.skip?.(value);
         if (name === "lumex-mark" && (value === "intro-end" || value === "credits-start")) callbacks.mark?.(value);
+        if (name === "lumex-up-next-select" && typeof value === "string" && /^[0-9]{1,2}$/.test(value)) callbacks.upNextSelect?.(value);
       } catch { /* UI must not interrupt playback. */ }
     }
     if (event.event === "client-message" && Array.isArray(event.args) && event.args[0] === "lumex-hold" && typeof event.args[1] === "string") {
       tracePlayback(`player hold: ${event.args[1].slice(0, 240)}`);
     }
-    if (event.event === "start-file") { started = true; ended = false; loaded = false; position = null; duration = null; notify(); }
+    if (event.event === "start-file") { started = true; ended = false; eof = false; loaded = false; position = null; duration = null; notify(); }
     if (event.event === "file-loaded" && started) {
       markLoaded();
       notify();
@@ -178,6 +182,7 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
     }
     if (event.event === "end-file" && started) {
       ended = true;
+      eof = event.reason === "eof";
       const reason = typeof event.reason === "string" ? event.reason : "unknown";
       const fileError = typeof event.file_error === "string" && event.file_error ? ` error=${event.file_error}` : "";
       const pos = position !== null ? position.toFixed(1) : "?";

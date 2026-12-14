@@ -1,6 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
 import type {
-  ActivePlayback,
   AddLocalMoviesRequest,
   CopyUrlRequest,
   DiscoverFeedbackRequest,
@@ -138,12 +137,6 @@ const api: LumexBridge = {
     const handler = (_event: IpcRendererEvent, relPath: string) => cb(relPath);
     ipcRenderer.on("lumex:playback-opening", handler);
     return () => ipcRenderer.removeListener("lumex:playback-opening", handler);
-  },
-  /** The player shrank into its credits window (compact) or went back to full screen. */
-  onCreditsWindow: (cb: (playback: ActivePlayback) => void) => {
-    const handler = (_event: IpcRendererEvent, playback: ActivePlayback) => cb(playback);
-    ipcRenderer.on("lumex:credits-window", handler);
-    return () => ipcRenderer.removeListener("lumex:credits-window", handler);
   },
   onNavigateBack: (cb: () => void) => {
     ipcRenderer.on("lumex:navigate-back", () => cb());

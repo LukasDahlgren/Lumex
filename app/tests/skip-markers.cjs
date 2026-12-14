@@ -92,17 +92,34 @@ test("prompts: intro inside its range, credits only with a marker, Up Next near 
   assert.equal(skipPromptAt(295, none, 300), null);
 });
 
+const SAMPLE_MOVIES = [
+  { id: "0", kind: "movie", title: "Sequel", subtitle: "2024 · Same director" },
+  { id: "1", kind: "movie", title: "Other", subtitle: "Recently added" },
+];
+const SAMPLE_EPISODE = [
+  { id: "0", kind: "episode", title: "S01E02 · Next", subtitle: "Next episode" },
+  { id: "1", kind: "movie", title: "Other", subtitle: "Unwatched" },
+];
+
 function controllerFixture(options = {}) {
   const calls = [];
   const adapter = {
     showPrompt: (prompt) => calls.push(["prompt", prompt]),
     seek: (position) => calls.push(["seek", position]),
-    setCompact: (compact) => calls.push(["compact", compact]),
+    showUpNext: (state) => calls.push(["up-next", state]),
   };
-  const compactChanges = [];
-  const controller = new PlaybackSkipController(adapter, { autoCompactDelayMs: 20, noticeMs: 20, onCompactChange: (c) => compactChanges.push(c), ...options });
+  const upNextChanges = [];
+  let preheats = 0;
+  const controller = new PlaybackSkipController(adapter, {
+    resolveUpNext: () => SAMPLE_MOVIES,
+    autoUpNextDelayMs: 20,
+    noticeMs: 20,
+    onUpNextPreheat: () => { preheats += 1; },
+    onUpNextChange: (state) => upNextChanges.push(state),
+    ...options,
+  });
   const at = (positionSec, extra = {}) => controller.update({ positionSec, durationSec: 3000, loaded: true, ended: false, ...extra });
-  return { calls, controller, at, compactChanges };
+  return { calls, controller, at, upNextChanges, preheats: () => preheats };
 }
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -122,32 +139,53 @@ test("the controller offers Skip Intro and seeks to the intro end", () => {
   f.controller.dispose();
 });
 
-test("playing into the credits shrinks the player once; a seek past them only shows the button", async () => {
+test("playing into the credits opens the Up Next row once; a seek past them only shows the button", async () => {
   const f = controllerFixture();
   f.controller.setManualMarkers({ creditsStart: 2800 });
   f.at(2700);
-  f.at(2900); // A seek: no shrink.
+  f.at(2900); // A seek: no auto-open.
   assert.deepEqual(f.calls.at(-1), ["prompt", { kind: "credits", label: "Skip Credits" }]);
+  assert.equal(f.preheats(), 1);
   await wait(40);
-  assert.equal(f.controller.compact, false);
+  assert.equal(f.controller.upNextVisible, false);
   f.at(2799);
   f.at(2800.5);
   await wait(40);
-  assert.equal(f.controller.compact, true);
-  assert.deepEqual(f.compactChanges, [true]);
+  assert.equal(f.controller.upNextVisible, true);
   assert.equal(f.controller.reachedCredits, true);
-  assert.equal(f.controller.expand(), true);
-  assert.deepEqual(f.compactChanges, [true, false]);
-  // Back in full screen, the credits prompt and the automatic shrink stay away.
+  assert.deepEqual(f.upNextChanges.at(-1), { items: SAMPLE_MOVIES, ended: false, autoplaySec: 0 });
+  assert.deepEqual(f.controller.dismissUpNext(), { dismissed: true, wasEnded: false });
+  assert.equal(f.upNextChanges.at(-1), null);
+  // After dismissing during credits, the credits prompt and automatic open stay away until EOF.
   f.at(2799);
   f.at(2800.5);
   await wait(40);
-  assert.equal(f.controller.compact, false);
+  assert.equal(f.controller.upNextVisible, false);
   assert.notDeepEqual(f.calls.at(-1), ["prompt", { kind: "credits", label: "Skip Credits" }]);
   f.controller.dispose();
 });
 
-test("Skip Credits shrinks immediately and a manual marker shows a notice", async () => {
+test("EOF keeps the Up Next row with autoplay countdown for a next episode only", () => {
+  const movieFlow = controllerFixture({ resolveUpNext: () => SAMPLE_MOVIES });
+  movieFlow.at(2990);
+  movieFlow.at(3000, { ended: true, eof: true });
+  assert.equal(movieFlow.controller.upNextVisible, true);
+  assert.deepEqual(movieFlow.calls.at(-1), ["up-next", { items: SAMPLE_MOVIES, ended: true, autoplaySec: 0 }]);
+  assert.deepEqual(movieFlow.controller.dismissUpNext(), { dismissed: true, wasEnded: true });
+  movieFlow.controller.dispose();
+
+  const epFlow = controllerFixture({ resolveUpNext: () => SAMPLE_EPISODE, autoplaySec: 10 });
+  epFlow.at(2990);
+  epFlow.at(3000, { ended: true, eof: true });
+  assert.deepEqual(epFlow.calls.at(-1), ["up-next", { items: SAMPLE_EPISODE, ended: true, autoplaySec: 10 }]);
+  // Non-EOF end (e.g. stop/switch) hides the row instead of reopening it.
+  epFlow.at(3000, { ended: true, eof: false });
+  assert.equal(epFlow.controller.upNextVisible, false);
+  assert.deepEqual(epFlow.calls.at(-1), ["up-next", null]);
+  epFlow.controller.dispose();
+});
+
+test("Skip Credits opens Up Next immediately and a manual marker shows a notice", async () => {
   const f = controllerFixture();
   f.at(1000);
   assert.equal(f.controller.markHere("credits-start")?.creditsStart, 1000);
@@ -156,6 +194,14 @@ test("Skip Credits shrinks immediately and a manual marker shows a notice", asyn
   await wait(40);
   assert.deepEqual(f.calls.at(-1), ["prompt", { kind: "credits", label: "Skip Credits" }]);
   assert.equal(f.controller.requestSkip("credits"), true);
-  assert.deepEqual(f.calls.at(-1), ["compact", true]);
+  assert.deepEqual(f.calls.at(-1), ["up-next", { items: SAMPLE_MOVIES, ended: false, autoplaySec: 0 }]);
   f.controller.dispose();
+
+  const empty = controllerFixture({ resolveUpNext: () => [] });
+  empty.controller.setManualMarkers({ creditsStart: 2800 });
+  empty.at(2850);
+  assert.equal(empty.controller.requestSkip("credits"), true);
+  assert.equal(empty.controller.upNextVisible, false);
+  assert.deepEqual(empty.calls.at(-1), ["prompt", { kind: "notice", label: "Nothing unwatched to suggest" }]);
+  empty.controller.dispose();
 });

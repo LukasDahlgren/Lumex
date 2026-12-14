@@ -45,7 +45,6 @@ test("a provider media denial aborts an in-progress 206 and pauses playback acro
   t.mock.method(config, "getDataDir", () => tmp);
   t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
   t.mock.method(config, "isDirectPlayback", () => false);
-  t.mock.method(config, "usesPlaybackDiskCache", () => false);
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   let child;

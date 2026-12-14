@@ -5421,7 +5421,6 @@ async function refreshPlayback() {
     activePlayback = await lumex.getActivePlayback();
     LumexShows.onPlaybackSessions(activePlayback);
     renderMiniPlayer();
-    upNextPanel()?.sync(activePlayback);
     const liveKey = [...new Set(activePlayback.map((session) => session.path))].sort().join("|");
     const liveChanged = liveKey !== livePlaybackKey;
     // Markers set in the player ([ and ]) are saved by Lumex; pick them up once the movie closes.
@@ -5458,26 +5457,6 @@ async function sendPlaybackControl(action, positionSec) {
   } catch (err) { showToast(err.message || "Player control failed", "err"); }
   finally { playbackControlInFlight = false; await refreshPlayback(); }
 }
-
-/** The Up Next panel shown while the player plays the credits in its corner window (up-next.js). */
-function upNextPanel() {
-  if (upNextPanel.instance !== undefined) return upNextPanel.instance;
-  upNextPanel.instance = window.LumexUpNext?.createPanel({
-    getMovies: () => allMovies,
-    getFolders: () => movieFolders,
-    play: (movie) => playMovie(movie),
-    control: (id, action) => lumex.controlPlayback(id, action),
-    posterUrl: (movie) => safeImageUrl(movie?.poster || ""),
-    escapeHtml,
-    formatTime: playbackTime,
-    icons: { film: ICONS.film },
-  }) || null;
-  return upNextPanel.instance;
-}
-lumex.onCreditsWindow?.((playback) => {
-  upNextPanel()?.handleCreditsWindow(playback);
-  void refreshPlayback();
-});
 
 async function refreshMovieMarkers(path) {
   const movie = allMovies.find((entry) => entry.path === path);

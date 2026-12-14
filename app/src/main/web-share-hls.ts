@@ -36,6 +36,7 @@ import { matroskaAppendedCues, matroskaCuesOffset, matroskaIndexLayout, matroska
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
 import {
   isNvdecStartupError,
+  launchNvdecWorker,
   nvdecInputArgs,
   nvdecPixelFormat,
   reportNvdecStartupFailure,
@@ -44,6 +45,8 @@ import {
   type VideoHwDecode,
 } from "./nvdec";
 import { launchRemuxTool, REMUX_ALLOCATION_ARGS } from "./remux-input";
+import { LiveGpuTranscode, liveGpuVideoPlan, prewarmLiveGpu, liveMuxerArgs, liveNvencArgs, type LiveGpuVideoPlan, type LiveVideoSource } from "./gpu-live";
+import { hdrProbeArgs } from "./hdr10-metadata";
 import type { WebShareStreaming, WebShareStreamResult } from "./web-share";
 import {
   buildMoviePlan,
@@ -98,14 +101,21 @@ export interface WebShareHlsOptions {
   openSource(movieId: string): Promise<WebShareSource | null>;
   ffmpegPath?: string | null;
   ffprobePath?: string | null;
-  /** Override how workers start (tests). Defaults to the media sandbox (launchRemuxTool). */
-  launch?(bin: string, args: string[], kind: "probe" | "segment" | "subtitle"): WorkerLaunch;
+  /** Override how workers start (tests). Defaults to the media sandbox (launchRemuxTool, or the
+   * `--nvdec` worker when `nvdec` is set for an NVDEC segment transcode). */
+  launch?(bin: string, args: string[], kind: "probe" | "segment" | "subtitle", nvdec?: boolean): WorkerLaunch;
   /** Optional quality cap (reused from TV Sharing's maxBitrateMbps / maxResolution settings). */
   getQualityCap?(): WebShareQualityCap;
   /** Optional sidecar `.srt` files for a movie (works for local and cloud/Drive movies). */
   listSidecarSubtitles?(movieId: string): Promise<WebShareSidecarSubtitle[]>;
   /** Override encoder detection (tests). Defaults to detectDlnaVideoEncoder. */
   detectEncoder?(ffmpegBin: string): Promise<DlnaVideoEncoder>;
+  /**
+   * Run `hevc_nvenc` transcodes in the split GPU worker set (strict demux/decode, `--nvdec`,
+   * raw-frame `--encode-raw`, strict mux; see gpu-live.ts). Defaults to Windows without a `launch`
+   * override: the strict worker cannot load the NVIDIA driver there.
+   */
+  gpuWorkers?: boolean;
   /** Override NVDEC decode selection (tests). Defaults to selectNvdecDecode. */
   selectNvdec?(ffmpegBin: string, encoder: DlnaVideoEncoder, source: NvdecSource): Promise<VideoHwDecode | undefined>;
   maxConcurrentWorkers?: number;
@@ -818,6 +828,8 @@ export interface SegmentTranscodeOptions {
    * `hevc_nvenc`; ignored for all other encoders.
    */
   hwDecode?: VideoHwDecode;
+  /** Windows NVENC: output geometry for the split GPU worker set (buildSegmentArgs ignores it). */
+  gpu?: LiveGpuVideoPlan;
 }
 
 /** Sources VideoToolbox decodes to 4:2:0 surfaces on every supported Mac; others keep software decoding. */
@@ -858,7 +870,7 @@ export function buildSegmentArgs(input: SegmentArgsInput): string[] {
   const hwDecode = tc?.encoder === "hevc_videotoolbox" && tc.hardwareDecode === true && tc.width && tc.height
     ? (tc.scale && tc.maxResolution > 0 ? cappedVideoSize(tc.width, tc.height, tc.maxResolution) : { width: tc.width, height: tc.height })
     : undefined;
-  const nvdec = tc?.encoder === "hevc_nvenc" && tc.hwDecode === "nvdec";
+  const nvdec = usesNvdec(tc);
   const args = [
     "-hide_banner", "-nostdin", "-loglevel", "error",
     ...REMUX_ALLOCATION_ARGS,
@@ -893,13 +905,7 @@ export function buildSegmentArgs(input: SegmentArgsInput): string[] {
     for (const [opt, val] of colorOpts) {
       if (val && val !== "unknown" && val !== "unspecified") args.push(opt, val);
     }
-    const maxMbps = tc.maxBitrateMbps > 0 ? Math.max(4, Math.min(200, Math.round(tc.maxBitrateMbps))) : 0;
-    const targetMbps = maxMbps > 0 ? Math.max(3, Math.round(maxMbps * 0.8)) : 0;
-    const rateArgs = maxMbps > 0
-      ? ["-b:v", `${targetMbps}M`, "-maxrate", `${maxMbps}M`, "-bufsize", `${maxMbps * 2}M`]
-      : tc.encoder === "hevc_videotoolbox"
-        ? ["-q:v", "65"]
-        : ["-crf", "23"];
+    const rateArgs = hlsRateArgs(tc);
     if (tc.encoder === "hevc_nvenc") {
       args.push(
         "-c:v", "hevc_nvenc",
@@ -952,16 +958,7 @@ export function buildSegmentArgs(input: SegmentArgsInput): string[] {
     "-map_metadata", "-1",
     "-map_chapters", "-1",
     "-copyts",
-    "-avoid_negative_ts", "disabled",
-    "-output_ts_offset", String(HLS_TIMESTAMP_OFFSET_SEC),
-    "-video_track_timescale", "90000",
-    "-use_editlist", "0",
-    "-movflags", FMP4_FLAGS,
-    // ~1 s fragments even with long GOPs, so the first bytes of a segment leave quickly
-    // (hls.js gives up on a segment after 10 s without a first byte).
-    "-frag_duration", "1000000",
-    "-f", "mp4",
-    "pipe:1",
+    ...hlsFmp4OutputArgs(),
   );
   return args;
 }
@@ -975,6 +972,8 @@ export function buildProbeArgs(): string[] {
     "-probesize", String(PROBE_PREFIX_BYTES),
     "-analyzeduration", "3000000",
     "-show_streams", "-show_format",
+    // Windows: HDR10 mastering metadata of the first frames, which GPU transcodes pass to NVENC explicitly.
+    ...hdrProbeArgs(),
     "-of", "json",
     "-i", "pipe:0",
   ];
@@ -1106,14 +1105,15 @@ async function readRange(source: WebShareSource, start: number, end: number, sig
   return Buffer.concat(chunks).subarray(0, want);
 }
 
-function defaultLaunch(bin: string, args: string[], kind: "probe" | "segment" | "subtitle"): WorkerLaunch {
+function defaultLaunch(bin: string, args: string[], kind: "probe" | "segment" | "subtitle", nvdec = false): WorkerLaunch {
   // Same Seatbelt profile / Windows AppContainer + Job Object as the DLNA and remux workers:
   // no file or network access; the movie arrives on stdin and output leaves on stdout.
   if (kind === "probe") return launchRemuxTool(bin, args, undefined, PROBE_CPU_LIMIT_SEC, MAC_WORKER_KERNEL_MEMORY_MIB.probe);
   if (kind === "subtitle") return launchRemuxTool(bin, args, undefined, SUBTITLE_CPU_LIMIT_SEC);
   // Continuous HLS segment workers run for the duration of playback (like DLNA live transcodes),
   // so omit the per-process CPU-time cap while keeping Seatbelt/AppContainer + RSS/CPU-rate limits.
-  return launchRemuxTool(bin, args);
+  // NVDEC segment transcodes need the --nvdec worker (strict worker + registryRead, see nvdec.ts).
+  return launchNvdecWorker(bin, args, kind === "segment" && nvdec ? "nvdec" : undefined);
 }
 
 interface Worker {
@@ -1234,8 +1234,12 @@ interface ContinuousSessionDeps {
   source: WebShareSource;
   layout: MatroskaLayout;
   args: string[];
+  /** The segment args decode with NVDEC, so the worker must be the `--nvdec` sandbox. */
+  nvdec: boolean;
+  /** Windows NVENC: start the split GPU worker set at this segment instead of `args`. */
+  startGpu?: (startSeg: HlsSegment) => Worker;
   ffmpegBin: string;
-  launch: (bin: string, args: string[], kind: "probe" | "segment" | "subtitle") => WorkerLaunch;
+  launch: (bin: string, args: string[], kind: "probe" | "segment" | "subtitle", nvdec?: boolean) => WorkerLaunch;
   acquireSlots: (movieId: string, signal: AbortSignal) => Promise<() => void>;
   onDispose: (session: ContinuousHlsSession) => void;
 }
@@ -1406,7 +1410,9 @@ class ContinuousHlsSession {
       }
     });
 
-    const worker = startWorker(this.deps.launch(this.deps.ffmpegBin, this.deps.args, "segment"), "segment");
+    const worker = this.deps.startGpu
+      ? this.deps.startGpu(startSeg)
+      : startWorker(this.deps.launch(this.deps.ffmpegBin, this.deps.args, "segment", this.deps.nvdec), "segment");
     if (this.closed || this.abort.signal.aborted) {
       worker.kill();
       body.destroy();
@@ -1763,6 +1769,7 @@ export class WebShareHls implements WebShareStreaming {
 
   constructor(private readonly opts: WebShareHlsOptions) {
     this.global = new Semaphore(opts.maxConcurrentWorkers ?? DEFAULT_MAX_WORKERS);
+    if (!opts.detectEncoder && this.gpuWorkers()) prewarmLiveGpu(opts.ffmpegPath ?? findFfmpeg());
   }
 
   /** Cancel all work and drop caches (sharing stopped). The instance stays usable. */
@@ -1993,8 +2000,8 @@ export class WebShareHls implements WebShareStreaming {
     return bin;
   }
 
-  private launch(bin: string, args: string[], kind: "probe" | "segment" | "subtitle"): WorkerLaunch {
-    return (this.opts.launch ?? defaultLaunch)(bin, args, kind);
+  private launch(bin: string, args: string[], kind: "probe" | "segment" | "subtitle", nvdec = false): WorkerLaunch {
+    return (this.opts.launch ?? defaultLaunch)(bin, args, kind, nvdec);
   }
 
   private async probe(source: WebShareSource, profiles: Map<number, string>): Promise<MoviePlan> {
@@ -2085,12 +2092,18 @@ export class WebShareHls implements WebShareStreaming {
     if (!decision) return null;
     const ffmpegBin = this.ffmpeg();
     const detect = this.opts.detectEncoder ?? detectDlnaVideoEncoder;
-    const encoder = await detect(ffmpegBin);
+    let encoder = await detect(ffmpegBin);
+    let gpu: LiveGpuVideoPlan | undefined;
+    if (encoder === "hevc_nvenc" && this.gpuWorkers()) {
+      // NVENC runs only on validated raw frames; unsupported geometry uses the software encoder.
+      gpu = (plan.video && liveGpuVideoPlan(liveVideoFromPlan(plan.video), decision.scale ? decision.maxResolution : 0, "fast_bilinear")) || undefined;
+      if (!gpu) encoder = "libx265";
+    }
     const hardwareDecode = encoder === "hevc_videotoolbox" && !entry.softwareDecode && canDecodeWithVideoToolbox(plan.video);
     const nvdecSource = encoder === "hevc_nvenc" && !entry.softwareDecode ? nvdecSourceFor(plan) : undefined;
     const selectNvdec = this.opts.selectNvdec ?? selectNvdecDecode;
     const hwDecode = nvdecSource ? await selectNvdec(ffmpegBin, encoder, nvdecSource) : undefined;
-    const decodeTag = hardwareDecode ? "-vtdec" : hwDecode === "nvdec" ? "-nvdec" : "";
+    const decodeTag = (hardwareDecode ? "-vtdec" : hwDecode === "nvdec" ? "-nvdec" : "") + (gpu ? "-gpu" : "");
     return {
       capKey: `${decision.capKey}-${encoder}${decodeTag}`,
       ...(hwDecode === "nvdec" && nvdecSource ? { nvdecSource } : {}),
@@ -2106,8 +2119,28 @@ export class WebShareHls implements WebShareStreaming {
         colorRange: plan.video?.colorRange,
         ...(hardwareDecode ? { width: plan.video!.width, height: plan.video!.height, hardwareDecode } : {}),
         ...(hwDecode ? { hwDecode } : {}),
+        ...(gpu ? { gpu } : {}),
       },
     };
+  }
+
+  private gpuWorkers(): boolean {
+    return this.opts.gpuWorkers ?? (process.platform === "win32" && !this.opts.launch);
+  }
+
+  /** Windows NVENC: one split GPU transcode from `startSeg` (see gpu-live.ts). */
+  private startGpuWorker(plan: MoviePlan, variant: VariantKey, transcode: SegmentTranscodeOptions, startSeg: HlsSegment): Worker {
+    const track = variant.mode === "none" ? undefined : plan.audio.find((a) => a.ordinal === variant.audioOrdinal);
+    const gpu = transcode.gpu;
+    if (!gpu || !plan.video) throw new Error("GPU transcode without a GPU plan");
+    return gpuWorker(startHlsGpuTranscode({
+      bin: this.ffmpeg(),
+      video: liveVideoFromPlan(plan.video),
+      transcode: { ...transcode, gpu },
+      audio: track && variant.mode !== "none" ? { ordinal: track.ordinal, mode: variant.mode, aacChannels: track.aacChannels } : undefined,
+      startSec: startSeg.start,
+      durationSec: plan.durationSec,
+    }));
   }
 
   private async masterPlaylist(entry: MovieEntry, source: WebShareSource, plan: MoviePlan, track: AudioPlan | undefined, quality: WebShareQuality, signal?: AbortSignal, movieId?: string): Promise<string> {
@@ -2235,7 +2268,10 @@ export class WebShareHls implements WebShareStreaming {
     const abort = new AbortController();
     try {
       const body = await source.createStream(seg.byteStart, end);
-      const worker = startWorker(this.launch(this.ffmpeg(), this.segmentArgs(plan, variant, transcode), "segment"), "segment");
+      const worker = transcode?.gpu
+        ? this.startGpuWorker(plan, variant, transcode, seg)
+        : startWorker(this.launch(this.ffmpeg(), this.segmentArgs(plan, variant, transcode), "segment",
+          usesNvdec(transcode)), "segment");
       const timer = setTimeout(() => abort.abort(), SEGMENT_FIRST_BYTE_TIMEOUT_MS);
       abort.signal.addEventListener("abort", () => { worker.kill(); body.destroy(); }, { once: true });
       let out = Buffer.alloc(0);
@@ -2321,8 +2357,10 @@ export class WebShareHls implements WebShareStreaming {
         source,
         layout,
         args,
+        nvdec: usesNvdec(tc?.options),
+        ...(tc?.options.gpu ? { startGpu: (startSeg: HlsSegment) => this.startGpuWorker(plan, variant, tc.options, startSeg) } : {}),
         ffmpegBin,
-        launch: (bin, a, kind) => this.launch(bin, a, kind),
+        launch: (bin, a, kind, nvdec) => this.launch(bin, a, kind, nvdec),
         acquireSlots: (mId, signal) => this.acquireSessionSlots(mId, signal),
         onDispose: (s) => this.dropSession(s),
       });
@@ -2368,6 +2406,101 @@ export class WebShareHls implements WebShareStreaming {
       release();
     }
   }
+}
+
+/** Matches buildSegmentArgs: NVDEC input args are added only for `hevc_nvenc` + `hwDecode: "nvdec"`. */
+function usesNvdec(tc: SegmentTranscodeOptions | undefined): boolean {
+  return tc?.encoder === "hevc_nvenc" && tc.hwDecode === "nvdec";
+}
+
+function liveVideoFromPlan(v: NonNullable<MoviePlan["video"]>): LiveVideoSource {
+  return {
+    width: v.width,
+    height: v.height,
+    is10Bit: v.is10Bit === true,
+    frameRate: v.frameRate,
+    frameRateRational: v.frameRateRational,
+    sampleAspectRatio: v.sampleAspectRatio,
+    colorPrimaries: v.colorPrimaries,
+    colorTransfer: v.colorTransfer,
+    colorSpace: v.colorSpace,
+    colorRange: v.colorRange,
+    hdr10: v.hdr10,
+  };
+}
+
+/** Rate control shared by the single-process and GPU segment transcodes. */
+function hlsRateArgs(tc: SegmentTranscodeOptions): string[] {
+  const maxMbps = tc.maxBitrateMbps > 0 ? Math.max(4, Math.min(200, Math.round(tc.maxBitrateMbps))) : 0;
+  const targetMbps = maxMbps > 0 ? Math.max(3, Math.round(maxMbps * 0.8)) : 0;
+  return maxMbps > 0
+    ? ["-b:v", `${targetMbps}M`, "-maxrate", `${maxMbps}M`, "-bufsize", `${maxMbps * 2}M`]
+    : tc.encoder === "hevc_videotoolbox"
+      ? ["-q:v", "65"]
+      : ["-crf", "23"];
+}
+
+/** fMP4 output options shared by the single-process segment worker and the GPU strict muxer. */
+function hlsFmp4OutputArgs(): string[] {
+  return [
+    "-avoid_negative_ts", "disabled",
+    "-output_ts_offset", String(HLS_TIMESTAMP_OFFSET_SEC),
+    "-video_track_timescale", "90000",
+    "-use_editlist", "0",
+    "-movflags", FMP4_FLAGS,
+    // ~1 s fragments even with long GOPs, so the first bytes of a segment leave quickly
+    // (hls.js gives up on a segment after 10 s without a first byte).
+    "-frag_duration", "1000000",
+    "-f", "mp4",
+    "pipe:1",
+  ];
+}
+
+/**
+ * Windows Web Sharing GPU transcode from one segment on: the same output as buildSegmentArgs
+ * (HEVC `hvc1` + one audio track in fMP4, source timestamps + HLS_TIMESTAMP_OFFSET_SEC), split
+ * across the GPU worker set. The strict worker keeps source timestamps (`-copyts`), the decoder's
+ * frame grid starts at the segment's keyframe and the muxer places the NVENC output there.
+ */
+export function startHlsGpuTranscode(o: {
+  bin: string;
+  video: LiveVideoSource;
+  transcode: SegmentTranscodeOptions & { gpu: LiveGpuVideoPlan };
+  audio?: { ordinal: number; mode: "copy" | "aac"; aacChannels: number };
+  startSec: number;
+  durationSec?: number;
+}): LiveGpuTranscode {
+  const { transcode: tc } = o;
+  const channels = o.audio && o.audio.aacChannels >= 6 ? 6 : 2;
+  const startSec = Number.isFinite(o.startSec) && o.startSec > 0 ? o.startSec : 0;
+  const rate = tc.maxBitrateMbps > 0 ? hlsRateArgs(tc) : ["-cq", "23", "-b:v", "0"];
+  return new LiveGpuTranscode({
+    bin: o.bin,
+    decoder: tc.hwDecode === "nvdec" ? "nvdec" : "cpu",
+    source: { formats: HLS_INPUT_FORMATS, inputArgs: ["-f", "matroska"], copyts: true },
+    videoOrdinal: 0,
+    video: tc.gpu,
+    startSec,
+    audio: o.audio ? {
+      ordinal: o.audio.ordinal,
+      codecArgs: o.audio.mode === "copy" ? ["-c:a", "copy"] : ["-c:a", "aac", "-ac", String(channels), "-b:a", channels === 6 ? "384k" : "192k"],
+    } : undefined,
+    encoderArgs: liveNvencArgs(o.video, tc.gpu.geometry, rate),
+    // hvc1 (parameter sets in the sample entry) is what Safari requires for HEVC in MP4.
+    muxerArgs: liveMuxerArgs(Boolean(o.audio), startSec, ["-tag:v", "hvc1", ...hlsFmp4OutputArgs()]),
+    durationSec: o.durationSec,
+  });
+}
+
+function gpuWorker(transcode: LiveGpuTranscode): Worker {
+  transcode.stdin.on("error", () => { /* EPIPE once the source worker has what it needs */ });
+  const exited = new Promise<number | null>((resolve) => transcode.once("close", (code: number | null) => resolve(code)));
+  return {
+    proc: transcode as unknown as ChildProcess,
+    stderr: () => transcode.diagnostics(),
+    exited,
+    kill: () => { transcode.kill(); },
+  };
 }
 
 function nvdecSourceFor(plan: MoviePlan): NvdecSource | undefined {
