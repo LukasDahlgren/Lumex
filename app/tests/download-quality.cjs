@@ -7,6 +7,7 @@ const path = require("node:path");
 const { Readable, PassThrough } = require("node:stream");
 const { test } = require("node:test");
 const vm = require("node:vm");
+const { moduleSource } = require("./helpers/renderer-app.cjs");
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const main = name => path.join(dist, "main", name + ".js");
 const { watchDownloadProgress } = require(main("download-progress"));
@@ -126,7 +127,7 @@ test("Conversion ETA follows output time, ignoring diagnostics, duplicates, jump
 });
 
 test("Transfer progress includes encoding after the network finishes and hides stale estimates", () => {
-  const js = fs.readFileSync(path.resolve(__dirname, "../src/renderer/app.js"), "utf8");
+  const js = moduleSource("transfers.js");
   const details = vm.runInNewContext(js.slice(js.indexOf("function sidebarJobDetails("), js.indexOf("function sidebarJobActions(")) + "\nsidebarJobDetails",
     { humanSize: String, formatTimeShort: s => s + "s", describeSourceTransfer: () => "", Date: { now: () => 25000 } });
   const job = { kind: "download", sourceBytes: 123, sourceStats: { complete: true, bytesRead: 123 },
