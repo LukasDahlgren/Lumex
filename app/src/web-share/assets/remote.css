@@ -420,6 +420,29 @@ body.keyboard-nav .remote-toggle:focus-visible:not(:disabled) {
   font-size: 12px;
 }
 
+.remote-subfooter-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.remote-unpair-btn[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+/* Keep-awake fallback clip (see keep-awake.js): on the page so browsers count it as playing, never seen. */
+.keep-awake-video {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 64px;
+  height: 64px;
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+
 /* Dialog choices & Jump to form */
 .dialog-options {
   display: flex;

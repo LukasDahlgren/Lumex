@@ -11,6 +11,8 @@
 import {
   PAIRING_CODE_LENGTH,
   connectEvents,
+  connectWithInvite,
+  createQrSvg,
   defaultDeviceName,
   describePairError,
   getCachedSession,
@@ -18,8 +20,10 @@ import {
   getSession,
   onUnpaired,
   pairDevice,
+  requestScreenInvite,
   sendCommand,
   setupKeyboardNav,
+  takeLinkSecret,
   unpairDevice,
 } from "/assets/api.js";
 import { createWebBridge } from "./bridge.js";
@@ -55,6 +59,9 @@ const state = {
   events: null,
   lastFocus: null,
   userEditedDeviceName: false,
+  // Set when a QR link (#pair=<code>) is pairing this browser as a Remote.
+  linkPairing: false,
+  invite: null, // { expiresAt, timer } while the "Connect phone" QR is shown
 };
 
 function readStoredScreen() {
@@ -107,12 +114,12 @@ function setPairRole(role) {
   }
 }
 
-function showPairDialog(hostName) {
+function showPairDialog(hostName, role = requestedRole) {
   document.body.classList.add("is-unpaired");
   renderPlaceholderHome();
   syncTopbar();
   $("pairHostSubtitle").textContent = `Enter the 6-digit code shown on ${hostName || "Lumex"}.`;
-  setPairRole(requestedRole || "player");
+  setPairRole(role || "player");
   $("pairError").hidden = true;
   $("pairCodeInput").value = "";
   if (!$("pairDialog").open) $("pairDialog").showModal();
@@ -144,8 +151,8 @@ async function submitPair(e) {
       $("pairCodeInput").select();
       return;
     }
-    // Came from /remote: go back there. Players stay here; /player opens only for a movie.
-    if (requestedRole === "remote" && result.session.role === "remote") {
+    // Came from /remote or a QR link: go to the remote. Players stay here; /player opens only for a movie.
+    if ((requestedRole === "remote" || state.linkPairing) && result.session.role === "remote") {
       window.location.replace("/remote");
       return;
     }
@@ -177,6 +184,118 @@ function bindPairDialog() {
     e.target.value = e.target.value.replace(/\D/g, "").slice(0, PAIRING_CODE_LENGTH);
   });
   $("pairForm").addEventListener("submit", submitPair);
+}
+
+// ---------- QR links ----------
+
+/**
+ * Handle a scanned QR link before anything else. Returns true when this page is navigating away.
+ * `#pair=<code>` (desktop pairing card) pairs this browser as a Remote; `#connect=<invite>` (a screen's
+ * "Connect phone" QR) pairs it if needed and opens the remote for that screen.
+ */
+async function handleLink(link, session) {
+  if (link.kind === "invalid") {
+    showToast("That pairing link is incomplete. Scan the QR code again.", "error");
+    return false;
+  }
+  if (session?.paired && session.role === "player") {
+    showToast("This browser is paired as a Player. Disconnect it first to use it as a remote.", "error");
+    return false;
+  }
+  if (link.kind === "pair") {
+    if (session?.paired) {
+      window.location.replace("/remote");
+      return true;
+    }
+    state.linkPairing = true;
+    showPairDialog(session?.hostName, "remote");
+    $("pairCodeInput").value = link.code;
+    $("pairForm").requestSubmit();
+    return true;
+  }
+  // link.kind === "connect"
+  $("home").replaceChildren(Object.assign(document.createElement("div"), { className: "loading", textContent: "Connecting to the screen…" }));
+  let result;
+  try {
+    result = await connectWithInvite({ invite: link.invite, deviceName: defaultDeviceName("remote") });
+  } catch {
+    result = { ok: false, error: "network" };
+  }
+  if (result.ok) {
+    window.location.replace(`/remote?screenId=${encodeURIComponent(result.screenId)}`);
+    return true;
+  }
+  const reason = result.error === "invalid_code" || result.error === "expired" ? "invite_used" : result.error;
+  if (session?.paired) {
+    showToast(describePairError(reason), "error");
+    return false;
+  }
+  showPairDialog(session?.hostName, "remote");
+  showPairError(describePairError(reason));
+  return true;
+}
+
+// ---------- "Connect phone" QR (player screens) ----------
+
+function stopInviteTimer() {
+  if (state.invite?.timer) clearInterval(state.invite.timer);
+  state.invite = null;
+}
+
+function renderInviteExpiry() {
+  const left = state.invite ? Math.max(0, Math.round((state.invite.expiresAt - Date.now()) / 1000)) : 0;
+  if (state.invite && left <= 0) {
+    // Expired while open: fetch a fresh one so the screen never shows a dead code.
+    void showInvite();
+    return;
+  }
+  $("connectExpiry").textContent = state.invite
+    ? `New code in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}. Works once.`
+    : "";
+}
+
+async function showInvite() {
+  stopInviteTimer();
+  const box = $("connectQr");
+  box.replaceChildren(Object.assign(document.createElement("span"), { className: "connect-qr-loading", textContent: "Creating code…" }));
+  let res;
+  try {
+    res = await requestScreenInvite();
+  } catch (err) {
+    if (err?.status === 401) return goPair();
+    res = null;
+  }
+  if (!$("connectDialog").open) return;
+  if (!res?.ok || !res.qr) {
+    box.replaceChildren(Object.assign(document.createElement("span"), { className: "connect-qr-loading", textContent: "Could not create a code. Close and try again." }));
+    return;
+  }
+  box.replaceChildren(createQrSvg(res.qr, "QR code that connects a phone to this screen"));
+  const expiresAt = Date.parse(res.expiresAt);
+  // Refresh a little early so a scan never lands on an expired code.
+  state.invite = { expiresAt: Number.isFinite(expiresAt) ? expiresAt - 5000 : Date.now() + 60_000, timer: setInterval(renderInviteExpiry, 1000) };
+  renderInviteExpiry();
+}
+
+function openConnectDialog() {
+  if (state.session?.role !== "player") return;
+  if (!$("connectDialog").open) $("connectDialog").showModal();
+  void showInvite();
+}
+
+function closeConnectDialog() {
+  if ($("connectDialog").open) $("connectDialog").close();
+}
+
+function bindConnectDialog() {
+  $("connectPhoneBtn").addEventListener("click", openConnectDialog);
+  $("connectDialogClose").addEventListener("click", closeConnectDialog);
+  $("connectDialog").addEventListener("close", () => {
+    const hadInvite = Boolean(state.invite);
+    stopInviteTimer();
+    $("connectQr").replaceChildren();
+    if (hadInvite) requestScreenInvite({ cancel: true }).catch(() => {});
+  });
 }
 
 const canEdit = () => Boolean(state.session?.paired) && state.session?.guest !== true;
@@ -715,7 +834,7 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
-    if ($("screenDialog").open || $("pairDialog").open || $("playerFrame")) return;
+    if ($("screenDialog").open || $("pairDialog").open || $("connectDialog").open || $("playerFrame")) return;
     const inInput = /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "");
     if (e.key === "/" && !inInput) {
       e.preventDefault();
@@ -770,6 +889,9 @@ async function loadLibrary() {
 async function init() {
   bindEvents();
   bindPairDialog();
+  bindConnectDialog();
+  // Strip any QR secret from the address bar before anything can record it.
+  const link = takeLinkSecret();
   let session;
   try {
     session = await getSession(); // also caches the CSRF token for POSTs
@@ -777,6 +899,7 @@ async function init() {
     $("home").replaceChildren(view.buildEmpty(document, "Unable to reach the Lumex host", "Make sure Web Sharing is on."));
     return;
   }
+  if (link && await handleLink(link, session)) return;
   if (!session?.paired) return showPairDialog(session?.hostName);
   await enterHome(session);
 }
@@ -787,6 +910,7 @@ async function enterHome(session) {
 
   // A Player device plays from this page (see onCommand); only remotes have a separate page.
   $("modeLink").hidden = session.role !== "remote";
+  $("connectPhoneBtn").hidden = session.role !== "player";
   $("menuDeviceName").textContent = session.deviceName || "This device";
   $("menuHostName").textContent = `${session.guest ? "Guest · " : ""}Streaming from ${session.hostName || "Lumex"}`;
   $("avatarInitial").textContent = (session.deviceName || "L").trim().charAt(0).toUpperCase() || "L";
@@ -809,6 +933,10 @@ function startEvents(session) {
       renderScreenChip();
     },
     onRevoked: goPair,
+    onPhoneConnected: ({ name } = {}) => {
+      closeConnectDialog();
+      showToast(`${typeof name === "string" && name ? name : "Phone"} connected as a remote`, "info");
+    },
     // A remote picked a movie for this screen: open the player with it.
     // No user gesture here, so the player may still ask for a tap to start audibly.
     onCommand: (cmd) => {

@@ -2451,6 +2451,19 @@ body.keyboard-nav .settings-nav-item:focus-visible svg {
 }
 .web-share-code.is-empty { color: var(--muted); user-select: none; }
 
+/* QR codes need dark modules on a light field; the drawing includes its own quiet zone. */
+.web-share-qr {
+  width: 148px;
+  max-width: 100%;
+  margin: 2px 0 10px;
+}
+.web-share-qr svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+}
+
 .web-share-expiry {
   color: var(--muted);
   font-variant-numeric: tabular-nums;

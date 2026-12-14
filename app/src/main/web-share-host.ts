@@ -8,7 +8,8 @@ import http from "node:http";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import type { DlnaSettings } from "../shared/types";
-import type { WebShareLibrary, WebShareMovie, WebShareState } from "../shared/web-share-protocol";
+import { PAIR_LINK_PARAM, type WebShareLibrary, type WebShareMovie, type WebShareState } from "../shared/web-share-protocol";
+import { qrSvgFor } from "./qr-code";
 import { recordPlayback, savePlaybackProgress, getProgress, notifyCloudChange } from "./cloud-sync";
 import { getDataDir } from "./config";
 import { readCachedDescription } from "./description-cache";
@@ -897,14 +898,38 @@ export function extractBoundEndpoint(state: WebShareState): { address: string; p
 
 /** Prepend `http://<hostName>:<port>/` in front of the IP URL when sharing is running and mDNS is active. */
 export function withMdnsUrl(state: WebShareState, hostName: string | null | undefined): WebShareState {
-  if (!state.running || !hostName) return state;
+  if (!state.running || !hostName) return withPairingLink(state);
   const port = state.port ?? extractBoundEndpoint(state)?.port;
-  if (!port) return state;
+  if (!port) return withPairingLink(state);
   const mdnsUrl = port === 80 ? `http://${hostName}/` : `http://${hostName}:${port}/`;
-  return {
+  return withPairingLink({
     ...state,
     urls: [mdnsUrl, ...state.urls.filter((u) => u !== mdnsUrl)],
-  };
+  });
+}
+
+/**
+ * Add the one-scan pairing link and its QR drawing for the desktop pairing card. The link uses the
+ * first (friendliest) address, normally `lumex.local`, so the phone's saved bookmark keeps working
+ * when the host's IP changes. The code rides in the URL fragment, which browsers never send to the host.
+ */
+export function withPairingLink(state: WebShareState): WebShareState {
+  const { pairingLink: _link, pairingQr: _qr, ...rest } = state;
+  if (!state.running || !state.pairingCode || !state.urls[0]) return rest;
+  let base: URL;
+  try {
+    base = new URL(state.urls[0]);
+  } catch {
+    return rest;
+  }
+  if (base.protocol !== "http:" && base.protocol !== "https:") return rest;
+  base.hash = `${PAIR_LINK_PARAM}=${encodeURIComponent(state.pairingCode)}`;
+  const link = base.toString();
+  try {
+    return { ...rest, pairingLink: link, pairingQr: qrSvgFor(link) };
+  } catch {
+    return { ...rest, pairingLink: link };
+  }
 }
 
 let activeMdns: WebShareMdnsHandle | null = null;

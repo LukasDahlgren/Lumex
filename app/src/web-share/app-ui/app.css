@@ -1105,6 +1105,48 @@ body.keyboard-nav .wide-card:focus-visible .wide-play {
   line-height: 1.5;
 }
 
+/* ---------- "Connect phone" QR (player screens) ---------- */
+
+.connect-dialog {
+  width: min(380px, calc(100vw - 32px));
+  text-align: center;
+}
+
+.connect-qr {
+  display: grid;
+  place-items: center;
+  margin: 2px 20px 0;
+  aspect-ratio: 1;
+}
+
+/* QR codes need dark modules on a light field with a quiet zone (part of the drawing). */
+.qr-code {
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+  image-rendering: pixelated;
+}
+
+.connect-qr-loading {
+  color: var(--text-2);
+  font-size: 13.5px;
+}
+
+.connect-hint {
+  margin: 14px 24px 4px;
+  color: var(--text-2);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.connect-expiry {
+  margin: 0 24px 20px;
+  min-height: 1.5em;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---------- Unpaired: placeholder home + pairing popup ---------- */
 
 body.is-unpaired .topbar-right {

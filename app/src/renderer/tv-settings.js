@@ -1196,6 +1196,36 @@ if (sharingToggleBtn && lumex.getDlnaState) {
     const wsExpiry = $("webShareCodeExpiry");
     const wsNewCode = $("webShareNewCodeBtn");
     const wsCopy = $("webShareCopyBtn");
+    const wsQr = $("webShareQr");
+    let wsQrPath = "";
+    // One-scan pairing: the host draws the QR (pairingQr) for pairingLink, which carries the code in
+    // its #fragment and pairs the phone as a Remote. Drawn with createElementNS and setAttribute only.
+    const renderQr = (qr) => {
+      const path = qr && typeof qr.path === "string" && Number(qr.size) > 0 ? qr.path : "";
+      wsQr.hidden = !path;
+      if (path === wsQrPath) return;
+      wsQrPath = path;
+      if (!path) {
+        wsQr.replaceChildren();
+        return;
+      }
+      const ns = "http://www.w3.org/2000/svg";
+      const size = String(Number(qr.size));
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+      svg.setAttribute("shape-rendering", "crispEdges");
+      svg.setAttribute("role", "img");
+      svg.setAttribute("aria-label", "QR code: scan with your phone to pair it as a remote");
+      const bg = document.createElementNS(ns, "rect");
+      bg.setAttribute("width", size);
+      bg.setAttribute("height", size);
+      bg.setAttribute("fill", "#fff");
+      const dots = document.createElementNS(ns, "path");
+      dots.setAttribute("d", path);
+      dots.setAttribute("fill", "#000");
+      svg.append(bg, dots);
+      wsQr.replaceChildren(svg);
+    };
     let wsState = null;
     let wsTimer = null;
     let copyResetTimer = null;
@@ -1230,8 +1260,11 @@ if (sharingToggleBtn && lumex.getDlnaState) {
       const hasCode = Boolean(state.pairingCode);
       wsCode.textContent = hasCode ? state.pairingCode.replace(/^(\d{3})(\d{3})$/, "$1 $2") : "––– –––";
       wsCode.classList.toggle("is-empty", !hasCode);
+      renderQr(running && hasCode ? state.pairingQr : null);
       wsCodeHint.textContent = hasCode
-        ? "Open the link on your device and enter the code."
+        ? (state.pairingQr
+          ? "Scan with your phone to use it as a remote, or open the link on any device and enter the code."
+          : "Open the link on your device and enter the code.")
         : "Get a one-time code, then enter it on the device.";
       wsNewCode.textContent = hasCode ? "New code" : "Get code";
       wsTick();

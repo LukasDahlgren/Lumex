@@ -157,7 +157,10 @@
 
     <footer class="remote-subfooter">
       <span class="remote-conn-text" id="connText">Connected</span>
-      <button class="btn btn-ghost remote-unpair-btn" id="unpairBtn" type="button">Disconnect</button>
+      <span class="remote-subfooter-actions">
+        <button class="btn btn-ghost remote-unpair-btn" id="lockControlsBtn" type="button" aria-pressed="false" title="Show play, pause and skip on your phone's lock screen" hidden>Lock screen controls</button>
+        <button class="btn btn-ghost remote-unpair-btn" id="unpairBtn" type="button">Disconnect</button>
+      </span>
     </footer>
   </main>
 

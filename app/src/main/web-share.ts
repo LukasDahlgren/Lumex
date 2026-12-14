@@ -13,7 +13,10 @@ import {
   WEB_SHARE_COOKIE,
   WEB_SHARE_CSRF_HEADER,
   WEB_SHARE_DEFAULT_PORT,
+  CONNECT_LINK_PARAM,
+  type ConnectResponse,
   type PairResponse,
+  type ScreenInviteResponse,
   type WebShareCommand,
   type WebShareLibrary,
   type WebShareMovie,
@@ -27,6 +30,7 @@ import {
 } from "../shared/web-share-protocol";
 import { selectPrivateLanAddress } from "./dlna";
 import { normalizeClientIp } from "./dlna-proxy";
+import { qrSvgFor } from "./qr-code";
 import { sharingActivity, type SharingStreamHandle } from "./sharing-activity";
 import {
   WebSharePairing,
@@ -1266,7 +1270,13 @@ class WebShareServer {
       const body = await readJsonBody(req);
       return this.handlePair(ctx, body);
     }
-    if (!["/api/unpair", "/api/command", "/api/state", "/api/favorite", "/api/watchlist"].includes(pathname)) {
+    if (pathname === "/api/connect") {
+      // Also pre-session (the phone may not be paired yet). The invite token is the secret, and the
+      // same Content-Type, Origin and Sec-Fetch-Site checks as /api/pair apply.
+      const body = await readJsonBody(req);
+      return this.handleConnect(ctx, body);
+    }
+    if (!["/api/unpair", "/api/command", "/api/state", "/api/favorite", "/api/watchlist", "/api/invite"].includes(pathname)) {
       return sendJson(res, 404, { error: "not_found" });
     }
     const device = this.requireDevice(ctx);
@@ -1282,6 +1292,8 @@ class WebShareServer {
       case "/api/favorite":
       case "/api/watchlist":
         return this.handleListToggle(ctx, device, body);
+      case "/api/invite":
+        return this.handleInvite(ctx, device, body);
       default:
         return this.handleState(ctx, device, body);
     }
@@ -1325,6 +1337,78 @@ class WebShareServer {
         deviceName: result.device.name,
         csrfToken: this.pairing.csrfTokenFor(result.credential) ?? undefined,
         hostName: this.opts.hostName || "Lumex",
+      },
+    };
+    sendJson(ctx.res, 200, out);
+  }
+
+  /** A player screen asks for a one-use "Connect a phone" QR (or cancels its live one). */
+  private handleInvite(ctx: RequestContext, device: AuthenticatedDevice, body: unknown): void {
+    if (device.role !== "player") {
+      const out: ScreenInviteResponse = { ok: false, error: "forbidden" };
+      return sendJson(ctx.res, 403, out);
+    }
+    const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+    if (b.cancel === true) {
+      this.pairing.cancelScreenInvite(device.deviceId);
+      const out: ScreenInviteResponse = { ok: true, cancelled: true };
+      return sendJson(ctx.res, 200, out);
+    }
+    const invite = this.pairing.issueScreenInvite(device.deviceId);
+    if (!invite) {
+      const out: ScreenInviteResponse = { ok: false, error: "forbidden" };
+      return sendJson(ctx.res, 403, out);
+    }
+    // Same origin the screen is using (Host was validated by isAllowedHost), so the phone lands on
+    // the address this household already uses, e.g. lumex.local.
+    const origin = `${ctx.secure ? "https" : "http"}://${String(ctx.req.headers.host).toLowerCase()}`;
+    const url = `${origin}/#${CONNECT_LINK_PARAM}=${invite.token}`;
+    let qr;
+    try {
+      qr = qrSvgFor(url);
+    } catch {
+      this.pairing.cancelScreenInvite(device.deviceId);
+      const out: ScreenInviteResponse = { ok: false, error: "bad_request" };
+      return sendJson(ctx.res, 400, out);
+    }
+    ctx.res.setHeader("Cache-Control", "no-store");
+    const out: ScreenInviteResponse = { ok: true, url, expiresAt: new Date(invite.expiresAt).toISOString(), qr };
+    sendJson(ctx.res, 200, out);
+  }
+
+  /** A phone scanned a screen's QR: pair it as a Remote (unless it already is one) and name the screen. */
+  private handleConnect(ctx: RequestContext, body: unknown): void {
+    const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+    const result = this.pairing.redeemScreenInvite(
+      { invite: b.invite, deviceName: b.deviceName },
+      ctx.ip,
+      ctx.device,
+      ctx.credential,
+    );
+    if (!result.ok) {
+      const status = result.error === "rate_limited" ? 429 : result.error === "bad_request" ? 400 : 403;
+      if (result.error === "rate_limited") ctx.res.setHeader("Retry-After", "60");
+      const out: ConnectResponse = { ok: false, error: result.error };
+      return sendJson(ctx.res, status, out);
+    }
+    const credential = result.credential ?? ctx.credential;
+    if (result.credential) {
+      ctx.res.setHeader("Set-Cookie", buildCookie(result.credential, result.device.guest, ctx.secure));
+    }
+    for (const c of this.sse.get(result.screenId) ?? []) {
+      if (c.role === "player") writeEvent(c.res, "phoneConnected", { name: result.device.name });
+    }
+    const out: ConnectResponse = {
+      ok: true,
+      screenId: result.screenId,
+      session: {
+        paired: true,
+        role: result.device.role,
+        deviceId: result.device.deviceId,
+        deviceName: result.device.name,
+        csrfToken: this.pairing.csrfTokenFor(credential) ?? undefined,
+        hostName: this.opts.hostName || "Lumex",
+        ...(result.device.guest ? { guest: true } : {}),
       },
     };
     sendJson(ctx.res, 200, out);

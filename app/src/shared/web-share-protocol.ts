@@ -32,6 +32,8 @@ export type WebShareRole = "player" | "remote";
 // GET  /api/session                -> WebShareSession (works unauthenticated: { paired:false })
 // POST /api/pair    PairRequest    -> PairResponse (sets cookie on success)
 // POST /api/unpair                 -> { ok: true } (revokes this device, clears cookie)
+// POST /api/invite  ScreenInviteRequest -> ScreenInviteResponse (player role: "Connect a phone" QR)
+// POST /api/connect ConnectRequest -> ConnectResponse (redeems a screen invite; sets cookie when it pairs)
 // GET  /api/library                -> WebShareLibrary              (any paired role)
 // GET  /api/screens                -> WebShareScreen[]             (any paired role)
 // POST /api/command WebShareCommand -> { ok: boolean; error?: string } (remote role; also player for its own screen)
@@ -41,6 +43,7 @@ export type WebShareRole = "player" | "remote";
 //        event: "command" data: WebShareCommand       (to the targeted player only)
 //        event: "screens" data: WebShareScreen[]
 //        event: "revoked" data: {}                    (then the stream closes)
+//        event: "phoneConnected" data: { name: string } (to the player whose invite was just used)
 // GET  /api/stream/:movieId        -> WebShareStreamToken (player role). The token is bound to this device
 //        and movie and to the current sharing session. It expires after 10 idle minutes unless the
 //        player's event stream stays connected, and after 12 hours at most.
@@ -87,6 +90,40 @@ export interface PairRequest {
 
 export type PairResponse =
   | { ok: true; session: WebShareSession }
+  | { ok: false; error: "invalid_code" | "expired" | "rate_limited" | "bad_request" };
+
+/**
+ * Pairing links. The desktop QR opens `<url>#pair=<code>` and pairs the phone as a Remote; a screen's
+ * QR opens `<origin>/#connect=<invite>` and also opens the remote for that screen. Secrets stay in the
+ * URL fragment (never sent to the host or kept in history: the page strips it before anything else).
+ */
+export const PAIR_LINK_PARAM = "pair";
+export const CONNECT_LINK_PARAM = "connect";
+
+/** SVG drawing of a QR code: one path of dark modules in a `0 0 size size` viewBox (quiet zone included). */
+export interface WebShareQr {
+  size: number;
+  path: string;
+}
+
+/** POST /api/invite body. `cancel: true` drops the screen's live invite (the QR dialog closed). */
+export interface ScreenInviteRequest {
+  cancel?: boolean;
+}
+
+export type ScreenInviteResponse =
+  | { ok: true; url: string; expiresAt: string; qr: WebShareQr }
+  | { ok: true; cancelled: true }
+  | { ok: false; error: "forbidden" | "bad_request" };
+
+export interface ConnectRequest {
+  invite: string;
+  /** Used only when this browser is not paired yet. */
+  deviceName: string;
+}
+
+export type ConnectResponse =
+  | { ok: true; session: WebShareSession; screenId: string }
   | { ok: false; error: "invalid_code" | "expired" | "rate_limited" | "bad_request" };
 
 export interface WebShareMovie {
@@ -233,6 +270,9 @@ export interface WebShareState {
   urls: string[];
   pairingCode?: string;
   pairingCodeExpiresAt?: string; // ISO
+  /** urls[0] + "#pair=<code>": opens on a phone and pairs it as a Remote in one step. */
+  pairingLink?: string;
+  pairingQr?: WebShareQr;
   devices: WebShareTrustedDevice[];
   error?: string;
 }

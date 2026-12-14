@@ -22,6 +22,13 @@ import {
 } from "/assets/api.js";
 import { canPlayHlsNatively, codecErrorMessage, isNativeHlsPreferred, loadHls } from "/assets/hls-loader.js";
 import { buildPlaybackInfoRows, formatBitrate } from "/assets/playback-info.js";
+import {
+  createKeepAwake,
+  createMediaMetadataSetter,
+  mediaSessionSupported,
+  setMediaAction,
+  setMediaPosition,
+} from "/assets/keep-awake.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -240,6 +247,74 @@ function setStatus(nextStatus, errorMsg = null) {
   syncHeartbeat();
   updatePlaybackUi();
   flushStateReport();
+  keepAwake.refresh();
+  syncMediaSession();
+}
+
+// ---------- Screen wake lock + Media Session (keyboard media keys, OS media overlays) ----------
+
+// Browsers keep the screen on for playing video anyway; the wake lock also covers loading and
+// buffering. Native only: secure contexts (the HTTPS domain), no hidden-video fallback on a TV.
+const keepAwake = createKeepAwake({
+  wanted: () => Boolean(state.movieId) && ["loading", "buffering", "playing"].includes(state.status),
+});
+const setMediaMetadata = createMediaMetadataSetter();
+
+function syncMediaSession() {
+  if (!mediaSessionSupported()) return;
+  if (!state.movieId) {
+    setMediaMetadata(null);
+    navigator.mediaSession.playbackState = "none";
+    return;
+  }
+  const movie = state.moviesById.get(state.movieId);
+  const poster = movie && typeof movie.posterUrl === "string" && movie.posterUrl.startsWith("/") ? movie.posterUrl : "";
+  setMediaMetadata({
+    title: (movie && movie.title) || "Playing movie",
+    artist: movie && movie.year ? String(movie.year) : "",
+    album: "Lumex",
+    ...(poster ? { artworkUrl: poster } : {}),
+  });
+  navigator.mediaSession.playbackState = state.status === "playing" || state.status === "buffering" ? "playing" : "paused";
+  syncMediaPosition();
+}
+
+function syncMediaPosition() {
+  if (!state.movieId || state.reloading) return;
+  setMediaPosition(getFiniteDuration() ?? NaN, reportedPosition(), video.playbackRate || 1);
+}
+
+function bindMediaSession() {
+  if (!mediaSessionSupported()) return;
+  setMediaAction("play", () => {
+    if (!state.movieId) return;
+    if (video.ended) seekTo(0);
+    void attemptPlay();
+  });
+  setMediaAction("pause", () => {
+    if (state.movieId) video.pause();
+  });
+  setMediaAction("stop", () => {
+    if (state.movieId) void stopPlayback();
+  });
+  setMediaAction("seekbackward", (details) => {
+    if (!state.movieId) return;
+    const step = Number(details && details.seekOffset) || 10;
+    seekTo(reportedPosition() - step);
+  });
+  setMediaAction("seekforward", (details) => {
+    if (!state.movieId) return;
+    const step = Number(details && details.seekOffset) || 10;
+    seekTo(reportedPosition() + step);
+  });
+  setMediaAction("seekto", (details) => {
+    const target = Number(details && details.seekTime);
+    if (!state.movieId || !Number.isFinite(target)) return;
+    seekTo(target, { fast: Boolean(details.fastSeek) });
+  });
+  for (const name of ["loadedmetadata", "durationchange", "seeked", "ratechange"]) {
+    video.addEventListener(name, syncMediaPosition);
+  }
 }
 
 function updateConnectionUi(connected) {
@@ -1682,6 +1757,7 @@ function bindTrackControls() {
 async function init() {
   bindVideoEvents();
   bindControls();
+  bindMediaSession();
 
   let session;
   try {

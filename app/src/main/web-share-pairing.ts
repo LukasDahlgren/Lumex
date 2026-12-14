@@ -17,6 +17,8 @@ const CSRF_DOMAIN = "lumex-web-share-csrf/v1";
 const CREDENTIAL_PREFIX = "v1";
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const SECRET_RE = /^[A-Za-z0-9_-]{43}$/; // 32 bytes base64url
+const INVITE_RE = /^[A-Za-z0-9_-]{43}$/; // 32 bytes base64url
+const INVITE_DOMAIN = "lumex-web-share-invite/v1";
 const HOST_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const TOKEN_HASH_RE = /^[0-9a-f]{64}$/;
 const MAX_DEVICE_NAME = 40;
@@ -91,6 +93,17 @@ export type PairAttemptResult =
   | { ok: true; device: AuthenticatedDevice; credential: string }
   | { ok: false; error: "invalid_code" | "expired" | "rate_limited" | "bad_request" };
 
+/** A one-use "Connect a phone" invitation shown as a QR code on a player screen. */
+export interface ScreenInviteInfo {
+  token: string;
+  screenId: string;
+  expiresAt: number;
+}
+
+export type InviteAttemptResult =
+  | { ok: true; screenId: string; device: AuthenticatedDevice; credential?: string }
+  | { ok: false; error: "invalid_code" | "expired" | "rate_limited" | "bad_request" };
+
 interface DeviceEntry {
   deviceId: string;
   name: string;
@@ -108,6 +121,11 @@ interface DeviceEntry {
   previousValidUntil?: number;
   /** The newest credential, re-sent to requests that still carry the old one during the grace period. */
   rotatedCredential?: string;
+}
+
+interface ActiveInvite {
+  tokenHash: string;
+  expiresAt: number;
 }
 
 interface ActiveCode {
@@ -194,6 +212,8 @@ export class WebSharePairing {
   private readonly rotationGraceMs: number;
   /** Increments with every sharing session; trusted secrets issued in an older one rotate on first use. */
   private sessionEpoch = 0;
+  /** Screen invites by player device id; at most one live invite per screen. */
+  private readonly invites = new Map<string, ActiveInvite>();
 
   constructor(opts: WebSharePairingOptions = {}) {
     this.store = opts.store;
@@ -350,7 +370,21 @@ export class WebSharePairing {
       this.changed();
       return { ok: false, error: "bad_request" };
     }
-    for (const old of replaced) this.devices.delete(old.deviceId);
+    return { ok: true, ...this.createDevice(name, role, guest, clientIp, replaced) };
+  }
+
+  private createDevice(
+    name: string,
+    role: WebShareRole,
+    guest: boolean,
+    clientIp: string,
+    replaced: DeviceEntry[],
+  ): { device: AuthenticatedDevice; credential: string } {
+    const replacedTrusted = replaced.filter((e) => !e.guest).length;
+    for (const old of replaced) {
+      this.devices.delete(old.deviceId);
+      this.invites.delete(old.deviceId);
+    }
     const deviceId = randomId(18);
     const secret = randomId(32);
     const entry: DeviceEntry = {
@@ -369,10 +403,85 @@ export class WebSharePairing {
     this.notifyRevoked(replaced.map((e) => e.deviceId));
     this.changed();
     return {
-      ok: true,
       device: { deviceId, name, role, guest },
       credential: `${CREDENTIAL_PREFIX}.${deviceId}.${secret}`,
     };
+  }
+
+  // ---------- Screen invites ("Connect a phone" QR on a player) ----------
+
+  /**
+   * Issue a one-use invite for a paired player screen, replacing that screen's previous invite.
+   * Scanning it pairs a phone as a Remote (a guest when the screen itself is a guest) and opens
+   * the remote for that screen. Returns null when the device is not a paired player.
+   */
+  issueScreenInvite(screenId: string): ScreenInviteInfo | null {
+    const screen = this.devices.get(screenId);
+    if (!screen || screen.role !== "player") return null;
+    const token = randomId(32);
+    const expiresAt = this.now() + this.codeTtlMs;
+    this.invites.set(screenId, { tokenHash: this.inviteHash(token), expiresAt });
+    this.pruneInvites();
+    return { token, screenId, expiresAt };
+  }
+
+  /**
+   * Redeem a screen invite. Synchronous like pair(): the invite is consumed before anything yields.
+   * A browser that is already a paired Remote keeps its credential (nothing new is created); any
+   * other browser is paired as a new Remote, replacing its own earlier entry like pair() does.
+   */
+  redeemScreenInvite(
+    req: { invite?: unknown; deviceName?: unknown },
+    clientIp: string,
+    current: AuthenticatedDevice | null,
+    previousCredential?: string | null,
+  ): InviteAttemptResult {
+    if (this.isRateLimited(clientIp)) return { ok: false, error: "rate_limited" };
+    this.recordAttempt(clientIp);
+    const token = typeof req.invite === "string" ? req.invite : "";
+    const name = current?.role === "remote" ? current.name : sanitizeDeviceName(req.deviceName);
+    if (!INVITE_RE.test(token) || !name) return { ok: false, error: "bad_request" };
+    if (current && current.role !== "remote") return { ok: false, error: "bad_request" };
+
+    const hash = this.inviteHash(token);
+    let screenId: string | null = null;
+    let found: ActiveInvite | null = null;
+    for (const [id, invite] of this.invites) {
+      if (timingSafeEqualString(hash, invite.tokenHash)) {
+        screenId = id;
+        found = invite;
+        break;
+      }
+    }
+    if (!screenId || !found) return { ok: false, error: "invalid_code" };
+    this.invites.delete(screenId);
+    if (this.now() >= found.expiresAt) return { ok: false, error: "expired" };
+    const screen = this.devices.get(screenId);
+    if (!screen || screen.role !== "player") return { ok: false, error: "expired" };
+
+    if (current) return { ok: true, screenId, device: current };
+    // A phone invited by a guest screen is a guest too; a trusted screen's invite makes a trusted remote.
+    const guest = screen.guest;
+    const replaced = this.findReplacedDevices(name, guest, clientIp, previousCredential);
+    const replacedTrusted = replaced.filter((e) => !e.guest).length;
+    if (!guest && this.trustedCount() - replacedTrusted >= MAX_DEVICES) return { ok: false, error: "bad_request" };
+    return { ok: true, screenId, ...this.createDevice(name, "remote", guest, clientIp, replaced) };
+  }
+
+  /** Drop a screen's live invite (the QR dialog closed). */
+  cancelScreenInvite(screenId: string): void {
+    this.invites.delete(screenId);
+  }
+
+  private inviteHash(token: string): string {
+    return crypto.createHash("sha256").update(`${INVITE_DOMAIN}\0${this.hostId}\0${token}`, "utf8").digest("hex");
+  }
+
+  private pruneInvites(): void {
+    const now = this.now();
+    for (const [id, invite] of this.invites) {
+      if (now >= invite.expiresAt || !this.devices.has(id)) this.invites.delete(id);
+    }
   }
 
   private findReplacedDevices(
@@ -542,6 +651,7 @@ export class WebSharePairing {
     const entry = this.devices.get(deviceId);
     if (!entry) return false;
     this.devices.delete(deviceId);
+    this.invites.delete(deviceId);
     if (!entry.guest) this.persist();
     this.notifyRevoked([deviceId]);
     this.changed();
@@ -554,6 +664,7 @@ export class WebSharePairing {
     for (const [id, e] of this.devices) {
       if (e.guest) {
         this.devices.delete(id);
+        this.invites.delete(id);
         dropped.push(id);
       }
     }
@@ -567,6 +678,7 @@ export class WebSharePairing {
   revokeAll(): string[] {
     const ids = Array.from(this.devices.keys());
     this.devices.clear();
+    this.invites.clear();
     this.code = null;
     this.persist();
     if (ids.length) this.notifyRevoked(ids);

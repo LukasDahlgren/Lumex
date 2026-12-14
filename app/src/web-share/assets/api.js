@@ -146,6 +146,77 @@ export async function pairDevice({ code, role, deviceName, guest }) {
   return { ok: false, error: "bad_request" };
 }
 
+/** Redeem a screen's "Connect a phone" invite (POST /api/connect). Pairs this browser as a Remote if needed. */
+export async function connectWithInvite({ invite, deviceName }) {
+  const headers = { Accept: "application/json", "Content-Type": "application/json" };
+  if (csrfToken) headers[CSRF_HEADER] = csrfToken;
+  const response = await fetch("/api/connect", {
+    method: "POST",
+    credentials: "same-origin",
+    headers,
+    body: JSON.stringify({
+      invite: String(invite || ""),
+      deviceName: String(deviceName || "").trim().slice(0, DEVICE_NAME_MAX_LENGTH),
+    }),
+  });
+  const data = await parseJsonSafe(response);
+  if (data && data.ok === true && data.session) {
+    setCachedSession(data.session);
+    return data;
+  }
+  if (data && data.ok === false && data.error) return data;
+  if (response.status === 429) return { ok: false, error: "rate_limited" };
+  return { ok: false, error: "bad_request" };
+}
+
+/** Player screens: get a one-use QR invite for a phone, or cancel the live one. */
+export async function requestScreenInvite({ cancel = false } = {}) {
+  return apiFetch("/api/invite", { method: "POST", body: cancel ? { cancel: true } : {} });
+}
+
+/**
+ * Read and remove a pairing secret from the URL fragment (`#pair=<code>` or `#connect=<invite>`).
+ * The fragment is never sent to the host; stripping it right away keeps the secret out of history,
+ * bookmarks and anything shared from the address bar.
+ */
+export function takeLinkSecret() {
+  const hash = window.location.hash.replace(/^#/, "");
+  if (!hash) return null;
+  const params = new URLSearchParams(hash);
+  const pair = params.get("pair");
+  const connect = params.get("connect");
+  if (pair === null && connect === null) return null;
+  try {
+    history.replaceState(history.state, "", window.location.pathname + window.location.search);
+  } catch {
+    window.location.hash = "";
+  }
+  if (connect && /^[A-Za-z0-9_-]{43}$/.test(connect)) return { kind: "connect", invite: connect };
+  const code = String(pair || "").replace(/\D/g, "");
+  if (code.length === PAIRING_CODE_LENGTH) return { kind: "pair", code };
+  return { kind: "invalid" };
+}
+
+/** Draw a host-supplied QR ({ size, path }) as an inline SVG: dark modules on a white card. */
+export function createQrSvg(qr, label) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  const size = Number(qr && qr.size) || 0;
+  svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+  svg.setAttribute("class", "qr-code");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("shape-rendering", "crispEdges");
+  if (label) svg.setAttribute("aria-label", label);
+  const bg = document.createElementNS(SVG_NS, "rect");
+  bg.setAttribute("width", String(size));
+  bg.setAttribute("height", String(size));
+  bg.setAttribute("fill", "#fff");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", String((qr && qr.path) || ""));
+  path.setAttribute("fill", "#000");
+  svg.append(bg, path);
+  return svg;
+}
+
 export async function unpairDevice() {
   try {
     await apiFetch("/api/unpair", { method: "POST", body: {}, skipUnpairedRedirect: true });
@@ -292,6 +363,13 @@ export function connectEvents(handlers = {}) {
       const data = safeParse(event);
       if (data && handlers.onCommand) {
         handlers.onCommand(data);
+      }
+    });
+
+    es.addEventListener("phoneConnected", (event) => {
+      const data = safeParse(event);
+      if (data && handlers.onPhoneConnected) {
+        handlers.onPhoneConnected(data);
       }
     });
 
@@ -503,6 +581,8 @@ export function describePairError(code) {
   switch (code) {
     case "invalid_code":
       return "Incorrect pairing code. Check the 6-digit code shown on the host.";
+    case "invite_used":
+      return "That QR code was already used or has expired. Show a new one on the screen.";
     case "expired":
       return "That pairing code has expired. Generate a fresh code in Lumex.";
     case "rate_limited":

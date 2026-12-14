@@ -22,9 +22,20 @@ import {
   showToast,
   unpairDevice,
 } from "/assets/api.js";
+import {
+  createKeepAwake,
+  createMediaMetadataSetter,
+  mediaSessionSupported,
+  setMediaAction,
+  setMediaPosition,
+  silentWavUrl,
+} from "/assets/keep-awake.js";
 
 const $ = (id) => document.getElementById(id);
 const SELECTED_SCREEN_KEY = "lumex_selected_screen_id";
+const LOCK_CONTROLS_KEY = "lumex_lock_screen_controls";
+// The screen stays on while the remote is in use, then sleeps normally after this long untouched.
+const KEEP_AWAKE_IDLE_MS = 10 * 60_000;
 
 const PLAY_PATH = "M6 4Q6 2 8 3L21 11Q23 12 21 13L8 21Q6 22 6 20Z";
 const PAUSE_PATH = "M5 4Q5 3 6 3H9Q10 3 10 4V20Q10 21 9 21H6Q5 21 5 20ZM14 4Q14 3 15 3H18Q19 3 19 4V20Q19 21 18 21H15Q14 21 14 20Z";
@@ -162,6 +173,118 @@ function renderTrackDialog() {
     });
     dialogOptions.appendChild(btn);
   }
+}
+
+// ---------- Keep the phone awake + lock-screen controls ----------
+
+let lastInteractionAt = performance.now();
+const keepAwake = createKeepAwake({
+  wanted: () => !$("remoteView").hidden && performance.now() - lastInteractionAt < KEEP_AWAKE_IDLE_MS,
+  allowVideoFallback: true,
+});
+
+const lockControls = {
+  wanted: readLockControlsPref(),
+  audio: null,
+  setMetadata: createMediaMetadataSetter(),
+};
+
+function readLockControlsPref() {
+  try { return localStorage.getItem(LOCK_CONTROLS_KEY) === "1"; } catch { return false; }
+}
+
+function writeLockControlsPref(on) {
+  try { localStorage.setItem(LOCK_CONTROLS_KEY, on ? "1" : "0"); } catch { /* session only */ }
+}
+
+/** Phones show lock-screen controls only for a page that is playing audio, so play a silent loop. */
+function startLockControls() {
+  if (!mediaSessionSupported()) return;
+  if (!lockControls.audio) {
+    const audio = document.createElement("audio");
+    audio.src = silentWavUrl(10);
+    audio.loop = true;
+    audio.preload = "auto";
+    audio.setAttribute("aria-hidden", "true");
+    lockControls.audio = audio;
+    // Every lock-screen button maps to the same on-screen control, so the TV's confirmed state decides.
+    setMediaAction("play", () => $("toggle").click());
+    setMediaAction("pause", () => $("toggle").click());
+    setMediaAction("seekbackward", () => $("back").click());
+    setMediaAction("seekforward", () => $("forward").click());
+    setMediaAction("stop", () => $("stopBtn").click());
+    setMediaAction("seekto", (details) => {
+      const screen = getSelectedScreen();
+      const target = Number(details && details.seekTime);
+      if (!screen || !screen.online || !Number.isFinite(target) || seekInput.disabled) return;
+      dispatchCommand({ type: "seek", screenId: screen.deviceId, positionSec: Math.max(0, target) });
+    });
+  }
+  if (lockControls.audio.paused) lockControls.audio.play()?.catch?.(() => {});
+  renderLockControls();
+}
+
+function stopLockControls() {
+  if (lockControls.audio) {
+    lockControls.audio.pause();
+    for (const action of ["play", "pause", "seekbackward", "seekforward", "stop", "seekto"]) setMediaAction(action, null);
+    URL.revokeObjectURL(lockControls.audio.src);
+    lockControls.audio.removeAttribute("src");
+    lockControls.audio = null;
+  }
+  if (mediaSessionSupported()) {
+    lockControls.setMetadata(null);
+    navigator.mediaSession.playbackState = "none";
+  }
+  renderLockControls();
+}
+
+function renderLockControls() {
+  const btn = $("lockControlsBtn");
+  btn.hidden = !mediaSessionSupported();
+  btn.setAttribute("aria-pressed", String(lockControls.wanted));
+}
+
+/** Mirror the TV's confirmed state onto the phone's lock screen. */
+function renderMediaSession(screen, confirmed, movie, hasActiveMovie) {
+  if (!lockControls.audio || !mediaSessionSupported()) return;
+  const title = hasActiveMovie ? (movie && movie.title) || "Playing movie" : "Ready to play";
+  const posterUrl = hasActiveMovie && movie ? safeHostUrl(movie.posterUrl) : "";
+  lockControls.setMetadata({
+    title,
+    artist: screen ? screen.name : "Lumex",
+    album: "Lumex remote",
+    ...(posterUrl ? { artworkUrl: posterUrl } : {}),
+  });
+  navigator.mediaSession.playbackState = hasActiveMovie && confirmed.status === "playing" ? "playing" : "paused";
+  const duration = hasActiveMovie ? getEffectiveDuration(confirmed, movie) : 0;
+  setMediaPosition(duration, hasActiveMovie ? Number(confirmed.positionSec) || 0 : 0);
+}
+
+function noteInteraction() {
+  lastInteractionAt = performance.now();
+  keepAwake.refresh();
+  // A tap may start audio, so resume lock-screen controls the user left on last time.
+  if (lockControls.wanted && (!lockControls.audio || lockControls.audio.paused)) startLockControls();
+}
+
+function bindKeepAwake() {
+  document.addEventListener("pointerdown", noteInteraction, { capture: true, passive: true });
+  document.addEventListener("keydown", noteInteraction, { capture: true });
+  // Let the idle timeout release the lock even when nothing else changes.
+  window.setInterval(() => keepAwake.refresh(), 30_000);
+  $("lockControlsBtn").addEventListener("click", () => {
+    lockControls.wanted = !lockControls.wanted;
+    writeLockControlsPref(lockControls.wanted);
+    if (lockControls.wanted) {
+      startLockControls();
+      render();
+      showToast("Lock screen controls on. Lock your phone to use them.");
+    } else {
+      stopLockControls();
+    }
+  });
+  renderLockControls();
 }
 
 function redirectToPairing() {
@@ -387,6 +510,7 @@ function render() {
   }
 
   $("connText").textContent = state.connected ? "Live updates active" : "Reconnecting…";
+  renderMediaSession(screen, confirmed, movie, hasActiveMovie);
 }
 
 async function dispatchCommand(command) {
@@ -784,6 +908,8 @@ async function init() {
 
   state.session = session;
   $("remoteView").hidden = false;
+  bindKeepAwake();
+  keepAwake.refresh();
 
   const query = new URLSearchParams(window.location.search);
   const preferredScreenId = query.get("screenId") || "";

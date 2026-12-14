@@ -31,6 +31,11 @@
         </button>
       </div>
 
+      <button class="screen-chip" id="connectPhoneBtn" type="button" aria-haspopup="dialog" title="Show a QR code that turns a phone into a remote for this screen" hidden>
+        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+        <span class="screen-chip-name">Connect phone</span>
+      </button>
+
       <button class="screen-chip" id="screenChip" type="button" aria-haspopup="dialog" title="Choose the screen to play on" hidden>
         <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2"/><path d="m17 2-5 5-5-5"/></svg>
         <span class="screen-chip-name" id="screenChipName">No screens</span>
@@ -79,6 +84,18 @@
   </div>
   <div class="screen-choices" id="screenChoices"></div>
   <p class="screen-empty" id="screenChoicesEmpty" hidden>No player screens are paired yet. Open this site on a TV or computer and pair it as a Player.</p>
+</dialog>
+
+<dialog class="screen-dialog connect-dialog" id="connectDialog" aria-labelledby="connectDialogHeading" aria-describedby="connectDialogHint">
+  <div class="screen-dialog-head">
+    <h3 id="connectDialogHeading">Use your phone as a remote</h3>
+    <button class="btn btn-round" id="connectDialogClose" type="button" aria-label="Close">
+      <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="connect-qr" id="connectQr" aria-live="polite"></div>
+  <p class="connect-hint" id="connectDialogHint">Scan with your phone's camera. It pairs the phone and opens the remote for this screen.</p>
+  <p class="connect-expiry" id="connectExpiry"></p>
 </dialog>
 
 <dialog class="pair-dialog" id="pairDialog" aria-labelledby="pairHeading" aria-describedby="pairHostSubtitle">
