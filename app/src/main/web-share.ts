@@ -17,11 +17,9 @@ import {
   type ConnectResponse,
   type PairResponse,
   type ScreenInviteResponse,
-  type WebShareCommand,
   type WebShareLibrary,
   type WebShareMovie,
   type WebShareMovieInfo,
-  type WebSharePlaybackStatus,
   type WebSharePlayerState,
   type WebShareRole,
   type WebShareScreen,
@@ -38,6 +36,42 @@ import {
   type WebSharePairingOptions,
   type WebShareTrustStore,
 } from "./web-share-pairing";
+import {
+  HttpError,
+  WEB_SHARE_CSP,
+  buildCookie,
+  clearCookie,
+  endQuietly,
+  isAllowedHost,
+  normalizeCustomDomain,
+  parseByteRange,
+  parseCookies,
+  readJsonBody,
+  redirect,
+  resolveStaticPath,
+  safeRealpath,
+  sendJson,
+  setSecurityHeaders,
+  writeEvent,
+} from "./web-share-http";
+import { MOVIE_ID_RE, parseCommand, parsePlayerState, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
+
+export {
+  type ByteRange,
+  WEB_SHARE_CSP,
+  isAllowedClient,
+  isAllowedHost,
+  normalizeCustomDomain,
+  parseByteRange,
+  resolveStaticPath,
+} from "./web-share-http";
+
+export {
+  parseCommand,
+  parsePlayerState,
+  sanitizeLibrary,
+  sanitizeMovieInfo,
+} from "./web-share-sanitize";
 
 // ---------- Integration interfaces ----------
 
@@ -130,7 +164,7 @@ export interface WebShareStartOptions extends WebShareDependencies {
 // ---------- Constants ----------
 
 const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST"]);
-const MAX_BODY_BYTES = 16 * 1024;
+
 /** An HLS player that has not fetched a segment for this long is no longer counted as streaming. */
 const HLS_ACTIVITY_IDLE_MS = 20_000;
 const MAX_URL_LENGTH = 2048;
@@ -140,12 +174,10 @@ const MAX_STREAMS_TOTAL = 128;
 const DEFAULT_HEARTBEAT_MS = 20_000;
 const DEFAULT_NETWORK_WATCH_MS = 5_000;
 const PROGRESS_INTERVAL_MS = 10_000;
-const TRUSTED_COOKIE_MAX_AGE_S = 400 * 24 * 60 * 60;
-const MOVIE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const DEVICE_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+
 const MEDIA_CONTENT_TYPES = new Set(["video/mp4", "video/x-m4v"]);
 const STREAM_CONTENT_TYPES = new Set(["application/vnd.apple.mpegurl", "video/mp4", "text/vtt; charset=utf-8"]);
-const TRACK_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
 /** Host-generated paths below /hls/:movieId/: one optional directory and a playlist/init/segment file. */
 const HLS_SUBPATH_RE = /^(?:[a-z0-9-]{1,16}\/)?[a-z0-9-]{1,16}\.(?:m3u8|mp4|m4s)$/;
 const SUBS_PATH_RE = /^\/subs\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-]{1,32})\.vtt$/;
@@ -156,29 +188,8 @@ export const STREAM_TOKEN_IDLE_MS = 10 * 60_000;
 /** Hard cap on a stream token's life, connected or not. */
 export const STREAM_TOKEN_MAX_AGE_MS = 12 * 60 * 60_000;
 const MAX_STREAM_TOKENS_PER_DEVICE = 8;
-const DELIVERIES = new Set(["original", "hls"]);
-const HDR_LABELS = new Set(["SDR", "HDR10", "HDR10+", "HLG", "Dolby Vision"]);
-const PLAYBACK_MODES = new Set(["original", "compatible", "transcoded"]);
-const POSTER_CONTENT_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-const STATUSES = new Set<WebSharePlaybackStatus>(["idle", "ready", "loading", "playing", "paused", "buffering", "ended", "error"]);
 
-export const WEB_SHARE_CSP = [
-  "default-src 'none'",
-  "script-src 'self'",
-  "style-src 'self'",
-  "img-src 'self' data: blob:",
-  "media-src 'self' blob:",
-  // hls.js starts its transmux Web Worker from a blob: URL; MSE playback itself is media-src blob:.
-  "worker-src 'self' blob:",
-  "connect-src 'self'",
-  "font-src 'self'",
-  "manifest-src 'self'",
-  "base-uri 'none'",
-  "form-action 'self'",
-  // The home page opens /player in a frame (see WEB_SHARE_PLAYER_CSP).
-  "frame-src 'self'",
-  "frame-ancestors 'none'",
-].join("; ");
+const POSTER_CONTENT_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 /** /player may be framed by the home page only, so pressing Play there can go fullscreen and start audibly in one click. */
 const WEB_SHARE_PLAYER_CSP = WEB_SHARE_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'");
@@ -211,319 +222,6 @@ const PAGES: Record<string, { file: string; role?: WebShareRole; pairedOnly?: bo
 };
 
 // ---------- Pure helpers (exported for tests) ----------
-
-/** Only RFC 1918 IPv4 and 127.0.0.1 (incl. IPv4-mapped IPv6) may connect. */
-export function isAllowedClient(remoteAddress: string | undefined): boolean {
-  return normalizeClientIp(remoteAddress) !== null;
-}
-
-/** Validate and normalize an optional custom HTTPS domain (e.g. "lumex.lukasdahlgren.com"). */
-export function normalizeCustomDomain(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const cleaned = raw.trim().toLowerCase().replace(/\.$/, "");
-  if (!cleaned || cleaned.length > 253) return undefined;
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(cleaned)) {
-    return undefined;
-  }
-  return cleaned;
-}
-
-/**
- * DNS-rebinding defence: the Host header must name this server by its bound IP, localhost, a
- * single-label `*.local` mDNS name (with the actual port, implicit only for port 80), or the
- * configured custom HTTPS domain (implicit port, 443, or the actual port).
- */
-export function isAllowedHost(
-  hostHeader: string | undefined,
-  bindAddress: string,
-  port: number,
-  customDomain?: string,
-): boolean {
-  if (typeof hostHeader !== "string" || !hostHeader || hostHeader.length > 255) return false;
-  const m = /^([a-z0-9.-]+)(?::(\d{1,5}))?$/.exec(hostHeader.trim().toLowerCase());
-  if (!m) return false;
-  const name = m[1];
-  const explicitPort = m[2] !== undefined ? Number(m[2]) : undefined;
-  const allowedDomain = normalizeCustomDomain(customDomain);
-  if (allowedDomain && name === allowedDomain) {
-    return explicitPort === undefined || explicitPort === 443 || explicitPort === port;
-  }
-  const hostPort = explicitPort ?? 80;
-  if (hostPort !== port) return false;
-  if (name === bindAddress || name === "localhost") return true;
-  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$/.test(name);
-}
-
-export type ByteRange =
-  | { type: "full" }
-  | { type: "partial"; start: number; end: number }
-  | { type: "unsatisfiable" };
-
-/**
- * Parse a single `bytes=` Range. Syntactically invalid, non-byte or multi-range headers are ignored
- * (full 200 response) as RFC 9110 allows; unsatisfiable ranges yield 416.
- */
-export function parseByteRange(header: string | undefined, size: number): ByteRange {
-  if (typeof header !== "string" || !header) return { type: "full" };
-  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  if (!m) return { type: "full" };
-  const [, startStr, endStr] = m;
-  if (!startStr && !endStr) return { type: "full" };
-  if (!startStr) {
-    const suffix = Number(endStr);
-    if (!Number.isFinite(suffix) || suffix <= 0 || size <= 0) return { type: "unsatisfiable" };
-    return { type: "partial", start: Math.max(0, size - suffix), end: size - 1 };
-  }
-  const start = Number(startStr);
-  if (!Number.isSafeInteger(start) || start >= size) return { type: "unsatisfiable" };
-  let end = size - 1;
-  if (endStr) {
-    const requested = Number(endStr);
-    if (Number.isSafeInteger(requested)) {
-      if (requested < start) return { type: "full" };
-      end = Math.min(requested, size - 1);
-    }
-  }
-  return { type: "partial", start, end };
-}
-
-/** Resolve a URL sub-path under root, rejecting traversal, dotfiles, encoded separators and NULs. */
-export function resolveStaticPath(root: string, rawSubPath: string): string | null {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(rawSubPath);
-  } catch {
-    return null;
-  }
-  if (!decoded || decoded.includes("\0") || decoded.includes("\\") || decoded.includes(":")) return null;
-  const segments = decoded.split("/");
-  for (const seg of segments) {
-    if (!seg || seg === "." || seg === ".." || seg.startsWith(".")) return null;
-  }
-  const full = path.resolve(root, ...segments);
-  const rel = path.relative(root, full);
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
-  return full;
-}
-
-function parseCookies(header: string | undefined): Map<string, string> {
-  const out = new Map<string, string>();
-  if (!header) return out;
-  for (const part of header.split(";")) {
-    const idx = part.indexOf("=");
-    if (idx < 0) continue;
-    const k = part.slice(0, idx).trim();
-    const v = part.slice(idx + 1).trim();
-    if (k && !out.has(k)) out.set(k, v);
-  }
-  return out;
-}
-
-function finiteNonNeg(v: unknown): v is number {
-  return typeof v === "number" && Number.isFinite(v) && v >= 0;
-}
-
-export function parseCommand(body: unknown): WebShareCommand | null {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-  const b = body as Record<string, unknown>;
-  const screenId = b.screenId;
-  if (typeof screenId !== "string" || !DEVICE_ID_RE.test(screenId)) return null;
-  switch (b.type) {
-    case "play": {
-      if (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId)) return null;
-      if (b.startSec !== undefined && !finiteNonNeg(b.startSec)) return null;
-      return { type: "play", screenId, movieId: b.movieId, ...(b.startSec !== undefined ? { startSec: b.startSec as number } : {}) };
-    }
-    case "pause":
-    case "resume":
-    case "stop":
-      return { type: b.type, screenId };
-    case "seek":
-      if (!finiteNonNeg(b.positionSec)) return null;
-      return { type: "seek", screenId, positionSec: b.positionSec };
-    case "volume": {
-      if (!finiteNonNeg(b.level) || (b.level as number) > 1) return null;
-      if (b.muted !== undefined && typeof b.muted !== "boolean") return null;
-      return { type: "volume", screenId, level: b.level as number, ...(b.muted !== undefined ? { muted: b.muted } : {}) };
-    }
-    case "audio":
-      if (typeof b.trackId !== "string" || !TRACK_ID_RE.test(b.trackId)) return null;
-      return { type: "audio", screenId, trackId: b.trackId };
-    case "subtitle":
-      if (b.trackId !== null && (typeof b.trackId !== "string" || !TRACK_ID_RE.test(b.trackId))) return null;
-      return { type: "subtitle", screenId, trackId: b.trackId as string | null };
-    case "subtitleStyle": {
-      const inRange = (v: unknown, lo: number, hi: number) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi;
-      if (b.size === undefined && b.brightness === undefined) return null;
-      if (b.size !== undefined && !inRange(b.size, 0.5, 2)) return null;
-      if (b.brightness !== undefined && !inRange(b.brightness, 0.2, 1)) return null;
-      return {
-        type: "subtitleStyle",
-        screenId,
-        ...(b.size !== undefined ? { size: b.size as number } : {}),
-        ...(b.brightness !== undefined ? { brightness: b.brightness as number } : {}),
-      };
-    }
-    default:
-      return null;
-  }
-}
-
-/** Validate a player report. screenId is always overwritten by the host. */
-export function parsePlayerState(body: unknown, screenId: string): WebSharePlayerState | null {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-  const b = body as Record<string, unknown>;
-  if (typeof b.sessionSeq !== "number" || !Number.isSafeInteger(b.sessionSeq) || b.sessionSeq < 0) return null;
-  if (typeof b.status !== "string" || !STATUSES.has(b.status as WebSharePlaybackStatus)) return null;
-  if (!finiteNonNeg(b.positionSec)) return null;
-  if (!finiteNonNeg(b.volume) || (b.volume as number) > 1) return null;
-  if (typeof b.muted !== "boolean") return null;
-  if (b.movieId !== undefined && (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId))) return null;
-  if (b.durationSec !== undefined && !finiteNonNeg(b.durationSec)) return null;
-  if (b.needsGesture !== undefined && typeof b.needsGesture !== "boolean") return null;
-  if (b.error !== undefined && typeof b.error !== "string") return null;
-  if (b.audioTrackId !== undefined && (typeof b.audioTrackId !== "string" || !TRACK_ID_RE.test(b.audioTrackId))) return null;
-  if (b.subtitleTrackId !== undefined && b.subtitleTrackId !== null &&
-      (typeof b.subtitleTrackId !== "string" || !TRACK_ID_RE.test(b.subtitleTrackId))) return null;
-  const state: WebSharePlayerState = {
-    screenId,
-    sessionSeq: b.sessionSeq,
-    status: b.status as WebSharePlaybackStatus,
-    positionSec: b.positionSec,
-    volume: b.volume as number,
-    muted: b.muted,
-  };
-  if (b.movieId !== undefined) state.movieId = b.movieId as string;
-  if (b.durationSec !== undefined) state.durationSec = b.durationSec as number;
-  if (b.needsGesture !== undefined) state.needsGesture = b.needsGesture as boolean;
-  if (typeof b.error === "string") state.error = b.error.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 200);
-  if (b.audioTrackId !== undefined) state.audioTrackId = b.audioTrackId as string;
-  if (b.subtitleTrackId !== undefined) state.subtitleTrackId = b.subtitleTrackId as string | null;
-  return state;
-}
-
-/** Copy only contract fields so integrator mistakes cannot leak Drive paths or internal URLs. */
-export function sanitizeLibrary(lib: WebShareLibrary): WebShareLibrary {
-  const movies: WebShareMovie[] = [];
-  const ids = new Set<string>();
-  for (const m of Array.isArray(lib?.movies) ? lib.movies : []) {
-    if (!m || typeof m.id !== "string" || !MOVIE_ID_RE.test(m.id) || ids.has(m.id)) continue;
-    ids.add(m.id);
-    const out: WebShareMovie = {
-      id: m.id,
-      title: typeof m.title === "string" ? m.title.slice(0, 300) : "",
-      playable: m.playable === true,
-    };
-    if (typeof m.year === "number" && Number.isInteger(m.year)) out.year = m.year;
-    if (finiteNonNeg(m.durationSec)) out.durationSec = m.durationSec;
-    if (finiteNonNeg(m.resumeSec)) out.resumeSec = m.resumeSec;
-    if (typeof m.posterUrl === "string" && /^\/api\/poster\/[A-Za-z0-9_-]{1,128}$/.test(m.posterUrl)) {
-      out.posterUrl = m.posterUrl;
-    }
-    if (out.playable && typeof m.delivery === "string" && DELIVERIES.has(m.delivery)) out.delivery = m.delivery;
-    const reason = cleanLabel(m.unplayableReason, 200);
-    if (!out.playable && reason) out.unplayableReason = reason;
-    const overview = cleanLabel(m.overview, 2000);
-    if (overview) out.overview = overview;
-    if (Array.isArray(m.badges)) {
-      const badges = m.badges.map((x) => cleanLabel(x, 20)).filter((x): x is string => Boolean(x)).slice(0, 8);
-      if (badges.length) out.badges = badges;
-    }
-    const artRe = /^\/api\/art\/[A-Za-z0-9_-]{1,128}\/(?:backdrop|card-backdrop|logo)$/;
-    if (typeof m.backdropUrl === "string" && artRe.test(m.backdropUrl)) out.backdropUrl = m.backdropUrl;
-    if (typeof m.cardBackdropUrl === "string" && artRe.test(m.cardBackdropUrl)) out.cardBackdropUrl = m.cardBackdropUrl;
-    if (typeof m.logoUrl === "string" && artRe.test(m.logoUrl)) out.logoUrl = m.logoUrl;
-    const tagline = cleanLabel(m.tagline, 300);
-    if (tagline) out.tagline = tagline;
-    const director = cleanLabel(m.director, 120);
-    if (director) out.director = director;
-    if (Array.isArray(m.genres)) {
-      const genres = m.genres.map((x) => cleanLabel(x, 40)).filter((x): x is string => Boolean(x)).slice(0, 12);
-      if (genres.length) out.genres = genres;
-    }
-    if (Array.isArray(m.cast)) {
-      const cast = m.cast.map((x) => cleanLabel(x, 80)).filter((x): x is string => Boolean(x)).slice(0, 10);
-      if (cast.length) out.cast = cast;
-    }
-    if (typeof m.rating === "number" && Number.isFinite(m.rating) && m.rating > 0 && m.rating <= 10) {
-      out.rating = Math.round(m.rating * 10) / 10;
-    }
-    if (m.favorite === true) out.favorite = true;
-    if (m.inWatchlist === true) out.inWatchlist = true;
-    if (typeof m.addedAt === "string" && m.addedAt.length <= 40 && !Number.isNaN(Date.parse(m.addedAt))) {
-      out.addedAt = m.addedAt;
-    }
-    movies.push(out);
-  }
-  const continueWatching = (Array.isArray(lib?.continueWatching) ? lib.continueWatching : [])
-    .filter((id): id is string => typeof id === "string" && ids.has(id));
-  const watchlist = [...new Set((Array.isArray(lib?.watchlist) ? lib.watchlist : [])
-    .filter((id): id is string => typeof id === "string" && ids.has(id)))];
-  return { movies, continueWatching, watchlist };
-}
-
-function cleanLabel(v: unknown, max: number): string | undefined {
-  if (typeof v !== "string") return undefined;
-  const t = v.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu, " ").trim();
-  return t ? t.slice(0, max) : undefined;
-}
-
-function sanitizeTracks<T extends { id: string; label: string; language?: string; default?: boolean }>(
-  tracks: unknown,
-  extra: (t: Record<string, unknown>) => Record<string, unknown> | null,
-): T[] {
-  const out: T[] = [];
-  const ids = new Set<string>();
-  for (const raw of Array.isArray(tracks) ? tracks.slice(0, 64) : []) {
-    if (!raw || typeof raw !== "object") continue;
-    const t = raw as Record<string, unknown>;
-    if (typeof t.id !== "string" || !TRACK_ID_RE.test(t.id) || ids.has(t.id)) continue;
-    const more = extra(t);
-    if (!more) continue;
-    ids.add(t.id);
-    const track: Record<string, unknown> = { id: t.id, label: cleanLabel(t.label, 120) ?? t.id, ...more };
-    if (typeof t.language === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/.test(t.language)) track.language = t.language;
-    if (t.default === true) track.default = true;
-    out.push(track as T);
-  }
-  return out;
-}
-
-/** Copy only contract fields of a movie info, like sanitizeLibrary. */
-export function sanitizeMovieInfo(info: WebShareMovieInfo, movieId: string): WebShareMovieInfo | null {
-  if (!info || typeof info !== "object" || !DELIVERIES.has(info.delivery)) return null;
-  const p = (info.playback ?? {}) as unknown as Record<string, unknown>;
-  const playback: WebShareMovieInfo["playback"] = {
-    mode: PLAYBACK_MODES.has(p.mode as string) ? p.mode as WebShareMovieInfo["playback"]["mode"] : "compatible",
-    container: cleanLabel(p.container, 20) ?? "Unknown",
-    videoCodec: cleanLabel(p.videoCodec, 60) ?? "Unknown",
-  };
-  const reason = cleanLabel(p.reason, 300);
-  if (reason) playback.reason = reason;
-  for (const k of ["width", "height", "bitrateKbps"] as const) {
-    if (typeof p[k] === "number" && Number.isFinite(p[k]) && (p[k] as number) > 0) playback[k] = Math.round(p[k] as number);
-  }
-  if (typeof p.hdr === "string" && HDR_LABELS.has(p.hdr)) playback.hdr = p.hdr as WebShareMovieInfo["playback"]["hdr"];
-  const delivered = cleanLabel(p.deliveredVideoCodec, 60);
-  if (delivered) playback.deliveredVideoCodec = delivered;
-  return {
-    movieId,
-    delivery: info.delivery,
-    audioTracks: sanitizeTracks(info.audioTracks, (t) => {
-      const codec = cleanLabel(t.codec, 30);
-      const deliveredAs = cleanLabel(t.delivered, 20);
-      if (!codec || !deliveredAs) return null;
-      const extra: Record<string, unknown> = { codec, delivered: deliveredAs };
-      if (typeof t.channels === "number" && Number.isInteger(t.channels) && t.channels > 0 && t.channels <= 32) extra.channels = t.channels;
-      return extra;
-    }),
-    subtitleTracks: sanitizeTracks(info.subtitleTracks, (t) => ({
-      available: t.available === true,
-      ...(t.forced === true ? { forced: true } : {}),
-    })),
-    playback,
-  };
-}
 
 // ---------- Server ----------
 
@@ -560,12 +258,6 @@ interface RequestContext {
   /** Per-stream token from an /s/:token/... URL (media, HLS and subtitle requests only). */
   streamToken?: string;
   device: AuthenticatedDevice | null;
-}
-
-class HttpError extends Error {
-  constructor(readonly status: number, readonly body: unknown) {
-    super(String(status));
-  }
 }
 
 class WebShareServer {
@@ -1467,108 +1159,6 @@ class WebShareServer {
 }
 
 // ---------- HTTP helpers ----------
-
-function setSecurityHeaders(res: http.ServerResponse): void {
-  res.setHeader("Content-Security-Policy", WEB_SHARE_CSP);
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("X-Frame-Options", "DENY");
-  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
-  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
-}
-
-function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
-  if (res.headersSent) {
-    res.destroy();
-    return;
-  }
-  const data = Buffer.from(JSON.stringify(body), "utf8");
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Cache-Control", "no-store");
-  res.setHeader("Content-Length", data.length);
-  res.end(data);
-}
-
-function redirect(res: http.ServerResponse, location: string): void {
-  res.statusCode = 302;
-  res.setHeader("Location", location);
-  res.setHeader("Cache-Control", "no-store");
-  res.setHeader("Content-Length", 0);
-  res.end();
-}
-
-function writeEvent(res: http.ServerResponse, event: string, data: unknown): void {
-  if (res.writableEnded || res.destroyed) return;
-  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function endQuietly(res: http.ServerResponse): void {
-  try {
-    if (!res.writableEnded) res.end();
-  } catch {
-    res.destroy();
-  }
-}
-
-function buildCookie(credential: string, guest: boolean, secure = false): string {
-  const parts = [`${WEB_SHARE_COOKIE}=${credential}`, "Path=/", "HttpOnly", "SameSite=Strict"];
-  if (secure) parts.push("Secure");
-  if (!guest) parts.push(`Max-Age=${TRUSTED_COOKIE_MAX_AGE_S}`);
-  return parts.join("; ");
-}
-
-function clearCookie(secure = false): string {
-  return `${WEB_SHARE_COOKIE}=; Path=/; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}; Max-Age=0`;
-}
-
-function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const declared = Number(req.headers["content-length"]);
-    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-      req.resume();
-      reject(new HttpError(413, { error: "payload_too_large" }));
-      return;
-    }
-    const chunks: Buffer[] = [];
-    let total = 0;
-    let done = false;
-    req.on("data", (chunk: Buffer) => {
-      if (done) return;
-      total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
-        done = true;
-        req.resume();
-        reject(new HttpError(413, { error: "payload_too_large" }));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on("end", () => {
-      if (done) return;
-      done = true;
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      } catch {
-        reject(new HttpError(400, { error: "bad_request" }));
-      }
-    });
-    req.on("error", () => {
-      if (done) return;
-      done = true;
-      reject(new HttpError(400, { error: "bad_request" }));
-    });
-  });
-}
-
-function safeRealpath(p: string): string {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return p;
-  }
-}
 
 // ---------- Module singleton (main process) ----------
 
