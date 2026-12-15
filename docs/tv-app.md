@@ -67,6 +67,14 @@ The TV remembers the pairing. You can disconnect it from the TV app's Settings, 
 
 - **"No Lumex at that address":** check that Web Sharing is on and that the TV and the Mac are on the same network. Use the IP address. `lumex.local` may not resolve on the TV.
 - **Install fails with a certificate error (often error 1010):** the certificate does not include this TV. Connect to the TV with `sdb connect`, then make a new distributor certificate in Certificate Manager so the TV's DUID is added.
+- **Install fails with `install failed[118]` and no second code on a 2017 TV (Tizen 3.0):** the TV does not accept the current Samsung certificate, even with the right DUID. Sign with a plain Tizen certificate instead (a UE55MU6195 installed this way, 2026-12-15):
+  ```sh
+  T=~/tizen-studio/tools/ide/bin/tizen
+  $T certificate -a Lumex -p <password> -f author -- ~/SamsungCertificate/LumexTizen
+  $T security-profiles add -n LumexTizen -a ~/SamsungCertificate/LumexTizen/author.p12 -p <password> \
+    -d ~/tizen-studio/tools/certificate-generator/certificates/distributor/tizen-distributor-signer.p12 -dp tizenpkcs12passfordsigner
+  npm run tv:package -- --profile LumexTizen --tv <TV IP>
+  ```
 - **`sdb connect` fails:** Developer Mode must have your Mac's current IP address. If the Mac's address changed, enter the new one on the TV and restart the TV.
 - **A movie stutters or shows no picture:** turn off **Play the original file when the TV can** in the TV app's Settings. Lumex then sends its converted stream, the same one the browser player uses.
 
