@@ -300,6 +300,15 @@ export class WebShareHls implements WebShareStreaming {
 
   // ----- public API used by web-share.ts -----
 
+  /** True when the TV Sharing cap applies to this movie's HLS stream, so its original file must not be served. */
+  async overQualityCap(movieId: string): Promise<boolean> {
+    const source = await this.opts.openSource(movieId);
+    if (!source) return false;
+    const plan = await this.entry(movieId, source).plan;
+    const delivery = plan.classification.delivery ?? (plan.container === "MP4" || plan.container === "M4V" ? "original" : "hls");
+    return plan.classification.playable && delivery === "hls" && this.activeCapDecision(plan, "auto") !== null;
+  }
+
   async movieInfo(movieId: string, call: HlsCallOptions = {}): Promise<WebShareMovieInfo | null> {
     const source = await this.opts.openSource(movieId);
     if (!source) return null;

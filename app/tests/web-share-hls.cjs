@@ -1160,6 +1160,8 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       assert.match(info.playback.reason, /720p/);
       assert.match(info.playback.reason, /8 Mbps/);
       assert.deepEqual(info.playback.capped, { maxBitrateMbps: 8, maxResolution: 720 });
+      assert.equal(await host.overQualityCap("ds"), true);
+      assert.equal(await host.overQualityCap("missing"), false);
 
       const master = (await host.hls("ds", "master.m3u8", new URLSearchParams())).body.toString("utf8");
       assert.match(master, /CODECS="hvc1\./);
