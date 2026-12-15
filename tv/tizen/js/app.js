@@ -789,7 +789,7 @@
   // ---------- Settings and phone remote ----------
 
   function renderSettings() {
-    $("setServer").textContent = (api.server || "").replace(/^http:\/\//, "") + (state.session ? " · " + state.session.deviceName : "");
+    $("setServer").textContent = (api.server || "").replace(/^https?:\/\//, "") + (state.session ? " · " + state.session.deviceName : "");
     var on = api.pref("directPlay", true);
     var sw = $("setDirect");
     sw.textContent = on ? "On" : "Off";
@@ -893,7 +893,7 @@
     L.showScreen("setup");
     $("stepServer").hidden = false;
     $("stepCode").hidden = true;
-    $("serverInput").value = (api.lastServer || "").replace(/^http:\/\//, "");
+    $("serverInput").value = (api.lastServer || "").replace(/^https?:\/\//, "");
     setupStatus(message || "", message ? "error" : "");
     nav.focus($("serverInput").value ? $("serverNext") : $("serverInput"));
   }
@@ -914,7 +914,7 @@
         renderCode();
         $("stepServer").hidden = true;
         $("stepCode").hidden = false;
-        setupStatus("Found Lumex at " + server.replace(/^http:\/\//, "") + ".", "ok");
+        setupStatus("Found Lumex at " + server.replace(/^https?:\/\//, "") + ".", "ok");
         nav.focus($("codeBoxes"));
       },
       function () {
@@ -1084,7 +1084,7 @@
           unpaired("This TV needs to be paired with Lumex again.");
           return;
         }
-        showSetup("Lumex is not answering at " + (api.server || "").replace(/^http:\/\//, "") + ". Is Web Sharing on?");
+        showSetup("Lumex is not answering at " + (api.server || "").replace(/^https?:\/\//, "") + ". Is Web Sharing on?");
       });
   }
 

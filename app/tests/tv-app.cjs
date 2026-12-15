@@ -380,6 +380,10 @@ test("TV player: WebVTT parsing and time formatting", () => {
   assert.equal(L.api.normalizeServer("192.168.1.20"), "http://192.168.1.20:47100");
   assert.equal(L.api.normalizeServer("http://Lumex.local:8080/x"), "http://lumex.local:8080");
   assert.equal(L.api.normalizeServer("bad host"), null);
+  assert.equal(L.api.normalizeServer("Lumex.Example.com"), "https://lumex.example.com", "a domain uses HTTPS");
+  assert.equal(L.api.normalizeServer("https://lumex.example.com/"), "https://lumex.example.com");
+  assert.equal(L.api.normalizeServer("lumex.local"), "http://lumex.local:47100");
+  assert.equal(L.api.normalizeServer("http://lumex.example.com"), "http://lumex.example.com:47100");
 });
 
 // A tiny DOM for nav.js: [attr] selectors, fixed rects, and a count of layout reads.

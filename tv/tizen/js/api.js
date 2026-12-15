@@ -31,16 +31,31 @@
     }
   }
 
-  /** "192.168.1.20", "192.168.1.20:47100" or "http://lumex.local:47100/" -> "http://host:port". */
+  /**
+   * "192.168.1.20", "192.168.1.20:47100" or "http://lumex.local:47100/" -> "http://host:port".
+   * A domain name ("lumex.example.com") or "https://..." -> "https://host", for Web Sharing behind
+   * a custom HTTPS domain, where Lumex only listens on the host computer itself.
+   */
   function normalizeServer(input) {
     var s = String(input || "").trim().toLowerCase();
     if (!s) return null;
-    s = s.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    var scheme = null;
+    var sm = /^(https?):\/\//.exec(s);
+    if (sm) {
+      scheme = sm[1];
+      s = s.slice(sm[0].length);
+    }
+    s = s.replace(/\/.*$/, "");
     var m = /^([a-z0-9.-]+)(?::(\d{1,5}))?$/.exec(s);
     if (!m) return null;
-    var port = m[2] ? Number(m[2]) : DEFAULT_PORT;
-    if (!(port > 0 && port < 65536)) return null;
-    return "http://" + m[1] + ":" + port;
+    var host = m[1];
+    if (!scheme) {
+      var local = m[2] || /^\d+\.\d+\.\d+\.\d+$/.test(host) || /\.local$/.test(host) || host.indexOf(".") < 0;
+      scheme = local ? "http" : "https";
+    }
+    var port = m[2] ? Number(m[2]) : scheme === "http" ? DEFAULT_PORT : 0;
+    if (m[2] && !(port > 0 && port < 65536)) return null;
+    return scheme + "://" + host + (port ? ":" + port : "");
   }
 
   function ApiError(status, code) {
