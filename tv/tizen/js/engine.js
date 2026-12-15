@@ -13,6 +13,36 @@
 
   var L = (window.Lumex = window.Lumex || {});
 
+  /** A seek that neither succeeds nor fails within this long resolves false, so callers never hang. */
+  var SEEK_TIMEOUT_MS = 10000;
+
+  /**
+   * Runs start(settle) and resolves with the first settle(ok) call, or false after SEEK_TIMEOUT_MS.
+   * start may return a cleanup function, which runs once however the seek settles.
+   */
+  function boundedSeek(start) {
+    return new Promise(function (resolve) {
+      var settled = false;
+      var cleanup = null;
+      var timer = setTimeout(function () {
+        settle(false);
+      }, SEEK_TIMEOUT_MS);
+      function settle(ok) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (cleanup) cleanup();
+        resolve(ok);
+      }
+      try {
+        cleanup = start(settle) || null;
+      } catch (e) {
+        settle(false);
+      }
+      if (settled && cleanup) cleanup();
+    });
+  }
+
   function avplayApi() {
     return window.webapis && window.webapis.avplay ? window.webapis.avplay : null;
   }
@@ -130,21 +160,17 @@
   AvplayEngine.prototype.seek = function (sec) {
     var av = this.av;
     var self = this;
-    return new Promise(function (resolve) {
-      try {
-        av.seekTo(
-          Math.max(0, Math.floor(sec * 1000)),
-          function () {
-            self.lastSec = sec;
-            resolve(true);
-          },
-          function () {
-            resolve(false);
-          }
-        );
-      } catch (e) {
-        resolve(false);
-      }
+    return boundedSeek(function (settle) {
+      av.seekTo(
+        Math.max(0, Math.floor(sec * 1000)),
+        function () {
+          self.lastSec = sec;
+          settle(true);
+        },
+        function () {
+          settle(false);
+        }
+      );
     });
   };
 
@@ -307,13 +333,26 @@
 
   VideoEngine.prototype.seek = function (sec) {
     var video = this.video;
-    return new Promise(function (resolve) {
-      function done() {
-        video.removeEventListener("seeked", done);
-        resolve(true);
+    return boundedSeek(function (settle) {
+      function onSeeked() {
+        settle(true);
       }
-      video.addEventListener("seeked", done);
-      video.currentTime = Math.max(0, sec);
+      function onError() {
+        settle(false);
+      }
+      function cleanup() {
+        video.removeEventListener("seeked", onSeeked);
+        video.removeEventListener("error", onError);
+      }
+      video.addEventListener("seeked", onSeeked);
+      video.addEventListener("error", onError);
+      try {
+        video.currentTime = Math.max(0, sec);
+      } catch (e) {
+        cleanup();
+        throw e;
+      }
+      return cleanup;
     });
   };
 

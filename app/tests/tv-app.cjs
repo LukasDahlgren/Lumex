@@ -362,3 +362,183 @@ test("TV player: WebVTT parsing and time formatting", () => {
   assert.equal(L.api.normalizeServer("http://Lumex.local:8080/x"), "http://lumex.local:8080");
   assert.equal(L.api.normalizeServer("bad host"), null);
 });
+
+// A tiny DOM for nav.js: [attr] selectors, fixed rects, and a count of layout reads.
+function fakeNavDom() {
+  const stats = { rects: 0 };
+  class El {
+    constructor(attrs, rect) {
+      this.attrs = { ...attrs };
+      this.rect = rect; // { left, top, width, height } or null for display:none
+      this.children = [];
+      this.parentNode = null;
+      this.disabled = false;
+      this.scrollLeft = 0;
+      this.scrollTop = 0;
+      this.tagName = "BUTTON";
+    }
+    add(...kids) { for (const k of kids) { k.parentNode = this; this.children.push(k); } return this; }
+    hasAttribute(n) { return Object.prototype.hasOwnProperty.call(this.attrs, n); }
+    getAttribute(n) { return this.hasAttribute(n) ? String(this.attrs[n]) : null; }
+    matches(sel) { return this.hasAttribute(/^\[([\w-]+)\]$/.exec(sel)[1]); }
+    closest(sel) { for (let e = this; e; e = e.parentNode) if (e.matches(sel)) return e; return null; }
+    contains(o) { for (let e = o; e; e = e.parentNode) if (e === this) return true; return false; }
+    querySelectorAll(sel) { const out = []; const walk = (e) => e.children.forEach((c) => { if (c.matches(sel)) out.push(c); walk(c); }); walk(this); return out; }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    shown() { for (let e = this; e; e = e.parentNode) if (!e.rect) return false; return true; }
+    get offsetParent() { return this.shown() ? this.parentNode || {} : null; }
+    getBoundingClientRect() {
+      stats.rects += 1;
+      const r = this.shown() ? this.rect : { left: 0, top: 0, width: 0, height: 0 };
+      return { ...r, right: r.left + r.width, bottom: r.top + r.height };
+    }
+    focus() { doc.activeElement = this; }
+  }
+  const body = new El({}, { left: 0, top: 0, width: 1920, height: 1080 });
+  const doc = { body, activeElement: body, addEventListener() {} };
+  const ctx = { document: doc, WeakMap, console };
+  ctx.window = { requestAnimationFrame() {}, matchMedia: null };
+  ctx.window.window = ctx.window;
+  vm.createContext(ctx);
+  vm.runInContext("var window = this.window;" + fs.readFileSync(path.join(TV_DIR, "js", "nav.js"), "utf8"), ctx, { filename: "nav.js" });
+  ctx.window.Lumex.reducedMotion = true;
+  return { El, body, doc, stats, nav: ctx.window.Lumex.nav };
+}
+
+test("TV nav: rows step in DOM order, Up/Down keep row memory, and a press measures only nearby rows", () => {
+  const { El, body, doc, stats, nav } = fakeNavDom();
+  const focusable = (id, left, top, w = 220, h = 330) => new El({ "data-focus": true, id }, { left, top, width: w, height: h });
+  const tabs = new El({ "data-row": true }, { left: 80, top: 30, width: 900, height: 60 });
+  ["home", "movies", "search"].forEach((t, i) => tabs.add(focusable("tab-" + t, 80 + i * 170, 30, 150, 60)));
+  const shelves = new El({ "data-scroll-y": "0" }, { left: 0, top: 500, width: 1920, height: 580 });
+  const rows = [];
+  for (let r = 0; r < 8; r += 1) {
+    const row = new El({ "data-row": true, "data-scroll-x": "80" }, { left: 0, top: 540 + r * 420, width: 1920, height: 360 });
+    for (let i = 0; i < 30; i += 1) row.add(focusable(`r${r}c${i}`, 80 + i * 250, 554 + r * 420));
+    rows.push(row);
+    shelves.add(new El({ "data-anchor": true }, { left: 0, top: 500 + r * 420, width: 1920, height: 420 }).add(row));
+  }
+  rows[0].children[2].disabled = true;
+  const hiddenView = new El({}, null);
+  for (let i = 0; i < 50; i += 1) hiddenView.add(focusable("hidden" + i, 80 + (i % 7) * 250, 200));
+  const screen = new El({}, { left: 0, top: 0, width: 1920, height: 1080 }).add(tabs, shelves, hiddenView);
+  body.add(screen);
+  nav.setScope(screen);
+  const at = () => doc.activeElement.getAttribute("id");
+  const press = (dir) => { stats.rects = 0; nav.move(dir); return at(); };
+
+  assert.equal(press("down"), "tab-home", "nothing focused: the first visible focusable");
+  assert.equal(press("down"), "r0c0");
+  assert.equal(press("right"), "r0c1");
+  assert.ok(stats.rects <= 6, `Right measured ${stats.rects} rects (2 to step, 4 to scroll into view)`);
+  assert.equal(press("right"), "r0c3", "a disabled card is skipped");
+  assert.equal(press("down"), "r1c3");
+  assert.ok(stats.rects < 70, `Down measured ${stats.rects} rects for 240 cards`);
+  assert.equal(press("right"), "r1c4");
+  assert.equal(press("up"), "r0c3", "Up returns to the row's last focused card");
+  assert.equal(press("down"), "r1c4", "and so does Down");
+  assert.equal(press("left"), "r1c3");
+  nav.focus(rows[1].children[0]);
+  assert.equal(press("left"), "r1c0", "Left at a row's start stays put");
+  nav.focus(rows[1].children[29]);
+  assert.equal(press("right"), "r1c29", "Right at a row's end stays put");
+  nav.focus(rows[2].children[0]);
+  assert.equal(press("up"), "r1c0", "memory (r1c29) is ignored while that card is scrolled out of its row");
+  nav.focus(rows[0].children[0]);
+  assert.equal(press("up"), "tab-home");
+  assert.equal(press("up"), "tab-home", "nothing above the tabs");
+});
+
+test("TV nav: Up/Down skips a row with nothing focusable and still reaches loose buttons and grids", () => {
+  const { El, body, doc, nav } = fakeNavDom();
+  const focusable = (id, left, top, w = 220, h = 80) => new El({ "data-focus": true, id }, { left, top, width: w, height: h });
+  // Movie page for an unplayable movie: the actions row only holds a message.
+  const actions = new El({ "data-row": true }, { left: 80, top: 600, width: 1200, height: 80 }).add(new El({}, { left: 80, top: 600, width: 400, height: 40 }));
+  const back = focusable("back", 80, 300);
+  const similar = new El({ "data-row": true }, { left: 0, top: 800, width: 1920, height: 400 });
+  for (let i = 0; i < 5; i += 1) similar.add(focusable("s" + i, 80 + i * 250, 820, 220, 330));
+  // A wrapped grid of loose cards below: Down lands on the card right below.
+  const grid = new El({}, { left: 0, top: 1300, width: 1920, height: 800 });
+  for (let i = 0; i < 14; i += 1) grid.add(focusable("g" + i, 80 + (i % 7) * 250, 1300 + Math.floor(i / 7) * 374, 220, 330));
+  const screen = new El({}, { left: 0, top: 0, width: 1920, height: 1080 }).add(back, actions, similar, grid);
+  body.add(screen);
+  nav.setScope(screen);
+  nav.focus(similar.children[2]);
+  nav.move("up");
+  assert.equal(doc.activeElement.getAttribute("id"), "back");
+  nav.move("down");
+  assert.equal(doc.activeElement.getAttribute("id"), "s2", "the row remembers s2");
+  nav.focus(similar.children[3]);
+  nav.move("down");
+  assert.equal(doc.activeElement.getAttribute("id"), "g3");
+  nav.move("down");
+  assert.equal(doc.activeElement.getAttribute("id"), "g10");
+  nav.move("up");
+  nav.move("up");
+  assert.equal(doc.activeElement.getAttribute("id"), "s3", "back into the row at the remembered card");
+});
+
+function loadTvScripts(extra = {}) {
+  const ctx = {
+    window: { localStorage: { getItem: () => null, setItem() {} } },
+    document: { addEventListener() {}, body: {}, getElementsByTagName: () => [] },
+    WeakMap,
+    console,
+    ...extra,
+  };
+  ctx.window.window = ctx.window;
+  vm.createContext(ctx);
+  for (const f of ["api.js", "nav.js", "engine.js", "player.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(TV_DIR, "js", f), "utf8"), ctx, { filename: f });
+  }
+  return ctx;
+}
+
+test("TV player: subtitle cue cursor matches a full scan, forwards, backwards and with overlaps", () => {
+  const L = loadTvScripts().window.Lumex;
+  const cues = [];
+  for (let i = 0; i < 400; i += 1) cues.push({ start: i * 2, end: i * 2 + 1.5, text: "c" + i });
+  cues.push({ start: 10, end: 300, text: "long" }); // overlaps many later cues
+  cues.push({ start: 101, end: 101.2, text: "short" });
+  cues.sort((a, b) => a.start - b.start);
+  const scan = (sec) => cues.filter((c) => c.start <= sec && c.end > sec).map((c) => c.text);
+  const cursor = L.player.cueCursor(cues);
+  const times = [];
+  for (let t = 0; t < 820; t += 0.25) times.push(t); // playback
+  times.push(500, 12, 11.9, 101.1, 9.99, 10, 299.9, 300, 790, 0, 805, 1.6); // seeks both ways
+  for (const t of times) assert.deepEqual(Array.from(cursor.lookup(t)), scan(t), "at " + t);
+  assert.deepEqual(Array.from(L.player.cueCursor([]).lookup(5)), []);
+  const vtt = L.player.parseVtt("WEBVTT\n\n00:00:01.000 --> 00:00:05.000\nA\n\n00:00:02.000 --> 00:00:03.000\nB\n");
+  assert.deepEqual(Array.from(L.player.cueCursor(vtt).lookup(2.5)), ["A", "B"]);
+});
+
+test("TV api: large art blob URLs are evicted and revoked, but never while shown", async () => {
+  let n = 0;
+  const revoked = [];
+  const shown = new Set();
+  const ctx = loadTvScripts({
+    fetch: async () => ({ ok: true, status: 200, headers: { get: () => null }, blob: async () => ({}) }),
+    URL: { createObjectURL: () => "blob:" + (n += 1), revokeObjectURL: (u) => revoked.push(u) },
+    setTimeout,
+    clearTimeout,
+    Promise,
+  });
+  ctx.document.getElementsByTagName = () => Array.from(shown, (src) => ({ getAttribute: () => src }));
+  ctx.window.localStorage.getItem = () => JSON.stringify({ server: "http://tv.test:47100", credential: "c" });
+  // api.js read the config at load; reload it with a server configured.
+  vm.runInContext(fs.readFileSync(path.join(TV_DIR, "js", "api.js"), "utf8"), ctx, { filename: "api.js" });
+  const api = ctx.window.Lumex.api;
+  const first = await api.image("/api/art/m0/backdrop");
+  shown.add(first);
+  const second = await api.image("/api/art/m1/backdrop");
+  for (let i = 2; i < 30; i += 1) await api.image("/api/art/m" + i + "/backdrop");
+  assert.ok(!revoked.includes(first), "a URL still set as an img src is kept");
+  assert.ok(revoked.includes(second), "older unused art is revoked");
+  assert.equal(revoked.length, 30 - 20);
+  assert.equal(await api.image("/api/art/m0/backdrop"), first, "kept entry stays cached");
+  const again = await api.image("/api/art/m1/backdrop");
+  assert.notEqual(again, second, "evicted entry is fetched again");
+  const posters = [];
+  for (let i = 0; i < 25; i += 1) posters.push(await api.image("/api/poster/p" + i));
+  assert.ok(posters.every((u) => !revoked.includes(u)), "posters use a larger cap");
+});

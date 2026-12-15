@@ -23,6 +23,8 @@
     detailReturn: null,
     detailStack: [],
     events: null,
+    episodesByShow: {},
+    homeStale: {}, // Shelves to rebuild when the movie page closes: "watchlist", "favorites".
   };
 
   // ---------- Small helpers ----------
@@ -52,19 +54,45 @@
   }
 
   var toastTimer = null;
+  var toastHideTimer = null;
   L.toast = function (text) {
     var t = $("toast");
-    t.textContent = text;
-    t.hidden = false;
     clearTimeout(toastTimer);
+    clearTimeout(toastHideTimer);
+    t.textContent = text;
+    if (t.hidden) {
+      t.classList.remove("is-visible");
+      t.hidden = false;
+      if (!L.reducedMotion) void t.offsetWidth;
+    }
+    t.classList.add("is-visible");
     toastTimer = setTimeout(function () {
-      t.hidden = true;
+      t.classList.remove("is-visible");
+      if (L.reducedMotion) {
+        t.hidden = true;
+      } else {
+        toastHideTimer = setTimeout(function () {
+          t.hidden = true;
+        }, 200);
+      }
     }, 3500);
   };
 
   L.showScreen = function (name) {
     Array.prototype.forEach.call(document.querySelectorAll(".screen"), function (el) {
-      el.hidden = el.id !== name;
+      var show = el.id === name;
+      var wasHidden = el.hidden;
+      el.hidden = !show;
+      if (!show) {
+        el.classList.remove("is-entering");
+      } else if (wasHidden && name !== "player" && !L.reducedMotion) {
+        el.classList.remove("is-entering");
+        void el.offsetWidth;
+        el.onanimationend = function () {
+          el.classList.remove("is-entering");
+        };
+        el.classList.add("is-entering");
+      }
     });
     nav.setScope($(name));
   };
@@ -119,14 +147,23 @@
     return Boolean(m.episode);
   }
 
+  /** A show's episodes in order, from the index loadLibrary() builds. Callers must not modify it. */
   function episodesOf(showKey) {
-    return state.library.movies
-      .filter(function (m) {
-        return m.episode && m.episode.showKey === showKey;
-      })
-      .sort(function (a, b) {
+    return state.episodesByShow[showKey] || [];
+  }
+
+  function indexEpisodes(movies) {
+    var index = Object.create(null);
+    movies.forEach(function (m) {
+      if (!m.episode) return;
+      (index[m.episode.showKey] || (index[m.episode.showKey] = [])).push(m);
+    });
+    Object.keys(index).forEach(function (key) {
+      index[key].sort(function (a, b) {
         return a.episode.season - b.episode.season || a.episode.episode - b.episode.episode;
       });
+    });
+    return index;
   }
 
   /** The episode after this one in its show, or null. Used for Up next. */
@@ -166,6 +203,7 @@
       lib.movies.forEach(function (m) {
         state.byId[m.id] = m;
       });
+      state.episodesByShow = indexEpisodes(lib.movies);
       return lib;
     });
   }
@@ -281,24 +319,33 @@
       .slice(0, count);
   }
 
+  function watchlistShelf() {
+    return shelf("watchlist", "Watchlist", idsToMovies(state.library.watchlist).slice(0, 30), false);
+  }
+
+  function favoritesShelf(movies) {
+    return shelf(
+      "favorites",
+      "Favorites",
+      movies
+        .filter(function (m) {
+          return m.favorite;
+        })
+        .slice(0, 30),
+      false
+    );
+  }
+
   function renderHome() {
     var lib = state.library;
     var movies = moviesOnly();
     var rows = [];
+    state.homeStale = {};
     rows.push(shelf("continue", "Continue Watching", idsToMovies(lib.continueWatching), true));
     rows.push(shelf("shows", "TV Shows", showsUpNext(), false));
-    rows.push(shelf("watchlist", "Watchlist", idsToMovies(lib.watchlist), false));
+    rows.push(watchlistShelf());
     rows.push(shelf("added", "Recently Added", movies.slice().sort(byAddedDesc).slice(0, 30), false));
-    rows.push(
-      shelf(
-        "favorites",
-        "Favorites",
-        movies.filter(function (m) {
-          return m.favorite;
-        }),
-        false
-      )
-    );
+    rows.push(favoritesShelf(movies));
     rows.push(
       shelf(
         "rated",
@@ -319,9 +366,11 @@
         shelf(
           "genre-" + g,
           g,
-          movies.filter(function (m) {
-            return (m.genres || []).indexOf(g) >= 0;
-          }),
+          movies
+            .filter(function (m) {
+              return (m.genres || []).indexOf(g) >= 0;
+            })
+            .slice(0, 30),
           false
         )
       );
@@ -336,9 +385,46 @@
     }
   }
 
+  /**
+   * Rebuilds only the shelves the movie page changed (Watchlist, Favorites), in place, so the other rows
+   * keep their scroll position, focus memory and loaded posters.
+   */
+  function refreshStaleShelves() {
+    var stale = state.homeStale;
+    state.homeStale = {};
+    var shelves = $("shelves");
+    if (shelves.querySelector(".empty")) {
+      renderHome();
+      return;
+    }
+    // Where each shelf goes if it is new: before the first of these that is on screen.
+    var after = { watchlist: ["added", "favorites", "rated"], favorites: ["rated"] };
+    [
+      ["watchlist", watchlistShelf],
+      ["favorites", favoritesShelf],
+    ].forEach(function (entry) {
+      var key = entry[0];
+      if (!stale[key]) return;
+      var fresh = entry[1](moviesOnly());
+      var old = shelves.querySelector('[data-shelf="' + key + '"]');
+      if (old && fresh) shelves.replaceChild(fresh, old);
+      else if (old) shelves.removeChild(old);
+      else if (fresh) {
+        var next = null;
+        after[key].forEach(function (k) {
+          next = next || shelves.querySelector('[data-shelf="' + k + '"]');
+        });
+        if (!next) next = shelves.querySelector('[data-shelf^="genre-"]');
+        shelves.insertBefore(fresh, next);
+      }
+    });
+    if (!shelves.children.length) renderHome();
+  }
+
   // ---------- Spotlight and backdrop ----------
 
   var spotTimer = null;
+  var currentSpotlightId = null;
   var backdropSide = "A";
   var currentBackdrop = null;
 
@@ -402,11 +488,24 @@
     clearTimeout(spotTimer);
     if (state.tab !== "home" || $("home").hidden) return;
     spotTimer = setTimeout(function () {
+      if (state.tab !== "home" || $("home").hidden) return;
+      var spot = $("spotlight");
+      var id = m && m.id;
+      var changed = currentSpotlightId !== id;
+      currentSpotlightId = id;
       titleBlock($("spotTitle"), m);
       var meta = $("spotMeta");
       meta.innerHTML = "";
       meta.appendChild(metaLine(m));
       $("spotOverview").textContent = m.episode && m.episode.title ? m.episode.title + (m.overview ? ". " + m.overview : "") : m.overview || m.tagline || "";
+      if (changed && !L.reducedMotion) {
+        spot.classList.remove("is-updating");
+        void spot.offsetWidth;
+        spot.onanimationend = function () {
+          spot.classList.remove("is-updating");
+        };
+        spot.classList.add("is-updating");
+      }
       setBackdrop(m.backdropUrl || m.cardBackdropUrl || null);
     }, 180);
   }
@@ -610,6 +709,7 @@
         function () {
           m[field] = on;
           b.textContent = on ? onLabel : offLabel;
+          state.homeStale[kind === "watchlist" ? "watchlist" : "favorites"] = true;
           if (kind === "watchlist") {
             var ids = state.library.watchlist || (state.library.watchlist = []);
             var i = ids.indexOf(m.id);
@@ -634,7 +734,7 @@
       return;
     }
     state.detailId = null;
-    renderHome(); // Watchlist and Favorites may have changed on the movie page.
+    refreshStaleShelves(); // Watchlist and Favorites may have changed on the movie page.
     L.showScreen("home");
     restoreFocus(state.detailReturn);
   }

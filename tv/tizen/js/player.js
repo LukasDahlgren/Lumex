@@ -21,6 +21,10 @@
   var SCRUB_COMMIT_MS = 700;
   var STATE_REPORT_MS = 5000;
   var SKIP_SEC = 10;
+  /** Seeks that finish sooner than this never show the spinner (direct play often takes <200ms). */
+  var SEEK_SPINNER_DELAY_MS = 300;
+  /** While a seek is in flight, engine times further than this from the target are stale. */
+  var SEEK_SETTLE_SEC = 1.5;
 
   var $ = function (id) {
     return document.getElementById(id);
@@ -33,6 +37,7 @@
   var hudTimer = null;
   var clockTimer = null;
   var reportTimer = null;
+  var seekSeq = 0;
 
   function fmt(sec) {
     sec = Math.max(0, Math.floor(sec || 0));
@@ -92,19 +97,65 @@
     return cues;
   }
 
+  /**
+   * Finds the cues showing at a time without rescanning from cue 0 on every time update. Cues are sorted
+   * by start; maxEnd[i] is the latest end among cues 0..i, so it never decreases. Every cue showing at
+   * `sec` lies in [lo, hi): lo = first index with maxEnd > sec, hi = first index with start > sec. Both
+   * only move forward while playback does; a jump back or a long jump forward binary-searches them.
+   */
+  function cueCursor(cues) {
+    var n = cues.length;
+    var maxEnd = [];
+    var running = -Infinity;
+    for (var k = 0; k < n; k += 1) {
+      running = Math.max(running, cues[k].end);
+      maxEnd.push(running);
+    }
+    var lo = 0;
+    var hi = 0;
+    var last = -Infinity;
+
+    function firstAbove(values, sec, get) {
+      var a = 0;
+      var b = n;
+      while (a < b) {
+        var mid = (a + b) >> 1;
+        if (get(values, mid) > sec) b = mid;
+        else a = mid + 1;
+      }
+      return a;
+    }
+    function byMaxEnd(values, i) {
+      return values[i];
+    }
+    function byStart(values, i) {
+      return values[i].start;
+    }
+
+    return {
+      lookup: function (sec) {
+        if (sec < last || sec - last > 30) {
+          lo = firstAbove(maxEnd, sec, byMaxEnd);
+          hi = firstAbove(cues, sec, byStart);
+        } else {
+          while (lo < n && maxEnd[lo] <= sec) lo += 1;
+          while (hi < n && cues[hi].start <= sec) hi += 1;
+        }
+        last = sec;
+        var lines = [];
+        for (var i = lo; i < hi; i += 1) if (cues[i].end > sec) lines.push(cues[i].text);
+        return lines;
+      },
+    };
+  }
+
   function renderSubtitles(sec) {
-    if (!s || !s.cues) {
+    if (!s || !s.cueCursor) {
       if (el.subText.textContent) el.subText.textContent = "";
       el.subText.hidden = true;
       return;
     }
-    var lines = [];
-    for (var i = 0; i < s.cues.length; i += 1) {
-      var c = s.cues[i];
-      if (c.start > sec) break;
-      if (c.end > sec) lines.push(c.text);
-    }
-    var text = lines.join("\n");
+    var text = s.cueCursor.lookup(sec).join("\n");
     if (el.subText.textContent !== text) el.subText.textContent = text;
     el.subText.hidden = !text;
   }
@@ -113,6 +164,7 @@
     if (!s) return;
     s.subtitleId = trackId;
     s.cues = null;
+    s.cueCursor = null;
     renderSubtitles(0);
     if (!trackId) return;
     var mine = s;
@@ -121,6 +173,8 @@
       .then(function (text) {
         if (s !== mine || s.subtitleId !== trackId) return;
         s.cues = parseVtt(text);
+        s.cueCursor = cueCursor(s.cues);
+        if (s.started) renderSubtitles(s.position || 0);
       })
       .catch(function () {
         if (s === mine) L.toast("Subtitles are not available right now.");
@@ -220,6 +274,7 @@
 
   function start(startSec) {
     var mine = s;
+    endSeek();
     setStatus("loading");
     el.spinner.hidden = false;
     var url = sourceUrl();
@@ -285,13 +340,18 @@
     if (!keep) hudTimer = setTimeout(hideHud, HUD_HIDE_MS);
   }
 
+  /** Hides the HUD unless something keeps it up. Whatever ends that condition calls restartHudTimer(). */
   function hideHud() {
-    if (!s || s.paused || s.scrub || !el.upNext.hidden || !el.menu.hidden || !el.error.hidden || !el.infoPanel.hidden) {
-      clearTimeout(hudTimer);
-      hudTimer = setTimeout(hideHud, HUD_HIDE_MS);
-      return;
-    }
+    hudTimer = null;
+    if (!s || s.paused || s.scrub || !el.upNext.hidden || !el.menu.hidden || !el.error.hidden || !el.infoPanel.hidden) return;
     el.player.classList.remove("hud-visible");
+  }
+
+  /** A condition that kept the HUD up has ended: hide it HUD_HIDE_MS from now, if it is showing. */
+  function restartHudTimer() {
+    if (!s || !hudVisible()) return;
+    clearTimeout(hudTimer);
+    hudTimer = setTimeout(hideHud, HUD_HIDE_MS);
   }
 
   function hudVisible() {
@@ -324,7 +384,12 @@
 
   // ---------- Seeking ----------
 
-  function scrubBy(direction, big) {
+  /**
+   * Moves the scrub preview; one seek commits after SCRUB_COMMIT_MS without another step.
+   * Held keys speed up (10s, 30s, 60s, 180s); `fixed` keeps every step at SKIP_SEC, for the
+   * on-screen skip buttons, where each press should mean exactly 10s.
+   */
+  function scrubBy(direction, big, fixed) {
     if (!s || !s.started) return;
     var now = Date.now();
     if (!s.scrub) {
@@ -333,7 +398,7 @@
     var sc = s.scrub;
     sc.count = now - sc.at > 450 ? 1 : sc.count + 1;
     sc.at = now;
-    var step = big ? 30 : sc.count <= 3 ? SKIP_SEC : sc.count <= 10 ? 30 : sc.count <= 20 ? 60 : 180;
+    var step = fixed ? SKIP_SEC : big ? 30 : sc.count <= 3 ? SKIP_SEC : sc.count <= 10 ? 30 : sc.count <= 20 ? 60 : 180;
     var dur = s.duration || 0;
     sc.target = Math.max(0, sc.target + direction * step);
     if (dur > 0) sc.target = Math.min(sc.target, Math.max(0, dur - 3));
@@ -348,20 +413,38 @@
     var target = s.scrub.target;
     clearTimeout(s.scrub.timer);
     s.scrub = null;
+    restartHudTimer();
     seekTo(target);
   }
 
   function seekTo(sec) {
     if (!s || !s.started) return;
     var mine = s;
+    endSeek();
+    var id = (seekSeq += 1);
+    s.seekId = id;
+    // listener.time ignores the engine's pre-seek times until the seek lands near here.
+    s.seeking = { target: sec };
     s.position = sec;
-    el.spinner.hidden = false;
+    s.seekSpinnerTimer = setTimeout(function () {
+      if (s === mine && s.seekId === id) el.spinner.hidden = false;
+    }, SEEK_SPINNER_DELAY_MS);
     drawTimeline(sec);
     s.engine.seek(sec).then(function () {
-      if (s !== mine) return;
+      if (s !== mine || s.seekId !== id) return; // closed, restarted or superseded by a newer seek
+      endSeek();
       el.spinner.hidden = true;
       reportState();
     });
+  }
+
+  /** Forgets the in-flight seek (its result is then ignored) and cancels its delayed spinner. */
+  function endSeek() {
+    if (!s) return;
+    clearTimeout(s.seekSpinnerTimer);
+    s.seekSpinnerTimer = null;
+    s.seeking = null;
+    s.seekId = 0;
   }
 
   function jumpToFraction(fraction) {
@@ -513,11 +596,20 @@
 
   // ---------- State reports (resume position, phone remote) ----------
 
+  /**
+   * Reports only when the status or error differs from the last report, so buffering blips and the
+   * "playing" event that follows them do not each POST. Position still goes out with the periodic
+   * report while playing, after seeks and track changes, and on close.
+   */
   function setStatus(status, error) {
     if (!s) return;
     s.status = status;
     s.error = error;
-    reportState();
+    if (stateKey() !== s.reportedKey) reportState();
+  }
+
+  function stateKey() {
+    return s.status + "|" + (s.error ? String(s.error) : "");
   }
 
   function reportState() {
@@ -534,6 +626,7 @@
     if (s.error) body.error = String(s.error).slice(0, 200);
     if (s.audio) body.audioTrackId = s.audio.id;
     body.subtitleTrackId = s.subtitleId || null;
+    s.reportedKey = stateKey();
     api.reportState(body).catch(function () {});
   }
 
@@ -547,6 +640,7 @@
       ? "S" + next.episode.season + " E" + next.episode.episode + (next.episode.title ? " · " + next.episode.title : "")
       : next.title;
     el.upNextCount.textContent = "";
+    drawUpNextBar(false);
     el.upNext.hidden = false;
     s.upNextReturn = nav.current();
     nav.focus(el.upNextPlay);
@@ -558,6 +652,7 @@
     el.upNext.hidden = true;
     clearInterval(s.upNext.timer);
     nav.focus(s.upNextReturn && document.body.contains(s.upNextReturn) ? s.upNextReturn : el.seek);
+    restartHudTimer();
     return true;
   }
 
@@ -573,6 +668,25 @@
     open(next, 0, onExit, resolveNext);
   }
 
+  function reducedMotion() {
+    return document.body.classList.contains("reduced-motion");
+  }
+
+  /**
+   * The bar under "Starts in N": hidden and full until the countdown starts, then it drains over
+   * UP_NEXT_COUNTDOWN seconds (a scaleX transition; with reduced motion, one step per second instead).
+   */
+  function drawUpNextBar(counting) {
+    var bar = el.upNextBar;
+    bar.style.transition = "";
+    bar.style.transform = "scaleX(1)";
+    el.upNext.classList.toggle("is-counting", counting);
+    if (!counting || reducedMotion()) return;
+    void bar.offsetWidth; // commit the full bar so the drain below transitions from it
+    bar.style.transition = "transform " + UP_NEXT_COUNTDOWN + "s linear";
+    bar.style.transform = "scaleX(0)";
+  }
+
   /** The movie ended: count down to the next episode unless it was cancelled. */
   function endWithUpNext() {
     if (!s.upNext) showUpNext();
@@ -580,10 +694,12 @@
     var u = s.upNext;
     u.ended = true;
     el.upNextCount.textContent = "Starts in " + u.left;
+    drawUpNextBar(true);
     u.timer = setInterval(function () {
       u.left -= 1;
       if (!s || s.upNext !== u || u.cancelled) return clearInterval(u.timer);
       el.upNextCount.textContent = "Starts in " + u.left;
+      if (reducedMotion()) el.upNextBar.style.transform = "scaleX(" + Math.max(0, u.left) / UP_NEXT_COUNTDOWN + ")";
       if (u.left <= 0) {
         clearInterval(u.timer);
         playNext();
@@ -634,6 +750,7 @@
           clearTimeout(s.scrub.timer);
           s.scrub = null;
           drawTimeline(s.position);
+          restartHudTimer();
           return true;
         }
         if (hudVisible() && !s.paused) {
@@ -657,7 +774,8 @@
         scrubBy(name === "rewind" ? -1 : 1, true);
         return true;
       case "enter":
-        if (s.scrub) {
+        // On a skip button, Enter clicks it again so presses add up instead of committing.
+        if (s.scrub && focused !== el.backBtn && focused !== el.forwardBtn) {
           commitScrub();
           return true;
         }
@@ -742,6 +860,10 @@
     time: function (sec) {
       if (!s) return;
       if (!s.started) return;
+      if (s.seeking) {
+        if (Math.abs(sec - s.seeking.target) > SEEK_SETTLE_SEC) return; // pre-seek time, still in flight
+        s.seeking = null;
+      }
       s.position = sec;
       if (hudVisible()) drawTimeline(sec);
       renderSubtitles(sec);
@@ -754,9 +876,11 @@
     },
     playing: function () {
       if (!s) return;
+      var wasPaused = s.paused;
       s.paused = false;
       setPlayIcon();
       if (s.started) setStatus("playing");
+      if (wasPaused) restartHudTimer();
     },
     paused: function () {
       if (!s) return;
@@ -840,6 +964,7 @@
     if (!s) return;
     var done = s;
     if (done.scrub) clearTimeout(done.scrub.timer);
+    clearTimeout(done.seekSpinnerTimer);
     if (done.upNext) clearInterval(done.upNext.timer);
     el.upNext.hidden = true;
     if (done.status !== "ended" && done.started) {
@@ -898,18 +1023,22 @@
     el.upNext = $("upNext");
     el.upNextTitle = $("upNextTitle");
     el.upNextCount = $("upNextCount");
+    el.upNextBar = $("upNextBar");
     el.upNextPlay = $("upNextPlay");
     el.upNextPlay.addEventListener("click", playNext);
     $("upNextCancel").addEventListener("click", cancelUpNext);
     el.errorText = $("playerErrorText");
 
     el.playBtn.addEventListener("click", togglePause);
-    $("hudBack").addEventListener("click", function () {
-      if (s) seekTo(Math.max(0, s.position - SKIP_SEC));
+    // Quick presses add up in the scrub preview and commit as one seek, like Left/Right.
+    el.backBtn = $("hudBack");
+    el.forwardBtn = $("hudForward");
+    el.backBtn.addEventListener("click", function () {
+      scrubBy(-1, false, true);
       showHud();
     });
-    $("hudForward").addEventListener("click", function () {
-      if (s) seekTo(s.position + SKIP_SEC);
+    el.forwardBtn.addEventListener("click", function () {
+      scrubBy(1, false, true);
       showHud();
     });
     el.audioBtn.addEventListener("click", function () {
@@ -922,6 +1051,7 @@
     $("errRetry").addEventListener("click", function () {
       if (!s) return;
       el.error.hidden = true;
+      restartHudTimer();
       s.recovered = false;
       s.directFailed = true;
       if (s.mode === "direct") s.mode = s.info && s.info.delivery === "original" ? "media" : "hls";
@@ -943,6 +1073,7 @@
       return s ? s.movie.id : null;
     },
     parseVtt: parseVtt,
+    cueCursor: cueCursor,
     fmt: fmt,
   };
 })();

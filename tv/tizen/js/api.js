@@ -130,6 +130,67 @@
   var imagesInFlight = 0;
   var MAX_IMAGE_REQUESTS = 4;
 
+  // Blob URLs hold their bytes until revoked, and TVs have little memory. Large art (1600x900 backdrops,
+  // card backdrops, logos) gets a small LRU; posters are small, so they get a generous one.
+  var ART_PREFIX = "/api/art/";
+  var lru = {
+    art: { max: 20, order: [], urls: {} },
+    other: { max: 300, order: [], urls: {} },
+  };
+
+  function bucketFor(path) {
+    return path.indexOf(ART_PREFIX) === 0 ? lru.art : lru.other;
+  }
+
+  function touch(path) {
+    var b = bucketFor(path);
+    if (!b.urls[path]) return;
+    var i = b.order.indexOf(path);
+    if (i >= 0) b.order.splice(i, 1);
+    b.order.push(path);
+  }
+
+  /** blob: URLs currently set as an <img> src in the page; those must not be revoked. */
+  function urlsInUse() {
+    var used = {};
+    var imgs = document.getElementsByTagName("img");
+    for (var i = 0; i < imgs.length; i += 1) {
+      var src = imgs[i].getAttribute("src");
+      if (src && src.indexOf("blob:") === 0) used[src] = true;
+    }
+    return used;
+  }
+
+  function evict(b) {
+    if (b.order.length <= b.max) return;
+    var used = null;
+    // Oldest first; entries still shown on screen are skipped and stay cached until a later pass.
+    for (var i = 0; i < b.order.length && b.order.length > b.max; ) {
+      var path = b.order[i];
+      var url = b.urls[path];
+      if (!used) used = urlsInUse();
+      if (used[url]) {
+        i += 1;
+        continue;
+      }
+      b.order.splice(i, 1);
+      delete b.urls[path];
+      delete imageCache[path];
+      try {
+        URL.revokeObjectURL(url);
+      } catch (e) {
+        // Already revoked.
+      }
+    }
+  }
+
+  function remember(path, url) {
+    var b = bucketFor(path);
+    b.urls[path] = url;
+    b.order.push(path);
+    evict(b);
+  }
+
   function pumpImages() {
     while (imagesInFlight < MAX_IMAGE_REQUESTS && imageQueue.length) {
       var job = imageQueue.shift();
@@ -145,6 +206,9 @@
               var url = URL.createObjectURL(blob);
               imageCache[job.path] = Promise.resolve(url);
               job.resolve(url);
+              // The new URL is the newest entry, so it survives this eviction pass even though its
+              // caller only sets it as a src once the promise callbacks run.
+              remember(job.path, url);
             },
             function () {
               delete imageCache[job.path];
@@ -162,7 +226,10 @@
   /** Resolves to a blob: URL, or null when the host has no image. Urgent jobs jump the queue. */
   function image(path, urgent) {
     if (!path) return Promise.resolve(null);
-    if (imageCache[path]) return imageCache[path];
+    if (imageCache[path]) {
+      touch(path);
+      return imageCache[path];
+    }
     var p = new Promise(function (resolve) {
       var job = { path: path, resolve: resolve };
       if (urgent) imageQueue.unshift(job);

@@ -73,13 +73,21 @@
   // ---------- Geometry ----------
 
   function isVisible(el) {
-    if (el.disabled || el.offsetParent === null) return false;
-    var r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
+    return Boolean(visibleRect(el));
   }
 
-  function focusables(scope) {
-    return Array.prototype.filter.call(scope.querySelectorAll("[data-focus]"), isVisible);
+  /** The element's rect if it is focusable on screen, else null. One measurement. */
+  function visibleRect(el) {
+    if (el.disabled || el.offsetParent === null) return null;
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 ? r : null;
+  }
+
+  function firstVisible(list) {
+    for (var i = 0; i < list.length; i += 1) {
+      if (isVisible(list[i])) return list[i];
+    }
+    return null;
   }
 
   function center(r) {
@@ -114,19 +122,108 @@
     return primary + cross * 2;
   }
 
-  function best(dir, current, candidates) {
-    var from = current.getBoundingClientRect();
-    var winner = null;
-    var top = Infinity;
-    candidates.forEach(function (el) {
-      if (el === current) return;
-      var s = score(dir, from, el.getBoundingClientRect());
-      if (s < top) {
-        top = s;
-        winner = el;
+  /**
+   * A lower bound on score() for any item of a row with rect `box`, or Infinity when none can lie in that
+   * direction. Rows only scroll sideways, so their items stay within the row vertically; sideways an item
+   * may sit outside the row's box (scrolled away), so Left/Right gets no bound.
+   */
+  function bound(dir, from, box) {
+    var a = center(from);
+    if (dir === "up") return box.top >= a.y ? Infinity : Math.max(0, from.top - box.bottom);
+    if (dir === "down") return box.bottom <= a.y ? Infinity : Math.max(0, box.top - from.bottom);
+    return 0;
+  }
+
+  /** Scores candidates against `from` (already measured) into `pick`, measuring each once. */
+  function consider(dir, from, current, candidates, pick) {
+    for (var i = 0; i < candidates.length; i += 1) {
+      var el = candidates[i];
+      if (el === current) continue;
+      var r = visibleRect(el);
+      if (!r) continue;
+      var s = score(dir, from, r);
+      if (s < pick.score) {
+        pick.score = s;
+        pick.el = el;
       }
+    }
+    return pick;
+  }
+
+  function best(dir, current, candidates) {
+    return consider(dir, current.getBoundingClientRect(), current, candidates, { el: null, score: Infinity }).el;
+  }
+
+  /** Left/Right inside a row: the next focusable in DOM order, checked against geometry. */
+  function stepInRow(dir, cur, row) {
+    var items = row.querySelectorAll("[data-focus]");
+    var i = Array.prototype.indexOf.call(items, cur);
+    var step = dir === "right" ? 1 : -1;
+    var from = cur.getBoundingClientRect();
+    for (var j = i + step; i >= 0 && j >= 0 && j < items.length; j += step) {
+      var r = visibleRect(items[j]);
+      if (!r) continue;
+      if (score(dir, from, r) < Infinity) return items[j];
+      break; // Wrapped or reordered: let geometry decide.
+    }
+    if (i >= 0 && (j < 0 || j >= items.length)) return null; // Row edge.
+    return best(dir, cur, items);
+  }
+
+  /**
+   * Geometric move without measuring everything: rows are measured as a whole first, and only rows that
+   * could still beat the best candidate so far have their items measured.
+   */
+  function search(dir, cur, row) {
+    var from = cur.getBoundingClientRect();
+    var all = scopeEl.querySelectorAll("[data-focus]");
+    var loose = [];
+    var byRow = [];
+    for (var i = 0; i < all.length; i += 1) {
+      var el = all[i];
+      var r = el.closest("[data-row]");
+      if (!r) loose.push(el);
+      else if (r !== row && !(row && row.contains(r))) {
+        if (!r.lumexItems) {
+          r.lumexItems = [];
+          byRow.push(r);
+        }
+        r.lumexItems.push(el);
+      }
+    }
+    var rows = [];
+    byRow.forEach(function (r) {
+      var items = r.lumexItems;
+      r.lumexItems = null;
+      if (row && r.contains(row)) {
+        // An outer row around the current one: its own items compete individually.
+        Array.prototype.push.apply(loose, items);
+        return;
+      }
+      var box = r.getBoundingClientRect();
+      if (!(box.width > 0 && box.height > 0)) return; // Hidden view or screen.
+      var lb = bound(dir, from, box);
+      if (lb < Infinity) rows.push({ row: r, box: box, items: items, bound: lb });
     });
-    return winner;
+    rows.sort(function (x, y) {
+      return x.bound - y.bound;
+    });
+    var pick = consider(dir, from, cur, loose, { el: null, score: Infinity, box: null });
+    for (var k = 0; k < rows.length && rows[k].bound < pick.score; k += 1) {
+      var before = pick.el;
+      consider(dir, from, cur, rows[k].items, pick);
+      if (pick.el !== before) pick.box = rows[k].box;
+    }
+    var target = pick.el;
+    if (!target) return null;
+    var targetRow = target.closest("[data-row]");
+    var last = targetRow && targetRow !== row ? targetRow.lumexLast : null;
+    if (last && last !== target && targetRow.contains(last)) {
+      var lr = visibleRect(last);
+      var rr = pick.box || targetRow.getBoundingClientRect();
+      if (lr && lr.right > rr.left && lr.left < rr.right) target = last;
+    }
+    return target;
   }
 
   // ---------- Scrolling ----------
@@ -208,27 +305,11 @@
 
   function move(dir) {
     var cur = current();
-    var all = focusables(scopeEl);
-    if (!cur) return focus(scopeEl.querySelector("[data-autofocus]") || all[0]);
+    if (!cur) return focus(scopeEl.querySelector("[data-autofocus]") || firstVisible(scopeEl.querySelectorAll("[data-focus]")));
     var row = cur.closest("[data-row]");
-    if (row && (dir === "left" || dir === "right")) {
-      var inRow = all.filter(function (el) {
-        return row.contains(el);
-      });
-      return focus(best(dir, cur, inRow));
-    }
-    var others = all.filter(function (el) {
-      return !row || !row.contains(el);
-    });
-    var target = best(dir, cur, others);
+    if (row && (dir === "left" || dir === "right")) return focus(stepInRow(dir, cur, row));
+    var target = search(dir, cur, row);
     if (!target) return false;
-    var targetRow = target.closest("[data-row]");
-    if (targetRow && targetRow !== row && targetRow.lumexLast && targetRow.contains(targetRow.lumexLast) && isVisible(targetRow.lumexLast)) {
-      var last = targetRow.lumexLast;
-      var lr = last.getBoundingClientRect();
-      var rr = targetRow.getBoundingClientRect();
-      if (lr.right > rr.left && lr.left < rr.right) target = last;
-    }
     return focus(target);
   }
 

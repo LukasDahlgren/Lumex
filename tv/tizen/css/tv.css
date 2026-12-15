@@ -117,6 +117,29 @@ body.is-playing .ambient-glow {
   overflow: hidden;
 }
 
+@-webkit-keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.screen.is-entering:not(.player) {
+  -webkit-animation: fade-in 0.15s var(--ease);
+  animation: fade-in 0.15s var(--ease);
+}
+
 /* ---------- Buttons ---------- */
 
 .btn {
@@ -447,6 +470,11 @@ body.is-playing .ambient-glow {
   width: 1100px;
 }
 
+.spotlight.is-updating {
+  -webkit-animation: fade-in 0.14s var(--ease);
+  animation: fade-in 0.14s var(--ease);
+}
+
 .title-text {
   margin: 0;
   font-size: 68px;
@@ -539,19 +567,45 @@ body.is-playing .ambient-glow {
 }
 
 .card {
+  position: relative;
   display: block;
   flex: none;
+  align-self: flex-start;
   margin-right: 28px;
   text-align: left;
   white-space: normal;
+}
+
+.card::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  border-radius: var(--radius-md);
+  box-shadow: var(--focus-ring);
+  pointer-events: none;
+  opacity: 0;
+  -webkit-transform: scale(1);
+  transform: scale(1);
+  -webkit-transition: opacity 0.22s var(--ease), -webkit-transform 0.22s var(--ease);
+  transition: opacity 0.22s var(--ease), transform 0.22s var(--ease);
 }
 
 .poster-card {
   width: 220px;
 }
 
+.poster-card::after {
+  height: 330px;
+}
+
 .wide-card {
   width: 480px;
+}
+
+.wide-card::after {
+  height: 270px;
 }
 
 .poster-frame,
@@ -561,7 +615,8 @@ body.is-playing .ambient-glow {
   border-radius: var(--radius-md);
   background: var(--surface-2);
   box-shadow: 0 0 0 1px var(--border);
-  transition: transform 0.22s var(--ease), box-shadow 0.22s var(--ease);
+  -webkit-transition: -webkit-transform 0.22s var(--ease);
+  transition: transform 0.22s var(--ease);
 }
 
 .poster-frame {
@@ -574,10 +629,22 @@ body.is-playing .ambient-glow {
   height: 270px;
 }
 
+.card:focus {
+  z-index: 1;
+}
+
 .card:focus .poster-frame,
 .card:focus .wide-frame {
+  -webkit-transform: scale(1.07);
   transform: scale(1.07);
-  box-shadow: var(--focus-ring);
+  will-change: transform;
+}
+
+.card:focus::after {
+  opacity: 1;
+  -webkit-transform: scale(1.07);
+  transform: scale(1.07);
+  will-change: transform;
 }
 
 .poster-img,
@@ -617,10 +684,10 @@ body.is-playing .ambient-glow {
   background: linear-gradient(0deg, rgba(0, 0, 0, 0.75) 0%, rgba(0, 0, 0, 0) 55%);
 }
 
-.wide-frame.is-poster .wide-poster {
-  -webkit-filter: blur(18px) brightness(0.55);
-  filter: blur(18px) brightness(0.55);
-  transform: scale(1.2);
+/* Poster fallback on a wide card: darkened by the overlay instead of a filter blur, which TV GPUs
+   redraw slowly while a row scrolls. */
+.wide-frame.is-poster::after {
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.55) 55%, rgba(0, 0, 0, 0.4) 100%);
 }
 
 .wide-logo {
@@ -948,8 +1015,19 @@ body.is-playing .ambient-glow {
   border-radius: var(--radius-md);
   background: var(--surface-active);
   border: 2px solid var(--border-strong);
-  transform: translateX(-50%);
+  opacity: 0;
+  -webkit-transform: translate(-50%, 12px);
+  transform: translate(-50%, 12px);
+  -webkit-transition: opacity 0.18s var(--ease), -webkit-transform 0.18s var(--ease);
+  transition: opacity 0.18s var(--ease), transform 0.18s var(--ease);
   font-size: 25px;
+  pointer-events: none;
+}
+
+.toast.is-visible {
+  opacity: 1;
+  -webkit-transform: translate(-50%, 0);
+  transform: translate(-50%, 0);
 }
 
 /* ---------- Player ---------- */
@@ -1285,6 +1363,25 @@ body.is-playing .ambient-glow {
   color: var(--text-2);
   font-size: 22px;
   min-height: 30px;
+}
+
+.up-next-bar {
+  height: 6px;
+  margin-top: 10px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.25);
+  overflow: hidden;
+  visibility: hidden;
+}
+
+.up-next.is-counting .up-next-bar {
+  visibility: visible;
+}
+
+.up-next-bar-fill {
+  height: 100%;
+  background: #fff;
+  transform-origin: 0 50%;
 }
 
 .up-next-actions {
