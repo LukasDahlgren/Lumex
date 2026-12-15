@@ -232,6 +232,7 @@ export class LiveGpuTranscode extends EventEmitter {
 export function startDlnaGpuTranscode(o: {
   bin: string;
   probe: DlnaMediaProbe;
+  audioOrdinal?: number;
   video: LiveGpuVideoPlan;
   decoder: GpuDecoder;
   maxBitrateMbps: number;
@@ -252,7 +253,7 @@ export function startDlnaGpuTranscode(o: {
     videoOrdinal: 0,
     video: o.video,
     startSec,
-    audio: probe.audioCodec ? { ordinal: 0, codecArgs: dlnaAudioCodecArgs(probe), trimSec: startSec } : undefined,
+    audio: probe.audioCodec ? { ordinal: o.audioOrdinal ?? 0, codecArgs: dlnaAudioCodecArgs(probe), trimSec: startSec } : undefined,
     encoderArgs: liveNvencArgs(liveVideoFromDlnaProbe(probe), o.video.geometry, dlnaRateArgs(o.maxBitrateMbps, "hevc_nvenc")),
     muxerArgs: liveMuxerArgs(Boolean(probe.audioCodec), 0, [
       ...(offset > 0 ? ["-output_ts_offset", offset.toFixed(3)] : []), "-f", "mpegts", "pipe:1"]),

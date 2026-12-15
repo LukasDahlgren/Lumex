@@ -34,9 +34,16 @@
 
   var libraryVersion = 0;
   var moviesRenderedKey = null;
-  var chromeMatch = /Chrome\/(\d+)/.exec(navigator.userAgent || "");
-  var isOldTv = Boolean(chromeMatch && Number(chromeMatch[1]) < 60);
-  var defaultReducedMotion = Boolean(L.reducedMotion || isOldTv);
+  var ua = navigator.userAgent || "";
+  var chromeMatch = /Chrome\/(\d+)/.exec(ua);
+  var isOldTv = Boolean((chromeMatch && Number(chromeMatch[1]) < 60) || /\bTizen\s+[234]\./i.test(ua));
+  var defaultReducedMotion = Boolean(L.reducedMotion);
+
+  function resetPaneScroll(el) {
+    if (!el) return;
+    if (typeof nav.resetScroll === "function") nav.resetScroll(el);
+    else el.scrollTop = 0;
+  }
 
   function applyReducedMotion(on) {
     L.reducedMotion = Boolean(on);
@@ -185,10 +192,10 @@
     if (observer) return;
     var root = container;
     if (!root) {
-      if (!$("detail").hidden) root = $("detail");
+      if (!$("detail").hidden) root = $("detailPane");
       else if (!$("home").hidden) root = $("view" + state.tab.charAt(0).toUpperCase() + state.tab.slice(1));
     }
-    if (!root || root.offsetParent === null) return;
+    if (!root || (root.offsetWidth === 0 && root.offsetHeight === 0)) return;
     var minY = -480;
     var maxY = 1080 + 480;
     var minX = -900;
@@ -389,7 +396,7 @@
 
   function shelf(key, title, movies, wide) {
     if (!movies.length) return null;
-    var track = h("div", { class: "shelf-track" + (wide ? " wide" : "") });
+    var track = h("div", { class: "shelf-track" + (wide ? " wide" : ""), "data-scroll-track": true });
     var frag = document.createDocumentFragment();
     movies.forEach(function (m) {
       frag.appendChild(wide ? wideCard(m, key) : posterCard(m, key));
@@ -475,7 +482,9 @@
       );
     });
     var shelves = $("shelves");
-    shelves.innerHTML = "";
+    var shelvesTrack = $("shelvesTrack") || shelves;
+    shelvesTrack.innerHTML = "";
+    resetPaneScroll(shelves);
     var frag = document.createDocumentFragment();
     rows.forEach(function (r) {
       if (r) frag.appendChild(r);
@@ -483,7 +492,7 @@
     if (!frag.childNodes.length) {
       frag.appendChild(h("p", { class: "empty", text: "Nothing is shared yet. In Lumex on your computer, choose what Web Sharing shows." }));
     }
-    shelves.appendChild(frag);
+    shelvesTrack.appendChild(frag);
     scheduleVisibleImages(shelves);
   }
 
@@ -495,7 +504,8 @@
     var stale = state.homeStale;
     state.homeStale = {};
     var shelves = $("shelves");
-    if (shelves.querySelector(".empty")) {
+    var shelvesTrack = $("shelvesTrack") || shelves;
+    if (shelvesTrack.querySelector(".empty")) {
       renderHome();
       return;
     }
@@ -508,19 +518,19 @@
       var key = entry[0];
       if (!stale[key]) return;
       var fresh = entry[1](moviesOnly());
-      var old = shelves.querySelector('[data-shelf="' + key + '"]');
-      if (old && fresh) shelves.replaceChild(fresh, old);
-      else if (old) shelves.removeChild(old);
+      var old = shelvesTrack.querySelector('[data-shelf="' + key + '"]');
+      if (old && fresh) shelvesTrack.replaceChild(fresh, old);
+      else if (old) shelvesTrack.removeChild(old);
       else if (fresh) {
         var next = null;
         after[key].forEach(function (k) {
-          next = next || shelves.querySelector('[data-shelf="' + k + '"]');
+          next = next || shelvesTrack.querySelector('[data-shelf="' + k + '"]');
         });
-        if (!next) next = shelves.querySelector('[data-shelf^="genre-"]');
-        shelves.insertBefore(fresh, next);
+        if (!next) next = shelvesTrack.querySelector('[data-shelf^="genre-"]');
+        shelvesTrack.insertBefore(fresh, next);
       }
     });
-    if (!shelves.children.length) renderHome();
+    if (!shelvesTrack.children.length) renderHome();
     else scheduleVisibleImages(shelves);
   }
 
@@ -606,7 +616,7 @@
       meta.innerHTML = "";
       meta.appendChild(metaLine(m));
       $("spotOverview").textContent = m.episode && m.episode.title ? m.episode.title + (m.overview ? ". " + m.overview : "") : m.overview || m.tagline || "";
-      setBackdrop((L.reducedMotion ? m.cardBackdropUrl || m.backdropUrl : m.backdropUrl || m.cardBackdropUrl) || null);
+      setBackdrop((L.reducedMotion || isOldTv ? m.cardBackdropUrl || m.backdropUrl : m.backdropUrl || m.cardBackdropUrl) || null);
     }, 250);
   }
 
@@ -636,7 +646,7 @@
         });
       fillGrid($("moviesGrid"), list, "movies");
       moviesRenderedKey = key;
-      $("moviesPane").scrollTop = 0;
+      resetPaneScroll($("moviesPane"));
     }
     Array.prototype.forEach.call(document.querySelectorAll("[data-sort]"), function (b) {
       b.classList.toggle("is-on", b.getAttribute("data-sort") === state.sort);
@@ -693,10 +703,28 @@
   var detailPrefetchTimer = null;
   var prefetchedDetailId = null;
   var focusPrefetchTimer = null;
+  var preloadVisualSeq = 0;
+
+  function setPreloadIndicator(mode) {
+    var el = $("preloadIndicator");
+    if (!el) return;
+    el.classList.remove("is-loading");
+    el.classList.remove("is-ready");
+    if (!mode) {
+      el.hidden = true;
+      return;
+    }
+    el.classList.add(mode === "ready" ? "is-ready" : "is-loading");
+    el.hidden = false;
+  }
 
   function cancelFocusPrefetchTimer() {
     clearTimeout(focusPrefetchTimer);
     focusPrefetchTimer = null;
+    if ($("detail").hidden) {
+      preloadVisualSeq += 1;
+      setPreloadIndicator(null);
+    }
   }
 
   function cancelDetailPrefetchTimer() {
@@ -715,27 +743,66 @@
   function scheduleDetailPrefetch(m) {
     cancelDetailPrefetchTimer();
     cancelFocusPrefetchTimer();
+    preloadVisualSeq += 1;
+    setPreloadIndicator(null);
     if (!m || !m.playable || state.offline) {
       cancelActiveDetailPrefetch(null);
       return;
     }
     cancelActiveDetailPrefetch(m.id);
+    var seq = preloadVisualSeq;
     detailPrefetchTimer = setTimeout(function () {
       detailPrefetchTimer = null;
-      if ($("detail").hidden || state.detailId !== m.id || state.offline) return;
+      if ($("detail").hidden || state.detailId !== m.id || state.offline || seq !== preloadVisualSeq) return;
       prefetchedDetailId = m.id;
-      if (typeof api.prefetch === "function") api.prefetch(m.id, "page").catch(function () {});
-      if (typeof api.warmMovie === "function") api.warmMovie(m.id).catch(function () {});
+      setPreloadIndicator("loading");
+      var tasks = [];
+      if (typeof api.prefetch === "function") {
+        tasks.push(
+          api.prefetch(m.id, "page").then(
+            function () { return true; },
+            function () { return false; }
+          )
+        );
+      }
+      if (typeof api.warmMovie === "function") {
+        tasks.push(
+          api.warmMovie(m.id).then(
+            function () { return true; },
+            function () { return false; }
+          )
+        );
+      }
+      if (!tasks.length) {
+        setPreloadIndicator(null);
+        return;
+      }
+      Promise.all(tasks).then(function (results) {
+        if ($("detail").hidden || state.detailId !== m.id || state.offline || seq !== preloadVisualSeq) return;
+        var anyOk = results.some(Boolean);
+        setPreloadIndicator(anyOk ? "ready" : null);
+      });
     }, DETAIL_PREFETCH_DWELL_MS);
   }
 
   function scheduleFocusPrefetch(m) {
     cancelFocusPrefetchTimer();
     if (!m || !m.playable || state.offline || state.tab !== "home" || $("home").hidden) return;
+    var seq = ++preloadVisualSeq;
     focusPrefetchTimer = setTimeout(function () {
       focusPrefetchTimer = null;
-      if ($("home").hidden || state.tab !== "home" || state.offline) return;
-      if (typeof api.prefetch === "function") api.prefetch(m.id, "hover").catch(function () {});
+      if ($("home").hidden || state.tab !== "home" || state.offline || seq !== preloadVisualSeq) return;
+      if (typeof api.prefetch !== "function") return;
+      setPreloadIndicator("loading");
+      api.prefetch(m.id, "hover").then(
+        function () {
+          if ($("home").hidden || state.tab !== "home" || state.offline || seq !== preloadVisualSeq) return;
+          setPreloadIndicator("ready");
+        },
+        function () {
+          if (seq === preloadVisualSeq) setPreloadIndicator(null);
+        }
+      );
     }, FOCUS_PREFETCH_DWELL_MS);
   }
 
@@ -753,6 +820,7 @@
     state.detailId = id;
     renderDetail(m);
     L.showScreen("detail");
+    scheduleVisibleImages($("detailSimilar"));
     nav.focus($("detailActions").querySelector("[data-focus]"));
     scheduleDetailPrefetch(m);
   }
@@ -817,7 +885,7 @@
     similar.innerHTML = "";
     var row = shelf("similar", "More Like This", moreLikeThis(m), false);
     if (row) similar.appendChild(row);
-    $("detailPane").scrollTop = 0;
+    resetPaneScroll($("detailPane"));
     scheduleVisibleImages(similar);
 
     fact("Director", m.director);
@@ -893,6 +961,8 @@
 
   function closeDetail() {
     cancelDetailPrefetchTimer();
+    preloadVisualSeq += 1;
+    setPreloadIndicator(null);
     var previous = state.detailStack.pop();
     if (previous && state.byId[previous]) {
       state.detailId = previous;
@@ -923,6 +993,8 @@
   function play(m, startSec) {
     cancelDetailPrefetchTimer();
     cancelFocusPrefetchTimer();
+    preloadVisualSeq += 1;
+    setPreloadIndicator(null);
     if (state.offline) {
       // The event stream can lag a reconnect by a few seconds, so ask the host before refusing.
       api.session().then(
@@ -1503,7 +1575,7 @@
         }
         if (!inTabs) {
           nav.focus(document.querySelector('[data-tab="home"]'));
-          $("shelves").scrollTop = 0;
+          resetPaneScroll($("shelves"));
           return true;
         }
         exitApp();
@@ -1609,7 +1681,7 @@
       });
       b.addEventListener("focus", function () {
         cancelFocusPrefetchTimer();
-        if (state.tab === "home") $("shelves").scrollTop = 0;
+        if (state.tab === "home") resetPaneScroll($("shelves"));
       });
     });
     document.querySelector('[data-action="phone"]').addEventListener("click", showPhoneQr);
@@ -1691,20 +1763,8 @@
         scheduleVisibleImages();
       });
     }
-    $("home").addEventListener(
-      "focus",
-      function () {
-        scheduleVisibleImages();
-      },
-      true
-    );
-    $("detail").addEventListener(
-      "focus",
-      function () {
-        scheduleVisibleImages($("detailSimilar"));
-      },
-      true
-    );
+
+    if (isOldTv) document.body.classList.add("is-old-tv");
 
     $("clock").textContent = clockText();
     setInterval(function () {

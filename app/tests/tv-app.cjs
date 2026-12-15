@@ -192,6 +192,47 @@ test("browsers keep the cookie-only CSRF defences", async () => {
   await ws.stopWebShare({ silent: true });
 });
 
+test("TV live TS accepts HEAD and chunked GET only for the paired movie", async () => {
+  const calls = [];
+  const { port } = await startServer({ streaming: {
+    async live(id, query, head, call) {
+      calls.push([id, query.get("audio"), head, !!call.client]);
+      return { contentType: "video/mpeg", body: head ? Buffer.alloc(0) : Readable.from([Buffer.alloc(188, 0x47)]) };
+    },
+  } });
+  const paired = await pairTv(port);
+  const headers = { ...TV_HEADERS, Authorization: `Bearer ${paired.json.credential}` };
+  const tok = await request(port, { reqPath: "/api/stream/movie1", headers });
+  const reqPath = `/s/${tok.json.token}/live/movie1.ts?audio=a1`;
+  assert.equal((await request(port, { reqPath, method: "HEAD" })).status, 200);
+  const live = await request(port, { reqPath, headers: { Range: "bytes=0-" } });
+  assert.equal(live.status, 200);
+  assert.equal(live.headers["content-type"], "video/mpeg");
+  assert.equal(live.headers["accept-ranges"], "none");
+  assert.equal(live.body.length, 188);
+  assert.equal((await request(port, { reqPath: reqPath.replace("movie1", "movie2") })).status, 403);
+  assert.deepEqual(calls, [["movie1", "a1", true, true], ["movie1", "a1", false, true]]);
+});
+
+test("AVPlay keeps its AAC preference on credential-free playlist requests", async () => {
+  const { port } = await startServer({ streaming: {
+    async movieInfo(id, call) {
+      assert.equal(call.preferAac, true);
+      return movieInfo;
+    },
+    async hls(id, path, query, call) {
+      assert.equal(call.preferAac, true);
+      return { contentType: "application/vnd.apple.mpegurl", body: Buffer.from("#EXTM3U") };
+    },
+  } });
+  const paired = await pairTv(port);
+  const headers = { ...TV_HEADERS, Authorization: `Bearer ${paired.json.credential}` };
+  assert.equal((await request(port, { reqPath: "/api/movie/movie1", headers })).status, 200);
+  const tok = await request(port, { reqPath: "/api/stream/movie1", headers });
+  const master = await request(port, { reqPath: `/s/${tok.json.token}/hls/movie1/master.m3u8` });
+  assert.equal(master.status, 200);
+});
+
 test("TV stream tokens work without a credential (AVPlay), for that movie only, until revoked", async () => {
   const { port, pairing } = await startServer();
   const paired = await pairTv(port);
@@ -1395,7 +1436,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
     for (const fn of keyHandlers.slice()) if (fn(name)) return true;
     return false;
   };
-  return { doc, requests, advance, pressKey, flushMicrotasks, saved: () => JSON.parse(local), byId: (id) => byId.get(id) };
+  return { L: ctx.window.Lumex, doc, requests, advance, pressKey, flushMicrotasks, saved: () => JSON.parse(local), byId: (id) => byId.get(id) };
 }
 
 function sharingHost(name, movies) {
@@ -1458,4 +1499,50 @@ test("TV app: with every saved computer off, Setup lists them and Disconnect kee
   assert.deepEqual(buttons.map((b) => b.getAttribute("data-server")), [PC, MAC]);
   assert.match(app.byId("setupStatus").textContent, /None of your computers/);
   assert.equal(app.byId("serverInput").value, "", "the address field is for a new computer");
+});
+
+test("capped AVPlay opens continuous TS, resumes on the host and falls back at movie time", async () => {
+  const app = createMultiHostAppHarness({
+    hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC,
+  }, { [PC]: sharingHost("Lumex", []) });
+  await app.advance(10);
+  const { L } = app;
+  const opens = [];
+  let listener;
+  L.hasNativePlayer = () => true;
+  L.createEngine = (events) => {
+    listener = events;
+    return {
+      open(url, at, opts) { opens.push([url, at, opts.adaptive]); return Promise.resolve(); },
+      duration() { return 600; }, destroy() {},
+    };
+  };
+  // Exercise the HTTP sanitizer before handing movie info to the real TV mode selector.
+  const { port } = await startServer({
+    readTrackMemory: () => null,
+    streaming: {
+      async movieInfo() {
+        return { ...movieInfo, subtitleTracks: [], playback: { ...movieInfo.playback, mode: "transcoded",
+          capped: { maxBitrateMbps: 34, internal: "omit" } } };
+      },
+    },
+  });
+  const paired = await pairTv(port);
+  const headers = { ...TV_HEADERS, Authorization: `Bearer ${paired.json.credential}` };
+  const response = await request(port, { reqPath: "/api/movie/movie1", headers });
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.json.playback.capped, { maxBitrateMbps: 34 });
+  L.api.movie = async () => response.json;
+  L.api.streamToken = async () => ({ token: "tv" });
+  L.player.open({ id: "movie1", title: "Test", durationSec: 600 }, 50);
+  await app.flushMicrotasks();
+  assert.deepEqual(opens[0], [PC + "/s/tv/live/movie1.ts?audio=a0&start=50.000", 0, false]);
+  L.player.command({ type: "seek", positionSec: 100 });
+  await app.flushMicrotasks();
+  assert.deepEqual(opens[1], [PC + "/s/tv/live/movie1.ts?audio=a0&start=100.000", 0, false]);
+  listener.time(8);
+  listener.ended();
+  await app.flushMicrotasks();
+  assert.deepEqual(opens[2], [PC + "/s/tv/hls/movie1/master.m3u8?audio=a0", 108, true]);
+  L.player.close();
 });

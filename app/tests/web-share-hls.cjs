@@ -923,6 +923,15 @@ async function roundTrip(t, file, opts) {
     const movie = await hlsHost.movieInfo("fx");
     assert.equal(movie.delivery, "hls");
     if (opts.onInfo) opts.onInfo(movie);
+    if (opts.variants.includes("a0-copy") && opts.variants.includes("a0-aac")) {
+      const tv = { preferAac: true };
+      assert.equal((await hlsHost.movieInfo("fx", tv)).audioTracks[0].delivered, "aac");
+      const tvMaster = (await readAll(await hlsHost.hls("fx", "master.m3u8", new URLSearchParams("audio=a0"), tv))).toString();
+      assert.match(tvMaster, /mp4a\.40\.2/);
+      assert.match(tvMaster, /^a0-aac\/index\.m3u8$/m);
+      assert.doesNotMatch(tvMaster, /a0-copy|ac-3|ec-3/);
+      assert.equal((await hlsHost.movieInfo("fx")).audioTracks[0].delivered, "copy");
+    }
     const master = (await readAll(await hlsHost.hls("fx", "master.m3u8", new URLSearchParams(opts.masterQuery || "")))).toString();
     const variants = [...master.matchAll(/^(a\d+-(?:copy|aac|flac)|noaudio)\/index\.m3u8$/gm)].map((m) => m[1]);
     assert.deepEqual(variants, opts.variants);
@@ -1120,7 +1129,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     assert.equal(parsed.frames[0].color_primaries, "bt2020");
   });
 
-  test("TV Sharing quality cap transcodes and downscales HLS segments to HEVC (hvc1)", async (t) => {
+  test("TV Sharing cap produces continuous MPEG-TS and HEVC HLS with the selected audio", async (t) => {
     const args = hls.buildSegmentArgs({
       videoCodec: "hevc",
       audio: { ordinal: 0, mode: "copy", aacChannels: 2 },
@@ -1143,7 +1152,8 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     const mkv = path.join(tmpRoot, "downsample-1080p.mkv");
     const r = spawnSync(ffmpeg, [
       "-v", "error", "-y", "-i", fixture, "-t", "10",
-      "-vf", "scale=1920:1080", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "copy", mkv,
+      "-map", "0:v:0", "-map", "0:a:0", "-map", "0:a:0",
+      "-vf", "scale=1920:1080", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a:0", "copy", "-c:a:1", "ac3", mkv,
     ]);
     if (r.status !== 0) return t.skip("could not build 1080p fixture");
 
@@ -1162,6 +1172,27 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       assert.deepEqual(info.playback.capped, { maxBitrateMbps: 8, maxResolution: 720 });
       assert.equal(await host.overQualityCap("ds"), true);
       assert.equal(await host.overQualityCap("missing"), false);
+
+      for (const start of [0, 5]) {
+        const query = new URLSearchParams("audio=a1&start=" + start);
+        const live = await host.live("ds", query, false, { client: "tv" });
+        assert.equal(live.contentType, "video/mpeg");
+        const bytes = await readAll(live);
+        assert.equal(bytes[0], 0x47);
+        assert.equal(bytes.length % 188, 0);
+        const file = path.join(tmpRoot, "live-" + start + ".ts");
+        fs.writeFileSync(file, bytes);
+        const check = spawnSync(ffprobe, ["-v", "error", "-show_entries", "stream=codec_name,width,height,duration", "-of", "json", file], { encoding: "utf8" });
+        assert.equal(check.status, 0, check.stderr);
+        const [video, audio] = JSON.parse(check.stdout).streams;
+        assert.equal(video.codec_name, "hevc");
+        assert.equal(video.height, 720);
+        assert.equal(audio.codec_name, "ac3");
+        assert.ok(Math.abs(Number(video.duration) - (10 - start)) < 0.3, check.stdout);
+        assert.ok(Math.abs(Number(audio.duration) - Number(video.duration)) < 0.3, check.stdout);
+      }
+      assert.equal(await host.live("ds", new URLSearchParams("audio=a9"), false, {}), null);
+      assert.equal(await host.live("ds", new URLSearchParams("start=-1"), false, {}), null);
 
       const master = (await host.hls("ds", "master.m3u8", new URLSearchParams())).body.toString("utf8");
       assert.match(master, /CODECS="hvc1\./);

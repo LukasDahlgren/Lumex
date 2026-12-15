@@ -249,10 +249,10 @@
     return forced ? forced.id : null;
   }
 
-  /** "direct": the original file via the TV's own decoder. "media": MP4 byte ranges. "hls": the host's converted stream. */
+  /** "direct": the original file via the TV's own decoder. "media": MP4 byte ranges. "live": continuous MPEG-TS. "hls": segmented fallback. */
   function chooseMode(info, track) {
     // Over the host's TV Sharing cap, only the converted stream keeps the bitrate down.
-    if (isCapped(info)) return "hls";
+    if (isCapped(info)) return L.hasNativePlayer() ? "live" : "hls";
     var native = L.hasNativePlayer();
     if (native && api.pref("directPlay", true) && (!track || tvDecodes(track))) return "direct";
     if (info.delivery === "original") return "media";
@@ -264,6 +264,9 @@
     if (s.mode === "direct") return api.streamUrl(s.token, "/file/" + id);
     if (s.mode === "media") return api.streamUrl(s.token, "/media/" + id);
     var q = s.audio ? "?audio=" + encodeURIComponent(s.audio.id) : "";
+    if (s.mode === "live") {
+      return api.streamUrl(s.token, "/live/" + id + ".ts" + q + (q ? "&" : "?") + "start=" + s.offset.toFixed(3));
+    }
     return api.streamUrl(s.token, "/hls/" + id + "/master.m3u8" + q);
   }
 
@@ -283,27 +286,37 @@
     endSeek();
     setStatus("loading");
     el.spinner.hidden = false;
+    var attempt = (s.attempt = (s.attempt || 0) + 1);
+    var keepPaused = s.paused;
+    s.started = false;
+    s.offset = s.mode === "live" ? Math.max(0, startSec) : 0;
     var url = sourceUrl();
     return s.engine
-      .open(url, startSec, { uhd: isUhd(), adaptive: s.mode === "hls" })
+      .open(url, s.mode === "live" ? 0 : startSec, { uhd: isUhd(), adaptive: s.mode === "hls" })
       .then(function () {
-        if (s !== mine) return;
+        if (s !== mine || s.attempt !== attempt) return;
         s.started = true;
         s.recovered = false;
         el.spinner.hidden = true;
         if (s.mode === "direct" && s.audioPosition > 0) s.engine.selectAudio(s.audioPosition);
-        setStatus("playing");
+        if (keepPaused) s.engine.pause();
+        else setStatus("playing");
         renderInfo();
       })
       .catch(function (err) {
-        if (s !== mine) return;
+        if (s !== mine || s.attempt !== attempt) return;
         handleFailure(err && err.message);
       });
   }
 
   function handleFailure(message) {
     if (!s) return;
-    var at = s.position || s.startSec || 0;
+    var at = s.position;
+    if (s.mode === "live") {
+      // Older hosts and some AVPlay versions may reject chunked MPEG-TS.
+      s.mode = "hls";
+      return start(at);
+    }
     if (s.mode === "direct" && !s.directFailed) {
       // The TV could not open the original (codec, container or a DTS track): let the host convert it.
       s.directFailed = true;
@@ -437,6 +450,11 @@
     if (!s || !s.started) return;
     var mine = s;
     endSeek();
+    if (s.mode === "live") {
+      s.position = Math.max(0, sec);
+      drawTimeline(s.position);
+      return start(s.position);
+    }
     var id = (seekSeq += 1);
     s.seekId = id;
     // listener.time ignores the engine's pre-seek times until the seek lands near here.
@@ -583,18 +601,24 @@
         ? "Direct play: the original file, decoded by the TV"
         : s.mode === "media"
         ? "Direct play (MP4)"
+        : s.mode === "live"
+        ? "Converted by Lumex (MPEG-TS)"
         : p.mode === "transcoded"
         ? "Converted by Lumex (video re-encoded)"
         : "Repackaged by Lumex (original video)";
     rows.push(["Playback", modeLabel]);
-    if (s.mode === "hls" && p.reason) rows.push(["Why", p.reason]);
+    if ((s.mode === "live" || s.mode === "hls") && p.reason) rows.push(["Why", p.reason]);
     var video = [p.videoCodec, p.width && p.height ? p.width + "×" + p.height : "", p.hdr || ""].filter(Boolean).join(" · ");
     if (video) rows.push(["Video", video]);
-    if (s.audio) rows.push(["Audio", s.audio.label + (s.mode === "hls" && s.audio.delivered && s.audio.delivered !== "copy" ? " → " + s.audio.delivered.toUpperCase() : "")]);
+    if (s.audio) {
+      var delivered = s.mode === "hls" ? s.audio.delivered : "";
+      if (s.mode === "live" && !/^(aac|ac-3|e-ac-3|mp3)( atmos)?$/.test(audioCodec(s.audio))) delivered = "AC-3";
+      rows.push(["Audio", s.audio.label + (delivered && delivered !== "copy" ? " → " + delivered.toUpperCase() : "")]);
+    }
     if (p.container) rows.push(["Container", p.container]);
     if (p.bitrateKbps) {
       var bitrate = (p.bitrateKbps / 1000).toFixed(1) + " Mbps";
-      if (s.mode === "hls" && p.capped && p.capped.maxBitrateMbps) bitrate += " → max " + p.capped.maxBitrateMbps + " Mbps";
+      if ((s.mode === "live" || s.mode === "hls") && p.capped && p.capped.maxBitrateMbps) bitrate += " → max " + p.capped.maxBitrateMbps + " Mbps";
       rows.push(["Bitrate", bitrate]);
     }
     rows.push(["Player", L.hasNativePlayer() ? "Samsung AVPlay" : "HTML5 video"]);
@@ -888,6 +912,7 @@
     time: function (sec) {
       if (!s) return;
       if (!s.started) return;
+      sec += s.offset || 0;
       if (s.seeking) {
         if (Math.abs(sec - s.seeking.target) > SEEK_SETTLE_SEC) return; // pre-seek time, still in flight
         s.seeking = null;
@@ -919,6 +944,10 @@
     },
     ended: function () {
       if (!s) return;
+      // A broken chunked connection can look like EOF. Never mark a partial movie watched.
+      if (s.mode === "live" && (!s.started || (s.duration && s.position + 10 < s.duration))) {
+        return handleFailure("early_eof");
+      }
       s.position = s.duration || s.position;
       setStatus("ended");
       if (s.next && endWithUpNext()) return;

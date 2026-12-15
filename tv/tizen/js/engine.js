@@ -102,13 +102,16 @@
             if (self.pendingSeek) self.pendingSeek.finish();
           },
           oncurrentplaytime: function (ms) {
+            if (gen !== self.openGen) return;
             self.lastSec = ms / 1000;
             listener.time(self.lastSec);
           },
           onstreamcompleted: function () {
+            if (gen !== self.openGen) return;
             listener.ended();
           },
           onerror: function (type) {
+            if (gen !== self.openGen) return;
             listener.error(String(type || "PLAYER_ERROR"));
           },
           onevent: function () {},

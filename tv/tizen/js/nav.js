@@ -349,9 +349,72 @@
 
   // ---------- Scrolling ----------
 
-  // Native scrollLeft/scrollTop (app.js resets them directly), animated briefly or snapped when motion
-  // is reduced. L.reducedMotion is read on every call, so toggling it at runtime takes effect at once.
+  // Containers with a direct [data-scroll-track] child scroll by GPU-composited translate3d() with a
+  // CSS transition (zero main-thread rAF repaints on Tizen 3.0). Containers without a track keep
+  // native scrollLeft/scrollTop. L.reducedMotion is read dynamically so Settings toggles work live.
   var SCROLL_MS = 120;
+  var TRACK_SETTLE_MS = 170;
+
+  /** Direct [data-scroll-track] child of a scroll container, or null for native scrolling. */
+  function scrollTrack(el) {
+    var first = el && (el.firstElementChild || (el.children && el.children[0]));
+    return first && typeof first.hasAttribute === "function" && first.hasAttribute("data-scroll-track") ? first : null;
+  }
+
+  /** Static content coordinate of `el` relative to `track`, unaffected by CSS transform mid-glide. */
+  function offsetWithin(el, track, axis) {
+    var prop = axis === "x" ? "offsetLeft" : "offsetTop";
+    var total = 0;
+    var node = el;
+    while (node && node !== track) {
+      total += node[prop] || 0;
+      node = node.offsetParent;
+    }
+    return total;
+  }
+
+  function applyTrackTransform(container, track, x, y) {
+    container.lumexScrollX = x;
+    container.lumexScrollY = y;
+    var t = "translate3d(" + -x + "px, " + -y + "px, 0)";
+    if (track.style) {
+      track.style.webkitTransform = t;
+      track.style.transform = t;
+    }
+  }
+
+  function animateTrack(container, track, axis, target, done) {
+    var prevX = container.lumexScrollX || 0;
+    var prevY = container.lumexScrollY || 0;
+    var nextX = axis === "x" ? target : prevX;
+    var nextY = axis === "y" ? target : prevY;
+    var moved = Math.abs(nextX - prevX) >= 1 || Math.abs(nextY - prevY) >= 1;
+    clearTimeout(container.lumexTrackTimer);
+    container.lumexTrackTimer = null;
+    if (moved) applyTrackTransform(container, track, nextX, nextY);
+    if (!moved || L.reducedMotion) {
+      done();
+      return;
+    }
+    container.lumexTrackTimer = setTimeout(function () {
+      container.lumexTrackTimer = null;
+      done();
+    }, TRACK_SETTLE_MS);
+  }
+
+  function resetScroll(el) {
+    if (!el) return;
+    if (el.lumexAnimscrollLeft) el.lumexAnimscrollLeft.cancel();
+    if (el.lumexAnimscrollTop) el.lumexAnimscrollTop.cancel();
+    clearTimeout(el.lumexTrackTimer);
+    el.lumexTrackTimer = null;
+    el.lumexAnchor = null;
+    el.lumexGoal = 0;
+    el.scrollLeft = 0;
+    el.scrollTop = 0;
+    var track = scrollTrack(el);
+    if (track) applyTrackTransform(el, track, 0, 0);
+  }
 
   /** Where `el` is scrolling to: a running animation's target, else its current position. */
   function scrollGoal(el, prop) {
@@ -401,42 +464,85 @@
    * the reads hit the layout of the last frame instead of forcing a style recalc for the :focus change.
    */
   function planReveal(el) {
-    var plan = { el: el, x: null, y: null };
+    var plan = { el: el, x: null, y: null, sx: null, sy: null };
     var row = el.closest("[data-scroll-x]");
     if (row) {
       var pad = Number(row.getAttribute("data-scroll-x")) || 0;
-      var rr = row.getBoundingClientRect();
-      var er = el.getBoundingClientRect();
-      var left = er.left - rr.left + row.scrollLeft;
-      var goal = scrollGoal(row, "scrollLeft");
-      if (left - pad < goal || left + er.width + pad > goal + rr.width) {
-        plan.x = { el: row, target: Math.max(0, Math.round(left - pad)) };
+      var xTrack = scrollTrack(row);
+      if (xTrack) {
+        plan.sx = row;
+        var left = offsetWithin(el, xTrack, "x");
+        var ew = el.offsetWidth || 0;
+        var rw = row.clientWidth || row.offsetWidth || 0;
+        var curX = row.lumexScrollX || 0;
+        if (left - pad < curX || left + ew + pad > curX + rw) {
+          var maxX = Math.max(0, (xTrack.offsetWidth || 0) - rw);
+          var tx = Math.max(0, Math.round(left - pad));
+          if (maxX >= 0 && tx > maxX) tx = maxX;
+          plan.x = { el: row, track: xTrack, target: tx };
+        }
+      } else {
+        var rr = row.getBoundingClientRect();
+        var er = el.getBoundingClientRect();
+        var nLeft = er.left - rr.left + row.scrollLeft;
+        var goal = scrollGoal(row, "scrollLeft");
+        if (nLeft - pad < goal || nLeft + er.width + pad > goal + rr.width) {
+          plan.x = { el: row, target: Math.max(0, Math.round(nLeft - pad)) };
+        }
       }
     }
     var pane = el.closest("[data-scroll-y]");
     if (pane) {
       var anchor = el.closest("[data-anchor]") || el;
-      var paneGoal = scrollGoal(pane, "scrollTop");
-      if (anchor.hasAttribute("data-anchor-top")) {
-        plan.y = { el: pane, target: 0, anchor: null };
-      } else if (
-        anchor !== el &&
-        pane.lumexAnchor === anchor &&
-        pane.lumexGoal === paneGoal &&
-        pane.lumexAnchorTop === anchor.offsetTop
-      ) {
-        // Same shelf as last time, and neither the pane nor the shelf has moved since: already in place.
+      var yTrack = scrollTrack(pane);
+      if (yTrack) {
+        plan.sy = pane;
+        var curY = pane.lumexScrollY || 0;
+        if (anchor.hasAttribute("data-anchor-top")) {
+          plan.y = { el: pane, track: yTrack, target: 0, anchor: null };
+        } else if (
+          anchor !== el &&
+          pane.lumexAnchor === anchor &&
+          pane.lumexGoal === curY &&
+          pane.lumexAnchorTop === anchor.offsetTop
+        ) {
+          // Same shelf as last time, and neither the pane nor the shelf has moved since: already in place.
+        } else {
+          var yOff = Number(pane.getAttribute("data-scroll-y")) || 0;
+          var top = offsetWithin(anchor, yTrack, "y");
+          var ah = anchor.offsetHeight || 0;
+          var ph = pane.clientHeight || pane.offsetHeight || 0;
+          if (anchor !== el || top - yOff < curY || top + ah > curY + ph) {
+            var maxY = Math.max(0, (yTrack.offsetHeight || 0) - ph);
+            var ty = Math.max(0, Math.round(top - yOff));
+            if (maxY >= 0 && ty > maxY) ty = maxY;
+            plan.y = { el: pane, track: yTrack, target: ty, anchor: anchor === el ? null : anchor };
+            if (anchor !== el) plan.y.anchorTop = anchor.offsetTop;
+          }
+        }
       } else {
-        var offset = Number(pane.getAttribute("data-scroll-y")) || 0;
-        var pr = pane.getBoundingClientRect();
-        var ar = anchor.getBoundingClientRect();
-        var top = ar.top - pr.top + pane.scrollTop;
-        if (anchor !== el || top - offset < paneGoal || top + ar.height > paneGoal + pr.height) {
-          var max = pane.scrollHeight - pane.clientHeight;
-          var target = Math.max(0, Math.round(top - offset));
-          if (max >= 0 && target > max) target = max;
-          plan.y = { el: pane, target: target, anchor: anchor === el ? null : anchor };
-          if (anchor !== el) plan.y.anchorTop = anchor.offsetTop;
+        var paneGoal = scrollGoal(pane, "scrollTop");
+        if (anchor.hasAttribute("data-anchor-top")) {
+          plan.y = { el: pane, target: 0, anchor: null };
+        } else if (
+          anchor !== el &&
+          pane.lumexAnchor === anchor &&
+          pane.lumexGoal === paneGoal &&
+          pane.lumexAnchorTop === anchor.offsetTop
+        ) {
+          // Same shelf as last time, and neither the pane nor the shelf has moved since: already in place.
+        } else {
+          var offset = Number(pane.getAttribute("data-scroll-y")) || 0;
+          var pr = pane.getBoundingClientRect();
+          var ar = anchor.getBoundingClientRect();
+          var nTop = ar.top - pr.top + pane.scrollTop;
+          if (anchor !== el || nTop - offset < paneGoal || nTop + ar.height > paneGoal + pr.height) {
+            var max = pane.scrollHeight - pane.clientHeight;
+            var target = Math.max(0, Math.round(nTop - offset));
+            if (max >= 0 && target > max) target = max;
+            plan.y = { el: pane, target: target, anchor: anchor === el ? null : anchor };
+            if (anchor !== el) plan.y.anchorTop = anchor.offsetTop;
+          }
         }
       }
     }
@@ -467,14 +573,16 @@
     }
     if (plan.x) {
       pending += 1;
-      animateScroll(plan.x.el, "scrollLeft", plan.x.target, settled);
+      if (plan.x.track) animateTrack(plan.x.el, plan.x.track, "x", plan.x.target, settled);
+      else animateScroll(plan.x.el, "scrollLeft", plan.x.target, settled);
     }
     if (plan.y) {
       pending += 1;
       plan.y.el.lumexAnchor = plan.y.anchor;
       plan.y.el.lumexAnchorTop = plan.y.anchorTop;
       plan.y.el.lumexGoal = plan.y.target;
-      animateScroll(plan.y.el, "scrollTop", plan.y.target, settled);
+      if (plan.y.track) animateTrack(plan.y.el, plan.y.track, "y", plan.y.target, settled);
+      else animateScroll(plan.y.el, "scrollTop", plan.y.target, settled);
     }
     settled();
   }
@@ -505,6 +613,10 @@
     } catch (e) {
       el.focus();
     }
+    // Chromium 47 ignores preventScroll and may native-scroll overflow:hidden containers on focus().
+    // Zeroing scrollLeft/scrollTop synchronously before paint keeps transform-based tracks glitch-free.
+    if (plan.sx && plan.sx.scrollLeft) plan.sx.scrollLeft = 0;
+    if (plan.sy && plan.sy.scrollTop) plan.sy.scrollTop = 0;
     var row = el.closest("[data-row]");
     if (row) row.lumexLast = el;
     applyReveal(plan);
@@ -578,6 +690,7 @@
     focus: focus,
     reveal: reveal,
     onReveal: onReveal,
+    resetScroll: resetScroll,
     current: current,
     /** Restricts focus to one screen or dialog. */
     setScope: function (el) {

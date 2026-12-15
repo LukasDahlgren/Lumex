@@ -131,6 +131,8 @@ export interface WebShareStreamResult {
 }
 
 export interface WebShareStreamCall {
+  /** Native app playback (AVPlay) prefers a single AAC rendition for HLS. */
+  preferAac?: boolean;
   /** Aborted when the browser abandons the request. */
   signal?: AbortSignal;
   /** The requesting device id, so a newer seek can cancel that device's stale work. */
@@ -144,6 +146,7 @@ export interface WebShareStreamCall {
  */
 export interface WebShareStreaming {
   movieInfo(movieId: string, call?: WebShareStreamCall): Promise<WebShareMovieInfo | null>;
+  live?(movieId: string, query: URLSearchParams, head: boolean, call: WebShareStreamCall): Promise<WebShareStreamResult | null>;
   hls(movieId: string, subPath: string, query: URLSearchParams, call?: WebShareStreamCall): Promise<WebShareStreamResult | null>;
   subtitle(movieId: string, trackId: string, call?: WebShareStreamCall): Promise<WebShareStreamResult | null>;
   close?(): void;
@@ -220,13 +223,13 @@ const ORIGINAL_CONTENT_TYPES = new Set([
   "video/mp2t",
   "video/x-msvideo",
 ]);
-const STREAM_CONTENT_TYPES = new Set(["application/vnd.apple.mpegurl", "video/mp4", "text/vtt; charset=utf-8"]);
+const STREAM_CONTENT_TYPES = new Set(["video/mpeg", "application/vnd.apple.mpegurl", "video/mp4", "text/vtt; charset=utf-8"]);
 
 /** Host-generated paths below /hls/:movieId/: one optional directory and a playlist/init/segment file. */
 const HLS_SUBPATH_RE = /^(?:[a-z0-9-]{1,16}\/)?[a-z0-9-]{1,16}\.(?:m3u8|mp4|m4s)$/;
 const SUBS_PATH_RE = /^\/subs\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-]{1,32})\.vtt$/;
 /** Media, HLS and subtitle URLs carry a per-stream token as their first path segment: /s/:token/... */
-const STREAM_TOKEN_PATH_RE = /^\/s\/([A-Za-z0-9_-]{32})(\/(?:media|file|hls|subs)\/.*)$/;
+const STREAM_TOKEN_PATH_RE = /^\/s\/([A-Za-z0-9_-]{32})(\/(?:media|file|live|hls|subs)\/.*)$/;
 /** Poster and art URLs an app client's <img> can load without a header: /i/:imageToken/(poster|art)/... */
 const IMAGE_TOKEN_PATH_RE = /^\/i\/([A-Za-z0-9_-]{32})\/(poster|art)\/(.*)$/;
 /** Image token URLs are stable for a device's whole sharing session, so the TV's disk cache can keep them. */
@@ -590,7 +593,7 @@ class WebShareServer {
   private applyCors(req: http.IncomingMessage, res: http.ServerResponse, pathname: string, secure: boolean): boolean {
     const origin = req.headers.origin;
     if (typeof origin !== "string" || !origin || origin.length > 255) return false;
-    if (!pathname.startsWith("/api/") && !/^\/(?:media|file|hls|subs|i)\//.test(pathname)) return false;
+    if (!pathname.startsWith("/api/") && !/^\/(?:media|file|live|hls|subs|i)\//.test(pathname)) return false;
     const sameOrigin = `${secure ? "https" : "http"}://${String(req.headers.host).toLowerCase()}`;
     if (origin === sameOrigin) return false;
     res.setHeader("Access-Control-Allow-Origin", origin);
@@ -640,6 +643,7 @@ class WebShareServer {
     if (pathname.startsWith("/file/")) {
       return this.serveMedia(ctx, pathname.slice("/file/".length), head, true);
     }
+    if (pathname.startsWith("/live/")) return this.serveStream(ctx);
     if (pathname.startsWith("/hls/") || pathname.startsWith("/subs/")) {
       if (head) {
         res.setHeader("Allow", "GET");
@@ -989,7 +993,7 @@ class WebShareServer {
   }
 
   /** Throws 403 unless the request carries a live stream token issued to this device for this movie. */
-  private requireStreamToken(ctx: RequestContext, device: AuthenticatedDevice, movieId: string): void {
+  private requireStreamToken(ctx: RequestContext, device: AuthenticatedDevice, movieId: string): StreamToken {
     const t = ctx.streamToken ? this.streamTokens.get(ctx.streamToken) : undefined;
     const now = this.now();
     if (!t || t.deviceId !== device.deviceId || t.movieId !== movieId) {
@@ -1000,6 +1004,7 @@ class WebShareServer {
       throw new HttpError(403, { error: "stream_token" });
     }
     t.lastUsedAt = now;
+    return t;
   }
 
   // ----- Pass 2: movie info, HLS, subtitles -----
@@ -1016,7 +1021,7 @@ class WebShareServer {
     if (!MOVIE_ID_RE.test(movieId) || !this.opts.streaming) return sendJson(ctx.res, 404, { error: "not_found" });
     let info: WebShareMovieInfo | null;
     try {
-      info = await this.opts.streaming.movieInfo(movieId, { signal: this.requestSignal(ctx), client: device.deviceId });
+      info = await this.opts.streaming.movieInfo(movieId, { signal: this.requestSignal(ctx), client: device.deviceId, preferAac: ctx.bearer });
     } catch (err) {
       return this.streamFailure(ctx, err);
     }
@@ -1042,7 +1047,12 @@ class WebShareServer {
     const streaming = this.opts.streaming;
     let movieId: string;
     let run: (call: WebShareStreamCall) => Promise<WebShareStreamResult | null>;
-    if (pathname.startsWith("/hls/")) {
+    const live = pathname.startsWith("/live/");
+    if (live) {
+      movieId = pathname.slice("/live/".length, -3);
+      if (!pathname.endsWith(".ts") || !MOVIE_ID_RE.test(movieId) || !streaming?.live) return sendJson(res, 404, { error: "not_found" });
+      run = (call) => streaming.live!(movieId, ctx.search, ctx.req.method === "HEAD", call);
+    } else if (pathname.startsWith("/hls/")) {
       const rest = pathname.slice("/hls/".length);
       const slash = rest.indexOf("/");
       movieId = slash > 0 ? rest.slice(0, slash) : "";
@@ -1056,12 +1066,13 @@ class WebShareServer {
       const trackId = m[2];
       run = (call) => streaming.subtitle(movieId, trackId, call);
     }
-    this.requireStreamToken(ctx, device, movieId);
+    const token = this.requireStreamToken(ctx, device, movieId);
+    if (live && !token.standalone) throw new HttpError(403, { error: "forbidden" });
     const signal = this.requestSignal(ctx);
     let result: WebShareStreamResult | null;
     try {
       // The streaming side rechecks that the movie is still shared on every call.
-      result = await run({ signal, client: device.deviceId });
+      result = await run({ signal, client: device.deviceId, preferAac: token.standalone });
     } catch (err) {
       return this.streamFailure(ctx, err);
     }
@@ -1081,7 +1092,11 @@ class WebShareServer {
     res.statusCode = 200;
     res.setHeader("Content-Type", result.contentType);
     res.setHeader("Cache-Control", "no-store");
-    const countBytes = pathname.startsWith("/hls/") ? this.hlsBytes(ctx, device.deviceId, movieId) : null;
+    if (live) {
+      res.setHeader("Accept-Ranges", "none");
+      if (ctx.req.method === "HEAD") return void res.end();
+    }
+    const countBytes = live || pathname.startsWith("/hls/") ? this.hlsBytes(ctx, device.deviceId, movieId) : null;
     if (Buffer.isBuffer(result.body)) {
       res.setHeader("Content-Length", result.body.length);
       countBytes?.(result.body.length);

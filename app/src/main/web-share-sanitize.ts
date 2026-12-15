@@ -217,6 +217,15 @@ export function sanitizeMovieInfo(info: WebShareMovieInfo, movieId: string): Web
   if (typeof p.hdr === "string" && HDR_LABELS.has(p.hdr)) playback.hdr = p.hdr as WebShareMovieInfo["playback"]["hdr"];
   const delivered = cleanLabel(p.deliveredVideoCodec, 60);
   if (delivered) playback.deliveredVideoCodec = delivered;
+  // AVPlay selects the continuous stream from this flag, including resolution-only caps.
+  const cap = info.playback?.capped;
+  if (info.delivery === "hls" && playback.mode === "transcoded" && cap) {
+    const { maxBitrateMbps, maxResolution } = cap;
+    const validHeight = Number.isSafeInteger(maxResolution) && (maxResolution ?? 0) > 0;
+    if (Number.isSafeInteger(maxBitrateMbps) && maxBitrateMbps >= 0 && (maxBitrateMbps > 0 || validHeight)) {
+      playback.capped = { maxBitrateMbps, ...(validHeight ? { maxResolution } : {}) };
+    }
+  }
   const out: WebShareMovieInfo = {
     movieId,
     delivery: info.delivery,

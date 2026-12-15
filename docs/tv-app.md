@@ -5,7 +5,8 @@ The Lumex TV app (`tv/tizen/`) is a Tizen web app for Samsung TVs from 2017 on (
 What it does:
 
 - **Plays the original file when the TV can decode it.** Samsung's own player (AVPlay) opens MKV and MP4 with HEVC, HDR10 and Dolby Digital (Plus) as they are, and seeks with byte ranges. DTS and TrueHD tracks are converted by Lumex, as are files the TV cannot open. You can turn this off in the TV app's Settings.
-- **Seeks quickly.** Left and Right on the remote preview the new position, speeding up while you hold the key. The jump happens when you let go. Rewind and Fast-forward skip 30 s, and the number keys jump to 10%–90%.
+- **Streams capped movies continuously.** When a Web Sharing movie needs the TV Sharing bitrate or resolution cap, AVPlay requests a single MPEG-TS stream from the paired host. Lumex uses its DLNA encoder and copies AAC, AC-3, E-AC-3 or MP3, converting other audio to AC-3. DLNA discovery can stay off. The player's Info panel shows MPEG-TS. If opening fails or the stream ends early, the TV retries through HLS.
+- **Seeking.** On a continuous stream, resume and seeking reopen the stream at the requested time and can take a few seconds. Left and Right on the remote preview the new position, speeding up while you hold the key. The jump happens when you let go. Rewind and Fast-forward skip 30 s, and the number keys jump to 10%–90%.
 - **Shares progress with the desktop.** Resume points, Continue Watching and watched marks use the same watch history as the desktop player. The audio and subtitle track you pick for a movie is remembered on both.
 - **Up next for TV episodes.** As an episode ends, the next one is offered with a countdown.
 - **Phone remote.** The phone button in the top bar shows a QR code that turns a phone into a Lumex remote for the TV.

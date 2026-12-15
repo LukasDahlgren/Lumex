@@ -527,7 +527,7 @@ function dlnaMpegTsOutputArgs(outputTsOffsetSec = 0): string[] {
   ];
 }
 
-function dlnaPipeInputArgs(startSec: number, inputOptions: string[] = [], videoMap = "0:v:0"): string[] {
+function dlnaPipeInputArgs(startSec: number, inputOptions: string[] = [], videoMap = "0:v:0", audioOrdinal = 0): string[] {
   return [
     "-hide_banner",
     "-nostdin",
@@ -540,7 +540,7 @@ function dlnaPipeInputArgs(startSec: number, inputOptions: string[] = [], videoM
     // sequentially and stream copy starts video at the next keyframe.
     ...(Number.isFinite(startSec) && startSec > 0 ? ["-ss", startSec.toFixed(3)] : []),
     "-map", videoMap,
-    "-map", "0:a:0?",
+    "-map", `0:a:${audioOrdinal}?`,
     "-sn",
     "-dn",
     "-map_metadata", "-1",
@@ -556,6 +556,7 @@ export function buildDlnaTranscodeArgs(opts: {
   maxResolution?: number;
   encoder: DlnaVideoEncoder;
   probe: DlnaMediaProbe;
+  audioOrdinal?: number;
   startSec?: number;
   /** Output MPEG-TS timestamp offset in seconds (defaults to startSec so TV clocks match seeks). */
   outputTsOffsetSec?: number;
@@ -585,7 +586,7 @@ export function buildDlnaTranscodeArgs(opts: {
     ? ["-hwaccel:v:0", "videotoolbox", "-hwaccel_output_format:v:0", "videotoolbox_vld"]
     : nvdec ? nvdecInputArgs(0)
     : [];
-  const args = dlnaPipeInputArgs(opts.startSec ?? 0, inputOptions, burn ? "[lumexv]" : "0:v:0");
+  const args = dlnaPipeInputArgs(opts.startSec ?? 0, inputOptions, burn ? "[lumexv]" : "0:v:0", opts.audioOrdinal);
 
   let scaleFilter: string | undefined;
   if (scaling && !vtDecode) {

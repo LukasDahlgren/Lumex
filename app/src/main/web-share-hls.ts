@@ -20,11 +20,12 @@
  * web-share-hls-fmp4.ts (fMP4 parsing), web-share-hls-ffmpeg-args.ts, web-share-hls-workers.ts (sandboxed workers) and
  * web-share-hls-session.ts (one continuous playback session); this module re-exports their public API.
  */
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import type { WebShareMovieInfo, WebShareQuality } from "../shared/web-share-protocol";
 import { findFfmpeg, findFfprobe } from "./config";
 import { diagnosticLog } from "./diagnostic-log";
-import { detectDlnaVideoEncoder, type DlnaVideoEncoder } from "./dlna-transcode";
+import { codecNameFromLabel } from "./web-share-track-memory";
+import { buildDlnaTranscodeArgs, detectDlnaVideoEncoder, type DlnaMediaProbe, type DlnaVideoEncoder } from "./dlna-transcode";
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
 import {
   isNvdecStartupError,
@@ -33,9 +34,10 @@ import {
   type NvdecSource,
   type VideoHwDecode,
 } from "./nvdec";
-import { launchRemuxTool } from "./remux-input";
+import { launchRemuxTool, REMUX_ALLOCATION_ARGS } from "./remux-input";
 import {
   LiveGpuTranscode,
+  startDlnaGpuTranscode,
   liveGpuVideoPlan,
   prewarmLiveGpu,
   liveMuxerArgs,
@@ -45,7 +47,7 @@ import {
 } from "./gpu-live";
 import { detectToneMapSupport, hdrTransferOf } from "./hdr-tonemap";
 import { detectFlacSupport } from "./flac-support";
-import type { WebShareStreaming, WebShareStreamResult } from "./web-share";
+import type { WebShareStreaming, WebShareStreamCall, WebShareStreamResult } from "./web-share";
 import {
   buildMoviePlan,
   classifyWebShareMovie,
@@ -261,10 +263,14 @@ interface MovieEntry {
   subIndex?: Promise<MatroskaSubtitleIndex | null>;
 }
 
-export interface HlsCallOptions {
-  signal?: AbortSignal;
-  /** Who asked (device id); used to cancel that client's stale work after a seek. */
-  client?: string;
+export type HlsCallOptions = WebShareStreamCall;
+
+// AVPlay can lose sound while the picture continues. Avoid offering Dolby passthrough
+// alongside AAC at the same bandwidth. Keep native AAC copied and the cached plan intact.
+function hlsAudioTrack(track: AudioPlan, call: HlsCallOptions): AudioPlan {
+  return call.preferAac && track.variants.includes("aac") && track.variants.includes("copy")
+    ? { ...track, variants: ["aac"], delivered: "aac" }
+    : track;
 }
 
 /**
@@ -275,6 +281,7 @@ export class WebShareHls implements WebShareStreaming {
   private readonly movies = new Map<string, MovieEntry>();
   private readonly global: Semaphore;
   private readonly perMovie = new Map<string, Semaphore>();
+  private readonly liveStreams = new Set<PassThrough>();
   private readonly sessions = new Set<ContinuousHlsSession>();
   private readonly subs = new SubtitleCache();
   private readonly subJobs = new Map<string, Promise<string>>();
@@ -287,6 +294,7 @@ export class WebShareHls implements WebShareStreaming {
 
   /** Cancel all work and drop caches (sharing stopped). The instance stays usable. */
   close(): void {
+    for (const stream of this.liveStreams) stream.destroy();
     for (const s of [...this.sessions]) this.dropSession(s);
     this.movies.clear();
     this.subs.clear();
@@ -319,10 +327,11 @@ export class WebShareHls implements WebShareStreaming {
     call.signal?.throwIfAborted();
     const delivery = plan.classification.delivery ?? (plan.container === "MP4" || plan.container === "M4V" ? "original" : "hls");
     const flac = delivery === "hls" && plan.audio.some((a) => a.lossless) && await this.flacSupported();
+    const audio = delivery === "hls" && call.preferAac ? plan.audio.map(track => hlsAudioTrack(track, call)) : plan.audio;
     const info: WebShareMovieInfo = {
       movieId,
       delivery,
-      audioTracks: plan.audio.map(({ id, label, language, default: def, codec, channels, delivered, lossless }) => ({
+      audioTracks: audio.map(({ id, label, language, default: def, codec, channels, delivered, lossless }) => ({
         id, label, codec, delivered,
         ...(language ? { language } : {}),
         ...(def ? { default: true } : {}),
@@ -343,7 +352,7 @@ export class WebShareHls implements WebShareStreaming {
           ...(forced ? { forced: true } : {}),
         })),
       ],
-      playback: playbackInfoFor(plan, undefined, { flac }),
+      playback: playbackInfoFor({ ...plan, audio }, undefined, { flac }),
     };
     if (plan.video && delivery === "hls") {
       const v = plan.video;
@@ -381,6 +390,93 @@ export class WebShareHls implements WebShareStreaming {
     return info;
   }
 
+  /** One chunked MPEG-TS response for AVPlay. Reuse the DLNA encoder and the Web Sharing source. */
+  async live(movieId: string, query: URLSearchParams, head: boolean, call: HlsCallOptions): Promise<WebShareStreamResult | null> {
+    const start = Number(query.get("start") ?? 0);
+    if (!Number.isFinite(start) || start < 0 || start > 86400) return null;
+    const source = await this.opts.openSource(movieId);
+    if (!source) return null;
+    const entry = this.entry(movieId, source);
+    const plan = await entry.plan;
+    const v = plan.video;
+    if (!v || !plan.classification.playable || plan.classification.delivery !== "hls" ||
+        (plan.durationSec && start >= plan.durationSec) || !this.activeCapDecision(plan, "auto")) return null;
+    const id = query.get("audio");
+    const track = id ? plan.audio.find(a => a.id === id) : plan.audio.find(a => a.default) ?? plan.audio[0];
+    if (id && !track) return null;
+    const contentType = "video/mpeg";
+    if (head) return { contentType, body: Buffer.alloc(0) };
+    const tc = await this.resolveTranscode(entry, plan, { quality: "auto", video: "auto" });
+    if (!tc || tc.options.encoder === "libx264") return null;
+    const probe: DlnaMediaProbe = {
+      ...v, videoCodec: v.codec, width: v.width ?? 0, height: v.height ?? 0, is10Bit: !!v.is10Bit,
+      isHdr: !!v.hdr, hasDynamicHdr: !!v.dolbyVision, durationSec: plan.durationSec ?? 0,
+      bitrateMbps: (plan.bitrateKbps ?? 0) / 1000,
+      audioCodec: track ? codecNameFromLabel(track.codec) || "unknown" : "", audioChannels: track?.channels ?? 2,
+    };
+    // From zero, pipe the original bytes straight through. On resume, start at the preceding
+    // indexed keyframe and discard only the short remainder before the chosen position.
+    const layout = start > 0 ? await this.layout(entry, source, plan, call.signal, movieId) : undefined;
+    const seg = layout?.segments.reduce((prev, next) => next.start <= start ? next : prev);
+    const options = { probe, audioOrdinal: track?.ordinal, maxBitrateMbps: tc.options.maxBitrateMbps,
+      startSec: start - (seg?.start ?? 0), outputTsOffsetSec: 0 };
+    const signal = call.signal ?? new AbortController().signal;
+    signal.throwIfAborted();
+    for (const session of this.sessions) if (call.client && session.client === call.client) this.dropSession(session);
+    const release = await this.acquireSessionSlots(movieId, signal);
+    let input: Readable | undefined;
+    let worker: Worker | undefined;
+    try {
+      signal.throwIfAborted();
+      input = await source.createStream(seg?.byteStart ?? 0, source.size - 1);
+      signal.throwIfAborted();
+      const bin = this.ffmpeg();
+      const { gpu, hwDecode, hardwareDecode, maxResolution, encoder } = tc.options;
+      if (gpu) {
+        worker = gpuWorker(startDlnaGpuTranscode({
+          ...options, bin, video: gpu, decoder: hwDecode === "nvdec" ? "nvdec" : "cpu",
+        }));
+      } else {
+        const args = buildDlnaTranscodeArgs({
+          ...options, encoder, maxResolution, hwDecode: hardwareDecode ? "videotoolbox" : hwDecode,
+        });
+        worker = startWorker(this.launch(bin, [...REMUX_ALLOCATION_ARGS, ...args], "segment", usesNvdec(tc.options)), "segment");
+      }
+      const output = new PassThrough();
+      this.liveStreams.add(output);
+      const stop = () => output.destroy();
+      const timer = setTimeout(stop, SEGMENT_FIRST_BYTE_TIMEOUT_MS);
+      const stdout = worker.proc.stdout!;
+      stdout.once("data", () => clearTimeout(timer));
+      output.once("close", () => {
+        clearTimeout(timer);
+        this.liveStreams.delete(output);
+        signal.removeEventListener("abort", stop);
+        input?.destroy();
+        worker?.kill();
+      });
+      signal.addEventListener("abort", stop, { once: true });
+      worker.exited.then(code => {
+        release();
+        if (code === 0) output.end();
+        else output.destroy(new Error("TV stream stopped"));
+      });
+      output.on("error", () => {}); // Can fail before the HTTP pipeline attaches.
+      stdout.on("error", stop);
+      stdout.pipe(output, { end: false });
+      const slicer = layout && seg ? new BlockSlicer({ videoTracks: layout.videoTracks, startTicks: seg.startTicks,
+        onEnd: () => input?.destroy() }) : undefined;
+      input.once("error", stop);
+      feedWorker(worker, layout?.headerFeed ?? Buffer.alloc(0), input, slicer);
+      return { contentType, body: output };
+    } catch (err) {
+      input?.destroy();
+      worker?.kill();
+      release();
+      throw err;
+    }
+  }
+
   async hls(movieId: string, subPath: string, query: URLSearchParams, call: HlsCallOptions = {}): Promise<WebShareStreamResult | null> {
     const req = parseHlsPath(subPath);
     if (!req) return null;
@@ -404,7 +500,7 @@ export class WebShareHls implements WebShareStreaming {
       } else {
         track = plan.audio.find((a) => a.default) ?? plan.audio[0];
       }
-      const master = await this.masterPlaylist(entry, source, plan, track, choice, call.signal, movieId);
+      const master = await this.masterPlaylist(entry, source, plan, track && hlsAudioTrack(track, call), choice, call.signal, movieId);
       return { contentType: "application/vnd.apple.mpegurl", body: Buffer.from(master, "utf8") };
     }
 
