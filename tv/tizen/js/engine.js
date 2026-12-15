@@ -1,0 +1,377 @@
+/*
+ * Lumex TV: playback engines with one interface.
+ * AVPlay is Samsung's native player: it decodes MKV, HEVC, HDR10 and Dolby audio itself, so most
+ * movies play as the original file with byte-range seeking. The HTML5 <video> engine is the fallback
+ * for TVs without AVPlay and for testing the app in a desktop browser.
+ *
+ * Engine: open(url, startSec, opts) -> Promise, play(), pause(), seek(sec) -> Promise, time(), duration(),
+ * audioTrackCount(), selectAudio(index), suspend(), restore(), destroy().
+ * Listener: { time(sec), buffering(bool), playing(), paused(), ended(), error(message) }.
+ */
+(function () {
+  "use strict";
+
+  var L = (window.Lumex = window.Lumex || {});
+
+  function avplayApi() {
+    return window.webapis && window.webapis.avplay ? window.webapis.avplay : null;
+  }
+
+  // ---------- AVPlay ----------
+
+  function AvplayEngine(listener) {
+    this.av = avplayApi();
+    this.listener = listener;
+    this.object = document.getElementById("avplayer");
+    this.lastSec = 0;
+    this.opened = false;
+  }
+
+  AvplayEngine.prototype.open = function (url, startSec, opts) {
+    var self = this;
+    var av = this.av;
+    var listener = this.listener;
+    opts = opts || {};
+    this.close();
+    this.object.classList.add("is-active");
+    return new Promise(function (resolve, reject) {
+      try {
+        av.open(url);
+        self.opened = true;
+        av.setListener({
+          onbufferingstart: function () {
+            listener.buffering(true);
+          },
+          onbufferingprogress: function () {},
+          onbufferingcomplete: function () {
+            listener.buffering(false);
+          },
+          oncurrentplaytime: function (ms) {
+            self.lastSec = ms / 1000;
+            listener.time(self.lastSec);
+          },
+          onstreamcompleted: function () {
+            listener.ended();
+          },
+          onerror: function (type) {
+            listener.error(String(type || "PLAYER_ERROR"));
+          },
+          onevent: function () {},
+          onsubtitlechange: function () {},
+          ondrmevent: function () {},
+        });
+        av.setDisplayRect(0, 0, 1920, 1080);
+        try {
+          av.setDisplayMethod("PLAYER_DISPLAY_MODE_LETTER_BOX");
+        } catch (e) {
+          // Older firmware: letterbox is the default.
+        }
+        if (opts.uhd) {
+          try {
+            av.setStreamingProperty("SET_MODE_4K", "TRUE");
+          } catch (e) {
+            // Not a UHD panel.
+          }
+        }
+        if (opts.adaptive) {
+          // Start HLS at the highest variant instead of ramping up from the lowest.
+          try {
+            av.setStreamingProperty("ADAPTIVE_INFO", "STARTBITRATE=HIGHEST");
+          } catch (e) {
+            // Not supported on this model.
+          }
+        }
+      } catch (err) {
+        reject(new Error((err && err.name) || "open_failed"));
+        return;
+      }
+      av.prepareAsync(
+        function () {
+          var begin = function () {
+            try {
+              av.play();
+              listener.playing();
+              resolve();
+            } catch (err) {
+              reject(new Error((err && err.name) || "play_failed"));
+            }
+          };
+          if (startSec > 1) {
+            av.seekTo(Math.floor(startSec * 1000), begin, begin);
+          } else {
+            begin();
+          }
+        },
+        function (err) {
+          reject(new Error((err && err.name) || "prepare_failed"));
+        }
+      );
+    });
+  };
+
+  AvplayEngine.prototype.play = function () {
+    try {
+      this.av.play();
+      this.listener.playing();
+    } catch (e) {
+      // Not prepared yet.
+    }
+  };
+
+  AvplayEngine.prototype.pause = function () {
+    try {
+      this.av.pause();
+      this.listener.paused();
+    } catch (e) {
+      // Not playing.
+    }
+  };
+
+  AvplayEngine.prototype.seek = function (sec) {
+    var av = this.av;
+    var self = this;
+    return new Promise(function (resolve) {
+      try {
+        av.seekTo(
+          Math.max(0, Math.floor(sec * 1000)),
+          function () {
+            self.lastSec = sec;
+            resolve(true);
+          },
+          function () {
+            resolve(false);
+          }
+        );
+      } catch (e) {
+        resolve(false);
+      }
+    });
+  };
+
+  AvplayEngine.prototype.time = function () {
+    try {
+      return this.av.getCurrentTime() / 1000;
+    } catch (e) {
+      return this.lastSec;
+    }
+  };
+
+  AvplayEngine.prototype.duration = function () {
+    try {
+      return this.av.getDuration() / 1000;
+    } catch (e) {
+      return 0;
+    }
+  };
+
+  AvplayEngine.prototype.isPaused = function () {
+    try {
+      return this.av.getState() === "PAUSED";
+    } catch (e) {
+      return false;
+    }
+  };
+
+  /** AVPlay's audio tracks, in file order (matches the host's track list for the original file). */
+  AvplayEngine.prototype.audioTrackIndexes = function () {
+    try {
+      return this.av
+        .getTotalTrackInfo()
+        .filter(function (t) {
+          return t.type === "AUDIO";
+        })
+        .map(function (t) {
+          return t.index;
+        });
+    } catch (e) {
+      return [];
+    }
+  };
+
+  AvplayEngine.prototype.selectAudio = function (position) {
+    var indexes = this.audioTrackIndexes();
+    if (position < 0 || position >= indexes.length) return false;
+    try {
+      this.av.setSelectTrack("AUDIO", indexes[position]);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
+
+  AvplayEngine.prototype.suspend = function () {
+    try {
+      this.av.suspend();
+    } catch (e) {
+      // Nothing open.
+    }
+  };
+
+  AvplayEngine.prototype.restore = function () {
+    try {
+      this.av.restore();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
+
+  AvplayEngine.prototype.close = function () {
+    if (!this.opened) return;
+    this.opened = false;
+    try {
+      this.av.stop();
+    } catch (e) {
+      // Already stopped.
+    }
+    try {
+      this.av.close();
+    } catch (e) {
+      // Already closed.
+    }
+  };
+
+  AvplayEngine.prototype.destroy = function () {
+    this.close();
+    this.object.classList.remove("is-active");
+  };
+
+  // ---------- HTML5 video ----------
+
+  function VideoEngine(listener) {
+    var video = (this.video = document.getElementById("video"));
+    this.listener = listener;
+    this.handlers = {
+      timeupdate: function () {
+        listener.time(video.currentTime);
+      },
+      waiting: function () {
+        listener.buffering(true);
+      },
+      playing: function () {
+        listener.buffering(false);
+        listener.playing();
+      },
+      pause: function () {
+        listener.paused();
+      },
+      ended: function () {
+        listener.ended();
+      },
+      error: function () {
+        var code = video.error ? video.error.code : 0;
+        listener.error("MEDIA_ERR_" + code);
+      },
+    };
+  }
+
+  VideoEngine.prototype.open = function (url, startSec) {
+    var video = this.video;
+    var handlers = this.handlers;
+    this.destroy();
+    Object.keys(handlers).forEach(function (k) {
+      video.addEventListener(k, handlers[k]);
+    });
+    video.classList.add("is-active");
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      function ready() {
+        if (done) return;
+        done = true;
+        video.removeEventListener("loadedmetadata", ready);
+        if (startSec > 1) video.currentTime = startSec;
+        var p = video.play();
+        if (p && p.then) p.then(resolve, reject);
+        else resolve();
+      }
+      function failed() {
+        if (done) return;
+        done = true;
+        reject(new Error("MEDIA_ERR_" + (video.error ? video.error.code : 0)));
+      }
+      video.addEventListener("loadedmetadata", ready);
+      video.addEventListener("error", failed, { once: true });
+      video.src = url;
+      video.load();
+    });
+  };
+
+  VideoEngine.prototype.play = function () {
+    var p = this.video.play();
+    if (p && p.catch) p.catch(function () {});
+  };
+
+  VideoEngine.prototype.pause = function () {
+    this.video.pause();
+  };
+
+  VideoEngine.prototype.seek = function (sec) {
+    var video = this.video;
+    return new Promise(function (resolve) {
+      function done() {
+        video.removeEventListener("seeked", done);
+        resolve(true);
+      }
+      video.addEventListener("seeked", done);
+      video.currentTime = Math.max(0, sec);
+    });
+  };
+
+  VideoEngine.prototype.time = function () {
+    return this.video.currentTime || 0;
+  };
+
+  VideoEngine.prototype.duration = function () {
+    var d = this.video.duration;
+    return isFinite(d) ? d : 0;
+  };
+
+  VideoEngine.prototype.isPaused = function () {
+    return this.video.paused;
+  };
+
+  VideoEngine.prototype.audioTrackIndexes = function () {
+    var tracks = this.video.audioTracks;
+    var out = [];
+    if (tracks) for (var i = 0; i < tracks.length; i += 1) out.push(i);
+    return out;
+  };
+
+  VideoEngine.prototype.selectAudio = function (position) {
+    var tracks = this.video.audioTracks;
+    if (!tracks || position >= tracks.length) return false;
+    for (var i = 0; i < tracks.length; i += 1) tracks[i].enabled = i === position;
+    return true;
+  };
+
+  VideoEngine.prototype.suspend = function () {
+    this.video.pause();
+  };
+
+  VideoEngine.prototype.restore = function () {
+    return true;
+  };
+
+  VideoEngine.prototype.destroy = function () {
+    var video = this.video;
+    var handlers = this.handlers;
+    Object.keys(handlers).forEach(function (k) {
+      video.removeEventListener(k, handlers[k]);
+    });
+    video.pause();
+    video.removeAttribute("src");
+    try {
+      video.load();
+    } catch (e) {
+      // Nothing loaded.
+    }
+    video.classList.remove("is-active");
+  };
+
+  L.createEngine = function (listener) {
+    return avplayApi() ? new AvplayEngine(listener) : new VideoEngine(listener);
+  };
+  L.hasNativePlayer = function () {
+    return Boolean(avplayApi());
+  };
+})();

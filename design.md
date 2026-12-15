@@ -26,6 +26,7 @@ Exact tokens, sizes, and breakpoints live in [styles.css](app/src/renderer/style
 - Motion: short and subtle, using the sidebar curve (`--sidebar-ease`). Every animation must be off with reduced motion. Polls and background re-renders never replay entry animations.
 - Reversible actions apply immediately and offer Undo in a toast; actions that delete files or library entries confirm first.
 - Icons: small SVG line icons with `currentColor`. Icon-only buttons need accessible names.
+- TV app (`tv/tizen/`): the remote has no hover, so focus is the hover style made louder (light `--accent` fill on buttons, a white ring and slight scale on cards). Its tokens mirror styles.css.
 
 ## Native players
 

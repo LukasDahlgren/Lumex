@@ -1,0 +1,77 @@
+# Lumex on a Samsung TV
+
+The Lumex TV app (`tv/tizen/`) is a Tizen web app for Samsung TVs from 2018 on (Tizen 4 and newer). It connects to Lumex's Web Sharing on your computer, so the TV gets the same library, artwork, Continue Watching, Watchlist and Favorites as the desktop app.
+
+What it does:
+
+- **Plays the original file when the TV can decode it.** Samsung's own player (AVPlay) opens MKV and MP4 with HEVC, HDR10 and Dolby Digital (Plus) as they are, and seeks with byte ranges. DTS and TrueHD tracks are converted by Lumex, as are files the TV cannot open. You can turn this off in the TV app's Settings.
+- **Seeks quickly.** Left and Right on the remote preview the new position, speeding up while you hold the key. The jump happens when you let go. Rewind and Fast-forward skip 30 s, and the number keys jump to 10%–90%.
+- **Shares progress with the desktop.** Resume points, Continue Watching and watched marks use the same watch history as the desktop player. The audio and subtitle track you pick for a movie is remembered on both.
+- **Up next for TV episodes.** As an episode ends, the next one is offered with a countdown.
+- **Phone remote.** The phone button in the top bar shows a QR code that turns a phone into a Lumex remote for the TV.
+
+Remote keys: arrows and OK to browse, Return to go back, Play/Pause, Info (or ▶ on a card to play it right away). In the player: Red opens Audio, Green opens Subtitles.
+
+## Install on your TV from a Mac
+
+You do this once. Samsung lets you install your own apps on a TV in **Developer Mode** with a free Samsung developer certificate. There is no store listing.
+
+### 1. Install Tizen Studio
+
+1. Download **Tizen Studio** for macOS (the IDE installer includes the CLI) through Samsung's [Installing TV SDK](https://developer.samsung.com/smarttv/develop/getting-started/setting-up-sdk/installing-tv-sdk.html) page and run the installer. Keep the default location, `~/tizen-studio`. If macOS blocks the installer, right-click it and choose **Open**.
+2. Open `~/tizen-studio/package-manager/Package Manager.app`. Under **Extension SDK**, install **Samsung Certificate Extension** and **TV Extensions** (the newest version listed).
+3. If an installer asks for Java, install it with `brew install --cask temurin@8`.
+
+### 2. Turn on Developer Mode on the TV
+
+1. Find your Mac's IP address: **System Settings → Wi-Fi (or Network) → Details**, or run `ipconfig getifaddr en0`.
+2. On the TV, open **Apps**. With the remote, type **1 2 3 4 5**. (On a remote without number keys, use the on-screen number pad.)
+3. Switch **Developer mode** to **On**, enter your Mac's IP address, and press **OK**.
+4. Restart the TV: hold the power button until it turns off and on again.
+5. Find the TV's IP address: **Settings → General → Network → Network Status → IP Settings**.
+
+### 3. Create a Samsung certificate
+
+The certificate must list your TV, so connect to the TV first.
+
+1. In Terminal, run `~/tizen-studio/tools/sdb connect <TV IP>`. You should see `connected to <TV IP>:26101`.
+2. Open `~/tizen-studio/tools/certificate-manager/Certificate-manager.app`.
+3. Press **+**, choose **Samsung**, then **TV**.
+4. Name the profile **Lumex**.
+5. Choose **Create a new author certificate** and fill in any name and password. Sign in with a Samsung account when asked. This is free.
+6. For the distributor certificate, keep **Public** and make sure your TV's DUID is in the list (it is filled in when the TV is connected). Finish.
+
+Keep `~/SamsungCertificate` backed up. Updates must be signed with the same certificate, or the TV treats Lumex as a new app.
+
+### 4. Build and install Lumex
+
+From the Lumex repository:
+
+```sh
+cd app
+npm install
+npm run tv:package -- --profile Lumex --tv <TV IP>
+```
+
+This builds the app, signs it into `app/dist/tizen/Lumex.wgt`, installs it and starts it on the TV. Lumex then stays in the TV's app list. To update it later, pull the latest code and run the same command.
+
+### 5. Pair the TV with Lumex
+
+1. On your Mac, open Lumex and turn on **Web Sharing**. It shows an address such as `192.168.1.20:47100` and a 6-digit pairing code.
+2. On the TV, open Lumex, enter that address and press **Continue**.
+3. Type the pairing code with the remote's number keys.
+
+The TV remembers the pairing. You can disconnect it from the TV app's Settings, or remove it from the trusted devices in Web Sharing.
+
+## Troubleshooting
+
+- **"No Lumex at that address":** check that Web Sharing is on and that the TV and the Mac are on the same network. Use the IP address. `lumex.local` may not resolve on the TV.
+- **Install fails with a certificate error (often error 1010):** the certificate does not include this TV. Connect to the TV with `sdb connect`, then make a new distributor certificate in Certificate Manager so the TV's DUID is added.
+- **`sdb connect` fails:** Developer Mode must have your Mac's current IP address. If the Mac's address changed, enter the new one on the TV and restart the TV.
+- **A movie stutters or shows no picture:** turn off **Play the original file when the TV can** in the TV app's Settings. Lumex then sends its converted stream, the same one the browser player uses.
+
+## Development
+
+- Sources: `tv/tizen/` (`index.html`, `css/tv.css`, `js/`). The scripts are plain ES2017 without modules, so they run on Tizen 4 (Chromium 56). `npm run test:tv` checks this, the API paths the TV uses, and the WebVTT parser.
+- `npm run tv:package` without `--profile` only assembles `app/dist/tizen/`. Open its `index.html` in Chrome to try the UI against a running Lumex. Escape or Backspace act as Return, and the HTML5 `<video>` player stands in for AVPlay.
+- The TV is a Web Sharing "app client". It sends its credential as `Authorization: Bearer …` instead of the cookie. See the app client notes in `app/src/shared/web-share-protocol.ts`.

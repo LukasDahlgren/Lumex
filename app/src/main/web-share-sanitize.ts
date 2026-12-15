@@ -153,6 +153,17 @@ export function sanitizeLibrary(lib: WebShareLibrary): WebShareLibrary {
     if (typeof m.addedAt === "string" && m.addedAt.length <= 40 && !Number.isNaN(Date.parse(m.addedAt))) {
       out.addedAt = m.addedAt;
     }
+    if (m.watched === true) out.watched = true;
+    const ep = m.episode;
+    if (ep && typeof ep === "object") {
+      const show = cleanLabel(ep.show, 200);
+      const showKey = cleanLabel(ep.showKey, 200);
+      const ok = (n: unknown) => typeof n === "number" && Number.isInteger(n) && n >= 0 && n < 100_000;
+      if (show && showKey && ok(ep.season) && ok(ep.episode)) {
+        const title = cleanLabel(ep.title, 200);
+        out.episode = { show, showKey, season: ep.season, episode: ep.episode, ...(title ? { title } : {}) };
+      }
+    }
     movies.push(out);
   }
   const continueWatching = (Array.isArray(lib?.continueWatching) ? lib.continueWatching : [])
@@ -206,7 +217,7 @@ export function sanitizeMovieInfo(info: WebShareMovieInfo, movieId: string): Web
   if (typeof p.hdr === "string" && HDR_LABELS.has(p.hdr)) playback.hdr = p.hdr as WebShareMovieInfo["playback"]["hdr"];
   const delivered = cleanLabel(p.deliveredVideoCodec, 60);
   if (delivered) playback.deliveredVideoCodec = delivered;
-  return {
+  const out: WebShareMovieInfo = {
     movieId,
     delivery: info.delivery,
     audioTracks: sanitizeTracks(info.audioTracks, (t) => {
@@ -223,4 +234,17 @@ export function sanitizeMovieInfo(info: WebShareMovieInfo, movieId: string): Web
     })),
     playback,
   };
+  const r = info.remembered;
+  if (r && typeof r === "object") {
+    const remembered: NonNullable<WebShareMovieInfo["remembered"]> = {};
+    if (typeof r.audioTrackId === "string" && out.audioTracks.some((t) => t.id === r.audioTrackId)) {
+      remembered.audioTrackId = r.audioTrackId;
+    }
+    if (r.subtitleTrackId === null) remembered.subtitleTrackId = null;
+    else if (typeof r.subtitleTrackId === "string" && out.subtitleTracks.some((t) => t.id === r.subtitleTrackId)) {
+      remembered.subtitleTrackId = r.subtitleTrackId;
+    }
+    if (Object.keys(remembered).length) out.remembered = remembered;
+  }
+  return out;
 }

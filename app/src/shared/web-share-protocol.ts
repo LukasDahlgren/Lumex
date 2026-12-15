@@ -61,6 +61,16 @@ export type WebShareRole = "player" | "remote";
 //        A missing, expired or foreign token answers 403 { error: "stream_token" }.
 // GET  /api/poster/:movieId        poster image (any paired role), referenced by WebShareMovie.posterUrl
 //
+// ---- App clients (Samsung TV app, tv/tizen/) ----
+// They run from their own origin, so instead of the cookie they send `Authorization: Bearer <credential>`
+// (CORS allowed without credentials; OPTIONS preflights answered for /api/ and stream paths). They pair
+// with `Authorization: Bearer new` and receive `credential` in the PairResponse. A rotated credential
+// arrives in the `X-Lumex-Credential` response header. Stream tokens they get are standalone: the
+// native player fetches /s/:token/... without any credential.
+// GET  /s/:token/file/:movieId      the original file in any video container (MKV too), byte ranges
+// POST /api/tracks  WebShareTrackChoice -> { ok: true }  (player role; shares the desktop player's
+//        per-movie track memory, read back as WebShareMovieInfo.remembered)
+//
 // Errors: 401 { error: "unpaired" }, 403 { error: "forbidden" }, 429 { error: "rate_limited" }.
 
 export interface WebShareStreamToken {
@@ -90,7 +100,12 @@ export interface PairRequest {
 }
 
 export type PairResponse =
-  | { ok: true; session: WebShareSession }
+  | {
+    ok: true;
+    session: WebShareSession;
+    /** App clients only (paired with `Authorization: Bearer new`): send it back as `Bearer <credential>`. */
+    credential?: string;
+  }
   | { ok: false; error: "invalid_code" | "expired" | "rate_limited" | "bad_request" };
 
 /**
@@ -156,6 +171,19 @@ export interface WebShareMovie {
   /** On the owner's Watchlist (synced through Lumex's Railway state). */
   inWatchlist?: boolean;
   addedAt?: string;
+  /** Finished, per the host's watch history (shared with the desktop player). */
+  watched?: boolean;
+  /** TV episodes: lets clients group a show and offer the next episode. */
+  episode?: WebShareEpisode;
+}
+
+export interface WebShareEpisode {
+  show: string;
+  /** Stable grouping key for the show. */
+  showKey: string;
+  season: number;
+  episode: number;
+  title?: string;
 }
 
 export type WebShareDelivery = "original" | "hls";
@@ -226,6 +254,19 @@ export interface WebShareMovieInfo {
   playback: WebSharePlaybackInfo;
   /** Present for HLS delivery: lets the player request `?video=h264` before it hits a decode error. */
   sourceVideo?: WebShareSourceVideo;
+  /**
+   * The audio and subtitle tracks last chosen for this movie, on any Lumex player (desktop included).
+   * subtitleTrackId null = subtitles were turned off. Absent = nothing remembered.
+   */
+  remembered?: { audioTrackId?: string; subtitleTrackId?: string | null };
+}
+
+/** POST /api/tracks (player role, not guests): remember this movie's audio/subtitle choice for every player. */
+export interface WebShareTrackChoice {
+  movieId: string;
+  audioTrackId?: string;
+  /** null = subtitles off. */
+  subtitleTrackId?: string | null;
 }
 
 export interface WebShareLibrary {

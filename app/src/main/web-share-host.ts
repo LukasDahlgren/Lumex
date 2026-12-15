@@ -11,6 +11,7 @@ import { PAIR_LINK_PARAM, type WebShareLibrary, type WebShareMovie, type WebShar
 import { qrSvgFor } from "./qr-code";
 import { recordPlayback, savePlaybackProgress, getProgress, notifyCloudChange } from "./cloud-sync";
 import { getDataDir } from "./config";
+import { readMoviePlaybackSettings, saveMoviePlaybackSettings, type TrackChoice } from "./movie-playback-settings";
 import { readCachedDescription } from "./description-cache";
 import { diagnosticLog } from "./diagnostic-log";
 import { sanitizeMediaRelPath } from "./dlna-proxy";
@@ -94,6 +95,16 @@ export {
 } from "./web-share-host-media";
 
 const PLAYABLE_TYPES: Record<string, string> = { ".mp4": "video/mp4", ".m4v": "video/x-m4v" };
+/** Containers the TV app's native player opens as they are (served at /s/:token/file/). */
+const ORIGINAL_TYPES: Record<string, string> = {
+  ...PLAYABLE_TYPES,
+  ".mkv": "video/x-matroska",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".ts": "video/mp2t",
+  ".m2ts": "video/mp2t",
+  ".avi": "video/x-msvideo",
+};
 const CONTINUE_MIN_SEC = 60;
 
 const MAX_OVERVIEW_CHARS = 2000;
@@ -410,6 +421,7 @@ async function buildLibrary(): Promise<WebShareLibrary> {
     const cls = classifyForListing(activeHls, id, fileName, cachedMedia ?? undefined);
     const durationSec = progress?.durationSec ?? (cachedMedia?.duration && cachedMedia.duration > 0 ? cachedMedia.duration : undefined);
     const { remoteArtUrls: _remoteArtUrls, ...richMeta } = resolveRichMovieMeta(entry, id);
+    const episode = episodeForPath(entry.relPath, entry.localPath);
 
     movies.push({
       id,
@@ -425,6 +437,18 @@ async function buildLibrary(): Promise<WebShareLibrary> {
       ...(cls.badges?.length ? { badges: cls.badges } : {}),
       ...richMeta,
       ...(onWatchlist.has(id) ? { inWatchlist: true } : {}),
+      ...(progress?.watched ? { watched: true } : {}),
+      ...(episode
+        ? {
+          episode: {
+            show: episode.show,
+            showKey: episode.showYear ? `${episode.showKey}|${episode.showYear}` : episode.showKey,
+            season: episode.season,
+            episode: episode.episode,
+            ...(episode.episodeTitle ? { title: episode.episodeTitle } : {}),
+          },
+        }
+        : {}),
     });
     if (resume !== undefined) recent.push({ id, at: progress?.lastPlayedAt || "" });
   }
@@ -495,9 +519,20 @@ async function listSidecarSubtitles(movieId: string): Promise<WebShareSidecarSub
 
 // ---------- Media streaming + header safety check ----------
 
-async function openMedia(movieId: string): Promise<WebShareMediaSource | null> {
+function openMedia(movieId: string): Promise<WebShareMediaSource | null> {
+  return openSharedFile(movieId, playableType);
+}
+
+function openOriginal(movieId: string): Promise<WebShareMediaSource | null> {
+  return openSharedFile(movieId, (entry) => ORIGINAL_TYPES[path.extname(entry.localPath || entry.relPath).toLowerCase()] ?? null);
+}
+
+async function openSharedFile(
+  movieId: string,
+  typeFor: (entry: SharedEntry) => string | null,
+): Promise<WebShareMediaSource | null> {
   const entry = sharedEntries().get(movieId);
-  const contentType = entry && playableType(entry);
+  const contentType = entry && typeFor(entry);
   if (!entry || !contentType) return null;
 
   if (entry.localPath) {
@@ -617,6 +652,20 @@ function onProgress(movieId: string, positionSec: number, durationSec: number | 
     progressSessions.set(movieId, sessionId);
   }
   savePlaybackProgress(entry.relPath, sessionId, positionSec, durationSec ?? null);
+}
+
+function readTrackMemory(movieId: string): { audio?: TrackChoice; subtitle?: TrackChoice } | null {
+  const entry = sharedEntries().get(movieId);
+  if (!entry) return null;
+  const saved = readMoviePlaybackSettings(entry.relPath);
+  return saved.audio || saved.subtitle ? { audio: saved.audio, subtitle: saved.subtitle } : null;
+}
+
+function saveTrackMemory(movieId: string, patch: { audio?: TrackChoice; subtitle?: TrackChoice }): boolean {
+  const entry = sharedEntries().get(movieId);
+  if (!entry) return false;
+  saveMoviePlaybackSettings(entry.relPath, patch);
+  return true;
 }
 
 // ---------- mDNS URL decoration & lifecycle ----------
@@ -794,6 +843,7 @@ export async function startWebShareHost(
     trustStore,
     library: buildLibrary,
     openMedia,
+    openOriginal,
     openPoster,
     openArt,
     streaming: hls,
@@ -801,6 +851,8 @@ export async function startWebShareHost(
       ? { bindAddress: "127.0.0.1", customDomain, trustLoopbackProxy: true }
       : {}),
     onProgress,
+    readTrackMemory,
+    saveTrackMemory,
     setFavorite,
     setWatchlist,
     onState: wrappedOnState,

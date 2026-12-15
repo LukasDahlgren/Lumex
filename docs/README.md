@@ -7,6 +7,7 @@
 - [Set up cross-device sync and deploy a sync server](setup/cloud-sync.md)
 - [Manage your encrypted library from the terminal](setup/rclone-cheatsheet.md)
 - [Media safety and sandboxing](media-safety.md)
+- [Lumex on a Samsung TV (install the TV app)](tv-app.md)
 
 ## Development
 

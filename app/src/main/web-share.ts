@@ -54,6 +54,8 @@ import {
   setSecurityHeaders,
   writeEvent,
 } from "./web-share-http";
+import type { TrackChoice } from "./movie-playback-settings";
+import { describeWebTrack, resolveWebTrack } from "./web-share-track-memory";
 import { MOVIE_ID_RE, parseCommand, parsePlayerState, sanitizeLibrary, sanitizeMovieInfo } from "./web-share-sanitize";
 
 export {
@@ -96,12 +98,21 @@ export interface WebShareDependencies {
    * recheck that the movie is still shared. Return null when it is not (404).
    */
   openMedia(movieId: string): Promise<WebShareMediaSource | null>;
+  /**
+   * Optional: the untouched source file in any video container (MKV included) for app clients that
+   * decode it natively, such as the Samsung TV app. Served at /s/:token/file/:movieId. Absent = 404.
+   */
+  openOriginal?(movieId: string): Promise<WebShareMediaSource | null>;
   /** Optional: serves GET /api/poster/:movieId (any paired role). */
   openPoster?(movieId: string): Promise<WebSharePoster | null>;
   /** Optional: serves GET /api/art/:movieId/:kind (backdrop | card-backdrop | logo, any paired role). */
   openArt?(movieId: string, kind: string): Promise<WebSharePoster | null>;
   /** Continue Watching, from the receiver's playback clock. Throttled by the host. */
   onProgress?(movieId: string, positionSec: number, durationSec: number | undefined): void;
+  /** Optional: the desktop player's per-movie track memory (WebShareMovieInfo.remembered, POST /api/tracks). */
+  readTrackMemory?(movieId: string): { audio?: TrackChoice; subtitle?: TrackChoice } | null;
+  /** Resolve false when the movie is not shared. */
+  saveTrackMemory?(movieId: string, patch: { audio?: TrackChoice; subtitle?: TrackChoice }): boolean;
   /** Optional: POST /api/favorite. Resolve false when the movie is not shared. Absent = 404. */
   setFavorite?(movieId: string, on: boolean): Promise<boolean>;
   /** Optional: POST /api/watchlist. Resolve false when the movie is not shared. Absent = 404. */
@@ -163,7 +174,17 @@ export interface WebShareStartOptions extends WebShareDependencies {
 
 // ---------- Constants ----------
 
-const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST"]);
+const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST", "OPTIONS"]);
+
+/**
+ * App clients (the Samsung TV app) run from their own origin and cannot use the HttpOnly cookie, so
+ * they send the device credential as `Authorization: Bearer <credential>`. A bearer credential is
+ * never ambient, so those requests skip the cookie-only CSRF checks. A rotated credential comes back
+ * in this response header.
+ */
+export const WEB_SHARE_CREDENTIAL_HEADER = "x-lumex-credential";
+const CORS_ALLOWED_HEADERS = "authorization, content-type";
+const CORS_MAX_AGE_S = 600;
 
 /** An HLS player that has not fetched a segment for this long is no longer counted as streaming. */
 const HLS_ACTIVITY_IDLE_MS = 20_000;
@@ -176,13 +197,23 @@ const DEFAULT_NETWORK_WATCH_MS = 5_000;
 const PROGRESS_INTERVAL_MS = 10_000;
 
 const MEDIA_CONTENT_TYPES = new Set(["video/mp4", "video/x-m4v"]);
+/** /file/: original sources for app clients with a native decoder. */
+const ORIGINAL_CONTENT_TYPES = new Set([
+  "video/mp4",
+  "video/x-m4v",
+  "video/x-matroska",
+  "video/webm",
+  "video/quicktime",
+  "video/mp2t",
+  "video/x-msvideo",
+]);
 const STREAM_CONTENT_TYPES = new Set(["application/vnd.apple.mpegurl", "video/mp4", "text/vtt; charset=utf-8"]);
 
 /** Host-generated paths below /hls/:movieId/: one optional directory and a playlist/init/segment file. */
 const HLS_SUBPATH_RE = /^(?:[a-z0-9-]{1,16}\/)?[a-z0-9-]{1,16}\.(?:m3u8|mp4|m4s)$/;
 const SUBS_PATH_RE = /^\/subs\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-]{1,32})\.vtt$/;
 /** Media, HLS and subtitle URLs carry a per-stream token as their first path segment: /s/:token/... */
-const STREAM_TOKEN_PATH_RE = /^\/s\/([A-Za-z0-9_-]{32})(\/(?:media|hls|subs)\/.*)$/;
+const STREAM_TOKEN_PATH_RE = /^\/s\/([A-Za-z0-9_-]{32})(\/(?:media|file|hls|subs)\/.*)$/;
 /** A stream token nobody has used for this long expires, unless the player page that asked for it is still connected. */
 export const STREAM_TOKEN_IDLE_MS = 10 * 60_000;
 /** Hard cap on a stream token's life, connected or not. */
@@ -245,6 +276,12 @@ interface StreamToken {
   movieId: string;
   issuedAt: number;
   lastUsedAt: number;
+  /**
+   * Issued to a bearer (app) client. Its player (e.g. the TV's native AVPlay) fetches media without
+   * the credential, so the token alone names the device. It is still bound to that device, movie
+   * and sharing session, and dies when the device is revoked.
+   */
+  standalone?: boolean;
 }
 
 interface RequestContext {
@@ -255,6 +292,8 @@ interface RequestContext {
   pathname: string;
   search: URLSearchParams;
   credential?: string;
+  /** The credential came from an Authorization header (app client), not the cookie. */
+  bearer?: boolean;
   /** Per-stream token from an /s/:token/... URL (media, HLS and subtitle requests only). */
   streamToken?: string;
   device: AuthenticatedDevice | null;
@@ -408,13 +447,29 @@ class WebShareServer {
         pathname = tokenMatch[2];
       }
       let credential = parseCookies(req.headers.cookie).get(WEB_SHARE_COOKIE);
+      let bearer = false;
+      if (credential === undefined) {
+        const auth = req.headers.authorization;
+        const m = typeof auth === "string" ? /^Bearer ([A-Za-z0-9._-]{1,256})$/.exec(auth.trim()) : null;
+        if (m) {
+          credential = m[1];
+          bearer = true;
+        }
+      }
+      if (this.applyCors(req, res, pathname, secure)) {
+        if (method === "OPTIONS") return this.answerPreflight(res);
+      } else if (method === "OPTIONS") {
+        res.setHeader("Allow", "GET, HEAD, POST");
+        return sendJson(res, 405, { error: "method_not_allowed" });
+      }
       let rotated: string | undefined;
       const device = credential
         ? this.pairing.authenticate(credential, ip, (next) => { rotated = next; })
         : null;
       if (device && rotated) {
-        // The device's secret was replaced for this sharing session; the browser stores the new one.
-        res.setHeader("Set-Cookie", buildCookie(rotated, device.guest, secure));
+        // The device's secret was replaced for this sharing session; the client stores the new one.
+        if (bearer) res.setHeader(WEB_SHARE_CREDENTIAL_HEADER, rotated);
+        else res.setHeader("Set-Cookie", buildCookie(rotated, device.guest, secure));
         credential = rotated;
       }
       const ctx: RequestContext = {
@@ -425,6 +480,7 @@ class WebShareServer {
         pathname,
         search: url.searchParams,
         credential,
+        ...(bearer ? { bearer: true } : {}),
         ...(streamToken ? { streamToken } : {}),
         device,
       };
@@ -439,6 +495,35 @@ class WebShareServer {
       if (!res.headersSent) return sendJson(res, 500, { error: "internal" });
       res.destroy();
     }
+  }
+
+  // ----- CORS for app clients -----
+
+  /**
+   * Cross-origin API calls come only from app clients (the TV app's own origin, often "null"). They
+   * may read responses, but never with cookies (no Allow-Credentials), so a web page elsewhere gains
+   * nothing it could not do without a browser. Returns true when the request is such a call.
+   */
+  private applyCors(req: http.IncomingMessage, res: http.ServerResponse, pathname: string, secure: boolean): boolean {
+    const origin = req.headers.origin;
+    if (typeof origin !== "string" || !origin || origin.length > 255) return false;
+    if (!pathname.startsWith("/api/") && !/^\/(?:media|file|hls|subs)\//.test(pathname)) return false;
+    const sameOrigin = `${secure ? "https" : "http"}://${String(req.headers.host).toLowerCase()}`;
+    if (origin === sameOrigin) return false;
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Expose-Headers", WEB_SHARE_CREDENTIAL_HEADER);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    return true;
+  }
+
+  private answerPreflight(res: http.ServerResponse): void {
+    res.statusCode = 204;
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST");
+    res.setHeader("Access-Control-Allow-Headers", CORS_ALLOWED_HEADERS);
+    res.setHeader("Access-Control-Max-Age", String(CORS_MAX_AGE_S));
+    res.setHeader("Content-Length", 0);
+    res.end();
   }
 
   // ----- GET / HEAD -----
@@ -468,6 +553,9 @@ class WebShareServer {
     }
     if (pathname.startsWith("/media/")) {
       return this.serveMedia(ctx, pathname.slice("/media/".length), head);
+    }
+    if (pathname.startsWith("/file/")) {
+      return this.serveMedia(ctx, pathname.slice("/file/".length), head, true);
     }
     if (pathname.startsWith("/hls/") || pathname.startsWith("/subs/")) {
       if (head) {
@@ -522,7 +610,7 @@ class WebShareServer {
         ...(ctx.device.guest ? { guest: true } : {}),
       };
     } else {
-      if (ctx.credential !== undefined) ctx.res.setHeader("Set-Cookie", clearCookie(ctx.secure));
+      if (ctx.credential !== undefined && !ctx.bearer) ctx.res.setHeader("Set-Cookie", clearCookie(ctx.secure));
       session = { paired: false, hostName };
     }
     sendJson(ctx.res, 200, session);
@@ -590,17 +678,21 @@ class WebShareServer {
     ctx.res.end(art.data);
   }
 
-  private async serveMedia(ctx: RequestContext, movieId: string, head: boolean): Promise<void> {
-    const device = this.requireDevice(ctx, "player");
+  private async serveMedia(ctx: RequestContext, movieId: string, head: boolean, original = false): Promise<void> {
+    const device = this.streamDevice(ctx);
     const { res, req } = ctx;
     if (!MOVIE_ID_RE.test(movieId)) return sendJson(res, 404, { error: "not_found" });
     this.requireStreamToken(ctx, device, movieId);
     // Access is rechecked on every request: the integrator decides whether the movie is still shared.
-    const source = await this.opts.openMedia(movieId);
+    const open = original ? this.opts.openOriginal : this.opts.openMedia;
+    if (!open) return sendJson(res, 404, { error: "not_found" });
+    const source = await open.call(this.opts, movieId);
     if (this.closed || !this.pairing.getDevice(device.deviceId)) throw new HttpError(401, { error: "unpaired" });
     if (!source) return sendJson(res, 404, { error: "not_found" });
     const contentType = String(source.contentType || "").toLowerCase();
-    if (!MEDIA_CONTENT_TYPES.has(contentType)) return sendJson(res, 415, { error: "unsupported_media" });
+    if (!(original ? ORIGINAL_CONTENT_TYPES : MEDIA_CONTENT_TYPES).has(contentType)) {
+      return sendJson(res, 415, { error: "unsupported_media" });
+    }
     const size = source.size;
     if (!Number.isSafeInteger(size) || size < 0) return sendJson(res, 500, { error: "internal" });
 
@@ -722,7 +814,13 @@ class WebShareServer {
     while (mine.length >= MAX_STREAM_TOKENS_PER_DEVICE) this.streamTokens.delete(mine.shift()![0]);
     const token = crypto.randomBytes(24).toString("base64url");
     const now = this.now();
-    this.streamTokens.set(token, { deviceId: device.deviceId, movieId, issuedAt: now, lastUsedAt: now });
+    this.streamTokens.set(token, {
+      deviceId: device.deviceId,
+      movieId,
+      issuedAt: now,
+      lastUsedAt: now,
+      ...(ctx.bearer ? { standalone: true } : {}),
+    });
     ctx.res.setHeader("Cache-Control", "no-store");
     return sendJson(ctx.res, 200, { token, idleTimeoutSec: Math.round(STREAM_TOKEN_IDLE_MS / 1000) });
   }
@@ -738,6 +836,21 @@ class WebShareServer {
     for (const [key, t] of this.streamTokens) {
       if (!this.streamTokenAlive(t, now, online)) this.streamTokens.delete(key);
     }
+  }
+
+  /**
+   * The player device behind a media, HLS or subtitle request: the authenticated device, or for a
+   * request with no credential at all, the device a standalone (app client) stream token was issued to.
+   */
+  private streamDevice(ctx: RequestContext): AuthenticatedDevice {
+    if (ctx.device || ctx.credential !== undefined) return this.requireDevice(ctx, "player");
+    const t = ctx.streamToken ? this.streamTokens.get(ctx.streamToken) : undefined;
+    const entry = t?.standalone ? this.pairing.getDevice(t.deviceId) : null;
+    if (!entry) throw new HttpError(401, { error: "unpaired" });
+    if (entry.role !== "player") throw new HttpError(403, { error: "forbidden" });
+    // The app's own <video> loads it from the app's origin; the secret token in the URL is the guard.
+    ctx.res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    return { deviceId: entry.deviceId, name: entry.name, role: entry.role, guest: entry.guest };
   }
 
   /** Throws 403 unless the request carries a live stream token issued to this device for this movie. */
@@ -775,12 +888,21 @@ class WebShareServer {
     if (this.closed || !this.pairing.getDevice(device.deviceId)) throw new HttpError(401, { error: "unpaired" });
     const clean = info && sanitizeMovieInfo(info, movieId);
     if (!clean) return sendJson(ctx.res, 404, { error: "not_found" });
+    const memory = this.opts.readTrackMemory?.(movieId);
+    if (memory) {
+      const audioTrackId = resolveWebTrack(clean.audioTracks, "audio", memory.audio);
+      const subtitleTrackId = resolveWebTrack(clean.subtitleTracks, "sub", memory.subtitle);
+      const remembered: NonNullable<WebShareMovieInfo["remembered"]> = {};
+      if (typeof audioTrackId === "string") remembered.audioTrackId = audioTrackId;
+      if (subtitleTrackId !== undefined) remembered.subtitleTrackId = subtitleTrackId;
+      if (Object.keys(remembered).length) clean.remembered = remembered;
+    }
     this.playbackInfo.set(device.deviceId, { movieId, playback: clean.playback });
     return sendJson(ctx.res, 200, clean);
   }
 
   private async serveStream(ctx: RequestContext): Promise<void> {
-    const device = this.requireDevice(ctx, "player");
+    const device = this.streamDevice(ctx);
     const { res, pathname } = ctx;
     const streaming = this.opts.streaming;
     let movieId: string;
@@ -943,41 +1065,48 @@ class WebShareServer {
     const { req, res, pathname } = ctx;
     const contentType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
     if (contentType !== "application/json") return sendJson(res, 415, { error: "unsupported_media_type" });
+    // App clients send the credential as a header (never ambient), or pair asking for it in the body
+    // instead of a cookie; neither can be forged into a browser's cookie session, so they skip the
+    // cross-site checks below.
+    const appClient = ctx.bearer === true;
     // Cross-site defence in depth (SameSite=Strict + custom header already force a failed preflight).
     const origin = req.headers.origin;
     const expectedOrigin = `${ctx.secure ? "https" : "http"}://${String(req.headers.host).toLowerCase()}`;
-    if (origin !== undefined && origin !== expectedOrigin) {
+    if (!appClient && origin !== undefined && origin !== expectedOrigin) {
       return sendJson(res, 403, { error: "forbidden" });
     }
     const fetchSite = req.headers["sec-fetch-site"];
-    if (fetchSite !== undefined && fetchSite !== "same-origin" && fetchSite !== "none") {
+    if (!appClient && fetchSite !== undefined && fetchSite !== "same-origin" && fetchSite !== "none") {
       return sendJson(res, 403, { error: "forbidden" });
     }
     const csrfHeader = req.headers[WEB_SHARE_CSRF_HEADER];
     const csrf = typeof csrfHeader === "string" ? csrfHeader : undefined;
 
     if (pathname === "/api/pair") {
-      // Pre-session: no CSRF token exists yet. The required application/json Content-Type forces a
-      // CORS preflight (never answered: OPTIONS is 405), and Origin/Sec-Fetch-Site are checked above.
+      // Pre-session: no CSRF token exists yet. For browsers, the required application/json
+      // Content-Type forces a CORS preflight that a cross-origin page cannot pass the Origin check
+      // above with. An unpaired app client sends "Authorization: Bearer new" and gets its credential
+      // in the body instead of a cookie.
       const body = await readJsonBody(req);
-      return this.handlePair(ctx, body);
+      return this.handlePair(ctx, body, appClient);
     }
     if (pathname === "/api/connect") {
       // Also pre-session (the phone may not be paired yet). The invite token is the secret, and the
       // same Content-Type, Origin and Sec-Fetch-Site checks as /api/pair apply.
+      if (appClient) return sendJson(res, 403, { error: "forbidden" });
       const body = await readJsonBody(req);
       return this.handleConnect(ctx, body);
     }
-    if (!["/api/unpair", "/api/command", "/api/state", "/api/favorite", "/api/watchlist", "/api/invite"].includes(pathname)) {
+    if (!["/api/unpair", "/api/command", "/api/state", "/api/favorite", "/api/watchlist", "/api/invite", "/api/tracks"].includes(pathname)) {
       return sendJson(res, 404, { error: "not_found" });
     }
     const device = this.requireDevice(ctx);
-    if (!this.pairing.verifyCsrf(ctx.credential, csrf)) return sendJson(res, 403, { error: "forbidden" });
+    if (!ctx.bearer && !this.pairing.verifyCsrf(ctx.credential, csrf)) return sendJson(res, 403, { error: "forbidden" });
     const body = await readJsonBody(req);
     switch (pathname) {
       case "/api/unpair":
         this.pairing.revoke(device.deviceId);
-        res.setHeader("Set-Cookie", clearCookie(ctx.secure));
+        if (!ctx.bearer) res.setHeader("Set-Cookie", clearCookie(ctx.secure));
         return sendJson(res, 200, { ok: true });
       case "/api/command":
         return this.handleCommand(ctx, device, body);
@@ -986,6 +1115,8 @@ class WebShareServer {
         return this.handleListToggle(ctx, device, body);
       case "/api/invite":
         return this.handleInvite(ctx, device, body);
+      case "/api/tracks":
+        return this.handleTracks(ctx, device, body);
       default:
         return this.handleState(ctx, device, body);
     }
@@ -1006,12 +1137,49 @@ class WebShareServer {
     return sendJson(ctx.res, 200, { ok: true, movieId: b.movieId, on: b.on });
   }
 
-  private handlePair(ctx: RequestContext, body: unknown): void {
+  /** A player picked an audio or subtitle track: remember it for this movie on every Lumex player. */
+  private async handleTracks(ctx: RequestContext, device: AuthenticatedDevice, body: unknown): Promise<void> {
+    const save = this.opts.saveTrackMemory;
+    if (!save || !this.opts.streaming) return sendJson(ctx.res, 404, { error: "not_found" });
+    if (device.role !== "player") return sendJson(ctx.res, 403, { error: "forbidden" });
+    if (device.guest) return sendJson(ctx.res, 403, { ok: false, error: "guest" });
+    const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+    const idOk = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(v);
+    if (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId)) return sendJson(ctx.res, 400, { ok: false, error: "bad_request" });
+    if (b.audioTrackId !== undefined && !idOk(b.audioTrackId)) return sendJson(ctx.res, 400, { ok: false, error: "bad_request" });
+    if (b.subtitleTrackId !== undefined && b.subtitleTrackId !== null && !idOk(b.subtitleTrackId)) {
+      return sendJson(ctx.res, 400, { ok: false, error: "bad_request" });
+    }
+    let info: WebShareMovieInfo | null;
+    try {
+      info = await this.opts.streaming.movieInfo(b.movieId, { signal: this.requestSignal(ctx), client: device.deviceId });
+    } catch (err) {
+      return this.streamFailure(ctx, err);
+    }
+    const clean = info && sanitizeMovieInfo(info, b.movieId);
+    if (!clean) return sendJson(ctx.res, 404, { ok: false, error: "not_found" });
+    const patch: { audio?: TrackChoice; subtitle?: TrackChoice } = {};
+    if (typeof b.audioTrackId === "string") {
+      const audio = describeWebTrack(clean.audioTracks, "audio", b.audioTrackId);
+      if (audio) patch.audio = audio;
+    }
+    if (b.subtitleTrackId !== undefined) {
+      const subtitle = describeWebTrack(clean.subtitleTracks, "sub", b.subtitleTrackId as string | null);
+      if (subtitle) patch.subtitle = subtitle;
+    }
+    if (Object.keys(patch).length && !save.call(this.opts, b.movieId, patch)) {
+      return sendJson(ctx.res, 404, { ok: false, error: "not_found" });
+    }
+    return sendJson(ctx.res, 200, { ok: true });
+  }
+
+  private handlePair(ctx: RequestContext, body: unknown, appClient = false): void {
     const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
     const result = this.pairing.pair(
       { code: b.code, role: b.role, deviceName: b.deviceName, guest: b.guest },
       ctx.ip,
-      ctx.credential,
+      // An app client re-pairing replaces its own old entry, as a browser's cookie does.
+      ctx.device ? ctx.credential : appClient ? undefined : ctx.credential,
     );
     if (!result.ok) {
       const status = result.error === "rate_limited" ? 429 : result.error === "bad_request" ? 400 : 403;
@@ -1019,9 +1187,10 @@ class WebShareServer {
       const out: PairResponse = { ok: false, error: result.error };
       return sendJson(ctx.res, status, out);
     }
-    ctx.res.setHeader("Set-Cookie", buildCookie(result.credential, result.device.guest, ctx.secure));
+    if (!appClient) ctx.res.setHeader("Set-Cookie", buildCookie(result.credential, result.device.guest, ctx.secure));
     const out: PairResponse = {
       ok: true,
+      ...(appClient ? { credential: result.credential } : {}),
       session: {
         paired: true,
         role: result.device.role,
