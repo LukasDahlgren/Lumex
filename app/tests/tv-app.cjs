@@ -274,7 +274,7 @@ test("track memory maps desktop (mpv) choices to web track ids and back", () => 
 
 const tvScripts = fs.readdirSync(path.join(TV_DIR, "js")).filter((f) => f.endsWith(".js"));
 
-test("TV app scripts parse and avoid syntax and APIs newer than Chromium 56 (Tizen 4, 2018 TVs)", () => {
+test("TV app scripts parse and avoid syntax and APIs newer than Chromium 47 (Tizen 3, 2017 TVs)", () => {
   const banned = [
     [ts.SyntaxKind.QuestionDotToken, "optional chaining"],
     [ts.SyntaxKind.QuestionQuestionToken, "??"],
@@ -288,6 +288,11 @@ test("TV app scripts parse and avoid syntax and APIs newer than Chromium 56 (Tiz
     [ts.SyntaxKind.PrivateIdentifier, "#private"],
     [ts.SyntaxKind.BigIntLiteral, "BigInt"],
     [ts.SyntaxKind.ForOfStatement, "for await"],
+    [ts.SyntaxKind.AsyncKeyword, "async"],
+    [ts.SyntaxKind.AwaitExpression, "await"],
+    [ts.SyntaxKind.ClassDeclaration, "class (needs strict mode before Chromium 49)"],
+    [ts.SyntaxKind.ObjectBindingPattern, "destructuring"],
+    [ts.SyntaxKind.ArrayBindingPattern, "destructuring"],
   ];
   for (const file of tvScripts) {
     const text = fs.readFileSync(path.join(TV_DIR, "js", file), "utf8");
@@ -302,23 +307,37 @@ test("TV app scripts parse and avoid syntax and APIs newer than Chromium 56 (Tiz
       if (node.kind === ts.SyntaxKind.CatchClause && !node.variableDeclaration) {
         assert.fail(`${file}: catch without a binding at ${sf.getLineAndCharacterOfPosition(node.getStart()).line + 1}`);
       }
-      if (ts.isObjectBindingPattern(node) && node.elements.some((e) => e.dotDotDotToken)) assert.fail(`${file}: object rest`);
+      if (ts.isVariableDeclarationList(node) && node.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) {
+        assert.fail(`${file}: let/const (needs strict mode before Chromium 49) at ${sf.getLineAndCharacterOfPosition(node.getStart()).line + 1}`);
+      }
+      if (ts.isParameter(node) && node.initializer) assert.fail(`${file}: default parameter (Chromium 49)`);
       if (node.kind === ts.SyntaxKind.NumericLiteral && node.getText(sf).includes("_")) assert.fail(`${file}: numeric separator`);
       ts.forEachChild(node, visit);
     };
     visit(sf);
     const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-    for (const api of [/\.padStart\(/, /\.padEnd\(/, /\.finally\(/, /\.flat\(/, /\.flatMap\(/, /AbortController/, /Object\.fromEntries/, /\.replaceAll\(/, /\.at\(/, /structuredClone/]) {
+    for (const api of [/\.padStart\(/, /\.padEnd\(/, /\.finally\(/, /\.flat\(/, /\.flatMap\(/, /AbortController/, /Object\.fromEntries/, /\.replaceAll\(/, /\.at\(/, /structuredClone/, /Object\.(values|entries)\(/, /URLSearchParams/, /\.(append|prepend|before|after|replaceWith)\(/, /new ResizeObserver/]) {
       assert.doesNotMatch(code, api, `${file} uses ${api}`);
     }
   }
 });
 
-test("TV app CSS avoids properties newer than Chromium 56", () => {
+test("TV app CSS avoids properties newer than Chromium 47 (CSS variables are flattened when packaged)", async () => {
   const css = fs.readFileSync(path.join(TV_DIR, "css", "tv.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  for (const re of [/(^|[\s;{])gap\s*:/m, /(^|[\s;{])inset\s*:/m, /aspect-ratio/, /clamp\(/, /display\s*:\s*grid/, /:focus-visible/, /\bdvh\b/]) {
+  for (const re of [/(^|[\s;{])gap\s*:/m, /(^|[\s;{])inset\s*:/m, /aspect-ratio/, /clamp\(/, /display\s*:\s*grid/, /:focus-visible/, /\bdvh\b/, /#[0-9a-f]{8}\b/i, /:is\(|:where\(/, /display\s*:\s*contents/, /position\s*:\s*sticky/]) {
     assert.doesNotMatch(css, re, `tv.css uses ${re}`);
   }
+  // Unprefixed filter arrived in Chromium 53.
+  const filters = css.match(/(^|[\s;{])filter\s*:/gm) || [];
+  const prefixed = css.match(/-webkit-filter\s*:/g) || [];
+  assert.equal(prefixed.length, filters.length, "every filter: needs a -webkit-filter: next to it");
+
+  const { flattenCssVars } = await import(path.resolve(__dirname, "../scripts/tizen-css.mjs"));
+  const flat = flattenCssVars(css);
+  assert.doesNotMatch(flat, /var\(/, "packaged tv.css still uses var()");
+  assert.doesNotMatch(flat, /--[\w-]+\s*:/, "packaged tv.css still defines custom properties");
+  assert.match(flat, /border-color: #ededed;/, "var(--accent) became its value");
+  assert.equal(flattenCssVars(":root{--a:1px;--b:var(--a)}\nx{margin:var(--b) var(--c, 2px)}"), "x{margin:1px 2px}");
 });
 
 test("TV app config.xml and index.html reference what the package needs", () => {

@@ -7,10 +7,11 @@
 //
 // The Tizen CLI is found on PATH, in $TIZEN_STUDIO/tools/ide/bin, or in ~/tizen-studio/tools/ide/bin.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { flattenCssVars } from "./tizen-css.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, "..");
@@ -27,6 +28,9 @@ function arg(name) {
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 cpSync(src, out, { recursive: true });
+// Tizen 3.0 (Chromium 47) has no CSS variables, so the packaged stylesheet gets their values.
+const cssFile = path.join(out, "css", "tv.css");
+writeFileSync(cssFile, flattenCssVars(readFileSync(cssFile, "utf8")));
 mkdirSync(path.join(out, "fonts"), { recursive: true });
 cpSync(path.join(appRoot, "src", "web-share", "assets", "fonts", "Inter.ttf"), path.join(out, "fonts", "Inter.ttf"));
 cpSync(path.join(appRoot, "build", "icons", "icon.png"), path.join(out, "icon.png"));

@@ -1,6 +1,6 @@
 # Lumex on a Samsung TV
 
-The Lumex TV app (`tv/tizen/`) is a Tizen web app for Samsung TVs from 2018 on (Tizen 4 and newer). It connects to Lumex's Web Sharing on your computer, so the TV gets the same library, artwork, Continue Watching, Watchlist and Favorites as the desktop app.
+The Lumex TV app (`tv/tizen/`) is a Tizen web app for Samsung TVs from 2017 on (Tizen 3.0 and newer). It connects to Lumex's Web Sharing on your computer, so the TV gets the same library, artwork, Continue Watching, Watchlist and Favorites as the desktop app.
 
 What it does:
 
@@ -72,6 +72,6 @@ The TV remembers the pairing. You can disconnect it from the TV app's Settings, 
 
 ## Development
 
-- Sources: `tv/tizen/` (`index.html`, `css/tv.css`, `js/`). The scripts are plain ES2017 without modules, so they run on Tizen 4 (Chromium 56). `npm run test:tv` checks this, the API paths the TV uses, and the WebVTT parser.
+- Sources: `tv/tizen/` (`index.html`, `css/tv.css`, `js/`). The scripts are plain ES5-style JavaScript without modules, so they run on Tizen 3.0 (Chromium 47). `tv.css` keeps its `:root` variables, and `tv:package` replaces them with their values (`app/scripts/tizen-css.mjs`), because Chromium 47 has no CSS variables. `npm run test:tv` checks this, the API paths the TV uses, and the WebVTT parser.
 - `npm run tv:package` without `--profile` only assembles `app/dist/tizen/`. Open its `index.html` in Chrome to try the UI against a running Lumex. Escape or Backspace act as Return, and the HTML5 `<video>` player stands in for AVPlay.
 - The TV is a Web Sharing "app client". It sends its credential as `Authorization: Bearer …` instead of the cookie. See the app client notes in `app/src/shared/web-share-protocol.ts`.

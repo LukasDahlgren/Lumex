@@ -1,5 +1,6 @@
 /* Lumex TV. Tokens copied from app/src/renderer/styles.css (see design.md), sized for 1920×1080
- * viewed from a sofa. Written for Chromium 56 (Tizen 4): no flex gap, inset, aspect-ratio or clamp(). */
+ * viewed from a sofa. Runs on Chromium 47 (Tizen 3, 2017 TVs): no flex gap, inset, aspect-ratio or clamp(), and filter needs
+ * -webkit-filter. The :root variables are replaced with their values when packaged (scripts/tizen-css.mjs). */
 
 @font-face {
   font-family: "Inter";
@@ -494,6 +495,7 @@ body.is-playing .ambient-glow {
   max-height: 170px;
   object-fit: contain;
   object-position: left bottom;
+  -webkit-filter: drop-shadow(0 2px 12px rgba(0, 0, 0, 0.5));
   filter: drop-shadow(0 2px 12px rgba(0, 0, 0, 0.5));
 }
 

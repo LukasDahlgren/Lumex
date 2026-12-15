@@ -1,7 +1,7 @@
 /*
  * Lumex TV: talks to the Lumex host's Web Sharing API as an "app client".
  * The credential travels as `Authorization: Bearer ...` (see app/src/shared/web-share-protocol.ts).
- * Written for old TV browsers (Tizen 4, Chromium 56): no modules, no ?. or ??, no object spread,
+ * Written for old TV browsers (Tizen 3, Chromium 47): no modules, no ?. or ??, no object spread,
  * no catch without a binding, no AbortController, no Promise#finally.
  */
 (function () {
