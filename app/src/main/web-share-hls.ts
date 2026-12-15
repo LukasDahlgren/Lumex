@@ -356,6 +356,10 @@ export class WebShareHls implements WebShareStreaming {
         info.playback.mode = "transcoded";
         info.playback.deliveredVideoCodec = "HEVC";
         info.playback.reason = `Capped to ${parts.join(" · ")} (TV Sharing limit)`;
+        info.playback.capped = {
+          maxBitrateMbps: Math.round(cap.maxBitrateMbps),
+          ...(cap.scale && cap.maxResolution > 0 ? { maxResolution: cap.maxResolution } : {}),
+        };
       }
       try {
         await this.layout(entry, source, plan, call.signal, movieId);

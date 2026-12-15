@@ -251,6 +251,8 @@
 
   /** "direct": the original file via the TV's own decoder. "media": MP4 byte ranges. "hls": the host's converted stream. */
   function chooseMode(info, track) {
+    // Over the host's TV Sharing cap, only the converted stream keeps the bitrate down.
+    if (isCapped(info)) return "hls";
     var native = L.hasNativePlayer();
     if (native && api.pref("directPlay", true) && (!track || tvDecodes(track))) return "direct";
     if (info.delivery === "original") return "media";
@@ -263,6 +265,10 @@
     if (s.mode === "media") return api.streamUrl(s.token, "/media/" + id);
     var q = s.audio ? "?audio=" + encodeURIComponent(s.audio.id) : "";
     return api.streamUrl(s.token, "/hls/" + id + "/master.m3u8" + q);
+  }
+
+  function isCapped(info) {
+    return Boolean(info && info.delivery === "hls" && info.playback && info.playback.capped);
   }
 
   function isUhd() {
@@ -314,18 +320,27 @@
           s.token = t.token;
           start(at);
         },
-        function () {
-          if (s === mine) showError(message);
+        function (err) {
+          if (s === mine) showError(hostGone(err) ? "offline" : message);
         }
       );
     }
     showError(message);
   }
 
+  /** True when the host did not answer at all (Web Sharing off, computer asleep, network down). */
+  function hostGone(err) {
+    if (!err) return false;
+    return err.code === "network" || err.code === "timeout" || err.status === 502 || err.status === 503 || err.status === 504;
+  }
+
   function showError(message) {
     el.spinner.hidden = true;
     setStatus("error", message);
-    el.errorText.textContent = "This movie could not be played." + (message ? " (" + message + ")" : "");
+    el.errorText.textContent =
+      message === "offline"
+        ? "Lumex isn't answering. Check that Web Sharing is on, then try again."
+        : "This movie could not be played." + (message ? " (" + message + ")" : "");
     el.error.hidden = false;
     showHud(true);
     nav.focus($("errRetry"));
@@ -576,7 +591,11 @@
     if (video) rows.push(["Video", video]);
     if (s.audio) rows.push(["Audio", s.audio.label + (s.mode === "hls" && s.audio.delivered && s.audio.delivered !== "copy" ? " → " + s.audio.delivered.toUpperCase() : "")]);
     if (p.container) rows.push(["Container", p.container]);
-    if (p.bitrateKbps) rows.push(["Bitrate", (p.bitrateKbps / 1000).toFixed(1) + " Mbps"]);
+    if (p.bitrateKbps) {
+      var bitrate = (p.bitrateKbps / 1000).toFixed(1) + " Mbps";
+      if (s.mode === "hls" && p.capped && p.capped.maxBitrateMbps) bitrate += " → max " + p.capped.maxBitrateMbps + " Mbps";
+      rows.push(["Bitrate", bitrate]);
+    }
     rows.push(["Player", L.hasNativePlayer() ? "Samsung AVPlay" : "HTML5 video"]);
     el.infoBody.innerHTML = "";
     rows.forEach(function (r) {
@@ -797,6 +816,13 @@
           nav.focus(name === "down" ? el.playBtn : el.seek);
           return true;
         }
+        if (name === "down" && focused === el.seek) {
+          // Down from the timeline lands on the last control used, or Play, never wherever geometry happens to point.
+          var last = el.controls.lumexLast;
+          nav.focus(last && el.controls.contains(last) ? last : el.playBtn);
+          showHud();
+          return true;
+        }
         showHud();
         return false;
       case "playpause":
@@ -933,6 +959,7 @@
     nav.setScope(el.player);
     unbindKeys = nav.onKey(onKey);
     showHud();
+    el.controls.lumexLast = null;
     nav.focus(el.seek);
     drawTimeline(s.position);
     setPlayIcon();
@@ -948,7 +975,7 @@
         if (s !== mine) return;
         s.info = out[0];
         s.token = out[1].token;
-        var directPossible = L.hasNativePlayer() && api.pref("directPlay", true);
+        var directPossible = L.hasNativePlayer() && api.pref("directPlay", true) && !isCapped(s.info);
         s.audio = pickAudio(s.info, directPossible);
         s.audioPosition = Math.max(0, (s.info.audioTracks || []).indexOf(s.audio));
         s.mode = chooseMode(s.info, s.audio);
@@ -956,7 +983,7 @@
         return start(s.startSec);
       })
       .catch(function (err) {
-        if (s === mine) showError(err && err.code);
+        if (s === mine) showError(hostGone(err) ? "offline" : err && err.code);
       });
   }
 
@@ -1014,6 +1041,7 @@
     el.timeNow = $("timeNow");
     el.timeLeft = $("timeLeft");
     el.playBtn = $("hudPlay");
+    el.controls = $("hudControls");
     el.audioBtn = $("hudAudio");
     el.subsBtn = $("hudSubs");
     el.menu = $("hudMenu");

@@ -25,6 +25,7 @@
     events: null,
     episodesByShow: {},
     homeStale: {}, // Shelves to rebuild when the movie page closes: "watchlist", "favorites".
+    offline: false, // The host's event stream is down: Web Sharing is off or the computer is unreachable.
   };
 
   // ---------- Small helpers ----------
@@ -752,6 +753,19 @@
   // ---------- Playback ----------
 
   function play(m, startSec) {
+    if (state.offline) {
+      // The event stream can lag a reconnect by a few seconds, so ask the host before refusing.
+      api.session().then(
+        function () {
+          setOffline(false);
+          play(m, startSec);
+        },
+        function () {
+          L.toast("Lumex isn't sharing right now. Turn on Web Sharing on your computer.");
+        }
+      );
+      return;
+    }
     var from = state.detailId ? "detail" : "home";
     var returnKey = from === "home" && nav.current() ? nav.current().getAttribute("data-key") : state.detailReturn;
     L.player.open(
@@ -845,9 +859,35 @@
 
   // ---------- Events from the host (phone remote, revocation) ----------
 
+  // A drop shorter than this (a reconnect, a network blip) does not show the banner.
+  var OFFLINE_GRACE_MS = 3000;
+  var offlineTimer = null;
+
+  function setOffline(on) {
+    clearTimeout(offlineTimer);
+    offlineTimer = null;
+    var was = state.offline;
+    state.offline = on;
+    $("offlineBanner").hidden = !on;
+    if (was && !on) {
+      L.toast("Connected to Lumex again.");
+      // The library may have changed while sharing was off; refresh the data behind the screens.
+      loadLibrary().catch(function () {});
+    }
+  }
+
   function startEvents() {
     if (state.events) state.events.close();
     state.events = api.events({
+      open: function () {
+        setOffline(false);
+      },
+      close: function () {
+        if (state.offline || offlineTimer) return;
+        offlineTimer = setTimeout(function () {
+          setOffline(true);
+        }, OFFLINE_GRACE_MS);
+      },
       command: function (cmd) {
         if (cmd.type === "play") {
           var m = state.byId[cmd.movieId];
@@ -890,6 +930,10 @@
   function showSetup(message) {
     if (state.events) state.events.close();
     state.events = null;
+    clearTimeout(offlineTimer);
+    offlineTimer = null;
+    state.offline = false;
+    $("offlineBanner").hidden = true;
     L.showScreen("setup");
     $("stepServer").hidden = false;
     $("stepCode").hidden = true;

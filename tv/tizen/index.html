@@ -150,7 +150,7 @@
           <div class="seek-thumb" id="seekThumb"><div class="seek-bubble" id="seekBubble" hidden></div></div>
         </div>
         <div class="hud-times"><span id="timeNow">0:00</span><span id="timeLeft"></span></div>
-        <div class="hud-controls">
+        <div class="hud-controls" id="hudControls" data-row>
           <div class="hud-group">
             <button class="hud-btn" id="hudBack" data-focus type="button" aria-label="Back 10 seconds">
               <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
@@ -201,6 +201,14 @@
       <div class="qr" id="qrBox"></div>
       <p class="dialog-note" id="qrNote"></p>
       <button class="btn btn-primary" id="phoneDone" data-focus type="button">Done</button>
+    </div>
+  </div>
+
+  <div class="offline-banner" id="offlineBanner" role="status" hidden>
+    <span class="offline-dot" aria-hidden="true"></span>
+    <div>
+      <strong>Lumex isn't sharing right now</strong>
+      <span>Turn on Web Sharing on your computer. The TV reconnects by itself.</span>
     </div>
   </div>
 

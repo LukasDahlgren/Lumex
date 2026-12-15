@@ -244,6 +244,8 @@ export interface WebSharePlaybackInfo {
   hdr?: "SDR" | "HDR10" | "HDR10+" | "HLG" | "Dolby Vision";
   bitrateKbps?: number;
   deliveredVideoCodec?: string;
+  /** The host's TV Sharing quality cap applies: only the converted stream respects it, so clients skip the original file. */
+  capped?: { maxBitrateMbps: number; maxResolution?: number };
 }
 
 export interface WebShareMovieInfo {

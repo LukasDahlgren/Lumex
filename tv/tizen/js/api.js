@@ -257,10 +257,20 @@
 
   // ---------- Server-Sent Events over fetch (EventSource cannot send the credential) ----------
 
+  // The host writes a ": ping" comment every 20 s, so this much silence means the link is dead even
+  // when no close arrived (host asleep, network gone, a proxy holding the socket open).
+  var EVENTS_IDLE_MS = 45000;
+
+  /**
+   * Keeps the host's event stream open, reconnecting with backoff. handlers.open runs each time the
+   * stream (re)connects and handlers.close each time it drops, so the app can tell when Lumex is gone.
+   */
   function openEvents(handlers) {
     var stopped = false;
     var retryMs = 2000;
     var reader = null;
+    var attempt = 0;
+    var idleTimer = null;
 
     function dispatch(block) {
       var event = "message";
@@ -279,24 +289,63 @@
       if (handlers[event]) handlers[event](parsed);
     }
 
+    function cancelReader(r) {
+      if (!r) return;
+      try {
+        r.cancel();
+      } catch (e) {
+        // Already closed.
+      }
+    }
+
+    /** Ends attempt `id` (if it is still the current one) and schedules the next. */
+    function fail(id) {
+      if (stopped || id !== attempt) return;
+      attempt += 1; // A late answer from the abandoned fetch is ignored.
+      clearTimeout(idleTimer);
+      cancelReader(reader);
+      reader = null;
+      if (handlers.close) handlers.close();
+      setTimeout(connect, retryMs);
+      retryMs = Math.min(retryMs * 2, 10000);
+    }
+
+    function armIdle(id) {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(function () {
+        fail(id);
+      }, EVENTS_IDLE_MS);
+    }
+
     function connect() {
       if (stopped) return;
+      var id = attempt;
+      // Old TV browsers cannot abort a fetch, so a connect that hangs is abandoned by this timer too.
+      armIdle(id);
       rawFetch("/api/events", { accept: "text/event-stream", stream: true })
         .then(function (res) {
+          if (stopped || id !== attempt) {
+            if (res.body && res.body.getReader) cancelReader(res.body.getReader());
+            return;
+          }
           if (res.status === 401) {
             stopped = true;
+            clearTimeout(idleTimer);
             if (unpairedHandler) unpairedHandler();
             return;
           }
           if (!res.ok || !res.body || !res.body.getReader) throw ApiError(res.status, "events");
           retryMs = 2000;
+          armIdle(id);
           if (handlers.open) handlers.open();
-          reader = res.body.getReader();
+          var r = (reader = res.body.getReader());
           var decoder = new TextDecoder();
           var buffer = "";
           function pump() {
-            return reader.read().then(function (chunk) {
+            return r.read().then(function (chunk) {
+              if (stopped || id !== attempt) return;
               if (chunk.done) throw ApiError(0, "closed");
+              armIdle(id);
               buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, "\n");
               var idx;
               while ((idx = buffer.indexOf("\n\n")) >= 0) {
@@ -309,10 +358,7 @@
           return pump();
         })
         .catch(function () {
-          if (handlers.close) handlers.close();
-          if (stopped) return;
-          setTimeout(connect, retryMs);
-          retryMs = Math.min(retryMs * 2, 30000);
+          fail(id);
         });
     }
 
@@ -320,13 +366,9 @@
     return {
       close: function () {
         stopped = true;
-        if (reader) {
-          try {
-            reader.cancel();
-          } catch (e) {
-            // Already closed.
-          }
-        }
+        clearTimeout(idleTimer);
+        cancelReader(reader);
+        reader = null;
       },
     };
   }

@@ -15,6 +15,8 @@
 
   /** A seek that neither succeeds nor fails within this long resolves false, so callers never hang. */
   var SEEK_TIMEOUT_MS = 10000;
+  /** AVPlay can stall in prepare without calling back (a large original over a slow link): fail so the player can fall back. */
+  var PREPARE_TIMEOUT_MS = 45000;
 
   /**
    * Runs start(settle) and resolves with the first settle(ok) call, or false after SEEK_TIMEOUT_MS.
@@ -64,7 +66,25 @@
     opts = opts || {};
     this.close();
     this.object.classList.add("is-active");
-    return new Promise(function (resolve, reject) {
+    var gen = (this.openGen = (this.openGen || 0) + 1);
+    return new Promise(function (resolveOpen, rejectOpen) {
+      var done = false;
+      var timer = null;
+      function current() {
+        return !done && gen === self.openGen;
+      }
+      function resolve() {
+        if (!current()) return;
+        done = true;
+        clearTimeout(timer);
+        resolveOpen();
+      }
+      function reject(err) {
+        if (!current()) return;
+        done = true;
+        clearTimeout(timer);
+        rejectOpen(err);
+      }
       try {
         av.open(url);
         self.opened = true;
@@ -115,9 +135,16 @@
         reject(new Error((err && err.name) || "open_failed"));
         return;
       }
+      timer = setTimeout(function () {
+        if (!current()) return;
+        reject(new Error("prepare_timeout"));
+        self.close();
+      }, PREPARE_TIMEOUT_MS);
       av.prepareAsync(
         function () {
+          if (!current()) return;
           var begin = function () {
+            if (!current()) return;
             try {
               av.play();
               listener.playing();
@@ -243,6 +270,8 @@
   };
 
   AvplayEngine.prototype.close = function () {
+    // Late callbacks from the open being closed must not start playback.
+    this.openGen = (this.openGen || 0) + 1;
     if (!this.opened) return;
     this.opened = false;
     try {
