@@ -408,6 +408,7 @@
     if (!s || !s.started) return;
     var now = Date.now();
     if (!s.scrub) {
+      if (s.engine.beginScrub) s.engine.beginScrub();
       s.scrub = { from: s.position, target: s.position, count: 0, at: 0 };
     }
     var sc = s.scrub;
@@ -768,6 +769,7 @@
         if (s.scrub) {
           clearTimeout(s.scrub.timer);
           s.scrub = null;
+          if (s.engine.endScrub) s.engine.endScrub();
           drawTimeline(s.position);
           restartHudTimer();
           return true;
@@ -1078,6 +1080,11 @@
     $("hudInfo").addEventListener("click", toggleInfo);
     $("errRetry").addEventListener("click", function () {
       if (!s) return;
+      if (!s.info || !s.token) {
+        if (typeof api.clearMovieCache === "function") api.clearMovieCache();
+        open(s.movie, s.startSec, s.onExit, s.resolveNext);
+        return;
+      }
       el.error.hidden = true;
       restartHudTimer();
       s.recovered = false;

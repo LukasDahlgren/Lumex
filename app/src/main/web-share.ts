@@ -27,6 +27,7 @@ import {
   type WebShareState,
 } from "../shared/web-share-protocol";
 import { selectPrivateLanAddress } from "./dlna";
+import { isRfc1918Ipv4 } from "./dlna-access";
 import { normalizeClientIp } from "./dlna-proxy";
 import { qrSvgFor } from "./qr-code";
 import { sharingActivity, type SharingStreamHandle } from "./sharing-activity";
@@ -117,6 +118,10 @@ export interface WebShareDependencies {
   setFavorite?(movieId: string, on: boolean): Promise<boolean>;
   /** Optional: POST /api/watchlist. Resolve false when the movie is not shared. Absent = 404. */
   setWatchlist?(movieId: string, on: boolean): Promise<boolean>;
+  /** Optional: POST /api/prefetch. Starts speculative playback prefetch for a movie. Absent = 404. */
+  prefetch?(movieId: string, reason: "page" | "hover"): void;
+  /** Optional: POST /api/prefetch { cancel: true }. Cancels speculative prefetch. */
+  cancelPrefetch?(movieId?: string): void;
 }
 
 /** One generated HLS/WebVTT response. web-share.ts only accepts the content types below. */
@@ -161,10 +166,18 @@ export interface WebShareStartOptions extends WebShareDependencies {
   trustLoopbackProxy?: boolean;
   /** Defaults to selectPrivateLanAddress(). Tests pass 127.0.0.1. */
   bindAddress?: string;
+  /**
+   * With customDomain: also listen directly on a private LAN IPv4 (same port, same handler) so LAN
+   * devices such as the TV app can connect without the TLS proxy. "auto" uses selectPrivateLanAddress()
+   * and follows LAN address changes without touching the loopback listener (a function does the same
+   * with an injected selector, for tests). Absent = loopback only. Never 0.0.0.0: only an RFC 1918
+   * address is accepted.
+   */
+  lanAddress?: string | "auto" | (() => string | null);
   onState?(state: WebShareState): void;
   now?: () => number;
   heartbeatMs?: number;
-  /** Poll interval for LAN address changes; false disables. Default 5 s when bindAddress is not injected. */
+  /** Poll interval for LAN address changes; false disables. Default 5 s when bindAddress is not injected or the LAN address is followed. */
   watchNetworkMs?: number | false;
   /** Extra pairing options (limits, clock, host id) when the pairing manager is first created. */
   pairingOptions?: Omit<WebSharePairingOptions, "store">;
@@ -214,6 +227,10 @@ const HLS_SUBPATH_RE = /^(?:[a-z0-9-]{1,16}\/)?[a-z0-9-]{1,16}\.(?:m3u8|mp4|m4s)
 const SUBS_PATH_RE = /^\/subs\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-]{1,32})\.vtt$/;
 /** Media, HLS and subtitle URLs carry a per-stream token as their first path segment: /s/:token/... */
 const STREAM_TOKEN_PATH_RE = /^\/s\/([A-Za-z0-9_-]{32})(\/(?:media|file|hls|subs)\/.*)$/;
+/** Poster and art URLs an app client's <img> can load without a header: /i/:imageToken/(poster|art)/... */
+const IMAGE_TOKEN_PATH_RE = /^\/i\/([A-Za-z0-9_-]{32})\/(poster|art)\/(.*)$/;
+/** Image token URLs are stable for a device's whole sharing session, so the TV's disk cache can keep them. */
+const IMAGE_TOKEN_CACHE_CONTROL = "private, max-age=86400";
 /** A stream token nobody has used for this long expires, unless the player page that asked for it is still connected. */
 export const STREAM_TOKEN_IDLE_MS = 10 * 60_000;
 /** Hard cap on a stream token's life, connected or not. */
@@ -299,10 +316,37 @@ interface RequestContext {
   device: AuthenticatedDevice | null;
 }
 
+function listenOn(server: http.Server, host: string, port: number): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const onError = (err: Error) => reject(err);
+    server.once("error", onError);
+    server.listen({ port, host, exclusive: true }, () => {
+      server.off("error", onError);
+      const addr = server.address();
+      resolve(addr && typeof addr === "object" ? addr.port : port);
+    });
+  });
+}
+
+function closeServer(server: http.Server): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (!server.listening) {
+      server.closeAllConnections?.();
+      resolve();
+      return;
+    }
+    server.close(() => resolve());
+    server.closeAllConnections?.();
+  });
+}
+
 class WebShareServer {
   readonly server: http.Server;
   readonly customDomain?: string;
   port = 0;
+  /** Extra direct-LAN listener (customDomain mode only). Shares every map below with `server`. */
+  private lanServer: http.Server | null = null;
+  lanAddress: string | null = null;
   private readonly pagesRoot: string;
   private readonly sse = new Map<string, Set<SseClient>>();
   private readonly mediaStreams = new Map<string, Set<Readable>>();
@@ -318,6 +362,9 @@ class WebShareServer {
   private readonly hlsActivity = new Map<string, { movieId: string; handle: SharingStreamHandle; timer: NodeJS.Timeout | null }>();
   /** Per-stream tokens issued in this sharing session; they die with the server. */
   private readonly streamTokens = new Map<string, StreamToken>();
+  /** Per-device image token (see imageTokenFor), both ways. Memory only: gone when sharing stops. */
+  private readonly imageTokens = new Map<string, string>();
+  private readonly imageTokenDevices = new Map<string, string>();
   private heartbeat: NodeJS.Timeout | null = null;
   private readonly unsubscribe: Array<() => void> = [];
   private closed = false;
@@ -330,31 +377,58 @@ class WebShareServer {
   ) {
     this.customDomain = normalizeCustomDomain(opts.customDomain);
     this.pagesRoot = safeRealpath(path.resolve(opts.pagesDir));
-    this.server = http.createServer({ maxHeaderSize: 16 * 1024 }, (req, res) => {
-      void this.handle(req, res);
-    });
-    this.server.headersTimeout = 10_000;
-    this.server.requestTimeout = 30_000;
-    this.server.keepAliveTimeout = 5_000;
-    this.server.maxHeadersCount = 64;
-    this.server.maxConnections = 256;
+    this.server = this.createHttpServer();
     this.unsubscribe.push(pairing.onRevoke((id) => this.onDeviceRevoked(id)));
   }
 
-  listen(port: number): Promise<number> {
-    return new Promise((resolve, reject) => {
-      const onError = (err: Error) => reject(err);
-      this.server.once("error", onError);
-      this.server.listen({ port, host: this.bindAddress, exclusive: true }, () => {
-        this.server.off("error", onError);
-        const addr = this.server.address();
-        this.port = addr && typeof addr === "object" ? addr.port : port;
-        const interval = this.opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
-        this.heartbeat = setInterval(() => this.sendHeartbeat(), interval);
-        this.heartbeat.unref?.();
-        resolve(this.port);
-      });
+  private createHttpServer(): http.Server {
+    const server = http.createServer({ maxHeaderSize: 16 * 1024 }, (req, res) => {
+      void this.handle(req, res);
     });
+    server.headersTimeout = 10_000;
+    server.requestTimeout = 30_000;
+    server.keepAliveTimeout = 5_000;
+    server.maxHeadersCount = 64;
+    server.maxConnections = 256;
+    return server;
+  }
+
+  listen(port: number): Promise<number> {
+    return listenOn(this.server, this.bindAddress, port).then((bound) => {
+      this.port = bound;
+      const interval = this.opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+      this.heartbeat = setInterval(() => this.sendHeartbeat(), interval);
+      this.heartbeat.unref?.();
+      return bound;
+    });
+  }
+
+  /**
+   * Move the direct-LAN listener to `address` (null closes it). Only the LAN listener and its
+   * connections are touched; the loopback listener keeps serving the proxy. Listen failures leave
+   * no LAN listener (sharing continues over the custom domain) and are retried by the watcher.
+   */
+  async setLanAddress(address: string | null): Promise<void> {
+    const next = address && isRfc1918Ipv4(address) && address !== this.bindAddress ? address : null;
+    if (this.closed || (next === this.lanAddress && (next === null || this.lanServer))) return;
+    const old = this.lanServer;
+    this.lanServer = null;
+    this.lanAddress = null;
+    if (old) await closeServer(old);
+    if (!next || this.closed || !this.port) return;
+    const srv = this.createHttpServer();
+    try {
+      await listenOn(srv, next, this.port);
+    } catch {
+      await closeServer(srv);
+      return;
+    }
+    if (this.closed) {
+      await closeServer(srv);
+      return;
+    }
+    this.lanServer = srv;
+    this.lanAddress = next;
   }
 
   async close(): Promise<void> {
@@ -375,11 +449,13 @@ class WebShareServer {
     for (const a of this.hlsActivity.values()) if (a.timer) clearTimeout(a.timer);
     this.hlsActivity.clear();
     this.streamTokens.clear();
+    this.imageTokens.clear();
+    this.imageTokenDevices.clear();
     sharingActivity.clearSource("web");
-    await new Promise<void>((resolve) => {
-      this.server.close(() => resolve());
-      this.server.closeAllConnections?.();
-    });
+    const lan = this.lanServer;
+    this.lanServer = null;
+    this.lanAddress = null;
+    await Promise.all([closeServer(this.server), lan ? closeServer(lan) : Promise.resolve()]);
   }
 
   onlinePlayerIds(): Set<string> {
@@ -410,7 +486,13 @@ class WebShareServer {
       }
       let ip = rawIp;
       let secure = false;
-      if (this.opts.trustLoopbackProxy && rawIp === "127.0.0.1") {
+      // Proxy headers count only when the peer is loopback AND the socket arrived on the loopback
+      // listener; direct LAN connections can never claim another IP or HTTPS.
+      if (
+        this.opts.trustLoopbackProxy
+        && rawIp === "127.0.0.1"
+        && normalizeClientIp(req.socket.localAddress) === "127.0.0.1"
+      ) {
         const xff = req.headers["x-forwarded-for"];
         const xffStr = Array.isArray(xff) ? xff[xff.length - 1] : xff;
         if (typeof xffStr === "string" && xffStr.trim()) {
@@ -426,7 +508,8 @@ class WebShareServer {
         const protoStr = Array.isArray(proto) ? proto[0] : proto;
         secure = typeof protoStr === "string" && protoStr.trim().toLowerCase() === "https";
       }
-      if (!isAllowedHost(req.headers.host, this.bindAddress, this.port, this.customDomain)) {
+      const hostAddresses = this.lanAddress ? [this.bindAddress, this.lanAddress] : this.bindAddress;
+      if (!isAllowedHost(req.headers.host, hostAddresses, this.port, this.customDomain)) {
         return sendJson(res, 421, { error: "misdirected" });
       }
       const method = req.method || "";
@@ -507,7 +590,7 @@ class WebShareServer {
   private applyCors(req: http.IncomingMessage, res: http.ServerResponse, pathname: string, secure: boolean): boolean {
     const origin = req.headers.origin;
     if (typeof origin !== "string" || !origin || origin.length > 255) return false;
-    if (!pathname.startsWith("/api/") && !/^\/(?:media|file|hls|subs)\//.test(pathname)) return false;
+    if (!pathname.startsWith("/api/") && !/^\/(?:media|file|hls|subs|i)\//.test(pathname)) return false;
     const sameOrigin = `${secure ? "https" : "http"}://${String(req.headers.host).toLowerCase()}`;
     if (origin === sameOrigin) return false;
     res.setHeader("Access-Control-Allow-Origin", origin);
@@ -568,6 +651,7 @@ class WebShareServer {
       res.setHeader("Allow", "GET, POST");
       return sendJson(res, 405, { error: "method_not_allowed" });
     }
+    if (pathname.startsWith("/i/")) return this.serveTokenImage(ctx);
     switch (pathname) {
       case "/api/session":
         return this.sendSession(ctx);
@@ -608,6 +692,7 @@ class WebShareServer {
         csrfToken: this.pairing.csrfTokenFor(ctx.credential) ?? undefined,
         hostName,
         ...(ctx.device.guest ? { guest: true } : {}),
+        ...this.imageTokenField(ctx.device.deviceId),
       };
     } else {
       if (ctx.credential !== undefined && !ctx.bearer) ctx.res.setHeader("Set-Cookie", clearCookie(ctx.secure));
@@ -641,7 +726,57 @@ class WebShareServer {
     await pipeline(stream, res).catch(() => undefined);
   }
 
-  private async servePoster(ctx: RequestContext, movieId: string): Promise<void> {
+  /**
+   * The device's image token, minted on first use and reused afterwards so the URLs it signs (and the
+   * TV's HTTP cache entries for them) stay stable for the whole sharing session.
+   */
+  private imageTokenFor(deviceId: string): string | null {
+    if (this.closed || !this.pairing.getDevice(deviceId)) return null;
+    let token = this.imageTokens.get(deviceId);
+    if (!token) {
+      token = crypto.randomBytes(24).toString("base64url");
+      this.imageTokens.set(deviceId, token);
+      this.imageTokenDevices.set(token, deviceId);
+    }
+    return token;
+  }
+
+  private imageTokenField(deviceId: string): { imageToken?: string } {
+    const imageToken = this.imageTokenFor(deviceId);
+    return imageToken ? { imageToken } : {};
+  }
+
+  private dropImageToken(deviceId: string): void {
+    const token = this.imageTokens.get(deviceId);
+    if (token) this.imageTokenDevices.delete(token);
+    this.imageTokens.delete(deviceId);
+  }
+
+  /**
+   * GET /i/:imageToken/poster/:movieId and /i/:imageToken/art/:movieId/:kind. An <img> sends no
+   * Authorization header, so the token in the path names the device; it is rechecked against pairing
+   * on every request and dies with the device or the sharing session.
+   */
+  private async serveTokenImage(ctx: RequestContext): Promise<void> {
+    const m = IMAGE_TOKEN_PATH_RE.exec(ctx.pathname);
+    if (!m) return sendJson(ctx.res, 404, { error: "not_found" });
+    const deviceId = this.imageTokenDevices.get(m[1]);
+    const entry = deviceId && !this.closed ? this.pairing.getDevice(deviceId) : null;
+    if (!entry) {
+      if (deviceId) this.dropImageToken(deviceId);
+      throw new HttpError(401, { error: "unpaired" });
+    }
+    // The TV app's <img> loads it from the app's own origin; the secret token in the URL is the guard.
+    ctx.res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    const imageCtx: RequestContext = {
+      ...ctx,
+      device: { deviceId: entry.deviceId, name: entry.name, role: entry.role, guest: entry.guest },
+    };
+    if (m[2] === "poster") return this.servePoster(imageCtx, m[3], IMAGE_TOKEN_CACHE_CONTROL);
+    return this.serveArt(imageCtx, m[3], IMAGE_TOKEN_CACHE_CONTROL);
+  }
+
+  private async servePoster(ctx: RequestContext, movieId: string, cacheControl = "private, max-age=3600"): Promise<void> {
     this.requireDevice(ctx);
     if (!MOVIE_ID_RE.test(movieId) || !this.opts.openPoster) return sendJson(ctx.res, 404, { error: "not_found" });
     const poster = await this.opts.openPoster(movieId);
@@ -651,11 +786,11 @@ class WebShareServer {
     ctx.res.statusCode = 200;
     ctx.res.setHeader("Content-Type", poster.contentType);
     ctx.res.setHeader("Content-Length", poster.data.length);
-    ctx.res.setHeader("Cache-Control", "private, max-age=3600");
+    ctx.res.setHeader("Cache-Control", cacheControl);
     ctx.res.end(poster.data);
   }
 
-  private async serveArt(ctx: RequestContext, rest: string): Promise<void> {
+  private async serveArt(ctx: RequestContext, rest: string, cacheControl = "private, max-age=3600"): Promise<void> {
     this.requireDevice(ctx);
     const slash = rest.indexOf("/");
     const movieId = slash > 0 ? rest.slice(0, slash) : "";
@@ -674,7 +809,7 @@ class WebShareServer {
     ctx.res.statusCode = 200;
     ctx.res.setHeader("Content-Type", art.contentType);
     ctx.res.setHeader("Content-Length", art.data.length);
-    ctx.res.setHeader("Cache-Control", "private, max-age=3600");
+    ctx.res.setHeader("Cache-Control", cacheControl);
     ctx.res.end(art.data);
   }
 
@@ -1056,6 +1191,7 @@ class WebShareServer {
     this.servedMovies.delete(deviceId);
     this.progressMark.delete(deviceId);
     for (const [key, t] of this.streamTokens) if (t.deviceId === deviceId) this.streamTokens.delete(key);
+    this.dropImageToken(deviceId);
     if (!this.closed) this.broadcastScreens();
   }
 
@@ -1097,7 +1233,7 @@ class WebShareServer {
       const body = await readJsonBody(req);
       return this.handleConnect(ctx, body);
     }
-    if (!["/api/unpair", "/api/command", "/api/state", "/api/favorite", "/api/watchlist", "/api/invite", "/api/tracks"].includes(pathname)) {
+    if (!["/api/unpair", "/api/command", "/api/state", "/api/favorite", "/api/watchlist", "/api/invite", "/api/tracks", "/api/prefetch"].includes(pathname)) {
       return sendJson(res, 404, { error: "not_found" });
     }
     const device = this.requireDevice(ctx);
@@ -1117,6 +1253,8 @@ class WebShareServer {
         return this.handleInvite(ctx, device, body);
       case "/api/tracks":
         return this.handleTracks(ctx, device, body);
+      case "/api/prefetch":
+        return this.handlePrefetch(ctx, device, body);
       default:
         return this.handleState(ctx, device, body);
     }
@@ -1198,6 +1336,7 @@ class WebShareServer {
         deviceName: result.device.name,
         csrfToken: this.pairing.csrfTokenFor(result.credential) ?? undefined,
         hostName: this.opts.hostName || "Lumex",
+        ...this.imageTokenField(result.device.deviceId),
       },
     };
     sendJson(ctx.res, 200, out);
@@ -1296,6 +1435,28 @@ class WebShareServer {
     sendJson(ctx.res, 200, { ok: true });
   }
 
+  private handlePrefetch(ctx: RequestContext, device: AuthenticatedDevice, body: unknown): void {
+    if (!this.opts.prefetch && !this.opts.cancelPrefetch) return sendJson(ctx.res, 404, { error: "not_found" });
+    if (device.role !== "player") return sendJson(ctx.res, 403, { error: "forbidden" });
+    const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+    if (b.cancel === true) {
+      if (b.movieId !== undefined && (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId))) {
+        return sendJson(ctx.res, 400, { error: "invalid_request" });
+      }
+      this.opts.cancelPrefetch?.(typeof b.movieId === "string" ? b.movieId : undefined);
+      return sendJson(ctx.res, 200, { ok: true });
+    }
+    if (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId)) {
+      return sendJson(ctx.res, 400, { error: "invalid_request" });
+    }
+    const reason = b.reason === undefined ? "page" : b.reason;
+    if (reason !== "page" && reason !== "hover") {
+      return sendJson(ctx.res, 400, { error: "invalid_request" });
+    }
+    this.opts.prefetch?.(b.movieId, reason);
+    return sendJson(ctx.res, 200, { ok: true });
+  }
+
   private handleState(ctx: RequestContext, device: AuthenticatedDevice, body: unknown): void {
     if (device.role !== "player") return sendJson(ctx.res, 403, { error: "forbidden" });
     const state = parsePlayerState(body, device.deviceId);
@@ -1363,12 +1524,14 @@ function buildState(): WebShareState {
   const code = active ? pairing?.getActiveCode() : null;
   const port = active?.port;
   const host = active?.bindAddress;
+  const httpUrl = (h: string) => (port === 80 ? `http://${h}/` : `http://${h}:${port}/`);
+  // Custom domain first (browsers); the direct LAN address second so it can be typed on a TV.
   const urls = !active
     ? []
     : active.customDomain
-      ? [`https://${active.customDomain}/`]
+      ? [`https://${active.customDomain}/`, ...(active.lanAddress ? [httpUrl(active.lanAddress)] : [])]
       : host
-        ? [port === 80 ? `http://${host}/` : `http://${host}:${port}/`]
+        ? [httpUrl(host)]
         : [];
   return {
     running: Boolean(active),
@@ -1437,15 +1600,40 @@ export async function startWebShare(opts: WebShareStartOptions): Promise<WebShar
     await srv.close();
     return buildState();
   }
+  const lanOpt = opts.lanAddress;
+  const selectLan = lanOpt === "auto" ? selectPrivateLanAddress : typeof lanOpt === "function" ? lanOpt : null;
+  if (srv.customDomain && lanOpt) {
+    await srv.setLanAddress(selectLan ? selectLan() : (lanOpt as string));
+    if (generation !== startGeneration) {
+      await srv.close();
+      return buildState();
+    }
+  }
   active = srv;
   // Trusted browsers get a fresh secret the first time they connect in this session.
   pairing!.beginSession();
   pairing!.issueCode();
 
-  const watchMs = opts.watchNetworkMs ?? (opts.bindAddress ? false : DEFAULT_NETWORK_WATCH_MS);
+  const followLan = srv.customDomain && selectLan ? selectLan : null;
+  const watchMs = opts.watchNetworkMs ?? (opts.bindAddress && !followLan ? false : DEFAULT_NETWORK_WATCH_MS);
   if (watchMs) {
+    let rebinding = false;
     networkTimer = setInterval(() => {
-      if (active && selectPrivateLanAddress() !== active.bindAddress) void handleWebShareNetworkChange();
+      if (!active) return;
+      if (followLan) {
+        // Custom-domain mode: move only the LAN listener; the proxy path stays up.
+        const current = followLan();
+        if (rebinding || current === active.lanAddress) return;
+        rebinding = true;
+        const server = active;
+        const before = server.lanAddress;
+        void server.setLanAddress(current).finally(() => {
+          rebinding = false;
+          if (active === server && server.lanAddress !== before) emitState();
+        });
+        return;
+      }
+      if (selectPrivateLanAddress() !== active.bindAddress) void handleWebShareNetworkChange();
     }, watchMs);
     networkTimer.unref?.();
   }

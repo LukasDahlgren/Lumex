@@ -11,6 +11,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, r
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { closeInstalledApp, reportedResume } from "./tizen-launch.mjs";
 import { flattenCssVars } from "./tizen-css.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -91,7 +92,18 @@ if (tv) {
     console.error(`The TV at ${serial} did not show up in "sdb devices". Is Developer Mode on with this computer's IP?`);
     process.exit(1);
   }
+  closeInstalledApp((...args) => run(sdb, ["-s", serial, "shell", "0", ...args], { capture: true }), APP_ID);
   run(tizen, ["install", "-n", "Lumex.wgt", "-t", target, "--", out]);
-  run(tizen, ["run", "-p", APP_ID, "-t", target]);
+  try {
+    process.stdout.write(run(tizen, ["run", "-p", APP_ID, "-t", target], { capture: true }));
+  } catch (err) {
+    if (err.stdout) process.stdout.write(err.stdout);
+    if (err.stderr) process.stderr.write(err.stderr);
+    if (!reportedResume(err, APP_ID)) {
+      console.error("Lumex installed, but automatic launch failed. Open Lumex from the TV's app list.");
+      process.exit(1);
+    }
+    console.warn("The TV reported that Lumex resumed despite the CLI error. Reopen Lumex if it still shows the previous version.");
+  }
   console.log("Installed. Lumex is now in the TV's app list.");
 }

@@ -90,11 +90,16 @@
         self.opened = true;
         av.setListener({
           onbufferingstart: function () {
+            if (gen !== self.openGen) return;
+            self.buffering = true;
             listener.buffering(true);
           },
           onbufferingprogress: function () {},
           onbufferingcomplete: function () {
+            if (gen !== self.openGen) return;
+            self.buffering = false;
             listener.buffering(false);
+            if (self.pendingSeek) self.pendingSeek.finish();
           },
           oncurrentplaytime: function (ms) {
             self.lastSec = ms / 1000;
@@ -168,7 +173,8 @@
 
   AvplayEngine.prototype.play = function () {
     try {
-      this.av.play();
+      if (this.holding) this.resumeAfterSeek = true;
+      else this.av.play();
       this.listener.playing();
     } catch (e) {
       // Not prepared yet.
@@ -177,27 +183,61 @@
 
   AvplayEngine.prototype.pause = function () {
     try {
-      this.av.pause();
+      if (this.holding) this.resumeAfterSeek = false;
+      else this.av.pause();
       this.listener.paused();
     } catch (e) {
       // Not playing.
     }
   };
 
+  // Keep the temporary native pause separate from the user's play/pause choice.
+  AvplayEngine.prototype.beginScrub = function () {
+    this.scrubbing = true;
+    if (this.holding) return;
+    try {
+      this.resumeAfterSeek = this.av.getState() === "PLAYING";
+      if (this.resumeAfterSeek) this.av.pause();
+      this.holding = true;
+    } catch (e) {
+      // Still allow the seek if firmware rejects pause during a transition.
+    }
+  };
+
+  AvplayEngine.prototype.endScrub = function () {
+    this.scrubbing = false;
+    if (this.pendingSeek || !this.holding) return;
+    this.holding = false;
+    if (this.resumeAfterSeek) this.play();
+  };
+
   AvplayEngine.prototype.seek = function (sec) {
-    var av = this.av;
     var self = this;
+    this.beginScrub();
+    this.scrubbing = false;
+    var request = {};
+    this.pendingSeek = request;
     return boundedSeek(function (settle) {
-      av.seekTo(
+      var landed = false;
+      request.finish = function () {
+        if (landed && !self.buffering) settle(true);
+      };
+      self.av.seekTo(
         Math.max(0, Math.floor(sec * 1000)),
         function () {
-          self.lastSec = sec;
-          settle(true);
+          landed = true;
+          request.finish();
         },
         function () {
           settle(false);
         }
       );
+    }).then(function (ok) {
+      if (self.pendingSeek !== request) return false;
+      self.pendingSeek = null;
+      if (ok) self.lastSec = sec;
+      if (!self.scrubbing) self.endScrub();
+      return ok;
     });
   };
 
@@ -272,6 +312,8 @@
   AvplayEngine.prototype.close = function () {
     // Late callbacks from the open being closed must not start playback.
     this.openGen = (this.openGen || 0) + 1;
+    this.pendingSeek = null;
+    this.holding = this.scrubbing = this.buffering = false;
     if (!this.opened) return;
     this.opened = false;
     try {

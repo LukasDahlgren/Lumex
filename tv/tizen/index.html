@@ -17,15 +17,22 @@
   <!-- Setup: find the Lumex host and pair with the code it shows -->
   <section class="screen setup" id="setup" hidden>
     <div class="setup-card">
-      <img class="setup-logo" src="icon.png" alt="" width="96" height="96" />
-      <h1>Lumex on your TV</h1>
+      <div class="setup-head">
+        <img class="setup-logo" src="icon.png" alt="" width="56" height="56" />
+        <h1>Lumex on your TV</h1>
+      </div>
       <div class="setup-step" id="stepServer">
-        <p class="setup-lead">On your computer, open Lumex and turn on <strong>Web Sharing</strong>. Enter the address it shows.</p>
+        <div class="saved-hosts" id="savedHosts" hidden>
+          <p class="saved-hosts-title">Saved computers</p>
+          <div class="saved-host-list" id="savedHostList"></div>
+        </div>
+        <p class="setup-lead" id="setupLead">On your computer, open Lumex and turn on <strong>Web Sharing</strong>. Enter the address it shows.</p>
         <label class="field">
           <span>Lumex address</span>
           <input id="serverInput" type="text" data-focus data-autofocus placeholder="192.168.1.20:47100" autocomplete="off" spellcheck="false" />
         </label>
         <button class="btn btn-primary btn-wide" id="serverNext" data-focus type="button">Continue</button>
+        <button class="btn btn-ghost btn-wide" id="setupCancel" data-focus type="button" hidden>Back</button>
       </div>
       <div class="setup-step" id="stepCode" hidden>
         <p class="setup-lead">In Lumex on your computer, open <strong>Web Sharing</strong> and read the 6-digit pairing code. Type it with the number keys on your remote.</p>
@@ -94,22 +101,26 @@
     </div>
 
     <div class="view" id="viewSettings" hidden>
-      <div class="settings">
+      <div class="settings" data-scroll-y="30">
         <h2>Settings</h2>
+        <h3 class="settings-section">Computers</h3>
+        <div class="host-rows" id="setHosts"></div>
         <div class="settings-row">
-          <div><strong>Connected to</strong><span id="setServer"></span></div>
+          <div><strong>Add a computer</strong><span>Pair another computer running Lumex. Saved computers stay paired.</span></div>
+          <button class="btn" id="setAddHost" data-focus type="button">Add computer</button>
         </div>
+        <h3 class="settings-section">This TV</h3>
         <div class="settings-row">
           <div><strong>Play the original file when the TV can</strong><span>Best picture and sound, instant seeking. Turn off if a movie stutters.</span></div>
           <button class="btn switch" id="setDirect" data-focus type="button" role="switch"></button>
         </div>
         <div class="settings-row">
-          <div><strong>Phone remote</strong><span>Show a QR code that turns a phone into a remote for this TV.</span></div>
-          <button class="btn" id="setPhone" data-focus type="button">Connect phone</button>
+          <div><strong>Fast animations</strong><span>Turns off scroll and fade animations for snappier navigation on older TVs.</span></div>
+          <button class="btn switch" id="setFastUi" data-focus type="button" role="switch"></button>
         </div>
         <div class="settings-row">
-          <div><strong>Disconnect this TV</strong><span>You will need a new pairing code to connect again.</span></div>
-          <button class="btn btn-danger" id="setUnpair" data-focus type="button">Disconnect</button>
+          <div><strong>Phone remote</strong><span>Show a QR code that turns a phone into a remote for this TV.</span></div>
+          <button class="btn" id="setPhone" data-focus type="button">Connect phone</button>
         </div>
       </div>
     </div>
@@ -207,8 +218,8 @@
   <div class="offline-banner" id="offlineBanner" role="status" hidden>
     <span class="offline-dot" aria-hidden="true"></span>
     <div>
-      <strong>Lumex isn't sharing right now</strong>
-      <span>Turn on Web Sharing on your computer. The TV reconnects by itself.</span>
+      <strong id="offlineTitle">Lumex isn't sharing right now</strong>
+      <span id="offlineHint">Turn on Web Sharing on your computer. The TV reconnects by itself.</span>
     </div>
   </div>
 

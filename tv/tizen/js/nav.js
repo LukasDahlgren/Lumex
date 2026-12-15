@@ -2,6 +2,10 @@
  * Lumex TV: remote-control keys and spatial (D-pad) focus navigation.
  * Focusable elements carry [data-focus]. Elements inside a [data-row] move left/right within the row
  * and the row remembers its last focused item, so Up/Down returns to where you were.
+ *
+ * Common moves skip the geometric search: Left/Right walks DOM siblings, Up/Down between shelves
+ * ([data-anchor] siblings holding one [data-row]) measures only the target row, and Up/Down in a
+ * .poster-grid jumps by the cached column count. Everything else falls back to search().
  */
 (function () {
   "use strict";
@@ -154,8 +158,38 @@
     return consider(dir, current.getBoundingClientRect(), current, candidates, { el: null, score: Infinity }).el;
   }
 
+  /** Focusable without measuring: has [data-focus], is enabled and is rendered. */
+  function isFocusable(el) {
+    return Boolean(el && el.hasAttribute && el.hasAttribute("data-focus") && !el.disabled && el.offsetParent !== null);
+  }
+
+  function hasClass(el, name) {
+    var c = el && el.className;
+    return typeof c === "string" && (" " + c + " ").indexOf(" " + name + " ") >= 0;
+  }
+
+  /**
+   * Left/Right by DOM siblings, no layout reads. Returns the target, null at the row's edge, or
+   * undefined when the row is not a plain run of focusable siblings (then the full walk decides).
+   */
+  function siblingStep(dir, cur, row) {
+    var prop = dir === "right" ? "nextElementSibling" : "previousElementSibling";
+    if (!(prop in cur)) return undefined;
+    for (var el = cur[prop]; el; el = el[prop]) {
+      if (!el.hasAttribute("data-focus")) return undefined; // Mixed content or nested groups.
+      if (isFocusable(el)) return el;
+    }
+    // Out of siblings: that is the row's edge only when this run of siblings is the whole row.
+    for (var p = cur.parentNode; p !== row; p = p.parentNode) {
+      if (!p || p.previousElementSibling || p.nextElementSibling) return undefined;
+    }
+    return null;
+  }
+
   /** Left/Right inside a row: the next focusable in DOM order, checked against geometry. */
   function stepInRow(dir, cur, row) {
+    var fast = siblingStep(dir, cur, row);
+    if (fast !== undefined) return fast;
     var items = row.querySelectorAll("[data-focus]");
     var i = Array.prototype.indexOf.call(items, cur);
     var step = dir === "right" ? 1 : -1;
@@ -168,6 +202,93 @@
     }
     if (i >= 0 && (j < 0 || j >= items.length)) return null; // Row edge.
     return best(dir, cur, items);
+  }
+
+  /**
+   * The item of `row` to land on coming vertically from `from`: its remembered item while that is still
+   * scrolled into view, else the item nearest horizontally. Items run left to right, so a binary search
+   * measures about log2(n) of them. Null when the row is hidden or nothing is visible.
+   */
+  function landInRow(from, row, items) {
+    var box = row.getBoundingClientRect();
+    if (!(box.width > 0 && box.height > 0)) return null;
+    var last = row.lumexLast;
+    if (last && row.contains(last)) {
+      var lr = visibleRect(last);
+      if (lr && lr.right > box.left && lr.left < box.right) return last;
+    }
+    var x = from.left + from.width / 2;
+    var lo = 0;
+    var hi = items.length - 1;
+    while (lo < hi) {
+      var mid = (lo + hi) >> 1;
+      if (items[mid].getBoundingClientRect().right < x) lo = mid + 1;
+      else hi = mid;
+    }
+    var pick = null;
+    var dist = Infinity;
+    for (var i = Math.max(0, lo - 1); i <= lo + 1 && i < items.length; i += 1) {
+      var r = visibleRect(items[i]);
+      if (!r) continue;
+      var d = Math.abs(r.left + r.width / 2 - x);
+      if (d < dist) {
+        dist = d;
+        pick = items[i];
+      }
+    }
+    return pick;
+  }
+
+  /** Up/Down from a shelf row to the next shelf holding focusables, or null to search instead. */
+  function shelfStep(dir, cur, row) {
+    var anchor = row.closest("[data-anchor]");
+    if (!anchor || anchor.querySelector("[data-row]") !== row) return null;
+    var prop = dir === "down" ? "nextElementSibling" : "previousElementSibling";
+    if (!(prop in anchor)) return null;
+    // Focusables outside the row (a "See all" button) are for search() to weigh.
+    if (anchor.querySelectorAll("[data-focus]").length !== row.querySelectorAll("[data-focus]").length) return null;
+    for (var sib = anchor[prop]; sib; sib = sib[prop]) {
+      if (!sib.hasAttribute("data-anchor")) return null;
+      var items = sib.querySelectorAll("[data-focus]");
+      if (!items.length || sib.offsetParent === null) continue; // Nothing focusable there: skip it.
+      var target = sib.querySelector("[data-row]");
+      if (!target || target.querySelectorAll("[data-focus]").length !== items.length) return null;
+      return landInRow(cur.getBoundingClientRect(), target, items);
+    }
+    return null;
+  }
+
+  /** Columns of a wrapped .poster-grid, cached until its width or card count changes. */
+  function gridCols(grid) {
+    var kids = grid.children;
+    var key = kids.length + ":" + grid.offsetWidth;
+    if (grid.lumexColsKey === key) return grid.lumexCols;
+    var top = kids[0].offsetTop;
+    var half = (kids[0].offsetHeight || 2) / 2;
+    var cols = 1;
+    while (cols < kids.length && Math.abs(kids[cols].offsetTop - top) < half) cols += 1;
+    grid.lumexColsKey = key;
+    grid.lumexCols = cols;
+    return cols;
+  }
+
+  /** Up/Down inside a .poster-grid by ±columns, or null to search instead (leaving the grid). */
+  function gridStep(dir, cur) {
+    var grid = cur.parentNode;
+    if (!hasClass(grid, "poster-grid") || !grid.children) return null;
+    var kids = grid.children;
+    var i = Array.prototype.indexOf.call(kids, cur);
+    if (i < 0) return null;
+    var cols = gridCols(grid);
+    var j = dir === "down" ? i + cols : i - cols;
+    if (j < 0) return null;
+    if (j >= kids.length) {
+      // A shorter last row below this one: land on its last card.
+      var lastRowStart = Math.floor((kids.length - 1) / cols) * cols;
+      if (i >= lastRowStart) return null;
+      j = kids.length - 1;
+    }
+    return isFocusable(kids[j]) ? kids[j] : null;
   }
 
   /**
@@ -228,57 +349,148 @@
 
   // ---------- Scrolling ----------
 
-  var animations = typeof WeakMap === "function" ? new WeakMap() : null;
+  // Native scrollLeft/scrollTop (app.js resets them directly), animated briefly or snapped when motion
+  // is reduced. L.reducedMotion is read on every call, so toggling it at runtime takes effect at once.
+  var SCROLL_MS = 120;
 
-  function animateScroll(el, prop, target) {
-    target = Math.max(0, Math.round(target));
+  /** Where `el` is scrolling to: a running animation's target, else its current position. */
+  function scrollGoal(el, prop) {
+    var a = el["lumexAnim" + prop];
+    return a && !a.finished ? a.target : el[prop];
+  }
+
+  /** Scrolls el[prop] to target; done() runs once it has settled, been replaced or yielded. */
+  function animateScroll(el, prop, target, done) {
+    var slot = "lumexAnim" + prop;
+    var prev = el[slot];
+    if (prev) prev.cancel();
+    // Read now, after focus(): Chromium 47 ignores preventScroll, so focusing may already have nudged
+    // this scroller natively. The target was measured in content coordinates, so it is still right.
     var start = el[prop];
-    if (Math.abs(target - start) < 1) return;
-    if (L.reducedMotion || !animations) {
-      el[prop] = target;
+    if (Math.abs(target - start) < 1 || L.reducedMotion || !window.requestAnimationFrame) {
+      if (Math.abs(target - start) >= 1) el[prop] = target;
+      done();
       return;
     }
-    var token = {};
-    animations.set(el, token);
+    var anim = { target: target, finished: false };
+    anim.cancel = function () {
+      if (anim.finished) return;
+      anim.finished = true;
+      if (el[slot] === anim) el[slot] = null;
+      done();
+    };
+    el[slot] = anim;
     var t0 = null;
-    var duration = 220;
+    var written = start;
     function step(ts) {
-      if (animations.get(el) !== token) return;
+      if (anim.finished) return;
+      // Someone else scrolled it (app.js resetting scrollTop = 0, say): theirs wins.
+      if (Math.abs(el[prop] - written) > 1.5) return anim.cancel();
       if (t0 === null) t0 = ts;
-      var p = Math.min(1, (ts - t0) / duration);
-      var eased = 1 - Math.pow(1 - p, 3);
-      el[prop] = start + (target - start) * eased;
+      var p = Math.min(1, (ts - t0) / SCROLL_MS);
+      written = Math.round(start + (target - start) * (1 - Math.pow(1 - p, 3)));
+      el[prop] = written;
       if (p < 1) window.requestAnimationFrame(step);
+      else anim.cancel();
     }
     window.requestAnimationFrame(step);
   }
 
-  /** Keeps the focused element in view: rows scroll sideways, screens scroll vertically. */
-  function reveal(el) {
+  /**
+   * Measures what reveal(el) needs to scroll, writing nothing. focus() calls it before moving focus, so
+   * the reads hit the layout of the last frame instead of forcing a style recalc for the :focus change.
+   */
+  function planReveal(el) {
+    var plan = { el: el, x: null, y: null };
     var row = el.closest("[data-scroll-x]");
     if (row) {
       var pad = Number(row.getAttribute("data-scroll-x")) || 0;
       var rr = row.getBoundingClientRect();
       var er = el.getBoundingClientRect();
       var left = er.left - rr.left + row.scrollLeft;
-      var right = left + er.width;
-      if (left - pad < row.scrollLeft || right + pad > row.scrollLeft + rr.width) {
-        animateScroll(row, "scrollLeft", left - pad);
+      var goal = scrollGoal(row, "scrollLeft");
+      if (left - pad < goal || left + er.width + pad > goal + rr.width) {
+        plan.x = { el: row, target: Math.max(0, Math.round(left - pad)) };
       }
     }
     var pane = el.closest("[data-scroll-y]");
     if (pane) {
       var anchor = el.closest("[data-anchor]") || el;
-      var offset = Number(pane.getAttribute("data-scroll-y")) || 0;
-      var pr = pane.getBoundingClientRect();
-      var ar = anchor.getBoundingClientRect();
-      var top = ar.top - pr.top + pane.scrollTop;
+      var paneGoal = scrollGoal(pane, "scrollTop");
       if (anchor.hasAttribute("data-anchor-top")) {
-        animateScroll(pane, "scrollTop", 0);
-      } else if (anchor !== el || top - offset < pane.scrollTop || top + ar.height > pane.scrollTop + pr.height) {
-        animateScroll(pane, "scrollTop", top - offset);
+        plan.y = { el: pane, target: 0, anchor: null };
+      } else if (
+        anchor !== el &&
+        pane.lumexAnchor === anchor &&
+        pane.lumexGoal === paneGoal &&
+        pane.lumexAnchorTop === anchor.offsetTop
+      ) {
+        // Same shelf as last time, and neither the pane nor the shelf has moved since: already in place.
+      } else {
+        var offset = Number(pane.getAttribute("data-scroll-y")) || 0;
+        var pr = pane.getBoundingClientRect();
+        var ar = anchor.getBoundingClientRect();
+        var top = ar.top - pr.top + pane.scrollTop;
+        if (anchor !== el || top - offset < paneGoal || top + ar.height > paneGoal + pr.height) {
+          var max = pane.scrollHeight - pane.clientHeight;
+          var target = Math.max(0, Math.round(top - offset));
+          if (max >= 0 && target > max) target = max;
+          plan.y = { el: pane, target: target, anchor: anchor === el ? null : anchor };
+          if (anchor !== el) plan.y.anchorTop = anchor.offsetTop;
+        }
       }
     }
+    return plan;
+  }
+
+  var revealListeners = [];
+  var revealSeq = 0;
+
+  function notifyReveal(el) {
+    var list = revealListeners.slice();
+    for (var i = 0; i < list.length; i += 1) {
+      try {
+        list[i](el);
+      } catch (e) {
+        if (window.console) window.console.error(e);
+      }
+    }
+  }
+
+  /** Runs a plan's scrolls; reveal listeners hear about it once they have settled. */
+  function applyReveal(plan) {
+    var seq = (revealSeq += 1);
+    var pending = 1;
+    function settled() {
+      pending -= 1;
+      if (pending === 0 && seq === revealSeq) notifyReveal(plan.el);
+    }
+    if (plan.x) {
+      pending += 1;
+      animateScroll(plan.x.el, "scrollLeft", plan.x.target, settled);
+    }
+    if (plan.y) {
+      pending += 1;
+      plan.y.el.lumexAnchor = plan.y.anchor;
+      plan.y.el.lumexAnchorTop = plan.y.anchorTop;
+      plan.y.el.lumexGoal = plan.y.target;
+      animateScroll(plan.y.el, "scrollTop", plan.y.target, settled);
+    }
+    settled();
+  }
+
+  /** Keeps the focused element in view: rows scroll sideways, screens scroll vertically. */
+  function reveal(el) {
+    if (el) applyReveal(planReveal(el));
+  }
+
+  /** fn(el) runs whenever an element has been revealed and its scrolling has settled. */
+  function onReveal(fn) {
+    revealListeners.push(fn);
+    return function () {
+      var i = revealListeners.indexOf(fn);
+      if (i >= 0) revealListeners.splice(i, 1);
+    };
   }
 
   // ---------- Focus ----------
@@ -287,6 +499,7 @@
 
   function focus(el) {
     if (!el) return false;
+    var plan = planReveal(el);
     try {
       el.focus({ preventScroll: true });
     } catch (e) {
@@ -294,7 +507,7 @@
     }
     var row = el.closest("[data-row]");
     if (row) row.lumexLast = el;
-    reveal(el);
+    applyReveal(plan);
     return true;
   }
 
@@ -308,7 +521,9 @@
     if (!cur) return focus(scopeEl.querySelector("[data-autofocus]") || firstVisible(scopeEl.querySelectorAll("[data-focus]")));
     var row = cur.closest("[data-row]");
     if (row && (dir === "left" || dir === "right")) return focus(stepInRow(dir, cur, row));
-    var target = search(dir, cur, row);
+    var target = row ? shelfStep(dir, cur, row) : gridStep(dir, cur);
+    if (target && !scopeEl.contains(target)) target = null;
+    if (!target) target = search(dir, cur, row);
     if (!target) return false;
     return focus(target);
   }
@@ -362,6 +577,7 @@
     move: move,
     focus: focus,
     reveal: reveal,
+    onReveal: onReveal,
     current: current,
     /** Restricts focus to one screen or dialog. */
     setScope: function (el) {

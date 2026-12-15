@@ -1196,6 +1196,8 @@ if (sharingToggleBtn && lumex.getDlnaState) {
     const wsOffHint = $("webShareOffHint");
     const wsDetails = $("webShareDetails");
     const wsUrls = $("webShareUrls");
+    const wsLanRow = $("webShareLanRow");
+    const wsLanUrl = $("webShareLanUrl");
     const wsCode = $("webShareCode");
     const wsCodeHint = $("webShareCodeHint");
     const wsExpiry = $("webShareCodeExpiry");
@@ -1261,6 +1263,13 @@ if (sharingToggleBtn && lumex.getDlnaState) {
       const display = webShareUrl.replace(/^https?:\/\//, "").replace(/\/$/, "");
       wsUrls.textContent = running ? display || `Port ${state.port ?? ""}`.trim() : "Off";
       wsUrls.title = (state.urls || []).join("\n");
+      // The raw LAN IP (for typing on a TV) when the primary link is a name (custom domain or lumex.local).
+      const lanUrl = running && Array.isArray(state.urls)
+        ? state.urls.find((u) => u !== webShareUrl && /^http:\/\/\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\/$/.test(u)) || ""
+        : "";
+      wsLanUrl.textContent = lanUrl.replace(/^http:\/\//, "").replace(/\/$/, "");
+      wsLanUrl.title = lanUrl;
+      wsLanRow.hidden = !lanUrl;
       wsCopy.disabled = !webShareUrl;
       const hasCode = Boolean(state.pairingCode);
       wsCode.textContent = hasCode ? state.pairingCode.replace(/^(\d{3})(\d{3})$/, "$1 $2") : "––– –––";

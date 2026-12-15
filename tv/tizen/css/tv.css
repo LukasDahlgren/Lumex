@@ -31,7 +31,7 @@
   --radius-sm: 10px;
   --ease: cubic-bezier(0.32, 0.72, 0, 1);
   --gutter: 96px;
-  --focus-ring: 0 0 0 4px rgba(255, 255, 255, 0.9), 0 18px 44px rgba(0, 0, 0, 0.7);
+  --focus-ring: 0 0 0 4px rgba(255, 255, 255, 0.92);
 }
 
 * {
@@ -93,7 +93,8 @@ body.is-playing html {
   background: transparent;
 }
 
-body.is-playing .ambient-glow {
+body.is-playing .ambient-glow,
+body.reduced-motion .ambient-glow {
   display: none;
 }
 
@@ -155,13 +156,15 @@ body.is-playing .ambient-glow {
   color: var(--text-2);
   font-size: 26px;
   font-weight: 600;
-  transition: transform 0.18s var(--ease), background 0.18s var(--ease), color 0.18s var(--ease);
+  -webkit-transition: -webkit-transform 0.12s var(--ease), background 0.12s var(--ease), color 0.12s var(--ease);
+  transition: transform 0.12s var(--ease), background 0.12s var(--ease), color 0.12s var(--ease);
 }
 
 .btn:focus {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
+  -webkit-transform: scale(1.05);
   transform: scale(1.05);
 }
 
@@ -213,35 +216,46 @@ body.is-playing .ambient-glow {
 
 /* ---------- Setup ---------- */
 
+/* Anchored near the top so the TV's on-screen keyboard does not cover the address field. */
 .setup {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
+  padding-top: 48px;
 }
 
 .setup-card {
-  width: 860px;
-  padding: 64px 72px;
+  width: 920px;
+  padding: 36px 56px;
   border-radius: var(--radius-lg);
   background: var(--surface);
   border: 2px solid var(--border);
   text-align: center;
 }
 
+.setup-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
 .setup-logo {
-  border-radius: 22px;
+  border-radius: 14px;
+  margin-right: 18px;
 }
 
 .setup-card h1 {
-  margin: 24px 0 12px;
-  font-size: 48px;
+  margin: 0;
+  font-size: 40px;
   font-weight: 800;
   letter-spacing: -0.02em;
 }
 
 .setup-lead {
-  margin: 0 0 30px;
+  margin: 0 0 22px;
   color: var(--text-2);
+  font-size: 24px;
 }
 
 .setup-lead strong {
@@ -305,7 +319,7 @@ body.is-playing .ambient-glow {
 
 .setup-status {
   min-height: 36px;
-  margin: 24px 0 0;
+  margin: 18px 0 0;
   color: var(--text-2);
 }
 
@@ -315,6 +329,56 @@ body.is-playing .ambient-glow {
 
 .setup-status[data-tone="ok"] {
   color: var(--green);
+}
+
+/* Computers this TV is already paired with: one press connects. */
+.saved-hosts {
+  margin-bottom: 22px;
+  text-align: left;
+}
+
+.saved-hosts-title {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 22px;
+}
+
+.host-btn {
+  display: block;
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 14px 26px;
+  border-radius: var(--radius-sm);
+  border: 2px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+  -webkit-transition: -webkit-transform 0.12s var(--ease), background 0.12s var(--ease), color 0.12s var(--ease);
+  transition: transform 0.12s var(--ease), background 0.12s var(--ease), color 0.12s var(--ease);
+}
+
+.host-btn:focus {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  -webkit-transform: scale(1.02);
+  transform: scale(1.02);
+}
+
+.host-btn-name {
+  display: block;
+  font-size: 28px;
+  font-weight: 600;
+}
+
+.host-btn-addr {
+  display: block;
+  color: var(--text-2);
+  font-size: 22px;
+}
+
+.host-btn:focus .host-btn-addr {
+  color: var(--on-accent);
 }
 
 /* ---------- Backdrop ---------- */
@@ -336,7 +400,7 @@ body.is-playing .ambient-glow {
   object-fit: cover;
   object-position: center 25%;
   opacity: 0;
-  transition: opacity 0.6s var(--ease);
+  transition: opacity 0.3s var(--ease);
 }
 
 .backdrop-img.is-loaded {
@@ -401,7 +465,7 @@ body.is-playing .ambient-glow {
   color: var(--text-2);
   font-size: 26px;
   font-weight: 600;
-  transition: background 0.18s var(--ease), color 0.18s var(--ease);
+  transition: background 0.12s var(--ease), color 0.12s var(--ease);
 }
 
 .tab.is-active {
@@ -471,11 +535,6 @@ body.is-playing .ambient-glow {
   width: 1100px;
 }
 
-.spotlight.is-updating {
-  -webkit-animation: fade-in 0.14s var(--ease);
-  animation: fade-in 0.14s var(--ease);
-}
-
 .title-text {
   margin: 0;
   font-size: 68px;
@@ -495,8 +554,6 @@ body.is-playing .ambient-glow {
   max-height: 170px;
   object-fit: contain;
   object-position: left bottom;
-  -webkit-filter: drop-shadow(0 2px 12px rgba(0, 0, 0, 0.5));
-  filter: drop-shadow(0 2px 12px rgba(0, 0, 0, 0.5));
 }
 
 .meta {
@@ -590,8 +647,8 @@ body.is-playing .ambient-glow {
   opacity: 0;
   -webkit-transform: scale(1);
   transform: scale(1);
-  -webkit-transition: opacity 0.22s var(--ease), -webkit-transform 0.22s var(--ease);
-  transition: opacity 0.22s var(--ease), transform 0.22s var(--ease);
+  -webkit-transition: opacity 0.12s var(--ease), -webkit-transform 0.12s var(--ease);
+  transition: opacity 0.12s var(--ease), transform 0.12s var(--ease);
 }
 
 .poster-card {
@@ -617,8 +674,8 @@ body.is-playing .ambient-glow {
   border-radius: var(--radius-md);
   background: var(--surface-2);
   box-shadow: 0 0 0 1px var(--border);
-  -webkit-transition: -webkit-transform 0.22s var(--ease);
-  transition: transform 0.22s var(--ease);
+  -webkit-transition: -webkit-transform 0.12s var(--ease);
+  transition: transform 0.12s var(--ease);
 }
 
 .poster-frame {
@@ -639,14 +696,12 @@ body.is-playing .ambient-glow {
 .card:focus .wide-frame {
   -webkit-transform: scale(1.07);
   transform: scale(1.07);
-  will-change: transform;
 }
 
 .card:focus::after {
   opacity: 1;
   -webkit-transform: scale(1.07);
   transform: scale(1.07);
-  will-change: transform;
 }
 
 .poster-img,
@@ -849,7 +904,56 @@ body.is-playing .ambient-glow {
 
 .settings {
   width: 1200px;
-  padding: 30px var(--gutter);
+  height: 960px;
+  overflow: hidden;
+  padding: 30px var(--gutter) 120px;
+}
+
+.settings-section {
+  margin: 36px 0 14px;
+  color: var(--muted);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.settings h2 + .settings-section {
+  margin-top: 0;
+}
+
+.row-actions {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.row-actions .btn {
+  margin-left: 14px;
+}
+
+.host-row.is-active {
+  border-color: var(--border-strong);
+}
+
+.settings-row .host-badge {
+  display: inline-block;
+  margin-left: 16px;
+  padding: 2px 14px;
+  border-radius: 999px;
+  background: var(--surface-active);
+  color: var(--text-2);
+  font-size: 20px;
+  font-style: normal;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.settings-row .host-badge.is-on {
+  color: var(--green);
+}
+
+.settings-row .host-badge.is-off {
+  color: var(--yellow);
 }
 
 .settings h2 {
@@ -1271,12 +1375,14 @@ body.is-playing .ambient-glow {
   padding: 0 14px;
   border-radius: 38px;
   color: var(--text);
-  transition: background 0.18s var(--ease), color 0.18s var(--ease), transform 0.18s var(--ease);
+  -webkit-transition: background 0.12s var(--ease), color 0.12s var(--ease), -webkit-transform 0.12s var(--ease);
+  transition: background 0.12s var(--ease), color 0.12s var(--ease), transform 0.12s var(--ease);
 }
 
 .hud-btn:focus {
   background: var(--accent);
   color: var(--on-accent);
+  -webkit-transform: scale(1.08);
   transform: scale(1.08);
 }
 

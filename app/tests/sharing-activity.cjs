@@ -149,3 +149,25 @@ test("Web Sharing streams count immediately", () => {
   assert.equal(client.activeStreams, 1);
   assert.equal(client.movieId, "m1");
 });
+
+test("hasActiveStreams ignores unconfirmed DLNA probes and tracks confirmed DLNA and Web streams", () => {
+  const c = clock();
+  const tracker = new SharingActivityTracker(c.now);
+  assert.equal(tracker.hasActiveStreams(), false);
+
+  // Unconfirmed DLNA probe does not count until confirmed.
+  const dlna = tracker.startStream({ source: "dlna", clientKey: "192.168.1.50", relPath: "Movies/A.mkv", delivery: "direct" });
+  assert.equal(tracker.hasActiveStreams(), false);
+  c.t += DLNA_STREAM_CONFIRM_MS - 1;
+  assert.equal(tracker.hasActiveStreams(), false);
+  c.t += 1;
+  assert.equal(tracker.hasActiveStreams(), true);
+  dlna.end();
+  assert.equal(tracker.hasActiveStreams(), false);
+
+  // Web Sharing stream counts immediately and clears when ended.
+  const web = tracker.startStream({ source: "web", clientKey: "dev1", movieId: "m1", delivery: "direct" });
+  assert.equal(tracker.hasActiveStreams(), true);
+  web.end();
+  assert.equal(tracker.hasActiveStreams(), false);
+});

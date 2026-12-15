@@ -23,8 +23,12 @@ import {
   resolveDisplay,
   showPosterKey,
 } from "./media";
-import { scheduleContinueWatchingPrefetch } from "./playback-prefetch";
-import { createPlayerStreams, ensureStreamServer } from "./rclone";
+import {
+  cancelSpeculativeMoviePrefetch,
+  requestMoviePrefetch,
+  scheduleContinueWatchingPrefetch,
+} from "./playback-prefetch";
+import { allowPlaybackPrefetch, createPlayerStreams, ensureStreamServer } from "./rclone";
 import { matchWatchlistWithLibrary, type OwnedMovieIdentity } from "./recommendations";
 import { findSidecarSubtitles, MAX_SIDECAR_SUBTITLE_BYTES } from "./sidecar-subtitles";
 import {
@@ -578,6 +582,7 @@ async function openSharedFile(
         streams.release();
         throw new Error("Stream server unavailable");
       }
+      allowPlaybackPrefetch(relPath);
       return readLoopbackRange(url, start, end, size, () => streams.release());
     },
   };
@@ -850,13 +855,26 @@ export async function startWebShareHost(
     openArt,
     streaming: hls,
     ...(customDomain
-      ? { bindAddress: "127.0.0.1", customDomain, trustLoopbackProxy: true }
+      ? { bindAddress: "127.0.0.1", customDomain, trustLoopbackProxy: true, lanAddress: "auto" as const }
       : {}),
     onProgress,
     readTrackMemory,
     saveTrackMemory,
     setFavorite,
     setWatchlist,
+    prefetch(movieId, reason) {
+      const entry = sharedEntries().get(movieId);
+      if (!entry || entry.localPath) return;
+      requestMoviePrefetch(entry.relPath, reason);
+    },
+    cancelPrefetch(movieId) {
+      if (movieId !== undefined) {
+        const entry = sharedEntries().get(movieId);
+        if (entry && !entry.localPath) cancelSpeculativeMoviePrefetch(entry.relPath);
+        return;
+      }
+      cancelSpeculativeMoviePrefetch();
+    },
     onState: wrappedOnState,
   });
 
@@ -869,6 +887,8 @@ export async function startWebShareHost(
   warmPosterDiskCache(currentEntries, getWebSharePosterCacheDir(), generation);
   void warmArtDiskCache(currentEntries, getWebShareArtCacheDir(), () => generation === hostGeneration);
 
+  // Custom-domain mode: no mDNS. It would put lumex.local ahead of the HTTPS domain (and the pairing
+  // link), and the LAN listener can move between addresses while sharing runs.
   if (customDomain) return state;
 
   const bound = extractBoundEndpoint(state);

@@ -107,6 +107,17 @@ export class SharingActivityTracker {
     for (const [id, c] of this.clients) if (c.source === source) this.clients.delete(id);
   }
 
+  /** True if any tracked client currently has at least one confirmed active stream. */
+  hasActiveStreams(): boolean {
+    const t = this.now();
+    for (const c of this.clients.values()) {
+      for (const s of c.streams) {
+        if (this.confirm(c, s, t)) return true;
+      }
+    }
+    return false;
+  }
+
   snapshot(): TrackerClientSnapshot[] {
     const t = this.now();
     const out: TrackerClientSnapshot[] = [];

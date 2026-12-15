@@ -26,7 +26,22 @@
     episodesByShow: {},
     homeStale: {}, // Shelves to rebuild when the movie page closes: "watchlist", "favorites".
     offline: false, // The host's event stream is down: Web Sharing is off or the computer is unreachable.
+    altServer: null, // While offline: another saved computer that is sharing right now.
   };
+
+  // Bumped whenever the TV drops its connection or switches computers; late answers check it.
+  var epoch = 0;
+
+  var libraryVersion = 0;
+  var moviesRenderedKey = null;
+  var chromeMatch = /Chrome\/(\d+)/.exec(navigator.userAgent || "");
+  var isOldTv = Boolean(chromeMatch && Number(chromeMatch[1]) < 60);
+  var defaultReducedMotion = Boolean(L.reducedMotion || isOldTv);
+
+  function applyReducedMotion(on) {
+    L.reducedMotion = Boolean(on);
+    document.body.classList.toggle("reduced-motion", L.reducedMotion);
+  }
 
   // ---------- Small helpers ----------
 
@@ -56,17 +71,28 @@
 
   var toastTimer = null;
   var toastHideTimer = null;
+  var toastRaf = null;
   L.toast = function (text) {
     var t = $("toast");
     clearTimeout(toastTimer);
     clearTimeout(toastHideTimer);
+    if (toastRaf && typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(toastRaf);
+    toastRaf = null;
     t.textContent = text;
     if (t.hidden) {
       t.classList.remove("is-visible");
       t.hidden = false;
-      if (!L.reducedMotion) void t.offsetWidth;
+      if (!L.reducedMotion && typeof window.requestAnimationFrame === "function") {
+        toastRaf = window.requestAnimationFrame(function () {
+          toastRaf = null;
+          t.classList.add("is-visible");
+        });
+      } else {
+        t.classList.add("is-visible");
+      }
+    } else {
+      t.classList.add("is-visible");
     }
-    t.classList.add("is-visible");
     toastTimer = setTimeout(function () {
       t.classList.remove("is-visible");
       if (L.reducedMotion) {
@@ -87,8 +113,6 @@
       if (!show) {
         el.classList.remove("is-entering");
       } else if (wasHidden && name !== "player" && !L.reducedMotion) {
-        el.classList.remove("is-entering");
-        void el.offsetWidth;
         el.onanimationend = function () {
           el.classList.remove("is-entering");
         };
@@ -120,16 +144,28 @@
         )
       : null;
 
+  function applyImageSrc(img, url) {
+    img.onload = function () {
+      img.classList.add("is-loaded");
+    };
+    img.src = url;
+    if (img.complete && img.naturalWidth > 0) img.classList.add("is-loaded");
+  }
+
   function loadImage(img) {
     var path = img.getAttribute("data-src");
     if (!path) return;
     img.removeAttribute("data-src");
+    if (typeof api.imageUrl === "function") {
+      var direct = api.imageUrl(path);
+      if (direct) {
+        applyImageSrc(img, direct);
+        return;
+      }
+    }
     api.image(path).then(function (url) {
       if (!url) return;
-      img.onload = function () {
-        img.classList.add("is-loaded");
-      };
-      img.src = url;
+      applyImageSrc(img, url);
     });
   }
 
@@ -138,8 +174,77 @@
     if (!path) return img;
     img.setAttribute("data-src", path);
     if (observer) observer.observe(img);
-    else loadImage(img);
     return img;
+  }
+
+  var lazyRaf = null;
+  var lazyTimer = null;
+  var lazyTarget = null;
+
+  function loadVisibleImages(container) {
+    if (observer) return;
+    var root = container;
+    if (!root) {
+      if (!$("detail").hidden) root = $("detail");
+      else if (!$("home").hidden) root = $("view" + state.tab.charAt(0).toUpperCase() + state.tab.slice(1));
+    }
+    if (!root || root.offsetParent === null) return;
+    var minY = -480;
+    var maxY = 1080 + 480;
+    var minX = -900;
+    var maxX = 1920 + 900;
+    var shelves = root.querySelectorAll(".shelf");
+    if (shelves.length) {
+      for (var s = 0; s < shelves.length; s += 1) {
+        var sr = shelves[s].getBoundingClientRect();
+        if (!(sr.width > 0 && sr.height > 0)) continue;
+        if (sr.bottom < minY) continue;
+        if (sr.top > maxY) break;
+        var simgs = shelves[s].querySelectorAll("img[data-src]");
+        for (var i = 0; i < simgs.length; i += 1) {
+          var ir = simgs[i].getBoundingClientRect();
+          if (!(ir.width > 0 && ir.height > 0)) continue;
+          if (ir.right < minX) continue;
+          if (ir.left > maxX) break;
+          loadImage(simgs[i]);
+        }
+      }
+      return;
+    }
+    var imgs = root.querySelectorAll("img[data-src]");
+    for (var j = 0; j < imgs.length; j += 1) {
+      var r = imgs[j].getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) continue;
+      if (r.bottom < minY) continue;
+      if (r.top > maxY) break;
+      if (r.right < minX || r.left > maxX) continue;
+      loadImage(imgs[j]);
+    }
+  }
+
+  function scheduleVisibleImages(container) {
+    if (observer) return;
+    lazyTarget = lazyTarget && lazyTarget !== container ? null : container || null;
+    if (!lazyRaf) {
+      var run = function () {
+        lazyRaf = null;
+        var target = lazyTarget;
+        lazyTarget = null;
+        loadVisibleImages(target);
+      };
+      if (typeof window.requestAnimationFrame === "function") {
+        lazyRaf = window.requestAnimationFrame(run);
+      } else {
+        lazyRaf = setTimeout(run, 16);
+      }
+    }
+    if (!L.reducedMotion) {
+      clearTimeout(lazyTimer);
+      lazyTimer = setTimeout(function () {
+        lazyTimer = null;
+        loadVisibleImages(container || null);
+      }, 250);
+    }
   }
 
   // ---------- Library ----------
@@ -198,7 +303,11 @@
   }
 
   function loadLibrary() {
+    if (typeof api.clearMovieCache === "function") api.clearMovieCache();
+    var my = epoch;
     return api.library().then(function (lib) {
+      if (my !== epoch) throw { code: "stale" };
+      libraryVersion += 1;
       state.library = lib;
       state.byId = {};
       lib.movies.forEach(function (m) {
@@ -259,12 +368,6 @@
     ]);
     var card = h("button", { class: "card poster-card", type: "button", "data-focus": true, "data-id": m.id, "data-key": rowKey + ":" + m.id, "aria-label": cardLabel(m) }, [frame]);
     if (m.episode) card.appendChild(h("span", { class: "card-sub", text: "S" + m.episode.season + " E" + m.episode.episode }));
-    card.addEventListener("click", function () {
-      openDetail(m.id, card);
-    });
-    card.addEventListener("focus", function () {
-      spotlight(m);
-    });
     return card;
   }
 
@@ -277,26 +380,21 @@
     var meta = m.episode ? "S" + m.episode.season + " E" + m.episode.episode + (left ? " · " + left : "") : left;
     var bar = progressBar(m);
     if (bar) frame.appendChild(bar);
-    var card = h("button", { class: "card wide-card", type: "button", "data-focus": true, "data-id": m.id, "data-key": rowKey + ":" + m.id, "aria-label": cardLabel(m) }, [
+    var card = h("button", { class: "card wide-card", type: "button", "data-focus": true, "data-id": m.id, "data-wide": true, "data-key": rowKey + ":" + m.id, "aria-label": cardLabel(m) }, [
       frame,
       meta ? h("span", { class: "card-sub", text: meta }) : null,
     ]);
-    // Continue Watching plays straight away; the movie page is one press of Info away.
-    card.addEventListener("click", function () {
-      play(m, m.resumeSec || 0);
-    });
-    card.addEventListener("focus", function () {
-      spotlight(m);
-    });
     return card;
   }
 
   function shelf(key, title, movies, wide) {
     if (!movies.length) return null;
     var track = h("div", { class: "shelf-track" + (wide ? " wide" : "") });
+    var frag = document.createDocumentFragment();
     movies.forEach(function (m) {
-      track.appendChild(wide ? wideCard(m, key) : posterCard(m, key));
+      frag.appendChild(wide ? wideCard(m, key) : posterCard(m, key));
     });
+    track.appendChild(frag);
     var scroller = h("div", { class: "shelf-scroller", "data-row": true, "data-scroll-x": "80" }, [track]);
     return h("section", { class: "shelf", "data-anchor": true, "data-shelf": key }, [h("h2", { class: "shelf-title", text: title }), scroller]);
   }
@@ -378,12 +476,15 @@
     });
     var shelves = $("shelves");
     shelves.innerHTML = "";
+    var frag = document.createDocumentFragment();
     rows.forEach(function (r) {
-      if (r) shelves.appendChild(r);
+      if (r) frag.appendChild(r);
     });
-    if (!shelves.children.length) {
-      shelves.appendChild(h("p", { class: "empty", text: "Nothing is shared yet. In Lumex on your computer, choose what Web Sharing shows." }));
+    if (!frag.childNodes.length) {
+      frag.appendChild(h("p", { class: "empty", text: "Nothing is shared yet. In Lumex on your computer, choose what Web Sharing shows." }));
     }
+    shelves.appendChild(frag);
+    scheduleVisibleImages(shelves);
   }
 
   /**
@@ -420,12 +521,12 @@
       }
     });
     if (!shelves.children.length) renderHome();
+    else scheduleVisibleImages(shelves);
   }
 
   // ---------- Spotlight and backdrop ----------
 
   var spotTimer = null;
-  var currentSpotlightId = null;
   var backdropSide = "A";
   var currentBackdrop = null;
 
@@ -438,16 +539,21 @@
       prev.classList.remove("is-loaded");
       return;
     }
-    api.image(path, true).then(function (url) {
+    var apply = function (url) {
       if (currentBackdrop !== path || !url) return;
-      next.onload = function () {
+      var done = function () {
         if (currentBackdrop !== path) return;
         next.classList.add("is-loaded");
         prev.classList.remove("is-loaded");
         backdropSide = backdropSide === "A" ? "B" : "A";
       };
+      next.onload = done;
       next.src = url;
-    });
+      if (next.complete && next.naturalWidth > 0) done();
+    };
+    var direct = typeof api.imageUrl === "function" ? api.imageUrl(path) : null;
+    if (direct) apply(direct);
+    else api.image(path, true).then(apply);
   }
 
   function metaLine(m) {
@@ -474,14 +580,19 @@
     var text = h("h1", { class: "title-text", text: m.episode ? m.episode.show : m.title });
     target.appendChild(text);
     if (m.logoUrl && !m.episode) {
-      api.image(m.logoUrl, true).then(function (url) {
+      var apply = function (url) {
         if (!url || !target.contains(text)) return;
         var img = h("img", { class: "title-logo", alt: m.title });
-        img.onload = function () {
+        var done = function () {
           if (target.contains(text)) target.replaceChild(img, text);
         };
+        img.onload = done;
         img.src = url;
-      });
+        if (img.complete && img.naturalWidth > 0) done();
+      };
+      var direct = typeof api.imageUrl === "function" ? api.imageUrl(m.logoUrl) : null;
+      if (direct) apply(direct);
+      else api.image(m.logoUrl, true).then(apply);
     }
   }
 
@@ -490,52 +601,47 @@
     if (state.tab !== "home" || $("home").hidden) return;
     spotTimer = setTimeout(function () {
       if (state.tab !== "home" || $("home").hidden) return;
-      var spot = $("spotlight");
-      var id = m && m.id;
-      var changed = currentSpotlightId !== id;
-      currentSpotlightId = id;
       titleBlock($("spotTitle"), m);
       var meta = $("spotMeta");
       meta.innerHTML = "";
       meta.appendChild(metaLine(m));
       $("spotOverview").textContent = m.episode && m.episode.title ? m.episode.title + (m.overview ? ". " + m.overview : "") : m.overview || m.tagline || "";
-      if (changed && !L.reducedMotion) {
-        spot.classList.remove("is-updating");
-        void spot.offsetWidth;
-        spot.onanimationend = function () {
-          spot.classList.remove("is-updating");
-        };
-        spot.classList.add("is-updating");
-      }
-      setBackdrop(m.backdropUrl || m.cardBackdropUrl || null);
-    }, 180);
+      setBackdrop((L.reducedMotion ? m.cardBackdropUrl || m.backdropUrl : m.backdropUrl || m.cardBackdropUrl) || null);
+    }, 250);
   }
 
   // ---------- Movies grid and search ----------
 
   function fillGrid(grid, movies, key) {
     grid.innerHTML = "";
+    var frag = document.createDocumentFragment();
     movies.forEach(function (m) {
-      grid.appendChild(posterCard(m, key));
+      frag.appendChild(posterCard(m, key));
     });
+    grid.appendChild(frag);
   }
 
   function renderMovies() {
-    var list = moviesOnly().slice();
-    if (state.sort === "added") list.sort(byAddedDesc);
-    else if (state.sort === "year")
-      list.sort(function (a, b) {
-        return (b.year || 0) - (a.year || 0);
-      });
-    else if (state.sort === "rating")
-      list.sort(function (a, b) {
-        return (b.rating || 0) - (a.rating || 0);
-      });
-    fillGrid($("moviesGrid"), list, "movies");
+    var key = libraryVersion + ":" + state.sort;
+    if (moviesRenderedKey !== key) {
+      var list = moviesOnly().slice();
+      if (state.sort === "added") list.sort(byAddedDesc);
+      else if (state.sort === "year")
+        list.sort(function (a, b) {
+          return (b.year || 0) - (a.year || 0);
+        });
+      else if (state.sort === "rating")
+        list.sort(function (a, b) {
+          return (b.rating || 0) - (a.rating || 0);
+        });
+      fillGrid($("moviesGrid"), list, "movies");
+      moviesRenderedKey = key;
+      $("moviesPane").scrollTop = 0;
+    }
     Array.prototype.forEach.call(document.querySelectorAll("[data-sort]"), function (b) {
       b.classList.toggle("is-on", b.getAttribute("data-sort") === state.sort);
     });
-    $("moviesPane").scrollTop = 0;
+    scheduleVisibleImages($("moviesGrid"));
   }
 
   function searchHaystack(m) {
@@ -557,11 +663,13 @@
         });
     fillGrid($("searchGrid"), hits.slice(0, 120), "search");
     $("searchEmpty").hidden = !words.length || hits.length > 0;
+    scheduleVisibleImages($("searchGrid"));
   }
 
   // ---------- Tabs ----------
 
   function setTab(tab, focusTab) {
+    cancelFocusPrefetchTimer();
     state.tab = tab;
     Array.prototype.forEach.call(document.querySelectorAll("[data-tab]"), function (b) {
       b.classList.toggle("is-active", b.getAttribute("data-tab") === tab);
@@ -570,10 +678,65 @@
       $("view" + name).hidden = name.toLowerCase() !== tab;
     });
     $("home").classList.toggle("is-home-tab", tab === "home");
+    if (tab === "home") scheduleVisibleImages($("shelves"));
     if (tab === "movies") renderMovies();
+    if (tab === "search") scheduleVisibleImages($("searchGrid"));
     if (tab === "settings") renderSettings();
     if (tab !== "home") setBackdrop(null);
     if (focusTab) nav.focus(document.querySelector('[data-tab="' + tab + '"]'));
+  }
+
+  // ---------- Preloading (Layer 1 host prefetch + Layer 2 movie info warm) ----------
+
+  var DETAIL_PREFETCH_DWELL_MS = 350;
+  var FOCUS_PREFETCH_DWELL_MS = 500;
+  var detailPrefetchTimer = null;
+  var prefetchedDetailId = null;
+  var focusPrefetchTimer = null;
+
+  function cancelFocusPrefetchTimer() {
+    clearTimeout(focusPrefetchTimer);
+    focusPrefetchTimer = null;
+  }
+
+  function cancelDetailPrefetchTimer() {
+    clearTimeout(detailPrefetchTimer);
+    detailPrefetchTimer = null;
+  }
+
+  function cancelActiveDetailPrefetch(keepId) {
+    if (prefetchedDetailId && prefetchedDetailId !== keepId) {
+      var prevId = prefetchedDetailId;
+      prefetchedDetailId = null;
+      if (typeof api.cancelPrefetch === "function") api.cancelPrefetch(prevId).catch(function () {});
+    }
+  }
+
+  function scheduleDetailPrefetch(m) {
+    cancelDetailPrefetchTimer();
+    cancelFocusPrefetchTimer();
+    if (!m || !m.playable || state.offline) {
+      cancelActiveDetailPrefetch(null);
+      return;
+    }
+    cancelActiveDetailPrefetch(m.id);
+    detailPrefetchTimer = setTimeout(function () {
+      detailPrefetchTimer = null;
+      if ($("detail").hidden || state.detailId !== m.id || state.offline) return;
+      prefetchedDetailId = m.id;
+      if (typeof api.prefetch === "function") api.prefetch(m.id, "page").catch(function () {});
+      if (typeof api.warmMovie === "function") api.warmMovie(m.id).catch(function () {});
+    }, DETAIL_PREFETCH_DWELL_MS);
+  }
+
+  function scheduleFocusPrefetch(m) {
+    cancelFocusPrefetchTimer();
+    if (!m || !m.playable || state.offline || state.tab !== "home" || $("home").hidden) return;
+    focusPrefetchTimer = setTimeout(function () {
+      focusPrefetchTimer = null;
+      if ($("home").hidden || state.tab !== "home" || state.offline) return;
+      if (typeof api.prefetch === "function") api.prefetch(m.id, "hover").catch(function () {});
+    }, FOCUS_PREFETCH_DWELL_MS);
   }
 
   // ---------- Movie page ----------
@@ -591,6 +754,7 @@
     renderDetail(m);
     L.showScreen("detail");
     nav.focus($("detailActions").querySelector("[data-focus]"));
+    scheduleDetailPrefetch(m);
   }
 
   function renderDetail(m) {
@@ -605,13 +769,13 @@
     bd.removeAttribute("src");
     var art = m.backdropUrl || m.cardBackdropUrl;
     if (art) {
-      api.image(art, true).then(function (url) {
+      var applyDetailBackdrop = function (url) {
         if (!url || state.detailId !== m.id) return;
-        bd.onload = function () {
-          bd.classList.add("is-loaded");
-        };
-        bd.src = url;
-      });
+        applyImageSrc(bd, url);
+      };
+      var directArt = typeof api.imageUrl === "function" ? api.imageUrl(art) : null;
+      if (directArt) applyDetailBackdrop(directArt);
+      else api.image(art, true).then(applyDetailBackdrop);
     }
 
     var resume = m.resumeSec > 0 ? m.resumeSec : 0;
@@ -654,6 +818,7 @@
     var row = shelf("similar", "More Like This", moreLikeThis(m), false);
     if (row) similar.appendChild(row);
     $("detailPane").scrollTop = 0;
+    scheduleVisibleImages(similar);
 
     fact("Director", m.director);
     fact("Cast", (m.cast || []).slice(0, 6).join(", "));
@@ -727,13 +892,16 @@
   }
 
   function closeDetail() {
+    cancelDetailPrefetchTimer();
     var previous = state.detailStack.pop();
     if (previous && state.byId[previous]) {
       state.detailId = previous;
       renderDetail(state.byId[previous]);
       nav.focus($("detailActions").querySelector("[data-focus]"));
+      scheduleDetailPrefetch(state.byId[previous]);
       return;
     }
+    cancelActiveDetailPrefetch(null);
     state.detailId = null;
     refreshStaleShelves(); // Watchlist and Favorites may have changed on the movie page.
     L.showScreen("home");
@@ -753,6 +921,8 @@
   // ---------- Playback ----------
 
   function play(m, startSec) {
+    cancelDetailPrefetchTimer();
+    cancelFocusPrefetchTimer();
     if (state.offline) {
       // The event stream can lag a reconnect by a few seconds, so ask the host before refusing.
       api.session().then(
@@ -761,11 +931,18 @@
           play(m, startSec);
         },
         function () {
-          L.toast("Lumex isn't sharing right now. Turn on Web Sharing on your computer.");
+          var alt = altHost();
+          L.toast(
+            alt
+              ? alt.label + " is sharing. Switch to it in Settings."
+              : "Lumex isn't sharing right now. Turn on Web Sharing on your computer."
+          );
         }
       );
       return;
     }
+    cancelActiveDetailPrefetch(m.id);
+    if (prefetchedDetailId === m.id) prefetchedDetailId = null;
     var from = state.detailId ? "detail" : "home";
     var returnKey = from === "home" && nav.current() ? nav.current().getAttribute("data-key") : state.detailReturn;
     L.player.open(
@@ -802,13 +979,65 @@
 
   // ---------- Settings and phone remote ----------
 
+  function addressOf(server) {
+    return String(server || "").replace(/^https?:\/\//, "");
+  }
+
+  function hostByServer(server) {
+    var list = api.listHosts();
+    for (var i = 0; i < list.length; i += 1) if (list[i].server === server) return list[i];
+    return null;
+  }
+
+  function labelFor(server) {
+    var host = hostByServer(server);
+    return host ? host.label : addressOf(server);
+  }
+
+  function altHost() {
+    return state.offline && state.altServer ? hostByServer(state.altServer) : null;
+  }
+
+  function hostButton(text, action, server, cls) {
+    return h("button", { class: "btn" + (cls ? " " + cls : ""), type: "button", "data-focus": true, "data-host-action": action, "data-server": server, text: text });
+  }
+
+  function renderHosts() {
+    var list = $("setHosts");
+    var cur = document.activeElement;
+    var keepAction = cur && list.contains(cur) ? cur.getAttribute("data-host-action") : null;
+    var keepServer = keepAction ? cur.getAttribute("data-server") : null;
+    list.innerHTML = "";
+    api.listHosts().forEach(function (host) {
+      var badge = null;
+      if (host.active) badge = state.offline ? ["Not sharing", "is-off"] : ["Connected", "is-on"];
+      else if (state.offline && state.altServer === host.server) badge = ["Sharing", "is-on"];
+      var title = h("strong", null, [host.label, badge ? h("em", { class: "host-badge " + badge[1], text: badge[0] }) : null]);
+      var detail = host.label !== host.address ? host.address : host.active ? "This TV is connected to this computer." : "Paired with this TV.";
+      var actions = h("div", { class: "row-actions", "data-row": true }, [
+        host.active ? null : hostButton("Switch", "switch", host.server, "btn-primary"),
+        hostButton("Disconnect", "disconnect", host.server, "btn-danger"),
+      ]);
+      list.appendChild(h("div", { class: "settings-row host-row" + (host.active ? " is-active" : "") }, [h("div", null, [title, h("span", { text: detail })]), actions]));
+    });
+    if (keepAction) {
+      var again = list.querySelector('[data-host-action="' + keepAction + '"][data-server="' + String(keepServer).replace(/"/g, "") + '"]');
+      nav.focus(again || list.querySelector("[data-focus]") || $("setAddHost"));
+    }
+  }
+
   function renderSettings() {
-    $("setServer").textContent = (api.server || "").replace(/^https?:\/\//, "") + (state.session ? " · " + state.session.deviceName : "");
+    renderHosts();
     var on = api.pref("directPlay", true);
     var sw = $("setDirect");
     sw.textContent = on ? "On" : "Off";
     sw.classList.toggle("is-on", on);
     sw.setAttribute("aria-checked", on ? "true" : "false");
+    var fast = Boolean(api.pref("reducedMotion", defaultReducedMotion));
+    var fastSw = $("setFastUi");
+    fastSw.textContent = fast ? "On" : "Off";
+    fastSw.classList.toggle("is-on", fast);
+    fastSw.setAttribute("aria-checked", fast ? "true" : "false");
   }
 
   var phoneReturn = null;
@@ -863,14 +1092,60 @@
   var OFFLINE_GRACE_MS = 3000;
   var offlineTimer = null;
 
+  var ALT_PROBE_MS = 20000;
+  var altTimer = null;
+
+  function stopAltProbe() {
+    clearTimeout(altTimer);
+    altTimer = null;
+    state.altServer = null;
+  }
+
+  function renderOfflineBanner() {
+    var several = api.listHosts().length > 1;
+    var alt = altHost();
+    $("offlineTitle").textContent = several ? api.hostLabel + " isn't sharing right now" : "Lumex isn't sharing right now";
+    $("offlineHint").textContent = alt
+      ? alt.label + " is sharing. Switch to it in Settings."
+      : "Turn on Web Sharing on your computer. The TV reconnects by itself.";
+    if (state.tab === "settings" && !$("home").hidden) renderHosts();
+  }
+
+  /** While offline, looks for another saved computer that is sharing, so Settings can offer it. Never switches. */
+  function probeAlternates() {
+    clearTimeout(altTimer);
+    altTimer = null;
+    if (!state.offline || api.listHosts().length < 2) return;
+    var my = epoch;
+    api.findOnlineHost({ exclude: api.server }).then(function (hit) {
+      if (my !== epoch || !state.offline) return;
+      state.altServer = hit ? hit.host.server : null;
+      renderOfflineBanner();
+      altTimer = setTimeout(probeAlternates, ALT_PROBE_MS);
+    });
+  }
+
   function setOffline(on) {
     clearTimeout(offlineTimer);
     offlineTimer = null;
     var was = state.offline;
     state.offline = on;
     $("offlineBanner").hidden = !on;
+    if (on) {
+      cancelDetailPrefetchTimer();
+      cancelFocusPrefetchTimer();
+      prefetchedDetailId = null;
+      if (typeof api.clearMovieCache === "function") api.clearMovieCache();
+      if (!was) {
+        renderOfflineBanner();
+        probeAlternates();
+      }
+    } else {
+      stopAltProbe();
+    }
     if (was && !on) {
-      L.toast("Connected to Lumex again.");
+      L.toast("Connected to " + (api.listHosts().length > 1 ? api.hostLabel : "Lumex") + " again.");
+      if (state.tab === "settings" && !$("home").hidden) renderHosts();
       // The library may have changed while sharing was off; refresh the data behind the screens.
       loadLibrary().catch(function () {});
     }
@@ -878,6 +1153,7 @@
 
   function startEvents() {
     if (state.events) state.events.close();
+    var server = api.server;
     state.events = api.events({
       open: function () {
         setOffline(false);
@@ -904,7 +1180,7 @@
         L.toast((data && data.name ? data.name : "A phone") + " is now a remote for this TV.");
       },
       revoked: function () {
-        unpaired("This TV was disconnected in Lumex.");
+        unpaired("This TV was disconnected in Lumex.", server);
       },
     });
   }
@@ -927,19 +1203,119 @@
     el.setAttribute("data-tone", tone || "");
   }
 
-  function showSetup(message) {
+  /** Drops the live connection to the current computer: events, offline state, prefetch timers. */
+  function stopConnection() {
+    cancelDetailPrefetchTimer();
+    cancelFocusPrefetchTimer();
+    prefetchedDetailId = null;
     if (state.events) state.events.close();
     state.events = null;
     clearTimeout(offlineTimer);
     offlineTimer = null;
+    stopAltProbe();
     state.offline = false;
     $("offlineBanner").hidden = true;
+  }
+
+  /** Forgets everything loaded from the current computer before connecting to another one (or none). */
+  function resetSession() {
+    epoch += 1;
+    stopConnection();
+    L.player.close(true);
+    if (typeof api.clearMovieCache === "function") api.clearMovieCache();
+    state.library = null;
+    state.byId = {};
+    state.session = null;
+    state.detailId = null;
+    state.detailReturn = null;
+    state.detailStack = [];
+    state.episodesByShow = {};
+    state.homeStale = {};
+    moviesRenderedKey = null;
+  }
+
+  /** Connects to a saved computer, dropping whatever the TV was showing from another one. */
+  function connectTo(server) {
+    resetSession();
+    return start(server);
+  }
+
+  // Adding a computer from Settings keeps the current one connected until the new one is paired.
+  var setupAdding = false;
+  var setupLeadHtml = null;
+
+  function renderSavedHosts(hosts) {
+    var list = $("savedHostList");
+    list.innerHTML = "";
+    hosts.forEach(function (host) {
+      list.appendChild(
+        h("button", { class: "host-btn", type: "button", "data-focus": true, "data-server": host.server }, [
+          h("span", { class: "host-btn-name", text: host.label }),
+          host.label !== host.address ? h("span", { class: "host-btn-addr", text: host.address }) : null,
+        ])
+      );
+    });
+    $("savedHosts").hidden = !hosts.length;
+  }
+
+  function showServerStep(message, tone) {
     L.showScreen("setup");
     $("stepServer").hidden = false;
     $("stepCode").hidden = true;
-    $("serverInput").value = (api.lastServer || "").replace(/^https?:\/\//, "");
-    setupStatus(message || "", message ? "error" : "");
-    nav.focus($("serverInput").value ? $("serverNext") : $("serverInput"));
+    var hosts = setupAdding ? [] : api.listHosts();
+    renderSavedHosts(hosts);
+    $("setupCancel").hidden = !setupAdding;
+    if (setupLeadHtml === null) setupLeadHtml = $("setupLead").innerHTML;
+    if (setupAdding || hosts.length) {
+      $("setupLead").textContent = "To add another computer, open Lumex on it, turn on Web Sharing, and enter the address it shows.";
+    } else {
+      $("setupLead").innerHTML = setupLeadHtml;
+    }
+    $("serverInput").value = setupAdding || hosts.length ? "" : addressOf(api.lastServer);
+    setupStatus(message || "", tone || (message ? "error" : ""));
+    if (hosts.length) nav.focus($("savedHostList").querySelector("[data-focus]"));
+    else nav.focus($("serverInput").value ? $("serverNext") : $("serverInput"));
+  }
+
+  /** The pairing screen, with saved computers to pick from. Drops the current connection. */
+  function showSetup(message) {
+    stopConnection();
+    setupAdding = false;
+    showServerStep(message);
+  }
+
+  /** Settings → Add computer: pair another one while the current computer stays connected. */
+  function showAddHost() {
+    setupAdding = true;
+    showServerStep();
+  }
+
+  function cancelAddHost() {
+    setupAdding = false;
+    L.showScreen("home");
+    setTab("settings");
+    nav.focus($("setAddHost"));
+  }
+
+  /** A saved computer picked on the Setup screen: stay here until it answers. */
+  function connectSaved(server) {
+    var label = labelFor(server);
+    setupStatus("Connecting to " + label + "…");
+    var my = epoch;
+    api.checkHost(server).then(
+      function () {
+        if (my === epoch && !$("setup").hidden) connectTo(server);
+      },
+      function (err) {
+        if (my !== epoch || $("setup").hidden) return;
+        if (err && err.code === "unpaired") {
+          api.removeHost(server);
+          showServerStep(label + " no longer knows this TV. Enter its address below to pair again.");
+          return;
+        }
+        setupStatus(label + " isn't answering. Check that Web Sharing is on and the TV is on the same network.", "error");
+      }
+    );
   }
 
   var pendingServer = null;
@@ -977,7 +1353,8 @@
     api.pair(pendingServer, code, "Samsung TV").then(
       function () {
         setupStatus("");
-        start();
+        setupAdding = false;
+        connectTo(pendingServer);
       },
       function (err) {
         code = "";
@@ -1011,7 +1388,7 @@
           code = code.slice(0, -1);
           renderCode();
         } else {
-          showSetup();
+          showServerStep();
         }
         return true;
       }
@@ -1023,17 +1400,70 @@
       return false;
     }
     if (name === "back") {
-      exitApp();
+      if (setupAdding) cancelAddHost();
+      else exitApp();
       return true;
     }
     return false;
   }
 
-  function unpaired(message) {
+  /**
+   * The current computer stopped trusting this TV (or the user disconnected it). Forget only that
+   * computer, then connect to another saved one that is sharing, or show Setup.
+   */
+  function unpaired(message, server) {
+    if (server && server !== api.server) return; // A late answer from a computer the TV already left.
     api.forget();
-    state.library = null;
-    L.player.close(true);
-    showSetup(message || "Pair this TV with Lumex again.");
+    resetSession();
+    resumeOrSetup(message);
+  }
+
+  function resumeOrSetup(message) {
+    if (api.listHosts().length) {
+      L.toast(message);
+      start();
+    } else {
+      showSetup(message);
+    }
+  }
+
+  function disconnectHost(server) {
+    var label = labelFor(server);
+    if (server !== api.server) {
+      api.unpair(server).then(function () {
+        L.toast("Disconnected from " + label + ".");
+        renderHosts();
+        nav.focus($("setHosts").querySelector("[data-focus]") || $("setAddHost"));
+      });
+      return;
+    }
+    stopConnection(); // So the host's goodbye does not read as a revocation.
+    api.unpair(server).then(function () {
+      resetSession();
+      if (api.listHosts().length) resumeOrSetup("Disconnected from " + label + ".");
+      else showSetup("This TV is disconnected. Enter a new pairing code to connect again.");
+    });
+  }
+
+  function switchHost(server) {
+    var label = labelFor(server);
+    L.toast("Connecting to " + label + "…");
+    var my = epoch;
+    api.checkHost(server).then(
+      function () {
+        if (my === epoch) connectTo(server);
+      },
+      function (err) {
+        if (my !== epoch) return;
+        if (err && err.code === "unpaired") {
+          api.removeHost(server);
+          renderHosts();
+          L.toast(label + " no longer knows this TV. Add it again to pair.");
+        } else {
+          L.toast(label + " isn't answering. Is Web Sharing on?");
+        }
+      }
+    );
   }
 
   // ---------- App keys ----------
@@ -1103,18 +1533,41 @@
 
   // ---------- Start ----------
 
-  function start() {
+  function startFailure(server, err, hostsBefore) {
+    var hosts = api.listHosts();
+    if (err && err.code === "unpaired") {
+      return server ? labelFor(server) + " no longer knows this TV. Pair it again." : "This TV needs to be paired with Lumex again.";
+    }
+    if (!hosts.length) return hostsBefore ? "This TV needs to be paired with Lumex again." : "";
+    if (server) return labelFor(server) + " isn't answering. Is Web Sharing on?";
+    if (hosts.length === 1) return "Lumex is not answering at " + hosts[0].address + ". Is Web Sharing on?";
+    return "None of your computers are sharing right now. Turn on Web Sharing on one of them, or pick it below.";
+  }
+
+  /**
+   * Connects to `server`, or (without one) to the first saved computer that answers: the last one used
+   * first, then the others. Shows Setup only when none of them is sharing.
+   */
+  function start(server) {
+    var my = epoch;
+    var hostsBefore = api.listHosts().length;
     $("home").classList.add("is-loading");
     L.showScreen("home");
-    return api
-      .session()
-      .then(function (session) {
-        if (!session || !session.paired) throw { code: "unpaired" };
-        if (session.role !== "player") throw { code: "role" };
-        state.session = session;
+    var found = server
+      ? api.checkHost(server).then(function (session) {
+          return { host: { server: server }, session: session };
+        })
+      : api.findOnlineHost();
+    return found
+      .then(function (hit) {
+        if (my !== epoch) throw { code: "stale" };
+        if (!hit) throw { code: "none" };
+        api.selectHost(hit.host.server);
+        state.session = hit.session;
         return loadLibrary();
       })
       .then(function () {
+        if (my !== epoch) return;
         $("home").classList.remove("is-loading");
         renderHome();
         setTab("home");
@@ -1124,11 +1577,10 @@
         else nav.focus(document.querySelector('[data-tab="home"]'));
       })
       .catch(function (err) {
-        if (err && (err.code === "unpaired" || err.code === "role")) {
-          unpaired("This TV needs to be paired with Lumex again.");
-          return;
-        }
-        showSetup("Lumex is not answering at " + (api.server || "").replace(/^https?:\/\//, "") + ". Is Web Sharing on?");
+        if (my !== epoch || (err && err.code === "stale")) return;
+        if (server && err && err.code === "unpaired") api.removeHost(server);
+        $("home").classList.remove("is-loading");
+        showSetup(startFailure(server, err, hostsBefore));
       });
   }
 
@@ -1136,15 +1588,15 @@
     nav.registerTvKeys();
     nav.onKey(onAppKey);
     nav.onKey(onSetupKey);
-    api.onUnpaired(function () {
-      unpaired("This TV was disconnected in Lumex.");
+    api.onUnpaired(function (server) {
+      unpaired("This TV was disconnected in Lumex.", server);
     });
     L.player.init();
 
     $("serverNext").addEventListener("click", submitServer);
     $("pairBtn").addEventListener("click", submitCode);
     $("changeServer").addEventListener("click", function () {
-      showSetup();
+      showServerStep();
     });
     $("codeBoxes").addEventListener("click", function () {
       if (code.length === 6) submitCode();
@@ -1156,6 +1608,7 @@
         if (b.getAttribute("data-tab") === "search") nav.focus($("searchInput"));
       });
       b.addEventListener("focus", function () {
+        cancelFocusPrefetchTimer();
         if (state.tab === "home") $("shelves").scrollTop = 0;
       });
     });
@@ -1179,23 +1632,92 @@
       api.setPref("directPlay", !api.pref("directPlay", true));
       renderSettings();
     });
-    $("setUnpair").addEventListener("click", function () {
-      api
-        .unpair()
-        .catch(function () {})
-        .then(function () {
-          unpaired("This TV is disconnected. Enter a new pairing code to connect again.");
-        });
+    $("setFastUi").addEventListener("click", function () {
+      var next = !api.pref("reducedMotion", defaultReducedMotion);
+      api.setPref("reducedMotion", next);
+      applyReducedMotion(next);
+      renderSettings();
     });
+    $("setHosts").addEventListener("click", function (event) {
+      var btn = event.target && typeof event.target.closest === "function" ? event.target.closest("[data-host-action]") : null;
+      if (!btn) return;
+      var server = btn.getAttribute("data-server");
+      if (btn.getAttribute("data-host-action") === "switch") switchHost(server);
+      else disconnectHost(server);
+    });
+    $("setAddHost").addEventListener("click", showAddHost);
+    $("savedHostList").addEventListener("click", function (event) {
+      var btn = event.target && typeof event.target.closest === "function" ? event.target.closest("[data-server]") : null;
+      if (btn) connectSaved(btn.getAttribute("data-server"));
+    });
+    $("setupCancel").addEventListener("click", cancelAddHost);
+
+    function cardFromEvent(event) {
+      var t = event.target;
+      return t && typeof t.closest === "function" ? t.closest(".card[data-id]") : null;
+    }
+
+    function onCardClick(event) {
+      var card = cardFromEvent(event);
+      if (!card) return;
+      var id = card.getAttribute("data-id");
+      var m = state.byId[id];
+      if (!m) return;
+      // Continue Watching plays straight away; the movie page is one press of Info away.
+      if (card.hasAttribute("data-wide") || card.classList.contains("wide-card")) play(m, m.resumeSec || 0);
+      else openDetail(id, card);
+    }
+
+    function onCardFocus(event) {
+      var card = cardFromEvent(event);
+      if (!card) return;
+      var m = state.byId[card.getAttribute("data-id")];
+      if (m) spotlight(m);
+      if (card.hasAttribute("data-wide") || card.classList.contains("wide-card")) {
+        scheduleFocusPrefetch(m);
+      } else {
+        cancelFocusPrefetchTimer();
+      }
+    }
+
+    ["shelves", "moviesGrid", "searchGrid", "detailSimilar"].forEach(function (id) {
+      var el = $(id);
+      el.addEventListener("click", onCardClick);
+      el.addEventListener("focus", onCardFocus, true);
+    });
+
+    if (typeof nav.onReveal === "function") {
+      nav.onReveal(function () {
+        scheduleVisibleImages();
+      });
+    }
+    $("home").addEventListener(
+      "focus",
+      function () {
+        scheduleVisibleImages();
+      },
+      true
+    );
+    $("detail").addEventListener(
+      "focus",
+      function () {
+        scheduleVisibleImages($("detailSimilar"));
+      },
+      true
+    );
 
     $("clock").textContent = clockText();
     setInterval(function () {
       $("clock").textContent = clockText();
     }, 15000);
 
-    if (L.reducedMotion) document.body.classList.add("reduced-motion");
-    if (api.paired) start();
-    else showSetup();
+    applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
+    // The IndexedDB backup brings back saved computers when the TV dropped localStorage.
+    api.restoreSettings().then(function () {
+      applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
+      if (api.listHosts().length) start();
+      else showSetup();
+    });
   }
 
   bind();

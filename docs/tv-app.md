@@ -53,7 +53,7 @@ npm install
 npm run tv:package -- --profile Lumex --tv <TV IP>
 ```
 
-This builds the app, signs it into `app/dist/tizen/Lumex.wgt`, installs it and starts it on the TV. Lumex then stays in the TV's app list. To update it later, pull the latest code and run the same command.
+This builds the app, signs it into `app/dist/tizen/Lumex.wgt`, installs it and starts it on the TV. Lumex then stays in the TV's app list. To update it later, run the same command. It closes the installed Lumex package before installing and reopening it. This interrupts playback.
 
 ### 5. Pair the TV with Lumex
 
@@ -61,7 +61,18 @@ This builds the app, signs it into `app/dist/tizen/Lumex.wgt`, installs it and s
 2. On the TV, open Lumex, enter that address and press **Continue**.
 3. Type the pairing code with the remote's number keys.
 
-The TV remembers the pairing. You can disconnect it from the TV app's Settings, or remove it from the trusted devices in Web Sharing.
+The TV stores its device credential in local storage and backs it up in IndexedDB when available. It never saves the six-digit code. If a developer install wipes all app data or the host revokes access, pair again. You can disconnect it from the TV app's Settings, or remove it from the trusted devices in Web Sharing.
+
+### More than one computer
+
+The TV remembers every computer it has paired with, for example a Windows PC and a Mac. Each one keeps its own credential.
+
+- **On launch** the TV tries the computer it used last. If that one doesn't answer, it connects to another saved computer that is sharing. Setup appears only when none of them answers.
+- **Setup** lists the saved computers above the address field. Press one to connect without pairing again.
+- **Settings → Computers** shows which computer is connected. **Switch** moves to another saved one, **Disconnect** forgets just that computer, and **Add computer** pairs a new one without dropping the others. Return goes back.
+- If the connected computer stops sharing while another saved one is sharing, the offline banner names it, so you can switch in Settings. The TV never switches by itself in the middle of a session.
+
+Computers show their address until Lumex sends a computer name.
 
 ## Troubleshooting
 

@@ -12,22 +12,127 @@
   var DEFAULT_PORT = 47100;
   var REQUEST_TIMEOUT_MS = 15000;
 
+  /**
+   * Stored shape: { hosts: [{ id, server, name, credential, lastUsedAt }], activeServer, lastServer, prefs }.
+   * `server` and `credential` at the top level mirror the active host, so an older build still connects.
+   * Older builds stored only { server, credential, lastServer, prefs }; that becomes one saved host.
+   */
+  function migrate(raw) {
+    var cfg = raw && typeof raw === "object" ? raw : {};
+    if (Array.isArray(cfg.hosts)) {
+      cfg.hosts = cfg.hosts.filter(function (h) {
+        return h && typeof h.server === "string" && h.server && typeof h.credential === "string" && h.credential;
+      });
+      if (cfg.activeServer && !findIn(cfg.hosts, cfg.activeServer)) cfg.activeServer = null;
+      return cfg;
+    }
+    var hosts = [];
+    if (typeof cfg.server === "string" && cfg.server && typeof cfg.credential === "string" && cfg.credential) {
+      hosts.push({ id: cfg.server, server: cfg.server, name: "", credential: cfg.credential, lastUsedAt: 0 });
+    }
+    var out = { hosts: hosts, activeServer: hosts.length ? hosts[0].server : null, lastServer: cfg.lastServer || cfg.server || "" };
+    if (cfg.prefs) out.prefs = cfg.prefs;
+    return out;
+  }
+
+  /** True when this config says something on purpose (even "no hosts"), so a backup must not override it. */
+  function isExplicit(raw) {
+    return Boolean(raw && (Array.isArray(raw.hosts) || raw.server || raw.lastServer || raw.credential === null));
+  }
+
+  function hasHosts(raw) {
+    return Boolean(raw && ((Array.isArray(raw.hosts) && raw.hosts.length) || (raw.server && raw.credential)));
+  }
+
+  function findIn(hosts, server) {
+    for (var i = 0; i < hosts.length; i += 1) if (hosts[i].server === server) return hosts[i];
+    return null;
+  }
+
+  var rawConfig = null;
+
   function loadConfig() {
     try {
-      var raw = JSON.parse(window.localStorage.getItem(STORE_KEY) || "{}");
-      return raw && typeof raw === "object" ? raw : {};
+      rawConfig = JSON.parse(window.localStorage.getItem(STORE_KEY) || "{}");
     } catch (e) {
-      return {};
+      rawConfig = {};
     }
+    return migrate(rawConfig);
   }
 
   var config = loadConfig();
+  var settingsDb = null;
+
+  function findHost(server) {
+    return server ? findIn(config.hosts, server) : null;
+  }
+
+  function activeHost() {
+    return findHost(config.activeServer);
+  }
+
+  // Keep a second app-origin copy for TV browsers that drop or disable localStorage.
+  // Never restore over an explicit disconnect, or after startup has timed out.
+  function restoreSettings() {
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = setTimeout(finish, 1500);
+      function finish() {
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      }
+      try {
+        if (!window.indexedDB) return finish();
+        var open = window.indexedDB.open("lumex-settings", 1);
+        open.onupgradeneeded = function () {
+          open.result.createObjectStore("settings");
+        };
+        open.onerror = open.onblocked = finish;
+        open.onsuccess = function () {
+          if (done) return open.result.close();
+          settingsDb = open.result;
+          try {
+            if (isExplicit(rawConfig)) {
+              saveConfig();
+              return finish();
+            }
+            var read = settingsDb.transaction("settings").objectStore("settings").get(STORE_KEY);
+            read.onerror = finish;
+            read.onsuccess = function () {
+              if (done) return;
+              if (hasHosts(read.result)) {
+                var prefs = config.prefs;
+                config = migrate(read.result);
+                if (!config.prefs && prefs) config.prefs = prefs;
+                saveConfig();
+              }
+              finish();
+            };
+          } catch (e) {
+            finish();
+          }
+        };
+      } catch (e) {
+        finish();
+      }
+    });
+  }
 
   function saveConfig() {
+    var active = activeHost();
+    config.server = active ? active.server : null;
+    config.credential = active ? active.credential : null;
+    rawConfig = config;
     try {
       window.localStorage.setItem(STORE_KEY, JSON.stringify(config));
     } catch (e) {
-      // Storage full or disabled: the TV asks for the code again next launch.
+      // IndexedDB may still be available.
+    }
+    try {
+      if (settingsDb) settingsDb.transaction("settings", "readwrite").objectStore("settings").put(config, STORE_KEY);
+    } catch (e) {
+      // Older TV browsers may only support localStorage.
     }
   }
 
@@ -87,10 +192,12 @@
 
   function rawFetch(path, opts) {
     opts = opts || {};
-    var server = opts.server || config.server;
+    var server = opts.server || config.activeServer;
     if (!server) return Promise.reject(ApiError(0, "no_server"));
+    var host = findHost(server);
+    var sent = opts.credential || (host && host.credential) || "new";
     var headers = { Accept: opts.accept || "application/json" };
-    headers.Authorization = "Bearer " + (opts.credential || config.credential || "new");
+    headers.Authorization = "Bearer " + sent;
     var init = {
       method: opts.method || "GET",
       headers: headers,
@@ -104,9 +211,13 @@
     }
     var request = fetch(server + path, init).then(function (res) {
       var rotated = res.headers.get("x-lumex-credential");
-      if (rotated && config.credential && !opts.credential) {
-        config.credential = rotated;
-        saveConfig();
+      if (rotated && sent !== "new") {
+        // Rotate the host this request went to, and only if nothing replaced its credential meanwhile.
+        var target = findHost(server);
+        if (target && target.credential === sent) {
+          target.credential = rotated;
+          saveConfig();
+        }
       }
       return res;
     });
@@ -115,6 +226,7 @@
 
   function request(path, opts) {
     opts = opts || {};
+    var server = opts.server || config.activeServer;
     return rawFetch(path, opts).then(
       function (res) {
         return res.text().then(function (text) {
@@ -125,7 +237,7 @@
             data = null;
           }
           if (res.status === 401 && !opts.allowUnpaired) {
-            if (unpairedHandler) unpairedHandler();
+            if (unpairedHandler) unpairedHandler(server);
           }
           if (!res.ok) throw ApiError(res.status, data && data.error);
           return data;
@@ -206,18 +318,100 @@
     evict(b);
   }
 
+  // Image paths are the same on every host, so switching hosts drops everything cached so far.
+  var imageGeneration = 0;
+
+  function clearImages() {
+    imageGeneration += 1;
+    var queued = imageQueue;
+    imageQueue = [];
+    queued.forEach(function (job) {
+      job.resolve(null);
+    });
+    [lru.art, lru.other].forEach(function (b) {
+      b.order.forEach(function (path) {
+        try {
+          URL.revokeObjectURL(b.urls[path]);
+        } catch (e) {
+          // Already revoked.
+        }
+      });
+      b.order = [];
+      b.urls = {};
+    });
+    imageCache = {};
+    imageToken = null;
+    imageTokenRequest = null;
+  }
+
+  // ---------- Image tokens (posters and art as plain URLs the TV's own image cache can keep) ----------
+
+  // The host hands out a per-device image token with the session. /i/:token/poster/... and
+  // /i/:token/art/... need no Authorization header, so an <img> loads them directly: decoding and the
+  // HTTP disk cache stay in the browser's native pipeline. Memory only; a new session brings a new one.
+  var imageToken = null;
+  var imageTokenRequest = null;
+  var imageTokensByServer = {};
+
+  function recordImageToken(server, session) {
+    if (!server || !session) return;
+    if (session.paired && typeof session.imageToken === "string" && /^[A-Za-z0-9_-]+$/.test(session.imageToken)) {
+      imageTokensByServer[server] = session.imageToken;
+      if (config.activeServer === server) imageToken = session.imageToken;
+    } else if (session.paired === false) {
+      delete imageTokensByServer[server];
+      if (config.activeServer === server) imageToken = null;
+    }
+  }
+
+  /** Asks the host for the session (and so the image token). Never rejects. */
+  function refreshImageToken() {
+    var server = config.activeServer;
+    var host = activeHost();
+    if (!server || !host || !host.credential) return Promise.resolve(null);
+    if (imageTokenRequest) return imageTokenRequest;
+    var p = request("/api/session", { server: server, allowUnpaired: true, timeoutMs: 6000 }).then(
+      function (session) {
+        noteSession(server, session);
+        return config.activeServer === server ? imageToken : null;
+      },
+      function () {
+        return null;
+      }
+    );
+    imageTokenRequest = p;
+    p.then(function () {
+      if (imageTokenRequest === p) imageTokenRequest = null;
+    });
+    return p;
+  }
+
+  var TOKEN_IMAGE_PREFIXES = ["/api/poster/", "/api/art/"];
+
+  /** Absolute tokenized URL for a poster or art path, or null when there is no image token (yet). */
+  function imageUrl(path) {
+    var server = config.activeServer;
+    var tok = imageToken || (server ? imageTokensByServer[server] : null);
+    if (!tok || !server || typeof path !== "string") return null;
+    for (var i = 0; i < TOKEN_IMAGE_PREFIXES.length; i += 1) {
+      if (path.indexOf(TOKEN_IMAGE_PREFIXES[i]) === 0) return server + "/i/" + tok + path.slice(4);
+    }
+    return null;
+  }
+
   function pumpImages() {
     while (imagesInFlight < MAX_IMAGE_REQUESTS && imageQueue.length) {
       var job = imageQueue.shift();
       imagesInFlight += 1;
       (function (job) {
-        rawFetch(job.path, { accept: "image/*" })
+        rawFetch(job.path, { server: job.server, accept: "image/*" })
           .then(function (res) {
             if (!res.ok) throw ApiError(res.status, "image");
             return res.blob();
           })
           .then(
             function (blob) {
+              if (job.generation !== imageGeneration) return job.resolve(null);
               var url = URL.createObjectURL(blob);
               imageCache[job.path] = Promise.resolve(url);
               job.resolve(url);
@@ -226,7 +420,7 @@
               remember(job.path, url);
             },
             function () {
-              delete imageCache[job.path];
+              if (job.generation === imageGeneration) delete imageCache[job.path];
               job.resolve(null);
             }
           )
@@ -238,15 +432,30 @@
     }
   }
 
-  /** Resolves to a blob: URL, or null when the host has no image. Urgent jobs jump the queue. */
+  /**
+   * Resolves to an image URL: the tokenized /i/ URL when the host gave an image token, else a blob: URL
+   * (null when the host has no image). Urgent jobs jump the blob queue.
+   */
   function image(path, urgent) {
     if (!path) return Promise.resolve(null);
+    var direct = imageUrl(path);
+    if (direct) return Promise.resolve(direct);
+    if (imageTokenRequest && !imageCache[path]) {
+      // The session (and its token) is on its way: wait for it rather than fetch a blob we won't need.
+      return imageTokenRequest.then(function () {
+        return imageUrl(path) || blobImage(path, urgent);
+      });
+    }
+    return blobImage(path, urgent);
+  }
+
+  function blobImage(path, urgent) {
     if (imageCache[path]) {
       touch(path);
       return imageCache[path];
     }
     var p = new Promise(function (resolve) {
-      var job = { path: path, resolve: resolve };
+      var job = { path: path, resolve: resolve, server: config.activeServer, generation: imageGeneration };
       if (urgent) imageQueue.unshift(job);
       else imageQueue.push(job);
     });
@@ -271,6 +480,7 @@
     var reader = null;
     var attempt = 0;
     var idleTimer = null;
+    var server = config.activeServer; // The stream stays with the host it was opened for.
 
     function dispatch(block) {
       var event = "message";
@@ -322,7 +532,7 @@
       var id = attempt;
       // Old TV browsers cannot abort a fetch, so a connect that hangs is abandoned by this timer too.
       armIdle(id);
-      rawFetch("/api/events", { accept: "text/event-stream", stream: true })
+      rawFetch("/api/events", { server: server, accept: "text/event-stream", stream: true })
         .then(function (res) {
           if (stopped || id !== attempt) {
             if (res.body && res.body.getReader) cancelReader(res.body.getReader());
@@ -331,12 +541,14 @@
           if (res.status === 401) {
             stopped = true;
             clearTimeout(idleTimer);
-            if (unpairedHandler) unpairedHandler();
+            if (unpairedHandler) unpairedHandler(server);
             return;
           }
           if (!res.ok || !res.body || !res.body.getReader) throw ApiError(res.status, "events");
           retryMs = 2000;
           armIdle(id);
+          // The host may have restarted, and image tokens live only in its memory.
+          if (config.activeServer === server) refreshImageToken();
           if (handlers.open) handlers.open();
           var r = (reader = res.body.getReader());
           var decoder = new TextDecoder();
@@ -373,19 +585,235 @@
     };
   }
 
+  // ---------- Movie info prewarm cache ----------
+
+  var MOVIE_CACHE_MAX = 8;
+  var MOVIE_CACHE_TTL_MS = 120000;
+  var movieCache = Object.create(null);
+  var movieCacheOrder = [];
+
+  function evictMovieCacheEntry(id) {
+    delete movieCache[id];
+    var i = movieCacheOrder.indexOf(id);
+    if (i >= 0) movieCacheOrder.splice(i, 1);
+  }
+
+  function clearMovieCache() {
+    movieCache = Object.create(null);
+    movieCacheOrder = [];
+  }
+
+  function fetchMovie(id) {
+    var now = Date.now();
+    var entry = movieCache[id];
+    if (entry && now - entry.at < MOVIE_CACHE_TTL_MS) {
+      var idx = movieCacheOrder.indexOf(id);
+      if (idx >= 0) movieCacheOrder.splice(idx, 1);
+      movieCacheOrder.push(id);
+      return entry.promise;
+    }
+    if (entry) evictMovieCacheEntry(id);
+    var p = request("/api/movie/" + encodeURIComponent(id), { timeoutMs: 60000 });
+    var record = { promise: p, at: now };
+    movieCache[id] = record;
+    movieCacheOrder.push(id);
+    while (movieCacheOrder.length > MOVIE_CACHE_MAX) {
+      var oldest = movieCacheOrder.shift();
+      delete movieCache[oldest];
+    }
+    p.then(null, function () {
+      if (movieCache[id] === record) evictMovieCacheEntry(id);
+    });
+    return p;
+  }
+
+  function warmMovie(id) {
+    if (!id) return Promise.resolve(null);
+    return fetchMovie(id);
+  }
+
+  // ---------- Saved hosts ----------
+
+  var PROBE_TIMEOUT_MS = 5000;
+
+  function addressOf(server) {
+    return String(server || "").replace(/^https?:\/\//, "");
+  }
+
+  /** What the TV shows for a host: its computer name when the host sends one, else its address. */
+  function labelOf(host) {
+    var name = host && host.name;
+    return name && name !== "Lumex" ? name : addressOf(host && host.server);
+  }
+
+  function publicHost(host) {
+    return {
+      id: host.id || host.server,
+      server: host.server,
+      name: host.name || "",
+      label: labelOf(host),
+      address: addressOf(host.server),
+      lastUsedAt: host.lastUsedAt || 0,
+      active: host.server === config.activeServer,
+    };
+  }
+
+  /** Active host first, then the most recently used. */
+  function orderedHosts() {
+    return config.hosts.slice().sort(function (a, b) {
+      if (a.server === config.activeServer) return -1;
+      if (b.server === config.activeServer) return 1;
+      return (b.lastUsedAt || 0) - (a.lastUsedAt || 0);
+    });
+  }
+
+  function noteSession(server, session) {
+    recordImageToken(server, session);
+    var host = findHost(server);
+    if (host && session && typeof session.hostName === "string" && session.hostName && host.name !== session.hostName) {
+      host.name = session.hostName;
+      saveConfig();
+    }
+  }
+
+  function saveHost(server, credential, session) {
+    var host = findHost(server);
+    if (!host) {
+      host = { id: server, server: server, name: "", credential: credential, lastUsedAt: 0 };
+      config.hosts.push(host);
+    }
+    host.credential = credential;
+    host.lastUsedAt = Date.now();
+    if (session && typeof session.hostName === "string") host.name = session.hostName;
+    config.activeServer = server;
+    config.lastServer = server;
+    saveConfig();
+  }
+
+  function selectHost(server) {
+    var host = findHost(server);
+    if (!host) return false;
+    if (config.activeServer !== server) {
+      clearMovieCache();
+      clearImages();
+    }
+    config.activeServer = server;
+    config.lastServer = server;
+    imageToken = imageTokensByServer[server] || null;
+    host.lastUsedAt = Date.now();
+    saveConfig();
+    return true;
+  }
+
+  function removeHost(server) {
+    var target = server || config.activeServer;
+    var host = findHost(target);
+    if (!host) return false;
+    delete imageTokensByServer[target];
+    config.hosts.splice(config.hosts.indexOf(host), 1);
+    config.lastServer = target;
+    if (config.activeServer === target) {
+      config.activeServer = null;
+      clearMovieCache();
+      clearImages();
+    }
+    saveConfig();
+    return true;
+  }
+
+  /**
+   * Asks a saved host whether this TV is still paired, with that host's own credential. Never touches
+   * the active host or the unpaired handler. Resolves the session; rejects with code "unpaired",
+   * "unknown_host" or a network error.
+   */
+  function checkHost(server, timeoutMs) {
+    var host = findHost(server);
+    if (!host) return Promise.reject(ApiError(0, "unknown_host"));
+    return request("/api/session", {
+      server: server,
+      credential: host.credential,
+      allowUnpaired: true,
+      timeoutMs: timeoutMs || PROBE_TIMEOUT_MS,
+    }).then(function (session) {
+      if (!session || !session.paired || session.role !== "player") throw ApiError(401, "unpaired");
+      noteSession(server, session);
+      return session;
+    }, function (err) {
+      if (err && err.status === 401) throw ApiError(401, "unpaired");
+      throw err;
+    });
+  }
+
+  /**
+   * Probes saved hosts in parallel and resolves { host, session } for the first one in priority order
+   * (active, then most recently used) that answers and still knows this TV, or null. Hosts that answer
+   * but no longer know this TV are forgotten. opts.exclude skips one server.
+   */
+  function findOnlineHost(opts) {
+    opts = opts || {};
+    var list = orderedHosts().filter(function (h) {
+      return h.server !== opts.exclude;
+    });
+    if (!list.length) return Promise.resolve(null);
+    return new Promise(function (resolve) {
+      var results = [];
+      var settled = false;
+      function settle() {
+        if (settled) return;
+        for (var i = 0; i < list.length; i += 1) {
+          var r = results[i];
+          if (!r) return; // A higher-priority host has not answered yet.
+          if (r.ok) {
+            settled = true;
+            var host = findHost(list[i].server);
+            return resolve(host ? { host: publicHost(host), session: r.session } : null);
+          }
+        }
+        settled = true;
+        resolve(null);
+      }
+      list.forEach(function (h, i) {
+        checkHost(h.server, opts.timeoutMs).then(
+          function (session) {
+            results[i] = { ok: true, session: session };
+            settle();
+          },
+          function (err) {
+            if (err && err.code === "unpaired") removeHost(h.server);
+            results[i] = { ok: false };
+            settle();
+          }
+        );
+      });
+    });
+  }
+
   // ---------- Public API ----------
 
   L.api = {
+    restoreSettings: restoreSettings,
     normalizeServer: normalizeServer,
     get server() {
-      return config.server || null;
+      return config.activeServer || null;
     },
     get paired() {
-      return Boolean(config.server && config.credential);
+      return Boolean(activeHost());
     },
     get lastServer() {
-      return config.server || config.lastServer || "";
+      return config.activeServer || config.lastServer || "";
     },
+    /** The active host's display name (computer name or address). */
+    get hostLabel() {
+      var host = activeHost();
+      return host ? labelOf(host) : "";
+    },
+    listHosts: function () {
+      return orderedHosts().map(publicHost);
+    },
+    selectHost: selectHost,
+    removeHost: removeHost,
+    checkHost: checkHost,
+    findOnlineHost: findOnlineHost,
     pref: function (key, fallback) {
       var prefs = config.prefs || {};
       return prefs[key] === undefined ? fallback : prefs[key];
@@ -395,14 +823,14 @@
       config.prefs[key] = value;
       saveConfig();
     },
+    /** fn(server) runs when a host rejects this TV's credential; server is the host that did. */
     onUnpaired: function (fn) {
       unpairedHandler = fn;
     },
+    /** Forgets the active host only; other saved computers stay paired. */
     forget: function () {
-      if (config.server) config.lastServer = config.server;
-      config.server = null;
-      config.credential = null;
-      saveConfig();
+      clearMovieCache();
+      removeHost(config.activeServer);
     },
     /** Checks that a Lumex host answers at this address. */
     probe: function (server) {
@@ -417,21 +845,38 @@
         body: { code: code, role: "player", deviceName: deviceName, guest: false },
       }).then(function (out) {
         if (!out || !out.ok || !out.credential) throw ApiError(400, (out && out.error) || "pair_failed");
-        config.server = server;
-        config.credential = out.credential;
-        config.lastServer = server;
-        saveConfig();
+        if (config.activeServer !== server) {
+          clearMovieCache();
+          clearImages();
+        }
+        saveHost(server, out.credential, out.session);
+        imageToken = null;
+        noteSession(server, out.session);
         return out.session;
       });
     },
     session: function () {
-      return request("/api/session", { allowUnpaired: true });
+      var server = config.activeServer;
+      return request("/api/session", { allowUnpaired: true }).then(function (session) {
+        noteSession(server, session);
+        return session;
+      });
     },
     library: function () {
+      // Fetch the session alongside, so poster URLs can use the image token from the first render.
+      if (!imageToken && !(config.activeServer && imageTokensByServer[config.activeServer])) refreshImageToken();
       return request("/api/library");
     },
     movie: function (id) {
-      return request("/api/movie/" + encodeURIComponent(id), { timeoutMs: 60000 });
+      return fetchMovie(id);
+    },
+    warmMovie: warmMovie,
+    clearMovieCache: clearMovieCache,
+    prefetch: function (id, reason) {
+      return request("/api/prefetch", { method: "POST", body: { movieId: id, reason: reason || "page" } });
+    },
+    cancelPrefetch: function (id) {
+      return request("/api/prefetch", { method: "POST", body: id ? { movieId: id, cancel: true } : { cancel: true } });
     },
     streamToken: function (id) {
       return request("/api/stream/" + encodeURIComponent(id));
@@ -443,6 +888,7 @@
       return request("/api/" + kind, { method: "POST", body: { movieId: id, on: on } });
     },
     saveTracks: function (id, choice) {
+      evictMovieCacheEntry(id);
       var body = { movieId: id };
       if (choice.audioTrackId !== undefined) body.audioTrackId = choice.audioTrackId;
       if (choice.subtitleTrackId !== undefined) body.subtitleTrackId = choice.subtitleTrackId;
@@ -451,14 +897,29 @@
     invite: function (cancel) {
       return request("/api/invite", { method: "POST", body: cancel ? { cancel: true } : {} });
     },
-    unpair: function () {
-      return request("/api/unpair", { method: "POST", body: {} });
+    /**
+     * Tells a host (the active one by default) to drop this TV, then forgets that host here even when
+     * it does not answer. Other saved computers stay paired.
+     */
+    unpair: function (server) {
+      var target = server || config.activeServer;
+      var host = findHost(target);
+      if (!host) return Promise.resolve(false);
+      return request("/api/unpair", { server: target, credential: host.credential, method: "POST", allowUnpaired: true, body: {} })
+        .then(null, function () {
+          return null;
+        })
+        .then(function () {
+          removeHost(target);
+          return true;
+        });
     },
     image: image,
+    imageUrl: imageUrl,
     events: openEvents,
     /** Absolute URL of a stream path (/s/:token/...). The token alone authorizes it. */
     streamUrl: function (token, rest) {
-      return config.server + "/s/" + token + rest;
+      return config.activeServer + "/s/" + token + rest;
     },
     fetchText: function (url) {
       return withTimeout(

@@ -60,6 +60,10 @@ export type WebShareRole = "player" | "remote";
 // GET  /s/:token/subs/:movieId/:trackId.vtt  WebVTT text subtitles (player role)
 //        A missing, expired or foreign token answers 403 { error: "stream_token" }.
 // GET  /api/poster/:movieId        poster image (any paired role), referenced by WebShareMovie.posterUrl
+// GET  /i/:imageToken/poster/:movieId        the same poster, authorized by the session's imageToken
+// GET  /i/:imageToken/art/:movieId/:kind     the same art as /api/art/..., authorized by the imageToken
+//        For <img> tags that cannot send a credential (the TV app). Cached for a day (private); a
+//        missing or revoked token answers 401 { error: "unpaired" }.
 //
 // ---- App clients (Samsung TV app, tv/tizen/) ----
 // They run from their own origin, so instead of the cookie they send `Authorization: Bearer <credential>`
@@ -88,6 +92,12 @@ export interface WebShareSession {
   hostName: string;
   /** Guest sessions can browse and play but not change Favorites or the Watchlist. */
   guest?: boolean;
+  /**
+   * Present when paired: an opaque token for /i/:imageToken/poster/... and /i/:imageToken/art/... image
+   * URLs that work without a credential. Stable for the device for the whole sharing session; dies when
+   * the device is revoked or sharing stops.
+   */
+  imageToken?: string;
 }
 
 export interface PairRequest {

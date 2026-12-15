@@ -44,13 +44,13 @@ export function normalizeCustomDomain(raw: unknown): string | undefined {
 }
 
 /**
- * DNS-rebinding defence: the Host header must name this server by its bound IP, localhost, a
- * single-label `*.local` mDNS name (with the actual port, implicit only for port 80), or the
+ * DNS-rebinding defence: the Host header must name this server by one of its bound IPs, localhost,
+ * a single-label `*.local` mDNS name (with the actual port, implicit only for port 80), or the
  * configured custom HTTPS domain (implicit port, 443, or the actual port).
  */
 export function isAllowedHost(
   hostHeader: string | undefined,
-  bindAddress: string,
+  bindAddress: string | readonly string[],
   port: number,
   customDomain?: string,
 ): boolean {
@@ -65,7 +65,8 @@ export function isAllowedHost(
   }
   const hostPort = explicitPort ?? 80;
   if (hostPort !== port) return false;
-  if (name === bindAddress || name === "localhost") return true;
+  if (name === "localhost") return true;
+  if (typeof bindAddress === "string" ? name === bindAddress : bindAddress.includes(name)) return true;
   return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$/.test(name);
 }
 

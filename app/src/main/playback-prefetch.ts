@@ -7,6 +7,7 @@ import { tracePlayback } from "./playback-trace";
 import { hasActivePlayers } from "./player";
 import { hasCachedPrefetchTarget, isPlaybackBackedOff, prefetchPlaybackTarget, seedPlaybackTarget, updatePrefetchPriorities } from "./rclone";
 import { isSharedCacheEnabled } from "./shared-cache";
+import { sharingActivity } from "./sharing-activity";
 import { getResumePoint, getResumeStart } from "./resume-position";
 import { findSidecarSubtitles } from "./sidecar-subtitles";
 import { getLibrarySnapshot, getLocalLibraryEntry, getOverride } from "./store";
@@ -111,8 +112,12 @@ function isCoolingDown(relPath: string): boolean {
   return true;
 }
 
+function hasActivePlayback(): boolean {
+  return hasActivePlayers() || sharingActivity.hasActiveStreams();
+}
+
 function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriority, sidecars: string[]): void {
-  if (isPlaybackBackedOff() || (priority !== "play" && (hasActivePlayers() || isCoolingDown(relPath)))) return;
+  if (isPlaybackBackedOff() || (priority !== "play" && (hasActivePlayback() || isCoolingDown(relPath)))) return;
   let windowBytes = priority === "favorite" ? 0 : prefetchMemoryPlan().windowMiB * 1024 * 1024;
 
   // Take ownership BEFORE testing coverage. Even if the window looks warm, a pending fill
@@ -200,10 +205,10 @@ function runPrefetch(relPath: string, startSec: number, priority: PrefetchPriori
 }
 
 function scheduleNextBackground(delayMs: number): void {
-  if (backgroundTimer || activeJob || !backgroundQueue.length || hasActivePlayers() || isPlaybackBackedOff()) return;
+  if (backgroundTimer || activeJob || !backgroundQueue.length || hasActivePlayback() || isPlaybackBackedOff()) return;
   backgroundTimer = setTimeout(() => {
     backgroundTimer = null;
-    if (hasActivePlayers() || activeJob || isPlaybackBackedOff()) return;
+    if (hasActivePlayback() || activeJob || isPlaybackBackedOff()) return;
     const files = getLibrarySnapshot().files;
     while (backgroundQueue.length > 0 && !activeJob && !backgroundTimer) {
       const { path, priority } = backgroundQueue.shift()!;
@@ -235,7 +240,7 @@ export function requestMoviePrefetch(
   startOverride?: number,
 ): void {
   if (!relPath) return;
-  if (priority !== "play" && hasActivePlayers()) return;
+  if (priority !== "play" && hasActivePlayback()) return;
   if (getLocalLibraryEntry(relPath)) return;
   const libraryFiles = getLibrarySnapshot().files;
   const item = libraryFiles.find((entry) => entry.Path === relPath);
@@ -256,7 +261,7 @@ export function noteMoviePlayed(relPath: string): void {
 
 /** Rebuild the idle queue from the current shelf membership, without restarting warm movies. */
 export function scheduleContinueWatchingPrefetch(): void {
-  if (hasActivePlayers()) return;
+  if (hasActivePlayback()) return;
   const plan = prefetchMemoryPlan();
   const files = getLibrarySnapshot().files;
   const resumes: Array<{ path: string; lastPlayedAt: string }> = [];

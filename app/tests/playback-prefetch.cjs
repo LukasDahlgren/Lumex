@@ -27,6 +27,7 @@ function fixture(t) {
     "./playback-memory": { prefetchMemoryPlan: () => ({ windowMiB: 48, continueCount: 1, favoriteCount: 2 }) },
     "./playback-trace": { tracePlayback() {} },
     "./shared-cache": { isSharedCacheEnabled: () => Boolean(state.shared) },
+    "./sharing-activity": { sharingActivity: { hasActiveStreams: () => Boolean(state.sharingActive) } },
     "./player": { hasActivePlayers: () => state.playing },
     "./rclone": {
       isPlaybackBackedOff: () => state.backedOff,
@@ -253,4 +254,27 @@ test("a page or Play on the movie being seeded replaces the seed with a normal p
   const page = f.calls[5];
   assert.equal(page.seed, undefined);
   assert.deepEqual(page.sidecars, ["A.en.srt"]);
+});
+
+test("speculative prefetches pause while a Web Sharing / TV stream is active", async (t) => {
+  const f = fixture(t);
+  f.state.sharingActive = true;
+  f.requestMoviePrefetch("Page.mkv", "hover");
+  f.requestMoviePrefetch("Page.mkv", "page");
+  f.scheduleContinueWatchingPrefetch();
+  f.advance(10_000);
+  assert.equal(f.calls.length, 0, "speculative prefetches wait while sharing is streaming");
+
+  // Confirmed desktop Play is still allowed.
+  f.requestMoviePrefetch("Page.mkv", "play");
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].path, "Page.mkv");
+  f.calls[0].finish();
+  await tick();
+
+  // Once the sharing stream ends, speculative prefetches work again.
+  f.state.sharingActive = false;
+  f.requestMoviePrefetch("A.mkv", "page");
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[1].path, "A.mkv");
 });

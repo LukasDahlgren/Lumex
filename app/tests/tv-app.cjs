@@ -59,7 +59,7 @@ const movieInfo = {
 };
 
 async function startServer(extra = {}) {
-  const pairing = new WebSharePairing({ hostId: "hostTVTVTVTVTVTVTVTVTVTV", store: memoryStore(), ipMaxAttempts: 1000 });
+  const pairing = extra.pairing || new WebSharePairing({ hostId: "hostTVTVTVTVTVTVTVTVTVTV", store: memoryStore(), ipMaxAttempts: 1000 });
   const state = await ws.startWebShare({
     pagesDir,
     bindAddress: "127.0.0.1",
@@ -233,6 +233,88 @@ test("/file/ is absent unless the host provides originals", async () => {
   await ws.stopWebShare({ silent: true });
 });
 
+const POSTER = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+const imageOpts = {
+  async openPoster(id) { return id === "movie1" ? { contentType: "image/jpeg", data: POSTER } : null; },
+  async openArt(id, kind) { return id === "movie1" && kind === "backdrop" ? { contentType: "image/png", data: POSTER } : null; },
+};
+
+test("image tokens: <img>-loadable poster and art URLs, cached, dying with the device", async () => {
+  const { port, pairing } = await startServer(imageOpts);
+  const unpaired = await request(port, { reqPath: "/api/session", headers: { ...TV_HEADERS, Authorization: "Bearer new" } });
+  assert.equal(unpaired.status, 200);
+  assert.equal(unpaired.json.paired, false);
+  assert.equal(unpaired.json.imageToken, undefined, "no image token without pairing");
+
+  const paired = await pairTv(port);
+  assert.match(paired.json.session.imageToken, /^[A-Za-z0-9_-]{32}$/, "pairing returns the image token");
+  const bearer = { ...TV_HEADERS, Authorization: `Bearer ${paired.json.credential}` };
+  const session = await request(port, { reqPath: "/api/session", headers: bearer });
+  const token = session.json.imageToken;
+  assert.equal(token, paired.json.session.imageToken, "stable per device, so cached URLs stay valid");
+  const again = await request(port, { reqPath: "/api/session", headers: bearer });
+  assert.equal(again.json.imageToken, token);
+
+  // An <img> sends neither a credential nor an Origin.
+  const poster = await request(port, { reqPath: `/i/${token}/poster/movie1` });
+  assert.equal(poster.status, 200);
+  assert.deepEqual(poster.body, POSTER);
+  assert.equal(poster.headers["content-type"], "image/jpeg");
+  assert.equal(poster.headers["cache-control"], "private, max-age=86400");
+  assert.equal(poster.headers["cross-origin-resource-policy"], "cross-origin");
+  const art = await request(port, { reqPath: `/i/${token}/art/movie1/backdrop`, headers: { Origin: "null" } });
+  assert.equal(art.status, 200);
+  assert.equal(art.headers["content-type"], "image/png");
+  assert.equal(art.headers["cache-control"], "private, max-age=86400");
+  assert.equal(art.headers["access-control-allow-origin"], "null", "CORS like the rest of the TV API");
+  const pre = await request(port, { method: "OPTIONS", reqPath: `/i/${token}/poster/movie1`, headers: { Origin: "null" } });
+  assert.equal(pre.status, 204);
+
+  // Still only images the host has, and the old routes keep their shorter cache.
+  assert.equal((await request(port, { reqPath: `/i/${token}/poster/movie2` })).status, 404);
+  assert.equal((await request(port, { reqPath: `/i/${token}/art/movie1/logo` })).status, 404);
+  assert.equal((await request(port, { reqPath: `/i/${token}/art/movie1/../../api/library` })).status, 404);
+  assert.equal((await request(port, { reqPath: `/i/${token}/library` })).status, 404);
+  const old = await request(port, { reqPath: "/api/poster/movie1", headers: bearer });
+  assert.equal(old.status, 200);
+  assert.equal(old.headers["cache-control"], "private, max-age=3600");
+
+  // Wrong tokens.
+  assert.equal((await request(port, { reqPath: `/i/${"A".repeat(32)}/poster/movie1` })).status, 401);
+  assert.equal((await request(port, { reqPath: "/i/short/poster/movie1" })).status, 404);
+  assert.equal((await request(port, { reqPath: `/i/${paired.json.credential}/poster/movie1` })).status, 404);
+
+  // Unpairing (the device's own POST) and revoking both kill the token.
+  const unpair = await request(port, { method: "POST", reqPath: "/api/unpair", headers: bearer, body: {} });
+  assert.equal(unpair.status, 200);
+  assert.equal((await request(port, { reqPath: `/i/${token}/poster/movie1` })).status, 401);
+
+  const second = await pairTv(port);
+  const token2 = second.json.session.imageToken;
+  assert.notEqual(token2, token);
+  assert.equal((await request(port, { reqPath: `/i/${token2}/art/movie1/backdrop` })).status, 200);
+  pairing.revoke(second.json.session.deviceId);
+  assert.equal((await request(port, { reqPath: `/i/${token2}/art/movie1/backdrop` })).status, 401);
+  await ws.stopWebShare({ silent: true });
+});
+
+test("image tokens do not survive a sharing restart", async () => {
+  const first = await startServer(imageOpts);
+  const paired = await pairTv(first.port);
+  const token = paired.json.session.imageToken;
+  assert.equal((await request(first.port, { reqPath: `/i/${token}/poster/movie1` })).status, 200);
+  await ws.stopWebShare({ silent: true });
+  // Same pairing store: the TV stays paired, but image tokens lived only in the stopped server.
+  const { port } = await startServer({ ...imageOpts, pairing: first.pairing });
+  assert.equal((await request(port, { reqPath: `/i/${token}/poster/movie1` })).status, 401);
+  const session = await request(port, { reqPath: "/api/session", headers: { ...TV_HEADERS, Authorization: `Bearer ${paired.json.credential}` } });
+  assert.equal(session.json.paired, true);
+  assert.match(session.json.imageToken, /^[A-Za-z0-9_-]{32}$/);
+  assert.notEqual(session.json.imageToken, token);
+  assert.equal((await request(port, { reqPath: `/i/${session.json.imageToken}/poster/movie1` })).status, 200);
+  await ws.stopWebShare({ silent: true });
+});
+
 test("track memory: movie info carries the remembered tracks and /api/tracks saves a choice", async () => {
   savedTracks.length = 0;
   const { port } = await startServer();
@@ -293,6 +375,9 @@ test("TV app scripts parse and avoid syntax and APIs newer than Chromium 47 (Tiz
     [ts.SyntaxKind.ClassDeclaration, "class (needs strict mode before Chromium 49)"],
     [ts.SyntaxKind.ObjectBindingPattern, "destructuring"],
     [ts.SyntaxKind.ArrayBindingPattern, "destructuring"],
+    [ts.SyntaxKind.ArrowFunction, "arrow function (kept out for ES5-style TV code)"],
+    [ts.SyntaxKind.TemplateExpression, "template literal"],
+    [ts.SyntaxKind.NoSubstitutionTemplateLiteral, "template literal"],
   ];
   for (const file of tvScripts) {
     const text = fs.readFileSync(path.join(TV_DIR, "js", file), "utf8");
@@ -410,22 +495,41 @@ function fakeNavDom() {
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
     shown() { for (let e = this; e; e = e.parentNode) if (!e.rect) return false; return true; }
     get offsetParent() { return this.shown() ? this.parentNode || {} : null; }
+    get className() { return this.attrs.class || ""; }
+    get nextElementSibling() { const s = this.parentNode && this.parentNode.children; return s ? s[s.indexOf(this) + 1] || null : null; }
+    get previousElementSibling() { const s = this.parentNode && this.parentNode.children; return s ? s[s.indexOf(this) - 1] || null : null; }
+    get offsetTop() { return this.rect && this.parentNode && this.parentNode.rect ? this.rect.top - this.parentNode.rect.top : 0; }
+    get offsetLeft() { return this.rect && this.parentNode && this.parentNode.rect ? this.rect.left - this.parentNode.rect.left : 0; }
+    get offsetWidth() { return this.rect ? this.rect.width : 0; }
+    get offsetHeight() { return this.rect ? this.rect.height : 0; }
     getBoundingClientRect() {
       stats.rects += 1;
       const r = this.shown() ? this.rect : { left: 0, top: 0, width: 0, height: 0 };
       return { ...r, right: r.left + r.width, bottom: r.top + r.height };
     }
-    focus() { doc.activeElement = this; }
+    focus() { doc.activeElement = this; if (onFocus) onFocus(this); }
   }
+  let onFocus = null;
   const body = new El({}, { left: 0, top: 0, width: 1920, height: 1080 });
   const doc = { body, activeElement: body, addEventListener() {} };
+  const frames = [];
   const ctx = { document: doc, WeakMap, console };
-  ctx.window = { requestAnimationFrame() {}, matchMedia: null };
+  ctx.window = { requestAnimationFrame(fn) { frames.push(fn); }, matchMedia: null };
   ctx.window.window = ctx.window;
   vm.createContext(ctx);
   vm.runInContext("var window = this.window;" + fs.readFileSync(path.join(TV_DIR, "js", "nav.js"), "utf8"), ctx, { filename: "nav.js" });
   ctx.window.Lumex.reducedMotion = true;
-  return { El, body, doc, stats, nav: ctx.window.Lumex.nav };
+  /** Runs queued animation frames, `ms` apart, until none are left. */
+  const flushFrames = (ms = 16) => {
+    let t = 0;
+    for (let guard = 0; frames.length && guard < 1000; guard += 1) {
+      const batch = frames.splice(0);
+      t += ms;
+      for (const fn of batch) fn(t);
+    }
+  };
+  const setOnFocus = (fn) => { onFocus = fn; };
+  return { El, body, doc, stats, nav: ctx.window.Lumex.nav, L: ctx.window.Lumex, frames, flushFrames, setOnFocus };
 }
 
 test("TV nav: rows step in DOM order, Up/Down keep row memory, and a press measures only nearby rows", () => {
@@ -453,7 +557,7 @@ test("TV nav: rows step in DOM order, Up/Down keep row memory, and a press measu
   assert.equal(press("down"), "tab-home", "nothing focused: the first visible focusable");
   assert.equal(press("down"), "r0c0");
   assert.equal(press("right"), "r0c1");
-  assert.ok(stats.rects <= 6, `Right measured ${stats.rects} rects (2 to step, 4 to scroll into view)`);
+  assert.ok(stats.rects <= 2, `Right measured ${stats.rects} rects (0 to step by DOM siblings, 2 to scroll the row)`);
   assert.equal(press("right"), "r0c3", "a disabled card is skipped");
   assert.equal(press("down"), "r1c3");
   assert.ok(stats.rects < 70, `Down measured ${stats.rects} rects for 240 cards`);
@@ -564,4 +668,794 @@ test("TV api: large art blob URLs are evicted and revoked, but never while shown
   const posters = [];
   for (let i = 0; i < 25; i += 1) posters.push(await api.image("/api/poster/p" + i));
   assert.ok(posters.every((u) => !revoked.includes(u)), "posters use a larger cap");
+});
+
+test("TV api: with an image token, posters and art are plain URLs (no fetch, no blob)", async () => {
+  const calls = [];
+  let created = 0;
+  let sessionBody = { paired: true, hostName: "Lumex", role: "player", imageToken: "tok_en-123" };
+  const ctx = loadTvScripts({
+    fetch: async (url, init) => {
+      calls.push(url);
+      const json = url.endsWith("/api/session") ? sessionBody : url.endsWith("/api/library") ? { movies: [], continueWatching: [] } : null;
+      return {
+        ok: true, status: 200, headers: { get: () => null },
+        text: async () => (json ? JSON.stringify(json) : ""), blob: async () => ({}),
+      };
+    },
+    URL: { createObjectURL: () => "blob:" + (created += 1), revokeObjectURL() {} },
+    setTimeout,
+    clearTimeout,
+    Promise,
+  });
+  ctx.window.localStorage.getItem = () => JSON.stringify({ server: "http://tv.test:47100", credential: "c" });
+  vm.runInContext(fs.readFileSync(path.join(TV_DIR, "js", "api.js"), "utf8"), ctx, { filename: "api.js" });
+  const api = ctx.window.Lumex.api;
+  assert.equal(api.imageUrl("/api/poster/m1"), null, "no token yet");
+
+  // library() asks for the session alongside; an image requested meanwhile waits for the token.
+  const lib = api.library();
+  const early = await api.image("/api/poster/m1");
+  await lib;
+  assert.equal(early, "http://tv.test:47100/i/tok_en-123/poster/m1");
+  assert.equal(created, 0, "no blob was fetched");
+  assert.equal(api.imageUrl("/api/art/m1/backdrop"), "http://tv.test:47100/i/tok_en-123/art/m1/backdrop");
+  assert.equal(await api.image("/api/art/m1/logo", true), "http://tv.test:47100/i/tok_en-123/art/m1/logo");
+  assert.equal(api.imageUrl("/api/library"), null, "only posters and art");
+  assert.equal(api.imageUrl("/elsewhere/api/poster/m1"), null);
+  assert.ok(!calls.some((u) => u.includes("/api/poster/") || u.includes("/api/art/")), "images never went through fetch");
+
+  // session() refreshes it; an unpaired answer drops it.
+  sessionBody = { paired: true, hostName: "Lumex", imageToken: "fresh" };
+  await api.session();
+  assert.equal(api.imageUrl("/api/poster/m1"), "http://tv.test:47100/i/fresh/poster/m1");
+  sessionBody = { paired: false, hostName: "Lumex" };
+  await api.session();
+  assert.equal(api.imageUrl("/api/poster/m1"), null);
+
+  sessionBody = { paired: true, hostName: "Lumex", imageToken: "again" };
+  await api.session();
+  api.forget();
+  assert.equal(api.imageUrl("/api/poster/m1"), null, "forget() clears the token");
+});
+
+test("TV api: a host without image tokens keeps the blob path", async () => {
+  let created = 0;
+  const ctx = loadTvScripts({
+    fetch: async (url) => ({
+      ok: true, status: 200, headers: { get: () => null },
+      text: async () => (url.endsWith("/api/session") ? JSON.stringify({ paired: true, hostName: "Old" }) : "{}"),
+      blob: async () => ({}),
+    }),
+    URL: { createObjectURL: () => "blob:" + (created += 1), revokeObjectURL() {} },
+    setTimeout,
+    clearTimeout,
+    Promise,
+  });
+  ctx.window.localStorage.getItem = () => JSON.stringify({ server: "http://tv.test:47100", credential: "c" });
+  vm.runInContext(fs.readFileSync(path.join(TV_DIR, "js", "api.js"), "utf8"), ctx, { filename: "api.js" });
+  const api = ctx.window.Lumex.api;
+  const lib = api.library();
+  assert.equal(await api.image("/api/poster/m1"), "blob:1");
+  await lib;
+  assert.equal(api.imageUrl("/api/poster/m1"), null);
+});
+
+test("TV nav: poster grids jump by cached columns, shelves land by column, and nested rows still walk", () => {
+  const { El, body, doc, stats, nav } = fakeNavDom();
+  const focusable = (id, left, top, w = 220, h = 330) => new El({ "data-focus": true, id }, { left, top, width: w, height: h });
+  const seg = new El({ "data-row": true }, { left: 80, top: 100, width: 600, height: 60 });
+  seg.add(focusable("seg-a", 80, 100, 200, 60), focusable("seg-b", 300, 100, 200, 60));
+  const pane = new El({ "data-scroll-y": "24" }, { left: 0, top: 200, width: 1920, height: 840 });
+  const grid = new El({ class: "poster-grid" }, { left: 0, top: 200, width: 1920, height: 2000 });
+  for (let i = 0; i < 17; i += 1) grid.add(focusable("g" + i, 80 + (i % 7) * 250, 224 + Math.floor(i / 7) * 374));
+  pane.add(grid);
+  // A HUD-like row: buttons wrapped in groups.
+  const hud = new El({ "data-row": true }, { left: 0, top: 1000, width: 1920, height: 60 });
+  const g1 = new El({}, { left: 0, top: 1000, width: 400, height: 60 }).add(focusable("h0", 0, 1000, 100, 60), focusable("h1", 150, 1000, 100, 60));
+  const g2 = new El({}, { left: 1000, top: 1000, width: 400, height: 60 }).add(focusable("h2", 1000, 1000, 100, 60));
+  hud.add(g1, g2);
+  const screen = new El({}, { left: 0, top: 0, width: 1920, height: 1080 }).add(seg, pane, hud);
+  body.add(screen);
+  nav.setScope(screen);
+  const at = () => doc.activeElement.getAttribute("id");
+  const press = (dir) => { stats.rects = 0; nav.move(dir); return at(); };
+
+  nav.focus(grid.children[2]);
+  assert.equal(press("down"), "g9");
+  assert.equal(grid.lumexCols, 7);
+  assert.ok(stats.rects <= 2, `grid Down measured ${stats.rects} rects (only to scroll into view)`);
+  assert.equal(press("down"), "g16", "the row below exists but is shorter: its last card");
+  assert.equal(press("down"), "g16", "nothing below the last row");
+  assert.equal(press("up"), "g9");
+  assert.equal(press("up"), "g2");
+  assert.equal(press("up"), "seg-b", "out of the grid by geometry (seg-b is nearest above g2)");
+  grid.children[9].disabled = true;
+  nav.focus(grid.children[2]);
+  assert.equal(press("down"), "g16", "a disabled card below falls back to geometry");
+
+  nav.focus(g1.children[1]);
+  assert.equal(press("right"), "h2", "siblings run out inside a group: the whole row decides");
+  assert.equal(press("right"), "h2");
+  assert.equal(press("left"), "h1");
+});
+
+test("TV nav: scrolling snaps under reduced motion, animates briefly otherwise, yields to app resets, and reports reveals", () => {
+  const { El, body, doc, nav, L, frames, flushFrames, setOnFocus } = fakeNavDom();
+  const focusable = (id, left, top) => new El({ "data-focus": true, id }, { left, top, width: 220, height: 330 });
+  const shelves = new El({ "data-scroll-y": "0" }, { left: 0, top: 500, width: 1920, height: 580 });
+  const rows = [];
+  for (let r = 0; r < 3; r += 1) {
+    const row = new El({ "data-row": true, "data-scroll-x": "80" }, { left: 0, top: 540 + r * 420, width: 1920, height: 360 });
+    for (let i = 0; i < 20; i += 1) row.add(focusable(`r${r}c${i}`, 80 + i * 250, 554 + r * 420));
+    rows.push(row);
+    shelves.add(new El({ "data-anchor": true }, { left: 0, top: 500 + r * 420, width: 1920, height: 420 }).add(row));
+  }
+  body.add(new El({}, { left: 0, top: 0, width: 1920, height: 1080 }).add(shelves));
+  nav.setScope(body.children[0]);
+  const revealed = [];
+  const off = nav.onReveal((el) => revealed.push(el.getAttribute("id")));
+
+  nav.focus(rows[0].children[9]);
+  assert.equal(rows[0].scrollLeft, 80 + 9 * 250 - 80, "reduced motion snaps at once");
+  assert.equal(frames.length, 0, "and schedules no frames");
+  assert.deepEqual(revealed, ["r0c9"]);
+
+  L.reducedMotion = false; // Read on every reveal, so a runtime toggle applies.
+  nav.focus(rows[1].children[0]);
+  assert.equal(shelves.scrollTop, 0, "animated: not yet moved");
+  assert.deepEqual(revealed, ["r0c9"], "listeners wait for the scroll to settle");
+  flushFrames();
+  assert.equal(shelves.scrollTop, 420);
+  assert.deepEqual(revealed, ["r0c9", "r1c0"]);
+
+  nav.focus(rows[2].children[0]);
+  frames.splice(0).forEach((fn) => fn(16)); // The animation starts...
+  frames.splice(0).forEach((fn) => fn(48)); // ...and runs a frame...
+  const mid = shelves.scrollTop;
+  // (The fake DOM's rects ignore scrolling, so the target here is 840 + the current 420.)
+  assert.ok(mid > 420 && mid < 1260, `mid-animation at ${mid}`);
+  shelves.scrollTop = 0; // ...then app.js resets the pane.
+  flushFrames();
+  assert.equal(shelves.scrollTop, 0, "the reset wins over the running animation");
+
+  nav.move("right");
+  flushFrames();
+  assert.equal(at(doc), "r2c1");
+  assert.equal(shelves.scrollTop, 840, "a stale shelf cache is not trusted after the pane moved");
+
+  // Chromium 47 ignores focus({ preventScroll }) and nudges scrollers itself before the animation starts.
+  setOnFocus((el) => {
+    const row = el.closest("[data-row]");
+    row.scrollLeft += 37;
+    shelves.scrollTop += 11;
+  });
+  shelves.scrollTop = 0; // (The fake DOM's rects ignore scrolling, so start from the top.)
+  nav.focus(rows[1].children[12]);
+  flushFrames();
+  assert.equal(rows[1].scrollLeft, 80 + 12 * 250 - 80, "the row still ends at the padded target");
+  assert.equal(shelves.scrollTop, 420, "and the pane at the shelf's anchor");
+  setOnFocus(null);
+  off();
+  const n = revealed.length;
+  nav.focus(rows[2].children[2]);
+  flushFrames();
+  assert.equal(revealed.length, n, "unsubscribed");
+});
+
+function at(doc) {
+  return doc.activeElement.getAttribute("id");
+}
+
+// ---------- Saved computers (multi-host) ----------
+
+const PC = "http://192.168.1.20:47100";
+const MAC = "http://192.168.1.30:47100";
+
+/**
+ * Loads api.js with a localStorage copy and a fetch routed per host. hosts[server] is a function
+ * (path, init) -> { status, json, headers } or throws to simulate an unreachable computer.
+ */
+function loadMultiHostApi(stored, hosts, extra = {}) {
+  let local = stored === undefined ? null : JSON.stringify(stored);
+  const calls = [];
+  const ctx = loadTvScripts({
+    setTimeout,
+    clearTimeout,
+    Promise,
+    URL: { createObjectURL: () => "blob:x", revokeObjectURL() {} },
+    fetch: async (url, init = {}) => {
+      const server = /^https?:\/\/[^/]+/.exec(url)[0];
+      const reqPath = url.slice(server.length);
+      const auth = init.headers && init.headers.Authorization;
+      calls.push({ server, path: reqPath, auth });
+      const handler = hosts[server];
+      if (!handler) throw new TypeError("Failed to fetch");
+      const out = await handler(reqPath, init, auth);
+      const headers = out.headers || {};
+      return {
+        ok: (out.status || 200) < 400,
+        status: out.status || 200,
+        headers: { get: (k) => headers[k.toLowerCase()] || null },
+        text: async () => JSON.stringify(out.json === undefined ? {} : out.json),
+        blob: async () => ({}),
+      };
+    },
+    ...extra,
+  });
+  ctx.window.localStorage.getItem = () => local;
+  ctx.window.localStorage.setItem = (_, v) => { local = v; };
+  vm.runInContext(fs.readFileSync(path.join(TV_DIR, "js", "api.js"), "utf8"), ctx, { filename: "api.js" });
+  return { api: ctx.window.Lumex.api, saved: () => JSON.parse(local), calls };
+}
+
+const paired = (hostName = "Lumex") => () => ({ json: { paired: true, role: "player", hostName, deviceName: "Samsung TV" } });
+const down = () => { throw new TypeError("Failed to fetch"); };
+
+test("TV hosts: a legacy single-host pairing migrates to the saved-computers list", () => {
+  const { api, saved } = loadMultiHostApi({ server: PC, credential: "pc1", lastServer: PC, prefs: { directPlay: false } }, {});
+  assert.equal(api.paired, true);
+  assert.equal(api.server, PC);
+  assert.equal(api.pref("directPlay", true), false, "prefs survive");
+  const hosts = api.listHosts();
+  assert.equal(hosts.length, 1);
+  assert.equal(hosts[0].server, PC);
+  assert.equal(hosts[0].active, true);
+  assert.equal(hosts[0].label, "192.168.1.20:47100", "no computer name yet: the address");
+  assert.equal(hosts[0].credential, undefined, "credentials stay inside api.js");
+  api.setPref("x", 1);
+  const s = saved();
+  assert.equal(s.hosts.length, 1);
+  assert.equal(s.hosts[0].credential, "pc1");
+  assert.equal(s.activeServer, PC);
+  assert.equal(s.server, PC, "top-level mirror of the active host for older builds");
+  assert.equal(s.credential, "pc1");
+
+  // Nothing saved yet: no hosts, not paired.
+  const fresh = loadMultiHostApi(undefined, {}).api;
+  assert.equal(fresh.paired, false);
+  assert.deepEqual(Array.from(fresh.listHosts()), []);
+});
+
+test("TV hosts: pairing a second computer keeps the first; switch, rotate, remove and unpair stay per host", async () => {
+  let pcCred = "pc1";
+  const unpairCalls = [];
+  const { api, saved, calls } = loadMultiHostApi({ server: PC, credential: "pc1" }, {
+    [PC]: (p, init, auth) => {
+      if (p === "/api/unpair") { unpairCalls.push({ server: PC, auth }); return { json: { ok: true } }; }
+      if (p === "/api/library") {
+        // The PC rotates its credential on this answer.
+        const rotated = auth === "Bearer " + pcCred ? (pcCred = "pc2") : null;
+        return { json: { movies: [] }, headers: rotated ? { "x-lumex-credential": rotated } : {} };
+      }
+      return paired("Lumex")();
+    },
+    [MAC]: (p, init, auth) => {
+      if (p === "/api/pair") return { json: { ok: true, credential: "mac1", session: { paired: true, role: "player", hostName: "Studio Mac" } } };
+      if (p === "/api/unpair") { unpairCalls.push({ server: MAC, auth }); return { json: { ok: true } }; }
+      return paired("Studio Mac")();
+    },
+  });
+  await api.pair(MAC, "123456", "Samsung TV");
+  assert.equal(api.server, MAC, "the new computer becomes active");
+  let hosts = api.listHosts();
+  assert.deepEqual(Array.from(hosts, (h) => h.server), [MAC, PC]);
+  assert.equal(hosts[0].label, "Studio Mac");
+  assert.equal(hosts[1].label, "192.168.1.20:47100");
+  assert.equal(saved().hosts.length, 2);
+
+  assert.equal(api.selectHost(PC), true);
+  assert.equal(api.server, PC);
+  assert.equal(api.selectHost("http://nowhere:1"), false);
+
+  // A rotated credential lands on the PC only.
+  await api.library();
+  const byServer = Object.fromEntries(saved().hosts.map((h) => [h.server, h.credential]));
+  assert.deepEqual(byServer, { [PC]: "pc2", [MAC]: "mac1" });
+  await api.library();
+  assert.equal(calls.filter((c) => c.path === "/api/library").pop().auth, "Bearer pc2");
+
+  // Removing the Mac leaves the PC paired and active.
+  assert.equal(api.removeHost(MAC), true);
+  assert.equal(api.server, PC);
+  assert.deepEqual(Array.from(api.listHosts(), (h) => h.server), [PC]);
+
+  // Pair the Mac again, then unpair it while the PC is active: only the Mac goes.
+  await api.pair(MAC, "654321", "Samsung TV");
+  api.selectHost(PC);
+  await api.unpair(MAC);
+  assert.deepEqual(unpairCalls.pop(), { server: MAC, auth: "Bearer mac1" }, "the Mac hears its own credential");
+  assert.deepEqual(Array.from(api.listHosts(), (h) => h.server), [PC]);
+  assert.equal(api.server, PC);
+
+  // forget() drops only the active computer.
+  await api.pair(MAC, "111111", "Samsung TV");
+  api.forget();
+  assert.deepEqual(Array.from(api.listHosts(), (h) => h.server), [PC]);
+  assert.equal(api.paired, false, "no computer is active until one is picked");
+  assert.equal(saved().credential, null);
+});
+
+test("TV hosts: findOnlineHost prefers the active computer and falls back to another one that is sharing", async () => {
+  const stored = {
+    hosts: [
+      { id: PC, server: PC, name: "", credential: "pc", lastUsedAt: 2 },
+      { id: MAC, server: MAC, name: "Studio Mac", credential: "mac", lastUsedAt: 1 },
+      { id: "http://10.0.0.9:47100", server: "http://10.0.0.9:47100", name: "", credential: "old", lastUsedAt: 3 },
+    ],
+    activeServer: PC,
+  };
+  // Everyone answers: the active PC wins even though the Mac may answer first.
+  let { api } = loadMultiHostApi(stored, {
+    [PC]: async () => { await new Promise((r) => setTimeout(r, 20)); return paired()(); },
+    [MAC]: paired("Studio Mac"),
+    "http://10.0.0.9:47100": paired(),
+  });
+  let hit = await api.findOnlineHost();
+  assert.equal(hit.host.server, PC);
+  assert.equal(api.server, PC, "finding does not switch by itself");
+
+  // PC is off and the 10.0.0.9 host no longer knows this TV: the Mac is picked, the stale pairing goes.
+  const probes = [];
+  ({ api } = loadMultiHostApi(stored, {
+    [PC]: down,
+    [MAC]: (p, init, auth) => { probes.push(auth); return paired("Studio Mac")(); },
+    "http://10.0.0.9:47100": () => ({ json: { paired: false, hostName: "Lumex" } }),
+  }));
+  hit = await api.findOnlineHost();
+  assert.equal(hit.host.server, MAC);
+  assert.equal(hit.host.label, "Studio Mac");
+  assert.equal(hit.session.paired, true);
+  assert.deepEqual(probes, ["Bearer mac"], "each computer is asked with its own credential");
+  assert.deepEqual(Array.from(api.listHosts(), (h) => h.server).sort(), [MAC, PC].sort());
+  assert.equal(api.server, PC);
+  api.selectHost(hit.host.server);
+  assert.equal(api.server, MAC);
+
+  // exclude skips one computer; nothing sharing resolves null.
+  ({ api } = loadMultiHostApi(stored, { [PC]: down, [MAC]: down, "http://10.0.0.9:47100": down }));
+  assert.equal(await api.findOnlineHost(), null);
+  ({ api } = loadMultiHostApi(stored, { [PC]: paired(), [MAC]: down, "http://10.0.0.9:47100": down }));
+  assert.equal(await api.findOnlineHost({ exclude: PC }), null);
+});
+
+test("TV hosts: a 401 names the computer that sent it, so a late answer cannot unpair the new one", async () => {
+  const { api } = loadMultiHostApi(
+    { hosts: [{ server: PC, credential: "pc" }, { server: MAC, credential: "mac" }], activeServer: PC },
+    { [PC]: () => ({ status: 401, json: { error: "unpaired" } }), [MAC]: paired() }
+  );
+  const seen = [];
+  api.onUnpaired((server) => seen.push(server));
+  const pending = api.library().catch(() => null);
+  api.selectHost(MAC);
+  await pending;
+  assert.deepEqual(seen, [PC]);
+  // Probing another computer never reports it as the active one being unpaired.
+  await api.checkHost(PC).catch(() => null);
+  assert.deepEqual(seen, [PC]);
+});
+
+test("TV hosts: a legacy IndexedDB backup restores as a saved computer; an explicit empty list does not", async () => {
+  let backup = { server: PC, credential: "trusted" };
+  function req(result) { const r = { result }; queueMicrotask(() => r.onsuccess()); return r; }
+  const store = { get: () => req(backup), put: (v) => { backup = JSON.parse(JSON.stringify(v)); } };
+  const indexedDB = { open: () => req({ transaction: () => ({ objectStore: () => store }) }) };
+  const ctxApi = (() => {
+    let local = null;
+    const ctx = loadTvScripts({ setTimeout, clearTimeout, Promise });
+    ctx.window.indexedDB = indexedDB;
+    ctx.window.localStorage.getItem = () => local;
+    ctx.window.localStorage.setItem = (_, v) => { local = v; };
+    vm.runInContext(fs.readFileSync(path.join(TV_DIR, "js", "api.js"), "utf8"), ctx, { filename: "api.js" });
+    return { api: ctx.window.Lumex.api, local: () => JSON.parse(local) };
+  })();
+  await ctxApi.api.restoreSettings();
+  assert.equal(ctxApi.api.paired, true);
+  assert.deepEqual(Array.from(ctxApi.api.listHosts(), (h) => h.server), [PC]);
+  assert.equal(ctxApi.local().hosts[0].credential, "trusted");
+  ctxApi.api.forget();
+  assert.deepEqual(backup.hosts, [], "the backup forgets too");
+  backup = { server: PC, credential: "trusted" };
+  // localStorage now says "no computers" on purpose, so the old backup is not brought back.
+  await ctxApi.api.restoreSettings();
+  assert.equal(ctxApi.api.paired, false);
+});
+
+test("TV app: Setup, Settings and the offline banner have the saved-computer controls", () => {
+  const html = fs.readFileSync(path.join(TV_DIR, "index.html"), "utf8");
+  for (const id of ["savedHosts", "savedHostList", "setupCancel", "setupLead", "setHosts", "setAddHost", "offlineTitle", "offlineHint"]) {
+    assert.match(html, new RegExp(`id="${id}"`), `#${id}`);
+  }
+  assert.doesNotMatch(html, /id="setUnpair"/, "Disconnect lives on each computer's row");
+  const app = fs.readFileSync(path.join(TV_DIR, "js", "app.js"), "utf8");
+  assert.match(app, /api\.findOnlineHost\(\)/, "launch falls back to another saved computer");
+});
+
+test("tv:package without --profile or --tv assembles dist/tizen with flattened CSS", () => {
+  const { execFileSync } = require("node:child_process");
+  execFileSync(process.execPath, [path.resolve(__dirname, "../scripts/build-tizen.mjs")], { cwd: path.resolve(__dirname, ".."), stdio: "pipe" });
+  const out = path.resolve(__dirname, "../dist/tizen");
+  const html = fs.readFileSync(path.join(out, "index.html"), "utf8");
+  assert.match(html, /id="savedHostList"/);
+  for (const f of tvScripts) assert.ok(fs.existsSync(path.join(out, "js", f)), `${f} packaged`);
+  assert.doesNotMatch(fs.readFileSync(path.join(out, "css", "tv.css"), "utf8"), /var\(/);
+});
+
+// Minimal DOM + fake-clock harness for app.js. `hostAnswers[server](path)` returns a JSON body, or throws
+// to play a computer that is off. Recovered from the earlier preloading harness, routed per host.
+function createMultiHostAppHarness(stored, hostAnswers) {
+  let now = 10000;
+  let nextTimerId = 1;
+  const timers = new Map();
+  const fakeSetTimeout = (fn, ms = 0) => {
+    const id = nextTimerId++;
+    timers.set(id, { fn, at: now + Math.max(0, ms) });
+    return id;
+  };
+  const fakeClearTimeout = (id) => { timers.delete(id); };
+  const fakeSetInterval = () => nextTimerId++;
+  const fakeClearInterval = () => {};
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 8; i += 1) await new Promise((r) => setImmediate(r));
+  };
+  const advance = async (ms) => {
+    const target = now + ms;
+    while (true) {
+      let nextId = null;
+      let nextAt = Infinity;
+      for (const [id, t] of timers) {
+        if (t.at <= target && t.at < nextAt) { nextAt = t.at; nextId = id; }
+      }
+      if (nextId === null) break;
+      const t = timers.get(nextId);
+      timers.delete(nextId);
+      now = t.at;
+      t.fn();
+      await flushMicrotasks();
+    }
+    now = target;
+    await flushMicrotasks();
+  };
+
+  class ClassList {
+    constructor(el) { this.el = el; this.set = new Set(); }
+    add(...cs) { cs.forEach((c) => c && this.set.add(c)); }
+    remove(...cs) { cs.forEach((c) => this.set.delete(c)); }
+    toggle(c, force) {
+      const on = force === undefined ? !this.set.has(c) : Boolean(force);
+      if (on) this.set.add(c); else this.set.delete(c);
+      return on;
+    }
+    contains(c) { return this.set.has(c); }
+    toString() { return Array.from(this.set).join(" "); }
+  }
+
+  function matchSingle(el, sel) {
+    sel = sel.trim();
+    if (!sel) return false;
+    const idMatch = /^#([\w-]+)\s+(.+)$/.exec(sel);
+    if (idMatch) {
+      if (!matchSingle(el, idMatch[2])) return false;
+      for (let p = el.parentNode; p; p = p.parentNode) if (p.id === idMatch[1]) return true;
+      return false;
+    }
+    if (sel.startsWith("#")) return el.id === sel.slice(1);
+    // Support compound selector like .card[data-id] or [data-tab="home"]
+    const parts = sel.match(/(\.[\w-]+|\[[^\]]+\]|^[\w-]+)/g) || [];
+    for (const part of parts) {
+      if (part.startsWith(".")) {
+        if (!el.classList.contains(part.slice(1))) return false;
+      } else if (part.startsWith("[")) {
+        const m = /^\[([\w-]+)(?:(\^?=)"([^"]*)")?\]$/.exec(part);
+        if (!m) return false;
+        if (!el.hasAttribute(m[1])) return false;
+        if (m[2] === "=" && el.getAttribute(m[1]) !== m[3]) return false;
+        if (m[2] === "^=" && !String(el.getAttribute(m[1])).startsWith(m[3])) return false;
+      } else {
+        if (el.tagName.toLowerCase() !== part.toLowerCase()) return false;
+      }
+    }
+    return parts.length > 0;
+  }
+
+  class Node {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.attrs = {};
+      this.children = [];
+      this.parentNode = null;
+      this.classList = new ClassList(this);
+      this.style = {};
+      this.hidden = false;
+      this.disabled = false;
+      this.value = "";
+      this.scrollTop = 0;
+      this.textContent = "";
+      this.listeners = [];
+    }
+    get childNodes() { return this.children; }
+    get id() { return this.attrs.id || ""; }
+    set id(v) { this.attrs.id = v; byId.set(v, this); }
+    get className() { return this.classList.toString(); }
+    set className(v) { this.classList.set = new Set(String(v || "").split(/\s+/).filter(Boolean)); }
+    set innerHTML(v) { this.children = []; this.textContent = ""; }
+    get offsetParent() {
+      for (let e = this; e; e = e.parentNode) if (e.hidden) return null;
+      return this.parentNode || {};
+    }
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+      if (k === "id") byId.set(String(v), this);
+      if (k === "class") this.className = v;
+    }
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); }
+    removeAttribute(k) { delete this.attrs[k]; }
+    appendChild(child) {
+      if (child.tagName === "#FRAGMENT") {
+        for (const c of child.children.slice()) this.appendChild(c);
+        child.children = [];
+        return child;
+      }
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    removeChild(child) {
+      const i = this.children.indexOf(child);
+      if (i >= 0) { this.children.splice(i, 1); child.parentNode = null; }
+      return child;
+    }
+    replaceChild(n, o) {
+      const i = this.children.indexOf(o);
+      if (i >= 0) { o.parentNode = null; n.parentNode = this; this.children[i] = n; }
+      return o;
+    }
+    insertBefore(n, ref) {
+      if (!ref) return this.appendChild(n);
+      const i = this.children.indexOf(ref);
+      if (i < 0) return this.appendChild(n);
+      n.parentNode = this;
+      this.children.splice(i, 0, n);
+      return n;
+    }
+    contains(o) { for (let e = o; e; e = e.parentNode) if (e === this) return true; return false; }
+    matches(sel) { return matchSingle(this, sel); }
+    closest(sel) { for (let e = this; e; e = e.parentNode) if (e.matches(sel)) return e; return null; }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (c.tagName !== "#TEXT" && matchSingle(c, sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    getBoundingClientRect() { return { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 }; }
+    addEventListener(type, fn, capture = false) { this.listeners.push({ type, fn, capture: Boolean(capture) }); }
+    dispatch(type, bubbles = true) {
+      const chain = [];
+      for (let e = this; e; e = e.parentNode) chain.push(e);
+      const ev = { target: this, type };
+      for (let i = chain.length - 1; i >= 0; i -= 1) {
+        for (const l of chain[i].listeners) if (l.type === type && l.capture) l.fn(ev);
+      }
+      for (const l of this.listeners) if (l.type === type && !l.capture) l.fn(ev);
+      if (bubbles) {
+        for (let i = 1; i < chain.length; i += 1) {
+          for (const l of chain[i].listeners) if (l.type === type && !l.capture) l.fn(ev);
+        }
+      }
+    }
+    focus() {
+      doc.activeElement = this;
+      this.dispatch("focus", false);
+    }
+    click() {
+      this.dispatch("click", true);
+    }
+  }
+
+  const byId = new Map();
+  const body = new Node("body");
+  const make = (tag, attrs = {}, parent = body) => {
+    const n = new Node(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === "hidden") n.hidden = Boolean(v);
+      else n.setAttribute(k, v);
+    }
+    if (parent) parent.appendChild(n);
+    return n;
+  };
+
+  // Create screens and elements referenced by app.js and player.js
+  const setup = make("section", { id: "setup", class: "screen", hidden: true });
+  for (const id of ["stepServer", "stepCode", "savedHosts", "savedHostList", "setupLead", "serverInput", "serverNext", "setupCancel", "codeBoxes", "pairBtn", "changeServer", "setupStatus"]) make("div", { id }, setup);
+
+  const home = make("section", { id: "home", class: "screen", hidden: true });
+  make("img", { id: "backdropA" }, home);
+  make("img", { id: "backdropB" }, home);
+  const tabs = make("nav", { class: "tabs" }, home);
+  for (const t of ["home", "movies", "search", "settings"]) make("button", { "data-tab": t, "data-focus": "" }, tabs);
+  make("button", { "data-action": "phone", "data-focus": "" }, tabs);
+  make("div", { id: "clock" }, home);
+  const viewHome = make("div", { id: "viewHome" }, home);
+  for (const id of ["spotlight", "spotTitle", "spotMeta", "spotOverview", "shelves"]) make("div", { id }, viewHome);
+  const viewMovies = make("div", { id: "viewMovies", hidden: true }, home);
+  for (const s of ["added", "title", "year", "rating"]) make("button", { "data-sort": s }, viewMovies);
+  make("div", { id: "moviesPane" }, viewMovies);
+  make("div", { id: "moviesGrid" }, viewMovies);
+  const viewSearch = make("div", { id: "viewSearch", hidden: true }, home);
+  for (const id of ["searchInput", "searchPane", "searchGrid", "searchEmpty"]) make("div", { id }, viewSearch);
+  const viewSettings = make("div", { id: "viewSettings", hidden: true }, home);
+  for (const id of ["setHosts", "setAddHost", "setDirect", "setFastUi", "setPhone"]) make("div", { id }, viewSettings);
+
+  const detail = make("section", { id: "detail", class: "screen", hidden: true });
+  for (const id of ["detailBackdrop", "detailPane", "detailTitle", "detailMeta", "detailTagline", "detailOverview", "detailProgress", "detailProgressFill", "detailProgressText", "detailActions", "detailFacts", "detailSimilar"]) {
+    make("div", { id }, detail);
+  }
+
+  const player = make("section", { id: "player", class: "screen", hidden: true });
+  for (const id of ["subText", "spinner", "hudTitle", "hudClock", "seekBar", "seekFill", "seekThumb", "seekBubble", "timeNow", "timeLeft", "hudControls", "hudBack", "hudPlay", "hudForward", "hudAudio", "hudSubs", "hudInfo", "upNext", "upNextTitle", "upNextCount", "upNextBar", "upNextPlay", "upNextCancel", "hudMenu", "infoPanel", "infoBody", "playerError", "playerErrorText", "errRetry", "errBack"]) {
+    make("div", { id }, player);
+  }
+  const phoneDialog = make("div", { id: "phoneDialog", hidden: true });
+  for (const id of ["qrBox", "qrNote", "phoneDone"]) make("div", { id }, phoneDialog);
+  const banner = make("div", { id: "offlineBanner", hidden: true });
+  make("strong", { id: "offlineTitle" }, banner);
+  make("span", { id: "offlineHint" }, banner);
+  make("div", { id: "toast", hidden: true });
+
+  const doc = {
+    body,
+    hidden: false,
+    activeElement: body,
+    addEventListener() {},
+    getElementById: (id) => byId.get(id) || null,
+    querySelector: (sel) => body.querySelector(sel),
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+    createElement: (tag) => new Node(tag),
+    createDocumentFragment: () => new Node("#FRAGMENT"),
+    createTextNode: (text) => { const n = new Node("#TEXT"); n.textContent = text; return n; },
+    getElementsByTagName: () => [],
+  };
+
+  let local = JSON.stringify(stored);
+  const requests = [];
+  const keyHandlers = [];
+  const ctx = {
+    window: {
+      localStorage: {
+        getItem: () => local,
+        setItem: (_, v) => { local = v; },
+      },
+      navigator: { userAgent: "" },
+    },
+    navigator: { userAgent: "" },
+    document: doc,
+    WeakMap,
+    console,
+    Date: Object.assign(function () { return new Date(now); }, { now: () => now }),
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    setInterval: fakeSetInterval,
+    clearInterval: fakeClearInterval,
+    Promise,
+    fetch: async (url, init = {}) => {
+      const server = /^https?:\/\/[^/]+/.exec(url)[0];
+      const reqPath = url.slice(server.length);
+      requests.push({ server, method: init.method || "GET", path: reqPath, auth: init.headers && init.headers.Authorization });
+      const answer = hostAnswers[server];
+      if (!answer) throw new TypeError("Failed to fetch");
+      if (reqPath === "/api/events") {
+        answer(reqPath); // Throws when the computer is off.
+        return { ok: true, status: 200, headers: { get: () => null }, body: { getReader: () => ({ read: () => new Promise(() => {}), cancel() {} }) } };
+      }
+      const json = answer(reqPath);
+      return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(json), blob: async () => ({}) };
+    },
+  };
+  ctx.window.window = ctx.window;
+  vm.createContext(ctx);
+  // Load api.js, then stub nav + engine, then load player.js and app.js
+  vm.runInContext(fs.readFileSync(path.join(TV_DIR, "js", "api.js"), "utf8"), ctx, { filename: "api.js" });
+  ctx.window.Lumex.reducedMotion = true;
+  ctx.window.Lumex.hasNativePlayer = () => false;
+  ctx.window.Lumex.createEngine = () => ({
+    open: () => Promise.resolve(),
+    duration: () => 3600,
+    play() {},
+    pause() {},
+    seek: () => Promise.resolve(true),
+    selectAudio: () => true,
+    suspend() {},
+    restore: () => true,
+    destroy() {},
+  });
+  ctx.window.Lumex.nav = {
+    registerTvKeys() {},
+    setScope() {},
+    focus(el) { if (el && el.focus) el.focus(); },
+    current() { return doc.activeElement; },
+    onKey(fn) {
+      keyHandlers.unshift(fn);
+      return () => { const i = keyHandlers.indexOf(fn); if (i >= 0) keyHandlers.splice(i, 1); };
+    },
+    onReveal() {},
+    move() {},
+  };
+  vm.runInContext(fs.readFileSync(path.join(TV_DIR, "js", "player.js"), "utf8"), ctx, { filename: "player.js" });
+  vm.runInContext(fs.readFileSync(path.join(TV_DIR, "js", "app.js"), "utf8"), ctx, { filename: "app.js" });
+
+  const pressKey = (name) => {
+    for (const fn of keyHandlers.slice()) if (fn(name)) return true;
+    return false;
+  };
+  return { doc, requests, advance, pressKey, flushMicrotasks, saved: () => JSON.parse(local), byId: (id) => byId.get(id) };
+}
+
+function sharingHost(name, movies) {
+  return (p) => {
+    if (p === "/api/session") return { paired: true, role: "player", deviceName: "Samsung TV", hostName: name };
+    if (p === "/api/library") return { movies, continueWatching: [], watchlist: [] };
+    return { ok: true };
+  };
+}
+
+test("TV app: launch skips a saved computer that is off and connects to the one that is sharing; Settings switches back", async () => {
+  const PC_MOVIES = [{ id: "pc1", title: "From the PC", playable: true, addedAt: "2026-01-01" }];
+  const MAC_MOVIES = [{ id: "mac1", title: "From the Mac", playable: true, addedAt: "2026-01-01" }];
+  let pcOn = false;
+  const pc = sharingHost("Lumex", PC_MOVIES);
+  const hostAnswers = {
+    [PC]: (p) => { if (!pcOn) throw new TypeError("Failed to fetch"); return pc(p); },
+    [MAC]: sharingHost("Studio Mac", MAC_MOVIES),
+  };
+  const app = createMultiHostAppHarness({
+    hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }, { server: MAC, credential: "mac", lastUsedAt: 1 }],
+    activeServer: PC,
+  }, hostAnswers);
+  await app.advance(10);
+
+  assert.equal(app.byId("home").hidden, false, "home, not Setup");
+  assert.equal(app.saved().activeServer, MAC, "the Mac became the active computer");
+  assert.ok(app.requests.some((r) => r.server === MAC && r.path === "/api/library" && r.auth === "Bearer mac"));
+  assert.ok(app.requests.some((r) => r.server === MAC && r.path === "/api/events"), "events go to the Mac");
+  assert.ok(app.doc.querySelector('#shelves [data-id="mac1"]'), "the Mac's library is shown");
+
+  // Settings lists both; the PC row offers Switch.
+  app.doc.querySelector('[data-tab="settings"]').click();
+  const switchPc = app.byId("setHosts").querySelector('[data-host-action="switch"]');
+  assert.equal(switchPc.getAttribute("data-server"), PC);
+  assert.equal(app.byId("setHosts").querySelectorAll('[data-host-action="disconnect"]').length, 2);
+
+  // The PC comes back on; Switch connects to it and shows its library.
+  pcOn = true;
+  app.requests.length = 0;
+  switchPc.click();
+  await app.advance(10);
+  assert.equal(app.saved().activeServer, PC);
+  assert.ok(app.doc.querySelector('#shelves [data-id="pc1"]'), "the PC's library replaced the Mac's");
+  assert.ok(!app.doc.querySelector('#shelves [data-id="mac1"]'));
+  assert.ok(app.requests.some((r) => r.server === PC && r.path === "/api/events"));
+  assert.equal(app.saved().hosts.length, 2, "both computers stay paired");
+});
+
+test("TV app: with every saved computer off, Setup lists them and Disconnect keeps the others", async () => {
+  const off = () => { throw new TypeError("Failed to fetch"); };
+  const app = createMultiHostAppHarness({
+    hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }, { server: MAC, credential: "mac", name: "Studio Mac", lastUsedAt: 1 }],
+    activeServer: PC,
+  }, { [PC]: off, [MAC]: off });
+  await app.advance(10);
+  assert.equal(app.byId("setup").hidden, false);
+  assert.equal(app.byId("savedHosts").hidden, false);
+  const buttons = app.byId("savedHostList").querySelectorAll("[data-server]");
+  assert.deepEqual(buttons.map((b) => b.getAttribute("data-server")), [PC, MAC]);
+  assert.match(app.byId("setupStatus").textContent, /None of your computers/);
+  assert.equal(app.byId("serverInput").value, "", "the address field is for a new computer");
 });
