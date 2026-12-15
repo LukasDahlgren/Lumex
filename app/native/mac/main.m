@@ -2263,6 +2263,7 @@ static void mpvWakeup(void *ctx);
                         }
                     });
                 } else if (self.hosted) {
+                    NSWindow *win = [self activeWindow];
                     if (win) [self styleWindow:win];
                     if (self.fsExitAwaitingRender) [self finishFullscreenExit];
                     self.fullscreenTransition = NO;
