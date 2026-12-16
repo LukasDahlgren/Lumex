@@ -16,6 +16,7 @@ import { CONTENT_LIGHT_RE, MASTERING_RE, type Hdr10Metadata } from "./hdr10-meta
 import { canDecodeWithNvdec, isNvdecStartupError } from "./nvdec";
 import { canEncodeRawNvenc } from "./gpu-encode";
 import { REMUX_ALLOCATION_ARGS, REMUX_FORMATS } from "./remux-input";
+import { addTvEncodeStats, type TvEncodeSample } from "./tv-encode-stats";
 
 /**
  * Live TV Sharing (DLNA MPEG-TS) and Web Sharing (HLS fMP4) transcodes on Windows NVIDIA GPUs.
@@ -99,6 +100,9 @@ export function liveNvencArgs(source: LiveVideoSource, geometry: GpuGeometry, ra
     ...(hdr?.contentLight && CONTENT_LIGHT_RE.test(hdr.contentLight) ? ["-content_light", hdr.contentLight] : []),
   ];
   const tenBit = geometry.pixelFormat === "p010le";
+  const maxRateIdx = rateArgs.indexOf("-maxrate");
+  const maxRateMbps = maxRateIdx >= 0 ? Number.parseInt(rateArgs[maxRateIdx + 1] ?? "", 10) : 0;
+  const highTier = Number.isFinite(maxRateMbps) && maxRateMbps > 40 ? ["-tier", "high"] : [];
   return ["-nostdin", "-v", "error", ...REMUX_ALLOCATION_ARGS, "-threads", "2",
     "-protocol_whitelist", "pipe", "-format_whitelist", "rawvideo",
     "-f", "rawvideo", "-pixel_format", geometry.pixelFormat, "-video_size", `${geometry.width}x${geometry.height}`,
@@ -108,7 +112,29 @@ export function liveNvencArgs(source: LiveVideoSource, geometry: GpuGeometry, ra
     "-i", "pipe:0", "-map", "0:v:0", ...filter,
     "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", ...rateArgs, "-g", "48",
     "-bf", "0", "-surfaces", "8", "-rc-lookahead", "0",
-    "-profile:v", tenBit ? "main10" : "main", "-pix_fmt", geometry.pixelFormat, ...color,
+    "-profile:v", tenBit ? "main10" : "main", ...highTier, "-pix_fmt", geometry.pixelFormat, ...color,
+    "-map_metadata", "-1", "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:1"];
+}
+
+/**
+ * Combined zero-copy NVDEC + NVENC worker arguments for a live unscaled transcode: reads the
+ * strict demuxer's video-only Matroska on pipe:0, keeps decoded frames in CUDA GPU memory, and
+ * writes encoded HEVC Matroska to pipe:1 (avoiding 600 MB/s of raw 4K 10-bit frames through Node).
+ */
+export function liveZeroCopyNvencArgs(source: LiveVideoSource, rateArgs: string[], startSec = 0): string[] {
+  const { color } = gpuColorArgs(source);
+  const maxRateIdx = rateArgs.indexOf("-maxrate");
+  const maxRateMbps = maxRateIdx >= 0 ? Number.parseInt(rateArgs[maxRateIdx + 1] ?? "", 10) : 0;
+  const highTier = Number.isFinite(maxRateMbps) && maxRateMbps > 40 ? ["-tier", "high"] : [];
+  return ["-nostdin", "-v", "error", ...REMUX_ALLOCATION_ARGS, "-max_streams", "1", "-threads", "1",
+    "-protocol_whitelist", "pipe", "-format_whitelist", "matroska",
+    "-hwaccel:v:0", "cuda", "-hwaccel_output_format:v:0", "cuda",
+    "-i", "pipe:0",
+    ...(Number.isFinite(startSec) && startSec > 0 ? ["-ss", startSec.toFixed(3)] : []),
+    "-map", "0:v:0", "-an", "-sn",
+    "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", ...rateArgs, "-g", "48",
+    "-bf", "0", "-surfaces", "8", "-rc-lookahead", "0",
+    "-profile:v", source.is10Bit ? "main10" : "main", ...highTier, ...color,
     "-map_metadata", "-1", "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:1"];
 }
 
@@ -139,6 +165,10 @@ export interface LiveGpuTranscodeOptions {
   durationSec?: number;
   /** Image subtitle drawn into the frames by the strict decoder (requires the CPU decoder). */
   burnSubtitle?: { ordinal: number; width: number; height: number };
+  /** Combine NVDEC + NVENC in one zero-copy GPU worker (requires decoder === "nvdec" and no CPU filters). */
+  zeroCopyGpu?: boolean;
+  /** Optional dev-mode TV encode telemetry from the NVENC worker. */
+  tvEncodeStats?: (sample: TvEncodeSample, pid: number | undefined) => void;
 }
 
 /**
@@ -151,6 +181,7 @@ export class LiveGpuTranscode extends EventEmitter {
   readonly stdout: Readable;
   readonly stderr = null;
   readonly decoder: GpuDecoder;
+  private readonly zeroCopyGpu: boolean;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   killed = false;
@@ -162,23 +193,27 @@ export class LiveGpuTranscode extends EventEmitter {
     super();
     const { geometry, filter } = o.video;
     const nvdec = o.decoder === "nvdec";
+    const zeroCopy = nvdec && Boolean(o.zeroCopyGpu) && !o.burnSubtitle && !filter;
     const live = { ...o.source, live: true };
     const decode = { geometry, filter, videoOrdinal: o.videoOrdinal, startSec: o.startSec, live: true, burnSubtitle: nvdec ? undefined : o.burnSubtitle };
     const trim = o.audio?.trimSec && o.audio.trimSec > 0 && !o.source.copyts ? ["-ss", o.audio.trimSec.toFixed(3)] : [];
     this.decoder = o.decoder;
+    this.zeroCopyGpu = zeroCopy;
     this.pipe = startGpuPipeline({
       bin: o.bin,
       signal: this.stop.signal,
       decoder: o.decoder,
+      zeroCopyGpu: zeroCopy,
       sourceArgs: nvdec
         ? [...videoDemuxArgs({ ...live, videoOrdinal: o.videoOrdinal }), "pipe:1"]
         : [...rawDecodeArgs({ ...live, ...decode, nvdec: false }), "pipe:1"],
       // The NVDEC worker keeps the strict demuxer's timestamps so its frame grid matches the sidecar.
-      nvdecArgs: nvdec ? [...rawDecodeArgs({ formats: "matroska", copyts: true, ...decode, nvdec: true }), "pipe:1"] : undefined,
+      nvdecArgs: nvdec && !zeroCopy ? [...rawDecodeArgs({ formats: "matroska", copyts: true, ...decode, nvdec: true }), "pipe:1"] : undefined,
       sidecarArgs: o.audio ? ["-map", `0:a:${o.audio.ordinal}`, ...trim, ...o.audio.codecArgs, "-vn", "-sn", "-dn",
         "-map_metadata", "-1", "-map_chapters", "-1", "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:3"] : undefined,
       encoderArgs: o.encoderArgs,
       muxerArgs: o.muxerArgs,
+      ...(o.tvEncodeStats ? { tvEncodeStats: o.tvEncodeStats } : {}),
       frameBytes: geometry.frameBytes,
       maxFrames: Math.ceil(((o.durationSec && o.durationSec > 0 ? o.durationSec : 48 * 3600) + 60) * geometry.fps),
       // Keep latency low: the muxer reads encoded video as soon as it is produced.
@@ -204,15 +239,16 @@ export class LiveGpuTranscode extends EventEmitter {
     return true;
   }
 
-  /** The NVDEC worker itself failed with a CUDA/hwaccel error (demote this codec to CPU decoding). */
+  /** The NVDEC worker (or zero-copy GPU worker) failed with a CUDA/hwaccel error (demote this codec to CPU decoding). */
   nvdecStartupFailed(): boolean {
-    const code = this.pipe.exitCode("NVDEC decoder");
-    return this.decoder === "nvdec" && code !== undefined && code !== 0 && isNvdecStartupError(this.pipe.stderr("NVDEC decoder"));
+    const role = this.zeroCopyGpu ? "GPU encoder" : "NVDEC decoder";
+    const code = this.pipe.exitCode(role);
+    return this.decoder === "nvdec" && code !== undefined && code !== 0 && isNvdecStartupError(this.pipe.stderr(role));
   }
 
   /** Diagnostics of the workers that failed (no movie paths: workers only see pipes). */
   diagnostics(): string {
-    if (this.nvdecStartupFailed()) return this.pipe.stderr("NVDEC decoder");
+    if (this.nvdecStartupFailed()) return this.pipe.stderr(this.zeroCopyGpu ? "GPU encoder" : "NVDEC decoder");
     const roles = ["Strict decoder", "Strict demuxer", "NVDEC decoder", "GPU encoder", "Strict muxer"] as const;
     const text = roles.flatMap((role) => {
       const code = this.pipe.exitCode(role);
@@ -242,23 +278,36 @@ export function startDlnaGpuTranscode(o: {
   outputTsOffsetSec: number;
   /** Image subtitle to burn in; the caller passes decoder "cpu" with it. */
   burnSubtitle?: { ordinal: number; width: number; height: number };
+  /** Reserve ~10% of maxBitrateMbps for audio + MPEG-TS + HTTP pacer headroom (Web Sharing live). */
+  pacedCeiling?: boolean;
+  /** Optional dev-mode TV encode telemetry from the NVENC worker. */
+  tvEncodeStats?: (sample: TvEncodeSample, pid: number | undefined) => void;
 }): LiveGpuTranscode {
   const { probe } = o;
   const startSec = Number.isFinite(o.startSec) && o.startSec > 0 ? o.startSec : 0;
   const offset = Number.isFinite(o.outputTsOffsetSec) && o.outputTsOffsetSec > 0 ? o.outputTsOffsetSec : 0;
+  const zeroCopy = o.decoder === "nvdec" && !o.video.filter && !o.burnSubtitle;
+  const videoSource = liveVideoFromDlnaProbe(probe);
+  const rateArgs = dlnaRateArgs(o.maxBitrateMbps, "hevc_nvenc", false, Boolean(o.pacedCeiling));
+  const encoderArgs = zeroCopy
+    ? liveZeroCopyNvencArgs(videoSource, rateArgs, startSec)
+    : liveNvencArgs(videoSource, o.video.geometry, rateArgs);
+  if (o.tvEncodeStats) addTvEncodeStats(encoderArgs);
   return new LiveGpuTranscode({
     bin: o.bin,
     decoder: o.decoder,
+    zeroCopyGpu: zeroCopy,
     source: { formats: REMUX_FORMATS },
     videoOrdinal: 0,
     video: o.video,
     startSec,
     audio: probe.audioCodec ? { ordinal: o.audioOrdinal ?? 0, codecArgs: dlnaAudioCodecArgs(probe), trimSec: startSec } : undefined,
-    encoderArgs: liveNvencArgs(liveVideoFromDlnaProbe(probe), o.video.geometry, dlnaRateArgs(o.maxBitrateMbps, "hevc_nvenc")),
+    encoderArgs,
     muxerArgs: liveMuxerArgs(Boolean(probe.audioCodec), 0, [
       ...(offset > 0 ? ["-output_ts_offset", offset.toFixed(3)] : []), "-f", "mpegts", "pipe:1"]),
     durationSec: probe.durationSec,
     ...(o.burnSubtitle ? { burnSubtitle: o.burnSubtitle } : {}),
+    ...(o.tvEncodeStats ? { tvEncodeStats: o.tvEncodeStats } : {}),
   });
 }
 

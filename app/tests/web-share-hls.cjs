@@ -927,6 +927,17 @@ test("TV encode samples separate packet bitrate, paced speed and output waits", 
   ]);
 });
 
+test("addTvEncodeStats appends post-encode stats before pipe:1 on Windows NVENC args", () => {
+  const { addTvEncodeStats } = require(path.join(distMain, "tv-encode-stats.js"));
+  const { liveNvencArgs } = require(path.join(distMain, "gpu-live.js"));
+  const { gpuGeometryFor } = require(path.join(distMain, "gpu-encode.js"));
+  const geom = gpuGeometryFor(1920, 1080, 24, true, "24000/1001");
+  const args = liveNvencArgs({ width: 1920, height: 1080, is10Bit: true }, geom, ["-b:v", "52M", "-maxrate", "65M", "-bufsize", "130M"]);
+  addTvEncodeStats(args);
+  assert.equal(args[args.length - 1], "pipe:1");
+  assert.deepEqual(args.slice(-5, -1), ["-stats_enc_post:v:0", "pipe:2", "-stats_enc_post_fmt:v:0", "lumex-video:{dt}:{size}"]);
+});
+
 test("sandboxed VideoToolbox live packet stats agree with independently probed video", {
   skip: process.platform !== "darwin" || !canIntegrate,
 }, async () => {
@@ -1539,6 +1550,38 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     } finally {
       nvdec.resetNvdecTrialsForTests();
     }
+
+    // 3. Failure during a live MPEG-TS worker's startup transparently falls back to CPU decode on the same output stream.
+    try {
+      const launches = [];
+      const host = new hls.WebShareHls({
+        openSource: async (id) => (id === "nv3" ? localSource(mkv) : null),
+        ffmpegPath: ffmpeg,
+        ffprobePath: ffprobe,
+        detectEncoder: async () => "hevc_nvenc",
+        selectNvdec: async (_bin, encoder, source) => (nvdec.isNvdecCandidate(encoder, source) ? "nvdec" : undefined),
+        getQualityCap: () => ({ maxBitrateMbps: 8, maxResolution: 720 }),
+        launch: (bin, args, kind) => {
+          if (kind !== "segment") return { command: bin, args, env: process.env, cleanup() {} };
+          const hasNvdec = args.includes("-hwaccel:v:0") && args[args.indexOf("-hwaccel:v:0") + 1] === "cuda";
+          launches.push(hasNvdec);
+          if (hasNvdec) return failScript("Failed to initialise CUDA hwaccel\n");
+          return { command: bin, args: rewriteNvencToLibx265(args), env: process.env, cleanup() {} };
+        },
+      });
+      try {
+        const res = await host.live("nv3", new URLSearchParams("start=0"), false, { client: "tv-nvdec" });
+        assert.equal(res?.contentType, "video/mpeg");
+        const bytes = await readAll(res);
+        assert.ok(bytes.length > 188 && bytes[0] === 0x47, "live MPEG-TS fallback produced valid TS packets");
+        assert.deepEqual(launches, [true, false], "live tried NVDEC, then transparently fell back to CPU");
+      } finally {
+        host.close();
+      }
+      assert.equal(await nvdec.canDecodeWithNvdec(ffmpeg, { codec: "h264", is10Bit: false, pixelFormat: "yuv420p", width: 1920, height: 1080 }), false);
+    } finally {
+      nvdec.resetNvdecTrialsForTests();
+    }
   });
 
   test("?quality= overrides the host cap: original/below-cap copy video (HLS and live MPEG-TS), 720p transcodes; sidecars listed", async (t) => {
@@ -1610,9 +1653,11 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
         assert.equal(liveHead?.contentType, "video/mpeg");
       }
 
-      // Verify /live/*.ts on an uncapped movie copies video (-c:v copy) instead of re-encoding to HEVC.
+      // Verify /live/*.ts on a below-cap movie copies video (-c:v copy) without pacing it to the cap.
+      cap = { maxBitrateMbps: 100, maxResolution: 0 };
       const liveRes = await host.live("q", new URLSearchParams("start=0"), false, { client: "tv-remux" });
       assert.equal(liveRes?.contentType, "video/mpeg");
+      assert.equal(liveRes?.liveMaxMbps, undefined, "below-cap video copy is not throttled by the transcode pacer");
       const tsBytes = await readAll(liveRes);
       const tsFile = path.join(tmpRoot, "uncapped-live.ts");
       fs.writeFileSync(tsFile, tsBytes);

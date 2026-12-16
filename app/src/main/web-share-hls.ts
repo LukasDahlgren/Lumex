@@ -26,7 +26,7 @@ import { findFfmpeg, findFfprobe, isDevPlayback } from "./config";
 import { addTvEncodeStats, watchTvEncodeStats } from "./tv-encode-stats";
 import { diagnosticLog } from "./diagnostic-log";
 import { codecNameFromLabel } from "./web-share-track-memory";
-import { DLNA_IMAGE_SUBTITLE_DECODERS, dlnaBurnInCodecs, buildDlnaRemuxSeekArgs, buildDlnaTranscodeArgs, detectDlnaVideoEncoder, type DlnaMediaProbe, type DlnaVideoEncoder } from "./dlna-transcode";
+import { DLNA_IMAGE_SUBTITLE_DECODERS, dlnaBurnInCodecs, dlnaRateArgs, buildDlnaRemuxSeekArgs, buildDlnaTranscodeArgs, detectDlnaVideoEncoder, type DlnaMediaProbe, type DlnaVideoEncoder } from "./dlna-transcode";
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
 import {
   isNvdecStartupError,
@@ -371,7 +371,7 @@ interface PrewarmedLive {
   client?: string;
   abort: AbortController;
   output?: PassThrough;
-  ready: Promise<{ output: PassThrough; startSec: number } | null>;
+  ready: Promise<{ output: PassThrough; startSec: number; paced: boolean } | null>;
   ttl: NodeJS.Timeout;
   taken: boolean;
 }
@@ -705,7 +705,7 @@ export class WebShareHls implements WebShareStreaming {
         this.prewarmedLive = null;
         const abortPrewarm = () => pw.abort.abort();
         liveSignal.addEventListener("abort", abortPrewarm, { once: true });
-        let spawned: { output: PassThrough; startSec: number } | null;
+        let spawned: { output: PassThrough; startSec: number; paced: boolean } | null;
         try {
           spawned = await pw.ready;
         } finally {
@@ -716,7 +716,10 @@ export class WebShareHls implements WebShareStreaming {
           throw abortError();
         }
         if (spawned && !spawned.output.destroyed && !spawned.output.writableEnded) {
-          const { output, startSec } = spawned;
+          const { output, startSec, paced } = spawned;
+          if (isDevPlayback()) {
+            diagnosticLog("app", `${new Date().toISOString()} [TV live] claim-prewarm movie=${movieId} start=${startSec.toFixed(1)}s bufferedBytes=${output.readableLength}`);
+          }
           for (const session of this.sessions) if (client && session.client === client) this.dropSession(session);
           this.liveStreams.add(output);
           const stop = () => output.destroy();
@@ -726,7 +729,7 @@ export class WebShareHls implements WebShareStreaming {
             this.liveStreams.delete(output);
             releaseClientLive();
           });
-          return { contentType, liveMaxMbps, body: output, headers: { "X-Lumex-Start-Sec": startSec.toFixed(3) } };
+          return { contentType, ...(paced ? { liveMaxMbps } : {}), body: output, headers: { "X-Lumex-Start-Sec": startSec.toFixed(3) } };
         }
         if (spawned && !spawned.output.destroyed) spawned.output.destroy();
       } else if (pw && !pw.taken) {
@@ -739,7 +742,7 @@ export class WebShareHls implements WebShareStreaming {
         return null;
       }
       spawned.output.once("close", releaseClientLive);
-      return { contentType, liveMaxMbps, body: spawned.output, headers: { "X-Lumex-Start-Sec": spawned.startSec.toFixed(3) } };
+      return { contentType, ...(spawned.paced ? { liveMaxMbps } : {}), body: spawned.output, headers: { "X-Lumex-Start-Sec": spawned.startSec.toFixed(3) } };
     } catch (err) {
       releaseClientLive();
       throw err;
@@ -751,7 +754,7 @@ export class WebShareHls implements WebShareStreaming {
     query: URLSearchParams,
     call: HlsCallOptions,
     streamOpts: { highWaterMark?: number; trackAsActive: boolean; onStartSec?: (startSec: number) => void },
-  ): Promise<{ output: PassThrough; startSec: number } | null> {
+  ): Promise<{ output: PassThrough; startSec: number; paced: boolean } | null> {
     const start = Number(query.get("start") ?? 0);
     if (!Number.isFinite(start) || start < 0 || start > 86400) return null;
     const source = await this.opts.openSource(movieId);
@@ -792,80 +795,157 @@ export class WebShareHls implements WebShareStreaming {
       for (const session of this.sessions) if (call.client && session.client === call.client) this.dropSession(session);
     }
     const release = await this.acquireSessionSlots(movieId, signal);
-    let input: Readable | undefined;
-    let worker: Worker | undefined;
+    let activeInput: Readable | undefined;
+    let activeWorker: Worker | undefined;
+    let output: PassThrough | undefined;
     try {
       signal.throwIfAborted();
-      input = await source.createStream(seg?.byteStart ?? 0, source.size - 1);
-      signal.throwIfAborted();
       const bin = this.ffmpeg();
-      if (!tc) {
-        // Under the quality cap and no burn-in: stream-copy the original video and convert only incompatible audio (e.g. TrueHD/DTS -> AC-3).
-        // BlockSlicer already starts cleanly on the IDR keyframe seg.start, so pass startSec: 0 (no mid-GOP -ss).
-        const args = buildDlnaRemuxSeekArgs({
-          startSec: 0,
-          outputTsOffsetSec: 0,
-          probe,
-          audioOrdinal: track?.ordinal,
-        });
-        worker = startWorker(this.launch(bin, [...REMUX_ALLOCATION_ARGS, ...args], "segment"), "segment");
-      } else {
-        const { gpu, hwDecode, hardwareDecode, maxResolution, encoder } = tc.options;
-        if (gpu) {
-          worker = gpuWorker(startDlnaGpuTranscode({
-            ...options, bin, video: gpu, decoder: !burnSubtitle && hwDecode === "nvdec" ? "nvdec" : "cpu",
-          }));
-        } else {
-          const trace = encoder === "hevc_videotoolbox" && isDevPlayback();
-          // The live HTTP response paces the entire TS stream. A second peak limit
-          // makes VideoToolbox undershoot its average target on macOS.
-          const networkOnly = process.platform === "darwin" && encoder === "hevc_videotoolbox" && options.maxBitrateMbps > 0;
-          const args = buildDlnaTranscodeArgs({
-            ...options, networkOnly, encoder, maxResolution, hwDecode: hardwareDecode ? "videotoolbox" : hwDecode,
-          });
-          if (trace) addTvEncodeStats(args);
-          worker = startWorker(this.launch(bin, [...REMUX_ALLOCATION_ARGS, ...args], "segment", !burnSubtitle && usesNvdec(tc.options)), "segment");
-          if (trace && worker.proc.stderr && worker.proc.stdout) {
-            const proc = worker.proc;
-            const target = args[args.indexOf("-b:v") + 1];
-            const label = `[TV encode] pid=${proc.pid} capMbps=${options.maxBitrateMbps} target=${args.includes("-b:v") ? target : "quality"} networkOnly=${networkOnly}`;
-            watchTvEncodeStats(worker.proc.stderr, worker.proc.stdout, sample => {
-              diagnosticLog("app", `${new Date().toISOString()} ${label} videoMbps=${sample.videoMbps.toFixed(2)}` +
-                ` speed=${sample.speed.toFixed(2)}x outputPausedPct=${sample.outputPausedPct.toFixed(1)} mediaSec=${sample.mediaSec.toFixed(2)}`);
-            });
-          }
-        }
-      }
-      const output = new PassThrough({ highWaterMark: streamOpts.highWaterMark || 256 * 1024 });
-      if (streamOpts.trackAsActive) this.liveStreams.add(output);
-      const stop = () => output.destroy();
+      const out = new PassThrough({ highWaterMark: streamOpts.highWaterMark || 256 * 1024 });
+      output = out;
+      if (streamOpts.trackAsActive) this.liveStreams.add(out);
+      const stop = () => out.destroy();
       const timer = setTimeout(stop, SEGMENT_FIRST_BYTE_TIMEOUT_MS);
-      const stdout = worker.proc.stdout!;
-      stdout.once("data", () => clearTimeout(timer));
-      output.once("close", () => {
+      const devLog = isDevPlayback();
+      const startedAt = performance.now();
+      let retriedCpu = false;
+
+      out.once("close", () => {
         clearTimeout(timer);
-        this.liveStreams.delete(output);
+        this.liveStreams.delete(out);
         signal.removeEventListener("abort", stop);
-        input?.destroy();
-        worker?.kill();
+        if (devLog) {
+          const stderr = activeWorker?.stderr().slice(-240).replace(/\s+/g, " ") ?? "";
+          diagnosticLog("app", `${new Date().toISOString()} [TV live] close movie=${movieId} elapsedMs=${Math.round(performance.now() - startedAt)} bufferedBytes=${out.readableLength} aborted=${signal.aborted}${stderr ? ` stderr=${stderr}` : ""}`);
+        }
+        activeInput?.destroy();
+        activeWorker?.kill();
       });
       signal.addEventListener("abort", stop, { once: true });
-      worker.exited.then(code => {
-        release();
-        if (code === 0) output.end();
-        else output.destroy(new Error("TV stream stopped"));
-      });
-      output.on("error", () => {}); // Can fail before the HTTP pipeline attaches.
-      stdout.on("error", stop);
-      stdout.pipe(output, { end: false });
-      const slicer = layout && seg ? new BlockSlicer({ videoTracks: layout.videoTracks, startTicks: seg.startTicks,
-        onEnd: () => input?.destroy() }) : undefined;
-      input.once("error", stop);
-      feedWorker(worker, layout?.headerFeed ?? Buffer.alloc(0), input, slicer);
-      return { output, startSec: actualStart };
+      out.on("error", () => {}); // Can fail before the HTTP pipeline attaches.
+
+      const startAttempt = async (allowNvdec: boolean): Promise<void> => {
+        signal.throwIfAborted();
+        const attemptInput = await source.createStream(seg?.byteStart ?? 0, source.size - 1);
+        if (signal.aborted || out.destroyed) {
+          attemptInput.destroy();
+          release();
+          return;
+        }
+        activeInput = attemptInput;
+        let attemptWorker: Worker;
+        if (!tc) {
+          // Under the quality cap and no burn-in: stream-copy the original video and convert only incompatible audio (e.g. TrueHD/DTS -> AC-3).
+          // BlockSlicer already starts cleanly on the IDR keyframe seg.start, so pass startSec: 0 (no mid-GOP -ss).
+          const args = buildDlnaRemuxSeekArgs({
+            startSec: 0,
+            outputTsOffsetSec: 0,
+            probe,
+            audioOrdinal: track?.ordinal,
+          });
+          attemptWorker = startWorker(this.launch(bin, [...REMUX_ALLOCATION_ARGS, ...args], "segment"), "segment");
+        } else {
+          const { gpu, hwDecode, hardwareDecode, maxResolution, encoder } = tc.options;
+          if (encoder === "libx264") throw new Error("Unsupported live encoder");
+          const useNvdec = allowNvdec && !burnSubtitle && hwDecode === "nvdec";
+          if (gpu) {
+            const decoder = useNvdec ? "nvdec" : "cpu";
+            const trace = isDevPlayback();
+            const rate = dlnaRateArgs(options.maxBitrateMbps, "hevc_nvenc", false, true);
+            const bIdx = rate.indexOf("-b:v");
+            const target = bIdx >= 0 && rate[bIdx + 1] && rate[bIdx + 1] !== "0" ? rate[bIdx + 1] : "quality";
+            const maxIdx = rate.indexOf("-maxrate");
+            const maxrate = maxIdx >= 0 && rate[maxIdx + 1] ? ` maxrate=${rate[maxIdx + 1]}` : "";
+            attemptWorker = gpuWorker(startDlnaGpuTranscode({
+              ...options, bin, video: gpu, decoder, pacedCeiling: true,
+              ...(trace ? {
+                tvEncodeStats: (sample, pid) => {
+                  const label = `[TV encode] pid=${pid} encoder=hevc_nvenc decode=${decoder} capMbps=${options.maxBitrateMbps} target=${target}${maxrate} networkOnly=false`;
+                  diagnosticLog("app", `${new Date().toISOString()} ${label} videoMbps=${sample.videoMbps.toFixed(2)}` +
+                    ` speed=${sample.speed.toFixed(2)}x outputPausedPct=${sample.outputPausedPct.toFixed(1)} mediaSec=${sample.mediaSec.toFixed(2)}`);
+                },
+              } : {}),
+            }));
+          } else {
+            const trace = encoder === "hevc_videotoolbox" && isDevPlayback();
+            // The live HTTP response paces the entire TS stream. A second peak limit
+            // makes VideoToolbox undershoot its average target on macOS.
+            const networkOnly = process.platform === "darwin" && encoder === "hevc_videotoolbox" && options.maxBitrateMbps > 0;
+            const args = buildDlnaTranscodeArgs({
+              ...options, networkOnly, encoder, maxResolution, hwDecode: hardwareDecode ? "videotoolbox" : useNvdec ? "nvdec" : undefined,
+            });
+            if (trace) addTvEncodeStats(args);
+            attemptWorker = startWorker(this.launch(bin, [...REMUX_ALLOCATION_ARGS, ...args], "segment", useNvdec && usesNvdec(tc.options)), "segment");
+            if (trace && attemptWorker.proc.stderr && attemptWorker.proc.stdout) {
+              const proc = attemptWorker.proc;
+              const target = args[args.indexOf("-b:v") + 1];
+              const label = `[TV encode] pid=${proc.pid} capMbps=${options.maxBitrateMbps} target=${args.includes("-b:v") ? target : "quality"} networkOnly=${networkOnly}`;
+              watchTvEncodeStats(attemptWorker.proc.stderr, attemptWorker.proc.stdout, sample => {
+                diagnosticLog("app", `${new Date().toISOString()} ${label} videoMbps=${sample.videoMbps.toFixed(2)}` +
+                  ` speed=${sample.speed.toFixed(2)}x outputPausedPct=${sample.outputPausedPct.toFixed(1)} mediaSec=${sample.mediaSec.toFixed(2)}`);
+              });
+            }
+          }
+        }
+        activeWorker = attemptWorker;
+        if (devLog) {
+          const mode = !tc ? "copy" : `${tc.options.encoder}/${allowNvdec && !burnSubtitle && tc.options.hwDecode === "nvdec" ? "nvdec" : tc.options.hardwareDecode ? "vt" : "cpu"}`;
+          diagnosticLog("app", `${new Date().toISOString()} [TV live] start movie=${movieId} mode=${mode} start=${actualStart.toFixed(1)}s prewarm=${!streamOpts.trackAsActive}`);
+        }
+        let gotData = false;
+        const stdout = attemptWorker.proc.stdout!;
+        stdout.once("data", () => {
+          gotData = true;
+          clearTimeout(timer);
+          if (devLog) {
+            diagnosticLog("app", `${new Date().toISOString()} [TV live] first-byte movie=${movieId} elapsedMs=${Math.round(performance.now() - startedAt)}`);
+          }
+        });
+        const canFallbackNvdec = allowNvdec && !retriedCpu && !burnSubtitle && tc?.options.hwDecode === "nvdec" && Boolean(tc.nvdecSource);
+        stdout.on("error", () => {
+          if (!gotData && canFallbackNvdec) return;
+          stop();
+        });
+        stdout.pipe(out, { end: false });
+        const slicer = layout && seg ? new BlockSlicer({ videoTracks: layout.videoTracks, startTicks: seg.startTicks,
+          onEnd: () => attemptInput.destroy() }) : undefined;
+        attemptInput.once("error", () => {
+          if (activeInput === attemptInput) stop();
+        });
+        feedWorker(attemptWorker, layout?.headerFeed ?? Buffer.alloc(0), attemptInput, slicer);
+        attemptWorker.exited.then(code => {
+          stdout.unpipe(out);
+          if (devLog && code !== 0 && !signal.aborted && !out.destroyed) {
+            const detail = attemptWorker.stderr().slice(-300);
+            diagnosticLog("app", `${new Date().toISOString()} [TV live] worker-exit movie=${movieId} code=${code} gotData=${gotData} elapsedMs=${Math.round(performance.now() - startedAt)}${detail ? ` stderr=${detail}` : ""}`);
+          }
+          if (code === 0) {
+            release();
+            out.end();
+            return;
+          }
+          if (!gotData && canFallbackNvdec && !signal.aborted && !out.destroyed && isNvdecStartupError(attemptWorker.stderr())) {
+            retriedCpu = true;
+            attemptInput.destroy();
+            reportNvdecStartupFailure(bin, tc!.nvdecSource!);
+            entry.softwareDecode = true;
+            void startAttempt(false).catch(() => {
+              release();
+              out.destroy(new Error("TV stream stopped"));
+            });
+            return;
+          }
+          release();
+          out.destroy(new Error("TV stream stopped"));
+        });
+      };
+
+      await startAttempt(true);
+      return { output: out, startSec: actualStart, paced: Boolean(tc) };
     } catch (err) {
-      input?.destroy();
-      worker?.kill();
+      output?.destroy();
+      activeInput?.destroy();
+      activeWorker?.kill();
       release();
       throw err;
     }

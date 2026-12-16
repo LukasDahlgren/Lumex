@@ -1,5 +1,6 @@
 import { subtitleBurnInFilterGraph } from "./subtitle-burn";
 import { DOWNLOAD_PROGRESS_ARGS, watchDownloadProgress, type ConversionListener } from "./download-progress";
+import { watchTvEncodeStats, type TvEncodeSample } from "./tv-encode-stats";
 import type { DownloadQuality, TransferJob } from "../shared/types";
 import { canDecodeDownloadInHardware, downloadAudioLanguages, downloadDimensions, downloadFilter } from "./download-quality";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -212,14 +213,18 @@ export function canEncodeRawNvenc(bin: string, tenBit = false): Promise<boolean>
 }
 
 /** Validate complete fixed-size frames in the parent before the GPU worker sees them. */
-export function rawFrameGate(frameBytes: number, maxFrames: number): Transform {
+export function rawFrameGate(frameBytes: number, maxFrames: number, onBytes?: (n: number) => void): Transform {
   if (!Number.isSafeInteger(frameBytes) || frameBytes <= 0 || frameBytes > 4096 * 4096 * 3 ||
       !Number.isSafeInteger(maxFrames) || maxFrames <= 0) throw new Error("Invalid raw video bounds.");
   let frame = Buffer.allocUnsafe(frameBytes);
   let filled = 0;
   let count = 0;
   return new Transform({
+    // Keep up to one validated frame queued for NVENC while assembling the next from NVDEC
+    // so decode and encode overlap without unbounded RAM growth.
+    readableHighWaterMark: frameBytes,
     transform(chunk: Buffer, _encoding, callback) {
+      onBytes?.(chunk.length);
       let offset = 0;
       while (offset < chunk.length) {
         const n = Math.min(frameBytes - filled, chunk.length - offset);
@@ -239,6 +244,82 @@ export function rawFrameGate(frameBytes: number, maxFrames: number): Transform {
       callback(filled || !count ? new Error("Decoded video ended with an incomplete or empty frame stream.") : undefined);
     },
   });
+}
+
+/**
+ * Validate complete fixed-size frames from `src` and write them to `dst` using two reusable
+ * frame buffers (avoiding 600 MB/s of 25 MB VirtualAlloc/page-fault churn at 4K 10-bit on Windows).
+ * Never forwards a partial trailing frame; rejects on incomplete/empty stream or frame limit.
+ */
+async function pipeValidatedRawFrames(
+  src: Readable,
+  dst: Writable,
+  frameBytes: number,
+  maxFrames: number,
+  signal: AbortSignal,
+  onBytes?: (n: number) => void,
+): Promise<void> {
+  if (!Number.isSafeInteger(frameBytes) || frameBytes <= 0 || frameBytes > 4096 * 4096 * 3 ||
+      !Number.isSafeInteger(maxFrames) || maxFrames <= 0) throw new Error("Invalid raw video bounds.");
+  const slots = [Buffer.allocUnsafe(frameBytes), Buffer.allocUnsafe(frameBytes)];
+  let cur = 0;
+  let filled = 0;
+  let count = 0;
+  let writePending: Promise<void> | null = null;
+  let dstError: Error | null = null;
+
+  const onDstError = (err: Error) => { dstError = err; };
+  dst.on("error", onDstError);
+
+  const onAbort = () => {
+    src.destroy(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
+    dst.destroy();
+  };
+  if (signal.aborted) {
+    dst.removeListener("error", onDstError);
+    throw signal.reason ?? new Error("Aborted");
+  }
+  signal.addEventListener("abort", onAbort, { once: true });
+
+  const writeSlot = (buf: Buffer): Promise<void> => new Promise<void>((resolve, reject) => {
+    if (dstError) { reject(dstError); return; }
+    if (dst.destroyed) { reject(new Error("Raw frame destination closed.")); return; }
+    dst.write(buf, (err) => (err ? reject(err) : resolve()));
+  });
+
+  try {
+    for await (const raw of src) {
+      if (dstError) throw dstError;
+      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+      onBytes?.(chunk.length);
+      let offset = 0;
+      while (offset < chunk.length) {
+        const n = Math.min(frameBytes - filled, chunk.length - offset);
+        chunk.copy(slots[cur], filled, offset, offset + n);
+        filled += n;
+        offset += n;
+        if (filled === frameBytes) {
+          if (++count > maxFrames) throw new Error("Decoded video exceeded its frame limit.");
+          if (writePending) await writePending;
+          if (dstError) throw dstError;
+          writePending = writeSlot(slots[cur]);
+          writePending.catch(() => {});
+          cur ^= 1;
+          filled = 0;
+        }
+      }
+    }
+    if (writePending) await writePending;
+    if (dstError) throw dstError;
+    if (filled || !count) throw new Error("Decoded video ended with an incomplete or empty frame stream.");
+    await new Promise<void>((resolve, reject) => {
+      if (dstError) { reject(dstError); return; }
+      dst.end((err?: Error | null) => (err ? reject(err) : resolve()));
+    });
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    dst.removeListener("error", onDstError);
+  }
 }
 
 /** Worker roles of a GPU pipeline. Only "NVDEC decoder" loads CUDA, only "GPU encoder" loads NVENC. */
@@ -265,9 +346,15 @@ export interface GpuPipelineSpec {
   sourceArgs: string[];
   /** Extra source outputs written as Matroska to pipe:3 (audio/subtitle sidecar for the muxer). */
   sidecarArgs?: string[];
-  /** NVDEC worker arguments (raw frames on pipe:1); required when `decoder` is "nvdec". */
+  /** NVDEC worker arguments (raw frames on pipe:1); required when `decoder` is "nvdec" and not `zeroCopyGpu`. */
   nvdecArgs?: string[];
-  /** Raw-frame NVENC worker arguments (rawvideo on pipe:0, encoded video on pipe:1). */
+  /**
+   * Combined zero-copy NVDEC+NVENC inside the single GPU worker (`encoderArgs` reads the strict
+   * demuxer's video-only Matroska on pipe:0 and writes encoded HEVC Matroska on pipe:1, keeping
+   * frames on the GPU with zero raw frames in Node).
+   */
+  zeroCopyGpu?: boolean;
+  /** Raw-frame (or zero-copy) NVENC worker arguments (encoded video on pipe:1). */
   encoderArgs: string[];
   /** Strict muxer arguments: encoded video on pipe:0, sidecar on pipe:3, output on pipe:1. */
   muxerArgs: string[];
@@ -277,6 +364,8 @@ export interface GpuPipelineSpec {
   local?: FileHandle;
   /** Report the GPU encoder's progress (downloads). */
   report?: { listener: ConversionListener; duration: number };
+  /** Report live TV video packet stats from the GPU encoder worker (dev diagnostics). */
+  tvEncodeStats?: (sample: TvEncodeSample, pid: number | undefined) => void;
   /** Bytes buffered between the encoder and the muxer (lets the source reach a late sidecar packet). */
   encodedBufferBytes?: number;
 }
@@ -346,6 +435,10 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
     });
     children.push(proc);
     if (report && proc.stderr) watchDownloadProgress(proc.stderr, report.duration, report.listener);
+    if (gpu && spec.tvEncodeStats && proc.stderr && proc.stdout) {
+      const pid = proc.pid;
+      watchTvEncodeStats(proc.stderr, proc.stdout, (sample) => spec.tvEncodeStats!(sample, pid));
+    }
     proc.stderr?.on("data", (chunk: Buffer) => { tails.set(role, ((tails.get(role) ?? "") + chunk.toString("utf8")).slice(-2048)); });
     proc.on("error", error => fail(error));
     const failed = () => gpu ? new GpuEncodeError(`${role} failed.`) : new Error(`${role} failed.`);
@@ -362,24 +455,32 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
   };
   const sidecar = Boolean(spec.sidecarArgs?.length);
   const nvdec = spec.decoder === "nvdec";
-  if (nvdec && !spec.nvdecArgs) throw new Error("NVDEC decoder arguments are missing.");
+  const zeroCopy = nvdec && Boolean(spec.zeroCopyGpu);
+  if (nvdec && !zeroCopy && !spec.nvdecArgs) throw new Error("NVDEC decoder arguments are missing.");
   const muxOutput = countBytes("muxed");
   try {
     const source = start(nvdec ? "Strict demuxer" : "Strict decoder", [...spec.sourceArgs, ...(spec.sidecarArgs ?? [])],
       sidecar, "strict", Boolean(spec.local));
-    const decoder = nvdec ? start("NVDEC decoder", [...spec.nvdecArgs!], false, "nvdec") : source;
-    // This worker receives fixed-size validated raw pixels, not source containers, audio or subtitles.
+    const decoder = nvdec && !zeroCopy ? start("NVDEC decoder", [...spec.nvdecArgs!], false, "nvdec") : source;
+    // In zero-copy live mode this worker receives only the strict demuxer's video-only Matroska;
+    // otherwise it receives fixed-size validated raw pixels, never source containers/audio/subtitles.
     const encoder = start("GPU encoder", [...spec.encoderArgs], false, "gpu");
     const muxer = start("Strict muxer", [...spec.muxerArgs], sidecar);
     operations.push(source.exited, encoder.exited, muxer.exited,
       protect(pipeline(muxer.proc.stdout!, muxOutput, { signal })),
-      protect(pipeline(decoder.proc.stdout!, countBytes("decoded"), rawFrameGate(spec.frameBytes, spec.maxFrames), encoder.proc.stdin!, { signal })),
       // Allow the source to reach a delayed first audio/subtitle packet while
       // the muxer is still opening that input. Never buffer the whole movie.
       protect(pipeline(encoder.proc.stdout!, countBytes("encoded", spec.encodedBufferBytes ?? 16 * 1024 * 1024), muxer.proc.stdin!, { signal })));
-    // Compressed video only, so a small buffer lets the demuxer reach a delayed sidecar packet.
-    if (nvdec) operations.push(decoder.exited,
-      protect(pipeline(source.proc.stdout!, countBytes("demuxed", 4 * 1024 * 1024), decoder.proc.stdin!, { signal })));
+    if (zeroCopy) {
+      operations.push(
+        protect(pipeline(source.proc.stdout!, countBytes("demuxed", 4 * 1024 * 1024), encoder.proc.stdin!, { signal })));
+    } else {
+      operations.push(
+        protect(pipeValidatedRawFrames(decoder.proc.stdout!, encoder.proc.stdin!, spec.frameBytes, spec.maxFrames, signal, n => { progress.decoded += n; })));
+      // Compressed video only, so a small buffer lets the demuxer reach a delayed sidecar packet.
+      if (nvdec) operations.push(decoder.exited,
+        protect(pipeline(source.proc.stdout!, countBytes("demuxed", 4 * 1024 * 1024), decoder.proc.stdin!, { signal })));
+    }
     if (sidecar) operations.push(protect(pipeline(source.proc.stdio[3] as Readable, countBytes("sidecar"), muxer.proc.stdio[3] as Writable, { signal })));
     return {
       input: spec.local ? undefined : source.proc.stdin!,

@@ -214,6 +214,25 @@ test("capped TV output stays under 65 Mbps across rolling seconds, including aft
   await assert.rejects(paceTvStream(Readable.from([data]), 65, abort.signal).next(), { name: "AbortError" });
 });
 
+test("capped TV output stays under 65 Mbps and avoids undershoot under 15.625 ms Windows timer ticks", async () => {
+  const { paceTvStream } = require(path.join(distMain, "tv-stream-rate.js"));
+  let now = 0;
+  const abort = new AbortController();
+  const data = Buffer.alloc(20_000_000, 0x47);
+  const recent = [];
+  let total = 0, peak = 0;
+  for await (const part of paceTvStream(Readable.from([data]), 65, abort.signal, () => now,
+    async ms => { now = Math.ceil((now + ms) / 15.625) * 15.625; }, 16)) {
+    total += part.length;
+    recent.push({ at: now, bytes: part.length });
+    while (recent[0].at <= now - 1000) recent.shift();
+    peak = Math.max(peak, recent.reduce((sum, p) => sum + p.bytes, 0));
+    if (total === part.length) now += 3000;
+  }
+  assert.equal(total, data.length);
+  assert.ok(peak * 8 <= 65e6 && peak * 8 > 62e6, String(peak));
+});
+
 test("TV live HTTP paces a prebuffered stream and counts every delivered byte", async () => {
   const data = Buffer.alloc(250000, 0x47);
   const { port } = await startServer({ streaming: {
@@ -520,7 +539,8 @@ test("TV app CSS avoids properties newer than Chromium 47 (CSS variables are fla
   const prefixed = css.match(/-webkit-filter\s*:/g) || [];
   assert.equal(prefixed.length, filters.length, "every filter: needs a -webkit-filter: next to it");
 
-  const { flattenCssVars } = await import(path.resolve(__dirname, "../scripts/tizen-css.mjs"));
+  const { pathToFileURL } = require("node:url");
+  const { flattenCssVars } = await import(pathToFileURL(path.resolve(__dirname, "../scripts/tizen-css.mjs")).href);
   const flat = flattenCssVars(css);
   assert.doesNotMatch(flat, /var\(/, "packaged tv.css still uses var()");
   assert.doesNotMatch(flat, /--[\w-]+\s*:/, "packaged tv.css still defines custom properties");
@@ -2448,4 +2468,52 @@ test("TV player: uncapped live resume falls back cleanly when HEAD fails, omits 
   resolveStale("206.000");
   await app.flushMicrotasks();
   assert.equal(opens.length, 2, "stale HEAD resolution after close must not open engine");
+});
+
+test("TV engine: claiming an in-flight preprepareAvplay resolves once prepareAsync finishes", async () => {
+  let prepareSuccess = null;
+  let playCalls = 0;
+  let openCalls = 0;
+  const avplay = {
+    open() { openCalls += 1; },
+    setListener() {},
+    setDisplayRect() {},
+    setDisplayMethod() {},
+    setStreamingProperty() {},
+    setBufferingParam() {},
+    prepareAsync(onOk) { prepareSuccess = onOk; },
+    play() { playCalls += 1; },
+    stop() {},
+    close() {},
+    getDuration() { return 600000; },
+    getCurrentTime() { return 0; },
+  };
+  const ctx = {
+    window: { webapis: { avplay }, innerWidth: 1920, innerHeight: 1080 },
+    document: { addEventListener() {}, getElementById() { return { classList: { add() {}, remove() {} } }; }, hidden: false },
+    setTimeout,
+    clearTimeout,
+    Promise,
+    Math,
+    Error,
+    Lumex: {},
+  };
+  ctx.window.Lumex = ctx.Lumex;
+  vm.runInNewContext(fs.readFileSync(path.join(TV_DIR, "js", "engine.js"), "utf8"), ctx, { filename: "engine.js" });
+
+  const url = "http://192.168.1.10:47100/s/tok/live/m1.ts?start=142.700";
+  ctx.Lumex.preprepareAvplay(url, 0, { uhd: true });
+  assert.equal(openCalls, 1);
+  assert.equal(typeof prepareSuccess, "function");
+
+  // User presses Play while AVPlay is still in prepareAsync ("preparing" state).
+  const engine = ctx.Lumex.createEngine({
+    time() {}, duration() {}, buffering() {}, playing() {}, paused() {}, ended() {}, error() {},
+  });
+  const openPromise = engine.open(url, 0, { uhd: true });
+  // Now AVPlay finishes preparing; claiming must not have dropped the callback.
+  prepareSuccess();
+  await openPromise;
+  assert.equal(openCalls, 1, "reused the pre-prepared AVPlay instance without reopening");
+  assert.equal(playCalls, 1, "started playback once prepareAsync resolved");
 });

@@ -473,12 +473,15 @@ export function dlnaAudioCodecArgs(probe?: DlnaMediaProbe | null): string[] {
 }
 
 /** Video rate control for a DLNA transcode (bitrate cap, or constant quality without one). */
-export function dlnaRateArgs(maxBitrateMbps: number, encoder: DlnaVideoEncoder, networkOnly = false): string[] {
+export function dlnaRateArgs(maxBitrateMbps: number, encoder: DlnaVideoEncoder, networkOnly = false, pacedCeiling = false): string[] {
   const maxMbps = Math.max(8, Math.min(200, Math.round(maxBitrateMbps)));
   const targetMbps = Math.max(6, Math.round(maxMbps * 0.8));
   if (networkOnly && encoder === "hevc_videotoolbox" && maxBitrateMbps > 0) return ["-b:v", `${targetMbps}M`];
+  // When the HTTP response is paced at maxMbps, reserve ~10% of the wire ceiling for audio,
+  // MPEG-TS mux overhead, and timer headroom so sustained high-complexity scenes never outrun the pacer.
+  const peakMbps = pacedCeiling ? Math.max(targetMbps, Math.floor(maxMbps * 0.9)) : maxMbps;
   return maxBitrateMbps > 0
-    ? ["-b:v", `${targetMbps}M`, "-maxrate", `${maxMbps}M`, "-bufsize", `${maxMbps * 2}M`]
+    ? ["-b:v", `${targetMbps}M`, "-maxrate", `${peakMbps}M`, "-bufsize", `${peakMbps * 2}M`]
     : encoder === "hevc_videotoolbox"
       ? ["-q:v", "65"]
       : encoder === "hevc_nvenc" ? ["-cq", "23", "-b:v", "0"] : ["-crf", "23"];

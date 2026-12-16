@@ -122,6 +122,7 @@
       startSec: startSec,
       opts: opts,
       state: "preparing",
+      claimed: false,
       cancelled: false,
       timer: null,
       idleTimer: null,
@@ -154,7 +155,7 @@
           oncurrentplaytime: function () {},
           onstreamcompleted: function () {},
           onerror: function () {
-            if (preprepared !== entry || entry.cancelled) return;
+            if ((preprepared !== entry && !entry.claimed) || entry.cancelled) return;
             entry.state = "failed";
             finish(false);
           },
@@ -169,22 +170,24 @@
         return;
       }
       entry.timer = setTimeout(function () {
-        if (preprepared !== entry || entry.cancelled) return;
+        if ((preprepared !== entry && !entry.claimed) || entry.cancelled) return;
         entry.state = "failed";
         finish(false);
       }, PREPARE_TIMEOUT_MS);
       try {
         av.prepareAsync(
           function () {
-            if (preprepared !== entry || entry.cancelled) return;
+            if ((preprepared !== entry && !entry.claimed) || entry.cancelled) return;
             entry.state = "ready";
-            entry.idleTimer = setTimeout(function () {
-              if (preprepared === entry) cancelPreprepareAvplay();
-            }, PREPREPARE_IDLE_MS);
+            if (!entry.claimed) {
+              entry.idleTimer = setTimeout(function () {
+                if (preprepared === entry) cancelPreprepareAvplay();
+              }, PREPREPARE_IDLE_MS);
+            }
             finish(true);
           },
           function () {
-            if (preprepared !== entry || entry.cancelled) return;
+            if ((preprepared !== entry && !entry.claimed) || entry.cancelled) return;
             entry.state = "failed";
             finish(false);
           }
@@ -342,6 +345,7 @@
       // Reuse an already pre-prepared (or still-preparing) AVPlay session for this exact stream.
       var claimed = preprepared;
       if (claimed && !claimed.cancelled && claimed.url === url && Math.abs(claimed.startSec - startSec) <= 1 && claimed.state !== "failed") {
+        claimed.claimed = true;
         preprepared = null;
         clearTimeout(claimed.idleTimer);
         self.opened = true;

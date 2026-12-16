@@ -1061,7 +1061,12 @@ export async function startWebShareHost(
       const entry = sharedEntry(movieId);
       if (!entry) return;
       if (!entry.localPath) requestMoviePrefetch(entry.relPath, reason);
-      if (live && activeHls) activeHls.prewarmLive(movieId, live, client);
+      // On Windows, prewarming a capped live transcode spawns 4 AppContainer workers (and copies
+      // ffmpeg.exe for each), so keep Drive prefetch on Home hover but only prewarm live workers
+      // once the movie detail page is opened.
+      if (live && activeHls && !(process.platform === "win32" && reason === "hover")) {
+        activeHls.prewarmLive(movieId, live, client);
+      }
     },
     cancelPrefetch(movieId, client) {
       activeHls?.cancelPrewarmLive(movieId, client);
