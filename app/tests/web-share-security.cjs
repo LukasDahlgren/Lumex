@@ -493,6 +493,21 @@ test("library output is whitelisted to contract fields", () => {
   assert.equal(flags.movies[1].inWatchlist, undefined);
 });
 
+test("library home shelves keep only known movies and clean titles", () => {
+  const out = sanitizeLibrary({
+    movies: [{ id: "m1", title: "A", playable: true }, { id: "m2", title: "B", playable: true }],
+    continueWatching: [],
+    homeShelves: [
+      { id: "tonight", title: "Short enough\u0000 for tonight", movieIds: ["m2", "m1", "m2", "zzz", 7] },
+      { id: "Bad Id", title: "X", movieIds: ["m1"] },
+      { id: "random", title: "Random", movieIds: ["zzz"] },
+      { id: "rated", title: "", movieIds: ["m1"] },
+    ],
+  });
+  assert.deepEqual(out.homeShelves, [{ id: "tonight", title: "Short enough  for tonight", movieIds: ["m2", "m1"] }]);
+  assert.equal("homeShelves" in sanitizeLibrary({ movies: [], continueWatching: [], homeShelves: [] }), false);
+});
+
 // ---------- HTTP server ----------
 
 test("HTTP: headers, host, method, CSRF, body and role enforcement", async (t) => {

@@ -1,5 +1,6 @@
 import zlib from "node:zlib";
 import { matroskaAppendedCues, matroskaIndexLayout } from "./matroska";
+import { decodePgsBlocks, type PgsRawBlock, type PgsSubtitlePage } from "./pgs-decoder";
 
 /**
  * Embedded text subtitles from a Matroska file without reading the whole movie.
@@ -97,9 +98,12 @@ const TAIL_BYTES = 16 * 1024;
 const MAX_HEADER_ELEMENT_BYTES = 8 * 1024 * 1024;
 const MAX_CUES_BYTES = 16 * 1024 * 1024;
 const MAX_LEVEL1_HOPS = 24;
-/** A subtitle line is a few hundred bytes; this covers the block header and a long line. */
+/** A text subtitle line is a few hundred bytes; PGS bitmaps are typically a few KiB. */
 const BLOCK_WINDOW_BYTES = 4096;
-const MAX_BLOCK_BYTES = 256 * 1024;
+const PGS_BLOCK_WINDOW_BYTES = 16 * 1024;
+const MAX_BLOCK_BYTES = 512 * 1024;
+/** Lookbehind/lookahead margin around a PGS page window so epoch state and clear-screen blocks are included. */
+const PGS_WINDOW_MARGIN_SEC = 15;
 /** Reads closer than this are merged into one range request. */
 const MERGE_GAP_BYTES = 64 * 1024;
 const MAX_MERGED_READ_BYTES = 1024 * 1024;
@@ -351,7 +355,9 @@ export async function readMatroskaSubtitleIndex(read: RangeReader, size: number,
     }
   }
   const index: MatroskaSubtitleIndex = { segmentData, timestampScale, tracks, cues: new Map() };
-  const wanted = new Set(tracks.filter((t) => t.kind === "text" && !t.encrypted).map((t) => t.number));
+  const wanted = new Set(
+    tracks.filter((t) => (t.kind === "text" || t.codecId === "S_HDMV/PGS") && !t.encrypted).map((t) => t.number),
+  );
   if (cuesOffset === undefined || cuesOffset >= size || !wanted.size) return index;
   const cuesHead = elementAt(await at(cuesOffset, 16), 0, cuesOffset);
   if (!cuesHead || cuesHead.id !== ID.Cues || cuesHead.end === undefined) return index;
@@ -364,6 +370,11 @@ export async function readMatroskaSubtitleIndex(read: RangeReader, size: number,
 /** Ordinals of text tracks whose blocks the Cues index, i.e. that `extractMatroskaSubtitle` can read. */
 export function indexedTextOrdinals(index: MatroskaSubtitleIndex): Set<number> {
   return new Set(index.tracks.filter((t) => t.kind === "text" && !t.encrypted && (index.cues.get(t.number)?.length ?? 0) > 0).map((t) => t.ordinal));
+}
+
+/** Ordinals of PGS tracks whose blocks the Cues index, i.e. that `extractMatroskaPgsSubtitle` can read. */
+export function indexedPgsOrdinals(index: MatroskaSubtitleIndex): Set<number> {
+  return new Set(index.tracks.filter((t) => t.codecId === "S_HDMV/PGS" && !t.encrypted && (index.cues.get(t.number)?.length ?? 0) > 0).map((t) => t.ordinal));
 }
 
 // ---------- blocks ----------
@@ -411,7 +422,7 @@ export function findCueBlock(buf: Buffer, base: number, cue: MatroskaSubtitleCue
   return undefined;
 }
 
-function decodePayload(payload: Buffer, track: MatroskaSubtitleTrack): string | undefined {
+function decompressPayload(payload: Buffer, track: MatroskaSubtitleTrack): Buffer | undefined {
   let data = payload;
   if (track.compression) {
     if (track.compression.algo === 3) data = Buffer.concat([track.compression.settings ?? Buffer.alloc(0), data]);
@@ -419,7 +430,12 @@ function decodePayload(payload: Buffer, track: MatroskaSubtitleTrack): string | 
       try { data = zlib.inflateSync(data, { maxOutputLength: MAX_BLOCK_BYTES }); } catch { return undefined; }
     } else return undefined;
   }
-  return data.toString("utf8").replace(/\0+$/, "");
+  return data;
+}
+
+function decodePayload(payload: Buffer, track: MatroskaSubtitleTrack): string | undefined {
+  const data = decompressPayload(payload, track);
+  return data?.toString("utf8").replace(/\0+$/, "");
 }
 
 /** The dialogue text of an ASS/SSA block (`ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text`). */
@@ -482,29 +498,31 @@ export function buildSrt(lines: SubtitleLine[]): string {
   return out.join("\n");
 }
 
-/**
- * SRT for one indexed text track, from small range reads of only its blocks. Throws when the
- * track is not indexed or fewer than half of its blocks can be read.
- */
-export async function extractMatroskaSubtitle(read: RangeReader, index: MatroskaSubtitleIndex, ordinal: number, signal?: AbortSignal): Promise<string> {
-  const track = index.tracks.find((t) => t.ordinal === ordinal);
-  if (!track || track.kind !== "text" || track.encrypted) throw new Error("Subtitle track cannot be read");
-  const cues = index.cues.get(track.number);
-  if (!cues?.length) throw new Error("Subtitle track is not indexed");
-  const scale = index.timestampScale / 1e9;
+interface ReadTrackBlock {
+  cue: MatroskaSubtitleCue;
+  payload: Buffer;
+  duration?: number;
+}
+
+async function readTrackBlocks(
+  read: RangeReader,
+  cues: MatroskaSubtitleCue[],
+  blockWindowBytes: number,
+  signal?: AbortSignal,
+): Promise<{ blocks: ReadTrackBlock[]; failed: number }> {
   // Group nearby blocks into one read: subtitle blocks often sit close together.
   const ordered = [...cues].sort((a, b) => a.clusterOffset + a.relativePosition - (b.clusterOffset + b.relativePosition));
   const groups: Array<{ start: number; end: number; cues: MatroskaSubtitleCue[] }> = [];
   for (const cue of ordered) {
     const start = cue.clusterOffset + 5 + cue.relativePosition;
-    const end = cue.clusterOffset + 12 + cue.relativePosition + BLOCK_WINDOW_BYTES;
+    const end = cue.clusterOffset + 12 + cue.relativePosition + blockWindowBytes;
     const last = groups[groups.length - 1];
     if (last && start - last.end <= MERGE_GAP_BYTES && end - last.start <= MAX_MERGED_READ_BYTES) {
       last.end = Math.max(last.end, end);
       last.cues.push(cue);
     } else groups.push({ start, end, cues: [cue] });
   }
-  const lines: SubtitleLine[] = [];
+  const blocks: ReadTrackBlock[] = [];
   let failed = 0;
   let next = 0;
   const worker = async () => {
@@ -531,18 +549,78 @@ export async function extractMatroskaSubtitle(read: RangeReader, index: Matroska
           }
         }
         if (!block?.complete) { failed += 1; continue; }
-        const raw = decodePayload(block.payload, track);
-        const t = raw === undefined ? undefined : lineText(raw, track);
-        if (raw === undefined) { failed += 1; continue; }
-        if (!t) continue;
-        const start = cue.time * scale;
-        const ticks = block.duration ?? cue.duration;
-        const length = ticks !== undefined && ticks > 0 ? Math.min(ticks * scale, MAX_LINE_SEC) : DEFAULT_LINE_SEC;
-        lines.push({ start, end: start + length, text: t });
+        blocks.push({ cue, payload: block.payload, ...(block.duration !== undefined ? { duration: block.duration } : {}) });
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, groups.length) }, worker));
+  return { blocks, failed };
+}
+
+/**
+ * SRT for one indexed text track, from small range reads of only its blocks. Throws when the
+ * track is not indexed or fewer than half of its blocks can be read.
+ */
+export async function extractMatroskaSubtitle(read: RangeReader, index: MatroskaSubtitleIndex, ordinal: number, signal?: AbortSignal, window?: { start: number; end: number }): Promise<string> {
+  const track = index.tracks.find((t) => t.ordinal === ordinal);
+  if (!track || track.kind !== "text" || track.encrypted) throw new Error("Subtitle track cannot be read");
+  let cues = index.cues.get(track.number);
+  if (!cues?.length) throw new Error("Subtitle track is not indexed");
+  const scale = index.timestampScale / 1e9;
+  if (window) {
+    // Keep lines crossing the page boundary, including cues with no indexed duration.
+    cues = cues.filter(cue => cue.time * scale < window.end &&
+      cue.time * scale + (cue.duration ? Math.min(MAX_LINE_SEC, cue.duration * scale) : MAX_LINE_SEC) > window.start);
+    if (!cues.length) return "";
+  }
+  const { blocks, failed: readFailed } = await readTrackBlocks(read, cues, BLOCK_WINDOW_BYTES, signal);
+  const lines: SubtitleLine[] = [];
+  let failed = readFailed;
+  for (const b of blocks) {
+    const raw = decodePayload(b.payload, track);
+    const t = raw === undefined ? undefined : lineText(raw, track);
+    if (raw === undefined) { failed += 1; continue; }
+    if (!t) continue;
+    const start = b.cue.time * scale;
+    const ticks = b.duration ?? b.cue.duration;
+    const length = ticks !== undefined && ticks > 0 ? Math.min(ticks * scale, MAX_LINE_SEC) : DEFAULT_LINE_SEC;
+    lines.push({ start, end: start + length, text: t });
+  }
   if (failed > cues.length / 2) throw new Error("Could not read the subtitle track");
   return buildSrt(lines);
+}
+
+/**
+ * Decoded transparent PNG overlay cues for one indexed PGS (`S_HDMV/PGS`) track within a time
+ * window, read directly via bounded Matroska range requests without touching video frames.
+ */
+export async function extractMatroskaPgsSubtitle(
+  read: RangeReader,
+  index: MatroskaSubtitleIndex,
+  ordinal: number,
+  window: { start: number; end: number },
+  signal?: AbortSignal,
+): Promise<PgsSubtitlePage> {
+  const track = index.tracks.find((t) => t.ordinal === ordinal);
+  if (!track || track.codecId !== "S_HDMV/PGS" || track.encrypted) throw new Error("PGS track cannot be read");
+  const allCues = index.cues.get(track.number);
+  if (!allCues?.length) throw new Error("PGS track is not indexed");
+  const scale = index.timestampScale / 1e9;
+  const readStart = Math.max(0, window.start - PGS_WINDOW_MARGIN_SEC);
+  const readEnd = window.end + PGS_WINDOW_MARGIN_SEC;
+  const cues = allCues.filter((cue) => {
+    const t = cue.time * scale;
+    return t >= readStart && t < readEnd;
+  });
+  if (!cues.length) return { cues: [] };
+  const { blocks, failed: readFailed } = await readTrackBlocks(read, cues, PGS_BLOCK_WINDOW_BYTES, signal);
+  const rawBlocks: PgsRawBlock[] = [];
+  let failed = readFailed;
+  for (const b of blocks) {
+    const data = decompressPayload(b.payload, track);
+    if (!data) { failed += 1; continue; }
+    rawBlocks.push({ timeSec: b.cue.time * scale, payload: data });
+  }
+  if (failed > cues.length / 2) throw new Error("Could not read the PGS subtitle track");
+  return decodePgsBlocks(rawBlocks, window);
 }

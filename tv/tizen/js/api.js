@@ -591,6 +591,8 @@
   var MOVIE_CACHE_TTL_MS = 120000;
   var movieCache = Object.create(null);
   var movieCacheOrder = [];
+  var tokenCache = Object.create(null);
+  var tokenCacheOrder = [];
 
   function evictMovieCacheEntry(id) {
     delete movieCache[id];
@@ -598,9 +600,46 @@
     if (i >= 0) movieCacheOrder.splice(i, 1);
   }
 
+  function evictTokenCacheEntry(id) {
+    delete tokenCache[id];
+    var i = tokenCacheOrder.indexOf(id);
+    if (i >= 0) tokenCacheOrder.splice(i, 1);
+  }
+
   function clearMovieCache() {
     movieCache = Object.create(null);
     movieCacheOrder = [];
+    tokenCache = Object.create(null);
+    tokenCacheOrder = [];
+  }
+
+  function fetchStreamToken(id) {
+    var now = Date.now();
+    var entry = tokenCache[id];
+    if (entry && now - entry.at < MOVIE_CACHE_TTL_MS) {
+      var idx = tokenCacheOrder.indexOf(id);
+      if (idx >= 0) tokenCacheOrder.splice(idx, 1);
+      tokenCacheOrder.push(id);
+      return entry.promise;
+    }
+    if (entry) evictTokenCacheEntry(id);
+    var p = request("/api/stream/" + encodeURIComponent(id));
+    var record = { promise: p, at: now };
+    tokenCache[id] = record;
+    tokenCacheOrder.push(id);
+    while (tokenCacheOrder.length > MOVIE_CACHE_MAX) {
+      var oldest = tokenCacheOrder.shift();
+      delete tokenCache[oldest];
+    }
+    p.then(null, function () {
+      if (tokenCache[id] === record) evictTokenCacheEntry(id);
+    });
+    return p;
+  }
+
+  function warmStreamToken(id) {
+    if (!id) return Promise.resolve(null);
+    return fetchStreamToken(id);
   }
 
   function fetchMovie(id) {
@@ -871,15 +910,18 @@
       return fetchMovie(id);
     },
     warmMovie: warmMovie,
+    warmStreamToken: warmStreamToken,
     clearMovieCache: clearMovieCache,
-    prefetch: function (id, reason) {
-      return request("/api/prefetch", { method: "POST", body: { movieId: id, reason: reason || "page" } });
+    prefetch: function (id, reason, opts) {
+      var body = { movieId: id, reason: reason || "page" };
+      if (opts && opts.live) body.live = opts.live;
+      return request("/api/prefetch", { method: "POST", body: body });
     },
     cancelPrefetch: function (id) {
       return request("/api/prefetch", { method: "POST", body: id ? { movieId: id, cancel: true } : { cancel: true } });
     },
     streamToken: function (id) {
-      return request("/api/stream/" + encodeURIComponent(id));
+      return fetchStreamToken(id);
     },
     reportState: function (state) {
       return request("/api/state", { method: "POST", body: state });

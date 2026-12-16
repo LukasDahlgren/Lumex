@@ -49,6 +49,152 @@
     return window.webapis && window.webapis.avplay ? window.webapis.avplay : null;
   }
 
+  // ---------- AVPlay pre-prepare (single hardware decoder, kept READY & hidden on movie page) ----------
+
+  var preprepared = null;
+  var activeAvplayOpen = false;
+
+  function configureAvplay(av, opts) {
+    av.setDisplayRect(0, 0, 1920, 1080);
+    try {
+      av.setDisplayMethod("PLAYER_DISPLAY_MODE_LETTER_BOX");
+    } catch (e) {
+      // Older firmware: letterbox is the default.
+    }
+    if (opts.uhd) {
+      try {
+        av.setStreamingProperty("SET_MODE_4K", "TRUE");
+      } catch (e) {
+        // Not a UHD panel.
+      }
+    }
+    if (opts.adaptive) {
+      // Start HLS at the highest variant instead of ramping up from the lowest.
+      try {
+        av.setStreamingProperty("ADAPTIVE_INFO", "STARTBITRATE=HIGHEST");
+      } catch (e) {
+        // Not supported on this model.
+      }
+    }
+    // Keep initial pre-roll short over LAN (host already prefetches/buffers in RAM).
+    try {
+      av.setBufferingParam("PLAYER_BUFFER_FOR_PLAY", "PLAYER_BUFFER_SIZE_IN_SECOND", 1);
+      av.setBufferingParam("PLAYER_BUFFER_FOR_RESUME", "PLAYER_BUFFER_SIZE_IN_SECOND", 2);
+    } catch (e) {
+      // Older firmware may ignore or reject custom buffering params.
+    }
+  }
+
+  function cancelPreprepareAvplay() {
+    var entry = preprepared;
+    if (!entry) return;
+    preprepared = null;
+    entry.cancelled = true;
+    clearTimeout(entry.timer);
+    if (entry.settle) entry.settle(false);
+    var av = avplayApi();
+    if (!av || activeAvplayOpen) return;
+    try {
+      av.stop();
+    } catch (e) {
+      // Not playing.
+    }
+    try {
+      av.close();
+    } catch (e) {
+      // Already closed.
+    }
+  }
+
+  function preprepareAvplay(url, startSec, opts) {
+    var av = avplayApi();
+    if (!av || !url || activeAvplayOpen) return Promise.resolve(false);
+    startSec = startSec || 0;
+    opts = opts || {};
+    if (preprepared && !preprepared.cancelled && preprepared.url === url && Math.abs(preprepared.startSec - startSec) <= 1) {
+      return preprepared.promise;
+    }
+    cancelPreprepareAvplay();
+    var entry = {
+      url: url,
+      startSec: startSec,
+      opts: opts,
+      state: "preparing",
+      cancelled: false,
+      timer: null,
+      settle: null,
+      promise: null,
+    };
+    preprepared = entry;
+    entry.promise = new Promise(function (resolve) {
+      var settled = false;
+      function finish(ok) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(entry.timer);
+        if (!ok && preprepared === entry) {
+          preprepared = null;
+          if (!activeAvplayOpen) {
+            try { av.stop(); } catch (e) {}
+            try { av.close(); } catch (e) {}
+          }
+        }
+        resolve(ok);
+      }
+      entry.settle = finish;
+      try {
+        av.open(url);
+        av.setListener({
+          onbufferingstart: function () {},
+          onbufferingprogress: function () {},
+          onbufferingcomplete: function () {},
+          oncurrentplaytime: function () {},
+          onstreamcompleted: function () {},
+          onerror: function () {
+            if (preprepared !== entry || entry.cancelled) return;
+            entry.state = "failed";
+            finish(false);
+          },
+          onevent: function () {},
+          onsubtitlechange: function () {},
+          ondrmevent: function () {},
+        });
+        configureAvplay(av, opts);
+      } catch (err) {
+        entry.state = "failed";
+        finish(false);
+        return;
+      }
+      entry.timer = setTimeout(function () {
+        if (preprepared !== entry || entry.cancelled) return;
+        entry.state = "failed";
+        finish(false);
+      }, PREPARE_TIMEOUT_MS);
+      try {
+        av.prepareAsync(
+          function () {
+            if (preprepared !== entry || entry.cancelled) return;
+            entry.state = "ready";
+            finish(true);
+          },
+          function () {
+            if (preprepared !== entry || entry.cancelled) return;
+            entry.state = "failed";
+            finish(false);
+          }
+        );
+      } catch (err) {
+        entry.state = "failed";
+        finish(false);
+      }
+    });
+    return entry.promise;
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden && !activeAvplayOpen) cancelPreprepareAvplay();
+  });
+
   // ---------- AVPlay ----------
 
   function AvplayEngine(listener) {
@@ -64,12 +210,17 @@
     var av = this.av;
     var listener = this.listener;
     opts = opts || {};
+    startSec = startSec || 0;
     this.close();
     this.object.classList.add("is-active");
     var gen = (this.openGen = (this.openGen || 0) + 1);
+    var tOpen = Date.now();
+    var timing = (this.lastTiming = { openMs: 0, prepareMs: 0, seekMs: 0, playMs: 0 });
     return new Promise(function (resolveOpen, rejectOpen) {
       var done = false;
       var timer = null;
+      var tPrepare = 0;
+      var tSeek = 0;
       function current() {
         return !done && gen === self.openGen;
       }
@@ -85,9 +236,7 @@
         clearTimeout(timer);
         rejectOpen(err);
       }
-      try {
-        av.open(url);
-        self.opened = true;
+      function attachListeners() {
         av.setListener({
           onbufferingstart: function () {
             if (gen !== self.openGen) return;
@@ -118,59 +267,113 @@
           onsubtitlechange: function () {},
           ondrmevent: function () {},
         });
-        av.setDisplayRect(0, 0, 1920, 1080);
-        try {
-          av.setDisplayMethod("PLAYER_DISPLAY_MODE_LETTER_BOX");
-        } catch (e) {
-          // Older firmware: letterbox is the default.
-        }
-        if (opts.uhd) {
-          try {
-            av.setStreamingProperty("SET_MODE_4K", "TRUE");
-          } catch (e) {
-            // Not a UHD panel.
-          }
-        }
-        if (opts.adaptive) {
-          // Start HLS at the highest variant instead of ramping up from the lowest.
-          try {
-            av.setStreamingProperty("ADAPTIVE_INFO", "STARTBITRATE=HIGHEST");
-          } catch (e) {
-            // Not supported on this model.
-          }
-        }
-      } catch (err) {
-        reject(new Error((err && err.name) || "open_failed"));
-        return;
       }
-      timer = setTimeout(function () {
+      function startPrepared() {
         if (!current()) return;
-        reject(new Error("prepare_timeout"));
-        self.close();
-      }, PREPARE_TIMEOUT_MS);
-      av.prepareAsync(
-        function () {
+        var begin = function () {
           if (!current()) return;
-          var begin = function () {
+          if (tSeek) timing.seekMs = Date.now() - tSeek;
+          try {
+            var tPlay = Date.now();
+            av.play();
+            timing.playMs = Date.now() - tPlay;
+            listener.playing();
+            resolve();
+          } catch (err) {
+            reject(new Error((err && err.name) || "play_failed"));
+          }
+        };
+        if (startSec > 1) {
+          var targetMs = Math.floor(startSec * 1000);
+          tSeek = Date.now();
+          av.seekTo(targetMs, begin, function () {
+            // Some Tizen firmware rejects seekTo in READY state (e.g. HLS or certain containers);
+            // start playback first and seek immediately once PLAYING.
             if (!current()) return;
             try {
+              var tPlay = Date.now();
               av.play();
+              timing.playMs = Date.now() - tPlay;
               listener.playing();
-              resolve();
+              var doneSeek = function () {
+                if (tSeek) timing.seekMs = Date.now() - tSeek;
+                resolve();
+              };
+              av.seekTo(targetMs, doneSeek, doneSeek);
             } catch (err) {
               reject(new Error((err && err.name) || "play_failed"));
             }
-          };
-          if (startSec > 1) {
-            av.seekTo(Math.floor(startSec * 1000), begin, begin);
-          } else {
-            begin();
-          }
-        },
-        function (err) {
-          reject(new Error((err && err.name) || "prepare_failed"));
+          });
+        } else {
+          begin();
         }
-      );
+      }
+      function openFresh() {
+        if (!current()) return;
+        tOpen = Date.now();
+        try {
+          av.open(url);
+          self.opened = true;
+          activeAvplayOpen = true;
+          timing.openMs = Date.now() - tOpen;
+          attachListeners();
+          configureAvplay(av, opts);
+        } catch (err) {
+          reject(new Error((err && err.name) || "open_failed"));
+          return;
+        }
+        timer = setTimeout(function () {
+          if (!current()) return;
+          reject(new Error("prepare_timeout"));
+          self.close();
+        }, PREPARE_TIMEOUT_MS);
+        tPrepare = Date.now();
+        av.prepareAsync(
+          function () {
+            if (!current()) return;
+            timing.prepareMs = Date.now() - tPrepare;
+            startPrepared();
+          },
+          function (err) {
+            reject(new Error((err && err.name) || "prepare_failed"));
+          }
+        );
+      }
+
+      // Reuse an already pre-prepared (or still-preparing) AVPlay session for this exact stream.
+      var claimed = preprepared;
+      if (claimed && !claimed.cancelled && claimed.url === url && Math.abs(claimed.startSec - startSec) <= 1 && claimed.state !== "failed") {
+        preprepared = null;
+        self.opened = true;
+        activeAvplayOpen = true;
+        if (claimed.state === "ready") {
+          try {
+            attachListeners();
+          } catch (e) {
+            // Keep going; av.play() will verify state.
+          }
+          startPrepared();
+          return;
+        }
+        tPrepare = Date.now();
+        claimed.promise.then(function (ok) {
+          if (!current()) return;
+          if (ok) {
+            timing.prepareMs = Date.now() - tPrepare;
+            try {
+              attachListeners();
+            } catch (e) {}
+            startPrepared();
+            return;
+          }
+          self.opened = false;
+          activeAvplayOpen = false;
+          openFresh();
+        });
+        return;
+      }
+      if (claimed) cancelPreprepareAvplay();
+      openFresh();
     });
   };
 
@@ -319,6 +522,7 @@
     this.holding = this.scrubbing = this.buffering = false;
     if (!this.opened) return;
     this.opened = false;
+    activeAvplayOpen = false;
     try {
       this.av.stop();
     } catch (e) {
@@ -487,4 +691,6 @@
   L.hasNativePlayer = function () {
     return Boolean(avplayApi());
   };
+  L.preprepareAvplay = preprepareAvplay;
+  L.cancelPreprepareAvplay = cancelPreprepareAvplay;
 })();

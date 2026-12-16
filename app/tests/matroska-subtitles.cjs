@@ -54,6 +54,8 @@ test("reads only the indexed subtitle blocks, with timing, ASS markup and compre
     [3, 5, "image", "fin", false, false],
   ]);
   assert.deepEqual([...subs.indexedTextOrdinals(index)].sort(), [0, 1, 2]);
+  assert.equal(await subs.extractMatroskaSubtitle(reader(mkv), index, 0, undefined, { start: 2, end: 4 }),
+    "1\n00:00:01,000 --> 00:00:02,500\nHello <i>world</i>\n", "carry an active line across page boundaries in movie time");
   assert.equal(await subs.extractMatroskaSubtitle(reader(mkv), index, 0),
     "1\n00:00:01,000 --> 00:00:02,500\nHello <i>world</i>\n\n2\n00:00:04,250 --> 00:00:05,250\nTwo\nlines\n");
   assert.equal(await subs.extractMatroskaSubtitle(reader(mkv), index, 1),
@@ -133,4 +135,117 @@ test("streamed uploads get subtitle cues from the indexer and read back the same
   assert.deepEqual([...subs.indexedTextOrdinals(index)], [0]);
   assert.equal(await subs.extractMatroskaSubtitle(reader(data), index, 0),
     "1\n00:00:00,500 --> 00:00:01,000\nOne\n\n2\n00:00:03,000 --> 00:00:04,500\nTwo\n");
+});
+
+function pgsSegment(type, body) {
+  const head = Buffer.alloc(3);
+  head[0] = type;
+  head.writeUInt16BE(body.length, 1);
+  return Buffer.concat([head, body]);
+}
+
+function buildPgsDisplaySet({ width = 1920, height = 1080, objects = [], epochStart = true, palette = [] }) {
+  const pcsParts = [];
+  const pcsHead = Buffer.alloc(11);
+  pcsHead.writeUInt16BE(width, 0);
+  pcsHead.writeUInt16BE(height, 2);
+  pcsHead[4] = 0x10;
+  pcsHead.writeUInt16BE(1, 5);
+  pcsHead[7] = epochStart ? 0x80 : 0x00;
+  pcsHead[8] = 0x00;
+  pcsHead[9] = 0; // paletteId
+  pcsHead[10] = objects.length;
+  pcsParts.push(pcsHead);
+  for (const obj of objects) {
+    const entry = Buffer.alloc(8);
+    entry.writeUInt16BE(obj.id, 0);
+    entry[2] = 0;
+    entry[3] = 0;
+    entry.writeUInt16BE(obj.x, 4);
+    entry.writeUInt16BE(obj.y, 6);
+    pcsParts.push(entry);
+  }
+  const segs = [pgsSegment(0x16, Buffer.concat(pcsParts))];
+  if (palette.length) {
+    const pds = Buffer.alloc(2 + palette.length * 5);
+    pds[0] = 0;
+    pds[1] = 0;
+    palette.forEach(([id, y, cr, cb, a], idx) => {
+      const o = 2 + idx * 5;
+      pds[o] = id; pds[o + 1] = y; pds[o + 2] = cr; pds[o + 3] = cb; pds[o + 4] = a;
+    });
+    segs.push(pgsSegment(0x14, pds));
+  }
+  for (const obj of objects) {
+    const rle = obj.rle;
+    const ods = Buffer.alloc(11 + rle.length);
+    ods.writeUInt16BE(obj.id, 0);
+    ods[2] = 0;
+    ods[3] = 0xc0; // first & last
+    const dataLen = 4 + rle.length;
+    ods[4] = (dataLen >> 16) & 0xff;
+    ods[5] = (dataLen >> 8) & 0xff;
+    ods[6] = dataLen & 0xff;
+    ods.writeUInt16BE(obj.w, 7);
+    ods.writeUInt16BE(obj.h, 9);
+    rle.copy(ods, 11);
+    segs.push(pgsSegment(0x15, ods));
+  }
+  segs.push(pgsSegment(0x80, Buffer.alloc(0)));
+  return Buffer.concat(segs);
+}
+
+test("indexed PGS tracks decode to paged transparent PNG cues without reading the whole file", async () => {
+  // 4x2 bitmap: row 0 = 4 pixels of color 1 (white), row 1 = 2 transparent + 2 white
+  const rle = Buffer.from([0x00, 0x84, 0x01, 0x00, 0x00, 0x00, 0x02, 0x01, 0x01, 0x00, 0x00]);
+  const cue1 = buildPgsDisplaySet({
+    palette: [[0, 16, 128, 128, 0], [1, 235, 128, 128, 255]],
+    objects: [{ id: 1, x: 400, y: 900, w: 4, h: 2, rle }],
+  });
+  const clear1 = buildPgsDisplaySet({ objects: [], epochStart: false });
+  const cue2 = buildPgsDisplaySet({
+    palette: [[0, 16, 128, 128, 0], [1, 235, 128, 128, 255]],
+    objects: [{ id: 2, x: 500, y: 920, w: 4, h: 2, rle }],
+  });
+  const clear2 = buildPgsDisplaySet({ objects: [], epochStart: false });
+
+  const mkv = buildMkv({
+    tracks: [
+      { number: 2, codec: "S_HDMV/PGS", language: "eng", default: true, compression: { algo: 0 } },
+    ],
+    lines: [
+      { track: 2, time: 2000, payload: zlib.deflateSync(cue1) },
+      { track: 2, time: 5000, payload: zlib.deflateSync(clear1) },
+      { track: 2, time: 29000, payload: zlib.deflateSync(cue2) },
+      { track: 2, time: 32000, payload: zlib.deflateSync(clear2) },
+    ],
+  });
+
+  const index = await subs.readMatroskaSubtitleIndex(reader(mkv), mkv.length);
+  assert.deepEqual([...subs.indexedPgsOrdinals(index)], [0]);
+  assert.equal(subs.indexedTextOrdinals(index).size, 0);
+
+  const page0 = await subs.extractMatroskaPgsSubtitle(reader(mkv), index, 0, { start: 0, end: 30 });
+  assert.equal(page0.cues.length, 2);
+  assert.equal(page0.cues[0].start, 2);
+  assert.equal(page0.cues[0].end, 5);
+  assert.equal(page0.cues[0].cw, 1920);
+  assert.equal(page0.cues[0].ch, 1080);
+  assert.equal(page0.cues[0].items.length, 1);
+  assert.equal(page0.cues[0].items[0].x, 400);
+  assert.equal(page0.cues[0].items[0].y, 900);
+  assert.equal(page0.cues[0].items[0].w, 4);
+  assert.equal(page0.cues[0].items[0].h, 2);
+  assert.ok(page0.cues[0].items[0].src.startsWith("data:image/png;base64,"));
+  const png = Buffer.from(page0.cues[0].items[0].src.slice("data:image/png;base64,".length), "base64");
+  assert.deepEqual(png.subarray(0, 8), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  assert.equal(png.readUInt32BE(16), 4);
+  assert.equal(png.readUInt32BE(20), 2);
+  assert.equal(page0.cues[1].start, 29);
+  assert.equal(page0.cues[1].end, 32, "clear-screen block beyond 30s still closes cue on page 0");
+
+  const page1 = await subs.extractMatroskaPgsSubtitle(reader(mkv), index, 0, { start: 30, end: 60 });
+  assert.equal(page1.cues.length, 1, "cue crossing 30s boundary is also visible on page 1");
+  assert.equal(page1.cues[0].start, 29);
+  assert.equal(page1.cues[0].end, 32);
 });

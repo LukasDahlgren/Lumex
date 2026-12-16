@@ -21,10 +21,15 @@
   var SCRUB_COMMIT_MS = 700;
   var STATE_REPORT_MS = 5000;
   var SKIP_SEC = 10;
+  /** Mirrors app/src/main/resume-position.ts: ignore barely-started points and rewind 10 s on resume. */
+  var MIN_RESUME_SEC = 5;
+  var RESUME_REWIND_SEC = 10;
   /** Seeks that finish sooner than this never show the spinner (direct play often takes <200ms). */
   var SEEK_SPINNER_DELAY_MS = 300;
   /** While a seek is in flight, engine times further than this from the target are stale. */
   var SEEK_SETTLE_SEC = 1.5;
+  /** Ignore pre-seek 0 ticks right after open() for up to this long while the initial seek settles. */
+  var START_SEEK_GRACE_MS = 3000;
 
   var $ = function (id) {
     return document.getElementById(id);
@@ -48,6 +53,31 @@
       return n < 10 ? "0" + n : String(n);
     };
     return h ? h + ":" + two(m) + ":" + two(ss) : m + ":" + two(ss);
+  }
+
+  /**
+   * Mirrors createResumeAnchor() in app/src/main/resume-position.ts: keeps the 10 s resume rewind
+   * from compounding if the viewer pauses or backs out before reaching the saved point.
+   */
+  function createResumeAnchor(startSec, resumePoint) {
+    var anchored = resumePoint > 0 && startSec < resumePoint && resumePoint - startSec <= RESUME_REWIND_SEC + 0.5;
+    var settled = false;
+    return {
+      startPosition: anchored ? resumePoint : startSec,
+      persist: function (positionSec, ended) {
+        if (!anchored || ended) return positionSec;
+        if (positionSec >= resumePoint || (settled && positionSec < startSec - 2)) {
+          anchored = false;
+          return positionSec;
+        }
+        if (positionSec >= startSec - 2) settled = true;
+        return resumePoint;
+      },
+    };
+  }
+
+  function resumeStart(resumeSec) {
+    return resumeSec > MIN_RESUME_SEC ? Math.max(0, resumeSec - RESUME_REWIND_SEC) : 0;
   }
 
   function clock() {
@@ -132,53 +162,143 @@
       return values[i].start;
     }
 
+    function collect(sec) {
+      if (sec < last || sec - last > 30) {
+        lo = firstAbove(maxEnd, sec, byMaxEnd);
+        hi = firstAbove(cues, sec, byStart);
+      } else {
+        while (lo < n && maxEnd[lo] <= sec) lo += 1;
+        while (hi < n && cues[hi].start <= sec) hi += 1;
+      }
+      last = sec;
+      var active = [];
+      for (var i = lo; i < hi; i += 1) if (cues[i].end > sec) active.push(cues[i]);
+      return active;
+    }
+
     return {
       lookup: function (sec) {
-        if (sec < last || sec - last > 30) {
-          lo = firstAbove(maxEnd, sec, byMaxEnd);
-          hi = firstAbove(cues, sec, byStart);
-        } else {
-          while (lo < n && maxEnd[lo] <= sec) lo += 1;
-          while (hi < n && cues[hi].start <= sec) hi += 1;
-        }
-        last = sec;
-        var lines = [];
-        for (var i = lo; i < hi; i += 1) if (cues[i].end > sec) lines.push(cues[i].text);
-        return lines;
+        return collect(sec).map(function (c) { return c.text; });
       },
+      lookupCues: collect,
     };
   }
 
+  function canShowSubtitle(track) {
+    return track.available || track.pgsOverlay || (track.burnIn && s.mode === "live");
+  }
+
+  function fetchPage(sub, page) {
+    var entry = sub.pages[page];
+    if (entry && (!entry.retryAt || Date.now() < entry.retryAt)) return entry;
+    entry = sub.pages[page] = {};
+    var ext = sub.kind === "pgs" ? ".pgs" : ".vtt";
+    var path = "/subs/" + encodeURIComponent(s.movie.id) + "/" + encodeURIComponent(sub.id) + ext;
+    if (sub.seconds) path += "?page=" + page;
+    api.fetchText(api.streamUrl(s.token, path)).then(function (text) {
+      if (!s || s.textSub !== sub || sub.pages[page] !== entry) return;
+      var cues;
+      if (sub.kind === "pgs") {
+        var data = JSON.parse(text);
+        cues = data && Array.isArray(data.cues) ? data.cues : [];
+      } else {
+        cues = parseVtt(text);
+        if (!sub.seconds && !cues.length) throw new Error("empty");
+      }
+      entry.cursor = cueCursor(cues);
+      if (s.started) renderSubtitles(s.position);
+    }).catch(function () {
+      if (!s || s.textSub !== sub || sub.pages[page] !== entry) return;
+      entry.retryAt = Date.now() + 5000;
+      if (!sub.warned) L.toast("Could not load subtitles. Retrying…");
+      sub.warned = true;
+    });
+    return entry;
+  }
+
+  function clearImageSubtitles() {
+    if (s) s.lastImageKey = "";
+    if (!el.subImage) return;
+    if (!el.subImage.hidden || el.subImage.children.length) {
+      el.subImage.innerHTML = "";
+      el.subImage.hidden = true;
+    }
+  }
+
   function renderSubtitles(sec) {
-    if (!s || !s.cueCursor) {
+    var sub = s && s.textSub;
+    var text = "";
+    var activeCues = null;
+    if (sub) {
+      var page = sub.seconds ? Math.floor(sec / sub.seconds) : 0;
+      if (page !== sub.page) {
+        sub.page = page;
+        Object.keys(sub.pages).forEach(function (key) {
+          if (Math.abs(Number(key) - page) > 1) delete sub.pages[key];
+        });
+      }
+      var entry = fetchPage(sub, page);
+      if (entry.cursor) activeCues = entry.cursor.lookupCues(sec);
+      // Fetch the next page as soon as this one is current: Drive reads on the host can take
+      // tens of seconds, so waiting until near the page end makes its first lines arrive late.
+      if (sub.seconds && (!s.duration || (page + 1) * sub.seconds < s.duration)) fetchPage(sub, page + 1);
+    }
+    if (sub && sub.kind === "pgs") {
       if (el.subText.textContent) el.subText.textContent = "";
       el.subText.hidden = true;
+      var key = "";
+      if (activeCues && activeCues.length) {
+        key = activeCues.map(function (c) { return c.start + "-" + c.end; }).join("|");
+      }
+      if (key !== s.lastImageKey) {
+        s.lastImageKey = key;
+        if (el.subImage) {
+          el.subImage.innerHTML = "";
+          if (activeCues && activeCues.length) {
+            activeCues.forEach(function (cue) {
+              var cw = cue.cw || 1920;
+              var ch = cue.ch || 1080;
+              (cue.items || []).forEach(function (item) {
+                var img = document.createElement("img");
+                img.alt = "";
+                img.src = item.src;
+                img.style.left = ((item.x / cw) * 100).toFixed(4) + "%";
+                img.style.top = ((item.y / ch) * 100).toFixed(4) + "%";
+                img.style.width = ((item.w / cw) * 100).toFixed(4) + "%";
+                img.style.height = ((item.h / ch) * 100).toFixed(4) + "%";
+                el.subImage.appendChild(img);
+              });
+            });
+            el.subImage.hidden = !el.subImage.children.length;
+          } else {
+            el.subImage.hidden = true;
+          }
+        }
+      }
       return;
     }
-    var text = s.cueCursor.lookup(sec).join("\n");
+    clearImageSubtitles();
+    if (activeCues && activeCues.length) {
+      text = activeCues.map(function (c) { return c.text; }).join("\n");
+    }
     if (el.subText.textContent !== text) el.subText.textContent = text;
     el.subText.hidden = !text;
   }
 
   function loadSubtitle(trackId) {
-    if (!s) return;
+    if (!s || !s.info) return;
+    var track = (s.info.subtitleTracks || []).filter(function (t) { return t.id === trackId; })[0];
+    if (trackId && (!track || !canShowSubtitle(track))) return;
+    var previous = s.burnId;
+    var overlay = track && (track.available || track.pgsOverlay);
     s.subtitleId = trackId;
-    s.cues = null;
-    s.cueCursor = null;
-    renderSubtitles(0);
-    if (!trackId) return;
-    var mine = s;
-    api
-      .fetchText(api.streamUrl(s.token, "/subs/" + encodeURIComponent(s.movie.id) + "/" + encodeURIComponent(trackId) + ".vtt"))
-      .then(function (text) {
-        if (s !== mine || s.subtitleId !== trackId) return;
-        s.cues = parseVtt(text);
-        s.cueCursor = cueCursor(s.cues);
-        if (s.started) renderSubtitles(s.position || 0);
-      })
-      .catch(function () {
-        if (s === mine) L.toast("Subtitles are not available right now.");
-      });
+    s.burnId = track && !overlay && track.burnIn ? track.id : null;
+    s.textSub = track && overlay
+      ? { id: track.id, kind: track.available ? "text" : "pgs", seconds: track.pageSeconds || (track.pgsOverlay ? 30 : 0), pages: {} }
+      : null;
+    s.lastImageKey = "";
+    renderSubtitles(s.position);
+    if (s.started && previous !== s.burnId) start(s.position);
   }
 
   // ---------- Delivery ----------
@@ -224,9 +344,7 @@
   }
 
   function pickSubtitle(info) {
-    var tracks = (info.subtitleTracks || []).filter(function (t) {
-      return t.available;
-    });
+    var tracks = (info.subtitleTracks || []).filter(canShowSubtitle);
     var r = info.remembered;
     if (r && r.subtitleTrackId === null) return null;
     if (r && r.subtitleTrackId) {
@@ -239,7 +357,9 @@
     if (lang === "off") return null;
     if (lang) {
       var match = tracks.filter(function (t) {
-        return t.language === lang && !t.forced;
+        return t.language === lang && !t.forced && t.available;
+      })[0] || tracks.filter(function (t) {
+        return t.language === lang && !t.forced && t.pgsOverlay;
       })[0];
       if (match) return match.id;
     }
@@ -265,13 +385,14 @@
     if (s.mode === "media") return api.streamUrl(s.token, "/media/" + id);
     var q = s.audio ? "?audio=" + encodeURIComponent(s.audio.id) : "";
     if (s.mode === "live") {
-      return api.streamUrl(s.token, "/live/" + id + ".ts" + q + (q ? "&" : "?") + "start=" + s.offset.toFixed(3));
+      return api.streamUrl(s.token, "/live/" + id + ".ts" + q + (q ? "&" : "?") + "start=" + s.offset.toFixed(3) +
+        (s.burnId ? "&subtitle=" + encodeURIComponent(s.burnId) : ""));
     }
     return api.streamUrl(s.token, "/hls/" + id + "/master.m3u8" + q);
   }
 
   function isCapped(info) {
-    return Boolean(info && info.delivery === "hls" && info.playback && info.playback.capped);
+    return Boolean(info && info.delivery === "hls" && info.playback && (info.playback.capped || info.playback.mode === "transcoded"));
   }
 
   function isUhd() {
@@ -290,12 +411,20 @@
     var keepPaused = s.paused;
     s.started = false;
     s.offset = s.mode === "live" ? Math.max(0, startSec) : 0;
+    s.startSeekTarget = s.mode !== "live" && startSec > 1 ? startSec : 0;
+    s.startSeekUntil = s.startSeekTarget ? Date.now() + START_SEEK_GRACE_MS : 0;
     var url = sourceUrl();
+    if (s.timing && !s.timing.engineStartAt) s.timing.engineStartAt = Date.now();
     return s.engine
       .open(url, s.mode === "live" ? 0 : startSec, { uhd: isUhd(), adaptive: s.mode === "hls" })
       .then(function () {
         if (s !== mine || s.attempt !== attempt) return;
+        if (s.timing && !s.timing.engineReadyAt) {
+          s.timing.engineReadyAt = Date.now();
+          if (s.engine.lastTiming) s.timing.engine = s.engine.lastTiming;
+        }
         s.started = true;
+        renderSubtitles(s.position);
         s.recovered = false;
         el.spinner.hidden = true;
         if (s.mode === "direct" && s.audioPosition > 0) s.engine.selectAudio(s.audioPosition);
@@ -313,6 +442,11 @@
     if (!s) return;
     var at = s.position;
     if (s.mode === "live") {
+      if (s.burnId) {
+        s.burnId = s.subtitleId = null;
+        L.toast("Image subtitles failed. Continuing without subtitles.");
+        return start(at);
+      }
       // Older hosts and some AVPlay versions may reject chunked MPEG-TS.
       s.mode = "hls";
       return start(at);
@@ -450,6 +584,8 @@
     if (!s || !s.started) return;
     var mine = s;
     endSeek();
+    s.startSeekTarget = 0;
+    s.startSeekUntil = 0;
     if (s.mode === "live") {
       s.position = Math.max(0, sec);
       drawTimeline(s.position);
@@ -513,8 +649,8 @@
       (s.info.subtitleTracks || []).forEach(function (t) {
         items.push({
           label: t.label + (t.forced ? " (forced)" : ""),
-          note: t.available ? "" : "Image subtitles, not available",
-          disabled: !t.available,
+          note: !canShowSubtitle(t) ? "Unavailable" : (!t.available && !t.pgsOverlay && t.burnIn) ? "Drawn by Lumex" : "",
+          disabled: !canShowSubtitle(t),
           on: s.subtitleId === t.id,
           pick: function () { switchSubtitle(t); },
         });
@@ -592,6 +728,32 @@
 
   // ---------- Info panel ----------
 
+  function fmtMs(ms) {
+    ms = Math.max(0, Math.round(ms || 0));
+    return ms >= 1000 ? (ms / 1000).toFixed(2) + "s" : ms + "ms";
+  }
+
+  function startupSummary(t) {
+    if (!t || !t.t0) return "";
+    var end = t.firstFrameAt || t.engineReadyAt;
+    if (!end) return "";
+    var parts = [];
+    if (t.infoMs !== null) parts.push("info " + fmtMs(t.infoMs));
+    if (t.tokenMs !== null) parts.push("token " + fmtMs(t.tokenMs));
+    if (t.engine) {
+      if (t.engine.openMs >= 20) parts.push("open " + fmtMs(t.engine.openMs));
+      parts.push("prepare " + fmtMs(t.engine.prepareMs));
+      if (t.engine.seekMs > 0) parts.push("seek " + fmtMs(t.engine.seekMs));
+      if (t.engine.playMs >= 20) parts.push("play " + fmtMs(t.engine.playMs));
+    } else if (t.engineStartAt && t.engineReadyAt) {
+      parts.push("engine " + fmtMs(t.engineReadyAt - t.engineStartAt));
+    }
+    if (t.firstFrameAt && t.engineReadyAt && t.firstFrameAt > t.engineReadyAt) {
+      parts.push("buffer " + fmtMs(t.firstFrameAt - t.engineReadyAt));
+    }
+    return fmtMs(end - t.t0) + (parts.length ? " (" + parts.join(" · ") + ")" : "");
+  }
+
   function renderInfo() {
     if (!s || !s.info) return;
     var p = s.info.playback || {};
@@ -607,7 +769,8 @@
         ? "Converted by Lumex (video re-encoded)"
         : "Repackaged by Lumex (original video)";
     rows.push(["Playback", modeLabel]);
-    if ((s.mode === "live" || s.mode === "hls") && p.reason) rows.push(["Why", p.reason]);
+    var startup = startupSummary(s.timing);
+    if (startup) rows.push(["Startup", startup]);
     var video = [p.videoCodec, p.width && p.height ? p.width + "×" + p.height : "", p.hdr || ""].filter(Boolean).join(" · ");
     if (video) rows.push(["Video", video]);
     if (s.audio) {
@@ -618,7 +781,9 @@
     if (p.container) rows.push(["Container", p.container]);
     if (p.bitrateKbps) {
       var bitrate = (p.bitrateKbps / 1000).toFixed(1) + " Mbps";
-      if ((s.mode === "live" || s.mode === "hls") && p.capped && p.capped.maxBitrateMbps) bitrate += " → max " + p.capped.maxBitrateMbps + " Mbps";
+      if ((s.mode === "live" || s.mode === "hls") && p.capped && p.capped.maxBitrateMbps > 0 && p.bitrateKbps > p.capped.maxBitrateMbps * 1000 * 1.05) {
+        bitrate += " → max " + p.capped.maxBitrateMbps + " Mbps";
+      }
       rows.push(["Bitrate", bitrate]);
     }
     rows.push(["Player", L.hasNativePlayer() ? "Samsung AVPlay" : "HTML5 video"]);
@@ -657,12 +822,14 @@
   }
 
   function reportState() {
-    if (!s) return;
+    if (!s) return Promise.resolve();
+    var rawPos = Math.max(0, s.position || 0);
+    var pos = s.resumeAnchor ? s.resumeAnchor.persist(rawPos, s.status === "ended") : rawPos;
     var body = {
       sessionSeq: s.seq,
       movieId: s.movie.id,
       status: s.status,
-      positionSec: Math.max(0, s.position || 0),
+      positionSec: pos,
       volume: 1,
       muted: false,
     };
@@ -671,7 +838,9 @@
     if (s.audio) body.audioTrackId = s.audio.id;
     body.subtitleTrackId = s.subtitleId || null;
     s.reportedKey = stateKey();
-    api.reportState(body).catch(function () {});
+    var p = api.reportState(body).catch(function () {});
+    s.lastReport = p;
+    return p;
   }
 
   // ---------- Up next (TV episodes) ----------
@@ -912,7 +1081,16 @@
     time: function (sec) {
       if (!s) return;
       if (!s.started) return;
+      if (s.timing && !s.timing.firstFrameAt) {
+        s.timing.firstFrameAt = Date.now();
+        renderInfo();
+      }
       sec += s.offset || 0;
+      if (s.startSeekTarget > 1) {
+        if (sec < s.startSeekTarget - 5 && Date.now() < s.startSeekUntil) return; // pre-seek 0 tick right after play()
+        s.startSeekTarget = 0;
+        s.startSeekUntil = 0;
+      }
       if (s.seeking) {
         if (Math.abs(sec - s.seeking.target) > SEEK_SETTLE_SEC) return; // pre-seek time, still in flight
         s.seeking = null;
@@ -960,21 +1138,28 @@
   };
 
   /** resolveNext(movie) returns the episode after this one, or null. */
-  function open(movie, startSec, onExit, resolveNext) {
+  function open(movie, startSec, onExit, resolveNext, opts) {
     if (s) close(true);
+    opts = opts || {};
+    var resumePoint = opts.resumePoint > MIN_RESUME_SEC ? opts.resumePoint : 0;
+    var actualStart = resumePoint > 0 && !(typeof startSec === "number" && startSec >= 0) ? resumeStart(resumePoint) : startSec || 0;
     // Increases across app launches too, so the host never drops this session's reports as stale.
     sessionSeq = Math.max(sessionSeq + 1, Date.now());
     s = {
       movie: movie,
       seq: sessionSeq,
-      startSec: startSec || 0,
-      position: startSec || 0,
+      startSec: actualStart,
+      resumePoint: resumePoint,
+      resumeAnchor: resumePoint > 0 ? createResumeAnchor(actualStart, resumePoint) : null,
+      position: actualStart,
       duration: movie.durationSec || 0,
       onExit: onExit,
       resolveNext: resolveNext,
       next: resolveNext ? resolveNext(movie) : null,
       status: "loading",
       paused: false,
+      lastReport: null,
+      timing: { t0: Date.now(), infoMs: null, tokenMs: null, engineStartAt: 0, engineReadyAt: 0, firstFrameAt: 0, engine: null },
       engine: L.createEngine(listener),
     };
     var mine = s;
@@ -983,6 +1168,7 @@
     el.menu.hidden = true;
     el.infoPanel.hidden = true;
     el.subText.hidden = true;
+    clearImageSubtitles();
     el.upNext.hidden = true;
     el.spinner.hidden = false;
     document.body.classList.add("is-playing");
@@ -1001,7 +1187,15 @@
       if (s && s.status === "playing") reportState();
     }, STATE_REPORT_MS);
 
-    Promise.all([api.movie(movie.id), api.streamToken(movie.id)])
+    var infoP = api.movie(movie.id).then(function (info) {
+      if (s === mine && s.timing) s.timing.infoMs = Date.now() - s.timing.t0;
+      return info;
+    });
+    var tokenP = api.streamToken(movie.id).then(function (tok) {
+      if (s === mine && s.timing) s.timing.tokenMs = Date.now() - s.timing.t0;
+      return tok;
+    });
+    Promise.all([infoP, tokenP])
       .then(function (out) {
         if (s !== mine) return;
         s.info = out[0];
@@ -1025,9 +1219,12 @@
     clearTimeout(done.seekSpinnerTimer);
     if (done.upNext) clearInterval(done.upNext.timer);
     el.upNext.hidden = true;
+    var flush = null;
     if (done.status !== "ended" && done.started) {
       done.status = "paused";
-      reportState();
+      flush = reportState();
+    } else if (done.lastReport) {
+      flush = done.lastReport;
     }
     var at = done.position;
     s = null;
@@ -1039,10 +1236,13 @@
     done.engine.destroy();
     document.body.classList.remove("is-playing");
     el.player.classList.remove("hud-visible");
-    api
-      .reportState({ sessionSeq: done.seq, movieId: done.movie.id, status: "idle", positionSec: 0, volume: 1, muted: false })
-      .catch(function () {});
-    if (!silent && done.onExit) done.onExit(at, done.status === "ended");
+    var sendIdle = function () {
+      return api
+        .reportState({ sessionSeq: done.seq, movieId: done.movie.id, status: "idle", positionSec: 0, volume: 1, muted: false })
+        .catch(function () {});
+    };
+    var settled = flush ? flush.then(sendIdle, sendIdle) : sendIdle();
+    if (!silent && done.onExit) done.onExit(at, done.status === "ended", flush || settled);
   }
 
   function onVisibility() {
@@ -1063,6 +1263,7 @@
     el.player = $("player");
     el.spinner = $("spinner");
     el.subText = $("subText");
+    el.subImage = $("subImage");
     el.title = $("hudTitle");
     el.clock = $("hudClock");
     el.seek = $("seekBar");
@@ -1111,7 +1312,7 @@
       if (!s) return;
       if (!s.info || !s.token) {
         if (typeof api.clearMovieCache === "function") api.clearMovieCache();
-        open(s.movie, s.startSec, s.onExit, s.resolveNext);
+        open(s.movie, s.startSec, s.onExit, s.resolveNext, s.resumePoint ? { resumePoint: s.resumePoint } : undefined);
         return;
       }
       el.error.hidden = true;
@@ -1128,16 +1329,75 @@
     document.addEventListener("visibilitychange", onVisibility);
   }
 
+  /** Returns the exact /live/:id.ts params when this movie will play in capped MPEG-TS mode, else null. */
+  function liveParams(movie, info, resumePointSec) {
+    if (!movie || !info) return null;
+    var directPossible = L.hasNativePlayer() && api.pref("directPlay", true) && !isCapped(info);
+    var audio = pickAudio(info, directPossible);
+    if (chooseMode(info, audio) !== "live") return null;
+    var start = resumePointSec > MIN_RESUME_SEC ? resumeStart(resumePointSec) : 0;
+    var subId = pickSubtitle(info);
+    var burnId = null;
+    if (subId) {
+      var track = (info.subtitleTracks || []).filter(function (t) { return t.id === subId; })[0];
+      if (track && !(track.available || track.pgsOverlay) && track.burnIn) burnId = track.id;
+    }
+    var out = { start: Math.max(0, start) };
+    if (audio && audio.id) out.audio = audio.id;
+    if (burnId) out.subtitle = burnId;
+    return out;
+  }
+
+  /** Returns the exact AVPlay open spec ({ url, startSec, opts }) for pre-preparing on the movie page. */
+  function preprepareSpec(movie, info, token, resumePointSec) {
+    if (!movie || !info || !token || !L.hasNativePlayer()) return null;
+    var directPossible = api.pref("directPlay", true) && !isCapped(info);
+    var audio = pickAudio(info, directPossible);
+    var mode = chooseMode(info, audio);
+    var actualStart = resumePointSec > MIN_RESUME_SEC ? resumeStart(resumePointSec) : 0;
+    var subId = pickSubtitle(info);
+    var burnId = null;
+    if (subId) {
+      var track = (info.subtitleTracks || []).filter(function (t) { return t.id === subId; })[0];
+      if (track && !(track.available || track.pgsOverlay) && track.burnIn) burnId = track.id;
+    }
+    var id = encodeURIComponent(movie.id);
+    var url;
+    if (mode === "direct") {
+      url = api.streamUrl(token, "/file/" + id);
+    } else if (mode === "media") {
+      url = api.streamUrl(token, "/media/" + id);
+    } else if (mode === "live") {
+      var q = audio ? "?audio=" + encodeURIComponent(audio.id) : "";
+      url = api.streamUrl(token, "/live/" + id + ".ts" + q + (q ? "&" : "?") + "start=" + Math.max(0, actualStart).toFixed(3) +
+        (burnId ? "&subtitle=" + encodeURIComponent(burnId) : ""));
+    } else {
+      var qh = audio ? "?audio=" + encodeURIComponent(audio.id) : "";
+      url = api.streamUrl(token, "/hls/" + id + "/master.m3u8" + qh);
+    }
+    var p = info.playback;
+    var uhd = Boolean(p && (p.width > 1920 || p.height > 1080));
+    return {
+      url: url,
+      startSec: mode === "live" ? 0 : actualStart,
+      opts: { uhd: uhd, adaptive: mode === "hls" },
+    };
+  }
+
   L.player = {
     init: init,
     open: open,
     close: close,
     command: command,
+    liveParams: liveParams,
+    preprepareSpec: preprepareSpec,
     get movieId() {
       return s ? s.movie.id : null;
     },
     parseVtt: parseVtt,
     cueCursor: cueCursor,
+    createResumeAnchor: createResumeAnchor,
+    resumeStart: resumeStart,
     fmt: fmt,
   };
 })();

@@ -17,7 +17,7 @@ import { playMovieFromUpNext } from "./ipc/playback";
 import { setDriveThroughputBusyCheck } from "./drive-throughput";
 import { stopDlnaServer } from "./dlna";
 import { stopWebShare } from "./web-share";
-import { stopWebShareHostMdns } from "./web-share-host";
+import { notifyWebShareCloudChange, stopWebShareHostMdns } from "./web-share-host";
 import { flushDriveActivity } from "./drive-activity";
 import { getMergedJobs, hasActiveJobs, hasRunningTransfers, setJobsChangeListener, startCleanRecovery, startDeepCleanQueue, stopAllJobs } from "./jobs";
 import {
@@ -884,6 +884,7 @@ if (!gotSingleInstanceLock) {
       setPlaybackDiagnosticVersion(app.getVersion());
       startCloudSync((change = { reload: true }) => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("lumex:cloud-state", change);
+        notifyWebShareCloudChange(change);
       });
       setPlaybackStreamErrorListener((relPath, message) => {
         if (!stopFailedPlayback(relPath)) return; // Ignore metadata probes and duplicate failures.

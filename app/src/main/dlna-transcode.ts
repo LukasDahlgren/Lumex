@@ -487,7 +487,7 @@ export type DlnaHwDecode = VideoHwDecode | "videotoolbox";
 
 /**
  * Sources VideoToolbox decodes to 4:2:0 surfaces on every supported Mac; others keep software decoding.
- * Matches the sandboxed `videotoolbox_vld` + `scale_vt` constraints in `launchRemuxTool`.
+ * Full-range and unsupported surfaces stay on the software path.
  */
 export function canDecodeDlnaWithVideoToolbox(probe: DlnaMediaProbe): boolean {
   const { videoCodec, pixelFormat, width, height, colorRange } = probe;
@@ -571,7 +571,6 @@ export function buildDlnaTranscodeArgs(opts: {
   const maxResolution = opts.maxResolution ?? 0;
   const scaling = shouldScaleDlnaVideo(opts.probe, maxResolution);
   // VideoToolbox decode keeps 4K HEVC off the CPU (and out of the worker CPU-rate throttle).
-  // launchRemuxTool grants the decoder service only for this exact `-hwaccel:v:0` + `scale_vt=W:H` form.
   const burn = opts.burnSubtitle && opts.probe.width > 0 && opts.probe.height > 0 ? opts.burnSubtitle : undefined;
   // Subtitle overlay needs frames in memory, so GPU-surface decoding is off while burning in.
   const vtDecode = !burn
@@ -582,8 +581,13 @@ export function buildDlnaTranscodeArgs(opts: {
     ? (scaling ? cappedDlnaVideoSize(opts.probe.width, opts.probe.height, maxResolution) : { width: opts.probe.width, height: opts.probe.height })
     : undefined;
   const nvdec = !burn && opts.hwDecode === "nvdec" && opts.encoder === "hevc_nvenc";
-  const inputOptions = vtDecode
-    ? ["-hwaccel:v:0", "videotoolbox", "-hwaccel_output_format:v:0", "videotoolbox_vld"]
+  // For a source-size overlay, ask FFmpeg to copy decoded surfaces into CPU-readable
+  // frames. Only the subtitle filter needs software frames. Keep plain playback zero-copy.
+  const copyBack = burn && !scaling && opts.hwDecode === "videotoolbox" &&
+    opts.encoder === "hevc_videotoolbox" && canDecodeDlnaWithVideoToolbox(opts.probe);
+  const inputOptions = vtDecode || copyBack
+    ? ["-hwaccel:v:0", "videotoolbox", "-hwaccel_output_format:v:0",
+        vtDecode ? "videotoolbox_vld" : opts.probe.is10Bit ? "p010le" : "nv12"]
     : nvdec ? nvdecInputArgs(0)
     : [];
   const args = dlnaPipeInputArgs(opts.startSec ?? 0, inputOptions, burn ? "[lumexv]" : "0:v:0", opts.audioOrdinal);

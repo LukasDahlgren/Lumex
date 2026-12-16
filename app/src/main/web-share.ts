@@ -21,6 +21,7 @@ import {
   type WebShareMovie,
   type WebShareMovieInfo,
   type WebSharePlayerState,
+  type WebShareProgressUpdate,
   type WebShareRole,
   type WebShareScreen,
   type WebShareSession,
@@ -91,6 +92,14 @@ export interface WebSharePoster {
   data: Buffer;
 }
 
+export interface WebShareProgressMeta {
+  screenId: string;
+  sessionSeq: number;
+  status: WebSharePlayerState["status"];
+  /** True on pause or end, so the host can flush the resume point to cloud sync immediately. */
+  final: boolean;
+}
+
 export interface WebShareDependencies {
   /** The approved share. Called per request; only whitelisted WebShareMovie fields reach the browser. */
   library(): Promise<WebShareLibrary>;
@@ -108,8 +117,13 @@ export interface WebShareDependencies {
   openPoster?(movieId: string): Promise<WebSharePoster | null>;
   /** Optional: serves GET /api/art/:movieId/:kind (backdrop | card-backdrop | logo, any paired role). */
   openArt?(movieId: string, kind: string): Promise<WebSharePoster | null>;
-  /** Continue Watching, from the receiver's playback clock. Throttled by the host. */
-  onProgress?(movieId: string, positionSec: number, durationSec: number | undefined): void;
+  /** Continue Watching, from the receiver's playback clock. Throttled by the host while playing. */
+  onProgress?(
+    movieId: string,
+    positionSec: number,
+    durationSec: number | undefined,
+    meta?: WebShareProgressMeta,
+  ): void;
   /** Optional: the desktop player's per-movie track memory (WebShareMovieInfo.remembered, POST /api/tracks). */
   readTrackMemory?(movieId: string): { audio?: TrackChoice; subtitle?: TrackChoice } | null;
   /** Resolve false when the movie is not shared. */
@@ -118,10 +132,10 @@ export interface WebShareDependencies {
   setFavorite?(movieId: string, on: boolean): Promise<boolean>;
   /** Optional: POST /api/watchlist. Resolve false when the movie is not shared. Absent = 404. */
   setWatchlist?(movieId: string, on: boolean): Promise<boolean>;
-  /** Optional: POST /api/prefetch. Starts speculative playback prefetch for a movie. Absent = 404. */
-  prefetch?(movieId: string, reason: "page" | "hover"): void;
+  /** Optional: POST /api/prefetch. Starts speculative playback prefetch (and optional live TS prewarm). Absent = 404. */
+  prefetch?(movieId: string, reason: "page" | "hover", live?: { start?: number; audio?: string; subtitle?: string }, client?: string): void;
   /** Optional: POST /api/prefetch { cancel: true }. Cancels speculative prefetch. */
-  cancelPrefetch?(movieId?: string): void;
+  cancelPrefetch?(movieId?: string, client?: string): void;
 }
 
 /** One generated HLS/WebVTT response. web-share.ts only accepts the content types below. */
@@ -133,6 +147,8 @@ export interface WebShareStreamResult {
 export interface WebShareStreamCall {
   /** Native app playback (AVPlay) prefers a single AAC rendition for HLS. */
   preferAac?: boolean;
+  subtitlePage?: number;
+  subtitleFormat?: "vtt" | "pgs";
   /** Aborted when the browser abandons the request. */
   signal?: AbortSignal;
   /** The requesting device id, so a newer seek can cancel that device's stale work. */
@@ -223,11 +239,17 @@ const ORIGINAL_CONTENT_TYPES = new Set([
   "video/mp2t",
   "video/x-msvideo",
 ]);
-const STREAM_CONTENT_TYPES = new Set(["video/mpeg", "application/vnd.apple.mpegurl", "video/mp4", "text/vtt; charset=utf-8"]);
+const STREAM_CONTENT_TYPES = new Set([
+  "video/mpeg",
+  "application/vnd.apple.mpegurl",
+  "video/mp4",
+  "text/vtt; charset=utf-8",
+  "application/json; charset=utf-8",
+]);
 
 /** Host-generated paths below /hls/:movieId/: one optional directory and a playlist/init/segment file. */
 const HLS_SUBPATH_RE = /^(?:[a-z0-9-]{1,16}\/)?[a-z0-9-]{1,16}\.(?:m3u8|mp4|m4s)$/;
-const SUBS_PATH_RE = /^\/subs\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-]{1,32})\.vtt$/;
+const SUBS_PATH_RE = /^\/subs\/([A-Za-z0-9_-]{1,128})\/([A-Za-z0-9_-]{1,32})\.(vtt|pgs)$/;
 /** Media, HLS and subtitle URLs carry a per-stream token as their first path segment: /s/:token/... */
 const STREAM_TOKEN_PATH_RE = /^\/s\/([A-Za-z0-9_-]{32})(\/(?:media|file|live|hls|subs)\/.*)$/;
 /** Poster and art URLs an app client's <img> can load without a header: /i/:imageToken/(poster|art)/... */
@@ -355,7 +377,7 @@ class WebShareServer {
   private readonly mediaStreams = new Map<string, Set<Readable>>();
   private readonly latestState = new Map<string, WebSharePlayerState>();
   private readonly servedMovies = new Map<string, Set<string>>();
-  private readonly progressMark = new Map<string, { movieId: string; at: number; status: string }>();
+  private readonly progressMark = new Map<string, { movieId: string; sessionSeq: number; at: number; status: string; positionSec: number }>();
   /** Last movie-info answer per device: how its current movie is delivered (for the host dashboard). */
   private readonly playbackInfo = new Map<string, { movieId: string; playback: WebShareMovieInfo["playback"] }>();
   /**
@@ -1064,7 +1086,15 @@ class WebShareServer {
       if (!m || !streaming) return sendJson(res, 404, { error: "not_found" });
       movieId = m[1];
       const trackId = m[2];
-      run = (call) => streaming.subtitle(movieId, trackId, call);
+      const subtitleFormat = m[3] as "vtt" | "pgs";
+      const page = ctx.search.get("page");
+      if (page !== null && !/^\d{1,4}$/.test(page)) return sendJson(res, 400, { error: "bad_request" });
+      if (subtitleFormat === "pgs" && page === null) return sendJson(res, 400, { error: "bad_request" });
+      run = (call) => streaming.subtitle(movieId, trackId, {
+        ...call,
+        subtitleFormat,
+        ...(page === null ? {} : { subtitlePage: Number(page) }),
+      });
     }
     const token = this.requireStreamToken(ctx, device, movieId);
     if (live && !token.standalone) throw new HttpError(403, { error: "forbidden" });
@@ -1458,7 +1488,7 @@ class WebShareServer {
       if (b.movieId !== undefined && (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId))) {
         return sendJson(ctx.res, 400, { error: "invalid_request" });
       }
-      this.opts.cancelPrefetch?.(typeof b.movieId === "string" ? b.movieId : undefined);
+      this.opts.cancelPrefetch?.(typeof b.movieId === "string" ? b.movieId : undefined, device.deviceId);
       return sendJson(ctx.res, 200, { ok: true });
     }
     if (typeof b.movieId !== "string" || !MOVIE_ID_RE.test(b.movieId)) {
@@ -1468,7 +1498,29 @@ class WebShareServer {
     if (reason !== "page" && reason !== "hover") {
       return sendJson(ctx.res, 400, { error: "invalid_request" });
     }
-    this.opts.prefetch?.(b.movieId, reason);
+    let live: { start?: number; audio?: string; subtitle?: string } | undefined;
+    if (b.live !== undefined) {
+      if (!b.live || typeof b.live !== "object" || Array.isArray(b.live)) {
+        return sendJson(ctx.res, 400, { error: "invalid_request" });
+      }
+      const l = b.live as Record<string, unknown>;
+      const idOk = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(v);
+      if (l.start !== undefined && (typeof l.start !== "number" || !Number.isFinite(l.start) || l.start < 0 || l.start > 86400)) {
+        return sendJson(ctx.res, 400, { error: "invalid_request" });
+      }
+      if (l.audio !== undefined && l.audio !== null && !idOk(l.audio)) {
+        return sendJson(ctx.res, 400, { error: "invalid_request" });
+      }
+      if (l.subtitle !== undefined && l.subtitle !== null && !idOk(l.subtitle)) {
+        return sendJson(ctx.res, 400, { error: "invalid_request" });
+      }
+      live = {
+        ...(typeof l.start === "number" ? { start: l.start } : {}),
+        ...(typeof l.audio === "string" ? { audio: l.audio } : {}),
+        ...(typeof l.subtitle === "string" ? { subtitle: l.subtitle } : {}),
+      };
+    }
+    this.opts.prefetch?.(b.movieId, reason, live, device.deviceId);
     return sendJson(ctx.res, 200, { ok: true });
   }
 
@@ -1484,19 +1536,40 @@ class WebShareServer {
     sendJson(ctx.res, 200, { ok: true });
   }
 
+  broadcastProgress(update: WebShareProgressUpdate): void {
+    if (this.closed) return;
+    this.broadcastToRole("player", "progress", update);
+  }
+
   private maybeReportProgress(screenId: string, state: WebSharePlayerState): void {
     const onProgress = this.opts.onProgress;
     if (!onProgress || !state.movieId) return;
     if (!this.servedMovies.get(screenId)?.has(state.movieId)) return; // only movies actually streamed to it
-    if (!["playing", "paused", "ended"].includes(state.status) || state.positionSec <= 0) return;
+    if (!["playing", "paused", "ended"].includes(state.status)) return;
+    if (state.status !== "ended" && state.positionSec <= 0) return;
     const mark = this.progressMark.get(screenId);
     const now = this.now();
-    if (mark && mark.movieId === state.movieId && mark.status === state.status && now - mark.at < PROGRESS_INTERVAL_MS) {
+    const sameStream = Boolean(mark && mark.movieId === state.movieId && mark.sessionSeq === state.sessionSeq && mark.status === state.status);
+    if (sameStream && state.status === "playing" && now - mark!.at < PROGRESS_INTERVAL_MS) {
       return;
     }
-    this.progressMark.set(screenId, { movieId: state.movieId, at: now, status: state.status });
+    if (sameStream && state.status !== "playing" && Math.abs(mark!.positionSec - state.positionSec) < 0.5) {
+      return;
+    }
+    this.progressMark.set(screenId, {
+      movieId: state.movieId,
+      sessionSeq: state.sessionSeq,
+      at: now,
+      status: state.status,
+      positionSec: state.positionSec,
+    });
     try {
-      onProgress(state.movieId, state.positionSec, state.durationSec);
+      onProgress(state.movieId, state.positionSec, state.durationSec, {
+        screenId,
+        sessionSeq: state.sessionSeq,
+        status: state.status,
+        final: state.status !== "playing",
+      });
     } catch {
       // Progress persistence errors must not break the player.
     }
@@ -1704,4 +1777,9 @@ export function getWebShareDeviceActivity(): WebShareDeviceActivity[] {
 
 export function setWebShareStateListener(cb: ((s: WebShareState) => void) | null): void {
   stateCallback = cb;
+}
+
+/** Push live watch-progress updates to all connected player screens (e.g. Tizen TV). No-op while stopped. */
+export function broadcastWebShareProgress(update: WebShareProgressUpdate): void {
+  active?.broadcastProgress(update);
 }

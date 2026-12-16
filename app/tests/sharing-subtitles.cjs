@@ -105,6 +105,27 @@ describe("TV Sharing image subtitle burn-in", () => {
     assert.equal(transcode.chooseDlnaBurnInSubtitle({ ...probe, subtitles: [{ ordinal: 0, codec: "subrip", forced: true, default: true }] }, false), undefined);
   });
 
+  test("source-size TV overlays use VideoToolbox copy-back only for eligible sources", () => {
+    const build = (extra = {}) => transcode.buildDlnaTranscodeArgs({
+      maxBitrateMbps: 53, encoder: "hevc_videotoolbox", hwDecode: "videotoolbox",
+      probe: { ...probe, ...extra }, burnSubtitle: probe.subtitles[1],
+    });
+    const args = build();
+    assert.equal(args[args.indexOf("-hwaccel_output_format:v:0") + 1], "p010le");
+    assert.ok(build({ pixelFormat: "yuv420p", is10Bit: false }).includes("nv12"));
+    assert.ok(!build({ colorRange: "pc" }).includes("-hwaccel:v:0"));
+    assert.ok(!build({ videoCodec: "vp9" }).includes("-hwaccel:v:0"));
+    if (process.platform !== "darwin") return;
+    const { launchRemuxTool } = require(path.join(dist, "main/remux-input.js"));
+    const profile = a => {
+      const launch = launchRemuxTool("/usr/bin/true", a);
+      return launch.args[launch.args.indexOf("-p") + 1];
+    };
+    assert.match(profile(args), /coremedia\.videodecoder/);
+    assert.doesNotMatch(profile(args.map(a => a.replace("eof_action=pass", "shortest=1"))), /videodecoder/);
+    assert.doesNotMatch(profile(args.map(a => a === "p010le" ? "rgb24" : a)), /videodecoder/);
+  });
+
   test("burning in overlays before scaling and turns GPU-surface decoding off", () => {
     for (const [encoder, hwDecode] of [["hevc_videotoolbox", "videotoolbox"], ["hevc_nvenc", "nvdec"], ["libx265", undefined]]) {
       const args = transcode.buildDlnaTranscodeArgs({ maxBitrateMbps: 20, maxResolution: 1080, encoder, probe, startSec: 30, hwDecode, burnSubtitle: probe.subtitles[2] });
@@ -231,6 +252,17 @@ test("Web Sharing offers a cloud movie's indexed text tracks and serves them as 
   try {
     const info = await host.movieInfo("drv");
     assert.deepEqual(info.subtitleTracks.map((s) => [s.id, s.available]), [["s0", true], ["s1", true]]);
+    assert.equal(info.subtitleTracks[1].pageSeconds, 30);
+    const before = reads.length;
+    const silent = await host.subtitle("drv", "s1", { subtitlePage: 2 });
+    assert.equal(silent.body.toString(), "WEBVTT\n");
+    assert.equal(reads.length, before, "no media reads for an empty page");
+    assert.match((await host.subtitle("drv", "s1", { subtitlePage: 0 })).body.toString(), /Full/);
+    // Pages after a requested one are warmed in the background, so they are cached when asked for.
+    await new Promise((r) => setTimeout(r, 50));
+    const warmed = reads.length;
+    assert.equal((await host.subtitle("drv", "s1", { subtitlePage: 1 })).body.toString(), "WEBVTT\n");
+    assert.equal(reads.length, warmed, "lookahead page served from cache");
     const res = await host.subtitle("drv", "s1");
     const chunks = [];
     for await (const c of Readable.from(res.body)) chunks.push(Buffer.from(c));
@@ -291,4 +323,39 @@ test("TV Sharing transcodes just to burn in a default PGS track, and the setting
   const original = await get(port, "/r/Movies/P.mkv");
   assert.equal(original.status, 200);
   assert.ok(original.body.equals(mkv), "with the setting off the original file is sent");
+});
+
+test("capped Tizen stream burns the chosen PGS track into actual frames", { skip: !hasFfmpeg || process.platform !== "darwin", timeout: 60000 }, async t => {
+  const bin = process.env.LUMEX_TEST_FFMPEG || path.resolve(__dirname, "../resources-bin/ffmpeg");
+  if (!(await transcode.dlnaBurnInCodecs(bin)).has("hdmv_pgs_subtitle")) return t.skip("rebuild Mac FFmpeg for PGS");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-tv-pgs-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sup = path.join(dir, "test.sup");
+  fs.writeFileSync(sup, buildSup(320, 180, [[0.5, 2.5], [4, 5]]));
+  const file = path.join(dir, "movie.mkv");
+  const made = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-t", "6", "-i", "color=black:size=320x180:rate=25",
+    "-i", sup, "-map", "0", "-map", "1", "-c:v", "libx264", "-g", "25", "-c:s", "copy", file]);
+  assert.equal(made.status, 0, String(made.stderr));
+  const host = new hls.WebShareHls({
+    openSource: async () => ({ size: fs.statSync(file).size, name: "movie.mkv", local: true,
+      createStream: (start, end) => fs.createReadStream(file, { start, end }) }),
+    ffmpegPath: bin, ffprobePath: path.join(path.dirname(bin), "ffprobe"),
+    getQualityCap: () => ({ maxBitrateMbps: 0.001 }),
+  });
+  t.after(() => host.close());
+  const info = await host.movieInfo("movie");
+  assert.equal(info.subtitleTracks[0].burnIn, true, JSON.stringify(info));
+  assert.equal(await host.live("movie", new URLSearchParams("subtitle=s9"), false, {}), null);
+  const stream = await host.live("movie", new URLSearchParams("subtitle=s0"), false, {});
+  const chunks = [];
+  for await (const chunk of stream.body) chunks.push(chunk);
+  const ts = Buffer.concat(chunks);
+  const brightness = sec => {
+    const frame = spawnSync("ffmpeg", ["-v", "error", "-i", "pipe:0", "-ss", String(sec), "-vf", "crop=150:12:85:138",
+      "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], { input: ts });
+    assert.equal(frame.stdout.length, 1800, String(frame.stderr));
+    return frame.stdout.reduce((sum, n) => sum + n, 0) / frame.stdout.length;
+  };
+  assert.ok(brightness(1.5) > 200);
+  assert.ok(brightness(3.2) < 30);
 });

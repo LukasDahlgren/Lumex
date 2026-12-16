@@ -58,6 +58,7 @@ export type WebShareRole = "player" | "remote";
 //        Paths after /hls/:movieId/ are host-generated and relative, so they keep the token.
 //        Each request rechecks share + role, like /media.
 // GET  /s/:token/subs/:movieId/:trackId.vtt  WebVTT text subtitles (player role)
+// GET  /s/:token/subs/:movieId/:trackId.pgs?page=N  Paged JSON/PNG PGS image subtitles (player role)
 //        A missing, expired or foreign token answers 403 { error: "stream_token" }.
 // GET  /api/poster/:movieId        poster image (any paired role), referenced by WebShareMovie.posterUrl
 // GET  /i/:imageToken/poster/:movieId        the same poster, authorized by the session's imageToken
@@ -239,7 +240,13 @@ export interface WebShareAudioTrack extends WebShareTrack {
 
 export interface WebShareSubtitleTrack extends WebShareTrack {
   forced?: boolean;
-  /** Text tracks are served as /subs/:movieId/:id.vtt; image tracks (PGS/VobSub) are listed but unavailable. */
+  /** Indexed PGS image subtitles can be fetched as transparent PNG cues (/subs/:movieId/:trackId.pgs?page=N). */
+  pgsOverlay?: boolean;
+  /** Only the continuous TV stream can draw this image track into the video. */
+  burnIn?: boolean;
+  /** Indexed text or PGS can be requested one page at a time with ?page=N, in movie time. */
+  pageSeconds?: number;
+  /** A text track is available as WebVTT. */
   available: boolean;
 }
 
@@ -286,6 +293,32 @@ export interface WebShareLibrary {
   continueWatching: string[]; // movie ids
   /** Shared movies on the Watchlist, in Watchlist order (movie ids). */
   watchlist?: string[];
+  /**
+   * The desktop's generated Home shelves (home-shelves.js) over the shared movies, in the owner's saved
+   * order with hidden ones left out. They never repeat Continue Watching or Favorites.
+   */
+  homeShelves?: WebShareHomeShelf[];
+}
+
+export interface WebShareHomeShelf {
+  /** Shelf kind, e.g. "tonight" or "because". */
+  id: string;
+  title: string;
+  movieIds: string[];
+}
+
+export interface WebShareMovieProgressUpdate {
+  movieId: string;
+  /** Resumable position in seconds, or 0 when cleared / finished. */
+  resumeSec: number;
+  durationSec?: number;
+  watched: boolean;
+}
+
+/** SSE "progress" event pushed to players when watch progress changes on this host or another synced device. */
+export interface WebShareProgressUpdate {
+  updates: WebShareMovieProgressUpdate[];
+  continueWatching: string[];
 }
 
 /** POST /api/favorite and /api/watchlist body. Guests may not change the owner's lists. */

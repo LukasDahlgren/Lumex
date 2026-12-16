@@ -222,6 +222,14 @@ export function resolveMoviePoster(
   };
 }
 
+/** The Home shelf facts resolveMoviePoster would return for a movie, without scheduling poster lookups. */
+export function cachedMovieFacets(relPath: string, name: string): LibraryFacets | undefined {
+  const { title, year, poster: ovPoster } = resolveDisplay(relPath, name);
+  const cached = getPosterEntry(makePosterKey(title, year));
+  const poster = ovPoster || cached?.posterUrl || cached?.url || null;
+  return buildLibraryFacets(readCachedDescription(movieDescriptionKey(title, year, moviePosterIdentity(poster))));
+}
+
 export function getPendingPosterCount(): number {
   return posterInflight.size;
 }

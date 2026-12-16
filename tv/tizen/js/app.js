@@ -408,21 +408,12 @@
 
   // ---------- Home ----------
 
-  function topGenres(movies, count) {
-    var tally = {};
-    movies.forEach(function (m) {
-      (m.genres || []).forEach(function (g) {
-        tally[g] = (tally[g] || 0) + 1;
-      });
-    });
-    return Object.keys(tally)
-      .filter(function (g) {
-        return tally[g] >= 4;
-      })
-      .sort(function (a, b) {
-        return tally[b] - tally[a];
-      })
-      .slice(0, count);
+  function continueShelf() {
+    return shelf("continue", "Continue Watching", idsToMovies(state.library.continueWatching), true);
+  }
+
+  function showsShelf() {
+    return shelf("shows", "TV Shows", showsUpNext(), false);
   }
 
   function watchlistShelf() {
@@ -442,45 +433,23 @@
     );
   }
 
+  /** The desktop Home's generated shelves, computed by the host in the owner's shelf order. */
+  function generatedShelves() {
+    return (state.library.homeShelves || []).map(function (s) {
+      return shelf("shelf-" + s.id, s.title, idsToMovies(s.movieIds), false);
+    });
+  }
+
+  /** Same sections, in the same order, as Home in the desktop app (its All Movies grid is the Movies tab). */
   function renderHome() {
-    var lib = state.library;
     var movies = moviesOnly();
     var rows = [];
     state.homeStale = {};
-    rows.push(shelf("continue", "Continue Watching", idsToMovies(lib.continueWatching), true));
-    rows.push(shelf("shows", "TV Shows", showsUpNext(), false));
-    rows.push(watchlistShelf());
-    rows.push(shelf("added", "Recently Added", movies.slice().sort(byAddedDesc).slice(0, 30), false));
+    rows.push(continueShelf());
     rows.push(favoritesShelf(movies));
-    rows.push(
-      shelf(
-        "rated",
-        "Top Rated",
-        movies
-          .filter(function (m) {
-            return m.rating >= 7.5;
-          })
-          .sort(function (a, b) {
-            return b.rating - a.rating;
-          })
-          .slice(0, 30),
-        false
-      )
-    );
-    topGenres(movies, 5).forEach(function (g) {
-      rows.push(
-        shelf(
-          "genre-" + g,
-          g,
-          movies
-            .filter(function (m) {
-              return (m.genres || []).indexOf(g) >= 0;
-            })
-            .slice(0, 30),
-          false
-        )
-      );
-    });
+    rows.push(watchlistShelf());
+    rows.push(showsShelf());
+    rows = rows.concat(generatedShelves());
     var shelves = $("shelves");
     var shelvesTrack = $("shelvesTrack") || shelves;
     shelvesTrack.innerHTML = "";
@@ -497,8 +466,8 @@
   }
 
   /**
-   * Rebuilds only the shelves the movie page changed (Watchlist, Favorites), in place, so the other rows
-   * keep their scroll position, focus memory and loaded posters.
+   * Rebuilds only the shelves that changed (Continue Watching, TV Shows, Watchlist, Favorites), in place,
+   * so the other rows keep their scroll position, focus memory and loaded posters.
    */
   function refreshStaleShelves() {
     var stale = state.homeStale;
@@ -509,9 +478,19 @@
       renderHome();
       return;
     }
+    var cur = document.activeElement;
+    var activeKey = cur && shelvesTrack.contains(cur) ? cur.getAttribute("data-key") : null;
     // Where each shelf goes if it is new: before the first of these that is on screen.
-    var after = { watchlist: ["added", "favorites", "rated"], favorites: ["rated"] };
+    var after = {
+      continue: ["favorites", "watchlist", "shows"],
+      favorites: ["watchlist", "shows"],
+      watchlist: ["shows"],
+      shows: [],
+    };
+    var focusLost = false;
     [
+      ["continue", continueShelf],
+      ["shows", showsShelf],
       ["watchlist", watchlistShelf],
       ["favorites", favoritesShelf],
     ].forEach(function (entry) {
@@ -519,6 +498,7 @@
       if (!stale[key]) return;
       var fresh = entry[1](moviesOnly());
       var old = shelvesTrack.querySelector('[data-shelf="' + key + '"]');
+      if (old && cur && old.contains(cur)) focusLost = true;
       if (old && fresh) shelvesTrack.replaceChild(fresh, old);
       else if (old) shelvesTrack.removeChild(old);
       else if (fresh) {
@@ -526,12 +506,83 @@
         after[key].forEach(function (k) {
           next = next || shelvesTrack.querySelector('[data-shelf="' + k + '"]');
         });
-        if (!next) next = shelvesTrack.querySelector('[data-shelf^="genre-"]');
+        if (!next) next = shelvesTrack.querySelector('[data-shelf^="shelf-"]');
         shelvesTrack.insertBefore(fresh, next);
       }
     });
     if (!shelvesTrack.children.length) renderHome();
     else scheduleVisibleImages(shelves);
+    if (focusLost && !$("home").hidden && state.tab === "home") restoreFocus(activeKey);
+  }
+
+  /** Updates the progress bar and watched mark on any rendered cards for a movie without losing focus. */
+  function updateCardsForMovie(m) {
+    var cards = document.querySelectorAll('.card[data-id="' + String(m.id).replace(/"/g, "") + '"]');
+    for (var i = 0; i < cards.length; i += 1) {
+      var card = cards[i];
+      var frame = card.querySelector(".poster-frame") || card.querySelector(".wide-frame");
+      if (!frame) continue;
+      var oldBar = frame.querySelector(".card-bar");
+      var newBar = progressBar(m);
+      if (oldBar && newBar) frame.replaceChild(newBar, oldBar);
+      else if (oldBar) frame.removeChild(oldBar);
+      else if (newBar) frame.appendChild(newBar);
+      if (frame.classList.contains("poster-frame")) {
+        var oldMark = frame.querySelector(".watched-mark");
+        var newMark = watchedMark(m);
+        if (oldMark && !newMark) frame.removeChild(oldMark);
+        else if (!oldMark && newMark) frame.appendChild(newMark);
+      }
+    }
+  }
+
+  /** Applies a live "progress" SSE event (from desktop playback or another synced device). */
+  function applyProgressUpdate(data) {
+    if (!state.library || !data || !Array.isArray(data.updates)) return;
+    var detailChanged = false;
+    var showsChanged = false;
+    var changed = [];
+    data.updates.forEach(function (u) {
+      if (!u || !u.movieId) return;
+      var m = state.byId[u.movieId];
+      if (!m) return;
+      if (u.resumeSec > 0) m.resumeSec = u.resumeSec;
+      else delete m.resumeSec;
+      if (u.durationSec > 0) m.durationSec = u.durationSec;
+      if (u.watched) m.watched = true;
+      else delete m.watched;
+      changed.push(m);
+      if (state.detailId === m.id) detailChanged = true;
+      if (m.episode) showsChanged = true;
+    });
+    if (Array.isArray(data.continueWatching)) {
+      state.library.continueWatching = data.continueWatching;
+    }
+    if (!changed.length && !Array.isArray(data.continueWatching)) return;
+    if (L.player.movieId) return;
+    changed.forEach(updateCardsForMovie);
+    state.homeStale.continue = true;
+    if (showsChanged) state.homeStale.shows = true;
+    if (!$("detail").hidden && detailChanged && state.detailId && state.byId[state.detailId]) {
+      var detailMovie = state.byId[state.detailId];
+      var playDialogOpen = !$("playDialog").hidden && playDialogMovie && playDialogMovie.id === detailMovie.id;
+      var actions = $("detailActions");
+      var btns = actions ? Array.prototype.slice.call(actions.querySelectorAll("[data-focus]")) : [];
+      var focusIdx = btns.indexOf(document.activeElement);
+      renderDetail(detailMovie);
+      if (playDialogOpen) {
+        if (detailMovie.resumeSec > 0) {
+          updatePlayDialog(detailMovie);
+        } else {
+          closePlayDialog(true);
+        }
+      } else {
+        var nextBtns = actions ? Array.prototype.slice.call(actions.querySelectorAll("[data-focus]")) : [];
+        if (nextBtns.length) nav.focus(nextBtns[focusIdx >= 0 && focusIdx < nextBtns.length ? focusIdx : 0]);
+      }
+    } else if (!$("home").hidden && state.tab === "home") {
+      refreshStaleShelves();
+    }
   }
 
   // ---------- Spotlight and backdrop ----------
@@ -737,6 +788,9 @@
       var prevId = prefetchedDetailId;
       prefetchedDetailId = null;
       if (typeof api.cancelPrefetch === "function") api.cancelPrefetch(prevId).catch(function () {});
+      if (typeof L.cancelPreprepareAvplay === "function") L.cancelPreprepareAvplay();
+    } else if (!keepId && typeof L.cancelPreprepareAvplay === "function") {
+      L.cancelPreprepareAvplay();
     }
   }
 
@@ -756,6 +810,8 @@
       if ($("detail").hidden || state.detailId !== m.id || state.offline || seq !== preloadVisualSeq) return;
       prefetchedDetailId = m.id;
       setPreloadIndicator("loading");
+      var prefetchedInfo = null;
+      var prefetchedToken = null;
       var tasks = [];
       if (typeof api.prefetch === "function") {
         tasks.push(
@@ -765,10 +821,42 @@
           )
         );
       }
+      if (typeof api.warmStreamToken === "function") {
+        tasks.push(
+          api.warmStreamToken(m.id).then(
+            function (tok) {
+              prefetchedToken = tok && tok.token ? tok.token : null;
+              return Boolean(prefetchedToken);
+            },
+            function () { return false; }
+          )
+        );
+      }
       if (typeof api.warmMovie === "function") {
         tasks.push(
           api.warmMovie(m.id).then(
-            function () { return true; },
+            function (info) {
+              prefetchedInfo = info || null;
+              if (
+                info &&
+                !$("detail").hidden &&
+                state.detailId === m.id &&
+                !state.offline &&
+                seq === preloadVisualSeq &&
+                typeof api.prefetch === "function" &&
+                L.player &&
+                typeof L.player.liveParams === "function"
+              ) {
+                var lp = L.player.liveParams(m, info, m.resumeSec > 0 ? m.resumeSec : 0);
+                if (lp) {
+                  return api.prefetch(m.id, "page", { live: lp }).then(
+                    function () { return true; },
+                    function () { return true; }
+                  );
+                }
+              }
+              return true;
+            },
             function () { return false; }
           )
         );
@@ -780,6 +868,22 @@
       Promise.all(tasks).then(function (results) {
         if ($("detail").hidden || state.detailId !== m.id || state.offline || seq !== preloadVisualSeq) return;
         var anyOk = results.some(Boolean);
+        if (
+          prefetchedInfo &&
+          prefetchedToken &&
+          typeof L.preprepareAvplay === "function" &&
+          L.player &&
+          typeof L.player.preprepareSpec === "function"
+        ) {
+          var spec = L.player.preprepareSpec(m, prefetchedInfo, prefetchedToken, m.resumeSec > 0 ? m.resumeSec : 0);
+          if (spec) {
+            L.preprepareAvplay(spec.url, spec.startSec, spec.opts).then(function () {
+              if ($("detail").hidden || state.detailId !== m.id || state.offline || seq !== preloadVisualSeq) return;
+              setPreloadIndicator("ready");
+            });
+            return;
+          }
+        }
         setPreloadIndicator(anyOk ? "ready" : null);
       });
     }, DETAIL_PREFETCH_DWELL_MS);
@@ -794,15 +898,32 @@
       if ($("home").hidden || state.tab !== "home" || state.offline || seq !== preloadVisualSeq) return;
       if (typeof api.prefetch !== "function") return;
       setPreloadIndicator("loading");
-      api.prefetch(m.id, "hover").then(
-        function () {
-          if ($("home").hidden || state.tab !== "home" || state.offline || seq !== preloadVisualSeq) return;
-          setPreloadIndicator("ready");
-        },
-        function () {
-          if (seq === preloadVisualSeq) setPreloadIndicator(null);
-        }
-      );
+      var tasks = [
+        api.prefetch(m.id, "hover").then(
+          function () { return true; },
+          function () { return false; }
+        ),
+      ];
+      if (typeof api.warmMovie === "function") {
+        tasks.push(
+          api.warmMovie(m.id).then(
+            function () { return true; },
+            function () { return false; }
+          )
+        );
+      }
+      if (typeof api.warmStreamToken === "function") {
+        tasks.push(
+          api.warmStreamToken(m.id).then(
+            function () { return true; },
+            function () { return false; }
+          )
+        );
+      }
+      Promise.all(tasks).then(function (results) {
+        if ($("home").hidden || state.tab !== "home" || state.offline || seq !== preloadVisualSeq) return;
+        setPreloadIndicator(results.some(Boolean) ? "ready" : null);
+      });
     }, FOCUS_PREFETCH_DWELL_MS);
   }
 
@@ -858,20 +979,17 @@
     actions.innerHTML = "";
     if (m.playable) {
       actions.appendChild(
-        h("button", { class: "btn btn-primary btn-lg", type: "button", "data-focus": true, onclick: function () { play(m, resume); } }, [
+        h("button", { class: "btn btn-primary btn-lg", type: "button", "data-focus": true, onclick: function () { onDetailPlay(m); } }, [
           playIcon(),
-          resume ? "Resume" : "Play",
+          "Play",
         ])
       );
-      if (resume) {
-        actions.appendChild(h("button", { class: "btn btn-lg", type: "button", "data-focus": true, text: "Start over", onclick: function () { play(m, 0); } }));
-      }
     } else {
       actions.appendChild(h("p", { class: "unplayable", text: m.unplayableReason || "This file cannot be played on the TV." }));
     }
     if (state.session && !state.session.guest) {
-      actions.appendChild(listToggle(m, "watchlist", "inWatchlist", "Watchlist", "On Watchlist"));
-      actions.appendChild(listToggle(m, "favorite", "favorite", "Favorite", "Favorite ✓"));
+      actions.appendChild(listToggle(m, "watchlist", "inWatchlist", "Add to Watchlist", "Remove from Watchlist", watchlistIcon));
+      actions.appendChild(listToggle(m, "favorite", "favorite", "Add to Favorites", "Remove from Favorites", favoriteIcon));
     }
 
     var facts = $("detailFacts");
@@ -935,14 +1053,44 @@
     return span;
   }
 
-  function listToggle(m, kind, field, offLabel, onLabel) {
-    var b = h("button", { class: "btn btn-lg", type: "button", "data-focus": true, text: m[field] ? onLabel : offLabel });
+  function watchlistIcon(on) {
+    return (
+      '<svg width="30" height="30" viewBox="0 0 24 24" fill="' +
+      (on ? "currentColor" : "none") +
+      '" stroke="currentColor" stroke-width="' +
+      (on ? "1.8" : "1.9") +
+      '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>'
+    );
+  }
+
+  function favoriteIcon(on) {
+    return (
+      '<svg width="30" height="30" viewBox="0 0 24 24" fill="' +
+      (on ? "currentColor" : "none") +
+      '" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.5 6.3-.9Z"/></svg>'
+    );
+  }
+
+  function listToggle(m, kind, field, offLabel, onLabel, iconFn) {
+    var active = Boolean(m[field]);
+    var b = h("button", {
+      class: "btn btn-icon-only" + (active ? " is-on" : ""),
+      type: "button",
+      "data-focus": true,
+      "data-action": kind,
+      "aria-label": active ? onLabel : offLabel,
+      "aria-pressed": active ? "true" : "false",
+    });
+    b.innerHTML = iconFn(active);
     b.addEventListener("click", function () {
       var on = !m[field];
       api.setListed(kind, m.id, on).then(
         function () {
           m[field] = on;
-          b.textContent = on ? onLabel : offLabel;
+          b.classList.toggle("is-on", on);
+          b.setAttribute("aria-label", on ? onLabel : offLabel);
+          b.setAttribute("aria-pressed", on ? "true" : "false");
+          b.innerHTML = iconFn(on);
           state.homeStale[kind === "watchlist" ? "watchlist" : "favorites"] = true;
           if (kind === "watchlist") {
             var ids = state.library.watchlist || (state.library.watchlist = []);
@@ -957,6 +1105,46 @@
       );
     });
     return b;
+  }
+
+  var playDialogMovie = null;
+  var playDialogReturn = null;
+
+  function updatePlayDialog(m) {
+    var resume = m && m.resumeSec > 0 ? m.resumeSec : 0;
+    var time = L.player.fmt(resume);
+    $("playDialogTitle").textContent = m.episode ? m.episode.show : m.title;
+    $("playDialogText").textContent = "Resume from " + time + " or start from the beginning?";
+    $("playDialogResume").textContent = "Resume " + time;
+  }
+
+  function openPlayDialog(m) {
+    playDialogMovie = m;
+    playDialogReturn = nav.current();
+    updatePlayDialog(m);
+    $("playDialog").hidden = false;
+    nav.setScope($("playDialog"));
+    nav.focus($("playDialogResume"));
+  }
+
+  function closePlayDialog(restore) {
+    if ($("playDialog").hidden) return false;
+    $("playDialog").hidden = true;
+    playDialogMovie = null;
+    var backTo = playDialogReturn;
+    playDialogReturn = null;
+    if (restore) {
+      nav.setScope($("detail").hidden ? $("home") : $("detail"));
+      if (backTo && document.body.contains(backTo)) nav.focus(backTo);
+      else if (!$("detail").hidden) nav.focus($("detailActions").querySelector("[data-focus]"));
+    }
+    return true;
+  }
+
+  function onDetailPlay(m) {
+    if (!m || !m.playable) return;
+    if (m.resumeSec > 0) openPlayDialog(m);
+    else play(m, 0, false);
   }
 
   function closeDetail() {
@@ -990,7 +1178,27 @@
 
   // ---------- Playback ----------
 
-  function play(m, startSec) {
+  function waitBriefly(promise, ms) {
+    if (!promise || typeof promise.then !== "function") return Promise.resolve();
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (!done) {
+          done = true;
+          resolve();
+        }
+      }, ms);
+      function finish() {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      }
+      promise.then(finish, finish);
+    });
+  }
+
+  function play(m, startSec, isResume) {
     cancelDetailPrefetchTimer();
     cancelFocusPrefetchTimer();
     preloadVisualSeq += 1;
@@ -1000,7 +1208,7 @@
       api.session().then(
         function () {
           setOffline(false);
-          play(m, startSec);
+          play(m, startSec, isResume);
         },
         function () {
           var alt = altHost();
@@ -1017,19 +1225,24 @@
     if (prefetchedDetailId === m.id) prefetchedDetailId = null;
     var from = state.detailId ? "detail" : "home";
     var returnKey = from === "home" && nav.current() ? nav.current().getAttribute("data-key") : state.detailReturn;
+    var useResume = Boolean(isResume && startSec > 0);
     L.player.open(
       m,
-      startSec,
-      function () {
+      useResume ? null : startSec || 0,
+      function (_at, _ended, flushed) {
         // Positions, Continue Watching and watched marks come back from the host's history.
-        afterPlayback(from, returnKey);
+        afterPlayback(from, returnKey, flushed);
       },
-      nextEpisode
+      nextEpisode,
+      useResume ? { resumePoint: startSec } : undefined
     );
   }
 
-  function afterPlayback(from, returnKey) {
-    loadLibrary()
+  function afterPlayback(from, returnKey, flushed) {
+    waitBriefly(flushed, 2000)
+      .then(function () {
+        return loadLibrary();
+      })
       .catch(function () {
         return state.library;
       })
@@ -1047,6 +1260,27 @@
           restoreFocus(returnKey);
         }
       });
+  }
+
+  /** Reloads library metadata and resume points after reconnect or TV wake, updating the visible screen. */
+  function refreshSyncedLibrary() {
+    if (L.player.movieId || state.offline || !state.library) return;
+    var cur = document.activeElement;
+    var activeKey = cur && !$("home").hidden ? cur.getAttribute("data-key") : null;
+    loadLibrary()
+      .then(function () {
+        if (L.player.movieId || !state.library) return;
+        renderHome();
+        if (state.tab === "movies") renderMovies();
+        if (state.tab === "search") renderSearch();
+        if (!$("detail").hidden && state.detailId && state.byId[state.detailId]) {
+          renderDetail(state.byId[state.detailId]);
+          nav.focus($("detailActions").querySelector("[data-focus]"));
+        } else if (!$("home").hidden && state.tab === "home" && activeKey) {
+          restoreFocus(activeKey);
+        }
+      })
+      .catch(function () {});
   }
 
   // ---------- Settings and phone remote ----------
@@ -1218,8 +1452,8 @@
     if (was && !on) {
       L.toast("Connected to " + (api.listHosts().length > 1 ? api.hostLabel : "Lumex") + " again.");
       if (state.tab === "settings" && !$("home").hidden) renderHosts();
-      // The library may have changed while sharing was off; refresh the data behind the screens.
-      loadLibrary().catch(function () {});
+      // The library and resume positions may have changed while sharing was off.
+      refreshSyncedLibrary();
     }
   }
 
@@ -1241,11 +1475,16 @@
           var m = state.byId[cmd.movieId];
           if (m) {
             if (!$("phoneDialog").hidden) closePhoneQr(false);
-            play(m, cmd.startSec || 0);
+            if (!$("playDialog").hidden) closePlayDialog(false);
+            if (typeof cmd.startSec === "number") play(m, cmd.startSec, false);
+            else play(m, m.resumeSec || 0, Boolean(m.resumeSec > 0));
           }
           return;
         }
         L.player.command(cmd);
+      },
+      progress: function (data) {
+        applyProgressUpdate(data);
       },
       phoneConnected: function (data) {
         closePhoneQr(false);
@@ -1293,6 +1532,7 @@
   function resetSession() {
     epoch += 1;
     stopConnection();
+    closePlayDialog(false);
     L.player.close(true);
     if (typeof api.clearMovieCache === "function") api.clearMovieCache();
     state.library = null;
@@ -1553,6 +1793,10 @@
       if (name === "back") return closePhoneQr(true);
       return false;
     }
+    if (!$("playDialog").hidden) {
+      if (name === "back") return closePlayDialog(true);
+      return false;
+    }
     if (!$("detail").hidden) {
       if (name === "back") {
         closeDetail();
@@ -1560,7 +1804,7 @@
       }
       if (name === "play" || name === "playpause") {
         var m = state.byId[state.detailId];
-        if (m && m.playable) play(m, m.resumeSec || 0);
+        if (m && m.playable) onDetailPlay(m);
         return true;
       }
       return false;
@@ -1586,7 +1830,7 @@
         var id = card && card.getAttribute("data-id");
         if (id && state.byId[id]) {
           if (name === "info") openDetail(id, card);
-          else if (state.byId[id].playable) play(state.byId[id], state.byId[id].resumeSec || 0);
+          else if (state.byId[id].playable) play(state.byId[id], state.byId[id].resumeSec || 0, Boolean(state.byId[id].resumeSec > 0));
           return true;
         }
       }
@@ -1689,6 +1933,16 @@
     $("phoneDone").addEventListener("click", function () {
       closePhoneQr(true);
     });
+    $("playDialogResume").addEventListener("click", function () {
+      var m = playDialogMovie;
+      closePlayDialog(false);
+      if (m) play(m, m.resumeSec || 0, Boolean(m.resumeSec > 0));
+    });
+    $("playDialogRestart").addEventListener("click", function () {
+      var m = playDialogMovie;
+      closePlayDialog(false);
+      if (m) play(m, 0, false);
+    });
     Array.prototype.forEach.call(document.querySelectorAll("[data-sort]"), function (b) {
       b.addEventListener("click", function () {
         state.sort = b.getAttribute("data-sort");
@@ -1736,7 +1990,7 @@
       var m = state.byId[id];
       if (!m) return;
       // Continue Watching plays straight away; the movie page is one press of Info away.
-      if (card.hasAttribute("data-wide") || card.classList.contains("wide-card")) play(m, m.resumeSec || 0);
+      if (card.hasAttribute("data-wide") || card.classList.contains("wide-card")) play(m, m.resumeSec || 0, Boolean(m.resumeSec > 0));
       else openDetail(id, card);
     }
 
@@ -1771,10 +2025,18 @@
       $("clock").textContent = clockText();
     }, 15000);
 
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) refreshSyncedLibrary();
+    });
+
     applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
     // The IndexedDB backup brings back saved computers when the TV dropped localStorage.
     api.restoreSettings().then(function () {
-      applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
+      document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) refreshSyncedLibrary();
+    });
+
+    applyReducedMotion(api.pref("reducedMotion", defaultReducedMotion));
       if (api.listHosts().length) start();
       else showSetup();
     });

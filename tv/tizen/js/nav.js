@@ -5,7 +5,8 @@
  *
  * Common moves skip the geometric search: Left/Right walks DOM siblings, Up/Down between shelves
  * ([data-anchor] siblings holding one [data-row]) measures only the target row, and Up/Down in a
- * .poster-grid jumps by the cached column count. Everything else falls back to search().
+ * .poster-grid jumps by the cached column count (Left/Right stays in the card's row). Everything else
+ * falls back to search().
  */
 (function () {
   "use strict";
@@ -288,6 +289,23 @@
       if (i >= lastRowStart) return null;
       j = kids.length - 1;
     }
+    return isFocusable(kids[j]) ? kids[j] : null;
+  }
+
+  /**
+   * Left/Right inside a .poster-grid: the neighbouring card in the same visual row, null at the row's
+   * edge, or undefined when `cur` is not a grid card. Never leaves the row, so geometry can't pick a
+   * card or button above.
+   */
+  function gridSideStep(dir, cur) {
+    var grid = cur.parentNode;
+    if (!hasClass(grid, "poster-grid") || !grid.children) return undefined;
+    var kids = grid.children;
+    var i = Array.prototype.indexOf.call(kids, cur);
+    if (i < 0) return undefined;
+    var cols = gridCols(grid);
+    var j = dir === "right" ? i + 1 : i - 1;
+    if (j < 0 || j >= kids.length || Math.floor(j / cols) !== Math.floor(i / cols)) return null;
     return isFocusable(kids[j]) ? kids[j] : null;
   }
 
@@ -633,6 +651,10 @@
     if (!cur) return focus(scopeEl.querySelector("[data-autofocus]") || firstVisible(scopeEl.querySelectorAll("[data-focus]")));
     var row = cur.closest("[data-row]");
     if (row && (dir === "left" || dir === "right")) return focus(stepInRow(dir, cur, row));
+    if (!row && (dir === "left" || dir === "right")) {
+      var side = gridSideStep(dir, cur);
+      if (side !== undefined) return side ? focus(side) : false;
+    }
     var target = row ? shelfStep(dir, cur, row) : gridStep(dir, cur);
     if (target && !scopeEl.contains(target)) target = null;
     if (!target) target = search(dir, cur, row);

@@ -6,16 +6,25 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import type { DlnaSettings } from "../shared/types";
-import { PAIR_LINK_PARAM, type WebShareLibrary, type WebShareMovie, type WebShareState } from "../shared/web-share-protocol";
+import type { DlnaSettings, LibraryFacets, MediaMeta, MovieProgress } from "../shared/types";
+import {
+  PAIR_LINK_PARAM,
+  type WebShareHomeShelf,
+  type WebShareLibrary,
+  type WebShareMovie,
+  type WebShareMovieProgressUpdate,
+  type WebShareState,
+} from "../shared/web-share-protocol";
 import { qrSvgFor } from "./qr-code";
-import { recordPlayback, savePlaybackProgress, getProgress, notifyCloudChange } from "./cloud-sync";
+import { recordPlayback, savePlaybackProgress, getPreferences, getProgress, notifyCloudChange, type CloudChange } from "./cloud-sync";
+import { getResumePoint } from "./resume-position";
 import { getDataDir } from "./config";
 import { readMoviePlaybackSettings, saveMoviePlaybackSettings, type TrackChoice } from "./movie-playback-settings";
 import { readCachedDescription } from "./description-cache";
 import { diagnosticLog } from "./diagnostic-log";
 import { sanitizeMediaRelPath } from "./dlna-proxy";
 import {
+  cachedMovieFacets,
   episodeForPath,
   makePosterKey,
   movieDescriptionKey,
@@ -47,12 +56,14 @@ import {
 import { fetchPublicHttpsBuffer } from "./url-pipe";
 import { addToWatchlist, getWatchlistItems, removeFromWatchlist } from "./watchlist-store";
 import {
+  broadcastWebShareProgress,
   configureWebShareTrust,
   getWebShareState,
   normalizeCustomDomain,
   startWebShare,
   type WebShareMediaSource,
   type WebSharePoster,
+  type WebShareProgressMeta,
 } from "./web-share";
 import { classifyForListing, WebShareHls, type WebShareSidecarSubtitle, type WebShareSource } from "./web-share-hls";
 import {
@@ -109,8 +120,6 @@ const ORIGINAL_TYPES: Record<string, string> = {
   ".m2ts": "video/mp2t",
   ".avi": "video/x-msvideo",
 };
-const CONTINUE_MIN_SEC = 60;
-
 const MAX_OVERVIEW_CHARS = 2000;
 const POSTER_WARM_CONCURRENCY = 4;
 const POSTER_WARM_MAX_PER_SESSION = 200;
@@ -405,6 +414,79 @@ async function setWatchlist(movieId: string, on: boolean): Promise<boolean> {
   return true;
 }
 
+function durationForEntry(entry: SharedEntry, progressDuration: number | null | undefined): number | undefined {
+  if (typeof progressDuration === "number" && Number.isFinite(progressDuration) && progressDuration > 0) return progressDuration;
+  const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
+  return cachedMedia?.duration && cachedMedia.duration > 0 ? cachedMedia.duration : undefined;
+}
+
+function resumeSecForEntry(entry: SharedEntry, progress: ReturnType<typeof getProgress>, durationSec: number | undefined): number {
+  if (!progress) return 0;
+  return getResumePoint({ ...progress, ...(durationSec !== undefined ? { durationSec } : {}) });
+}
+
+function buildContinueWatchingIds(entries: Map<string, SharedEntry>): string[] {
+  const recent: Array<{ id: string; at: string }> = [];
+  for (const [id, entry] of entries) {
+    const progress = getProgress(entry.relPath);
+    if (!progress) continue;
+    const durationSec = durationForEntry(entry, progress.durationSec);
+    if (resumeSecForEntry(entry, progress, durationSec) > 0) {
+      recent.push({ id, at: progress.lastPlayedAt || "" });
+    }
+  }
+  recent.sort((a, b) => b.at.localeCompare(a.at));
+  return recent.slice(0, 20).map((r) => r.id);
+}
+
+/** The item fields home-shelves.js reads (a LibraryFilePayload subset); `path` carries the movie id. */
+interface ShelfItem {
+  path: string;
+  name: string;
+  kind: "movie";
+  isVideo: true;
+  favorite: boolean;
+  modTime: string;
+  _parsed: { title: string; year: string };
+  meta: Pick<MediaMeta, "resolution" | "hdr"> & { duration?: number } | null;
+  progress: MovieProgress | null;
+  facets?: LibraryFacets;
+}
+
+interface HomeShelvesModule {
+  buildHomeShelves(items: ShelfItem[], options: { now: number; settings?: unknown; exclude: string[] }): Array<{ id: string; title: string; items: ShelfItem[] }>;
+}
+
+let homeShelvesModule: HomeShelvesModule | null | undefined;
+
+/** The desktop's shelf logic, shipped with the renderer (dist/renderer/home-shelves.js). */
+function loadHomeShelves(): HomeShelvesModule | null {
+  if (homeShelvesModule !== undefined) return homeShelvesModule;
+  try {
+    homeShelvesModule = require(path.join(__dirname, "..", "renderer", "home-shelves.js")) as HomeShelvesModule;
+  } catch (err) {
+    diagnosticLog("app", `[WebShare] Home shelves unavailable: ${(err as Error)?.message}`);
+    homeShelvesModule = null;
+  }
+  return homeShelvesModule;
+}
+
+/**
+ * The desktop Home's generated shelves over the shared movies only, in the owner's shelf order.
+ * Like the desktop, they skip Continue Watching and Favorites (passed in `exclude`).
+ */
+function buildSharedHomeShelves(items: ShelfItem[], exclude: string[]): WebShareHomeShelf[] {
+  const mod = loadHomeShelves();
+  if (!mod || !items.length) return [];
+  try {
+    return mod.buildHomeShelves(items, { now: Date.now(), settings: getPreferences().homeShelves, exclude })
+      .map((s) => ({ id: s.id, title: s.title, movieIds: s.items.map((m) => m.path) }));
+  } catch (err) {
+    diagnosticLog("app", `[WebShare] Home shelves failed: ${(err as Error)?.message}`);
+    return [];
+  }
+}
+
 async function buildLibrary(): Promise<WebShareLibrary> {
   const movies: WebShareMovie[] = [];
   const recent: Array<{ id: string; at: string }> = [];
@@ -412,18 +494,19 @@ async function buildLibrary(): Promise<WebShareLibrary> {
   const entries = sharedEntries();
   const watchlist = [...new Set(watchlistMatches(entries).map((m) => m.movieId))];
   const onWatchlist = new Set(watchlist);
+  const shelfItems: ShelfItem[] = [];
+  const favorites: string[] = [];
 
   for (const [id, entry] of entries) {
     const progress = getProgress(entry.relPath);
-    const resume = progress && !progress.watched && progress.positionSec >= CONTINUE_MIN_SEC
-      ? progress.positionSec
-      : undefined;
     const meta = resolveMovieMetadata(entry);
     const hasPoster = meta.remotePosterUrl !== null && findCachedPosterFile(cacheDir, meta.remotePosterUrl) !== null;
     const cachedMedia = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
     const fileName = entry.localPath ? path.basename(entry.localPath) : entry.title;
     const cls = classifyForListing(activeHls, id, fileName, cachedMedia ?? undefined);
     const durationSec = progress?.durationSec ?? (cachedMedia?.duration && cachedMedia.duration > 0 ? cachedMedia.duration : undefined);
+    const resumePoint = resumeSecForEntry(entry, progress, durationSec);
+    const resume = resumePoint > 0 ? resumePoint : undefined;
     const { remoteArtUrls: _remoteArtUrls, ...richMeta } = resolveRichMovieMeta(entry, id);
     const episode = episodeForPath(entry.relPath, entry.localPath);
 
@@ -455,10 +538,31 @@ async function buildLibrary(): Promise<WebShareLibrary> {
         : {}),
     });
     if (resume !== undefined) recent.push({ id, at: progress?.lastPlayedAt || "" });
+    if (!episode) {
+      const favorite = richMeta.favorite === true;
+      if (favorite) favorites.push(id);
+      const facets = cachedMovieFacets(entry.relPath, entry.title);
+      shelfItems.push({
+        path: id,
+        name: meta.title,
+        kind: "movie",
+        isVideo: true,
+        favorite,
+        modTime: entry.modTime || "",
+        _parsed: { title: meta.title, year: meta.year !== undefined ? String(meta.year) : "" },
+        meta: cachedMedia || durationSec
+          ? { resolution: cachedMedia?.resolution ?? null, hdr: cachedMedia?.hdr ?? null, ...(durationSec ? { duration: durationSec } : {}) }
+          : null,
+        progress: progress ?? null,
+        ...(facets ? { facets } : {}),
+      });
+    }
   }
   movies.sort((a, b) => a.title.localeCompare(b.title));
   recent.sort((a, b) => b.at.localeCompare(a.at));
-  return { movies, continueWatching: recent.slice(0, 20).map((r) => r.id), watchlist };
+  const continueWatching = recent.slice(0, 20).map((r) => r.id);
+  const homeShelves = buildSharedHomeShelves(shelfItems, [...continueWatching, ...favorites]);
+  return { movies, continueWatching, watchlist, ...(homeShelves.length ? { homeShelves } : {}) };
 }
 
 async function openArt(movieId: string, kind: string): Promise<WebSharePoster | null> {
@@ -641,6 +745,7 @@ async function openHlsSource(movieId: string): Promise<WebShareSource | null> {
         streams.release();
         throw new Error("Stream server unavailable");
       }
+      allowPlaybackPrefetch(relPath);
       return readLoopbackRange(url, start, end, size, () => streams.release());
     },
   };
@@ -650,15 +755,62 @@ async function openHlsSource(movieId: string): Promise<WebShareSource | null> {
 
 const progressSessions = new Map<string, string>();
 
-function onProgress(movieId: string, positionSec: number, durationSec: number | undefined): void {
+function onProgress(
+  movieId: string,
+  positionSec: number,
+  durationSec: number | undefined,
+  meta?: WebShareProgressMeta,
+): void {
   const entry = sharedEntries().get(movieId);
   if (!entry) return;
-  let sessionId = progressSessions.get(movieId);
+  const sessionKey = meta ? `${meta.screenId}:${meta.sessionSeq}:${movieId}` : movieId;
+  let sessionId = progressSessions.get(sessionKey);
   if (!sessionId) {
+    if (meta) {
+      const prefix = `${meta.screenId}:`;
+      for (const key of progressSessions.keys()) {
+        if (key.startsWith(prefix)) progressSessions.delete(key);
+      }
+    }
     sessionId = recordPlayback(entry.relPath, resolveMovieMetadata(entry).title, positionSec);
-    progressSessions.set(movieId, sessionId);
+    progressSessions.set(sessionKey, sessionId);
   }
-  savePlaybackProgress(entry.relPath, sessionId, positionSec, durationSec ?? null);
+  const ended = meta?.status === "ended";
+  const final = Boolean(meta?.final);
+  savePlaybackProgress(entry.relPath, sessionId, positionSec, durationSec ?? null, ended, final);
+  if (ended) progressSessions.delete(sessionKey);
+}
+
+/**
+ * Push live resume-position updates to connected Web Sharing players (such as the Tizen TV app)
+ * whenever watch progress changes on this desktop or arrives from another device via cloud sync.
+ */
+export function notifyWebShareCloudChange(change: CloudChange): void {
+  if (!change?.progress || !getWebShareState().running) return;
+  const relPaths = Object.keys(change.progress);
+  if (!relPaths.length) return;
+  const entries = sharedEntries();
+  const byRelPath = new Map<string, { id: string; entry: SharedEntry }>();
+  for (const [id, entry] of entries) byRelPath.set(entry.relPath, { id, entry });
+  const updates: WebShareMovieProgressUpdate[] = [];
+  for (const relPath of relPaths) {
+    const match = byRelPath.get(relPath);
+    if (!match) continue;
+    const progress = change.progress[relPath];
+    const durationSec = durationForEntry(match.entry, progress?.durationSec);
+    const resumeSec = resumeSecForEntry(match.entry, progress ?? null, durationSec);
+    updates.push({
+      movieId: match.id,
+      resumeSec,
+      ...(durationSec !== undefined ? { durationSec } : {}),
+      watched: Boolean(progress?.watched),
+    });
+  }
+  if (!updates.length) return;
+  broadcastWebShareProgress({
+    updates,
+    continueWatching: buildContinueWatchingIds(entries),
+  });
 }
 
 function readTrackMemory(movieId: string): { audio?: TrackChoice; subtitle?: TrackChoice } | null {
@@ -862,12 +1014,14 @@ export async function startWebShareHost(
     saveTrackMemory,
     setFavorite,
     setWatchlist,
-    prefetch(movieId, reason) {
+    prefetch(movieId, reason, live, client) {
       const entry = sharedEntries().get(movieId);
-      if (!entry || entry.localPath) return;
-      requestMoviePrefetch(entry.relPath, reason);
+      if (!entry) return;
+      if (!entry.localPath) requestMoviePrefetch(entry.relPath, reason);
+      if (live && activeHls) activeHls.prewarmLive(movieId, live, client);
     },
-    cancelPrefetch(movieId) {
+    cancelPrefetch(movieId, client) {
+      activeHls?.cancelPrewarmLive(movieId, client);
       if (movieId !== undefined) {
         const entry = sharedEntries().get(movieId);
         if (entry && !entry.localPath) cancelSpeculativeMoviePrefetch(entry.relPath);

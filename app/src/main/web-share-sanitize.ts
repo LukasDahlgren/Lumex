@@ -1,6 +1,7 @@
 // Validates what browsers send to Web Sharing and trims what the host sends back to them.
 import {
   type WebShareCommand,
+  type WebShareHomeShelf,
   type WebShareLibrary,
   type WebShareMovie,
   type WebShareMovieInfo,
@@ -170,7 +171,15 @@ export function sanitizeLibrary(lib: WebShareLibrary): WebShareLibrary {
     .filter((id): id is string => typeof id === "string" && ids.has(id));
   const watchlist = [...new Set((Array.isArray(lib?.watchlist) ? lib.watchlist : [])
     .filter((id): id is string => typeof id === "string" && ids.has(id)))];
-  return { movies, continueWatching, watchlist };
+  const homeShelves: WebShareHomeShelf[] = [];
+  for (const s of Array.isArray(lib?.homeShelves) ? lib.homeShelves.slice(0, 20) : []) {
+    const id = typeof s?.id === "string" && /^[a-z]{1,32}$/.test(s.id) ? s.id : "";
+    const title = cleanLabel(s?.title, 200);
+    const movieIds = [...new Set((Array.isArray(s?.movieIds) ? s.movieIds : [])
+      .filter((mid): mid is string => typeof mid === "string" && ids.has(mid)))].slice(0, 50);
+    if (id && title && movieIds.length) homeShelves.push({ id, title, movieIds });
+  }
+  return { movies, continueWatching, watchlist, ...(homeShelves.length ? { homeShelves } : {}) };
 }
 
 function cleanLabel(v: unknown, max: number): string | undefined {
@@ -217,12 +226,12 @@ export function sanitizeMovieInfo(info: WebShareMovieInfo, movieId: string): Web
   if (typeof p.hdr === "string" && HDR_LABELS.has(p.hdr)) playback.hdr = p.hdr as WebShareMovieInfo["playback"]["hdr"];
   const delivered = cleanLabel(p.deliveredVideoCodec, 60);
   if (delivered) playback.deliveredVideoCodec = delivered;
-  // AVPlay selects the continuous stream from this flag, including resolution-only caps.
+  // AVPlay selects the continuous stream from this flag, including uncapped or resolution-only transcodes.
   const cap = info.playback?.capped;
   if (info.delivery === "hls" && playback.mode === "transcoded" && cap) {
     const { maxBitrateMbps, maxResolution } = cap;
     const validHeight = Number.isSafeInteger(maxResolution) && (maxResolution ?? 0) > 0;
-    if (Number.isSafeInteger(maxBitrateMbps) && maxBitrateMbps >= 0 && (maxBitrateMbps > 0 || validHeight)) {
+    if (Number.isSafeInteger(maxBitrateMbps) && maxBitrateMbps >= 0) {
       playback.capped = { maxBitrateMbps, ...(validHeight ? { maxResolution } : {}) };
     }
   }
@@ -239,6 +248,9 @@ export function sanitizeMovieInfo(info: WebShareMovieInfo, movieId: string): Web
     }),
     subtitleTracks: sanitizeTracks(info.subtitleTracks, (t) => ({
       available: t.available === true,
+      ...(t.pgsOverlay === true ? { pgsOverlay: true } : {}),
+      ...(t.burnIn === true ? { burnIn: true } : {}),
+      ...(t.pageSeconds === 30 ? { pageSeconds: 30 } : {}),
       ...(t.forced === true ? { forced: true } : {}),
     })),
     playback,

@@ -135,12 +135,14 @@
     <div class="detail-pane" id="detailPane" data-scroll-y="560">
     <div class="detail-track" data-scroll-track>
     <div class="detail-body" data-anchor data-anchor-top>
-      <div class="spot-title" id="detailTitle"></div>
-      <div class="spot-meta" id="detailMeta"></div>
-      <p class="detail-tagline" id="detailTagline"></p>
-      <p class="detail-overview" id="detailOverview"></p>
-      <div class="detail-progress" id="detailProgress" hidden><div class="bar"><div class="bar-fill" id="detailProgressFill"></div></div><span id="detailProgressText"></span></div>
-      <div class="detail-actions" data-row id="detailActions"></div>
+      <div class="detail-main">
+        <div class="spot-title" id="detailTitle"></div>
+        <div class="spot-meta" id="detailMeta"></div>
+        <p class="detail-tagline" id="detailTagline"></p>
+        <p class="detail-overview" id="detailOverview"></p>
+        <div class="detail-progress" id="detailProgress" hidden><div class="bar"><div class="bar-fill" id="detailProgressFill"></div></div><span id="detailProgressText"></span></div>
+        <div class="detail-actions" data-row id="detailActions"></div>
+      </div>
       <dl class="detail-facts" id="detailFacts"></dl>
     </div>
     <div class="detail-similar" id="detailSimilar"></div>
@@ -150,6 +152,7 @@
 
   <!-- Player -->
   <section class="screen player" id="player" hidden>
+    <div class="sub-image-layer" id="subImage" hidden></div>
     <div class="sub-layer"><div class="sub-text" id="subText" hidden></div></div>
     <div class="spinner" id="spinner" hidden></div>
     <div class="hud">
@@ -214,6 +217,17 @@
       <div class="qr" id="qrBox"></div>
       <p class="dialog-note" id="qrNote"></p>
       <button class="btn btn-primary" id="phoneDone" data-focus type="button">Done</button>
+    </div>
+  </div>
+
+  <div class="dialog-layer" id="playDialog" hidden>
+    <div class="dialog play-dialog">
+      <h2 id="playDialogTitle">Play</h2>
+      <p id="playDialogText"></p>
+      <div class="dialog-actions" data-row>
+        <button class="btn btn-primary btn-lg" id="playDialogResume" data-focus type="button"></button>
+        <button class="btn btn-lg" id="playDialogRestart" data-focus type="button">Start over</button>
+      </div>
     </div>
   </div>
 

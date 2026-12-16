@@ -256,7 +256,9 @@ export function hlsRateArgs(tc: SegmentTranscodeOptions): string[] {
     ? ["-b:v", `${targetMbps}M`, "-maxrate", `${maxMbps}M`, "-bufsize", `${maxMbps * 2}M`]
     : tc.encoder === "hevc_videotoolbox"
       ? ["-q:v", "65"]
-      : ["-crf", "23"];
+      : tc.encoder === "hevc_nvenc"
+        ? ["-cq", "23", "-b:v", "0"]
+        : ["-crf", "23"];
 }
 
 /** fMP4 output options shared by the single-process segment worker and the GPU strict muxer. */

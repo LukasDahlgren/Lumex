@@ -917,6 +917,7 @@ async function roundTrip(t, file, opts) {
   const hlsHost = new hls.WebShareHls({
     openSource: async (id) => (id === "fx" ? (opts.source ?? localSource(file)) : null),
     ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(),
+    allowVideoCopy: true,
     ...(opts.detectFlac ? { detectFlac: opts.detectFlac } : {}),
   });
   try {
@@ -985,7 +986,10 @@ async function roundTrip(t, file, opts) {
     assert.equal(await hlsHost.hls("fx", "master.m3u8", new URLSearchParams("audio=a9")), null);
     assert.equal(await hlsHost.hls("fx", "master.m3u8", new URLSearchParams("sound=opus")), null);
     // FLAC variants exist only for lossless tracks on a host whose FFmpeg can encode FLAC.
-    if (!variants.some((v) => v.endsWith("-flac"))) assert.equal(await hlsHost.hls("fx", "a0-flac/init.mp4", new URLSearchParams()), null);
+    // A default AAC playlist can still have an opt-in FLAC path on a capable host.
+    const flacInit = await hlsHost.hls("fx", "a0-flac/init.mp4", new URLSearchParams());
+    if (movie.audioTracks[0]?.lossless) assert.equal(flacInit?.contentType, "video/mp4");
+    else assert.equal(flacInit, null);
     assert.equal(await hlsHost.hls("nope", "master.m3u8", new URLSearchParams()), null);
   } finally {
     hlsHost.close();
@@ -1168,7 +1172,6 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       assert.equal(info.playback.mode, "transcoded");
       assert.equal(info.playback.deliveredVideoCodec, "HEVC");
       assert.match(info.playback.reason, /720p/);
-      assert.match(info.playback.reason, /8 Mbps/);
       assert.deepEqual(info.playback.capped, { maxBitrateMbps: 8, maxResolution: 720 });
       assert.equal(await host.overQualityCap("ds"), true);
       assert.equal(await host.overQualityCap("missing"), false);
@@ -1456,18 +1459,19 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     }
   });
 
-  test("?quality= overrides the host cap: original copies, 720p transcodes, URIs keep the choice; sidecars listed", async (t) => {
+  test("?quality= overrides the host cap while always transcoding, and below-cap / uncapped movies still transcode", async (t) => {
     const mkv = path.join(tmpRoot, "quality-1080p.mkv");
     const r = spawnSync(ffmpeg, [
       "-v", "error", "-y", "-i", fixture, "-t", "10",
       "-vf", "scale=1920:1080", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "copy", mkv,
     ]);
     if (r.status !== 0) return t.skip("could not build 1080p fixture");
+    let cap = { maxBitrateMbps: 8, maxResolution: 720 };
     const host = new hls.WebShareHls({
       openSource: async (id) => (id === "q" ? localSource(mkv) : null),
       ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(),
-      // Host cap would downscale to 720p; per-browser choices must override it.
-      getQualityCap: () => ({ maxBitrateMbps: 8, maxResolution: 720 }),
+      // Host cap starts at 720p; per-browser choices override resolution/bitrate while still transcoding.
+      getQualityCap: () => cap,
       listSidecarSubtitles: async () => [{ id: "sc0", label: "English (SRT)", language: "en", readText: async () => "1\n00:00:01,000 --> 00:00:02,000\nHi\n" }],
     });
     try {
@@ -1479,12 +1483,13 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       assert.match(auto, /^a0-copy\/index\.m3u8$/m, "auto keeps the legacy URIs");
 
       const original = (await host.hls("q", "master.m3u8", new URLSearchParams("quality=original"))).body.toString("utf8");
-      assert.match(original, /CODECS="avc1\./, "original never transcodes");
+      assert.match(original, /CODECS="hvc1\./, "original still transcodes at full source resolution");
       assert.match(original, /RESOLUTION=1920x1080/);
       assert.match(original, /^a0-copy\/index\.m3u8\?quality=original$/m);
 
       const hd = (await host.hls("q", "master.m3u8", new URLSearchParams("quality=1080p"))).body.toString("utf8");
-      assert.match(hd, /CODECS="avc1\./, "a light 1080p source is under the 1080p/15 Mbps preset");
+      assert.match(hd, /CODECS="hvc1\./, "1080p transcodes even when source bitrate is below 15 Mbps");
+      assert.match(hd, /RESOLUTION=1920x1080/);
       assert.match(hd, /^a0-copy\/index\.m3u8\?quality=1080p$/m);
 
       const sd = (await host.hls("q", "master.m3u8", new URLSearchParams("audio=a0&quality=720p"))).body.toString("utf8");
@@ -1505,8 +1510,24 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
         const out = spawnSync(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,height", "-of", "json", joined], { encoding: "utf8" });
         return JSON.parse(out.stdout).streams[0];
       };
-      assert.deepEqual(await decodeHeight("original"), { codec_name: "h264", height: 1080 });
+      assert.deepEqual(await decodeHeight("original"), { codec_name: "hevc", height: 1080 });
       assert.deepEqual(await decodeHeight("720p"), { codec_name: "hevc", height: 720 });
+
+      // Bitrate cap above the movie's bitrate (100 Mbps) and uncapped (0) both stay in transcoded mode.
+      const { sanitizeMovieInfo } = require(path.join(distMain, "web-share-sanitize.js"));
+      for (const nextCap of [{ maxBitrateMbps: 100, maxResolution: 0 }, { maxBitrateMbps: 0, maxResolution: 0 }]) {
+        cap = nextCap;
+        const belowInfo = await host.movieInfo("q");
+        assert.equal(belowInfo.playback.mode, "transcoded");
+        assert.equal(belowInfo.playback.deliveredVideoCodec, "HEVC");
+        assert.equal(belowInfo.playback.reason, undefined);
+        assert.deepEqual(belowInfo.playback.capped, { maxBitrateMbps: nextCap.maxBitrateMbps });
+        const clean = sanitizeMovieInfo(belowInfo, "q");
+        assert.deepEqual(clean.playback.capped, { maxBitrateMbps: nextCap.maxBitrateMbps });
+        assert.equal(await host.overQualityCap("q"), true);
+        const liveHead = await host.live("q", new URLSearchParams("start=0"), true, { client: "tv" });
+        assert.equal(liveHead?.contentType, "video/mpeg");
+      }
 
       const vtt = (await readAll(await host.subtitle("q", "sc0"))).toString();
       assert.equal(vtt, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n");

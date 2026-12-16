@@ -149,10 +149,10 @@ function renderDlnaMaxBitrateReadout(mbps, valueEl = dlnaMaxBitrateValue, hintEl
     const isMainSettings = hintEl === dlnaMaxBitrateHint;
     hintEl.textContent = mbps <= 0
       ? isMainSettings
-        ? "Streams the original file without bitrate-based transcoding. Applies to Web Sharing and TV (DLNA)."
+        ? "Web Sharing always transcodes at constant quality; TV (DLNA) streams the original file."
         : "Streams the original file without bitrate-based transcoding."
       : isMainSettings
-        ? `Transcodes videos above ${mbps} Mbps to fit streaming bandwidth. Applies to Web Sharing and TV (DLNA).`
+        ? `Maximum bitrate ceiling (${mbps} Mbps). Web Sharing always transcodes up to this limit; TV (DLNA) transcodes above it.`
         : `Transcodes videos above ${mbps} Mbps to fit TV bandwidth.`;
   }
 }

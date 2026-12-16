@@ -811,6 +811,16 @@ test("TV nav: poster grids jump by cached columns, shelves land by column, and n
   assert.equal(press("up"), "g9");
   assert.equal(press("up"), "g2");
   assert.equal(press("up"), "seg-b", "out of the grid by geometry (seg-b is nearest above g2)");
+  nav.focus(grid.children[9]);
+  assert.equal(press("right"), "g10", "Left/Right stay in the second row");
+  assert.equal(press("left"), "g9");
+  assert.equal(press("left"), "g8");
+  assert.equal(press("left"), "g7");
+  assert.equal(press("left"), "g7", "the row's first card: nowhere to go, not up into the row above");
+  nav.focus(grid.children[13]);
+  assert.equal(press("right"), "g13", "the row's last card does not wrap to the next row");
+  nav.focus(grid.children[16]);
+  assert.equal(press("right"), "g16", "the last card of a short row stays put");
   grid.children[9].disabled = true;
   nav.focus(grid.children[2]);
   assert.equal(press("down"), "g16", "a disabled card below falls back to geometry");
@@ -1219,7 +1229,8 @@ function createMultiHostAppHarness(stored, hostAnswers) {
     set id(v) { this.attrs.id = v; byId.set(v, this); }
     get className() { return this.classList.toString(); }
     set className(v) { this.classList.set = new Set(String(v || "").split(/\s+/).filter(Boolean)); }
-    set innerHTML(v) { this.children = []; this.textContent = ""; }
+    get innerHTML() { return this._html || ""; }
+    set innerHTML(v) { this._html = String(v || ""); this.children = []; this.textContent = ""; }
     get offsetParent() {
       for (let e = this; e; e = e.parentNode) if (e.hidden) return null;
       return this.parentNode || {};
@@ -1341,11 +1352,13 @@ function createMultiHostAppHarness(stored, hostAnswers) {
   }
 
   const player = make("section", { id: "player", class: "screen", hidden: true });
-  for (const id of ["subText", "spinner", "hudTitle", "hudClock", "seekBar", "seekFill", "seekThumb", "seekBubble", "timeNow", "timeLeft", "hudControls", "hudBack", "hudPlay", "hudForward", "hudAudio", "hudSubs", "hudInfo", "upNext", "upNextTitle", "upNextCount", "upNextBar", "upNextPlay", "upNextCancel", "hudMenu", "infoPanel", "infoBody", "playerError", "playerErrorText", "errRetry", "errBack"]) {
+  for (const id of ["subImage", "subText", "spinner", "hudTitle", "hudClock", "seekBar", "seekFill", "seekThumb", "seekBubble", "timeNow", "timeLeft", "hudControls", "hudBack", "hudPlay", "hudForward", "hudAudio", "hudSubs", "hudInfo", "upNext", "upNextTitle", "upNextCount", "upNextBar", "upNextPlay", "upNextCancel", "hudMenu", "infoPanel", "infoBody", "playerError", "playerErrorText", "errRetry", "errBack"]) {
     make("div", { id }, player);
   }
   const phoneDialog = make("div", { id: "phoneDialog", hidden: true });
   for (const id of ["qrBox", "qrNote", "phoneDone"]) make("div", { id }, phoneDialog);
+  const playDialog = make("div", { id: "playDialog", hidden: true });
+  for (const id of ["playDialogTitle", "playDialogText", "playDialogResume", "playDialogRestart"]) make("div", { id }, playDialog);
   const banner = make("div", { id: "offlineBanner", hidden: true });
   make("strong", { id: "offlineTitle" }, banner);
   make("span", { id: "offlineHint" }, banner);
@@ -1368,6 +1381,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
   let local = JSON.stringify(stored);
   const requests = [];
   const keyHandlers = [];
+  let ssePush = null;
   const ctx = {
     window: {
       localStorage: {
@@ -1378,6 +1392,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
     },
     navigator: { userAgent: "" },
     document: doc,
+    TextDecoder,
     WeakMap,
     console,
     Date: Object.assign(function () { return new Date(now); }, { now: () => now }),
@@ -1389,14 +1404,37 @@ function createMultiHostAppHarness(stored, hostAnswers) {
     fetch: async (url, init = {}) => {
       const server = /^https?:\/\/[^/]+/.exec(url)[0];
       const reqPath = url.slice(server.length);
-      requests.push({ server, method: init.method || "GET", path: reqPath, auth: init.headers && init.headers.Authorization });
+      const body = init.body ? JSON.parse(init.body) : undefined;
+      requests.push({ server, method: init.method || "GET", path: reqPath, auth: init.headers && init.headers.Authorization, body });
       const answer = hostAnswers[server];
       if (!answer) throw new TypeError("Failed to fetch");
       if (reqPath === "/api/events") {
         answer(reqPath); // Throws when the computer is off.
-        return { ok: true, status: 200, headers: { get: () => null }, body: { getReader: () => ({ read: () => new Promise(() => {}), cancel() {} }) } };
+        const queue = [];
+        let waiting = null;
+        ssePush = (chunk) => {
+          const value = Buffer.from(chunk, "utf8");
+          if (waiting) {
+            const resolve = waiting;
+            waiting = null;
+            resolve({ done: false, value });
+          } else {
+            queue.push(value);
+          }
+        };
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          body: {
+            getReader: () => ({
+              read: () => (queue.length ? Promise.resolve({ done: false, value: queue.shift() }) : new Promise((r) => { waiting = r; })),
+              cancel() {},
+            }),
+          },
+        };
       }
-      const json = answer(reqPath);
+      const json = answer(reqPath, body);
       return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(json), blob: async () => ({}) };
     },
   };
@@ -1436,7 +1474,10 @@ function createMultiHostAppHarness(stored, hostAnswers) {
     for (const fn of keyHandlers.slice()) if (fn(name)) return true;
     return false;
   };
-  return { L: ctx.window.Lumex, doc, requests, advance, pressKey, flushMicrotasks, saved: () => JSON.parse(local), byId: (id) => byId.get(id) };
+  const emitSse = (event, data) => {
+    if (ssePush) ssePush(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  return { L: ctx.window.Lumex, doc, requests, advance, pressKey, flushMicrotasks, emitSse, saved: () => JSON.parse(local), byId: (id) => byId.get(id) };
 }
 
 function sharingHost(name, movies) {
@@ -1447,9 +1488,42 @@ function sharingHost(name, movies) {
   };
 }
 
+test("TV app: Home has the desktop's sections in the desktop's order", async () => {
+  const movies = [
+    { id: "m1", title: "Arrival", playable: true, addedAt: "2026-01-01", resumeSec: 600, durationSec: 7000 },
+    { id: "m2", title: "Brazil", playable: true, addedAt: "2026-01-02", favorite: true, rating: 9 },
+    { id: "m3", title: "Contact", playable: true, addedAt: "2026-01-03", inWatchlist: true, genres: ["Drama"] },
+    { id: "m4", title: "Dune", playable: true, addedAt: "2026-01-04", genres: ["Drama"] },
+    { id: "e1", title: "Pilot", playable: true, episode: { show: "Show", showKey: "show", season: 1, episode: 1 } },
+  ];
+  const host = (p) => {
+    if (p === "/api/session") return { paired: true, role: "player", deviceName: "Samsung TV", hostName: "Mac" };
+    if (p === "/api/library") {
+      return {
+        movies,
+        continueWatching: ["m1"],
+        watchlist: ["m3"],
+        homeShelves: [
+          { id: "tonight", title: "Short enough for tonight", movieIds: ["m4", "m3"] },
+          { id: "random", title: "Random picks for today", movieIds: ["m3", "gone"] },
+        ],
+      };
+    }
+    return { ok: true };
+  };
+  const app = createMultiHostAppHarness({ hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC }, { [PC]: host });
+  await app.advance(10);
+  const order = app.doc.querySelectorAll("#shelves [data-shelf]").map((el) => el.getAttribute("data-shelf"));
+  assert.deepEqual(order, ["continue", "favorites", "watchlist", "shows", "shelf-tonight", "shelf-random"]);
+  const titles = app.doc.querySelectorAll("#shelves .shelf-title").map((el) => el.textContent);
+  assert.deepEqual(titles.slice(4), ["Short enough for tonight", "Random picks for today"]);
+  const ids = app.doc.querySelector('[data-shelf="shelf-random"]').querySelectorAll("[data-id]").map((el) => el.getAttribute("data-id"));
+  assert.deepEqual(ids, ["m3"], "ids the TV doesn't have are skipped");
+});
+
 test("TV app: launch skips a saved computer that is off and connects to the one that is sharing; Settings switches back", async () => {
-  const PC_MOVIES = [{ id: "pc1", title: "From the PC", playable: true, addedAt: "2026-01-01" }];
-  const MAC_MOVIES = [{ id: "mac1", title: "From the Mac", playable: true, addedAt: "2026-01-01" }];
+  const PC_MOVIES = [{ id: "pc1", title: "From the PC", playable: true, addedAt: "2026-01-01", favorite: true }];
+  const MAC_MOVIES = [{ id: "mac1", title: "From the Mac", playable: true, addedAt: "2026-01-01", favorite: true }];
   let pcOn = false;
   const pc = sharingHost("Lumex", PC_MOVIES);
   const hostAnswers = {
@@ -1522,7 +1596,10 @@ test("capped AVPlay opens continuous TS, resumes on the host and falls back at m
     readTrackMemory: () => null,
     streaming: {
       async movieInfo() {
-        return { ...movieInfo, subtitleTracks: [], playback: { ...movieInfo.playback, mode: "transcoded",
+        return { ...movieInfo, subtitleTracks: [
+          { id: "s0", label: "English", available: true, pageSeconds: 30 },
+          { id: "s1", label: "Swedish PGS", available: false, burnIn: true },
+        ], playback: { ...movieInfo.playback, mode: "transcoded",
           capped: { maxBitrateMbps: 34, internal: "omit" } } };
       },
     },
@@ -1537,12 +1614,304 @@ test("capped AVPlay opens continuous TS, resumes on the host and falls back at m
   L.player.open({ id: "movie1", title: "Test", durationSec: 600 }, 50);
   await app.flushMicrotasks();
   assert.deepEqual(opens[0], [PC + "/s/tv/live/movie1.ts?audio=a0&start=50.000", 0, false]);
+  const fetched = [];
+  L.api.fetchText = async url => {
+    fetched.push(url);
+    return "WEBVTT\n\n00:00:49.000 --> 00:00:54.000\nFirst\n\n00:01:47.000 --> 00:01:51.000\nLater\n";
+  };
+  L.player.command({ type: "subtitle", trackId: "s0" });
+  await app.flushMicrotasks();
+  assert.equal(app.byId("subText").textContent, "First");
+  assert.equal(app.byId("subText").hidden, false);
+  assert.match(fetched[0], /s0\.vtt\?page=1$/);
+  assert.match(fetched[1], /s0\.vtt\?page=2$/, "next page is fetched while the current one plays");
   L.player.command({ type: "seek", positionSec: 100 });
   await app.flushMicrotasks();
   assert.deepEqual(opens[1], [PC + "/s/tv/live/movie1.ts?audio=a0&start=100.000", 0, false]);
   listener.time(8);
+  await app.flushMicrotasks();
+  assert.ok(fetched.some(u => /s0\.vtt\?page=3$/.test(u)));
+  assert.match(fetched.at(-1), /s0\.vtt\?page=4$/);
+  assert.equal(app.byId("subText").textContent, "Later");
+  L.player.command({ type: "subtitle", trackId: "s1" });
+  await app.flushMicrotasks();
+  assert.equal(app.byId("subText").hidden, true);
+  assert.equal(opens[2][0], PC + "/s/tv/live/movie1.ts?audio=a0&start=108.000&subtitle=s1");
+  L.player.command({ type: "subtitle", trackId: null });
+  await app.flushMicrotasks();
+  assert.equal(opens[3][0], PC + "/s/tv/live/movie1.ts?audio=a0&start=108.000");
   listener.ended();
   await app.flushMicrotasks();
-  assert.deepEqual(opens[2], [PC + "/s/tv/hls/movie1/master.m3u8?audio=a0", 108, true]);
+  assert.deepEqual(opens[4], [PC + "/s/tv/hls/movie1/master.m3u8?audio=a0", 108, true]);
   L.player.close();
+});
+
+test("Web Sharing progress reporting flushes pause/end immediately and pushes live SSE progress to TV players", async () => {
+  const reports = [];
+  const { port } = await startServer({
+    onProgress(movieId, positionSec, durationSec, meta) {
+      reports.push({ movieId, positionSec, durationSec, meta });
+    },
+  });
+  const paired = await pairTv(port);
+  const bearer = { ...TV_HEADERS, Authorization: `Bearer ${paired.json.credential}` };
+  const tok = await request(port, { reqPath: "/api/stream/movie1", headers: bearer });
+  assert.equal((await request(port, { reqPath: `/s/${tok.json.token}/file/movie1`, headers: { Range: "bytes=0-9" } })).status, 206);
+
+  // Open SSE stream as the TV player to verify live cross-device progress push.
+  const sseChunks = [];
+  const sseReq = http.request({ hostname: "127.0.0.1", port, path: "/api/events", headers: { Host: `127.0.0.1:${port}`, ...bearer } });
+  const sseReady = new Promise((resolve) => {
+    sseReq.on("response", (res) => {
+      res.on("data", (chunk) => sseChunks.push(chunk.toString("utf8")));
+      resolve(res);
+    });
+  });
+  sseReq.end();
+  const sseRes = await sseReady;
+
+  const postState = (body) => request(port, { method: "POST", reqPath: "/api/state", headers: bearer, body });
+  await postState({ sessionSeq: 10, movieId: "movie1", status: "playing", positionSec: 100, durationSec: 3600, volume: 1, muted: false });
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].meta.final, false);
+  assert.equal(reports[0].meta.sessionSeq, 10);
+
+  // Rapid playing updates are throttled, but pause flushes immediately with final: true.
+  await postState({ sessionSeq: 10, movieId: "movie1", status: "playing", positionSec: 105, durationSec: 3600, volume: 1, muted: false });
+  assert.equal(reports.length, 1);
+  await postState({ sessionSeq: 10, movieId: "movie1", status: "paused", positionSec: 105, durationSec: 3600, volume: 1, muted: false });
+  assert.equal(reports.length, 2);
+  assert.equal(reports[1].meta.final, true);
+  assert.equal(reports[1].positionSec, 105);
+
+  // Seeking while paused immediately persists the new position (not throttled); duplicate pause is skipped.
+  await postState({ sessionSeq: 10, movieId: "movie1", status: "paused", positionSec: 105.1, durationSec: 3600, volume: 1, muted: false });
+  assert.equal(reports.length, 2);
+  await postState({ sessionSeq: 10, movieId: "movie1", status: "paused", positionSec: 500, durationSec: 3600, volume: 1, muted: false });
+  assert.equal(reports.length, 3);
+  assert.equal(reports[2].positionSec, 500);
+  assert.equal(reports[2].meta.final, true);
+
+  // Ended always flushes with status: "ended" and final: true.
+  await postState({ sessionSeq: 10, movieId: "movie1", status: "ended", positionSec: 3600, durationSec: 3600, volume: 1, muted: false });
+  assert.equal(reports.length, 4);
+  assert.equal(reports[3].meta.status, "ended");
+  assert.equal(reports[3].meta.final, true);
+
+  // Cross-device progress update broadcasts over SSE to the TV player.
+  ws.broadcastWebShareProgress({
+    updates: [{ movieId: "movie1", resumeSec: 742, durationSec: 3600, watched: false }],
+    continueWatching: ["movie1"],
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  const rawSse = sseChunks.join("");
+  assert.match(rawSse, /event: progress/);
+  assert.match(rawSse, /"resumeSec":742/);
+
+  sseRes.destroy();
+  sseReq.destroy();
+  await ws.stopWebShare({ silent: true });
+});
+
+test("TV player: resume rewinds 10s with anchor, ignores pre-seek 0, and flushes paused before idle/library", async () => {
+  const movie = { id: "m1", title: "Arrival", durationSec: 7000, resumeSec: 1200, playable: true, addedAt: "2026-01-01" };
+  const eventOrder = [];
+  let savedResume = 1200;
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC },
+    {
+      [PC]: (p, body) => {
+        if (p === "/api/session") return { paired: true, role: "player", deviceName: "Samsung TV", hostName: "PC" };
+        if (p === "/api/library") {
+          eventOrder.push("library:" + savedResume);
+          return { movies: [{ ...movie, resumeSec: savedResume }], continueWatching: savedResume > 5 ? ["m1"] : [], watchlist: [] };
+        }
+        if (p === "/api/movie/m1") return { movieId: "m1", delivery: "original", audioTracks: [], subtitleTracks: [], playback: { mode: "original", container: "MP4", videoCodec: "H.264" } };
+        if (p === "/api/stream/m1") return { token: "tok1" };
+        if (p === "/api/state") {
+          eventOrder.push(`state:${body.status}:${body.positionSec}`);
+          if (body.status === "paused" || body.status === "playing") savedResume = body.positionSec;
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    }
+  );
+  await app.advance(10);
+
+  const { L } = app;
+  const openedAt = [];
+  let listener;
+  L.createEngine = (events) => {
+    listener = events;
+    return {
+      open(_url, startSec) { openedAt.push(startSec); return Promise.resolve(); },
+      duration() { return 7000; },
+      play() {},
+      pause() {},
+      seek: () => Promise.resolve(true),
+      selectAudio: () => true,
+      suspend() {},
+      restore: () => true,
+      destroy() {},
+    };
+  };
+
+  // Click Continue Watching card -> resumes at 1200 - 10 = 1190s with anchor at 1200s.
+  eventOrder.length = 0;
+  app.doc.querySelector('[data-shelf="continue"]').querySelector(".wide-card").click();
+  await app.flushMicrotasks();
+  assert.deepEqual(openedAt, [1190], "resume starts 10s before saved point");
+
+  // Early pre-seek 0 tick right after open is ignored.
+  listener.time(0);
+  // Playback reaches 1193s (inside the 10s rewind window) and user closes the player.
+  listener.time(1193);
+  L.player.close();
+  await app.advance(10);
+
+  // Paused state persisted anchored 1200 (not 1193), BEFORE idle and BEFORE library reload.
+  const pausedIdx = eventOrder.indexOf("state:paused:1200");
+  const idleIdx = eventOrder.indexOf("state:idle:0");
+  const libIdx = eventOrder.indexOf("library:1200");
+  assert.ok(pausedIdx >= 0, `expected anchored paused:1200 in ${JSON.stringify(eventOrder)}`);
+  assert.ok(idleIdx > pausedIdx, `idle must follow paused in ${JSON.stringify(eventOrder)}`);
+  assert.ok(libIdx > pausedIdx, `library reload must wait for paused flush in ${JSON.stringify(eventOrder)}`);
+
+  // Pure createResumeAnchor check: passing resumePoint releases anchor; seeking back before start releases anchor.
+  const anchor = L.player.createResumeAnchor(1190, 1200);
+  assert.equal(anchor.persist(1192, false), 1200);
+  assert.equal(anchor.persist(1205, false), 1205);
+  assert.equal(anchor.persist(1195, false), 1195);
+});
+
+test("TV app: live SSE progress event updates Continue Watching and Detail resume button without reload", async () => {
+  const m1 = { id: "m1", title: "Dune", durationSec: 9000, playable: true, addedAt: "2026-01-01", favorite: true };
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC },
+    { [PC]: sharingHost("Mac", [m1]) }
+  );
+  await app.advance(10);
+
+  assert.equal(app.doc.querySelector('[data-shelf="continue"]'), null, "no Continue Watching initially");
+
+  // Another device pauses Dune at 25:00 (1500s) -> host pushes SSE progress event.
+  app.emitSse("progress", {
+    updates: [{ movieId: "m1", resumeSec: 1500, durationSec: 9000, watched: false }],
+    continueWatching: ["m1"],
+  });
+  await app.flushMicrotasks();
+
+  const cw = app.doc.querySelector('[data-shelf="continue"]');
+  assert.ok(cw, "Continue Watching shelf appeared live");
+  assert.ok(cw.querySelector('[data-id="m1"]'), "Dune is on Continue Watching");
+
+  const btnText = (b) => b.textContent || b.children.map((c) => c.textContent || "").join("");
+
+  // Open Detail screen -> single Play button + icon-only Watchlist & Favorite buttons.
+  app.doc.querySelector('[data-shelf="favorites"]').querySelector('[data-id="m1"]').click();
+  let buttons = app.byId("detailActions").querySelectorAll("button");
+  let labels = buttons.map(btnText);
+  assert.ok(labels.some((t) => /Play/.test(t)), `expected Play in ${JSON.stringify(labels)}`);
+  assert.ok(!labels.some((t) => /Resume|Start over/.test(t)), `expected no inline Resume/Start over in ${JSON.stringify(labels)}`);
+  const watchlistBtn = buttons.find((b) => b.getAttribute("data-action") === "watchlist");
+  const favoriteBtn = buttons.find((b) => b.getAttribute("data-action") === "favorite");
+  assert.ok(watchlistBtn && /<svg\b/.test(watchlistBtn.innerHTML), "Watchlist button uses SVG icon");
+  assert.equal(watchlistBtn.getAttribute("aria-pressed"), "false");
+  assert.ok(favoriteBtn && /<svg\b/.test(favoriteBtn.innerHTML), "Favorite button uses SVG icon");
+  assert.equal(favoriteBtn.getAttribute("aria-pressed"), "true");
+
+  // Clicking Play when there is a resume point opens the confirmation dialog with Resume 25:00 and Start over.
+  buttons[0].click();
+  assert.equal(app.byId("playDialog").hidden, false);
+  assert.equal(app.byId("playDialogResume").textContent, "Resume 25:00");
+
+  // Another device advances Dune to 40:00 (2400s) while TV is sitting on the Detail screen / dialog.
+  app.emitSse("progress", {
+    updates: [{ movieId: "m1", resumeSec: 2400, durationSec: 9000, watched: false }],
+    continueWatching: ["m1"],
+  });
+  await app.flushMicrotasks();
+  assert.equal(app.byId("playDialog").hidden, false);
+  assert.equal(app.byId("playDialogResume").textContent, "Resume 40:00");
+  assert.match(app.byId("detailProgressText").textContent, /1 h 50 min left/);
+
+  // Pressing Back closes the confirmation dialog without closing the Detail screen.
+  app.pressKey("back");
+  assert.equal(app.byId("playDialog").hidden, true);
+  assert.equal(app.byId("detail").hidden, false);
+});
+
+test("TV player: PGS overlay renders transparent PNG cues without restarting stream or burning in", async () => {
+  const movie = { id: "m1", title: "Oppenheimer", durationSec: 9000, playable: true, addedAt: "2026-01-01" };
+  const samplePng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const fetched = [];
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC },
+    {
+      [PC]: (p) => {
+        fetched.push(p);
+        if (p === "/api/session") return { paired: true, role: "player", deviceName: "Samsung TV", hostName: "PC" };
+        if (p === "/api/library") return { movies: [movie], continueWatching: [], watchlist: [] };
+        if (p === "/api/movie/m1") {
+          return {
+            movieId: "m1",
+            delivery: "hls",
+            audioTracks: [{ id: "a0", label: "English", codec: "ac3", delivered: "copy", default: true }],
+            subtitleTracks: [
+              { id: "s0", label: "English (PGS)", language: "eng", available: false, pgsOverlay: true, burnIn: true, pageSeconds: 30 },
+            ],
+            playback: { mode: "transcoded", container: "MKV", videoCodec: "HEVC", capped: { maxBitrateMbps: 35 } },
+            remembered: { subtitleTrackId: "s0" },
+          };
+        }
+        if (p === "/api/stream/m1") return { token: "tok1" };
+        if (p === "/s/tok1/subs/m1/s0.pgs?page=0") {
+          return {
+            cues: [{ start: 2, end: 5, cw: 1920, ch: 1080, items: [{ x: 480, y: 900, w: 960, h: 108, src: samplePng }] }],
+          };
+        }
+        if (p === "/s/tok1/subs/m1/s0.pgs?page=1") return { cues: [] };
+        return { ok: true };
+      },
+    }
+  );
+  await app.advance(10);
+
+  const { L } = app;
+  const openedUrls = [];
+  let listener;
+  L.hasNativePlayer = () => true;
+  L.createEngine = (events) => {
+    listener = events;
+    return {
+      open(url) { openedUrls.push(url); return Promise.resolve(); },
+      duration() { return 9000; },
+      play() {},
+      pause() {},
+      seek: () => Promise.resolve(true),
+      selectAudio: () => true,
+      suspend() {},
+      restore: () => true,
+      destroy() {},
+    };
+  };
+
+  L.player.open(movie);
+  await app.advance(20);
+
+  assert.equal(openedUrls.length, 1, "stream opened once");
+  assert.ok(!openedUrls[0].includes("subtitle="), "pgsOverlay must not trigger burn-in query param");
+  assert.ok(fetched.includes("/s/tok1/subs/m1/s0.pgs?page=0"), "fetched page 0 of PGS overlay");
+
+  const subImage = app.byId("subImage");
+  listener.time(3);
+  assert.equal(subImage.hidden, false, "PGS overlay visible during active cue");
+  assert.equal(subImage.children.length, 1, "rendered one PNG item");
+  assert.equal(subImage.children[0].src, samplePng);
+  assert.equal(subImage.children[0].style.left, "25.0000%");
+  assert.equal(subImage.children[0].style.width, "50.0000%");
+
+  listener.time(6);
+  assert.equal(subImage.hidden, true, "PGS overlay hidden after cue ends");
 });

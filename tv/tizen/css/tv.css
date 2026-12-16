@@ -214,6 +214,26 @@ body.is-old-tv .ambient-glow {
   margin-right: 12px;
 }
 
+.btn-icon-only {
+  width: 76px;
+  min-width: 76px;
+  min-height: 76px;
+  padding: 0;
+  margin-right: 18px;
+}
+
+.btn-icon-only svg {
+  display: block;
+}
+
+.btn-icon-only.is-on {
+  color: var(--yellow);
+}
+
+.btn-icon-only.is-on:focus {
+  color: var(--on-accent);
+}
+
 .switch {
   min-width: 120px;
 }
@@ -432,8 +452,8 @@ body.is-old-tv .ambient-glow {
 
 .backdrop-shade.strong {
   background:
-    linear-gradient(90deg, #000 25%, rgba(0, 0, 0, 0.82) 45%, rgba(0, 0, 0, 0.2) 75%, rgba(0, 0, 0, 0) 100%),
-    linear-gradient(0deg, #000 8%, rgba(0, 0, 0, 0.4) 40%, rgba(0, 0, 0, 0) 60%);
+    linear-gradient(90deg, #000 18%, rgba(0, 0, 0, 0.72) 42%, rgba(0, 0, 0, 0.12) 72%, rgba(0, 0, 0, 0) 100%),
+    linear-gradient(0deg, #000 16%, rgba(0, 0, 0, 0.78) 42%, rgba(0, 0, 0, 0.25) 65%, rgba(0, 0, 0, 0) 85%);
 }
 
 /* ---------- Top bar ---------- */
@@ -1009,9 +1029,17 @@ body.is-old-tv .ambient-glow {
 }
 
 .detail-body {
-  width: 1180px;
-  min-height: 760px;
-  padding: 160px 0 30px var(--gutter);
+  width: 1920px;
+  min-height: 1080px;
+  padding: 120px var(--gutter) 72px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.detail-main {
+  width: 1040px;
+  flex-shrink: 0;
 }
 
 .detail-similar .shelf {
@@ -1024,6 +1052,12 @@ body.is-old-tv .ambient-glow {
   font-size: 28px;
   font-style: italic;
   color: var(--text);
+}
+
+.detail-tagline:empty,
+.detail-overview:empty,
+.detail-facts:empty {
+  display: none;
 }
 
 .detail-overview {
@@ -1046,7 +1080,7 @@ body.is-old-tv .ambient-glow {
 .detail-actions {
   display: flex;
   align-items: center;
-  margin-top: 36px;
+  margin-top: 32px;
 }
 
 .unplayable {
@@ -1055,19 +1089,28 @@ body.is-old-tv .ambient-glow {
 }
 
 .detail-facts {
-  margin: 44px 0 0;
+  width: 560px;
+  flex-shrink: 0;
+  margin: 0 0 8px 80px;
   font-size: 23px;
+  line-height: 1.45;
 }
 
 .detail-facts dt {
-  float: left;
-  clear: left;
-  width: 190px;
+  margin: 18px 0 4px;
   color: var(--muted);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.detail-facts dt:first-child {
+  margin-top: 0;
 }
 
 .detail-facts dd {
-  margin: 0 0 8px 190px;
+  margin: 0;
   color: var(--text-2);
 }
 
@@ -1121,6 +1164,21 @@ body.is-old-tv .ambient-glow {
 
 .dialog-note {
   font-size: 22px;
+}
+
+.play-dialog {
+  width: 720px;
+}
+
+.dialog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+.dialog-actions .btn {
+  margin: 0 10px;
 }
 
 .toast {
@@ -1200,6 +1258,21 @@ body.is-old-tv .ambient-glow {
 
 .player {
   background: transparent;
+}
+
+.sub-image-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  pointer-events: none;
+}
+
+.sub-image-layer img {
+  position: absolute;
+  display: block;
+  pointer-events: none;
 }
 
 .sub-layer {

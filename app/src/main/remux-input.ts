@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
 import { buildFfprobeSandboxProfile, createSanitizedEnv, wrapMacSandbox } from "./sandbox";
+import { subtitleBurnInFilterGraph } from "./subtitle-burn";
 import { prepareWindowsMediaSandbox } from "./windows-media-sandbox";
 
 export const REMUX_FORMATS = "matroska,webm,mov,avi,asf,mpegts";
@@ -87,6 +88,21 @@ export interface ValidatedRemuxStreams {
   subtitles: SubtitleTrack[];
 }
 
+/** Match only the source-size overlay emitted by buildDlnaTranscodeArgs. */
+function isVideoToolboxOverlay(args: string[]): boolean {
+  const value = (flag: string) => args.includes(flag) ? args[args.indexOf(flag) + 1] : "";
+  const format = value("-hwaccel_output_format:v:0");
+  if (value("-hwaccel:v:0") !== "videotoolbox" || (format !== "nv12" && format !== "p010le") ||
+      value("-c:v") !== "hevc_videotoolbox" || value("-i") !== "pipe:0" ||
+      value("-map") !== "[lumexv]" || args.at(-1) !== "pipe:1") return false;
+  const graph = value("-filter_complex");
+  const match = /^\[0:s:(\d{1,3})\]scale=w=(\d{1,4}):h=(\d{1,4}):/.exec(graph);
+  if (!match) return false;
+  const [, ordinal, w, h] = match.map(Number);
+  return ordinal <= 127 && w > 0 && w <= 4096 && h > 0 && h <= 2304 &&
+    graph === subtitleBurnInFilterGraph({ subtitleOrdinal: ordinal, width: w, height: h });
+}
+
 /** Reuse the read-only, network-isolated remux profile for both FFmpeg tools. */
 /**
  * `cpuLimitSec` defaults to 1800 s only for bounded remuxes (`outputLimit` set):
@@ -106,7 +122,7 @@ export function launchRemuxTool(
   const wrapped = wrapMacSandbox(bin, args, buildFfprobeSandboxProfile({
     ffprobeBin: bin,
     allowVideoDecoding: args.some((arg, i) => /^-hwaccel:v:\d+$/.test(arg) && args[i + 1] === "videotoolbox") &&
-      args.some((arg, i) => arg === "-vf" && /^scale_vt=\d+:\d+$/.test(args[i + 1])),
+      (args.some((arg, i) => arg === "-vf" && /^scale_vt=\d+:\d+$/.test(args[i + 1])) || isVideoToolboxOverlay(args)),
     allowVideoEncoding: args.some((arg, i) => arg === "-c:v" && args[i + 1] === "hevc_videotoolbox"),
   }), {
     memoryMiB,
