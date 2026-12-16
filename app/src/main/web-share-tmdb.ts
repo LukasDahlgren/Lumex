@@ -25,8 +25,17 @@ import {
 import { getOverride, getPosterEntry } from "./store";
 import { fetchPublicHttpsBuffer } from "./url-pipe";
 
-export type WebShareArtKind = "backdrop" | "card-backdrop" | "logo";
-export const WEB_SHARE_ART_KINDS: readonly WebShareArtKind[] = Object.freeze(["backdrop", "card-backdrop", "logo"]);
+export type WebShareArtKind =
+  | "backdrop"
+  | "backdrop-1"
+  | "backdrop-2"
+  | "backdrop-3"
+  | "backdrop-4"
+  | "card-backdrop"
+  | "logo";
+export const WEB_SHARE_ART_KINDS: readonly ("backdrop" | "card-backdrop" | "logo")[] = Object.freeze(["backdrop", "card-backdrop", "logo"]);
+const MAX_SHARED_BACKDROPS = 5;
+const BACKDROP_INDEX_KIND_RE = /^backdrop-([1-4])$/;
 
 export const MAX_ART_BYTES = 6 * 1024 * 1024;
 const ART_WARM_CONCURRENCY = 3;
@@ -39,7 +48,7 @@ const ART_CACHE_EXTS = ["jpg", "png", "webp"] as const;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 /** Only TMDB's image CDN, in the exact sizes the description cache stores. Logos: PNG only (no SVG). */
-const REMOTE_ART_RE: Record<WebShareArtKind, RegExp> = {
+const REMOTE_ART_RE: Record<"backdrop" | "card-backdrop" | "logo", RegExp> = {
   backdrop: /^https:\/\/image\.tmdb\.org\/t\/p\/w1280\/\w[\w.-]*$/,
   "card-backdrop": /^https:\/\/image\.tmdb\.org\/t\/p\/w780\/\w[\w.-]*$/,
   logo: /^https:\/\/image\.tmdb\.org\/t\/p\/w500\/\w[\w.-]*\.png$/,
@@ -61,14 +70,17 @@ export interface WebShareArtImage {
 
 export interface WebShareRemoteArtUrls {
   backdrop: string | null;
+  backdrops: string[];
   "card-backdrop": string | null;
   logo: string | null;
 }
 
 export interface RichMovieMeta {
   backdropUrl?: string;
+  backdropUrls?: string[];
   cardBackdropUrl?: string;
   logoUrl?: string;
+  certification?: string;
   tagline?: string;
   director?: string;
   genres?: string[];
@@ -85,7 +97,10 @@ export function getWebShareArtCacheDir(): string {
 }
 
 export function isWebShareArtKind(value: unknown): value is WebShareArtKind {
-  return typeof value === "string" && (WEB_SHARE_ART_KINDS as readonly string[]).includes(value);
+  return (
+    typeof value === "string" &&
+    ((WEB_SHARE_ART_KINDS as readonly string[]).includes(value) || BACKDROP_INDEX_KIND_RE.test(value))
+  );
 }
 
 export function artFileStem(remoteUrl: string): string {
@@ -102,7 +117,7 @@ export function sniffArtImageType(data: Buffer): { contentType: WebShareArtImage
   return null;
 }
 
-function remoteArt(kind: WebShareArtKind, value: unknown): string | null {
+function remoteArt(kind: "backdrop" | "card-backdrop" | "logo", value: unknown): string | null {
   return typeof value === "string" && REMOTE_ART_RE[kind].test(value) ? value : null;
 }
 
@@ -134,8 +149,22 @@ function cachedDescriptionFor(entry: WebShareTmdbEntry): MovieDescription | null
 }
 
 function remoteArtUrlsFrom(desc: MovieDescription | null): WebShareRemoteArtUrls {
+  const rawBackdrops = Array.isArray(desc?.backdropUrls) && desc.backdropUrls.length
+    ? desc.backdropUrls
+    : desc?.backdropUrl
+      ? [desc.backdropUrl]
+      : [];
+  const backdrops: string[] = [];
+  for (const raw of rawBackdrops) {
+    const valid = remoteArt("backdrop", raw);
+    if (valid && !backdrops.includes(valid)) {
+      backdrops.push(valid);
+      if (backdrops.length >= MAX_SHARED_BACKDROPS) break;
+    }
+  }
   return {
-    backdrop: remoteArt("backdrop", desc?.backdropUrl || desc?.backdropUrls?.[0]),
+    backdrop: backdrops[0] || null,
+    backdrops,
     "card-backdrop": remoteArt("card-backdrop", desc?.cardBackdropUrl),
     logo: remoteArt("logo", desc?.logoUrl),
   };
@@ -171,25 +200,37 @@ export function resolveRichMovieMeta(
   const desc = cachedDescriptionFor(entry);
   const remoteArtUrls = remoteArtUrlsFrom(desc);
   const safeId = typeof movieId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(movieId) ? movieId : "";
-  const artUrl = (kind: WebShareArtKind) =>
+  const artUrl = (kind: "backdrop" | "card-backdrop" | "logo") =>
     safeId && findCachedArtFile(cacheDir, remoteArtUrls[kind]) ? `/api/art/${safeId}/${kind}` : undefined;
+
+  const backdropUrls: string[] = [];
+  if (safeId) {
+    for (let i = 0; i < remoteArtUrls.backdrops.length; i += 1) {
+      if (findCachedArtFile(cacheDir, remoteArtUrls.backdrops[i])) {
+        backdropUrls.push(i === 0 ? `/api/art/${safeId}/backdrop` : `/api/art/${safeId}/backdrop-${i}`);
+      }
+    }
+  }
 
   const genres = cleanNames(desc?.genres, MAX_GENRES);
   const cast = cleanNames(desc?.cast, MAX_CAST);
   const directors = cleanNames(desc?.details?.directors, 2);
+  const certification = cleanName(desc?.details?.swedishCertification).slice(0, 16);
   const rawTagline = (desc as { tagline?: unknown } | null)?.tagline;
   const tagline = typeof rawTagline === "string" ? rawTagline.trim().slice(0, 200) : "";
   const rating = desc ? peekSavedImdbRating(desc.imdbId) : null;
   const favorite = getOverride(entry.relPath)?.favorite === true;
   const addedAt = isoDate(entry.addedAt) ?? isoDate(entry.modTime);
 
-  const backdropUrl = artUrl("backdrop");
+  const backdropUrl = backdropUrls[0] || artUrl("backdrop");
   const cardBackdropUrl = artUrl("card-backdrop");
   const logoUrl = artUrl("logo");
   return {
     ...(backdropUrl ? { backdropUrl } : {}),
+    ...(backdropUrls.length > 1 ? { backdropUrls } : {}),
     ...(cardBackdropUrl ? { cardBackdropUrl } : {}),
     ...(logoUrl ? { logoUrl } : {}),
+    ...(certification ? { certification } : {}),
     ...(tagline ? { tagline } : {}),
     ...(directors.length ? { director: directors.join(", ") } : {}),
     ...(genres.length ? { genres } : {}),
@@ -220,6 +261,7 @@ export function warmArtDiskCache(
   fetchImpl: typeof fetchPublicHttpsBuffer = fetchPublicHttpsBuffer,
 ): Promise<void> {
   const queue: string[] = [];
+  const extraBackdrops: string[] = [];
   for (const entry of entries) {
     if (queue.length >= ART_WARM_MAX_PER_SESSION) break;
     let urls: WebShareRemoteArtUrls;
@@ -234,6 +276,17 @@ export function warmArtDiskCache(
       attemptedArtUrls.add(url);
       if (!findCachedArtFile(cacheDir, url)) queue.push(url);
     }
+    for (let i = 1; i < urls.backdrops.length; i += 1) {
+      const url = urls.backdrops[i];
+      if (!url || attemptedArtUrls.has(url)) continue;
+      extraBackdrops.push(url);
+    }
+  }
+  for (const url of extraBackdrops) {
+    if (queue.length >= ART_WARM_MAX_PER_SESSION) break;
+    if (attemptedArtUrls.has(url)) continue;
+    attemptedArtUrls.add(url);
+    if (!findCachedArtFile(cacheDir, url)) queue.push(url);
   }
   if (queue.length === 0) return Promise.resolve();
 
@@ -323,7 +376,9 @@ export async function openCachedArt(
   if (!entry || typeof movieId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(movieId) || !isWebShareArtKind(kind)) return null;
   let url: string | null;
   try {
-    url = remoteArtUrlsFor(entry)[kind];
+    const urls = remoteArtUrlsFor(entry);
+    const idxMatch = BACKDROP_INDEX_KIND_RE.exec(kind);
+    url = idxMatch ? (urls.backdrops[Number(idxMatch[1])] || null) : urls[kind as "backdrop" | "card-backdrop" | "logo"];
   } catch {
     return null;
   }

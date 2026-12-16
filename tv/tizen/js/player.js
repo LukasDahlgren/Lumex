@@ -30,6 +30,8 @@
   var SEEK_SETTLE_SEC = 1.5;
   /** Ignore pre-seek 0 ticks right after open() for up to this long while the initial seek settles. */
   var START_SEEK_GRACE_MS = 3000;
+  /** Subtitle extraction or Drive reads can take longer than regular API calls. */
+  var SUBTITLE_TIMEOUT_MS = 20000;
 
   var $ = function (id) {
     return document.getElementById(id);
@@ -184,8 +186,9 @@
     };
   }
 
-  function canShowSubtitle(track) {
-    return track.available || track.pgsOverlay || (track.burnIn && s.mode === "live");
+  function canShowSubtitle(track, mode) {
+    var m = mode || (s && s.mode);
+    return track.available || track.pgsOverlay || (track.burnIn && m === "live");
   }
 
   function fetchPage(sub, page) {
@@ -195,7 +198,7 @@
     var ext = sub.kind === "pgs" ? ".pgs" : ".vtt";
     var path = "/subs/" + encodeURIComponent(s.movie.id) + "/" + encodeURIComponent(sub.id) + ext;
     if (sub.seconds) path += "?page=" + page;
-    api.fetchText(api.streamUrl(s.token, path)).then(function (text) {
+    api.fetchText(api.streamUrl(s.token, path), SUBTITLE_TIMEOUT_MS).then(function (text) {
       if (!s || s.textSub !== sub || sub.pages[page] !== entry) return;
       var cues;
       if (sub.kind === "pgs") {
@@ -209,7 +212,7 @@
       if (s.started) renderSubtitles(s.position);
     }).catch(function () {
       if (!s || s.textSub !== sub || sub.pages[page] !== entry) return;
-      entry.retryAt = Date.now() + 5000;
+      entry.retryAt = Date.now() + 2000;
       if (!sub.warned) L.toast("Could not load subtitles. Retrying…");
       sub.warned = true;
     });
@@ -291,6 +294,7 @@
     if (trackId && (!track || !canShowSubtitle(track))) return;
     var previous = s.burnId;
     var overlay = track && (track.available || track.pgsOverlay);
+    s.pendingSubtitleId = null;
     s.subtitleId = trackId;
     s.burnId = track && !overlay && track.burnIn ? track.id : null;
     s.textSub = track && overlay
@@ -343,8 +347,10 @@
     return sibling || preferred;
   }
 
-  function pickSubtitle(info) {
-    var tracks = (info.subtitleTracks || []).filter(canShowSubtitle);
+  function pickSubtitle(info, mode) {
+    var tracks = (info.subtitleTracks || []).filter(function (t) {
+      return canShowSubtitle(t, mode);
+    });
     var r = info.remembered;
     if (r && r.subtitleTrackId === null) return null;
     if (r && r.subtitleTrackId) {
@@ -414,17 +420,12 @@
     s.startSeekTarget = s.mode !== "live" && startSec > 1 ? startSec : 0;
     s.startSeekUntil = s.startSeekTarget ? Date.now() + START_SEEK_GRACE_MS : 0;
     var url = sourceUrl();
-    if (s.timing && !s.timing.engineStartAt) s.timing.engineStartAt = Date.now();
     return s.engine
       .open(url, s.mode === "live" ? 0 : startSec, { uhd: isUhd(), adaptive: s.mode === "hls" })
       .then(function () {
         if (s !== mine || s.attempt !== attempt) return;
-        if (s.timing && !s.timing.engineReadyAt) {
-          s.timing.engineReadyAt = Date.now();
-          if (s.engine.lastTiming) s.timing.engine = s.engine.lastTiming;
-        }
         s.started = true;
-        renderSubtitles(s.position);
+        if (!s.pendingSubtitleId) renderSubtitles(s.position);
         s.recovered = false;
         el.spinner.hidden = true;
         if (s.mode === "direct" && s.audioPosition > 0) s.engine.selectAudio(s.audioPosition);
@@ -465,6 +466,10 @@
         function (t) {
           if (s !== mine) return;
           s.token = t.token;
+          if (s.textSub) {
+            s.textSub.pages = {};
+            s.textSub.page = undefined;
+          }
           start(at);
         },
         function (err) {
@@ -728,32 +733,6 @@
 
   // ---------- Info panel ----------
 
-  function fmtMs(ms) {
-    ms = Math.max(0, Math.round(ms || 0));
-    return ms >= 1000 ? (ms / 1000).toFixed(2) + "s" : ms + "ms";
-  }
-
-  function startupSummary(t) {
-    if (!t || !t.t0) return "";
-    var end = t.firstFrameAt || t.engineReadyAt;
-    if (!end) return "";
-    var parts = [];
-    if (t.infoMs !== null) parts.push("info " + fmtMs(t.infoMs));
-    if (t.tokenMs !== null) parts.push("token " + fmtMs(t.tokenMs));
-    if (t.engine) {
-      if (t.engine.openMs >= 20) parts.push("open " + fmtMs(t.engine.openMs));
-      parts.push("prepare " + fmtMs(t.engine.prepareMs));
-      if (t.engine.seekMs > 0) parts.push("seek " + fmtMs(t.engine.seekMs));
-      if (t.engine.playMs >= 20) parts.push("play " + fmtMs(t.engine.playMs));
-    } else if (t.engineStartAt && t.engineReadyAt) {
-      parts.push("engine " + fmtMs(t.engineReadyAt - t.engineStartAt));
-    }
-    if (t.firstFrameAt && t.engineReadyAt && t.firstFrameAt > t.engineReadyAt) {
-      parts.push("buffer " + fmtMs(t.firstFrameAt - t.engineReadyAt));
-    }
-    return fmtMs(end - t.t0) + (parts.length ? " (" + parts.join(" · ") + ")" : "");
-  }
-
   function renderInfo() {
     if (!s || !s.info) return;
     var p = s.info.playback || {};
@@ -769,8 +748,6 @@
         ? "Converted by Lumex (video re-encoded)"
         : "Repackaged by Lumex (original video)";
     rows.push(["Playback", modeLabel]);
-    var startup = startupSummary(s.timing);
-    if (startup) rows.push(["Startup", startup]);
     var video = [p.videoCodec, p.width && p.height ? p.width + "×" + p.height : "", p.hdr || ""].filter(Boolean).join(" · ");
     if (video) rows.push(["Video", video]);
     if (s.audio) {
@@ -1081,10 +1058,6 @@
     time: function (sec) {
       if (!s) return;
       if (!s.started) return;
-      if (s.timing && !s.timing.firstFrameAt) {
-        s.timing.firstFrameAt = Date.now();
-        renderInfo();
-      }
       sec += s.offset || 0;
       if (s.startSeekTarget > 1) {
         if (sec < s.startSeekTarget - 5 && Date.now() < s.startSeekUntil) return; // pre-seek 0 tick right after play()
@@ -1097,7 +1070,14 @@
       }
       s.position = sec;
       if (hudVisible()) drawTimeline(sec);
-      renderSubtitles(sec);
+      if (s.pendingSubtitleId) {
+        var pendingSub = s.pendingSubtitleId;
+        s.pendingSubtitleId = null;
+        loadSubtitle(pendingSub);
+        reportState();
+      } else {
+        renderSubtitles(sec);
+      }
       if (s.next && !s.upNext && s.duration > 300 && s.duration - sec <= UP_NEXT_SEC && sec > 60) showUpNext();
     },
     buffering: function (on) {
@@ -1159,7 +1139,6 @@
       status: "loading",
       paused: false,
       lastReport: null,
-      timing: { t0: Date.now(), infoMs: null, tokenMs: null, engineStartAt: 0, engineReadyAt: 0, firstFrameAt: 0, engine: null },
       engine: L.createEngine(listener),
     };
     var mine = s;
@@ -1187,15 +1166,7 @@
       if (s && s.status === "playing") reportState();
     }, STATE_REPORT_MS);
 
-    var infoP = api.movie(movie.id).then(function (info) {
-      if (s === mine && s.timing) s.timing.infoMs = Date.now() - s.timing.t0;
-      return info;
-    });
-    var tokenP = api.streamToken(movie.id).then(function (tok) {
-      if (s === mine && s.timing) s.timing.tokenMs = Date.now() - s.timing.t0;
-      return tok;
-    });
-    Promise.all([infoP, tokenP])
+    Promise.all([api.movie(movie.id), api.streamToken(movie.id)])
       .then(function (out) {
         if (s !== mine) return;
         s.info = out[0];
@@ -1204,7 +1175,17 @@
         s.audio = pickAudio(s.info, directPossible);
         s.audioPosition = Math.max(0, (s.info.audioTracks || []).indexOf(s.audio));
         s.mode = chooseMode(s.info, s.audio);
-        loadSubtitle(pickSubtitle(s.info));
+        var initialSub = pickSubtitle(s.info, s.mode);
+        var initialTrack = initialSub
+          ? (s.info.subtitleTracks || []).filter(function (t) { return t.id === initialSub; })[0]
+          : null;
+        if (initialTrack && (initialTrack.available || initialTrack.pgsOverlay)) {
+          // Start playback without overlay subtitles, then enable them once the movie has started.
+          loadSubtitle(null);
+          s.pendingSubtitleId = initialSub;
+        } else {
+          loadSubtitle(initialSub);
+        }
         return start(s.startSec);
       })
       .catch(function (err) {
@@ -1336,7 +1317,7 @@
     var audio = pickAudio(info, directPossible);
     if (chooseMode(info, audio) !== "live") return null;
     var start = resumePointSec > MIN_RESUME_SEC ? resumeStart(resumePointSec) : 0;
-    var subId = pickSubtitle(info);
+    var subId = pickSubtitle(info, "live");
     var burnId = null;
     if (subId) {
       var track = (info.subtitleTracks || []).filter(function (t) { return t.id === subId; })[0];
@@ -1355,7 +1336,7 @@
     var audio = pickAudio(info, directPossible);
     var mode = chooseMode(info, audio);
     var actualStart = resumePointSec > MIN_RESUME_SEC ? resumeStart(resumePointSec) : 0;
-    var subId = pickSubtitle(info);
+    var subId = pickSubtitle(info, mode);
     var burnId = null;
     if (subId) {
       var track = (info.subtitleTracks || []).filter(function (t) { return t.id === subId; })[0];

@@ -171,8 +171,10 @@ export interface WebShareMovie {
   badges?: string[];
   /** Pass 3: rich TMDB / Railway metadata (art URLs served via host cache: /api/art/:id/...). */
   backdropUrl?: string;
+  backdropUrls?: string[];
   cardBackdropUrl?: string;
   logoUrl?: string;
+  certification?: string;
   tagline?: string;
   director?: string;
   genres?: string[];

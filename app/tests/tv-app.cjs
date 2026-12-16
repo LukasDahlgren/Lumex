@@ -1336,7 +1336,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
   make("button", { "data-action": "phone", "data-focus": "" }, tabs);
   make("div", { id: "clock" }, home);
   const viewHome = make("div", { id: "viewHome" }, home);
-  for (const id of ["spotlight", "spotTitle", "spotMeta", "spotOverview", "shelves"]) make("div", { id }, viewHome);
+  for (const id of ["spotlight", "spotTitle", "spotMeta", "shelves"]) make("div", { id }, viewHome);
   const viewMovies = make("div", { id: "viewMovies", hidden: true }, home);
   for (const s of ["added", "title", "year", "rating"]) make("button", { "data-sort": s }, viewMovies);
   make("div", { id: "moviesPane" }, viewMovies);
@@ -1347,7 +1347,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
   for (const id of ["setHosts", "setAddHost", "setDirect", "setFastUi", "setPhone"]) make("div", { id }, viewSettings);
 
   const detail = make("section", { id: "detail", class: "screen", hidden: true });
-  for (const id of ["detailBackdrop", "detailPane", "detailTitle", "detailMeta", "detailTagline", "detailOverview", "detailProgress", "detailProgressFill", "detailProgressText", "detailActions", "detailFacts", "detailSimilar"]) {
+  for (const id of ["detailBackdropA", "detailBackdropB", "detailBackdropNav", "detailPane", "detailTitle", "detailGenres", "detailMeta", "detailOverview", "detailProgress", "detailProgressFill", "detailProgressText", "detailActions", "detailFacts", "detailSimilar"]) {
     make("div", { id }, detail);
   }
 
@@ -1393,6 +1393,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
     navigator: { userAgent: "" },
     document: doc,
     TextDecoder,
+    URL: { createObjectURL: () => "blob:mock", revokeObjectURL() {} },
     WeakMap,
     console,
     Date: Object.assign(function () { return new Date(now); }, { now: () => now }),
@@ -1842,6 +1843,48 @@ test("TV app: live SSE progress event updates Continue Watching and Detail resum
   assert.equal(app.byId("detail").hidden, false);
 });
 
+test("TV app: movie page rotates multiple backdrops and updates indicator dots", async () => {
+  const m1 = {
+    id: "m1",
+    title: "Dune",
+    year: 2021,
+    durationSec: 9300,
+    rating: 8.0,
+    certification: "11",
+    genres: ["Science Fiction", "Adventure"],
+    badges: ["4K", "Dolby Vision"],
+    director: "Denis Villeneuve",
+    cast: ["Timothée Chalamet", "Rebecca Ferguson"],
+    backdropUrl: "/api/art/m1/backdrop",
+    backdropUrls: ["/api/art/m1/backdrop", "/api/art/m1/backdrop-1", "/api/art/m1/backdrop-2"],
+    playable: true,
+    addedAt: "2026-01-01",
+    favorite: true,
+  };
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC },
+    { [PC]: sharingHost("Mac", [m1]) }
+  );
+  await app.advance(10);
+
+  app.doc.querySelector('[data-shelf="favorites"]').querySelector('[data-id="m1"]').click();
+  const navEl = app.byId("detailBackdropNav");
+  assert.equal(navEl.hidden, false);
+  assert.equal(navEl.children.length, 3);
+  assert.equal(navEl.children[0].classList.contains("is-active"), true);
+  assert.equal(app.byId("detailGenres").textContent, "Science Fiction · Adventure");
+  assert.match(app.byId("detailFacts").children.map((c) => c.textContent).join(" | "), /Directed by Denis Villeneuve.*Starring Timothée Chalamet/);
+
+  // Advance 8s -> rotates to second backdrop and moves active dot.
+  await app.advance(8000);
+  assert.equal(navEl.children[0].classList.contains("is-active"), false);
+  assert.equal(navEl.children[1].classList.contains("is-active"), true);
+
+  // Advance another 8s -> rotates to third backdrop.
+  await app.advance(8000);
+  assert.equal(navEl.children[2].classList.contains("is-active"), true);
+});
+
 test("TV player: PGS overlay renders transparent PNG cues without restarting stream or burning in", async () => {
   const movie = { id: "m1", title: "Oppenheimer", durationSec: 9000, playable: true, addedAt: "2026-01-01" };
   const samplePng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -1902,10 +1945,11 @@ test("TV player: PGS overlay renders transparent PNG cues without restarting str
 
   assert.equal(openedUrls.length, 1, "stream opened once");
   assert.ok(!openedUrls[0].includes("subtitle="), "pgsOverlay must not trigger burn-in query param");
-  assert.ok(fetched.includes("/s/tok1/subs/m1/s0.pgs?page=0"), "fetched page 0 of PGS overlay");
 
   const subImage = app.byId("subImage");
   listener.time(3);
+  await app.advance(20);
+  assert.ok(fetched.includes("/s/tok1/subs/m1/s0.pgs?page=0"), "fetched page 0 of PGS overlay");
   assert.equal(subImage.hidden, false, "PGS overlay visible during active cue");
   assert.equal(subImage.children.length, 1, "rendered one PNG item");
   assert.equal(subImage.children[0].src, samplePng);
@@ -1914,4 +1958,88 @@ test("TV player: PGS overlay renders transparent PNG cues without restarting str
 
   listener.time(6);
   assert.equal(subImage.hidden, true, "PGS overlay hidden after cue ends");
+});
+
+test("TV player: defers overlay subtitles until playback has started", async () => {
+  const PC = "http://pc:47100";
+  const movie = { id: "m1", title: "Deferred Subs", year: 2024, playable: true, durationSec: 3600 };
+  const fetched = [];
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC },
+    {
+      [PC]: (p) => {
+        fetched.push(p);
+        if (p === "/api/session") return { paired: true, role: "player", deviceName: "Samsung TV", hostName: "PC" };
+        if (p === "/api/library") return { movies: [movie], continueWatching: [], watchlist: [] };
+        if (p === "/api/movie/m1") {
+          return {
+            movieId: "m1",
+            delivery: "hls",
+            audioTracks: [{ id: "a0", label: "English", codec: "ac3", delivered: "copy", default: true }],
+            subtitleTracks: [
+              { id: "s0", label: "English", language: "eng", available: true },
+              { id: "s1", label: "Swedish (Burn)", language: "swe", available: false, burnIn: true },
+            ],
+            playback: { mode: "compatible", container: "MKV", videoCodec: "HEVC" },
+            remembered: { subtitleTrackId: "s0" },
+          };
+        }
+        if (p === "/api/stream/m1") return { token: "tok1" };
+        return { ok: true };
+      },
+    }
+  );
+  await app.advance(10);
+
+  const { L } = app;
+  L.api.fetchText = async (url) => {
+    fetched.push(url);
+    return "WEBVTT\n\n00:00:01.000 --> 00:00:05.000\nHello\n";
+  };
+  let resolveOpen;
+  let listener;
+  L.hasNativePlayer = () => true;
+  L.createEngine = (events) => {
+    listener = events;
+    return {
+      open() { return new Promise((resolve) => { resolveOpen = resolve; }); },
+      duration() { return 3600; },
+      play() {},
+      pause() {},
+      seek: () => Promise.resolve(true),
+      selectAudio: () => true,
+      suspend() {},
+      restore() { return true; },
+      destroy() {},
+    };
+  };
+
+  // liveParams / preprepareSpec must not throw on burnIn tracks when no player session is open.
+  const burnInfo = {
+    movieId: "m1",
+    delivery: "hls",
+    audioTracks: [{ id: "a0", label: "English", codec: "ac3", delivered: "copy", default: true }],
+    subtitleTracks: [{ id: "s1", label: "Swedish", language: "swe", available: false, burnIn: true }],
+    playback: { mode: "transcoded", container: "MKV", videoCodec: "HEVC", capped: { maxBitrateMbps: 20 } },
+    remembered: { subtitleTrackId: "s1" },
+  };
+  assert.equal(L.player.liveParams(movie, burnInfo, 0).subtitle, "s1");
+
+  L.player.open(movie);
+  await app.advance(10);
+
+  assert.equal(typeof resolveOpen, "function", "engine.open was called");
+  assert.ok(!fetched.some((p) => p.includes("/subs/")), "overlay subtitles are not fetched before playback starts");
+  assert.equal(app.byId("subText").hidden, true);
+
+  resolveOpen();
+  await app.advance(10);
+
+  assert.ok(!fetched.some((p) => p.includes("/subs/")), "overlay subtitles wait for first playback tick");
+  listener.time(2);
+  await app.advance(10);
+
+  assert.ok(fetched.some((p) => p.endsWith("/s/tok1/subs/m1/s0.vtt")), "overlay subtitles are fetched once playback ticks");
+  assert.equal(app.byId("subText").hidden, false);
+  assert.equal(app.byId("subText").textContent, "Hello");
 });

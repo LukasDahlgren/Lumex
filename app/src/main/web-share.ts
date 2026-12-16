@@ -823,7 +823,7 @@ class WebShareServer {
     const kind = slash > 0 ? rest.slice(slash + 1) : "";
     if (
       !MOVIE_ID_RE.test(movieId) ||
-      (kind !== "backdrop" && kind !== "card-backdrop" && kind !== "logo") ||
+      !/^(?:backdrop(?:-[1-4])?|card-backdrop|logo)$/.test(kind) ||
       !this.opts.openArt
     ) {
       return sendJson(ctx.res, 404, { error: "not_found" });

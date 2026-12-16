@@ -214,13 +214,9 @@
     this.close();
     this.object.classList.add("is-active");
     var gen = (this.openGen = (this.openGen || 0) + 1);
-    var tOpen = Date.now();
-    var timing = (this.lastTiming = { openMs: 0, prepareMs: 0, seekMs: 0, playMs: 0 });
     return new Promise(function (resolveOpen, rejectOpen) {
       var done = false;
       var timer = null;
-      var tPrepare = 0;
-      var tSeek = 0;
       function current() {
         return !done && gen === self.openGen;
       }
@@ -272,11 +268,8 @@
         if (!current()) return;
         var begin = function () {
           if (!current()) return;
-          if (tSeek) timing.seekMs = Date.now() - tSeek;
           try {
-            var tPlay = Date.now();
             av.play();
-            timing.playMs = Date.now() - tPlay;
             listener.playing();
             resolve();
           } catch (err) {
@@ -285,21 +278,14 @@
         };
         if (startSec > 1) {
           var targetMs = Math.floor(startSec * 1000);
-          tSeek = Date.now();
           av.seekTo(targetMs, begin, function () {
             // Some Tizen firmware rejects seekTo in READY state (e.g. HLS or certain containers);
             // start playback first and seek immediately once PLAYING.
             if (!current()) return;
             try {
-              var tPlay = Date.now();
               av.play();
-              timing.playMs = Date.now() - tPlay;
               listener.playing();
-              var doneSeek = function () {
-                if (tSeek) timing.seekMs = Date.now() - tSeek;
-                resolve();
-              };
-              av.seekTo(targetMs, doneSeek, doneSeek);
+              av.seekTo(targetMs, resolve, resolve);
             } catch (err) {
               reject(new Error((err && err.name) || "play_failed"));
             }
@@ -310,12 +296,10 @@
       }
       function openFresh() {
         if (!current()) return;
-        tOpen = Date.now();
         try {
           av.open(url);
           self.opened = true;
           activeAvplayOpen = true;
-          timing.openMs = Date.now() - tOpen;
           attachListeners();
           configureAvplay(av, opts);
         } catch (err) {
@@ -327,11 +311,9 @@
           reject(new Error("prepare_timeout"));
           self.close();
         }, PREPARE_TIMEOUT_MS);
-        tPrepare = Date.now();
         av.prepareAsync(
           function () {
             if (!current()) return;
-            timing.prepareMs = Date.now() - tPrepare;
             startPrepared();
           },
           function (err) {
@@ -355,11 +337,9 @@
           startPrepared();
           return;
         }
-        tPrepare = Date.now();
         claimed.promise.then(function (ok) {
           if (!current()) return;
           if (ok) {
-            timing.prepareMs = Date.now() - tPrepare;
             try {
               attachListeners();
             } catch (e) {}

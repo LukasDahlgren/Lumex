@@ -70,8 +70,7 @@
     <div class="view" id="viewHome">
       <section class="spotlight" id="spotlight">
         <div class="spot-title" id="spotTitle"></div>
-        <div class="spot-meta" id="spotMeta"></div>
-        <p class="spot-overview" id="spotOverview"></p>
+        <div class="detail-meta spot-meta" id="spotMeta"></div>
       </section>
       <div class="shelves" id="shelves" data-scroll-y="0"><div class="shelves-track" id="shelvesTrack" data-scroll-track></div></div>
     </div>
@@ -128,22 +127,24 @@
 
   <!-- Movie page -->
   <section class="screen detail" id="detail" hidden>
-    <div class="backdrop" aria-hidden="true">
-      <img class="backdrop-img is-loaded" id="detailBackdrop" alt="" />
-      <div class="backdrop-shade strong"></div>
+    <div class="detail-backdrop-layer" aria-hidden="true">
+      <img class="detail-backdrop-img" id="detailBackdropA" alt="" />
+      <img class="detail-backdrop-img" id="detailBackdropB" alt="" />
+      <div class="detail-backdrop-shade"></div>
     </div>
+    <div class="detail-backdrop-nav" id="detailBackdropNav" aria-hidden="true" hidden></div>
     <div class="detail-pane" id="detailPane" data-scroll-y="560">
     <div class="detail-track" data-scroll-track>
     <div class="detail-body" data-anchor data-anchor-top>
       <div class="detail-main">
-        <div class="spot-title" id="detailTitle"></div>
-        <div class="spot-meta" id="detailMeta"></div>
-        <p class="detail-tagline" id="detailTagline"></p>
+        <div class="detail-title" id="detailTitle"></div>
+        <p class="detail-genres" id="detailGenres"></p>
         <p class="detail-overview" id="detailOverview"></p>
-        <div class="detail-progress" id="detailProgress" hidden><div class="bar"><div class="bar-fill" id="detailProgressFill"></div></div><span id="detailProgressText"></span></div>
+        <div class="detail-meta" id="detailMeta"></div>
         <div class="detail-actions" data-row id="detailActions"></div>
+        <div class="detail-progress" id="detailProgress" hidden><div class="bar"><div class="bar-fill" id="detailProgressFill"></div></div><span id="detailProgressText"></span></div>
       </div>
-      <dl class="detail-facts" id="detailFacts"></dl>
+      <div class="detail-facts" id="detailFacts"></div>
     </div>
     <div class="detail-similar" id="detailSimilar"></div>
     </div>
@@ -240,10 +241,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" hidden></div>
-
-  <div class="preload-indicator" id="preloadIndicator" aria-hidden="true" hidden>
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-  </div>
 
   <script src="js/api.js"></script>
   <script src="js/nav.js"></script>

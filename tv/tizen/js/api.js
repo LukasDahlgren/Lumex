@@ -963,13 +963,44 @@
     streamUrl: function (token, rest) {
       return config.activeServer + "/s/" + token + rest;
     },
-    fetchText: function (url) {
+    fetchText: function (url, timeoutMs) {
+      var limit = timeoutMs || REQUEST_TIMEOUT_MS;
+      if (typeof XMLHttpRequest === "function") {
+        return new Promise(function (resolve, reject) {
+          var xhr = new XMLHttpRequest();
+          var done = false;
+          var timer = setTimeout(function () {
+            if (done) return;
+            done = true;
+            try {
+              xhr.abort();
+            } catch (e) {}
+            reject(ApiError(0, "timeout"));
+          }, limit);
+          xhr.open("GET", url, true);
+          xhr.withCredentials = false;
+          xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4 || done) return;
+            done = true;
+            clearTimeout(timer);
+            if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.responseText);
+            else reject(ApiError(xhr.status || 0, "fetch"));
+          };
+          xhr.onerror = function () {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            reject(ApiError(0, "network"));
+          };
+          xhr.send();
+        });
+      }
       return withTimeout(
         fetch(url, { mode: "cors", credentials: "omit", cache: "no-store" }).then(function (res) {
           if (!res.ok) throw ApiError(res.status, "fetch");
           return res.text();
         }),
-        REQUEST_TIMEOUT_MS
+        limit
       );
     },
   };

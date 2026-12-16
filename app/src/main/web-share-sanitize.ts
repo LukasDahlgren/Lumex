@@ -130,10 +130,18 @@ export function sanitizeLibrary(lib: WebShareLibrary): WebShareLibrary {
       const badges = m.badges.map((x) => cleanLabel(x, 20)).filter((x): x is string => Boolean(x)).slice(0, 8);
       if (badges.length) out.badges = badges;
     }
-    const artRe = /^\/api\/art\/[A-Za-z0-9_-]{1,128}\/(?:backdrop|card-backdrop|logo)$/;
+    const artRe = /^\/api\/art\/[A-Za-z0-9_-]{1,128}\/(?:backdrop(?:-[1-4])?|card-backdrop|logo)$/;
     if (typeof m.backdropUrl === "string" && artRe.test(m.backdropUrl)) out.backdropUrl = m.backdropUrl;
+    if (Array.isArray(m.backdropUrls)) {
+      const backdropUrls = m.backdropUrls
+        .filter((x): x is string => typeof x === "string" && artRe.test(x))
+        .slice(0, 5);
+      if (backdropUrls.length) out.backdropUrls = backdropUrls;
+    }
     if (typeof m.cardBackdropUrl === "string" && artRe.test(m.cardBackdropUrl)) out.cardBackdropUrl = m.cardBackdropUrl;
     if (typeof m.logoUrl === "string" && artRe.test(m.logoUrl)) out.logoUrl = m.logoUrl;
+    const certification = cleanLabel(m.certification, 16);
+    if (certification) out.certification = certification;
     const tagline = cleanLabel(m.tagline, 300);
     if (tagline) out.tagline = tagline;
     const director = cleanLabel(m.director, 120);
