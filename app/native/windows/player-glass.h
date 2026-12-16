@@ -2,10 +2,10 @@
 
 // Shared painting and animation primitives for the native Windows player chrome.
 //
-// The Windows equivalent of macOS "clear" Liquid Glass is painted: translucent surfaces with a faint
-// dark tint, a soft top-down sheen, a diagonal specular rim, an inner top highlight and a shadow that
-// only falls outside the shape. DWM acrylic would give real blur, but it always blurs the full window
-// rectangle (window regions and per-pixel alpha are ignored), so it cannot shape circles or pills.
+// Surfaces match the Lumex app's dark neutral palette (--surface-2 #141414, flat fill without a
+// gray sheen gradient, uniform --border-strong outline, and an outer drop shadow). DWM acrylic
+// always blurs the full window rectangle (ignoring per-pixel alpha), so rounded popups and pills
+// are painted directly onto per-pixel-alpha layered child windows.
 
 #include <algorithm>
 using std::min;
@@ -161,10 +161,10 @@ inline Gdiplus::RectF toRectF(const RECT& r) {
 
 inline BYTE alphaByte(float a) { return static_cast<BYTE>(std::lround(clamp01(a) * 255.0f)); }
 
-// A Fluent-style translucent surface: dark acrylic-like fill, a soft top sheen, a 1px light surface
-// stroke and a shadow that only falls outside the shape.
+// A Lumex dark card surface: flat --surface-2 (#141414) fill, uniform 1px --border-strong outline,
+// and an outer drop shadow that only falls outside the shape.
 struct GlassStyle {
-    float fill = 0.74f;     // opacity of the dark base (0.88 for dense popup cards)
+    float fill = 0.95f;     // opacity of the dark base (#141414)
     float lift = 0.0f;      // extra white (hover / press), 0..1
     float shadow = 1.0f;    // outer shadow strength
     float opacity = 1.0f;   // overall opacity of the whole surface
@@ -197,22 +197,17 @@ inline void paintGlass(Gdiplus::Graphics& g, const Gdiplus::RectF& r, float radi
             GraphicsPath ringPath;
             addRoundedRect(ringPath, ring, radius + spreadStep * i);
             const float falloff = 1.0f - static_cast<float>(i) / static_cast<float>(steps + 1);
-            const SolidBrush brush(Color(A(0.055f * s.shadow * falloff * falloff), 0, 0, 0));
+            const SolidBrush brush(Color(A(0.06f * s.shadow * falloff * falloff), 0, 0, 0));
             g.FillPath(&brush, &ringPath);
         }
         g.Restore(state);
     }
 
-    const SolidBrush body(Color(A(s.fill), 28, 28, 30));
+    const SolidBrush body(Color(A(s.fill), 20, 20, 20));
     g.FillPath(&body, &shape);
 
-    LinearGradientBrush sheen(PointF(r.X, r.Y), PointF(r.X, r.GetBottom() + 0.5f),
-        Color(A(0.085f), 255, 255, 255), Color(A(0.02f), 255, 255, 255));
-    sheen.SetWrapMode(WrapModeTileFlipXY);
-    g.FillPath(&sheen, &shape);
-
     if (s.lift > 0.003f) {
-        const SolidBrush lift(Color(A(0.12f * s.lift), 255, 255, 255));
+        const SolidBrush lift(Color(A(0.10f * s.lift), 255, 255, 255));
         g.FillPath(&lift, &shape);
     }
 
@@ -221,10 +216,7 @@ inline void paintGlass(Gdiplus::Graphics& g, const Gdiplus::RectF& r, float radi
     edge.Inflate(-w * 0.5f, -w * 0.5f);
     GraphicsPath edgePath;
     addRoundedRect(edgePath, edge, std::max(0.5f, radius - w * 0.5f));
-    LinearGradientBrush stroke(PointF(r.X, r.Y), PointF(r.X, r.GetBottom()),
-        Color(A(0.20f), 255, 255, 255), Color(A(0.07f), 255, 255, 255));
-    stroke.SetWrapMode(WrapModeTileFlipXY);
-    Pen pen(&stroke, w);
+    Pen pen(Color(A(0.14f), 255, 255, 255), w);
     g.DrawPath(&pen, &edgePath);
 }
 

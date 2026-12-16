@@ -222,6 +222,8 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property double subScale;
 @property double subBrightness;
 @property double subPos;
+@property BOOL subYellow;
+@property BOOL subBackground;
 @property NSMutableDictionary<NSString *, NSNumber *> *picture;
 @property NSString *mediaTitle;
 @property (nonatomic) NSArray<NSDictionary *> *trackList;
@@ -261,6 +263,7 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 - (NSDictionary *)currentStatsDictionary;
 - (NSInteger)pictureValue:(NSString *)property;
 - (void)setPicture:(NSString *)property value:(NSInteger)value;
+- (void)setSubtitleYellow:(BOOL)yellow background:(BOOL)background;
 - (void)pause:(id)sender;
 - (void)fullscreen:(id)sender;
 - (void)selectSubtitle:(NSString *)trackId;
@@ -577,6 +580,8 @@ static void mpvWakeup(void *ctx);
     if (isfinite(self.subScale) && self.subScale > 0) status[@"subScale"] = @(self.subScale);
     if (isfinite(self.subBrightness) && self.subBrightness > 0) status[@"subBrightness"] = @(self.subBrightness);
     if (isfinite(self.subPos) && self.subPos >= 20 && self.subPos <= 100) status[@"subPos"] = @(self.subPos);
+    status[@"subYellow"] = self.subYellow ? @YES : @NO;
+    status[@"subBackground"] = self.subBackground ? @YES : @NO;
     for (NSString *property in self.picture) status[property] = self.picture[property];
     if (self.mediaTitle.length) status[@"mediaTitle"] = self.mediaTitle;
     if (self.hasPosition && isfinite(self.position) && self.position >= 0) {
@@ -1309,11 +1314,7 @@ static void mpvWakeup(void *ctx);
             [self sendRpcError:requestId code:-32602 message:@"Invalid subtitle appearance"];
             return;
         }
-        // Same values as subtitleAppearanceProperties in subtitle-appearance.ts. sub-back-color is also
-        // sub-shadow-color: the soft shadow without the box, the box itself with it.
-        [self command:@[@"set", @"sub-color", [yellow boolValue] ? @"#FFE680" : @"#FFFFFF"]];
-        [self command:@[@"set", @"sub-border-style", [background boolValue] ? @"background-box" : @"outline-and-shadow"]];
-        [self command:@[@"set", @"sub-back-color", [background boolValue] ? @"#8C000000" : @"#E6000000"]];
+        [self setSubtitleYellow:[yellow boolValue] background:[background boolValue]];
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
@@ -1655,6 +1656,19 @@ static void mpvWakeup(void *ctx);
     self.picture[property] = @(value); // The observer confirms it; this keeps the HUD labels current.
     [self command:@[@"set", property, [NSString stringWithFormat:@"%ld", (long)value]]];
 }
+// Restored by Lumex, or chosen in the Subtitles popover's settings; status reports it so Lumex saves it.
+// Same values as applySubtitleStyle in player-prototype.cpp. sub-back-color is also sub-shadow-color:
+// the soft shadow without the box, the box itself with it.
+- (void)setSubtitleYellow:(BOOL)yellow background:(BOOL)background {
+    self.subYellow = yellow;
+    self.subBackground = background;
+    [self command:@[@"set", @"sub-color", yellow ? @"#FFE680" : @"#FFFFFF"]];
+    [self command:@[@"set", @"sub-border-style", background ? @"background-box" : @"outline-and-shadow"]];
+    [self command:@[@"set", @"sub-back-color", background ? @"#8C000000" : @"#E6000000"]];
+    // The box's padding on every side; without the box, a hairline that keeps the blur off the letters.
+    [self command:@[@"set", @"sub-outline-size", background ? @"5" : @"0.05"]];
+    [self sendStatusForce:NO];
+}
 - (void)command:(NSArray<NSString *> *)arguments {
     if (!self.mpv || self.stopping) return;
     if (arguments.count >= 2 && [arguments[0] isEqualToString:@"seek"]) {
@@ -1894,8 +1908,8 @@ static void mpvWakeup(void *ctx);
     NSString *resources = self.resourcesPath ?: NSBundle.mainBundle.resourcePath;
     // Subtitles drawn like the Samsung TV app's; same values as SUBTITLE_STYLE_ARGS in subtitle-appearance.ts.
     static const char *const subtitleStyle[][2] = {
-        {"sub-font", "Lumex Subtitles"}, {"sub-font-size", "43.8"}, {"sub-line-spacing", "-6.5"},
-        {"sub-margin-x", "83"}, {"sub-margin-y", "62"}, {"sub-outline-size", "0.05"},
+        {"sub-font", "Lumex Subtitles"}, {"sub-font-size", "30.19"}, {"sub-line-spacing", "12"},
+        {"sub-margin-x", "83"}, {"sub-margin-y", "68"}, {"sub-outline-size", "0.05"},
         {"sub-outline-color", "#00000000"}, {"sub-blur", "1"}, {"sub-shadow-offset", "0.4"},
         {"sub-back-color", "#E6000000"},
     };

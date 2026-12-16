@@ -95,6 +95,8 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
         [12, "track-list"],
         [16, "user-data/lumex-sub-brightness"],
         [17, "sub-pos"],
+        [14, "user-data/lumex-sub-yellow"],
+        [15, "user-data/lumex-sub-background"],
         [20, "brightness"],
         [21, "contrast"],
         [22, "gamma"],
@@ -177,6 +179,8 @@ export function observePlayback(inherited: MpvInheritedIpc, callbacks: {
       }
       if (event.name === "user-data/lumex-sub-brightness" && typeof event.data === "number") patch.subBrightness = event.data;
       if (event.name === "sub-pos" && isSubtitlePosition(event.data)) patch.subPos = event.data;
+      if (event.name === "user-data/lumex-sub-yellow" && typeof event.data === "boolean") patch.subYellow = event.data;
+      if (event.name === "user-data/lumex-sub-background" && typeof event.data === "boolean") patch.subBackground = event.data;
       if ((PICTURE_KEYS as readonly string[]).includes(event.name as string) && isPictureValue(event.data)) {
         patch[event.name as PictureKey] = event.data;
       }

@@ -201,6 +201,9 @@
 @property NSTextField *subtitlePositionLabel;
 @property BOOL showAllAudioTracks;
 @property BOOL showAllSubtitleTracks;
+// The Subtitles popover shows its Settings view (size, text color, dark background).
+@property BOOL showingSubtitleSettings;
+@property NSTextField *subtitleSizeLabel;
 @property NSTimeInterval activity;
 @property BOOL pointerActivity;
 @property BOOL ownsHiddenCursor;
@@ -1334,7 +1337,77 @@
     [self.popover close];
     if (self.activeTrackButton) [self selectTrackButton:nil];
     if (closeOnly) return;
+    self.showingSubtitleSettings = NO;
     [self rebuildTrackMenu:sender];
+}
+// A popover heading with a borderless text button on the right (like Picture's Reset).
+- (NSStackView *)popoverHeader:(NSTextField *)heading button:(NSString *)title accessibility:(NSString *)label action:(SEL)action {
+    NSStackView *header = [NSStackView new]; header.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    [heading setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSButton *button = [NSButton buttonWithTitle:title target:self action:action];
+    button.bordered = NO; button.font = [NSFont systemFontOfSize:13];
+    [button setAccessibilityLabel:label];
+    [header addArrangedSubview:heading]; [header addArrangedSubview:button];
+    [header.widthAnchor constraintEqualToConstant:256].active = YES;
+    return header;
+}
+- (void)openSubtitleSettings:(id)sender {
+    self.showingSubtitleSettings = YES;
+    [self wake];
+    [self rebuildTrackMenu:self.activeTrackButton];
+}
+- (void)closeSubtitleSettings:(id)sender {
+    self.showingSubtitleSettings = NO;
+    [self wake];
+    [self rebuildTrackMenu:self.activeTrackButton];
+}
+- (NSString *)subtitleSizeText {
+    return [NSString stringWithFormat:@"Size: %.0f%%", round(self.player.subScale * 100)];
+}
+// Size, text color and dark background, saved by Lumex for every movie (as in its Settings).
+- (void)addSubtitleSettingsTo:(NSStackView *)stack {
+    NSTextField *heading = [NSTextField labelWithString:@"Subtitle settings"];
+    heading.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+    [stack addArrangedSubview:[self popoverHeader:heading button:@"Back" accessibility:@"Back to subtitles" action:@selector(closeSubtitleSettings:)]];
+    NSTextField *sizeLabel = [NSTextField labelWithString:[self subtitleSizeText]];
+    self.subtitleSizeLabel = sizeLabel;
+    [stack addArrangedSubview:sizeLabel];
+    [stack addArrangedSubview:[self subtitleSliderPanel:MAX(50, MIN(200, self.player.subScale * 100)) min:50 max:200 label:@"Subtitle size" action:@selector(subtitleSize:)]];
+    [stack addArrangedSubview:[NSTextField labelWithString:@"Text color"]];
+    NSSegmentedControl *color = [NSSegmentedControl segmentedControlWithLabels:@[@"White", @"Yellow"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(subtitleColor:)];
+    color.selectedSegment = self.player.subYellow ? 1 : 0;
+    [color setAccessibilityLabel:@"Subtitle text color"];
+    [stack addArrangedSubview:color];
+    NSButton *background = [NSButton checkboxWithTitle:@"Dark background" target:self action:@selector(subtitleBackground:)];
+    background.state = self.player.subBackground ? NSControlStateValueOn : NSControlStateValueOff;
+    [stack addArrangedSubview:background];
+    NSTextField *positionLabel = [NSTextField labelWithString:[self subtitlePositionText]];
+    self.subtitlePositionLabel = positionLabel;
+    [stack addArrangedSubview:positionLabel];
+    [stack addArrangedSubview:[self subtitleSliderPanel:MAX(0, MIN(80, 100 - self.player.subPos)) min:0 max:80 label:@"Subtitle position" action:@selector(subtitlePosition:)]];
+    [stack addArrangedSubview:[NSTextField labelWithString:@"HDR brightness (nits)"]];
+    [stack addArrangedSubview:[self subtitleSliderPanel:self.player.subBrightness min:10 max:500 label:@"HDR brightness (nits)" action:@selector(brightness:)]];
+}
+- (void)subtitleSize:(NSSlider *)s {
+    [self wake];
+    double percent = round(s.doubleValue / 5) * 5;
+    // Double-clicking the slider returns subtitles to 100%.
+    if (NSApp.currentEvent.type == NSEventTypeLeftMouseDown && NSApp.currentEvent.clickCount == 2) {
+        percent = 100;
+        s.doubleValue = 100;
+    }
+    self.player.subScale = percent / 100;
+    self.subtitleSizeLabel.stringValue = [self subtitleSizeText];
+    [self.player command:@[@"set", @"sub-scale", [NSString stringWithFormat:@"%.2f", percent / 100]]];
+}
+- (void)subtitleColor:(NSSegmentedControl *)s {
+    [self wake];
+    [self.player setSubtitleYellow:s.selectedSegment == 1 background:self.player.subBackground];
+}
+- (void)subtitleBackground:(NSButton *)s {
+    [self wake];
+    [self.player setSubtitleYellow:self.player.subYellow background:s.state == NSControlStateValueOn];
 }
 - (void)toggleTrackLanguages:(NSButton *)sender {
     BOOL sub = sender.tag == 2;
@@ -1368,8 +1441,16 @@
         [stack.topAnchor constraintEqualToAnchor:container.content.topAnchor constant:12],
         [stack.bottomAnchor constraintEqualToAnchor:container.content.bottomAnchor constant:-12]
     ]];
+    if (sub && self.showingSubtitleSettings) {
+        [self addSubtitleSettingsTo:stack];
+    } else {
     NSTextField *heading = [NSTextField labelWithString:sub ? @"Subtitles" : @"Audio tracks"];
-    heading.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold]; [stack addArrangedSubview:heading];
+    heading.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+    if (sub) {
+        [stack addArrangedSubview:[self popoverHeader:heading button:@"Settings" accessibility:@"Subtitle settings" action:@selector(openSubtitleSettings:)]];
+    } else {
+        [stack addArrangedSubview:heading];
+    }
     NSStackView *choices = [NSStackView new];
     choices.orientation = NSUserInterfaceLayoutOrientationVertical;
     choices.alignment = NSLayoutAttributeLeading; choices.spacing = 8;
@@ -1422,15 +1503,8 @@
     choices.frame = NSMakeRect(0,0,256,listHeight);
     scroll.documentView = choices;
     [scroll.widthAnchor constraintEqualToConstant:256].active = YES;
-    [scroll.heightAnchor constraintEqualToConstant:MIN(listHeight,MAX(40,budget - (sub ? 200 : 52)))].active = YES;
+    [scroll.heightAnchor constraintEqualToConstant:MIN(listHeight,MAX(40,budget - 52))].active = YES;
     [stack addArrangedSubview:scroll];
-    if (sub) {
-        NSTextField *positionLabel = [NSTextField labelWithString:[self subtitlePositionText]];
-        self.subtitlePositionLabel = positionLabel;
-        [stack addArrangedSubview:positionLabel];
-        [stack addArrangedSubview:[self subtitleSliderPanel:MAX(0, MIN(80, 100 - self.player.subPos)) min:0 max:80 label:@"Subtitle position" action:@selector(subtitlePosition:)]];
-        [stack addArrangedSubview:[NSTextField labelWithString:@"HDR brightness (nits)"]];
-        [stack addArrangedSubview:[self subtitleSliderPanel:self.player.subBrightness min:10 max:500 label:@"HDR brightness (nits)" action:@selector(brightness:)]];
     }
     // Replace the content in place when toggling; retain native popover and highlight.
     if (!updating) {

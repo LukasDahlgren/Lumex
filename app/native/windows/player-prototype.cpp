@@ -312,6 +312,8 @@ struct Player {
     double volume = 100.0;
     bool muted = false;
     double subBrightness = kDefaultSubBrightness; // nits; published as user-data/lumex-sub-brightness
+    bool subYellow = false;      // published as user-data/lumex-sub-yellow
+    bool subBackground = false;  // published as user-data/lumex-sub-background
     bool sourceHdr = false;                       // video-params/gamma is PQ or HLG
     bool targetHdr = false;                       // video-target-params/gamma is PQ or HLG
     double targetPeak = 0;                        // video-target-params/max-luma, 0 when unknown
@@ -460,9 +462,9 @@ struct Player {
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         const RectF card = glass::toRectF(inspectorCard);
         glass::GlassStyle style;
-        style.fill = 0.90f;
-        glass::paintGlass(g, card, 12.0f * dpi, dpi, style);
-        glass::paintInfoRows(g, card, dpi, inspectorRows, 245, 190, 1.0f);
+        style.fill = 0.96f;
+        glass::paintGlass(g, card, 10.0f * dpi, dpi, style);
+        glass::paintInfoRows(g, card, dpi, inspectorRows, 243, 168, 1.0f);
         inspectorSurface.present(inspector, nullptr, glass::alphaByte(glass::smoothstep(inspectorAnim.v)), true);
         inspectorPresented = glass::alphaByte(glass::smoothstep(inspectorAnim.v));
     }
@@ -1130,6 +1132,29 @@ struct Player {
         hud.setSubtitleBrightness(subBrightness);
     }
 
+    // White or yellow text, with or without the dark box. sub-back-color is also sub-shadow-color: the
+    // soft shadow without the box, the box itself with it. Same values as main.m's setSubtitleAppearance.
+    void applySubtitleStyle() {
+        const char* colorArgs[] = {"set", "sub-color", subYellow ? "#FFE680" : "#FFFFFF", nullptr};
+        const char* styleArgs[] = {"set", "sub-border-style", subBackground ? "background-box" : "outline-and-shadow", nullptr};
+        const char* backArgs[] = {"set", "sub-back-color", subBackground ? "#8C000000" : "#E6000000", nullptr};
+        // The box's padding on every side; without the box, a hairline that keeps the blur off the letters.
+        const char* outlineArgs[] = {"set", "sub-outline-size", subBackground ? "5" : "0.05", nullptr};
+        mpv.command(handle, 0, outlineArgs);
+        mpv.command(handle, 0, colorArgs);
+        mpv.command(handle, 0, styleArgs);
+        mpv.command(handle, 0, backArgs);
+        hud.setSubtitleStyle(subYellow, subBackground);
+    }
+
+    // Lumex saves these for every movie (like its Settings page) and sets them back on the next play.
+    void publishSubStyle(bool yellow, bool background) {
+        int yellowFlag = yellow ? 1 : 0;
+        int backgroundFlag = background ? 1 : 0;
+        mpv.setAsync(handle, 0, "user-data/lumex-sub-yellow", MPV_FORMAT_FLAG, &yellowFlag);
+        mpv.setAsync(handle, 0, "user-data/lumex-sub-background", MPV_FORMAT_FLAG, &backgroundFlag);
+    }
+
     // Lumex remembers this value per movie and sets it back on the next play.
     void publishSubBrightness(double nits) {
         double value = std::clamp(std::round(nits), kMinSubBrightness, kMaxSubBrightness);
@@ -1431,6 +1456,16 @@ struct Player {
                     std::snprintf(scale, sizeof(scale), "%.4f", subScale);
                     const char* args[] = {"set", "secondary-sub-scale", scale, nullptr};
                     mpv.command(handle, 0, args);
+                    hud.setSubtitleScale(subScale);
+                    break;
+                }
+                case 29:
+                case 30: {
+                    // Lumex restores the saved style here; the Subtitles menu's Settings view sets it too.
+                    const bool on = *static_cast<const int*>(change->data) != 0;
+                    if (event->reply_userdata == 29) subYellow = on;
+                    else subBackground = on;
+                    applySubtitleStyle();
                     break;
                 }
                 case 28: {
@@ -1991,6 +2026,17 @@ int wmain(int argc, wchar_t** argv) {
         const char* args[] = {"set", "sub-pos", val, nullptr};
         player.mpv.command(player.handle, 0, args);
     };
+    player.hud.callbacks.onSubScale = [&](double scale) {
+        if (!player.handle) return;
+        char val[16]{};
+        std::snprintf(val, sizeof(val), "%.2f", std::clamp(scale, 0.5, 2.0));
+        const char* args[] = {"set", "sub-scale", val, nullptr};
+        player.mpv.command(player.handle, 0, args);
+    };
+    player.hud.callbacks.onSubStyle = [&](bool yellow, bool background) {
+        if (!player.handle) return;
+        player.publishSubStyle(yellow, background);
+    };
     player.hud.callbacks.onPicture = [&](const char* property, int value) {
         if (!player.handle) return;
         char val[16]{};
@@ -2060,6 +2106,9 @@ int wmain(int argc, wchar_t** argv) {
     player.mpv.observe(player.handle, 27, "demuxer-cache-state", MPV_FORMAT_NODE);
     // Subtitle placement from the Subtitles menu or Lumex's restore (id 28).
     player.mpv.observe(player.handle, 28, "sub-pos", MPV_FORMAT_DOUBLE);
+    // Subtitle text color and dark background, restored by Lumex or set from the menu (ids 29-30).
+    player.mpv.observe(player.handle, 29, "user-data/lumex-sub-yellow", MPV_FORMAT_FLAG);
+    player.mpv.observe(player.handle, 30, "user-data/lumex-sub-background", MPV_FORMAT_FLAG);
     player.publishSubBrightness(kDefaultSubBrightness);
     player.toggleFullscreen();
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &player.animateSpinner, 0);

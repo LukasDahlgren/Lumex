@@ -20,8 +20,8 @@ import {
 } from "./movie-playback-settings";
 import type { HelperStatus } from "./native-mac-player";
 import { createResumeAnchor, getResumePoint, getResumeStart } from "./resume-position";
-import { readSubtitleAppearance, SUBTITLE_STYLE_ARGS, subtitleAppearanceProperties } from "./subtitle-appearance";
-import { readSubtitlePosition, saveSubtitlePosition, SUBTITLE_POSITION_MAX } from "./subtitle-position";
+import { readSubtitleAppearance, saveSubtitleAppearance, SUBTITLE_STYLE_ARGS, type SubtitleAppearance } from "./subtitle-appearance";
+import { SUBTITLE_POSITION_MAX } from "./subtitle-position";
 import { readPlaybackVolume, savePlaybackVolume } from "./playback-volume";
 import { HIGH_QUALITY_OPTIONS, NEUTRAL_PICTURE, PICTURE_KEYS, readHighQualityVideo, saveHighQualityVideo, type PictureSettings } from "./video-picture";
 import { debugLaunchArgs, readDebugOptions } from "./video-debug-options";
@@ -597,6 +597,8 @@ function trackPlayback(
   // Track choices are remembered from this time on, compared with the last values seen.
   let trackMemoryFrom = Infinity;
   const seenTrack: { audio?: string; sub?: string } = {};
+  // The subtitle size and style the player shows; the viewer's changes in its menu are saved for every movie.
+  let seenStyle: SubtitleAppearance | undefined;
   const setTrack = async (type: "audio" | "sub", id: string) => {
     if (player.proc instanceof NativePlayerSession) {
       const value = id === "auto" || id === "no" ? id : Number(id);
@@ -638,10 +640,11 @@ function trackPlayback(
   };
   const restoreSettings = async () => {
     const settings = { subScale: 1, ...savedSettings };
-    const appearance = readSubtitleAppearance();
-    const scale = appearance?.scale ?? settings.subScale;
-    // Set every time: a reused player may carry another placement over from the previous movie.
-    const subPos = readSubtitlePosition() ?? SUBTITLE_POSITION_MAX;
+    // Set every time, so a reused player drops the previous movie's style.
+    const style: SubtitleAppearance = readSubtitleAppearance() ?? { scale: settings.subScale, yellow: false, background: false };
+    seenStyle = { ...style };
+    // Set every time: a reused player may carry the previous movie's placement over.
+    const subPos = settings.subPos ?? SUBTITLE_POSITION_MAX;
     const macHelper = player.proc instanceof NativePlayerSession ? player.proc : undefined;
     // Both players hold the movie paused until this releases them (or 8 s pass).
     let settingsPending = Boolean(player.windows || macHelper);
@@ -661,9 +664,9 @@ function trackPlayback(
       await syncDebugOptions(player).catch(() => {});
       if (player.proc instanceof NativePlayerSession) {
         if (!observing) return;
-        if (appearance) await player.proc.setSubtitleAppearance(appearance.yellow, appearance.background).catch(() => {});
+        await player.proc.setSubtitleAppearance(style.yellow, style.background).catch(() => {});
         if (!observing) return;
-        await player.proc.setSubScale(scale);
+        await player.proc.setSubScale(style.scale);
         if (!observing) return;
         await player.proc.setSubPos(subPos).catch(() => {});
         if (!observing) return;
@@ -671,14 +674,13 @@ function trackPlayback(
         await player.proc.setSubBrightness(Math.min(500, Math.max(10, settings.subBrightness ?? 100)));
       } else {
         if (!observing) return;
-        if (appearance) {
-          for (const [property, value] of subtitleAppearanceProperties(appearance)) {
-            if (!observing) return;
-            await sendPlayerCommand(player, ["set_property", property, value], { timeoutMs: RESTORE_TIMEOUT_MS }).catch(() => {});
-          }
+        // The Windows player turns these into mpv's subtitle colors (see applySubtitleStyle).
+        for (const [property, value] of [["user-data/lumex-sub-yellow", style.yellow], ["user-data/lumex-sub-background", style.background]] as const) {
+          if (!observing) return;
+          await sendPlayerCommand(player, ["set_property", property, value], { timeoutMs: RESTORE_TIMEOUT_MS }).catch(() => {});
         }
         if (!observing) return;
-        await sendPlayerCommand(player, ["set_property", "sub-scale", scale], { timeoutMs: RESTORE_TIMEOUT_MS });
+        await sendPlayerCommand(player, ["set_property", "sub-scale", style.scale], { timeoutMs: RESTORE_TIMEOUT_MS });
         await sendPlayerCommand(player, ["set_property", "sub-pos", subPos], { timeoutMs: RESTORE_TIMEOUT_MS }).catch(() => {});
         // The Windows player turns this into mpv's text and image subtitle peaks (80-1000 nits).
         // Setting it also resets a value a reused player carried over from the previous movie.
@@ -721,6 +723,24 @@ function trackPlayback(
       if (observing) releaseStart();
     }
   };
+  // Size, color and background chosen in the player's subtitle settings apply to every movie, like
+  // Lumex's Settings page. Only what the player changed is written, so a change made in Settings
+  // during playback is kept for the other fields.
+  const rememberSubtitleStyle = (status: Partial<HelperStatus>) => {
+    if (!seenStyle) return;
+    const changed: Partial<SubtitleAppearance> = {};
+    if (status.subScale !== undefined) {
+      const scale = Math.min(2, Math.max(0.5, Math.round(status.subScale * 20) / 20));
+      if (scale !== seenStyle.scale) changed.scale = scale;
+    }
+    if (status.subYellow !== undefined && status.subYellow !== seenStyle.yellow) changed.yellow = status.subYellow;
+    if (status.subBackground !== undefined && status.subBackground !== seenStyle.background) changed.background = status.subBackground;
+    if (!Object.keys(changed).length) return;
+    seenStyle = { ...seenStyle, ...changed };
+    try {
+      saveSubtitleAppearance({ ...(readSubtitleAppearance() ?? seenStyle), ...changed });
+    } catch { /* Persistence must not interrupt playback. */ }
+  };
   const rememberSettings = (status: Partial<HelperStatus>) => {
     if (status.tracks) setTracks(status.tracks);
     // Status updates repeat the selected tracks; only a change can be the viewer's choice.
@@ -737,11 +757,10 @@ function trackPlayback(
     }
     const target = player.playback?.path || relPath;
     if (!settingsReady || !observing || player.ended) return;
-    // Placement is one preference for every movie, like volume.
-    if (status.subPos !== undefined) saveSubtitlePosition(status.subPos);
+    rememberSubtitleStyle(status);
     if (!target) return;
     const patch: Parameters<typeof saveMoviePlaybackSettings>[1] = {};
-    if (status.subScale !== undefined) patch.subScale = status.subScale;
+    if (status.subPos !== undefined) patch.subPos = status.subPos;
     if (status.subBrightness !== undefined) patch.subBrightness = status.subBrightness;
     const nextPicture = { ...picture };
     for (const key of PICTURE_KEYS) {
@@ -986,8 +1005,8 @@ function buildPlayerLaunch({ title, start, hidden, audioLanguage = "en" }: Playe
   ];
   // The player shows Swedish from mpv's secondary subtitle slot; draw it like the primary one
   // (mpv puts it at the top and strips its styling by default).
-  const subPos = readSubtitlePosition() ?? SUBTITLE_POSITION_MAX;
-  const subtitleArgs = [`--sub-pos=${subPos}`, `--secondary-sub-pos=${subPos}`, "--secondary-sub-ass-override=scale"];
+  // Subtitle placement is per movie; restoreSettings sets sub-pos once the movie is known.
+  const subtitleArgs = ["--secondary-sub-pos=100", "--secondary-sub-ass-override=scale"];
   const args = [...MPV_SAFETY_ARGS, `--alang=${audioLanguage}`, "--aid=auto", ...SUBTITLE_STYLE_ARGS, `--sub-fonts-dir=${path.join(assetRoot, "assets", "fonts")}`, ...volumeArgs, "--hwdec=auto-safe", ...bufferArgs, ...subtitleArgs, ...debugArgs, "--idle=yes", ...titleArgs, ...hiddenArgs, ...(start > 0 ? [`--start=${start}`] : []), "--resume-playback=no", "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4"];
   return { args, assetDir: path.join(assetRoot, "assets") };
 }

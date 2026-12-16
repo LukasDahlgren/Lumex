@@ -66,29 +66,26 @@ test('desktop subtitle appearance persists and validates size, color and backgro
   }
 });
 
-test('subtitle position is one remembered placement for every movie', () => {
+test('subtitle position is remembered per movie', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'subtitle-position-'));
   const original = Module._load;
   Module._load = function(name, parent, ...args) {
-    if (name === './config' && parent.filename.endsWith('subtitle-position.js')) return { getDataDir: () => dir };
+    if (name === './config' && parent.filename.endsWith('movie-playback-settings.js')) return { getDataDir: () => dir };
     return original.call(this, name, parent, ...args);
   };
-  const file = require.resolve('../dist/main/subtitle-position');
+  const file = require.resolve('../dist/main/movie-playback-settings');
   try {
-    let position = require(file);
-    assert.equal(position.readSubtitlePosition(), undefined);
-    position.saveSubtitlePosition(72.4);
-    // Out-of-range values (below the slider, or past mpv's bottom edge) are ignored.
-    position.saveSubtitlePosition(5);
-    position.saveSubtitlePosition(130);
-    position.saveSubtitlePosition(Number.NaN);
+    let settings = require(file);
+    settings.saveMoviePlaybackSettings('movie-a', { subPos: 72 });
+    settings.saveMoviePlaybackSettings('movie-b', { subScale: 1.2 });
     delete require.cache[file];
-    position = require(file);
-    assert.equal(position.readSubtitlePosition(), 72);
-    fs.writeFileSync(path.join(dir, 'subtitle-position.json'), '"high"');
-    delete require.cache[file];
-    position = require(file);
-    assert.equal(position.readSubtitlePosition(), undefined);
+    settings = require(file);
+    assert.equal(settings.readMoviePlaybackSettings('movie-a').subPos, 72);
+    assert.equal(settings.readMoviePlaybackSettings('movie-b').subPos, undefined);
+    // Below the slider's range or past mpv's bottom edge is dropped.
+    for (const subPos of [5, 130, Number.NaN, '80']) {
+      assert.equal(settings.validMovieSettings({ subPos }).subPos, undefined, String(subPos));
+    }
   } finally {
     Module._load = original;
     delete require.cache[file];

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config";
 import type { OverlayTrack } from "../shared/types";
+import { SUBTITLE_POSITION_MAX, SUBTITLE_POSITION_MIN } from "./subtitle-position";
 import { validPicture, type PictureSettings } from "./video-picture";
 
 /** A track from mpv's list; a sidecar subtitle also carries the name of the file it came from. */
@@ -32,6 +33,8 @@ export interface MoviePlaybackSettings {
   subScale?: number;
   /** Subtitle white on HDR video, in nits (macOS slider 10-500, Windows 80-1000). */
   subBrightness?: number;
+  /** mpv sub-pos from the player's Subtitles menu: 100 is the bottom, lower raises subtitles. */
+  subPos?: number;
   audio?: TrackChoice;
   subtitle?: TrackChoice;
   /** Brightness, contrast, gamma and saturation adjustments for this movie. */
@@ -65,7 +68,9 @@ export function validMovieSettings(raw: unknown): MoviePlaybackSettings {
   if (typeof value.subtitleTrack === "string" && /^(no|auto|[0-9]{1,6})$/.test(value.subtitleTrack)) {
     out.subtitleTrack = value.subtitleTrack;
   }
-  for (const [key, min, max] of [["subScale", 0.25, 4], ["subBrightness", 10, 1000]] as const) {
+  for (const [key, min, max] of [
+    ["subScale", 0.25, 4], ["subBrightness", 10, 1000], ["subPos", SUBTITLE_POSITION_MIN, SUBTITLE_POSITION_MAX],
+  ] as const) {
     const n = value[key];
     if (typeof n === "number" && Number.isFinite(n) && n >= min && n <= max) out[key] = n;
   }

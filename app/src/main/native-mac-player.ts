@@ -118,6 +118,9 @@ export interface HelperStatus {
   subBrightness?: number;
   /** mpv sub-pos: 100 is the bottom of the picture, lower raises subtitles. */
   subPos?: number;
+  /** Subtitle text color and dark box, from the player's subtitle settings. */
+  subYellow?: boolean;
+  subBackground?: boolean;
   brightness?: number;
   contrast?: number;
   gamma?: number;
@@ -277,6 +280,8 @@ function sanitizeStatus(raw: unknown): HelperStatus | null {
     status.subBrightness = raw.subBrightness;
   }
   if (isSubtitlePosition(raw.subPos)) status.subPos = raw.subPos;
+  if (typeof raw.subYellow === "boolean") status.subYellow = raw.subYellow;
+  if (typeof raw.subBackground === "boolean") status.subBackground = raw.subBackground;
   for (const key of PICTURE_KEYS) {
     if (isPictureValue(raw[key])) status[key] = raw[key];
   }

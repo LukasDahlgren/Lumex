@@ -292,7 +292,7 @@ inline std::unique_ptr<Gdiplus::Bitmap> decodePosterBitmap(const char* base64) {
 
 class PlayerHud {
 public:
-    enum class PopupKind { None, Audio, Subtitles, Picture, Info };
+    enum class PopupKind { None, Audio, Subtitles, SubtitleSettings, Picture, Info };
     enum class ControlId {
         None,
         Back10,
@@ -319,6 +319,13 @@ public:
         PopupPicSlider3 = 505,
         PopupPicReset = 506,
         PopupSubPosSlider = 507,
+        // The Subtitles popup's Settings view: size, text color and dark background.
+        PopupSubSettingsBtn = 508,
+        PopupSubSettingsBack = 509,
+        PopupSubSizeSlider = 510,
+        PopupSubWhite = 511,
+        PopupSubYellow = 512,
+        PopupSubBackground = 513,
     };
 
     // mpv's equalizer properties. The sliders cover a gentle part of mpv's -100..100 range.
@@ -345,6 +352,8 @@ public:
         std::function<void(const std::string&)> onSelectSubtitle;
         std::function<void(double)> onSubBrightness;
         std::function<void(double)> onSubPosition;
+        std::function<void(double)> onSubScale;
+        std::function<void(bool yellow, bool background)> onSubStyle;
         std::function<void(const char*, int)> onPicture;
         std::function<void()> onActivity;
         std::function<void()> onNeedFrame;
@@ -561,7 +570,7 @@ public:
     void setSubtitleHdr(bool hdr) {
         if (subtitleHdr == hdr) return;
         subtitleHdr = hdr;
-        if (shown == PopupKind::Subtitles) invalidatePopup();
+        if (shown == PopupKind::SubtitleSettings) invalidatePopup();
     }
     void setTitle(const std::wstring& value) {
         if (title == value) return;
@@ -615,13 +624,26 @@ public:
     }
     void setSubtitleBrightness(double brightNits) {
         if (activeDrag != ControlId::PopupSubBrightSlider) subBrightness = std::clamp(brightNits, 80.0, 1000.0);
-        if (shown == PopupKind::Subtitles) invalidatePopup();
+        if (shown == PopupKind::SubtitleSettings) invalidatePopup();
         wake();
     }
     // mpv sub-pos: 100 is the bottom of the picture; lower values raise the subtitles.
     void setSubtitlePosition(double pos) {
         if (activeDrag != ControlId::PopupSubPosSlider) subPosition = std::clamp(std::round(pos), kSubPosMin, kSubPosMax);
-        if (shown == PopupKind::Subtitles) invalidatePopup();
+        if (shown == PopupKind::SubtitleSettings) invalidatePopup();
+        wake();
+    }
+    // Subtitle size (mpv sub-scale) and style, as Lumex restored them or the viewer last chose.
+    void setSubtitleScale(double scale) {
+        if (activeDrag != ControlId::PopupSubSizeSlider && std::isfinite(scale))
+            subScale = std::clamp(scale, kSubScaleMin, kSubScaleMax);
+        if (shown == PopupKind::SubtitleSettings) invalidatePopup();
+        wake();
+    }
+    void setSubtitleStyle(bool yellow, bool background) {
+        subYellow = yellow;
+        subBackground = background;
+        if (shown == PopupKind::SubtitleSettings) invalidatePopup();
         wake();
     }
     void setPicture(int index, int value) {
@@ -762,7 +784,7 @@ public:
             c.hover.set(hot ? 1.0f : 0.0f, rm);
             c.press.set(pressed == id ? 1.0f : 0.0f, rm);
             const bool isActive = (id == ControlId::AudioBtn && popup == PopupKind::Audio) ||
-                (id == ControlId::SubBtn && popup == PopupKind::Subtitles) ||
+                (id == ControlId::SubBtn && (popup == PopupKind::Subtitles || popup == PopupKind::SubtitleSettings)) ||
                 (id == ControlId::PictureBtn && popup == PopupKind::Picture) ||
                 (id == ControlId::InfoBtn && popup == PopupKind::Info);
             c.active.set(isActive ? 1.0f : 0.0f, rm);
@@ -862,10 +884,10 @@ public:
     }
 
 private:
-    static constexpr int kCount = 21;
+    static constexpr int kCount = 27;
     enum Idx { iBack, iPlay, iFwd, iMute, iVol, iSeek, iAudio, iSub, iInfo, iFull, iSubBright,
         iPic, iPicSlider0, iPicSlider1, iPicSlider2, iPicSlider3, iPicReset, iSkip, iUpNextClose, iUpNextCancelAuto,
-        iSubPos };
+        iSubPos, iSubSettings, iSubBack, iSubSize, iSubWhite, iSubYellow, iSubBox };
     static constexpr ControlId kIds[kCount] = {
         ControlId::Back10, ControlId::PlayPause, ControlId::Forward10, ControlId::Mute,
         ControlId::VolumeSlider, ControlId::SeekSlider, ControlId::AudioBtn, ControlId::SubBtn,
@@ -873,10 +895,14 @@ private:
         ControlId::PopupSubBrightSlider, ControlId::PictureBtn, ControlId::PopupPicSlider0,
         ControlId::PopupPicSlider1, ControlId::PopupPicSlider2, ControlId::PopupPicSlider3,
         ControlId::PopupPicReset, ControlId::SkipBtn, ControlId::UpNextCloseBtn, ControlId::UpNextCancelAutoBtn,
-        ControlId::PopupSubPosSlider};
+        ControlId::PopupSubPosSlider, ControlId::PopupSubSettingsBtn, ControlId::PopupSubSettingsBack,
+        ControlId::PopupSubSizeSlider, ControlId::PopupSubWhite, ControlId::PopupSubYellow, ControlId::PopupSubBackground};
     // The position slider runs from the bottom (left) to well up the picture (right).
     static constexpr double kSubPosMin = 20.0;
     static constexpr double kSubPosMax = 100.0;
+    // Same range and steps as the Size slider in Lumex's Settings.
+    static constexpr double kSubScaleMin = 0.5;
+    static constexpr double kSubScaleMax = 2.0;
     static ControlId picSliderId(int index) {
         return static_cast<ControlId>(static_cast<int>(ControlId::PopupPicSlider0) + index);
     }
@@ -912,6 +938,9 @@ private:
     double volume = 100;
     double subBrightness = 200.0;
     double subPosition = kSubPosMax;
+    double subScale = 1.0;
+    bool subYellow = false;
+    bool subBackground = false;
     int picture[kPictureCount]{};
     std::wstring title = L"Lumex";
     std::vector<TrackItem> audioTracks;
@@ -973,7 +1002,7 @@ private:
     RECT dirty{};
     bool hasDirty = false;
     bool allDirty = true;
-    Gdiplus::Color accent{255, 96, 165, 255};
+    Gdiplus::Color accent{255, 237, 237, 237};
 
     float uiScale = 1.0f;
     RECT backRect{}, playRect{}, forwardRect{}, muteRect{}, volSliderRect{}, volumeCluster{};
@@ -981,6 +1010,7 @@ private:
     RECT transportRect{};
     RECT barRect{}, barHitRect{}, titleRect{}, elapsedRect{}, seekSliderRect{}, remainingRect{}, seekRow{};
     RECT popupRect{}, popupListRect{}, subBrightSliderRect{}, subPosSliderRect{};
+    RECT subSettingsBtnRect{}, subBackBtnRect{}, subSizeSliderRect{}, subWhiteRect{}, subYellowRect{}, subBoxRect{};
     RECT picBtnRect{}, picSliderRect[kPictureCount]{}, picResetRect{};
     RECT skipRect{};
     std::string skipKind;
@@ -1013,17 +1043,13 @@ private:
     }
 
     void refreshAccent() {
-        DWORD colorization = 0;
-        BOOL opaque = FALSE;
-        int r = 0, g = 120, b = 212;
-        if (SUCCEEDED(DwmGetColorizationColor(&colorization, &opaque))) {
-            r = (colorization >> 16) & 0xff;
-            g = (colorization >> 8) & 0xff;
-            b = colorization & 0xff;
-        }
-        // Lift the accent toward white so it holds up on dark surfaces and over video.
-        const auto lift = [](int c) { return std::min(255, c + (255 - c) * 38 / 100); };
-        accent = Gdiplus::Color(255, static_cast<BYTE>(lift(r)), static_cast<BYTE>(lift(g)), static_cast<BYTE>(lift(b)));
+        // Match the Lumex app's light neutral --accent (#ededed) instead of Windows system colorization.
+        accent = Gdiplus::Color(255, 237, 237, 237);
+    }
+
+    Gdiplus::Color accentColor(float alpha) const {
+        const BYTE t = inkTone(accent.GetR());
+        return Gdiplus::Color(glass::alphaByte(alpha), t, t, t);
     }
 
     void wake() const {
@@ -1076,6 +1102,12 @@ private:
         case iFull: return fsBtnRect;
         case iSubBright: return subBrightSliderRect;
         case iSubPos: return subPosSliderRect;
+        case iSubSettings: return subSettingsBtnRect;
+        case iSubBack: return subBackBtnRect;
+        case iSubSize: return subSizeSliderRect;
+        case iSubWhite: return subWhiteRect;
+        case iSubYellow: return subYellowRect;
+        case iSubBox: return subBoxRect;
         case iPic: return picBtnRect;
         case iPicReset: return picResetRect;
         case iSkip: return skipRect;
@@ -1270,6 +1302,7 @@ private:
         popupListRect = {};
         subBrightSliderRect = {};
         subPosSliderRect = {};
+        subSettingsBtnRect = subBackBtnRect = subSizeSliderRect = subWhiteRect = subYellowRect = subBoxRect = {};
         picResetRect = {};
         for (auto& r : picSliderRect) r = {};
         if (shown == PopupKind::Audio || shown == PopupKind::Subtitles) {
@@ -1278,9 +1311,9 @@ private:
             const int headerH = ip(34);
             const int rowItem = ip(32);
             const int padP = ip(12);
-            const int footerH = isSub ? ip(116) : 0;
+            const int footerH = 0;
             const int count = static_cast<int>(visibleTracks(isSub).size());
-            const int maxPopH = std::min(ip(440), std::max(isSub ? ip(220) : ip(170), static_cast<int>(barRect.top) - inset - ip(12)));
+            const int maxPopH = std::min(ip(440), std::max(ip(170), static_cast<int>(barRect.top) - inset - ip(12)));
             const int availListH = std::max(rowItem, maxPopH - padP * 2 - headerH - footerH);
             const int contentListH = std::max(rowItem, count * rowItem);
             const int listH = std::min(availListH, contentListH);
@@ -1294,11 +1327,32 @@ private:
             popupRect = {px, py, px + popW, py + popH};
             popupListRect = {px + padP, py + padP + headerH, px + popW - padP, py + padP + headerH + listH};
             if (isSub) {
-                const int posY = popupListRect.bottom + ip(34);
-                subPosSliderRect = {px + padP, posY, px + popW - padP, posY + ip(22)};
-                const int brightY = posY + ip(50);
-                subBrightSliderRect = {px + padP, brightY, px + popW - padP, brightY + ip(22)};
+                subSettingsBtnRect = {px + popW - padP - ip(76), py + padP, px + popW - padP, py + padP + ip(26)};
             }
+        } else if (shown == PopupKind::SubtitleSettings) {
+            const int popW = std::min(width - inset * 2, ip(300));
+            const int padP = ip(12);
+            const int headerH = ip(34);
+            const int popH = padP * 2 + headerH + ip(50) + ip(44) + ip(40) + ip(50) * 2 + ip(8);
+            int px = (subBtnRect.left + subBtnRect.right) / 2 - popW / 2;
+            px = std::clamp(px, inset, std::max(inset, width - inset - popW));
+            const int py = std::max(inset, static_cast<int>(barRect.top) - ip(12) - popH);
+            popupRect = {px, py, px + popW, py + popH};
+            subBackBtnRect = {px + popW - padP - ip(64), py + padP, px + popW - padP, py + padP + ip(26)};
+            const int sizeY = py + padP + headerH + ip(20);
+            subSizeSliderRect = {px + padP, sizeY, px + popW - padP, sizeY + ip(22)};
+            // Text color: a two-part White | Yellow control on the right of its row.
+            const int colorY = py + padP + headerH + ip(50) + ip(8);
+            const int segW = ip(68);
+            subYellowRect = {px + popW - padP - segW, colorY, px + popW - padP, colorY + ip(28)};
+            subWhiteRect = {subYellowRect.left - segW, colorY, subYellowRect.left, colorY + ip(28)};
+            const int boxY = colorY + ip(44);
+            subBoxRect = {px + popW - padP - ip(44), boxY, px + popW - padP, boxY + ip(24)};
+            // Position and HDR brightness sliders, below a divider.
+            const int posY = boxY + ip(24) + ip(36);
+            subPosSliderRect = {px + padP, posY, px + popW - padP, posY + ip(22)};
+            const int brightY = posY + ip(50);
+            subBrightSliderRect = {px + padP, brightY, px + popW - padP, brightY + ip(22)};
         } else if (shown == PopupKind::Picture) {
             const int popW = std::min(width - inset * 2, ip(300));
             const int padP = ip(12);
@@ -1344,7 +1398,7 @@ private:
         fonts.key = key;
     }
 
-    Gdiplus::Color ink(float alpha, BYTE sdr = 245) const {
+    Gdiplus::Color ink(float alpha, BYTE sdr = 243) const {
         if (inkShadow) return Gdiplus::Color(glass::alphaByte(alpha * inkFade * 0.5f), 0, 0, 0);
         const BYTE t = inkTone(sdr);
         return Gdiplus::Color(glass::alphaByte(alpha * inkFade), t, t, t);
@@ -1425,7 +1479,7 @@ private:
         const float cx = (r.left + r.right) * 0.5f;
         GraphicsPath path;
         glass::addRoundedRect(path, RectF(cx - w * 0.5f, r.bottom - h - dp(3.0f), w, h), h * 0.5f);
-        const SolidBrush brush(Color(glass::alphaByte(v), accent.GetR(), accent.GetG(), accent.GetB()));
+        const SolidBrush brush(accentColor(v));
         g.FillPath(&brush, &path);
     }
 
@@ -1645,6 +1699,25 @@ private:
     }
 
     // A centred slider fills from its midpoint toward the knob, for values that default to zero.
+    // A text button in a popup header (Reset, Settings, Back): a plate appears on hover.
+    void drawTextButton(Gdiplus::Graphics& g, const RECT& r, const wchar_t* label, int i, bool enabled, float ca,
+        const Gdiplus::Brush& textOn, const Gdiplus::Brush& textOff) {
+        using namespace Gdiplus;
+        const RectF rb = glass::toRectF(r);
+        const float hot = enabled ? ctl[i].hover.v : 0.0f;
+        if (hot > 0.01f) {
+            GraphicsPath rp;
+            glass::addRoundedRect(rp, rb, dp(7.0f));
+            const SolidBrush plate(Color(glass::alphaByte((0.10f * hot + 0.06f * ctl[i].press.v) * ca), 255, 255, 255));
+            g.FillPath(&plate, &rp);
+        }
+        StringFormat centreFmt;
+        centreFmt.SetFormatFlags(StringFormatFlagsNoWrap);
+        centreFmt.SetAlignment(StringAlignmentCenter);
+        centreFmt.SetLineAlignment(StringAlignmentCenter);
+        g.DrawString(label, -1, fonts.small.get(), rb, &centreFmt, enabled ? &textOn : &textOff);
+    }
+
     void drawSlider(Gdiplus::Graphics& g, const RECT& r, double fraction, int i, float alpha, bool accented, bool centred = false) {
         using namespace Gdiplus;
         const auto& c = ctl[i];
@@ -1659,21 +1732,21 @@ private:
 
         GraphicsPath bg;
         glass::addRoundedRect(bg, RectF(x0, cy - trackH * 0.5f, x1 - x0, trackH), trackH * 0.5f);
-        const SolidBrush bgBrush(Color(glass::alphaByte(0.30f * alpha), 255, 255, 255));
+        const SolidBrush bgBrush(Color(glass::alphaByte(0.22f * alpha), 255, 255, 255));
         g.FillPath(&bgBrush, &bg);
 
         const float fillW = (x1 - x0) * f;
         const float fillFrom = centred ? x0 + (x1 - x0) * std::min(f, 0.5f) : x0;
         const float fillLen = centred ? (x1 - x0) * std::fabs(f - 0.5f) : fillW;
         if (centred) {
-            const SolidBrush tick(Color(glass::alphaByte(0.45f * alpha), 255, 255, 255));
+            const SolidBrush tick(Color(glass::alphaByte(0.35f * alpha), 255, 255, 255));
             const float mid = (x0 + x1) * 0.5f;
             g.FillRectangle(&tick, mid - dp(0.75f), cy - dp(5.0f), dp(1.5f), dp(10.0f));
         }
         if (fillLen > 0.5f) {
             GraphicsPath fill;
             glass::addRoundedRect(fill, RectF(fillFrom, cy - trackH * 0.5f, std::max(fillLen, trackH), trackH), trackH * 0.5f);
-            const Color fc = accented ? Color(glass::alphaByte(alpha), accent.GetR(), accent.GetG(), accent.GetB()) : ink(alpha);
+            const Color fc = accented ? accentColor(alpha) : ink(alpha);
             const SolidBrush fillBrush(fc);
             g.FillPath(&fillBrush, &fill);
         }
@@ -1701,10 +1774,10 @@ private:
         const float rise = (1.0f - alpha) * dp(4.0f);
         const RectF box(x, bottomY - h + rise, w, h);
         glass::GlassStyle style;
-        style.fill = 0.92f;
+        style.fill = 0.96f;
         style.shadow = 0.8f;
         style.opacity = alpha;
-        glass::paintGlass(g, box, dp(6.0f), dpiScale(), style);
+        glass::paintGlass(g, box, dp(7.0f), dpiScale(), style);
         const SolidBrush brush(ink(alpha));
         g.DrawString(text, -1, fonts.tip.get(), box, &fmt, &brush);
     }
@@ -1726,14 +1799,14 @@ private:
 
         const RectF panelBox = glass::toRectF(upNextPanelRect);
         glass::GlassStyle panelStyle;
-        panelStyle.fill = 0.88f;
+        panelStyle.fill = 0.95f;
         panelStyle.shadow = 1.0f;
         panelStyle.opacity = e;
         glass::paintGlass(g, panelBox, dp(14.0f), dpiScale(), panelStyle);
 
         const SolidBrush textMain(ink(e));
-        const SolidBrush textSec(ink(e * 0.72f, 224));
-        const SolidBrush textMut(ink(e * 0.54f, 200));
+        const SolidBrush textSec(ink(e, 168));
+        const SolidBrush textMut(ink(e, 128));
         StringFormat leftFmt;
         leftFmt.SetFormatFlags(StringFormatFlagsNoWrap);
         leftFmt.SetTrimming(StringTrimmingEllipsisCharacter);
@@ -1822,7 +1895,7 @@ private:
             {
                 const auto pSave = g.Save();
                 g.SetClip(&posterClip, CombineModeIntersect);
-                const SolidBrush phFill(Color(glass::alphaByte(0.92f * e), 24, 24, 27));
+                const SolidBrush phFill(Color(glass::alphaByte(0.96f * e), 14, 14, 14));
                 g.FillRectangle(&phFill, posterBox);
 
                 if (card.poster && card.poster->GetWidth() > 0 && card.poster->GetHeight() > 0) {
@@ -1921,7 +1994,7 @@ private:
         if (skipKind.empty() || skipRect.right <= skipRect.left) return;
         const RectF box = glass::toRectF(skipRect);
         glass::GlassStyle style;
-        style.fill = 0.86f;
+        style.fill = 0.92f;
         style.shadow = 0.8f;
         style.lift = skipKind == "notice" ? 0.0f : 0.10f * ctl[iSkip].hover.v + 0.07f * ctl[iSkip].press.v;
         glass::paintGlass(g, box, box.Height * 0.5f, dpiScale(), style);
@@ -2097,7 +2170,8 @@ private:
         const float e = glass::smoothstep(open);
         const float scale = reduceMotion ? 1.0f : 0.94f + 0.06f * glass::easeOutCubic(open);
         const RectF card = curCard;
-        const float pivotX = shown == PopupKind::Subtitles ? (subBtnRect.left + subBtnRect.right) * 0.5f
+        const float pivotX = (shown == PopupKind::Subtitles || shown == PopupKind::SubtitleSettings)
+            ? (subBtnRect.left + subBtnRect.right) * 0.5f
             : shown == PopupKind::Audio ? (audioBtnRect.left + audioBtnRect.right) * 0.5f
             : shown == PopupKind::Picture ? (picBtnRect.left + picBtnRect.right) * 0.5f
             : (infoBtnRect.left + infoBtnRect.right) * 0.5f;
@@ -2108,22 +2182,22 @@ private:
         g.TranslateTransform(-pivotX, -pivotY);
 
         glass::GlassStyle style;
-        style.fill = 0.90f;
+        style.fill = 0.96f;
         style.opacity = e;
-        glass::paintGlass(g, card, dp(12.0f), dpiScale(), style);
+        glass::paintGlass(g, card, dp(10.0f), dpiScale(), style);
 
         // Content is laid out against the target rectangle and follows the animated card.
         const float dx = card.X - static_cast<float>(popupRect.left);
         const float dy = card.Y - static_cast<float>(popupRect.top);
         GraphicsPath clipPath;
-        glass::addRoundedRect(clipPath, card, dp(12.0f));
+        glass::addRoundedRect(clipPath, card, dp(10.0f));
         g.SetClip(&clipPath, CombineModeIntersect);
         g.TranslateTransform(dx, dy);
 
         const float ca = e * contentFade.v;
         const SolidBrush textMain(ink(ca));
-        const SolidBrush textSec(ink(ca * 0.72f, 220));
-        const SolidBrush textMut(ink(ca * 0.55f, 200));
+        const SolidBrush textSec(ink(ca, 168));
+        const SolidBrush textMut(ink(ca, 128));
         StringFormat leftFmt;
         leftFmt.SetFormatFlags(StringFormatFlagsNoWrap);
         leftFmt.SetTrimming(StringTrimmingEllipsisCharacter);
@@ -2140,6 +2214,7 @@ private:
             const bool isSub = shown == PopupKind::Subtitles;
             g.DrawString(isSub ? L"Subtitles" : L"Audio", -1, fonts.heading.get(),
                 RectF(box.X + pad + dp(4.0f), box.Y + pad, box.Width - pad * 2, dp(26.0f)), &leftFmt, &textMain);
+            if (isSub) drawTextButton(g, subSettingsBtnRect, L"Settings", iSubSettings, true, ca, textSec, textMut);
 
             const auto list = visibleTracks(isSub);
             const std::string& selectedId = isSub ? currentSid : currentAid;
@@ -2151,7 +2226,7 @@ private:
             if (hlAlpha.v > 0.01f) {
                 GraphicsPath hp;
                 glass::addRoundedRect(hp, RectF(listBox.X, listBox.Y + hlY - scrollCur, listBox.Width, rowH), dp(7.0f));
-                const SolidBrush hb(Color(glass::alphaByte(0.09f * hlAlpha.v * ca), 255, 255, 255));
+                const SolidBrush hb(Color(glass::alphaByte(0.06f * hlAlpha.v * ca), 255, 255, 255));
                 g.FillPath(&hb, &hp);
             }
             for (size_t i = 0; i < list.size(); ++i) {
@@ -2160,9 +2235,13 @@ private:
                 const bool isSel = list[i].id == selectedId;
                 const bool isToggle = list[i].id == "lumex-language-toggle";
                 if (isSel) {
+                    GraphicsPath selBg;
+                    glass::addRoundedRect(selBg, RectF(listBox.X, ry, listBox.Width, rowH), dp(7.0f));
+                    const SolidBrush sb(Color(glass::alphaByte(0.08f * ca), 255, 255, 255));
+                    g.FillPath(&sb, &selBg);
                     GraphicsPath bar;
-                    glass::addRoundedRect(bar, RectF(listBox.X + dp(2.0f), ry + rowH * 0.5f - dp(8.0f), dp(3.0f), dp(16.0f)), dp(1.5f));
-                    const SolidBrush ab(Color(glass::alphaByte(ca), accent.GetR(), accent.GetG(), accent.GetB()));
+                    glass::addRoundedRect(bar, RectF(listBox.X + dp(3.0f), ry + rowH * 0.5f - dp(7.0f), dp(2.5f), dp(14.0f)), dp(1.25f));
+                    const SolidBrush ab(accentColor(ca));
                     g.FillPath(&ab, &bar);
                 }
                 g.DrawString(list[i].label.c_str(), -1, isSel ? fonts.itemBold.get() : fonts.item.get(),
@@ -2181,30 +2260,101 @@ private:
                 g.FillPath(&tb, &thumb);
             }
 
-            if (isSub) {
-                const Pen div(Color(glass::alphaByte(0.10f * ca), 255, 255, 255), dp(1.0f));
-                const float dyDiv = popupListRect.bottom + dp(8.0f);
-                g.DrawLine(&div, box.X + pad, dyDiv, box.GetRight() - pad, dyDiv);
-                wchar_t posBuf[32]{};
-                const double raised = kSubPosMax - subPosition;
-                if (raised < 0.5) std::swprintf(posBuf, std::size(posBuf), L"Bottom");
-                else std::swprintf(posBuf, std::size(posBuf), L"%.0f%% up", raised);
-                const float py = dyDiv + dp(6.0f);
-                g.DrawString(L"Position", -1, fonts.small.get(),
-                    RectF(box.X + pad + dp(4.0f), py, box.Width * 0.7f, dp(18.0f)), &leftFmt, &textSec);
-                g.DrawString(posBuf, -1, fonts.small.get(),
-                    RectF(box.X + pad, py, box.Width - pad * 2 - dp(4.0f), dp(18.0f)), &rightFmt, &textMut);
-                drawSlider(g, subPosSliderRect, raised / (kSubPosMax - kSubPosMin), iSubPos, ca, true);
-                wchar_t brightBuf[32]{};
-                std::swprintf(brightBuf, std::size(brightBuf), L"%.0f nits", subBrightness);
-                const float by = py + dp(50.0f);
-                g.DrawString(subtitleHdr ? L"HDR brightness" : L"HDR brightness (SDR)", -1, fonts.small.get(),
-                    RectF(box.X + pad + dp(4.0f), by, box.Width * 0.7f, dp(18.0f)), &leftFmt, &textSec);
-                g.DrawString(brightBuf, -1, fonts.small.get(),
-                    RectF(box.X + pad, by, box.Width - pad * 2 - dp(4.0f), dp(18.0f)), &rightFmt, &textMut);
-                drawSlider(g, subBrightSliderRect, (subBrightness - 80.0) / 920.0, iSubBright,
-                    subtitleHdr ? ca : ca * 0.55f, true);
+        } else if (shown == PopupKind::SubtitleSettings) {
+            g.DrawString(L"Subtitle settings", -1, fonts.heading.get(),
+                RectF(box.X + pad + dp(4.0f), box.Y + pad, box.Width - pad * 2, dp(26.0f)), &leftFmt, &textMain);
+            drawTextButton(g, subBackBtnRect, L"Back", iSubBack, true, ca, textSec, textMut);
+            wchar_t sizeBuf[16]{};
+            std::swprintf(sizeBuf, std::size(sizeBuf), L"%.0f%%", subScale * 100.0);
+            const float sy = subSizeSliderRect.top - dp(20.0f);
+            g.DrawString(L"Size", -1, fonts.small.get(),
+                RectF(box.X + pad + dp(4.0f), sy, box.Width * 0.6f, dp(18.0f)), &leftFmt, &textSec);
+            g.DrawString(sizeBuf, -1, fonts.small.get(),
+                RectF(box.X + pad, sy, box.Width - pad * 2 - dp(4.0f), dp(18.0f)), &rightFmt, &textMut);
+            drawSlider(g, subSizeSliderRect, (subScale - kSubScaleMin) / (kSubScaleMax - kSubScaleMin), iSubSize, ca, true);
+
+            g.DrawString(L"Text color", -1, fonts.small.get(),
+                RectF(box.X + pad + dp(4.0f), static_cast<float>(subWhiteRect.top), box.Width * 0.5f,
+                    static_cast<float>(subWhiteRect.bottom - subWhiteRect.top)), &leftFmt, &textSec);
+            {
+                // One rounded track; the chosen half carries a subtle neutral active fill.
+                const RectF track(static_cast<float>(subWhiteRect.left), static_cast<float>(subWhiteRect.top),
+                    static_cast<float>(subYellowRect.right - subWhiteRect.left), static_cast<float>(subWhiteRect.bottom - subWhiteRect.top));
+                GraphicsPath tp;
+                glass::addRoundedRect(tp, track, dp(7.0f));
+                const SolidBrush trackBrush(Color(glass::alphaByte(0.05f * ca), 255, 255, 255));
+                const Pen trackRim(Color(glass::alphaByte(0.08f * ca), 255, 255, 255), dp(1.0f));
+                g.FillPath(&trackBrush, &tp);
+                g.DrawPath(&trackRim, &tp);
+                StringFormat centreFmt;
+                centreFmt.SetFormatFlags(StringFormatFlagsNoWrap);
+                centreFmt.SetAlignment(StringAlignmentCenter);
+                centreFmt.SetLineAlignment(StringAlignmentCenter);
+                const RECT* segs[2] = {&subWhiteRect, &subYellowRect};
+                const wchar_t* names[2] = {L"White", L"Yellow"};
+                const int idx[2] = {iSubWhite, iSubYellow};
+                for (int i = 0; i < 2; ++i) {
+                    const bool on = (i == 1) == subYellow;
+                    RectF seg = glass::toRectF(*segs[i]);
+                    seg.Inflate(-dp(2.0f), -dp(2.0f));
+                    const float hot = ctl[idx[i]].hover.v;
+                    const float plateA = on ? 0.14f : 0.06f * hot;
+                    if (plateA > 0.005f) {
+                        GraphicsPath sp;
+                        glass::addRoundedRect(sp, seg, dp(5.5f));
+                        const SolidBrush plate(Color(glass::alphaByte(plateA * ca), 255, 255, 255));
+                        g.FillPath(&plate, &sp);
+                    }
+                    g.DrawString(names[i], -1, fonts.small.get(), seg, &centreFmt, on ? &textMain : &textSec);
+                }
             }
+
+            g.DrawString(L"Dark background", -1, fonts.small.get(),
+                RectF(box.X + pad + dp(4.0f), static_cast<float>(subBoxRect.top), box.Width * 0.6f,
+                    static_cast<float>(subBoxRect.bottom - subBoxRect.top)), &leftFmt, &textSec);
+            {
+                // A switch: neutral --accent track with --on-accent dark knob when on.
+                const RectF sw = glass::toRectF(subBoxRect);
+                GraphicsPath sp;
+                glass::addRoundedRect(sp, sw, sw.Height * 0.5f);
+                const float hot = ctl[iSubBox].hover.v;
+                const Color trackColor = subBackground
+                    ? accentColor(ca)
+                    : Color(glass::alphaByte((0.16f + 0.06f * hot) * ca), 255, 255, 255);
+                const SolidBrush trackBrush(trackColor);
+                g.FillPath(&trackBrush, &sp);
+                if (!subBackground) {
+                    const Pen trackRim(Color(glass::alphaByte(0.10f * ca), 255, 255, 255), dp(1.0f));
+                    g.DrawPath(&trackRim, &sp);
+                }
+                const float knobD = sw.Height - dp(4.0f);
+                const float kx = subBackground ? sw.GetRight() - dp(2.0f) - knobD : sw.X + dp(2.0f);
+                const SolidBrush knob(subBackground ? Color(glass::alphaByte(ca), 17, 17, 17) : ink(ca));
+                g.FillEllipse(&knob, kx, sw.Y + dp(2.0f), knobD, knobD);
+            }
+
+            const Pen div(Color(glass::alphaByte(0.075f * ca), 255, 255, 255), dp(1.0f));
+            const float dyDiv = subBoxRect.bottom + dp(10.0f);
+            g.DrawLine(&div, box.X + pad, dyDiv, box.GetRight() - pad, dyDiv);
+            wchar_t posBuf[32]{};
+            const double raised = kSubPosMax - subPosition;
+            if (raised < 0.5) std::swprintf(posBuf, std::size(posBuf), L"Bottom");
+            else std::swprintf(posBuf, std::size(posBuf), L"%.0f%% up", raised);
+            const float py = subPosSliderRect.top - dp(20.0f);
+            g.DrawString(L"Position", -1, fonts.small.get(),
+                RectF(box.X + pad + dp(4.0f), py, box.Width * 0.7f, dp(18.0f)), &leftFmt, &textSec);
+            g.DrawString(posBuf, -1, fonts.small.get(),
+                RectF(box.X + pad, py, box.Width - pad * 2 - dp(4.0f), dp(18.0f)), &rightFmt, &textMut);
+            drawSlider(g, subPosSliderRect, raised / (kSubPosMax - kSubPosMin), iSubPos, ca, true);
+            wchar_t brightBuf[32]{};
+            std::swprintf(brightBuf, std::size(brightBuf), L"%.0f nits", subBrightness);
+            const float by = subBrightSliderRect.top - dp(20.0f);
+            g.DrawString(subtitleHdr ? L"HDR brightness" : L"HDR brightness (SDR)", -1, fonts.small.get(),
+                RectF(box.X + pad + dp(4.0f), by, box.Width * 0.7f, dp(18.0f)), &leftFmt, &textSec);
+            g.DrawString(brightBuf, -1, fonts.small.get(),
+                RectF(box.X + pad, by, box.Width - pad * 2 - dp(4.0f), dp(18.0f)), &rightFmt, &textMut);
+            drawSlider(g, subBrightSliderRect, (subBrightness - 80.0) / 920.0, iSubBright,
+                subtitleHdr ? ca : ca * 0.55f, true);
         } else if (shown == PopupKind::Picture) {
             g.DrawString(L"Picture", -1, fonts.heading.get(),
                 RectF(box.X + pad + dp(4.0f), box.Y + pad, box.Width - pad * 2, dp(26.0f)), &leftFmt, &textMain);
@@ -2241,7 +2391,7 @@ private:
                 drawSlider(g, sr, f, iPicSlider0 + i, ca, true, true);
             }
         } else if (shown == PopupKind::Info) {
-            glass::paintInfoRows(g, box, dpiScale(), inspectorRows, inkTone(245), inkTone(190), ca);
+            glass::paintInfoRows(g, box, dpiScale(), inspectorRows, inkTone(243), inkTone(168), ca);
         }
         g.Restore(saved);
     }
@@ -2325,8 +2475,20 @@ private:
         if (outCardIdx) *outCardIdx = -1;
         if (popup != PopupKind::None && PtInRect(&popupRect, pt)) {
             if (popup == PopupKind::Subtitles) {
+                if (PtInRect(&subSettingsBtnRect, pt)) return ControlId::PopupSubSettingsBtn;
+            }
+            if (popup == PopupKind::SubtitleSettings) {
+                if (PtInRect(&subBackBtnRect, pt)) return ControlId::PopupSubSettingsBack;
+                RECT sizeHit = subSizeSliderRect;
+                InflateRect(&sizeHit, 0, ip(4));
+                if (PtInRect(&sizeHit, pt)) return ControlId::PopupSubSizeSlider;
                 if (PtInRect(&subBrightSliderRect, pt)) return ControlId::PopupSubBrightSlider;
                 if (PtInRect(&subPosSliderRect, pt)) return ControlId::PopupSubPosSlider;
+                if (PtInRect(&subWhiteRect, pt)) return ControlId::PopupSubWhite;
+                if (PtInRect(&subYellowRect, pt)) return ControlId::PopupSubYellow;
+                RECT boxHit = subBoxRect;
+                InflateRect(&boxHit, ip(4), ip(4));
+                if (PtInRect(&boxHit, pt)) return ControlId::PopupSubBackground;
             }
             if (popup == PopupKind::Picture) {
                 if (PtInRect(&picResetRect, pt)) return ControlId::PopupPicReset;
@@ -2399,6 +2561,9 @@ private:
             subBrightness = std::round(80.0 + f * 920.0);
             if (callbacks.onSubBrightness) callbacks.onSubBrightness(subBrightness);
             invalidatePopup();
+        } else if (activeDrag == ControlId::PopupSubSizeSlider) {
+            const double f = sliderFractionAt(subSizeSliderRect, x);
+            setSubScaleValue(kSubScaleMin + std::round(f * (kSubScaleMax - kSubScaleMin) * 20.0) / 20.0);
         } else if (activeDrag == ControlId::PopupSubPosSlider) {
             const double f = sliderFractionAt(subPosSliderRect, x);
             setSubPositionValue(std::round(kSubPosMax - f * (kSubPosMax - kSubPosMin)));
@@ -2407,6 +2572,22 @@ private:
             setPictureValue(pi, static_cast<int>(std::lround(f * 2.0 * kPictureLimit)) - kPictureLimit);
         }
         wake();
+    }
+
+    void setSubScaleValue(double scale) {
+        const double next = std::clamp(scale, kSubScaleMin, kSubScaleMax);
+        if (std::fabs(next - subScale) < 0.001) return;
+        subScale = next;
+        if (callbacks.onSubScale) callbacks.onSubScale(subScale);
+        invalidatePopup();
+    }
+
+    void setSubStyleValue(bool yellow, bool background) {
+        if (yellow == subYellow && background == subBackground) return;
+        subYellow = yellow;
+        subBackground = background;
+        if (callbacks.onSubStyle) callbacks.onSubStyle(subYellow, subBackground);
+        invalidatePopup();
     }
 
     void setSubPositionValue(double pos) {
@@ -2536,8 +2717,15 @@ private:
                 hud->wake();
                 return 0;
             }
+            // Double-clicking the size slider returns subtitles to 100%.
+            if (msg == WM_LBUTTONDBLCLK && hit == ControlId::PopupSubSizeSlider) {
+                hud->setSubScaleValue(1.0);
+                hud->wake();
+                return 0;
+            }
             if (hit == ControlId::SeekSlider || hit == ControlId::VolumeSlider ||
                 hit == ControlId::PopupSubBrightSlider || hit == ControlId::PopupSubPosSlider ||
+                hit == ControlId::PopupSubSizeSlider ||
                 picSliderIndex(hit) >= 0) {
                 hud->activeDrag = hit;
                 SetCapture(hwnd);
@@ -2596,7 +2784,15 @@ private:
                     }
                     break;
                 case ControlId::AudioBtn: hud->togglePopup(PopupKind::Audio); break;
-                case ControlId::SubBtn: hud->togglePopup(PopupKind::Subtitles); break;
+                case ControlId::SubBtn:
+                    if (hud->popup == PopupKind::SubtitleSettings) hud->closePopup();
+                    else hud->togglePopup(PopupKind::Subtitles);
+                    break;
+                case ControlId::PopupSubSettingsBtn: hud->togglePopup(PopupKind::SubtitleSettings); break;
+                case ControlId::PopupSubSettingsBack: hud->togglePopup(PopupKind::Subtitles); break;
+                case ControlId::PopupSubWhite: hud->setSubStyleValue(false, hud->subBackground); break;
+                case ControlId::PopupSubYellow: hud->setSubStyleValue(true, hud->subBackground); break;
+                case ControlId::PopupSubBackground: hud->setSubStyleValue(hud->subYellow, !hud->subBackground); break;
                 case ControlId::PictureBtn: hud->togglePopup(PopupKind::Picture); break;
                 case ControlId::PopupPicReset:
                     for (int i = 0; i < kPictureCount; ++i) hud->setPictureValue(i, 0);

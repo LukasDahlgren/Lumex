@@ -88,6 +88,12 @@ with tempfile.TemporaryDirectory() as tmp:
         names.setName(value, name_id, 3, 1, 0x409)
         names.setName(value, name_id, 1, 0, 0)
     font["OS/2"].usWeightClass = 400
+    # libass sizes each line, and the Dark background box around them, from the Windows metrics
+    # (Inter: 2269 / 660, room for stacked accents). Tighter values keep the box close to the text;
+    # 1800 still clears Å and the box padding covers descenders. Glyph scale changes with them, so
+    # SUBTITLE_STYLE_ARGS' font size and spacing are fitted to these numbers.
+    font["OS/2"].usWinAscent = 1800
+    font["OS/2"].usWinDescent = 200
     font.save(target)
 
 print(f"Wrote {os.path.relpath(target, app_root)} (embolden {strength} units)", file=sys.stderr)
