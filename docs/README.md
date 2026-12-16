@@ -18,4 +18,5 @@
 - [macOS playback startup work](development/macos-playback-startup.md)
 - [UI design guidelines](../design.md)
 - [Large-file refactoring backlog](development/large-file-refactoring.md)
+- [Codebase cleanup roadmap](development/cleanup-roadmap.md)
 - [Security roadmap](development/security-roadmap.md)

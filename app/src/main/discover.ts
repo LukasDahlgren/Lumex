@@ -25,7 +25,6 @@ import {
   rankSimilarMovies,
   rankWeightedLibraryCandidates,
   scoreRecommendations,
-  scoreSingleSeedRecommendations,
   type CachedCandidateMetadata,
   type LibraryMovieSignalInput,
   type OwnedMovieIdentity,
@@ -417,59 +416,6 @@ export async function getDiscoverSuggestions(opts?: { refresh?: boolean; limit?:
     updatedAt: utcNowIso(),
     ...(error ? { error } : {}),
   };
-}
-
-/**
- * Integration point for the "smarter home shelves" module:
- * returns up to `limit` Discover suggestions using the cached profile/recommendations without forcing a refresh.
- */
-export async function getDiscoverShelfSuggestions(limit = 12): Promise<DiscoverSuggestion[]> {
-  const response = await getDiscoverSuggestions({ refresh: false, limit });
-  return response.enabled ? response.suggestions : [];
-}
-
-/**
- * Integration point for the end-of-movie credits suggestions panel:
- * returns movie recommendations seeded by the movie that just finished playing, filtered against
- * owned, dismissed, and seen movies, respecting Discover opt-in.
- */
-export async function getCreditsSuggestionsForMovie(relPath: string, limit = 6): Promise<DiscoverSuggestion[]> {
-  const settings = getDiscoverSettings();
-  if (!settings.enabled) return [];
-
-  const { signals, owned, posterByPath } = buildLibrarySignals();
-  const target = signals.find((m) => m.path === relPath);
-  if (!target) return [];
-
-  const fetchState = { offline: false, rateLimited: false, fetchedLive: false };
-  const tmdbId = target.tmdbId || await resolveTmdbIdForMovie(
-    target.title,
-    target.year,
-    posterByPath.get(target.path) || "",
-    fetchState,
-  );
-  if (!tmdbId) return [];
-
-  const candidates = await fetchRecommendationsForSeed(tmdbId, false, fetchState);
-  const feedback = getDiscoverFeedback();
-  const profile = buildTasteProfile(signals, feedback);
-  const watchlistTmdbIds = new Set(
-    getWatchlistItems()
-      .map((item) => item.tmdbId)
-      .filter((id): id is number => typeof id === "number" && id > 0),
-  );
-
-  return scoreSingleSeedRecommendations({
-    seed: { tmdbId, title: target.title, year: target.year },
-    candidates,
-    libraryMovies: owned,
-    feedback,
-    profile,
-    limit,
-  }).map((s) => ({
-    ...s,
-    inWatchlist: watchlistTmdbIds.has(s.tmdbId),
-  }));
 }
 
 /** Other parts of a TMDB collection (franchise), or [] when the movie belongs to none. */

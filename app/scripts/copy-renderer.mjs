@@ -13,7 +13,7 @@ const distWebShare = path.join(appRoot, "dist", "web-share");
 if (existsSync(srcRenderer)) {
   mkdirSync(distRenderer, { recursive: true });
   cpSync(srcRenderer, distRenderer, { recursive: true });
-  cpSync(path.join(appRoot, "assets", "fonts", "Inter.ttf"), path.join(distRenderer, "subtitle-preview-inter.ttf"));
+  cpSync(path.join(appRoot, "fonts", "LumexSubtitles.ttf"), path.join(distRenderer, "subtitle-preview.ttf"));
 }
 
 if (existsSync(srcWebShare)) {

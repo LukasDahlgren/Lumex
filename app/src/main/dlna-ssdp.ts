@@ -1,6 +1,5 @@
 // SSDP discovery responder that advertises the DLNA proxy on the LAN.
 import dgram from "node:dgram";
-import http from "node:http";
 import { diagnosticLog } from "./diagnostic-log";
 import { normalizeClientIp } from "./dlna-access";
 

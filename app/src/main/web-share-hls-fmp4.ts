@@ -1,6 +1,5 @@
 // Fragmented MP4 parsing for Web Sharing HLS: init segments, codec strings and moof/mdat fragments.
 import { Transform, Writable, type TransformCallback } from "node:stream";
-import { once } from "./web-share-hls-workers";
 
 /** Maximum single top-level MP4 box size buffered by the continuous fMP4 fragment parser. */
 const MAX_MP4_BOX_BYTES = 128 * 1024 * 1024;

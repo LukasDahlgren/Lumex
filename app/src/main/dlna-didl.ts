@@ -1,6 +1,4 @@
 // DIDL-Lite rewriting for the DLNA proxy: media URLs, durations, bitrates and subtitle resources.
-import http from "node:http";
-import path from "node:path";
 import { indexedTextOrdinals, type MatroskaSubtitleIndex } from "./matroska-subtitles";
 import { DLNA_SUBTITLE_RE, classifyDlnaRequest } from "./dlna-access";
 

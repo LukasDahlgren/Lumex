@@ -1433,6 +1433,16 @@ struct Player {
                     mpv.command(handle, 0, args);
                     break;
                 }
+                case 28: {
+                    // Swedish is drawn from the secondary slot, which has its own position.
+                    const double subPos = *static_cast<const double*>(change->data);
+                    char pos[32]{};
+                    std::snprintf(pos, sizeof(pos), "%.0f", subPos);
+                    const char* args[] = {"set", "secondary-sub-pos", pos, nullptr};
+                    mpv.command(handle, 0, args);
+                    hud.setSubtitlePosition(subPos);
+                    break;
+                }
                 case 13: {
                     // Lumex may send the restored value as a number or as text.
                     const auto* node = static_cast<const mpv_node*>(change->data);
@@ -1973,6 +1983,14 @@ int wmain(int argc, wchar_t** argv) {
         if (!player.handle) return;
         player.publishSubBrightness(nits);
     };
+    // Lumex remembers the placement for every movie (it observes sub-pos).
+    player.hud.callbacks.onSubPosition = [&](double pos) {
+        if (!player.handle) return;
+        char val[16]{};
+        std::snprintf(val, sizeof(val), "%.0f", std::clamp(pos, 0.0, 100.0));
+        const char* args[] = {"set", "sub-pos", val, nullptr};
+        player.mpv.command(player.handle, 0, args);
+    };
     player.hud.callbacks.onPicture = [&](const char* property, int value) {
         if (!player.handle) return;
         char val[16]{};
@@ -2040,6 +2058,8 @@ int wmain(int argc, wchar_t** argv) {
     player.mpv.observe(player.handle, 24, "osd-height", MPV_FORMAT_INT64);
     // Buffered ranges, so a seek that needs Drive shows the loading spinner at once (id 27).
     player.mpv.observe(player.handle, 27, "demuxer-cache-state", MPV_FORMAT_NODE);
+    // Subtitle placement from the Subtitles menu or Lumex's restore (id 28).
+    player.mpv.observe(player.handle, 28, "sub-pos", MPV_FORMAT_DOUBLE);
     player.publishSubBrightness(kDefaultSubBrightness);
     player.toggleFullscreen();
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &player.animateSpinner, 0);

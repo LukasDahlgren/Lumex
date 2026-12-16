@@ -4,7 +4,7 @@ import { diagnosticLog } from "./diagnostic-log";
 import { matroskaAppendedCues, matroskaCuesOffset, matroskaIndexLayout, matroskaSegmentInfo } from "./matroska";
 import { type WebShareSource } from "./web-share-hls";
 import { type HlsSegment, MAX_SEGMENT_SEC_WARN, buildSegmentPlan } from "./web-share-hls-playlist";
-import { once, readRange } from "./web-share-hls-workers";
+import { readRange } from "./web-share-hls-workers";
 
 const HEAD_BYTES = 1024 * 1024;
 const MAX_LEVEL1_HOPS = 24;

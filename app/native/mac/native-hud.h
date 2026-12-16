@@ -198,6 +198,7 @@
 @property (weak) NSButton *activeTrackButton;
 @property NSArray<NSSlider *> *pictureSliders;
 @property NSArray<NSTextField *> *pictureLabels;
+@property NSTextField *subtitlePositionLabel;
 @property BOOL showAllAudioTracks;
 @property BOOL showAllSubtitleTracks;
 @property NSTimeInterval activity;
@@ -1175,6 +1176,23 @@
     NSString *value = [NSString stringWithFormat:@"%.0f", nits];
     for (NSString *property in @[@"sub-hdr-peak",@"image-subs-hdr-peak"]) [self.player command:@[@"set",property,value]];
 }
+- (NSString *)subtitlePositionText {
+    double raised = 100 - self.player.subPos;
+    return raised < 0.5 ? @"Position: Bottom" : [NSString stringWithFormat:@"Position: %.0f%% up", raised];
+}
+- (void)subtitlePosition:(NSSlider *)s {
+    [self wake];
+    // The slider reads left to right as bottom to higher; mpv's sub-pos is 100 at the bottom.
+    double position = 100 - round(s.doubleValue);
+    // Double-clicking the slider returns subtitles to the bottom.
+    if (NSApp.currentEvent.type == NSEventTypeLeftMouseDown && NSApp.currentEvent.clickCount == 2) {
+        position = 100;
+        s.doubleValue = 0;
+    }
+    self.player.subPos = position;
+    self.subtitlePositionLabel.stringValue = [self subtitlePositionText];
+    [self.player command:@[@"set", @"sub-pos", [NSString stringWithFormat:@"%.0f", position]]];
+}
 - (void)showPicturePopover:(NSButton *)sender {
     [self wake];
     BOOL closeOnly = self.activeTrackButton == sender;
@@ -1404,9 +1422,13 @@
     choices.frame = NSMakeRect(0,0,256,listHeight);
     scroll.documentView = choices;
     [scroll.widthAnchor constraintEqualToConstant:256].active = YES;
-    [scroll.heightAnchor constraintEqualToConstant:MIN(listHeight,MAX(40,budget - (sub ? 140 : 52)))].active = YES;
+    [scroll.heightAnchor constraintEqualToConstant:MIN(listHeight,MAX(40,budget - (sub ? 200 : 52)))].active = YES;
     [stack addArrangedSubview:scroll];
     if (sub) {
+        NSTextField *positionLabel = [NSTextField labelWithString:[self subtitlePositionText]];
+        self.subtitlePositionLabel = positionLabel;
+        [stack addArrangedSubview:positionLabel];
+        [stack addArrangedSubview:[self subtitleSliderPanel:MAX(0, MIN(80, 100 - self.player.subPos)) min:0 max:80 label:@"Subtitle position" action:@selector(subtitlePosition:)]];
         [stack addArrangedSubview:[NSTextField labelWithString:@"HDR brightness (nits)"]];
         [stack addArrangedSubview:[self subtitleSliderPanel:self.player.subBrightness min:10 max:500 label:@"HDR brightness (nits)" action:@selector(brightness:)]];
     }

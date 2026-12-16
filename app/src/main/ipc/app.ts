@@ -7,15 +7,7 @@ import { checkForUpdates, downloadUpdate, getUpdateState, installUpdate, openRel
 import { errorMessage, playerBin, type IpcContext } from "./shared";
 
 export function registerAppIpcHandlers(ctx: IpcContext): void {
-  const { handleTrusted, getMainWindow, requestQuit, answerQuitPrompt } = ctx;
-
-  handleTrusted("lumex:windowAction", (event, action: unknown) => {
-    const win = getMainWindow();
-    if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
-    if (action === "close") win.close();
-    else if (action === "minimize") win.minimize();
-    else if (action === "fullscreen") win.setFullScreen(!win.isFullScreen());
-  });
+  const { handleTrusted, requestQuit, answerQuitPrompt } = ctx;
 
   handleTrusted("lumex:getAppInfo", async (): Promise<AppInfo> => {
     const bins = getResolvedBins();

@@ -904,8 +904,6 @@ export interface SetupState {
 }
 
 export interface LumexBridge {
-  windowAction: (action: "close" | "minimize" | "fullscreen") => Promise<void>;
-  onWindowFullscreen: (cb: (fullscreen: boolean) => void) => () => void;
   onWindowMoving: (cb: (moving: boolean) => void) => () => void;
   getDlnaState: () => Promise<DlnaState>;
   setDlnaRunning: (running: boolean, options?: string | DlnaStartOptions) => Promise<void>;

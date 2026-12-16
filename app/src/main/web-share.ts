@@ -19,7 +19,6 @@ import {
   type PairResponse,
   type ScreenInviteResponse,
   type WebShareLibrary,
-  type WebShareMovie,
   type WebShareMovieInfo,
   type WebSharePlayerState,
   type WebShareProgressUpdate,

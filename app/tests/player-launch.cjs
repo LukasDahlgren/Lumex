@@ -113,7 +113,7 @@ test("starts no player until playback is requested", async (t) => {
   for (const option of ["--hwdec=auto-safe", "--cache=yes", "--cache-on-disk=no", `--cache-secs=${memory.readaheadSecs}`,
     `--demuxer-max-bytes=${memory.forwardMiB}MiB`, `--demuxer-max-back-bytes=${memory.backMiB}MiB`, "--demuxer-donate-buffer=no",
     `--demuxer-readahead-secs=${memory.readaheadSecs}`,
-    "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", "--sub-font=Inter",
+    "--demuxer-mkv-subtitle-preroll=yes", "--demuxer-mkv-subtitle-preroll-secs=4", "--sub-font=Lumex Subtitles",
     "--secondary-sub-pos=100", "--secondary-sub-ass-override=scale"]) {
     assert.ok(args.includes(option), option);
   }

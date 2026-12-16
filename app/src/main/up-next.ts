@@ -329,10 +329,6 @@ function cachePoster(url: string, base64: string | null): void {
   }
 }
 
-export function clearUpNextPosterCache(): void {
-  posterCache.clear();
-}
-
 /** Downsizes TMDB poster URLs to w185 before fetching; rejects non-HTTPS URLs. */
 export function normalizeUpNextPosterUrl(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;

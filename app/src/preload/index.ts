@@ -28,12 +28,6 @@ const WEB_SHARE_IPC = {
 } as const;
 
 const api: LumexBridge = {
-  windowAction: (action) => ipcRenderer.invoke("lumex:windowAction", action),
-  onWindowFullscreen: (cb) => {
-    const handler = (_event: IpcRendererEvent, fullscreen: boolean) => cb(fullscreen);
-    ipcRenderer.on("lumex:window-fullscreen", handler);
-    return () => ipcRenderer.removeListener("lumex:window-fullscreen", handler);
-  },
   onWindowMoving: (cb) => {
     const handler = (_event: IpcRendererEvent, moving: boolean) => cb(moving);
     ipcRenderer.on("lumex:window-moving", handler);

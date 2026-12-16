@@ -65,3 +65,33 @@ test('desktop subtitle appearance persists and validates size, color and backgro
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('subtitle position is one remembered placement for every movie', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'subtitle-position-'));
+  const original = Module._load;
+  Module._load = function(name, parent, ...args) {
+    if (name === './config' && parent.filename.endsWith('subtitle-position.js')) return { getDataDir: () => dir };
+    return original.call(this, name, parent, ...args);
+  };
+  const file = require.resolve('../dist/main/subtitle-position');
+  try {
+    let position = require(file);
+    assert.equal(position.readSubtitlePosition(), undefined);
+    position.saveSubtitlePosition(72.4);
+    // Out-of-range values (below the slider, or past mpv's bottom edge) are ignored.
+    position.saveSubtitlePosition(5);
+    position.saveSubtitlePosition(130);
+    position.saveSubtitlePosition(Number.NaN);
+    delete require.cache[file];
+    position = require(file);
+    assert.equal(position.readSubtitlePosition(), 72);
+    fs.writeFileSync(path.join(dir, 'subtitle-position.json'), '"high"');
+    delete require.cache[file];
+    position = require(file);
+    assert.equal(position.readSubtitlePosition(), undefined);
+  } finally {
+    Module._load = original;
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

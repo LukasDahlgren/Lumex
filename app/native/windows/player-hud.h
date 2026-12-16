@@ -318,6 +318,7 @@ public:
         PopupPicSlider2 = 504,
         PopupPicSlider3 = 505,
         PopupPicReset = 506,
+        PopupSubPosSlider = 507,
     };
 
     // mpv's equalizer properties. The sliders cover a gentle part of mpv's -100..100 range.
@@ -343,6 +344,7 @@ public:
         std::function<void(const std::string&)> onSelectAudio;
         std::function<void(const std::string&)> onSelectSubtitle;
         std::function<void(double)> onSubBrightness;
+        std::function<void(double)> onSubPosition;
         std::function<void(const char*, int)> onPicture;
         std::function<void()> onActivity;
         std::function<void()> onNeedFrame;
@@ -616,6 +618,12 @@ public:
         if (shown == PopupKind::Subtitles) invalidatePopup();
         wake();
     }
+    // mpv sub-pos: 100 is the bottom of the picture; lower values raise the subtitles.
+    void setSubtitlePosition(double pos) {
+        if (activeDrag != ControlId::PopupSubPosSlider) subPosition = std::clamp(std::round(pos), kSubPosMin, kSubPosMax);
+        if (shown == PopupKind::Subtitles) invalidatePopup();
+        wake();
+    }
     void setPicture(int index, int value) {
         if (index < 0 || index >= kPictureCount) return;
         if (activeDrag == picSliderId(index)) return;
@@ -854,16 +862,21 @@ public:
     }
 
 private:
-    static constexpr int kCount = 20;
+    static constexpr int kCount = 21;
     enum Idx { iBack, iPlay, iFwd, iMute, iVol, iSeek, iAudio, iSub, iInfo, iFull, iSubBright,
-        iPic, iPicSlider0, iPicSlider1, iPicSlider2, iPicSlider3, iPicReset, iSkip, iUpNextClose, iUpNextCancelAuto };
+        iPic, iPicSlider0, iPicSlider1, iPicSlider2, iPicSlider3, iPicReset, iSkip, iUpNextClose, iUpNextCancelAuto,
+        iSubPos };
     static constexpr ControlId kIds[kCount] = {
         ControlId::Back10, ControlId::PlayPause, ControlId::Forward10, ControlId::Mute,
         ControlId::VolumeSlider, ControlId::SeekSlider, ControlId::AudioBtn, ControlId::SubBtn,
         ControlId::InfoBtn, ControlId::FullscreenBtn,
         ControlId::PopupSubBrightSlider, ControlId::PictureBtn, ControlId::PopupPicSlider0,
         ControlId::PopupPicSlider1, ControlId::PopupPicSlider2, ControlId::PopupPicSlider3,
-        ControlId::PopupPicReset, ControlId::SkipBtn, ControlId::UpNextCloseBtn, ControlId::UpNextCancelAutoBtn};
+        ControlId::PopupPicReset, ControlId::SkipBtn, ControlId::UpNextCloseBtn, ControlId::UpNextCancelAutoBtn,
+        ControlId::PopupSubPosSlider};
+    // The position slider runs from the bottom (left) to well up the picture (right).
+    static constexpr double kSubPosMin = 20.0;
+    static constexpr double kSubPosMax = 100.0;
     static ControlId picSliderId(int index) {
         return static_cast<ControlId>(static_cast<int>(ControlId::PopupPicSlider0) + index);
     }
@@ -898,6 +911,7 @@ private:
     double duration = 0;
     double volume = 100;
     double subBrightness = 200.0;
+    double subPosition = kSubPosMax;
     int picture[kPictureCount]{};
     std::wstring title = L"Lumex";
     std::vector<TrackItem> audioTracks;
@@ -966,7 +980,7 @@ private:
     RECT audioBtnRect{}, subBtnRect{}, infoBtnRect{}, fsBtnRect{};
     RECT transportRect{};
     RECT barRect{}, barHitRect{}, titleRect{}, elapsedRect{}, seekSliderRect{}, remainingRect{}, seekRow{};
-    RECT popupRect{}, popupListRect{}, subBrightSliderRect{};
+    RECT popupRect{}, popupListRect{}, subBrightSliderRect{}, subPosSliderRect{};
     RECT picBtnRect{}, picSliderRect[kPictureCount]{}, picResetRect{};
     RECT skipRect{};
     std::string skipKind;
@@ -1061,6 +1075,7 @@ private:
         case iInfo: return infoBtnRect;
         case iFull: return fsBtnRect;
         case iSubBright: return subBrightSliderRect;
+        case iSubPos: return subPosSliderRect;
         case iPic: return picBtnRect;
         case iPicReset: return picResetRect;
         case iSkip: return skipRect;
@@ -1254,6 +1269,7 @@ private:
         popupRect = {};
         popupListRect = {};
         subBrightSliderRect = {};
+        subPosSliderRect = {};
         picResetRect = {};
         for (auto& r : picSliderRect) r = {};
         if (shown == PopupKind::Audio || shown == PopupKind::Subtitles) {
@@ -1262,9 +1278,9 @@ private:
             const int headerH = ip(34);
             const int rowItem = ip(32);
             const int padP = ip(12);
-            const int footerH = isSub ? ip(66) : 0;
+            const int footerH = isSub ? ip(116) : 0;
             const int count = static_cast<int>(visibleTracks(isSub).size());
-            const int maxPopH = std::min(ip(440), std::max(ip(170), static_cast<int>(barRect.top) - inset - ip(12)));
+            const int maxPopH = std::min(ip(440), std::max(isSub ? ip(220) : ip(170), static_cast<int>(barRect.top) - inset - ip(12)));
             const int availListH = std::max(rowItem, maxPopH - padP * 2 - headerH - footerH);
             const int contentListH = std::max(rowItem, count * rowItem);
             const int listH = std::min(availListH, contentListH);
@@ -1278,8 +1294,10 @@ private:
             popupRect = {px, py, px + popW, py + popH};
             popupListRect = {px + padP, py + padP + headerH, px + popW - padP, py + padP + headerH + listH};
             if (isSub) {
-                const int sliderY = popupListRect.bottom + ip(34);
-                subBrightSliderRect = {px + padP, sliderY, px + popW - padP, sliderY + ip(22)};
+                const int posY = popupListRect.bottom + ip(34);
+                subPosSliderRect = {px + padP, posY, px + popW - padP, posY + ip(22)};
+                const int brightY = posY + ip(50);
+                subBrightSliderRect = {px + padP, brightY, px + popW - padP, brightY + ip(22)};
             }
         } else if (shown == PopupKind::Picture) {
             const int popW = std::min(width - inset * 2, ip(300));
@@ -2167,9 +2185,19 @@ private:
                 const Pen div(Color(glass::alphaByte(0.10f * ca), 255, 255, 255), dp(1.0f));
                 const float dyDiv = popupListRect.bottom + dp(8.0f);
                 g.DrawLine(&div, box.X + pad, dyDiv, box.GetRight() - pad, dyDiv);
+                wchar_t posBuf[32]{};
+                const double raised = kSubPosMax - subPosition;
+                if (raised < 0.5) std::swprintf(posBuf, std::size(posBuf), L"Bottom");
+                else std::swprintf(posBuf, std::size(posBuf), L"%.0f%% up", raised);
+                const float py = dyDiv + dp(6.0f);
+                g.DrawString(L"Position", -1, fonts.small.get(),
+                    RectF(box.X + pad + dp(4.0f), py, box.Width * 0.7f, dp(18.0f)), &leftFmt, &textSec);
+                g.DrawString(posBuf, -1, fonts.small.get(),
+                    RectF(box.X + pad, py, box.Width - pad * 2 - dp(4.0f), dp(18.0f)), &rightFmt, &textMut);
+                drawSlider(g, subPosSliderRect, raised / (kSubPosMax - kSubPosMin), iSubPos, ca, true);
                 wchar_t brightBuf[32]{};
                 std::swprintf(brightBuf, std::size(brightBuf), L"%.0f nits", subBrightness);
-                const float by = dyDiv + dp(6.0f);
+                const float by = py + dp(50.0f);
                 g.DrawString(subtitleHdr ? L"HDR brightness" : L"HDR brightness (SDR)", -1, fonts.small.get(),
                     RectF(box.X + pad + dp(4.0f), by, box.Width * 0.7f, dp(18.0f)), &leftFmt, &textSec);
                 g.DrawString(brightBuf, -1, fonts.small.get(),
@@ -2298,6 +2326,7 @@ private:
         if (popup != PopupKind::None && PtInRect(&popupRect, pt)) {
             if (popup == PopupKind::Subtitles) {
                 if (PtInRect(&subBrightSliderRect, pt)) return ControlId::PopupSubBrightSlider;
+                if (PtInRect(&subPosSliderRect, pt)) return ControlId::PopupSubPosSlider;
             }
             if (popup == PopupKind::Picture) {
                 if (PtInRect(&picResetRect, pt)) return ControlId::PopupPicReset;
@@ -2370,11 +2399,22 @@ private:
             subBrightness = std::round(80.0 + f * 920.0);
             if (callbacks.onSubBrightness) callbacks.onSubBrightness(subBrightness);
             invalidatePopup();
+        } else if (activeDrag == ControlId::PopupSubPosSlider) {
+            const double f = sliderFractionAt(subPosSliderRect, x);
+            setSubPositionValue(std::round(kSubPosMax - f * (kSubPosMax - kSubPosMin)));
         } else if (const int pi = picSliderIndex(activeDrag); pi >= 0) {
             const double f = sliderFractionAt(picSliderRect[pi], x);
             setPictureValue(pi, static_cast<int>(std::lround(f * 2.0 * kPictureLimit)) - kPictureLimit);
         }
         wake();
+    }
+
+    void setSubPositionValue(double pos) {
+        const double next = std::clamp(pos, kSubPosMin, kSubPosMax);
+        if (next == subPosition) return;
+        subPosition = next;
+        if (callbacks.onSubPosition) callbacks.onSubPosition(subPosition);
+        invalidatePopup();
     }
 
     void setPictureValue(int index, int value) {
@@ -2490,8 +2530,14 @@ private:
                 hud->wake();
                 return 0;
             }
+            // Double-clicking the subtitle position slider returns subtitles to the bottom.
+            if (msg == WM_LBUTTONDBLCLK && hit == ControlId::PopupSubPosSlider) {
+                hud->setSubPositionValue(kSubPosMax);
+                hud->wake();
+                return 0;
+            }
             if (hit == ControlId::SeekSlider || hit == ControlId::VolumeSlider ||
-                hit == ControlId::PopupSubBrightSlider ||
+                hit == ControlId::PopupSubBrightSlider || hit == ControlId::PopupSubPosSlider ||
                 picSliderIndex(hit) >= 0) {
                 hud->activeDrag = hit;
                 SetCapture(hwnd);

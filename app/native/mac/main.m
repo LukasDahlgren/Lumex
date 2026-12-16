@@ -221,6 +221,7 @@ static void disableScriptOption(mpv_handle *mpv, const char *option, const char 
 @property NSInteger bufferPercent;
 @property double subScale;
 @property double subBrightness;
+@property double subPos;
 @property NSMutableDictionary<NSString *, NSNumber *> *picture;
 @property NSString *mediaTitle;
 @property (nonatomic) NSArray<NSDictionary *> *trackList;
@@ -283,6 +284,7 @@ static void mpvWakeup(void *ctx);
         _rpcReadBuffer = [NSMutableData data];
         _subScale = 1.0;
         _subBrightness = 100.0;
+        _subPos = 100.0;
         _seekable = YES;
         _bufferPercent = -1;
         _trackList = @[];
@@ -574,6 +576,7 @@ static void mpvWakeup(void *ctx);
     status[@"cacheEof"] = @(self.cacheAtEOF);
     if (isfinite(self.subScale) && self.subScale > 0) status[@"subScale"] = @(self.subScale);
     if (isfinite(self.subBrightness) && self.subBrightness > 0) status[@"subBrightness"] = @(self.subBrightness);
+    if (isfinite(self.subPos) && self.subPos >= 20 && self.subPos <= 100) status[@"subPos"] = @(self.subPos);
     for (NSString *property in self.picture) status[property] = self.picture[property];
     if (self.mediaTitle.length) status[@"mediaTitle"] = self.mediaTitle;
     if (self.hasPosition && isfinite(self.position) && self.position >= 0) {
@@ -1306,10 +1309,11 @@ static void mpvWakeup(void *ctx);
             [self sendRpcError:requestId code:-32602 message:@"Invalid subtitle appearance"];
             return;
         }
+        // Same values as subtitleAppearanceProperties in subtitle-appearance.ts. sub-back-color is also
+        // sub-shadow-color: the soft shadow without the box, the box itself with it.
         [self command:@[@"set", @"sub-color", [yellow boolValue] ? @"#FFE680" : @"#FFFFFF"]];
-        [self command:@[@"set", @"sub-back-color", @"0/0/0/0.55"]];
-        [self command:@[@"set", @"sub-shadow-offset", [background boolValue] ? @"3" : @"0"]];
         [self command:@[@"set", @"sub-border-style", [background boolValue] ? @"background-box" : @"outline-and-shadow"]];
+        [self command:@[@"set", @"sub-back-color", [background boolValue] ? @"#8C000000" : @"#E6000000"]];
         [self sendRpcResult:requestId result:@{ @"ok": @YES }];
         return;
     }
@@ -1326,6 +1330,24 @@ static void mpvWakeup(void *ctx);
         }
         NSString *valStr = [NSString stringWithFormat:@"%.2f", scale];
         const char *args[] = { "set", "sub-scale", valStr.UTF8String, NULL };
+        int res = mpv_command_async(self.mpv, 0, args);
+        if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
+        else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
+    if ([method isEqualToString:@"setSubPos"]) {
+        if (![params[@"position"] isKindOfClass:NSNumber.class]) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid position"];
+            return;
+        }
+        double position = [params[@"position"] doubleValue];
+        if (!isfinite(position) || position < 20 || position > 100) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid position"];
+            return;
+        }
+        NSString *valStr = [NSString stringWithFormat:@"%.0f", position];
+        const char *args[] = { "set", "sub-pos", valStr.UTF8String, NULL };
         int res = mpv_command_async(self.mpv, 0, args);
         if (res < 0) [self sendRpcError:requestId code:-32000 message:[NSString stringWithUTF8String:mpv_error_string(res)]];
         else [self sendRpcResult:requestId result:@{ @"ok": @YES }];
@@ -1870,7 +1892,16 @@ static void mpvWakeup(void *ctx);
     check(mpv_set_option_string(self.mpv, "volume", volume), "volume");
     check(mpv_set_option_string(self.mpv, "volume-max", "100"), "cap volume at the slider range");
     NSString *resources = self.resourcesPath ?: NSBundle.mainBundle.resourcePath;
-    check(mpv_set_option_string(self.mpv, "sub-font", "Inter"), "subtitle font");
+    // Subtitles drawn like the Samsung TV app's; same values as SUBTITLE_STYLE_ARGS in subtitle-appearance.ts.
+    static const char *const subtitleStyle[][2] = {
+        {"sub-font", "Lumex Subtitles"}, {"sub-font-size", "43.8"}, {"sub-line-spacing", "-6.5"},
+        {"sub-margin-x", "83"}, {"sub-margin-y", "62"}, {"sub-outline-size", "0.05"},
+        {"sub-outline-color", "#00000000"}, {"sub-blur", "1"}, {"sub-shadow-offset", "0.4"},
+        {"sub-back-color", "#E6000000"},
+    };
+    for (size_t i = 0; i < sizeof(subtitleStyle) / sizeof(subtitleStyle[0]); i++) {
+        check(mpv_set_option_string(self.mpv, subtitleStyle[i][0], subtitleStyle[i][1]), "subtitle style");
+    }
     if (resources.length) {
         NSString *fonts = [resources stringByAppendingPathComponent:@"fonts"];
         check(mpv_set_option_string(self.mpv, "sub-fonts-dir", fonts.UTF8String), "bundled subtitle fonts");
@@ -1924,6 +1955,7 @@ static void mpvWakeup(void *ctx);
         check(mpv_observe_property(self.mpv, 11, "seekable", MPV_FORMAT_FLAG), "observe seekable");
         check(mpv_observe_property(self.mpv, 12, "media-title", MPV_FORMAT_STRING), "observe media title");
         check(mpv_observe_property(self.mpv, 13, "sub-scale", MPV_FORMAT_DOUBLE), "observe sub scale");
+        check(mpv_observe_property(self.mpv, 8, "sub-pos", MPV_FORMAT_DOUBLE), "observe sub position");
         check(mpv_observe_property(self.mpv, 14, "track-list", MPV_FORMAT_NODE), "observe track list");
         check(mpv_observe_property(self.mpv, 34, "chapter-list", MPV_FORMAT_NODE), "observe chapters");
         check(mpv_observe_property(self.mpv, 15, "paused-for-cache", MPV_FORMAT_FLAG), "observe buffering");
@@ -2324,6 +2356,13 @@ static void mpvWakeup(void *ctx);
                 // Swedish is drawn from the secondary slot, which has its own size.
                 double secondaryScale = self.subScale;
                 mpv_set_property_async(self.mpv, 0, "secondary-sub-scale", MPV_FORMAT_DOUBLE, &secondaryScale);
+                [self sendStatusForce:NO];
+            }
+            if (event->reply_userdata == 8 && property->format == MPV_FORMAT_DOUBLE) {
+                self.subPos = *(double *)property->data;
+                // Swedish is drawn from the secondary slot, which has its own position.
+                double secondaryPos = self.subPos;
+                mpv_set_property_async(self.mpv, 0, "secondary-sub-pos", MPV_FORMAT_DOUBLE, &secondaryPos);
                 [self sendStatusForce:NO];
             }
             if (event->reply_userdata == 34 && property->format == MPV_FORMAT_NODE) {

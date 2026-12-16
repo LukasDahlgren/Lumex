@@ -18,9 +18,6 @@ export interface ChapterEntry {
 
 export type ChapterKind = "intro" | "recap" | "credits";
 
-/** How a field of the resolved markers was found. */
-export type MarkerSource = "manual" | "chapters";
-
 export type ResolvedSkipMarkers = ResolvedPlaybackMarkers;
 
 /** What the player should offer at the current position. */

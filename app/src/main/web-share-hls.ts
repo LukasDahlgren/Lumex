@@ -35,7 +35,7 @@ import {
   type NvdecSource,
   type VideoHwDecode,
 } from "./nvdec";
-import { launchRemuxTool, REMUX_ALLOCATION_ARGS } from "./remux-input";
+import { REMUX_ALLOCATION_ARGS } from "./remux-input";
 import {
   LiveGpuTranscode,
   startDlnaGpuTranscode,
@@ -70,7 +70,6 @@ import {
 } from "./matroska-subtitles";
 import {
   HLS_INPUT_FORMATS,
-  HLS_TIMESTAMP_OFFSET_SEC,
   PROBE_PREFIX_BYTES,
   type SegmentTranscodeOptions,
   audioCodecString,

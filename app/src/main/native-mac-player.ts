@@ -6,6 +6,7 @@ import {
   MAC_WORKER_KERNEL_MEMORY_MIB,
 } from "./mac-worker-limits";
 import { isPlaybackVolume, readPlaybackVolume } from "./playback-volume";
+import { isSubtitlePosition } from "./subtitle-position";
 import { isPictureValue, PICTURE_KEYS, readHighQualityVideo, type PictureSettings } from "./video-picture";
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -115,6 +116,8 @@ export interface HelperStatus {
   mediaTitle?: string;
   subScale?: number;
   subBrightness?: number;
+  /** mpv sub-pos: 100 is the bottom of the picture, lower raises subtitles. */
+  subPos?: number;
   brightness?: number;
   contrast?: number;
   gamma?: number;
@@ -273,6 +276,7 @@ function sanitizeStatus(raw: unknown): HelperStatus | null {
   if (typeof raw.subBrightness === "number" && Number.isFinite(raw.subBrightness) && raw.subBrightness >= 10 && raw.subBrightness <= 500) {
     status.subBrightness = raw.subBrightness;
   }
+  if (isSubtitlePosition(raw.subPos)) status.subPos = raw.subPos;
   for (const key of PICTURE_KEYS) {
     if (isPictureValue(raw[key])) status[key] = raw[key];
   }
@@ -996,6 +1000,10 @@ export class NativePlayerSession extends EventEmitter {
 
   async setSubtitleAppearance(yellow: boolean, background: boolean, signal?: AbortSignal): Promise<void> {
     await this.callRpc("setSubtitleAppearance", { yellow, background }, 3000, signal);
+  }
+
+  async setSubPos(position: number, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setSubPos", { position }, 3000, signal);
   }
 
   async setSubScale(scale: number, signal?: AbortSignal): Promise<void> {

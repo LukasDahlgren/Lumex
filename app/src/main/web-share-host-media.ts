@@ -1,6 +1,5 @@
-// Loopback stream reads and cached video header checks for Web Sharing media.
+// In-process playback reads and cached video header checks for Web Sharing media.
 import fs from "node:fs";
-import http from "node:http";
 import type { Readable } from "node:stream";
 import { diagnosticLog } from "./diagnostic-log";
 import { assertVideoHeader, HEADER_BYTES } from "./media-safety";
@@ -8,48 +7,6 @@ import { openPlaybackRangeStream } from "./rclone";
 import { type SharedEntry } from "./web-share-host";
 
 const HEADER_CHECK_TIMEOUT_MS = 15_000;
-
-export function readLoopbackText(url: string, maxBytes: number, release: () => void): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let timer: NodeJS.Timeout | null = null;
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      timer = null;
-      release();
-      fn();
-    };
-    const req = http.get(url, (res) => {
-      if (res.statusCode !== 200) {
-        res.resume();
-        finish(() => reject(new Error(`Subtitle fetch returned ${res.statusCode}`)));
-        return;
-      }
-      const chunks: Buffer[] = [];
-      let total = 0;
-      res.on("data", (chunk: Buffer) => {
-        if (settled) return;
-        total += chunk.length;
-        if (total > maxBytes) {
-          res.destroy();
-          finish(() => reject(new Error("Subtitle exceeds size limit")));
-          return;
-        }
-        chunks.push(chunk);
-      });
-      res.on("end", () => finish(() => resolve(Buffer.concat(chunks, total).toString("utf8"))));
-      res.on("error", (err) => finish(() => reject(err)));
-    });
-    timer = setTimeout(() => {
-      req.destroy();
-      finish(() => reject(new Error("Subtitle fetch timed out")));
-    }, HEADER_CHECK_TIMEOUT_MS);
-    timer.unref?.();
-    req.once("error", (err) => finish(() => reject(err)));
-  });
-}
 
 export const verifiedHeaders = new Map<string, boolean>();
 export const inFlightHeaderChecks = new Map<string, Promise<boolean>>();
@@ -89,54 +46,6 @@ export async function verifyStreamVideoHeader(
   }
 }
 
-export function readLoopbackPrefix(url: string, size: number, release: () => void): Promise<Buffer> {
-  const limit = Math.min(HEADER_BYTES, size);
-  const end = Math.max(0, limit - 1);
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let timer: NodeJS.Timeout | null = null;
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      timer = null;
-      release();
-      fn();
-    };
-    const req = http.get(url, { headers: { Range: `bytes=0-${end}` } }, (res) => {
-      if (res.statusCode !== 206 && res.statusCode !== 200) {
-        res.resume();
-        finish(() => reject(new Error(`Stream header check returned ${res.statusCode}`)));
-        return;
-      }
-      const chunks: Buffer[] = [];
-      let total = 0;
-      res.on("data", (chunk: Buffer) => {
-        if (settled) return;
-        const need = limit - total;
-        if (need <= 0) return;
-        chunks.push(chunk.length > need ? chunk.subarray(0, need) : chunk);
-        total += Math.min(chunk.length, need);
-        if (total >= limit) {
-          res.destroy();
-          finish(() => resolve(Buffer.concat(chunks, total)));
-        }
-      });
-      res.on("end", () => finish(() => resolve(Buffer.concat(chunks, total))));
-      res.on("error", (err) => finish(() => reject(err)));
-      res.on("close", () => {
-        if (!settled) finish(() => resolve(Buffer.concat(chunks, total)));
-      });
-    });
-    timer = setTimeout(() => {
-      req.destroy();
-      finish(() => reject(new Error("Stream header check timed out")));
-    }, HEADER_CHECK_TIMEOUT_MS);
-    timer.unref?.();
-    req.once("error", (err) => finish(() => reject(err)));
-  });
-}
-
 export async function ensureVerifiedHeader(
   movieId: string,
   entry: SharedEntry,
@@ -163,25 +72,6 @@ export async function ensureVerifiedHeader(
   } finally {
     inFlightHeaderChecks.delete(key);
   }
-}
-
-export function readLoopbackRange(url: string, start: number, end: number, size: number, release: () => void): Promise<Readable> {
-  return new Promise((resolve, reject) => {
-    const req = http.get(url, { headers: { Range: `bytes=${start}-${end}` } }, (res) => {
-      if (res.statusCode !== 206 && !(res.statusCode === 200 && start === 0 && end === size - 1)) {
-        res.resume();
-        release();
-        reject(new Error(`Stream returned ${res.statusCode}`));
-        return;
-      }
-      res.once("close", release);
-      resolve(res);
-    });
-    req.once("error", (err) => {
-      release();
-      reject(err);
-    });
-  });
 }
 
 /** Read a UTF-8 sidecar subtitle directly from the in-process playback proxy (no loopback TCP hop). */

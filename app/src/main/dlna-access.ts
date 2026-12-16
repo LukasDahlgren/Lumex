@@ -1,5 +1,4 @@
 // Request filtering for the DLNA proxy: client IPs, allowed methods and UPnP/media paths.
-import http from "node:http";
 import path from "node:path";
 import type { DlnaPendingDevice } from "../shared/types";
 import { VIDEO_EXTS } from "./config";
