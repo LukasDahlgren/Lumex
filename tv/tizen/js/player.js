@@ -713,15 +713,97 @@
 
   // ---------- Track menus ----------
 
+  var SUBTITLE_SIZES = [36, 46, 58];
+  var SUBTITLE_SIZE_LABELS = ["Small", "Medium", "Large"];
+  /** Raised positions, in percent of the screen height; per movie, like the desktop players. */
+  var SUBTITLE_RAISE_MAX = 50;
+  var SUBTITLE_RAISE_STEP = 5;
+  var SUBTITLE_POSITIONS_KEPT = 200;
+
+  function subtitleSizeIndex() {
+    var index = SUBTITLE_SIZES.indexOf(api.pref("subtitleSize", 46));
+    return index < 0 ? 1 : index;
+  }
+
   function applySubtitleAppearance(target) {
-    var size = api.pref("subtitleSize", 46);
-    target.style.fontSize = ([36, 46, 58].indexOf(size) < 0 ? 46 : size) + "px";
+    target.style.fontSize = SUBTITLE_SIZES[subtitleSizeIndex()] + "px";
     target.classList.toggle("has-background", api.pref("subtitleBackground", false) === true);
     target.classList.toggle("is-yellow", api.pref("subtitleYellow", false) === true);
   }
 
-  function openMenu(kind) {
-    if (!s || !s.info) return;
+  function subtitleRaise() {
+    var saved = s && (api.pref("subtitlePositions", {}) || {})[s.movie.id];
+    return typeof saved === "number" && saved > 0 && saved <= SUBTITLE_RAISE_MAX ? saved : 0;
+  }
+
+  function setSubtitleRaise(raise) {
+    if (!s) return;
+    var all = {};
+    var old = api.pref("subtitlePositions", {}) || {};
+    var ids = Object.keys(old).filter(function (id) { return id !== s.movie.id; });
+    ids.slice(Math.max(0, ids.length - SUBTITLE_POSITIONS_KEPT + 1)).forEach(function (id) { all[id] = old[id]; });
+    if (raise > 0) all[s.movie.id] = raise;
+    api.setPref("subtitlePositions", all);
+    applySubtitlePosition();
+  }
+
+  function applySubtitlePosition() {
+    var px = Math.round(subtitleRaise() * 10.8);
+    var layer = el.subText.parentNode;
+    layer.style.bottom = px ? 90 + px + "px" : "";
+    if (el.subImage) {
+      el.subImage.style.webkitTransform = px ? "translate3d(0, " + -px + "px, 0)" : "";
+      el.subImage.style.transform = px ? "translate3d(0, " + -px + "px, 0)" : "";
+    }
+  }
+
+  function subtitleSettingItems() {
+    var size = subtitleSizeIndex();
+    var raise = subtitleRaise();
+    var yellow = api.pref("subtitleYellow", false) === true;
+    var background = api.pref("subtitleBackground", false) === true;
+    function setSize(index) {
+      api.setPref("subtitleSize", SUBTITLE_SIZES[index]);
+      applySubtitleAppearance(el.subText);
+    }
+    function setRaise(value) {
+      setSubtitleRaise(Math.max(0, Math.min(SUBTITLE_RAISE_MAX, value)));
+    }
+    return [
+      {
+        label: "Size",
+        value: SUBTITLE_SIZE_LABELS[size],
+        pick: function () { setSize((size + 1) % SUBTITLE_SIZES.length); },
+        adjust: function (dir) { setSize(Math.max(0, Math.min(SUBTITLE_SIZES.length - 1, size + dir))); },
+      },
+      {
+        label: "Text color",
+        value: yellow ? "Yellow" : "White",
+        pick: function () {
+          api.setPref("subtitleYellow", !yellow);
+          applySubtitleAppearance(el.subText);
+        },
+      },
+      {
+        label: "Dark background",
+        value: background ? "On" : "Off",
+        on: background,
+        pick: function () {
+          api.setPref("subtitleBackground", !background);
+          applySubtitleAppearance(el.subText);
+        },
+      },
+      {
+        label: "Position",
+        value: raise ? raise + "% up" : "Bottom",
+        note: "For this movie",
+        pick: function () { setRaise(raise >= SUBTITLE_RAISE_MAX ? 0 : raise + SUBTITLE_RAISE_STEP); },
+        adjust: function (dir) { setRaise(raise + dir * SUBTITLE_RAISE_STEP); },
+      },
+    ];
+  }
+
+  function trackItems(kind) {
     var items = [];
     if (kind === "audio") {
       (s.info.audioTracks || []).forEach(function (t, i) {
@@ -740,34 +822,80 @@
         });
       });
     }
+    return items;
+  }
+
+  /** kind is "audio", "subtitles" or "subtitle-settings"; focusIndex keeps focus on a setting while it changes. */
+  function openMenu(kind, focusIndex) {
+    if (!s || !s.info) return;
+    var settings = kind === "subtitle-settings";
+    var items = settings ? subtitleSettingItems() : trackItems(kind);
     el.menu.innerHTML = "";
-    var head = document.createElement("h3");
-    head.textContent = kind === "audio" ? "Audio" : "Subtitles";
+    el.menu.lumexKind = kind;
+    el.menu.classList.toggle("is-settings", settings);
+    var head = document.createElement("div");
+    head.className = "menu-head";
+    var title = document.createElement("h3");
+    title.textContent = kind === "audio" ? "Audio" : settings ? "Subtitle settings" : "Subtitles";
+    head.appendChild(title);
+    var headBtn = null;
+    if (kind !== "audio") {
+      headBtn = document.createElement("button");
+      headBtn.className = "menu-head-btn";
+      headBtn.setAttribute("data-focus", "");
+      headBtn.tabIndex = -1;
+      headBtn.type = "button";
+      headBtn.textContent = settings ? "Back" : "Settings";
+      headBtn.addEventListener("click", function () {
+        openMenu(settings ? "subtitles" : "subtitle-settings", settings ? undefined : 0);
+        if (settings) nav.focus(el.menu.querySelector(".menu-head-btn"));
+      });
+      head.appendChild(headBtn);
+    }
     el.menu.appendChild(head);
     var list = document.createElement("div");
     list.className = "menu-list";
     list.setAttribute("data-scroll-y", "120");
     var focusEl = null;
-    items.forEach(function (item) {
+    items.forEach(function (item, index) {
       var b = document.createElement("button");
-      b.className = "menu-item" + (item.on ? " is-on" : "");
+      b.className = "menu-item" + (item.on ? " is-on" : "") + (settings ? " is-setting" : "");
       b.setAttribute("data-focus", "");
       b.tabIndex = -1;
       if (item.disabled) b.disabled = true;
       var label = document.createElement("span");
       label.textContent = item.label;
       b.appendChild(label);
+      if (item.value) {
+        var value = document.createElement("em");
+        value.className = "menu-value" + (item.adjust ? " is-adjustable" : "");
+        value.textContent = item.value;
+        b.appendChild(value);
+      }
       if (item.note) {
         var note = document.createElement("small");
         note.textContent = item.note;
         b.appendChild(note);
       }
+      b.lumexAdjust = item.adjust
+        ? function (dir) {
+            item.adjust(dir);
+            openMenu(kind, index);
+          }
+        : null;
       b.addEventListener("click", function () {
+        if (settings) {
+          item.pick();
+          openMenu(kind, index);
+          return;
+        }
         closeMenu();
         item.pick();
       });
       list.appendChild(b);
-      if (item.on || !focusEl) focusEl = item.on ? b : focusEl || b;
+      if (settings) {
+        if (index === focusIndex) focusEl = b;
+      } else if (item.on || !focusEl) focusEl = item.on ? b : focusEl || b;
     });
     hideInfo();
     el.menu.appendChild(list);
@@ -775,7 +903,15 @@
     s.menuReturn = kind === "audio" ? el.audioBtn : el.subsBtn;
     nav.setScope(el.menu);
     showHud(true);
-    nav.focus(focusEl);
+    nav.focus(focusEl || list.querySelector(".menu-item") || headBtn);
+  }
+
+  /** Left and Right change a focused setting such as Size or Position. */
+  function adjustMenuSetting(name) {
+    var focused = nav.current();
+    if (!focused || !focused.lumexAdjust || !el.menu.contains(focused)) return false;
+    focused.lumexAdjust(name === "left" ? -1 : 1);
+    return true;
   }
 
   function closeMenu() {
@@ -1022,7 +1158,14 @@
       return false;
     }
     if (!el.menu.hidden) {
-      if (name === "back") return closeMenu();
+      if (name === "back") {
+        if (el.menu.lumexKind === "subtitle-settings") {
+          openMenu("subtitles");
+          return true;
+        }
+        return closeMenu();
+      }
+      if ((name === "left" || name === "right") && adjustMenuSetting(name)) return true;
       if (name === "info") {
         toggleInfo();
         return true;
@@ -1293,6 +1436,7 @@
       lastReport: null,
       engine: L.createEngine(listener),
     };
+    applySubtitlePosition();
     var mine = s;
     el.title.textContent = movie.title + (movie.year ? " (" + movie.year + ")" : "");
     el.error.hidden = true;

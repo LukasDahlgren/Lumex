@@ -1750,6 +1750,63 @@ body.is-old-tv .ambient-glow {
   opacity: 0.45;
 }
 
+.hud-menu .menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 16px;
+}
+
+.hud-menu .menu-head h3 {
+  margin: 0;
+}
+
+.menu-head-btn {
+  padding: 10px 22px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 22px;
+  font-weight: 650;
+}
+
+.menu-head-btn:focus {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.menu-item.is-setting {
+  padding-left: 22px;
+}
+
+.menu-item.is-setting.is-on::before {
+  content: none;
+}
+
+.menu-value {
+  position: absolute;
+  right: 22px;
+  top: 16px;
+  font-style: normal;
+  font-weight: 650;
+  color: var(--text-2);
+}
+
+.menu-value.is-adjustable::before {
+  content: "\2039  ";
+}
+
+.menu-value.is-adjustable::after {
+  content: "  \203A";
+}
+
+.menu-item.is-on .menu-value {
+  color: var(--green);
+}
+
+.menu-item:focus .menu-value {
+  color: var(--on-accent);
+}
+
 .info-panel dt {
   float: left;
   clear: left;

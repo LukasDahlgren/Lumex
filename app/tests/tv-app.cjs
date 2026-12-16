@@ -1596,6 +1596,79 @@ test("TV app: subtitle appearance previews and persists on the TV", async () => 
   assert.equal(reopened.byId("subText").classList.contains("has-background"), true);
 });
 
+test("TV player: subtitle settings live under Settings in the Subtitles menu; position is per movie", async () => {
+  const PC = "http://pc:47100";
+  const info = (id) => ({
+    movieId: id,
+    delivery: "hls",
+    audioTracks: [{ id: "a0", label: "English", codec: "ac3", delivered: "copy", default: true }],
+    subtitleTracks: [{ id: "s0", label: "English", language: "eng", available: true }],
+    playback: { mode: "compatible", container: "MKV", videoCodec: "HEVC" },
+  });
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC },
+    {
+      [PC]: (p) => {
+        if (p === "/api/session") return { paired: true, role: "player", deviceName: "Samsung TV", hostName: "PC" };
+        if (p === "/api/library") return { movies: [], continueWatching: [], watchlist: [] };
+        if (p.startsWith("/api/movie/")) return info(p.slice("/api/movie/".length));
+        if (p.startsWith("/api/stream/")) return { token: "tok" };
+        return { ok: true };
+      },
+    }
+  );
+  await app.advance(10);
+  const { L } = app;
+  L.hasNativePlayer = () => true;
+  L.createEngine = () => ({
+    open: () => Promise.resolve(), duration: () => 600, play() {}, pause() {},
+    seek: () => Promise.resolve(true), selectAudio: () => true, suspend() {}, restore: () => true, destroy() {},
+  });
+  const menu = app.byId("hudMenu");
+  const items = () => menu.querySelectorAll(".menu-item");
+  const valueOf = (label) => {
+    const item = items().find((b) => b.children[0].textContent === label);
+    return { item, value: item.querySelector(".menu-value").textContent };
+  };
+  const layer = app.byId("subText").parentNode;
+
+  L.player.open({ id: "m1", title: "One", durationSec: 600 });
+  await app.advance(10);
+  app.byId("hudSubs").click();
+  assert.equal(menu.hidden, false);
+  menu.querySelector(".menu-head-btn").click();
+  assert.deepEqual(items().map((b) => b.children[0].textContent), ["Size", "Text color", "Dark background", "Position"]);
+  assert.equal(valueOf("Position").value, "Bottom");
+
+  valueOf("Dark background").item.click();
+  assert.equal(menu.hidden, false, "changing a setting keeps the menu open");
+  assert.equal(valueOf("Dark background").value, "On");
+  assert.equal(app.byId("subText").classList.contains("has-background"), true);
+  valueOf("Size").item.lumexAdjust(1);
+  assert.equal(valueOf("Size").value, "Large");
+  assert.equal(app.byId("subText").style.fontSize, "58px");
+  valueOf("Text color").item.click();
+  assert.equal(app.byId("subText").classList.contains("is-yellow"), true);
+  valueOf("Position").item.click();
+  valueOf("Position").item.lumexAdjust(1);
+  assert.equal(valueOf("Position").value, "10% up");
+  assert.equal(layer.style.bottom, "198px");
+  valueOf("Position").item.lumexAdjust(-1);
+  assert.equal(valueOf("Position").value, "5% up");
+
+  menu.querySelector(".menu-head-btn").click();
+  assert.equal(items()[0].children[0].textContent, "Off", "Back returns to the track list");
+
+  L.player.open({ id: "m2", title: "Two", durationSec: 600 });
+  await app.advance(10);
+  assert.equal(layer.style.bottom, "", "another movie starts at the bottom");
+  assert.equal(app.byId("subText").style.fontSize, "58px", "size, color and background stay global");
+  L.player.open({ id: "m1", title: "One", durationSec: 600 });
+  await app.advance(10);
+  assert.equal(layer.style.bottom, "144px", "the position comes back for the same movie");
+  assert.deepEqual(app.saved().prefs.subtitlePositions, { m1: 5 });
+});
+
 test("TV app: Home has the desktop's sections in the desktop's order", async () => {
   const movies = [
     { id: "m1", title: "Arrival", playable: true, addedAt: "2026-01-01", resumeSec: 600, durationSec: 7000 },
