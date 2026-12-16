@@ -335,9 +335,6 @@ function openMovieContextMenu(item, x, y) {
       }] : []),
     ],
   ];
-  if (movie.isVideo !== false) {
-    groups.push([{ action: "classify", icon: LumexShows.TV_ICON, label: LumexShows.isEpisode(movie) ? "Edit episode info…" : "Movie or TV episode…" }]);
-  }
   if (resume && !liveSession && isContinueWatchingItem(item)) {
     groups.push([{ action: "remove-continue", icon: ICONS.closeSm, label: "Remove from Continue Watching", cls: "subtle" }]);
   }

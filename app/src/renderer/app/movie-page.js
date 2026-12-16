@@ -395,13 +395,18 @@ function renderMoviePage() {
   const transfer = movie.transfer || null;
   const { title, year } = movie._parsed;
   const poster = safeImageUrl(movie.poster);
-  const metadataKey = JSON.stringify([title, year, poster]);
+  const episodeKey = LumexShows.isEpisode(movie)
+    ? ["episode", movie.episode.show, movie.episode.showYear || ""]
+    : ["movie"];
+  const metadataKey = JSON.stringify([title, year, poster, ...episodeKey]);
   if (page.metadataKey !== metadataKey) {
     page.metadataKey = metadataKey;
     page.description = null;
     page.imdbRating = null;
     page.backdrops = [];
     page.backdropIndex = 0;
+    page.similar = null;
+    page.similarFor = null;
     // Movies the user doesn't own are only browsed: their description stays in memory, never on disk.
     // An episode page describes its show; episode titles never go to the movie lookup.
     const descriptionRequest = LumexShows.isEpisode(movie)
@@ -501,6 +506,7 @@ function renderMoviePage() {
   const options = [
     ["folders", "Manage folders", ICONS.folder],
     ["edit", "Edit movie", ICONS.edit],
+    ...(movie.isVideo !== false ? [["classify", LumexShows.isEpisode(movie) ? "Edit episode info…" : "Movie or TV episode…", LumexShows.TV_ICON]] : []),
     ["details", "File details", ICONS.info],
     ["copy", local ? "Copy local file path" : "Copy stream URL", ICONS.copy],
     ...(!local && !missing ? [["download", "Download", ICONS.download]] : []),

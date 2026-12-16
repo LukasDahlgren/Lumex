@@ -559,7 +559,7 @@ app.whenReady().then(async () => {
 
     assert.equal(await run("document.querySelectorAll('.card-scrim button:not([data-action=play])').length"), 0);
     await context();
-    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["play", "watched", "favorite", "watchlist", "classify"]);
+    assert.deepEqual(await run("[...document.querySelectorAll('.movie-context-menu [role=menuitem]')].map(el => el.dataset.contextAction)"), ["play", "watched", "favorite", "watchlist"]);
     assert.equal(await run("getComputedStyle(document.querySelector('.movie-card')).cursor"), "default");
     const bounds = await run(`(() => {
       const { left, top, right, bottom } = document.querySelector('.movie-context-menu').getBoundingClientRect();
@@ -568,7 +568,7 @@ app.whenReady().then(async () => {
     assert.ok(bounds.right <= bounds.width - 7 && bounds.bottom <= bounds.height - 7 &&
       bounds.left >= 8 && bounds.top >= 8, `Menu should fit the viewport: ${JSON.stringify(bounds)}`);
     await key("End");
-    assert.equal(await run("document.activeElement.dataset.contextAction"), "classify");
+    assert.equal(await run("document.activeElement.dataset.contextAction"), "watchlist");
     await key("ArrowDown");
     assert.equal(await run("document.activeElement.dataset.contextAction"), "play");
     await key("Escape");
@@ -735,6 +735,7 @@ app.whenReady().then(async () => {
     // Only the pane scrolls; the clipped document must stay put under the window controls.
     assert.equal(await run("document.scrollingElement.scrollTop + document.body.scrollTop"), 0);
     await click("#moviePageOptionsButton");
+    assert.equal(await run("document.querySelector('#moviePageOptions [data-page-action=\"classify\"]')?.textContent.trim()"), "Movie or TV episode…");
     assert.deepEqual(await run(`[...document.querySelectorAll('#moviePageOptions [data-page-action="archive"], #moviePageOptions [data-page-action="delete"]')]
       .map(button => button.textContent.trim())`), ["Archive", "Delete from cloud storage"]);
     await click('#moviePageOptions [data-page-action="delete"]');
