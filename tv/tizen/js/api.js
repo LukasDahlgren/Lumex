@@ -588,7 +588,7 @@
   // ---------- Movie info prewarm cache ----------
 
   var MOVIE_CACHE_MAX = 8;
-  var MOVIE_CACHE_TTL_MS = 120000;
+  var MOVIE_CACHE_TTL_MS = 300000;
   var movieCache = Object.create(null);
   var movieCacheOrder = [];
   var tokenCache = Object.create(null);

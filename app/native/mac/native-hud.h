@@ -212,6 +212,9 @@
 @property NSString *skipKind;
 @property NSString *skipLabel;
 @property NSTimeInterval skipShownAt;
+@property CinemaSelectionGlass *seekFlashPanel;
+@property NSImageView *seekFlashIcon;
+@property NSInteger seekFlashToken;
 // In-player Up Next row: slides up over the bottom at credits or EOF.
 @property (nonatomic) BOOL upNextVisible;
 @property BOOL upNextEnded;
@@ -234,6 +237,7 @@
 - (void)toggleInspector;
 - (void)setSkipPrompt:(NSString *)kind label:(NSString *)label;
 - (BOOL)activateSkipPrompt;
+- (void)flashSeekDirection:(NSInteger)direction;
 - (void)setUpNextItems:(NSArray<NSDictionary *> *)items ended:(BOOL)ended autoplaySec:(NSInteger)autoplaySec;
 - (void)hideUpNext;
 - (void)setUpNextPoster:(NSString *)itemId imageData:(NSData *)data;
@@ -887,6 +891,42 @@
     if (!self.skipKind || [self.skipKind isEqualToString:@"notice"] || self.upNextVisible) return NO;
     [self.player sendNotification:@"event" params:@{ @"type": @"skip", @"kind": self.skipKind }];
     return YES;
+}
+// Arrow-key skips leave the full HUD hidden; this small glass circle confirms the direction and fades.
+- (void)flashSeekDirection:(NSInteger)direction {
+    if (!self.bottom.hidden || self.upNextVisible || direction == 0) return;
+    CGFloat scale = self.hudScale > 0 ? self.hudScale : 1;
+    if (!self.seekFlashPanel) {
+        self.seekFlashPanel = [CinemaSelectionGlass new];
+        self.seekFlashIcon = [NSImageView new];
+        self.seekFlashIcon.contentTintColor = [NSColor colorWithWhite:0.97 alpha:1];
+        [self.seekFlashPanel.content addSubview:self.seekFlashIcon];
+        self.seekFlashPanel.alphaValue = 0;
+        [self addSubview:self.seekFlashPanel];
+    }
+    CGFloat size = 64*scale;
+    CGFloat edge = MIN(120*scale, self.bounds.size.width*0.15);
+    CGFloat y = round(NSMidY(self.bounds) - size/2);
+    CGFloat x = direction < 0 ? edge : self.bounds.size.width - edge - size;
+    CGFloat drift = (direction < 0 ? -12 : 12)*scale;
+    self.seekFlashPanel.cornerRadius = size/2;
+    self.seekFlashIcon.frame = NSMakeRect(0,0,size,size);
+    self.seekFlashIcon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:26*scale weight:NSFontWeightSemibold];
+    self.seekFlashIcon.image = [NSImage imageWithSystemSymbolName:direction < 0 ? @"backward.fill" : @"forward.fill" accessibilityDescription:direction < 0 ? @"Skipped back" : @"Skipped forward"];
+    NSInteger token = ++self.seekFlashToken;
+    [self.seekFlashPanel.layer removeAllAnimations];
+    self.seekFlashPanel.frame = NSMakeRect(x,y,size,size);
+    self.seekFlashPanel.alphaValue = 1;
+    self.seekFlashPanel.hidden = NO;
+    NSRect end = NSOffsetRect(self.seekFlashPanel.frame, drift, 0);
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = 0.55;
+        ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        self.seekFlashPanel.animator.frame = end;
+        self.seekFlashPanel.animator.alphaValue = 0;
+    } completionHandler:^{
+        if (token == self.seekFlashToken) self.seekFlashPanel.hidden = YES;
+    }];
 }
 - (void)skipPressed:(id)sender { [self wake]; [self activateSkipPrompt]; }
 - (void)syncUpNextCardHighlights {

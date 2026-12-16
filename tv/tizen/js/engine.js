@@ -51,6 +51,7 @@
 
   // ---------- AVPlay pre-prepare (single hardware decoder, kept READY & hidden on movie page) ----------
 
+  var PREPREPARE_IDLE_MS = 60000;
   var preprepared = null;
   var activeAvplayOpen = false;
 
@@ -91,6 +92,7 @@
     preprepared = null;
     entry.cancelled = true;
     clearTimeout(entry.timer);
+    clearTimeout(entry.idleTimer);
     if (entry.settle) entry.settle(false);
     var av = avplayApi();
     if (!av || activeAvplayOpen) return;
@@ -122,6 +124,7 @@
       state: "preparing",
       cancelled: false,
       timer: null,
+      idleTimer: null,
       settle: null,
       promise: null,
     };
@@ -175,6 +178,9 @@
           function () {
             if (preprepared !== entry || entry.cancelled) return;
             entry.state = "ready";
+            entry.idleTimer = setTimeout(function () {
+              if (preprepared === entry) cancelPreprepareAvplay();
+            }, PREPREPARE_IDLE_MS);
             finish(true);
           },
           function () {
@@ -239,7 +245,13 @@
             self.buffering = true;
             listener.buffering(true);
           },
-          onbufferingprogress: function () {},
+          onbufferingprogress: function (percent) {
+            if (gen !== self.openGen) return;
+            if (!self.buffering && typeof percent === "number" && percent < 100) {
+              self.buffering = true;
+              listener.buffering(true);
+            }
+          },
           onbufferingcomplete: function () {
             if (gen !== self.openGen) return;
             self.buffering = false;
@@ -248,7 +260,12 @@
           },
           oncurrentplaytime: function (ms) {
             if (gen !== self.openGen) return;
-            self.lastSec = ms / 1000;
+            var sec = ms / 1000;
+            if (self.buffering && !self.pendingSeek && Math.abs(sec - self.lastSec) > 0.05) {
+              self.buffering = false;
+              listener.buffering(false);
+            }
+            self.lastSec = sec;
             listener.time(self.lastSec);
           },
           onstreamcompleted: function () {
@@ -326,6 +343,7 @@
       var claimed = preprepared;
       if (claimed && !claimed.cancelled && claimed.url === url && Math.abs(claimed.startSec - startSec) <= 1 && claimed.state !== "failed") {
         preprepared = null;
+        clearTimeout(claimed.idleTimer);
         self.opened = true;
         activeAvplayOpen = true;
         if (claimed.state === "ready") {
@@ -371,6 +389,8 @@
     try {
       if (this.holding) this.resumeAfterSeek = false;
       else this.av.pause();
+      this.buffering = false;
+      this.listener.buffering(false);
       this.listener.paused();
     } catch (e) {
       // Not playing.
@@ -526,20 +546,37 @@
     var video = (this.video = document.getElementById("video"));
     this.listener = listener;
     this.handlers = {
+      loadstart: function () {
+        listener.buffering(true);
+      },
       timeupdate: function () {
+        if (!video.paused && !video.seeking && video.readyState >= 3) {
+          listener.buffering(false);
+        }
         listener.time(video.currentTime);
       },
       waiting: function () {
-        listener.buffering(true);
+        if (!video.paused && !video.ended) listener.buffering(true);
+      },
+      stalled: function () {
+        if (!video.paused && !video.ended && video.readyState < 3) listener.buffering(true);
+      },
+      canplay: function () {
+        if (!video.seeking) listener.buffering(false);
+      },
+      seeked: function () {
+        if (video.paused || video.readyState >= 3) listener.buffering(false);
       },
       playing: function () {
         listener.buffering(false);
         listener.playing();
       },
       pause: function () {
+        listener.buffering(false);
         listener.paused();
       },
       ended: function () {
+        listener.buffering(false);
         listener.ended();
       },
       error: function () {
@@ -565,6 +602,7 @@
         video.removeEventListener("loadedmetadata", ready);
         if (startSec > 1) video.currentTime = startSec;
         var p = video.play();
+        if (video.readyState < 3 || video.seeking) listener.buffering(true);
         if (p && p.then) p.then(resolve, reject);
         else resolve();
       }

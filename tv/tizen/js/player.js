@@ -26,6 +26,8 @@
   var RESUME_REWIND_SEC = 10;
   /** Seeks that finish sooner than this never show the spinner (direct play often takes <200ms). */
   var SEEK_SPINNER_DELAY_MS = 300;
+  /** If playback is expected to advance and time stops moving for this long, show the spinner. */
+  var STALL_TIMEOUT_MS = 1500;
   /** While a seek is in flight, engine times further than this from the target are stale. */
   var SEEK_SETTLE_SEC = 1.5;
   /** Ignore pre-seek 0 ticks right after open() for up to this long while the initial seek settles. */
@@ -44,6 +46,7 @@
   var hudTimer = null;
   var clockTimer = null;
   var reportTimer = null;
+  var stallTimer = null;
   var seekSeq = 0;
 
   function fmt(sec) {
@@ -408,13 +411,28 @@
 
   // ---------- Opening and recovery ----------
 
+  function updateSpinner() {
+    if (!s || !el.error.hidden) {
+      el.spinner.hidden = true;
+      return;
+    }
+    var show = s.loading || s.seekSpinner || (!s.paused && (s.buffering || s.awaitingPlayback || s.stalled));
+    el.spinner.hidden = !show;
+  }
+
   function start(startSec) {
     var mine = s;
     endSeek();
     setStatus("loading");
-    el.spinner.hidden = false;
+    s.loading = true;
+    s.buffering = false;
+    s.stalled = false;
+    s.lastTimeSec = null;
+    s.lastAdvanceAt = Date.now();
     var attempt = (s.attempt = (s.attempt || 0) + 1);
     var keepPaused = s.paused;
+    s.awaitingPlayback = !keepPaused;
+    updateSpinner();
     s.started = false;
     s.offset = s.mode === "live" ? Math.max(0, startSec) : 0;
     s.startSeekTarget = s.mode !== "live" && startSec > 1 ? startSec : 0;
@@ -425,12 +443,18 @@
       .then(function () {
         if (s !== mine || s.attempt !== attempt) return;
         s.started = true;
+        s.loading = false;
+        s.lastAdvanceAt = Date.now();
         if (!s.pendingSubtitleId) renderSubtitles(s.position);
         s.recovered = false;
-        el.spinner.hidden = true;
         if (s.mode === "direct" && s.audioPosition > 0) s.engine.selectAudio(s.audioPosition);
-        if (keepPaused) s.engine.pause();
-        else setStatus("playing");
+        if (keepPaused) {
+          s.awaitingPlayback = false;
+          s.engine.pause();
+        } else {
+          setStatus("playing");
+        }
+        updateSpinner();
         renderInfo();
       })
       .catch(function (err) {
@@ -487,13 +511,20 @@
   }
 
   function showError(message) {
-    el.spinner.hidden = true;
+    if (s) {
+      s.loading = false;
+      s.buffering = false;
+      s.awaitingPlayback = false;
+      s.stalled = false;
+      endSeek();
+    }
     setStatus("error", message);
     el.errorText.textContent =
       message === "offline"
         ? "Lumex isn't answering. Check that Web Sharing is on, then try again."
         : "This movie could not be played." + (message ? " (" + message + ")" : "");
     el.error.hidden = false;
+    updateSpinner();
     showHud(true);
     nav.focus($("errRetry"));
   }
@@ -601,14 +632,23 @@
     // listener.time ignores the engine's pre-seek times until the seek lands near here.
     s.seeking = { target: sec };
     s.position = sec;
+    s.stalled = false;
+    s.lastTimeSec = null;
+    s.lastAdvanceAt = Date.now();
     s.seekSpinnerTimer = setTimeout(function () {
-      if (s === mine && s.seekId === id) el.spinner.hidden = false;
+      if (s === mine && s.seekId === id) {
+        s.seekSpinner = true;
+        updateSpinner();
+      }
     }, SEEK_SPINNER_DELAY_MS);
     drawTimeline(sec);
     s.engine.seek(sec).then(function () {
       if (s !== mine || s.seekId !== id) return; // closed, restarted or superseded by a newer seek
+      var hadSpinner = s.seekSpinner;
       endSeek();
-      el.spinner.hidden = true;
+      s.lastAdvanceAt = Date.now();
+      if (!s.paused && (hadSpinner || s.buffering)) s.awaitingPlayback = true;
+      updateSpinner();
       reportState();
     });
   }
@@ -618,6 +658,7 @@
     if (!s) return;
     clearTimeout(s.seekSpinnerTimer);
     s.seekSpinnerTimer = null;
+    s.seekSpinner = false;
     s.seeking = null;
     s.seekId = 0;
   }
@@ -690,6 +731,7 @@
       list.appendChild(b);
       if (item.on || !focusEl) focusEl = item.on ? b : focusEl || b;
     });
+    el.infoPanel.hidden = true;
     el.menu.appendChild(list);
     el.menu.hidden = false;
     s.menuReturn = kind === "audio" ? el.audioBtn : el.subsBtn;
@@ -776,8 +818,10 @@
   }
 
   function toggleInfo() {
-    el.infoPanel.hidden = !el.infoPanel.hidden;
-    showHud(!el.infoPanel.hidden);
+    var opening = el.infoPanel.hidden;
+    if (opening) closeMenu();
+    el.infoPanel.hidden = !opening;
+    showHud(opening);
   }
 
   // ---------- State reports (resume position, phone remote) ----------
@@ -911,6 +955,18 @@
     }
     if (!el.menu.hidden) {
       if (name === "back") return closeMenu();
+      if (name === "info") {
+        toggleInfo();
+        return true;
+      }
+      if (name === "red") {
+        openMenu("audio");
+        return true;
+      }
+      if (name === "green") {
+        openMenu("subtitles");
+        return true;
+      }
       return false;
     }
     if (!el.upNext.hidden) {
@@ -939,6 +995,7 @@
         if (s.scrub) {
           clearTimeout(s.scrub.timer);
           s.scrub = null;
+          s.lastAdvanceAt = Date.now();
           if (s.engine.endScrub) s.engine.endScrub();
           drawTimeline(s.position);
           restartHudTimer();
@@ -1069,6 +1126,17 @@
         s.seeking = null;
       }
       s.position = sec;
+      var advanced = s.lastTimeSec === null || Math.abs(sec - s.lastTimeSec) > 0.05;
+      if (advanced) {
+        s.lastTimeSec = sec;
+        s.lastAdvanceAt = Date.now();
+        if (s.stalled) {
+          s.stalled = false;
+          if (!s.buffering && !s.paused) setStatus("playing");
+        }
+      }
+      if (s.awaitingPlayback) s.awaitingPlayback = false;
+      updateSpinner();
       if (hudVisible()) drawTimeline(sec);
       if (s.pendingSubtitleId) {
         var pendingSub = s.pendingSubtitleId;
@@ -1082,13 +1150,17 @@
     },
     buffering: function (on) {
       if (!s) return;
-      el.spinner.hidden = !on;
+      s.buffering = Boolean(on);
+      if (!on) s.lastAdvanceAt = Date.now();
+      updateSpinner();
       if (s.started) setStatus(on ? "buffering" : s.paused ? "paused" : "playing");
     },
     playing: function () {
       if (!s) return;
       var wasPaused = s.paused;
       s.paused = false;
+      s.lastAdvanceAt = Date.now();
+      updateSpinner();
       setPlayIcon();
       if (s.started) setStatus("playing");
       if (wasPaused) restartHudTimer();
@@ -1096,6 +1168,10 @@
     paused: function () {
       if (!s) return;
       s.paused = true;
+      s.buffering = false;
+      s.awaitingPlayback = false;
+      s.stalled = false;
+      updateSpinner();
       setPlayIcon();
       setStatus("paused");
       showHud(true);
@@ -1137,6 +1213,13 @@
       resolveNext: resolveNext,
       next: resolveNext ? resolveNext(movie) : null,
       status: "loading",
+      loading: true,
+      buffering: false,
+      awaitingPlayback: false,
+      stalled: false,
+      seekSpinner: false,
+      lastTimeSec: null,
+      lastAdvanceAt: Date.now(),
       paused: false,
       lastReport: null,
       engine: L.createEngine(listener),
@@ -1149,7 +1232,7 @@
     el.subText.hidden = true;
     clearImageSubtitles();
     el.upNext.hidden = true;
-    el.spinner.hidden = false;
+    updateSpinner();
     document.body.classList.add("is-playing");
     L.showScreen("player");
     nav.setScope(el.player);
@@ -1165,6 +1248,21 @@
     reportTimer = setInterval(function () {
       if (s && s.status === "playing") reportState();
     }, STATE_REPORT_MS);
+    stallTimer = setInterval(function () {
+      if (!s) return;
+      if (!s.started || s.paused || s.scrub || s.seeking || s.loading || !el.error.hidden) {
+        if (s.stalled) {
+          s.stalled = false;
+          updateSpinner();
+        }
+        return;
+      }
+      if (!s.stalled && Date.now() - s.lastAdvanceAt >= STALL_TIMEOUT_MS) {
+        s.stalled = true;
+        updateSpinner();
+        setStatus("buffering");
+      }
+    }, 500);
 
     Promise.all([api.movie(movie.id), api.streamToken(movie.id)])
       .then(function (out) {
@@ -1211,7 +1309,9 @@
     s = null;
     clearInterval(clockTimer);
     clearInterval(reportTimer);
+    clearInterval(stallTimer);
     clearTimeout(hudTimer);
+    el.spinner.hidden = true;
     if (unbindKeys) unbindKeys();
     unbindKeys = null;
     done.engine.destroy();
@@ -1236,6 +1336,7 @@
     } else if (!s.engine.restore()) {
       start(s.position);
     } else {
+      s.lastAdvanceAt = Date.now();
       setStatus(s.paused ? "paused" : "playing");
     }
   }

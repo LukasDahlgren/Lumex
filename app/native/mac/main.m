@@ -1827,6 +1827,9 @@ static void mpvWakeup(void *ctx);
             if (weakKeySelf.hosted) [weakKeySelf.hud wake];
             return nil;
         }
+        if (weakKeySelf.hosted && ([key isEqualToString:@"LEFT"] || [key isEqualToString:@"RIGHT"])) {
+            [weakKeySelf.hud flashSeekDirection:[key isEqualToString:@"LEFT"] ? -1 : 1];
+        }
         if (key.length) {
             [weakKeySelf command:@[@"keypress", key]];
             return nil;

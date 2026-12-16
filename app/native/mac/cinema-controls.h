@@ -9,11 +9,18 @@
     BOOL hover = NSPointInRect(mouse,self.controlView.bounds);
     CGFloat scale = self.visualScale > 0 ? self.visualScale : 1;
     CGFloat thickness = (self.highlighted ? 6 : hover ? 5 : 4) * scale;
-    NSRect bar = NSMakeRect(rect.origin.x, NSMidY(rect)-thickness/2, rect.size.width, thickness);
+    // The knob's centre travels inset from the track by half its slot; the bar spans exactly that
+    // travel plus the thumb radius, so the thumb sits flush at both ends and the fill meets it.
+    CGFloat diameter = (self.highlighted ? 16 : hover ? 15 : 14) * scale;
+    NSRect slot = [self knobRectFlipped:flipped];
+    CGFloat minCenter = rect.origin.x + slot.size.width/2;
+    CGFloat maxCenter = NSMaxX(rect) - slot.size.width/2;
+    double fraction = MIN(1,MAX(0,(self.doubleValue-self.minValue)/MAX(0.001,self.maxValue-self.minValue)));
+    CGFloat center = minCenter + (maxCenter-minCenter)*fraction;
+    NSRect bar = NSMakeRect(minCenter-diameter/2, NSMidY(rect)-thickness/2, maxCenter-minCenter+diameter, thickness);
     [[NSColor colorWithWhite:0.52 alpha:1] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:thickness/2 yRadius:thickness/2] fill];
-    double fraction = (self.doubleValue-self.minValue)/MAX(0.001,self.maxValue-self.minValue);
-    bar.size.width *= MIN(1,MAX(0,fraction));
+    bar.size.width = center - bar.origin.x;
     [[NSColor colorWithWhite:0.855 alpha:1] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:thickness/2 yRadius:thickness/2] fill];
 }
