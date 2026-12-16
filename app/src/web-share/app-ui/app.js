@@ -26,6 +26,7 @@ import {
   takeLinkSecret,
   unpairDevice,
 } from "/assets/api.js";
+import { readSubtitleAppearance, renderSubtitleAppearance, saveSubtitleAppearance } from "/assets/subtitle-appearance.js";
 import { createWebBridge } from "./bridge.js";
 import * as view from "./view.js";
 
@@ -834,7 +835,7 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
-    if ($("screenDialog").open || $("pairDialog").open || $("connectDialog").open || $("playerFrame")) return;
+    if ($("settingsDialog").open || $("screenDialog").open || $("pairDialog").open || $("connectDialog").open || $("playerFrame")) return;
     const inInput = /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "");
     if (e.key === "/" && !inInput) {
       e.preventDefault();
@@ -847,6 +848,38 @@ function bindEvents() {
         setQuery("");
         $("searchInput").blur();
       }
+    }
+  });
+
+  const updateSubtitlePreview = () => {
+    const size = Number($("subtitleSize").value);
+    const appearance = { size: size / 100, color: $("subtitleColor").value, background: $("subtitleBackground").checked };
+    $("subtitleSizeValue").textContent = size + "%";
+    renderSubtitleAppearance($("subtitlePreview"), appearance);
+    return appearance;
+  };
+  $("settingsBtn").addEventListener("click", () => {
+    const appearance = readSubtitleAppearance() || { size: 1, color: "white", background: false };
+    $("subtitleSize").value = String(Math.round(appearance.size * 100));
+    $("subtitleColor").value = appearance.color;
+    $("subtitleBackground").checked = appearance.background;
+    $("subtitleSettingsError").hidden = true;
+    updateSubtitlePreview();
+    setMenuOpen(false);
+    $("settingsDialog").showModal();
+  });
+  $("settingsClose").addEventListener("click", () => $("settingsDialog").close());
+  $("settingsDialog").addEventListener("close", () => $("menuBtn").focus());
+  $("subtitleSettings").addEventListener("input", updateSubtitlePreview);
+  $("subtitleSettings").addEventListener("submit", (event) => {
+    event.preventDefault();
+    try {
+      saveSubtitleAppearance(updateSubtitlePreview());
+      $("settingsDialog").close();
+    } catch {
+      const error = $("subtitleSettingsError");
+      error.textContent = "Could not save subtitle appearance in this browser.";
+      error.hidden = false;
     }
   });
 

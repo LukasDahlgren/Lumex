@@ -1,5 +1,6 @@
 import {
   watchMacWorkerMemory,
+  type MacWorkerWatchHandle,
   MAC_WORKER_MEMORY_MIB,
   MAC_WORKER_CPU_PERCENT,
   MAC_WORKER_KERNEL_MEMORY_MIB,
@@ -469,6 +470,8 @@ export class NativePlayerSession extends EventEmitter {
   private readonly socketPath: string;
   private readonly initialLoad: { url: string; title: string; start: number; audioLanguage: string };
   private readonly prewarmOnly: boolean;
+  private watchIdle: boolean;
+  private workerWatch: MacWorkerWatchHandle | null = null;
   private readonly sandboxTempDir: string;
   private readonly server: net.Server;
   private client: net.Socket | null = null;
@@ -504,6 +507,7 @@ export class NativePlayerSession extends EventEmitter {
     this.socketPath = socketPath;
     this.initialLoad = { url, title, start, audioLanguage: options?.audioLanguage ?? "en" };
     this.prewarmOnly = Boolean(options?.prewarm);
+    this.watchIdle = this.prewarmOnly;
     const isLoopback = isLoopbackHttpUrl(url);
     const loopbackPort = extractLoopbackPort(url);
     if (isLoopback && !loopbackPort) throw new Error("Invalid playback proxy port");
@@ -619,7 +623,12 @@ export class NativePlayerSession extends EventEmitter {
         this.emit("error", err);
         return;
       }
-      watchMacWorkerMemory(proc, MAC_WORKER_MEMORY_MIB.player, MAC_WORKER_CPU_PERCENT.player);
+      this.workerWatch = watchMacWorkerMemory(
+        proc,
+        MAC_WORKER_MEMORY_MIB.player,
+        MAC_WORKER_CPU_PERCENT.player,
+        { idle: this.watchIdle },
+      );
       this.child = proc;
       this.pid = proc.pid;
       activeSession = this;
@@ -735,6 +744,7 @@ export class NativePlayerSession extends EventEmitter {
       } else if (msg.type === "up-next-close") {
         try { this.observer?.upNextClose?.(); } catch { /* UI must not interrupt playback. */ }
       } else if (msg.type === "start-file") {
+        this.setWatchIdle(false);
         this.awaitingStartFile = false;
         this.ended = false;
         this.eof = false;
@@ -924,7 +934,13 @@ export class NativePlayerSession extends EventEmitter {
     return this.sendRpcDirect(method, params, timeoutMs, signal);
   }
 
+  private setWatchIdle(idle: boolean): void {
+    this.watchIdle = idle;
+    this.workerWatch?.setIdle(idle);
+  }
+
   async load(url: string, title: string, start: number, signal?: AbortSignal, audioLanguage = "en"): Promise<void> {
+    this.setWatchIdle(false);
     this.openingFocusPending = true;
     this.loaded = false;
     this.ended = false;
@@ -976,6 +992,10 @@ export class NativePlayerSession extends EventEmitter {
 
   async toggleMute(signal?: AbortSignal): Promise<void> {
     await this.callRpc("toggleMute", {}, 3000, signal);
+  }
+
+  async setSubtitleAppearance(yellow: boolean, background: boolean, signal?: AbortSignal): Promise<void> {
+    await this.callRpc("setSubtitleAppearance", { yellow, background }, 3000, signal);
   }
 
   async setSubScale(scale: number, signal?: AbortSignal): Promise<void> {
@@ -1144,6 +1164,8 @@ export class NativePlayerSession extends EventEmitter {
   private cleanup(_code: number | null, _signal: NodeJS.Signals | null): void {
     if (this.cleanedUp) return;
     this.cleanedUp = true;
+    this.workerWatch?.();
+    this.workerWatch = null;
     if (activeSession === this) activeSession = null;
     this.rejectAllPending(new Error("Native player session closed"));
     try { this.client?.destroy(); } catch { /* Ignore. */ }

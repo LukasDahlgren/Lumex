@@ -1168,7 +1168,6 @@
     s.feedbackAfter = NSProcessInfo.processInfo.systemUptime + 0.5;
     [self.player command:@[@"seek", [NSString stringWithFormat:@"%f", target], @"absolute+keyframes"]];
 }
-- (void)scale:(NSSlider *)s { [self.player command:@[@"set",@"sub-scale",s.stringValue]]; }
 - (void)brightness:(NSSlider *)s {
     // mpv accepts integer nits; fractional slider strings are rejected.
     double nits = round(s.doubleValue);
@@ -1405,11 +1404,9 @@
     choices.frame = NSMakeRect(0,0,256,listHeight);
     scroll.documentView = choices;
     [scroll.widthAnchor constraintEqualToConstant:256].active = YES;
-    [scroll.heightAnchor constraintEqualToConstant:MIN(listHeight,MAX(40,budget - (sub ? 196 : 52)))].active = YES;
+    [scroll.heightAnchor constraintEqualToConstant:MIN(listHeight,MAX(40,budget - (sub ? 140 : 52)))].active = YES;
     [stack addArrangedSubview:scroll];
     if (sub) {
-        [stack addArrangedSubview:[NSTextField labelWithString:@"Subtitle size"]];
-        [stack addArrangedSubview:[self subtitleSliderPanel:self.player.subScale min:0.25 max:4 label:@"Subtitle size" action:@selector(scale:)]];
         [stack addArrangedSubview:[NSTextField labelWithString:@"HDR brightness (nits)"]];
         [stack addArrangedSubview:[self subtitleSliderPanel:self.player.subBrightness min:10 max:500 label:@"HDR brightness (nits)" action:@selector(brightness:)]];
     }

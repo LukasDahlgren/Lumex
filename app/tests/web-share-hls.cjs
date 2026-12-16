@@ -888,6 +888,76 @@ const ffprobe = findBin("ffprobe");
 const fixture = path.resolve(__dirname, "../fixtures/development-60s.mp4");
 const canIntegrate = Boolean(ffmpeg && ffprobe && fs.existsSync(fixture));
 
+test("Samsung network-only rate control preserves the average target and leaves other routes unchanged", () => {
+  const { buildDlnaTranscodeArgs } = require(path.join(distMain, "dlna-transcode.js"));
+  const opts = { probe: { width: 3840, height: 2160, videoCodec: "hevc", audioCodec: "aac", audioChannels: 2 },
+    encoder: "hevc_videotoolbox", maxBitrateMbps: 65 };
+  const normal = buildDlnaTranscodeArgs(opts);
+  assert.equal(normal[normal.indexOf("-maxrate") + 1], "65M");
+  const paced = buildDlnaTranscodeArgs({ ...opts, networkOnly: true });
+  assert.equal(paced[paced.indexOf("-b:v") + 1], "52M");
+  assert.ok(!paced.includes("-maxrate") && !paced.includes("-bufsize"));
+  for (const change of [{ encoder: "hevc_nvenc" }, { maxBitrateMbps: 0 }]) {
+    assert.deepEqual(buildDlnaTranscodeArgs({ ...opts, ...change, networkOnly: true }),
+      buildDlnaTranscodeArgs({ ...opts, ...change }));
+  }
+});
+
+test("TV encode samples separate packet bitrate, paced speed and output waits", () => {
+  const { watchTvEncodeStats } = require(path.join(distMain, "tv-encode-stats.js"));
+  const stderr = new Readable({ read() {} });
+  const stdout = new Readable({ read() {} });
+  const samples = [];
+  let now = 0;
+  watchTvEncodeStats(stderr, stdout, sample => samples.push(sample), () => now);
+  const write = s => stderr.emit("data", Buffer.from(s));
+  write("warning\nlumex-video:-0.1:5000000\nlumex-");
+  now = 1000;
+  stdout.emit("pause");
+  write("video:1.9:7500000\r\n" + "x".repeat(200) + "\n");
+  now = 5000;
+  write("lumex-video:4.9:10000000\n");
+  now = 6000;
+  stdout.emit("resume");
+  now = 7500;
+  write("lumex-video:9.9:100\n");
+  assert.deepEqual(samples, [
+    { mediaSec: 5, videoMbps: 20, speed: 1, outputPausedPct: 80 },
+    { mediaSec: 5, videoMbps: 16, speed: 2, outputPausedPct: 40 },
+  ]);
+});
+
+test("sandboxed VideoToolbox live packet stats agree with independently probed video", {
+  skip: process.platform !== "darwin" || !canIntegrate,
+}, async () => {
+  const { addTvEncodeStats, watchTvEncodeStats } = require(path.join(distMain, "tv-encode-stats.js"));
+  const { launchRemuxTool, REMUX_ALLOCATION_ARGS } = require(path.join(distMain, "remux-input.js"));
+  const { startWorker } = require(path.join(distMain, "web-share-hls-workers.js"));
+  const { buildDlnaTranscodeArgs } = require(path.join(distMain, "dlna-transcode.js"));
+  const args = buildDlnaTranscodeArgs({
+    probe: { width: 640, height: 360, videoCodec: "h264", audioCodec: "aac", audioChannels: 2 },
+    encoder: "hevc_videotoolbox", maxBitrateMbps: 65, hwDecode: "videotoolbox",
+  });
+  addTvEncodeStats(args);
+  const worker = startWorker(launchRemuxTool(ffmpeg, [...REMUX_ALLOCATION_ARGS, "-t", "7", ...args]), "segment");
+  const samples = [];
+  watchTvEncodeStats(worker.proc.stderr, worker.proc.stdout, sample => samples.push(sample));
+  const chunks = [];
+  worker.proc.stdout.on("data", chunk => chunks.push(chunk));
+  fs.createReadStream(fixture).pipe(worker.proc.stdin);
+  assert.equal(await worker.exited, 0, worker.stderr());
+  assert.equal(samples.length, 1);
+  const probe = spawnSync(ffprobe, ["-v", "error", "-f", "mpegts", "-select_streams", "v:0",
+    "-show_entries", "packet=dts_time,size", "-of", "json", "pipe:0"], { input: Buffer.concat(chunks) });
+  assert.equal(probe.status, 0, probe.stderr?.toString());
+  const packets = JSON.parse(probe.stdout).packets;
+  const bytes = packets.filter(p => p.dts_time - packets[0].dts_time < 4.99999)
+    .reduce((n, p) => n + Number(p.size), 0);
+  // MPEG-TS can insert access unit delimiters and codec headers.
+  assert.ok(Math.abs(samples[0].videoMbps / (bytes * 8 / 5e6) - 1) < 0.02);
+  assert.ok(samples[0].speed > 0);
+});
+
 function localSource(file) {
   const size = fs.statSync(file).size;
   return { size, name: path.basename(file), local: true, createStream: (s, e) => fs.createReadStream(file, { start: s, end: e }) };
@@ -917,7 +987,6 @@ async function roundTrip(t, file, opts) {
   const hlsHost = new hls.WebShareHls({
     openSource: async (id) => (id === "fx" ? (opts.source ?? localSource(file)) : null),
     ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(),
-    allowVideoCopy: true,
     ...(opts.detectFlac ? { detectFlac: opts.detectFlac } : {}),
   });
   try {
@@ -1161,7 +1230,13 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     ]);
     if (r.status !== 0) return t.skip("could not build 1080p fixture");
 
+    const { defaultLaunch } = require(path.join(distMain, "web-share-hls-workers.js"));
+    const liveArgs = [];
     const host = new hls.WebShareHls({
+      launch(bin, args, kind, nvdec) {
+        if (args.includes("mpegts")) liveArgs.push(args);
+        return defaultLaunch(bin, args, kind, nvdec);
+      },
       openSource: async (id) => (id === "ds" ? localSource(mkv) : null),
       ffmpegPath: ffmpeg,
       ffprobePath: ffprobe,
@@ -1180,6 +1255,13 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
         const query = new URLSearchParams("audio=a1&start=" + start);
         const live = await host.live("ds", query, false, { client: "tv" });
         assert.equal(live.contentType, "video/mpeg");
+        assert.equal(live.liveMaxMbps, 8);
+        const args = liveArgs.shift();
+        if (process.platform === "darwin") {
+          assert.ok(args?.includes("hevc_videotoolbox"), "exercise the default macOS live encoder");
+          assert.equal(args[args.indexOf("-b:v") + 1], "6M");
+          assert.ok(!args.includes("-maxrate") && !args.includes("-bufsize"));
+        }
         const bytes = await readAll(live);
         assert.equal(bytes[0], 0x47);
         assert.equal(bytes.length % 188, 0);
@@ -1459,7 +1541,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     }
   });
 
-  test("?quality= overrides the host cap while always transcoding, and below-cap / uncapped movies still transcode", async (t) => {
+  test("?quality= overrides the host cap: original/below-cap copy video (HLS and live MPEG-TS), 720p transcodes; sidecars listed", async (t) => {
     const mkv = path.join(tmpRoot, "quality-1080p.mkv");
     const r = spawnSync(ffmpeg, [
       "-v", "error", "-y", "-i", fixture, "-t", "10",
@@ -1470,7 +1552,7 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
     const host = new hls.WebShareHls({
       openSource: async (id) => (id === "q" ? localSource(mkv) : null),
       ffmpegPath: ffmpeg, ffprobePath: ffprobe, launch: testLaunch(),
-      // Host cap starts at 720p; per-browser choices override resolution/bitrate while still transcoding.
+      // Host cap starts at 720p; per-browser choices override it.
       getQualityCap: () => cap,
       listSidecarSubtitles: async () => [{ id: "sc0", label: "English (SRT)", language: "en", readText: async () => "1\n00:00:01,000 --> 00:00:02,000\nHi\n" }],
     });
@@ -1483,12 +1565,12 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       assert.match(auto, /^a0-copy\/index\.m3u8$/m, "auto keeps the legacy URIs");
 
       const original = (await host.hls("q", "master.m3u8", new URLSearchParams("quality=original"))).body.toString("utf8");
-      assert.match(original, /CODECS="hvc1\./, "original still transcodes at full source resolution");
+      assert.match(original, /CODECS="avc1\./, "original copies video without transcoding");
       assert.match(original, /RESOLUTION=1920x1080/);
       assert.match(original, /^a0-copy\/index\.m3u8\?quality=original$/m);
 
       const hd = (await host.hls("q", "master.m3u8", new URLSearchParams("quality=1080p"))).body.toString("utf8");
-      assert.match(hd, /CODECS="hvc1\./, "1080p transcodes even when source bitrate is below 15 Mbps");
+      assert.match(hd, /CODECS="avc1\./, "a light 1080p source is under the 1080p/15 Mbps preset");
       assert.match(hd, /RESOLUTION=1920x1080/);
       assert.match(hd, /^a0-copy\/index\.m3u8\?quality=1080p$/m);
 
@@ -1510,24 +1592,32 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
         const out = spawnSync(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,height", "-of", "json", joined], { encoding: "utf8" });
         return JSON.parse(out.stdout).streams[0];
       };
-      assert.deepEqual(await decodeHeight("original"), { codec_name: "hevc", height: 1080 });
+      assert.deepEqual(await decodeHeight("original"), { codec_name: "h264", height: 1080 });
       assert.deepEqual(await decodeHeight("720p"), { codec_name: "hevc", height: 720 });
 
-      // Bitrate cap above the movie's bitrate (100 Mbps) and uncapped (0) both stay in transcoded mode.
-      const { sanitizeMovieInfo } = require(path.join(distMain, "web-share-sanitize.js"));
+      cap = { maxBitrateMbps: movie.playback.bitrateKbps / 1000 * 0.99, maxResolution: 0 };
+      assert.equal(await host.overQualityCap("q"), true, "even a 1% excess triggers conversion");
+
+      // Bitrate cap above the movie's bitrate (100 Mbps) and uncapped (0) stay in stream-copy mode
+      // (no video transcode), allow Direct Play, and serve /live/*.ts as a video-copy MPEG-TS remux.
       for (const nextCap of [{ maxBitrateMbps: 100, maxResolution: 0 }, { maxBitrateMbps: 0, maxResolution: 0 }]) {
         cap = nextCap;
         const belowInfo = await host.movieInfo("q");
-        assert.equal(belowInfo.playback.mode, "transcoded");
-        assert.equal(belowInfo.playback.deliveredVideoCodec, "HEVC");
-        assert.equal(belowInfo.playback.reason, undefined);
-        assert.deepEqual(belowInfo.playback.capped, { maxBitrateMbps: nextCap.maxBitrateMbps });
-        const clean = sanitizeMovieInfo(belowInfo, "q");
-        assert.deepEqual(clean.playback.capped, { maxBitrateMbps: nextCap.maxBitrateMbps });
-        assert.equal(await host.overQualityCap("q"), true);
+        assert.notEqual(belowInfo.playback.mode, "transcoded");
+        assert.equal(belowInfo.playback.capped, undefined);
+        assert.equal(await host.overQualityCap("q"), false);
         const liveHead = await host.live("q", new URLSearchParams("start=0"), true, { client: "tv" });
         assert.equal(liveHead?.contentType, "video/mpeg");
       }
+
+      // Verify /live/*.ts on an uncapped movie copies video (-c:v copy) instead of re-encoding to HEVC.
+      const liveRes = await host.live("q", new URLSearchParams("start=0"), false, { client: "tv-remux" });
+      assert.equal(liveRes?.contentType, "video/mpeg");
+      const tsBytes = await readAll(liveRes);
+      const tsFile = path.join(tmpRoot, "uncapped-live.ts");
+      fs.writeFileSync(tsFile, tsBytes);
+      const tsProbe = spawnSync(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,height", "-of", "json", tsFile], { encoding: "utf8" });
+      assert.deepEqual(JSON.parse(tsProbe.stdout).streams[0], { codec_name: "h264", height: 1080 });
 
       const vtt = (await readAll(await host.subtitle("q", "sc0"))).toString();
       assert.equal(vtt, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n");
@@ -1646,6 +1736,535 @@ describe("FFmpeg integration", { skip: canIntegrate ? false : "ffmpeg/ffprobe or
       }
       assert.equal(liveWorkers, 0, "all segment workers terminated and cleaned up after close()");
       assert.ok(workerClosed > closedBefore, "worker cleanup ran on close()");
+    } finally {
+      host.close();
+    }
+  });
+
+  test("live() evicts prior active and concurrent in-flight live streams for the same client", async () => {
+    const mkv = path.join(tmpRoot, "live-evict.mkv");
+    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]);
+    assert.equal(r.status, 0, String(r.stderr));
+
+    const { launchRemuxTool } = require(path.join(distMain, "remux-input.js"));
+    const baseSrc = localSource(mkv);
+    const createdStreams = [];
+    let liveWorkers = 0;
+
+    const trackedSource = {
+      ...baseSrc,
+      createStream(start, end) {
+        const st = baseSrc.createStream(start, end);
+        createdStreams.push(st);
+        return st;
+      },
+    };
+
+    const trackedLaunch = (bin, args, kind) => {
+      if (kind === "segment") liveWorkers += 1;
+      const inner = process.platform === "darwin"
+        ? launchRemuxTool(bin, args)
+        : { command: bin, args, env: process.env, cleanup() {} };
+      return {
+        ...inner,
+        cleanup() {
+          inner.cleanup();
+          if (kind === "segment") liveWorkers -= 1;
+        },
+      };
+    };
+
+    const host = new hls.WebShareHls({
+      openSource: async (id) => (id === "ev1" ? trackedSource : null),
+      ffmpegPath: ffmpeg,
+      ffprobePath: ffprobe,
+      launch: trackedLaunch,
+      getQualityCap: () => ({ maxBitrateMbps: 10, maxResolution: 0 }),
+    });
+
+    try {
+      await host.movieInfo("ev1");
+
+      // 1. Two concurrent live() calls for the same client: the first is aborted before spawning a duplicate worker.
+      const firstCall = host.live("ev1", new URLSearchParams("start=5"), false, { client: "tv1" });
+      const secondCall = host.live("ev1", new URLSearchParams("start=5"), false, { client: "tv1" });
+      await assert.rejects(firstCall, (err) => err && err.name === "AbortError");
+      const second = await secondCall;
+      assert.ok(second && second.body);
+      assert.equal(liveWorkers, 1, "only one live FFmpeg worker runs after concurrent duplicate open");
+
+      // 2. A subsequent live() call for the same client destroys the previous active live stream and kills its worker.
+      const third = await host.live("ev1", new URLSearchParams("start=10"), false, { client: "tv1" });
+      assert.ok(third && third.body);
+      assert.ok(second.body.destroyed, "previous active live stream destroyed when client opens a new live stream");
+      const waitOne = Date.now() + 3000;
+      while (liveWorkers > 1 && Date.now() < waitOne) await new Promise((res) => setTimeout(res, 25));
+      assert.equal(liveWorkers, 1, "previous live worker exited promptly");
+
+      // 3. A HEAD request never evicts the active live stream.
+      const headRes = await host.live("ev1", new URLSearchParams("start=10"), true, { client: "tv1" });
+      assert.equal(headRes?.contentType, "video/mpeg");
+      assert.equal(third.body.destroyed, false, "HEAD must not destroy the active live stream");
+
+      // Drain a chunk from the surviving live stream to verify it is healthy.
+      const firstChunk = await new Promise((resolve, reject) => {
+        third.body.once("data", resolve);
+        third.body.once("error", reject);
+        third.body.once("end", () => reject(new Error("ended without data")));
+      });
+      assert.ok(firstChunk.length > 0);
+      third.body.destroy();
+
+      const waitZero = Date.now() + 3000;
+      while (liveWorkers > 0 && Date.now() < waitZero) await new Promise((res) => setTimeout(res, 25));
+      assert.equal(liveWorkers, 0, "all live workers exited cleanly");
+
+      // 4. Claiming a prewarmed live stream while its spawn is still in flight reuses that exact worker
+      // instead of orphaning it and spawning a second FFmpeg.
+      let totalLaunches = 0;
+      const countingHost = new hls.WebShareHls({
+        openSource: async (id) => (id === "pw1" ? trackedSource : null),
+        ffmpegPath: ffmpeg,
+        ffprobePath: ffprobe,
+        launch: (bin, args, kind) => {
+          if (kind === "segment") totalLaunches += 1;
+          return trackedLaunch(bin, args, kind);
+        },
+        getQualityCap: () => ({ maxBitrateMbps: 10, maxResolution: 0 }),
+      });
+      try {
+        await countingHost.movieInfo("pw1");
+        totalLaunches = 0;
+        countingHost.prewarmLive("pw1", { start: 5 }, "tv1");
+        // Immediately call live() before prewarmLive()'s async spawnLiveStream resolves.
+        const claimed = await countingHost.live("pw1", new URLSearchParams("start=5"), false, { client: "tv1" });
+        assert.ok(claimed && claimed.body);
+        assert.equal(totalLaunches, 1, "claiming in-flight prewarm must reuse the single prewarmed FFmpeg worker");
+        assert.equal(liveWorkers, 1, "no orphaned prewarm worker left running");
+        const chunk = await new Promise((resolve, reject) => {
+          claimed.body.once("data", resolve);
+          claimed.body.once("error", reject);
+          claimed.body.once("end", () => reject(new Error("ended without data")));
+        });
+        assert.ok(chunk.length > 0);
+        claimed.body.destroy();
+        const waitPw = Date.now() + 3000;
+        while (liveWorkers > 0 && Date.now() < waitPw) await new Promise((res) => setTimeout(res, 25));
+        assert.equal(liveWorkers, 0, "claimed prewarm worker exited cleanly on destroy");
+      } finally {
+        countingHost.close();
+      }
+    } finally {
+      host.close();
+    }
+  });
+
+  test("live() uncapped resume snaps to keyframe without -ss, capped resume keeps -ss, and prewarm matches snapped start", async () => {
+    const mkv = path.join(tmpRoot, "live-resume-snap.mkv");
+    const r = spawnSync(ffmpeg, ["-v", "error", "-y", "-i", fixture, "-c", "copy", mkv]);
+    assert.equal(r.status, 0, String(r.stderr));
+
+    const { launchRemuxTool } = require(path.join(distMain, "remux-input.js"));
+    const baseSrc = localSource(mkv);
+    const layout = await hls.readMatroskaLayout(baseSrc, 60);
+    assert.ok(layout.segments.length >= 2, "fixture must have at least 2 segments");
+    const seg1 = layout.segments[1];
+    assert.ok(seg1.start > 0 && seg1.duration > 2, `unexpected seg1: ${JSON.stringify(seg1)}`);
+    const midStart = Number((seg1.start + 1.5).toFixed(3));
+    const expectedSnap = seg1.start.toFixed(3);
+    const expectedMid = midStart.toFixed(3);
+
+    const launchedArgs = [];
+    let liveWorkers = 0;
+    let cap = { maxBitrateMbps: 0, maxResolution: 0 };
+
+    const trackedLaunch = (bin, args, kind) => {
+      if (kind === "segment") {
+        launchedArgs.push(args.slice());
+        liveWorkers += 1;
+      }
+      const inner = process.platform === "darwin"
+        ? launchRemuxTool(bin, args)
+        : { command: bin, args, env: process.env, cleanup() {} };
+      return {
+        ...inner,
+        cleanup() {
+          inner.cleanup();
+          if (kind === "segment") liveWorkers -= 1;
+        },
+      };
+    };
+
+    const waitWorkersZero = async () => {
+      const deadline = Date.now() + 3000;
+      while (liveWorkers > 0 && Date.now() < deadline) await new Promise((res) => setTimeout(res, 25));
+      assert.equal(liveWorkers, 0, "all live workers exited cleanly");
+    };
+
+    const host = new hls.WebShareHls({
+      openSource: async (id) => (id === "snap1" ? baseSrc : null),
+      ffmpegPath: ffmpeg,
+      ffprobePath: ffprobe,
+      launch: trackedLaunch,
+      getQualityCap: () => cap,
+    });
+
+    try {
+      await host.movieInfo("snap1");
+
+      // 1. Uncapped (-c:v copy) live resume: HEAD & GET report seg.start in X-Lumex-Start-Sec, and GET omits -ss.
+      const uncappedHead = await host.live("snap1", new URLSearchParams(`start=${expectedMid}`), true, { client: "tv1" });
+      assert.equal(uncappedHead?.contentType, "video/mpeg");
+      assert.equal(uncappedHead?.headers?.["X-Lumex-Start-Sec"], expectedSnap);
+
+      launchedArgs.length = 0;
+      const uncappedGet = await host.live("snap1", new URLSearchParams(`start=${expectedMid}`), false, { client: "tv1" });
+      assert.equal(uncappedGet?.contentType, "video/mpeg");
+      assert.equal(uncappedGet?.headers?.["X-Lumex-Start-Sec"], expectedSnap);
+      assert.equal(launchedArgs.length, 1);
+      assert.equal(launchedArgs[0].includes("-ss"), false, `uncapped -c:v copy resume must omit -ss: ${launchedArgs[0].join(" ")}`);
+      assert.ok(launchedArgs[0].includes("-c:v") && launchedArgs[0][launchedArgs[0].indexOf("-c:v") + 1] === "copy");
+      uncappedGet.body.destroy();
+      await waitWorkersZero();
+
+      // 2. Capped transcoded live resume: HEAD & GET report requested start in X-Lumex-Start-Sec, and GET passes -ss.
+      cap = { maxBitrateMbps: 0.05, maxResolution: 0 };
+      const cappedHead = await host.live("snap1", new URLSearchParams(`start=${expectedMid}`), true, { client: "tv1" });
+      assert.equal(cappedHead?.contentType, "video/mpeg");
+      assert.equal(cappedHead?.headers?.["X-Lumex-Start-Sec"], expectedMid);
+
+      launchedArgs.length = 0;
+      const cappedGet = await host.live("snap1", new URLSearchParams(`start=${expectedMid}`), false, { client: "tv1" });
+      assert.equal(cappedGet?.contentType, "video/mpeg");
+      assert.equal(cappedGet?.headers?.["X-Lumex-Start-Sec"], expectedMid);
+      assert.equal(launchedArgs.length, 1);
+      const ssIdx = launchedArgs[0].indexOf("-ss");
+      assert.ok(ssIdx >= 0, `capped transcoded resume must pass -ss: ${launchedArgs[0].join(" ")}`);
+      assert.equal(launchedArgs[0][ssIdx + 1], (midStart - seg1.start).toFixed(3));
+      cappedGet.body.destroy();
+      await waitWorkersZero();
+
+      // 3. Prewarmed uncapped live stream started at midStart matches a subsequent live() call with snapped start.
+      cap = { maxBitrateMbps: 0, maxResolution: 0 };
+      launchedArgs.length = 0;
+      host.prewarmLive("snap1", { start: midStart }, "tv1");
+      // Wait for prewarmLive to resolve layout & launch its single worker.
+      const waitPrewarm = Date.now() + 3000;
+      while (launchedArgs.length === 0 && Date.now() < waitPrewarm) await new Promise((res) => setTimeout(res, 15));
+      assert.equal(launchedArgs.length, 1, "prewarm launched one worker");
+
+      const claimed = await host.live("snap1", new URLSearchParams(`start=${expectedSnap}`), false, { client: "tv1" });
+      assert.ok(claimed && claimed.body);
+      assert.equal(claimed.headers?.["X-Lumex-Start-Sec"], expectedSnap);
+      assert.equal(launchedArgs.length, 1, "claiming prewarm with snapped start must reuse the single worker");
+      claimed.body.destroy();
+      await waitWorkersZero();
+    } finally {
+      host.close();
+    }
+  });
+});
+
+test("BlockSlicer switches to zero-copy cluster passthrough after the first cluster and stops at non-Cluster elements", async () => {
+  const ebmlVint = (n) => {
+    assert.ok(n < 0x7f, "test helper supports sizes < 127");
+    return Buffer.from([0x80 | n]);
+  };
+  const makeEl = (idBytes, body) => Buffer.concat([Buffer.from(idBytes), ebmlVint(body.length), body]);
+  const makeSimpleBlock = (track, relMs, key, payload) => {
+    const hdr = Buffer.alloc(4);
+    hdr[0] = 0x80 | track;
+    hdr.writeInt16BE(relMs, 1);
+    hdr[3] = key ? 0x80 : 0x00;
+    return makeEl([0xa3], Buffer.concat([hdr, payload]));
+  };
+  const makeCluster = (tsMs, blocks) => {
+    const tsBody = Buffer.alloc(2);
+    tsBody.writeUInt16BE(tsMs, 0);
+    const tsEl = makeEl([0xe7], tsBody);
+    return makeEl([0x1f, 0x43, 0xb6, 0x75], Buffer.concat([tsEl, ...blocks]));
+  };
+
+  // Cluster 0: one skipped frame (t=1000) and one kept keyframe (t=2000).
+  const c0 = makeCluster(1000, [
+    makeSimpleBlock(1, 0, true, Buffer.from("skip-me")),
+    makeSimpleBlock(1, 1000, true, Buffer.from("keep-first")),
+  ]);
+  // Cluster 1 & 2: subsequent clusters that should pass through verbatim without re-wrapping.
+  const c1 = makeCluster(3000, [makeSimpleBlock(1, 0, true, Buffer.from("cluster-1-payload"))]);
+  const c2 = makeCluster(4000, [makeSimpleBlock(1, 0, false, Buffer.from("cluster-2-payload"))]);
+  // Trailing Void element (0xec) after media clusters — must stop reading and never be emitted.
+  const trailingVoid = makeEl([0xec], Buffer.from("trailing-void-never-emitted"));
+  const streamBytes = Buffer.concat([c0, c1, c2, trailingVoid]);
+
+  let ended = false;
+  const slicer = new hls.BlockSlicer({
+    videoTracks: new Set([1]),
+    startTicks: 2000,
+    onEnd: () => { ended = true; },
+  });
+
+  const outChunks = [];
+  const done = new Promise((resolve, reject) => {
+    slicer.on("data", (c) => outChunks.push(c));
+    slicer.once("end", resolve);
+    slicer.once("error", reject);
+  });
+
+  // Feed in tiny 7-byte chunks to exercise mid-header and mid-passthrough boundary splits.
+  for (let i = 0; i < streamBytes.length; i += 7) {
+    slicer.write(streamBytes.subarray(i, Math.min(i + 7, streamBytes.length)));
+  }
+  slicer.end();
+  await done;
+
+  const out = Buffer.concat(outChunks);
+  assert.equal(ended, true, "onEnd called when hitting trailing Void");
+  assert.equal(out.includes(Buffer.from("skip-me")), false, "blocks before startTicks skipped");
+  assert.equal(out.includes(Buffer.from("keep-first")), true, "starting keyframe emitted");
+  assert.equal(out.includes(c1), true, "Cluster 1 forwarded verbatim in passthrough mode");
+  assert.equal(out.includes(c2), true, "Cluster 2 forwarded verbatim in passthrough mode");
+  assert.equal(out.includes(Buffer.from("trailing-void")), false, "trailing non-Cluster element not emitted");
+});
+
+describe("subtitle range read keep-alive, priority, concurrency cap, and serialized lookahead", () => {
+  const workers = require(path.join(distMain, "web-share-hls-workers.js"));
+  const { buildMkv } = require("./helpers/mkv-subtitles.cjs");
+
+  test("readRange lets exact bounded streams end naturally without destroy(), and destroys oversized streams", async () => {
+    // 1. Exact bounded stream (HTTP 206): emits exact bytes then EOF -> destroy() must NOT be called.
+    let exactDestroyed = false;
+    const exactStream = new Readable({
+      autoDestroy: false,
+      read() {
+        this.push(Buffer.from("01234"));
+        this.push(Buffer.from("56789"));
+        this.push(null);
+      },
+    });
+    const origExactDestroy = exactStream.destroy.bind(exactStream);
+    exactStream.destroy = (...args) => {
+      exactDestroyed = true;
+      return origExactDestroy(...args);
+    };
+    const exactBuf = await workers.readRange(
+      { size: 10, name: "a.mkv", local: false, createStream: () => exactStream },
+      0,
+      9,
+    );
+    assert.equal(exactBuf.toString(), "0123456789");
+    assert.equal(exactStream.readableEnded, true, "exact stream reached natural EOF");
+    assert.equal(exactDestroyed, false, "exact stream was not destroyed mid-flight");
+
+    // 2. Single oversized chunk: sliced to want and destroyed.
+    let oversizedDestroyed = false;
+    const oversizedStream = new Readable({
+      autoDestroy: false,
+      read() {
+        this.push(Buffer.from("0123456789EXTRA"));
+      },
+    });
+    const origOverDestroy = oversizedStream.destroy.bind(oversizedStream);
+    oversizedStream.destroy = (...args) => {
+      oversizedDestroyed = true;
+      return origOverDestroy(...args);
+    };
+    const overBuf = await workers.readRange(
+      { size: 15, name: "a.mkv", local: false, createStream: () => oversizedStream },
+      0,
+      9,
+    );
+    assert.equal(overBuf.toString(), "0123456789");
+    assert.equal(oversizedDestroyed, true, "oversized chunk stream is destroyed");
+
+    // 3. Exact first chunk followed by unexpected extra chunk (e.g. 200 full-file fallback): destroyed.
+    let fallbackDestroyed = false;
+    let chunkIndex = 0;
+    const fallbackStream = new Readable({
+      autoDestroy: false,
+      read() {
+        chunkIndex += 1;
+        if (chunkIndex === 1) this.push(Buffer.from("0123456789"));
+        else this.push(Buffer.from("UNEXPECTED"));
+      },
+    });
+    const origFbDestroy = fallbackStream.destroy.bind(fallbackStream);
+    fallbackStream.destroy = (...args) => {
+      fallbackDestroyed = true;
+      return origFbDestroy(...args);
+    };
+    const fbBuf = await workers.readRange(
+      { size: 20, name: "a.mkv", local: false, createStream: () => fallbackStream },
+      0,
+      9,
+    );
+    assert.equal(fbBuf.toString(), "0123456789");
+    assert.equal(fallbackDestroyed, true, "unexpected trailing chunk triggers destroy()");
+  });
+
+  test("foreground subtitle page runs before lookahead, lookahead is capped at 1 page ahead, and concurrent reads stay <= 4", async () => {
+    // Build a cloud MKV with indexed text cues across pages 0..4, each separated by >128 KiB
+    // so every cue forces its own range read and we can observe exact read ordering and concurrency.
+    const pad = Buffer.alloc(160 * 1024, 0x20);
+    const lines = [
+      // Page 0 (0-30s): 3 spaced cues
+      { track: 2, time: 1_000, duration: 1000, payload: Buffer.from("P0-A") },
+      { track: 3, time: 2_000, duration: 1000, payload: pad },
+      { track: 2, time: 10_000, duration: 1000, payload: Buffer.from("P0-B") },
+      { track: 3, time: 11_000, duration: 1000, payload: pad },
+      { track: 2, time: 20_000, duration: 1000, payload: Buffer.from("P0-C") },
+      { track: 3, time: 25_000, duration: 1000, payload: pad },
+      // Page 1 (30-60s): 3 spaced cues
+      { track: 2, time: 35_000, duration: 1000, payload: Buffer.from("P1-A") },
+      { track: 3, time: 36_000, duration: 1000, payload: pad },
+      { track: 2, time: 45_000, duration: 1000, payload: Buffer.from("P1-B") },
+      { track: 3, time: 46_000, duration: 1000, payload: pad },
+      { track: 2, time: 55_000, duration: 1000, payload: Buffer.from("P1-C") },
+      { track: 3, time: 56_000, duration: 1000, payload: pad },
+      // Page 2 (60-90s): 1 cue (must NOT be read by page 0's lookahead since SUBTITLE_PAGES_AHEAD = 1)
+      { track: 2, time: 70_000, duration: 1000, payload: Buffer.from("P2-A") },
+      { track: 3, time: 75_000, duration: 1000, payload: pad },
+      // Page 3 (90-120s): 3 spaced cues
+      { track: 2, time: 95_000, duration: 1000, payload: Buffer.from("P3-A") },
+      { track: 3, time: 96_000, duration: 1000, payload: pad },
+      { track: 2, time: 105_000, duration: 1000, payload: Buffer.from("P3-B") },
+      { track: 3, time: 106_000, duration: 1000, payload: pad },
+      { track: 2, time: 115_000, duration: 1000, payload: Buffer.from("P3-C") },
+    ];
+    const mkv = buildMkv({
+      tracks: [
+        { number: 2, codec: "S_TEXT/UTF8", language: "eng", default: true },
+        { number: 3, codec: "S_TEXT/UTF8", language: "swe" },
+      ],
+      lines,
+    });
+
+    // Find byte offsets of each page's cues so we can verify which page each createStream belongs to.
+    const page1Offset = mkv.indexOf(Buffer.from("P1-A"));
+    const page2Offset = mkv.indexOf(Buffer.from("P2-A"));
+    assert.ok(page1Offset > 0 && page2Offset > page1Offset);
+
+    let activeReads = 0;
+    let maxActiveReads = 0;
+    const readEvents = [];
+    const timeline = [];
+    let delayMs = 0;
+
+    const fakeProbeJson = JSON.stringify({
+      streams: [
+        { index: 0, codec_type: "video", codec_name: "h264", width: 1920, height: 1080, pix_fmt: "yuv420p" },
+        { index: 1, codec_type: "subtitle", codec_name: "subrip", tags: { language: "eng" }, disposition: { default: 1 } },
+        { index: 2, codec_type: "subtitle", codec_name: "subrip", tags: { language: "swe" } },
+      ],
+      format: { duration: "120" },
+    });
+
+    const host = new hls.WebShareHls({
+      openSource: async (id) => id !== "m" ? null : {
+        size: mkv.length,
+        name: "M.mkv",
+        local: false,
+        version: "v1",
+        createStream(start, end) {
+          activeReads += 1;
+          if (activeReads > maxActiveReads) maxActiveReads = activeReads;
+          readEvents.push({ start, end });
+          timeline.push({ kind: "start", start, end });
+          const slice = mkv.subarray(start, Math.min(end + 1, mkv.length));
+          const delay = delayMs;
+          let pushed = false;
+          const st = new Readable({
+            read() {
+              if (pushed) return;
+              pushed = true;
+              const emit = () => {
+                this.push(slice);
+                this.push(null);
+              };
+              if (delay > 0) setTimeout(emit, delay);
+              else emit();
+            },
+          });
+          let decremented = false;
+          const done = () => {
+            if (decremented) return;
+            decremented = true;
+            activeReads -= 1;
+            timeline.push({ kind: "end", start, end });
+          };
+          st.once("end", done);
+          st.once("close", done);
+          return st;
+        },
+      },
+      ffmpegPath: process.execPath,
+      ffprobePath: process.execPath,
+      launch: (_bin, _args, kind) => {
+        if (kind === "probe") {
+          return {
+            command: process.execPath,
+            args: ["-e", `process.stdout.write(${JSON.stringify(fakeProbeJson)})`],
+            env: process.env,
+            cleanup() {},
+          };
+        }
+        throw new Error(`unexpected worker kind: ${kind}`);
+      },
+    });
+
+    try {
+      // Warm up movieInfo (probe + subtitle index) before measuring subtitle page reads.
+      const movieInfo = await host.movieInfo("m");
+      assert.equal(movieInfo.subtitleTracks[0].available, true);
+      assert.equal(movieInfo.subtitleTracks[0].pageSeconds, 30);
+
+      readEvents.length = 0;
+      timeline.length = 0;
+      activeReads = 0;
+      maxActiveReads = 0;
+      delayMs = 20;
+
+      // 1. Request foreground page 0: all page 0 reads must finish before lookahead page 1 starts.
+      const res0 = await host.subtitle("m", "s0", { subtitlePage: 0 });
+      const vtt0 = res0.body.toString("utf8");
+      assert.match(vtt0, /P0-A/);
+      assert.match(vtt0, /P0-C/);
+
+      // Wait for serialized background lookahead (page 1 only) to finish.
+      await new Promise((r) => setTimeout(r, 150));
+      const lastPage0End = timeline.reduce((idx, ev, i) => (ev.kind === "end" && ev.end < page1Offset ? i : idx), -1);
+      const firstPage1Start = timeline.findIndex((ev) => ev.kind === "start" && ev.end >= page1Offset);
+      assert.ok(lastPage0End >= 0, "page 0 performed range reads");
+      assert.ok(firstPage1Start > lastPage0End, "page 1 lookahead starts only after all foreground page 0 reads finish");
+      const readsAfterLookahead = readEvents.slice();
+      assert.equal(
+        readsAfterLookahead.some((r) => r.start <= page1Offset && r.end >= page1Offset),
+        true,
+        "lookahead warmed page 1 after page 0 settled",
+      );
+      assert.equal(
+        readsAfterLookahead.some((r) => r.end >= page2Offset),
+        false,
+        "lookahead stops at 1 page ahead (page 2 is not fetched)",
+      );
+
+      // Page 1 is now cached (zero new reads needed to serve it, and triggers lookahead for page 2).
+      const beforePage1 = readEvents.length;
+      const res1 = await host.subtitle("m", "s0", { subtitlePage: 1 });
+      assert.match(res1.body.toString("utf8"), /P1-A/);
+      // Give lookahead for page 2 a moment to complete.
+      await new Promise((r) => setTimeout(r, 100));
+      assert.ok(readEvents.length >= beforePage1);
+
+      // 2. Concurrent subtitle requests across pages/tracks stay globally capped at <= 4 in-flight reads.
+      maxActiveReads = 0;
+      const [res3, resFullS1] = await Promise.all([
+        host.subtitle("m", "s0", { subtitlePage: 3 }),
+        host.subtitle("m", "s1", { subtitlePage: 0 }),
+      ]);
+      assert.match(res3.body.toString("utf8"), /P3-C/);
+      assert.ok(resFullS1.body.toString("utf8").startsWith("WEBVTT"));
+      assert.ok(maxActiveReads <= 4, `expected global subtitle read concurrency <= 4, got ${maxActiveReads}`);
     } finally {
       host.close();
     }

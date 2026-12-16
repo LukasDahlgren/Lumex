@@ -997,6 +997,8 @@ export interface LumexBridge {
   retryDeepClean: (id: string) => Promise<{ ok: boolean; error?: string }>;
   moveDeepClean: (id: string, direction: "up" | "down" | "top") => Promise<{ ok: boolean; error?: string }>;
   setDeepCleanIdleOnly: (idleOnly: boolean) => Promise<{ ok: boolean; error?: string }>;
+  getSubtitleAppearance: () => Promise<{ scale: number; yellow: boolean; background: boolean } | undefined>;
+  setSubtitleAppearance: (value: { scale: number; yellow: boolean; background: boolean }) => Promise<{ ok: boolean; error?: string }>;
   getVideoQuality: () => Promise<{ high: boolean }>;
   setVideoQuality: (high: boolean) => Promise<{ ok: boolean; error?: string }>;
   copyUrl: (req: CopyUrlRequest) => Promise<{ ok: boolean; jobId?: string; error?: string }>;

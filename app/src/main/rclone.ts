@@ -25,9 +25,11 @@ export {
 } from "./rclone/prefetch";
 
 export {
+  OpenPlaybackRangeOptions,
   countOpenProxySockets,
   createPlayerStreams,
   isPermittedPlaybackStreamUrl,
+  openPlaybackRangeStream,
 } from "./rclone/proxy";
 
 export {

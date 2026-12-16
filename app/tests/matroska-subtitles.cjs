@@ -249,3 +249,81 @@ test("indexed PGS tracks decode to paged transparent PNG cues without reading th
   assert.equal(page1.cues[0].start, 29);
   assert.equal(page1.cues[0].end, 32);
 });
+
+test("MatroskaSubtitleBlockCache avoids re-reading overlapping PGS windows and enforces entry/byte LRU caps", async () => {
+  // Unit test entry count, byte cap, and LRU recency directly.
+  const entryCapped = new subs.MatroskaSubtitleBlockCache(2, 1024);
+  entryCapped.set("a", { payload: Buffer.from("aaaa") });
+  entryCapped.set("b", { payload: Buffer.from("bbbb") });
+  assert.equal(entryCapped.size, 2);
+  assert.equal(entryCapped.bytes, 8);
+  // Touch "a" so "b" becomes least recently used.
+  assert.equal(entryCapped.get("a")?.payload.toString(), "aaaa");
+  entryCapped.set("c", { payload: Buffer.from("cccc") });
+  assert.equal(entryCapped.size, 2);
+  assert.equal(entryCapped.get("b"), undefined, "LRU entry evicted by count cap");
+  assert.equal(entryCapped.get("a")?.payload.toString(), "aaaa");
+  assert.equal(entryCapped.get("c")?.payload.toString(), "cccc");
+
+  const byteCapped = new subs.MatroskaSubtitleBlockCache(10, 10);
+  byteCapped.set("x", { payload: Buffer.alloc(6, 1) });
+  byteCapped.set("y", { payload: Buffer.alloc(6, 2) });
+  assert.equal(byteCapped.size, 1);
+  assert.equal(byteCapped.bytes, 6);
+  assert.equal(byteCapped.get("x"), undefined, "oldest entry evicted by byte cap");
+  assert.ok(byteCapped.get("y"));
+  byteCapped.set("huge", { payload: Buffer.alloc(11, 3) });
+  assert.equal(byteCapped.get("huge"), undefined, "entry larger than maxBytes is not cached");
+  assert.equal(byteCapped.bytes, 6);
+
+  // Overlapping PGS windows: page 0 [0, 30] reads [0, 45], page 1 [30, 60] reads [15, 75].
+  // Place cues in the [15, 45] overlap (20s..32s) and a later cue at 55s separated by >128 KiB
+  // so page 1 must only read the new 55s block and reuse cached blocks for [20s..32s].
+  const rle = Buffer.from([0x00, 0x84, 0x01, 0x00, 0x00, 0x00, 0x02, 0x01, 0x01, 0x00, 0x00]);
+  const makeCue = (id, x) => buildPgsDisplaySet({
+    palette: [[0, 16, 128, 128, 0], [1, 235, 128, 128, 255]],
+    objects: [{ id, x, y: 900, w: 4, h: 2, rle }],
+  });
+  const clear = buildPgsDisplaySet({ objects: [], epochStart: false });
+  const pad = Buffer.alloc(160 * 1024, 0x55);
+
+  const mkv = buildMkv({
+    tracks: [
+      { number: 2, codec: "S_HDMV/PGS", language: "eng", default: true, compression: { algo: 0 } },
+      { number: 3, codec: "S_TEXT/UTF8", language: "eng" },
+    ],
+    lines: [
+      { track: 2, time: 20_000, payload: zlib.deflateSync(makeCue(1, 400)) },
+      { track: 2, time: 24_000, payload: zlib.deflateSync(clear) },
+      { track: 2, time: 29_000, payload: zlib.deflateSync(makeCue(2, 500)) },
+      { track: 2, time: 32_000, payload: zlib.deflateSync(clear) },
+      { track: 3, time: 40_000, duration: 1000, payload: pad },
+      { track: 2, time: 55_000, payload: zlib.deflateSync(makeCue(3, 600)) },
+      { track: 2, time: 58_000, payload: zlib.deflateSync(clear) },
+    ],
+  });
+
+  const index = await subs.readMatroskaSubtitleIndex(reader(mkv), mkv.length);
+  const blockCache = new subs.MatroskaSubtitleBlockCache();
+  const page0Reads = [];
+  const page0 = await subs.extractMatroskaPgsSubtitle(reader(mkv, page0Reads), index, 0, { start: 0, end: 30 }, undefined, blockCache);
+  assert.equal(page0.cues.length, 2);
+  assert.ok(page0Reads.length >= 1, "page 0 reads its blocks");
+  assert.equal(blockCache.size, 4, "all 4 blocks in [0, 45] cached");
+
+  // Re-reading page 0 with the same cache performs zero range reads.
+  const retryReads = [];
+  const page0Again = await subs.extractMatroskaPgsSubtitle(reader(mkv, retryReads), index, 0, { start: 0, end: 30 }, undefined, blockCache);
+  assert.equal(retryReads.length, 0, "cached page 0 needs zero range reads");
+  assert.equal(page0Again.cues.length, 2);
+
+  // Reading page 1 [30, 60] reuses the 4 cached overlap blocks and only reads the new [55s, 58s] cues.
+  const page1Reads = [];
+  const page1 = await subs.extractMatroskaPgsSubtitle(reader(mkv, page1Reads), index, 0, { start: 30, end: 60 }, undefined, blockCache);
+  assert.equal(page1.cues.length, 2);
+  assert.equal(page1.cues[0].start, 29);
+  assert.equal(page1.cues[1].start, 55);
+  assert.equal(page1Reads.length, 1, "page 1 only fetches the uncached [55s, 58s] group");
+  const overlapMaxEnd = Math.max(...page0Reads.map(([, e]) => e));
+  assert.ok(page1Reads[0][0] > overlapMaxEnd, "page 1 never re-reads byte ranges from the [15, 45] overlap");
+});

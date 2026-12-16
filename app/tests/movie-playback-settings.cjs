@@ -38,3 +38,30 @@ test('movie preferences survive reload, merge changes and stay isolated', () => 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('desktop subtitle appearance persists and validates size, color and background', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'subtitle-appearance-'));
+  const original = Module._load;
+  const file = require.resolve('../dist/main/subtitle-appearance');
+  Module._load = function (name, parent, ...args) {
+    if (name === './config' && parent.filename === file) return { getDataDir: () => dir };
+    return original.call(this, name, parent, ...args);
+  };
+  try {
+    const { parseSubtitleAppearance, readSubtitleAppearance, saveSubtitleAppearance } = require(file);
+    const appearance = { scale: 1.5, yellow: true, background: true };
+    assert.equal(readSubtitleAppearance(), undefined);
+    assert.deepEqual(parseSubtitleAppearance(appearance), appearance);
+    assert.equal(parseSubtitleAppearance({ ...appearance, scale: Infinity }), undefined);
+    assert.equal(parseSubtitleAppearance({ ...appearance, background: "false" }), undefined);
+    saveSubtitleAppearance(appearance);
+    assert.deepEqual(readSubtitleAppearance(), appearance);
+    const reset = { scale: 1, yellow: false, background: false };
+    saveSubtitleAppearance(reset);
+    assert.deepEqual(readSubtitleAppearance(), reset);
+  } finally {
+    Module._load = original;
+    delete require.cache[file];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

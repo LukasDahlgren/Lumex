@@ -522,7 +522,7 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
   assert.equal("remux" in deepCall[1], false);
 });
 
-function createRendererFixture(bridgeOverrides = {}) {
+function createRendererFixture(bridgeOverrides = {}, envOverrides = {}) {
   const html = fs.readFileSync(path.join(appRoot, "src/renderer/index.html"), "utf8");
   const nodes = new Map();
 
@@ -622,7 +622,7 @@ function createRendererFixture(bridgeOverrides = {}) {
       querySelectorAll: () => [],
     },
     localStorage: { getItem: () => null, setItem() {} },
-    setTimeout: () => 0,
+    setTimeout: envOverrides.setTimeout || (() => 0),
     clearTimeout() {},
     requestAnimationFrame: () => 0,
     queueMicrotask,
@@ -698,6 +698,130 @@ test("TV Sharing settings keep both restrictions and single-movie actions defer 
   assert.equal(starts[0][0], true);
   assert.equal(starts[0][1].singleMoviePath, "One.mkv");
   assert.equal(Object.hasOwn(starts[0][1], "cleanedOnly"), false);
+});
+
+test("Start Sharing enables Web Sharing only, Stop Sharing stops both, and DLNA button toggles independently", async () => {
+  const dlnaCalls = [];
+  const webCalls = [];
+  let dlnaState = { status: "stopped", name: "Lumex" };
+  let webState = { running: false, urls: [] };
+  const dlnaListeners = [];
+  const webListeners = [];
+  const emitDlna = (next) => {
+    dlnaState = next;
+    for (const fn of dlnaListeners) fn(next);
+  };
+  const emitWeb = (next) => {
+    webState = next;
+    for (const fn of webListeners) fn(next);
+  };
+
+  let resolvePendingDlnaStart = null;
+  const { nodes } = createRendererFixture(
+    {
+      getDlnaSettings: async () => ({ name: "Living Room", cleanedOnly: true }),
+      getDlnaState: async () => dlnaState,
+      onDlnaState: (cb) => { dlnaListeners.push(cb); return () => {}; },
+      setDlnaRunning: async (running, opts) => {
+        dlnaCalls.push([running, opts]);
+        if (running) {
+          emitDlna({ status: "starting", name: opts?.name || "Living Room" });
+          if (resolvePendingDlnaStart) {
+            await new Promise((resolve) => { resolvePendingDlnaStart = resolve; });
+          }
+          emitDlna({ status: "running", name: opts?.name || "Living Room", lanIp: "192.168.1.10", port: 8089 });
+        } else {
+          emitDlna({ status: "stopped", name: "Living Room" });
+        }
+      },
+      getWebShareState: async () => webState,
+      onWebShareState: (cb) => { webListeners.push(cb); return () => {}; },
+      setWebShareRunning: async (running) => {
+        webCalls.push(running);
+        const next = running
+          ? { running: true, urls: ["http://192.168.1.10:4242/"] }
+          : { running: false, urls: [] };
+        emitWeb(next);
+        return next;
+      },
+    },
+    { setTimeout: (fn) => { fn(); return 0; } },
+  );
+
+  // Let initial getDlnaState / getWebShareState promises settle.
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const toggleBtn = nodes.get("sharingToggleBtn");
+  const toggleLabel = nodes.get("sharingToggleLabel");
+  const dlnaBtn = nodes.get("sharingDlnaToggleBtn");
+
+  assert.equal(toggleLabel.textContent, "Start Sharing");
+  assert.equal(toggleBtn.title, "Start Web Sharing");
+  assert.equal(dlnaBtn.textContent, "Start DLNA");
+  assert.equal(dlnaBtn.disabled, false);
+
+  // 1. Start Sharing -> Web Sharing only; DLNA stays off.
+  await toggleBtn.dispatch("click");
+  assert.deepEqual(webCalls, [true]);
+  assert.deepEqual(dlnaCalls, []);
+  assert.equal(toggleBtn.classList.contains("is-running"), true);
+  assert.equal(toggleLabel.textContent, "Stop Sharing");
+  assert.equal(dlnaBtn.textContent, "Start DLNA");
+  assert.equal(dlnaBtn.classList.contains("is-running"), false);
+  assert.equal(dlnaBtn.disabled, false);
+
+  // 2. Start DLNA independently -> shows Starting… while in flight, then Stop DLNA.
+  resolvePendingDlnaStart = () => {};
+  const startDlnaClick = dlnaBtn.dispatch("click");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(dlnaBtn.disabled, true);
+  assert.equal(dlnaBtn.textContent, "Starting…");
+  assert.equal(toggleBtn.classList.contains("is-running"), true);
+  resolvePendingDlnaStart();
+  resolvePendingDlnaStart = null;
+  await startDlnaClick;
+
+  assert.equal(dlnaCalls.length, 1);
+  assert.equal(dlnaCalls[0][0], true);
+  assert.equal(dlnaCalls[0][1].name, "Living Room");
+  assert.equal(dlnaCalls[0][1].cleanedOnly, true);
+  assert.equal(dlnaBtn.disabled, false);
+  assert.equal(dlnaBtn.textContent, "Stop DLNA");
+  assert.equal(dlnaBtn.classList.contains("is-running"), true);
+
+  // 3. Stop DLNA independently -> Web Sharing stays on.
+  await dlnaBtn.dispatch("click");
+  assert.equal(dlnaCalls.length, 2);
+  assert.equal(dlnaCalls[1][0], false);
+  assert.deepEqual(webCalls, [true]);
+  assert.equal(dlnaBtn.textContent, "Start DLNA");
+  assert.equal(dlnaBtn.classList.contains("is-running"), false);
+  assert.equal(toggleBtn.classList.contains("is-running"), true);
+  assert.equal(toggleLabel.textContent, "Stop Sharing");
+
+  // 4. Turn DLNA back on, then Stop Sharing -> stops BOTH Web Sharing and DLNA.
+  await dlnaBtn.dispatch("click");
+  assert.equal(dlnaState.status, "running");
+  assert.equal(webState.running, true);
+  await toggleBtn.dispatch("click");
+  assert.deepEqual(webCalls, [true, false]);
+  assert.equal(dlnaCalls.at(-1)[0], false);
+  assert.equal(dlnaState.status, "stopped");
+  assert.equal(webState.running, false);
+  assert.equal(toggleBtn.classList.contains("is-running"), false);
+  assert.equal(toggleLabel.textContent, "Start Sharing");
+  assert.equal(dlnaBtn.textContent, "Start DLNA");
+  assert.equal(dlnaBtn.disabled, false);
+
+  // 5. Turn DLNA on while Web Sharing is off -> Stop Sharing stops DLNA.
+  await dlnaBtn.dispatch("click");
+  assert.equal(dlnaState.status, "running");
+  assert.equal(webState.running, false);
+  assert.equal(toggleBtn.classList.contains("is-running"), true);
+  assert.equal(toggleLabel.textContent, "Stop Sharing");
+  await toggleBtn.dispatch("click");
+  assert.equal(dlnaState.status, "stopped");
+  assert.equal(toggleBtn.classList.contains("is-running"), false);
 });
 
 test("renderer clears cookieInput immediately upon URL copy submit on success, error, and rejection", async () => {

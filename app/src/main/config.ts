@@ -147,7 +147,7 @@ function migrateDevelopmentData(): void {
     "dlna-settings.json", "drive-activity.json", "drive-activity-outbox-local.json", "library-cache.json",
     "local-library.json", "media-cache.json", "media-overrides.json",
     "movie-folders.json", "movie-playback-settings.json",
-    "playback-volume.json", "poster-cache.json", "preferences.json",
+    "playback-volume.json", "poster-cache.json", "preferences.json", "subtitle-appearance.json",
     "watch-history.json", "window-state.json",
   ]);
   const directories = new Set([".lumex-clean-recovery", "diagnostics"]);

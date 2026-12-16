@@ -28,6 +28,53 @@ export interface ActiveProxyRequest {
   range: string;
 }
 
+const STREAM_BACKEND_AGENT_OPTIONS: http.AgentOptions = {
+  keepAlive: true,
+  maxSockets: 24,
+  maxFreeSockets: 4,
+  keepAliveMsecs: 15_000,
+  scheduling: "lifo",
+};
+
+const BOUNDED_BACKEND_AGENT_OPTIONS: http.AgentOptions = {
+  keepAlive: true,
+  maxSockets: 6,
+  maxFreeSockets: 4,
+  keepAliveMsecs: 15_000,
+  scheduling: "lifo",
+};
+
+let streamBackendAgentInstance: http.Agent | null = null;
+let boundedBackendAgentInstance: http.Agent | null = null;
+
+/** Dedicated bounded HTTP agent for playback streams, prefetch fills, and resumable reconnects. */
+export function getStreamBackendAgent(): http.Agent {
+  if (!streamBackendAgentInstance) {
+    streamBackendAgentInstance = new http.Agent(STREAM_BACKEND_AGENT_OPTIONS);
+  }
+  return streamBackendAgentInstance;
+}
+
+/** Separate bounded HTTP agent for metadata/subtitle reads so bursts never starve active video playback. */
+export function getBoundedBackendAgent(): http.Agent {
+  if (!boundedBackendAgentInstance) {
+    boundedBackendAgentInstance = new http.Agent(BOUNDED_BACKEND_AGENT_OPTIONS);
+  }
+  return boundedBackendAgentInstance;
+}
+
+/** Destroys all sockets on both backend agents so stopped/restarted rclone sockets never linger. */
+export function destroyBackendAgents(): void {
+  if (streamBackendAgentInstance) {
+    streamBackendAgentInstance.destroy();
+    streamBackendAgentInstance = null;
+  }
+  if (boundedBackendAgentInstance) {
+    boundedBackendAgentInstance.destroy();
+    boundedBackendAgentInstance = null;
+  }
+}
+
 export const streamState = {
   streamErrors: new StreamErrors(),
   playbackStreamError: null as ((relPath: string, message: string) => void) | null,
@@ -45,7 +92,7 @@ export const streamState = {
   lastStreamActivityMs: 0,
   streamIdleGraceMs: STREAM_IDLE_GRACE_MS,
 
-  activeProxyRequests: new Map<http.ServerResponse, ActiveProxyRequest>(),
+  activeProxyRequests: new Map<object, ActiveProxyRequest>(),
   streamRequestId: 0,
   playbackBackoff: null as { until: number; reason: MediaDenial["reason"] } | null,
 
@@ -155,4 +202,5 @@ export function forgetBackend(): void {
   streamState.streamRcdAddr = null;
   streamState.streamRcdAuthHeader = null;
   streamState.streamDirty = false;
+  destroyBackendAgents();
 }

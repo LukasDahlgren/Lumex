@@ -473,9 +473,10 @@ export function dlnaAudioCodecArgs(probe?: DlnaMediaProbe | null): string[] {
 }
 
 /** Video rate control for a DLNA transcode (bitrate cap, or constant quality without one). */
-export function dlnaRateArgs(maxBitrateMbps: number, encoder: DlnaVideoEncoder): string[] {
+export function dlnaRateArgs(maxBitrateMbps: number, encoder: DlnaVideoEncoder, networkOnly = false): string[] {
   const maxMbps = Math.max(8, Math.min(200, Math.round(maxBitrateMbps)));
   const targetMbps = Math.max(6, Math.round(maxMbps * 0.8));
+  if (networkOnly && encoder === "hevc_videotoolbox" && maxBitrateMbps > 0) return ["-b:v", `${targetMbps}M`];
   return maxBitrateMbps > 0
     ? ["-b:v", `${targetMbps}M`, "-maxrate", `${maxMbps}M`, "-bufsize", `${maxMbps * 2}M`]
     : encoder === "hevc_videotoolbox"
@@ -552,6 +553,8 @@ function dlnaPipeInputArgs(startSec: number, inputOptions: string[] = [], videoM
  * Build ffmpeg CLI arguments to transcode a high-bitrate video into a TV-friendly live MPEG-TS stream.
  */
 export function buildDlnaTranscodeArgs(opts: {
+  /** Use only the average VideoToolbox target when the Samsung live response is paced. */
+  networkOnly?: boolean;
   maxBitrateMbps: number;
   maxResolution?: number;
   encoder: DlnaVideoEncoder;
@@ -567,7 +570,7 @@ export function buildDlnaTranscodeArgs(opts: {
 }): string[] {
   const rateArgs = opts.encoder === "hevc_nvenc" && opts.maxBitrateMbps <= 0
     ? ["-crf", "23"]
-    : dlnaRateArgs(opts.maxBitrateMbps, opts.encoder);
+    : dlnaRateArgs(opts.maxBitrateMbps, opts.encoder, opts.networkOnly);
   const maxResolution = opts.maxResolution ?? 0;
   const scaling = shouldScaleDlnaVideo(opts.probe, maxResolution);
   // VideoToolbox decode keeps 4K HEVC off the CPU (and out of the worker CPU-rate throttle).
@@ -670,8 +673,9 @@ export function buildDlnaRemuxSeekArgs(opts: {
   startSec: number;
   outputTsOffsetSec?: number;
   probe?: DlnaMediaProbe | null;
+  audioOrdinal?: number;
 }): string[] {
-  const args = dlnaPipeInputArgs(opts.startSec);
+  const args = dlnaPipeInputArgs(opts.startSec, [], "0:v:0", opts.audioOrdinal);
   if (!opts.probe) {
     args.push("-c", "copy");
   } else {

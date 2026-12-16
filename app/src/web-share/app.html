@@ -10,6 +10,7 @@
   <link rel="apple-touch-icon" href="/assets/renderer/icon.png" />
   <link rel="stylesheet" href="/assets/tokens.css" />
   <link rel="stylesheet" href="/assets/app-ui/app.css" />
+  <link rel="stylesheet" href="/assets/subtitle-appearance.css" />
   <script type="module" src="/assets/app-ui/app.js"></script>
 </head>
 <body>
@@ -55,6 +56,9 @@
             <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4Z"/></svg>
             <span id="modeLinkLabel">Open Remote</span>
           </a>
+          <button class="menu-item" id="settingsBtn" type="button" role="menuitem" aria-haspopup="dialog">
+            <span>Settings</span>
+          </button>
           <button class="menu-item" id="disconnectBtn" type="button" role="menuitem">
             <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
             <span>Disconnect</span>
@@ -74,6 +78,36 @@
   <div class="detail-scrim" id="detailScrim"></div>
   <div class="detail-sheet" id="detailSheet" role="dialog" aria-modal="true" aria-labelledby="detailTitle" tabindex="-1"></div>
 </div>
+
+<dialog class="screen-dialog" id="settingsDialog" aria-labelledby="settingsHeading">
+  <div class="screen-dialog-head">
+    <h3 id="settingsHeading">Settings</h3>
+    <button class="btn btn-round" id="settingsClose" type="button" aria-label="Close">
+      <svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <form class="subtitle-settings" id="subtitleSettings">
+    <h4>Subtitle Appearance</h4>
+    <div class="subtitle-preview subtitle-style" id="subtitlePreview">
+      <span class="subtitle-text">[Rain pattering]<br />We should head inside.</span>
+    </div>
+    <label>
+      <span>Size</span>
+      <input id="subtitleSize" type="range" min="50" max="200" step="5" value="100" />
+      <output id="subtitleSizeValue" for="subtitleSize">100%</output>
+    </label>
+    <label>
+      <span>Text color</span>
+      <select id="subtitleColor"><option value="white">White</option><option value="yellow">Yellow</option></select>
+    </label>
+    <label>
+      <span>Dark background</span>
+      <input id="subtitleBackground" type="checkbox" />
+    </label>
+    <p id="subtitleSettingsError" role="alert" hidden></p>
+    <button class="btn btn-primary" type="submit">Save</button>
+  </form>
+</dialog>
 
 <dialog class="screen-dialog" id="screenDialog" aria-labelledby="screenDialogHeading">
   <div class="screen-dialog-head">

@@ -272,3 +272,87 @@ test('the startup hold reports the movie as starting, not paused, until it plays
     { paused: false, starting: false },
   ]);
 });
+
+test('prewarmed native player pauses watchdog polling until playback load starts', {
+  skip: process.platform === 'win32' && 'Requires the Unix domain socket transport',
+}, async (t) => {
+  const socketDir = fs.mkdtempSync(path.join('/tmp', 'gw-prewarm-'));
+  fs.chmodSync(socketDir, 0o700);
+  const socketPath = path.join(socketDir, 'rpc.sock');
+  t.after(() => fs.rmSync(socketDir, { recursive: true, force: true }));
+
+  const watchCalls = [];
+  const idleTransitions = [];
+  let disposed = 0;
+  let clientSocket = null;
+  t.after(() => clientSocket?.destroy());
+
+  const realLimits = require(path.join(dist, 'main/mac-worker-limits.js'));
+  const mod = loadModule({
+    process: { ...process, platform: 'darwin', versions: { electron: '35' } },
+    mocks: {
+      './sandbox': require(path.join(dist, 'main/sandbox.js')),
+      './playback-trace': { tracePlayback() {} },
+      './player-focus': { focusPlayerWindow() {} },
+      './mac-worker-limits': {
+        ...realLimits,
+        watchMacWorkerMemory(_proc, memMiB, cpuPct, options) {
+          watchCalls.push({ memMiB, cpuPct, options });
+          return Object.assign(() => { disposed++; }, {
+            setIdle(idle) { idleTransitions.push(idle); },
+          });
+        },
+      },
+      'node:child_process': {
+        spawn(_command, args) {
+          const proc = new EventEmitter();
+          proc.pid = process.pid + 8888;
+          proc.exitCode = null;
+          proc.signalCode = null;
+          proc.stderr = { resume() {} };
+          proc.unref = () => {};
+          proc.kill = (sig) => {
+            proc.exitCode = 0;
+            proc.signalCode = sig || null;
+            clientSocket?.destroy();
+            proc.emit('exit', 0, sig || null);
+            return true;
+          };
+          queueMicrotask(() => {
+            proc.emit('spawn');
+            const targetSock = args[args.indexOf('--ipc-socket') + 1];
+            clientSocket = net.createConnection(targetSock, () => {
+              clientSocket.write(JSON.stringify({ jsonrpc: '2.0', method: 'ready', params: { pid: proc.pid } }) + '\n');
+            });
+            let buf = '';
+            clientSocket.setEncoding('utf8');
+            clientSocket.on('data', (chunk) => {
+              buf += chunk;
+              let idx;
+              while ((idx = buf.indexOf('\n')) >= 0) {
+                const msg = JSON.parse(buf.slice(0, idx));
+                buf = buf.slice(idx + 1);
+                clientSocket.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\n');
+              }
+            });
+          });
+          return proc;
+        },
+      },
+    },
+  });
+
+  const session = new mod.NativePlayerSession(socketPath, 'http://127.0.0.1:41234/', 'Lumex', 0, { prewarm: true });
+  t.after(() => session.kill());
+  await new Promise((resolve) => session.once('spawn', resolve));
+
+  assert.equal(watchCalls.length, 1);
+  assert.deepEqual(watchCalls[0].options, { idle: true });
+  assert.deepEqual(idleTransitions, []);
+
+  await session.load('http://127.0.0.1:41234/stream/tok/movie.mp4', 'Movie', 0);
+  assert.deepEqual(idleTransitions, [false]);
+
+  session.kill();
+  assert.ok(disposed >= 1);
+});

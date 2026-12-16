@@ -26,9 +26,29 @@ const {
 } = host;
 
 let highQualityVideo = true;
+const defaultSubtitleAppearance = { scale: 1, yellow: false, background: false };
+let savedSubtitleAppearance = defaultSubtitleAppearance;
+
+function readSubtitleForm() {
+  return {
+    scale: Number($("subtitleScale").value) / 100,
+    yellow: $("subtitleColor").value === "yellow",
+    background: $("subtitleBackground").checked,
+  };
+}
+
+function renderSubtitlePreview() {
+  const { scale, yellow, background } = readSubtitleForm();
+  const preview = $("subtitlePreview");
+  preview.style.fontSize = scale * 18 + "px";
+  preview.classList.toggle("is-yellow", yellow);
+  preview.classList.toggle("has-background", background);
+  $("subtitleScaleValue").textContent = Math.round(scale * 100) + "%";
+}
 
 const sharingToggleBtn = $("sharingToggleBtn");
 const sharingToggleLabel = $("sharingToggleLabel");
+const sharingDlnaToggleBtn = $("sharingDlnaToggleBtn");
 const dlnaApprovalBanner = $("dlnaApprovalBanner");
 const dlnaPendingList = $("dlnaPendingList");
 const settingsDialog = $("settingsDialog");
@@ -78,7 +98,9 @@ let dlnaSettings = {
   blockedIps: [],
 };
 let dlnaState = { status: "stopped", name: dlnaName };
-let showingDlnaStop = false;
+let showingSharingStop = false;
+let webShareTransition = null;
+let dlnaTransition = null;
 let prevDlnaStatus = "stopped";
 let prevDlnaStopReason = null;
 let prevDlnaError = null;
@@ -386,7 +408,7 @@ function renderDlnaDeviceLists(settings = dlnaSettings) {
 let webShareRunning = false;
 let webShareUrl = "";
 
-/** Start TV (DLNA) sharing with the saved settings (sidebar Start Sharing and the Sharing page). */
+/** Start TV (DLNA) sharing with the saved settings (Sharing page DLNA toggle). */
 async function startDlnaWithSettings() {
   await loadDlnaSettings();
   return lumex.setDlnaRunning(true, {
@@ -406,16 +428,20 @@ async function startDlnaWithSettings() {
 
 function renderDlnaState(state = dlnaState) {
   dlnaState = state;
-  const dlnaStatus = showingDlnaStop ? "stopping" : state.status;
-  const anyRunning = dlnaStatus === "running" || (dlnaStatus === "stopped" && webShareRunning);
+  const rawDlnaStatus = state.status || "stopped";
+  const effectiveDlnaStatus = dlnaTransition || rawDlnaStatus;
+  const dlnaRunning = rawDlnaStatus === "running";
+  const sharingStopping = showingSharingStop || webShareTransition === "stopping";
+  const sharingStarting = !sharingStopping && webShareTransition === "starting";
+  const anyRunning = !sharingStopping && (dlnaRunning || webShareRunning);
   const pendingCount = Array.isArray(state.pendingDevices) ? state.pendingDevices.length : 0;
   sharingToggleBtn.classList.toggle("is-running", anyRunning);
-  sharingToggleBtn.classList.toggle("is-stopping", dlnaStatus === "stopping");
-  sharingToggleBtn.disabled = dlnaStatus === "starting" || dlnaStatus === "stopping";
-  sharingToggleBtn.classList.toggle("btn-primary", !anyRunning && dlnaStatus !== "stopping");
-  const baseLabel = dlnaStatus === "stopping"
+  sharingToggleBtn.classList.toggle("is-stopping", sharingStopping);
+  sharingToggleBtn.disabled = sharingStarting || sharingStopping;
+  sharingToggleBtn.classList.toggle("btn-primary", !anyRunning && !sharingStopping);
+  const baseLabel = sharingStopping
     ? "Stopping Sharing…"
-    : dlnaStatus === "starting"
+    : sharingStarting
       ? "Starting Sharing…"
       : anyRunning
         ? "Stop Sharing"
@@ -427,7 +453,7 @@ function renderDlnaState(state = dlnaState) {
   if (anyRunning) {
     const parts = [];
     if (webShareRunning) parts.push(webShareUrl || "Web active");
-    if (dlnaStatus === "running") {
+    if (dlnaRunning) {
       parts.push(state.name || dlnaName);
       if (state.lanIp && state.port) parts.push(`${state.lanIp}:${state.port}`);
       if (state.mode === "single-movie") {
@@ -441,7 +467,25 @@ function renderDlnaState(state = dlnaState) {
     }
     sharingToggleBtn.title = parts.join(" · ");
   } else {
-    sharingToggleBtn.title = "Turn on Web Sharing and TV (DLNA) together";
+    sharingToggleBtn.title = "Start Web Sharing";
+  }
+
+  if (sharingDlnaToggleBtn) {
+    const dlnaStarting = effectiveDlnaStatus === "starting";
+    const dlnaStopping = effectiveDlnaStatus === "stopping";
+    const dlnaOn = dlnaRunning && !dlnaStopping;
+    sharingDlnaToggleBtn.classList.toggle("is-running", dlnaOn);
+    sharingDlnaToggleBtn.disabled = dlnaStarting || dlnaStopping || sharingStopping;
+    sharingDlnaToggleBtn.textContent = dlnaStarting
+      ? "Starting…"
+      : dlnaStopping
+        ? "Stopping…"
+        : dlnaOn
+          ? "Stop DLNA"
+          : "Start DLNA";
+    sharingDlnaToggleBtn.title = dlnaOn
+      ? "Stop TV (DLNA) sharing"
+      : "Turn on TV (DLNA) sharing";
   }
 
   renderDlnaPendingBanner(state);
@@ -971,6 +1015,11 @@ if (settingsDialog) {
     $("deepCleanIdleOnlyCheck").checked = getDeepCleanIdleOnly();
     try { highQualityVideo = (await lumex.getVideoQuality())?.high !== false; } catch { /* Keep the last known value. */ }
     $("highQualityVideoCheck").checked = highQualityVideo;
+    try { savedSubtitleAppearance = (await lumex.getSubtitleAppearance()) ?? defaultSubtitleAppearance; } catch { /* Keep the last value. */ }
+    $("subtitleScale").value = String(Math.round(savedSubtitleAppearance.scale * 100));
+    $("subtitleColor").value = savedSubtitleAppearance.yellow ? "yellow" : "white";
+    $("subtitleBackground").checked = savedSubtitleAppearance.background;
+    renderSubtitlePreview();
     $("indexSearchUrlInput").value = getIndexSearchTemplate();
     $("indexSearchUrlInput").setCustomValidity("");
     await window.LumexDiscoverWatchlist?.loadSettingsIntoForm?.();
@@ -980,6 +1029,9 @@ if (settingsDialog) {
     if (settingsActivePane === "tv") dlnaNameInput.select();
     else settingsTabs.find((tab) => tab.dataset.settingsTab === settingsActivePane)?.focus();
   });
+  for (const id of ["subtitleScale", "subtitleColor", "subtitleBackground"]) {
+    $(id).addEventListener("input", renderSubtitlePreview);
+  }
   $("settingsCancelBtn").addEventListener("click", () => settingsDialog.close());
   dlnaNameInput.addEventListener("input", () => dlnaNameInput.setCustomValidity(""));
   $("indexSearchUrlInput").addEventListener("input", () => $("indexSearchUrlInput").setCustomValidity(""));
@@ -1107,6 +1159,13 @@ if (settingsDialog) {
         if (!result?.ok) throw new Error(result?.error || "Could not save the video quality setting");
         highQualityVideo = highQuality;
       }
+      const appearance = readSubtitleForm();
+      if (appearance.scale !== savedSubtitleAppearance.scale || appearance.yellow !== savedSubtitleAppearance.yellow ||
+          appearance.background !== savedSubtitleAppearance.background) {
+        const result = await lumex.setSubtitleAppearance(appearance);
+        if (!result?.ok) throw new Error(result?.error || "Could not save subtitle appearance");
+        savedSubtitleAppearance = appearance;
+      }
       localStorage.setItem(dlnaNameKey, name);
       dlnaName = name;
       try {
@@ -1154,35 +1213,72 @@ if (sharingToggleBtn && lumex.getDlnaState) {
     renderDlnaState(state);
   }).catch(() => {});
   sharingToggleBtn.addEventListener("click", async () => {
-    const stopping = dlnaState.status === "running" || webShareRunning;
+    const stopping = dlnaState.status === "running" || dlnaState.status === "starting" || webShareRunning;
     const stopAnimation = stopping ? new Promise((resolve) => setTimeout(resolve, 500)) : null;
     if (stopping) {
-      showingDlnaStop = true;
-      renderDlnaState();
+      showingSharingStop = true;
+      webShareTransition = "stopping";
+    } else {
+      webShareTransition = "starting";
     }
-    sharingToggleBtn.disabled = true;
+    renderDlnaState();
     try {
       if (stopping) {
-        const jobs = [lumex.setDlnaRunning(false)];
-        if (typeof lumex.setWebShareRunning === "function") jobs.push(lumex.setWebShareRunning(false));
-        await Promise.allSettled(jobs);
-      } else {
-        const jobs = [startDlnaWithSettings()];
-        if (typeof lumex.setWebShareRunning === "function") jobs.push(lumex.setWebShareRunning(true));
+        const jobs = [];
+        if (dlnaState.status === "running" || dlnaState.status === "starting") {
+          jobs.push(lumex.setDlnaRunning(false));
+        }
+        let webJobIndex = -1;
+        if (typeof lumex.setWebShareRunning === "function") {
+          webJobIndex = jobs.length;
+          jobs.push(lumex.setWebShareRunning(false));
+        }
         const results = await Promise.allSettled(jobs);
+        if (webJobIndex >= 0 && results[webJobIndex].status === "fulfilled") {
+          const nextWeb = results[webJobIndex].value;
+          if (nextWeb && typeof nextWeb.running === "boolean") {
+            webShareRunning = nextWeb.running;
+            webShareUrl = nextWeb.running && Array.isArray(nextWeb.urls) && nextWeb.urls[0] ? nextWeb.urls[0] : "";
+          }
+        }
         const rejected = results.find((r) => r.status === "rejected");
         if (rejected && results.every((r) => r.status === "rejected")) throw rejected.reason;
+      } else {
+        if (typeof lumex.setWebShareRunning !== "function") {
+          throw new Error("Web Sharing is unavailable");
+        }
+        const nextWeb = await lumex.setWebShareRunning(true);
+        if (nextWeb && typeof nextWeb.running === "boolean") {
+          webShareRunning = nextWeb.running;
+          webShareUrl = nextWeb.running && Array.isArray(nextWeb.urls) && nextWeb.urls[0] ? nextWeb.urls[0] : "";
+        }
       }
       renderDlnaState(await lumex.getDlnaState());
     } catch (err) {
-      if (!stopping) sharingToggleBtn.disabled = false;
-      showToast(err.message || "Could not change Sharing state", "err");
+      showToast(err?.message || "Could not change Sharing state", "err");
     } finally {
-      if (stopAnimation) {
-        await stopAnimation;
-        showingDlnaStop = false;
-        renderDlnaState();
+      if (stopAnimation) await stopAnimation;
+      showingSharingStop = false;
+      webShareTransition = null;
+      renderDlnaState();
+    }
+  });
+  sharingDlnaToggleBtn?.addEventListener("click", async () => {
+    const stopping = dlnaState.status === "running" || dlnaState.status === "starting";
+    dlnaTransition = stopping ? "stopping" : "starting";
+    renderDlnaState();
+    try {
+      if (stopping) {
+        await lumex.setDlnaRunning(false);
+      } else {
+        await startDlnaWithSettings();
       }
+      dlnaTransition = null;
+      renderDlnaState(await lumex.getDlnaState());
+    } catch (err) {
+      dlnaTransition = null;
+      renderDlnaState();
+      showToast(err?.message || "Could not change TV (DLNA) state", "err");
     }
   });
 }

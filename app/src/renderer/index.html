@@ -308,11 +308,11 @@
         <div class="storage-head">
           <div class="storage-head-text">
             <h2 id="sharingPageTitle" tabindex="-1">Sharing</h2>
-            <p id="sharingSummary" class="sharing-summary">Start Sharing turns on Web Sharing and TV (DLNA) together.</p>
+            <p id="sharingSummary" class="sharing-summary">Start Sharing turns on Web Sharing. Turn on TV (DLNA) separately when needed.</p>
           </div>
           <div class="sharing-head-actions">
             <button class="btn btn-ghost" id="sharingSettingsBtn" type="button" title="Stream quality and shared library filters">Stream settings</button>
-            <button class="btn btn-primary sharing-toggle-btn" id="sharingToggleBtn" type="button" title="Turn on Web Sharing and TV (DLNA) together"><span id="sharingToggleLabel">Start Sharing</span></button>
+            <button class="btn btn-primary sharing-toggle-btn" id="sharingToggleBtn" type="button" title="Start Web Sharing"><span id="sharingToggleLabel">Start Sharing</span></button>
           </div>
         </div>
         <div class="sharing-layout">
@@ -347,6 +347,9 @@
                 <div><dt>TV name</dt><dd id="sharingDlnaStatus">Off</dd></div>
                 <div id="sharingDlnaLanRow" hidden><dt>LAN</dt><dd id="sharingDlnaStatusSub"></dd></div>
               </dl>
+              <div class="sharing-rail-actions">
+                <button class="btn" id="sharingDlnaToggleBtn" type="button" title="Turn on TV (DLNA) sharing">Start DLNA</button>
+              </div>
               <p class="folder-error web-share-error" id="sharingDlnaError" role="alert"></p>
               <p class="sharing-rail-hint" id="sharingDlnaHint"><span id="sharingDlnaNote"></span>Approve TVs in <button class="link-btn" type="button" data-open-tv-settings>TV settings</button>.</p>
             </section>
@@ -414,6 +417,30 @@
                 <span class="folder-hint">Sharper scaling and smoother gradients without changing the movie. Applies from the next movie you play; turn it off if playback stutters on this computer.</span>
               </span>
             </label>
+          </div>
+          <div class="settings-group">
+            <h5 class="settings-card-title">Subtitle Appearance</h5>
+            <div class="settings-card">
+              <div class="subtitle-preview" aria-label="Subtitle preview">
+                <span id="subtitlePreview">[Rain pattering]<br />We should head inside.</span>
+              </div>
+              <label class="field settings-card-row">
+                <span>Size</span>
+                <input class="settings-range" id="subtitleScale" type="range" min="50" max="200" step="5" value="100" />
+                <output id="subtitleScaleValue" for="subtitleScale">100%</output>
+              </label>
+              <label class="field settings-card-row">
+                <span>Text color</span>
+                <select class="settings-select" id="subtitleColor">
+                  <option value="white">White</option>
+                  <option value="yellow">Yellow</option>
+                </select>
+              </label>
+              <label class="settings-check-row settings-card-row">
+                <input id="subtitleBackground" type="checkbox" />
+                <strong>Dark background</strong>
+              </label>
+            </div>
           </div>
         </section>
 

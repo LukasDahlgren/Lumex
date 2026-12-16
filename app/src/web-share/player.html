@@ -7,6 +7,7 @@
   <title>Lumex · Player</title>
   <link rel="stylesheet" href="/assets/tokens.css" />
   <link rel="stylesheet" href="/assets/player.css" />
+  <link rel="stylesheet" href="/assets/subtitle-appearance.css" />
   <script type="module" src="/assets/player.js"></script>
 </head>
 <body class="player-body">
@@ -34,7 +35,7 @@
 
   <!-- Ready to play waiting view -->
   <!-- Active video playback stage -->
-  <main class="player-stage hud-visible" id="playerStage" hidden>
+  <main class="player-stage subtitle-style hud-visible" id="playerStage" hidden>
     <video id="videoEl" class="player-video" playsinline preload="metadata"></video>
 
     <!-- Subtitle overlay: cues are rendered here (not natively) so size/brightness work in fullscreen -->
@@ -182,11 +183,6 @@
                 <div class="menu-head"><h2>Subtitles</h2></div>
                 <div class="menu-list" id="subtitleList"></div>
                 <div class="menu-sep"></div>
-                <label class="menu-slider">
-                  <span>Size</span>
-                  <input class="volume-range" id="subSize" type="range" min="50" max="200" step="5" value="100" aria-label="Subtitle size" />
-                  <output id="subSizeOut">100%</output>
-                </label>
                 <label class="menu-slider">
                   <span>Brightness</span>
                   <input class="volume-range" id="subBrightness" type="range" min="20" max="100" step="5" value="100" aria-label="Subtitle brightness" />

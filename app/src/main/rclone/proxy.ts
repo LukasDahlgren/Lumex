@@ -1,6 +1,7 @@
 import * as crypto from "crypto";
 import * as http from "http";
 import * as net from "net";
+import { PassThrough, type Readable } from "stream";
 import { diagnosticLog } from "../diagnostic-log";
 import { recordStreamFailure } from "../playback-diagnostics";
 import { tracePlayback } from "../playback-trace";
@@ -12,7 +13,9 @@ import {
   awaitBackend,
   backendAvailable,
   backendPathFor,
+  getBoundedBackendAgent,
   getLiveStreamPort,
+  getStreamBackendAgent,
   playbackBackoffError,
   streamState,
 } from "./state";
@@ -20,6 +23,7 @@ import {
   allowPlaybackPrefetch,
   disposeRangeCache,
   getCachedSidecar,
+  hasRangeCache,
   isConfirmedPlayback,
   openBackendRange,
   rangeCacheFor,
@@ -96,16 +100,56 @@ export function isPermittedPlaybackStreamUrl(url: string, kind: "movie" | "subti
   return !!target?.responses && target.sessionKind === kind && target.encodedName === url.slice(separator + 1);
 }
 
+const IN_PROCESS_STREAM_HWM = 256 * 1024;
+
+class InProcessPlaybackResponse extends PassThrough {
+  statusCode = 0;
+  headersSent = false;
+  headers: http.OutgoingHttpHeaders = {};
+  private onHeaders?: (statusCode: number, headers: http.OutgoingHttpHeaders) => void;
+
+  constructor(
+    highWaterMark: number,
+    onHeaders: (statusCode: number, headers: http.OutgoingHttpHeaders) => void,
+  ) {
+    super({ highWaterMark });
+    this.onHeaders = onHeaders;
+  }
+
+  writeHead(statusCode: number, headers?: http.OutgoingHttpHeaders): this {
+    if (this.headersSent) return this;
+    this.statusCode = statusCode;
+    this.headers = headers ? { ...headers } : {};
+    this.headersSent = true;
+    const cb = this.onHeaders;
+    this.onHeaders = undefined;
+    cb?.(statusCode, this.headers);
+    return this;
+  }
+
+  flushHeaders(): void {
+    // No-op: writeHead notifies the in-process caller immediately.
+  }
+}
+
+const activeInProcessStreams = new Map<InProcessPlaybackResponse, string>();
+
 export function revokePlaybackTarget(relPath: string): void {
   const clean = normalizePlaybackRelPath(relPath);
   if (!clean) return;
   streamState.pathToTokens.get(clean)?.forEach(revokeToken);
+  for (const [stream, path] of [...activeInProcessStreams]) {
+    if (path === clean) stream.destroy();
+  }
   disposeRangeCache(clean);
 }
 
 export function clearPlaybackTargets(): void {
   streamState.tokenToTarget.clear();
   streamState.pathToTokens.clear();
+  for (const stream of [...activeInProcessStreams.keys()]) {
+    stream.destroy();
+  }
   disposeRangeCache();
 }
 
@@ -163,29 +207,54 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     }
   }
 
-  const cached = !isDirectPlayback();
   const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : "";
-  const failureContext = { path: target.relPath, backend: cached ? "vfs" as const : "direct" as const, method, range: rangeHeader };
+  servePlaybackRequest({
+    relPath: target.relPath,
+    method,
+    rangeHeader,
+    requestHeaders: req.headers,
+    res,
+    target,
+  });
+}
+
+interface ServePlaybackOptions {
+  relPath: string;
+  method: "GET" | "HEAD";
+  rangeHeader: string;
+  requestHeaders?: http.IncomingHttpHeaders;
+  res: http.ServerResponse;
+  target?: { relPath: string; encodedName: string; responses?: Set<http.ServerResponse> };
+  onRelease?: () => void;
+  readOnlyCache?: boolean;
+}
+
+function servePlaybackRequest(params: ServePlaybackOptions): void {
+  const { relPath, method, rangeHeader, requestHeaders, res, target, onRelease, readOnlyCache } = params;
+  const cached = !isDirectPlayback();
+  const failureContext = { path: relPath, backend: cached ? "vfs" as const : "direct" as const, method, range: rangeHeader };
   if (!streamState.backendRecovery && !backendAvailable()) {
     recordStreamFailure({ ...failureContext, status: 503, reason: "backend-unavailable" });
     res.writeHead(503, { "Content-Type": "text/plain" });
-    res.end("Stream backend unavailable");
+    if (!res.destroyed) res.end("Stream backend unavailable");
+    onRelease?.();
     return;
   }
 
   streamState.lastStreamActivityMs = Date.now();
-  streamState.recentPlaybackPaths.set(target.relPath, Date.now());
+  streamState.recentPlaybackPaths.set(relPath, Date.now());
   streamState.activeProxyRequests.set(res, failureContext);
-  target.responses?.add(res);
+  target?.responses?.add(res);
   const traceEnabled = isDriveTraceEnabled();
   const requestId = traceEnabled ? ++streamState.streamRequestId : 0;
   const requestStarted = performance.now();
-  const requestDetail = `${method} ${target.relPath}${rangeHeader ? ` range=${rangeHeader}` : ""}`;
+  const requestDetail = `${method} ${relPath}${rangeHeader ? ` range=${rangeHeader}` : ""}`;
   const errorLog = streamState.streamErrors;
-  const upstreamPath = backendPathFor(target.relPath);
+  const upstreamPath = backendPathFor(relPath);
   let forwardedBytes = 0;
   const release = () => {
-    target.responses?.delete(res);
+    target?.responses?.delete(res);
+    onRelease?.();
     if (!streamState.activeProxyRequests.delete(res)) return;
     streamState.lastStreamActivityMs = Date.now();
     if (traceEnabled) {
@@ -209,18 +278,22 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
         res.destroy();
       } else {
         res.writeHead(503, { "Content-Type": "text/plain" });
-        res.end("Stream backend unavailable");
+        if (!res.destroyed) res.end("Stream backend unavailable");
       }
       return;
     }
     const upstreamHeaders: http.OutgoingHttpHeaders = {
       Authorization: backend.authorization,
     };
-    for (const h of ["range", "if-range", "if-modified-since", "if-none-match"]) {
-      const val = req.headers[h];
-      if (val !== undefined) {
-        upstreamHeaders[h] = val;
+    if (requestHeaders) {
+      for (const h of ["range", "if-range", "if-modified-since", "if-none-match"]) {
+        const val = requestHeaders[h];
+        if (val !== undefined) {
+          upstreamHeaders[h] = val;
+        }
       }
+    } else if (rangeHeader) {
+      upstreamHeaders.range = rangeHeader;
     }
 
     if (traceEnabled) traceDrive("stream:req", `${requestDetail} id=${requestId}`);
@@ -231,6 +304,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
         method,
         path: upstreamPath,
         headers: upstreamHeaders,
+        agent: readOnlyCache ? getBoundedBackendAgent() : getStreamBackendAgent(),
       },
       (upstreamRes) => {
         const responseMs = Math.round(performance.now() - requestStarted);
@@ -250,8 +324,8 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
           // stderr and HTTP arrive on separate pipes; allow the error line to catch up.
           setTimeout(() => {
             if (streamState.streamErrors === errorLog && playbackBackoffError()) return;
-            recordStreamFailure({ ...failureContext, status, reason: errorLog.reason(target.relPath) });
-            streamState.playbackStreamError?.(target.relPath, errorLog.message(target.relPath, status));
+            recordStreamFailure({ ...failureContext, status, reason: errorLog.reason(relPath) });
+            streamState.playbackStreamError?.(relPath, errorLog.message(relPath, status));
           }, 100).unref();
         }
         const outHeaders: http.OutgoingHttpHeaders = {};
@@ -271,6 +345,11 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
           }
         }
         res.writeHead(upstreamRes.statusCode || 502, outHeaders);
+        if (res.destroyed) {
+          upstreamRes.resume();
+          upstreamRes.destroy();
+          return;
+        }
         const span = method === "GET" ? responseSpan(upstreamRes) : undefined;
         if (method === "HEAD") {
           upstreamRes.resume();
@@ -281,7 +360,12 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
             res,
             response: upstreamRes,
             ...span,
-            reopen: (from) => openBackendRange(target.relPath, from, span.end === span.total - 1 ? undefined : span.end),
+            reopen: (from) => openBackendRange(
+              relPath,
+              from,
+              span.end === span.total - 1 ? undefined : span.end,
+              readOnlyCache ? { bounded: true } : undefined,
+            ),
             canRetry: () => !playbackBackoffError(),
             onBytes: traceEnabled ? (bytes) => { forwardedBytes += bytes; } : undefined,
             onReconnect: (from, attempt, reason) => diagnosticLog("app",
@@ -316,7 +400,7 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
       recordStreamFailure({ ...failureContext, status: 502, reason: "backend-connection" });
       if (!res.headersSent) {
         res.writeHead(502, { "Content-Type": "text/plain" });
-        res.end("Bad Gateway");
+        if (!res.destroyed) res.end("Bad Gateway");
       } else {
         res.destroy();
       }
@@ -332,8 +416,10 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
   };
 
   // Serve cached sidecar subtitles straight from memory (zero Drive round-trip).
-  const cachedSidecar = getCachedSidecar(target.relPath);
-  const conditional = ["if-range", "if-modified-since", "if-none-match"].some(h => req.headers[h] !== undefined);
+  const cachedSidecar = getCachedSidecar(relPath);
+  const conditional = requestHeaders
+    ? ["if-range", "if-modified-since", "if-none-match"].some(h => requestHeaders[h] !== undefined)
+    : false;
   if (cachedSidecar && !conditional) {
     const data = cachedSidecar.data;
     const sidecarRange = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader);
@@ -347,7 +433,8 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
           "content-range": `bytes ${start}-${end}/${data.length}`,
           "content-length": String(end - start + 1),
         });
-        tracePlayback(`stream cache: serving sidecar ${target.relPath} bytes=${start}-${end} from memory`);
+        if (res.destroyed) return;
+        tracePlayback(`stream cache: serving sidecar ${relPath} bytes=${start}-${end} from memory`);
         if (method === "HEAD") res.end();
         else res.end(data.subarray(start, end + 1));
         return;
@@ -358,7 +445,8 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
         "accept-ranges": "bytes",
         "content-length": String(data.length),
       });
-      tracePlayback(`stream cache: serving sidecar ${target.relPath} from memory`);
+      if (res.destroyed) return;
+      tracePlayback(`stream cache: serving sidecar ${relPath} from memory`);
       if (method === "HEAD") res.end();
       else res.end(data);
       return;
@@ -367,15 +455,16 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
 
   // A plain single range can come from the in-memory start of the file, Cues, or cached media window.
   // Only confirmed playback may open cold-seek captures and held continuations; other valid tokens
-  // (e.g. probes or copied URLs) can read already-cached slices without allocating new fills.
+  // (e.g. probes or copied URLs) and read-only cache callers can read already-cached slices without
+  // allocating new fills or prefetching.
   const range = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader);
-  if (method === "GET" && range && !conditional && usesRangeCache(target.relPath)) {
+  if (method === "GET" && range && !conditional && (readOnlyCache ? hasRangeCache(relPath) : usesRangeCache(relPath))) {
     const start = Number(range[1]);
     const end = range[2] ? Number(range[2]) : undefined;
     if (Number.isSafeInteger(start) && (end === undefined || (Number.isSafeInteger(end) && end >= start))) {
-      const confirmed = isConfirmedPlayback(target.relPath);
-      if (confirmed) allowPlaybackPrefetch(target.relPath);
-      void rangeCacheFor(target).serve(res, start, end, confirmed).then(
+      const confirmed = !readOnlyCache && isConfirmedPlayback(relPath);
+      if (confirmed) allowPlaybackPrefetch(relPath);
+      void rangeCacheFor(target ?? { relPath, encodedName: "" }).serve(res, start, end, confirmed).then(
         handled => { if (!handled && !res.destroyed && !res.headersSent) void forwardToBackend(); },
         () => { if (res.headersSent) res.destroy(); else if (!res.destroyed) void forwardToBackend(); },
       );
@@ -383,6 +472,107 @@ function handlePlaybackProxyRequest(req: http.IncomingMessage, res: http.ServerR
     }
   }
   void forwardToBackend();
+}
+
+export interface OpenPlaybackRangeOptions {
+  /** Expected total file size; allows a 200 response when requesting [0, size - 1]. */
+  size?: number;
+  /** Accept a 200 full-file response even when requesting a partial prefix range. */
+  allowFullResponse?: boolean;
+  /** PassThrough highWaterMark in bytes (default 256 KiB). */
+  highWaterMark?: number;
+  /** Optional abort signal to cancel header wait or destroy the stream. */
+  signal?: AbortSignal;
+  /** Serve from already-cached RAM when present without starting fills/prefetch; use bounded backend agent on miss. */
+  readOnlyCache?: boolean;
+}
+
+/**
+ * Opens a Drive playback range (or full file when `start` is undefined) directly in-process
+ * through the playback proxy's range cache, sidecar cache, and resumable backend reader,
+ * avoiding a loopback TCP double-hop through `127.0.0.1:<streamPort>`.
+ */
+export function openPlaybackRangeStream(
+  relPath: string,
+  start?: number,
+  end?: number,
+  options: OpenPlaybackRangeOptions = {},
+): Promise<Readable> {
+  const clean = normalizePlaybackRelPath(relPath);
+  if (!clean) return Promise.reject(new Error("Invalid playback path"));
+  if (options.signal?.aborted) return Promise.reject(new Error("Stream request aborted"));
+  const backoff = playbackBackoffError();
+  if (backoff) return Promise.reject(new Error(backoff));
+  let rangeHeader = "";
+  if (start !== undefined) {
+    if (!Number.isSafeInteger(start) || start < 0) {
+      return Promise.reject(new Error("Invalid playback range start"));
+    }
+    if (end !== undefined && (!Number.isSafeInteger(end) || end < start)) {
+      return Promise.reject(new Error("Invalid playback range end"));
+    }
+    rangeHeader = `bytes=${start}-${end ?? ""}`;
+  }
+
+  return new Promise<Readable>((resolve, reject) => {
+    let settled = false;
+    const highWaterMark = options.highWaterMark && options.highWaterMark > 0
+      ? options.highWaterMark
+      : IN_PROCESS_STREAM_HWM;
+
+    const onAbort = () => {
+      if (!settled) {
+        settled = true;
+        res.on("error", () => {});
+        res.destroy();
+        reject(new Error("Stream request aborted"));
+      } else {
+        res.destroy();
+      }
+    };
+
+    const res = new InProcessPlaybackResponse(highWaterMark, (statusCode) => {
+      if (settled) return;
+      const fullRangeRequested = start === 0 && (
+        end === undefined || (options.size !== undefined && end === options.size - 1)
+      );
+      const ok = start === undefined
+        ? statusCode === 200
+        : statusCode === 206 || (statusCode === 200 && (options.allowFullResponse || fullRangeRequested));
+      settled = true;
+      if (!ok) {
+        options.signal?.removeEventListener("abort", onAbort);
+        res.on("error", () => {});
+        res.destroy();
+        reject(new Error(`Stream returned ${statusCode}`));
+        return;
+      }
+      resolve(res);
+    });
+
+    activeInProcessStreams.set(res, clean);
+    if (options.signal) {
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    res.once("close", () => {
+      options.signal?.removeEventListener("abort", onAbort);
+      if (!settled) {
+        settled = true;
+        reject(new Error("Stream closed before headers"));
+      }
+    });
+
+    servePlaybackRequest({
+      relPath: clean,
+      method: "GET",
+      rangeHeader,
+      res: res as unknown as http.ServerResponse,
+      readOnlyCache: options.readOnlyCache,
+      onRelease: () => {
+        activeInProcessStreams.delete(res);
+      },
+    });
+  });
 }
 
 /** Open client sockets on the playback proxy (players keep these alive between range requests). */

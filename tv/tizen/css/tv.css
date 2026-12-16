@@ -1020,6 +1020,15 @@ body.is-old-tv .ambient-glow {
   margin-right: 30px;
 }
 
+.subtitle-preview {
+  min-height: 164px;
+  padding: 18px;
+  text-align: center;
+  border-radius: var(--radius-md);
+  margin-bottom: 14px;
+  background: linear-gradient(120deg, #17242c 35%, #8a9b9d 82%);
+}
+
 /* ---------- Movie page ---------- */
 
 .detail-backdrop-layer {
@@ -1465,13 +1474,20 @@ body.is-old-tv .ambient-glow {
   display: inline-block;
   padding: 6px 18px;
   border-radius: 8px;
-  background: rgba(0, 0, 0, 0.55);
   color: #fff;
   font-size: 46px;
   font-weight: 600;
   line-height: 1.25;
   white-space: pre-line;
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+}
+
+.sub-text.has-background {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.sub-text.is-yellow {
+  color: #ffe680;
 }
 
 .spinner {

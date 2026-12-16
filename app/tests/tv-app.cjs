@@ -140,7 +140,7 @@ test("TV app pairs with a bearer credential: no cookie, CORS for its own origin"
   const lib = await request(port, { reqPath: "/api/library", headers: bearer });
   assert.equal(lib.status, 200);
   assert.equal(lib.headers["access-control-allow-origin"], "null");
-  assert.equal(lib.headers["access-control-expose-headers"], "x-lumex-credential");
+  assert.equal(lib.headers["access-control-expose-headers"], "x-lumex-credential, X-Lumex-Start-Sec");
 
   // Preflight for API paths only.
   const pre = await request(port, { method: "OPTIONS", reqPath: "/api/library", headers: { Origin: "null", "Access-Control-Request-Headers": "authorization" } });
@@ -192,12 +192,62 @@ test("browsers keep the cookie-only CSRF defences", async () => {
   await ws.stopWebShare({ silent: true });
 });
 
-test("TV live TS accepts HEAD and chunked GET only for the paired movie", async () => {
+test("capped TV output stays under 65 Mbps across rolling seconds, including after a stall", async () => {
+  const { paceTvStream } = require(path.join(distMain, "tv-stream-rate.js"));
+  let now = 0;
+  const abort = new AbortController();
+  const data = Buffer.alloc(20_000_000, 0x47);
+  const recent = [];
+  let total = 0, peak = 0;
+  for await (const part of paceTvStream(Readable.from([data]), 65, abort.signal, () => now,
+    async ms => { now += ms + 0.5; })) {
+    assert.ok(part.equals(data.subarray(total, total + part.length)));
+    total += part.length;
+    recent.push({ at: now, bytes: part.length });
+    while (recent[0].at <= now - 1000) recent.shift();
+    peak = Math.max(peak, recent.reduce((sum, p) => sum + p.bytes, 0));
+    if (total === part.length) now += 3000;
+  }
+  assert.equal(total, data.length);
+  assert.ok(peak * 8 <= 65e6 && peak * 8 > 62e6, String(peak));
+  abort.abort();
+  await assert.rejects(paceTvStream(Readable.from([data]), 65, abort.signal).next(), { name: "AbortError" });
+});
+
+test("TV live HTTP paces a prebuffered stream and counts every delivered byte", async () => {
+  const data = Buffer.alloc(250000, 0x47);
+  const { port } = await startServer({ streaming: {
+    async live() { return { contentType: "video/mpeg", liveMaxMbps: 8, body: Readable.from([data]) }; },
+  } });
+  const paired = await pairTv(port);
+  const headers = { ...TV_HEADERS, Authorization: `Bearer ${paired.json.credential}` };
+  const tok = await request(port, { reqPath: "/api/stream/movie1", headers });
+  const start = performance.now();
+  const live = await request(port, { reqPath: `/s/${tok.json.token}/live/movie1.ts` });
+  assert.ok(performance.now() - start >= 230);
+  assert.ok(live.body.equals(data));
+  const { sharingActivity } = require(path.join(distMain, "sharing-activity.js"));
+  assert.equal(sharingActivity.snapshot().find(c => c.source === "web").bytesSent, data.length);
+});
+
+test("TV live TS accepts HEAD and chunked GET only for the paired movie", async (t) => {
+  const { sharingActivity } = require(path.join(distMain, "sharing-activity.js"));
+  const activity = () => sharingActivity.snapshot().find(c => c.source === "web");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let duringPlayback;
+  async function* packets() {
+    yield Buffer.alloc(188, 0x47);
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(25_000); // A single GET outlives the HLS segment idle timeout.
+    yield Buffer.alloc(188, 0x47);
+    await new Promise(resolve => setImmediate(resolve));
+    duringPlayback = activity();
+  }
   const calls = [];
   const { port } = await startServer({ streaming: {
     async live(id, query, head, call) {
       calls.push([id, query.get("audio"), head, !!call.client]);
-      return { contentType: "video/mpeg", body: head ? Buffer.alloc(0) : Readable.from([Buffer.alloc(188, 0x47)]) };
+      return { contentType: "video/mpeg", body: head ? Buffer.alloc(0) : Readable.from(packets()) };
     },
   } });
   const paired = await pairTv(port);
@@ -209,9 +259,21 @@ test("TV live TS accepts HEAD and chunked GET only for the paired movie", async 
   assert.equal(live.status, 200);
   assert.equal(live.headers["content-type"], "video/mpeg");
   assert.equal(live.headers["accept-ranges"], "none");
-  assert.equal(live.body.length, 188);
+  assert.equal(live.body.length, 376);
+  assert.equal(duringPlayback.bytesSent, 376);
+  const rate = await request(port, { reqPath: "/api/stream-rate", headers });
+  assert.deepEqual(rate.json, { bitsPerSecond: duringPlayback.bitsPerSecond });
+  assert.equal(rate.headers["cache-control"], "no-store");
+  assert.equal((await request(port, { reqPath: "/api/stream-rate" })).status, 401);
+  assert.equal(duringPlayback.activeStreams, 1);
+  assert.ok(duringPlayback.bitsPerSecond > 0);
+  assert.equal(activity().activeStreams, 0);
   assert.equal((await request(port, { reqPath: reqPath.replace("movie1", "movie2") })).status, 403);
   assert.deepEqual(calls, [["movie1", "a1", true, true], ["movie1", "a1", false, true]]);
+  const other = await pairTv(port);
+  const otherRate = await request(port, { reqPath: "/api/stream-rate",
+    headers: { ...TV_HEADERS, Authorization: `Bearer ${other.json.credential}` } });
+  assert.deepEqual(otherRate.json, { bitsPerSecond: 0 });
 });
 
 test("AVPlay keeps its AAC preference on credential-free playlist requests", async () => {
@@ -1344,7 +1406,7 @@ function createMultiHostAppHarness(stored, hostAnswers) {
   const viewSearch = make("div", { id: "viewSearch", hidden: true }, home);
   for (const id of ["searchInput", "searchPane", "searchGrid", "searchEmpty"]) make("div", { id }, viewSearch);
   const viewSettings = make("div", { id: "viewSettings", hidden: true }, home);
-  for (const id of ["setHosts", "setAddHost", "setDirect", "setFastUi", "setPhone"]) make("div", { id }, viewSettings);
+  for (const id of ["setHosts", "setAddHost", "setDirect", "setFastUi", "setPhone", "setSubtitleSize", "setSubtitleColor", "setSubtitleBackground", "subtitlePreview"]) make("div", { id }, viewSettings);
 
   const detail = make("section", { id: "detail", class: "screen", hidden: true });
   for (const id of ["detailBackdropA", "detailBackdropB", "detailBackdropNav", "detailPane", "detailTitle", "detailGenres", "detailMeta", "detailOverview", "detailProgress", "detailProgressFill", "detailProgressText", "detailActions", "detailFacts", "detailSimilar"]) {
@@ -1489,6 +1551,31 @@ function sharingHost(name, movies) {
   };
 }
 
+test("TV app: subtitle appearance previews and persists on the TV", async () => {
+  const host = sharingHost("Mac", []);
+  const app = createMultiHostAppHarness({ hosts: [{ server: PC, credential: "pc" }], activeServer: PC }, { [PC]: host });
+  await app.advance(10);
+  app.doc.querySelector('[data-tab="settings"]').click();
+  const preview = app.byId("subtitlePreview");
+  assert.equal(preview.style.fontSize, "46px");
+  assert.equal(preview.classList.contains("has-background"), false);
+  app.byId("setSubtitleSize").click();
+  app.byId("setSubtitleColor").click();
+  app.byId("setSubtitleBackground").click();
+  assert.equal(preview.style.fontSize, "58px");
+  assert.equal(preview.classList.contains("is-yellow"), true);
+  assert.equal(preview.classList.contains("has-background"), true);
+
+  const reopened = createMultiHostAppHarness(app.saved(), { [PC]: host });
+  await reopened.advance(10);
+  reopened.doc.querySelector('[data-tab="settings"]').click();
+  assert.equal(reopened.byId("setSubtitleSize").textContent, "Large");
+  assert.equal(reopened.byId("setSubtitleBackground").getAttribute("aria-checked"), "true");
+  reopened.L.player.open({ id: "appearance-fixture", durationSec: 60 });
+  assert.equal(reopened.byId("subText").style.fontSize, preview.style.fontSize);
+  assert.equal(reopened.byId("subText").classList.contains("has-background"), true);
+});
+
 test("TV app: Home has the desktop's sections in the desktop's order", async () => {
   const movies = [
     { id: "m1", title: "Arrival", playable: true, addedAt: "2026-01-01", resumeSec: 600, durationSec: 7000 },
@@ -1574,6 +1661,32 @@ test("TV app: with every saved computer off, Setup lists them and Disconnect kee
   assert.deepEqual(buttons.map((b) => b.getAttribute("data-server")), [PC, MAC]);
   assert.match(app.byId("setupStatus").textContent, /None of your computers/);
   assert.equal(app.byId("serverInput").value, "", "the address field is for a new computer");
+});
+
+test("TV Info refreshes live transfer rate only while visible", async () => {
+  const host = sharingHost("Lumex", []);
+  let polls = 0;
+  const app = createMultiHostAppHarness({
+    hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC,
+  }, { [PC]: (path, body) => path === "/api/stream-rate" ? { bitsPerSecond: ++polls * 12500000 } : host(path, body) });
+  await app.advance(10);
+  const { L } = app;
+  L.createEngine = () => ({ open: async () => {}, duration: () => 600, destroy() {} });
+  L.api.movie = async () => ({ ...movieInfo, playback: { ...movieInfo.playback, bitrateKbps: 45000 } });
+  L.api.streamToken = async () => ({ token: "tv" });
+  L.player.open({ id: "movie1", title: "Test", durationSec: 600 }, 0);
+  await app.flushMicrotasks();
+  assert.equal(polls, 0);
+  app.byId("hudInfo").click();
+  await app.flushMicrotasks();
+  const values = () => app.byId("infoBody").children.map(node => node.textContent);
+  assert.ok(values().includes("45.0 Mbps"));
+  assert.ok(values().includes("12.5 Mbps"));
+  await app.advance(1000);
+  assert.ok(values().includes("25.0 Mbps"));
+  app.byId("hudInfo").click();
+  await app.advance(2000);
+  assert.equal(polls, 2);
 });
 
 test("capped AVPlay opens continuous TS, resumes on the host and falls back at movie time", async () => {
@@ -2042,4 +2155,297 @@ test("TV player: defers overlay subtitles until playback has started", async () 
   assert.ok(fetched.some((p) => p.endsWith("/s/tok1/subs/m1/s0.vtt")), "overlay subtitles are fetched once playback ticks");
   assert.equal(app.byId("subText").hidden, false);
   assert.equal(app.byId("subText").textContent, "Hello");
+});
+
+test("TV api: headHeader reads response header via fetch or XMLHttpRequest and resolves null on failure", async () => {
+  const fetchCalls = [];
+  let fetchMode = "ok";
+  const ctxFetch = loadTvScripts({
+    fetch: async (url, init) => {
+      fetchCalls.push({ url, method: init && init.method });
+      if (fetchMode === "error") throw new TypeError("Failed to fetch");
+      if (fetchMode === "404") return { ok: false, status: 404, headers: { get: () => "12.3" } };
+      if (fetchMode === "missing") return { ok: true, status: 200, headers: { get: () => null } };
+      if (fetchMode === "blank") return { ok: true, status: 200, headers: { get: () => "   " } };
+      return { ok: true, status: 200, headers: { get: (name) => (name === "X-Lumex-Start-Sec" ? " 116.400 " : null) } };
+    },
+    setTimeout,
+    clearTimeout,
+    Promise,
+  });
+  const apiFetch = ctxFetch.window.Lumex.api;
+  assert.equal(await apiFetch.headHeader("http://pc:47100/s/tok/live/m1.ts?start=120.000", "X-Lumex-Start-Sec", 1000), "116.400");
+  assert.equal(fetchCalls[0].method, "HEAD");
+  fetchMode = "missing";
+  assert.equal(await apiFetch.headHeader("http://pc:47100/s/tok/live/m1.ts?start=120.000", "X-Lumex-Start-Sec", 1000), null);
+  fetchMode = "blank";
+  assert.equal(await apiFetch.headHeader("http://pc:47100/s/tok/live/m1.ts?start=120.000", "X-Lumex-Start-Sec", 1000), null);
+  fetchMode = "404";
+  assert.equal(await apiFetch.headHeader("http://pc:47100/s/tok/live/m1.ts?start=120.000", "X-Lumex-Start-Sec", 1000), null);
+  fetchMode = "error";
+  assert.equal(await apiFetch.headHeader("http://pc:47100/s/tok/live/m1.ts?start=120.000", "X-Lumex-Start-Sec", 1000), null);
+
+  // XMLHttpRequest path (Samsung Tizen / Chromium 47)
+  let xhrMode = "ok";
+  const xhrCalls = [];
+  function FakeXHR() {
+    this.readyState = 0;
+    this.status = 0;
+    this.withCredentials = true;
+  }
+  FakeXHR.prototype.open = function (method, url) {
+    xhrCalls.push({ method, url });
+  };
+  FakeXHR.prototype.getResponseHeader = function (name) {
+    return name === "X-Lumex-Start-Sec" && xhrMode === "ok" ? " 42.250 " : null;
+  };
+  FakeXHR.prototype.abort = function () {};
+  FakeXHR.prototype.send = function () {
+    const self = this;
+    setImmediate(() => {
+      if (xhrMode === "error") {
+        if (self.onerror) self.onerror();
+        return;
+      }
+      self.readyState = 4;
+      self.status = xhrMode === "500" ? 500 : 200;
+      if (self.onreadystatechange) self.onreadystatechange();
+    });
+  };
+  const ctxXhr = loadTvScripts({
+    XMLHttpRequest: FakeXHR,
+    setTimeout,
+    clearTimeout,
+    Promise,
+  });
+  const apiXhr = ctxXhr.window.Lumex.api;
+  assert.equal(await apiXhr.headHeader("http://pc:47100/s/tok/live/m1.ts?start=50.000", "X-Lumex-Start-Sec", 1000), "42.250");
+  assert.equal(xhrCalls[0].method, "HEAD");
+  xhrMode = "500";
+  assert.equal(await apiXhr.headHeader("http://pc:47100/s/tok/live/m1.ts?start=50.000", "X-Lumex-Start-Sec", 1000), null);
+  xhrMode = "error";
+  assert.equal(await apiXhr.headHeader("http://pc:47100/s/tok/live/m1.ts?start=50.000", "X-Lumex-Start-Sec", 1000), null);
+});
+
+test("TV player: uncapped live resume snaps offset via HEAD X-Lumex-Start-Sec and aligns subtitles and timeline", async () => {
+  const movie = { id: "m1", title: "Uncapped MKV", year: 2024, playable: true, durationSec: 3600 };
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC },
+    {
+      [PC]: (p) => {
+        if (p === "/api/session") return { paired: true, role: "player", deviceName: "Samsung TV", hostName: "PC" };
+        if (p === "/api/library") return { movies: [movie], continueWatching: [], watchlist: [] };
+        if (p === "/api/movie/m1") {
+          return {
+            movieId: "m1",
+            delivery: "hls",
+            audioTracks: [{ id: "a0", label: "English · TrueHD", language: "eng", codec: "TrueHD Atmos", delivered: "aac", default: true }],
+            subtitleTracks: [{ id: "s0", label: "English", language: "eng", available: true }],
+            playback: { mode: "compatible", container: "MKV", videoCodec: "HEVC" },
+          };
+        }
+        if (p === "/api/stream/m1") return { token: "tok1" };
+        return { ok: true };
+      },
+    }
+  );
+  await app.advance(10);
+
+  const { L } = app;
+  const opens = [];
+  const headCalls = [];
+  let listener;
+  L.hasNativePlayer = () => true;
+  L.createEngine = (events) => {
+    listener = events;
+    return {
+      open(url, at, opts) { opens.push({ url, at, opts }); return Promise.resolve(); },
+      duration() { return 3600; },
+      play() {},
+      pause() {},
+      seek: () => Promise.resolve(true),
+      selectAudio: () => true,
+      suspend() {},
+      restore() { return true; },
+      destroy() {},
+    };
+  };
+  L.api.headHeader = async (url, headerName) => {
+    headCalls.push({ url, headerName });
+    if (url.includes("start=120.000")) return "116.400";
+    if (url.includes("start=200.000")) return "195.200";
+    return null;
+  };
+  L.api.fetchText = async () =>
+    "WEBVTT\n\n00:01:58.000 --> 00:01:59.500\nSnapped cue\n\n00:02:01.500 --> 00:02:03.000\nUnsnapped cue\n";
+
+  L.player.open(movie, 120);
+  await app.flushMicrotasks();
+
+  assert.equal(headCalls.length, 1, "uncapped live resume queries HEAD for keyframe offset");
+  assert.equal(headCalls[0].headerName, "X-Lumex-Start-Sec");
+  assert.equal(headCalls[0].url, PC + "/s/tok1/live/m1.ts?audio=a0&start=120.000");
+  assert.equal(opens.length, 1);
+  assert.equal(opens[0].url, PC + "/s/tok1/live/m1.ts?audio=a0&start=120.000", "keeps pre-prepare URL intact");
+  assert.equal(opens[0].at, 0);
+  assert.equal(opens[0].opts.adaptive, false);
+
+  L.player.command({ type: "subtitle", trackId: "s0" });
+  await app.flushMicrotasks();
+
+  // Engine reports 2.0 s into the live stream -> 116.4 + 2.0 = 118.4 s (1:58), matching Snapped cue.
+  listener.time(2);
+  await app.flushMicrotasks();
+  assert.equal(app.byId("timeNow").textContent, "1:58");
+  assert.equal(app.byId("subText").textContent, "Snapped cue");
+  assert.equal(app.byId("subText").hidden, false);
+
+  // Seeking in uncapped live mode also snaps offset via HEAD.
+  L.player.command({ type: "seek", positionSec: 200 });
+  await app.flushMicrotasks();
+  assert.equal(headCalls.length, 2);
+  assert.equal(opens.length, 2);
+  listener.time(1);
+  await app.flushMicrotasks();
+  assert.equal(app.byId("timeNow").textContent, "3:16"); // 195.2 + 1 = 196.2 -> 3:16
+  L.player.close();
+});
+
+test("TV player: uncapped live at 0 and capped live resume skip HEAD completely", async () => {
+  const movie = { id: "m1", title: "No HEAD Cases", year: 2024, playable: true, durationSec: 3600 };
+  let capped = false;
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC },
+    {
+      [PC]: (p) => {
+        if (p === "/api/session") return { paired: true, role: "player", deviceName: "Samsung TV", hostName: "PC" };
+        if (p === "/api/library") return { movies: [movie], continueWatching: [], watchlist: [] };
+        if (p === "/api/movie/m1") {
+          return {
+            movieId: "m1",
+            delivery: "hls",
+            audioTracks: [{ id: "a0", label: "English · TrueHD", language: "eng", codec: "TrueHD Atmos", delivered: "aac", default: true }],
+            subtitleTracks: [],
+            playback: capped
+              ? { mode: "transcoded", container: "MKV", videoCodec: "HEVC", capped: { maxBitrateMbps: 20 } }
+              : { mode: "compatible", container: "MKV", videoCodec: "HEVC" },
+          };
+        }
+        if (p === "/api/stream/m1") return { token: "tok1" };
+        return { ok: true };
+      },
+    }
+  );
+  await app.advance(10);
+
+  const { L } = app;
+  const opens = [];
+  const headCalls = [];
+  L.hasNativePlayer = () => true;
+  L.createEngine = () => ({
+    open(url, at, opts) { opens.push({ url, at, opts }); return Promise.resolve(); },
+    duration() { return 3600; },
+    play() {},
+    pause() {},
+    seek: () => Promise.resolve(true),
+    selectAudio: () => true,
+    suspend() {},
+    restore() { return true; },
+    destroy() {},
+  });
+  L.api.headHeader = async (url, headerName) => {
+    headCalls.push({ url, headerName });
+    return "0";
+  };
+
+  // Uncapped live start at 0 -> no HEAD.
+  L.player.open(movie, 0);
+  await app.flushMicrotasks();
+  assert.equal(headCalls.length, 0, "start at 0 must not send HEAD");
+  assert.equal(opens.length, 1);
+  assert.equal(opens[0].url, PC + "/s/tok1/live/m1.ts?audio=a0&start=0.000");
+  L.player.close();
+
+  // Capped live resume at 80 -> no HEAD.
+  capped = true;
+  if (typeof L.api.clearMovieCache === "function") L.api.clearMovieCache();
+  L.player.open(movie, 80);
+  await app.flushMicrotasks();
+  assert.equal(headCalls.length, 0, "capped live resume must not send HEAD");
+  assert.equal(opens.length, 2);
+  assert.equal(opens[1].url, PC + "/s/tok1/live/m1.ts?audio=a0&start=80.000");
+  L.player.close();
+});
+
+test("TV player: uncapped live resume falls back cleanly when HEAD fails, omits header, or is superseded", async () => {
+  const movie = { id: "m1", title: "Fallback MKV", year: 2024, playable: true, durationSec: 3600 };
+  const app = createMultiHostAppHarness(
+    { hosts: [{ server: PC, credential: "pc", lastUsedAt: 2 }], activeServer: PC },
+    {
+      [PC]: (p) => {
+        if (p === "/api/session") return { paired: true, role: "player", deviceName: "Samsung TV", hostName: "PC" };
+        if (p === "/api/library") return { movies: [movie], continueWatching: [], watchlist: [] };
+        if (p === "/api/movie/m1") {
+          return {
+            movieId: "m1",
+            delivery: "hls",
+            audioTracks: [{ id: "a0", label: "English · TrueHD", language: "eng", codec: "TrueHD Atmos", delivered: "aac", default: true }],
+            subtitleTracks: [],
+            playback: { mode: "compatible", container: "MKV", videoCodec: "HEVC" },
+          };
+        }
+        if (p === "/api/stream/m1") return { token: "tok1" };
+        return { ok: true };
+      },
+    }
+  );
+  await app.advance(10);
+
+  const { L } = app;
+  const opens = [];
+  let listener;
+  L.hasNativePlayer = () => true;
+  L.createEngine = (events) => {
+    listener = events;
+    return {
+      open(url, at, opts) { opens.push({ url, at, opts }); return Promise.resolve(); },
+      duration() { return 3600; },
+      play() {},
+      pause() {},
+      seek: () => Promise.resolve(true),
+      selectAudio: () => true,
+      suspend() {},
+      restore() { return true; },
+      destroy() {},
+    };
+  };
+
+  // Case 1: headHeader returns null (header absent / HTTP error)
+  L.api.headHeader = async () => null;
+  L.player.open(movie, 90);
+  await app.flushMicrotasks();
+  assert.equal(opens.length, 1);
+  listener.time(3);
+  await app.flushMicrotasks();
+  assert.equal(app.byId("timeNow").textContent, "1:33", "falls back to requested startSec when header is null");
+
+  // Case 2: headHeader rejects unexpectedly
+  L.api.headHeader = async () => { throw new Error("boom"); };
+  L.player.command({ type: "seek", positionSec: 150 });
+  await app.flushMicrotasks();
+  assert.equal(opens.length, 2);
+  listener.time(2);
+  await app.flushMicrotasks();
+  assert.equal(app.byId("timeNow").textContent, "2:32", "falls back to requested startSec on rejection");
+
+  // Case 3: stale HEAD resolution after close() does not open engine
+  let resolveStale;
+  L.api.headHeader = () => new Promise((r) => { resolveStale = r; });
+  L.player.command({ type: "seek", positionSec: 210 });
+  await app.flushMicrotasks();
+  assert.equal(opens.length, 2, "engine.open waits for HEAD");
+  L.player.close();
+  resolveStale("206.000");
+  await app.flushMicrotasks();
+  assert.equal(opens.length, 2, "stale HEAD resolution after close must not open engine");
 });

@@ -1,0 +1,30 @@
+.subtitle-style {
+  --sub-scale: 1;
+  --sub-brightness: 1;
+  --sub-color: #fff;
+  --sub-background: transparent;
+}
+
+.subtitle-style.sub-yellow {
+  --sub-color: #ffe680;
+}
+
+.subtitle-style.sub-background {
+  --sub-background: rgba(0, 0, 0, 0.55);
+}
+
+.subtitle-text {
+  max-width: 100%;
+  text-align: center;
+  font-family: "Inter", sans-serif;
+  font-size: calc(var(--sub-scale) * var(--sub-base-size, clamp(16px, 2.5vw, 38px)));
+  line-height: 1.25;
+  font-weight: 600;
+  color: var(--sub-color);
+  background: var(--sub-background);
+  padding: 0.13em 0.39em;
+  border-radius: 0.17em;
+  filter: brightness(var(--sub-brightness));
+  text-shadow: 0 0 3px #000, 0 1px 3px #000, 0 2px 6px rgba(0, 0, 0, 0.9);
+  white-space: pre-wrap;
+}

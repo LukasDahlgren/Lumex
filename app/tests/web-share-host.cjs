@@ -19,6 +19,9 @@ const distMain = process.env.LUMEX_DIST_MAIN
 const mdns = require(path.join(distMain, "web-share-mdns.js"));
 const host = require(path.join(distMain, "web-share-host.js"));
 const ws = require(path.join(distMain, "web-share.js"));
+const hostRcloneStreamServer = require(path.join(distMain, "rclone", "stream-server.js"));
+const hostRclonePrefetch = require(path.join(distMain, "rclone", "prefetch.js"));
+const hostRcloneProxy = require(path.join(distMain, "rclone", "proxy.js"));
 
 const {
   MDNS_MULTICAST_ADDR,
@@ -720,4 +723,419 @@ test("custom domain + LAN listener: the HTTPS domain stays primary and drives th
   assert.equal(decorated.pairingLink, "https://lumex.example.com/#pair=123456");
   // The LAN URL is still discoverable as the bound endpoint.
   assert.deepEqual(extractBoundEndpoint(state), { address: "192.168.1.20", port: 47100 });
+});
+
+test("openPlaybackRangeStream serves ranges in-process without loopback proxy sockets and tracks active requests", async (t) => {
+  const http = require("node:http");
+  const { spawn } = require("node:child_process");
+  const config = require(path.join(distMain, "config.js"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-inproc-stream-"));
+  t.mock.method(config, "getDataDir", () => tmp);
+  t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
+  t.mock.method(config, "isDirectPlayback", () => false);
+
+  const payload = Buffer.alloc(128 * 1024, 0x41);
+  for (let i = 0; i < payload.length; i += 1) payload[i] = i & 0xff;
+  let backendHits = 0;
+  let holdSlowRequest = null;
+
+  const backendServer = http.createServer((req, res) => {
+    backendHits += 1;
+    if (req.url && req.url.endsWith("/Missing.mkv")) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Not Found");
+      return;
+    }
+    if (req.url && req.url.endsWith("/Slow.mkv")) {
+      res.writeHead(206, {
+        "Content-Type": "video/x-matroska",
+        "Accept-Ranges": "bytes",
+        "Content-Range": `bytes 0-${payload.length - 1}/${payload.length}`,
+        "Content-Length": String(payload.length),
+      });
+      res.write(payload.subarray(0, 1024));
+      holdSlowRequest = () => {
+        if (!res.destroyed) res.end(payload.subarray(1024));
+      };
+      return;
+    }
+    const m = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range || ""));
+    if (m) {
+      const start = Number(m[1]);
+      const end = m[2] ? Math.min(payload.length - 1, Number(m[2])) : payload.length - 1;
+      const slice = payload.subarray(start, end + 1);
+      res.writeHead(206, {
+        "Content-Type": "video/mp4",
+        "Accept-Ranges": "bytes",
+        "Content-Range": `bytes ${start}-${end}/${payload.length}`,
+        "Content-Length": String(slice.length),
+      });
+      res.end(slice);
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/plain", "Content-Length": String(payload.length) });
+    res.end(payload);
+  });
+
+  await new Promise((resolve) => backendServer.listen(0, "127.0.0.1", resolve));
+  const backendPort = backendServer.address().port;
+
+  let child;
+  t.mock.method(require("node:child_process"), "spawn", (_bin, args) => {
+    const addrIdx = args.indexOf("--addr");
+    const port = Number(args[addrIdx + 1].split(":").at(-1));
+    // Spawn a tiny TCP forwarder to our in-test backendServer so rclone lifecycle matches production.
+    child = spawn(process.execPath, ["-e", `
+      const net = require("node:net");
+      net.createServer((sock) => {
+        const up = net.connect(${backendPort}, "127.0.0.1");
+        sock.pipe(up);
+        up.pipe(sock);
+        sock.on("error", () => up.destroy());
+        up.on("error", () => sock.destroy());
+      }).listen(${port}, "127.0.0.1");
+    `], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    return child;
+  });
+
+  const rclonePath = path.join(distMain, "rclone.js");
+  delete require.cache[require.resolve(rclonePath)];
+  const rclone = require(rclonePath);
+
+  t.after(() => {
+    rclone.stopStreamServer();
+    rclone.closePlaybackProxy();
+    backendServer.close();
+    try { child?.kill(); } catch {}
+    delete require.cache[require.resolve(rclonePath)];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const ensured = await rclone.ensureStreamServer("", 300);
+  assert.equal(ensured.ok, true, ensured.error);
+
+  // 1. In-process range read returns exact bytes with zero loopback proxy sockets opened.
+  rclone.allowPlaybackPrefetch("Movies/Sample.mp4");
+  const stream = await rclone.openPlaybackRangeStream("Movies/Sample.mp4", 0, 4095, { size: payload.length });
+  const chunks = [];
+  for await (const c of stream) chunks.push(c);
+  assert.ok(Buffer.concat(chunks).equals(payload.subarray(0, 4096)));
+  assert.equal(rclone.countOpenProxySockets(), 0);
+
+  // 2. Second range read within cached head hits RAM without hitting backend again.
+  const hitsBeforeCache = backendHits;
+  const cachedStream = await rclone.openPlaybackRangeStream("Movies/Sample.mp4", 1024, 2047, { size: payload.length });
+  const cachedChunks = [];
+  for await (const c of cachedStream) cachedChunks.push(c);
+  assert.ok(Buffer.concat(cachedChunks).equals(payload.subarray(1024, 2048)));
+  assert.equal(backendHits, hitsBeforeCache);
+
+  // 3. Active in-process stream keeps hasActiveStreamConnections() true so idle watchdog will not kill rclone.
+  const slowStream = await rclone.openPlaybackRangeStream("Movies/Slow.mkv", 0, payload.length - 1, { size: payload.length });
+  assert.equal(await rclone.hasActiveStreamConnections(), true);
+  assert.equal(rclone.countOpenProxySockets(), 0);
+  holdSlowRequest?.();
+  const slowChunks = [];
+  for await (const c of slowStream) slowChunks.push(c);
+  assert.equal(Buffer.concat(slowChunks).length, payload.length);
+  await flushMicrotasks();
+  assert.equal(await rclone.hasActiveStreamConnections(), false);
+
+  // 4. 404 rejects cleanly without unhandled stream errors.
+  await assert.rejects(
+    rclone.openPlaybackRangeStream("Movies/Missing.mkv", 0, 1023, { size: 1024 }),
+    /Stream returned 404/,
+  );
+});
+
+test("movieIdFor is deterministic and cached, and sharedEntries caches while invalidating immediately on restriction edits", (t) => {
+  const store = require(path.join(distMain, "store.js"));
+  const id1 = host.movieIdFor("Movies/CacheTest.mp4");
+  const id2 = host.movieIdFor("Movies/CacheTest.mp4");
+  assert.equal(id1, id2);
+  assert.equal(id1.length, 22);
+
+  let dlna = { cleanedOnly: false, deepCleanedOnly: false, selectedOnly: false, selectedPaths: [] };
+  const snapshotMock = t.mock.method(store, "getLibrarySnapshot", () => ({
+    version: 1,
+    remote: "gdrive:",
+    syncedAt: null,
+    seededFromMeta: false,
+    space: null,
+    files: [
+      { Path: "Movies/CacheTest.mp4", Name: "CacheTest.mp4", Size: 1024, MimeType: "video/mp4", ModTime: "2026-01-01T00:00:00Z" },
+      { Path: "Movies/Other.mp4", Name: "Other.mp4", Size: 2048, MimeType: "video/mp4", ModTime: "2026-01-01T00:00:00Z" },
+    ],
+  }));
+  t.mock.method(store, "getLocalLibraryItemsWithStatus", () => []);
+  t.mock.method(store, "getDlnaSettings", () => dlna);
+  t.mock.method(store, "getOverride", () => null);
+
+  host.invalidateSharedEntriesCache();
+  assert.equal(host.resolveWebShareMovieRelPath(id1), "Movies/CacheTest.mp4");
+  assert.equal(snapshotMock.mock.callCount(), 1);
+
+  // Repeated lookup uses cached sharedEntries without re-reading library snapshot.
+  const otherId = host.movieIdFor("Movies/Other.mp4");
+  assert.equal(host.resolveWebShareMovieRelPath(otherId), "Movies/Other.mp4");
+  assert.equal(snapshotMock.mock.callCount(), 1);
+
+  // Changing share restrictions invalidates immediately on next sharedEntries() access.
+  dlna = { cleanedOnly: false, deepCleanedOnly: false, selectedOnly: true, selectedPaths: ["Movies/CacheTest.mp4"] };
+  assert.equal(host.resolveWebShareMovieRelPath("unknown-id-triggers-refresh"), undefined);
+  assert.equal(snapshotMock.mock.callCount(), 2);
+
+  host.invalidateSharedEntriesCache();
+});
+
+test("openPlaybackRangeStream readOnlyCache serves RAM hits, skips uncached fills, caps bounded sockets, and recovers after destroyBackendAgents", async (t) => {
+  const http = require("node:http");
+  const { spawn } = require("node:child_process");
+  const config = require(path.join(distMain, "config.js"));
+  const rclone = require(path.join(distMain, "rclone.js"));
+  const rcloneState = require(path.join(distMain, "rclone", "state.js"));
+  const rclonePrefetch = require(path.join(distMain, "rclone", "prefetch.js"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-bounded-agent-"));
+
+  t.mock.method(config, "getDataDir", () => tmp);
+  t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
+  t.mock.method(config, "isDirectPlayback", () => false);
+
+  const payload = Buffer.alloc(128 * 1024);
+  for (let i = 0; i < payload.length; i += 1) payload[i] = (i * 7) & 0xff;
+
+  let backendHits = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let activeSockets = 0;
+  let maxActiveSockets = 0;
+
+  const backendServer = http.createServer((req, res) => {
+    backendHits += 1;
+    inFlight += 1;
+    if (inFlight > maxInFlight) maxInFlight = inFlight;
+    const finish = () => { inFlight -= 1; };
+    res.once("close", finish);
+
+    const m = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range || ""));
+    const start = m ? Number(m[1]) : 0;
+    const end = m && m[2] ? Math.min(payload.length - 1, Number(m[2])) : payload.length - 1;
+    const slice = payload.subarray(start, end + 1);
+    const send = () => {
+      if (res.destroyed) return;
+      res.writeHead(206, {
+        "Content-Type": "video/x-matroska",
+        "Accept-Ranges": "bytes",
+        "Content-Range": `bytes ${start}-${end}/${payload.length}`,
+        "Content-Length": String(slice.length),
+      });
+      res.end(slice);
+    };
+    if (req.url && req.url.endsWith("/Burst.mkv")) {
+      setTimeout(send, 30);
+    } else {
+      send();
+    }
+  });
+  backendServer.on("connection", (sock) => {
+    activeSockets += 1;
+    if (activeSockets > maxActiveSockets) maxActiveSockets = activeSockets;
+    sock.once("close", () => { activeSockets -= 1; });
+  });
+
+  await new Promise((resolve) => backendServer.listen(0, "127.0.0.1", resolve));
+  const backendPort = backendServer.address().port;
+
+  let child;
+  t.mock.method(require("node:child_process"), "spawn", (_bin, args) => {
+    const addrIdx = args.indexOf("--addr");
+    const port = Number(args[addrIdx + 1].split(":").at(-1));
+    child = spawn(process.execPath, ["-e", `
+      const net = require("node:net");
+      net.createServer((sock) => {
+        const up = net.connect(${backendPort}, "127.0.0.1");
+        sock.pipe(up);
+        up.pipe(sock);
+        sock.on("error", () => up.destroy());
+        up.on("error", () => sock.destroy());
+      }).listen(${port}, "127.0.0.1");
+    `], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    return child;
+  });
+
+  t.after(() => {
+    rclone.stopStreamServer();
+    rclone.closePlaybackProxy();
+    rcloneState.destroyBackendAgents();
+    backendServer.closeAllConnections?.();
+    backendServer.close();
+    try { child?.kill(); } catch {}
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const readAll = async (stream) => {
+    const chunks = [];
+    for await (const c of stream) chunks.push(c);
+    return Buffer.concat(chunks);
+  };
+
+  const ensured = await rclone.ensureStreamServer("", 300);
+  assert.equal(ensured.ok, true, ensured.error);
+
+  // 1. Uncached readOnlyCache read serves bytes without creating a range cache or starting fills.
+  const hitsStart = backendHits;
+  const uncached1 = await readAll(
+    await rclone.openPlaybackRangeStream("Movies/Uncached.mp4", 0, 1023, { size: payload.length, readOnlyCache: true }),
+  );
+  assert.ok(uncached1.equals(payload.subarray(0, 1024)));
+  assert.equal(backendHits, hitsStart + 1);
+  assert.equal(rclonePrefetch.hasRangeCache("Movies/Uncached.mp4"), false);
+  assert.equal(rclonePrefetch.isConfirmedPlayback("Movies/Uncached.mp4"), false);
+
+  // Second readOnlyCache read also goes directly to backend (no head fill was started).
+  const uncached2 = await readAll(
+    await rclone.openPlaybackRangeStream("Movies/Uncached.mp4", 0, 1023, { size: payload.length, readOnlyCache: true }),
+  );
+  assert.ok(uncached2.equals(payload.subarray(0, 1024)));
+  assert.equal(backendHits, hitsStart + 2);
+  assert.equal(rclonePrefetch.hasRangeCache("Movies/Uncached.mp4"), false);
+
+  // 2. When RAM cache is already populated, readOnlyCache serves from RAM with 0 backend hits.
+  const prefetched = await rclone.prefetchPlaybackTarget("Movies/Cached.mp4", { windowBytes: 0 });
+  assert.equal(prefetched, true);
+  assert.equal(rclonePrefetch.hasRangeCache("Movies/Cached.mp4"), true);
+
+  const hitsAfterWarm = backendHits;
+  const ramHit = await readAll(
+    await rclone.openPlaybackRangeStream("Movies/Cached.mp4", 1024, 2047, { size: payload.length, readOnlyCache: true }),
+  );
+  assert.ok(ramHit.equals(payload.subarray(1024, 2048)));
+  assert.equal(backendHits, hitsAfterWarm);
+
+  // 3. 16 concurrent bounded readOnlyCache requests are capped at boundedBackendAgent.maxSockets (6)
+  //    and leave <= maxFreeSockets (4) idle sockets after completion.
+  const boundedAgent = rcloneState.getBoundedBackendAgent();
+  assert.equal(boundedAgent.maxSockets, 6);
+  assert.equal(boundedAgent.maxFreeSockets, 4);
+  maxInFlight = 0;
+  maxActiveSockets = 0;
+
+  const burstResults = await Promise.all(
+    Array.from({ length: 16 }, (_, i) => {
+      const start = i * 1024;
+      const end = start + 1023;
+      return rclone
+        .openPlaybackRangeStream("Movies/Burst.mkv", start, end, { size: payload.length, readOnlyCache: true })
+        .then(readAll)
+        .then((buf) => ({ start, end, buf }));
+    }),
+  );
+  for (const { start, end, buf } of burstResults) {
+    assert.ok(buf.equals(payload.subarray(start, end + 1)));
+  }
+  assert.ok(maxInFlight <= boundedAgent.maxSockets, `expected maxInFlight (${maxInFlight}) <= ${boundedAgent.maxSockets}`);
+  assert.ok(maxActiveSockets <= boundedAgent.maxSockets + 1, `expected bounded sockets (${maxActiveSockets})`);
+  assert.equal(rclonePrefetch.hasRangeCache("Movies/Burst.mkv"), false);
+
+  await flushMicrotasks();
+  const freeSocketsCount = Object.values(boundedAgent.freeSockets).reduce((sum, list) => sum + (list?.length ?? 0), 0);
+  assert.ok(freeSocketsCount <= boundedAgent.maxFreeSockets, `expected freeSockets (${freeSocketsCount}) <= ${boundedAgent.maxFreeSockets}`);
+
+  // 4. destroyBackendAgents() tears down sockets and subsequent bounded reads recover cleanly.
+  rcloneState.destroyBackendAgents();
+  const afterDestroy = await readAll(
+    await rclone.openPlaybackRangeStream("Movies/Burst.mkv", 2048, 3071, { size: payload.length, readOnlyCache: true }),
+  );
+  assert.ok(afterDestroy.equals(payload.subarray(2048, 3072)));
+});
+
+test("openHlsSource uses readOnlyCache without prefetch allowance for bounded reads and enables prefetch for open-ended reads", async (t) => {
+  const { Readable } = require("node:stream");
+  const store = require(path.join(distMain, "store.js"));
+
+  const relPath = "Movies/HlsBounded.mp4";
+  const fileSize = 64 * 1024;
+  const mp4Header = Buffer.alloc(32);
+  mp4Header.writeUInt32BE(24, 0);
+  mp4Header.write("ftypisom", 4, "ascii");
+
+  t.mock.method(store, "getLibrarySnapshot", () => ({
+    version: 1,
+    remote: "gdrive:",
+    syncedAt: null,
+    seededFromMeta: false,
+    space: null,
+    files: [
+      { Path: relPath, Name: "HlsBounded.mp4", Size: fileSize, MimeType: "video/mp4", ModTime: "2026-01-01T00:00:00Z" },
+    ],
+  }));
+  t.mock.method(store, "getLocalLibraryItemsWithStatus", () => []);
+  t.mock.method(store, "getDlnaSettings", () => ({
+    cleanedOnly: false,
+    deepCleanedOnly: false,
+    selectedOnly: false,
+    selectedPaths: [],
+  }));
+  t.mock.method(store, "getOverride", () => null);
+  t.mock.method(hostRcloneStreamServer, "ensureStreamServer", async () => ({
+    ok: true,
+    port: 47123,
+    streamBase: "http://127.0.0.1:47123",
+  }));
+
+  const prefetchMock = t.mock.method(hostRclonePrefetch, "allowPlaybackPrefetch", () => {});
+  const openCalls = [];
+  t.mock.method(hostRcloneProxy, "openPlaybackRangeStream", async (p, start, end, options) => {
+    openCalls.push({ relPath: p, start, end, options });
+    return Readable.from([mp4Header]);
+  });
+
+  host.invalidateSharedEntriesCache();
+  t.after(() => host.invalidateSharedEntriesCache());
+
+  const src = await host.openHlsSource(host.movieIdFor(relPath));
+  assert.ok(src);
+  // Header verification prefix read uses readOnlyCache: true and does not call allowPlaybackPrefetch.
+  assert.equal(prefetchMock.mock.callCount(), 0);
+  assert.equal(openCalls.length, 1);
+  assert.equal(openCalls[0].options?.readOnlyCache, true);
+
+  // Bounded createStream(start, end) with end < size - 1 uses readOnlyCache: true and does NOT call allowPlaybackPrefetch.
+  const boundedStream = await src.createStream(4096, 4096 + 4095);
+  for await (const _chunk of boundedStream) {}
+  assert.equal(prefetchMock.mock.callCount(), 0);
+  assert.equal(openCalls.length, 2);
+  assert.deepEqual(openCalls[1], {
+    relPath,
+    start: 4096,
+    end: 4096 + 4095,
+    options: { size: fileSize, readOnlyCache: true },
+  });
+
+  // Full-remainder createStream(offset, size - 1) (as used by spawnLiveStream and ContinuousHlsSession)
+  // is treated as open-ended: passes end = undefined, enables prefetch, and omits readOnlyCache.
+  const fullRemainderStream = await src.createStream(4096, fileSize - 1);
+  for await (const _chunk of fullRemainderStream) {}
+  assert.equal(prefetchMock.mock.callCount(), 1);
+  assert.deepEqual(prefetchMock.mock.calls[0].arguments, [relPath]);
+  assert.equal(openCalls.length, 3);
+  assert.deepEqual(openCalls[2], {
+    relPath,
+    start: 4096,
+    end: undefined,
+    options: { size: fileSize },
+  });
+
+  // Open-ended createStream(start, undefined) enables prefetch and omits readOnlyCache.
+  const openEndedStream = await src.createStream(0, undefined);
+  for await (const _chunk of openEndedStream) {}
+  assert.equal(prefetchMock.mock.callCount(), 2);
+  assert.deepEqual(prefetchMock.mock.calls[1].arguments, [relPath]);
+  assert.equal(openCalls.length, 4);
+  assert.deepEqual(openCalls[3], {
+    relPath,
+    start: 0,
+    end: undefined,
+    options: { size: fileSize },
+  });
 });

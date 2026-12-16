@@ -1741,9 +1741,23 @@ body.keyboard-nav .btn-ghost:focus-visible {
   color: var(--text);
 }
 
-#sharingToggleBtn:disabled {
+#sharingToggleBtn:disabled,
+#sharingDlnaToggleBtn:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+#sharingDlnaToggleBtn.is-running {
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  border-color: color-mix(in srgb, var(--green) 30%, var(--border));
+  color: var(--green);
+}
+
+#sharingDlnaToggleBtn.is-running:hover,
+body.keyboard-nav #sharingDlnaToggleBtn.is-running:focus-visible {
+  background: color-mix(in srgb, var(--green) 20%, transparent);
+  border-color: color-mix(in srgb, var(--green) 42%, var(--border));
+  color: var(--green);
 }
 
 #sharingToggleBtn.is-running {
@@ -7547,3 +7561,33 @@ body.keyboard-nav .setup-choice:focus-visible { background: var(--surface-hover)
   flex-shrink: 0;
 }
 .sharing-toggle-btn { gap: 8px; }
+
+@font-face {
+  font-family: "Subtitle Preview Inter";
+  src: url("./subtitle-preview-inter.ttf") format("truetype");
+  font-display: swap;
+}
+
+.subtitle-preview {
+  display: grid;
+  place-items: end center;
+  min-height: 132px;
+  padding: 14px;
+  text-align: center;
+  background: linear-gradient(120deg, #17242c 35%, #8a9b9d 82%);
+}
+
+.subtitle-preview > span {
+  padding: 0.13em 0.39em;
+  font: 18px/1.25 "Subtitle Preview Inter", sans-serif;
+  color: #fff;
+  text-shadow: -1px 0 #000, 1px 0 #000, 0 -1px #000, 0 1px #000;
+}
+
+.subtitle-preview > .is-yellow {
+  color: #ffe680;
+}
+
+.subtitle-preview > .has-background {
+  background: rgba(0, 0, 0, 0.55);
+}

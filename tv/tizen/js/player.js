@@ -385,7 +385,7 @@
     var native = L.hasNativePlayer();
     if (native && api.pref("directPlay", true) && (!track || tvDecodes(track))) return "direct";
     if (info.delivery === "original") return "media";
-    return "hls";
+    return native ? "live" : "hls";
   }
 
   function sourceUrl() {
@@ -420,6 +420,23 @@
     el.spinner.hidden = !show;
   }
 
+  function resolveLiveStart(url, startSec) {
+    if (typeof api.headHeader !== "function") return Promise.resolve(startSec);
+    return api.headHeader(url, "X-Lumex-Start-Sec", 3000).then(
+      function (raw) {
+        if (raw === null || raw === undefined || raw === "") return startSec;
+        var parsed = Number(raw);
+        if (typeof parsed === "number" && isFinite(parsed) && parsed >= 0 && parsed <= startSec + 10) {
+          return parsed;
+        }
+        return startSec;
+      },
+      function () {
+        return startSec;
+      }
+    );
+  }
+
   function start(startSec) {
     var mine = s;
     endSeek();
@@ -438,29 +455,43 @@
     s.startSeekTarget = s.mode !== "live" && startSec > 1 ? startSec : 0;
     s.startSeekUntil = s.startSeekTarget ? Date.now() + START_SEEK_GRACE_MS : 0;
     var url = sourceUrl();
-    return s.engine
-      .open(url, s.mode === "live" ? 0 : startSec, { uhd: isUhd(), adaptive: s.mode === "hls" })
-      .then(function () {
+
+    function openStream(streamUrl) {
+      return s.engine
+        .open(streamUrl, s.mode === "live" ? 0 : startSec, { uhd: isUhd(), adaptive: s.mode === "hls" })
+        .then(function () {
+          if (s !== mine || s.attempt !== attempt) return;
+          s.started = true;
+          s.loading = false;
+          s.lastAdvanceAt = Date.now();
+          if (!s.pendingSubtitleId) renderSubtitles(s.position);
+          s.recovered = false;
+          if (s.mode === "direct" && s.audioPosition > 0) s.engine.selectAudio(s.audioPosition);
+          if (keepPaused) {
+            s.awaitingPlayback = false;
+            s.engine.pause();
+          } else {
+            setStatus("playing");
+          }
+          updateSpinner();
+          renderInfo();
+        })
+        .catch(function (err) {
+          if (s !== mine || s.attempt !== attempt) return;
+          handleFailure(err && err.message);
+        });
+    }
+
+    if (s.mode === "live" && startSec > 0 && !isCapped(s.info)) {
+      return resolveLiveStart(url, startSec).then(function (snapped) {
         if (s !== mine || s.attempt !== attempt) return;
-        s.started = true;
-        s.loading = false;
-        s.lastAdvanceAt = Date.now();
-        if (!s.pendingSubtitleId) renderSubtitles(s.position);
-        s.recovered = false;
-        if (s.mode === "direct" && s.audioPosition > 0) s.engine.selectAudio(s.audioPosition);
-        if (keepPaused) {
-          s.awaitingPlayback = false;
-          s.engine.pause();
-        } else {
-          setStatus("playing");
-        }
-        updateSpinner();
-        renderInfo();
-      })
-      .catch(function (err) {
-        if (s !== mine || s.attempt !== attempt) return;
-        handleFailure(err && err.message);
+        s.offset = snapped;
+        s.position = snapped;
+        if (hudVisible()) drawTimeline(s.position);
+        return openStream(url);
       });
+    }
+    return openStream(url);
   }
 
   function handleFailure(message) {
@@ -682,6 +713,13 @@
 
   // ---------- Track menus ----------
 
+  function applySubtitleAppearance(target) {
+    var size = api.pref("subtitleSize", 46);
+    target.style.fontSize = ([36, 46, 58].indexOf(size) < 0 ? 46 : size) + "px";
+    target.classList.toggle("has-background", api.pref("subtitleBackground", false) === true);
+    target.classList.toggle("is-yellow", api.pref("subtitleYellow", false) === true);
+  }
+
   function openMenu(kind) {
     if (!s || !s.info) return;
     var items = [];
@@ -731,7 +769,7 @@
       list.appendChild(b);
       if (item.on || !focusEl) focusEl = item.on ? b : focusEl || b;
     });
-    el.infoPanel.hidden = true;
+    hideInfo();
     el.menu.appendChild(list);
     el.menu.hidden = false;
     s.menuReturn = kind === "audio" ? el.audioBtn : el.subsBtn;
@@ -785,7 +823,9 @@
         : s.mode === "media"
         ? "Direct play (MP4)"
         : s.mode === "live"
-        ? "Converted by Lumex (MPEG-TS)"
+        ? p.mode === "transcoded"
+          ? "Converted by Lumex (MPEG-TS)"
+          : "Repackaged by Lumex (MPEG-TS, original video)"
         : p.mode === "transcoded"
         ? "Converted by Lumex (video re-encoded)"
         : "Repackaged by Lumex (original video)";
@@ -800,11 +840,12 @@
     if (p.container) rows.push(["Container", p.container]);
     if (p.bitrateKbps) {
       var bitrate = (p.bitrateKbps / 1000).toFixed(1) + " Mbps";
-      if ((s.mode === "live" || s.mode === "hls") && p.capped && p.capped.maxBitrateMbps > 0 && p.bitrateKbps > p.capped.maxBitrateMbps * 1000 * 1.05) {
+      if ((s.mode === "live" || s.mode === "hls") && p.capped && p.capped.maxBitrateMbps > 0 && p.bitrateKbps > p.capped.maxBitrateMbps * 1000) {
         bitrate += " → max " + p.capped.maxBitrateMbps + " Mbps";
       }
-      rows.push(["Bitrate", bitrate]);
+      rows.push(["Source rate", bitrate]);
     }
+    rows.push(["Live bitrate", s.liveRate || "—"]);
     rows.push(["Player", L.hasNativePlayer() ? "Samsung AVPlay" : "HTML5 video"]);
     el.infoBody.innerHTML = "";
     rows.forEach(function (r) {
@@ -812,15 +853,42 @@
       dt.textContent = r[0];
       var dd = document.createElement("dd");
       dd.textContent = r[1];
+      if (r[0] === "Live bitrate") el.liveRate = dd;
       el.infoBody.appendChild(dt);
       el.infoBody.appendChild(dd);
     });
   }
 
+  function hideInfo() {
+    el.infoPanel.hidden = true;
+    clearTimeout(s.rateTimer);
+    s.ratePoll = null;
+  }
+
+  function watchRate() {
+    var mine = s;
+    function update(data) {
+      if (s !== mine || mine.ratePoll !== poll) return;
+      var rate = data && data.bitsPerSecond;
+      mine.liveRate = typeof rate === "number" && isFinite(rate) && rate >= 0
+        ? (rate / 1000000).toFixed(1) + " Mbps" : "—";
+      if (el.liveRate) el.liveRate.textContent = mine.liveRate;
+      mine.rateTimer = setTimeout(poll, 1000);
+    }
+    function poll() {
+      api.streamRate().then(update, function () { update(null); });
+    }
+    mine.ratePoll = poll;
+    poll();
+  }
+
   function toggleInfo() {
     var opening = el.infoPanel.hidden;
-    if (opening) closeMenu();
-    el.infoPanel.hidden = !opening;
+    if (opening) {
+      closeMenu();
+      el.infoPanel.hidden = false;
+      watchRate();
+    } else hideInfo();
     showHud(opening);
   }
 
@@ -1196,6 +1264,7 @@
   /** resolveNext(movie) returns the episode after this one, or null. */
   function open(movie, startSec, onExit, resolveNext, opts) {
     if (s) close(true);
+    applySubtitleAppearance(el.subText);
     opts = opts || {};
     var resumePoint = opts.resumePoint > MIN_RESUME_SEC ? opts.resumePoint : 0;
     var actualStart = resumePoint > 0 && !(typeof startSec === "number" && startSec >= 0) ? resumeStart(resumePoint) : startSec || 0;
@@ -1228,7 +1297,7 @@
     el.title.textContent = movie.title + (movie.year ? " (" + movie.year + ")" : "");
     el.error.hidden = true;
     el.menu.hidden = true;
-    el.infoPanel.hidden = true;
+    hideInfo();
     el.subText.hidden = true;
     clearImageSubtitles();
     el.upNext.hidden = true;
@@ -1294,6 +1363,7 @@
   function close(silent) {
     if (!s) return;
     var done = s;
+    hideInfo();
     if (done.scrub) clearTimeout(done.scrub.timer);
     clearTimeout(done.seekSpinnerTimer);
     if (done.upNext) clearInterval(done.upNext.timer);
@@ -1476,6 +1546,7 @@
     get movieId() {
       return s ? s.movie.id : null;
     },
+    applySubtitleAppearance: applySubtitleAppearance,
     parseVtt: parseVtt,
     cueCursor: cueCursor,
     createResumeAnchor: createResumeAnchor,

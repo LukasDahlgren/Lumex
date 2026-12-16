@@ -209,7 +209,7 @@ describe("Web Sharing browser pages", () => {
     // Info panel keyboard toggle and HTML hooks.
     assert.match(player, /case "i":/);
     const html = readText(path.join(webShareDir, "player.html"));
-    for (const id of ["infoPanel", "infoBtn", "subtitleOverlay", "audioMenu", "subtitleMenu", "subSize", "subBrightness"]) {
+    for (const id of ["infoPanel", "infoBtn", "subtitleOverlay", "audioMenu", "subtitleMenu", "subBrightness"]) {
       assert.ok(html.includes(`id="${id}"`), `player.html should define #${id}`);
     }
   });

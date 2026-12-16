@@ -41,6 +41,7 @@ import {
 import { getResumePoint, getResumeStart } from "../resume-position";
 import { findSidecarSubtitles } from "../sidecar-subtitles";
 import { getLibrarySnapshot, getLocalLibraryEntry, upsertLocalLibraryItem } from "../store";
+import { parseSubtitleAppearance, readSubtitleAppearance, saveSubtitleAppearance } from "../subtitle-appearance";
 import { readHighQualityVideo } from "../video-picture";
 import { prewarmWindowsHdr } from "../windows-hdr";
 import { usesWindowsPlayerSandbox } from "../windows-player";
@@ -396,6 +397,18 @@ export function registerPlaybackIpcHandlers(ctx: IpcContext): void {
       }
     },
   );
+
+  handleTrusted("lumex:getSubtitleAppearance", () => readSubtitleAppearance());
+  handleTrusted("lumex:setSubtitleAppearance", (_event, value: unknown) => {
+    const appearance = parseSubtitleAppearance(value);
+    if (!appearance) return { ok: false, error: "Invalid subtitle appearance" };
+    try {
+      saveSubtitleAppearance(appearance);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+  });
 
   handleTrusted("lumex:getVideoQuality", () => ({ high: readHighQualityVideo() }));
   handleTrusted("lumex:setVideoQuality", (_event, high: unknown) => {

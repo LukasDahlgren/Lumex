@@ -2109,7 +2109,7 @@ test("macOS worker RSS watchdog handles spawn failure", {
 });
 
 test("macOS worker RSS watchdog fails closed after repeated sampling errors", {
-  skip: process.platform !== "darwin", timeout: 5000,
+  skip: process.platform !== "darwin", timeout: 10000,
 }, async () => {
   const filename = path.join(dist, "main/mac-worker-limits.js");
   const instance = new Module(filename, module);
@@ -2152,15 +2152,15 @@ test("macOS ps CPU time parser handles BSD ps formats", () => {
 });
 
 test("macOS worker CPU-rate throttle pauses over-budget workers with SIGSTOP/SIGCONT", {
-  skip: process.platform !== "darwin", timeout: 5000,
+  skip: process.platform !== "darwin", timeout: 10000,
 }, async () => {
   const filename = path.join(dist, "main/mac-worker-limits.js");
   const instance = new Module(filename, module);
   instance.filename = filename;
   instance.paths = Module._nodeModulePaths(path.dirname(filename));
   let sampleIndex = 0;
-  // Report 0:00.00 on first sample, then 0:05.00 (5000 ms CPU in ~500 ms wall) on second sample.
-  const outputs = ["1024 0:00.00\n", "1024 0:05.00\n", "1024 0:05.00\n"];
+  // Report 0:00.00 on first sample, then 0:05.00 (5000 ms CPU in ~2000 ms wall) on second sample.
+  const outputs = ["456 1024 0:00.00\n", "456 1024 0:05.00\n", "456 1024 0:05.00\n"];
   instance.require = req => req === "node:child_process" ? {
     execFile(_bin, _args, _options, callback) {
       const out = outputs[Math.min(sampleIndex++, outputs.length - 1)];
@@ -2194,4 +2194,277 @@ test("macOS worker CPU-rate throttle pauses over-budget workers with SIGSTOP/SIG
   } finally {
     clearInterval(keepAlive);
   }
+});
+
+function loadMacWorkerLimitsHarness({ execFile, cpus = () => [{}, {}], warn = console.warn }) {
+  const filename = path.join(dist, "main/mac-worker-limits.js");
+  const instance = new Module(filename, module);
+  instance.filename = filename;
+  instance.paths = Module._nodeModulePaths(path.dirname(filename));
+  instance.require = (req) => {
+    if (req === "node:child_process") return { execFile };
+    if (req === "node:os") return { cpus };
+    return Module.prototype.require.call(instance, req);
+  };
+  const intervals = new Map();
+  let nextIntervalId = 1;
+  let nowMs = 1000;
+  const fakeSetInterval = (fn, ms) => {
+    const id = nextIntervalId++;
+    const handle = { id, fn, ms, unrefed: false, unref() { this.unrefed = true; return this; } };
+    intervals.set(id, handle);
+    return handle;
+  };
+  const fakeClearInterval = (handle) => {
+    if (handle) intervals.delete(handle.id);
+  };
+  const fakePerformance = { now: () => nowMs };
+  const code = fs.readFileSync(filename, "utf8");
+  const fn = new Function(
+    "exports", "require", "module", "__filename", "__dirname",
+    "setInterval", "clearInterval", "performance", "console",
+    code,
+  );
+  fn(
+    instance.exports, instance.require, instance, filename, path.dirname(filename),
+    fakeSetInterval, fakeClearInterval, fakePerformance, { ...console, warn },
+  );
+  return {
+    exports: instance.exports,
+    intervals,
+    advance(ms) { nowMs += ms; },
+    async tick() {
+      for (const h of [...intervals.values()]) h.fn();
+      await new Promise((r) => setImmediate(r));
+    },
+    async flushMicrotasks() {
+      await Promise.resolve();
+      await new Promise((r) => setImmediate(r));
+    },
+  };
+}
+
+function makeFakeChild(pid) {
+  const child = new EventEmitter();
+  child.pid = pid;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.signals = [];
+  child.kill = (sig) => {
+    child.signals.push(sig);
+    child.killed = true; // Node sets this for SIGSTOP/SIGCONT too.
+    if (sig === "SIGKILL") {
+      child.signalCode = "SIGKILL";
+      child.emit("exit", null, "SIGKILL");
+    }
+    return true;
+  };
+  return child;
+}
+
+test("macOS worker watchdog silences caller SIGKILL but warns for external SIGKILL", {
+  skip: process.platform !== "darwin", timeout: 10000,
+}, async (t) => {
+  for (const signal of ["SIGKILL", 9, "external"]) {
+    await t.test(String(signal), async (t) => {
+      const warnings = [];
+      const harness = loadMacWorkerLimitsHarness({ warn: message => warnings.push(message) });
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+      t.after(() => { if (child.signalCode === null) child.kill("SIGKILL"); });
+      await once(child, "spawn");
+      const originalKill = child.kill;
+      harness.exports.watchMacWorkerMemory(child, 768, undefined, { idle: true });
+      const exited = once(child, "exit");
+      if (signal === "external") process.kill(child.pid, "SIGKILL");
+      else assert.equal(child.kill(signal), true);
+      assert.deepEqual(await exited, [null, "SIGKILL"]);
+      assert.equal(warnings.length, signal === "external" ? 1 : 0);
+      assert.equal(child.kill, originalKill, "exit restores the child's kill method");
+    });
+  }
+});
+
+test("macOS worker watchdog keeps unexpected SIGKILL warnings after CPU throttling", {
+  skip: process.platform !== "darwin",
+}, async () => {
+  const warnings = [];
+  let cpu = "0:00.00";
+  const harness = loadMacWorkerLimitsHarness({
+    warn: message => warnings.push(message),
+    execFile(_bin, _args, _opts, cb) {
+      setImmediate(() => cb(null, `501 1024 ${cpu}\n`));
+      return { unref() {}, kill() {} };
+    },
+  });
+  const child = makeFakeChild(501);
+  const dispose = harness.exports.watchMacWorkerMemory(child, 768, 25);
+  try {
+    await harness.flushMicrotasks();
+    cpu = "0:05.00";
+    harness.advance(2000);
+    await harness.tick();
+    assert.deepEqual(child.signals, ["SIGSTOP"]);
+    assert.equal(child.killed, true);
+    child.signalCode = "SIGKILL";
+    child.emit("exit", null, "SIGKILL");
+    assert.equal(warnings.length, 1, "CPU throttling must not mask kernel/external kills");
+    assert.equal(harness.intervals.size, 0);
+  } finally { dispose(); }
+});
+
+test("macOS worker watchdog does not silence unexpected SIGKILL after a failed kill request", {
+  skip: process.platform !== "darwin",
+}, () => {
+  for (const throws of [false, true]) {
+    const warnings = [];
+    const harness = loadMacWorkerLimitsHarness({ warn: message => warnings.push(message) });
+    const child = makeFakeChild(502);
+    child.kill = function () {
+      assert.equal(this, child);
+      if (throws) throw new Error("kill failed");
+      return false;
+    };
+    const originalKill = child.kill;
+    harness.exports.watchMacWorkerMemory(child, 768, undefined, { idle: true });
+    if (throws) assert.throws(() => child.kill("SIGKILL"), /kill failed/);
+    else assert.equal(child.kill("SIGKILL"), false);
+    child.signalCode = "SIGKILL";
+    child.emit("exit", null, "SIGKILL");
+    assert.equal(warnings.length, 1);
+    assert.equal(child.kill, originalKill);
+  }
+});
+
+test("macOS worker watchdog batches multiple PIDs into one ps call and keeps polling peers while one is SIGSTOP-paused", {
+  skip: process.platform !== "darwin",
+}, async () => {
+  const calls = [];
+  const outputs = [
+    "101 1024 0:00.00\n202 2048 0:00.00\n",
+    "101 1024 0:05.00\n202 2048 0:00.10\n",
+    "202 2048 0:00.20\n",
+  ];
+  const harness = loadMacWorkerLimitsHarness({
+    execFile(bin, args, _opts, cb) {
+      calls.push({ bin, args });
+      const out = outputs[Math.min(calls.length - 1, outputs.length - 1)];
+      setImmediate(() => cb(null, out));
+      return { unref() {}, kill() {} };
+    },
+  });
+
+  const workerA = makeFakeChild(101);
+  const workerB = makeFakeChild(202);
+  const disposeA = harness.exports.watchMacWorkerMemory(workerA, 768, 25);
+  const disposeB = harness.exports.watchMacWorkerMemory(workerB, 768, 25);
+
+  assert.equal(harness.intervals.size, 1, "must share a single setInterval across all workers");
+  const [timer] = [...harness.intervals.values()];
+  assert.equal(timer.ms, 2000);
+  assert.equal(timer.unrefed, true);
+
+  await harness.flushMicrotasks();
+  assert.equal(calls.length, 1, "initial registration of two workers must batch into one ps call");
+  assert.deepEqual(calls[0].args, ["-o", "pid=,rss=,time=", "-p", "101,202"]);
+
+  // Second poll: workerA burns 5000ms CPU in 2000ms wall (>25% of 2 CPUs = 1000ms) -> SIGSTOP.
+  harness.advance(2000);
+  await harness.tick();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].args, ["-o", "pid=,rss=,time=", "-p", "101,202"]);
+  assert.deepEqual(workerA.signals, ["SIGSTOP"]);
+  assert.deepEqual(workerB.signals, []);
+
+  // Third poll while workerA is SIGSTOP-paused: workerB is still polled without workerA.
+  harness.advance(2000);
+  await harness.tick();
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[2].args, ["-o", "pid=,rss=,time=", "-p", "202"]);
+
+  disposeA();
+  assert.deepEqual(workerA.signals, ["SIGSTOP", "SIGCONT"]);
+  assert.equal(harness.intervals.size, 1, "timer stays active while workerB is still watched");
+  disposeB();
+  assert.equal(harness.intervals.size, 0, "timer is cleared once no active workers remain");
+});
+
+test("macOS worker watchdog handles missing PIDs per-entry in batched ps output", {
+  skip: process.platform !== "darwin",
+}, async () => {
+  const calls = [];
+  const harness = loadMacWorkerLimitsHarness({
+    execFile(_bin, args, _opts, cb) {
+      calls.push(args);
+      // ps exits 0 and only reports PID 301, omitting 302 (still alive) and 303 (already exited).
+      setImmediate(() => cb(null, "301 1024 0:00.00\n"));
+      return { unref() {}, kill() {} };
+    },
+  });
+
+  const healthy = makeFakeChild(301);
+  const vanished = makeFakeChild(302);
+  const exited = makeFakeChild(303);
+  const disposeHealthy = harness.exports.watchMacWorkerMemory(healthy, 768);
+  harness.exports.watchMacWorkerMemory(vanished, 768);
+  const disposeExited = harness.exports.watchMacWorkerMemory(exited, 768);
+
+  // Mark `exited` as already exited right after the first poll is queued.
+  exited.exitCode = 0;
+
+  await harness.flushMicrotasks();
+  assert.deepEqual(vanished.signals, []);
+  assert.deepEqual(exited.signals, []);
+
+  await harness.tick();
+  assert.deepEqual(vanished.signals, []);
+
+  // Third consecutive missing-PID sample fails closed for `vanished` only.
+  await harness.tick();
+  assert.deepEqual(vanished.signals, ["SIGKILL"]);
+  assert.deepEqual(healthy.signals, []);
+  assert.deepEqual(exited.signals, []);
+
+  disposeHealthy();
+  disposeExited();
+  assert.equal(harness.intervals.size, 0);
+});
+
+test("macOS worker watchdog supports idle pause/resume without polling while idle", {
+  skip: process.platform !== "darwin",
+}, async () => {
+  const calls = [];
+  let nextOutput = "401 1024 0:00.00\n";
+  const harness = loadMacWorkerLimitsHarness({
+    execFile(_bin, args, _opts, cb) {
+      calls.push(args);
+      setImmediate(() => cb(null, nextOutput));
+      return { unref() {}, kill() {} };
+    },
+  });
+
+  const helper = makeFakeChild(401);
+  const watch = harness.exports.watchMacWorkerMemory(helper, 64, 75, { idle: true });
+  await harness.flushMicrotasks();
+  assert.equal(calls.length, 0, "idle worker must not trigger ps");
+  assert.equal(harness.intervals.size, 0, "idle-only registry must not start timer");
+
+  // Resuming from idle starts the shared timer and polls immediately.
+  watch.setIdle(false);
+  assert.equal(harness.intervals.size, 1);
+  await harness.flushMicrotasks();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], ["-o", "pid=,rss=,time=", "-p", "401"]);
+
+  // Pausing back to idle clears the timer and stops polling.
+  watch.setIdle(true);
+  assert.equal(harness.intervals.size, 0);
+  await harness.tick();
+  assert.equal(calls.length, 1);
+
+  // Resuming again enforces RSS budget immediately.
+  nextOutput = `401 ${128 * 1024} 0:00.10\n`;
+  watch.setIdle(false);
+  await harness.flushMicrotasks();
+  assert.deepEqual(helper.signals, ["SIGKILL"]);
+  assert.equal(harness.intervals.size, 0);
 });

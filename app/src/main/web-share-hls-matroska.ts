@@ -256,6 +256,7 @@ export interface BlockSlicerOptions {
 export class BlockSlicer extends Transform {
   private pending: Buffer = Buffer.alloc(0);
   private clusterLeft = -1;
+  private passthroughLeft = 0;
   private clusterTs?: number;
   private clusterOpen = false;
   private keeping: boolean;
@@ -263,13 +264,26 @@ export class BlockSlicer extends Transform {
   private finished = false;
 
   constructor(private readonly opts: BlockSlicerOptions) {
-    super();
+    super({ highWaterMark: 256 * 1024 });
     this.keeping = opts.startTicks === undefined;
   }
 
   _transform(chunk: Buffer, _enc: BufferEncoding, cb: TransformCallback): void {
     if (this.finished) return cb();
-    this.pending = this.pending.length ? Buffer.concat([this.pending, chunk]) : chunk;
+    let input = chunk;
+    // Fast zero-copy path once inside a passthrough Cluster (keeping && endTicks === undefined).
+    if (this.passthroughLeft > 0) {
+      if (input.length <= this.passthroughLeft) {
+        this.passthroughLeft -= input.length;
+        if (input.length) this.push(input);
+        return cb();
+      }
+      const take = this.passthroughLeft;
+      this.passthroughLeft = 0;
+      this.push(input.subarray(0, take));
+      input = input.subarray(take);
+    }
+    this.pending = this.pending.length ? Buffer.concat([this.pending, input]) : input;
     try {
       this.parse();
       cb();
@@ -297,6 +311,19 @@ export class BlockSlicer extends Transform {
         // Level 1: only Clusters belong to the media.
         if (el.id !== CLUSTER_ID) return this.finish();
         if (el.size === undefined) throw new Error("Unknown-size clusters are not supported");
+        if (this.keeping && this.opts.endTicks === undefined) {
+          // Subsequent full clusters need no per-block slicing: forward the whole Cluster verbatim zero-copy.
+          const totalCluster = headerLength + el.size;
+          if (this.pending.length >= totalCluster) {
+            this.push(this.pending.subarray(0, totalCluster));
+            this.pending = this.pending.subarray(totalCluster);
+            continue;
+          }
+          if (this.pending.length) this.push(this.pending);
+          this.passthroughLeft = totalCluster - this.pending.length;
+          this.pending = Buffer.alloc(0);
+          return;
+        }
         this.consume(headerLength);
         this.clusterLeft = el.size;
         this.clusterTs = undefined;
@@ -324,7 +351,7 @@ export class BlockSlicer extends Transform {
             this.clusterOpen = true;
             this.push(Buffer.concat([CLUSTER_UNKNOWN_SIZE, Buffer.from([0xe7, 0x88]), u64(this.clusterTs ?? 0)]));
           }
-          this.push(Buffer.from(bytes));
+          this.push(bytes);
         } else if ((this.skipped += total) > BOUNDARY_SLACK_BYTES * 4) {
           throw new Error("Segment keyframe not found");
         }

@@ -1289,3 +1289,68 @@ test("POST /api/prefetch requires paired player role, validates input, and trigg
     { kind: "cancel", movieId: undefined },
   ]);
 });
+
+test("/live/:id.ts HEAD exposes X-Lumex-Start-Sec and CORS allows HEAD + exposes header", async (t) => {
+  const { port } = await startTestServer({
+    opts: {
+      streaming: {
+        async movieInfo() { return null; },
+        async hls() { return null; },
+        async subtitle() { return null; },
+        async live(_movieId, _query, head) {
+          return {
+            contentType: "video/mpeg",
+            body: head ? Buffer.alloc(0) : Readable.from([Buffer.from("ts")]),
+            headers: { "X-Lumex-Start-Sec": "1000.000" },
+          };
+        },
+      },
+    },
+  });
+  t.after(() => stopWebShare({ silent: true }));
+
+  const code = getWebShareState().pairingCode;
+  const tvPair = await request(port, {
+    method: "POST",
+    reqPath: "/api/pair",
+    headers: { Authorization: "Bearer new", Origin: "null" },
+    body: { code, role: "player", deviceName: "Samsung TV" },
+  });
+  assert.equal(tvPair.status, 200, tvPair.body.toString());
+  const cred = tvPair.json.credential;
+
+  const tokRes = await request(port, {
+    reqPath: "/api/stream/movie1",
+    headers: { Authorization: `Bearer ${cred}`, Origin: "null" },
+  });
+  assert.equal(tokRes.status, 200, tokRes.body.toString());
+  const token = tokRes.json.token;
+
+  const preflight = await request(port, {
+    method: "OPTIONS",
+    reqPath: `/s/${token}/live/movie1.ts?start=1003.500`,
+    headers: { Origin: "null" },
+  });
+  assert.equal(preflight.status, 204);
+  assert.match(preflight.headers["access-control-allow-methods"], /\bHEAD\b/);
+  assert.match(preflight.headers["access-control-expose-headers"], /X-Lumex-Start-Sec/);
+
+  const headRes = await request(port, {
+    method: "HEAD",
+    reqPath: `/s/${token}/live/movie1.ts?start=1003.500`,
+    headers: { Origin: "null" },
+  });
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.headers["x-lumex-start-sec"], "1000.000");
+  assert.match(headRes.headers["access-control-expose-headers"], /X-Lumex-Start-Sec/);
+  assert.equal(headRes.body.length, 0);
+
+  const getRes = await request(port, {
+    method: "GET",
+    reqPath: `/s/${token}/live/movie1.ts?start=1003.500`,
+    headers: { Origin: "null" },
+  });
+  assert.equal(getRes.status, 200);
+  assert.equal(getRes.headers["x-lumex-start-sec"], "1000.000");
+  assert.match(getRes.headers["access-control-expose-headers"], /X-Lumex-Start-Sec/);
+});

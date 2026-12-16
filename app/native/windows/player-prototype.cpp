@@ -311,7 +311,6 @@ struct Player {
     bool hotAssigned = false;                   // the English and Swedish tracks have been placed
     double volume = 100.0;
     bool muted = false;
-    double subScale = 1.0;
     double subBrightness = kDefaultSubBrightness; // nits; published as user-data/lumex-sub-brightness
     bool sourceHdr = false;                       // video-params/gamma is PQ or HLG
     bool targetHdr = false;                       // video-target-params/gamma is PQ or HLG
@@ -1128,7 +1127,7 @@ struct Player {
         const char* imageArgs[] = {"set", "image-subs-hdr-peak", image, nullptr};
         mpv.command(handle, 0, textArgs);
         mpv.command(handle, 0, imageArgs);
-        hud.setSubtitleSettings(subScale, subBrightness);
+        hud.setSubtitleBrightness(subBrightness);
     }
 
     // Lumex remembers this value per movie and sets it back on the next play.
@@ -1426,8 +1425,7 @@ struct Player {
                     hud.setTracks(audioTracks, subTracks, currentAid, visibleSub);
                     break;
                 case 12: {
-                    subScale = *static_cast<const double*>(change->data);
-                    hud.setSubtitleSettings(subScale, subBrightness);
+                    const double subScale = *static_cast<const double*>(change->data);
                     // Swedish is drawn from the secondary slot, which has its own size.
                     char scale[32]{};
                     std::snprintf(scale, sizeof(scale), "%.4f", subScale);
@@ -1970,13 +1968,6 @@ int wmain(int argc, wchar_t** argv) {
         // Re-picking the visible track changes nothing, so it must not seek either.
         if (!player.handle || (player.subSlotsKnown && id == player.visibleSub)) return;
         player.selectSubtitle(id);
-    };
-    player.hud.callbacks.onSubScale = [&](double s) {
-        if (!player.handle) return;
-        char val[32]{};
-        std::snprintf(val, sizeof(val), "%.2f", s);
-        const char* args[] = {"set", "sub-scale", val, nullptr};
-        player.mpv.command(player.handle, 0, args);
     };
     player.hud.callbacks.onSubBrightness = [&](double nits) {
         if (!player.handle) return;

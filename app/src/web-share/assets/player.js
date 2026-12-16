@@ -1,3 +1,4 @@
+import { readSubtitleAppearance, renderSubtitleAppearance } from "./subtitle-appearance.js";
 /**
  * Lumex Web Sharing — Receiving Screen Player (GET /player).
  * Plays /s/:token/media/:movieId (delivery "original") or /s/:token/hls/:movieId/master.m3u8?audio=&quality=&video=
@@ -116,7 +117,7 @@ const state = {
   reloading: false, // source swap in flight (audio switch / retry): ignore element errors, keep reported position
   resumePlaying: true,
   lastPositionSec: 0,
-  subStyle: { size: 1, brightness: 1 },
+  subStyle: { size: 1, brightness: 1, color: "white", background: false },
   subTrackEl: null,
   nativeFullscreen: false,
   wantNativeFullscreen: false, // iPhone: open the native fullscreen player once playback starts
@@ -1641,24 +1642,23 @@ function loadSubtitleStyle(movieId) {
   } catch {
     stored = null;
   }
-  applySubtitleStyle(stored || { size: 1, brightness: 1 }, false);
+  applySubtitleStyle({ size: 1, brightness: 1, color: "white", background: false, ...stored, ...readSubtitleAppearance() }, false);
 }
 
 function applySubtitleStyle(next, persist) {
   const size = clampNumber(next && next.size, SUB_SIZE_MIN, SUB_SIZE_MAX, state.subStyle.size);
   const brightness = clampNumber(next && next.brightness, SUB_BRIGHTNESS_MIN, SUB_BRIGHTNESS_MAX, state.subStyle.brightness);
-  state.subStyle = { size, brightness };
-  stage.style.setProperty("--sub-scale", String(size));
+  const color = (next?.color ?? state.subStyle.color) === "yellow" ? "yellow" : "white";
+  const background = (next?.background ?? state.subStyle.background) === true;
+  state.subStyle = { size, brightness, color, background };
+  renderSubtitleAppearance(stage, state.subStyle);
   stage.style.setProperty("--sub-brightness", String(brightness));
-  $("subSize").value = String(Math.round(size * 100));
-  $("subSizeOut").textContent = `${Math.round(size * 100)}%`;
   $("subBrightness").value = String(Math.round(brightness * 100));
   $("subBrightnessOut").textContent = `${Math.round(brightness * 100)}%`;
-  setRangeFill($("subSize"));
   setRangeFill($("subBrightness"));
   if (persist && state.movieId) {
     try {
-      localStorage.setItem(SUB_STYLE_KEY_PREFIX + state.movieId, JSON.stringify(state.subStyle));
+      localStorage.setItem(SUB_STYLE_KEY_PREFIX + state.movieId, JSON.stringify({ size, brightness }));
     } catch {
       // Storage may be blocked; the style still applies for this session.
     }
@@ -1864,9 +1864,6 @@ function bindTrackControls() {
       closeMenus();
       bumpHud();
     }
-  });
-  $("subSize").addEventListener("input", () => {
-    applySubtitleStyle({ size: Number($("subSize").value) / 100 }, true);
   });
   $("subBrightness").addEventListener("input", () => {
     applySubtitleStyle({ brightness: Number($("subBrightness").value) / 100 }, true);

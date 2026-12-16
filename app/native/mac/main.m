@@ -1299,6 +1299,21 @@ static void mpvWakeup(void *ctx);
         return;
     }
 
+    if ([method isEqualToString:@"setSubtitleAppearance"]) {
+        id yellow = params[@"yellow"];
+        id background = params[@"background"];
+        if ((yellow != @YES && yellow != @NO) || (background != @YES && background != @NO)) {
+            [self sendRpcError:requestId code:-32602 message:@"Invalid subtitle appearance"];
+            return;
+        }
+        [self command:@[@"set", @"sub-color", [yellow boolValue] ? @"#FFE680" : @"#FFFFFF"]];
+        [self command:@[@"set", @"sub-back-color", @"0/0/0/0.55"]];
+        [self command:@[@"set", @"sub-shadow-offset", [background boolValue] ? @"3" : @"0"]];
+        [self command:@[@"set", @"sub-border-style", [background boolValue] ? @"background-box" : @"outline-and-shadow"]];
+        [self sendRpcResult:requestId result:@{ @"ok": @YES }];
+        return;
+    }
+
     if ([method isEqualToString:@"setSubScale"]) {
         if (![params[@"scale"] isKindOfClass:NSNumber.class]) {
             [self sendRpcError:requestId code:-32602 message:@"Invalid scale"];

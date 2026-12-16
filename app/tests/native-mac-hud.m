@@ -153,11 +153,11 @@ int main(void) {
             [hud cacheDisplayInRect:hud.bounds toBitmapImageRep:bitmap];
             [[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithUTF8String:snapshot] atomically:YES];
         }
-        CinemaSlider *subtitle = [hud subtitleSlider:1 min:0.25 max:4 label:@"Subtitle size" action:@selector(scale:)];
+        CinemaSlider *subtitle = [hud subtitleSlider:100 min:10 max:500 label:@"HDR brightness" action:@selector(brightness:)];
         require([subtitle.cell isKindOfClass:CinemaSliderCell.class], @"Subtitle slider uses native appearance");
-        subtitle.doubleValue = 2;
+        subtitle.doubleValue = 120;
         require([subtitle sendAction:subtitle.action to:subtitle.target], @"Subtitle slider action disconnected");
-        require([player.lastCommand[1] isEqual:@"sub-scale"] && [player.lastCommand[2] doubleValue] == 2, @"Subtitle scale dispatch failed");
+        require([player.lastCommand[1] isEqual:@"image-subs-hdr-peak"] && [player.lastCommand[2] doubleValue] == 120, @"Subtitle brightness dispatch failed");
         NSWindow *window = [[NSWindow alloc] initWithContentRect:hud.bounds styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         window.contentView = hud; [window makeKeyAndOrderFront:nil];
         NSVisualEffectView *sentinel = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,0,20,20)];

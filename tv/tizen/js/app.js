@@ -1512,6 +1512,25 @@
     }
   }
 
+  var subtitleSizes = [36, 46, 58];
+  var subtitleSizeLabels = ["Small", "Medium", "Large"];
+
+  function subtitleSizeIndex() {
+    var index = subtitleSizes.indexOf(api.pref("subtitleSize", 46));
+    return index < 0 ? 1 : index;
+  }
+
+  function renderSubtitleSettings() {
+    $("setSubtitleSize").textContent = subtitleSizeLabels[subtitleSizeIndex()];
+    $("setSubtitleColor").textContent = api.pref("subtitleYellow", false) === true ? "Yellow" : "White";
+    var background = api.pref("subtitleBackground", false) === true;
+    var button = $("setSubtitleBackground");
+    button.textContent = background ? "On" : "Off";
+    button.classList.toggle("is-on", background);
+    button.setAttribute("aria-checked", background ? "true" : "false");
+    L.player.applySubtitleAppearance($("subtitlePreview"));
+  }
+
   function renderSettings() {
     renderHosts();
     var on = api.pref("directPlay", true);
@@ -1524,6 +1543,7 @@
     fastSw.textContent = fast ? "On" : "Off";
     fastSw.classList.toggle("is-on", fast);
     fastSw.setAttribute("aria-checked", fast ? "true" : "false");
+    renderSubtitleSettings();
   }
 
   var phoneReturn = null;
@@ -2134,6 +2154,18 @@
     $("searchInput").addEventListener("input", function () {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(renderSearch, 200);
+    });
+    $("setSubtitleSize").addEventListener("click", function () {
+      api.setPref("subtitleSize", subtitleSizes[(subtitleSizeIndex() + 1) % subtitleSizes.length]);
+      renderSubtitleSettings();
+    });
+    $("setSubtitleColor").addEventListener("click", function () {
+      api.setPref("subtitleYellow", api.pref("subtitleYellow", false) !== true);
+      renderSubtitleSettings();
+    });
+    $("setSubtitleBackground").addEventListener("click", function () {
+      api.setPref("subtitleBackground", api.pref("subtitleBackground", false) !== true);
+      renderSubtitleSettings();
     });
     $("setDirect").addEventListener("click", function () {
       api.setPref("directPlay", !api.pref("directPlay", true));

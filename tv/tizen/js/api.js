@@ -923,6 +923,9 @@
     streamToken: function (id) {
       return fetchStreamToken(id);
     },
+    streamRate: function () {
+      return request("/api/stream-rate", { timeoutMs: 3000 });
+    },
     reportState: function (state) {
       return request("/api/state", { method: "POST", body: state });
     },
@@ -1001,6 +1004,71 @@
           return res.text();
         }),
         limit
+      );
+    },
+    headHeader: function (url, headerName, timeoutMs) {
+      var limit = timeoutMs || 3000;
+      if (typeof XMLHttpRequest === "function") {
+        return new Promise(function (resolve) {
+          var xhr = new XMLHttpRequest();
+          var done = false;
+          var timer = setTimeout(function () {
+            if (done) return;
+            done = true;
+            try {
+              xhr.abort();
+            } catch (e) {}
+            resolve(null);
+          }, limit);
+          xhr.open("HEAD", url, true);
+          xhr.withCredentials = false;
+          xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4 || done) return;
+            done = true;
+            clearTimeout(timer);
+            if (xhr.status >= 200 && xhr.status < 300) {
+              var val = null;
+              try {
+                val = xhr.getResponseHeader(headerName);
+              } catch (e) {}
+              var trimmed = val != null ? String(val).trim() : "";
+              resolve(trimmed ? trimmed : null);
+            } else {
+              resolve(null);
+            }
+          };
+          xhr.onerror = function () {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve(null);
+          };
+          try {
+            xhr.send();
+          } catch (e) {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve(null);
+          }
+        });
+      }
+      if (typeof fetch !== "function") return Promise.resolve(null);
+      return withTimeout(
+        fetch(url, { method: "HEAD", mode: "cors", credentials: "omit", cache: "no-store" }).then(function (res) {
+          if (!res || !res.ok || !res.headers || typeof res.headers.get !== "function") return null;
+          var val = res.headers.get(headerName);
+          var trimmed = val != null ? String(val).trim() : "";
+          return trimmed ? trimmed : null;
+        }),
+        limit
+      ).then(
+        function (val) {
+          return val;
+        },
+        function () {
+          return null;
+        }
       );
     },
   };

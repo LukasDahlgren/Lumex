@@ -479,11 +479,6 @@ body.keyboard-nav .hud-btn:focus-visible {
 }
 
 /* ---------- Subtitle overlay (rendered by player.js; size/brightness via custom properties) ---------- */
-.player-stage {
-  --sub-scale: 1;
-  --sub-brightness: 1;
-}
-
 .subtitle-overlay {
   position: absolute;
   left: 0;
@@ -501,16 +496,12 @@ body.keyboard-nav .hud-btn:focus-visible {
   transform: translateY(-96px);
 }
 
-.subtitle-text {
-  max-width: 100%;
-  text-align: center;
-  font-size: calc(var(--sub-scale) * clamp(16px, 2.5vw, 38px));
-  line-height: 1.3;
+video::cue {
+  color: var(--sub-color);
+  background-color: var(--sub-background);
+  font-family: "Inter", sans-serif;
   font-weight: 600;
-  color: #ffffff;
-  filter: brightness(var(--sub-brightness));
-  text-shadow: 0 0 3px #000, 0 1px 3px #000, 0 2px 6px rgba(0, 0, 0, 0.9);
-  white-space: pre-wrap;
+  text-shadow: 0 2px 6px #000;
 }
 
 .subtitle-text[hidden] {

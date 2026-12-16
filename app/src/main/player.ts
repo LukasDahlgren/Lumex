@@ -20,6 +20,7 @@ import {
 } from "./movie-playback-settings";
 import type { HelperStatus } from "./native-mac-player";
 import { createResumeAnchor, getResumePoint, getResumeStart } from "./resume-position";
+import { readSubtitleAppearance } from "./subtitle-appearance";
 import { readPlaybackVolume, savePlaybackVolume } from "./playback-volume";
 import { HIGH_QUALITY_OPTIONS, NEUTRAL_PICTURE, PICTURE_KEYS, readHighQualityVideo, saveHighQualityVideo, type PictureSettings } from "./video-picture";
 import { debugLaunchArgs, readDebugOptions } from "./video-debug-options";
@@ -636,6 +637,8 @@ function trackPlayback(
   };
   const restoreSettings = async () => {
     const settings = { subScale: 1, ...savedSettings };
+    const appearance = readSubtitleAppearance();
+    const scale = appearance?.scale ?? settings.subScale;
     const macHelper = player.proc instanceof NativePlayerSession ? player.proc : undefined;
     // Both players hold the movie paused until this releases them (or 8 s pass).
     let settingsPending = Boolean(player.windows || macHelper);
@@ -655,13 +658,27 @@ function trackPlayback(
       await syncDebugOptions(player).catch(() => {});
       if (player.proc instanceof NativePlayerSession) {
         if (!observing) return;
-        await player.proc.setSubScale(settings.subScale);
+        if (appearance) await player.proc.setSubtitleAppearance(appearance.yellow, appearance.background).catch(() => {});
+        if (!observing) return;
+        await player.proc.setSubScale(scale);
         if (!observing) return;
         // The macOS slider spans 10-500 nits; a value saved on Windows may be higher.
         await player.proc.setSubBrightness(Math.min(500, Math.max(10, settings.subBrightness ?? 100)));
       } else {
         if (!observing) return;
-        await sendPlayerCommand(player, ["set_property", "sub-scale", settings.subScale], { timeoutMs: RESTORE_TIMEOUT_MS });
+        if (appearance) {
+          for (const [property, value] of [
+            ["sub-color", appearance.yellow ? "#FFE680" : "#FFFFFF"],
+            ["sub-back-color", "0/0/0/0.55"],
+            ["sub-shadow-offset", appearance.background ? 3 : 0],
+            ["sub-border-style", appearance.background ? "background-box" : "outline-and-shadow"],
+          ] as const) {
+            if (!observing) return;
+            await sendPlayerCommand(player, ["set_property", property, value], { timeoutMs: RESTORE_TIMEOUT_MS }).catch(() => {});
+          }
+        }
+        if (!observing) return;
+        await sendPlayerCommand(player, ["set_property", "sub-scale", scale], { timeoutMs: RESTORE_TIMEOUT_MS });
         // The Windows player turns this into mpv's text and image subtitle peaks (80-1000 nits).
         // Setting it also resets a value a reused player carried over from the previous movie.
         await sendPlayerCommand(player, ["set_property", "user-data/lumex-sub-brightness",

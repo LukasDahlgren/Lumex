@@ -15,7 +15,7 @@ const load = (rel) => import(pathToFileURL(path.join(root, rel)).href);
 
 const APP_HTML = read("web-share/app.html");
 const APP_UI_FILES = fs.readdirSync(path.join(root, "web-share/app-ui")).filter((f) => f.endsWith(".js")).map((f) => `web-share/app-ui/${f}`);
-const STYLES = read("web-share/assets/tokens.css") + read("web-share/app-ui/app.css");
+const STYLES = read("web-share/assets/tokens.css") + read("web-share/app-ui/app.css") + read("web-share/assets/subtitle-appearance.css");
 const EXPECTED_METHODS = ["getLibrary", "getMovieInfo", "setFavorite", "setWatchlist"];
 
 /** Published path (under /assets/) -> source file, as the copy step must lay them out. */
@@ -26,6 +26,8 @@ const SERVED = {
   "/assets/app-ui/bridge.js": "web-share/app-ui/bridge.js",
   "/assets/app-ui/view.js": "web-share/app-ui/view.js",
   "/assets/api.js": "web-share/assets/api.js",
+  "/assets/subtitle-appearance.js": "web-share/assets/subtitle-appearance.js",
+  "/assets/subtitle-appearance.css": "web-share/assets/subtitle-appearance.css",
 };
 
 // ---------- app.html ----------
@@ -474,5 +476,40 @@ test("web-share-tmdb serves only contained, magic-checked JPEG/PNG/WebP art", { 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+
+test("subtitle appearance round-trips and applies the same styles to preview and player", async () => {
+  const values = new Map();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true, value: {
+      getItem: (key) => values.get(key),
+      setItem: (key, value) => values.set(key, value),
+    },
+  });
+  try {
+    const { readSubtitleAppearance, renderSubtitleAppearance, saveSubtitleAppearance } =
+      await load("web-share/assets/subtitle-appearance.js");
+    assert.equal(readSubtitleAppearance(), null);
+    const appearance = { size: 1.5, color: "yellow", background: true };
+    saveSubtitleAppearance(appearance);
+    assert.deepEqual(readSubtitleAppearance(), appearance);
+    const properties = new Map();
+    const classes = new Set();
+    const target = {
+      style: { setProperty: (key, value) => properties.set(key, value) },
+      classList: { toggle: (key, active) => active ? classes.add(key) : classes.delete(key) },
+    };
+    renderSubtitleAppearance(target, readSubtitleAppearance());
+    assert.equal(properties.get("--sub-scale"), "1.5");
+    assert.deepEqual([...classes], ["sub-yellow", "sub-background"]);
+    saveSubtitleAppearance({ size: 1, color: "white", background: false });
+    renderSubtitleAppearance(target, readSubtitleAppearance());
+    assert.deepEqual([...classes], []);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
   }
 });

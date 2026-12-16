@@ -94,18 +94,30 @@ export async function readRange(source: WebShareSource, start: number, end: numb
   const want = end - start + 1;
   const chunks: Buffer[] = [];
   let got = 0;
+  let brokeEarly = false;
   const onAbort = () => stream.destroy(abortError());
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
     for await (const chunk of stream as AsyncIterable<Buffer>) {
+      if (got >= want) {
+        brokeEarly = true;
+        break;
+      }
       const c = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      chunks.push(got + c.length > want ? c.subarray(0, want - got) : c);
+      if (got + c.length > want) {
+        chunks.push(c.subarray(0, want - got));
+        got = want;
+        brokeEarly = true;
+        break;
+      }
+      chunks.push(c);
       got += c.length;
-      if (got >= want) break;
     }
   } finally {
     signal?.removeEventListener("abort", onAbort);
-    stream.destroy();
+    if (brokeEarly || signal?.aborted || (!stream.readableEnded && !stream.destroyed)) {
+      if (!stream.destroyed) stream.destroy();
+    }
   }
   signal?.throwIfAborted();
   return Buffer.concat(chunks).subarray(0, want);

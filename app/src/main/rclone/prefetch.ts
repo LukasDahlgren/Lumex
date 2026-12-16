@@ -11,6 +11,8 @@ import {
   PlaybackTarget,
   awaitBackend,
   backendPathFor,
+  getBoundedBackendAgent,
+  getStreamBackendAgent,
   isStreamServerRunning,
   playbackBackoffError,
   streamState,
@@ -45,7 +47,7 @@ export async function openBackendRange(
   relPath: string,
   start: number,
   end?: number,
-  options?: { signal?: AbortSignal; timeoutMs?: number },
+  options?: { signal?: AbortSignal; timeoutMs?: number; bounded?: boolean },
 ): Promise<http.IncomingMessage> {
   if (options?.signal?.aborted) throw new Error("Range request aborted");
   if (streamState.activePrefetchCounts.has(relPath) && !isStreamServerRunning() && !streamState.backendRecovery) {
@@ -67,6 +69,7 @@ export async function openBackendRange(
       method: "GET",
       path: backendPathFor(relPath),
       headers: { Authorization: authorization, Range: range, "Accept-Encoding": "identity" },
+      agent: options?.bounded ? getBoundedBackendAgent() : getStreamBackendAgent(),
     }, (response) => {
       cleanup();
       tracePlayback(`stream cache GET ${range} response: ${Math.round(performance.now() - started)}ms (HTTP ${response.statusCode})`);
@@ -190,6 +193,10 @@ export function updatePrefetchPriorities(
   libraryVersions = next;
 }
 
+export function hasRangeCache(relPath: string): boolean {
+  return rangeCaches.has(relPath);
+}
+
 export function usesRangeCache(relPath: string): boolean {
   if (isConfirmedPlayback(relPath)) return true;
   return rangeCaches.has(relPath);
@@ -299,6 +306,7 @@ async function prefetchSidecarFile(relPath: string, movieRelPath: string, signal
     response = await openBackendRange(clean, 0, MAX_SIDECAR_CACHE_BYTES - 1, {
       signal,
       timeoutMs: PREFETCH_SIDECAR_TIMEOUT_MS,
+      bounded: true,
     });
     response.on("error", () => {});
     const totalSize = validRange(response, 0, undefined);

@@ -1506,3 +1506,40 @@ body.player-open { overflow: hidden; }
   pointer-events: none;
   z-index: -1;
 }
+
+.subtitle-settings {
+  display: grid;
+  gap: 12px;
+  padding: 4px 20px 20px;
+}
+
+.subtitle-settings h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.subtitle-settings label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.subtitle-settings input[type="range"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.subtitle-settings .subtitle-preview {
+  --sub-base-size: 18px;
+  display: grid;
+  place-items: end center;
+  min-height: 132px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(120deg, #17242c 35%, #8a9b9d 82%);
+}
+
+.subtitle-settings button[type="submit"] {
+  justify-self: end;
+}

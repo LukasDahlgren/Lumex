@@ -306,7 +306,7 @@ function initSharingPage(host) {
     const web = Boolean(activity?.webRunning);
     const tv = Boolean(activity?.dlnaRunning);
     if (!web && !tv) {
-      summary.textContent = "Start Sharing turns on Web Sharing and TV (DLNA) together.";
+      summary.textContent = "Start Sharing turns on Web Sharing. Turn on TV (DLNA) separately when needed.";
       return;
     }
     const t = activity.totals || {};
@@ -392,8 +392,12 @@ function initSharingPage(host) {
       empty?.remove();
     } else if (!activity.dlnaRunning && !activity.webRunning) {
       renderEmpty("Sharing is off. Start Sharing to let phones, browsers and TVs connect.");
-    } else {
+    } else if (activity.webRunning && activity.dlnaRunning) {
       renderEmpty("No devices online. Pair a device with the code, or pick Lumex in your TV's media app.");
+    } else if (activity.webRunning) {
+      renderEmpty("No devices online. Pair a device with the code to start watching.");
+    } else {
+      renderEmpty("No devices online. Pick Lumex in your TV's media app.");
     }
     renderPaired();
   };

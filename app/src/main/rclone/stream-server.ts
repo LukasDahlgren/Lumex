@@ -17,6 +17,7 @@ import {
 import { isProcAlive, probeTcpConnect, safeRcloneEnv, sleep, terminateProc } from "./process";
 import {
   EnsureStreamResult,
+  destroyBackendAgents,
   forgetBackend,
   isStreamServerRunning,
   playbackBackoffError,
@@ -140,6 +141,7 @@ function stopIdleStreamBackend(): void {
   streamState.recentPlaybackPaths.clear();
   detachRangeCacheStreams();
   dropProxyConnections();
+  destroyBackendAgents();
   if (proc) {
     terminateProc(proc);
   }
@@ -153,6 +155,7 @@ export function stopStreamServer(): void {
   const proc = streamState.streamProc;
   forgetBackend();
   resetPlaybackStream();
+  destroyBackendAgents();
   if (proc) {
     terminateProc(proc);
   }

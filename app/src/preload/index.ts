@@ -169,6 +169,9 @@ const api: LumexBridge = {
   retryDeepClean: (id: string) => ipcRenderer.invoke("lumex:retryDeepClean", id),
   moveDeepClean: (id: string, direction: "up" | "down" | "top") => ipcRenderer.invoke("lumex:moveDeepClean", id, direction),
   setDeepCleanIdleOnly: (idleOnly: boolean) => ipcRenderer.invoke("lumex:setDeepCleanIdleOnly", idleOnly),
+  getSubtitleAppearance: () => ipcRenderer.invoke("lumex:getSubtitleAppearance"),
+  setSubtitleAppearance: (value: { scale: number; yellow: boolean; background: boolean }) =>
+    ipcRenderer.invoke("lumex:setSubtitleAppearance", value),
   getVideoQuality: () => ipcRenderer.invoke("lumex:getVideoQuality"),
   setVideoQuality: (high: boolean) => ipcRenderer.invoke("lumex:setVideoQuality", high),
   copyUrl: (req: CopyUrlRequest) => ipcRenderer.invoke("lumex:copyUrl", req),

@@ -9,6 +9,7 @@ import http from "node:http";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { paceTvStream } from "./tv-stream-rate";
 import {
   WEB_SHARE_COOKIE,
   WEB_SHARE_CSRF_HEADER,
@@ -142,6 +143,8 @@ export interface WebShareDependencies {
 export interface WebShareStreamResult {
   contentType: string;
   body: Buffer | Readable;
+  headers?: Record<string, string>;
+  liveMaxMbps?: number;
 }
 
 export interface WebShareStreamCall {
@@ -619,7 +622,7 @@ class WebShareServer {
     const sameOrigin = `${secure ? "https" : "http"}://${String(req.headers.host).toLowerCase()}`;
     if (origin === sameOrigin) return false;
     res.setHeader("Access-Control-Allow-Origin", origin);
-    res.setHeader("Access-Control-Expose-Headers", WEB_SHARE_CREDENTIAL_HEADER);
+    res.setHeader("Access-Control-Expose-Headers", `${WEB_SHARE_CREDENTIAL_HEADER}, X-Lumex-Start-Sec`);
     res.setHeader("Vary", "Origin");
     res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
     return true;
@@ -627,7 +630,7 @@ class WebShareServer {
 
   private answerPreflight(res: http.ServerResponse): void {
     res.statusCode = 204;
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST");
     res.setHeader("Access-Control-Allow-Headers", CORS_ALLOWED_HEADERS);
     res.setHeader("Access-Control-Max-Age", String(CORS_MAX_AGE_S));
     res.setHeader("Content-Length", 0);
@@ -685,6 +688,12 @@ class WebShareServer {
         this.requireDevice(ctx);
         const lib = sanitizeLibrary(await this.opts.library());
         return sendJson(res, 200, lib);
+      }
+      case "/api/stream-rate": {
+        const device = this.requireDevice(ctx, "player");
+        const client = sharingActivity.snapshot().find(c => c.source === "web" && c.key === device.deviceId);
+        res.setHeader("Cache-Control", "no-store");
+        return sendJson(res, 200, { bitsPerSecond: client?.bitsPerSecond ?? 0 });
       }
       case "/api/screens":
         this.requireDevice(ctx);
@@ -909,6 +918,14 @@ class WebShareServer {
     await pipeline(stream, res).catch(() => undefined);
   }
 
+  private startPlaybackActivity(ctx: RequestContext, deviceId: string, movieId: string): SharingStreamHandle {
+    const mode = this.playbackInfo.get(deviceId);
+    const delivery = mode?.movieId === movieId && mode.playback.mode === "transcoded"
+      ? "transcode"
+      : mode?.movieId === movieId && mode.playback.mode === "original" ? "direct" : "remux";
+    return sharingActivity.startStream({ source: "web", clientKey: deviceId, ip: ctx.ip, movieId, delivery });
+  }
+
   /** Bytes for one HLS request, attributed to the device's lingering dashboard stream. */
   private hlsBytes(ctx: RequestContext, deviceId: string, movieId: string): (n: number) => void {
     let entry = this.hlsActivity.get(deviceId);
@@ -919,11 +936,7 @@ class WebShareServer {
       entry = undefined;
     }
     if (!entry) {
-      const mode = this.playbackInfo.get(deviceId);
-      const delivery = mode?.movieId === movieId && mode.playback.mode === "transcoded"
-        ? "transcode"
-        : mode?.movieId === movieId && mode.playback.mode === "original" ? "direct" : "remux";
-      const handle = sharingActivity.startStream({ source: "web", clientKey: deviceId, ip: ctx.ip, movieId, delivery });
+      const handle = this.startPlaybackActivity(ctx, deviceId, movieId);
       entry = { movieId, handle, timer: null };
       this.hlsActivity.set(deviceId, entry);
     }
@@ -1124,16 +1137,25 @@ class WebShareServer {
     res.setHeader("Cache-Control", "no-store");
     if (live) {
       res.setHeader("Accept-Ranges", "none");
+      if (result.headers) {
+        for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, v);
+      }
       if (ctx.req.method === "HEAD") return void res.end();
     }
-    const countBytes = live || pathname.startsWith("/hls/") ? this.hlsBytes(ctx, device.deviceId, movieId) : null;
+    // A live TS response can last the whole movie. Only HLS uses an idle timer between requests.
+    const liveActivity = live ? this.startPlaybackActivity(ctx, device.deviceId, movieId) : null;
+    if (liveActivity) res.once("close", () => liveActivity.end());
+    const countBytes = liveActivity?.addBytes ??
+      (pathname.startsWith("/hls/") ? this.hlsBytes(ctx, device.deviceId, movieId) : null);
     if (Buffer.isBuffer(result.body)) {
       res.setHeader("Content-Length", result.body.length);
       countBytes?.(result.body.length);
       return void res.end(result.body);
     }
     const stream = result.body;
-    if (countBytes) stream.on("data", (chunk: Buffer) => countBytes(chunk.length));
+    const limit = live ? result.liveMaxMbps : undefined;
+    const paced = limit !== undefined && Number.isFinite(limit) && limit > 0;
+    if (!paced && countBytes) stream.on("data", (chunk: Buffer) => countBytes(chunk.length));
     let set = this.mediaStreams.get(device.deviceId);
     if (!set) this.mediaStreams.set(device.deviceId, (set = new Set()));
     set.add(stream);
@@ -1141,7 +1163,16 @@ class WebShareServer {
       stream.destroy();
       set!.delete(stream);
     });
-    await pipeline(stream, res).catch(() => undefined);
+    if (paced) {
+      await pipeline(stream, async function* (source: Readable) {
+        for await (const part of paceTvStream(source, limit, signal)) {
+          countBytes?.(part.length);
+          yield part;
+        }
+      }, res).catch(() => undefined);
+    } else {
+      await pipeline(stream, res).catch(() => undefined);
+    }
   }
 
   private streamFailure(ctx: RequestContext, err: unknown): void {

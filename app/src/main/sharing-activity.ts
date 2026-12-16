@@ -7,7 +7,8 @@ import type { SharingActivityClient, SharingDelivery, SharingSource } from "../s
 
 /** Throughput is averaged over this window; TVs buffer in bursts, so per-second deltas jump around. */
 export const RATE_WINDOW_MS = 5_000;
-const BUCKET_MS = 1_000;
+// Keep the maximum overhang of the oldest bucket below 1% of the rate window.
+const BUCKET_MS = 40;
 /** Clients with no request for this long and no open stream are forgotten. */
 export const CLIENT_TTL_MS = 30 * 60_000;
 /**

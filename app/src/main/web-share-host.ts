@@ -4,7 +4,6 @@
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
 import path from "node:path";
 import type { DlnaSettings, LibraryFacets, MediaMeta, MovieProgress } from "../shared/types";
 import {
@@ -37,12 +36,13 @@ import {
   requestMoviePrefetch,
   scheduleContinueWatchingPrefetch,
 } from "./playback-prefetch";
-import { allowPlaybackPrefetch, createPlayerStreams, ensureStreamServer } from "./rclone";
+import { allowPlaybackPrefetch, ensureStreamServer, openPlaybackRangeStream } from "./rclone";
 import { matchWatchlistWithLibrary, type OwnedMovieIdentity } from "./recommendations";
 import { findSidecarSubtitles, MAX_SIDECAR_SUBTITLE_BYTES } from "./sidecar-subtitles";
 import {
   getDlnaSettings,
   getLibrarySnapshot,
+  getLocalLibraryEntry,
   getLocalLibraryItemsWithStatus,
   getOverride,
   getPosterEntry,
@@ -79,9 +79,8 @@ import type { WebShareTrustData, WebShareTrustStore } from "./web-share-pairing"
 import {
   ensureVerifiedHeader,
   inFlightHeaderChecks,
-  readLoopbackPrefix,
-  readLoopbackRange,
-  readLoopbackText,
+  readPlaybackPrefix,
+  readPlaybackText,
   verifiedHeaders,
   verifyLocalVideoHeader,
   verifyStreamVideoHeader,
@@ -138,8 +137,16 @@ export type ShareRestrictionSettings = Pick<
   "cleanedOnly" | "deepCleanedOnly" | "selectedOnly" | "selectedPaths"
 >;
 
-function movieIdFor(relPath: string): string {
-  return crypto.createHash("sha256").update(relPath).digest("base64url").slice(0, 22);
+const MAX_MOVIE_ID_CACHE = 20_000;
+const movieIdCache = new Map<string, string>();
+
+export function movieIdFor(relPath: string): string {
+  const cached = movieIdCache.get(relPath);
+  if (cached !== undefined) return cached;
+  if (movieIdCache.size >= MAX_MOVIE_ID_CACHE) movieIdCache.clear();
+  const id = crypto.createHash("sha256").update(relPath).digest("base64url").slice(0, 22);
+  movieIdCache.set(relPath, id);
+  return id;
 }
 
 function parseReleaseYear(raw: string | number | null | undefined): number | undefined {
@@ -195,8 +202,59 @@ export function applyShareRestrictions(
   return list;
 }
 
-/** Rebuilt on every request so removals, renames, and share-restriction edits take effect immediately. */
-function sharedEntries(): Map<string, SharedEntry> {
+const SHARED_ENTRIES_CACHE_TTL_MS = 30_000;
+const SHARED_ENTRIES_MISS_COOLDOWN_MS = 2_000;
+
+let cachedSharedEntries: {
+  at: number;
+  dlnaKey: string;
+  entries: Map<string, SharedEntry>;
+} | null = null;
+
+function dlnaRestrictionsKey(settings: ShareRestrictionSettings): string {
+  const selected = settings.selectedOnly === true && Array.isArray(settings.selectedPaths)
+    ? settings.selectedPaths.join("\0")
+    : "";
+  return `${settings.cleanedOnly === true ? 1 : 0}|${settings.deepCleanedOnly === true ? 1 : 0}|${settings.selectedOnly === true ? 1 : 0}|${selected}`;
+}
+
+export function invalidateSharedEntriesCache(): void {
+  cachedSharedEntries = null;
+}
+
+function isEntryStillAllowed(entry: SharedEntry, dlna: ShareRestrictionSettings): boolean {
+  if (entry.localPath) {
+    if (dlna.cleanedOnly === true || dlna.deepCleanedOnly === true) return false;
+    const current = getLocalLibraryEntry(entry.relPath);
+    return current !== null && current.localPath === entry.localPath;
+  }
+  if (getOverride(entry.relPath)?.archived) return false;
+  if (dlna.cleanedOnly === true || dlna.deepCleanedOnly === true) {
+    const meta = lookupMetaCached(`${entry.relPath}|${entry.size}|${entry.modTime ?? ""}`);
+    if (!meta?.sanitized || typeof meta.sanitized.cleanedAt !== "string") return false;
+    if (dlna.deepCleanedOnly === true && meta.sanitized.mode !== "reencode") return false;
+  }
+  return true;
+}
+
+/**
+ * Cached view of currently shared movies, keyed by share-restriction settings with a short TTL.
+ * Single-movie lookups via `sharedEntry()` additionally verify archive/local/sanitized state so
+ * unsharing, archiving, and restriction edits take effect immediately.
+ */
+function sharedEntries(forceRefresh = false): Map<string, SharedEntry> {
+  const dlna = getDlnaSettings();
+  const dlnaKey = dlnaRestrictionsKey(dlna);
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedSharedEntries &&
+    cachedSharedEntries.dlnaKey === dlnaKey &&
+    now - cachedSharedEntries.at < SHARED_ENTRIES_CACHE_TTL_MS
+  ) {
+    return cachedSharedEntries.entries;
+  }
+
   const candidates: SharedEntry[] = [];
   for (const file of getLibrarySnapshot().files) {
     if (!isVideoItem(file.Path, file.Size, file.MimeType) || getOverride(file.Path)?.archived) continue;
@@ -213,7 +271,6 @@ function sharedEntries(): Map<string, SharedEntry> {
     });
   }
 
-  const dlna = getDlnaSettings();
   const sanitized = dlna.cleanedOnly || dlna.deepCleanedOnly
     ? getSanitizedDrivePaths(dlna.deepCleanedOnly === true)
     : [];
@@ -223,7 +280,22 @@ function sharedEntries(): Map<string, SharedEntry> {
   for (const entry of allowed) {
     out.set(movieIdFor(entry.relPath), entry);
   }
+  cachedSharedEntries = { at: now, dlnaKey, entries: out };
   return out;
+}
+
+function sharedEntry(movieId: string): SharedEntry | undefined {
+  const dlna = getDlnaSettings();
+  const entries = sharedEntries();
+  const hit = entries.get(movieId);
+  if (hit) {
+    if (isEntryStillAllowed(hit, dlna)) return hit;
+    return sharedEntries(true).get(movieId);
+  }
+  if (cachedSharedEntries && Date.now() - cachedSharedEntries.at >= SHARED_ENTRIES_MISS_COOLDOWN_MS) {
+    return sharedEntries(true).get(movieId);
+  }
+  return undefined;
 }
 
 function playableType(entry: SharedEntry): string | null {
@@ -344,7 +416,7 @@ function warmPosterDiskCache(entries: Iterable<SharedEntry>, cacheDir: string, g
 }
 
 async function openPoster(movieId: string): Promise<WebSharePoster | null> {
-  const entry = sharedEntries().get(movieId);
+  const entry = sharedEntry(movieId);
   if (!entry) return null;
   const { remotePosterUrl } = resolveMovieMetadata(entry);
   if (!remotePosterUrl) return null;
@@ -382,7 +454,7 @@ function watchlistMatches(entries: Map<string, SharedEntry>): Array<{ itemId: st
 }
 
 async function setFavorite(movieId: string, on: boolean): Promise<boolean> {
-  const entry = sharedEntries().get(movieId);
+  const entry = sharedEntry(movieId);
   if (!entry) return false;
   // Same path as the desktop's lumex:setMovieFavorite: the override syncs to Railway.
   setMovieFavorite(entry.relPath, on);
@@ -393,7 +465,7 @@ async function setFavorite(movieId: string, on: boolean): Promise<boolean> {
 
 async function setWatchlist(movieId: string, on: boolean): Promise<boolean> {
   const entries = sharedEntries();
-  const entry = entries.get(movieId);
+  const entry = sharedEntry(movieId);
   if (!entry) return false;
   if (on) {
     const meta = resolveMovieMetadata(entry);
@@ -491,7 +563,7 @@ async function buildLibrary(): Promise<WebShareLibrary> {
   const movies: WebShareMovie[] = [];
   const recent: Array<{ id: string; at: string }> = [];
   const cacheDir = getWebSharePosterCacheDir();
-  const entries = sharedEntries();
+  const entries = sharedEntries(true);
   const watchlist = [...new Set(watchlistMatches(entries).map((m) => m.movieId))];
   const onWatchlist = new Set(watchlist);
   const shelfItems: ShelfItem[] = [];
@@ -567,13 +639,13 @@ async function buildLibrary(): Promise<WebShareLibrary> {
 
 async function openArt(movieId: string, kind: string): Promise<WebSharePoster | null> {
   if (!isWebShareArtKind(kind)) return null;
-  const entry = sharedEntries().get(movieId);
+  const entry = sharedEntry(movieId);
   if (!entry) return null;
   return openCachedArt(movieId, kind, entry);
 }
 
 async function listSidecarSubtitles(movieId: string): Promise<WebShareSidecarSubtitle[]> {
-  const entry = sharedEntries().get(movieId);
+  const entry = sharedEntry(movieId);
   if (!entry) return [];
   if (entry.localPath) {
     const dir = path.dirname(entry.localPath);
@@ -614,13 +686,7 @@ async function listSidecarSubtitles(movieId: string): Promise<WebShareSidecarSub
     readText: async () => {
       const serve = await ensureStreamServer("", 300);
       if (!serve.ok) throw new Error("Stream server unavailable");
-      const streams = createPlayerStreams();
-      const url = streams.register(sub.relPath, "subtitle");
-      if (!url) {
-        streams.release();
-        throw new Error("Stream server unavailable");
-      }
-      return readLoopbackText(url, MAX_SIDECAR_SUBTITLE_BYTES, () => streams.release());
+      return readPlaybackText(sub.relPath, MAX_SIDECAR_SUBTITLE_BYTES);
     },
   }));
 }
@@ -641,7 +707,7 @@ async function openSharedFile(
   movieId: string,
   typeFor: (entry: SharedEntry) => string | null,
 ): Promise<WebShareMediaSource | null> {
-  const entry = sharedEntries().get(movieId);
+  const entry = sharedEntry(movieId);
   const contentType = entry && typeFor(entry);
   if (!entry || !contentType) return null;
 
@@ -663,37 +729,22 @@ async function openSharedFile(
   if (!serve.ok) throw new Error(serve.error || "Stream server unavailable");
   const { relPath, size } = entry;
   const safe = await ensureVerifiedHeader(movieId, entry, () =>
-    verifyStreamVideoHeader(async () => {
-      const streams = createPlayerStreams();
-      const url = streams.register(relPath, "movie");
-      if (!url) {
-        streams.release();
-        throw new Error("Stream server unavailable");
-      }
-      return readLoopbackPrefix(url, size, () => streams.release());
-    }, path.posix.basename(relPath)),
+    verifyStreamVideoHeader(() => readPlaybackPrefix(relPath, size), path.posix.basename(relPath)),
   ).catch(() => false);
   if (!safe) return null;
 
   return {
     size,
     contentType,
-    // A fresh session token per range keeps every browser request independently revocable.
     createStream: (start, end) => {
-      const streams = createPlayerStreams();
-      const url = streams.register(relPath, "movie");
-      if (!url) {
-        streams.release();
-        throw new Error("Stream server unavailable");
-      }
       allowPlaybackPrefetch(relPath);
-      return readLoopbackRange(url, start, end, size, () => streams.release());
+      return openPlaybackRangeStream(relPath, start, end, { size });
     },
   };
 }
 
-async function openHlsSource(movieId: string): Promise<WebShareSource | null> {
-  const entry = sharedEntries().get(movieId);
+export async function openHlsSource(movieId: string): Promise<WebShareSource | null> {
+  const entry = sharedEntry(movieId);
   if (!entry) return null;
 
   if (entry.localPath) {
@@ -721,15 +772,7 @@ async function openHlsSource(movieId: string): Promise<WebShareSource | null> {
   const { relPath, size } = entry;
   const name = path.posix.basename(relPath);
   const safe = await ensureVerifiedHeader(movieId, entry, () =>
-    verifyStreamVideoHeader(async () => {
-      const streams = createPlayerStreams();
-      const url = streams.register(relPath, "movie");
-      if (!url) {
-        streams.release();
-        throw new Error("Stream server unavailable");
-      }
-      return readLoopbackPrefix(url, size, () => streams.release());
-    }, name),
+    verifyStreamVideoHeader(() => readPlaybackPrefix(relPath, size), name),
   ).catch(() => false);
   if (!safe) return null;
 
@@ -739,14 +782,12 @@ async function openHlsSource(movieId: string): Promise<WebShareSource | null> {
     local: false,
     version: `${size}|${entry.modTime ?? ""}`,
     createStream: (start, end) => {
-      const streams = createPlayerStreams();
-      const url = streams.register(relPath, "movie");
-      if (!url) {
-        streams.release();
-        throw new Error("Stream server unavailable");
+      const bounded = end !== undefined && end < size - 1;
+      if (bounded) {
+        return openPlaybackRangeStream(relPath, start, end, { size, readOnlyCache: true });
       }
       allowPlaybackPrefetch(relPath);
-      return readLoopbackRange(url, start, end, size, () => streams.release());
+      return openPlaybackRangeStream(relPath, start, undefined, { size });
     },
   };
 }
@@ -761,7 +802,7 @@ function onProgress(
   durationSec: number | undefined,
   meta?: WebShareProgressMeta,
 ): void {
-  const entry = sharedEntries().get(movieId);
+  const entry = sharedEntry(movieId);
   if (!entry) return;
   const sessionKey = meta ? `${meta.screenId}:${meta.sessionSeq}:${movieId}` : movieId;
   let sessionId = progressSessions.get(sessionKey);
@@ -814,14 +855,14 @@ export function notifyWebShareCloudChange(change: CloudChange): void {
 }
 
 function readTrackMemory(movieId: string): { audio?: TrackChoice; subtitle?: TrackChoice } | null {
-  const entry = sharedEntries().get(movieId);
+  const entry = sharedEntry(movieId);
   if (!entry) return null;
   const saved = readMoviePlaybackSettings(entry.relPath);
   return saved.audio || saved.subtitle ? { audio: saved.audio, subtitle: saved.subtitle } : null;
 }
 
 function saveTrackMemory(movieId: string, patch: { audio?: TrackChoice; subtitle?: TrackChoice }): boolean {
-  const entry = sharedEntries().get(movieId);
+  const entry = sharedEntry(movieId);
   if (!entry) return false;
   saveMoviePlaybackSettings(entry.relPath, patch);
   return true;
@@ -912,6 +953,8 @@ export function resolveWebShareMovieRelPath(movieId: string): string | undefined
 function clearSessionCaches(): void {
   progressSessions.clear();
   movieRelPaths.clear();
+  movieIdCache.clear();
+  cachedSharedEntries = null;
   verifiedHeaders.clear();
   inFlightHeaderChecks.clear();
   attemptedPosterUrls.clear();
@@ -1015,7 +1058,7 @@ export async function startWebShareHost(
     setFavorite,
     setWatchlist,
     prefetch(movieId, reason, live, client) {
-      const entry = sharedEntries().get(movieId);
+      const entry = sharedEntry(movieId);
       if (!entry) return;
       if (!entry.localPath) requestMoviePrefetch(entry.relPath, reason);
       if (live && activeHls) activeHls.prewarmLive(movieId, live, client);
@@ -1023,7 +1066,7 @@ export async function startWebShareHost(
     cancelPrefetch(movieId, client) {
       activeHls?.cancelPrewarmLive(movieId, client);
       if (movieId !== undefined) {
-        const entry = sharedEntries().get(movieId);
+        const entry = sharedEntry(movieId);
         if (entry && !entry.localPath) cancelSpeculativeMoviePrefetch(entry.relPath);
         return;
       }
