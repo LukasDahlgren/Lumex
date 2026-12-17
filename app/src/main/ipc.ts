@@ -61,7 +61,6 @@ export function stopSharingPowerSaveBlocker(): void {
 
 export function registerIpcHandlers(
   getMainWindow: () => BrowserWindow | null,
-  requestQuit: () => void,
   answerQuitPrompt: (choice: "keep" | "quit" | "background") => void = () => {},
 ): void {
   const isTrustedSender = (event: Electron.IpcMainInvokeEvent | null | undefined): boolean => {
@@ -105,7 +104,6 @@ export function registerIpcHandlers(
   const ctx: IpcContext = {
     handleTrusted,
     getMainWindow,
-    requestQuit,
     answerQuitPrompt,
     syncSharingPowerSaveBlocker,
     choosePlaybackStart,

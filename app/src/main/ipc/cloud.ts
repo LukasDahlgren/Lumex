@@ -18,7 +18,6 @@ import { errorMessage, sanitizeRelPath, type IpcContext } from "./shared";
 export function registerCloudIpcHandlers(ctx: IpcContext): void {
   const { handleTrusted } = ctx;
 
-  handleTrusted("lumex:getPreferences", () => getPreferences());
   handleTrusted("lumex:setPreferences", (_event, patch: Preferences, seed = false) => {
     const next = setPreferences(patch, Boolean(seed));
     triggerJobQueue();

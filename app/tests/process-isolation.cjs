@@ -2017,7 +2017,7 @@ test("Renderer URL allowlist, diagnostic log permissions, DLNA LAN selection, an
   assert.equal(isAllowedRendererUrl("javascript:alert(1)", rendererHtml), false);
   const fakeMainFrame = { url: "file:///tmp/evil.html" };
   const fakeWebContents = { mainFrame: fakeMainFrame };
-  registerIpcHandlers(() => ({ isDestroyed: () => false, webContents: fakeWebContents }), () => {});
+  registerIpcHandlers(() => ({ isDestroyed: () => false, webContents: fakeWebContents }));
   const getAppInfo = registered.get("lumex:getAppInfo");
   await assert.rejects(
     () => getAppInfo({ sender: fakeWebContents, senderFrame: fakeMainFrame }),

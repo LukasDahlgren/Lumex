@@ -928,7 +928,6 @@ export interface LumexBridge {
   controlPlayback: (id: string, action: PlaybackAction, positionSec?: number) => Promise<{ ok: boolean; error?: string }>;
   onHdrPrompt: (cb: (prompt: HdrPrompt) => void) => () => void;
   respondHdrPrompt: (id: string, choice: number) => void;
-  getPreferences: () => Promise<Preferences>;
   setPreferences: (patch: Preferences, seed?: boolean) => Promise<Preferences>;
   getCloudState: () => Promise<{ preferences: Preferences; folders: MovieFolders; progress: Record<string, MovieProgress>; history: WatchHistoryItem[]; sync: SyncStatus; watchlistCount?: number }>;
   setMovieWatched: (path: string, watched: boolean) => Promise<{ ok: boolean; progress?: MovieProgress; error?: string }>;
@@ -955,7 +954,6 @@ export interface LumexBridge {
   getWatchlist: () => Promise<WatchlistResponse>;
   addToWatchlist: (req: WatchlistAddRequest) => Promise<WatchlistResponse & { item?: WatchlistEntryView }>;
   removeFromWatchlist: (id: string) => Promise<WatchlistResponse>;
-  updateWatchlistNote: (id: string, note: string) => Promise<WatchlistResponse>;
   reorderWatchlist: (orderedIds: string[]) => Promise<WatchlistResponse>;
   /** browseOnly: a movie the user does not own; its description is never saved to disk or the shared cache. */
   getMovieDescription: (title: string, year: string, posterUrl?: string, browseOnly?: boolean) => Promise<MovieDescription | null>;
@@ -1009,7 +1007,6 @@ export interface LumexBridge {
   addLocalMovies: (req: AddLocalMoviesRequest) => Promise<AddLocalMoviesResponse>;
   pickLocalFiles: () => Promise<string[]>;
   pickLocalFolder: () => Promise<string[]>;
-  showInFolder: (localPath: string) => Promise<{ ok: boolean; error?: string }>;
   cancelJob: (jobId: string) => Promise<{ ok: boolean; status?: string; error?: string }>;
   setJobPaused: (jobId: string, paused: boolean) => Promise<{ ok: boolean; error?: string }>;
   dismissJob: (jobId: string) => Promise<{ ok: boolean; error?: string }>;
@@ -1021,7 +1018,6 @@ export interface LumexBridge {
   setupTestRemote: () => Promise<SetupRemoteTest>;
   setupFinish: (outcome: "skipped" | "local" | "cloud") => Promise<{ ok: boolean; error?: string }>;
   openDataDir: () => Promise<{ ok: boolean }>;
-  quitApp: () => Promise<{ ok: boolean }>;
   answerQuitPrompt: (choice: "keep" | "quit" | "background") => Promise<void>;
   onConfirmQuit: (cb: (request: { canBackground: boolean }) => void) => () => void;
   getUpdateState: () => Promise<UpdateState>;

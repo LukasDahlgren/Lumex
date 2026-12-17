@@ -7,7 +7,7 @@ import { checkForUpdates, downloadUpdate, getUpdateState, installUpdate, openRel
 import { errorMessage, playerBin, type IpcContext } from "./shared";
 
 export function registerAppIpcHandlers(ctx: IpcContext): void {
-  const { handleTrusted, requestQuit, answerQuitPrompt } = ctx;
+  const { handleTrusted, answerQuitPrompt } = ctx;
 
   handleTrusted("lumex:getAppInfo", async (): Promise<AppInfo> => {
     const bins = getResolvedBins();
@@ -64,13 +64,6 @@ export function registerAppIpcHandlers(ctx: IpcContext): void {
     } catch {
       return { ok: false };
     }
-  });
-
-  handleTrusted("lumex:quitApp", async (): Promise<{ ok: boolean }> => {
-    setTimeout(() => {
-      requestQuit();
-    }, 50);
-    return { ok: true };
   });
 
   handleTrusted("lumex:answerQuitPrompt", async (_event, choice: unknown): Promise<void> => {

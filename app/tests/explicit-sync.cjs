@@ -52,7 +52,7 @@ test("library reads cannot request a Drive scan through a legacy refresh flag", 
     "./cloud-sync": {}, "./jobs": {}, "./updater": {}, "./player": {},
     "./hdr": {}, "./hdr-prompt": {}, "./folders": {}, "./playback-trace": { tracePlayback() {}, markPlaybackRequested() {} },
   });
-  ipc.registerIpcHandlers(() => null, () => {});
+  ipc.registerIpcHandlers(() => null);
   for (const argument of [undefined, false, true, "true", {}]) {
     const response = await handlers.get("lumex:getLibrary")(null, argument);
     assert.equal(response.fromCache, true);

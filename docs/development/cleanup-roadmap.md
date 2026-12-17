@@ -79,13 +79,7 @@ OS-specific code is the easiest place to break the platform you are not currentl
 - **Debug / trace helpers:** Review `video-debug-options.ts`, `--trace-drive`, `--trace-drive-requests`, `--trace-playback`, and `LUMEX_STRICT_LOCAL_STREAMS` — keep the ones you actually use for debugging, trim any abandoned experiments.
 
 ### Preload & IPC handlers with no renderer callers
-These channels currently exist in `ipc/` + `preload/index.ts` and are covered by `tests/ipc-renderer-security.cjs`, but have **no callers in `app/src/renderer/`**:
-- `lumex:getPreferences` (`getPreferences`)
-- `lumex:updateWatchlistNote` (`updateWatchlistNote`)
-- `lumex:showInFolder` (`showInFolder`)
-- `lumex:quitApp` (`quitApp`)
-
-For each one, decide: wire it into the UI or remove the handler, preload method, `LumexBridge` type, and security-test assertion together.
+`lumex:getPreferences`, `lumex:updateWatchlistNote`, `lumex:showInFolder` and `lumex:quitApp` were removed. Leftover: `updateWatchlistNote` in `watchlist-store.ts` is now only called by `tests/discover-watchlist.cjs`.
 
 ### Legacy project names & env vars
 Old `gmovie` / `gwatch` env var fallbacks still exist in `app/src/main/config.ts`, `cloud-sync.ts`, `rclone/remote.ts`, and `server/app.py`:
@@ -106,10 +100,8 @@ Remove them once you are sure your local shell profiles and Railway service use 
 
 - **Superseded docs to archive or trim:**
   - [docs/dlna-phone-remote.md](../dlna-phone-remote.md) and `docs/dlna-phone-remote.html` — original pre-implementation design proposal; now largely superseded by the shipped Web Sharing and Tizen TV implementations.
-  - [docs/development/checkups.md](checkups.md) — point-in-time Dec 11 release checklist.
   - [docs/development/platform-verification.md](platform-verification.md) — periodically remove rows that have already been verified on both Windows and macOS.
-- **Orphaned tests to wire in (or drop):**
-  - `app/tests/hdr-dialog.cjs` and `app/tests/movie-playback-settings.cjs` are valid tests not currently listed in `app/package.json`'s `test:headless:built` or `test:safety:built`. Add them to a suite so they don't silently bitrot.
+  - Point-in-time docs go to [docs/development/archive/](archive/) (e.g. the Dec 11 release checklist, `archive/checkups.md`).
 - **Prevent dead code from accumulating again:**
   - Keep `npx tsc -p tsconfig.json --noEmit --noUnusedLocals` green (it now passes with 0 errors), and consider turning `noUnusedLocals: true` on in `app/tsconfig.json`.
   - When replacing an approach in a PR, delete the old path in the same PR (or immediately after the hardware check passes) instead of keeping it behind an unused helper.

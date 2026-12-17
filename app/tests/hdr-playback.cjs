@@ -242,7 +242,7 @@ test("Drive playback checks HDR before opening a movie stream or player and resp
     loaded.set(targetFile, mod.exports);
     return mod.exports;
   };
-  loadCompiled(path.join(mainDir, "ipc.js")).registerIpcHandlers(() => playbackWindow, () => {});
+  loadCompiled(path.join(mainDir, "ipc.js")).registerIpcHandlers(() => playbackWindow);
   const play = handlers.get("lumex:playMovie");
   assert.equal((await play({ sender: { send: () => {} } }, item.Path)).cancelled, true);
   assert.deepEqual(events, ["prestart", "server", "hdr", "discard"]);

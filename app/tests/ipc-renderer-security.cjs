@@ -94,7 +94,6 @@ function createIpcFixture({ getMainWindow } = {}) {
       ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
       shell: {
         openPath: async () => { calls.push(["openPath"]); return ""; },
-        showItemInFolder: (p) => calls.push(["showInFolder", p]),
         trashItem: async (p) => calls.push(["trashItem", p]),
       },
     },
@@ -143,7 +142,6 @@ function createIpcFixture({ getMainWindow } = {}) {
       clearDiscoverFeedback: (id) => { calls.push(["clearDiscoverFeedback", id]); return { dismissed: {}, seen: {} }; },
       getWatchlistCount: () => 0,
       removeFromWatchlist: (id) => { calls.push(["removeFromWatchlist", id]); return true; },
-      updateWatchlistNote: (id, note) => { calls.push(["updateWatchlistNote", id, note]); return { id, note }; },
       reorderWatchlist: (ids) => { calls.push(["reorderWatchlist", ids]); return []; },
     },
     "./playback-prefetch": {
@@ -297,7 +295,7 @@ function createIpcFixture({ getMainWindow } = {}) {
   };
 
   const ipc = loadIpcModule(mocks);
-  ipc.registerIpcHandlers(getMainWindow || (() => win), () => calls.push(["requestQuit"]));
+  ipc.registerIpcHandlers(getMainWindow || (() => win));
   return { handlers, calls, win, mainWebContents, mainFrame, item, storage };
 }
 
@@ -331,7 +329,6 @@ test("IPC handlers reject foreign event.sender and non-main senderFrame across a
   const trustedEvent = { sender: mainWebContents, senderFrame: mainFrame };
   const library = await handlers.get("lumex:getLibrary")(trustedEvent);
   assert.equal(library.files.length, 1);
-  assert.deepEqual(await handlers.get("lumex:getPreferences")(trustedEvent), { layout: "grid" });
 
   // Legitimate sender without senderFrame property is also allowed
   const senderOnlyEvent = { sender: mainWebContents };
@@ -472,15 +469,13 @@ test("IPC path, destination, filename, and non-string/NUL-byte sanitization bloc
   assert.equal((await handlers.get("lumex:copyUrl")(trusted, { url: "https://example.com/a.mkv", folderId: "missing-folder" })).ok, false);
   assert.equal((await handlers.get("lumex:copyUrl")(trusted, { url: "https://example.com/a.mkv", folderId: 123 })).ok, false);
 
-  // uploadFiles & addLocalMovies & showInFolder reject non-string and NUL bytes
+  // uploadFiles & addLocalMovies reject non-string and NUL bytes
   assert.equal((await handlers.get("lumex:uploadFiles")(trusted, { paths: ["valid.mkv", "bad\0.mkv"] })).ok, false);
   assert.equal((await handlers.get("lumex:uploadFiles")(trusted, { paths: [123] })).ok, false);
   assert.equal((await handlers.get("lumex:uploadFiles")(trusted, { paths: ["valid.mkv"], dest: "../escape" })).ok, false);
   assert.equal((await handlers.get("lumex:uploadFiles")(trusted, { paths: ["valid.mkv"], folderId: "missing-folder" })).ok, false);
   assert.equal((await handlers.get("lumex:addLocalMovies")(trusted, { paths: ["bad\0.mkv"] })).ok, false);
   assert.equal((await handlers.get("lumex:addLocalMovies")(trusted, { paths: [{}] })).ok, false);
-  assert.equal((await handlers.get("lumex:showInFolder")(trusted, "bad\0path")).ok, false);
-  assert.equal((await handlers.get("lumex:showInFolder")(trusted, 123)).ok, false);
 
   // renameMovie rejects unsafe posterUrl schemes and non-string newName
   for (const badPoster of ["javascript:alert(1)", "data:text/html,<script>", "file:///etc/passwd", "https://example.com/\0a.jpg", 123]) {
@@ -1226,7 +1221,7 @@ test("Discover and Watchlist IPC handlers enforce sender trust and input validat
     "lumex:getSimilarMovies",
     "lumex:getDiscoverFeedback", "lumex:setDiscoverFeedback", "lumex:clearDiscoverFeedback",
     "lumex:getWatchlist", "lumex:addToWatchlist",
-    "lumex:removeFromWatchlist", "lumex:updateWatchlistNote", "lumex:reorderWatchlist",
+    "lumex:removeFromWatchlist", "lumex:reorderWatchlist",
   ]) {
     await assert.rejects(() => handlers.get(ch)(untrusted), /Untrusted IPC sender/, `${ch} must reject untrusted senders`);
   }
@@ -1239,7 +1234,6 @@ test("Discover and Watchlist IPC handlers enforce sender trust and input validat
   assert.equal((await handlers.get("lumex:getSimilarMovies")(trusted, -1)).ok, false);
   assert.equal((await handlers.get("lumex:addToWatchlist")(trusted, { title: "X", libraryPath: "../escape.mkv" })).ok, false);
   assert.equal((await handlers.get("lumex:removeFromWatchlist")(trusted, "")).ok, false);
-  assert.equal((await handlers.get("lumex:updateWatchlistNote")(trusted, "tmdb:1", 123)).ok, false);
   assert.equal((await handlers.get("lumex:reorderWatchlist")(trusted, [123])).ok, false);
   assert.equal((await handlers.get("lumex:addToWatchlist")(trusted, { tmdbId: 27205, title: "Inception" })).ok, true);
 });

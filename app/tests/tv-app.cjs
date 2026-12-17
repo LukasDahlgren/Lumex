@@ -2590,3 +2590,109 @@ test("TV engine: claiming an in-flight preprepareAvplay resolves once prepareAsy
   assert.equal(openCalls, 1, "reused the pre-prepared AVPlay instance without reopening");
   assert.equal(playCalls, 1, "started playback once prepareAsync resolved");
 });
+
+test("Tizen deploy helper parses sdb devices and reconnects stale SDB targets", async () => {
+  const { pathToFileURL } = require("node:url");
+  const tizenLaunch = await import(pathToFileURL(path.resolve(__dirname, "../scripts/tizen-launch.mjs")).href);
+  const { parseSdbDevice, prepareTvForInstall } = tizenLaunch;
+  const serial = "192.168.1.213:26101";
+
+  // Parsing edge cases.
+  assert.deepEqual(
+    parseSdbDevice(`List of devices attached\n${serial}\tdevice\tUE55MU6195\n`, serial),
+    { serial, state: "device", target: "UE55MU6195", ready: true }
+  );
+  assert.deepEqual(
+    parseSdbDevice(`List of devices attached\n${serial}\toffline\t<unknown>\n`, serial),
+    { serial, state: "offline", target: "<unknown>", ready: false }
+  );
+  assert.deepEqual(
+    parseSdbDevice(`List of devices attached\n${serial}\toffline\n`, serial),
+    { serial, state: "offline", target: null, ready: false }
+  );
+  assert.deepEqual(
+    parseSdbDevice(`List of devices attached\n${serial}\tdevice\t<unknown>\n`, serial),
+    { serial, state: "device", target: "<unknown>", ready: false }
+  );
+  assert.equal(parseSdbDevice(`List of devices attached\n192.168.1.21:26101\tdevice\tOtherTV\n`, serial), null);
+
+  // Scenario A: stale offline entry ("is already connected") -> disconnect + reconnect recovers.
+  {
+    const calls = [];
+    let reconnected = false;
+    const sdbRun = (args) => {
+      calls.push(args.join(" "));
+      if (args[0] === "connect") return reconnected ? `connected to ${serial}\n` : `${serial} is already connected\n`;
+      if (args[0] === "disconnect") { reconnected = true; return `disconnected ${serial}\n`; }
+      if (args[0] === "devices") {
+        return reconnected
+          ? `List of devices attached\n${serial}\tdevice\tUE55MU6195\n`
+          : `List of devices attached\n${serial}\toffline\t<unknown>\n`;
+      }
+      if (args[4] === "applist") return "'Lumex'\t'LumexTvApp.Lumex'\n";
+      if (args[4] === "kill") return "Pkgid: LumexTvApp is Terminated\nspend time for pkgcmd is [12]ms\n";
+      throw new Error("unexpected: " + args.join(" "));
+    };
+    const target = prepareTvForInstall(sdbRun, serial, "LumexTvApp.Lumex");
+    assert.equal(target, "UE55MU6195");
+    assert.deepEqual(calls, [
+      `connect ${serial}`,
+      "devices",
+      `disconnect ${serial}`,
+      `connect ${serial}`,
+      "devices",
+      `-s ${serial} shell 0 applist`,
+      `-s ${serial} shell 0 kill LumexTvApp`,
+    ]);
+  }
+
+  // Scenario B: stale half-open socket reads "device" but shell fails with "error: target not found" -> reconnect + retry recovers.
+  {
+    const calls = [];
+    let shellAttempts = 0;
+    const sdbRun = (args) => {
+      calls.push(args.join(" "));
+      if (args[0] === "connect") return `${serial} is already connected\n`;
+      if (args[0] === "disconnect") return `disconnected ${serial}\n`;
+      if (args[0] === "devices") return `List of devices attached\n${serial}\tdevice\tUE55MU6195\n`;
+      if (args[4] === "applist") {
+        shellAttempts += 1;
+        if (shellAttempts === 1) {
+          const err = new Error("Command failed");
+          err.status = 1;
+          err.stderr = "error: target not found\n";
+          throw err;
+        }
+        return "'Lumex'\t'LumexTvApp.Lumex'\n";
+      }
+      if (args[4] === "kill") return "Pkgid: LumexTvApp is already Terminated\n";
+      throw new Error("unexpected: " + args.join(" "));
+    };
+    const target = prepareTvForInstall(sdbRun, serial, "LumexTvApp.Lumex");
+    assert.equal(target, "UE55MU6195");
+    assert.deepEqual(calls, [
+      `connect ${serial}`,
+      "devices",
+      `-s ${serial} shell 0 applist`,
+      `disconnect ${serial}`,
+      `connect ${serial}`,
+      "devices",
+      `-s ${serial} shell 0 applist`,
+      `-s ${serial} shell 0 kill LumexTvApp`,
+    ]);
+  }
+
+  // Unreachable TV after reconnect reports a clear message instead of crashing with target not found.
+  {
+    const sdbRun = (args) => {
+      if (args[0] === "connect") return `${serial} is already connected\n`;
+      if (args[0] === "disconnect") return `disconnected ${serial}\n`;
+      if (args[0] === "devices") return `List of devices attached\n${serial}\toffline\t<unknown>\n`;
+      throw new Error("should not run shell when offline");
+    };
+    assert.throws(
+      () => prepareTvForInstall(sdbRun, serial, "LumexTvApp.Lumex"),
+      /showed up as "offline" \(<unknown>\) in "sdb devices".*sdb kill-server/
+    );
+  }
+});

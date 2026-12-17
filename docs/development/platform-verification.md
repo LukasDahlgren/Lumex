@@ -63,7 +63,7 @@ Windows headless verification passed with bundled FFmpeg 9.1. The safety suite p
 
 - **Tizen Playback Info live bitrate (2026-12-16).** macOS headless checks cover per-device throughput and Info polling. With a Windows host, play a capped stream on Samsung for over 30 seconds and compare Live bitrate with Online now during transfer bursts and pauses.
 
-- **Tizen deployment.** macOS headless tests replay the UE55MU6195 resume response. On Windows, deploy twice with `npm run tv:package -- --profile <profile> --tv <ip>` and verify the second deploy closes Lumex, reopens the updated build and retains pairing. On 2026-12-15 macOS confirmed shutdown, install and fresh launch on the UE55MU6195. Pairing retention remains unverified on hardware.
+- **Tizen deployment (updated 2026-12-17).** Headless tests on Windows cover `sdb devices` state parsing, auto-reconnect on stale `offline` / `error: target not found` SDB sessions, and Windows `sdb.exe` lookup (`tests/tv-app.cjs`). On macOS, re-run `npm run tv:package -- --profile LumexTizen --tv 192.168.1.213` against the UE55MU6195 after a stale/offline SDB state to confirm it reconnects (or reports the `sdb devices` state cleanly) and completes install/launch. On Windows, deploy twice with `npm run tv:package -- --profile <profile> --tv <ip>` and verify `sdb.exe` is found and the second deploy closes Lumex, reopens the updated build and retains pairing. On 2026-12-15 macOS confirmed shutdown, install and fresh launch on the UE55MU6195. Pairing retention remains unverified on hardware.
 
 | Area | Platform | Next check |
 | --- | --- | --- |

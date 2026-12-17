@@ -69,7 +69,6 @@ const api: LumexBridge = {
     return () => ipcRenderer.removeListener("lumex:hdr-prompt", handler);
   },
   respondHdrPrompt: (id, choice) => ipcRenderer.send("lumex:hdr-prompt-response", id, choice),
-  getPreferences: () => ipcRenderer.invoke("lumex:getPreferences"),
   setPreferences: (patch, seed) => ipcRenderer.invoke("lumex:setPreferences", patch, seed),
   getCloudState: () => ipcRenderer.invoke("lumex:getCloudState"),
   syncNow: () => ipcRenderer.invoke("lumex:syncNow"),
@@ -114,8 +113,6 @@ const api: LumexBridge = {
   getWatchlist: () => ipcRenderer.invoke("lumex:getWatchlist"),
   addToWatchlist: (req: WatchlistAddRequest) => ipcRenderer.invoke("lumex:addToWatchlist", req),
   removeFromWatchlist: (id: string) => ipcRenderer.invoke("lumex:removeFromWatchlist", id),
-  updateWatchlistNote: (id: string, note: string) =>
-    ipcRenderer.invoke("lumex:updateWatchlistNote", id, note),
   reorderWatchlist: (orderedIds: string[]) => ipcRenderer.invoke("lumex:reorderWatchlist", orderedIds),
   getMovieDescription: (title, year, poster, browseOnly) =>
     ipcRenderer.invoke("lumex:getMovieDescription", title, year, poster, browseOnly === true),
@@ -184,14 +181,12 @@ const api: LumexBridge = {
   addLocalMovies: (req: AddLocalMoviesRequest) => ipcRenderer.invoke("lumex:addLocalMovies", req),
   pickLocalFiles: () => ipcRenderer.invoke("lumex:pickLocalFiles"),
   pickLocalFolder: () => ipcRenderer.invoke("lumex:pickLocalFolder"),
-  showInFolder: (localPath: string) => ipcRenderer.invoke("lumex:showInFolder", localPath),
   cancelJob: (jobId: string) => ipcRenderer.invoke("lumex:cancelJob", jobId),
   setJobPaused: (jobId: string, paused: boolean) => ipcRenderer.invoke("lumex:setJobPaused", jobId, paused),
   dismissJob: (jobId: string) => ipcRenderer.invoke("lumex:dismissJob", jobId),
   renameMovie: (req: RenameRequest) => ipcRenderer.invoke("lumex:renameMovie", req),
   copyText: (text: string) => ipcRenderer.invoke("lumex:copyText", text),
   openDataDir: () => ipcRenderer.invoke("lumex:openDataDir"),
-  quitApp: () => ipcRenderer.invoke("lumex:quitApp"),
   answerQuitPrompt: (choice: "keep" | "quit" | "background") => ipcRenderer.invoke("lumex:answerQuitPrompt", choice),
   onConfirmQuit: (cb: (request: { canBackground: boolean }) => void) => {
     const handler = (_event: IpcRendererEvent, request: { canBackground?: unknown }) => {

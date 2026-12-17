@@ -17,7 +17,6 @@ export type HandleTrusted = <Args extends unknown[], Result>(
 export interface IpcContext {
   handleTrusted: HandleTrusted;
   getMainWindow: () => BrowserWindow | null;
-  requestQuit: () => void;
   answerQuitPrompt: (choice: "keep" | "quit" | "background") => void;
   syncSharingPowerSaveBlocker: (active?: boolean) => void;
   choosePlaybackStart: (

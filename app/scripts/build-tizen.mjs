@@ -11,7 +11,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, r
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeInstalledApp, reportedResume } from "./tizen-launch.mjs";
+import { prepareTvForInstall, reportedResume } from "./tizen-launch.mjs";
 import { flattenCssVars } from "./tizen-css.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -45,15 +45,17 @@ if (!profile) {
 }
 
 function findTool(name) {
-  const exe = process.platform === "win32" ? `${name}.bat` : name;
-  const candidates = [
-    process.env.TIZEN_STUDIO && path.join(process.env.TIZEN_STUDIO, "tools", "ide", "bin", exe),
-    process.env.TIZEN_STUDIO && path.join(process.env.TIZEN_STUDIO, "tools", exe),
-    path.join(os.homedir(), "tizen-studio", "tools", "ide", "bin", exe),
-    path.join(os.homedir(), "tizen-studio", "tools", exe),
-  ].filter(Boolean);
-  for (const c of candidates) if (existsSync(c)) return c;
-  return exe; // On PATH, or fail with a clear message below.
+  const exes = process.platform === "win32" ? [`${name}.exe`, `${name}.bat`] : [name];
+  const roots = [process.env.TIZEN_STUDIO, path.join(os.homedir(), "tizen-studio")].filter(Boolean);
+  for (const root of roots) {
+    for (const dir of [path.join(root, "tools", "ide", "bin"), path.join(root, "tools")]) {
+      for (const exe of exes) {
+        const candidate = path.join(dir, exe);
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+  }
+  return name; // On PATH, or fail with a clear message below.
 }
 
 function run(tool, args, opts = {}) {
@@ -83,16 +85,26 @@ console.log(`Signed package: ${path.join(out, "Lumex.wgt")}`);
 if (tv) {
   const sdb = findTool("sdb");
   const serial = tv.includes(":") ? tv : `${tv}:26101`;
-  run(sdb, ["connect", serial]);
-  // `tizen install` and `tizen run` name the TV by the device name `sdb devices` lists for it.
-  const listing = run(sdb, ["devices"], { capture: true }) || "";
-  const line = listing.split(/\r?\n/).find((l) => l.startsWith(serial));
-  const target = line ? line.trim().split(/\s+/).pop() : null;
-  if (!target || target === "device") {
-    console.error(`The TV at ${serial} did not show up in "sdb devices". Is Developer Mode on with this computer's IP?`);
+  const runSdb = (args, { show = false } = {}) => {
+    try {
+      const output = run(sdb, args, { capture: true }) || "";
+      if (show && output) process.stdout.write(output);
+      return output;
+    } catch (err) {
+      if (show) {
+        if (err.stdout) process.stdout.write(err.stdout);
+        if (err.stderr) process.stderr.write(err.stderr);
+      }
+      throw err;
+    }
+  };
+  let target;
+  try {
+    target = prepareTvForInstall(runSdb, serial, APP_ID, { log: (msg) => console.log(msg) });
+  } catch (err) {
+    console.error(err.message);
     process.exit(1);
   }
-  closeInstalledApp((...args) => run(sdb, ["-s", serial, "shell", "0", ...args], { capture: true }), APP_ID);
   run(tizen, ["install", "-n", "Lumex.wgt", "-t", target, "--", out]);
   try {
     process.stdout.write(run(tizen, ["run", "-p", APP_ID, "-t", target], { capture: true }));

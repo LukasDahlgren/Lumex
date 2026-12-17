@@ -88,7 +88,7 @@ Computers show their address until Lumex sends a computer name.
     -d ~/tizen-studio/tools/certificate-generator/certificates/distributor/tizen-distributor-signer.p12 -dp tizenpkcs12passfordsigner
   npm run tv:package -- --profile LumexTizen --tv <TV IP>
   ```
-- **`sdb connect` fails:** Developer Mode must have your Mac's current IP address. If the Mac's address changed, enter the new one on the TV and restart the TV.
+- **`sdb connect` fails:** Developer Mode must have your Mac's current IP address. If the Mac's address changed, enter the new one on the TV and restart the TV. If SDB stays stuck with `already connected` or `error: target not found`, wake the TV and run `~/tizen-studio/tools/sdb kill-server`.
 - **A movie stutters or shows no picture:** turn off **Play the original file when the TV can** in the TV app's Settings. Lumex then sends its converted stream, the same one the browser player uses.
 
 ## Development

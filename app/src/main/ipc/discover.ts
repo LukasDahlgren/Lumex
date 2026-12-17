@@ -14,7 +14,6 @@ import {
   reorderWatchlist,
   setDiscoverFeedback,
   updateDiscoverSettings,
-  updateWatchlistNote,
 } from "../watchlist-store";
 import { errorMessage, sanitizeRelPath, type IpcContext } from "./shared";
 
@@ -123,18 +122,6 @@ export function registerDiscoverIpcHandlers(ctx: IpcContext): void {
         return { ...getWatchlistWithStatus(), ok: false, error: "Invalid watchlist item ID" };
       }
       removeFromWatchlist(id.trim());
-      return getWatchlistWithStatus();
-    } catch (err) {
-      return { ...getWatchlistWithStatus(), ok: false, error: errorMessage(err) };
-    }
-  });
-
-  handleTrusted("lumex:updateWatchlistNote", (_event, id: unknown, note: unknown) => {
-    try {
-      if (typeof id !== "string" || !id.trim() || typeof note !== "string") {
-        return { ...getWatchlistWithStatus(), ok: false, error: "Invalid watchlist note" };
-      }
-      updateWatchlistNote(id.trim(), note);
       return getWatchlistWithStatus();
     } catch (err) {
       return { ...getWatchlistWithStatus(), ok: false, error: errorMessage(err) };

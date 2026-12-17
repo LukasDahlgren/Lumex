@@ -941,7 +941,7 @@ if (!gotSingleInstanceLock) {
         },
       });
       setDriveThroughputBusyCheck(hasRunningTransfers);
-      registerIpcHandlers(() => mainWindow, requestQuit, (choice) => resolveQuitPrompt?.(choice));
+      registerIpcHandlers(() => mainWindow, (choice) => resolveQuitPrompt?.(choice));
       if (SMOKE_SCREENSHOT_PATH) {
         showMainWindow();
       }

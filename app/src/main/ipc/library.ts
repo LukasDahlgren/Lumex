@@ -535,27 +535,6 @@ export function registerLibraryIpcHandlers(ctx: IpcContext): void {
   );
 
   handleTrusted(
-    "lumex:showInFolder",
-    async (_event, localPath: string): Promise<{ ok: boolean; error?: string }> => {
-      try {
-        if (typeof localPath !== "string" || localPath.includes("\0")) {
-          return { ok: false, error: "Invalid path" };
-        }
-        const clean = localPath.trim();
-        if (!clean) return { ok: false, error: "Invalid path" };
-        const resolved = path.resolve(clean);
-        if (!fs.existsSync(resolved)) {
-          return { ok: false, error: "Local file no longer exists on disk" };
-        }
-        shell.showItemInFolder(resolved);
-        return { ok: true };
-      } catch (err) {
-        return { ok: false, error: errorMessage(err) };
-      }
-    },
-  );
-
-  handleTrusted(
     "lumex:renameMovie",
     async (_event, req: RenameRequest): Promise<RenameResponse> => {
       try {

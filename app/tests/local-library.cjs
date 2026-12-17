@@ -88,7 +88,7 @@ test("local library lifecycle never uses Drive or upload jobs", async (t) => {
     // Prevent poster network requests, while using the real media payload builder.
     store.getPosterEntry = () => ({ posterUrl: null, ts: Date.now() / 1000 });
     store.loadAllCaches();
-    require(path.join(distRoot, "main/ipc")).registerIpcHandlers(() => null, () => {});
+    require(path.join(distRoot, "main/ipc")).registerIpcHandlers(() => null);
     const event = { sender: { send: (...args) => playbackOpening.push(args) } };
     const invoke = (name, ...args) => handlers.get(`lumex:${name}`)(event, ...args);
     let movie;
