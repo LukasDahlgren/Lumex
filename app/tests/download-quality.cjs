@@ -281,7 +281,7 @@ test("Custom download converts a local encrypted 4K fixture, preserving source a
   const run = (bin, args) => execFileSync(bin, args, { windowsHide: true, timeout: 30000, maxBuffer: 64 * 1024 ** 2 });
   const password = run(rcloneBin, ["obscure", "local-test-only"]).toString().trim();
   fs.writeFileSync(conf, `[movies-crypt]\ntype = crypt\nremote = ${encrypted.replace(/\\/g, "/")}\npassword = ${password}\n`);
-  const scoped = { ...config, getDataDir: () => root, REMOTE: "movies-crypt:", isDirectPlayback: () => false,
+  const scoped = { ...config, getDataDir: () => root, REMOTE: "movies-crypt:",
     createRcloneEnv: extra => config.createRcloneEnv({ ...extra, RCLONE_CONFIG: conf }) };
   const rclone = isolated("rclone", { "./config": scoped, "./store": { getPlaybackCacheLimitGiB: () => 0 } });
   t.after(() => rclone.stopStreamServer());

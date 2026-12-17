@@ -12,7 +12,6 @@ import {
   buildVfsPlaybackArgs,
   findFreePort,
   getResolvedBins,
-  isDirectPlayback,
 } from "../config";
 import { isProcAlive, probeTcpConnect, safeRcloneEnv, sleep, terminateProc } from "./process";
 import {
@@ -63,7 +62,7 @@ interface StreamBackend {
   authHeader: string;
 }
 
-function pausePlaybackOnMediaDenial(denial: MediaDenial, backend: "vfs" | "direct"): void {
+function pausePlaybackOnMediaDenial(denial: MediaDenial): void {
   const requests = [...streamState.activeProxyRequests.values()];
   const context = requests.find(request => request.path === denial.path && request.method === "GET");
   const recentUntil = streamState.recentPrefetchUntil.get(denial.path);
@@ -73,7 +72,7 @@ function pausePlaybackOnMediaDenial(denial: MediaDenial, backend: "vfs" | "direc
   streamState.playbackBackoff = { until: Date.now() + MEDIA_DENIAL_BACKOFF_MS, reason: denial.reason };
   stopStreamServer();
   recordStreamFailure({
-    path: denial.path, backend, method: "GET", range: context?.range ?? "",
+    path: denial.path, backend: "vfs", method: "GET", range: context?.range ?? "",
     status: denial.status, reason: denial.reason,
   });
   const message = playbackBackoffError();
@@ -87,8 +86,7 @@ function pausePlaybackOnMediaDenial(denial: MediaDenial, backend: "vfs" | "direc
 async function forgetStreamCache(): Promise<void> {
   if (!streamState.streamRcdAddr || !streamState.streamRcdAuthHeader) return;
   try {
-    const endpoint = !isDirectPlayback() ? "vfs/forget" : "fscache/clear";
-    await fetch(`http://${streamState.streamRcdAddr}/${endpoint}`, {
+    await fetch(`http://${streamState.streamRcdAddr}/vfs/forget`, {
       method: "POST",
       headers: {
         Authorization: streamState.streamRcdAuthHeader,
@@ -211,10 +209,9 @@ function failPlaybackRecovery(detail: string): void {
   const paths = new Set<string>();
   for (const request of streamState.activeProxyRequests.values()) paths.add(request.path);
   for (const [path, at] of streamState.recentPlaybackPaths) if (now - at < RECENT_PLAYBACK_MS) paths.add(path);
-  const backend = !isDirectPlayback() ? "vfs" as const : "direct" as const;
   // Report before closing connections so playback stops with this message, not a truncated file.
   for (const path of paths) {
-    recordStreamFailure({ path, backend, method: "GET", range: "", status: 503, reason: "backend-unavailable" });
+    recordStreamFailure({ path, backend: "vfs", method: "GET", range: "", status: 503, reason: "backend-unavailable" });
     streamState.playbackStreamError?.(path, BACKEND_LOST_MESSAGE);
   }
   resetPlaybackStream();
@@ -288,15 +285,12 @@ async function launchBackend(
   readyTimeoutMs: number,
   startupMs: () => number = () => 0,
 ): Promise<StreamBackend> {
-  const useVfs = !isDirectPlayback();
   const backendPort = await findFreePort(0);
   const backendAddr = `127.0.0.1:${backendPort}`;
-  let rcdPort = backendPort;
-  if (useVfs) {
-    do {
-      rcdPort = await findFreePort(0);
-    } while (rcdPort === backendPort);
-  }
+  let rcdPort: number;
+  do {
+    rcdPort = await findFreePort(0);
+  } while (rcdPort === backendPort);
   signal.throwIfAborted();
   const rcdAddr = `127.0.0.1:${rcdPort}`;
   const rcUser = "lumex";
@@ -304,10 +298,10 @@ async function launchBackend(
   const rcAuthHeader = `Basic ${Buffer.from(`${rcUser}:${rcPass}`).toString("base64")}`;
 
   streamState.streamErrors = new StreamErrors(denial => {
-    if (streamState.streamProc === proc) pausePlaybackOnMediaDenial(denial, useVfs ? "vfs" : "direct");
+    if (streamState.streamProc === proc) pausePlaybackOnMediaDenial(denial);
   });
   const backendErrors = streamState.streamErrors;
-  traceDrive(useVfs ? "rclone:vfs-start" : "rclone:rcd-start", backendAddr);
+  traceDrive("rclone:vfs-start", backendAddr);
   const requestTrace = isDriveRequestTraceEnabled()
     ? createDriveRequestTrace(line => backendErrors.push(line))
     : null;
@@ -317,27 +311,24 @@ async function launchBackend(
     RCLONE_RC_PASS: rcPass,
     ...(requestTrace ? { RCLONE_LOG_SYSTEMD: "false" } : {}),
     // rclone 1.70.3 ignores the newer option when supplied via the environment.
-    ...(useVfs ? { RCLONE_USER: rcUser, RCLONE_PASS: rcPass, RCLONE_VFS_HANDLE_CACHING: "0" } : {}),
+    RCLONE_USER: rcUser,
+    RCLONE_PASS: rcPass,
+    RCLONE_VFS_HANDLE_CACHING: "0",
   });
-  if (useVfs) {
-    // Playback flags own these values. In particular rclone can reuse the
-    // environment's cache mode when the flag is set to its default, "off".
-    for (const key of Object.keys(env)) {
-      if (/^RCLONE_VFS_CACHE_(MODE|MAX_SIZE|MAX_AGE)$/i.test(key)) delete env[key];
-    }
+  // Playback flags own these values. In particular rclone can reuse the
+  // environment's cache mode when the flag is set to its default, "off".
+  for (const key of Object.keys(env)) {
+    if (/^RCLONE_VFS_CACHE_(MODE|MAX_SIZE|MAX_AGE)$/i.test(key)) delete env[key];
   }
 
   const proc = spawn(
     rcloneBin,
     [
-      ...(useVfs
-        ? ["serve", "http", REMOTE, "--addr", backendAddr, "--rc", "--read-only",
-            "--dir-cache-time", "30m", "--poll-interval", "0",
-            ...buildVfsPlaybackArgs()]
-        : ["rcd", "--rc-serve", "--buffer-size", "16M"]),
+      "serve", "http", REMOTE, "--addr", backendAddr, "--rc", "--read-only",
+      "--dir-cache-time", "30m", "--poll-interval", "0",
+      ...buildVfsPlaybackArgs(),
       "--use-json-log",
-      // Direct serving logs object-open failures at DEBUG before returning HTTP 404.
-      "--log-level", useVfs && !requestTrace ? "INFO" : "DEBUG",
+      "--log-level", !requestTrace ? "INFO" : "DEBUG",
       ...(requestTrace ? ["--dump", "headers", "--dump-bodies=false", "--log-file", "",
         "--syslog=false"] : []),
       "--rc-addr",
@@ -350,7 +341,7 @@ async function launchBackend(
     }
   );
   streamState.streamProc = proc;
-  tracePlayback(`rclone ${useVfs ? "serve http" : "rcd"} spawned after ${startupMs()}ms`);
+  tracePlayback(`rclone serve http spawned after ${startupMs()}ms`);
 
   proc.stderr?.setEncoding("utf8");
   proc.stderr?.on("data", (chunk: string) => {
@@ -383,7 +374,7 @@ async function launchBackend(
       if (streamState.streamProc === proc) streamState.streamProc = null;
       throw spawnState.error;
     }
-    if (!isProcAlive(proc)) throw new Error("rclone rcd exited unexpectedly");
+    if (!isProcAlive(proc)) throw new Error("rclone serve http exited unexpectedly");
     if (signal.aborted) {
       terminateProc(proc);
       signal.throwIfAborted();
@@ -533,7 +524,7 @@ export async function hasActiveStreamConnections(): Promise<boolean> {
     return true;
   }
 
-  // Every player (including the direct-playback route) reaches rclone through this proxy, so its
+  // Every player reaches rclone through this proxy, so its
   // own socket set replaces polling lsof/netstat. An idle keep-alive socket still counts, as an
   // ESTABLISHED row did before; a player that exits closes it.
   return countOpenProxySockets() > 0;

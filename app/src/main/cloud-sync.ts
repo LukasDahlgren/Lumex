@@ -274,8 +274,8 @@ export function startCloudSync(changed: (change?: CloudChange) => void): void {
           read<{ url?: string; token?: string }>(path.join(dir, ".lumex-sync.json"), {}),
         ]),
     );
-    const url = (process.env.LUMEX_SYNC_URL || process.env.GWATCH_SYNC_URL || config.url || "").trim().replace(/\/+$/, "");
-    const token = (process.env.LUMEX_SYNC_TOKEN || process.env.GWATCH_SYNC_TOKEN || config.token || "").trim();
+    const url = (process.env.LUMEX_SYNC_URL || config.url || "").trim().replace(/\/+$/, "");
+    const token = (process.env.LUMEX_SYNC_TOKEN || config.token || "").trim();
     if (!url || !token) return;
     const parsed = new URL(url);
     if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname))) {

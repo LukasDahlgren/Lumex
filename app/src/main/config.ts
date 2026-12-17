@@ -6,8 +6,8 @@ import * as path from "path";
 
 export const REPO_ROOT: string = path.resolve(__dirname, "..", "..", "..");
 export const DEV_DATA_DIR: string = path.join(REPO_ROOT, ".lumex-dev");
-export const REMOTE_NAME: string = (process.env.GMOVIE_REMOTE || "movies-crypt").replace(/:+$/, "");
-export const DRIVE_NAME: string = (process.env.GMOVIE_DRIVE_REMOTE || "gdrive").replace(/:+$/, "");
+export const REMOTE_NAME: string = (process.env.LUMEX_REMOTE || "movies-crypt").replace(/:+$/, "");
+export const DRIVE_NAME: string = (process.env.LUMEX_DRIVE_REMOTE || "gdrive").replace(/:+$/, "");
 export const REMOTE: string = `${REMOTE_NAME}:`;
 export const DRIVE_REMOTE: string = `${DRIVE_NAME}:`;
 export const TMDB_API_KEY: string = readTmdbApiKey();
@@ -51,13 +51,6 @@ export function isDevPlayback(): boolean {
   return process.argv.includes("--dev-playback");
 }
 
-export function isDirectPlayback(): boolean {
-  if (getElectronApp()?.isPackaged === true) {
-    return false;
-  }
-  return process.argv.includes("--direct-playback");
-}
-
 /** rclone VFS flags for streaming. Playback and TV Sharing buffer in memory only; no disk cache. */
 export function buildVfsPlaybackArgs(): string[] {
   return [
@@ -73,8 +66,6 @@ export function buildVfsPlaybackArgs(): string[] {
 const STRIPPED_RCLONE_ENV_KEYS = new Set([
   "LUMEX_SYNC_TOKEN",
   "LUMEX_GH_TOKEN",
-  "GWATCH_SYNC_TOKEN",
-  "GWATCH_GH_TOKEN",
   "GH_TOKEN",
   "TMDB_API_KEY",
 ]);
@@ -84,7 +75,7 @@ export function createRcloneEnv(extra?: Record<string, string>): NodeJS.ProcessE
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
     const upper = key.toUpperCase();
-    if (STRIPPED_RCLONE_ENV_KEYS.has(upper) || upper.startsWith("LUMEX_") || upper.startsWith("GWATCH_")) {
+    if (STRIPPED_RCLONE_ENV_KEYS.has(upper) || upper.startsWith("LUMEX_")) {
       continue;
     }
     env[key] = value;

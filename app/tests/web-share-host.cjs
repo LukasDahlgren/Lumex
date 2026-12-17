@@ -732,7 +732,6 @@ test("openPlaybackRangeStream serves ranges in-process without loopback proxy so
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-inproc-stream-"));
   t.mock.method(config, "getDataDir", () => tmp);
   t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
-  t.mock.method(config, "isDirectPlayback", () => false);
 
   const payload = Buffer.alloc(128 * 1024, 0x41);
   for (let i = 0; i < payload.length; i += 1) payload[i] = i & 0xff;
@@ -899,7 +898,6 @@ test("openPlaybackRangeStream readOnlyCache serves RAM hits, skips uncached fill
 
   t.mock.method(config, "getDataDir", () => tmp);
   t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
-  t.mock.method(config, "isDirectPlayback", () => false);
 
   const payload = Buffer.alloc(128 * 1024);
   for (let i = 0; i < payload.length; i += 1) payload[i] = (i * 7) & 0xff;

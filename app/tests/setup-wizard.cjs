@@ -143,7 +143,7 @@ test("checkRemote finds the crypt remote and lists others without config values"
   assert.equal(missingInfo.remotes.length, 2);
 });
 
-test("checkRemote honors a renamed remote (GMOVIE_REMOTE)", async (t) => {
+test("checkRemote honors a renamed remote (LUMEX_REMOTE)", async (t) => {
   const { deps } = fixture(t, { responses: { listremotes: { stdout: "media:  crypt\n" } } });
   deps.remoteName = "media";
   const info = await wizard.checkRemote(deps);

@@ -44,7 +44,6 @@ test("a provider media denial aborts an in-progress 206 and pauses playback acro
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-media-denial-"));
   t.mock.method(config, "getDataDir", () => tmp);
   t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
-  t.mock.method(config, "isDirectPlayback", () => false);
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   let child;
@@ -221,7 +220,7 @@ function startAuditHttpServer(rootDir) {
   });
 }
 
-test("rclone rcd --rc-serve playback proxy streams encrypted files directly without directory listing", async (t) => {
+test("rclone serve http streams encrypted ranges through the scoped playback proxy", async (t) => {
   const rcloneBin = findRclone();
   if (!rcloneBin) return t.skip("rclone is not available");
 
@@ -300,14 +299,7 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
   const originalGetDataDir = config.getDataDir;
   config.getDataDir = () => tmp;
 
-  const hadDirectFlag = process.argv.includes("--direct-playback");
-  if (!hadDirectFlag) process.argv.push("--direct-playback");
-
   t.after(() => {
-    if (!hadDirectFlag) {
-      const idx = process.argv.indexOf("--direct-playback");
-      if (idx >= 0) process.argv.splice(idx, 1);
-    }
     activity.flushDriveActivity();
     config.getDataDir = originalGetDataDir;
     rcloneMod.stopStreamServer();
@@ -348,18 +340,16 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
   await rcloneMod.sampleStreamDriveReads();
   assert.equal(activity.getDriveActivity().read24h, midBuf.length + tailBuf.length, "polling must not recount bytes");
 
-  // 3. Verify NO directory enumeration happened on the backend!
-  const dirListings = audit.requests.filter((r) => r.path === "/" || r.path.endsWith("/"));
-  assert.deepEqual(dirListings, [], `Expected zero directory listing requests, got: ${JSON.stringify(dirListings)}`);
-  const uniquePaths = new Set(audit.requests.map((r) => r.path));
-  assert.equal(uniquePaths.size, 1, `Expected requests only for the single encrypted object, got: ${JSON.stringify([...uniquePaths])}`);
+  // VFS can list directories and stat files, but should only read the selected movie.
+  const mediaGets = audit.requests.filter(r => r.method === "GET" && !r.path.endsWith("/"));
+  assert.equal(new Set(mediaGets.map(r => r.path)).size, 1);
 
   // 4. Verify access scoping: no folder browsing, no RC commands, no arbitrary paths, no unrelated movies
   assert.equal((await fetch(`${ensured.streamBase}/`)).status, 404);
   assert.equal((await fetch(`${ensured.streamBase}/[movies-crypt:]/${encodeURIComponent(unrelatedRel)}`)).status, 404);
   assert.equal((await fetch(`${ensured.streamBase}/stream/invalid-token/Movie.mkv`)).status, 404);
   assert.equal((await fetch(`${ensured.streamBase}/core/version`, { method: "POST" })).status, 405);
-  assert.equal((await fetch(`${ensured.streamBase}/fscache/clear`, { method: "POST" })).status, 405);
+  assert.equal((await fetch(`${ensured.streamBase}/vfs/forget`, { method: "POST" })).status, 405);
   // DNS-rebinding protection: non-loopback Host headers must be rejected with 403
   const parsedUrl = new URL(ensured.url);
   for (const badHost of ["evil.example.com", `evil.example.com:${parsedUrl.port}`, "127.0.0.1:1", "127.0.0.1"]) {
@@ -434,12 +424,11 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
         windowsHide: true,
       });
       assert.equal(cpHdr.status, 0, cpHdr.stderr || cpHdr.stdout);
-
+      rcloneMod.markStreamDirty(hdrRel);
       const hdrEnsured = await rcloneMod.ensureStreamServer(hdrRel, 60);
       assert.equal(hdrEnsured.ok, true);
       assert.ok(hdrEnsured.url);
 
-      const beforeProbeCount = audit.requests.length;
       const probeRes = await runAsync(
         "ffprobe",
         [
@@ -457,8 +446,6 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
       const mediaMod = require(path.join(dist, "main/media.js"));
       const parsedMeta = mediaMod.parseFfprobeData(JSON.parse(probeRes.stdout));
       assert.equal(parsedMeta.hdr, "HDR10");
-      const probeDirListings = audit.requests.slice(beforeProbeCount).filter((r) => r.path === "/" || r.path.endsWith("/"));
-      assert.deepEqual(probeDirListings, [], "HDR ffprobe must not enumerate directories");
     }
   }
 
@@ -466,68 +453,59 @@ test("rclone rcd --rc-serve playback proxy streams encrypted files directly with
   rcloneMod.markStreamDirty(targetRel);
   assert.equal((await fetch(ensured.url)).status, 404);
 
-  for (const usesDiskCache of process.platform === "darwin" ? [false, true] : [true]) {
-    await t.test(usesDiskCache
-      ? "enabled VFS playback reuses cached media ranges after rclone restarts"
-      : "macOS VFS playback serves encrypted ranges without a media disk cache", async () => {
-      async function restartBackend() {
-        const pid = rcloneMod.getStreamPid();
-        assert.ok(pid);
-        rcloneMod.stopStreamServer();
-        for (let attempt = 0; attempt < 100; attempt += 1) {
-          try {
-            process.kill(pid, 0);
-          } catch (error) {
-            if (error.code === "ESRCH") return;
-            throw error;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 25));
+  await t.test("VFS playback reopens the origin after restart without a disk cache", async () => {
+    async function restartBackend() {
+      const pid = rcloneMod.getStreamPid();
+      assert.ok(pid);
+      rcloneMod.stopStreamServer();
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        try {
+          process.kill(pid, 0);
+        } catch (error) {
+          if (error.code === "ESRCH") return;
+          throw error;
         }
-        assert.fail("rclone was still running after stopStreamServer");
+        await new Promise((resolve) => setTimeout(resolve, 25));
       }
+      assert.fail("rclone was still running after stopStreamServer");
+    }
 
+    if (rcloneMod.getStreamPid()) await restartBackend();
+    const previousRcloneCacheMode = process.env.RCLONE_VFS_CACHE_MODE;
+    const previousRcloneCacheDir = process.env.RCLONE_CACHE_DIR;
+    const cacheDir = path.join(tmp, "vfs-cache");
+    process.env.RCLONE_VFS_CACHE_MODE = "full";
+    process.env.RCLONE_CACHE_DIR = cacheDir;
+    try {
+      const readRange = async () => {
+        const stream = await rcloneMod.ensureStreamServer(targetRel);
+        assert.equal(stream.ok, true, stream.error);
+        const response = await fetch(stream.url, { headers: { Range: "bytes=120000-124095" } });
+        assert.equal(response.status, 206);
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()), payload.subarray(120000, 124096));
+      };
+      const isMediaGet = (request) => request.method === "GET" && !request.path.endsWith("/");
+      audit.requests.length = 0;
+      const beforeColdRead = activity.getDriveActivity().read24h;
+      await readRange();
+      await rcloneMod.sampleStreamDriveReads();
+      const afterColdRead = activity.getDriveActivity().read24h;
+      assert.ok(audit.requests.some(isMediaGet), "cold read should reach the media origin");
+      assert.ok(afterColdRead > beforeColdRead, "cold VFS reads should count toward Drive activity");
+      assert.equal(fs.existsSync(cacheDir), false, "desktop playback should not create a VFS disk cache");
+      await restartBackend();
+      audit.requests.length = 0;
+      await readRange();
+      assert.ok(audit.requests.some(isMediaGet), "playback should reopen the origin after restart");
+      assert.equal(fs.existsSync(cacheDir), false);
+    } finally {
       if (rcloneMod.getStreamPid()) await restartBackend();
-      const directIdx = process.argv.indexOf("--direct-playback");
-      if (directIdx >= 0) process.argv.splice(directIdx, 1);
-      const previousLocalAppData = process.env.LOCALAPPDATA;
-      const previousRcloneCacheMode = process.env.RCLONE_VFS_CACHE_MODE;
-      const previousRcloneCacheDir = process.env.RCLONE_CACHE_DIR;
-      const cacheDir = path.join(tmp, "vfs-cache");
-      process.env.RCLONE_VFS_CACHE_MODE = "full";
-      process.env.RCLONE_CACHE_DIR = cacheDir;
-      try {
-        const readRange = async () => {
-          const stream = await rcloneMod.ensureStreamServer(targetRel);
-          assert.equal(stream.ok, true, stream.error);
-          const response = await fetch(stream.url, { headers: { Range: "bytes=120000-124095" } });
-          assert.equal(response.status, 206);
-          assert.deepEqual(Buffer.from(await response.arrayBuffer()), payload.subarray(120000, 124096));
-        };
-        const isMediaGet = (request) => request.method === "GET" && !request.path.endsWith("/");
-        audit.requests.length = 0;
-        const beforeColdRead = activity.getDriveActivity().read24h;
-        await readRange();
-        await rcloneMod.sampleStreamDriveReads();
-        const afterColdRead = activity.getDriveActivity().read24h;
-        assert.ok(audit.requests.some(isMediaGet), "cold read should reach the media origin");
-        assert.ok(afterColdRead > beforeColdRead, "cold VFS reads should count toward Drive activity");
-        assert.equal(fs.existsSync(cacheDir), false, "desktop playback should not create a VFS disk cache");
-        await restartBackend();
-        audit.requests.length = 0;
-        await readRange();
-        assert.ok(audit.requests.some(isMediaGet), "playback should reopen the origin after restart");
-        assert.equal(fs.existsSync(cacheDir), false);
-      } finally {
-        if (rcloneMod.getStreamPid()) await restartBackend();
-        if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA;
-        else process.env.LOCALAPPDATA = previousLocalAppData;
-        if (previousRcloneCacheMode === undefined) delete process.env.RCLONE_VFS_CACHE_MODE;
-        else process.env.RCLONE_VFS_CACHE_MODE = previousRcloneCacheMode;
-        if (previousRcloneCacheDir === undefined) delete process.env.RCLONE_CACHE_DIR;
-        else process.env.RCLONE_CACHE_DIR = previousRcloneCacheDir;
-      }
-    });
-  }
+      if (previousRcloneCacheMode === undefined) delete process.env.RCLONE_VFS_CACHE_MODE;
+      else process.env.RCLONE_VFS_CACHE_MODE = previousRcloneCacheMode;
+      if (previousRcloneCacheDir === undefined) delete process.env.RCLONE_CACHE_DIR;
+      else process.env.RCLONE_CACHE_DIR = previousRcloneCacheDir;
+    }
+  });
 });
 
 function matroskaWithCuesAt(size, cuesOffset) {
@@ -555,7 +533,6 @@ test("the playback proxy serves the file start from memory and prefetches the Ma
   fs.writeFileSync(fixture, payload);
   t.mock.method(config, "getDataDir", () => tmp);
   t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
-  t.mock.method(config, "isDirectPlayback", () => false);
   const opens = [];
   let child;
   t.mock.method(require("node:child_process"), "spawn", (_bin, args) => {
@@ -713,7 +690,6 @@ function loadRcloneWithFakeBackend(t, prefix, size, modeFor) {
   fs.writeFileSync(fixture, payload);
   t.mock.method(config, "getDataDir", () => tmp);
   t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
-  t.mock.method(config, "isDirectPlayback", () => false);
   const children = [];
   const spawnMock = t.mock.method(require("node:child_process"), "spawn", (_bin, args) => {
     const [mode, crashAt] = modeFor(children.length);
@@ -923,7 +899,6 @@ test("proactive prefetch caches start window and sidecar subtitle in RAM with bo
   fs.writeFileSync(subFixture, subtitleText);
   t.mock.method(config, "getDataDir", () => tmp);
   t.mock.method(config, "getResolvedBins", () => ({ rclone: "rclone-fixture" }));
-  t.mock.method(config, "isDirectPlayback", () => false);
   const opens = [];
   let child;
   t.mock.method(require("node:child_process"), "spawn", (_bin, args) => {

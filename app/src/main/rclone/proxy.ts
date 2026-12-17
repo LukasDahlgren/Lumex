@@ -7,7 +7,7 @@ import { recordStreamFailure } from "../playback-diagnostics";
 import { tracePlayback } from "../playback-trace";
 import { STREAM_RECONNECT_DELAYS_MS, pipeResumable, responseSpan } from "../playback-resume";
 import { traceDrive, isDriveTraceEnabled } from "../drive-trace";
-import { encodeRemotePath, isDirectPlayback } from "../config";
+import { encodeRemotePath } from "../config";
 import { normalizePlaybackRelPath } from "./process";
 import {
   awaitBackend,
@@ -231,8 +231,7 @@ interface ServePlaybackOptions {
 
 function servePlaybackRequest(params: ServePlaybackOptions): void {
   const { relPath, method, rangeHeader, requestHeaders, res, target, onRelease, readOnlyCache } = params;
-  const cached = !isDirectPlayback();
-  const failureContext = { path: relPath, backend: cached ? "vfs" as const : "direct" as const, method, range: rangeHeader };
+  const failureContext = { path: relPath, backend: "vfs" as const, method, range: rangeHeader };
   if (!streamState.backendRecovery && !backendAvailable()) {
     recordStreamFailure({ ...failureContext, status: 503, reason: "backend-unavailable" });
     res.writeHead(503, { "Content-Type": "text/plain" });

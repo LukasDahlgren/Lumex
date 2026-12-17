@@ -1,7 +1,7 @@
 import { ChildProcess } from "child_process";
 import * as http from "http";
 import { MediaDenial, StreamErrors } from "../stream-errors";
-import { REMOTE, STREAM_IDLE_GRACE_MS, encodeRemotePath, isDirectPlayback } from "../config";
+import { STREAM_IDLE_GRACE_MS, encodeRemotePath } from "../config";
 import { isProcAlive } from "./process";
 
 export interface PlaybackTarget {
@@ -23,7 +23,7 @@ export interface EnsureStreamResult {
 
 export interface ActiveProxyRequest {
   path: string;
-  backend: "vfs" | "direct";
+  backend: "vfs";
   method: string;
   range: string;
 }
@@ -152,9 +152,7 @@ export function isPlaybackBackedOff(): boolean {
 }
 
 export function backendPathFor(relPath: string): string {
-  return !isDirectPlayback()
-    ? `/${encodeRemotePath(relPath)}`
-    : `/[${REMOTE}]/${encodeRemotePath(relPath)}`;
+  return `/${encodeRemotePath(relPath)}`;
 }
 
 export function backendAvailable(): boolean {

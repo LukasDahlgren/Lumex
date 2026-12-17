@@ -6,7 +6,6 @@
 
 - Run `npm run test:stream` from `app/` for streaming, range, and cache regression tests. Use a local media fixture for routine player and UI smoke tests.
 - `npm run dev` is the Drive smoke test; it opens a window, so run it only when the user asks. It skips remote ffprobe on metadata misses. Reuse the same small fixture across restarts and keep Drive library scans explicit. Playback has no VFS disk cache on either platform; it buffers in memory only, so keep any preloading small and in memory.
-- `npm run build` followed by `npm start -- --direct-playback` (also windowed, user-asked only) validates the uncached direct-object route (`rcd --rc-serve`). Packaged playback uses `rclone serve http`.
 - Leave installed app instances and active transfers running during source verification. See [development playback](docs/development/playback.md) for buffering, traces, and a link to OAuth setup.
 
 # Window-launching tests

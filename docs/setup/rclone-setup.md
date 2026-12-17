@@ -53,7 +53,7 @@ Store a private backup of `rclone.conf` and transfer it through a password manag
 
 ## 3. Create an encrypted cloud remote (`movies-crypt:`)
 
-Lumex reads from a single `rclone crypt` remote named `movies-crypt:` by default (override with `GMOVIE_REMOTE`). You configure it in two steps: first your underlying cloud provider, then the `crypt` layer on top of it.
+Lumex reads from a single `rclone crypt` remote named `movies-crypt:` by default (override with `LUMEX_REMOTE`). You configure it in two steps: first your underlying cloud provider, then the `crypt` layer on top of it.
 
 ### Step A: Create your base cloud remote (e.g. `cloud:`)
 

@@ -31,7 +31,7 @@ import { ExecResult, isNotFoundError, requireRcloneBin, runProcess } from "./pro
 import { markStreamDirty } from "./stream-server";
 
 function getAboutRemote(): string {
-  return process.env.GMOVIE_DRIVE_REMOTE ? DRIVE_REMOTE : REMOTE;
+  return process.env.LUMEX_DRIVE_REMOTE ? DRIVE_REMOTE : REMOTE;
 }
 
 function isAboutUnsupported(errText: string): boolean {

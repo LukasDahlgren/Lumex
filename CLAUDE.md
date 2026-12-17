@@ -14,7 +14,6 @@ Lumex is an Electron desktop media player/library (Windows and macOS) that strea
 - `npm run build` – compile TypeScript and copy the renderer.
 - `npm run typecheck` – type check only.
 - `npm run dev` – build and launch with dev playback (Drive smoke tests; opens a window, so only when the user asks). On Windows it also rebuilds the native player when `native/windows` changed.
-- `npm start -- --direct-playback` – validate the uncached direct-object route (after `npm run build`; opens a window, so only when the user asks).
 - `npm run test:stream` – streaming, range, and cache regression tests. Run it after playback changes.
 - Headless suites: `test:local`, `test:sync`, `test:updater`, `test:player`, `test:safety`. Window-launching (user-run only): `test:folders-ui`, `test:window-controls`, `test:mac-player`.
 - `npm run fixture:video` – generate a small local media fixture for routine player/UI smoke tests.
