@@ -65,7 +65,7 @@ Choose **Download** on a cloud movie. **Original file** saves the decrypted movi
 
 For faster conversion, check **Prioritize encoding speed**. This may reduce picture quality at the same bitrate. It starts off for each download. On Mac, compatible H.264 and HEVC movies use hardware decoding and scaling automatically when shrinking to 1080p. If the first frame cannot be converted that way, Lumex uses parallel CPU scaling and keeps hardware encoding.
 
-On Windows, Lumex tries NVIDIA hardware decoding for compatible H.264 and HEVC custom downloads. **Transfers** shows whether NVDEC or the CPU is decoding the video. If the driver cannot run inside the sandbox, Lumex uses CPU decoding and keeps NVENC encoding. See the [Windows test checklist](docs/development/platform-verification.md#windows-nvdec-test-on-the-rtx-3070).
+On Windows, Lumex tries NVIDIA hardware decoding for compatible H.264 and HEVC custom downloads. **Transfers** shows whether NVDEC or the CPU is decoding the video. If the driver cannot run inside the sandbox, Lumex uses CPU decoding and keeps NVENC encoding. See the [Windows test checklist](docs/development/development.md#windows-nvdec-test-on-the-rtx-3070).
 
 The time estimate uses the original file size and recent cloud speed. If no measurement is available, Lumex assumes 40 MB/s (320 Mbps). You can enter a different speed for the estimate. Downloading and converting overlap, so the slower step determines the initial estimate. Conversion times are rough projections from short Apple M3 tests. If the runtime is unknown, the dialog shows transfer time alone. **Transfers** updates the remaining time from actual conversion progress once the job is running.
 

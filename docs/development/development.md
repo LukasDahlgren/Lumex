@@ -62,6 +62,41 @@ These builds are not Apple-notarized. macOS can still block a fresh browser down
 
 From the repository root, run `npm --prefix app run test:sync` for desktop sync tests. To run the backend integration suite, install `server/requirements.txt`, set `LUMEX_TEST_DATABASE_URL` to a test PostgreSQL database, and run `python -m unittest discover -s server -p test_sync.py -v`. The suite creates a disposable schema.
 
+## Native platform checks
+
+Open cross-platform checks live in [platform verification](platform-verification.md).
+
+From `app/` (after `npm run build:ts`, and `npm run build:win-sandbox -- -WithTest` + `npm run build:win-ffmpeg` on Windows):
+
+```sh
+# Native Deep Clean (add LUMEX_TEST_VIDEOTOOLBOX=1 on Apple Silicon for hardware encode)
+LUMEX_REQUIRE_NATIVE_DEEP_CLEAN=1 node --test --test-name-pattern="Deep Clean|buildRemuxArgs" tests/process-isolation.cjs
+
+# Native strict remux & macOS resource limits
+LUMEX_REQUIRE_NATIVE_REMUX=1 node --test --test-name-pattern="strict remux retains|macOS remux worker" tests/process-isolation.cjs
+
+# Native encrypted-remote ingest & on-demand Deep Clean
+LUMEX_REQUIRE_NATIVE_REMUX=1 node --test --test-name-pattern="Native ingest and on-demand Deep Clean" tests/rclone-rc-auth.cjs
+```
+
+On Windows PowerShell, set the env vars with `$env:LUMEX_REQUIRE_NATIVE_DEEP_CLEAN = "1"` / `$env:LUMEX_REQUIRE_NATIVE_REMUX = "1"`. AppContainer tests that launch `LumexPlayer.exe` or `hevc_nvenc` (`tests/gpu-encode.cjs`) must run from a normal interactive desktop (`WinSta0\Default`).
+
+### Windows NVDEC test on the RTX 3070
+
+Use a regular Windows desktop session with the NVIDIA driver and the project's MSYS2 CLANG64 build dependencies installed. From `app/` in PowerShell, rebuild the bundled tools first.
+
+```powershell
+npm run build:win-ffmpeg
+npm run test:win-sandbox
+npm run test:win-nvdec
+```
+
+The last command uses the checked-in local clip. No Drive access, movie download or app window is needed. It generates two eight-second inputs, runs a CPU decoding control and a streamed download for each, and deletes the temporary files.
+
+1. Both tests must pass. Look for `control | cpu + NVENC` and `stream | nvdec + NVENC` for both 4K HEVC Main10 HDR at 30 Mbps and 4K H.264 converted to 1080p at 6 Mbps. Both use speed priority. Save the four timing lines, GPU model and driver version. The reported fps and playback multiples include startup and are only a short comparison.
+2. The tests check resolution, HEVC output, audio, text subtitles, HDR tags for Main10, duration, the seek index and a near-end seek. A valid output with `cpu-fallback` **fails the NVDEC check**. If that happens, save the test output. Keep the sandbox and driver protections enabled.
+3. For an app check, build and launch the updated app. Download a small 4K cloud fixture with **Custom bitrate**, **Keep resolution** and **Prioritize encoding speed**. In **Transfers**, check for **NVDEC decoding · NVENC encoding**. In Task Manager under Performance → GPU, select the Video Decode and Video Encode graphs. Repeat with **Up to 1080p**, seek offline, and check cancellation removes the partial file. **CPU fallback decoding** means the one-frame test failed. **CPU decoding** means the input was ineligible.
+
 ## Playback startup diagnostics
 
 Playback timing logs are off by default. In PowerShell, start Electron with:
