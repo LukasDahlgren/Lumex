@@ -215,15 +215,16 @@ class ConditionalReadTests(unittest.TestCase):
         for table in ("library_files", "media_meta", "posters", "overrides", "kv_state"):
             self.assertNotIn("FROM " + table, queries)
 
-    def test_initial_exchange_and_legacy_clients_receive_complete_state(self):
-        response = self.request({})
-        self.assertEqual(set(response.json()["state"]), set(backend.LEGACY_SYNC_DOMAINS))
+    def test_initial_exchange_returns_all_domains(self):
+        body = self.request({}).json()
+        self.assertTrue(body["partial"])
+        self.assertEqual(set(body["state"]), set(backend.SYNC_DOMAINS))
+        self.assertEqual(body["revisions"], self.db.revisions)
+
+    def test_exchange_requires_revisions(self):
         response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": []})
-        self.assertEqual(set(response.json()["state"]), set(backend.LEGACY_SYNC_DOMAINS))
-        self.assertNotIn("partial", response.json())
-        response = self.client.post("/api/sync/exchange", headers=self.headers,
-                                    json={"operations": [], "revisions": {}, "includeFolders": True, "includeWatchlist": True})
-        self.assertEqual(set(response.json()["state"]), set(backend.SYNC_DOMAINS))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.db.queries, [])
 
     def test_invalid_revisions_are_rejected_before_database_access(self):
         for revisions in (None, [], {"library": 1}, {"unknown": "1"}, {"meta": "-1"}):
@@ -401,7 +402,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(entries[0], event)
 
     def exchange(self, *ops, status=200):
-        response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": list(ops), "includeFolders": True})
+        response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": list(ops), "revisions": {}})
         self.assertEqual(response.status_code, status, response.text)
         return response.json()
 
@@ -412,14 +413,13 @@ class SyncTests(unittest.TestCase):
         }))
 
     def overrides_state(self):
-        return self.client.get("/api/state", headers=self.headers).json()["overrides"]
+        return self.exchange()["state"]["overrides"]
 
-    def test_media_classification_round_trips_and_survives_older_clients(self):
+    def test_media_classification_round_trips_and_survives_field_patches(self):
         self.seed()
         episode = {"kind": "episode", "show": "Show", "season": 1, "episode": 2, "episodeTitle": "Two"}
         self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "media": episode}))
         self.assertEqual(self.overrides_state()["Movie.mkv"], {"title": "Original", "media": episode})
-        # An older client patches only the fields it knows; media stays.
         self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "title": None, "archived": True}))
         self.assertEqual(self.overrides_state()["Movie.mkv"], {"archived": True, "media": episode})
         self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "archived": False}))
@@ -475,7 +475,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(snapshot["library"]["files"], [])
         self.exchange(self.op("/api/library/upsert", {"Path": "Second.mkv"}),
                       self.op("/api/folders/member", {"id": folder_id, "path": "Second.mkv", "included": True}))
-        self.client.request("PUT", "/api/library", headers=self.headers, json={"files": []})
+        self.exchange(self.op("/api/library/reconcile", {"files": [], "removed": ["Second.mkv"]}))
         self.assertEqual(self.exchange()["state"]["folders"][folder_id]["paths"], [])
 
     def test_folder_revision_pulls_are_incremental_and_retries_are_idempotent(self):
@@ -497,7 +497,9 @@ class SyncTests(unittest.TestCase):
     def test_folder_validation_auth_and_failed_transaction(self):
         self.seed()
         folder_id = str(uuid.uuid4())
-        self.assertEqual(self.client.post("/api/folders/create", json={"id": folder_id, "name": "Private"}).status_code, 401)
+        create = self.op("/api/folders/create", {"id": folder_id, "name": "Private"})
+        response = self.client.post("/api/sync/exchange", json={"operations": [create], "revisions": {}})
+        self.assertEqual(response.status_code, 401)
         for payload in ({"id": "invalid", "name": "Folder"}, {"id": folder_id, "name": " "},
                         {"id": folder_id, "name": "x" * 101}, {"id": folder_id, "name": "bad\x00name"}):
             self.exchange(self.op("/api/folders/create", payload), status=400)
@@ -505,14 +507,9 @@ class SyncTests(unittest.TestCase):
                       self.op("/api/folders/member", {"id": folder_id, "path": "@local/device/Movie.mkv", "included": True}), status=400)
         self.assertEqual(self.exchange()["state"]["folders"], {})
 
-    def test_watchlist_and_discover_sync_backward_compatible(self):
+    def test_watchlist_and_discover_migration_and_incremental_sync(self):
         self.seed()
-        # Older clients omitting includeWatchlist never receive watchlist or discover domains.
-        legacy_snapshot = self.exchange()["state"]
-        self.assertNotIn("watchlist", legacy_snapshot)
-        self.assertNotIn("discover", legacy_snapshot)
-
-        # Upgraded clients opt into watchlist & discover domains and migrate local entries once.
+        # Migrate local watchlist and discover entries once.
         migrate = self.op("/api/watchlist/migrate", {
             "watchlist": [{
                 "id": "tmdb:27205", "tmdbId": 27205, "title": "Inception", "year": "2010",
@@ -558,7 +555,7 @@ class SyncTests(unittest.TestCase):
         # Reject invalid local IDs
         bad = self.client.post("/api/sync/exchange", headers=self.headers, json={
             "operations": [self.op("/api/watchlist/upsert", {"id": "local:0123456789abcdef", "title": "Private", "updatedAt": "2026-12-02T12:00:00Z"})],
-            "includeWatchlist": True,
+            "revisions": {},
         })
         self.assertEqual(bad.status_code, 400)
 
@@ -571,9 +568,6 @@ class SyncTests(unittest.TestCase):
         result = self.seed()["state"]
         self.assertEqual(result["library"]["files"], [])
         self.assertEqual(result["overrides"], {})
-        # A legacy Python client must not re-seed deleted rows either.
-        response = self.client.post("/api/sync/bootstrap", headers=self.headers, json={"library": {"files": [{"Path": "Movie.mkv"}]}})
-        self.assertTrue(response.json()["skipped"])
 
     def test_preferences_and_independent_override_fields_merge(self):
         self.seed()
@@ -588,15 +582,13 @@ class SyncTests(unittest.TestCase):
         cleared = self.exchange(self.op("/api/overrides", {"path": "Renamed.mkv", "favorite": False}))["state"]
         self.assertEqual(cleared["overrides"]["Renamed.mkv"], {"title": "Custom", "archived": True})
 
-    def test_override_markers_sync_and_survive_older_clients(self):
+    def test_override_markers_sync_and_survive_field_patches(self):
         self.seed()
         markers = {"introStart": 12.5, "introEnd": 95, "creditsStart": 5400}
         result = self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "markers": markers}))
         self.assertIn("override-markers", result["features"])
         self.assertEqual(result["state"]["overrides"]["Movie.mkv"], {"title": "Original", "markers": markers})
-        # Older clients patch single fields or send whole overrides without markers; both keep them.
-        kept = self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "archived": True}),
-            self.op("/api/overrides", {"path": "Movie.mkv", "override": {"title": "Original", "archived": True}}))["state"]
+        kept = self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "archived": True}))["state"]
         self.assertEqual(kept["overrides"]["Movie.mkv"]["markers"], markers)
         renamed = self.exchange(self.op("/api/movies/rename", {"oldPath": "Movie.mkv", "newPath": "Renamed.mkv"}))["state"]
         self.assertEqual(renamed["overrides"]["Renamed.mkv"]["markers"], markers)
@@ -721,12 +713,6 @@ class SyncTests(unittest.TestCase):
         result = self.exchange(self.op("/api/library/reconcile", {"files": [], "removed": ["Movie.mkv"]}))["state"]
         self.assertEqual([item["Path"] for item in result["library"]["files"]], ["New upload.mkv"])
 
-    def test_legacy_endpoints_remain_compatible(self):
-        self.seed()
-        response = self.client.patch("/api/overrides", headers=self.headers, json={"path": "Movie.mkv", "archived": True})
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(self.exchange()["state"]["overrides"]["Movie.mkv"]["archived"])
-
     def test_local_paths_are_rejected_without_committing_receipts(self):
         self.exchange(self.op("/api/overrides", {"path": "@local/computer/Movie.mkv", "archived": True}), status=400)
         self.assertEqual(self.exchange()["state"]["overrides"], {})
@@ -752,10 +738,10 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(set(changed["state"]), {"progress"})
         self.assertTrue(changed["state"]["progress"]["Movie.mkv"]["watched"])
 
-    def test_conditional_exchange_skips_idle_and_unchanged_library_then_tracks_legacy_writes(self):
+    def test_conditional_exchange_skips_idle_and_unchanged_library_then_tracks_other_device_writes(self):
         self.seed()
         first = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [], "revisions": {}}).json()
-        self.assertEqual(set(first["state"]), set(backend.LEGACY_SYNC_DOMAINS))
+        self.assertEqual(set(first["state"]), set(backend.SYNC_DOMAINS))
         known = first["revisions"]
         idle = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [], "revisions": known}).json()
         self.assertEqual(idle["state"], {})
@@ -763,7 +749,7 @@ class SyncTests(unittest.TestCase):
         response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [unchanged], "revisions": known})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["state"], {})
-        self.client.patch("/api/overrides", headers=self.headers, json={"path": "Movie.mkv", "archived": True})
+        self.exchange(self.op("/api/overrides", {"path": "Movie.mkv", "archived": True}))
         response = self.client.post("/api/sync/exchange", headers=self.headers, json={"operations": [], "revisions": known}).json()
         self.assertEqual(response["state"], {"overrides": {"Movie.mkv": {"title": "Original", "archived": True}}})
 

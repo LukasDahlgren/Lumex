@@ -104,6 +104,6 @@ For an existing Railway project, run `railway link` and select the intended proj
 railway up ./server --path-as-root --service lumex-sync
 ```
 
-Deploy backend changes before enabling desktop features that depend on new sync endpoints. The backend applies additive schema changes at startup and keeps legacy browser API routes available.
+Before deploying, update every device to a desktop build that sends revisions with `POST /api/sync/exchange`. The server applies additive schema changes at startup. Older clients that use separate state or mutation routes can no longer sync.
 
 The backdrop carousel on the movie page also uses `GET /api/descriptions/lookup` and `POST /api/descriptions`, which share each TMDB description (overview, cast, up to five backdrop URLs) across devices through a `movie_descriptions` table. The desktop app calls them directly, not through the sync queue, and treats a missing endpoint as "not shared yet", so an older server only means each device asks TMDB itself. Redeploy `server/` to enable sharing.

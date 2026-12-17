@@ -25,12 +25,12 @@ from psycopg_pool import ConnectionPool
 from pydantic import AwareDatetime, BaseModel, Field
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
-SYNC_TOKEN = (os.environ.get("LUMEX_SYNC_TOKEN") or os.environ.get("GWATCH_SYNC_TOKEN") or "").strip()
+SYNC_TOKEN = os.environ.get("LUMEX_SYNC_TOKEN", "").strip()
 
 pool: ConnectionPool | None = None
 transaction_connection = ContextVar("sync_transaction", default=None)
-LEGACY_SYNC_DOMAINS = ("library", "overrides", "meta", "posters", "preferences", "progress", "history")
-SYNC_DOMAINS = (*LEGACY_SYNC_DOMAINS, "folders", "watchlist", "discover")
+SYNC_DOMAINS = ("library", "overrides", "meta", "posters", "preferences", "progress", "history",
+                "folders", "watchlist", "discover")
 
 
 @contextmanager
@@ -42,7 +42,7 @@ def db_connection():
     else:
         assert pool is not None
         with pool.connection() as conn:
-            # Serialize legacy endpoints and modern exchanges as well as migrations.
+            # Serialize exchanges and migrations.
             conn.execute("SELECT pg_advisory_xact_lock(17687101)")
             yield conn
 
@@ -189,8 +189,7 @@ CREATE TABLE IF NOT EXISTS kv_state (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Revisions are transactionally updated even when an older client uses a legacy
--- endpoint. Polling these seven rows never scans the movie or metadata tables.
+-- Transactional revisions let idle polls skip reading the underlying tables.
 CREATE TABLE IF NOT EXISTS sync_revisions (
     domain TEXT PRIMARY KEY,
     revision BIGINT NOT NULL DEFAULT 0
@@ -538,11 +537,6 @@ def health():
     return {"ok": True, "db": "ok"}
 
 
-@app.get("/api/state", dependencies=[Depends(require_auth)])
-def get_state(history_limit: int = Query(default=100, ge=1, le=500)):
-    return _read_state(set(SYNC_DOMAINS), history_limit)
-
-
 def _read_state(domains: set[str], history_limit: int = 200) -> dict:
     """Read only requested domains; each returned domain replaces its cached value."""
     assert pool is not None
@@ -766,11 +760,9 @@ def upsert_description(payload: dict[str, Any]):
     return {"ok": True}
 
 
-@app.post("/api/sync/bootstrap", dependencies=[Depends(require_auth)])
-def sync_bootstrap(payload: dict[str, Any]):
+def _seed_catalogue(payload: dict[str, Any]):
     """Idempotently seed missing rows from a client's local JSON caches without clobbering cloud edits."""
     assert pool is not None
-    inserted = {"files": 0, "overrides": 0, "meta": 0, "posters": 0}
     library = payload.get("library") if isinstance(payload.get("library"), dict) else {}
     overrides = payload.get("overrides") if isinstance(payload.get("overrides"), dict) else {}
     meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
@@ -778,9 +770,6 @@ def sync_bootstrap(payload: dict[str, Any]):
 
     with db_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM kv_state WHERE key = 'desktopMigrationV1'")
-            if cur.fetchone():
-                return {"ok": True, "skipped": True}
             cur.execute("SELECT COUNT(*) AS cnt FROM library_files")
             has_files = int(cur.fetchone()["cnt"]) > 0
             if not has_files:
@@ -803,7 +792,6 @@ def sync_bootstrap(payload: dict[str, Any]):
                         """,
                         (rel, name, size, mod_time, mime, str(it.get("ID") or "")),
                     )
-                    inserted["files"] += cur.rowcount
 
                 for key in ("remote", "syncedAt", "seededFromMeta", "space"):
                     if key in library and library[key] is not None:
@@ -838,7 +826,6 @@ def sync_bootstrap(payload: dict[str, Any]):
                     """,
                     (rel, title, year, poster, archived, favorite, Jsonb(media) if media else None, Jsonb(markers) if markers else None),
                 )
-                inserted["overrides"] += cur.rowcount
 
             for cache_key, mval in meta.items():
                 if not isinstance(mval, dict) or not isinstance(cache_key, str) or "|" not in cache_key:
@@ -855,7 +842,6 @@ def sync_bootstrap(payload: dict[str, Any]):
                     """,
                     (cache_key, rel, Jsonb(mval)),
                 )
-                inserted["meta"] += cur.rowcount
 
             for pkey, pval in posters.items():
                 if not isinstance(pval, dict) or not isinstance(pkey, str):
@@ -875,66 +861,8 @@ def sync_bootstrap(payload: dict[str, Any]):
                         int(pval.get("ts") or 0),
                     ),
                 )
-                inserted["posters"] += cur.rowcount
 
 
-    return {"ok": True, "inserted": inserted}
-
-
-@app.put("/api/library", dependencies=[Depends(require_auth)])
-def replace_library(payload: dict[str, Any]):
-    assert pool is not None
-    raw_files = payload.get("files")
-    if not isinstance(raw_files, list):
-        raise HTTPException(status_code=400, detail="files must be a list")
-
-    with db_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute("DELETE FROM library_files")
-            count = 0
-            for it in raw_files:
-                if not isinstance(it, dict):
-                    continue
-                rel = str(it.get("Path") or it.get("path") or "").lstrip("/").strip()
-                if not rel:
-                    continue
-                name = str(it.get("Name") or it.get("name") or rel.rsplit("/", 1)[-1])
-                size = max(0, int(it.get("Size") if "Size" in it else (it.get("size") or 0)))
-                mod_time = str(it.get("ModTime") or it.get("modTime") or "")
-                mime = str(it.get("MimeType") or it.get("mimeType") or "")
-                cur.execute(
-                    """
-                    INSERT INTO library_files (path, name, size, mod_time, mime_type, provider_id, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, NOW())
-                    ON CONFLICT (path) DO UPDATE SET
-                        provider_id = EXCLUDED.provider_id,
-                        name = EXCLUDED.name,
-                        size = EXCLUDED.size,
-                        mod_time = EXCLUDED.mod_time,
-                        mime_type = EXCLUDED.mime_type,
-                        updated_at = NOW()
-                    """,
-                    (rel, name, size, mod_time, mime, str(it.get("ID") or "")),
-                )
-                count += 1
-
-            cur.execute("DELETE FROM movie_folder_members WHERE NOT EXISTS (SELECT 1 FROM library_files WHERE library_files.path = movie_folder_members.path)")
-            for key in ("remote", "syncedAt", "seededFromMeta", "space"):
-                if key in payload and payload[key] is not None:
-                    cur.execute(
-                        """
-                        INSERT INTO kv_state (key, value, updated_at)
-                        VALUES (%s, %s, NOW())
-                        ON CONFLICT (key) DO UPDATE SET
-                            value = EXCLUDED.value,
-                            updated_at = NOW()
-                        """,
-                        (key, Jsonb(payload[key])),
-                    )
-    return {"ok": True, "count": count}
-
-
-@app.post("/api/library/upsert", dependencies=[Depends(require_auth)])
 def upsert_library_file(payload: dict[str, Any]):
     assert pool is not None
     rel = _clean_path(payload.get("Path") or payload.get("path"))
@@ -967,7 +895,6 @@ def upsert_library_file(payload: dict[str, Any]):
     return {"ok": True, "path": rel}
 
 
-@app.post("/api/library/remove", dependencies=[Depends(require_auth)])
 def remove_library_file(payload: dict[str, Any]):
     assert pool is not None
     rel = _clean_path(payload.get("path"))
@@ -978,7 +905,6 @@ def remove_library_file(payload: dict[str, Any]):
     return {"ok": True, "path": rel}
 
 
-@app.patch("/api/overrides", dependencies=[Depends(require_auth)])
 def patch_override(payload: dict[str, Any]):
     assert pool is not None
     rel = _clean_path(payload.get("path"))
@@ -996,24 +922,10 @@ def patch_override(payload: dict[str, Any]):
             markers = _clean_markers(row.get("markers"))
 
             if "override" in payload:
-                ov = payload["override"]
-                if isinstance(ov, dict):
-                    title = ov.get("title") if isinstance(ov.get("title"), str) else None
-                    year = ov.get("year") if isinstance(ov.get("year"), str) else None
-                    poster = ov.get("poster") if isinstance(ov.get("poster"), str) else None
-                    archived = bool(ov.get("archived", False))
-                    favorite = bool(ov.get("favorite", False))
-                    # Older clients send full overrides without media/markers; they must not erase them.
-                    if "media" in ov:
-                        media = _clean_media(ov.get("media"))
-                    if "markers" in ov:
-                        markers = _clean_markers(ov.get("markers"))
-                else:
-                    title = year = poster = None
-                    archived = False
-                    favorite = False
-                    media = None
-                    markers = None
+                if payload["override"] is not None:
+                    raise HTTPException(400, "Expected override reset or individual fields")
+                title = year = poster = media = markers = None
+                archived = favorite = False
             else:
                 if "title" in payload:
                     title = payload["title"] if isinstance(payload["title"], str) else None
@@ -1062,7 +974,6 @@ def patch_override(payload: dict[str, Any]):
     return {"ok": True, "path": rel, "override": final_ov}
 
 
-@app.post("/api/movies/rename", dependencies=[Depends(require_auth)])
 def rename_movie(payload: dict[str, Any]):
     assert pool is not None
     old_path = _clean_path(payload.get("oldPath"))
@@ -1161,7 +1072,6 @@ def rename_movie(payload: dict[str, Any]):
     return {"ok": True, "oldPath": old_path, "newPath": new_path}
 
 
-@app.post("/api/movies/delete", dependencies=[Depends(require_auth)])
 def delete_movie(payload: dict[str, Any]):
     assert pool is not None
     rel = _clean_path(payload.get("path"))
@@ -1175,7 +1085,6 @@ def delete_movie(payload: dict[str, Any]):
     return {"ok": True, "path": rel}
 
 
-@app.post("/api/meta", dependencies=[Depends(require_auth)])
 def upsert_meta(payload: dict[str, Any]):
     assert pool is not None
     cache_key = str(payload.get("cacheKey") or "").strip()
@@ -1199,7 +1108,6 @@ def upsert_meta(payload: dict[str, Any]):
     return {"ok": True, "cacheKey": cache_key}
 
 
-@app.post("/api/posters", dependencies=[Depends(require_auth)])
 def upsert_poster(payload: dict[str, Any]):
     assert pool is not None
     pkey = str(payload.get("posterKey") or "").strip()
@@ -1230,133 +1138,6 @@ def upsert_poster(payload: dict[str, Any]):
                 ),
             )
     return {"ok": True, "posterKey": pkey}
-
-
-@app.post("/api/history/play", dependencies=[Depends(require_auth)])
-def record_play(payload: dict[str, Any]):
-    assert pool is not None
-    rel = _clean_path(payload.get("path"))
-    title = str(payload.get("title") or "").strip() or rel.rsplit("/", 1)[-1]
-    device = str(payload.get("device") or "").strip()[:120]
-    duration_sec = payload.get("durationSec")
-    position_sec = payload.get("positionSec")
-
-    with db_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO watch_history (path, title, device, duration_sec, position_sec, played_at)
-                VALUES (%s, %s, %s, %s, %s, NOW())
-                RETURNING id, path, title, device, duration_sec, position_sec, played_at
-                """,
-                (rel, title, device, duration_sec, position_sec),
-            )
-            hrow = cur.fetchone()
-
-            cur.execute(
-                """
-                INSERT INTO movie_progress (path, position_sec, duration_sec, watched, play_count, last_played_at, device, updated_at)
-                VALUES (%s, COALESCE(%s, 0), %s, FALSE, 1, NOW(), %s, NOW())
-                ON CONFLICT (path) DO UPDATE SET
-                    duration_sec = COALESCE(EXCLUDED.duration_sec, movie_progress.duration_sec),
-                    play_count = movie_progress.play_count + 1,
-                    last_played_at = NOW(),
-                    device = EXCLUDED.device,
-                    updated_at = NOW()
-                RETURNING path, position_sec, duration_sec, watched, play_count, last_played_at, device
-                """,
-                (rel, position_sec, duration_sec, device),
-            )
-            prow = cur.fetchone()
-
-    return {
-        "ok": True,
-        "historyItem": {
-            "id": int(hrow["id"]),
-            "path": hrow["path"],
-            "title": hrow["title"] or "",
-            "device": hrow["device"] or "",
-            "durationSec": float(hrow["duration_sec"]) if hrow["duration_sec"] is not None else None,
-            "positionSec": float(hrow["position_sec"]) if hrow["position_sec"] is not None else None,
-            "playedAt": _iso(hrow["played_at"]),
-        },
-        "progress": {
-            "positionSec": float(prow["position_sec"] or 0),
-            "durationSec": float(prow["duration_sec"]) if prow["duration_sec"] is not None else None,
-            "watched": bool(prow["watched"]),
-            "playCount": int(prow["play_count"] or 0),
-            "lastPlayedAt": _iso(prow["last_played_at"]),
-            "device": prow["device"] or "",
-        },
-    }
-
-
-@app.patch("/api/progress", dependencies=[Depends(require_auth)])
-def update_progress(payload: dict[str, Any]):
-    assert pool is not None
-    rel = _clean_path(payload.get("path"))
-    pos = float(payload.get("positionSec") or 0)
-    dur = float(payload["durationSec"]) if payload.get("durationSec") is not None else None
-    watched = payload.get("watched")
-    device = str(payload.get("device") or "").strip()[:120]
-
-    with db_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO movie_progress (path, position_sec, duration_sec, watched, play_count, last_played_at, device, updated_at)
-                VALUES (%s, %s, %s, COALESCE(%s, FALSE), 1, NOW(), %s, NOW())
-                ON CONFLICT (path) DO UPDATE SET
-                    position_sec = EXCLUDED.position_sec,
-                    duration_sec = COALESCE(EXCLUDED.duration_sec, movie_progress.duration_sec),
-                    watched = movie_progress.watched OR EXCLUDED.watched,
-                    device = CASE WHEN EXCLUDED.device <> '' THEN EXCLUDED.device ELSE movie_progress.device END,
-                    updated_at = NOW()
-                RETURNING path, position_sec, duration_sec, watched, play_count, last_played_at, device
-                """,
-                (rel, pos, dur, watched, device),
-            )
-            prow = cur.fetchone()
-
-    return {
-        "ok": True,
-        "path": rel,
-        "progress": {
-            "positionSec": float(prow["position_sec"] or 0),
-            "durationSec": float(prow["duration_sec"]) if prow["duration_sec"] is not None else None,
-            "watched": bool(prow["watched"]),
-            "playCount": int(prow["play_count"] or 0),
-            "lastPlayedAt": _iso(prow["last_played_at"]),
-            "device": prow["device"] or "",
-        },
-    }
-
-
-@app.get("/api/history", dependencies=[Depends(require_auth)])
-def list_history(limit: int = Query(default=100, ge=1, le=500)):
-    assert pool is not None
-    with db_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT id, path, title, device, duration_sec, position_sec, played_at "
-                "FROM watch_history ORDER BY played_at DESC LIMIT %s",
-                (limit,),
-            )
-            rows = cur.fetchall()
-    return {
-        "history": [
-            {
-                "id": int(r["id"]),
-                "path": r["path"],
-                "title": r.get("title") or "",
-                "device": r.get("device") or "",
-                "durationSec": float(r["duration_sec"]) if r["duration_sec"] is not None else None,
-                "positionSec": float(r["position_sec"]) if r["position_sec"] is not None else None,
-                "playedAt": _iso(r["played_at"]),
-            }
-            for r in rows
-        ]
-    }
 
 
 _HOME_SHELF_IDS = ("because", "tonight", "premium", "recent", "rated", "rewatch", "forgotten", "random")
@@ -1406,12 +1187,10 @@ def _preferences(payload, seed=False):
     return {"ok": True}
 
 
-@app.patch("/api/preferences", dependencies=[Depends(require_auth)])
 def patch_preferences(payload: dict[str, Any]):
     return _preferences(payload)
 
 
-@app.post("/api/preferences/seed", dependencies=[Depends(require_auth)])
 def seed_preferences(payload: dict[str, Any]):
     return _preferences(payload, seed=True)
 
@@ -1513,7 +1292,7 @@ def _migrate_desktop(payload):
             return
         # Existing cloud rows win. Only the first desktop migration may fill absent rows;
         # otherwise old caches on a second device could resurrect deletions.
-        sync_bootstrap(payload)
+        _seed_catalogue(payload)
         seed_preferences(payload.get("preferences") or {})
         for rel, prog in (payload.get("progress") or {}).items():
             if rel.startswith("@local/") or not isinstance(prog, dict):
@@ -1577,7 +1356,6 @@ def _folder_name(payload: dict) -> str:
     return name.strip()
 
 
-@app.post("/api/folders/create", dependencies=[Depends(require_auth)])
 def create_folder(payload: dict[str, Any]):
     folder_id, name = _folder_id(payload), _folder_name(payload)
     with db_connection() as conn:
@@ -1586,7 +1364,6 @@ def create_folder(payload: dict[str, Any]):
     return {"ok": True, "id": folder_id}
 
 
-@app.post("/api/folders/rename", dependencies=[Depends(require_auth)])
 def rename_folder(payload: dict[str, Any]):
     folder_id, name = _folder_id(payload), _folder_name(payload)
     with db_connection() as conn:
@@ -1595,7 +1372,6 @@ def rename_folder(payload: dict[str, Any]):
     return {"ok": True}
 
 
-@app.post("/api/folders/delete", dependencies=[Depends(require_auth)])
 def delete_folder(payload: dict[str, Any]):
     folder_id = _folder_id(payload)
     with db_connection() as conn:
@@ -1605,7 +1381,6 @@ def delete_folder(payload: dict[str, Any]):
     return {"ok": True}
 
 
-@app.post("/api/folders/member", dependencies=[Depends(require_auth)])
 def folder_member(payload: dict[str, Any]):
     folder_id, movie_path = _folder_id(payload), _clean_path(payload.get("path"))
     if not isinstance(payload.get("included"), bool):
@@ -1683,7 +1458,6 @@ def _clean_rating(raw: Any) -> float | None:
     return round(val, 1)
 
 
-@app.post("/api/watchlist/upsert", dependencies=[Depends(require_auth)])
 def upsert_watchlist_item(payload: dict[str, Any]):
     item_id = _watchlist_id(payload.get("id"))
     tmdb_id = _clean_tmdb_id(payload.get("tmdbId"), required=item_id.startswith("tmdb:"))
@@ -1726,7 +1500,6 @@ def upsert_watchlist_item(payload: dict[str, Any]):
     return {"ok": True, "id": item_id}
 
 
-@app.post("/api/watchlist/remove", dependencies=[Depends(require_auth)])
 def remove_watchlist_item(payload: dict[str, Any]):
     item_id = _watchlist_id(payload.get("id"))
     event_at = _event_time(payload.get("updatedAt"))
@@ -1746,7 +1519,6 @@ def remove_watchlist_item(payload: dict[str, Any]):
     return {"ok": True, "id": item_id}
 
 
-@app.post("/api/watchlist/reorder", dependencies=[Depends(require_auth)])
 def reorder_watchlist(payload: dict[str, Any]):
     order = payload.get("order")
     if not isinstance(order, list) or len(order) > 2000:
@@ -1774,7 +1546,6 @@ def reorder_watchlist(payload: dict[str, Any]):
     return {"ok": True}
 
 
-@app.post("/api/discover/feedback", dependencies=[Depends(require_auth)])
 def upsert_discover_feedback(payload: dict[str, Any]):
     tmdb_id = _clean_tmdb_id(payload.get("tmdbId"), required=True)
     kind = payload.get("kind")
@@ -1874,30 +1645,21 @@ def exchange(payload: dict[str, Any]):
     operations = payload.get("operations")
     if not isinstance(operations, list) or len(operations) > 100:
         raise HTTPException(400, "operations must be a list of at most 100 items")
-    conditional = "revisions" in payload
-    known = payload.get("revisions", {})
+    known = payload.get("revisions")
     progress_only = payload.get("progressOnly") is True
-    if progress_only and (operations or not conditional):
-        raise HTTPException(400, "Progress polls require revisions and no operations")
-    # Older desktop clients reject unknown snapshot sections. Folders and watchlist/discover are opt-in.
-    domain_list = list(LEGACY_SYNC_DOMAINS)
-    if payload.get("includeFolders") is True or (isinstance(known, dict) and "folders" in known):
-        domain_list.append("folders")
-    if payload.get("includeWatchlist") is True or (isinstance(known, dict) and ("watchlist" in known or "discover" in known)):
-        domain_list.extend(["watchlist", "discover"])
-    domains = tuple(domain_list)
-    if progress_only:
-        domains = ("progress",)
-    if conditional and (not isinstance(known, dict) or any(
+    if progress_only and operations:
+        raise HTTPException(400, "Progress polls require no operations")
+    domains = ("progress",) if progress_only else SYNC_DOMAINS
+    if not isinstance(known, dict) or any(
         key not in SYNC_DOMAINS or not isinstance(value, str) or not value.isascii() or not value.isdigit()
         for key, value in known.items()
-    )):
+    ):
         raise HTTPException(400, "Invalid sync revisions")
     routes = {
         "/api/sync/migrate": _migrate_desktop,
         "/api/watchlist/migrate": _migrate_watchlist,
         "/api/preferences": patch_preferences, "/api/preferences/seed": seed_preferences,
-        "/api/library": replace_library, "/api/library/upsert": upsert_library_file,
+        "/api/library/upsert": upsert_library_file,
         "/api/library/reconcile": _reconcile_library,
         "/api/library/remove": remove_library_file, "/api/library/space": _sync_space,
         "/api/overrides": patch_override, "/api/meta": upsert_meta, "/api/posters": upsert_poster,
@@ -1930,17 +1692,12 @@ def exchange(payload: dict[str, Any]):
                     except (ValueError, TypeError, OverflowError):
                         raise HTTPException(400, "Invalid sync data")
                 acknowledged.append(op["id"])
-            if conditional:
-                rows = conn.execute("SELECT domain, revision FROM sync_revisions WHERE domain = ANY(%s)", (list(domains),)).fetchall()
-                revisions = {domain: "0" for domain in domains}
-                revisions.update({r["domain"]: str(r["revision"]) for r in rows if r["domain"] in revisions})
-                changed = {domain for domain in domains if known.get(domain) != revisions[domain]}
-                state = _read_state(changed)
-            else:
-                state = _read_state(set(domains))
+            rows = conn.execute("SELECT domain, revision FROM sync_revisions WHERE domain = ANY(%s)", (list(domains),)).fetchall()
+            revisions = {domain: "0" for domain in domains}
+            revisions.update({r["domain"]: str(r["revision"]) for r in rows if r["domain"] in revisions})
+            changed = {domain for domain in domains if known.get(domain) != revisions[domain]}
+            state = _read_state(changed)
         finally:
             transaction_connection.reset(context)
-    result = {"acknowledged": acknowledged, "state": state, "progressPolling": True, "features": SYNC_FEATURES}
-    if conditional:
-        result.update(partial=True, revisions=revisions)
-    return result
+    return {"acknowledged": acknowledged, "state": state, "progressPolling": True, "features": SYNC_FEATURES,
+            "partial": True, "revisions": revisions}
