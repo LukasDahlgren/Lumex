@@ -21,7 +21,7 @@ function findRclone() {
 
 function loadIsolatedModule(filePath, mocks) {
   const baseDir = path.dirname(filePath);
-  const subDir = path.join(baseDir, path.basename(filePath, path.extname(filePath))) + path.sep;
+  const moduleBase = path.join(baseDir, path.basename(filePath, path.extname(filePath)));
   const loaded = new Map();
   const loadOne = (targetPath) => {
     if (loaded.has(targetPath)) return loaded.get(targetPath);
@@ -36,7 +36,10 @@ function loadIsolatedModule(filePath, mocks) {
         const relFromBase = "./" + path.relative(baseDir, resolved).replace(/\\/g, "/");
         if (relFromBase in mocks) return mocks[relFromBase];
         const jsFile = resolved.endsWith(".js") ? resolved : `${resolved}.js`;
-        if (jsFile.startsWith(subDir) && fs.existsSync(jsFile)) return loadOne(jsFile);
+        // Keep extracted siblings such as jobs-clean-recovery on the fixture's config, remote and store.
+        if ((jsFile.startsWith(moduleBase + path.sep) || jsFile.startsWith(moduleBase + "-")) && fs.existsSync(jsFile)) {
+          return loadOne(jsFile);
+        }
       }
       return Module.prototype.require.call(mod, req);
     };
@@ -220,16 +223,10 @@ test("transfer job rclone RC requires Basic auth (401 unauthenticated, fetchRcSt
 
 test("packaged playback ignores development flags", (t) => {
   const hadFlag = process.argv.includes("--dev-playback");
-  const hadDirectFlag = process.argv.includes("--direct-playback");
   if (!hadFlag) process.argv.push("--dev-playback");
-  if (!hadDirectFlag) process.argv.push("--direct-playback");
   t.after(() => {
     if (!hadFlag) {
       const idx = process.argv.indexOf("--dev-playback");
-      if (idx >= 0) process.argv.splice(idx, 1);
-    }
-    if (!hadDirectFlag) {
-      const idx = process.argv.indexOf("--direct-playback");
       if (idx >= 0) process.argv.splice(idx, 1);
     }
   });
@@ -244,11 +241,6 @@ test("packaged playback ignores development flags", (t) => {
     false,
     "isDevPlayback() must return false when app.isPackaged === true even with --dev-playback",
   );
-  assert.equal(
-    packagedConfig.isDirectPlayback(),
-    false,
-    "isDirectPlayback() must return false when app.isPackaged === true even with --direct-playback",
-  );
 
   const unpackagedConfig = loadIsolatedModule(configPath, {
     electron: { app: { isPackaged: false } },
@@ -257,11 +249,6 @@ test("packaged playback ignores development flags", (t) => {
     unpackagedConfig.isDevPlayback(),
     true,
     "isDevPlayback() should return true when unpackaged and --dev-playback is present",
-  );
-  assert.equal(
-    unpackagedConfig.isDirectPlayback(),
-    true,
-    "isDirectPlayback() should return true when unpackaged and --direct-playback is present",
   );
 });
 
@@ -359,7 +346,7 @@ test("rclone child process env strips LUMEX_SYNC_TOKEN, TMDB_API_KEY, and LUMEX_
   const rcloneMod = loadIsolatedModule(path.join(dist, "main/rclone.js"), {
     child_process: {
       spawn(_bin, args, opts) {
-        const isStream = args[0] === "rcd" || args[0] === "serve";
+        const isStream = args[0] === "serve";
         if (isStream) rcloneStreamEnvs.push(opts?.env);
         else rcloneRunEnvs.push(opts?.env);
         const proc = new EventEmitter();
@@ -675,7 +662,6 @@ test("Native ingest and on-demand Deep Clean publish verified output on an encry
     ...config,
     REMOTE: "movies-crypt:",
     getDataDir: () => root,
-    isDirectPlayback: () => false,
     getResolvedBins: () => ({ rclone: rcloneBin, mpv: null, ffprobe: ffprobeBin }),
     createRcloneEnv: (extra) => config.createRcloneEnv({ ...extra, RCLONE_CONFIG: conf }),
   };
