@@ -2,32 +2,29 @@
 
 Lumex has evolved through several approaches across streaming, TV playback, sharing, and desktop playback. This guide breaks down how to safely audit and trim leftover code, fallbacks, and docs **by subsystem**, without accidentally breaking cross-boundary clients (Tizen, Web Share browsers, sync server) or the other desktop OS.
 
+Status legend: **Done**, **Kept** (reviewed, still needed), **Pending** (waiting on a decision or hardware test).
+
 ## Ground rules for every cleanup pass
 
 1. **Decide the target architecture before deleting.** Static tools only catch zero-caller code; old approaches usually survive as wired fallback branches or server endpoints.
 2. **Audit without tests first.** Old features often look "used" only because their unit tests still import them. Check production callers separately from `app/tests/`.
-3. **Untangle shared helpers before removing a feature.** Several non-DLNA modules import utilities from `dlna*.ts`; extract shared code first.
-4. **Verify headlessly and record OS gaps.** Run `npx tsc -p tsconfig.json --noEmit --noUnusedLocals`, `npm run build`, `test:stream`, `test:player`, `test:local`, `test:safety`, and `test:tv` from `app/`. For platform-sensitive removals, update [platform-verification.md](platform-verification.md).
+3. **Untangle shared helpers before removing a feature.** Extract shared code out of a feature's modules before deleting the feature.
+4. **Verify headlessly and record OS gaps.** Run `npx tsc -p tsconfig.json --noEmit` (`noUnusedLocals` is on), `npm run build`, `test:stream`, `test:player`, `test:local`, `test:safety`, and `test:tv` from `app/`. For platform-sensitive removals, update [platform-verification.md](platform-verification.md).
 
 ---
 
 ## 1. Web Sharing & Tizen TV
 
-Most recent experiments happened here (direct files vs. HLS fMP4 vs. continuous MPEG-TS, burned-in PGS vs. `.pgs` bitmap overlays, mDNS vs. custom HTTPS domain). Because clients are plain JS outside TypeScript's module graph, audit **server routes ↔ client callers** side by side.
+Clients are plain JS outside TypeScript's module graph, so audit **server routes ↔ client callers** side by side (`web-share*.ts` vs. `tv/tizen/js/` and `app/src/web-share/`).
 
-### What to inspect
-- **Delivery routes in `web-share.ts` and `tv/tizen/js/player.js`:**
-  - `/live/:id.ts` — continuous MPEG-TS (current capped/transcoded Tizen path).
-  - `/hls/:id/...` — segmented fMP4 HLS (browser player + Tizen fallback).
-  - `/file/:id` — direct original file ranges (Tizen uncapped direct play).
-  - `/media/:id` — direct browser media ranges.
-  - `/subs/:id/:track.{vtt,pgs}` — text WebVTT and bitmap PGS subtitles.
-- **Tizen mode selection (`tv/tizen/js/player.js`):**
-  - Confirm which modes Tizen still genuinely needs (`live`, `direct`, `media`, `hls` fallback) and whether the older HLS fallback or burned-in PGS path (`&subtitle=` burn-in vs. `.pgs` overlay) can be simplified once hardware testing is complete.
-- **Web Sharing transcode & HLS modules (`web-share-hls*.ts`):**
-  - Review whether any segmented-HLS-only branches or legacy quality-cap fallbacks became redundant after the move to always-transcode / live MPEG-TS.
-- **Browser UI & phone remote (`app/src/web-share/`):**
-  - Check whether `/remote`, `/player?embed=1&standby=1`, and mDNS (`web-share-mdns.ts`) are all actively used alongside custom-domain HTTPS (`LUMEX_WEB_SHARE_DOMAIN`).
+### Route audit (Dec 2026)
+All delivery routes are live: `/live/:id.ts` (Tizen capped/transcoded), `/hls/:id/...` (browser player; Tizen fallback), `/file/:id` (Tizen direct), `/media/:id` (Tizen + browser direct), `/subs/:id/:track.{vtt,pgs}`. `/remote`, `/player?standby=1`, `/s/:token/*`, `/i/:token/*` and every `/api/*` route have production callers. mDNS (`web-share-mdns.ts`) is still used in LAN mode; it is skipped only when a custom domain (`LUMEX_WEB_SHARE_DOMAIN`) is configured. Segmented HLS, FLAC/H.264 compatibility variants and the stream-copy/under-cap branches are all still reachable; always-transcode is not universal.
+
+- **Done:** removed the unused `/app` alias, the `embed=1` query parameter (standby URL is now `/player?standby=1`), the unused `hostOpts` overrides on `startWebShareHost`, the `gpuWorkers` override in `web-share-hls.ts`, and the `revokeTrusted` network-change flag.
+- **Pending (Tizen hardware testing):**
+  - Tizen HLS fallback in `tv/tizen/js/player.js` (mode selection, audio-switch and live-startup fallbacks). The server HLS stays regardless, because the browser player needs it.
+  - The `&subtitle=` burn-in path (Tizen player, `web-share.ts`, `web-share-hls.ts`). The same mechanism also serves DVD/DVB bitmap subtitles (`live-transcode.ts`), so a passing PGS overlay test alone does not retire it.
+- **Optional:** test-only exports and injection points remain (`invalidateSharedEntriesCache`, `isValidHlsSubPath`/`isValidTrackId` re-exports, HLS worker/encoder detection overrides, mDNS socket/timer injection). They exist for tests; remove them only together with those tests.
 
 ### Verification
 - `npm run test:tv` and `npm run test:safety` (covers `web-share-host.cjs`, `web-share-hls.cjs`, `web-share-security.cjs`, `web-share-pages.cjs`, `web-share-app-ui.cjs`, `web-share-connect.cjs`, `tv-app.cjs`).
@@ -36,21 +33,19 @@ Most recent experiments happened here (direct files vs. HLS fMP4 vs. continuous 
 
 ## 2. DLNA (TV Sharing)
 
-DLNA is already opt-in and separated from Web Sharing, so it is a clear candidate to either simplify or retire if the Tizen app + Web Sharing covers all TV use cases.
+**Kept (decision Dec 2026):** DLNA stays as an opt-in feature alongside the Tizen app and Web Sharing.
 
-### Watch out: hidden coupling to non-DLNA code
-Do **not** delete `dlna*.ts` files directly — active features import helpers from them:
-- **LAN / IP helpers** imported by `web-share.ts`, `web-share-host.ts`, `web-share-http.ts`:
-  - `selectPrivateLanAddress` from `dlna.ts`
-  - `isRfc1918Ipv4` from `dlna-access.ts`
-  - `normalizeClientIp` from `dlna-proxy.ts`
-- **FFmpeg transcode helpers** imported by `web-share-hls.ts`, `web-share-hls-ffmpeg-args.ts`, `gpu-live.ts`, and `remux.ts`:
-  - `detectDlnaVideoEncoder`, `buildDlnaTranscodeArgs`, `buildDlnaRemuxSeekArgs`, `cappedDlnaVideoSize`, `DLNA_IMAGE_SUBTITLE_DECODERS`, `dlnaBurnInCodecs`, `DlnaVideoEncoder`, `DlnaMediaProbe` from `dlna-transcode.ts`
+### Shared code extracted
+Non-DLNA code no longer imports `dlna*` helpers. The only remaining imports are the feature entry points `getDlnaState` / `stopDlnaServer` in `index.ts`, `ipc.ts`, `ipc/sharing.ts` and `sharing-dashboard.ts`:
+- `lan-network.ts`: `isRfc1918Ipv4` (single strict implementation: rejects leading-zero octets, accepts `::ffff:`-mapped addresses; `web-share-mdns.ts` re-exports it), `normalizeClientIp`, `selectPrivateLanAddress`.
+- `media-path.ts`: `sanitizeMediaRelPath` (used by `web-share-host.ts`).
+- `live-transcode.ts`: encoder detection, probing, transcode/remux argument builders, audio and burn-in helpers, now with neutral `Live*`/`live*` names and a `[LiveTranscode]` log prefix. `dlna-transcode.ts` holds only the DLNA-specific `parseDlnaTimeSeekSeconds`, `shouldTranscodeForBitrate` and `dlnaPassthroughReason`.
 
-### Recommended order
-1. Extract the shared LAN/IP utilities into a neutral module (e.g. `lan-network.ts`) and shared encoder/transcode helpers into a neutral module (e.g. `live-transcode.ts`).
-2. Decide whether to keep `rclone serve dlna` + UPnP/SSDP/DIDL (`dlna.ts`, `dlna-access.ts`, `dlna-didl.ts`, `dlna-proxy.ts`, `dlna-ssdp.ts`, `lan-mac.ts`, `store-dlna-settings.ts`, `tv-settings.js` DLNA section).
-3. Remove or archive `tests/dlna-security.cjs` and DLNA-specific assertions in `tests/sharing-subtitles.cjs` only after step 2.
+### If DLNA is ever removed
+- Remove `dlna.ts`, `dlna-access.ts`, `dlna-didl.ts`, `dlna-proxy.ts`, `dlna-ssdp.ts`, `dlna-transcode.ts`, `lan-mac.ts`, `store-dlna-settings.ts` and the `tv-settings.js` DLNA section. Then archive `tests/dlna-security.cjs` and the DLNA assertions in `tests/sharing-subtitles.cjs`.
+- Re-check whether `probeLiveMedia`, `selectLiveTranscodeEncoder`, `liveAudioNeedsConversion` and `canDecodeLiveWithVideoToolbox` still have callers.
+- The Web Share host reads its quality cap from the DLNA settings store (`web-share-host.ts`); move that setting first.
+- Single-process NVDEC handling in the DLNA and Web Sharing transcode paths looks redundant under normal Windows worker selection (GPU review, Dec 2026). Revisit it together with any DLNA change.
 
 ---
 
@@ -59,13 +54,13 @@ Do **not** delete `dlna*.ts` files directly — active features import helpers f
 OS-specific code is the easiest place to break the platform you are not currently sitting on.
 
 ### Windows (`app/native/windows/`, `windows-*.ts`, `nvdec.ts`, `gpu-*.ts`)
-- **Naming cleanup:** `player-prototype.cpp`, `LumexPlayerPrototype.exe`, and `run-windows-player-prototype.ps1` still carry "prototype" names even though this is the shipped Windows player. Rename in its own isolated PR (touches `build-windows-sandbox.ps1`, `windows-player.ts`, `electron-builder`, `verify-windows-pe.cjs`, and tests).
-- **FFmpeg build scripts:** Verify whether both `scripts/build-windows-ffmpeg.ps1` and `scripts/build-windows-ffmpeg.sh` are still used (`.ps1` is in `package.json`; check if `.ps1` calls `.sh` internally before touching `.sh`).
-- **GPU / NVDEC fallbacks:** Review `nvdec.ts`, `gpu-encode.ts`, and `gpu-live.ts` for any dead trial or software-fallback paths no longer needed after the FFmpeg 9.1 / NVDEC stabilization.
+- **Done: naming cleanup.** The shipped Windows player is now `lumex-player.cpp` / `LumexPlayer.exe`, built with `build-windows-sandbox.ps1 -Player` and run via `scripts/run-windows-player.ps1` (`npm run dev:win-player`). Needs a packaged-installer run and a release-workflow run to confirm (see [platform-verification.md](platform-verification.md)).
+- **Kept: FFmpeg build scripts.** Both are live. `build-windows-ffmpeg.ps1` (`npm run build:win-ffmpeg`) runs `build-windows-ffmpeg.sh` under MSYS2, and the macOS FFmpeg/libmpv build scripts read the FFmpeg version pin from `build-windows-ffmpeg.sh`.
+- **Done: GPU / NVDEC review.** Removed the test-only `rawFrameGate` (its regression checks now target the production frame validator), consolidated duplicate NVENC output arguments, and dropped unused exports. Both NVDEC trials, the CPU fallback, hardware start-up recovery and VideoToolbox handling are kept; each has production callers or protects machines without that hardware.
 
-### macOS (`app/native/mac/`, `native-mac-player.ts`, `mac-*.ts`, `tv-encode-stats.ts`)
-- **Diagnostics:** Check whether `tv-encode-stats.ts` (dev-only VideoToolbox stats logging) is still useful or was a one-off tuning aid for Samsung bitrates.
-- **Unbuilt macOS edits:** Several recent `app/native/mac/` changes are tracked in [platform-verification.md](platform-verification.md) — finish verifying those on Apple Silicon before refactoring `main.m` or headers.
+### macOS (`app/native/mac/`, `native-mac-player.ts`, `mac-*.ts`)
+- **Done:** removed `tv-encode-stats.ts`, the dev-only VideoToolbox/NVENC encode-stats logger, together with its `-stats_enc_post` args and watchers. Bitrate pacing (`networkOnly`, `pacedCeiling`) and the other dev-playback logs are unchanged.
+- **Unbuilt macOS edits:** several recent `app/native/mac/` changes are tracked in [platform-verification.md](platform-verification.md). Finish verifying those on Apple Silicon before refactoring `main.m` or headers.
 
 ### Verification
 - Run `npm run test:safety` and `npm run test:stream` on the current OS, and log a concrete check for the other OS in [platform-verification.md](platform-verification.md).
@@ -75,33 +70,33 @@ OS-specific code is the easiest place to break the platform you are not currentl
 ## 4. Desktop App (Electron, Playback, IPC, Discover, Sync)
 
 ### Playback & rclone modes
-- **`--direct-playback` (`rcd --rc-serve`) vs. packaged `rclone serve http`:** Check `config.ts` and `rclone/` if you still want the `--direct-playback` path maintained alongside `rclone serve http`.
-- **Debug / trace helpers:** Review `video-debug-options.ts`, `--trace-drive`, `--trace-drive-requests`, `--trace-playback`, and `LUMEX_STRICT_LOCAL_STREAMS` — keep the ones you actually use for debugging, trim any abandoned experiments.
+- **Done:** removed `--direct-playback` (the `rclone rcd --rc-serve` streaming route). All playback uses `rclone serve http`. `rcd` remains for the RC API (transfers, ingest, Deep Clean, auth).
+- **Debug / trace helpers:** **Kept.** An audit (Dec 2026) found that `--trace-drive`, `--trace-drive-requests` and `--trace-playback` (each with a `LUMEX_TRACE_*` env var), `LUMEX_STRICT_LOCAL_STREAMS` and the Windows `mpv-debug-options.txt` (`video-debug-options.ts`) all still change behaviour or produce output, and none was a no-op. All are now documented in [playback.md](playback.md). Remove any you stop using.
 
 ### Preload & IPC handlers with no renderer callers
-`lumex:getPreferences`, `lumex:updateWatchlistNote`, `lumex:showInFolder` and `lumex:quitApp` were removed. Leftover: `updateWatchlistNote` in `watchlist-store.ts` is now only called by `tests/discover-watchlist.cjs`.
+- **Done:** `lumex:getPreferences`, `lumex:updateWatchlistNote`, `lumex:showInFolder` and `lumex:quitApp` were removed, and `updateWatchlistNote` was then deleted from `watchlist-store.ts`.
 
 ### Legacy project names & env vars
-Old `gmovie` / `gwatch` env var fallbacks still exist in `app/src/main/config.ts`, `cloud-sync.ts`, `rclone/remote.ts`, and `server/app.py`:
-- `GMOVIE_REMOTE`, `GMOVIE_DRIVE_REMOTE`
-- `GWATCH_SYNC_URL`, `GWATCH_SYNC_TOKEN`, `GWATCH_GH_TOKEN`
-
-Remove them once you are sure your local shell profiles and Railway service use `LUMEX_*` exclusively.
+- **Done:** removed the `GWATCH_SYNC_URL`, `GWATCH_SYNC_TOKEN` and `GWATCH_GH_TOKEN` fallbacks in the app and server. `GMOVIE_REMOTE` / `GMOVIE_DRIVE_REMOTE` had no `LUMEX_*` equivalent, so they were renamed to `LUMEX_REMOTE` / `LUMEX_DRIVE_REMOTE` (documented in `docs/setup/rclone-setup.md`).
+- **Kept:**
+  - The legacy `.gwatch-sync.json` config-file fallback in `cloud-sync.ts`, because it holds existing user data.
+  - The `gwatch.media*.v1` sandbox identifiers in `media-sandbox.cpp`; renaming them is a native ABI change.
 
 ### Discover & Recommendations
-- `scoreSingleSeedRecommendations` in `app/src/main/recommendations.ts` is now only called by `app/tests/discover-watchlist.cjs` (its unused `getCreditsSuggestionsForMovie` caller was removed). Delete both the function and its unit test if per-movie credits suggestions are permanently replaced by the in-player Up Next row.
+- **Done:** deleted `scoreSingleSeedRecommendations` and its unit test (the in-player Up Next row replaces per-movie credits suggestions).
 
 ### Sync server (`server/app.py`)
-- Review `LEGACY_SYNC_DOMAINS` and legacy non-exchange endpoints in `server/app.py`. Once all desktop installs run the modern sync exchange, those legacy endpoints and compatibility branches can be dropped (and `server/test_sync.py` updated alongside).
+- **Done:** removed `LEGACY_SYNC_DOMAINS`, revisionless exchanges and 23 standalone legacy routes. The desktop app talks only to `/api/sync/exchange`, plus the metadata, description, diagnostics, Drive-activity and shared-cache endpoints, which stay. The DB schema and migrations are unchanged. The sync server on Railway needs a redeploy for this to take effect.
+- **Optional:** `sync-engine.ts` still tolerates older servers that lack the folders/watchlist/discover domains (its own `LEGACY_SYNC_DOMAINS`). Drop that once the server above is deployed.
 
 ---
 
 ## 5. Docs, Tests & Ongoing Hygiene
 
-- **Superseded docs to archive or trim:**
-  - [docs/dlna-phone-remote.md](../dlna-phone-remote.md) and `docs/dlna-phone-remote.html` — original pre-implementation design proposal; now largely superseded by the shipped Web Sharing and Tizen TV implementations.
-  - [docs/development/platform-verification.md](platform-verification.md) — periodically remove rows that have already been verified on both Windows and macOS.
-  - Point-in-time docs go to [docs/development/archive/](archive/) (e.g. the Dec 11 release checklist, `archive/checkups.md`).
-- **Prevent dead code from accumulating again:**
-  - Keep `npx tsc -p tsconfig.json --noEmit --noUnusedLocals` green (it now passes with 0 errors), and consider turning `noUnusedLocals: true` on in `app/tsconfig.json`.
-  - When replacing an approach in a PR, delete the old path in the same PR (or immediately after the hardware check passes) instead of keeping it behind an unused helper.
+- **Done:** archived `dlna-phone-remote.md`/`.html` to [archive/](archive/).
+- **Ongoing:** periodically remove [platform-verification.md](platform-verification.md) rows that are verified on both Windows and macOS. As of Dec 2026 every row still has an open check.
+- Point-in-time docs go to [docs/development/archive/](archive/).
+- **Done:** `noUnusedLocals: true` is on in `app/tsconfig.json`, so `npx tsc --noEmit` catches unused locals.
+- **Done (behaviour change):** on Windows, switching movies in a reused player and seeking now allow the same 10 s first-frame timeout as track restore (`player.ts`). A slow `stop` during shader compilation used to discard a healthy player and launch a new one, which showed up as a `process-isolation.cjs` failure under parallel test load.
+- **Done:** fixed the `rclone-rc-auth.cjs` Deep Clean test. Its module loader let the extracted recovery module bypass the fixture's mocked config, remote and store.
+- When replacing an approach in a PR, delete the old path in the same PR (or immediately after the hardware check passes) instead of keeping it behind an unused helper.

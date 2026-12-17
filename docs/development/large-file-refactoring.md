@@ -47,7 +47,7 @@ Split on 2026-12-14 with no behavior change. Line counts are from before and aft
   - Split along page and component boundaries, following the `app/src/renderer/discover-watchlist.css` pattern (for example modals, the cloud storage page, the add/upload panel, the movie list and grid cards, custom controls).
   - Keep the cascade order. Either link the parts in the original order in `index.html` and `startup.html`, or keep `styles.css` as a list of `@import`s. `tests/window-controls.cjs` links `styles.css` directly. Do a visual pass afterwards, and coordinate with any open renderer work.
 - **`app/src/web-share/assets/player.js`** (~1,900 lines) and **`app/src/renderer/tv-settings.js`** (~1,300 lines): browser scripts loaded by `<script>` tags, so a split also changes the pages that load them.
-- **`app/native/windows/player-hud.h`** (~2,600 lines) & **`app/native/windows/player-prototype.cpp`** (~2,070 lines)
+- **`app/native/windows/player-hud.h`** (~2,600 lines) & **`app/native/windows/lumex-player.cpp`** (~2,070 lines)
   - Already partly split into `player-glass.h` and `player-caption.h`.
   - Split further on the next Windows player pass, and record the cross-platform check in [platform-verification.md](platform-verification.md).
 - **`server/app.py`** (~1,950 lines)

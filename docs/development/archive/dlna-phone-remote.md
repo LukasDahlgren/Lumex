@@ -1,5 +1,7 @@
 # Lumex Web Player and phone remote
 
+> **Archived.** This is a pre-implementation proposal, superseded by the shipped Web Sharing feature and the Tizen TV app. Kept for historical reference only.
+
 **Design proposal.** Start Web Sharing on a Mac or Windows PC, open `lumex.local` on a second screen and control playback from a phone. The desktop app would host the library, player and remote on the local network. The first target is Safari on a second MacBook.
 
 Lumex already has native mpv playback and DLNA TV Sharing. The browser player, pairing service, named addresses and live remote controls still need implementation. Keep native playback for broad format support and DLNA for TVs and VLC. A dedicated Android TV app and wider TV testing can come later.
@@ -8,7 +10,7 @@ Lumex already has native mpv playback and DLNA TV Sharing. The browser player, p
 
 ## Match the Lumex desktop app
 
-The web player should look and feel like the Lumex desktop app from the library through fullscreen playback. Follow the [Lumex design guide](../design.md) and reuse the [desktop styles](../app/src/renderer/styles.css) for colors, typography, spacing and controls.
+The web player should look and feel like the Lumex desktop app from the library through fullscreen playback. Follow the [Lumex design guide](../../../design.md) and reuse the [desktop styles](../../../app/src/renderer/styles.css) for colors, typography, spacing and controls.
 
 Keep the familiar sidebar, poster grid, Continue Watching shelf and movie details layout. During playback, match the app's timeline, icons, control placement and audio and subtitle menus wherever the browser allows. Adapt the layout and touch targets to the screen size while keeping the same labels and visual hierarchy.
 
@@ -88,7 +90,7 @@ Deliver selectable text subtitles separately, for example as WebVTT. Test sync a
 
 Preview the time while dragging, send one seek on release and update the phone when the receiver confirms its actual position. Use byte ranges for direct files. For on-demand HLS, map the requested time to a segment and preceding keyframe using the source index. Fetch that range and cancel stale work. Disable unavailable controls for streams without reliable seeking.
 
-The [desktop range cache](../app/src/main/playback-range-cache.ts) already reads Matroska indexes into memory. The [DLNA FFmpeg path](../app/src/main/dlna-transcode.ts) currently reads from byte zero, selects the first audio track and drops subtitles. The [bundled Mac FFmpeg build](../app/scripts/build-mac-ffmpeg.sh) enables MP4 output but lacks the HLS muxer. Seekable segment generation, alternate tracks and tone mapping need dedicated work within the existing [media sandbox](media-safety.md#os-level-sandboxing).
+The [desktop range cache](../../../app/src/main/playback-range-cache.ts) already reads Matroska indexes into memory. The [DLNA FFmpeg path](../../../app/src/main/dlna-transcode.ts) currently reads from byte zero, selects the first audio track and drops subtitles. The [bundled Mac FFmpeg build](../../../app/scripts/build-mac-ffmpeg.sh) enables MP4 output but lacks the HLS muxer. Seekable segment generation, alternate tracks and tone mapping need dedicated work within the existing [media sandbox](../../media-safety.md#os-level-sandboxing).
 
 Show **Playback information** on the receiver and phone. Include source and delivered resolution, codec, bitrate, HDR format, audio channels, selected tracks, active mode and reason for conversion. Report actual display output as **Unknown** if the browser cannot confirm it.
 
@@ -107,7 +109,7 @@ This is a separate proposal for existing DLNA receivers. A browser remote cannot
 
 Start a movie on the TV as usual. Scan a QR code in Lumex TV Sharing to authorize the phone for that session. Show only the actions the TV supports.
 
-The computer keeps streaming directly to the TV. The phone sends commands to Lumex over the home network. Pair it only for the current sharing session, respect the [existing sharing restrictions](media-safety.md#hardened-tv-sharing-dlna), and revoke access when sharing stops or the network changes.
+The computer keeps streaming directly to the TV. The phone sends commands to Lumex over the home network. Pair it only for the current sharing session, respect the [existing sharing restrictions](../../media-safety.md#hardened-tv-sharing-dlna), and revoke access when sharing stops or the network changes.
 
 ### Can we seek without restarting the movie?
 
@@ -115,8 +117,8 @@ Lumex serves the video. The TV owns the playback position. The key question is w
 
 If it does, Lumex could read the position and duration with `GetPositionInfo` and send a single `Seek` when the user releases the slider. Confirm the new position with the TV. Bytes sent are a poor estimate because the TV buffers ahead.
 
-- **Direct playback** is the first thing to try. The [DLNA proxy](../app/src/main/dlna-proxy.ts) forwards byte-range requests, so the TV can jump to another part of an indexed file.
-- **Resume, custom start times and transcoding** need separate testing. The proxy accepts time-based requests, but its FFmpeg output disables byte ranges. The [current FFmpeg input](../app/src/main/dlna-transcode.ts) reads from the beginning and discards the video before the target, so a large jump can be slow. Changing **Start at** affects the next stream and cannot move an active one.
+- **Direct playback** is the first thing to try. The [DLNA proxy](../../../app/src/main/dlna-proxy.ts) forwards byte-range requests, so the TV can jump to another part of an indexed file.
+- **Resume, custom start times and transcoding** need separate testing. The proxy accepts time-based requests, but its FFmpeg output disables byte ranges. The [current FFmpeg input](../../../app/src/main/dlna-transcode.ts) reads from the beginning and discards the video before the target, so a large jump can be slow. Changing **Start at** affects the next stream and cannot move an active one.
 
 ### First test at home
 
