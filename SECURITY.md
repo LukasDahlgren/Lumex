@@ -23,4 +23,4 @@ When reporting, please include:
 
 ## Scope & Threat Model
 
-See [docs/media-safety.md](docs/media-safety.md) for Lumex's trust boundaries, sandboxing guarantees, and non-goals.
+See [docs/reference/media-safety.md](docs/reference/media-safety.md) for Lumex's trust boundaries, sandboxing guarantees, and non-goals.

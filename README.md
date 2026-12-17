@@ -22,7 +22,7 @@ A strictly personal media library—no accounts, no remote sharing, and zero loc
 - **Opt-in Discover & local taste profile**: Discover movie suggestions are **off by default**. Turning Discover on in Settings (or from the Discover view) sends the TMDB IDs of up to 20 of your top-weighted movies to TMDB to fetch recommendations; your taste profile, convergence scoring, dismissals, and suggestions are computed and stored locally on your device, with multi-day on-disk caching for offline use. Your Watchlist works independently whether Discover is on or off. Legal streaming/rent/buy availability is queried from TMDB (powered by JustWatch) for your chosen region.
 - **Clear trust boundaries**: No sync server is needed to play local files or stream encrypted cloud videos—everything stays local as JSON files by default. If you opt into [cross-device sync](docs/setup/cloud-sync.md) to share watch history, watchlist, Discover dismissals/seen marks, and organization across multiple computers, your own self-hosted sync server (Docker/PostgreSQL on your own machine, VPS, or any PaaS) stores library metadata (paths, watch history, custom titles, watchlist, diagnostics) over HTTPS with a bearer token—it is not client-side encrypted, and it never sees your video files or `rclone` keys. An optional [5 GB Railway cache](docs/setup/cloud-sync.md#optional-5-gb-railway-cache) stores client-encrypted preload ranges, subtitles and TMDB lists in a private bucket.
 
-See [Media safety & sandboxing](docs/media-safety.md) for the full threat model and implementation details.
+See [Media safety & sandboxing](docs/reference/media-safety.md) for the full threat model and implementation details.
 
 ## Build and run
 
@@ -101,6 +101,6 @@ Click **Add** (or press `N`) to choose how a video enters your library. All clou
 Browse the [documentation index](docs/README.md) for setup guides and development notes.
 
 - [Cloud storage setup](docs/setup/rclone-setup.md) for configuring `rclone crypt` with any cloud provider.
-- [Media safety & sandboxing](docs/media-safety.md) for isolation, ingest sanitization, and DLNA protections.
+- [Media safety & sandboxing](docs/reference/media-safety.md) for isolation, ingest sanitization, and DLNA protections.
 - [rclone cheat sheet](docs/setup/rclone-cheatsheet.md) for direct `rclone` commands.
 - [Development and releases](docs/development/development.md) for source builds, tests, and packaging.

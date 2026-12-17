@@ -2,7 +2,7 @@
 
 Connect any `rclone`-supported cloud storage provider to Lumex on Windows or macOS using client-side encryption (`rclone crypt`). `rclone` connects to your chosen provider through a base remote (e.g. `cloud:`) and encrypts video contents, filenames, and folder names on your device through `movies-crypt:` before upload—and decrypts them locally during playback. Your encryption keys remain in your local `rclone.conf`.
 
-Lumex works with any `rclone` backend that supports fast HTTP range reads, including **Hetzner Storage Box (SFTP/WebDAV)**, **Cloudflare R2**, **Backblaze B2**, **Dropbox**, **OneDrive**, **pCloud**, **Wasabi / S3**, **Google Drive**, or a self-hosted SFTP/MinIO server. For local-only playback, use [Build and run](../../README.md#build-and-run). See [Media safety and sandboxing](../media-safety.md) for how Lumex sanitizes uploads and isolates playback.
+Lumex works with any `rclone` backend that supports fast HTTP range reads, including **Hetzner Storage Box (SFTP/WebDAV)**, **Cloudflare R2**, **Backblaze B2**, **Dropbox**, **OneDrive**, **pCloud**, **Wasabi / S3**, **Google Drive**, or a self-hosted SFTP/MinIO server. For local-only playback, use [Build and run](../../README.md#build-and-run). See [Media safety and sandboxing](../reference/media-safety.md) for how Lumex sanitizes uploads and isolates playback.
 
 ## 1. Install rclone
 

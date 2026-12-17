@@ -1234,7 +1234,7 @@ function findBin(name) {
 }
 
 /** The profile allows exec of exactly `executable` (canonicalized) and denies any other binary. */
-// Folders macOS protects with TCC (security-roadmap.md, macOS item 4, packaged-app check). Sandboxed
+// Folders macOS protects with TCC (docs/plans/security-roadmap.md, macOS item 4, packaged-app check). Sandboxed
 // workers must be refused by Seatbelt even when Lumex has been granted access.
 const TCC_FOLDERS = ["Downloads", "Desktop", "Documents"].map((name) => path.join(os.homedir(), name));
 

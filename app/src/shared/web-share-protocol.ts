@@ -1,7 +1,7 @@
 /**
  * Web Sharing contract (pass 1) shared by the host server (src/main/web-share*.ts),
  * the browser pages (src/web-share/), and the desktop settings UI.
- * See docs/development/archive/dlna-phone-remote.md. Change this file only in coordination with all three.
+ * Change this file only in coordination with all three.
  *
  * Transport: plain HTTP on the LAN (pass 1 only; HTTPS is an open question in the doc).
  * Default port WEB_SHARE_DEFAULT_PORT; mDNS `lumex.local` and port 80 are pass 2.

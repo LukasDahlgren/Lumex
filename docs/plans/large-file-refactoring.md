@@ -49,7 +49,7 @@ Split on 2026-12-14 with no behavior change. Line counts are from before and aft
 - **`app/src/web-share/assets/player.js`** (~1,900 lines) and **`app/src/renderer/tv-settings.js`** (~1,300 lines): browser scripts loaded by `<script>` tags, so a split also changes the pages that load them.
 - **`app/native/windows/player-hud.h`** (~2,600 lines) & **`app/native/windows/lumex-player.cpp`** (~2,070 lines)
   - Already partly split into `player-glass.h` and `player-caption.h`.
-  - Split further on the next Windows player pass, and record the cross-platform check in [platform-verification.md](platform-verification.md).
+  - Split further on the next Windows player pass, and record the cross-platform check in [platform-verification.md](../development/platform-verification.md).
 - **`server/app.py`** (~1,950 lines)
   - Split routes, the sync state and storage layer, and the auth and config helpers into modules when next extending the sync server.
 

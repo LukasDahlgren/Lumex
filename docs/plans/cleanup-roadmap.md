@@ -9,7 +9,7 @@ Status legend: **Done**, **Kept** (reviewed, still needed), **Pending** (waiting
 1. **Decide the target architecture before deleting.** Static tools only catch zero-caller code; old approaches usually survive as wired fallback branches or server endpoints.
 2. **Audit without tests first.** Old features often look "used" only because their unit tests still import them. Check production callers separately from `app/tests/`.
 3. **Untangle shared helpers before removing a feature.** Extract shared code out of a feature's modules before deleting the feature.
-4. **Verify headlessly and record OS gaps.** Run `npx tsc -p tsconfig.json --noEmit` (`noUnusedLocals` is on), `npm run build`, `test:stream`, `test:player`, `test:local`, `test:safety`, and `test:tv` from `app/`. For platform-sensitive removals, update [platform-verification.md](platform-verification.md).
+4. **Verify headlessly and record OS gaps.** Run `npx tsc -p tsconfig.json --noEmit` (`noUnusedLocals` is on), `npm run build`, `test:stream`, `test:player`, `test:local`, `test:safety`, and `test:tv` from `app/`. For platform-sensitive removals, update [platform-verification.md](../development/platform-verification.md).
 
 ---
 
@@ -54,16 +54,16 @@ Non-DLNA code no longer imports `dlna*` helpers. The only remaining imports are 
 OS-specific code is the easiest place to break the platform you are not currently sitting on.
 
 ### Windows (`app/native/windows/`, `windows-*.ts`, `nvdec.ts`, `gpu-*.ts`)
-- **Done: naming cleanup.** The shipped Windows player is now `lumex-player.cpp` / `LumexPlayer.exe`, built with `build-windows-sandbox.ps1 -Player` and run via `scripts/run-windows-player.ps1` (`npm run dev:win-player`). Needs a packaged-installer run and a release-workflow run to confirm (see [platform-verification.md](platform-verification.md)).
+- **Done: naming cleanup.** The shipped Windows player is now `lumex-player.cpp` / `LumexPlayer.exe`, built with `build-windows-sandbox.ps1 -Player` and run via `scripts/run-windows-player.ps1` (`npm run dev:win-player`). Needs a packaged-installer run and a release-workflow run to confirm (see [platform-verification.md](../development/platform-verification.md)).
 - **Kept: FFmpeg build scripts.** Both are live. `build-windows-ffmpeg.ps1` (`npm run build:win-ffmpeg`) runs `build-windows-ffmpeg.sh` under MSYS2, and the macOS FFmpeg/libmpv build scripts read the FFmpeg version pin from `build-windows-ffmpeg.sh`.
 - **Done: GPU / NVDEC review.** Removed the test-only `rawFrameGate` (its regression checks now target the production frame validator), consolidated duplicate NVENC output arguments, and dropped unused exports. Both NVDEC trials, the CPU fallback, hardware start-up recovery and VideoToolbox handling are kept; each has production callers or protects machines without that hardware.
 
 ### macOS (`app/native/mac/`, `native-mac-player.ts`, `mac-*.ts`)
 - **Done:** removed `tv-encode-stats.ts`, the dev-only VideoToolbox/NVENC encode-stats logger, together with its `-stats_enc_post` args and watchers. Bitrate pacing (`networkOnly`, `pacedCeiling`) and the other dev-playback logs are unchanged.
-- **Unbuilt macOS edits:** several recent `app/native/mac/` changes are tracked in [platform-verification.md](platform-verification.md). Finish verifying those on Apple Silicon before refactoring `main.m` or headers.
+- **Unbuilt macOS edits:** several recent `app/native/mac/` changes are tracked in [platform-verification.md](../development/platform-verification.md). Finish verifying those on Apple Silicon before refactoring `main.m` or headers.
 
 ### Verification
-- Run `npm run test:safety` and `npm run test:stream` on the current OS, and log a concrete check for the other OS in [platform-verification.md](platform-verification.md).
+- Run `npm run test:safety` and `npm run test:stream` on the current OS, and log a concrete check for the other OS in [platform-verification.md](../development/platform-verification.md).
 
 ---
 
@@ -71,7 +71,7 @@ OS-specific code is the easiest place to break the platform you are not currentl
 
 ### Playback & rclone modes
 - **Done:** removed `--direct-playback` (the `rclone rcd --rc-serve` streaming route). All playback uses `rclone serve http`. `rcd` remains for the RC API (transfers, ingest, Deep Clean, auth).
-- **Debug / trace helpers:** **Kept.** An audit (Dec 2026) found that `--trace-drive`, `--trace-drive-requests` and `--trace-playback` (each with a `LUMEX_TRACE_*` env var), `LUMEX_STRICT_LOCAL_STREAMS` and the Windows `mpv-debug-options.txt` (`video-debug-options.ts`) all still change behaviour or produce output, and none was a no-op. All are now documented in [playback.md](playback.md). Remove any you stop using.
+- **Debug / trace helpers:** **Kept.** An audit (Dec 2026) found that `--trace-drive`, `--trace-drive-requests` and `--trace-playback` (each with a `LUMEX_TRACE_*` env var), `LUMEX_STRICT_LOCAL_STREAMS` and the Windows `mpv-debug-options.txt` (`video-debug-options.ts`) all still change behaviour or produce output, and none was a no-op. All are now documented in [playback.md](../development/playback.md). Remove any you stop using.
 
 ### Preload & IPC handlers with no renderer callers
 - **Done:** `lumex:getPreferences`, `lumex:updateWatchlistNote`, `lumex:showInFolder` and `lumex:quitApp` were removed, and `updateWatchlistNote` was then deleted from `watchlist-store.ts`.
@@ -93,9 +93,8 @@ OS-specific code is the easiest place to break the platform you are not currentl
 
 ## 5. Docs, Tests & Ongoing Hygiene
 
-- **Done:** archived `dlna-phone-remote.md`/`.html` to [archive/](archive/).
-- **Ongoing:** periodically remove [platform-verification.md](platform-verification.md) rows that are verified on both Windows and macOS. As of Dec 2026 every row still has an open check.
-- Point-in-time docs go to [docs/development/archive/](archive/).
+- **Ongoing:** periodically remove [platform-verification.md](../development/platform-verification.md) rows that are verified on both Windows and macOS. As of Dec 2026 every row still has an open check.
+- Finished point-in-time docs are deleted (git history keeps them); fold any still-useful facts into the living docs first.
 - **Done:** `noUnusedLocals: true` is on in `app/tsconfig.json`, so `npx tsc --noEmit` catches unused locals.
 - **Done (behaviour change):** on Windows, switching movies in a reused player and seeking now allow the same 10 s first-frame timeout as track restore (`player.ts`). A slow `stop` during shader compilation used to discard a healthy player and launch a new one, which showed up as a `process-isolation.cjs` failure under parallel test load.
 - **Done:** fixed the `rclone-rc-auth.cjs` Deep Clean test. Its module loader let the extracted recovery module bypass the fixture's mocked config, remote and store.

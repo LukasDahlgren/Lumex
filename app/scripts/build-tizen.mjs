@@ -1,5 +1,5 @@
 // Builds the Samsung TV (Tizen) app from tv/tizen into dist/tizen, and with the Tizen CLI installed,
-// signs it into Lumex.wgt and installs it on a TV in Developer Mode. Steps: docs/tv-app.md.
+// signs it into Lumex.wgt and installs it on a TV in Developer Mode. Steps: docs/setup/tv-app.md.
 //
 //   npm run tv:package                                   copy files only (dist/tizen)
 //   npm run tv:package -- --profile Lumex                + sign into dist/tizen/Lumex.wgt
@@ -40,7 +40,7 @@ console.log(`TV app files: ${out}`);
 const profile = arg("profile") || process.env.TIZEN_PROFILE;
 const tv = arg("tv");
 if (!profile) {
-  console.log("Add --profile <certificate profile name> to sign it into Lumex.wgt (see docs/tv-app.md).");
+  console.log("Add --profile <certificate profile name> to sign it into Lumex.wgt (see docs/setup/tv-app.md).");
   process.exit(0);
 }
 
@@ -64,7 +64,7 @@ function run(tool, args, opts = {}) {
     return execFileSync(tool, args, { stdio: opts.capture ? "pipe" : "inherit", encoding: "utf8", shell: process.platform === "win32" });
   } catch (err) {
     if (err.code === "ENOENT") {
-      console.error(`Could not find ${path.basename(tool)}. Install Tizen Studio (see docs/tv-app.md) or set TIZEN_STUDIO.`);
+      console.error(`Could not find ${path.basename(tool)}. Install Tizen Studio (see docs/setup/tv-app.md) or set TIZEN_STUDIO.`);
       process.exit(1);
     }
     throw err;

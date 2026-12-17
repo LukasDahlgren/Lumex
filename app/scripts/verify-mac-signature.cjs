@@ -6,7 +6,7 @@ const plist = require("plist");
 // Lumex never records audio or video. TCC attributes a sandboxed Lumex Player's
 // requests to Lumex.app, and refuses them without a prompt only while Lumex.app has
 // the hardened runtime and none of these entitlements. Seatbelt cannot block
-// microphone input for a process that also plays audio (security-roadmap.md).
+// microphone input for a process that also plays audio (docs/plans/security-roadmap.md).
 const MEDIA_CAPTURE_ENTITLEMENTS = [
   "com.apple.security.device.audio-input",
   "com.apple.security.device.microphone",
