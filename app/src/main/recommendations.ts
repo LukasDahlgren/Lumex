@@ -639,42 +639,6 @@ export function scoreRecommendations(options: ScoreRecommendationsOptions): Disc
   return suggestions.slice(0, Math.max(0, limit));
 }
 
-/**
- * Integration helper for the end-of-movie credits suggestions panel:
- * ranks TMDB recommendations for a single seed movie, optionally boosted by the user's taste profile,
- * while applying the same quality floor and library/dismissed/seen exclusions.
- */
-export function scoreSingleSeedRecommendations(options: {
-  seed: { tmdbId: number; title: string; year: string };
-  candidates: TmdbRecommendationCandidate[];
-  libraryMovies: OwnedMovieIdentity[];
-  feedback?: DiscoverFeedbackState;
-  profile?: TasteProfile;
-  limit?: number;
-}): DiscoverSuggestion[] {
-  const singleProfile: TasteProfile = {
-    positiveSeeds: [{
-      tmdbId: options.seed.tmdbId,
-      title: options.seed.title,
-      year: options.seed.year,
-      weight: RECOMMENDATION_CONFIG.WEIGHT_COMPLETED,
-      source: "library",
-      lastActivityMs: 0,
-    }],
-    negativeSeeds: options.profile?.negativeSeeds || [],
-    genreAffinity: options.profile?.genreAffinity || {},
-    directorAffinity: options.profile?.directorAffinity || {},
-    castAffinity: options.profile?.castAffinity || {},
-  };
-  return scoreRecommendations({
-    profile: singleProfile,
-    candidatesBySeed: new Map([[options.seed.tmdbId, options.candidates]]),
-    libraryMovies: options.libraryMovies,
-    feedback: options.feedback,
-    limit: options.limit ?? 8,
-  });
-}
-
 export const SIMILAR_CONFIG = {
   /** TMDB recommendations (co-watched) are the stronger signal; similar (genre/keyword overlap) is noisier. */
   RECOMMENDATIONS_WEIGHT: 1.0,

@@ -321,35 +321,6 @@ export function removeFromWatchlist(id: string): boolean {
   return true;
 }
 
-export function updateWatchlistNote(id: string, note: string): WatchlistItem {
-  if (typeof id !== "string" || !WATCHLIST_ID_RE.test(id)) {
-    throw new Error("Invalid watchlist item ID.");
-  }
-  const existing = watchlistItems.find((item) => item.id === id);
-  if (!existing) throw new Error("This movie is no longer on your watchlist.");
-  const nextNote = cleanNote(note);
-  const now = utcNowIso();
-  const updated: WatchlistItem = { ...existing, note: nextNote, updatedAt: now };
-  if (isSyncableWatchlistItem(updated) && hasSyncSink()) {
-    queueSync("/api/watchlist/upsert", {
-      id: updated.id,
-      tmdbId: updated.tmdbId,
-      title: updated.title,
-      originalTitle: updated.originalTitle || "",
-      year: updated.year,
-      posterUrl: updated.posterUrl,
-      rating: updated.rating,
-      note: updated.note,
-      addedAt: updated.addedAt,
-      sortOrder: updated.sortOrder,
-      updatedAt: updated.updatedAt,
-    });
-  }
-  watchlistItems = watchlistItems.map((item) => (item.id === id ? updated : item));
-  saveWatchlist();
-  return { ...updated };
-}
-
 export function reorderWatchlist(orderedIds: string[]): WatchlistItem[] {
   if (!Array.isArray(orderedIds) || orderedIds.some((id) => typeof id !== "string" || !WATCHLIST_ID_RE.test(id))) {
     throw new Error("Invalid watchlist order.");

@@ -221,19 +221,6 @@ test("metadata overlap lightly re-ranks tied candidates when cached details exis
   assert.ok(results[0].score > results[1].score);
 });
 
-test("single-seed credits helper produces filtered movie suggestions", () => {
-  const suggestions = recs.scoreSingleSeedRecommendations({
-    seed: { tmdbId: 10, title: "Dune", year: "2021" },
-    candidates: [
-      cand({ id: 901, title: "Owned", year: "2017" }),
-      cand({ id: 902, title: "Up Next", year: "2022" }),
-    ],
-    libraryMovies: [{ path: "Owned.mkv", title: "Owned", year: "2017", tmdbId: 901 }],
-  });
-  assert.deepEqual(suggestions.map((s) => s.tmdbId), [902]);
-  assert.equal(suggestions[0].explanation, "Because you watched Dune");
-});
-
 // ---------------------------------------------------------------------------
 // 3. Watchlist <-> library matching & local persistence
 // ---------------------------------------------------------------------------
@@ -261,14 +248,13 @@ test("watchlist matches library movies by TMDB ID, title+year fallback, and libr
 });
 
 test("watchlist supports notes, custom reorder, persistence across reload, and local-only path privacy", () => {
-  const first = watchlistStore.addToWatchlist({ tmdbId: 11, title: "Star Wars", year: "1977", posterUrl: "" });
+  const first = watchlistStore.addToWatchlist({ tmdbId: 11, title: "Star Wars", year: "1977", posterUrl: "", note: "Watch in 4K HDR" });
   const second = watchlistStore.addToWatchlist({ tmdbId: 12, title: "Finding Nemo", year: "2003", posterUrl: "" });
   const localOnly = watchlistStore.addToWatchlist({ libraryPath: "@local/abc123/HomeVideo.mkv", title: "Home Video", year: "" });
 
   assert.equal(watchlistStore.isSyncableWatchlistItem(first), true);
   assert.equal(watchlistStore.isSyncableWatchlistItem(localOnly), false, "@local entries never sync to cloud");
 
-  watchlistStore.updateWatchlistNote(first.id, "Watch in 4K HDR");
   watchlistStore.reorderWatchlist([second.id, first.id, localOnly.id]);
 
   // Reload from disk
