@@ -23,7 +23,9 @@ const { WebSharePairing, hashDeviceSecret, parseCredential } = pairingMod;
 const {
   startWebShare, stopWebShare, getWebShareState, revokeWebShareDevice, handleWebShareNetworkChange,
   isAllowedClient, isAllowedHost, parseByteRange, resolveStaticPath, sanitizeLibrary,
+  isTailnetIpv4, normalizeWebShareClientIp,
 } = ws;
+const { normalizeClientIp: lanNormalizeClientIp } = require(path.join(distMain, "lan-network.js"));
 
 const HOST_A = "hostAAAAAAAAAAAAAAAAAAAA";
 const HOST_B = "hostBBBBBBBBBBBBBBBBBBBB";
@@ -414,13 +416,27 @@ test("revoke and dropGuests notify listeners", () => {
 
 // ---------- pure server checks ----------
 
-test("only RFC 1918 and loopback IPv4 clients are allowed", () => {
-  for (const ip of ["192.168.1.20", "10.1.2.3", "172.16.0.1", "172.31.255.255", "::ffff:192.168.0.2", "127.0.0.1"]) {
+test("only RFC 1918, loopback and Tailscale IPv4 clients are allowed", () => {
+  for (const ip of [
+    "192.168.1.20", "10.1.2.3", "172.16.0.1", "172.31.255.255", "::ffff:192.168.0.2", "127.0.0.1",
+    "100.64.0.1", "100.108.87.46", "100.127.255.254", "::ffff:100.120.241.109",
+  ]) {
     assert.equal(isAllowedClient(ip), true, ip);
   }
-  for (const ip of ["8.8.8.8", "::ffff:8.8.8.8", "100.64.0.1", "169.254.1.1", "172.32.0.1", "::1", "fd00::1", "", undefined]) {
+  for (const ip of [
+    "8.8.8.8", "::ffff:8.8.8.8", "100.63.255.255", "100.128.0.1", "100.064.0.1", "169.254.1.1", "172.32.0.1",
+    "::1", "fd00::1", "fd7a:115c:a1e0::1", "", undefined,
+  ]) {
     assert.equal(isAllowedClient(ip), false, String(ip));
   }
+  assert.equal(normalizeWebShareClientIp("::ffff:100.108.87.46"), "100.108.87.46");
+});
+
+test("Tailscale peers are a Web Sharing allowance only: the shared LAN check (DLNA) still rejects them", () => {
+  assert.equal(lanNormalizeClientIp("100.108.87.46"), null);
+  assert.equal(lanNormalizeClientIp("::ffff:100.64.0.1"), null);
+  assert.equal(isTailnetIpv4("100.108.87.46"), true);
+  assert.equal(isTailnetIpv4("192.168.1.20"), false);
 });
 
 test("Host header allowlist defends against DNS rebinding", () => {

@@ -44,6 +44,7 @@ import {
   endQuietly,
   isAllowedHost,
   normalizeCustomDomain,
+  normalizeWebShareClientIp,
   parseByteRange,
   parseCookies,
   readJsonBody,
@@ -63,7 +64,9 @@ export {
   WEB_SHARE_CSP,
   isAllowedClient,
   isAllowedHost,
+  isTailnetIpv4,
   normalizeCustomDomain,
+  normalizeWebShareClientIp,
   parseByteRange,
   resolveStaticPath,
 } from "./web-share-http";
@@ -503,7 +506,7 @@ class WebShareServer {
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     setSecurityHeaders(res);
     try {
-      const rawIp = normalizeClientIp(req.socket.remoteAddress);
+      const rawIp = normalizeWebShareClientIp(req.socket.remoteAddress);
       if (!rawIp) {
         res.shouldKeepAlive = false;
         return sendJson(res, 403, { error: "forbidden" });
@@ -521,7 +524,7 @@ class WebShareServer {
         const xffStr = Array.isArray(xff) ? xff[xff.length - 1] : xff;
         if (typeof xffStr === "string" && xffStr.trim()) {
           const parts = xffStr.split(",").map((s) => s.trim()).filter(Boolean);
-          const forwardedIp = parts.length ? normalizeClientIp(parts[parts.length - 1]) : null;
+          const forwardedIp = parts.length ? normalizeWebShareClientIp(parts[parts.length - 1]) : null;
           if (!forwardedIp) {
             res.shouldKeepAlive = false;
             return sendJson(res, 403, { error: "forbidden" });

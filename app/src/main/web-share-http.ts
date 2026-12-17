@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { WEB_SHARE_COOKIE } from "../shared/web-share-protocol";
-import { normalizeClientIp } from "./lan-network";
+import { normalizeClientIp, parseIpv4Octets } from "./lan-network";
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -27,9 +27,27 @@ export const WEB_SHARE_CSP = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-/** Only RFC 1918 IPv4 and 127.0.0.1 (incl. IPv4-mapped IPv6) may connect. */
+/** Tailscale's tailnet range (CGNAT 100.64.0.0/10). Web Sharing only; DLNA stays RFC 1918. */
+export function isTailnetIpv4(raw: string | undefined): boolean {
+  const octets = parseIpv4Octets(raw);
+  return !!octets && octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127;
+}
+
+/**
+ * Web Sharing client check: RFC 1918 IPv4, 127.0.0.1, or a Tailscale peer (so the phone can reach
+ * the share off-site through the tailnet). Returns the normalized IPv4 or null.
+ */
+export function normalizeWebShareClientIp(raw: string | undefined): string | null {
+  const lan = normalizeClientIp(raw);
+  if (lan) return lan;
+  if (typeof raw !== "string") return null;
+  const ip = raw.trim().replace(/^::ffff:/i, "");
+  return isTailnetIpv4(ip) ? ip : null;
+}
+
+/** Only RFC 1918 IPv4, 127.0.0.1 and Tailscale peers (incl. IPv4-mapped IPv6) may connect. */
 export function isAllowedClient(remoteAddress: string | undefined): boolean {
-  return normalizeClientIp(remoteAddress) !== null;
+  return normalizeWebShareClientIp(remoteAddress) !== null;
 }
 
 /** Validate and normalize an optional custom HTTPS domain (e.g. "lumex.lukasdahlgren.com"). */

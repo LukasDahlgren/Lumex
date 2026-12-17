@@ -249,8 +249,31 @@ bool protectPath(const std::wstring& target, const SecurityIdentity& identity,
             std::wstring ownerSid = owner ? sidString(owner) : L"";
             // Windows can give a new file the token's default owner, for example
             // Administrators for an elevated process. Keep ACL grants scoped to the user.
+            // A file left owned by Administrators by an earlier elevated run is still trusted
+            // (only an administrator can assign that owner); take it back for the user.
+            const bool adminOwned = ownerSid == L"S-1-5-32-544" && ownerSid != identity.defaultOwner;
             if (ownerSid.empty() || (ownerSid != identity.user && ownerSid != identity.defaultOwner &&
-                                     ownerSid != L"S-1-5-18")) error = ERROR_ACCESS_DENIED;
+                                     ownerSid != L"S-1-5-18" && !adminOwned)) {
+                error = ERROR_ACCESS_DENIED;
+            } else if (adminOwned) {
+                // Taking ownership for yourself needs WRITE_OWNER on the same opened object.
+                HANDLE owned = ReOpenFile(object, READ_CONTROL | WRITE_DAC | WRITE_OWNER,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+                PSID userSid = nullptr;
+                if (owned == INVALID_HANDLE_VALUE) {
+                    error = GetLastError();
+                } else if (!ConvertStringSidToSidW(identity.user.c_str(), &userSid)) {
+                    error = GetLastError();
+                    CloseHandle(owned);
+                } else {
+                    error = SetSecurityInfo(owned, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+                        userSid, nullptr, nullptr, nullptr);
+                    LocalFree(userSid);
+                    CloseHandle(object);
+                    object = owned;
+                }
+            }
         }
     }
     PSECURITY_DESCRIPTOR descriptor = nullptr;
