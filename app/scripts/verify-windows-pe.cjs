@@ -194,7 +194,7 @@ function verifyThirdPartyLibmpvDll(fileOrBuffer, options = {}) {
  */
 function verifyWindowsBuildBundle(appRoot) {
   const lumexBinaries = [
-    { rel: "release-native/LumexPlayerPrototype.exe", expectDll: false },
+    { rel: "release-native/LumexPlayer.exe", expectDll: false },
     { rel: "resources-bin/LumexMediaSandbox.exe", expectDll: false },
     { rel: "resources-bin/LumexMpvStream.dll", expectDll: true },
     { rel: "resources-bin/ffmpeg.exe", expectDll: false },

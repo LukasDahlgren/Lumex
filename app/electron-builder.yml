@@ -34,7 +34,7 @@ win:
     - from: release-native
       to: bin
       filter:
-        - LumexPlayerPrototype.exe
+        - LumexPlayer.exe
     - from: resources-libmpv
       to: bin
       filter:

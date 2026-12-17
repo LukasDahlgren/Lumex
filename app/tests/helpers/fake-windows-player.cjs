@@ -38,7 +38,7 @@ function createMpvPipe(onRequest) {
 function fakeWindowsPlayer(dist, { onCommand, spawnError = false } = {}) {
   const { MpvInheritedIpc } = require(path.join(dist, "main/mpv-inherited-ipc.js"));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-fake-player-"));
-  const executable = path.join(root, "LumexPlayerPrototype.exe");
+  const executable = path.join(root, "LumexPlayer.exe");
   const library = path.join(root, "libmpv-2.dll");
   fs.writeFileSync(executable, "");
   fs.writeFileSync(library, "");

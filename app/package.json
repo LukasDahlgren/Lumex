@@ -13,7 +13,7 @@
     "build:renderer": "node scripts/copy-renderer.mjs",
     "build:win-sandbox": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-sandbox.ps1",
     "build:win-ffmpeg": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-ffmpeg.ps1",
-    "dev:win-player": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-windows-player-prototype.ps1",
+    "dev:win-player": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-windows-player.ps1",
     "build": "tsc -p tsconfig.json && node scripts/copy-renderer.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "tv:package": "node scripts/build-tizen.mjs",

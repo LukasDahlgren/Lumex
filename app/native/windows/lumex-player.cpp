@@ -1913,7 +1913,7 @@ int wmain(int argc, wchar_t** argv) {
     mainClass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     mainClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     mainClass.lpfnWndProc = windowProc;
-    mainClass.lpszClassName = L"LumexPlayerPrototype";
+    mainClass.lpszClassName = L"LumexPlayer";
     WNDCLASSW inspectorClass = mainClass;
     inspectorClass.lpfnWndProc = inspectorProc;
     inspectorClass.lpszClassName = L"LumexPlayerInspector";

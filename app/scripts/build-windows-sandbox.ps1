@@ -1,4 +1,4 @@
-param([switch]$WithTest, [switch]$PlayerPrototype)
+param([switch]$WithTest, [switch]$Player)
 
 $ErrorActionPreference = 'Stop'
 $appRoot = Split-Path -Parent $PSScriptRoot
@@ -118,7 +118,7 @@ Build-NativeExecutable (Join-Path $appRoot 'native/windows/mpv-stream.cpp') (Joi
 if ((& $output --version) -ne 'Lumex media sandbox 1' -or $LASTEXITCODE -ne 0) {
     throw 'Windows media sandbox verification failed.'
 }
-if ($PlayerPrototype) {
+if ($Player) {
     $runtime = Join-Path $appRoot 'resources-libmpv'
     if (-not (Test-Path -LiteralPath (Join-Path $runtime 'libmpv-2.dll')) -or
         -not (Test-Path -LiteralPath (Join-Path $runtime 'include/mpv/client.h'))) {
@@ -126,9 +126,9 @@ if ($PlayerPrototype) {
     }
     & $nodeCmd $peVerifier --libmpv (Join-Path $runtime 'libmpv-2.dll')
     if ($LASTEXITCODE -ne 0) { throw 'Windows libmpv-2.dll PE baseline verification failed.' }
-    $prototypeDir = Join-Path $appRoot 'release-native'
-    New-Item -ItemType Directory -Force -Path $prototypeDir | Out-Null
-    Build-NativeExecutable (Join-Path $appRoot 'native/windows/player-prototype.cpp') (Join-Path $prototypeDir 'LumexPlayerPrototype.exe') @('user32', 'gdi32', 'comctl32', 'dwmapi', 'gdiplus', 'shell32') -Manifest (Join-Path $appRoot 'native/windows/player-prototype.manifest')
+    $playerDir = Join-Path $appRoot 'release-native'
+    New-Item -ItemType Directory -Force -Path $playerDir | Out-Null
+    Build-NativeExecutable (Join-Path $appRoot 'native/windows/lumex-player.cpp') (Join-Path $playerDir 'LumexPlayer.exe') @('user32', 'gdi32', 'comctl32', 'dwmapi', 'gdiplus', 'shell32') -Manifest (Join-Path $appRoot 'native/windows/lumex-player.manifest')
 }
 if ($WithTest) {
     $testDir = Join-Path $appRoot 'release-native'

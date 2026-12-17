@@ -187,7 +187,7 @@ jobs:
           }
           $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
           Write-Host "Windows fixture owner is the runner user: $($identity.Owner -eq $identity.User)"
-          npm run build:win-sandbox -- -WithTest -PlayerPrototype
+          npm run build:win-sandbox -- -WithTest -Player
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test --test-name-pattern=Windows tests/process-isolation.cjs
 

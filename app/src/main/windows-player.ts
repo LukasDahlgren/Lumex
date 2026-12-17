@@ -17,8 +17,8 @@ export function nativeWindowsPlayer() {
   if (!usesWindowsPlayerSandbox()) return null;
   const packaged = Boolean(process.resourcesPath && path.basename(path.resolve(__dirname, "../..")) === "app.asar");
   const executable = packaged
-    ? path.join(process.resourcesPath, "bin", "LumexPlayerPrototype.exe")
-    : path.resolve(__dirname, "../../release-native/LumexPlayerPrototype.exe");
+    ? path.join(process.resourcesPath, "bin", "LumexPlayer.exe")
+    : path.resolve(__dirname, "../../release-native/LumexPlayer.exe");
   const library = packaged
     ? path.join(process.resourcesPath, "bin", "libmpv-2.dll")
     : path.resolve(__dirname, "../../resources-libmpv/libmpv-2.dll");

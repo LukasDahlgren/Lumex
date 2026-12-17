@@ -166,7 +166,7 @@ test("verifyWindowsBuildBundle verifies all 5 Lumex binaries strictly and libmpv
   fs.mkdirSync(path.join(root, "resources-libmpv"), { recursive: true });
 
   const write = (rel, buf) => fs.writeFileSync(path.join(root, rel), buf);
-  write("release-native/LumexPlayerPrototype.exe", buildSyntheticPe({ isDll: false }));
+  write("release-native/LumexPlayer.exe", buildSyntheticPe({ isDll: false }));
   write("resources-bin/LumexMediaSandbox.exe", buildSyntheticPe({ isDll: false }));
   write("resources-bin/LumexMpvStream.dll", buildSyntheticPe({ isDll: true }));
   write("resources-bin/ffmpeg.exe", buildSyntheticPe({ isDll: false }));
@@ -202,7 +202,7 @@ test("Windows sandbox build script removes the weak UCRT64 g++ fallback and runs
   // Strict CFG/CET/ACG stay gated to non-GUI workers (not silently enabled on player).
   assert.match(sandboxCpp, /if \(!player && !rawEncoder\)\s*\{[\s\S]*?PROHIBIT_DYNAMIC_CODE_ALWAYS_ON[\s\S]*?STRICT_CONTROL_FLOW_GUARD_ALWAYS_ON[\s\S]*?BLOCK_NON_CET_BINARIES_ALWAYS_ON/);
 
-  const playerCpp = fs.readFileSync(path.join(appRoot, "native/windows/player-prototype.cpp"), "utf8");
+  const playerCpp = fs.readFileSync(path.join(appRoot, "native/windows/lumex-player.cpp"), "utf8");
   assert.match(playerCpp, /SetDefaultDllDirectories\(LOAD_LIBRARY_SEARCH_APPLICATION_DIR \| LOAD_LIBRARY_SEARCH_SYSTEM32\)/);
 });
 

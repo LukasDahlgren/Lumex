@@ -8,7 +8,7 @@ module.exports = async function verifyNativePlayer(context) {
     const app = context.packager.projectDir;
     // Build the sandbox and the native player so the installer always ships both.
     execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-      path.join(app, 'scripts', 'build-windows-sandbox.ps1'), '-PlayerPrototype'], { stdio: 'inherit' });
+      path.join(app, 'scripts', 'build-windows-sandbox.ps1'), '-Player'], { stdio: 'inherit' });
     const report = verifyWindowsBuildBundle(app);
     const gaps = report.libmpv.missingStrictMitigations;
     console.log(

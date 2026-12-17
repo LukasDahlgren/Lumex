@@ -47,7 +47,7 @@ test("Windows playback uses the sandboxed native player for local and seekable H
 }, async (t) => {
   const windowsPlayer = require(path.join(dist, "main/windows-player.js"));
   const native = windowsPlayer.nativeWindowsPlayer();
-  if (!fs.existsSync(native.executable) || !fs.existsSync(native.library)) return t.skip("Requires LumexPlayerPrototype.exe + libmpv-2.dll");
+  if (!fs.existsSync(native.executable) || !fs.existsSync(native.library)) return t.skip("Requires LumexPlayer.exe + libmpv-2.dll");
   t.diagnostic(`player: ${fs.realpathSync(native.executable)}`);
   const fixture = path.join(appRoot, "fixtures", "development-60s.mp4");
   const size = fs.statSync(fixture).size;
@@ -390,7 +390,7 @@ test("Windows native binaries enable CFG and CET shadow-stack compatibility", {
     { file: path.join(appRoot, "resources-bin", "ffmpeg.exe"), mandatory: true, expectDll: false },
     { file: path.join(appRoot, "resources-bin", "ffprobe.exe"), mandatory: true, expectDll: false },
     { file: path.join(appRoot, "release-native", "LumexSandboxCheck.exe"), mandatory: required, expectDll: false },
-    { file: path.join(appRoot, "release-native", "LumexPlayerPrototype.exe"), mandatory: false, expectDll: false },
+    { file: path.join(appRoot, "release-native", "LumexPlayer.exe"), mandatory: false, expectDll: false },
   ];
   if (!required && !fs.existsSync(candidates[0].file)) {
     return t.skip("Build Windows native binaries with npm run build:win-sandbox and npm run build:win-ffmpeg");
@@ -976,7 +976,7 @@ test("Deep Clean retries from byte zero with fresh staging after a hardware fail
   const bytes = Buffer.from("000000106674797069736f6d00000000", "hex");
   const attempts = [];
   const mocks = {
-    "./dlna-transcode": { detectDlnaVideoEncoder: async () => "hevc_nvenc" },
+    "./live-transcode": { detectLiveVideoEncoder: async () => "hevc_nvenc" },
     "./remux-input": {
       ...require(path.join(dist, "main/remux-input.js")),
       probeRemuxStreams: async () => ({ video: [{ ordinal: 0, is10Bit: false }], audio: [], subtitles: [] }),
@@ -1050,7 +1050,7 @@ test("Deep Clean refuses to start without a hardware encoder", {
   const launches = [];
   const mocks = {
     "./gpu-encode": { gpuVideoGeometry: () => null, canEncodeRawNvenc: async () => false },
-    "./dlna-transcode": { detectDlnaVideoEncoder: async () => "libx265" },
+    "./live-transcode": { detectLiveVideoEncoder: async () => "libx265" },
     "./remux-input": {
       ...require(path.join(dist, "main/remux-input.js")),
       probeRemuxStreams: async () => ({ video: [{ ordinal: 0, is10Bit: true }], audio: [], subtitles: [] }),
@@ -1096,7 +1096,7 @@ test("Deep Clean falls back inside the native FFmpeg sandbox", {
   const encoders = [];
   const mocks = {
     "./gpu-encode": { gpuVideoGeometry: () => null },
-    "./dlna-transcode": { detectDlnaVideoEncoder: async () => hardware },
+    "./live-transcode": { detectLiveVideoEncoder: async () => hardware },
     "./remux-input": {
       ...remuxInput,
       launchRemuxTool(bin, args, ...limits) {
@@ -2050,7 +2050,7 @@ test("Renderer URL allowlist, diagnostic log permissions, DLNA LAN selection, an
   }
 
   // 3. DLNA selects private RFC 1918 LAN IPv4 and excludes VPN/tunnel/public interfaces
-  const { selectPrivateLanAddress } = require(path.join(dist, "main/dlna.js"));
+  const { selectPrivateLanAddress } = require(path.join(dist, "main/lan-network.js"));
   assert.equal(
     selectPrivateLanAddress({
       lo0: [{ address: "127.0.0.1", family: "IPv4", internal: true }],

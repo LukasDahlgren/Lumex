@@ -1657,7 +1657,7 @@ static void mpvWakeup(void *ctx);
     [self command:@[@"set", property, [NSString stringWithFormat:@"%ld", (long)value]]];
 }
 // Restored by Lumex, or chosen in the Subtitles popover's settings; status reports it so Lumex saves it.
-// Same values as applySubtitleStyle in player-prototype.cpp. sub-back-color is also sub-shadow-color:
+// Same values as applySubtitleStyle in lumex-player.cpp. sub-back-color is also sub-shadow-color:
 // the soft shadow without the box, the box itself with it.
 - (void)setSubtitleYellow:(BOOL)yellow background:(BOOL)background {
     self.subYellow = yellow;

@@ -179,9 +179,9 @@ async function sendPlayerCommand(player: Player, command: unknown[], { timeoutMs
 /**
  * Commands sent right after a movie loads. mpv's core can be busy for a few seconds then while it
  * compiles shaders for the first frame (longer with High quality video on a slow GPU), and a
- * timed-out restore would silently skip the remembered tracks.
+ * timeout can skip remembered tracks, reject an early seek or trigger a replacement player.
  */
-const RESTORE_TIMEOUT_MS = 10_000;
+const FIRST_FRAME_TIMEOUT_MS = 10_000;
 
 async function getPlayerProperty(player: Player, name: string): Promise<unknown> {
   if (!player.windows) throw new Error("mpv commands go to the Windows player only");
@@ -577,7 +577,7 @@ function trackPlayback(
       const list = player.proc instanceof NativePlayerSession
         ? (await player.proc.getStatus(player.abort.signal)).tracks
         : player.windows
-          ? parseMpvTrackList((await player.windows.ipc.command(["get_property", "track-list"], RESTORE_TIMEOUT_MS, player.abort.signal)).data)
+          ? parseMpvTrackList((await player.windows.ipc.command(["get_property", "track-list"], FIRST_FRAME_TIMEOUT_MS, player.abort.signal)).data)
           : [];
       if (list?.length) setTracks(list);
     } catch { /* Status updates still deliver the list. */ }
@@ -606,9 +606,9 @@ function trackPlayback(
     } else if (type === "sub") {
       // The Windows player chooses subtitles itself: it keeps the English and Swedish tracks selected
       // in mpv's two subtitle slots and switches by visibility (see selectSubtitle in the player).
-      await sendPlayerCommand(player, ["script-message", "lumex-select-sub", id], { timeoutMs: RESTORE_TIMEOUT_MS });
+      await sendPlayerCommand(player, ["script-message", "lumex-select-sub", id], { timeoutMs: FIRST_FRAME_TIMEOUT_MS });
     } else {
-      await sendPlayerCommand(player, ["set_property", "aid", id], { timeoutMs: RESTORE_TIMEOUT_MS });
+      await sendPlayerCommand(player, ["set_property", "aid", id], { timeoutMs: FIRST_FRAME_TIMEOUT_MS });
       if (id !== "no" && id !== "auto") {
         // Work around mpv#18869 / mpv#18365: force a demuxer seek after switching audio tracks
         // so DV Profile 7 / TrueHD MKVs do not go silent until the read-ahead drains.
@@ -677,15 +677,15 @@ function trackPlayback(
         // The Windows player turns these into mpv's subtitle colors (see applySubtitleStyle).
         for (const [property, value] of [["user-data/lumex-sub-yellow", style.yellow], ["user-data/lumex-sub-background", style.background]] as const) {
           if (!observing) return;
-          await sendPlayerCommand(player, ["set_property", property, value], { timeoutMs: RESTORE_TIMEOUT_MS }).catch(() => {});
+          await sendPlayerCommand(player, ["set_property", property, value], { timeoutMs: FIRST_FRAME_TIMEOUT_MS }).catch(() => {});
         }
         if (!observing) return;
-        await sendPlayerCommand(player, ["set_property", "sub-scale", style.scale], { timeoutMs: RESTORE_TIMEOUT_MS });
-        await sendPlayerCommand(player, ["set_property", "sub-pos", subPos], { timeoutMs: RESTORE_TIMEOUT_MS }).catch(() => {});
+        await sendPlayerCommand(player, ["set_property", "sub-scale", style.scale], { timeoutMs: FIRST_FRAME_TIMEOUT_MS });
+        await sendPlayerCommand(player, ["set_property", "sub-pos", subPos], { timeoutMs: FIRST_FRAME_TIMEOUT_MS }).catch(() => {});
         // The Windows player turns this into mpv's text and image subtitle peaks (80-1000 nits).
         // Setting it also resets a value a reused player carried over from the previous movie.
         await sendPlayerCommand(player, ["set_property", "user-data/lumex-sub-brightness",
-          Math.min(1000, Math.max(80, settings.subBrightness ?? 200))], { timeoutMs: RESTORE_TIMEOUT_MS }).catch(() => {});
+          Math.min(1000, Math.max(80, settings.subBrightness ?? 200))], { timeoutMs: FIRST_FRAME_TIMEOUT_MS }).catch(() => {});
       }
       await refreshTracks();
       await waitForTracks((list) => list.length > 0, 2000);
@@ -1191,7 +1191,9 @@ async function launchPlayerInternal(
           return launched(current);
         }
         current.windows!.broker.releaseSource();
-        await sendPlayerCommand(current, ["stop"]);
+        // gpu-next can hold mpv's core during first-frame shader compilation. Allow a
+        // switch during startup to finish before discarding an otherwise healthy player.
+        await sendPlayerCommand(current, ["stop"], { timeoutMs: FIRST_FRAME_TIMEOUT_MS });
         await trackPlayback(current, relPath, title, start, started, "reused", notifyLoaded, networkPlayback, subtitles);
         await sendPlayerCommand(current, ["set_property", "options/start", mpvStartOption(start)]);
         await sendPlayerCommand(current, ["set_property", "options/force-media-title", title || ""]);
@@ -1349,7 +1351,7 @@ export async function controlPlayback(id: string, action: PlaybackAction, positi
     command = ["seek", Math.min(positionSec, player.playback.durationSec ?? positionSec), "absolute"];
   } else return { ok: false, error: "Invalid player control" };
   try {
-    await sendPlayerCommand(player, command);
+    await sendPlayerCommand(player, command, action === "seek" ? { timeoutMs: FIRST_FRAME_TIMEOUT_MS } : undefined);
     if (action === "focus") focusPlayerWindow(playerPid(player));
     return { ok: true };
   }

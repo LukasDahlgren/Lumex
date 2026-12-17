@@ -16,7 +16,7 @@ const sources = [buildScript, ...readdirSync(sourceDir)
   .filter((name) => name !== 'sandbox-check.cpp')
   .map((name) => path.join(sourceDir, name))];
 const outputs = [
-  'release-native/LumexPlayerPrototype.exe',
+  'release-native/LumexPlayer.exe',
   'resources-bin/LumexMediaSandbox.exe',
   'resources-bin/LumexMpvStream.dll',
 ].map((file) => path.join(appRoot, file));
@@ -27,7 +27,7 @@ if (stale.length === 0) process.exit(0);
 
 console.log(`Rebuilding the Windows native player (${stale.map((file) => path.relative(appRoot, file)).join(', ')} out of date)…`);
 try {
-  execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', buildScript, '-PlayerPrototype'],
+  execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', buildScript, '-Player'],
     { stdio: 'inherit' });
 } catch {
   console.error('The Windows native build failed (see above). If a Lumex dev player is still open, close it and run `npm run dev` again.');
