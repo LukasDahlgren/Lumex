@@ -16,7 +16,7 @@ function remuxWorker({ failHardware = false } = {}) {
   mod.paths = Module._nodeModulePaths(path.dirname(filename));
   const attempts = [];
   const mocks = {
-    "./dlna-transcode": { detectDlnaVideoEncoder: async () => "hevc_nvenc" },
+    "./live-transcode": { detectLiveVideoEncoder: async () => "hevc_nvenc" },
     "./remux-input": {
       ...require(path.join(dist, "main/remux-input.js")),
       probeRemuxStreams: async () => ({ duration: 2, video: [{ ordinal: 0, is10Bit: false }], audio: [], subtitles: [] }),

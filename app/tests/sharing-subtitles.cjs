@@ -12,7 +12,7 @@ const { buildMkv, buildSup } = require("./helpers/mkv-subtitles.cjs");
 
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
 const proxyMod = require(path.join(dist, "main/dlna-proxy.js"));
-const transcode = require(path.join(dist, "main/dlna-transcode.js"));
+const transcode = require(path.join(dist, "main/live-transcode.js"));
 const gpu = require(path.join(dist, "main/gpu-encode.js"));
 const { sidecarSrtPaths } = require(path.join(dist, "main/sidecar-subtitles.js"));
 const hls = require(path.join(dist, "main/web-share-hls.js"));
@@ -98,15 +98,15 @@ describe("TV Sharing image subtitle burn-in", () => {
   };
 
   test("the forced (else default) image track is burned only when the TV has no text subtitle", () => {
-    assert.equal(transcode.chooseDlnaBurnInSubtitle(probe, true), undefined);
-    assert.equal(transcode.chooseDlnaBurnInSubtitle(probe, false).ordinal, 2);
+    assert.equal(transcode.chooseLiveBurnInSubtitle(probe, true), undefined);
+    assert.equal(transcode.chooseLiveBurnInSubtitle(probe, false).ordinal, 2);
     const noForced = { ...probe, subtitles: probe.subtitles.slice(0, 2) };
-    assert.equal(transcode.chooseDlnaBurnInSubtitle(noForced, false).ordinal, 1);
-    assert.equal(transcode.chooseDlnaBurnInSubtitle({ ...probe, subtitles: [{ ordinal: 0, codec: "subrip", forced: true, default: true }] }, false), undefined);
+    assert.equal(transcode.chooseLiveBurnInSubtitle(noForced, false).ordinal, 1);
+    assert.equal(transcode.chooseLiveBurnInSubtitle({ ...probe, subtitles: [{ ordinal: 0, codec: "subrip", forced: true, default: true }] }, false), undefined);
   });
 
   test("source-size TV overlays use VideoToolbox copy-back only for eligible sources", () => {
-    const build = (extra = {}) => transcode.buildDlnaTranscodeArgs({
+    const build = (extra = {}) => transcode.buildLiveTranscodeArgs({
       maxBitrateMbps: 53, encoder: "hevc_videotoolbox", hwDecode: "videotoolbox",
       probe: { ...probe, ...extra }, burnSubtitle: probe.subtitles[1],
     });
@@ -128,7 +128,7 @@ describe("TV Sharing image subtitle burn-in", () => {
 
   test("burning in overlays before scaling and turns GPU-surface decoding off", () => {
     for (const [encoder, hwDecode] of [["hevc_videotoolbox", "videotoolbox"], ["hevc_nvenc", "nvdec"], ["libx265", undefined]]) {
-      const args = transcode.buildDlnaTranscodeArgs({ maxBitrateMbps: 20, maxResolution: 1080, encoder, probe, startSec: 30, hwDecode, burnSubtitle: probe.subtitles[2] });
+      const args = transcode.buildLiveTranscodeArgs({ maxBitrateMbps: 20, maxResolution: 1080, encoder, probe, startSec: 30, hwDecode, burnSubtitle: probe.subtitles[2] });
       const graph = args[args.indexOf("-filter_complex") + 1];
       assert.match(graph, /^\[0:s:2\]scale=w=3840:h=2160:force_original_aspect_ratio=decrease\[lumexsub\];\[0:v:0\]\[lumexsub\]overlay=x=\(W-w\)\/2:y=\(H-h\)\/2:eof_action=pass,scale=w='min\(iw,1920\)':h='min\(ih,1080\)'.*\[lumexv\]$/);
       assert.equal(args[args.indexOf("-map") + 1], "[lumexv]");
@@ -136,7 +136,7 @@ describe("TV Sharing image subtitle burn-in", () => {
       assert.ok(!args.some((a) => /^-hwaccel/.test(a)), `${encoder}: no hardware decoding while burning in`);
       assert.ok(args.includes("-sn"), "no subtitle stream in the output");
     }
-    const plain = transcode.buildDlnaTranscodeArgs({ maxBitrateMbps: 20, maxResolution: 0, encoder: "libx265", probe });
+    const plain = transcode.buildLiveTranscodeArgs({ maxBitrateMbps: 20, maxResolution: 0, encoder: "libx265", probe });
     assert.ok(!plain.includes("-filter_complex"));
     assert.equal(plain[plain.indexOf("-map") + 1], "0:v:0");
   });
@@ -157,7 +157,7 @@ describe("TV Sharing image subtitle burn-in", () => {
 
   test("burn-in capability is read from the FFmpeg build", { skip: spawnSync("ffmpeg", ["-version"]).status !== 0 && "ffmpeg is not installed" }, async () => {
     if (process.platform === "darwin" || process.platform === "win32") return; // capability runs in the media sandbox there
-    const codecs = await transcode.dlnaBurnInCodecs("ffmpeg");
+    const codecs = await transcode.liveBurnInCodecs("ffmpeg");
     assert.ok(codecs instanceof Set);
   });
 });
@@ -304,7 +304,7 @@ test("TV Sharing transcodes just to burn in a default PGS track, and the setting
   });
   const port = await proxy.start();
   t.after(() => proxy.stop());
-  await transcode.dlnaBurnInCodecs(proxyFfmpeg);
+  await transcode.liveBurnInCodecs(proxyFfmpeg);
 
   const live = await get(port, "/r/Movies/P.mkv");
   assert.equal(live.status, 200);
@@ -327,7 +327,7 @@ test("TV Sharing transcodes just to burn in a default PGS track, and the setting
 
 test("capped Tizen stream burns the chosen PGS track into actual frames", { skip: !hasFfmpeg || process.platform !== "darwin", timeout: 60000 }, async t => {
   const bin = process.env.LUMEX_TEST_FFMPEG || path.resolve(__dirname, "../resources-bin/ffmpeg");
-  if (!(await transcode.dlnaBurnInCodecs(bin)).has("hdmv_pgs_subtitle")) return t.skip("rebuild Mac FFmpeg for PGS");
+  if (!(await transcode.liveBurnInCodecs(bin)).has("hdmv_pgs_subtitle")) return t.skip("rebuild Mac FFmpeg for PGS");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lumex-tv-pgs-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const sup = path.join(dir, "test.sup");

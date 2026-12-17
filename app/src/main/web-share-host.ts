@@ -21,7 +21,7 @@ import { getDataDir } from "./config";
 import { readMoviePlaybackSettings, saveMoviePlaybackSettings, type TrackChoice } from "./movie-playback-settings";
 import { readCachedDescription } from "./description-cache";
 import { diagnosticLog } from "./diagnostic-log";
-import { sanitizeMediaRelPath } from "./dlna-proxy";
+import { sanitizeMediaRelPath } from "./media-path";
 import {
   cachedMovieFacets,
   episodeForPath,
@@ -74,7 +74,7 @@ import {
   resolveRichMovieMeta,
   warmArtDiskCache,
 } from "./web-share-tmdb";
-import { isRfc1918Ipv4, startWebShareMdns, type WebShareMdnsHandle, type WebShareMdnsOptions } from "./web-share-mdns";
+import { isRfc1918Ipv4, startWebShareMdns, type WebShareMdnsHandle } from "./web-share-mdns";
 import type { WebShareTrustData, WebShareTrustStore } from "./web-share-pairing";
 import {
   ensureVerifiedHeader,
@@ -999,22 +999,14 @@ export function getConfiguredCustomDomain(): string | undefined {
   return normalizeCustomDomain(saved?.customDomain);
 }
 
-export interface StartWebShareHostOptions {
-  /** Injectable mDNS starter for tests. */
-  startMdns?: (opts: WebShareMdnsOptions) => Promise<WebShareMdnsHandle | null>;
-  /** Optional custom HTTPS domain override (defaults to web-share-settings.json / LUMEX_WEB_SHARE_DOMAIN). */
-  customDomain?: string;
-}
-
 export async function startWebShareHost(
   onState: (s: WebShareState) => void,
-  hostOpts: StartWebShareHostOptions = {},
 ): Promise<WebShareState> {
   const generation = ++hostGeneration;
   await stopWebShareHostMdns();
   clearSessionCaches();
 
-  const customDomain = normalizeCustomDomain(hostOpts.customDomain) ?? getConfiguredCustomDomain();
+  const customDomain = getConfiguredCustomDomain();
 
   const wrappedOnState = (state: WebShareState): void => {
     if (!state.running) {
@@ -1096,10 +1088,9 @@ export async function startWebShareHost(
   const bound = extractBoundEndpoint(state);
   if (!bound) return state;
 
-  const launchMdns = hostOpts.startMdns ?? startWebShareMdns;
   let mdns: WebShareMdnsHandle | null = null;
   try {
-    mdns = await launchMdns({ address: bound.address, port: bound.port });
+    mdns = await startWebShareMdns({ address: bound.address, port: bound.port });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     diagnosticLog("app", `[WebShare mDNS] Failed to start: ${msg}`);

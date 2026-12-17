@@ -1,5 +1,5 @@
 // FFmpeg and ffprobe argument builders for Web Sharing HLS segments.
-import { type DlnaVideoEncoder } from "./dlna-transcode";
+import { type LiveVideoEncoder } from "./live-transcode";
 import { nvdecInputArgs, nvdecPixelFormat, type VideoHwDecode } from "./nvdec";
 import { REMUX_ALLOCATION_ARGS } from "./remux-input";
 import { type LiveGpuVideoPlan } from "./gpu-live";
@@ -17,7 +17,7 @@ const PROBE_FORMATS = "matroska,webm,mov";
 
 export interface SegmentTranscodeOptions {
   /** `libx264` only for `?video=h264`; every other value is an HEVC encoder. */
-  encoder: DlnaVideoEncoder | "libx264";
+  encoder: LiveVideoEncoder | "libx264";
   /** libx264 only: convert this HDR transfer to BT.709 SDR (hdr-tonemap.ts). */
   toneMap?: HdrTransfer;
   maxBitrateMbps: number;

@@ -74,7 +74,7 @@ function trialClipArgs(source: NvdecSource): string[] {
 }
 
 /** Trial decode only: `hwdownload` requires CUDA frames, so a silent CPU fallback cannot pass. */
-export function nvdecTrialArgs(is10Bit: boolean): string[] {
+function nvdecTrialArgs(is10Bit: boolean): string[] {
   const pixelFormat = nvdecPixelFormat(is10Bit);
   return [
     "-hide_banner", "-nostdin", "-v", "error", "-xerror", ...REMUX_ALLOCATION_ARGS,

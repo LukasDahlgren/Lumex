@@ -27,9 +27,7 @@ import {
   type WebShareSession,
   type WebShareState,
 } from "../shared/web-share-protocol";
-import { selectPrivateLanAddress } from "./dlna";
-import { isRfc1918Ipv4 } from "./dlna-access";
-import { normalizeClientIp } from "./dlna-proxy";
+import { isRfc1918Ipv4, normalizeClientIp, selectPrivateLanAddress } from "./lan-network";
 import { qrSvgFor } from "./qr-code";
 import { sharingActivity, type SharingStreamHandle } from "./sharing-activity";
 import {
@@ -289,9 +287,8 @@ const STATIC_TYPES: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
-const PAGES: Record<string, { file: string; role?: WebShareRole; pairedOnly?: boolean; sameOriginFrame?: boolean }> = {
+const PAGES: Record<string, { file: string; role?: WebShareRole; sameOriginFrame?: boolean }> = {
   "/": { file: "app.html" },
-  "/app": { file: "app.html", pairedOnly: true },
   "/player": { file: "player.html", role: "player", sameOriginFrame: true },
   "/remote": { file: "remote.html", role: "remote" },
 };
@@ -649,8 +646,6 @@ class WebShareServer {
       if (page.role) {
         if (!ctx.device) return redirect(res, `/?role=${page.role}`);
         if (ctx.device.role !== page.role) return sendJson(res, 403, { error: "forbidden" });
-      } else if (page.pairedOnly) {
-        if (!ctx.device) return redirect(res, "/");
       } else if (ctx.device) {
         // "/" is the home page for everyone; unpaired browsers pair in a popup on it and load no library data.
         // Remotes have their own page; a Player stays here and opens /player only for a movie.
@@ -1779,12 +1774,11 @@ export async function stopWebShare(options: { error?: string; silent?: boolean }
 
 /**
  * Integration hook: call when the host's network changes (or let the built-in watcher do it).
- * Stops sharing like a normal stop; with revokeTrusted, also forgets every saved device.
+ * Stops sharing like a normal stop; saved devices stay trusted.
  */
-export async function handleWebShareNetworkChange(options: { revokeTrusted?: boolean } = {}): Promise<WebShareState> {
+export async function handleWebShareNetworkChange(): Promise<WebShareState> {
   const wasRunning = Boolean(active);
   await stopWebShare({ silent: true, error: wasRunning ? "Sharing stopped because the network changed." : undefined });
-  if (options.revokeTrusted) pairing?.revokeAll();
   return emitState();
 }
 

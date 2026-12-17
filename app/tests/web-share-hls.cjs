@@ -889,84 +889,18 @@ const fixture = path.resolve(__dirname, "../fixtures/development-60s.mp4");
 const canIntegrate = Boolean(ffmpeg && ffprobe && fs.existsSync(fixture));
 
 test("Samsung network-only rate control preserves the average target and leaves other routes unchanged", () => {
-  const { buildDlnaTranscodeArgs } = require(path.join(distMain, "dlna-transcode.js"));
+  const { buildLiveTranscodeArgs } = require(path.join(distMain, "live-transcode.js"));
   const opts = { probe: { width: 3840, height: 2160, videoCodec: "hevc", audioCodec: "aac", audioChannels: 2 },
     encoder: "hevc_videotoolbox", maxBitrateMbps: 65 };
-  const normal = buildDlnaTranscodeArgs(opts);
+  const normal = buildLiveTranscodeArgs(opts);
   assert.equal(normal[normal.indexOf("-maxrate") + 1], "65M");
-  const paced = buildDlnaTranscodeArgs({ ...opts, networkOnly: true });
+  const paced = buildLiveTranscodeArgs({ ...opts, networkOnly: true });
   assert.equal(paced[paced.indexOf("-b:v") + 1], "52M");
   assert.ok(!paced.includes("-maxrate") && !paced.includes("-bufsize"));
   for (const change of [{ encoder: "hevc_nvenc" }, { maxBitrateMbps: 0 }]) {
-    assert.deepEqual(buildDlnaTranscodeArgs({ ...opts, ...change, networkOnly: true }),
-      buildDlnaTranscodeArgs({ ...opts, ...change }));
+    assert.deepEqual(buildLiveTranscodeArgs({ ...opts, ...change, networkOnly: true }),
+      buildLiveTranscodeArgs({ ...opts, ...change }));
   }
-});
-
-test("TV encode samples separate packet bitrate, paced speed and output waits", () => {
-  const { watchTvEncodeStats } = require(path.join(distMain, "tv-encode-stats.js"));
-  const stderr = new Readable({ read() {} });
-  const stdout = new Readable({ read() {} });
-  const samples = [];
-  let now = 0;
-  watchTvEncodeStats(stderr, stdout, sample => samples.push(sample), () => now);
-  const write = s => stderr.emit("data", Buffer.from(s));
-  write("warning\nlumex-video:-0.1:5000000\nlumex-");
-  now = 1000;
-  stdout.emit("pause");
-  write("video:1.9:7500000\r\n" + "x".repeat(200) + "\n");
-  now = 5000;
-  write("lumex-video:4.9:10000000\n");
-  now = 6000;
-  stdout.emit("resume");
-  now = 7500;
-  write("lumex-video:9.9:100\n");
-  assert.deepEqual(samples, [
-    { mediaSec: 5, videoMbps: 20, speed: 1, outputPausedPct: 80 },
-    { mediaSec: 5, videoMbps: 16, speed: 2, outputPausedPct: 40 },
-  ]);
-});
-
-test("addTvEncodeStats appends post-encode stats before pipe:1 on Windows NVENC args", () => {
-  const { addTvEncodeStats } = require(path.join(distMain, "tv-encode-stats.js"));
-  const { liveNvencArgs } = require(path.join(distMain, "gpu-live.js"));
-  const { gpuGeometryFor } = require(path.join(distMain, "gpu-encode.js"));
-  const geom = gpuGeometryFor(1920, 1080, 24, true, "24000/1001");
-  const args = liveNvencArgs({ width: 1920, height: 1080, is10Bit: true }, geom, ["-b:v", "52M", "-maxrate", "65M", "-bufsize", "130M"]);
-  addTvEncodeStats(args);
-  assert.equal(args[args.length - 1], "pipe:1");
-  assert.deepEqual(args.slice(-5, -1), ["-stats_enc_post:v:0", "pipe:2", "-stats_enc_post_fmt:v:0", "lumex-video:{dt}:{size}"]);
-});
-
-test("sandboxed VideoToolbox live packet stats agree with independently probed video", {
-  skip: process.platform !== "darwin" || !canIntegrate,
-}, async () => {
-  const { addTvEncodeStats, watchTvEncodeStats } = require(path.join(distMain, "tv-encode-stats.js"));
-  const { launchRemuxTool, REMUX_ALLOCATION_ARGS } = require(path.join(distMain, "remux-input.js"));
-  const { startWorker } = require(path.join(distMain, "web-share-hls-workers.js"));
-  const { buildDlnaTranscodeArgs } = require(path.join(distMain, "dlna-transcode.js"));
-  const args = buildDlnaTranscodeArgs({
-    probe: { width: 640, height: 360, videoCodec: "h264", audioCodec: "aac", audioChannels: 2 },
-    encoder: "hevc_videotoolbox", maxBitrateMbps: 65, hwDecode: "videotoolbox",
-  });
-  addTvEncodeStats(args);
-  const worker = startWorker(launchRemuxTool(ffmpeg, [...REMUX_ALLOCATION_ARGS, "-t", "7", ...args]), "segment");
-  const samples = [];
-  watchTvEncodeStats(worker.proc.stderr, worker.proc.stdout, sample => samples.push(sample));
-  const chunks = [];
-  worker.proc.stdout.on("data", chunk => chunks.push(chunk));
-  fs.createReadStream(fixture).pipe(worker.proc.stdin);
-  assert.equal(await worker.exited, 0, worker.stderr());
-  assert.equal(samples.length, 1);
-  const probe = spawnSync(ffprobe, ["-v", "error", "-f", "mpegts", "-select_streams", "v:0",
-    "-show_entries", "packet=dts_time,size", "-of", "json", "pipe:0"], { input: Buffer.concat(chunks) });
-  assert.equal(probe.status, 0, probe.stderr?.toString());
-  const packets = JSON.parse(probe.stdout).packets;
-  const bytes = packets.filter(p => p.dts_time - packets[0].dts_time < 4.99999)
-    .reduce((n, p) => n + Number(p.size), 0);
-  // MPEG-TS can insert access unit delimiters and codec headers.
-  assert.ok(Math.abs(samples[0].videoMbps / (bytes * 8 / 5e6) - 1) < 0.02);
-  assert.ok(samples[0].speed > 0);
 });
 
 function localSource(file) {

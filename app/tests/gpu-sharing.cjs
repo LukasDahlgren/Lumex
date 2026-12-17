@@ -199,12 +199,12 @@ test("Windows TV Sharing transcodes 4K HDR10 with NVDEC + NVENC in split workers
       `Cues seek first byte ${seek.ttfb.toFixed(0)} ms`);
 
     // Same 20 Mbps + 1080p cap through libx265 (single strict worker, forced) and the GPU workers.
-    const dlnaTranscode = require(path.join(dist, "main/dlna-transcode.js"));
+    const liveTranscode = require(path.join(dist, "main/live-transcode.js"));
     const ttfb = {};
     for (const name of ["libx265", "GPU"]) {
       const proxy = new DlnaProxy(options(20, 1080));
       t.after(() => proxy.stop());
-      const forced = name === "libx265" ? t.mock.method(dlnaTranscode, "selectDlnaTranscodeEncoder", async () => "libx265") : undefined;
+      const forced = name === "libx265" ? t.mock.method(liveTranscode, "selectLiveTranscodeEncoder", async () => "libx265") : undefined;
       await request(proxy, 1);
       const start = await request(proxy);
       const seeked = await request(proxy, 12);

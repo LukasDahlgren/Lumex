@@ -408,7 +408,7 @@ test("Play on a Player device opens a fullscreen frame inside the click", () => 
 
 test("iPhone Play hands the tap to a preloaded player frame for native fullscreen", () => {
   const glue = read("web-share/app-ui/app.js");
-  assert.match(glue, /frame\.src = "\/player\?embed=1&standby=1"/);
+  assert.match(glue, /frame\.src = "\/player\?standby=1"/);
   const fn = glue.slice(glue.indexOf("function startStandbyPlayer"), glue.indexOf("function closeEmbeddedPlayer"));
   assert.ok(fn.length > 0, "startStandbyPlayer exists");
   assert.doesNotMatch(fn, /\bawait\b/, "the standby player starts synchronously inside the tap");

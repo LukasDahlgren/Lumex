@@ -3,20 +3,32 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { Readable } = require("node:stream");
+const { Readable, Writable } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
 const { test } = require("node:test");
 const dist = process.env.LUMEX_TEST_DIST || path.resolve(__dirname, "../dist");
-const { rawFrameGate, gpuVideoGeometry, canEncodeRawNvenc, encodeWithGpu } = require(path.join(dist, "main/gpu-encode.js"));
+const { pipeValidatedRawFrames, gpuVideoGeometry, canEncodeRawNvenc, encodeWithGpu } = require(path.join(dist, "main/gpu-encode.js"));
 
 test("GPU broker forwards only complete, bounded raw frames", async () => {
   const output = [];
-  const gate = rawFrameGate(12, 2);
-  await Promise.all([pipeline(Readable.from([Buffer.alloc(7, 1), Buffer.alloc(17, 2)]), gate),
-    (async () => { for await (const chunk of gate) output.push(chunk); })()]);
-  assert.equal(Buffer.concat(output).length, 24);
-  await assert.rejects(pipeline(Readable.from([Buffer.alloc(13)]), rawFrameGate(12, 2), new (require("node:stream").Writable)({write(_c,_e,cb){cb();}})), /incomplete/);
-  await assert.rejects(pipeline(Readable.from([Buffer.alloc(36)]), rawFrameGate(12, 2), new (require("node:stream").Writable)({write(_c,_e,cb){cb();}})), /frame limit/);
+  const forward = chunks => pipeValidatedRawFrames(Readable.from(chunks), new Writable({
+    write(chunk, _encoding, done) {
+      setImmediate(() => {
+        output.push(Buffer.from(chunk));
+        done();
+      });
+    },
+  }), 12, 3, new AbortController().signal);
+  const chunks = [Buffer.alloc(7, 1), Buffer.alloc(17, 2), Buffer.alloc(12, 3)];
+  await forward(chunks);
+  assert.deepEqual(output.map(frame => frame.length), [12, 12, 12]);
+  assert.deepEqual(Buffer.concat(output), Buffer.concat(chunks));
+  await assert.rejects(forward([]), /empty/);
+  await assert.rejects(forward([Buffer.alloc(13)]), /incomplete/);
+  await assert.rejects(forward([Buffer.alloc(48)]), /frame limit/);
+});
+
+test("GPU geometry requires supported dimensions and frame rates", () => {
   const streams = { duration: 10, video: [{ width: 3840, height: 2160, frameRate: 24, is10Bit: true }], audio: [], subtitles: [] };
   assert.equal(gpuVideoGeometry(streams).frameBytes, 3840 * 2160 * 3);
   assert.equal(gpuVideoGeometry({ ...streams, video: [{ ...streams.video[0], sampleAspectRatio: 2 }] }), null);

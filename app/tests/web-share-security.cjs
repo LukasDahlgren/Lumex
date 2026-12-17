@@ -1015,7 +1015,19 @@ test("custom HTTPS domain behind loopback proxy: Host allowlist, LAN-only X-Forw
 
 // Needs a real private LAN IPv4 on this machine: macOS has no 127.0.0.2, and a non-loopback peer is
 // exactly what proves proxy headers are ignored on the LAN listener.
-const { selectPrivateLanAddress } = require(path.join(distMain, "dlna.js"));
+const { selectPrivateLanAddress, isRfc1918Ipv4: lanIsRfc1918Ipv4, normalizeClientIp } = require(path.join(distMain, "lan-network.js"));
+
+test("lan-network isRfc1918Ipv4 is the strict shared check (also used by mDNS)", () => {
+  for (const ok of ["10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.0.1", "::ffff:192.168.1.5", "::FFFF:10.1.2.3"]) {
+    assert.equal(lanIsRfc1918Ipv4(ok), true, ok);
+  }
+  for (const bad of ["172.32.0.1", "172.15.0.1", "8.8.8.8", "127.0.0.1", "010.0.0.1", "192.168.01.1", "192.168.1.256", "1.2.3", "10.0.0.0.1", "10.0.0.-1", "10.0.0.1x", "abc", "", undefined, null, 42]) {
+    assert.equal(lanIsRfc1918Ipv4(bad), false, String(bad));
+  }
+  assert.equal(require(path.join(distMain, "web-share-mdns.js")).isRfc1918Ipv4, lanIsRfc1918Ipv4);
+  assert.equal(normalizeClientIp("::ffff:192.168.1.5"), "192.168.1.5");
+  assert.equal(normalizeClientIp("010.0.0.1"), null);
+});
 // On Windows a LAN bind raises a Defender prompt for node.exe, so opt in there with LUMEX_TEST_LAN=1.
 const LAN_IP = process.platform === "win32" && process.env.LUMEX_TEST_LAN !== "1" ? null : selectPrivateLanAddress();
 

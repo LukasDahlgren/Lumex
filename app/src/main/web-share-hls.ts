@@ -23,10 +23,9 @@
 import { PassThrough, Readable } from "node:stream";
 import type { WebShareMovieInfo, WebShareQuality } from "../shared/web-share-protocol";
 import { findFfmpeg, findFfprobe, isDevPlayback } from "./config";
-import { addTvEncodeStats, watchTvEncodeStats } from "./tv-encode-stats";
 import { diagnosticLog } from "./diagnostic-log";
 import { codecNameFromLabel } from "./web-share-track-memory";
-import { DLNA_IMAGE_SUBTITLE_DECODERS, dlnaBurnInCodecs, dlnaRateArgs, buildDlnaRemuxSeekArgs, buildDlnaTranscodeArgs, detectDlnaVideoEncoder, type DlnaMediaProbe, type DlnaVideoEncoder } from "./dlna-transcode";
+import { DLNA_IMAGE_SUBTITLE_DECODERS, liveBurnInCodecs, buildLiveRemuxSeekArgs, buildLiveTranscodeArgs, detectLiveVideoEncoder, type LiveMediaProbe, type LiveVideoEncoder } from "./live-transcode";
 import { HEADER_BYTES, assertVideoHeader } from "./media-safety";
 import {
   isNvdecStartupError,
@@ -204,20 +203,14 @@ export interface WebShareHlsOptions {
   getQualityCap?(): WebShareQualityCap;
   /** Optional sidecar `.srt` files for a movie (works for local and cloud/Drive movies). */
   listSidecarSubtitles?(movieId: string): Promise<WebShareSidecarSubtitle[]>;
-  /** Override encoder detection (tests). Defaults to detectDlnaVideoEncoder. */
-  detectEncoder?(ffmpegBin: string): Promise<DlnaVideoEncoder>;
+  /** Override encoder detection (tests). Defaults to detectLiveVideoEncoder. */
+  detectEncoder?(ffmpegBin: string): Promise<LiveVideoEncoder>;
   /** Override the tone-mapping filter check for `?video=h264` (tests). Defaults to detectToneMapSupport. */
   detectToneMap?(ffmpegBin: string): Promise<boolean>;
   /** Override the FLAC encoder check for `?sound=flac` (tests). Defaults to detectFlacSupport. */
   detectFlac?(ffmpegBin: string): Promise<boolean>;
-  /**
-   * Run `hevc_nvenc` transcodes in the split GPU worker set (strict demux/decode, `--nvdec`,
-   * raw-frame `--encode-raw`, strict mux; see gpu-live.ts). Defaults to Windows without a `launch`
-   * override: the strict worker cannot load the NVIDIA driver there.
-   */
-  gpuWorkers?: boolean;
   /** Override NVDEC decode selection (tests). Defaults to selectNvdecDecode. */
-  selectNvdec?(ffmpegBin: string, encoder: DlnaVideoEncoder, source: NvdecSource): Promise<VideoHwDecode | undefined>;
+  selectNvdec?(ffmpegBin: string, encoder: LiveVideoEncoder, source: NvdecSource): Promise<VideoHwDecode | undefined>;
   maxConcurrentWorkers?: number;
   maxWorkersPerMovie?: number;
 }
@@ -460,7 +453,7 @@ export class WebShareHls implements WebShareStreaming {
     const audio = delivery === "hls" && call.preferAac ? plan.audio.map(track => hlsAudioTrack(track, call)) : plan.audio;
     const burnable = delivery === "hls" && plan.video?.width && plan.video.height && this.activeCapDecision(plan, "auto")
       && plan.subtitles.some(t => DLNA_IMAGE_SUBTITLE_DECODERS[t.codec])
-      ? await dlnaBurnInCodecs(this.ffmpeg()) : undefined;
+      ? await liveBurnInCodecs(this.ffmpeg()) : undefined;
     const info: WebShareMovieInfo = {
       movieId,
       delivery,
@@ -654,7 +647,7 @@ export class WebShareHls implements WebShareStreaming {
       if (id && !track) return null;
       const subId = query.get("subtitle");
       const sub = subId ? plan.subtitles.find(t => t.id === subId) : undefined;
-      if (subId && (!this.activeCapDecision(plan, "auto") || !sub || !v.width || !v.height || !(await dlnaBurnInCodecs(this.ffmpeg())).has(sub.codec))) return null;
+      if (subId && (!this.activeCapDecision(plan, "auto") || !sub || !v.width || !v.height || !(await liveBurnInCodecs(this.ffmpeg())).has(sub.codec))) return null;
       let actualStart = start;
       if (start > 0 && !this.activeCapDecision(plan, "auto")) {
         const layout = await this.layout(entry, source, plan, call.signal, movieId);
@@ -771,10 +764,10 @@ export class WebShareHls implements WebShareStreaming {
     const sub = subId ? plan.subtitles.find(t => t.id === subId) : undefined;
     const tc = await this.resolveTranscode(entry, plan, { quality: "auto", video: "auto" });
     if (tc?.options.encoder === "libx264") return null;
-    if (subId && (!tc || !sub || !v.width || !v.height || !(await dlnaBurnInCodecs(this.ffmpeg())).has(sub.codec))) return null;
+    if (subId && (!tc || !sub || !v.width || !v.height || !(await liveBurnInCodecs(this.ffmpeg())).has(sub.codec))) return null;
     const burnSubtitle = sub ? { ordinal: sub.ordinal, codec: sub.codec, forced: !!sub.forced, default: !!sub.default,
       width: v.width!, height: v.height! } : undefined;
-    const probe: DlnaMediaProbe = {
+    const probe: LiveMediaProbe = {
       ...v, videoCodec: v.codec, width: v.width ?? 0, height: v.height ?? 0, is10Bit: !!v.is10Bit,
       isHdr: !!v.hdr, hasDynamicHdr: !!v.dolbyVision, durationSec: plan.durationSec ?? 0,
       bitrateMbps: (plan.bitrateKbps ?? 0) / 1000,
@@ -837,7 +830,7 @@ export class WebShareHls implements WebShareStreaming {
         if (!tc) {
           // Under the quality cap and no burn-in: stream-copy the original video and convert only incompatible audio (e.g. TrueHD/DTS -> AC-3).
           // BlockSlicer already starts cleanly on the IDR keyframe seg.start, so pass startSec: 0 (no mid-GOP -ss).
-          const args = buildDlnaRemuxSeekArgs({
+          const args = buildLiveRemuxSeekArgs({
             startSec: 0,
             outputTsOffsetSec: 0,
             probe,
@@ -850,41 +843,15 @@ export class WebShareHls implements WebShareStreaming {
           const useNvdec = allowNvdec && !burnSubtitle && hwDecode === "nvdec";
           if (gpu) {
             const decoder = useNvdec ? "nvdec" : "cpu";
-            const trace = isDevPlayback();
-            const rate = dlnaRateArgs(options.maxBitrateMbps, "hevc_nvenc", false, true);
-            const bIdx = rate.indexOf("-b:v");
-            const target = bIdx >= 0 && rate[bIdx + 1] && rate[bIdx + 1] !== "0" ? rate[bIdx + 1] : "quality";
-            const maxIdx = rate.indexOf("-maxrate");
-            const maxrate = maxIdx >= 0 && rate[maxIdx + 1] ? ` maxrate=${rate[maxIdx + 1]}` : "";
-            attemptWorker = gpuWorker(startDlnaGpuTranscode({
-              ...options, bin, video: gpu, decoder, pacedCeiling: true,
-              ...(trace ? {
-                tvEncodeStats: (sample, pid) => {
-                  const label = `[TV encode] pid=${pid} encoder=hevc_nvenc decode=${decoder} capMbps=${options.maxBitrateMbps} target=${target}${maxrate} networkOnly=false`;
-                  diagnosticLog("app", `${new Date().toISOString()} ${label} videoMbps=${sample.videoMbps.toFixed(2)}` +
-                    ` speed=${sample.speed.toFixed(2)}x outputPausedPct=${sample.outputPausedPct.toFixed(1)} mediaSec=${sample.mediaSec.toFixed(2)}`);
-                },
-              } : {}),
-            }));
+            attemptWorker = gpuWorker(startDlnaGpuTranscode({ ...options, bin, video: gpu, decoder, pacedCeiling: true }));
           } else {
-            const trace = encoder === "hevc_videotoolbox" && isDevPlayback();
             // The live HTTP response paces the entire TS stream. A second peak limit
             // makes VideoToolbox undershoot its average target on macOS.
             const networkOnly = process.platform === "darwin" && encoder === "hevc_videotoolbox" && options.maxBitrateMbps > 0;
-            const args = buildDlnaTranscodeArgs({
+            const args = buildLiveTranscodeArgs({
               ...options, networkOnly, encoder, maxResolution, hwDecode: hardwareDecode ? "videotoolbox" : useNvdec ? "nvdec" : undefined,
             });
-            if (trace) addTvEncodeStats(args);
             attemptWorker = startWorker(this.launch(bin, [...REMUX_ALLOCATION_ARGS, ...args], "segment", useNvdec && usesNvdec(tc.options)), "segment");
-            if (trace && attemptWorker.proc.stderr && attemptWorker.proc.stdout) {
-              const proc = attemptWorker.proc;
-              const target = args[args.indexOf("-b:v") + 1];
-              const label = `[TV encode] pid=${proc.pid} capMbps=${options.maxBitrateMbps} target=${args.includes("-b:v") ? target : "quality"} networkOnly=${networkOnly}`;
-              watchTvEncodeStats(attemptWorker.proc.stderr, attemptWorker.proc.stdout, sample => {
-                diagnosticLog("app", `${new Date().toISOString()} ${label} videoMbps=${sample.videoMbps.toFixed(2)}` +
-                  ` speed=${sample.speed.toFixed(2)}x outputPausedPct=${sample.outputPausedPct.toFixed(1)} mediaSec=${sample.mediaSec.toFixed(2)}`);
-              });
-            }
           }
         }
         activeWorker = attemptWorker;
@@ -1405,7 +1372,7 @@ export class WebShareHls implements WebShareStreaming {
     if (choice.video === "h264") return this.resolveH264(plan, decision);
     if (!decision) return null;
     const ffmpegBin = this.ffmpeg();
-    const detect = this.opts.detectEncoder ?? detectDlnaVideoEncoder;
+    const detect = this.opts.detectEncoder ?? detectLiveVideoEncoder;
     let encoder = await detect(ffmpegBin);
     // Without a bitrate cap only encoders with a constant-quality mode here stay in hardware.
     if (decision.maxBitrateMbps <= 0 && encoder !== "hevc_videotoolbox" && encoder !== "hevc_nvenc") {
@@ -1474,7 +1441,7 @@ export class WebShareHls implements WebShareStreaming {
   }
 
   private gpuWorkers(): boolean {
-    return this.opts.gpuWorkers ?? (process.platform === "win32" && !this.opts.launch);
+    return process.platform === "win32" && !this.opts.launch;
   }
 
   /** Windows NVENC: one split GPU transcode from `startSeg` (see gpu-live.ts). */

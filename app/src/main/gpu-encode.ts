@@ -1,6 +1,5 @@
 import { subtitleBurnInFilterGraph } from "./subtitle-burn";
 import { DOWNLOAD_PROGRESS_ARGS, watchDownloadProgress, type ConversionListener } from "./download-progress";
-import { watchTvEncodeStats, type TvEncodeSample } from "./tv-encode-stats";
 import type { DownloadQuality, TransferJob } from "../shared/types";
 import { canDecodeDownloadInHardware, downloadAudioLanguages, downloadDimensions, downloadFilter } from "./download-quality";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -25,7 +24,7 @@ function isBrokenPipe(error: unknown): boolean {
 }
 
 /** FFmpeg input threads for the strict decoder only ("0" selects automatically). */
-export const DECODER_THREADS = "0";
+const DECODER_THREADS = "0";
 export type DownloadDecoder = NonNullable<TransferJob["downloadDecoder"]>;
 
 function launchRawEncoder(bin: string, args: string[]) {
@@ -212,46 +211,12 @@ export function canEncodeRawNvenc(bin: string, tenBit = false): Promise<boolean>
   return checking;
 }
 
-/** Validate complete fixed-size frames in the parent before the GPU worker sees them. */
-export function rawFrameGate(frameBytes: number, maxFrames: number, onBytes?: (n: number) => void): Transform {
-  if (!Number.isSafeInteger(frameBytes) || frameBytes <= 0 || frameBytes > 4096 * 4096 * 3 ||
-      !Number.isSafeInteger(maxFrames) || maxFrames <= 0) throw new Error("Invalid raw video bounds.");
-  let frame = Buffer.allocUnsafe(frameBytes);
-  let filled = 0;
-  let count = 0;
-  return new Transform({
-    // Keep up to one validated frame queued for NVENC while assembling the next from NVDEC
-    // so decode and encode overlap without unbounded RAM growth.
-    readableHighWaterMark: frameBytes,
-    transform(chunk: Buffer, _encoding, callback) {
-      onBytes?.(chunk.length);
-      let offset = 0;
-      while (offset < chunk.length) {
-        const n = Math.min(frameBytes - filled, chunk.length - offset);
-        chunk.copy(frame, filled, offset, offset + n);
-        filled += n;
-        offset += n;
-        if (filled === frameBytes) {
-          if (++count > maxFrames) { callback(new Error("Decoded video exceeded its frame limit.")); return; }
-          this.push(frame);
-          frame = Buffer.allocUnsafe(frameBytes);
-          filled = 0;
-        }
-      }
-      callback();
-    },
-    flush(callback) {
-      callback(filled || !count ? new Error("Decoded video ended with an incomplete or empty frame stream.") : undefined);
-    },
-  });
-}
-
 /**
  * Validate complete fixed-size frames from `src` and write them to `dst` using two reusable
  * frame buffers (avoiding 600 MB/s of 25 MB VirtualAlloc/page-fault churn at 4K 10-bit on Windows).
  * Never forwards a partial trailing frame; rejects on incomplete/empty stream or frame limit.
  */
-async function pipeValidatedRawFrames(
+export async function pipeValidatedRawFrames(
   src: Readable,
   dst: Writable,
   frameBytes: number,
@@ -330,7 +295,7 @@ export type GpuDecoder = "cpu" | "nvdec";
  * One GPU transcode, shared by downloads/Deep Clean and live TV/Web Sharing. Arguments are built by
  * the caller; this only starts and connects the sandboxed workers:
  *
- *   source (strict --remux) ─pipe:1─▶ [NVDEC (--nvdec)] ─raw─▶ rawFrameGate ─▶ NVENC (--encode-raw) ─▶ muxer (strict --remux)
+ *   source (strict --remux) ─pipe:1─▶ [NVDEC (--nvdec)] ─raw─▶ pipeValidatedRawFrames ─▶ NVENC (--encode-raw) ─▶ muxer (strict --remux)
  *          └──────────────── pipe:3 audio/subtitle sidecar (Matroska) ─────────────────────────────────▶ muxer pipe:3
  *
  * The movie container, audio and subtitles are parsed only by the strict source worker. With NVDEC
@@ -364,8 +329,6 @@ export interface GpuPipelineSpec {
   local?: FileHandle;
   /** Report the GPU encoder's progress (downloads). */
   report?: { listener: ConversionListener; duration: number };
-  /** Report live TV video packet stats from the GPU encoder worker (dev diagnostics). */
-  tvEncodeStats?: (sample: TvEncodeSample, pid: number | undefined) => void;
   /** Bytes buffered between the encoder and the muxer (lets the source reach a late sidecar packet). */
   encodedBufferBytes?: number;
 }
@@ -435,10 +398,6 @@ export function startGpuPipeline(spec: GpuPipelineSpec): GpuPipeline {
     });
     children.push(proc);
     if (report && proc.stderr) watchDownloadProgress(proc.stderr, report.duration, report.listener);
-    if (gpu && spec.tvEncodeStats && proc.stderr && proc.stdout) {
-      const pid = proc.pid;
-      watchTvEncodeStats(proc.stderr, proc.stdout, (sample) => spec.tvEncodeStats!(sample, pid));
-    }
     proc.stderr?.on("data", (chunk: Buffer) => { tails.set(role, ((tails.get(role) ?? "") + chunk.toString("utf8")).slice(-2048)); });
     proc.on("error", error => fail(error));
     const failed = () => gpu ? new GpuEncodeError(`${role} failed.`) : new Error(`${role} failed.`);

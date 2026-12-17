@@ -14,16 +14,15 @@ const {
   DlnaProxy,
   classifyDlnaRequest,
   deriveProxyDeviceUuid,
-  normalizeClientIp,
   rewriteDidlLiteXml,
-  sanitizeMediaRelPath,
 } = require(path.join(dist, "main/dlna-proxy.js"));
 const {
   DLNA_MEDIA_FILTER_ARGS,
   buildRcloneDlnaArgs,
   selectLoopbackInterfaceName,
-  selectPrivateLanAddress,
 } = require(path.join(dist, "main/dlna.js"));
+const { normalizeClientIp, selectPrivateLanAddress } = require(path.join(dist, "main/lan-network.js"));
+const { sanitizeMediaRelPath } = require(path.join(dist, "main/media-path.js"));
 
 // Valid minimal MKV (EBML + DocType "matroska") padded to 8192 bytes
 function makeValidMkvBuffer(size = 8192) {
@@ -705,13 +704,12 @@ test("DLNA stop cancels pending startup and repeated start spawns only one child
 });
 
 test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and build NVENC/AC3 args", async () => {
+  const { parseDlnaTimeSeekSeconds, shouldTranscodeForBitrate } = require(path.join(dist, "main/dlna-transcode.js"));
   const {
-    parseDlnaTimeSeekSeconds,
-    shouldTranscodeForBitrate,
-    buildDlnaTranscodeArgs,
-    buildDlnaRemuxSeekArgs,
-    detectDlnaVideoEncoder,
-  } = require(path.join(dist, "main/dlna-transcode.js"));
+    buildLiveTranscodeArgs,
+    buildLiveRemuxSeekArgs,
+    detectLiveVideoEncoder,
+  } = require(path.join(dist, "main/live-transcode.js"));
   const cfg = require(path.join(dist, "main/config.js"));
 
   assert.equal(parseDlnaTimeSeekSeconds(undefined), 0);
@@ -740,7 +738,7 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
   assert.equal(shouldTranscodeForBitrate(highProbe, 50), true);
   assert.equal(shouldTranscodeForBitrate(highProbe, 0), false);
 
-  const nvencArgs = buildDlnaTranscodeArgs({
+  const nvencArgs = buildLiveTranscodeArgs({
     maxBitrateMbps: 50,
     encoder: "hevc_nvenc",
     probe: highProbe,
@@ -754,7 +752,7 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
   assert.ok(nvencArgs.includes("-f") && nvencArgs.includes("mpegts"));
   assert.ok(!nvencArgs.includes("-movflags"));
 
-  const copyAudioArgs = buildDlnaTranscodeArgs({
+  const copyAudioArgs = buildLiveTranscodeArgs({
     maxBitrateMbps: 50,
     encoder: "hevc_nvenc",
     probe: lowProbe,
@@ -762,7 +760,7 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
   });
   assert.ok(copyAudioArgs.includes("-c:a") && copyAudioArgs.includes("copy"));
 
-  const remuxArgs = buildDlnaRemuxSeekArgs({
+  const remuxArgs = buildLiveRemuxSeekArgs({
     startSec: 3661.5,
   });
   assert.ok(remuxArgs.includes("-ss") && remuxArgs.includes("3661.500"));
@@ -770,7 +768,7 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
   assert.ok(remuxArgs.includes("-f") && remuxArgs.includes("mpegts"));
   assert.ok(!remuxArgs.includes("-movflags"));
 
-  const truehdRemuxArgs = buildDlnaRemuxSeekArgs({
+  const truehdRemuxArgs = buildLiveRemuxSeekArgs({
     startSec: 120,
     probe: highProbe,
   });
@@ -780,7 +778,7 @@ test("DLNA transcode helpers parse TimeSeekRange, enforce bitrate threshold, and
 
   const ffmpegBin = cfg.findFfmpeg();
   if (ffmpegBin) {
-    const detected = await detectDlnaVideoEncoder(ffmpegBin);
+    const detected = await detectLiveVideoEncoder(ffmpegBin);
     assert.ok(["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_videotoolbox", "libx265"].includes(detected));
   }
 });
@@ -801,22 +799,22 @@ const DLNA_OUTPUT = ["-f", "mpegts", "pipe:1"];
 const DLNA_SCALE_1080 = "scale=w='min(iw,1920)':h='min(ih,1080)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:in_range=tv:out_range=tv";
 
 test("DLNA NVDEC leaves the macOS, libx265, CPU-decoded NVENC and remux arguments unchanged", () => {
-  const { buildDlnaTranscodeArgs, buildDlnaRemuxSeekArgs } = require(path.join(dist, "main/dlna-transcode.js"));
+  const { buildLiveTranscodeArgs, buildLiveRemuxSeekArgs } = require(path.join(dist, "main/live-transcode.js"));
   const base = { maxBitrateMbps: 20 };
   // CPU-decoded hevc_videotoolbox omits -hwaccel (plain -hwaccel is blocked by the macOS sandbox).
-  assert.deepEqual(buildDlnaTranscodeArgs({ ...base, encoder: "hevc_videotoolbox", probe: NVDEC_SDR_PROBE, startSec: 0 }), [
+  assert.deepEqual(buildLiveTranscodeArgs({ ...base, encoder: "hevc_videotoolbox", probe: NVDEC_SDR_PROBE, startSec: 0 }), [
     ...DLNA_INPUT, "-i", "pipe:0", "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
     "-map_metadata", "-1", "-map_chapters", "-1",
     "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
     "-c:v", "hevc_videotoolbox", "-b:v", "16M", "-maxrate", "20M", "-bufsize", "40M", "-g", "48", "-realtime", "1",
     "-profile:v", "main", "-pix_fmt", "yuv420p", "-c:a", "ac3", "-ac", "6", "-b:a", "640k", ...DLNA_OUTPUT]);
-  assert.deepEqual(buildDlnaTranscodeArgs({ ...base, maxResolution: 1080, encoder: "libx265", probe: NVDEC_HDR_PROBE, startSec: 90 }), [
+  assert.deepEqual(buildLiveTranscodeArgs({ ...base, maxResolution: 1080, encoder: "libx265", probe: NVDEC_HDR_PROBE, startSec: 90 }), [
     ...DLNA_INPUT, "-i", "pipe:0", "-ss", "90.000", "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
     "-map_metadata", "-1", "-map_chapters", "-1", "-vf", DLNA_SCALE_1080,
     "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-color_range", "tv",
     "-c:v", "libx265", "-preset", "veryfast", "-b:v", "16M", "-maxrate", "20M", "-bufsize", "40M", "-g", "48",
     "-dolbyvision", "0", "-pix_fmt", "yuv420p10le", "-c:a", "copy", "-output_ts_offset", "90.000", ...DLNA_OUTPUT]);
-  const cpuNvenc = buildDlnaTranscodeArgs({ ...base, maxResolution: 1080, encoder: "hevc_nvenc", probe: NVDEC_HDR_PROBE, startSec: 90 });
+  const cpuNvenc = buildLiveTranscodeArgs({ ...base, maxResolution: 1080, encoder: "hevc_nvenc", probe: NVDEC_HDR_PROBE, startSec: 90 });
   assert.deepEqual(cpuNvenc, [
     ...DLNA_INPUT, "-i", "pipe:0", "-ss", "90.000", "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
     "-map_metadata", "-1", "-map_chapters", "-1", "-vf", DLNA_SCALE_1080,
@@ -828,11 +826,11 @@ test("DLNA NVDEC leaves the macOS, libx265, CPU-decoded NVENC and remux argument
     for (const probe of [NVDEC_SDR_PROBE, NVDEC_HDR_PROBE]) {
       for (const [maxResolution, startSec, maxBitrateMbps] of [[0, 0, 20], [1080, 90, 20], [720, 0, 0]]) {
         const opts = { maxBitrateMbps, maxResolution, encoder, probe, startSec };
-        assert.deepEqual(buildDlnaTranscodeArgs({ ...opts, hwDecode: "nvdec" }), buildDlnaTranscodeArgs(opts));
+        assert.deepEqual(buildLiveTranscodeArgs({ ...opts, hwDecode: "nvdec" }), buildLiveTranscodeArgs(opts));
       }
     }
   }
-  assert.deepEqual(buildDlnaTranscodeArgs({ ...base, maxResolution: 1080, encoder: "hevc_videotoolbox", probe: NVDEC_HDR_PROBE, startSec: 90, hwDecode: "nvdec" }), [
+  assert.deepEqual(buildLiveTranscodeArgs({ ...base, maxResolution: 1080, encoder: "hevc_videotoolbox", probe: NVDEC_HDR_PROBE, startSec: 90, hwDecode: "nvdec" }), [
     ...DLNA_INPUT, "-i", "pipe:0", "-ss", "90.000", "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
     "-map_metadata", "-1", "-map_chapters", "-1", "-vf", DLNA_SCALE_1080,
     "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-color_range", "tv",
@@ -841,20 +839,20 @@ test("DLNA NVDEC leaves the macOS, libx265, CPU-decoded NVENC and remux argument
   // Remux (stream copy) never decodes, so it never gets NVDEC arguments.
   const REMUX_HEAD = [...DLNA_INPUT, "-i", "pipe:0"];
   const REMUX_MAP = ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"];
-  assert.deepEqual(buildDlnaRemuxSeekArgs({ startSec: 0 }), [...REMUX_HEAD, ...REMUX_MAP, "-c", "copy", ...DLNA_OUTPUT]);
-  assert.deepEqual(buildDlnaRemuxSeekArgs({ startSec: 90, probe: NVDEC_HDR_PROBE }),
+  assert.deepEqual(buildLiveRemuxSeekArgs({ startSec: 0 }), [...REMUX_HEAD, ...REMUX_MAP, "-c", "copy", ...DLNA_OUTPUT]);
+  assert.deepEqual(buildLiveRemuxSeekArgs({ startSec: 90, probe: NVDEC_HDR_PROBE }),
     [...REMUX_HEAD, "-ss", "90.000", ...REMUX_MAP, "-c:v", "copy", "-c:a", "copy", "-output_ts_offset", "90.000", ...DLNA_OUTPUT]);
 });
 
 test("DLNA NVDEC arguments decode on the GPU before -i and keep HDR, scaling, seeking and rate caps", () => {
-  const { buildDlnaTranscodeArgs } = require(path.join(dist, "main/dlna-transcode.js"));
+  const { buildLiveTranscodeArgs } = require(path.join(dist, "main/live-transcode.js"));
   const NVDEC_INPUT = ["-threads:v:0", "1", "-hwaccel:v:0", "cuda"];
   for (const probe of [NVDEC_SDR_PROBE, NVDEC_HDR_PROBE]) {
     for (const maxResolution of [0, 1080]) {
       for (const startSec of [0, 90]) {
         const opts = { maxBitrateMbps: 20, maxResolution, encoder: "hevc_nvenc", probe, startSec };
-        const cpu = buildDlnaTranscodeArgs(opts);
-        const gpu = buildDlnaTranscodeArgs({ ...opts, hwDecode: "nvdec" });
+        const cpu = buildLiveTranscodeArgs(opts);
+        const gpu = buildLiveTranscodeArgs({ ...opts, hwDecode: "nvdec" });
         const input = gpu.indexOf("-i");
         assert.deepEqual(gpu.slice(input - NVDEC_INPUT.length, input + 2), [...NVDEC_INPUT, "-i", "pipe:0"]);
         // Frames are copied to system memory by FFmpeg (software fallback stays possible): no hwdownload.
@@ -1183,10 +1181,10 @@ test("sandboxed DLNA FFmpeg converts DTS audio to AC3 and copies the video with 
 
 test("DLNA conversion uses sandboxed pipe input, limits concurrent children, and blocks poster SSRF", async (t) => {
   const {
-    buildDlnaTranscodeArgs,
-    buildDlnaRemuxSeekArgs,
-    probeDlnaMedia,
-  } = require(path.join(dist, "main/dlna-transcode.js"));
+    buildLiveTranscodeArgs,
+    buildLiveRemuxSeekArgs,
+    probeLiveMedia,
+  } = require(path.join(dist, "main/live-transcode.js"));
 
   const sampleProbe = {
     durationSec: 120,
@@ -1198,7 +1196,7 @@ test("DLNA conversion uses sandboxed pipe input, limits concurrent children, and
   };
 
   // 1. Protocol whitelist, metadata stripping, and loopback-only URL validation
-  const txArgs = buildDlnaTranscodeArgs({
+  const txArgs = buildLiveTranscodeArgs({
     maxBitrateMbps: 50,
     encoder: "libx265",
     probe: sampleProbe,
@@ -1207,7 +1205,7 @@ test("DLNA conversion uses sandboxed pipe input, limits concurrent children, and
   assert.equal(txArgs[txArgs.indexOf("-protocol_whitelist") + 1], "pipe");
   assert.equal(txArgs[txArgs.indexOf("-map_metadata") + 1], "-1");
 
-  const rmArgs = buildDlnaRemuxSeekArgs({
+  const rmArgs = buildLiveRemuxSeekArgs({
     startSec: 10,
   });
   assert.equal(rmArgs[rmArgs.indexOf("-protocol_whitelist") + 1], "pipe");
@@ -1220,7 +1218,7 @@ test("DLNA conversion uses sandboxed pipe input, limits concurrent children, and
     "http://192.168.1.50:8080/movie.mkv",
     "file:///C:/Users/secret.mkv",
   ]) {
-    assert.equal(await probeDlnaMedia("/nonexistent/ffprobe", badUrl), null);
+    assert.equal(await probeLiveMedia("/nonexistent/ffprobe", badUrl), null);
   }
 
   // 2. /dlna-poster blocks SSRF targets (loopback, RFC1918, link-local metadata, credentials)
@@ -1385,7 +1383,8 @@ test("DLNA conversion uses sandboxed pipe input, limits concurrent children, and
 });
 
 test("DLNA re-encodes HDR10+ and Dolby Vision 7/8 but passes profile 5 through", () => {
-  const { dlnaPassthroughReason, buildDlnaTranscodeArgs } = require(path.join(dist, "main/dlna-transcode.js"));
+  const { dlnaPassthroughReason } = require(path.join(dist, "main/dlna-transcode.js"));
+  const { buildLiveTranscodeArgs } = require(path.join(dist, "main/live-transcode.js"));
   const base = {
     durationSec: 120, bitrateMbps: 60, videoCodec: "hevc", is10Bit: true, isHdr: true, hasDynamicHdr: true,
     width: 3840, height: 2160, colorTransfer: "smpte2084", audioCodec: "eac3", audioChannels: 6,
@@ -1398,23 +1397,23 @@ test("DLNA re-encodes HDR10+ and Dolby Vision 7/8 but passes profile 5 through",
   assert.match(dlnaPassthroughReason({ ...base, hasDolbyVision: true, dolbyVisionProfile: 8, dolbyVisionBaseCompatibility: 0 }), /no HDR10 base/);
   assert.match(dlnaPassthroughReason({ ...base, hasDolbyVision: true }), /unreadable/);
 
-  const vtCpu = buildDlnaTranscodeArgs({ maxBitrateMbps: 20, encoder: "hevc_videotoolbox", probe: base });
+  const vtCpu = buildLiveTranscodeArgs({ maxBitrateMbps: 20, encoder: "hevc_videotoolbox", probe: base });
   assert.ok(!vtCpu.includes("-hwaccel") && !vtCpu.includes("-hwaccel:v:0"), "CPU decode omits -hwaccel");
   assert.equal(vtCpu[vtCpu.indexOf("-profile:v") + 1], "main10");
   assert.equal(vtCpu[vtCpu.indexOf("-pix_fmt") + 1], "p010le");
   assert.equal(vtCpu[vtCpu.indexOf("-color_trc") + 1], "smpte2084");
   assert.ok(vtCpu.includes("-realtime"));
-  const vtHw = buildDlnaTranscodeArgs({ maxBitrateMbps: 20, encoder: "hevc_videotoolbox", probe: base, hwDecode: "videotoolbox" });
+  const vtHw = buildLiveTranscodeArgs({ maxBitrateMbps: 20, encoder: "hevc_videotoolbox", probe: base, hwDecode: "videotoolbox" });
   assert.ok(vtHw.indexOf("-hwaccel:v:0") > -1 && vtHw.indexOf("-hwaccel:v:0") < vtHw.indexOf("-i"), "sandboxed VT decode is an input option");
   assert.equal(vtHw[vtHw.indexOf("-hwaccel_output_format:v:0") + 1], "videotoolbox_vld");
   assert.equal(vtHw[vtHw.indexOf("-vf") + 1], "scale_vt=3840:2160");
   assert.ok(!vtHw.includes("-pix_fmt"), "GPU surfaces keep native P010 without -pix_fmt");
-  const vtHwScaled = buildDlnaTranscodeArgs({ maxBitrateMbps: 0, maxResolution: 1080, encoder: "hevc_videotoolbox", probe: base, hwDecode: "videotoolbox" });
+  const vtHwScaled = buildLiveTranscodeArgs({ maxBitrateMbps: 0, maxResolution: 1080, encoder: "hevc_videotoolbox", probe: base, hwDecode: "videotoolbox" });
   assert.equal(vtHwScaled[vtHwScaled.indexOf("-vf") + 1], "scale_vt=1920:1080");
   assert.equal(vtHwScaled[vtHwScaled.indexOf("-q:v") + 1], "65");
   assert.ok(!vtHwScaled.includes("-crf"));
 
-  const sw = buildDlnaTranscodeArgs({ maxBitrateMbps: 20, encoder: "libx265", probe: base });
+  const sw = buildLiveTranscodeArgs({ maxBitrateMbps: 20, encoder: "libx265", probe: base });
   assert.equal(sw[sw.indexOf("-dolbyvision") + 1], "0", "re-encodes never carry a stale RPU");
   assert.ok(!sw.includes("-hwaccel") && !sw.includes("-hwaccel:v:0"));
 });
@@ -1475,15 +1474,15 @@ test("DLNA bitrate estimate falls back to a 4-hour lower bound without a duratio
 });
 
 test("DLNA converts DTS audio to 5.1 AC3 for MPEG-TS TV compatibility", () => {
-  const { buildDlnaTranscodeArgs, buildDlnaRemuxSeekArgs } = require(path.join(dist, "main/dlna-transcode.js"));
+  const { buildLiveTranscodeArgs, buildLiveRemuxSeekArgs } = require(path.join(dist, "main/live-transcode.js"));
   const dtsProbe = {
     durationSec: 60, bitrateMbps: 60, videoCodec: "hevc", pixelFormat: "yuv420p10le",
     is10Bit: true, isHdr: true, hasDynamicHdr: false, width: 3840, height: 2160,
     audioCodec: "dts", audioChannels: 6,
   };
   for (const args of [
-    buildDlnaTranscodeArgs({ maxBitrateMbps: 20, encoder: "hevc_videotoolbox", probe: dtsProbe }),
-    buildDlnaRemuxSeekArgs({ startSec: 0, probe: dtsProbe }),
+    buildLiveTranscodeArgs({ maxBitrateMbps: 20, encoder: "hevc_videotoolbox", probe: dtsProbe }),
+    buildLiveRemuxSeekArgs({ startSec: 0, probe: dtsProbe }),
   ]) {
     assert.equal(args[args.indexOf("-c:a") + 1], "ac3");
     assert.equal(args[args.indexOf("-ac") + 1], "6");
@@ -1492,9 +1491,9 @@ test("DLNA converts DTS audio to 5.1 AC3 for MPEG-TS TV compatibility", () => {
 });
 
 test("DLNA converts only the audio when DTS or TrueHD would play silently on a TV", async (t) => {
-  const { dlnaAudioNeedsConversion } = require(path.join(dist, "main/dlna-transcode.js"));
-  for (const codec of ["dts", "truehd", "flac", "opus", "pcm_s24le", " DTS "]) assert.equal(dlnaAudioNeedsConversion(codec), true, codec);
-  for (const codec of ["ac3", "eac3", "aac", "mp3", "", null, undefined]) assert.equal(dlnaAudioNeedsConversion(codec), false, String(codec));
+  const { liveAudioNeedsConversion } = require(path.join(dist, "main/live-transcode.js"));
+  for (const codec of ["dts", "truehd", "flac", "opus", "pcm_s24le", " DTS "]) assert.equal(liveAudioNeedsConversion(codec), true, codec);
+  for (const codec of ["ac3", "eac3", "aac", "mp3", "", null, undefined]) assert.equal(liveAudioNeedsConversion(codec), false, String(codec));
 
   const policy = { isRequireApproval: () => false, isAllowedIp: () => true, isBlockedIp: () => false, onPendingDevice() {} };
   // Browse: library metadata predicts the conversion with no caps set, so the TV is told it gets MPEG-TS.
@@ -1538,30 +1537,30 @@ test("DLNA converts only the audio when DTS or TrueHD would play silently on a T
 });
 
 test("DLNA VideoToolbox hardware decode eligibility matches macOS sandbox rules", () => {
-  const { canDecodeDlnaWithVideoToolbox } = require(path.join(dist, "main/dlna-transcode.js"));
+  const { canDecodeLiveWithVideoToolbox } = require(path.join(dist, "main/live-transcode.js"));
   const base = {
     durationSec: 60, bitrateMbps: 60, videoCodec: "hevc", pixelFormat: "yuv420p10le",
     is10Bit: true, isHdr: true, hasDynamicHdr: false, width: 3840, height: 2160,
     colorRange: "tv", audioCodec: "eac3", audioChannels: 6,
   };
-  assert.equal(canDecodeDlnaWithVideoToolbox(base), true);
-  assert.equal(canDecodeDlnaWithVideoToolbox({ ...base, videoCodec: "h264", pixelFormat: "yuv420p", is10Bit: false, isHdr: false }), true);
-  assert.equal(canDecodeDlnaWithVideoToolbox({ ...base, videoCodec: "h264", pixelFormat: "yuv420p10le" }), false);
-  assert.equal(canDecodeDlnaWithVideoToolbox({ ...base, colorRange: "pc" }), false);
-  assert.equal(canDecodeDlnaWithVideoToolbox({ ...base, width: 0 }), false);
+  assert.equal(canDecodeLiveWithVideoToolbox(base), true);
+  assert.equal(canDecodeLiveWithVideoToolbox({ ...base, videoCodec: "h264", pixelFormat: "yuv420p", is10Bit: false, isHdr: false }), true);
+  assert.equal(canDecodeLiveWithVideoToolbox({ ...base, videoCodec: "h264", pixelFormat: "yuv420p10le" }), false);
+  assert.equal(canDecodeLiveWithVideoToolbox({ ...base, colorRange: "pc" }), false);
+  assert.equal(canDecodeLiveWithVideoToolbox({ ...base, width: 0 }), false);
 });
 
 test("DLNA cue seek separates delta -ss from absolute -output_ts_offset", () => {
-  const { buildDlnaTranscodeArgs, buildDlnaRemuxSeekArgs } = require(path.join(dist, "main/dlna-transcode.js"));
+  const { buildLiveTranscodeArgs, buildLiveRemuxSeekArgs } = require(path.join(dist, "main/live-transcode.js"));
   const probe = {
     durationSec: 7200, bitrateMbps: 60, videoCodec: "hevc", pixelFormat: "yuv420p10le",
     is10Bit: true, isHdr: true, hasDynamicHdr: false, width: 3840, height: 2160,
     audioCodec: "eac3", audioChannels: 6,
   };
-  const tc = buildDlnaTranscodeArgs({ maxBitrateMbps: 20, encoder: "hevc_videotoolbox", probe, startSec: 2.126, outputTsOffsetSec: 198.126 });
+  const tc = buildLiveTranscodeArgs({ maxBitrateMbps: 20, encoder: "hevc_videotoolbox", probe, startSec: 2.126, outputTsOffsetSec: 198.126 });
   assert.equal(tc[tc.indexOf("-ss") + 1], "2.126");
   assert.equal(tc[tc.indexOf("-output_ts_offset") + 1], "198.126");
-  const exactCue = buildDlnaRemuxSeekArgs({ startSec: 0, outputTsOffsetSec: 198.126, probe });
+  const exactCue = buildLiveRemuxSeekArgs({ startSec: 0, outputTsOffsetSec: 198.126, probe });
   assert.ok(!exactCue.includes("-ss"), "exact cue match skips -ss");
   assert.equal(exactCue[exactCue.indexOf("-output_ts_offset") + 1], "198.126");
 });

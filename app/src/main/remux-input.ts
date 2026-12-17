@@ -88,7 +88,7 @@ export interface ValidatedRemuxStreams {
   subtitles: SubtitleTrack[];
 }
 
-/** Match only the source-size overlay emitted by buildDlnaTranscodeArgs. */
+/** Match only the source-size overlay emitted by buildLiveTranscodeArgs. */
 function isVideoToolboxOverlay(args: string[]): boolean {
   const value = (flag: string) => args.includes(flag) ? args[args.indexOf(flag) + 1] : "";
   const format = value("-hwaccel_output_format:v:0");

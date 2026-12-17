@@ -2,6 +2,7 @@
 import path from "node:path";
 import type { DlnaPendingDevice } from "../shared/types";
 import { VIDEO_EXTS } from "./config";
+import { sanitizeMediaRelPath } from "./media-path";
 
 export const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST", "SUBSCRIBE", "UNSUBSCRIBE"]);
 export const ALLOWED_SUBTITLE_EXTS = new Set([".srt"]);
@@ -21,49 +22,6 @@ const UPNP_CONTROL_PATHS = new Set([
   "/ConnectionManager.xml",
   "/AVTransport.xml",
 ]);
-
-export function isRfc1918Ipv4(address: string): boolean {
-  const parts = address.split(".").map((n) => Number(n));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  if (parts[0] === 10) return true;
-  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-  if (parts[0] === 192 && parts[1] === 168) return true;
-  return false;
-}
-
-/**
- * Normalize a socket remoteAddress (including IPv4-mapped IPv6 ::ffff:192.168.x.x).
- * Returns the IPv4 string if it is RFC 1918 private or 127.0.0.1, otherwise null.
- */
-export function normalizeClientIp(raw: string | undefined): string | null {
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  let ip = raw.trim();
-  if (/^::ffff:/i.test(ip)) {
-    ip = ip.slice(7);
-  }
-  if (ip === "127.0.0.1") return ip;
-  if (isRfc1918Ipv4(ip)) return ip;
-  return null;
-}
-
-/**
- * Validate and normalize a relative Drive media path.
- * Rejects traversal, control chars, dotfiles, and empty segments.
- */
-export function sanitizeMediaRelPath(raw: string): string | null {
-  if (typeof raw !== "string" || !raw || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(raw)) {
-    return null;
-  }
-  const normalized = raw.replace(/\\/g, "/").replace(/^\/+/, "");
-  if (!normalized) return null;
-  const segments = normalized.split("/");
-  for (const seg of segments) {
-    if (!seg || seg === "." || seg === ".." || seg.startsWith(".")) {
-      return null;
-    }
-  }
-  return normalized;
-}
 
 export function isAllowedDlnaMediaPath(relPath: string): { allowed: boolean; isVideo: boolean; isSubtitle: boolean } {
   const clean = sanitizeMediaRelPath(relPath);

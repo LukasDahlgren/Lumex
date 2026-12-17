@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { WEB_SHARE_COOKIE } from "../shared/web-share-protocol";
-import { normalizeClientIp } from "./dlna-access";
+import { normalizeClientIp } from "./lan-network";
 
 const MAX_BODY_BYTES = 16 * 1024;
 

@@ -24,12 +24,9 @@ import { createEphemeralRcAuth, trackRcDriveReads } from "./rclone/rc-stats";
 import { sharingActivity } from "./sharing-activity";
 import { createMacResolver, isApprovedFor, isBlockedFor, isMacChangedFor, learnMissingMac } from "./lan-mac";
 import { protectWindowsPrivatePath } from "./windows-private-paths";
-import {
-  DlnaProxy,
-  isRfc1918Ipv4,
-  normalizeClientIp,
-  sanitizeMediaRelPath,
-} from "./dlna-proxy";
+import { DlnaProxy } from "./dlna-proxy";
+import { normalizeClientIp, selectPrivateLanAddress } from "./lan-network";
+import { sanitizeMediaRelPath } from "./media-path";
 import { resolveDisplay, resolveMoviePoster } from "./media";
 import { getProgress } from "./cloud-sync";
 import { getResumeStart } from "./resume-position";
@@ -65,8 +62,6 @@ function lookupLibraryMeta(relPath: string): MediaMeta | null {
   return libraryMetaIndex.byPath.get(relPath) ?? null;
 }
 
-const VPN_OR_VIRTUAL_IFACE_RE = /^(?:utun|tun|tap|wg|ppp|zt|tailscale|docker|br-|veth|virbr|vmnet|bridge|awdl|llw|anpi|lo)/i;
-const PREFERRED_LAN_IFACE_RE = /^(?:en0|en1|eth0|wi-fi|wifi|ethernet)/i;
 const DLNA_DEFAULT_PORT = 7879;
 const NETWORK_CHECK_INTERVAL_MS = 5_000;
 const IDLE_CHECK_INTERVAL_MS = 10_000;
@@ -105,30 +100,6 @@ const resolveClientMac = createMacResolver();
 
 function sessionAllowedEntries(): Array<{ ip: string; mac?: string }> {
   return Array.from(sessionAllowedIps, ([ip, mac]) => (mac ? { ip, mac } : { ip }));
-}
-
-/**
- * Pick a private RFC 1918 LAN IPv4 address so DLNA never binds 0.0.0.0 across VPNs or public interfaces.
- */
-export function selectPrivateLanAddress(
-  interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces(),
-): string | null {
-  const candidates: Array<{ name: string; address: string; preferred: boolean }> = [];
-  for (const [name, entries] of Object.entries(interfaces || {})) {
-    if (!entries || VPN_OR_VIRTUAL_IFACE_RE.test(name)) continue;
-    for (const entry of entries) {
-      const family = String(entry.family);
-      if (entry.internal || (family !== "IPv4" && family !== "4")) continue;
-      if (!isRfc1918Ipv4(entry.address)) continue;
-      candidates.push({
-        name,
-        address: entry.address,
-        preferred: PREFERRED_LAN_IFACE_RE.test(name),
-      });
-    }
-  }
-  candidates.sort((a, b) => Number(b.preferred) - Number(a.preferred));
-  return candidates[0]?.address ?? null;
 }
 
 function getEphemeralLoopbackPort(): Promise<number> {

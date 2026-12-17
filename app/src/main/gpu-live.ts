@@ -1,7 +1,8 @@
 import { EventEmitter } from "node:events";
 import type { Readable, Writable } from "node:stream";
-import { cappedDlnaVideoSize, detectDlnaVideoEncoder, dlnaAudioCodecArgs, dlnaRateArgs, type DlnaMediaProbe } from "./dlna-transcode";
+import { cappedLiveVideoSize, detectLiveVideoEncoder, liveAudioCodecArgs, liveRateArgs, type LiveMediaProbe } from "./live-transcode";
 import {
+  canEncodeRawNvenc,
   gpuColorArgs,
   gpuGeometryFor,
   rawDecodeArgs,
@@ -14,9 +15,7 @@ import {
 } from "./gpu-encode";
 import { CONTENT_LIGHT_RE, MASTERING_RE, type Hdr10Metadata } from "./hdr10-metadata";
 import { canDecodeWithNvdec, isNvdecStartupError } from "./nvdec";
-import { canEncodeRawNvenc } from "./gpu-encode";
 import { REMUX_ALLOCATION_ARGS, REMUX_FORMATS } from "./remux-input";
-import { addTvEncodeStats, type TvEncodeSample } from "./tv-encode-stats";
 
 /**
  * Live TV Sharing (DLNA MPEG-TS) and Web Sharing (HLS fMP4) transcodes on Windows NVIDIA GPUs.
@@ -84,11 +83,22 @@ export function liveGpuVideoPlan(source: LiveVideoSource, maxResolution: number,
   if (!rate) return null;
   const maxWidth = Math.round((maxResolution * 16) / 9);
   const scale = maxResolution > 0 && (width > maxWidth || height > maxResolution);
-  const size = scale ? cappedDlnaVideoSize(width, height, maxResolution) : { width, height };
+  const size = scale ? cappedLiveVideoSize(width, height, maxResolution) : { width, height };
   const geometry = gpuGeometryFor(size.width, size.height, rate.fps, source.is10Bit, rate.rate);
   if (!geometry) return null;
   const range = source.colorRange === "pc" || source.colorRange === "tv" ? `:in_range=${source.colorRange}:out_range=${source.colorRange}` : "";
   return { geometry, filter: scale ? `scale=${size.width}:${size.height}:flags=${scaleFlags}${range}` : "" };
+}
+
+function liveNvencOutputArgs(rateArgs: string[], tenBit: boolean, colorArgs: string[]): string[] {
+  const maxRateIdx = rateArgs.indexOf("-maxrate");
+  const maxRateMbps = maxRateIdx >= 0 ? Number.parseInt(rateArgs[maxRateIdx + 1] ?? "", 10) : 0;
+  const highTier = Number.isFinite(maxRateMbps) && maxRateMbps > 40 ? ["-tier", "high"] : [];
+  return [
+    "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", ...rateArgs, "-g", "48",
+    "-bf", "0", "-surfaces", "8", "-rc-lookahead", "0",
+    "-profile:v", tenBit ? "main10" : "main", ...highTier, ...colorArgs,
+    "-map_metadata", "-1", "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:1"];
 }
 
 /** NVENC worker arguments for a live transcode (raw frames on pipe:0, Matroska on pipe:1). */
@@ -100,9 +110,6 @@ export function liveNvencArgs(source: LiveVideoSource, geometry: GpuGeometry, ra
     ...(hdr?.contentLight && CONTENT_LIGHT_RE.test(hdr.contentLight) ? ["-content_light", hdr.contentLight] : []),
   ];
   const tenBit = geometry.pixelFormat === "p010le";
-  const maxRateIdx = rateArgs.indexOf("-maxrate");
-  const maxRateMbps = maxRateIdx >= 0 ? Number.parseInt(rateArgs[maxRateIdx + 1] ?? "", 10) : 0;
-  const highTier = Number.isFinite(maxRateMbps) && maxRateMbps > 40 ? ["-tier", "high"] : [];
   return ["-nostdin", "-v", "error", ...REMUX_ALLOCATION_ARGS, "-threads", "2",
     "-protocol_whitelist", "pipe", "-format_whitelist", "rawvideo",
     "-f", "rawvideo", "-pixel_format", geometry.pixelFormat, "-video_size", `${geometry.width}x${geometry.height}`,
@@ -110,10 +117,7 @@ export function liveNvencArgs(source: LiveVideoSource, geometry: GpuGeometry, ra
     // HDR10 SEI (mastering display + content light level): raw frames carry no side data.
     ...(tenBit ? hdrArgs : []),
     "-i", "pipe:0", "-map", "0:v:0", ...filter,
-    "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", ...rateArgs, "-g", "48",
-    "-bf", "0", "-surfaces", "8", "-rc-lookahead", "0",
-    "-profile:v", tenBit ? "main10" : "main", ...highTier, "-pix_fmt", geometry.pixelFormat, ...color,
-    "-map_metadata", "-1", "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:1"];
+    ...liveNvencOutputArgs(rateArgs, tenBit, ["-pix_fmt", geometry.pixelFormat, ...color])];
 }
 
 /**
@@ -121,21 +125,15 @@ export function liveNvencArgs(source: LiveVideoSource, geometry: GpuGeometry, ra
  * strict demuxer's video-only Matroska on pipe:0, keeps decoded frames in CUDA GPU memory, and
  * writes encoded HEVC Matroska to pipe:1 (avoiding 600 MB/s of raw 4K 10-bit frames through Node).
  */
-export function liveZeroCopyNvencArgs(source: LiveVideoSource, rateArgs: string[], startSec = 0): string[] {
+function liveZeroCopyNvencArgs(source: LiveVideoSource, rateArgs: string[], startSec: number): string[] {
   const { color } = gpuColorArgs(source);
-  const maxRateIdx = rateArgs.indexOf("-maxrate");
-  const maxRateMbps = maxRateIdx >= 0 ? Number.parseInt(rateArgs[maxRateIdx + 1] ?? "", 10) : 0;
-  const highTier = Number.isFinite(maxRateMbps) && maxRateMbps > 40 ? ["-tier", "high"] : [];
   return ["-nostdin", "-v", "error", ...REMUX_ALLOCATION_ARGS, "-max_streams", "1", "-threads", "1",
     "-protocol_whitelist", "pipe", "-format_whitelist", "matroska",
     "-hwaccel:v:0", "cuda", "-hwaccel_output_format:v:0", "cuda",
     "-i", "pipe:0",
-    ...(Number.isFinite(startSec) && startSec > 0 ? ["-ss", startSec.toFixed(3)] : []),
+    ...(startSec > 0 ? ["-ss", startSec.toFixed(3)] : []),
     "-map", "0:v:0", "-an", "-sn",
-    "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", ...rateArgs, "-g", "48",
-    "-bf", "0", "-surfaces", "8", "-rc-lookahead", "0",
-    "-profile:v", source.is10Bit ? "main10" : "main", ...highTier, ...color,
-    "-map_metadata", "-1", "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:1"];
+    ...liveNvencOutputArgs(rateArgs, source.is10Bit, color)];
 }
 
 /** Strict muxer: our own HEVC (pipe:0) plus the optional one-track audio sidecar (pipe:3). */
@@ -167,8 +165,6 @@ export interface LiveGpuTranscodeOptions {
   burnSubtitle?: { ordinal: number; width: number; height: number };
   /** Combine NVDEC + NVENC in one zero-copy GPU worker (requires decoder === "nvdec" and no CPU filters). */
   zeroCopyGpu?: boolean;
-  /** Optional dev-mode TV encode telemetry from the NVENC worker. */
-  tvEncodeStats?: (sample: TvEncodeSample, pid: number | undefined) => void;
 }
 
 /**
@@ -213,7 +209,6 @@ export class LiveGpuTranscode extends EventEmitter {
         "-map_metadata", "-1", "-map_chapters", "-1", "-cluster_time_limit", "100", "-flush_packets", "1", "-f", "matroska", "pipe:3"] : undefined,
       encoderArgs: o.encoderArgs,
       muxerArgs: o.muxerArgs,
-      ...(o.tvEncodeStats ? { tvEncodeStats: o.tvEncodeStats } : {}),
       frameBytes: geometry.frameBytes,
       maxFrames: Math.ceil(((o.durationSec && o.durationSec > 0 ? o.durationSec : 48 * 3600) + 60) * geometry.fps),
       // Keep latency low: the muxer reads encoded video as soon as it is produced.
@@ -263,11 +258,11 @@ export class LiveGpuTranscode extends EventEmitter {
 
 /**
  * Windows TV Sharing transcode: live MPEG-TS with the same rate control, scaling, audio handling
- * and HDR10 signalling as buildDlnaTranscodeArgs, but split across the GPU worker set.
+ * and HDR10 signalling as buildLiveTranscodeArgs, but split across the GPU worker set.
  */
 export function startDlnaGpuTranscode(o: {
   bin: string;
-  probe: DlnaMediaProbe;
+  probe: LiveMediaProbe;
   audioOrdinal?: number;
   video: LiveGpuVideoPlan;
   decoder: GpuDecoder;
@@ -280,19 +275,16 @@ export function startDlnaGpuTranscode(o: {
   burnSubtitle?: { ordinal: number; width: number; height: number };
   /** Reserve ~10% of maxBitrateMbps for audio + MPEG-TS + HTTP pacer headroom (Web Sharing live). */
   pacedCeiling?: boolean;
-  /** Optional dev-mode TV encode telemetry from the NVENC worker. */
-  tvEncodeStats?: (sample: TvEncodeSample, pid: number | undefined) => void;
 }): LiveGpuTranscode {
   const { probe } = o;
   const startSec = Number.isFinite(o.startSec) && o.startSec > 0 ? o.startSec : 0;
   const offset = Number.isFinite(o.outputTsOffsetSec) && o.outputTsOffsetSec > 0 ? o.outputTsOffsetSec : 0;
   const zeroCopy = o.decoder === "nvdec" && !o.video.filter && !o.burnSubtitle;
   const videoSource = liveVideoFromDlnaProbe(probe);
-  const rateArgs = dlnaRateArgs(o.maxBitrateMbps, "hevc_nvenc", false, Boolean(o.pacedCeiling));
+  const rateArgs = liveRateArgs(o.maxBitrateMbps, "hevc_nvenc", false, Boolean(o.pacedCeiling));
   const encoderArgs = zeroCopy
     ? liveZeroCopyNvencArgs(videoSource, rateArgs, startSec)
     : liveNvencArgs(videoSource, o.video.geometry, rateArgs);
-  if (o.tvEncodeStats) addTvEncodeStats(encoderArgs);
   return new LiveGpuTranscode({
     bin: o.bin,
     decoder: o.decoder,
@@ -301,17 +293,16 @@ export function startDlnaGpuTranscode(o: {
     videoOrdinal: 0,
     video: o.video,
     startSec,
-    audio: probe.audioCodec ? { ordinal: o.audioOrdinal ?? 0, codecArgs: dlnaAudioCodecArgs(probe), trimSec: startSec } : undefined,
+    audio: probe.audioCodec ? { ordinal: o.audioOrdinal ?? 0, codecArgs: liveAudioCodecArgs(probe), trimSec: startSec } : undefined,
     encoderArgs,
     muxerArgs: liveMuxerArgs(Boolean(probe.audioCodec), 0, [
       ...(offset > 0 ? ["-output_ts_offset", offset.toFixed(3)] : []), "-f", "mpegts", "pipe:1"]),
     durationSec: probe.durationSec,
     ...(o.burnSubtitle ? { burnSubtitle: o.burnSubtitle } : {}),
-    ...(o.tvEncodeStats ? { tvEncodeStats: o.tvEncodeStats } : {}),
   });
 }
 
-export function liveVideoFromDlnaProbe(probe: DlnaMediaProbe): LiveVideoSource {
+export function liveVideoFromDlnaProbe(probe: LiveMediaProbe): LiveVideoSource {
   return {
     width: probe.width,
     height: probe.height,
@@ -338,7 +329,7 @@ export function prewarmLiveGpu(bin: string | null | undefined, platform: NodeJS.
   if (!bin || platform !== "win32" || prewarmed.has(bin)) return;
   prewarmed.add(bin);
   void (async () => {
-    if (await detectDlnaVideoEncoder(bin) !== "hevc_nvenc") return;
+    if (await detectLiveVideoEncoder(bin) !== "hevc_nvenc") return;
     await canEncodeRawNvenc(bin, true);
     for (const source of [
       { codec: "hevc", is10Bit: true, pixelFormat: "yuv420p10le" },

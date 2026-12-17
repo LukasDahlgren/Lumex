@@ -1,7 +1,7 @@
 // SSDP discovery responder that advertises the DLNA proxy on the LAN.
 import dgram from "node:dgram";
 import { diagnosticLog } from "./diagnostic-log";
-import { normalizeClientIp } from "./dlna-access";
+import { normalizeClientIp } from "./lan-network";
 
 const SSDP_MULTICAST_ADDR = "239.255.255.250";
 const SSDP_PORT = 1900;

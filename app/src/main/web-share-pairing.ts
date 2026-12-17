@@ -1,7 +1,7 @@
 /**
  * Web Sharing trust logic (pairing codes, per-device credentials, revocation).
  * Pure and side-effect free apart from the injected persistence and clock, so it can be unit tested.
- * See docs/dlna-phone-remote.md "Trust and pairing" and src/shared/web-share-protocol.ts.
+ * See docs/development/archive/dlna-phone-remote.md "Trust and pairing" and src/shared/web-share-protocol.ts.
  */
 import crypto from "node:crypto";
 import {

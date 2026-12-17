@@ -13,7 +13,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { assertVideoHeader, HEADER_BYTES, inspectVideoStream, ENCODED_HEADER_TIMEOUT_MS } from "./media-safety";
 import { canonicalizePath } from "./sandbox";
-import { detectDlnaVideoEncoder, type DlnaVideoEncoder } from "./dlna-transcode";
+import { detectLiveVideoEncoder, type LiveVideoEncoder } from "./live-transcode";
 import { bufferRemuxPrefix, launchRemuxTool, openRemuxProbeFile, probeRemuxStreams, REMUX_ALLOCATION_ARGS, REMUX_FORMATS, type ValidatedRemuxStreams } from "./remux-input";
 import { deepCleanOutputLimit, remuxDeadlineMs, remuxOutputLimit, REMUX_STALL_MS, reserveRemuxSpace, UNKNOWN_REMUX_INPUT_BYTES } from "./remux-resources";
 import { pumpStreamWithRamBuffer } from "./url-pipe";
@@ -113,7 +113,7 @@ export function buildRemuxArgs(opts: {
   toolLimit: number;
   deepClean?: boolean;
   quality?: DownloadQuality;
-  encoder?: DlnaVideoEncoder;
+  encoder?: LiveVideoEncoder;
   videoToolboxScale?: "trial" | "enabled";
   streamOutput?: boolean;
 }): string[] {
@@ -244,7 +244,7 @@ async function tryVideoToolboxScale(bin: string, prefix: Buffer, streams: Valida
   }
 }
 
-function isHardwareEncoder(encoder?: DlnaVideoEncoder): boolean {
+function isHardwareEncoder(encoder?: LiveVideoEncoder): boolean {
   return encoder !== undefined && encoder !== "libx265";
 }
 
@@ -478,7 +478,7 @@ async function remuxAttempt(
     // FFmpeg can report a successful exit at its file-size cutoff. Keep that
     // cutoff above the stricter acceptance limit checked on the actual file.
     const toolLimit = outputLimit + 1024 * 1024;
-    const encoder = options.deepClean && !forceSoftware ? await detectDlnaVideoEncoder(ffmpeg) : undefined;
+    const encoder = options.deepClean && !forceSoftware ? await detectLiveVideoEncoder(ffmpeg) : undefined;
     if (options.quality && encoder !== "hevc_videotoolbox") {
       throw new Error("Custom downloads need an available VideoToolbox encoder. Try Original file.");
     }

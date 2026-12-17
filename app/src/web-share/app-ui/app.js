@@ -532,7 +532,6 @@ function openEmbeddedPlayer(movieId, startSec) {
   const target = new URL("/player", window.location.origin);
   target.searchParams.set("movieId", movieId);
   if (startSec > 0) target.searchParams.set("startSec", String(Math.floor(startSec)));
-  target.searchParams.set("embed", "1");
 
   // The player keeps its own event stream for this device while it is open.
   state.events?.close();
@@ -551,7 +550,7 @@ function openEmbeddedPlayer(movieId, startSec) {
     try { onPlayer = frame.contentWindow?.location.pathname === "/player"; } catch { /* cross-origin or blocked */ }
     if (onPlayer || $("playerFrame") !== frame) return;
     closeEmbeddedPlayer();
-    window.location.href = target.pathname + target.search.replace(/&?embed=1/, "");
+    window.location.href = target.pathname + target.search;
   });
   document.body.append(frame);
   document.body.classList.add("player-open");
@@ -585,7 +584,7 @@ function prepareStandbyPlayer() {
   frame.allow = "autoplay; fullscreen";
   frame.setAttribute("aria-hidden", "true");
   frame.tabIndex = -1;
-  frame.src = "/player?embed=1&standby=1";
+  frame.src = "/player?standby=1";
   document.body.append(frame);
 }
 

@@ -21,6 +21,9 @@
  */
 import dgram from "node:dgram";
 import { diagnosticLog } from "./diagnostic-log";
+import { isRfc1918Ipv4, parseIpv4Octets } from "./lan-network";
+
+export { isRfc1918Ipv4, parseIpv4Octets };
 
 export const MDNS_MULTICAST_ADDR = "224.0.0.251";
 export const MDNS_PORT = 5353;
@@ -104,36 +107,6 @@ export interface MdnsPacket {
   answers: MdnsRecord[];
   authorities: MdnsRecord[];
   additionals: MdnsRecord[];
-}
-
-/** Parse a strict dotted-quad IPv4 address into 4 octets, or null if invalid. */
-export function parseIpv4Octets(raw: string | undefined): [number, number, number, number] | null {
-  if (typeof raw !== "string" || !raw) return null;
-  let value = raw.trim();
-  if (value.toLowerCase().startsWith("::ffff:")) {
-    value = value.slice(7);
-  }
-  const parts = value.split(".");
-  if (parts.length !== 4) return null;
-  const out: number[] = [];
-  for (const part of parts) {
-    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
-    const n = Number(part);
-    if (n < 0 || n > 255) return null;
-    out.push(n);
-  }
-  return [out[0], out[1], out[2], out[3]];
-}
-
-/** Strict RFC 1918 private IPv4 check (10/8, 172.16/12, 192.168/16). Rejects loopback, link-local, public, IPv6. */
-export function isRfc1918Ipv4(raw: string | undefined): boolean {
-  const octets = parseIpv4Octets(raw);
-  if (!octets) return false;
-  const [a, b] = octets;
-  if (a === 10) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  return false;
 }
 
 /** Build the candidate `.local` host name for attempt 1 (`lumex.local`), 2 (`lumex-2.local`), etc. */
